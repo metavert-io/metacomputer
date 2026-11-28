@@ -1,6 +1,6 @@
 {
   "label": "Firefox",
-  "about": "Mozilla's Firefox, the VM's own browser: human mode through its accessibility tree, with kept profiles for sign-ins; `metacomputer web page` drives a Firefox of its own through WebDriver BiDi",
+  "about": "Mozilla's Firefox, the VM's own browser: human mode through its accessibility tree, with kept profiles for sign-ins; metacomputer web page drives a Firefox of its own through WebDriver BiDi",
   "docs": "skills/metacomputer/DESKTOP.md#firefox",
   "owners": [
     "@jonradoff"

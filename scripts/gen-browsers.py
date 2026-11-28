@@ -131,7 +131,8 @@ def splice(text, block, where):
 def wanted():
     """{path: contents} of everything made here."""
     manifests.checked()             # ManifestError (a ValueError) naming each browser and field that fails
-    return {SH: shell(), "bin/metacomputer": usage_line(read("bin/metacomputer"))}
+    return {"docs/browsers.md": docs_index(), SH: shell(), "bin/metacomputer": usage_line(read("bin/metacomputer")),
+            CODEOWNERS: splice(read(CODEOWNERS), codeowners_block(), CODEOWNERS)}
 
 
 def read(rel):

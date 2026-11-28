@@ -1,6 +1,6 @@
 {
   "label": "GNOME Web",
-  "about": "GNOME Web (WebKitGTK, Safari's engine family), optional (add webkit to BROWSERS): screenshots at window widths for `metacomputer web responsive --browser webkit`",
+  "about": "GNOME Web (WebKitGTK, Safari's engine family), optional (add webkit to BROWSERS): screenshots at window widths for metacomputer web responsive --browser webkit",
   "docs": "skills/metacomputer/BROWSER.md#choose-a-browser-and-a-mode",
   "owners": [
     "@jonradoff"
@@ -35,8 +35,8 @@
     "default_for": []
   },
   "quirks": [
-    "its page content isn't in the accessibility tree the driver reads (WebKitGTK 6 on GTK 4: only its own buttons are), so `web a11y` doesn't take it, and an agent works there from screenshots and pixel clicks",
+    "its page content isn't in the accessibility tree the driver reads (WebKitGTK 6 on GTK 4: only its own buttons are), so web a11y doesn't take it, and an agent works there from screenshots and pixel clicks",
     "it's WebKit, not Safari",
-    "its windows open and close the way Firefox's do, and `web`'s messages call them Firefox windows, as they did before it had a folder"
+    "its windows open and close the way Firefox's do, and web's messages call them Firefox windows, as they did before it had a folder"
   ]
 }

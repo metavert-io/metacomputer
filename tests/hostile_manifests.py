@@ -1,8 +1,9 @@
 """Hostile manifests: what a contributor's manifest could put in a file made from it, tried for every destination.
 
-The kinds of sink, the providers and the coding agents take pull requests that touch one folder (sinks/, providers/,
-coding-agents/), so a manifest's values are a contributor's input to generated shell (bin/metacomputer's help line,
-lib/cloud/providers.sh, lib/agentkit/agents.sh), to the vault's build (Swift: lib/sinkkit/vault.py,
+The kinds of sink, the providers, the coding agents and the browsers take pull requests that touch one folder (sinks/,
+providers/, coding-agents/, browsers/), so a manifest's values are a contributor's input to generated shell
+(bin/metacomputer's help lines, lib/cloud/providers.sh, lib/agentkit/agents.sh, lib/browserkit/browsers.sh), to the
+hub's patterns and bounded mode's manifest (the browsers'), to the vault's build (Swift: lib/sinkkit/vault.py,
 lib/agentkit/recognition.py), to a URL or a header, to CODEOWNERS and to the docs. Each value is checked against a
 whitelist of its own before anything is made (lib/gensafe.py and each framework's check), and written for where it
 lands. Every case below is tried twice: the check refuses it, naming the folder and the field (and so do the generator
@@ -12,6 +13,7 @@ writes it inert (a shell word, a comment, a Swift literal, Markdown text or code
     sinks(check)       tests/test_events.py
     providers(check)   tests/test_cloud_adapters.py
     agents(check)      tests/test_agents.py
+    browsers(check)    tests/test_browsers.py
 check is the suite's own (name, condition, detail). Nothing here touches the network; the shell it runs is the
 generated text, in an empty temporary folder, and a hostile value's commands only ever create a marker file there."""
 import contextlib
@@ -563,3 +565,118 @@ def agents(check):
           (ok_check, lit))
     build_refuses(check, "a recognition.json kind with a line break", f"coding-agents/{name}/recognition.json",
                   lambda d: d["kinds"].append("Evil\nKind"), (f"{name}: kinds",))
+
+
+# --- the browsers (lib/browserkit; scripts/gen-browsers.py) ----------------------------------------------------------
+def browsers(check):
+    print("hostile browser manifests (every value that reaches the hub's patterns, bounded mode's manifest, generated "
+          "shell, CODEOWNERS, docs)")
+    from browserkit import manifests, registry
+    import driver_profiles
+    gen = script("gen-browsers")
+    real = registry.data
+
+    @contextlib.contextmanager
+    def patched(name, change):
+        raw = copy.deepcopy(real(name))
+        change(raw)
+        registry.data = lambda n: raw if n == name else real(n)
+        try:
+            yield
+        finally:
+            registry.data = real
+
+    def top(key, value):
+        return lambda raw: raw.__setitem__(key, value)
+
+    def guest(key, value):
+        return lambda raw: raw["guest"]["ubuntu"].__setitem__(key, value)
+
+    def bounded(key, value):
+        return lambda raw: raw["guest"]["ubuntu"]["bounded"].__setitem__(key, value)
+
+    def refused(name, change, field):
+        """(the check's problems, gen-browsers' outcome, the hub's tables' outcome, whether all three refuse it naming
+        the folder and the field)."""
+        with patched(name, change):
+            bad = manifests.check(name)
+            made = outcome(gen.wanted)
+            tables = outcome(manifests.guarded)
+        return bad, made, tables, named(bad, field) and made[0] == "refused" and f"browsers/{name}" in made[1] \
+            and field in made[1] and tables[0] == "refused" and field in tables[1]
+
+    # the hub's patterns: one that would match every window (or none of the Chrome guard's), or escape the union
+    for p in (".", "", "chrom.*", "^", "chrome|", "|chrome", "(|chrome)", "chrome\\b", "(?i)x", "[a-z]", "chrome)|(x",
+              "Chrome", "chrome$", "a" * 81, "chr\nome"):
+        bad, made, tables, ok = refused("chrome", guest("apps", p), "guest.ubuntu.apps")
+        check(f"an app-name pattern {p[:20]!r} is refused by the check, by gen-browsers and by the hub's tables (the "
+              "hub doesn't start), naming the folder and guest.ubuntu.apps", ok, (bad, made, tables))
+    check("...while Chrome's own chrom(e|ium) passes", not refused("chrome", guest("apps", "chrom(e|ium)"),
+                                                                   "guest.ubuntu.apps")[0])
+    nosuch = lambda raw: raw["guest"].__setitem__("nosuchos", dict(raw["guest"]["ubuntu"]))     # noqa: E731
+    check("a guest OS this checkout hasn't (no guests/nosuchos/ in lib/guestkit's registry) is refused, naming it",
+          refused("chrome", nosuch, "'nosuchos'")[3])
+    # the Chrome guard: all its parts or none, and only its parts
+    for g in (["foreground_input"], ["set_value_refused", "run_script_refused"], ["foreground_input", "x"], "all",
+              ["foreground_input"] * 4):
+        check(f"guards {g!r} are refused (the Chrome guard is all four parts or none), naming 'guards'",
+              refused("chrome", top("guards", g), "'guards'")[3])
+    # profiles: never the user's own
+    for kinds in (["existing_profile"], ["isolated_new", "existing_profile"], ["mine"]):
+        check(f"profiles.kinds {kinds!r} is refused, naming profiles.kinds",
+              refused("chrome", lambda raw, k=kinds: raw["profiles"].__setitem__("kinds", k), "profiles.kinds")[3])
+    for store in ("../../.ssh", "/etc", ".local/../x", "a b", ".local/state/x\n"):
+        check(f"profiles.store {store!r} is refused, naming profiles.store",
+              refused("firefox", lambda raw, s=store: raw["profiles"].__setitem__("store", s), "profiles.store")[3])
+    # bounded mode's manifest (YAML): a path or a name that would add an entry or change one
+    hostile = "/usr/bin/x}\n    - {executable: /bin/sh, launch: true"
+    for key, value, field in (("path", hostile, "guest.ubuntu.bounded.path"), ("path", "relative/x", "guest.ubuntu.bounded.path"),
+                              ("path", "/usr/../bin/sh", "guest.ubuntu.bounded.path"),
+                              ("executables", ["/bin/sh, launch: true"], "guest.ubuntu.bounded.executables"),
+                              ("executables", [], "guest.ubuntu.bounded.executables"),
+                              ("names", ["Firefox\n"], "guest.ubuntu.bounded.names")):
+        bad, made, tables, ok = refused("firefox", bounded(key, value), field)
+        check(f"bounded.{key} {str(value)[:30]!r} is refused, naming {field}", ok, (bad, made, tables))
+    with patched("firefox", bounded("path", hostile)):
+        apps = outcome(manifests.bounded_apps)
+    check("...and bounded mode's apps aren't made from it (lib/driver_profiles.py's APPS come from these checked "
+          "tables, at its import: the hub doesn't start)", apps[0] == "refused"
+          and driver_profiles.APPS[:len(manifests.bounded_apps())] == manifests.bounded_apps(), apps)
+    # launch_app's name, learn's words, web's commands
+    for key, value, field in (("launch", "firefox --new-window; rm", "guest.ubuntu.launch"),
+                              ("titles", ["Mozilla Firefox\n"], "guest.ubuntu.titles"),
+                              ("whole_titles", ["W(eb"], "guest.ubuntu.whole_titles")):
+        check(f"guest.ubuntu.{key} {str(value)[:20]!r} is refused, naming {field}", refused("firefox", guest(key, value),
+                                                                                           field)[3])
+    for web, field in (({"commands": ["page", "exec"], "default_for": []}, "web.'commands'"),
+                       ({"commands": ["page"], "default_for": ["a11y"]}, "web.default_for")):
+        check(f"web {web!r} is refused, naming {field}", refused("firefox", top("web", web), field)[3])
+    check("a second default for `web page` is refused (one default a command), naming the command",
+          refused("chrome", top("web", {"commands": ["page"], "default_for": ["page"]}), "metacomputer web page")[1][0]
+          == "refused")
+    # CODEOWNERS
+    for owners in (["@x\n* @attacker"], ["@x /"], ["jon"], ["@x\r@y"], []):
+        check(f"owners {owners!r} are refused, naming 'owners'", refused("chrome", top("owners", owners), "'owners'")[3])
+    with patched("chrome", top("owners", ["@x\n* @attacker"])):
+        block = outcome(gen.codeowners_block)
+    check("...and gen-browsers' CODEOWNERS writer, handed one past the check, adds no line for another path (it "
+          "refuses)", not codeowners_problems(block, "/browsers/chrome/"), block)
+    # the docs: a line break, a cell, HTML, a link
+    for key in ("about", "label"):
+        check(f"a {key} with a line break is refused, naming {key!r}",
+              refused("webkit", top(key, "GNOME\n## Injected\n| a | b |"), repr(key))[3])
+    orig_md = gen.read("docs/browsers.md")
+    for about, why in (("sends | <img src=x onerror=alert(1)> [x](javascript:alert(1)) `c` \\ end",
+                        "| HTML, a link, a backtick and a backslash, on one line (the check takes it: it's text)"),
+                       ("x\n## Injected\n| a | b |", "a line break, past the check")):
+        with patched("webkit", top("about", about)):
+            md = outcome(gen.docs_index)
+        check(f"gen-browsers' docs/browsers.md, with an about of {why}, keeps its table: no line, no cell, no HTML or link "
+              "added", md[0] == "ok" and not md_problems(md[1], orig_md),
+              md if md[0] != "ok" else md_problems(md[1], orig_md))
+    for q in (["fine", "two\nlines"], "one", ["x" * 241]):
+        check(f"quirks {str(q)[:20]!r} are refused, naming 'quirks'", refused("webkit", top("quirks", q), "'quirks'")[3])
+    # the shell (lib/browserkit/browsers.sh) holds only registry names, each a lowercase word; written quoted anyway
+    text = gen.shell()
+    _out, ran = sh_run(text, calls=(':',))
+    check("lib/browserkit/browsers.sh as gen-browsers writes it sets variables only, and runs nothing", not ran)

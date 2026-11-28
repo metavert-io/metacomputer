@@ -31,6 +31,20 @@ All notable changes to metacomputer are recorded here. The format follows
   was, and every command, message, setting and file location is as it was, except that `build --help` for a computer
   elsewhere names the payload's new folders, and that a VM's recorded build no longer matches what a rebuild would use
   (`metacomputer version`, `update`), as after any release that changed the build.
+- **Each browser's code and data live in its own folder** ([browsers/README.md](browsers/README.md)), for contributors:
+  `browsers/<name>/` (`firefox`, `chrome`, `webkit` for GNOME Web) holds its manifest (its modes, the guards its
+  windows get, human pacing, its profiles (never the user's own), how it's launched and known in the guest (app names,
+  bounded mode's entry, window titles), learn's words, the `metacomputer web` commands it takes part in, its quirks, its
+  reviewers), its part of `metacomputer web` where it differs (`browser.py`: how it's opened, read, photographed and
+  closed: was in `lib/browser_tools.py`) and its page. `lib/browserkit/` keeps the framework, with the registry (one
+  line per browser). The hub's Chrome guard and human pacing decide exactly as before, in `lib/mcp_hub.py`; only which
+  windows each applies to and the browser's name in their messages now come from the manifests, and a manifest that
+  fails its checks stops the hub from starting. Bounded mode's apps, traces, learn's apps and `metacomputer browser`'s
+  words read the manifests too. `scripts/gen-browsers.py` writes [docs/browsers.md](docs/browsers.md),
+  `lib/browserkit/browsers.sh`, `metacomputer help`'s line for `browser` and `.github/CODEOWNERS`, and
+  `tests/test_browsers.py` (a new no-VM suite) fails on shared code that names a browser. Adding a browser is its
+  folder, one registry line and a line here. Nothing a user sees changes: every refusal, note, event, tool result,
+  `metacomputer browser` and `web` output, setting and tool is as it was, word for word.
 
 ## [0.6.0] - 2026-11-26
 

@@ -24,10 +24,10 @@ A manifest is a JSON object, checked by check():
                    ours per site, `metacomputer browser profiles --new`; isolated_new and isolated_named: the driver's,
                    for page mode; never existing_profile, the user's own); store: the folder those of ours or the
                    driver's live in, under the desktop user's home; flags: how its command line names a profile folder
-    guest          per guest OS ({"ubuntu": {...}}): apps, a pattern the driver's app names for its windows match (any
-                   case); launch, the name launch_app opens it by; bounded, its entry in bounded mode's manifest (names,
-                   path, executables: lib/driver_profiles.py); titles, how its windows' titles end; whole_titles, a
-                   title that is all of one of its windows'
+    guest          per guest OS, by its folder in guests/ ({"<os>": {...}}): apps, a pattern the driver's app names
+                   for its windows match (any case); launch, the name launch_app opens it by; bounded, its entry in
+                   bounded mode's manifest (names, path, executables: lib/driver_profiles.py); titles, how its windows'
+                   titles end; whole_titles, a title that is all of one of its windows'
     learn          how `metacomputer learn` counts its windows (lib/learn_mine.py): notes (the skill file with its notes),
                    fragments (lowercase pieces of the driver's app names), titles (lowercase title endings)
     web            commands: the `metacomputer web` commands it takes part in; default_for: those whose --browser it is
@@ -210,9 +210,13 @@ def check(name):
     if not isinstance(gs, dict) or not gs:
         bad.append("'guest' isn't an object of at least one guest OS")
     else:
+        from guestkit import registry as guests     # lib/guestkit: the guest OSes this checkout has
         for os_ in gs:
             if not (isinstance(os_, str) and OS.fullmatch(os_)):
                 bad.append(f"guest {os_!r} isn't a guest OS's name (a lowercase word)")
+            elif os_ not in guests.GUESTS:
+                bad.append(f"guest {os_!r} isn't a guest OS this checkout has (lib/guestkit/registry.py: "
+                           f"{', '.join(guests.GUESTS)})")
             else:
                 bad += _guest(name, os_, gs[os_])
     ln = raw.get("learn")

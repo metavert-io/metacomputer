@@ -265,8 +265,8 @@ LINT_ALLOW = [
     ("lib/mcp_hub.py", "# foreground press or an AT-SPI hit, and desktop pixels aren't checked at all. So",
      "the hub's Chrome guard (browser code, plan item 15b's): unchanged by the guest packages"),
     ("lib/browser_tools.py", 'ATSPI_ROLE = {"push button": "button", "toggle button": "button", "link": "link", "entry": "textbox",',
-     "browser code (plan item 15b's): its table of the accessibility tree's roles, unchanged by the guest packages"),
-    ("lib/browser_tools.py", 'role = ATSPI_ROLE.get(e.get("role", ""), e.get("role", ""))', "browser code, as above"),
+     "browser code (plan item 15b's): its table of the accessibility tree's roles, unchanged by the guest packages (Firefox's "
+     "reading of it is in browsers/firefox/browser.py now)"),
     ("lib/learn_mine.py", '("Terminal", None, ("xfce4-term",)),',
      "learn's one table of apps by the names the driver reports, for sessions on any computer: the default guest's "
      "terminal among them (apps as packages are a later item)"),
