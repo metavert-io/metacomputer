@@ -1,0 +1,69 @@
+# Lists metacomputer in the official MCP Registry (registry.modelcontextprotocol.io) as
+# io.github.metavert-io/metacomputer, from server.json.
+#
+# It runs only when started by hand, after a release is tagged: the Actions tab, or `gh workflow run mcp-registry.yml`.
+# The version it lists is gemini-extension.json's (scripts/release.sh sets it at each release), and it refuses one that
+# has no tag yet. It signs in to the registry with this run's GitHub OIDC token, so there are no stored secrets, and
+# the registry lets it publish only under this repository's owner (io.github.metavert-io/...).
+#
+# The entry has no package and no remote: metacomputer's MCP server is the local hub that its installer sets up, so the
+# entry points to this repository and its install steps.
+name: MCP Registry
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      MCP_PUBLISHER_VERSION: v1.8.21
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+
+      - name: Download and verify mcp-publisher
+        run: |
+          set -euo pipefail
+          archive="mcp-publisher_linux_amd64.tar.gz"
+          base_url="https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}"
+          curl --fail --location --silent --show-error --output "$archive" "$base_url/$archive"
+          curl --fail --location --silent --show-error --output "$archive.sigstore.json" "$base_url/$archive.sigstore.json"
+          cosign verify-blob \
+            --bundle "$archive.sigstore.json" \
+            --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/${MCP_PUBLISHER_VERSION}" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            "$archive"
+          tar xzf "$archive" mcp-publisher
+          rm -f "$archive" "$archive.sigstore.json"
+
+      - name: Take the version from the release
+        run: |
+          set -euo pipefail
+          version="$(jq -er .version gemini-extension.json)"
+          if ! git rev-parse --verify --quiet "refs/tags/v${version}^{commit}" >/dev/null; then
+            echo "::error::no tag v${version} yet: tag the release first (scripts/release.sh ${version} --tag)"
+            exit 1
+          fi
+          jq --arg v "$version" '.version = $v' server.json > server.json.new
+          mv server.json.new server.json
+          ./mcp-publisher validate server.json
+
+      - name: Sign in to the registry
+        run: ./mcp-publisher login github-oidc
+
+      - name: Publish
+        run: ./mcp-publisher publish server.json

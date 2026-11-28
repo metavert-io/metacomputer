@@ -6,6 +6,14 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **A listing in the official MCP Registry** as `io.github.metavert-io/metacomputer` (`server.json`): the workflow
+  `.github/workflows/mcp-registry.yml` publishes it, started by hand after a release is tagged (`gh workflow run
+  mcp-registry.yml`), with the version from `gemini-extension.json` and GitHub's OIDC sign-in (no stored secrets). The
+  entry has no package or remote, since the MCP server is the local hub the installer sets up: it points to this
+  repository and its install steps.
+
 ## [0.6.0] - 2026-11-26
 
 ### Added
