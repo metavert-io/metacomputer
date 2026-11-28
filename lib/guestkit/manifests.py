@@ -1,0 +1,266 @@
+"""What shared code needs from each guest operating system, read from its manifest (guests/<name>/manifest.json), so no
+shared program names one: its words, its accounts, what the build checks, where its parts are and what it provides.
+
+A manifest is a JSON object, checked by check():
+    label          its name in messages ("Ubuntu")
+    version        the release it's built from ("24.04"), as messages say it
+    codename       the release's codename, when it has one (a word that names it, for the lint)
+    family         the kind of system it is: "linux" or "macos" (what a provider's or a host's support is said in)
+    article        "a" or "an": how a message says "a computer of this guest" ("an Ubuntu VM")
+    arch           the architectures it's set up on ("arm64", "x86_64"); the first is this Mac's
+    lume_os        the Lume runner's --os for its VMs on this Mac
+    desktop        its desktop's name in messages ("XFCE session ready")
+    display        its display server's name in messages
+    accessibility  its accessibility service's name in messages
+    first_boot     what runs the setup at a new computer's first boot, in messages
+    package_tool   its package manager's name in messages
+    package_name   the pattern an EXTRA_PACKAGES name must match (its package names)
+    setup_time     how long its setup over SSH takes, as the build says it
+    arch_command   the command, in the guest, that prints its architecture (its own words: arm64, amd64)
+    shell          the shell its accounts and its scripts run
+    accounts       {"desktop": the desktop user (no sudo), "admin": the setup and maintenance account, "after_setup":
+                   what the admin account may still do once the setup ends, "ssh": how SSH signs in}: words for the docs
+    health         {"program": the guest's status program (its JSON's "ready" says whether the desktop is), "build":
+                   the status keys a build prints before it checks "ready", "watch": the ones the event watcher's
+                   health check reports (yes or no each, besides "ready"), "desktop", "accessibility", "live_view":
+                   metacomputer status's rows (each [KEY, LABEL]), "not_ready": what an event says isn't ready}
+    parts          where its parts are in its folder: "provision" (the folder that is the payload, copied as it is),
+                   "entry" and "finalize" (in the payload: the setup, run as root at the first boot or over SSH, and
+                   its last step, run by the build), "remote" (optional: the folder a computer elsewhere also gets),
+                   "bootstrap" and "firewall" (optional: a computer elsewhere's first step and its own firewall),
+                   "inspect" (the snapshot program `metacomputer inspect` sends the guest and renders here); each a
+                   path in the guest's folder
+    settings       the settings (config/defaults.env) the build puts in a guest of this kind, besides every guest's:
+                   they count in what a VM's guest is built from (lib/update.py guest_digest)
+    provides       {"recorder", "input_reset", "fill_reader", "live_view", "guest_firewall", "marking": {"kind": a word,
+                   "program": its path in the guest (optional), "about": a line}}: what it brings for each
+    quirks         words for what the desktop does differently (each a lowercase word), for the skills and docs
+    words          more words that name it (its desktop's programs, its tools), besides the ones above: shared code may
+                   use none of them (the lint)
+    owners         who reviews its folder (.github/CODEOWNERS)
+Only lib/guestkit and scripts/gen-guests.py read it; bash reads it through lib/guestkit/guests.sh (generated). A
+manifest is a contributor's input (a pull request may touch its folder only), and its values reach generated shell,
+CODEOWNERS and docs: check() holds each to a whitelist of its own (lib/gensafe.py). Works under any python3 (macOS's 3.9
+included)."""
+import os
+import re
+
+from . import registry
+
+KEYS = {"label", "version", "codename", "family", "article", "arch", "lume_os", "desktop", "display", "accessibility",
+        "first_boot", "package_tool", "package_name", "setup_time", "arch_command", "shell", "accounts", "health",
+        "parts", "settings", "provides", "quirks", "words", "owners"}
+REQUIRED = ("label", "version", "family", "article", "arch", "lume_os", "desktop", "display", "accessibility",
+            "first_boot", "package_tool", "package_name", "setup_time", "arch_command", "shell", "accounts", "health",
+            "parts", "settings", "provides", "words", "owners")
+ACCOUNT_KEYS = ("desktop", "admin", "after_setup", "ssh")
+HEALTH_KEYS = {"program", "build", "watch", "desktop", "accessibility", "live_view", "not_ready"}
+PART_KEYS = {"provision", "entry", "finalize", "remote", "bootstrap", "firewall", "inspect"}
+PART_REQUIRED = ("provision", "entry", "finalize", "inspect")
+PROVIDES = ("recorder", "input_reset", "fill_reader", "live_view", "guest_firewall", "marking")
+FAMILIES = ("linux", "macos")
+ARCHES = ("arm64", "x86_64")
+# Each field's whitelist: (pattern, what it is, its longest), or an int: one line of text at most that long.
+WORD = (r"[a-z][a-z0-9_-]*", "a lowercase word (letters, digits, _ and -)", 40)
+NAME_WORD = (r"[A-Za-z][A-Za-z0-9.+-]*", "a word (letters, then letters, digits and . + -)", 40)
+FIELDS = {
+    "label": (r"[A-Za-z][A-Za-z0-9 .-]*", "a name (letters, digits, spaces and . -)", 40),
+    "version": (r"[0-9][0-9.]*", "a version (digits and .)", 20),
+    "codename": WORD,
+    "lume_os": WORD,
+    "desktop": NAME_WORD, "display": NAME_WORD, "accessibility": NAME_WORD, "first_boot": NAME_WORD,
+    "package_tool": NAME_WORD,
+    "setup_time": 80,
+    "arch_command": (r"[a-z][a-z0-9 ./_-]*", "a command (lowercase letters, digits, spaces and . / _ -)", 80),
+    "shell": (r"/[a-z0-9/._-]+", "an absolute path", 64),
+}
+# A part's path in its folder: relative, no .. and nothing but letters, digits and . _ - /.
+PART_PATH = (r"[A-Za-z0-9_][A-Za-z0-9._-]*(?:/[A-Za-z0-9_][A-Za-z0-9._-]*)*", "a path in its folder (letters, digits "
+             "and . _ - /, no ..)", 160)
+GUEST_PATH = (r"(?:/[A-Za-z0-9_][A-Za-z0-9._-]*)+", "an absolute path in the guest (letters, digits and . _ -)", 160)
+STATUS_KEY = (r"[a-z][a-z0-9_]*", "a status key (lowercase letters, digits and _)", 64)
+SETTING = (r"[A-Z][A-Z0-9_]*", "a setting's name (capitals, digits and _)", 64)
+
+
+def manifest(name):
+    """The guest's manifest with its defaults filled in."""
+    raw = dict(registry.data(name))
+    out = dict(raw)
+    out["owners"] = tuple(raw.get("owners") or ())
+    out["arch"] = tuple(raw.get("arch") or ())
+    out["settings"] = tuple(raw.get("settings") or ())
+    out["quirks"] = tuple(raw.get("quirks") or ())
+    out["words"] = tuple(raw.get("words") or ())
+    out["codename"] = raw.get("codename") or ""
+    return out
+
+
+def label(name):
+    return manifest(name)["label"]
+
+
+def vm_words(name, version=False):
+    """How a message says a computer of this guest: "an Ubuntu VM" (version: "an Ubuntu 24.04 VM")."""
+    m = manifest(name)
+    return f"{m['article']} {m['label']} " + (f"{m['version']} " if version else "") + "VM"
+
+
+def described(name):
+    """The guest of this Mac's VMs, as the hub's instructions and the usage say it: "Ubuntu 24.04 ARM64 XFCE"."""
+    m = manifest(name)
+    return f"{m['label']} {m['version']} {m['arch'][0].upper()} {m['desktop']}"
+
+
+def part(name, key):
+    """A part's path (manifest "parts"), absolute, or None when the guest has none."""
+    rel = manifest(name)["parts"].get(key)
+    return registry.path(name, *rel.split("/")) if rel else None
+
+
+def words(name):
+    """Every word that names the guest: its folder's name, label, codename, desktop, display, accessibility service,
+    first-boot program and package tool, and its "words" (the lint finds them in shared code)."""
+    m = manifest(name)
+    out = [name, m["label"], m["desktop"], m["display"], m["accessibility"], m["first_boot"], m["package_tool"]]
+    out += ([m["codename"]] if m["codename"] else []) + list(m["words"])
+    seen, uniq = set(), []
+    for w in out:
+        if w.lower() not in seen:
+            seen.add(w.lower())
+            uniq.append(w)
+    return uniq
+
+
+def _field(v, rule):
+    """None when v passes rule (FIELDS' form), else what it should be."""
+    import gensafe              # lib/gensafe.py: only checks need it
+    return gensafe.text(v, rule) if isinstance(rule, int) else gensafe.matches(v, rule[0], rule[1], rule[2])
+
+
+def _rows(v):
+    """[KEY, LABEL] rows: None when v is a list of them, else what it should be."""
+    if (isinstance(v, list) and 0 < len(v) <= 8 and all(isinstance(r, list) and len(r) == 2 for r in v)
+            and not any(_field(k, STATUS_KEY) or _field(lab, 40) for k, lab in v)):
+        return None
+    return f"a list of [KEY, LABEL] rows ({STATUS_KEY[1]}; one line of text)"
+
+
+def check(name):
+    """What's wrong with a guest's manifest: [str] (empty: nothing). Each problem names its field."""
+    import gensafe
+    if not (isinstance(name, str) and registry.NAME.fullmatch(name)):
+        return [f"the guest's name {name!r} isn't a lowercase word (a letter, then letters and digits)"]
+    try:
+        raw = registry.data(name)
+    except (OSError, ValueError) as e:
+        return [f"guests/{name}/manifest.json can't be read ({type(e).__name__})"]
+    if not isinstance(raw, dict):
+        return [f"guests/{name}/manifest.json isn't an object"]
+    bad = [f"unknown key {k!r}" for k in sorted(set(raw) - KEYS)]
+    bad += [f"{k!r} is missing" for k in REQUIRED if k not in raw]
+    for k, rule in FIELDS.items():
+        if k in raw and _field(raw[k], rule):
+            bad.append(f"{k!r} isn't {_field(raw[k], rule)}")
+    if "family" in raw and raw["family"] not in FAMILIES:
+        bad.append(f"'family' isn't one of {', '.join(FAMILIES)}")
+    if "article" in raw and raw["article"] not in ("a", "an"):
+        bad.append("'article' isn't a or an")
+    arch = raw.get("arch")
+    if "arch" in raw and not (isinstance(arch, list) and arch and len(set(arch)) == len(arch)
+                              and all(a in ARCHES for a in arch)):
+        bad.append(f"'arch' isn't a list of {', '.join(ARCHES)}")
+    pn = raw.get("package_name")
+    if "package_name" in raw:
+        ok = isinstance(pn, str) and len(pn) <= 80 and pn.startswith("^") and pn.endswith("$") and pn.isprintable()
+        if ok:
+            try:
+                re.compile(pn)
+            except re.error:
+                ok = False
+        if not ok or "'" in pn or "`" in pn or "$(" in pn:
+            bad.append("'package_name' isn't a pattern (^...$, at most 80 characters, no ' ` or $( )")
+    acc = raw.get("accounts")
+    if "accounts" in raw and not (isinstance(acc, dict) and set(acc) == set(ACCOUNT_KEYS)
+                                  and not any(gensafe.text(acc[k]) for k in ACCOUNT_KEYS)):
+        bad.append(f"'accounts' isn't {{{', '.join(ACCOUNT_KEYS)}}}, each one line of text")
+    h = raw.get("health")
+    if "health" in raw:
+        if not isinstance(h, dict) or set(h) != HEALTH_KEYS:
+            bad.append(f"'health' isn't {{{', '.join(sorted(HEALTH_KEYS))}}}")
+        else:
+            if _field(h["program"], GUEST_PATH):
+                bad.append(f"health.program isn't {GUEST_PATH[1]}")
+            for k in ("build", "watch"):
+                if not (isinstance(h[k], list) and h[k] and not any(_field(x, STATUS_KEY) or x == "ready" for x in h[k])):
+                    bad.append(f"health.{k} isn't a list, each {STATUS_KEY[1]} (not ready)")
+            for k in ("desktop", "accessibility", "live_view"):
+                if _rows(h[k]):
+                    bad.append(f"health.{k} isn't {_rows(h[k])}")
+            if gensafe.text(h["not_ready"], 80) or "{" in h["not_ready"] or "}" in h["not_ready"]:
+                bad.append(f"health.not_ready isn't {gensafe.text(h['not_ready'], 80) or 'text without { or }'}")
+    parts = raw.get("parts")
+    if "parts" in raw:
+        if not isinstance(parts, dict) or set(parts) - PART_KEYS or any(k not in parts for k in PART_REQUIRED):
+            bad.append(f"'parts' isn't {{{', '.join(sorted(PART_KEYS))}}} ({', '.join(PART_REQUIRED)} at least)")
+        else:
+            for k, v in sorted(parts.items()):
+                if _field(v, PART_PATH) or ".." in v.split("/"):
+                    bad.append(f"parts.{k} isn't {PART_PATH[1]}")
+    st = raw.get("settings")
+    if "settings" in raw and not (isinstance(st, list) and not any(_field(s, SETTING) for s in st)):
+        bad.append(f"'settings' isn't a list, each {SETTING[1]}")
+    prov = raw.get("provides")
+    if "provides" in raw:
+        if not isinstance(prov, dict) or set(prov) != set(PROVIDES):
+            bad.append(f"'provides' isn't {{{', '.join(PROVIDES)}}}")
+        else:
+            for k in PROVIDES:
+                p = prov[k]
+                if (not isinstance(p, dict) or set(p) - {"kind", "program", "about"} or _field(p.get("kind"), WORD)
+                        or gensafe.text(p.get("about"))
+                        or ("program" in p and _field(p["program"], GUEST_PATH))):
+                    bad.append(f"provides.{k} isn't {{\"kind\": {WORD[1]}, \"program\": {GUEST_PATH[1]} (optional), "
+                               "\"about\": one line of text}")
+    for k, rule in (("quirks", WORD), ("words", NAME_WORD)):
+        v = raw.get(k, [])
+        if not isinstance(v, list) or any(_field(w, rule) for w in v):
+            bad.append(f"{k!r} isn't a list, each {rule[1]}")
+    if not isinstance(raw.get("owners"), list) or gensafe.owners(raw["owners"]):
+        bad.append(f"'owners' isn't {gensafe.owners(None)}")
+    return bad
+
+
+def missing_parts(name):
+    """The parts its manifest names that aren't in its folder, and the programs it says it provides that its payload
+    doesn't put in the guest: [str]."""
+    m = manifest(name)
+    out = []
+    for k, rel in sorted(m["parts"].items()):
+        p = registry.path(name, *rel.split("/"))
+        if not (os.path.isdir(p) if k in ("provision", "remote") else os.path.isfile(p)):
+            out.append(f"parts.{k}: guests/{name}/{rel} isn't there")
+    for k in ("entry", "finalize"):
+        if not m["parts"][k].startswith(m["parts"]["provision"] + "/"):
+            out.append(f"parts.{k}: guests/{name}/{m['parts'][k]} isn't in its payload ({m['parts']['provision']}/)")
+    roots = [m["parts"]["provision"] + "/rootfs"] + ([m["parts"]["remote"] + "/rootfs"] if m["parts"].get("remote") else [])
+    progs = [("health.program", m["health"]["program"])]
+    progs += [(f"provides.{k}", m["provides"][k]["program"]) for k in PROVIDES if m["provides"][k].get("program")]
+    for what, prog in progs:
+        if not any(os.path.isfile(registry.path(name, *r.split("/"), *prog.strip("/").split("/"))) for r in roots):
+            out.append(f"{what}: {prog} isn't in its payload's rootfs")
+    return out
+
+
+def conflicts():
+    """Words two guests both claim (a label, a codename): [str]."""
+    out, seen = [], {}
+    for n in registry.GUESTS:
+        m = manifest(n)
+        for k in ("label", "codename"):
+            v = (k, (m.get(k) or "").lower())
+            if not v[1]:
+                continue
+            if v in seen:
+                out.append(f"{n} and {seen[v]} both have {k} {m.get(k)!r}")
+            seen[v] = n
+    return out
