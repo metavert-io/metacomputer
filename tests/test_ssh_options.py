@@ -96,7 +96,7 @@ def check_args(label, args):
     return rc
 
 
-GUEST_SSHD = os.path.join(LAB, "provisioning", "guest", "rootfs", "etc", "ssh", "sshd_config.d")
+GUEST_SSHD = os.path.join(LAB, "guests", "ubuntu", "provision", "rootfs", "etc", "ssh", "sshd_config.d")
 KEYS_DIR = "/etc/ssh/metacomputer-keys"
 
 
@@ -109,7 +109,7 @@ def sshd_effective(td, user, cert=False):
         for f in sorted(os.listdir(GUEST_SSHD)):
             shutil.copy(os.path.join(GUEST_SSHD, f), d)
         if cert:   # the file `metacomputer-admin ssh-auth cert` writes, as it writes it
-            admin = open(os.path.join(LAB, "provisioning", "guest", "rootfs", "usr", "local", "sbin",
+            admin = open(os.path.join(LAB, "guests", "ubuntu", "provision", "rootfs", "usr", "local", "sbin",
                                       "metacomputer-admin")).read()
             body = admin.split("cat > \"$CERT_CONF\" <<'EOF'\n", 1)[1].split("\nEOF\n", 1)[0]
             open(os.path.join(d, "20-metacomputer-cert.conf"), "w").write(body + "\n")
@@ -155,9 +155,9 @@ def guest_key_checks(td):
     # Who writes the lists: the build puts the keys in the payload with cloud-init's options, provision.sh installs
     # them root-owned (0644 in a 0755 folder) before the sshd config that names them, finalize.sh removes the
     # bootstrap copies in the homes once sshd is shown to read the lists.
-    build = open(os.path.join(LAB, "scripts", "build-vm.sh")).read()
-    prov = open(os.path.join(LAB, "provisioning", "guest", "provision.sh")).read()
-    fin = open(os.path.join(LAB, "provisioning", "guest", "finalize.sh")).read()
+    build = open(os.path.join(LAB, "guests", "ubuntu", "build.sh")).read()    # the seed the build makes (lume_seed)
+    prov = open(os.path.join(LAB, "guests", "ubuntu", "provision", "provision.sh")).read()
+    fin = open(os.path.join(LAB, "guests", "ubuntu", "provision", "finalize.sh")).read()
     check("build: the key lists carry the options cloud-init's copies do",
           "printf 'restrict,pty %s\\n' \"$(head -n 1 \"$SSH_DIR/ops.pub\")\"" in build
           and "printf 'restrict,command=\"/opt/metacomputer/bin/driver-mcp\" %s\\n' \"$(head -n 1 \"$SSH_DIR/mcp.pub\")\"" in build

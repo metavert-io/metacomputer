@@ -101,7 +101,7 @@ class TestRun:
         if entry["tool"] not in READ_ONLY:
             self.actions += 1
             # Classify by the route the driver reports it actually used:
-            # "accessibility" = AT-SPI action/text/menu; anything else
+            # "accessibility" = the accessibility API's action/text/menu; anything else
             # (global_input, synthetic_events, ...) = real input events.
             if entry.get("route") == "accessibility":
                 self.a11y_actions += 1

@@ -1,13 +1,14 @@
-"""The generic adapter for an Ubuntu 24.04 VM reached over SSH: what every such computer has in common, and the
+"""The generic adapter for a VM reached over SSH: what every such computer has in common, and the
 bring-your-own-server case (`ubuntu-vm`, place `server`), which needs no provider code at all.
 
 A computer like this is a full VM (systemd, its own kernel, a disk that keeps everything) with an address SSH
-reaches. metacomputer sets it up the same way wherever it is (lib/remote.py: bootstrap.sh, then provision.sh over
-SSH): XFCE on Xorg in memory, Cua Driver's Linux build for its architecture (arm64 or x86_64, each pinned by its
-SHA-256), the desktop user `cua` without sudo, and the computer's own firewall (guest-firewall): SSH in, key only;
-out, the internet with the cloud's metadata services, link-local and private ranges refused (EGRESS=internet), or
-nothing (EGRESS=off). The live view is x11vnc on the computer's loopback, reached through an SSH tunnel. The Mac
-stays the controller: the hub, the vault, recordings and every guard run here.
+reaches. metacomputer sets it up the same way wherever it is, with its guest operating system (guests/<os>/;
+lib/remote.py: its bootstrap, then its setup over SSH): the guest's desktop on a display in memory, Cua Driver's
+build for its architecture (arm64 or x86_64, each pinned by its SHA-256), the desktop user `cua` without sudo, and
+the computer's own firewall (guest-firewall): SSH in, key only; out, the internet with the cloud's metadata services,
+link-local and private ranges refused (EGRESS=internet), or nothing (EGRESS=off). The live view is on the
+computer's loopback, reached through an SSH tunnel. The Mac stays the controller: the hub, the vault, recordings
+and every guard run here.
 
 Providers that make the VM (providers/<name>/adapter.py) add a thin driver for create, start, stop and delete on top
 of RemoteVM; your own server has none: you make it, keep it on, and delete it."""
@@ -40,7 +41,7 @@ def public_v4():
     return tuple(str(n) for n in ipaddress.collapse_addresses(left))
 ARCHES = {"arm64": "arm64", "aarch64": "arm64", "x86_64": "x86_64", "amd64": "x86_64"}
 
-# What every Ubuntu VM reached over SSH has; each adapter adds its name, place, label, sleep and sizes.
+# What every VM reached over SSH has; each adapter adds its name, place, label, sleep and sizes.
 BASE = {
     "beta": False,
     "root_disk": "persistent",
@@ -53,7 +54,7 @@ BASE = {
     # what a provider enforces outside the computer is `outside_egress`, each adapter's own.
     "egress": {"model": "guest-firewall", "allowlist": False, "private_ranges_blocked": True},
     "port_forward": True,        # the live view, through an SSH tunnel to this Mac's loopback
-    # Xorg's dummy driver and /dev/uinput, as on the Mac: the driver's background input works.
+    # A display in memory and /dev/uinput, as on the Mac: the driver's background input works.
     "input": {"background": True, "note": "the driver's virtual pointer and keyboard (/dev/uinput)"},
     "regions": (),
     "fresh_start": False,
@@ -84,7 +85,7 @@ def check_arch(v):
 
 
 class RemoteVM(Adapter):
-    """An Ubuntu 24.04 VM reached over SSH. `computers` is {name: its settings (config/vms/NAME.env, as a dict)};
+    """A VM reached over SSH. `computers` is {name: its settings (config/vms/NAME.env, as a dict)};
     `states` is {name: what its provider made (RUN_DIR/remote.json)}: both come from lib/remote.py, which reads
     them; an adapter made with neither knows no computer."""
     manifest = {}
@@ -132,9 +133,9 @@ class RemoteVM(Adapter):
 
 
 class UbuntuVM(RemoteVM):
-    """Your own server: an Ubuntu 24.04 host you can SSH into, with sudo. metacomputer sets it up over your own
-    connection once (bootstrap.sh, then the same setup as every VM here), and from then on signs in only with the
-    keys it made for it. It never powers it on or off, and deleting it here leaves the server alone."""
+    """Your own server: a host of the guest operating system (docs/remote.md) you can SSH into, with sudo.
+    metacomputer sets it up over your own connection once (its bootstrap, then the same setup as every VM here), and
+    from then on signs in only with the keys it made for it. It never powers it on or off, and deleting it here leaves the server alone."""
     name = "ubuntu-vm"
     manifest = MANIFEST
 

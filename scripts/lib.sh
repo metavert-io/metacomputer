@@ -20,6 +20,8 @@ unset MC_SCRIPT_HELD
 LAB_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # The providers, as their manifests describe them (generated: scripts/gen-providers.py): data and lookups only.
 . "$LAB_ROOT/lib/cloud/providers.sh" || { echo "metacomputer: couldn't read lib/cloud/providers.sh: this checkout is incomplete" >&2; exit 1; }
+# The guest operating systems, as their manifests describe them (generated: scripts/gen-guests.py): data and a lookup.
+. "$LAB_ROOT/lib/guestkit/guests.sh" || { echo "metacomputer: couldn't read lib/guestkit/guests.sh: this checkout is incomplete" >&2; exit 1; }
 
 # --- which VM: its settings (docs/commands.md, "More than one VM") -------------------
 # config/defaults.env, then ONE settings file, never two layered:
@@ -378,7 +380,7 @@ mc_load_settings() {
     if [ "$main_vm" = "$VM_NAME" ] && [ -f "$MC_MAIN_CONFIG" ]; then
       MC_REFUSAL="config/local.env and config/vms/$name.env are both settings for the VM $name; keep one"; return 1
     fi
-    # A computer elsewhere (PLACE other than mac: an Ubuntu VM reached over SSH) says which provider's it is; the
+    # A computer elsewhere (PLACE other than mac: a VM reached over SSH) says which provider's it is; the
     # names are checked against the registered adapters where they're used (lib/remote.py).
     case "${PLACE:-mac}" in
       mac) ;;
@@ -490,7 +492,10 @@ elif [ -z "${MCOMP_CONFIG:-}" ]; then
 fi
 unset MCOMP_VM_ARG mc_sel_name
 GUEST_RUN_DIR="/home/$GUEST_USER/metacomputer-runs"
-# A computer elsewhere: an Ubuntu VM reached over SSH (PLACE other than mac; docs/remote.md). Its SSH goes to its own
+# The computer's guest operating system (guests/<os>/, lib/guestkit/registry.py): every computer runs the default one
+# until its settings can say otherwise (no setting names one yet). MC_GUEST_DIR is its folder.
+MC_GUEST="$MC_GUEST_DEFAULT"; MC_GUEST_DIR="$LAB_ROOT/$(mc_gs "$MC_GUEST" dir)"
+# A computer elsewhere: a VM reached over SSH (PLACE other than mac; docs/remote.md). Its SSH goes to its own
 # address (or through its provider's tunnel), not to a port on this Mac; its lifecycle is its provider's.
 MC_REMOTE=0; [ "${PLACE:-mac}" = mac ] || MC_REMOTE=1
 
@@ -788,6 +793,15 @@ mc_pv_has() { # HOOK [PROVIDER]: whether the provider (by default this computer'
 mc_pv_run() { # HOOK ARGS...: this computer's provider's pv_NAME_HOOK (mc_pv_has first)
   local p="${PROVIDER:-}" h="$1"; shift
   "pv_${p//-/_}_$h" "$@"
+}
+# The computer's guest: its words (mc_guest KEY: lib/guestkit/guests.sh mc_gs), and its own build steps
+# (guests/OS/build.sh: gs_OS_HOOK, loaded by the build scripts with mc_gs_load, run where the shared code calls them).
+mc_guest() { mc_gs "$MC_GUEST" "$1"; }
+mc_gs_load() { [ ! -f "$MC_GUEST_DIR/build.sh" ] || . "$MC_GUEST_DIR/build.sh"; }
+mc_gs_has() { declare -F "gs_${MC_GUEST}_$1" >/dev/null; }    # HOOK: whether the guest brings gs_OS_HOOK
+mc_gs_run() { local h="$1"; shift; "gs_${MC_GUEST}_$h" "$@"; }   # HOOK ARGS...: the guest's gs_OS_HOOK
+mc_gs_settings_env() { # MC_GS_ENV: the guest's own settings (its manifest's), as MCOMP_G_NAME=VALUE words for env
+  local k; MC_GS_ENV=(); for k in $(mc_guest settings); do MC_GS_ENV+=("MCOMP_G_$k=${!k}"); done
 }
 mc_join() { # SEP LAST WORD...: the words joined, the last one with LAST ("a, b or c")
   local sep="$1" last="$2" out="" i=0 n w; shift 2; n=$#

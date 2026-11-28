@@ -52,6 +52,7 @@ import learn_store  # noqa: E402
 import transcripts  # noqa: E402
 import termsafe  # noqa: E402
 import wirelimits  # noqa: E402
+from guestkit import manifests as _guest_manifests, registry as _guests  # noqa: E402  (the guest's words)
 try:
     import events  # noqa: E402  (the optional event stream; never let it stop a command)
 except Exception:
@@ -824,7 +825,7 @@ def draft_summary(rep, covered, min_count=2):
             "patterns": patterns[:12]}
 
 
-DRAFT_PROMPT = """You help a user of metacomputer, where Claude Code drives a disposable Ubuntu desktop VM through \
+DRAFT_PROMPT = """You help a user of metacomputer, where Claude Code drives a disposable {guest} desktop VM through \
 Cua Driver's MCP tools (get_window_state, run_steps, click, type_text, press_key, invoke_menu, list_windows, \
 zoom and others). Below is a summary of the user's own past sessions: only counts, failure classes, tool names \
 and app names. Draft at most {n} short lessons for future sessions, one for each entry of "patterns" that you can \
@@ -904,7 +905,8 @@ def draft_with_claude(rep, covered, model=None, quiet=False, min_count=2):
         cfg = os.path.join(work, "mcp.json")
         with open(cfg, "w") as f:
             json.dump({"mcpServers": {}}, f)
-        prompt = DRAFT_PROMPT.format(n=DRAFT_MAX, chars=DRAFT_TEXT_MAX, summary=json.dumps(summary, indent=1))
+        prompt = DRAFT_PROMPT.format(n=DRAFT_MAX, chars=DRAFT_TEXT_MAX, summary=json.dumps(summary, indent=1),
+                                     guest=_guest_manifests.label(_guests.DEFAULT))
         args = [claude, "-p", prompt, "--output-format", "json", "--max-turns", "1", "--tools", "",
                 "--strict-mcp-config", "--mcp-config", cfg, "--setting-sources", "project", "--no-session-persistence",
                 "--max-budget-usd", DRAFT_BUDGET_USD]

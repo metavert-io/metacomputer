@@ -57,6 +57,7 @@ import flockwait  # noqa: E402
 import sinkkit  # noqa: E402  (the kinds of sink: sinks/<kind>/, lib/sinkkit/)
 import sinkkit.manifests  # noqa: E402
 import sinkkit.registry  # noqa: E402
+from guestkit import manifests as _guest_manifests, registry as _guests  # noqa: E402  (the guest's words)
 
 LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -2009,7 +2010,8 @@ HEALTH_TEXT = {
     "vm_off": ("error", "The virtual computer is not running (state: {vm}).", "metacomputer start, or metacomputer status"),
     "gateway": ("error", "The VM's network gateway (mcomp-netgw) is down.", "metacomputer restart"),
     "ssh": ("error", "The VM is running but doesn't answer SSH.", "metacomputer status; metacomputer restart if it stays down"),
-    "not_ready": ("warn", "The VM's desktop session isn't ready (Xorg, XFCE or accessibility).", "metacomputer status"),
+    "not_ready": ("warn", "The VM's desktop session isn't ready ("
+                  + _guest_manifests.manifest(_guests.DEFAULT)["health"]["not_ready"] + ").", "metacomputer status"),
     "doctor": ("warn", "Cua Driver's doctor check is failing, or didn't report a result.", "metacomputer status"),
     "disk_low": ("warn", "Less than 3 GB free on the VM's disk.", "free space in the VM (metacomputer inspect files), or reset it if you agree"),
     "recording_failed": ("error", "The desktop recording '{rec}' stopped on its own.", "metacomputer record stop, to save what it captured"),

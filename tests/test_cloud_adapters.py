@@ -468,7 +468,7 @@ def resolver():
 # Where shared code is: everything the CLI, the scripts and the helpers run, lib/cloud's framework and the event sinks'
 # folders (sinks/) included. Not in it:
 # the providers' folders, tests (each provider's checks name it), docs and config (people's pages), the guest's side
-# (provisioning/: what runs inside a computer, which this lint leaves to the guest packages), and the vault (vault/,
+# (guests/: what runs inside a computer, the guest packages' own), and the vault (vault/,
 # Swift: unchanged by the provider packages).
 SHARED = ("bin", "scripts", "lib", "install.sh", "get.sh", "sinks")
 # Whole files allowed: the registry (the one list) and what scripts/gen-providers.py makes (checked current below).

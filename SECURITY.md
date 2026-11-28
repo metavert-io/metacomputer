@@ -4075,7 +4075,7 @@ uses, on stderr.
 - **In the VM:**
   - `secret-fill`, `15-metacomputer-fill.conf`, `16-metacomputer-proxy.conf`,
     `/etc/ssh/metacomputer-fill/` and `/etc/ssh/metacomputer-proxy/` come from
-    `provisioning/guest`.
+    `guests/ubuntu/provision`.
   - The fill and proxy keys, `$SSH_DIR/fill` and `$SSH_DIR/proxy`, are made by
     `scripts/build-vm.sh`; the proxy's port in the VM is `SECRETS_PROXY_PORT` (18765).
   - Changing the repository's copies affects only VMs built afterwards.

@@ -81,7 +81,7 @@ def raises(fn, *a, **k):
 
 def helper():
     """The guest's storage-helper, loaded as a module (its libc is loaded only on first use)."""
-    path = os.path.join(LAB, "provisioning", "guest", "rootfs", "opt", "metacomputer", "bin", "storage-helper")
+    path = os.path.join(LAB, "guests", "ubuntu", "provision", "rootfs", "opt", "metacomputer", "bin", "storage-helper")
     loader = importlib.machinery.SourceFileLoader("storage_helper", path)
     spec = importlib.util.spec_from_loader("storage_helper", loader)
     mod = importlib.util.module_from_spec(spec)

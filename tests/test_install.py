@@ -724,9 +724,11 @@ def test_install_lock():
 
 
 def copy_agents(root):
-    """The agents' folders and their framework (lib/agentkit), which lib/owners.py and install.sh read; and the event
-    sinks' (sinks/, lib/sinkkit), which lib/events.py reads."""
-    for d in ("coding-agents", os.path.join("lib", "agentkit"), "sinks", os.path.join("lib", "sinkkit")):
+    """The agents' folders and their framework (lib/agentkit), which lib/owners.py and install.sh read; the event
+    sinks' (sinks/, lib/sinkkit), which lib/events.py reads; and the guests' (guests/, lib/guestkit), which install.sh,
+    the build scripts and lib/update.py read."""
+    for d in ("coding-agents", os.path.join("lib", "agentkit"), "sinks", os.path.join("lib", "sinkkit"), "guests",
+              os.path.join("lib", "guestkit")):
         if not os.path.exists(os.path.join(root, d)):
             shutil.copytree(os.path.join(LAB, d), os.path.join(root, d), ignore=shutil.ignore_patterns("__pycache__"))
 
@@ -997,7 +999,7 @@ def test_build_tools_stamps():
         patches = sorted(f"patches/netgw/{n}" for n in os.listdir(os.path.join(LAB, "patches", "netgw")) if n.endswith(".patch"))
         for f in ("scripts/build-tools.sh", "scripts/lib.sh", "config/defaults.env", "tools/qcow2raw/go.mod", "tools/qcow2raw/go.sum",
                   "tools/qcow2raw/main.go", "scripts/safe-rmtree.sh", "lib/safedelete.py", "lib/vms.py", "lib/termsafe.py",
-                  "scripts/strictargs.sh", "lib/strictargs.py", "lib/cloud/providers.sh", *patches):
+                  "scripts/strictargs.sh", "lib/strictargs.py", "lib/cloud/providers.sh", "lib/guestkit/guests.sh", *patches):
             os.makedirs(os.path.dirname(os.path.join(root, f)), exist_ok=True)
             shutil.copy(os.path.join(LAB, f), os.path.join(root, f))
         stubs = os.path.join(t, "stubs")
@@ -1533,9 +1535,11 @@ def test_vm_dir():
         p = call("vm_dir_is", d, "mctest", STUB_GET_RC="1")
         check("vm_dir_is: a MAC address from a lume get that failed isn't trusted", p.returncode == 1)
         build = open(os.path.join(LAB, "scripts", "build-vm.sh")).read()
+        disk = open(os.path.join(LAB, "guests", "ubuntu", "build.sh")).read()     # the guest's own step: its disk
         i = build.find('VMDIR="$(vm_dir "$VM_NAME")" || die')
-        check("build-vm.sh stops on either check before it touches disk.img",
-              0 < i < build.find('vm_dir_is "$VMDIR" "$VM_NAME" || die') < build.find('rm -f "$VMDIR/disk.img"'))
+        check("build-vm.sh stops on either check before it touches disk.img (the guest's lume_disk step)",
+              0 < i < build.find('vm_dir_is "$VMDIR" "$VM_NAME" || die') < build.find("\nmc_gs_run lume_disk")
+              and 'rm -f "$VMDIR/disk.img"' in disk[disk.find("gs_ubuntu_lume_disk() {"):])
     finally:
         shutil.rmtree(t, ignore_errors=True)
 
@@ -2333,7 +2337,8 @@ def test_no_machine_paths():
     bad = re.compile(r"/Users/[a-z]|secret exec|cua-lab/VNC|taild[0-9a-f]{4}|/Volumes/Elements")
     hits = []
     for rel in ("get.sh", "install.sh", "config/defaults.env", "config/local.env.example", "scripts/build-vm.sh",
-                "scripts/fetch-artifacts.sh", "scripts/lib.sh", "bin/metacomputer", "docs/install.md"):
+                "scripts/fetch-artifacts.sh", "scripts/lib.sh", "bin/metacomputer", "docs/install.md",
+                "guests/ubuntu/build.sh"):
         p = os.path.join(LAB, rel)
         if os.path.exists(p):
             for n, line in enumerate(open(p), 1):

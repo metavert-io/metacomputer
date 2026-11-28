@@ -6,8 +6,8 @@
 #   1. a provider's: its keys and host key made here, then its instance, whose cloud-init runs bootstrap.sh;
 #      your own: bootstrap.sh run once over your own SSH connection (your account, with sudo), and the host key it
 #      reports pinned;
-#   2. the payload (provisioning/guest, provisioning/remote, Cua Driver's build for its architecture, the APT keys,
-#      the key lists) uploaded over SSH as cuaadmin, and provision.sh run (MCOMP_TARGET=remote);
+#   2. the payload (guests/ubuntu/provision, guests/ubuntu/remote, Cua Driver's build for its architecture, the APT
+#      keys, the key lists) uploaded over SSH as cuaadmin, and provision.sh run (MCOMP_TARGET=remote);
 #   3. a reboot into the desktop, the live-view password, the desktop checked, then finalize.sh (cuaadmin's sudo
 #      narrowed to metacomputer-admin, cloud-init off).
 # A build that fails after making an instance deletes it again (it bills while it exists), unless --keep-on-failure:
@@ -51,7 +51,7 @@ script_handoff_hold || { BUILD_QUIET_EXIT=1; exit 4; }
 # This build's operation: its launch is tagged with it and journaled under it (lib/remote.py create --op), so a
 # failure deletes only what this operation made (lib/remote.py abort --op), never an instance it found.
 ABORT_OP=""
-SETUP_OPEN=0       # the setup's egress may be open (EGRESS=off: apt's downloads inside, public addresses outside)
+SETUP_OPEN=0       # the setup's egress may be open (EGRESS=off: package downloads inside, public addresses outside)
 SETUP_OPENED_AT=0  # when (this build's own elapsed time, $SECONDS) it was opened
 SETUP_DEADLINE_S="${MCOMP_SETUP_DEADLINE_S:-10800}"   # how long it may stay open, on this Mac's clock, whatever the guest's
 RESUMING=0         # setting up again an instance this computer already has (kept after a failed setup)
@@ -155,7 +155,8 @@ case "$lock_rc" in
   1) BUILD_QUIET_EXIT=1; die "another build or change of $VM_NAME is running ($LOCK_OWNER); nothing was changed" ;;
   *) die "couldn't make the private lock folder (MCOMP_LOCK_DIR, or the per-user temporary folder)" ;;
 esac
-for p in $EXTRA_PACKAGES; do [[ "$p" =~ ^[a-z0-9][a-z0-9.+-]*$ ]] || die "EXTRA_PACKAGES: '$p' is not an Ubuntu package name"; done
+pkg_re="$(mc_guest package_name)"   # the guest's package names (its manifest's pattern)
+for p in $EXTRA_PACKAGES; do [[ "$p" =~ $pkg_re ]] || die "EXTRA_PACKAGES: '$p' is not $(mc_guest article) $(mc_guest label) package name"; done
 for b in $BROWSERS; do case "$b" in firefox|chrome|webkit) ;; *) die "BROWSERS: '$b' isn't firefox, chrome or webkit" ;; esac; done
 [ -z "${VOLUMES:-}${REFDISKS:-}" ] || die "VOLUMES and REFDISKS reach only a VM on this Mac for now; remove them from $MC_SETTINGS_LABEL"
 PLAN="$(remote_py plan --vm "$VM_NAME")" || die "can't set up $VM_NAME (above)"
@@ -172,7 +173,8 @@ plan_word resolvers yes no
 plan_word billing_stopped none storage full unknown
 plan_word soft_stop api guest
 # How the guest is set up there: a provider with its own steps (kind=provider) says each; for the others a word left
-# out is the setup every other computer elsewhere gets (systemd, cloud-init, its own firewall, MCOMP_TARGET=remote).
+# out is the setup every other computer elsewhere gets (systemd, the first-boot program, its own firewall,
+# MCOMP_TARGET=remote).
 plan_or() { local v; v="$(plan "$1")"; printf '%s' "${v:-$2}"; }   # KEY DEFAULT
 for k in systemd cloud_init guest_firewall keep_awake target; do
   [ -n "$(plan "$k")" ] || [ "$(plan kind)" != provider ] \
@@ -213,7 +215,7 @@ if [ "$KIND" = provider ]; then
 elif [ "$KIND" = made ]; then
   remote_can_ask || die "making a computer on $WHERE needs its credentials in this command's environment (docs/remote.md)"
   if [ "$STATE_HAS_INSTANCE" = 0 ]; then
-    # Its host key, made here and given to cloud-init: the first connection is already checked against it.
+    # Its host key, made here and given to its first boot: the first connection is already checked against it.
     rm -f "$SSH_DIR/hostkey" "$SSH_DIR/hostkey.pub"
     ssh-keygen -q -t ed25519 -N '' -C "mcomp-$VM_NAME-host" -f "$SSH_DIR/hostkey"
     echo "$HK_NAME $(cut -d' ' -f1,2 "$SSH_DIR/hostkey.pub")" > "$KNOWN_HOSTS"
@@ -234,7 +236,7 @@ elif [ "$KIND" = made ]; then
     RESUMING=1
   fi
   MC_T_USER=""   # its address is in its record now
-  say "waiting for its first boot (cloud-init loads its firewall and makes the accounts)"
+  say "waiting for its first boot ($(mc_guest first_boot) loads its firewall and makes the accounts)"
   wait_ssh admin "${MCOMP_REMOTE_SSH_WAIT:-900}" || die "SSH to $VM_NAME never answered (metacomputer --vm $VM_NAME status)"
   if gssh admin 'test -f /var/lib/metacomputer/finalized'; then
     BUILD_QUIET_EXIT=1; SETUP_OPEN=0; WOKEN=0      # set up already: nothing of a setup to close, and it stays as it was
@@ -256,8 +258,8 @@ elif [ "$KIND" = made ]; then
   setup_deadline_check
   if [ "$(plan resolvers)" = yes ]; then
     # A provider whose resolver is on its private network (RESOLVER_EXCEPTION): its firewall lets DNS through to exactly
-    # that resolver. A new computer names it now, at its first boot, before anything but cloud-init and bootstrap.sh
-    # has run in it; lib/remote.py checks it's the provider's own resolver for its network and pins it. Never read
+    # that resolver. A new computer names it now, at its first boot, before anything but its first-boot program and
+    # bootstrap has run in it; lib/remote.py checks it's the provider's own resolver for its network and pins it. Never read
     # from the computer again: a computer set up again uses the pinned one.
     if [ "$STATE_HAS_INSTANCE" = 0 ]; then
       res="$(gssh admin "awk '\$1 == \"nameserver\" {print \$2}' /run/systemd/resolve/resolv.conf" 2>/dev/null | head -n 4 | tr '\n' ' ')"
@@ -267,7 +269,7 @@ elif [ "$KIND" = made ]; then
     fi
     ok "$WHERE's firewall: DNS (port 53) to $WHERE's own resolver for $VM_NAME ($got), nothing else on its private network"
   fi
-  ARCH_SEEN="$(gssh admin 'dpkg --print-architecture')"
+  ARCH_SEEN="$(gssh admin "$(mc_guest arch_command)")"
 else
   [ -n "${SSH_HOST:-}" ] && [ -n "${SETUP_USER:-}" ] || die "your own server needs SSH_HOST and SETUP_USER in $MC_SETTINGS_LABEL (metacomputer vm create NAME --on server --host ADDRESS --user YOUR_ACCOUNT)"
   [[ "$SETUP_USER" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "SETUP_USER=$SETUP_USER isn't an account name"
@@ -291,18 +293,18 @@ else
     BUILD_QUIET_EXIT=0
     die "the setup was rolled back because your own account couldn't sign in afterwards ($1); nothing of it is in force"
   }
-  ARCH_SEEN="$("${OWN[@]}" 'dpkg --print-architecture' </dev/null)"
+  ARCH_SEEN="$("${OWN[@]}" "$(mc_guest arch_command)" </dev/null)"
   BS="$(mktemp -d "$SOCK_DIR/bootstrap.XXXXXX")"
-  cp "$LAB_ROOT/provisioning/remote/bootstrap.sh" "$BS/"
+  cp "$LAB_ROOT/$(mc_guest bootstrap)" "$BS/"
   remote_py key-lists --vm "$VM_NAME" --dir "$BS" || die "couldn't write the key lists"
   rdir="metacomputer-bootstrap-$TS"
-  cp "$LAB_ROOT/provisioning/remote/rootfs/opt/metacomputer/bin/guest-firewall" "$BS/"
+  cp "$LAB_ROOT/$(mc_guest firewall)" "$BS/"
   printf '%s\n' "$(plan egress)" > "$BS/egress"
   ( cd "$BS" && COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs -cf - bootstrap.sh keys-guest keys-admin guest-firewall egress ) \
     | "${OWN[@]}" "umask 077; mkdir -p ~/$rdir && tar -xf - -C ~/$rdir" || die "couldn't copy the bootstrap to $SSH_HOST"
   "$LAB_ROOT/scripts/safe-rmtree.sh" --quiet "$BS"
   say "bootstrap on $SSH_HOST as $SETUP_USER (with sudo)"
-  open_setup                # bootstrap.sh marks the setup's egress (EGRESS=off: apt's downloads) from here
+  open_setup                # bootstrap.sh marks the setup's egress (EGRESS=off: package downloads) from here
   if "${OWN[@]}" 'sudo -n true' </dev/null 2>/dev/null; then
     out="$("${OWN[@]}" "sudo bash ~/$rdir/bootstrap.sh ~/$rdir $SETUP_USER ${SSH_HOST_PORT:-22}; rc=\$?; rm -rf ~/$rdir; exit \$rc" </dev/null)"
     printf '%s\n' "$out" | grep -v '^HOSTKEY ' || true
@@ -333,9 +335,9 @@ T_SSH=$(date +%s)
 if [ "$ARCH" = x86_64 ]; then CUA_DRIVER_TARBALL="$CUA_DRIVER_TARBALL_X86_64"; CUA_DRIVER_SHA256="$CUA_DRIVER_SHA256_X86_64"; fi
 P="$(mktemp -d "$SOCK_DIR/payload.XXXXXX")"
 mkdir -p "$P/payload/remote"
-cp -R "$LAB_ROOT/provisioning/guest/." "$P/payload/"
-cp -R "$LAB_ROOT/provisioning/remote/rootfs" "$P/payload/remote/"
-cp "$LAB_ROOT/provisioning/remote/bootstrap.sh" "$P/payload/remote/"
+cp -R "$LAB_ROOT/$(mc_guest payload)/." "$P/payload/"
+cp -R "$LAB_ROOT/$(mc_guest remote)/rootfs" "$P/payload/remote/"
+cp "$LAB_ROOT/$(mc_guest bootstrap)" "$P/payload/remote/"
 # A provider's own guest parts (providers/NAME/guest), under its target's name in the payload: their contents, into
 # that folder (one that's there already, like remote/, gets them beside its own; never a guest/ inside it).
 if [ "$KIND" = provider ] && [ -d "$LAB_ROOT/providers/$PROVIDER/guest" ]; then
@@ -376,7 +378,7 @@ else
 gssh admin "sudo rm -f /var/lib/metacomputer/provisioned /var/lib/metacomputer/failed; sudo systemd-run --quiet --collect --unit=metacomputer-setup-$TS bash /opt/metacomputer-payload/provision.sh /opt/metacomputer-payload" \
   || die "couldn't start the setup on $VM_NAME"
 fi
-say "setting up the desktop on $VM_NAME (apt: about 5-10 minutes)"
+say "setting up the desktop on $VM_NAME ($(mc_guest setup_time))"
 last=""; start=$(date +%s)
 while :; do
   st="$(gssh admin 'if test -f /var/lib/metacomputer/failed; then echo FAILED; elif test -f /var/lib/metacomputer/provisioned; then echo DONE; else sudo grep "^=== " /var/log/metacomputer-provision.log 2>/dev/null | tail -1; fi' 2>/dev/null || echo "(ssh unavailable)")"
@@ -414,10 +416,10 @@ ok "desktop session ready"
 [ "$KIND" != own ] || owner_check "after the reboot, with the firewall loaded at boot"
 "$LAB_ROOT/bin/metacomputer" _vnc-install
 gssh ops /opt/metacomputer/bin/guest-status > "$LOG_DIR/guest-status-$TS.json"
-"$PY" - "$LOG_DIR/guest-status-$TS.json" <<'EOF' || die "the desktop isn't ready (see the guest-status log)"
+"$PY" - "$LOG_DIR/guest-status-$TS.json" $(mc_guest build_checks) <<'EOF' || die "the desktop isn't ready (see the guest-status log)"
 import json, sys
 s = json.load(open(sys.argv[1]))
-for k in ("xorg_running", "xfce_session_running", "session_env_published", "atspi_bus", "toolkit_accessibility"):
+for k in sys.argv[2:]:      # the guest's checks (its manifest's health.build)
     print(f"  {'✓' if s.get(k) else '✗'} {k}")
 print(f"  resolution {s.get('resolution')}, driver {s.get('driver_version')}, doctor rc {s.get('driver_doctor_rc')}")
 sys.exit(0 if s.get("ready") else 1)
@@ -425,10 +427,10 @@ EOF
 setup_deadline_check
 # A computer the vault can bind: its identity is recorded (lib/remote.py identity), or the setup doesn't finish.
 [ -s "$SSH_DIR/computer-id" ] || die "$VM_NAME has no identity recorded ($(mc_tilde "$SSH_DIR")/computer-id): the setup won't finish without it (the vault couldn't bind it)"
-gssh admin "sudo bash -s $ADMIN_USER '$GUEST_USER'" < "$LAB_ROOT/provisioning/guest/finalize.sh"
+gssh admin "sudo bash -s $ADMIN_USER '$GUEST_USER'" < "$LAB_ROOT/$(mc_guest finalize)"
 gssh admin 'sync; test -f /var/lib/metacomputer/finalized && sudo -n -l | grep -q metacomputer-admin && ! sudo -n -l | grep -q "(ALL) NOPASSWD: ALL"' \
   || die "finalize did not take effect"
-ok "finalized: $ADMIN_USER may run only metacomputer-admin with sudo$([ "$(plan_or cloud_init yes)" = no ] || echo "; cloud-init is off")"
+ok "finalized: $ADMIN_USER may run only metacomputer-admin with sudo$([ "$(plan_or cloud_init yes)" = no ] || echo "; $(mc_guest first_boot) is off")"
 # EGRESS as set, now that the setup's downloads are over: its own firewall, then the provider's rules (open to public
 # addresses while it was set up), each read back. A computer this build made that can't be held to it is deleted.
 # A computer without a firewall of its own (the plan's guest_firewall): its provider's policy, outside it, is the one layer.

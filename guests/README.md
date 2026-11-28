@@ -1,0 +1,87 @@
+# Guest operating systems
+
+Each operating system metacomputer sets its computers up with is a folder here. A pull request for one guest should
+change that folder and little else: shared code never names a guest (a test fails when it does: tests/test_guests.py),
+and each folder has its own reviewers (`.github/CODEOWNERS`).
+
+The list of guests, what each provides and where its code is: [docs/guests.md](../docs/guests.md) (made from the
+manifests). Every computer runs the default guest today (`lib/guestkit/registry.py` `DEFAULT`): a computer that says
+which guest it runs comes with the next one.
+
+## What a guest's folder holds
+
+```
+guests/<name>/
+  manifest.json        its words and parts (lib/guestkit/manifests.py says each field): label, version, codename,
+                       family, article, arch (the first is this Mac's), lume_os (the runner's --os), desktop, display,
+                       accessibility, first_boot, package_tool and package_name (what an EXTRA_PACKAGES name must be),
+                       setup_time, arch_command, shell; accounts (the desktop user, the setup's admin and what it keeps
+                       after the setup, how SSH signs in); health (its status program, the keys a build checks and the
+                       event watcher reports, metacomputer status's rows, what an event says isn't ready); parts (where
+                       each of the parts below is); settings (its own, in what a VM's guest is built from); provides
+                       (the kind of recorder, input reset, fill reader, live view, guest firewall and marking it
+                       brings); quirks; words (more words that name it, for the lint); owners (CODEOWNERS)
+  provision/           the payload: copied as it is into every computer's setup, so what lands in the VM is exactly
+                       this folder's files, modes and names (with the build's keys, pins and settings beside them); its
+                       setup ("entry") runs as root at the first boot or over SSH, and its last step ("finalize") once
+                       the build has checked the desktop
+  remote/              optional: what a computer elsewhere gets besides (its first step, "bootstrap", run at the first
+                       boot or over your own SSH; its own firewall, "firewall")
+  build.sh             optional: its own build steps, bash functions gs_<name>_<hook> (see Hooks); sourced, it runs
+                       nothing
+  guest.py             optional: its Python hooks (see Hooks)
+  guest_inspect.py     the snapshot program `metacomputer inspect` sends to the guest, and renders here
+  README.md            its page for contributors: what's where, its tests
+```
+
+The framework is `lib/guestkit/` (the registry, the manifests and their checks, and guests.sh, what bash reads) and the
+shared programs that call into the folders: `scripts/build-vm.sh` (a VM on this Mac), `scripts/remote-build.sh` (a
+computer elsewhere), `scripts/fetch-artifacts.sh` (what a build downloads), `scripts/lib.sh` (`mc_guest`, `mc_gs_run`),
+`lib/remote.py` and `lib/cloud/guest.py` (what a provider's VM is given at its first boot; the key lists every
+computer elsewhere gets), `lib/update.py` (what a VM's guest is built from), `bin/metacomputer` (status, inspect, the
+session's messages) and `install.sh`.
+
+## Adding a guest
+
+1. Its folder, as above. Start from the closest one (`ubuntu`).
+2. One line in `lib/guestkit/registry.py` (`GUESTS`: its order is the order of listings, nothing else).
+3. `python3 scripts/gen-guests.py`: docs/guests.md, lib/guestkit/guests.sh (what bash reads), bin/metacomputer's usage
+   lines for the default guest and CODEOWNERS follow from the manifests.
+4. A line in the CHANGELOG.
+
+Its programs (each file in its folder that's executable, starts with `#!` or has a `__main__`: its setup, its finalize
+step, its helpers in rootfs/, its snapshot program) also get a line each in tests/entrypoints.py and tests/acting.py,
+like every program in the repository: what it takes and what it does to a computer are reviewed lines there, and
+tests/test_help.py and tests/test_acting.py fail on a program that isn't listed.
+
+The checks: `python3 tests/test_guests.py` (every folder's shape, the manifests and their parts, its bash only making
+functions of its own, the generated files being current, the shared code reading the guest's words, and no guest named
+in shared code), then the guest's own tests (its README says which).
+
+A manifest's values reach generated shell, CODEOWNERS and the docs, so each is held to a whitelist of its own
+(`lib/guestkit/manifests.py` check: a name, a version, a path in its folder, a status key, one line of printable
+text...) and written quoted or escaped where it lands (`lib/gensafe.py`). `scripts/gen-guests.py` refuses a manifest
+that fails, naming the guest and the field.
+
+## Hooks
+
+Shared code finds a guest's own behaviour by what its folder brings, never by its name:
+
+- **bash** (`build.sh`, loaded by `scripts/lib.sh` `mc_gs_load` and run with `mc_gs_run HOOK`, with the calling
+  script's variables): `fetch_dir`, `fetch_image` and `fetch_keys` (scripts/fetch-artifacts.sh: its folder in .cache,
+  its image for a VM on this Mac, the keys its packages are signed by), `lume_disk` (scripts/build-vm.sh: the new VM's
+  disk), `lume_seed` (what its first boot is given, with the payload in it), `lume_progress` (one line: how far the
+  first boot's setup got), `install_reach` (install.sh: its download site answers).
+- **Python** (`guest.py`, loaded by `lib/guestkit/registry.py` hooks): `user_data(G, name, host_private, host_public,
+  keys, bootstrap, firewall, egress, hostname, timezone)`, the first-boot data a VM a provider makes is given
+  (lib/cloud/guest.py passes itself as G: `check_name`, `key_lists`, `MAX_USER_DATA`).
+- **The snapshot** (`guest_inspect.py`): run in the guest (`python3 -I -`, standard library only), it prints the
+  sections `metacomputer inspect` shows as JSON; here, `--render`, `--render-profiles` and `--json-out` show that
+  JSON, escaped for the terminal.
+- **Words and checks** (`manifest.json`): what the build checks before it finishes and what it says while it waits
+  (`health.build`, `desktop`), metacomputer status's rows, the hub's description of the computer, the event watcher's
+  health report, the package names `EXTRA_PACKAGES` takes, and the command that says the guest's architecture.
+
+Everything the guards decide stays shared and unchanged: the hub's guards, the vault, the handoff gate, the network
+isolation (this Mac's gateway, a provider's rules), the secrets flow and the key lists every computer's SSH signs in
+with.

@@ -34,7 +34,7 @@ metacomputer vm create work --on server --host 203.0.113.5 --user ubuntu [--port
   1. signs in **with your own SSH** (your `~/.ssh/config`, agent and `known_hosts`, so the host key you already trust
      is the one checked), with a key only: it refuses to go on if your account would need a password to sign in,
      because setup turns password sign-in off;
-  2. runs `provisioning/remote/bootstrap.sh` with `sudo` (if `sudo` asks your password, run it in your own terminal:
+  2. runs `guests/ubuntu/remote/bootstrap.sh` with `sudo` (if `sudo` asks your password, run it in your own terminal:
      the prompt comes from your server, and the password isn't echoed). It loads the guest firewall first (SSH let in
      on every port `sshd -T` says sshd listens on, and the one you gave with `--port`), then makes the accounts `cua`
      (the desktop, no sudo) and `cuaadmin` (maintenance), each reached only with keys made on your Mac for this
@@ -117,7 +117,7 @@ Allow group <group> to inspect compartments in tenancy
 - the instance: Canonical's newest Ubuntu 24.04 image for the shape's architecture, a 50 GB boot volume, a public
   address, its security group, the IMDS v2 endpoints only (the legacy v1 ones disabled), the Oracle Cloud Agent's
   plugins off, and cloud-init user-data that pins the host key made on your Mac, makes **no default account**, and
-  runs `bootstrap.sh` (`lib/cloud/guest.py`), which loads the guest firewall before anything else.
+  runs `bootstrap.sh` (`guests/ubuntu/guest.py`), which loads the guest firewall before anything else.
 
 **What OCI can't block**: it applies no security rule to link-local addresses (169.254.0.0/16), where the instance
 metadata service (169.254.169.254), the VCN's DNS resolver and its clock answer, whatever the rules say. So the
@@ -198,7 +198,7 @@ PROVIDER` lists it even if this Mac lost its settings, and a launch whose record
   from using it, `bootstrap.sh` removes it from root and locks root's password (Vultr sets one anyway, shown in its
   console), and it's deleted with the computer;
 - **the server**: Ubuntu 24.04 for the size's architecture, IPv4 only (no IPv6 address), a public address, no
-  backups, monitoring or provider agent, and the same cloud-init user-data as on Oracle Cloud (`lib/cloud/guest.py`:
+  backups, monitoring or provider agent, and the same cloud-init user-data as on Oracle Cloud (`guests/ubuntu/guest.py`:
   the host key made on your Mac, no default account, `bootstrap.sh`). Hetzner marks it with labels
   (`metacomputer=NAME`, `metacomputer-op=OPERATION`); DigitalOcean and Vultr with its name or label,
   `mc-OPERATION-NAME`. A server that isn't marked this way is never touched.
@@ -311,8 +311,8 @@ nothing that's already right:
    user's shell), `mcp` (Cua Driver's MCP server, forced), `view` (one forward, to the live view), `fill` and `proxy`
    (the vault's accounts). The host key is pinned in its `known_hosts` as `mcomp-NAME`; a provider's computer gets a
    host key made here (its private half is deleted from the Mac when the setup ends), your server keeps its own.
-2. **The payload**, uploaded over SSH as `cuaadmin`: `provisioning/guest` (the same files as the Mac's VM),
-   `provisioning/remote`, Cua Driver's Linux build for the computer's architecture (`linux-arm64` or `linux-x86_64`,
+2. **The payload**, uploaded over SSH as `cuaadmin`: `guests/ubuntu/provision` (the same files as the Mac's VM),
+   `guests/ubuntu/remote`, Cua Driver's Linux build for the computer's architecture (`linux-arm64` or `linux-x86_64`,
    each pinned by SHA-256 in `config/defaults.env` and checked against the release's checksums; the pins were checked
    against the release's Sigstore bundle when they were made), the APT keys pinned by fingerprint, and the key lists.
 3. **`provision.sh` with `MCOMP_TARGET=remote`**: the desktop on Xorg's dummy driver (a display in memory: LightDM,

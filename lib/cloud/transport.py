@@ -5,8 +5,8 @@ vault's fills and API tokens).
 A computer on this Mac is reached on its own port on this Mac's loopback (scripts/lib.sh ssh_base, unchanged).
 Any other computer is reached by SSH to an endpoint, opened in the way its settings name (TRANSPORT):
 
-    ssh       straight to SSH_HOST:SSH_HOST_PORT: an Ubuntu VM with an address of its own (your own server, one
-              a provider made). No program runs on this Mac besides ssh.
+    ssh       straight to SSH_HOST:SSH_HOST_PORT: a VM with an address of its own (your own server, one a
+              provider made). No program runs on this Mac besides ssh.
 
 A provider whose computers have no address of their own (its own tunnel program, its manifest's transport) adds its
 opener with register(): it returns the program, as an argument list, that carries one SSH connection on its standard input and
@@ -15,8 +15,8 @@ tunnel never outlives its connection and keeps the computer awake and billing.
 
 Whatever opens the connection, the computer's host key is pinned under one name, mcomp-NAME (HostKeyAlias): never
 under an address that can change or a name DNS answers. The key comes from the computer's own setup (generated on
-this Mac and given to cloud-init, or read over your own authenticated connection to your server), never from a
-first connection.
+this Mac and given to its first boot, or read over your own authenticated connection to your server), never from
+a first connection.
 
     endpoint(settings, state=None)  -> {"host", "port", "alias", "proxy"} (proxy: None or an argument list)
     ssh_target(endpoint, user)      -> the ssh options and destination for that endpoint, after ssh's own options

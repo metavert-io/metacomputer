@@ -550,18 +550,18 @@ def guest():
                              "05-metacomputer-sprite.conf")).read()
     check("sshd listens on the Sprite's loopback, by number", "ListenAddress 127.0.0.1" in conf and "ListenAddress ::1" in conf
           and "localhost" not in conf.replace('"localhost"', "").split("ListenAddress")[1])
-    prov = open(os.path.join(LAB, "provisioning", "guest", "provision.sh")).read()
+    prov = open(os.path.join(LAB, "guests", "ubuntu", "provision", "provision.sh")).read()
     check("provision.sh (sprite): the browsers' own DNS over HTTPS locked off, the live view on 127.0.0.1",
           '"DNSOverHTTPS" = {"Enabled": false, "Locked": true}' in prov.replace(".policies.DNSOverHTTPS", '"DNSOverHTTPS"')
           and "DnsOverHttpsMode" in prov and "127.0.0.1\\n' > /etc/metacomputer/vnc-listen" in prov)
-    si = open(os.path.join(LAB, "provisioning", "guest", "rootfs", "opt", "metacomputer", "bin", "session-init")).read()
+    si = open(os.path.join(LAB, "guests", "ubuntu", "provision", "rootfs", "opt", "metacomputer", "bin", "session-init")).read()
     check("the live view on loopback only: x11vnc's IPv6 listener off too (it opened [::]:5900 despite -noipv6)",
           'LISTEN=127.0.0.1 V6="-rfbportv6 -1"' in si and '-listen "$LISTEN" -noipv6 $V6' in si)
     boot = open(os.path.join(LAB, "providers", "sprites", "guest", "bootstrap.sh")).read()
     check("bootstrap.sh: the session and sshd as Sprites services, sshd checked to be in the session, its host key last",
           "services sshd" in boot and "tini" in boot and "sshd isn't in the session's namespaces" in boot
           and boot.rstrip().splitlines()[-1].startswith('echo "HOSTKEY'))
-    fin = open(os.path.join(LAB, "provisioning", "guest", "finalize.sh")).read()
+    fin = open(os.path.join(LAB, "guests", "ubuntu", "provision", "finalize.sh")).read()
     check("finalize.sh leaves a Sprite's own account's sudo (Fly's channel) and needs no cloud-init",
           '[ -e /etc/metacomputer/remote ] && [ -z "$OWNER" ]' in fin and "[ ! -d /etc/cloud ]" in fin)
 
@@ -570,7 +570,6 @@ def cli(td):
     print("\nthe CLI, in a copy of the checkout, with the stand-in as Fly's command")
     import test_multi_vm as tmv
     b = tmv.Box(td, "sprites")
-    shutil.copytree(os.path.join(LAB, "provisioning"), os.path.join(b.co, "provisioning"))
     standin = make_standin(td)
     env = b.env(SPRITE_CLI=standin)
     try:

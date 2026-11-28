@@ -44,7 +44,7 @@ WORD...` the program takes first.
 ACTS, LIFECYCLE, SHARED, RESET, USER, PER_CALL, THROUGH, ONGOING, GUEST, NONE, SOURCED = (
     "acts", "lifecycle", "shared", "reset", "user", "per-call", "through", "ongoing", "guest", "none", "sourced")
 LABELS = (ACTS, LIFECYCLE, SHARED, RESET, USER, PER_CALL, THROUGH, ONGOING, GUEST, NONE, SOURCED)
-G, R, S = ("provisioning/guest/rootfs/opt/metacomputer/bin/", "provisioning/remote/rootfs/opt/metacomputer/bin/",
+G, R, S = ("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/", "guests/ubuntu/remote/rootfs/opt/metacomputer/bin/",
            "providers/sprites/guest/rootfs/opt/metacomputer/sprite/")
 
 
@@ -84,6 +84,7 @@ PROGRAMS = {
     "scripts/gen-providers.py": NONE,                      # files of this checkout, made from the manifests
     "scripts/gen-agents.py": NONE,                         # files of this checkout, made from the agents' manifests
     "scripts/gen-sinks.py": NONE,                          # files of this checkout, made from the sinks' manifests
+    "scripts/gen-guests.py": NONE,                         # files of this checkout, made from the guests' manifests
     "scripts/build-openai-plugin.py": NONE,
     "scripts/vendor-driver-skill.py": NONE,
     "scripts/verify-audit.py": NONE,
@@ -111,7 +112,7 @@ PROGRAMS = {
     "lib/each.py": THROUGH,                                 # metacomputer --vm NAME COMMAND, each holding its own
     "lib/events.py": NONE,
     "lib/guest_import.py": THROUGH,                         # the caller's command after `--` (a read of the guest)
-    "lib/guest_inspect.py": GUEST,                          # (--render only formats the guest's answer on the Mac)
+    "guests/ubuntu/guest_inspect.py": GUEST,                # (--render only formats the guest's answer on the Mac)
     "lib/guest_profiles.py": GUEST,
     "lib/guest_put.py": ACTS,
     # the handoff's own commands (open, done, cancel, wait, status, the guard, the dialog, the panel): the pause itself
@@ -179,10 +180,10 @@ PROGRAMS = {
     "lib/vms.py": NONE,
     "tools/qcow2raw": NONE,                                 # a disk image file on the Mac, while a build holds it
 }
-for _p in ("provisioning/guest/finalize.sh", "provisioning/guest/provision.sh", "provisioning/remote/bootstrap.sh",
+for _p in ("guests/ubuntu/provision/finalize.sh", "guests/ubuntu/provision/provision.sh", "guests/ubuntu/remote/bootstrap.sh",
            "providers/sprites/guest/bootstrap.sh", G + "desktop-record", G + "driver-mcp", G + "guest-status",
            G + "input-reset", G + "secret-fill", G + "session-init", G + "session-run", G + "storage-helper",
-           "provisioning/guest/rootfs/usr/local/sbin/metacomputer-admin", R + "guest-firewall", R + "idle-stop",
+           "guests/ubuntu/provision/rootfs/usr/local/sbin/metacomputer-admin", R + "guest-firewall", R + "idle-stop",
            R + "remote-uninstall", S + "hide-sprite-api", S + "in-session", S + "services", S + "svc-desktop",
            S + "svc-session", S + "svc-sshd", S + "svc-xvfb", S + "xvfb-inner", "providers/vercel/guest/bootstrap.sh",
            "providers/vercel/guest/rootfs/opt/metacomputer/vercel/boot",

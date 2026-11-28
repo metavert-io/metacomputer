@@ -1065,8 +1065,10 @@ def main():
         m = re.search(r"^do_health\(\) \{.*?<<'EOF'\n(.*?)\nEOF\n", src, re.S | re.M)
         out = {}
         if m:
+            from guestkit import manifests as gm, registry as guests     # the guest's parts, as bin/metacomputer passes them
             pr = subprocess.run([sys.executable, "-c", m.group(1), "running", "true", "true", json.dumps(hostile), "", "", "",
-                                 ""], capture_output=True, text=True, timeout=30)
+                                 "", *gm.manifest(guests.DEFAULT)["health"]["watch"]], capture_output=True, text=True,
+                                timeout=30)
             try:
                 out = json.loads(pr.stdout or "{}")
             except ValueError:

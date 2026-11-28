@@ -14,6 +14,7 @@ set -Eeuo pipefail
 MC_SCRIPT_SAID="${MCOMP_VM:-}${MCOMP_CONFIG:-}${MCOMP_EXPECT_VM:-}"   # the VM named, before lib.sh reads the settings
 . "$(dirname "$0")/lib.sh"
 trap 'die "failed at ${BASH_SOURCE[0]##*/} line $LINENO: $BASH_COMMAND"' ERR
+mc_gs_load        # the guest's own steps (guests/OS/build.sh): only functions, nothing runs
 vm_target_check   # which VM: never the defaults' VM on a guess (scripts/lib.sh)
 vm_notice
 # Run on its own as well as by bin/metacomputer: the session guard, and (below) the handoff check.
@@ -39,8 +40,9 @@ say "build $TS (log: ${BUILD_LOG#"$LAB_ROOT"/})"
 # ahead, nothing of the existing VM's may change (its host key and known_hosts entry
 # keep SSH to it working).
 command -v "$LUME" >/dev/null || die "lume not found ($LUME)"
+pkg_re="$(mc_guest package_name)"   # the guest's package names (its manifest's pattern)
 for p in $EXTRA_PACKAGES; do   # names go into the guest's provisioning script
-  [[ "$p" =~ ^[a-z0-9][a-z0-9.+-]*$ ]] || die "EXTRA_PACKAGES: '$p' is not an Ubuntu package name"
+  [[ "$p" =~ $pkg_re ]] || die "EXTRA_PACKAGES: '$p' is not $(mc_guest article) $(mc_guest label) package name"
 done
 case "${VIRTUAL_AUDIO:-off}" in on|off) ;; *) die "VIRTUAL_AUDIO must be on or off" ;; esac
 for b in $BROWSERS; do case "$b" in firefox|chrome|webkit) ;; *) die "BROWSERS: '$b' isn't firefox, chrome or webkit" ;; esac; done
@@ -110,118 +112,30 @@ done
 # the locks. Volumes and their files stay; the new VM attaches them at its first start.
 ( export_options; "$PY" "$LAB_ROOT/lib/storage.py" release --quiet ) || true
 say "creating $VM_NAME ($VM_CPU vCPU, $VM_MEMORY, $VM_DISPLAY)"
-"$LUME" create "$VM_NAME" --os linux --cpu "$VM_CPU" --memory "$VM_MEMORY" \
+"$LUME" create "$VM_NAME" --os "$(mc_guest lume_os)" --cpu "$VM_CPU" --memory "$VM_MEMORY" \
   --disk-size "$((VM_DISK_BYTES / 1024 / 1024 / 1024))GB" --display "$VM_DISPLAY" --network nat
 # The new VM's folder, from Lume's own settings (~/.lume unless you configured another storage location).
 # Its empty disk is replaced only when the folder is certainly this VM's: found without guessing, and with
 # the MAC address Lume reports for $VM_NAME.
 VMDIR="$(vm_dir "$VM_NAME")" || die "couldn't tell which folder holds $VM_NAME (above); nothing was replaced"
 vm_dir_is "$VMDIR" "$VM_NAME" || die "$VMDIR isn't the folder of the VM just created ($VM_NAME: no disk.img, or another MAC address); nothing was replaced"
-size="$(stat -f %z "$VMDIR/disk.img")"
-rm -f "$VMDIR/disk.img"
-"$QCOW2RAW_BIN" "$CACHE_DIR/ubuntu-$UBUNTU_RELEASE/$UBUNTU_IMAGE" "$VMDIR/disk.img" "$size"
-ok "disk: Ubuntu $UBUNTU_RELEASE cloud image, $((size / 1024 / 1024 / 1024)) GiB sparse"
+mc_gs_run lume_disk     # its disk, the guest's way (guests/OS/build.sh)
 MAC="$(vm_mac "$VM_NAME")"
 
-# --- 2. cloud-init seed (NoCloud, ISO9660 label cidata) ---------------------
-# Every recursive delete goes through scripts/safe-rmtree.sh (lib/safedelete.py): never a folder another VM uses.
-SEED="$RUN_DIR/seed"; "$LAB_ROOT/scripts/safe-rmtree.sh" "$SEED" "$RUN_DIR/seed.iso" || die "not deleting the old seed (above)"
-mkdir -p "$SEED/payload"
-cp -R "$LAB_ROOT/provisioning/guest/." "$SEED/payload/"
-guest_env() { MCOMP_G_CUA_DRIVER_VERSION="$CUA_DRIVER_VERSION" MCOMP_G_CUA_DRIVER_SHA256="$CUA_DRIVER_SHA256" \
-  MCOMP_G_UBUNTU_IMAGE="$UBUNTU_IMAGE" MCOMP_G_UBUNTU_RELEASE="$UBUNTU_RELEASE" MCOMP_G_BROWSERS="$BROWSERS" \
+# --- 2. what the first boot is given (the guest's: guests/OS/build.sh lume_seed) ---
+# The settings and pins the build puts in the guest, as lib/update.py reads them: every guest's, then its own (its
+# manifest's settings).
+guest_env() { mc_gs_settings_env
+  env MCOMP_G_CUA_DRIVER_VERSION="$CUA_DRIVER_VERSION" MCOMP_G_CUA_DRIVER_SHA256="$CUA_DRIVER_SHA256" \
+  ${MC_GS_ENV[@]+"${MC_GS_ENV[@]}"} MCOMP_G_BROWSERS="$BROWSERS" \
   MCOMP_G_EXTRA_PACKAGES="${EXTRA_PACKAGES:-}" MCOMP_G_BROWSER_EXTENSIONS="${BROWSER_EXTENSIONS:-}" \
   MCOMP_G_VIRTUAL_AUDIO="${VIRTUAL_AUDIO:-off}" MCOMP_G_GUEST_USER="$GUEST_USER" MCOMP_G_ADMIN_USER="${ADMIN_USER:-}" \
   MCOMP_G_SECRETS_PROXY_PORT="${SECRETS_PROXY_PORT:-18765}" MCOMP_G_NET_GATEWAY_IP="${NET_GATEWAY_IP:-}" "$@"; }
 # The guest files as this build copied them (recorded once it succeeds: metacomputer version, update).
 GUEST_DIGEST="$(guest_env "$PY" "$LAB_ROOT/lib/update.py" _guest-digest 2>/dev/null || true)"
-cp "$CACHE_DIR/cua-driver-$CUA_DRIVER_VERSION/$CUA_DRIVER_TARBALL" "$SEED/payload/"
-cp "$CACHE_DIR/mozilla/pinned-key.asc" "$SEED/payload/mozilla-repo-signing-key.gpg"   # only the pinned key (fetch-artifacts.sh)
-cp "$SSH_DIR/fill.pub" "$SEED/payload/fill.pub"   # the fill account's key (provision.sh installs it under /etc)
-cp "$SSH_DIR/proxy.pub" "$SEED/payload/proxy.pub" # the proxy account's key (likewise)
-# The desktop user's and the maintenance account's key lists, with the options cloud-init's bootstrap copies
-# (user-data, below) carry: provision.sh installs them root-owned in /etc/ssh/metacomputer-keys/, the only
-# place sshd reads keys from once it's provisioned (10-metacomputer.conf), and finalize.sh removes the copies
-# in the homes. So nothing in the VM can add a key, or cut the Mac off by deleting ~/.ssh.
-{ printf 'restrict,pty %s\n' "$(head -n 1 "$SSH_DIR/ops.pub")"
-  printf 'restrict,command="/opt/metacomputer/bin/driver-mcp" %s\n' "$(head -n 1 "$SSH_DIR/mcp.pub")"
-} > "$SEED/payload/keys-guest"
-printf 'restrict,pty %s\n' "$(head -n 1 "$SSH_DIR/admin.pub")" > "$SEED/payload/keys-admin"
-case " $BROWSERS " in *" chrome "*) cp "$CACHE_DIR/google/pinned-key.asc" "$SEED/payload/google-linux-signing-key.pub" ;; esac
-{
-  echo "GUEST_USER=$GUEST_USER"; echo "ADMIN_USER=$ADMIN_USER"
-  echo "CUA_DRIVER_VERSION=$CUA_DRIVER_VERSION"; echo "CUA_DRIVER_TARBALL=$CUA_DRIVER_TARBALL"
-  echo "CUA_DRIVER_SHA256=$CUA_DRIVER_SHA256"; echo "NET_GATEWAY_IP=$NET_GATEWAY_IP"
-  echo "UBUNTU_IMAGE=$UBUNTU_IMAGE"; echo "UBUNTU_RELEASE=$UBUNTU_RELEASE"
-  echo "LUME_VERSION=$LUME_VERSION"; echo "CUA_SRC_COMMIT=$CUA_SRC_COMMIT"; echo "BUILD_ID=$TS"
-  echo "MCOMP_BROWSERS=\"$BROWSERS\""
-  echo "MCOMP_EXTRA_PACKAGES=\"$(echo $EXTRA_PACKAGES)\""
-  echo "MCOMP_BROWSER_EXTENSIONS=\"$(echo ${BROWSER_EXTENSIONS:-})\""
-  echo "MCOMP_VIRTUAL_AUDIO=${VIRTUAL_AUDIO:-off}"
-  echo "SECRETS_PROXY_PORT=${SECRETS_PROXY_PORT:-18765}"
-} > "$SEED/payload/versions.env"
-(cd "$SEED/payload" && COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs --uid 0 --gid 0 -czf ../payload.tgz .)
-"$LAB_ROOT/scripts/safe-rmtree.sh" "$SEED/payload" || die "not deleting the seed's payload (above)"
-TZ_NAME="$(readlink /etc/localtime | sed 's|.*/zoneinfo/||')"
-"$PY" - "$SEED" "$SSH_DIR" "$TS" "$TZ_NAME" "$VM_HOSTNAME" "$GUEST_USER" "$ADMIN_USER" <<'EOF'
-import json, sys, pathlib
-seed, keys, ts, tz, host, guser, auser = sys.argv[1:]
-k = lambda n: pathlib.Path(keys, n).read_text().strip()
-def q(s): return json.dumps(s)  # JSON strings are valid YAML scalars
-priv = k("hostkey")
-ud = f"""#cloud-config
-hostname: {host}
-manage_etc_hosts: true
-timezone: {q(tz)}
-locale: en_US.UTF-8
-ssh_pwauth: false
-disable_root: true
-ssh_deletekeys: true
-ssh_genkeytypes: []
-ssh_keys:
-  ed25519_private: |
-""" + "".join(f"    {l}\n" for l in priv.splitlines()) + f"""  ed25519_public: {q(k('hostkey.pub'))}
-users:
-  - name: {guser}
-    gecos: metacomputer
-    shell: /bin/bash
-    lock_passwd: true
-    ssh_authorized_keys:
-      - {q('restrict,pty ' + k('ops.pub'))}
-      - {q('restrict,command="/opt/metacomputer/bin/driver-mcp" ' + k('mcp.pub'))}
-  - name: {auser}
-    gecos: metacomputer maintenance
-    shell: /bin/bash
-    lock_passwd: true
-    sudo: "ALL=(ALL) NOPASSWD:ALL"
-    ssh_authorized_keys:
-      - {q('restrict,pty ' + k('admin.pub'))}
-growpart:
-  mode: auto
-  devices: ["/"]
-runcmd:
-  - [sh, -c, "set -e; mkdir -p /run/cua-seed /opt/metacomputer-payload; mount -o ro /dev/disk/by-label/cidata /run/cua-seed; tar -xzf /run/cua-seed/payload.tgz -C /opt/metacomputer-payload --no-same-owner; umount /run/cua-seed"]
-  - [bash, /opt/metacomputer-payload/provision.sh, /opt/metacomputer-payload]
-power_state:
-  mode: reboot
-  delay: now
-  message: metacomputer provisioning finished, rebooting into the desktop
-  timeout: 300
-  condition: test -f /var/lib/metacomputer/provisioned
-"""
-p = pathlib.Path(seed)
-(p / "user-data").write_text(ud)
-(p / "meta-data").write_text(f"instance-id: metacomputer-{ts}\nlocal-hostname: {host}\n")
-(p / "network-config").write_text(
-    "version: 2\nethernets:\n  primary:\n    match:\n      name: \"en*\"\n    dhcp4: true\n    dhcp6: false\n")
-EOF
-chmod 600 "$SEED/user-data"
-hdiutil makehybrid -quiet -o "$RUN_DIR/seed.iso" "$SEED" -iso -joliet -iso-volume-name cidata -joliet-volume-name cidata
-"$LAB_ROOT/scripts/safe-rmtree.sh" "$SEED" || die "not deleting the seed (above)"
-chmod 600 "$RUN_DIR/seed.iso"
-ok "seed: $(du -h "$RUN_DIR/seed.iso" | cut -f1) (user-data, keys, payload)"
+mc_gs_run lume_seed
 
-# --- 3. first boot: cloud-init provisions ----------------------------------
+# --- 3. first boot: the guest's setup runs ----------------------------------
 say "first boot (provisioning runs inside the guest: about 2 minutes on a fast connection, 10 or more on a slow one)"
 vm_start "$VM_NAME" "$RUN_DIR/seed.iso"
 wait_ssh admin 600 || die "admin SSH never came up (see logs/lume-$VM_NAME.log)"
@@ -230,7 +144,7 @@ BOOT1="$(gssh admin 'cat /proc/sys/kernel/random/boot_id')"
 last=""
 start=$(date +%s)
 while :; do
-  st="$(gssh admin 'if test -f /var/lib/metacomputer/failed; then echo FAILED; elif test -f /var/lib/metacomputer/provisioned; then echo DONE; else grep "^=== " /var/log/metacomputer-provision.log 2>/dev/null | tail -1 || cloud-init status 2>/dev/null; fi' 2>/dev/null || echo "(ssh unavailable)")"
+  st="$(mc_gs_run lume_progress)"    # DONE, FAILED, its last step, or (ssh unavailable)
   [ "$st" != "$last" ] && { echo "  … $st"; last="$st"; }
   case "$st" in
     DONE) break ;;
@@ -244,7 +158,7 @@ ok "provisioned in $(( ($(date +%s) - start) / 60 )) min"
 gssh admin 'sudo cat /var/log/metacomputer-provision.log' > "$LOG_DIR/provision-$TS.log" 2>/dev/null || true
 
 # --- 4. reboot into the desktop --------------------------------------------
-say "waiting for the reboot into XFCE"
+say "waiting for the reboot into $(mc_guest desktop)"
 start=$(date +%s)
 while :; do
   b="$(gssh admin 'cat /proc/sys/kernel/random/boot_id' 2>/dev/null || true)"
@@ -260,15 +174,15 @@ ok "desktop session ready"
 
 # --- 6. verify, finalize ----------------------------------------------------
 gssh ops /opt/metacomputer/bin/guest-status > "$LOG_DIR/guest-status-$TS.json"
-"$PY" - "$LOG_DIR/guest-status-$TS.json" <<'EOF' || die "guest not ready (see the guest-status log)"
+"$PY" - "$LOG_DIR/guest-status-$TS.json" $(mc_guest build_checks) <<'EOF' || die "guest not ready (see the guest-status log)"
 import json, sys
 s = json.load(open(sys.argv[1]))
-for k in ("xorg_running", "xfce_session_running", "session_env_published", "atspi_bus", "toolkit_accessibility"):
+for k in sys.argv[2:]:      # the guest's checks (its manifest's health.build)
     print(f"  {'✓' if s.get(k) else '✗'} {k}")
 print(f"  resolution {s.get('resolution')}, driver {s.get('driver_version')}, doctor rc {s.get('driver_doctor_rc')}")
 sys.exit(0 if s.get("ready") else 1)
 EOF
-gssh admin "sudo bash -s cuaadmin '$GUEST_USER'" < "$LAB_ROOT/provisioning/guest/finalize.sh"
+gssh admin "sudo bash -s cuaadmin '$GUEST_USER'" < "$LAB_ROOT/$(mc_guest finalize)"
 gssh admin 'sync; test -f /var/lib/metacomputer/finalized && sudo -n -l | grep -q metacomputer-admin' \
   || die "finalize did not take effect"
 ok "finalized"

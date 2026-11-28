@@ -1333,14 +1333,14 @@ def guest(td):
           bs.index("chown 0:0 /") < bs.index("sshd -t") and bs.index("install -d -m 0755 /run/sshd") < bs.index("sshd -t"))
     check("bootstrap.sh: Ubuntu 24.04 on amd64 in a Cloudflare container only; the host key reported last",
           '"${VERSION_ID:-}" = 24.04' in bs and "[ -d /run/cloudchamber ]" in bs and bs.rstrip().endswith('ssh_host_ed25519_key.pub)"'))
-    prov = open(os.path.join(LAB, "provisioning", "guest", "provision.sh")).read()
+    prov = open(os.path.join(LAB, "guests", "ubuntu", "provision", "provision.sh")).read()
     check("provision.sh: a cloudflare target, set up as the other providers' without systemd (nosysd), its own SSH "
           "settings, certutil for Chrome's store, Firefox told to trust the interception CA's copy",
           "nosysd() { [ \"$TARGET\" = sprite ] || [ \"$TARGET\" = vercel ] || [ \"$TARGET\" = cloudflare ]; }" in prov
           and "cloudflare_ssh" in prov and "libnss3-tools" in prov
           and "metacomputer-cloudflare-intercept.crt" in prov)
-    fin = open(os.path.join(LAB, "provisioning", "guest", "finalize.sh")).read()
-    adm = open(os.path.join(LAB, "provisioning", "guest", "rootfs", "usr", "local", "sbin", "metacomputer-admin")).read()
+    fin = open(os.path.join(LAB, "guests", "ubuntu", "provision", "finalize.sh")).read()
+    adm = open(os.path.join(LAB, "guests", "ubuntu", "provision", "rootfs", "usr", "local", "sbin", "metacomputer-admin")).read()
     check("finalize.sh and metacomputer-admin know a Cloudflare container", "/etc/metacomputer/cloudflare" in fin
           and "if [ -e /etc/metacomputer/cloudflare ]; then" in adm)
 

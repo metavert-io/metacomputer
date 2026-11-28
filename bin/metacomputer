@@ -799,8 +799,8 @@ do_start_remote() {
   wait_ssh ops 300 || die "SSH to $VM_NAME didn't answer (metacomputer status)"
   ok "SSH ($(mc_hostkey_name), pinned host key)"
   sync_guest_options
-  wait_session 300 || die "XFCE session not ready (metacomputer ssh admin; sudo metacomputer-admin logs)"
-  ok "XFCE session ready"
+  wait_session 300 || die "$(mc_guest desktop) session not ready (metacomputer ssh admin; sudo metacomputer-admin logs)"
+  ok "$(mc_guest desktop) session ready"
   mcp_probe >/dev/null && ok "Cua Driver MCP answers" || warn "Cua Driver MCP did not answer (metacomputer status)"
   emit_event lifecycle started info "The computer $VM_NAME started" ""
   say "ready. Live view: metacomputer view"
@@ -973,8 +973,8 @@ do_start() { # [--no-volumes]
   ok "SSH (127.0.0.1:$SSH_PORT, pinned host key)"
   sync_guest_options
   storage_attach
-  wait_session 240 || die "XFCE session not ready (metacomputer ssh admin; sudo metacomputer-admin logs)"
-  ok "XFCE session ready"
+  wait_session 240 || die "$(mc_guest desktop) session not ready (metacomputer ssh admin; sudo metacomputer-admin logs)"
+  ok "$(mc_guest desktop) session ready"
   mcp_probe >/dev/null && ok "Cua Driver MCP answers" || warn "Cua Driver MCP did not answer (metacomputer status)"
   emit_event lifecycle started info "The virtual computer $VM_NAME started" ""
   events_watcher_start
@@ -1080,9 +1080,10 @@ do_health() { # internal (the event watcher): VM, gateway, SSH, guest-status, de
     [ -n "$rec_name" ] && rec_status="$(vm_answer 4096 15 /opt/metacomputer/bin/desktop-record status 2>/dev/null)"
   fi
   local pid_alive=""; [ -n "$rec_pid" ] && { kill -0 "$rec_pid" 2>/dev/null && pid_alive=1 || pid_alive=0; }
-  "$PY" - "$vm_state" "$gw" "$ssh_ok" "$gs" "$rec_name" "$rec_mode" "$rec_status" "$pid_alive" <<'EOF'
+  "$PY" - "$vm_state" "$gw" "$ssh_ok" "$gs" "$rec_name" "$rec_mode" "$rec_status" "$pid_alive" $(mc_guest health_watch) <<'EOF'
 import json, sys
-vm, gw, ssh, gs, name, mode, rstat, pid_alive = sys.argv[1:]
+vm, gw, ssh, gs, name, mode, rstat, pid_alive = sys.argv[1:9]
+parts = tuple(sys.argv[9:])     # the desktop's parts the guest's manifest names (health.watch)
 try:
     gs = json.loads(gs or "{}")
 except ValueError:
@@ -1101,7 +1102,7 @@ guest = {}
 if isinstance(gs, dict) and gs:
     rc = gs.get("driver_doctor_rc")
     disk = gs.get("disk_free_gb")
-    guest = {k: gs.get(k) is True for k in ("ready", "xorg_running", "xfce_session_running", "atspi_bus")}
+    guest = {k: gs.get(k) is True for k in ("ready",) + parts}
     guest["driver_doctor"] = None if rc is None else ("ok" if is_int(rc) and rc == 0 else "failed" if is_int(rc) else "unknown")
     guest["disk"] = ("unknown" if not number(disk) or disk < 0 else "low" if disk < 3 else "ok")
 print(json.dumps({"vm": vm, "gateway": gw == "true", "ssh": ssh == "true", "guest": guest, "recording": rec}))
@@ -1122,8 +1123,9 @@ do_runinfo() { # for lib/update.py: this VM's processes and the programs they ru
   watcher="$(events_watcher_pid)"
   local exists=1; vm_exists "$VM_NAME" || exists=0
   # What this VM's guest would be built from (lib/update.py guest_digest), to tell whether a rebuild would add something.
-  MCOMP_G_CUA_DRIVER_VERSION="$CUA_DRIVER_VERSION" MCOMP_G_CUA_DRIVER_SHA256="$CUA_DRIVER_SHA256" \
-  MCOMP_G_UBUNTU_IMAGE="$UBUNTU_IMAGE" MCOMP_G_UBUNTU_RELEASE="$UBUNTU_RELEASE" MCOMP_G_BROWSERS="$BROWSERS" \
+  mc_gs_settings_env     # the guest's own settings (its manifest's), as MCOMP_G_NAME=VALUE in MC_GS_ENV
+  env MCOMP_G_CUA_DRIVER_VERSION="$CUA_DRIVER_VERSION" MCOMP_G_CUA_DRIVER_SHA256="$CUA_DRIVER_SHA256" \
+  ${MC_GS_ENV[@]+"${MC_GS_ENV[@]}"} MCOMP_G_BROWSERS="$BROWSERS" \
   MCOMP_G_EXTRA_PACKAGES="${EXTRA_PACKAGES:-}" MCOMP_G_BROWSER_EXTENSIONS="${BROWSER_EXTENSIONS:-}" \
   MCOMP_G_VIRTUAL_AUDIO="${VIRTUAL_AUDIO:-off}" MCOMP_G_GUEST_USER="$GUEST_USER" \
   MCOMP_G_SECRETS_PROXY_PORT="${SECRETS_PROXY_PORT:-18765}" MCOMP_G_EXISTS="$exists" \
@@ -1422,13 +1424,15 @@ if layout == "old":
     print("guest         \033[33mbuilt by an earlier version (older layout)\033[0m: rebuild it with "
           "'metacomputer build --replace' (or start a new VM under another VM_NAME)")
 if gs:
-    print(f"desktop       {m(gs.get('xorg_running'))} Xorg  {m(gs.get('xfce_session_running'))} XFCE  "
-          f"{m(gs.get('session_env_published'))} session env  resolution {gs.get('resolution')}")
-    print(f"accessibility {m(gs.get('atspi_bus'))} AT-SPI bus  {m(gs.get('toolkit_accessibility'))} toolkit-accessibility")
+    from guestkit import manifests as gm, registry as guests    # the guest's status rows (its manifest's health)
+    rows = gm.manifest(guests.DEFAULT)["health"]
+    def row(name): return "  ".join(f"{m(gs.get(k))} {label}" for k, label in rows[name])
+    print(f"desktop       {row('desktop')}  resolution {gs.get('resolution')}")
+    print(f"accessibility {row('accessibility')}")
     print(f"active window {gs.get('active_window_title')!r}   windows: {len(gs.get('windows', []))}")
     print(f"driver        {gs.get('driver_version')}   doctor rc={gs.get('driver_doctor_rc')}   uinput {m(gs.get('uinput_writable'))}"
           + (os.environ.get("MC_PV_STATUS_UINPUT", "") if remote else ""))
-    print(f"live view     {m(gs.get('x11vnc_running'))} x11vnc (metacomputer view)")
+    print(f"live view     {row('live_view')} (metacomputer view)")
     sf = gs.get("secrets_fill") or {}
     if sf.get("present"):
         print(f"secrets       {m(sf.get('script_root_owned') and sf.get('keys_root_owned') and sf.get('home_root_owned'))} "
@@ -1985,11 +1989,11 @@ do_inspect() { # [system|windows|processes|ports|files ...] [--minutes N] [--top
   done
   need_running
   local out
-  out="$(gssh ops "python3 -I - ${args[*]+${args[*]}}" < "$LAB_ROOT/lib/guest_inspect.py")" \
+  out="$(gssh ops "python3 -I - ${args[*]+${args[*]}}" < "$LAB_ROOT/$(mc_guest inspect)")" \
     || die "inspect failed (is the guest up? metacomputer status)"
   # Either way the VM's words reach this terminal written by the Mac: ASCII-only JSON, or the escaped summary.
-  if [ "$json" = 1 ]; then printf '%s' "$out" | "$PY" "$LAB_ROOT/lib/guest_inspect.py" --json-out
-  else printf '%s' "$out" | "$PY" "$LAB_ROOT/lib/guest_inspect.py" --render; fi
+  if [ "$json" = 1 ]; then printf '%s' "$out" | "$PY" "$LAB_ROOT/$(mc_guest inspect)" --json-out
+  else printf '%s' "$out" | "$PY" "$LAB_ROOT/$(mc_guest inspect)" --render; fi
 }
 
 browser_get() { # KEY DEFAULT: the value after config/defaults.env + config/local.env
@@ -2002,7 +2006,7 @@ browser_set() { # KEY VALUE: written to this machine's config (config/local.env)
   mv "$tmp" "$LOCAL_CONFIG"
 }
 do_browser() { # [default firefox|chrome | mode human|page|hybrid | pacing human|fast | profiles [--new NAME | --delete NAME [--firefox] [--yes]] | --json]
-  local kept_root="/home/$GUEST_USER/.local/state/metacomputer/firefox-profiles"   # lib/guest_inspect.py has the same
+  local kept_root="/home/$GUEST_USER/.local/state/metacomputer/firefox-profiles"   # the guest's inspect has the same
   case "${1:-}" in
     ""|--json)
       local b m p; b="$(browser_get BROWSER firefox)"; m="$(browser_get MODE human)"; p="$(browser_get BROWSER_PACING human)"
@@ -2070,7 +2074,7 @@ do_browser() { # [default firefox|chrome | mode human|page|hybrid | pacing human
             *) die "the $label $name wasn't deleted (exit $rc)" ;;
           esac ;;
         "")
-          gssh ops "python3 -I - browser" < "$LAB_ROOT/lib/guest_inspect.py" | "$PY" "$LAB_ROOT/lib/guest_inspect.py" --render-profiles ;;
+          gssh ops "python3 -I - browser" < "$LAB_ROOT/$(mc_guest inspect)" | "$PY" "$LAB_ROOT/$(mc_guest inspect)" --render-profiles ;;
         *) die "usage: metacomputer browser profiles [--new NAME | --delete NAME [--firefox] [--yes]]" ;;
       esac ;;
     *) die "usage: metacomputer browser [default firefox|chrome | mode human|page|hybrid | pacing human|fast | profiles [--new NAME | --delete NAME [--firefox]]]" ;;

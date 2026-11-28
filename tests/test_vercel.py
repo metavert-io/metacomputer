@@ -1172,7 +1172,7 @@ def guest():
     check("bootstrap: refuses a machine that isn't a Vercel sandbox, runs the boot script, prints the host key last",
           "[ -S /run/vercel/share/init.sock ] || fail" in bs and "/opt/metacomputer/vercel/boot ||" in bs
           and bs.rstrip().splitlines()[-1].startswith('echo "HOSTKEY'))
-    prov = open(os.path.join(LAB, "provisioning", "guest", "provision.sh")).read()
+    prov = open(os.path.join(LAB, "guests", "ubuntu", "provision", "provision.sh")).read()
     check("provision.sh: a vercel target, set up as a Sprite where they agree (nosysd), its own SSH listen settings",
           re.search(r"^  remote\|sprite\|vercel[|)]", prov, re.M)
           and re.search(r'^nosysd\(\) \{ \[ "\$TARGET" = sprite \] \|\| \[ "\$TARGET" = vercel \][^\n]*; \}$', prov, re.M)

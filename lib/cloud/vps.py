@@ -1,6 +1,6 @@
 """Servers a provider makes and bills by the hour, through its REST API: each such provider's driver
 (providers/<name>/adapter.py) is a thin one on this base. What they share is here; each driver adds its API's calls,
-its sizes, its prices and what its firewall enforces. Everything else is the generic Ubuntu VM's (lib/cloud/ubuntu_vm.py).
+its sizes, its prices and what its firewall enforces. Everything else is the generic VM's (lib/cloud/ubuntu_vm.py).
 
 Credentials come only from the environment (one API token per provider, named by its driver), so a secrets manager
 can hand them over for one command; nothing writes them to disk and no value is printed. Each computer gets, at its
@@ -10,8 +10,8 @@ provider, marked with its name and the build's operation (so a launch whose reco
   - an SSH key: the public half of the computer's admin key, because a provider makes a server without a root
     password only when it's given a key. It's for the first boot only: the user-data's disable_root keeps root from
     using it, bootstrap.sh removes it and locks root's password, and it's deleted with the computer;
-  - the server: Ubuntu 24.04, IPv4 only, a public address, no backups, monitoring or provider agent, and the
-    user-data of lib/cloud/guest.py.
+  - the server: its provider's image of the guest operating system (each driver names it), IPv4 only, a public
+    address, no backups, monitoring or provider agent, and the user-data of lib/cloud/guest.py.
 A stopped server bills in full at all three (billing "full"): only deleting it stops the charges, and an idle stop
 (the guest powering itself off) saves nothing.
 

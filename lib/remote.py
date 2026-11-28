@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""A computer that isn't a Lume VM on this Mac: an Ubuntu 24.04 VM reached over SSH (your own server, or one a
-provider made). bin/metacomputer and scripts/remote-build.sh call this for what needs the provider or the
-computer's record; everything that talks to the computer itself goes through scripts/lib.sh's ssh_base, whose
-remote half asks `target` here (lib/cloud/transport.py) once per command.
+"""A computer that isn't a Lume VM on this Mac: a VM reached over SSH, set up with its guest operating system
+(guests/<os>/; your own server, or one a provider made). bin/metacomputer and scripts/remote-build.sh call this for
+what needs the provider or the computer's record; everything that talks to the computer itself goes through
+scripts/lib.sh's ssh_base, whose remote half asks `target` here (lib/cloud/transport.py) once per command.
 
     remote.py target --vm NAME --run-dir DIR --role ROLE --user USER --transport T --host H --port P [--setting K=V]...
         the ssh options and destination for that computer, NUL-separated (scripts/lib.sh ssh_base); --setting: the
@@ -17,7 +17,7 @@ remote half asks `target` here (lib/cloud/transport.py) once per command.
     remote.py identity --vm NAME --write|--remove   the computer's identity (its instance, or this setup of your own
                                                server, and its host key), beside its keys: the vault's binding must
                                                match it
-    remote.py user-data --vm NAME              print the cloud-init user-data a new instance gets
+    remote.py user-data --vm NAME              print the first-boot data (user-data) a new instance gets
     remote.py wake | sleep | delete --vm NAME  through the provider (your own server: refused, with why); delete
                                                refuses a launch that got no answer and shows nowhere, unless
                                                --checked-provider (it stays listed by cloud status)
@@ -64,6 +64,7 @@ from cloud import guest as cloud_guest  # noqa: E402
 from cloud import manifests  # noqa: E402
 from cloud import transport  # noqa: E402
 from cloud.adapter import AdapterError  # noqa: E402
+from guestkit import manifests as guest_manifests, registry as guests  # noqa: E402
 
 STATE_FILE = "remote.json"
 ROLES = ("admin", "ops", "mcp", "view")
@@ -344,18 +345,19 @@ def key_text(ssh_dir, name):
 def user_data(s):
     ssh_dir = s["SSH_DIR"]
     keys = {k: key_text(ssh_dir, f"{k}.pub") for k in ("ops", "mcp", "view", "admin")}
-    with open(os.path.join(LAB, "provisioning", "remote", "bootstrap.sh")) as f:
+    g = guests.of_computer(s)
+    with open(guest_manifests.part(g, "bootstrap")) as f:
         bootstrap = f.read()
     tz = None
     try:
         tz = os.readlink("/etc/localtime").split("zoneinfo/", 1)[1]
     except (OSError, IndexError):
         pass
-    with open(os.path.join(LAB, "provisioning", "remote", "rootfs", "opt", "metacomputer", "bin", "guest-firewall")) as f:
+    with open(guest_manifests.part(g, "firewall")) as f:
         firewall = f.read()
     return cloud_guest.user_data(s["VM_NAME"], key_text(ssh_dir, "hostkey"), key_text(ssh_dir, "hostkey.pub"), keys,
                                  bootstrap, firewall, egress=(s.get("EGRESS") or "internet").strip().lower(),
-                                 hostname=s.get("VM_HOSTNAME") or "metacomputer", timezone=tz)
+                                 hostname=s.get("VM_HOSTNAME") or "metacomputer", timezone=tz, guest=g)
 
 
 OP_RE = __import__("re").compile(r"[0-9a-f]{32}")
@@ -965,8 +967,8 @@ def cmd_rates(s, args):
 def cmd_resolvers(s, args):
     """The DNS resolver let through a computer's firewall at a provider whose resolver is on its private network
     (RESOLVER_EXCEPTION): exactly that, port 53. --first-boot --set ADDRESS...: what the computer named at its first
-    boot (the build reads it before anything but cloud-init and bootstrap.sh has run in it), each checked to be the
-    provider's own resolver for its network, and pinned: taken once, never again. --pinned: the pinned ones (a build
+    boot (the build reads it before anything but its first-boot program and bootstrap has run in it), each checked to
+    be the provider's own resolver for its network, and pinned: taken once, never again. --pinned: the pinned ones (a build
     that sets the computer up again, and `net egress`, never read the computer); with none pinned, the provider's
     documented resolver. Prints them (or "none")."""
     rd = run_dir(s)

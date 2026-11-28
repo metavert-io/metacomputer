@@ -32,7 +32,7 @@ OUTSIDE = {"vault/ (mcomp-vault)": "compiled Swift, run from an installed copy; 
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
 LAB = os.path.dirname(TESTS)
-G, R, S = ("provisioning/guest/rootfs/opt/metacomputer/bin/", "provisioning/remote/rootfs/opt/metacomputer/bin/",
+G, R, S = ("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/", "guests/ubuntu/remote/rootfs/opt/metacomputer/bin/",
            "providers/sprites/guest/rootfs/opt/metacomputer/sprite/")
 BOX = "{BOX}"
 CO = "{CO}"
@@ -72,6 +72,7 @@ PROGRAMS = {
     "scripts/gen-providers.py": P("py", [[], ["--check"]], synth=True, by="person"),
     "scripts/gen-agents.py": P("py", [[], ["--check"]], synth=True, by="person"),
     "scripts/gen-sinks.py": P("py", [[], ["--check"]], synth=True, by="person"),
+    "scripts/gen-guests.py": P("py", [[], ["--check"]], synth=True, by="person"),
     "scripts/build-openai-plugin.py": P("py", [["--check"], ["--version", "1.2.3", "--out", "x.zip"]], synth=True),
     "scripts/vendor-driver-skill.py": P("py", [["src"]], synth=True, by="person"),
     "scripts/verify-audit.py": P("py", [["f.jsonl"], ["--key", "k", "--expect-start", "1", "f.jsonl"]], synth=True),
@@ -97,7 +98,7 @@ PROGRAMS = {
     "lib/each.py": P("py", [["main,other", "--", "status"], ["--timeout", "5", "main", "--", "reset", "--yes"]], synth=True),
     "lib/events.py": P("py", [["status"], ["needs-watcher"], ["watch"]], synth=True),
     "lib/guest_import.py": P("py", [["dest"], ["dest", "--quiet", "--timeout", "5", "--", "ssh", "-T", "h"]], synth=True),
-    "lib/guest_inspect.py": P("py", [["system"], ["browser"], ["--render"], ["--json-out"], ["all", "--minutes", "5", "--top", "3"]]),
+    "guests/ubuntu/guest_inspect.py": P("py", [["system"], ["browser"], ["--render"], ["--json-out"], ["all", "--minutes", "5", "--top", "3"]]),
     "lib/guest_profiles.py": P("py", [["new", "firefox", "p"], ["check", "chrome", "p"], ["delete", "firefox", "p"]]),
     # (bin/metacomputer's put passes the ops SSH command, which names the computer's SSH folder: its known-hosts file)
     "lib/guest_put.py": P("py", [["--transport", "4", "ssh", "-o", "UserKnownHostsFile={BOX}/home/.ssh/metacomputer/known_hosts",
@@ -182,9 +183,9 @@ PROGRAMS = {
                            ["list", "--settings", "s", "--runner-failed", "--selected", "", "--default", "demo",
                             "--default-problem", "", "--overridden-by", "--vm demo", "--json"]], synth=True),
     "tools/qcow2raw": P("go", [["in.qcow2", "out.raw"], ["in.qcow2", "out.raw", "1000"]]),
-    "provisioning/guest/finalize.sh": P("guard", [["cuaadmin", "cua"], ["cuaadmin"]]),
-    "provisioning/guest/provision.sh": P("guard", [["/opt/metacomputer-payload"]]),
-    "provisioning/remote/bootstrap.sh": P("guard", [["/run/metacomputer-bootstrap", "", "22"], ["/tmp/d", "owner", "2222"]]),
+    "guests/ubuntu/provision/finalize.sh": P("guard", [["cuaadmin", "cua"], ["cuaadmin"]]),
+    "guests/ubuntu/provision/provision.sh": P("guard", [["/opt/metacomputer-payload"]]),
+    "guests/ubuntu/remote/bootstrap.sh": P("guard", [["/run/metacomputer-bootstrap", "", "22"], ["/tmp/d", "owner", "2222"]]),
     "providers/sprites/guest/bootstrap.sh": P("guard", [["/tmp/d"]]),
     "providers/vercel/guest/bootstrap.sh": P("guard", [["/tmp/d"]]),
     "providers/vercel/guest/rootfs/opt/metacomputer/vercel/boot": P("guard", [[], ["restart-desktop"]]),
@@ -207,7 +208,7 @@ PROGRAMS = {
     G + "session-init": P("guard", [[]]),
     G + "session-run": P("guard", [["import", "-window", "root", "png:-"], ["sh", "-c", "x"]]),
     G + "storage-helper": P("py", [["status"], ["version"], ["attach"]]),
-    "provisioning/guest/rootfs/usr/local/sbin/metacomputer-admin": P("guard", [
+    "guests/ubuntu/provision/rootfs/usr/local/sbin/metacomputer-admin": P("guard", [
         ["poweroff"], ["restart-desktop"], ["status"], ["logs", "400"], ["provision-log"], ["updates"], ["firewall"],
         ["egress", "status"], ["egress", "off"], ["idle"], ["idle", "15"], ["ssh-auth", "cert"], ["driver-policy", "bounded"],
         ["storage", "attach"], ["reboot"]]),
@@ -269,7 +270,7 @@ def guard_of(rel):
 def caller_lines(rel):
     """The lines of the repository that run REL (by its file name), outside REL itself and comments."""
     base = os.path.basename(rel)
-    out = subprocess.run(["git", "-C", LAB, "grep", "-n", "-F", base, "--", "bin", "scripts", "lib", "provisioning",
+    out = subprocess.run(["git", "-C", LAB, "grep", "-n", "-F", base, "--", "bin", "scripts", "lib", "guests",
                           "providers", "coding-agents", "vault", "install.sh", "get.sh", "plugin/bin", "agent-plugin/bin", "tests/run_tests.py", "bench",
                           "gemini-extension.json"], capture_output=True, text=True).stdout.splitlines()
     return [ln for ln in out if not ln.startswith(rel + ":") and not re.match(r"^[^:]+:\d+:\s*#", ln)]

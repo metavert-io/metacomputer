@@ -1,0 +1,413 @@
+#!/usr/bin/env python3
+"""The guest operating systems' packages (guests/README.md). No VM.
+
+- Each registered folder has what a guest's folder holds and a sound manifest (lib/guestkit/manifests.py check), the
+  parts its manifest names are there, and a hostile manifest is refused, naming the field.
+- What's made from the manifests is current (scripts/gen-guests.py --check: docs/guests.md, lib/guestkit/guests.sh,
+  bin/metacomputer's usage lines, CODEOWNERS).
+- A guest's bash (build.sh), sourced, runs nothing: it only makes functions of its own (gs_NAME_...).
+- The shared code takes the guest's words and parts from it: the build checks, the status rows, the hub's
+  instructions, the event watcher's health, the first-boot data a provider's VM gets, what a VM's guest is built from.
+- No shared code names a guest operating system (guest_words, against what's allowed: LINT_FILES, LINT_WORDS and
+  LINT_ALLOW, each for its reason).
+
+  python3 tests/test_guests.py
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(LAB, "lib"))
+from guestkit import manifests, registry  # noqa: E402
+FAILS = []
+
+
+def check(name, cond, detail=""):
+    print(("PASS " if cond else "FAIL ") + name + (f"  ({str(detail)[:400]})" if detail and not cond else ""), flush=True)
+    if not cond:
+        FAILS.append(name)
+
+
+# --- the folders and their manifests -----------------------------------------------------------------------------
+def problems_with(changes, name=None):
+    """check()'s problems for the default guest's manifest with CHANGES ({key: value}, None deletes) for a moment."""
+    name = name or registry.DEFAULT
+    real = registry.data(name)
+    try:
+        raw = dict(real)
+        for k, v in changes.items():
+            if v is None:
+                raw.pop(k, None)
+            else:
+                raw[k] = v
+        registry._JSON[name] = raw
+        return manifests.check(name)
+    finally:
+        registry._JSON[name] = real
+
+
+def packages():
+    print("guest packages (guests/<name>/)")
+    check("the registry is an explicit list, in lib/guestkit/registry.py, of names that are folders here, and DEFAULT is "
+          "one of them", isinstance(registry.GUESTS, tuple) and registry.GUESTS
+          and len(set(registry.GUESTS)) == len(registry.GUESTS) and registry.DEFAULT in registry.GUESTS
+          and all(os.path.isdir(os.path.join(LAB, "guests", n)) for n in registry.GUESTS), registry.GUESTS)
+    folders = sorted(d for d in os.listdir(os.path.join(LAB, "guests"))
+                     if os.path.isdir(os.path.join(LAB, "guests", d)) and d != "__pycache__")
+    check("...and every folder in guests/ is registered (a folder isn't used by being there)",
+          folders == sorted(registry.GUESTS), folders)
+    check("every computer runs the default guest (no setting names one yet: registry.of_computer)",
+          registry.of_computer({"VM_NAME": "x", "PLACE": "server"}) == registry.DEFAULT == registry.of_computer())
+    need = ("manifest.json", "README.md")
+    missing = [f"{n}/{f}" for n in registry.GUESTS for f in need if not os.path.isfile(os.path.join(LAB, "guests", n, f))]
+    check("each guest's folder has its manifest and its page", not missing, missing)
+    bad = {n: manifests.check(n) for n in registry.GUESTS if manifests.check(n)}
+    check("each guest's manifest is sound (lib/guestkit/manifests.py check)", not bad, bad)
+    gone = {n: manifests.missing_parts(n) for n in registry.GUESTS if manifests.missing_parts(n)}
+    check("...the parts it names are in its folder (its payload, setup, finalize, bootstrap, firewall, inspect), and "
+          "the programs it says it provides are in its payload", not gone, gone)
+    check("...two guests never claim one label or codename", not manifests.conflicts(), manifests.conflicts())
+    hostile = {
+        "an unknown key": {"nope": 1},
+        "a missing label": {"label": None},
+        "a label with a line break": {"label": "Ubuntu\n$(touch x)"},
+        "a package pattern with a command": {"package_name": "^$(touch x)$"},
+        "a package pattern that isn't one": {"package_name": "^[a-z$"},
+        "a package pattern with a quote": {"package_name": "^a'b$"},
+        "a part outside its folder": {"parts": dict(manifests.manifest(registry.DEFAULT)["parts"], inspect="../../x.py")},
+        "a part with a space": {"parts": dict(manifests.manifest(registry.DEFAULT)["parts"], inspect="a b.py")},
+        "a status key that isn't one": {"health": dict(manifests.manifest(registry.DEFAULT)["health"], build=["x y"])},
+        "a not-ready text with a brace": {"health": dict(manifests.manifest(registry.DEFAULT)["health"],
+                                                         not_ready="{vm}")},
+        "an owner that isn't a GitHub name": {"owners": ["jon"]},
+        "a family it doesn't know": {"family": "plan9"},
+        "an architecture it doesn't know": {"arch": ["riscv"]},
+        "an article that isn't one": {"article": "the"},
+        "a provided part without its kind": {"provides": dict(manifests.manifest(registry.DEFAULT)["provides"],
+                                                              recorder={"about": "x"})},
+        "a setting that isn't a name": {"settings": ["UBUNTU IMAGE"]},
+        "a word with a space": {"words": ["x y"]},
+        "a command with a quote": {"arch_command": "dpkg '--print-architecture'"},
+    }
+    got = {k: problems_with(v) for k, v in hostile.items()}
+    check("...and a hostile or broken manifest is refused, each problem naming its field",
+          all(got.values()), {k: v for k, v in got.items() if not v})
+    r = subprocess.run([sys.executable, os.path.join(LAB, "scripts", "gen-guests.py"), "--check"],
+                       capture_output=True, text=True, timeout=60)
+    check("what's made from the manifests is current: docs/guests.md, lib/guestkit/guests.sh, bin/metacomputer's usage "
+          "lines and CODEOWNERS (scripts/gen-guests.py --check)", r.returncode == 0, r.stdout + r.stderr)
+    owners = open(os.path.join(LAB, ".github", "CODEOWNERS")).read().splitlines()
+    check("CODEOWNERS has each guest's folder, with its owners", all(
+        f"/guests/{n}/ {' '.join(manifests.manifest(n)['owners'])}" in owners for n in registry.GUESTS))
+    sys.path.insert(0, os.path.join(LAB, "scripts"))
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("gen_guests_for_test", os.path.join(LAB, "scripts", "gen-guests.py"))
+    gen = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gen)
+    real = registry.data(registry.DEFAULT)
+    try:
+        registry._JSON[registry.DEFAULT] = dict(real, label="Ubuntu\n$(touch x)")
+        refused = False
+        try:
+            gen.wanted()
+        except ValueError as e:
+            refused = "label" in str(e)
+    finally:
+        registry._JSON[registry.DEFAULT] = real
+    check("...and gen-guests.py writes nothing from a manifest that fails its checks (it names the field)", refused)
+    # Gemini CLI loads the repository's root as its extension (gemini-extension.json): guests/ is none of its folders.
+    check("guests/ isn't a folder Gemini CLI would load as the extension's own (commands, hooks, agents, policies, "
+          "skills)", "guests" not in ("commands", "hooks", "agents", "policies", "skills"))
+
+
+def bash_hooks():
+    print("\na guest's own steps (guests/<name>/build.sh)")
+    for n in registry.GUESTS:
+        if not registry.has(n, "build.sh"):
+            continue
+        src = os.path.join(LAB, "guests", n, "build.sh")
+        r = subprocess.run(["/bin/bash", "-c", '. "$1"; declare -F', "_", src], capture_output=True, text=True,
+                           timeout=30, env={"PATH": "/usr/bin:/bin"})
+        made = [ln.split()[-1] for ln in r.stdout.splitlines()]
+        tr = subprocess.run(["/bin/bash", "-c", 'set -x; . "$1"', "_", src], capture_output=True, text=True, timeout=30,
+                            env={"PATH": "/usr/bin:/bin"})
+        ran = [ln for ln in tr.stderr.splitlines() if ln.strip() and not ln.startswith("+ . ")]
+        check(f"{n}: sourced, it runs nothing and makes only functions of its own (gs_{n}_...)",
+              r.returncode == 0 and tr.returncode == 0 and not ran and made
+              and all(f.startswith(f"gs_{n}_") for f in made), (ran, made))
+        lib = open(os.path.join(LAB, "scripts", "lib.sh")).read()
+        used = sorted(set(re.findall(r"mc_gs_run ([a-z_]+)", "".join(
+            open(os.path.join(LAB, p)).read() for p in ("scripts/build-vm.sh", "scripts/fetch-artifacts.sh")))))
+        check(f"{n}: it brings every hook the build scripts run (mc_gs_run: {', '.join(used)})",
+              used and all(f"gs_{n}_{h}" in made for h in used) and "mc_gs_run()" in lib, used)
+
+
+def shared_parts():
+    print("\nthe shared code reads the guest's words and parts")
+    d = registry.DEFAULT
+    m = manifests.manifest(d)
+    import mcp_hub
+    import mcp_lazy
+    import events
+    import update
+    check("the hub's instructions and its off message say the guest's words (an isolated ... desktop VM; ... VM, not "
+          "the user's Mac)", f"an isolated {manifests.described(d)} desktop VM on the Mac" in mcp_hub.IDENTITY
+          and f"({'This is the virtual computer'}, {manifests.vm_words(d)}, not the user's Mac.)" in mcp_hub.OFF_MSG
+          and manifests.vm_words(d) in mcp_lazy.NO_HUB, mcp_hub.IDENTITY[:160])
+    check("the event watcher's not-ready message names the guest's parts (health.not_ready)",
+          f"({m['health']['not_ready']})." in events.HEALTH_TEXT["not_ready"][1], events.HEALTH_TEXT["not_ready"])
+    check("what a VM's guest is built from: its payload (parts.provision), the build and the guest's steps, and its "
+          "settings among every guest's", all(k in update.GUEST_KEYS for k in m["settings"])
+          and f"guests/{d}/build.sh" in update.GUEST_FILES and "scripts/build-vm.sh" in update.GUEST_FILES,
+          (update.GUEST_KEYS, update.GUEST_FILES))
+    src = open(os.path.join(LAB, "lib", "update.py")).read()
+    check("...the digest walks the guest's payload folder", 'root = _guest_manifests.part(_guests.DEFAULT, "provision")'
+          in src)
+    from cloud import guest as cloud_guest
+    keys = {k: "ssh-ed25519 " + "A" * 68 + f" {k}" for k in ("ops", "mcp", "view", "admin")}
+    host = "-----BEGIN OPENSSH PRIVATE KEY-----\nx\n-----END OPENSSH PRIVATE KEY-----"
+    ud = cloud_guest.user_data("box", host, "ssh-ed25519 " + "B" * 68, keys, "#!/bin/bash\n", "#!/bin/sh\n")
+    gmod = registry.hooks(d, "guest")
+    ud2 = gmod.user_data(cloud_guest, "box", host, "ssh-ed25519 " + "B" * 68, keys, "#!/bin/bash\n", "#!/bin/sh\n")
+    check("a provider's VM's first-boot data is its guest's (guests/<os>/guest.py user_data, given lib/cloud/guest.py "
+          "as G)", ud == ud2 and ud.startswith("#cloud-config"), ud[:80])
+    real_hooks = registry.hooks
+    try:
+        registry.hooks = lambda n, p: None
+        try:
+            cloud_guest.user_data("box", host, "ssh-ed25519 " + "B" * 68, keys, "#!/bin/bash\n", "#!/bin/sh\n")
+            refused = False
+        except ValueError as e:
+            refused = "no first-boot data" in str(e)
+    finally:
+        registry.hooks = real_hooks
+    check("...and a guest without one is refused, never given another's", refused)
+    mc = open(os.path.join(LAB, "bin", "metacomputer")).read()
+    check("metacomputer status's desktop, accessibility and live-view rows are the guest's (health)",
+          'rows = gm.manifest(guests.DEFAULT)["health"]' in mc and "row('desktop')" in mc
+          and "row('accessibility')" in mc and "row('live_view')" in mc)
+    for script in ("scripts/build-vm.sh", "scripts/remote-build.sh"):
+        s = open(os.path.join(LAB, script)).read()
+        check(f"{script}: the payload, finalize and the readiness checks are the guest's (mc_guest payload, finalize, "
+              "build_checks)", '"$LAB_ROOT/$(mc_guest payload)/."' in s + open(os.path.join(LAB, "guests", d, "build.sh")).read()
+              and '"$LAB_ROOT/$(mc_guest finalize)"' in s and "$(mc_guest build_checks)" in s
+              and "for k in sys.argv[2:]:" in s)
+
+
+# --- no shared code names a guest ----------------------------------------------------------------------------------
+# Where shared code is: everything that runs on this Mac but the guests' folders and their framework (lib/guestkit),
+# with the event sinks', the agents' and the bench harness's code, and the host tools' sources. Not in it: the guests'
+# folders (guests/<os>/), the providers' (their computers run the default guest today, and their images and bootstraps
+# say which; a provider's manifest gains the guests it offers with plan item 22), tests (each guest's checks name it),
+# docs and config (people's pages and settings), the vault (Swift), the distribution folders (plugin/, agent-plugin/,
+# .agents/: made by scripts/sync-plugin.py and kept byte for byte), and bench's tasks, results and guest side
+# (bench/tasks*, bench/runs, bench/guest: the default guest's apps and what ran on it).
+SHARED = ("bin", "scripts", "lib", "install.sh", "get.sh", "sinks", "bench", "coding-agents", "tools")
+NOT_SHARED = ("lib/guestkit/", "bench/guest/", "bench/tasks/", "bench/tasks-lessons/", "bench/runs/")
+# Whole files allowed, each for its reason.
+LINT_FILES = {
+    "get.sh": "the one-line installer: it runs before any checkout exists, so it can't read a manifest, and plugin/get.sh "
+              "is its byte copy (the plugin's folder is kept byte for byte)",
+}
+# Pieces allowed anywhere in shared code, each for its reason: taken out of a line before it's looked at.
+LINT_WORDS = [
+    ("ubuntu-vm", "your own server's adapter (`PROVIDER=ubuntu-vm` in a computer's settings, lib/cloud/ubuntu_vm.py): a "
+                  "settings value and a provider's name, not the guest; renaming it would change the settings"),
+    ("ubuntu_vm", "the module of that adapter (lib/cloud/ubuntu_vm.py), imported by the providers' packages"),
+]
+# Lines allowed, by file and a piece of the line, each for its reason. An entry that matches nothing fails, so a line
+# that's gone doesn't keep its permission.
+USAGE = "usage text (its --help prints these comment lines as they are): the steps of the default guest's build"
+LINT_ALLOW = [
+    ("bin/metacomputer", "# metacomputer: lifecycle for a disposable Ubuntu 24.04 ARM64 XFCE desktop (Lume VM)",
+     "usage text (`metacomputer help` prints it as it is), written from the default guest's manifest by "
+     "scripts/gen-guests.py (checked current)"),
+    ("bin/metacomputer", "a computer elsewhere, an Ubuntu 24.04 VM reached over SSH (docs/remote.md): your",
+     "usage text, written from the default guest's manifest, as above"),
+    ("scripts/build-vm.sh", "#   official Ubuntu 24.04 arm64 cloud image -> raw Lume disk -> cloud-init seed", USAGE),
+    ("scripts/build-vm.sh", "#   (users, SSH keys, pinned host key, payload) -> first boot provisions XFCE,", USAGE),
+    ("scripts/build-vm.sh", "#   AT-SPI, apps and Cua Driver -> reboot into the desktop -> verify ->", USAGE),
+    ("scripts/build-vm.sh", "#   finalize (narrow sudo, cloud-init off) -> stop -> clone the baseline.", USAGE),
+    ("scripts/remote-build.sh", "# Set up a computer reached over SSH (docs/remote.md): an Ubuntu 24.04 VM that a provider makes or your own server", USAGE),
+    ("scripts/remote-build.sh", "#   1. a provider's: its keys and host key made here, then its instance, whose cloud-init runs bootstrap.sh;", USAGE),
+    ("scripts/remote-build.sh", "#   2. the payload (guests/ubuntu/provision, guests/ubuntu/remote, Cua Driver's build for its architecture, the APT", USAGE),
+    ("scripts/remote-build.sh", "#      narrowed to metacomputer-admin, cloud-init off).", USAGE),
+    ("scripts/fetch-artifacts.sh", "#   - Ubuntu 24.04 arm64 cloud image: SHA256SUMS signed by Ubuntu's cloud-image", USAGE),
+    ("scripts/fetch-artifacts.sh", "#   - Mozilla (and Google) APT signing keys: fingerprints pinned in config/defaults.env;", USAGE),
+    ("scripts/fetch-artifacts.sh", "#     Driver's Linux build for that architecture (pinned, cross-checked as above) and the APT keys; no Ubuntu image", USAGE),
+    ("scripts/build-tools.sh", "#   qcow2raw   converts Ubuntu's qcow2 cloud image to the raw disk Lume boots",
+     "usage text (its --help prints it as it is): what the host tool it builds is for"),
+    ("scripts/pin-gpg-key.sh", "# Why: a vendor's key file can hold several keys, and APT trusts every key in the",
+     "usage text (its --help prints it as it is): why a downloaded keyring is cut to its one pinned key"),
+    ("tools/qcow2raw/main.go", "// qcow2raw converts a qcow2 disk image (Ubuntu's cloud image) into a sparse",
+     "the host tool's own comment: editing its source changes the hash its build is pinned by (scripts/build-tools.sh)"),
+    ("scripts/check-public.allow", "# Not emails: OpenSSH key type names (guests/ubuntu/provision/rootfs/usr/local/sbin/metacomputer-admin)",
+     "the publish check's allowlist says which file its entries come from: a path in the guest's folder"),
+    ("scripts/check-public.sh", '"runner", "linuxbrew", "ubuntu", "vscode", "node"]',
+     "the publish check's home folders that belong to no one (the default user of cloud images), not the guest"),
+    ("scripts/vendor-driver-skill.py", '"description: \\"Detailed Cua Driver {ver} guidance for operating the virtual computer (the metacomputer project, an Ubuntu "',
+     "the vendored driver skill's description, which the skills keep as it is until they're per guest (plan item 20)"),
+    ("scripts/vendor-driver-skill.py", '"24.04 XFCE VM) through the metacomputer MCP tools (mcp__metacomputer__*, or mcp__plugin_metacomputer_metacomputer__* "',
+     "the vendored driver skill's description, as above"),
+    ("coding-agents/codex/channel.py", 'NEUTRAL_DESCRIPTION = ("Gives your agent a disposable computer of its own: an isolated Ubuntu 24.04 desktop VM on your Mac "',
+     "a distribution channel's description of the product (Codex's marketplace and the OpenAI package, kept byte for "
+     "byte by scripts/sync-plugin.py and the release): the agents' packages are unchanged by the guest packages"),
+    ("coding-agents/codex/channel.py", '"metacomputer gives your coding agent a computer of its own: a disposable Ubuntu 24.04 desktop in a virtual machine "',
+     "a distribution channel's description of the product, as above"),
+    ("coding-agents/hermes/channel.py", '"description": ("Gives your agent a disposable computer of its own: an isolated Ubuntu 24.04 desktop VM on your "',
+     "a distribution channel's description of the product (the Agent Plugins package), as above"),
+    ("lib/hidden_text.py", 'NO_WEB_APP_RE = re.compile(r"libreoffice|soffice|calculator|mousepad|thunar|xfce|xfdesktop|inkscape|audacity|"',
+     "the hub's hidden-text guard's apps that hold no web pages: a guard, unchanged by the guest packages"),
+    ("lib/mcp_hub.py", "# foreground press or an AT-SPI hit, and desktop pixels aren't checked at all. So",
+     "the hub's Chrome guard (browser code, plan item 15b's): unchanged by the guest packages"),
+    ("lib/browser_tools.py", 'ATSPI_ROLE = {"push button": "button", "toggle button": "button", "link": "link", "entry": "textbox",',
+     "browser code (plan item 15b's): its table of the accessibility tree's roles, unchanged by the guest packages"),
+    ("lib/browser_tools.py", 'role = ATSPI_ROLE.get(e.get("role", ""), e.get("role", ""))', "browser code, as above"),
+    ("lib/learn_mine.py", '("Terminal", None, ("xfce4-term",)),',
+     "learn's one table of apps by the names the driver reports, for sessions on any computer: the default guest's "
+     "terminal among them (apps as packages are a later item)"),
+    ("lib/learn_mine.py", '("Desktop", None, ("xfdesktop", "xfce4-panel", "xfce4-pa", "xfce4-appfinder", "xfce4-session")),',
+     "learn's table of apps, as above: the default guest's desktop programs"),
+    ("lib/vm_claude_guest.sh", "command -v xfce4-terminal >/dev/null 2>&1 || { field viewer no-terminal; return 10; }",
+     "the guest half of `metacomputer claude`, sent to the VM as it is: the terminal it opens is the default guest's "
+     "(a macOS guest's viewer is plan item 16's)"),
+    ("lib/vm_claude_guest.sh", 'setsid -f xfce4-terminal --disable-server --maximize --title "Claude in the metacomputer ($SESSION)"',
+     "the guest half of `metacomputer claude`, as above"),
+    ("lib/vm_claude_guest.sh", '(nohup xfce4-terminal --disable-server --maximize --title "Claude in the metacomputer ($SESSION)"',
+     "the guest half of `metacomputer claude`, as above"),
+    ("lib/vm_shell_guest.py", "- desktop: load the XFCE session's environment (DISPLAY, XAUTHORITY, the",
+     "the guest half of `metacomputer sh`, sent to the VM byte for byte: its docstring says whose session it loads"),
+    ("bench/bench.py", '"then mkdir -p lodeb && (cd lodeb && apt-get download libreoffice-calc libreoffice-uiconfig-calc >/dev/null); fi; "',
+     "a bench task's setup, run in the default guest (bench's tasks are its apps': bench/tasks)"),
+]
+
+
+def guest_words():
+    """{guest: a pattern for the words that name it}: its manifest's words (lib/guestkit/manifests.py words: its name,
+    label, codename, desktop, display, accessibility service, first-boot program, package tool and the rest), in any
+    case, each as a whole word (letters and digits around it don't count; an underscore does, so UBUNTU_IMAGE names
+    ubuntu)."""
+    out = {}
+    for n in registry.GUESTS:
+        alts = [re.escape(w) for w in sorted(manifests.words(n), key=lambda w: (-len(w), w))]
+        out[n] = re.compile(r"(?<![A-Za-z0-9])(?i:" + "|".join(alts) + r")(?![A-Za-z0-9])")
+    return out
+
+
+def shared_files():
+    out = []
+    for top in SHARED:
+        full = os.path.join(LAB, top)
+        if os.path.isfile(full):
+            out.append(top)
+            continue
+        for d, ds, fs in os.walk(full):
+            ds[:] = sorted(x for x in ds if x != "__pycache__")
+            out += [os.path.relpath(os.path.join(d, f), LAB) for f in sorted(fs)]
+    return [f for f in out if not f.startswith(NOT_SHARED)]
+
+
+def _read_text(rel):
+    with open(os.path.join(LAB, rel), encoding="utf-8") as f:
+        return f.read()
+
+
+def strip_words(line):
+    for w, _why in LINT_WORDS:
+        line = line.replace(w, "")
+    return line
+
+
+def naming_lines(words, files, read=_read_text):
+    """[(file, line number, line, guests it names)] of the shared files, less the allowed files. A file that isn't
+    UTF-8 text is a hit of its own (never skipped: it could hide anything from a UTF-8 read); a binary one isn't text."""
+    hits = []
+    for rel in files:
+        if rel in LINT_FILES:
+            continue
+        try:
+            text = read(rel)
+        except UnicodeDecodeError:
+            hits.append((rel, 1, "", ["a shared file that isn't UTF-8 text, so the lint can't read it"]))
+            continue
+        except OSError:
+            continue
+        for i, line in enumerate(text.split("\n"), 1):
+            named = [n for n, p in words.items() if p.search(strip_words(line))]
+            if named:
+                hits.append((rel, i, line, named))
+    return hits
+
+
+def allowed_index(rel, line, words):
+    """The LINT_ALLOW entry that allows this line, or None: its file, its piece in the line, and nothing else on the
+    line naming a guest once the piece is taken out (a piece allows only itself, never code beside it)."""
+    for j, (f, piece, _why) in enumerate(LINT_ALLOW):
+        if f == rel and piece in line and not any(p.search(strip_words(line.replace(piece, "", 1))) for p in words.values()):
+            return j
+    return None
+
+
+def lint():
+    print("\nno shared code names a guest operating system")
+    words = guest_words()
+    probes = {"UBUNTU_IMAGE=x": {"ubuntu"}, "an Ubuntu VM": {"ubuntu"}, "XFCE session ready": {"ubuntu"},
+              "xfce4-terminal --maximize": {"ubuntu"}, "apt-get install -y": {"ubuntu"}, "the AT-SPI bus": {"ubuntu"},
+              "dpkg --print-architecture": {"ubuntu"}, "cloud-init status": {"ubuntu"}, "LightDM autologin": {"ubuntu"},
+              "noble's image": {"ubuntu"}, "Xvfb :1": {"ubuntu"},
+              "the adapter's chapter": set(), "aptitude": set(), "cloud-initiative": set(), "PROVIDER=ubuntu-vm": set(),
+              "from .ubuntu_vm import": set(), "class UbuntuVM": set(), "xorgs": set()}
+    seen = {t: {n for n, p in words.items() if p.search(strip_words(t))} for t in probes}
+    check("the lint's pattern finds a guest's words and nothing else (tried on known lines first)", seen == probes, seen)
+    files = shared_files()
+    check("...it reads the shared code (bin/metacomputer, scripts/build-vm.sh, scripts/remote-build.sh, scripts/lib.sh, "
+          "lib/remote.py, lib/mcp_hub.py, lib/cloud/ubuntu_vm.py among them), and not the guests' folders",
+          all(f in files for f in ("bin/metacomputer", "scripts/build-vm.sh", "scripts/remote-build.sh", "scripts/lib.sh",
+                                   "scripts/vm-commands.sh", "scripts/fetch-artifacts.sh", "lib/remote.py",
+                                   "lib/mcp_hub.py", "lib/cloud/ubuntu_vm.py", "lib/cloud/guest.py", "install.sh"))
+          and len(files) > 100 and not any(f.startswith(("guests/", "lib/guestkit/")) for f in files), len(files))
+
+    def latin1(rel):
+        raise UnicodeDecodeError("utf-8", b"\xe9", 0, 1, "invalid start byte")
+    got = naming_lines(words, ["lib/latin1.py"], read=latin1)
+    check("...a shared file that isn't UTF-8 is a hit, never skipped", len(got) == 1 and "isn't UTF-8" in got[0][3][0],
+          got)
+    f0, piece0, _w = LINT_ALLOW[0]
+    sneaky = piece0 + "  # apt-get install evil"
+    check("...an allowed line's piece allows only itself: a guest's word beside it on the same line isn't allowed",
+          allowed_index(f0, piece0, words) is not None and allowed_index(f0, sneaky, words) is None, (piece0, sneaky))
+    hits = naming_lines(words, files)
+    used, unallowed = set(), []
+    for rel, i, line, named in hits:
+        k = allowed_index(rel, line, words)
+        if k is None:
+            unallowed.append(f"{rel}:{i}: {line.strip()[:140]} ({', '.join(named)})")
+        else:
+            used.add(k)
+    check("no shared code names a guest operating system outside its folder (allowed: the framework, LINT_FILES, "
+          "LINT_WORDS and LINT_ALLOW's lines, each for its reason)", not unallowed, unallowed)
+    stale = [LINT_ALLOW[j][:2] for j in range(len(LINT_ALLOW)) if j not in used]
+    check("...and every allowed line is still there (a permission goes with its line)", not stale, stale)
+    check("...each allowed line, word and file says why", all(len(why) >= 15 for _f, _p, why in LINT_ALLOW)
+          and all(len(why) >= 15 for _w, why in LINT_WORDS) and all(len(why) >= 15 for why in LINT_FILES.values()))
+
+
+def main():
+    packages()
+    bash_hooks()
+    shared_parts()
+    lint()
+    print()
+    if FAILS:
+        print(f"FAILED: {len(FAILS)}: " + "; ".join(FAILS))
+        return 1
+    print("all passed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

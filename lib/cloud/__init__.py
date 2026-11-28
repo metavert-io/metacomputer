@@ -5,12 +5,12 @@
     registry.py       the providers, an explicit list: each is a folder providers/<name>/ (its adapter, manifest,
                       guest parts, settings, docs, doc-claims and tests; providers/README.md)
     local_lume.py     this Mac (`local-lume`): what it offers; its actions are the existing metacomputer commands
-    ubuntu_vm.py      an Ubuntu 24.04 VM reached over SSH: what all of them share, and your own server
-                      (`ubuntu-vm`, place `server`), which needs no provider code
+    ubuntu_vm.py      a VM reached over SSH, set up with its guest operating system (guests/<os>/): what all of
+                      them share, and your own server (`ubuntu-vm`, place `server`), which needs no provider code
     vps.py            what the providers that bill servers by the hour share (their REST API, a firewall and a
                       first-boot key per computer, billing in full while stopped)
     transport.py      how SSH reaches a computer that isn't on this Mac: the hook a provider's tunnel plugs into
-    guest.py          the cloud-init user-data and key lists a VM reached over SSH is given
+    guest.py          the key lists a VM reached over SSH is given, and its first-boot data (its guest's)
     fake.py           an in-memory stand-in for the tests (`fake`), never a provider
 
 Every adapter registered here passes the same contract tests (tests/test_cloud_adapters.py). providers() is the

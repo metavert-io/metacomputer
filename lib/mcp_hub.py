@@ -131,8 +131,11 @@ TOKEN_RE = re.compile(r"^(s[0-9a-f]{8}):[0-9]+$")    # an element token: <snapsh
 KINDS = ("claude-code", "call", "sdk", "status", "test", "web")
 
 CLI = owners.cli()
+from guestkit import manifests as _guest_manifests, registry as _guests  # noqa: E402  (the guest's words)
+_GUEST = _guests.DEFAULT                # the guest this hub's VM runs (every computer runs the default one today)
 IDENTITY = (
-    "THIS SERVER IS THE VIRTUAL COMPUTER (the metacomputer project): an isolated Ubuntu 24.04 ARM64 XFCE desktop VM on the "
+    "THIS SERVER IS THE VIRTUAL COMPUTER (the metacomputer project): an isolated "
+    + _guest_manifests.described(_GUEST) + " desktop VM on the "
     "Mac, controlled through Cua Driver inside the VM. It is NOT the user's Mac, their screen, or any "
     "other real computer; use it only for work meant for the virtual computer (see the metacomputer "
     "skill). If a call says the computer is off, run `~/.local/bin/metacomputer start` and call again. "
@@ -141,7 +144,7 @@ IDENTITY = (
 )
 OFF_MSG = (
     "The virtual computer is off. Start it with `~/.local/bin/metacomputer start` (about 12 s), then "
-    "call this tool again. (This is the virtual computer, an Ubuntu VM, not the user's Mac.)"
+    "call this tool again. (This is the virtual computer, " + _guest_manifests.vm_words(_GUEST) + ", not the user's Mac.)"
 )
 DROPPED_MSG = (
     "The connection to the virtual computer closed during this call (the VM was stopped or restarted). "
