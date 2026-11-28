@@ -6,8 +6,8 @@
 #   1. a provider's: its keys and host key made here, then its instance, whose cloud-init runs bootstrap.sh;
 #      your own: bootstrap.sh run once over your own SSH connection (your account, with sudo), and the host key it
 #      reports pinned;
-#   2. the payload (provisioning/guest, provisioning/remote, Cua Driver's build for its architecture, the APT keys,
-#      the key lists) uploaded over SSH as cuaadmin, and provision.sh run (MCOMP_TARGET=remote);
+#   2. the payload (guests/ubuntu/provision, guests/ubuntu/remote, Cua Driver's build for its architecture, the APT
+#      keys, the key lists) uploaded over SSH as cuaadmin, and provision.sh run (MCOMP_TARGET=remote);
 #   3. a reboot into the desktop, the live-view password, the desktop checked, then finalize.sh (cuaadmin's sudo
 #      narrowed to metacomputer-admin, cloud-init off).
 # A build that fails after making an instance deletes it again (it bills while it exists), unless --keep-on-failure:
@@ -293,10 +293,10 @@ else
   }
   ARCH_SEEN="$("${OWN[@]}" 'dpkg --print-architecture' </dev/null)"
   BS="$(mktemp -d "$SOCK_DIR/bootstrap.XXXXXX")"
-  cp "$LAB_ROOT/provisioning/remote/bootstrap.sh" "$BS/"
+  cp "$LAB_ROOT/$(mc_guest bootstrap)" "$BS/"
   remote_py key-lists --vm "$VM_NAME" --dir "$BS" || die "couldn't write the key lists"
   rdir="metacomputer-bootstrap-$TS"
-  cp "$LAB_ROOT/provisioning/remote/rootfs/opt/metacomputer/bin/guest-firewall" "$BS/"
+  cp "$LAB_ROOT/$(mc_guest firewall)" "$BS/"
   printf '%s\n' "$(plan egress)" > "$BS/egress"
   ( cd "$BS" && COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs -cf - bootstrap.sh keys-guest keys-admin guest-firewall egress ) \
     | "${OWN[@]}" "umask 077; mkdir -p ~/$rdir && tar -xf - -C ~/$rdir" || die "couldn't copy the bootstrap to $SSH_HOST"
@@ -333,9 +333,9 @@ T_SSH=$(date +%s)
 if [ "$ARCH" = x86_64 ]; then CUA_DRIVER_TARBALL="$CUA_DRIVER_TARBALL_X86_64"; CUA_DRIVER_SHA256="$CUA_DRIVER_SHA256_X86_64"; fi
 P="$(mktemp -d "$SOCK_DIR/payload.XXXXXX")"
 mkdir -p "$P/payload/remote"
-cp -R "$LAB_ROOT/provisioning/guest/." "$P/payload/"
-cp -R "$LAB_ROOT/provisioning/remote/rootfs" "$P/payload/remote/"
-cp "$LAB_ROOT/provisioning/remote/bootstrap.sh" "$P/payload/remote/"
+cp -R "$LAB_ROOT/$(mc_guest payload)/." "$P/payload/"
+cp -R "$LAB_ROOT/$(mc_guest remote)/rootfs" "$P/payload/remote/"
+cp "$LAB_ROOT/$(mc_guest bootstrap)" "$P/payload/remote/"
 # A provider's own guest parts (providers/NAME/guest), under its target's name in the payload: their contents, into
 # that folder (one that's there already, like remote/, gets them beside its own; never a guest/ inside it).
 if [ "$KIND" = provider ] && [ -d "$LAB_ROOT/providers/$PROVIDER/guest" ]; then
@@ -425,7 +425,7 @@ EOF
 setup_deadline_check
 # A computer the vault can bind: its identity is recorded (lib/remote.py identity), or the setup doesn't finish.
 [ -s "$SSH_DIR/computer-id" ] || die "$VM_NAME has no identity recorded ($(mc_tilde "$SSH_DIR")/computer-id): the setup won't finish without it (the vault couldn't bind it)"
-gssh admin "sudo bash -s $ADMIN_USER '$GUEST_USER'" < "$LAB_ROOT/provisioning/guest/finalize.sh"
+gssh admin "sudo bash -s $ADMIN_USER '$GUEST_USER'" < "$LAB_ROOT/$(mc_guest finalize)"
 gssh admin 'sync; test -f /var/lib/metacomputer/finalized && sudo -n -l | grep -q metacomputer-admin && ! sudo -n -l | grep -q "(ALL) NOPASSWD: ALL"' \
   || die "finalize did not take effect"
 ok "finalized: $ADMIN_USER may run only metacomputer-admin with sudo$([ "$(plan_or cloud_init yes)" = no ] || echo "; cloud-init is off")"

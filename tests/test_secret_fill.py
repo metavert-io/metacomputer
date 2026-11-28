@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Offline checks for the VM side of `metacomputer secrets fill`
-(provisioning/guest/rootfs/opt/metacomputer/bin/secret-fill).
+(guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill).
 
 No VM needed. Three parts:
   1. its pure helpers: origins, field checks, /proc/net/tcp parsing (fixtures),
@@ -31,7 +31,7 @@ import threading
 import time
 
 LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SCRIPT = os.path.join(LAB, "provisioning", "guest", "rootfs", "opt", "metacomputer", "bin", "secret-fill")
+SCRIPT = os.path.join(LAB, "guests", "ubuntu", "provision", "rootfs", "opt", "metacomputer", "bin", "secret-fill")
 sys.dont_write_bytecode = True
 _loader = importlib.machinery.SourceFileLoader("secret_fill", SCRIPT)
 _spec = importlib.util.spec_from_loader("secret_fill", _loader)

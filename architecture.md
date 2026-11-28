@@ -84,7 +84,7 @@ and `/var/lib/metacomputer/package-versions.txt` (copied to `logs/` at build).
    tarball, the Mozilla key, and the accounts' key lists `keys-guest` and
    `keys-admin`). The guest never downloads Cua components itself.
 5. First boot: cloud-init creates `cua` and `cuaadmin`, runs
-   `provisioning/guest/provision.sh` (installs the key lists root-owned in
+   `guests/ubuntu/provision/provision.sh` (installs the key lists root-owned in
    `/etc/ssh/metacomputer-keys/` before the sshd config that reads only them
    (`AuthorizedKeysFile /etc/ssh/metacomputer-keys/%u`), purges snapd, adds Mozilla's repo,
    full-upgrade, installs Xorg/LightDM/XFCE/AT-SPI/apps/ffmpeg/x11vnc,
@@ -566,7 +566,7 @@ windows through X11/EWMH (+ XRes for pids) and trees through AT-SPI.
 | Credential | Where | Grants |
 | --- | --- | --- |
 | `$SSH_DIR/mcp` (default `~/.ssh/metacomputer`) | host, 0600 | `cua@guest`, forced command = Cua Driver MCP only |
-| `$SSH_DIR/ops` | host, 0600 | `cua@guest` shell (no sudo, no forwarding) for status, recordings, artifact checks, `metacomputer inspect` (read-only snapshot piped from `lib/guest_inspect.py`) and the shell channel, `metacomputer sh` |
+| `$SSH_DIR/ops` | host, 0600 | `cua@guest` shell (no sudo, no forwarding) for status, recordings, artifact checks, `metacomputer inspect` (read-only snapshot piped from `guests/ubuntu/guest_inspect.py`) and the shell channel, `metacomputer sh` |
 | `$SSH_DIR/admin` | host, 0600 | `cuaadmin@guest`; after build `sudo` only `/usr/local/sbin/metacomputer-admin` (fixed verbs) |
 | `$SSH_DIR/fill` | host, 0600; used by the secrets vault | `mcfill@guest`, the fill account: forced command `/opt/metacomputer/bin/secret-fill`, no TTY, no forwarding; key list root-owned in `/etc/ssh/metacomputer-fill/` |
 | `$SSH_DIR/proxy` | host, 0600; used by the secrets vault | `mcproxy@guest`, the proxy account: one reverse forward to the guest's `127.0.0.1:SECRETS_PROXY_PORT` (18765) and nothing else (`nologin`, no TTY, no local forwarding); key list root-owned in `/etc/ssh/metacomputer-proxy/` with `restrict,port-forwarding,permitlisten=...` |
@@ -1029,7 +1029,7 @@ otherwise).
   identity (`computer-id`, which the vault's binding names);
   `scripts/remote-build.sh` sets it up the same way wherever it is: a provider's computer
   boots with cloud-init user-data (`lib/cloud/guest.py`: the host key made here, no default
-  account, `provisioning/remote/bootstrap.sh`), your own server runs `bootstrap.sh` once over
+  account, `guests/ubuntu/remote/bootstrap.sh`), your own server runs `bootstrap.sh` once over
   your own SSH; then the payload goes up over SSH and `provision.sh` runs with
   `MCOMP_TARGET=remote` (Xorg's dummy driver, `guest-firewall`, `idle-stop`, the live view
   on `127.0.0.1`), followed by the reboot, the checks and `finalize.sh`, as on the Mac.

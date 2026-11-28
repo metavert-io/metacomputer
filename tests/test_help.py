@@ -280,7 +280,9 @@ def direct_targets():
     out = ["install.sh", "get.sh"]
     agents = sorted(f"coding-agents/{n}" for n in os.listdir(os.path.join(LAB, "coding-agents"))
                     if os.path.isdir(os.path.join(LAB, "coding-agents", n)))
-    for d in ("scripts", "lib", "lib/cloud", "lib/agentkit", *agents):
+    guests = sorted(f"guests/{n}" for n in os.listdir(os.path.join(LAB, "guests"))
+                    if os.path.isdir(os.path.join(LAB, "guests", n)))
+    for d in ("scripts", "lib", "lib/cloud", "lib/agentkit", "lib/guestkit", *agents, *guests):
         for f in sorted(os.listdir(os.path.join(LAB, d))):
             rel = f"{d}/{f}"
             if rel in SOURCED or not f.endswith((".sh", ".py")):
@@ -338,7 +340,7 @@ class Lab:
         write(os.path.join(self.box.home, ".local", "bin", "mcomp-vm"), RUNNER, 0o755)          # the VM runner
         write(os.path.join(self.box.home, ".local", "share", "metacomputer", "bin", "mcomp-vault"), RECORDER, 0o755)
         write(self.box.vault, VAULT_RECORDER, 0o755)                                              # MCOMP_VAULT_BIN
-        for d in ("provisioning", "bench", "plugin", "agent-plugin", os.path.join("tests", "skill")):
+        for d in ("bench", "plugin", "agent-plugin", os.path.join("tests", "skill")):
             shutil.copytree(os.path.join(LAB, d), os.path.join(self.box.co, d), ignore=shutil.ignore_patterns("__pycache__"))
         for f in ("run_tests.py", "agentic_claude.sh"):
             shutil.copy(os.path.join(LAB, "tests", f), os.path.join(self.box.co, "tests", f))
@@ -905,7 +907,7 @@ def entry_point_checks(td):
         if sp["by"] != "sourced" and not sp["rows"]:
             bad.append(key + " (no valid line)")
     check("...each has valid lines, and one run by the repository has a caller in it (bin/, scripts/, lib/, "
-          "provisioning/, providers/, vault/, install.sh, get.sh, the launchers, bench/)", not bad, bad)
+          "guests/, providers/, vault/, install.sh, get.sh, the launchers, bench/)", not bad, bad)
     for key, o in entrypoints.GUARD_OPTIONS.items():
         rel = key[0] if isinstance(key, tuple) else key
         g = entrypoints.guard_of(rel)

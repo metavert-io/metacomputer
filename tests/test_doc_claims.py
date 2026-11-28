@@ -129,7 +129,7 @@ with clean_env():
 
 PROXY, CMDS, IMPORT, APPROVALS, CRYPTO, SERVER = (f"vault/{f}.swift" for f in
                                                   ("Proxy", "Commands", "Import", "Approvals", "Crypto", "Server"))
-FILL = "provisioning/guest/rootfs/opt/metacomputer/bin/secret-fill"
+FILL = "guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill"
 CODES, HUMAN = "vault/Codes.swift", "vault/Human.swift"
 
 
@@ -489,8 +489,8 @@ def recording_events_fixed():
 def keys_outside_home(path="/etc/ssh/metacomputer-keys/%u"):
     """sshd reads the key lists from PATH, set before any Match block; provision.sh installs them root-owned and
     read-only to the accounts; finalize.sh removes the homes' bootstrap copies after checking sshd reads the lists."""
-    conf = raw("provisioning/guest/rootfs/etc/ssh/sshd_config.d/10-metacomputer.conf")
-    prov, fin = raw("provisioning/guest/provision.sh"), raw("provisioning/guest/finalize.sh")
+    conf = raw("guests/ubuntu/provision/rootfs/etc/ssh/sshd_config.d/10-metacomputer.conf")
+    prov, fin = raw("guests/ubuntu/provision/provision.sh"), raw("guests/ubuntu/provision/finalize.sh")
     first_match = conf.find("\nMatch ")
     return (f"\nAuthorizedKeysFile {path}\n" in conf and (first_match < 0 or conf.index("AuthorizedKeysFile") < first_match)
             and "install -d -o root -g root -m 0755 /etc/ssh/metacomputer-keys" in prov
@@ -1098,7 +1098,7 @@ CLAIMS = [
      lambda m: int(m[1]) == 8 * swift_num(PROXY, r'"mct_" \+ base64url\(randomBytes\((\d+)\)\)')),
     ("SECURITY.md", r"\*\*127\.0\.0\.1:(\d+) inside the VM\*\* \(`SECRETS_PROXY_PORT`\)",
      lambda m: m[1] == D["SECRETS_PROXY_PORT"] == re.search(
-         r"PermitListen 127\.0\.0\.1:(\d+)", raw("provisioning/guest/rootfs/etc/ssh/sshd_config.d/16-metacomputer-proxy.conf"))[1]),
+         r"PermitListen 127\.0\.0\.1:(\d+)", raw("guests/ubuntu/provision/rootfs/etc/ssh/sshd_config.d/16-metacomputer-proxy.conf"))[1]),
     # What a recording shows of a filled login: the fill puts a password only into a password field (dots on
     # screen), and usernames and codes into ordinary text fields (visible).
     ("SECURITY.md", r"On screen and in recordings, passwords show as dots\. - Usernames and one-time codes are ordinary "
@@ -1186,7 +1186,7 @@ CLAIMS = [
                     r"\(`AuthorizedKeysFile (/etc/ssh/metacomputer-keys/%u)`", lambda m: keys_outside_home(m[1])),
     ("SECURITY.md", r"It still reaches a VM whose home folder was wiped\.", lambda m: keys_outside_home()),
     ("SECURITY.md", r"With `SSH_AUTH=cert` the desktop user has no static keys at all",
-     lambda m: "Match User cua\n\tAuthorizedKeysFile none" in raw("provisioning/guest/rootfs/usr/local/sbin/metacomputer-admin")),
+     lambda m: "Match User cua\n\tAuthorizedKeysFile none" in raw("guests/ubuntu/provision/rootfs/usr/local/sbin/metacomputer-admin")),
     ("docs/guide.md", r"The VM reads every account's keys from root-owned files in `/etc/ssh/metacomputer-keys/`",
      lambda m: keys_outside_home()),
     ("README.md", r"the VM reads the keys from root-owned files the desktop user can't change",
@@ -2020,10 +2020,10 @@ CLAIMS = [
      and 'client.holder = (client.claude or parent or client.peer_pid) if kind == "call" else client.peer_pid' in raw("lib/mcp_hub.py")),
     # A computer elsewhere (docs/remote.md, SECURITY.md): the promises its code keeps.
     ("SECURITY.md", r"applies to every account, root included, though root in the guest could remove it",
-     lambda m: 'ip daddr @private4 counter reject' in raw("provisioning/remote/rootfs/opt/metacomputer/bin/guest-firewall")
-     and "169.254.0.0/16" in raw("provisioning/remote/rootfs/opt/metacomputer/bin/guest-firewall")
-     and "fe80::/10" in raw("provisioning/remote/rootfs/opt/metacomputer/bin/guest-firewall")
-     and "Before=network-pre.target" in raw("provisioning/remote/rootfs/etc/systemd/system/metacomputer-firewall.service")),
+     lambda m: 'ip daddr @private4 counter reject' in raw("guests/ubuntu/remote/rootfs/opt/metacomputer/bin/guest-firewall")
+     and "169.254.0.0/16" in raw("guests/ubuntu/remote/rootfs/opt/metacomputer/bin/guest-firewall")
+     and "fe80::/10" in raw("guests/ubuntu/remote/rootfs/opt/metacomputer/bin/guest-firewall")
+     and "Before=network-pre.target" in raw("guests/ubuntu/remote/rootfs/etc/systemd/system/metacomputer-firewall.service")),
     ("SECURITY.md", r"OCI applies no security rule\s+to 169\.254\.0\.0/16",
      lambda m: '"metadata": False' in raw("providers/oci/manifest.py") and '"169.254.0.0/16"' in raw("lib/cloud/ubuntu_vm.py")
      and "169.254" not in "".join(__import__("cloud.ubuntu_vm").ubuntu_vm.public_v4())),
@@ -2032,24 +2032,24 @@ CLAIMS = [
      and "nsg_ids=[nsg_id] if nsg_id else None" in raw("providers/oci/adapter.py")
      and raw("providers/oci/adapter.py").index("nsg = api.make_nsg(name, egress, op=op,") < raw("providers/oci/adapter.py").index("iid = api.launch(")),
     ("SECURITY.md", r"rules that don't\s+load give way to an SSH-only fallback \(nothing out but replies, and nothing of the full rules in it\), and if that\s+doesn't load either, the network stays down",
-     lambda m: "render_emergency()" in raw("provisioning/remote/rootfs/opt/metacomputer/bin/guest-firewall")
-     and "set private" not in subprocess.run(["/bin/sh", os.path.join(LAB, "provisioning/remote/rootfs/opt/metacomputer/bin/guest-firewall"),
+     lambda m: "render_emergency()" in raw("guests/ubuntu/remote/rootfs/opt/metacomputer/bin/guest-firewall")
+     and "set private" not in subprocess.run(["/bin/sh", os.path.join(LAB, "guests/ubuntu/remote/rootfs/opt/metacomputer/bin/guest-firewall"),
                                               "render-emergency", "--ports", "22", "--uids", "network=1"],
                                              capture_output=True, text=True).stdout
      and "Requires=metacomputer-firewall.service" in raw(
-         "provisioning/remote/rootfs/etc/systemd/system/systemd-networkd.service.d/10-metacomputer-firewall.conf")),
+         "guests/ubuntu/remote/rootfs/etc/systemd/system/systemd-networkd.service.d/10-metacomputer-firewall.conf")),
     ("SECURITY.md", r"A tightened rule applies to connections already open",
-     lambda m: "ct direction reply accept" in raw("provisioning/remote/rootfs/opt/metacomputer/bin/guest-firewall")
-     and "ct state established" not in raw("provisioning/remote/rootfs/opt/metacomputer/bin/guest-firewall").split("chain output")[1]),
+     lambda m: "ct direction reply accept" in raw("guests/ubuntu/remote/rootfs/opt/metacomputer/bin/guest-firewall")
+     and "ct state established" not in raw("guests/ubuntu/remote/rootfs/opt/metacomputer/bin/guest-firewall").split("chain output")[1]),
     ("SECURITY.md", r"checks your account's access before its settings apply and with a fresh connection of yours after\s+the bootstrap, the setup and the reboot",
      lambda m: 'owner_check "after the setup"' in raw("scripts/remote-build.sh")
      and 'owner_check "after the reboot' in raw("scripts/remote-build.sh")
      and "remote-uninstall rollback" in raw("scripts/remote-build.sh").split("  owner_check() {", 1)[1].split("\n  }\n", 1)[0]
-     and "sshd -T -C" in raw("provisioning/guest/provision.sh")),
+     and "sshd -T -C" in raw("guests/ubuntu/provision/provision.sh")),
     ("SECURITY.md", r"VNC server listens on the computer's own `127.0.0.1:5900` only",
      lambda m: '[ "$(head -n 1 /etc/metacomputer/vnc-listen 2>/dev/null)" = 127.0.0.1 ] && LISTEN=127.0.0.1'
-     in raw("provisioning/guest/rootfs/opt/metacomputer/bin/session-init")
-     and "printf '127.0.0.1\\n' > /etc/metacomputer/vnc-listen" in raw("provisioning/guest/provision.sh")
+     in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/session-init")
+     and "printf '127.0.0.1\\n' > /etc/metacomputer/vnc-listen" in raw("guests/ubuntu/provision/provision.sh")
      and 'permitopen="127.0.0.1:5900"' in raw("lib/cloud/guest.py")),
     ("SECURITY.md", r"A provider's computer gets a host key made\s+on your Mac, given to cloud-init and pinned before the first connection",
      lambda m: 'ssh-keygen -q -t ed25519 -N \'\' -C "mcomp-$VM_NAME-host" -f "$SSH_DIR/hostkey"' in raw("scripts/remote-build.sh")
@@ -2127,13 +2127,13 @@ CLAIMS = [
      and "had_network" not in raw("lib/remote.py") and "durable(f.fileno())" in py_top_fn("lib/remote.py", "write_state")
      and "durable(dfd)" in py_top_fn("lib/remote.py", "write_state") and "F_FULLFSYNC" in py_top_fn("lib/remote.py", "durable")),
     ("SECURITY.md", r"every failure ends it inside and\s+outside, and the build ends it on its own deadline, 3 hours on this Mac's clock whatever the guest's says",
-     lambda m: "SETUP_MAX_S=10800" in raw("provisioning/remote/rootfs/opt/metacomputer/bin/guest-firewall")
-     and "meta time < %s" in raw("provisioning/remote/rootfs/opt/metacomputer/bin/guest-firewall")
-     and '--on-active="${left}s"' in raw("provisioning/remote/rootfs/opt/metacomputer/bin/guest-firewall")
-     and '[ "$m_boot" != "$b" ] || [ "$m_up" -gt "$u" ]' in fn_src("provisioning/remote/rootfs/opt/metacomputer/bin/guest-firewall", "setup_left")
+     lambda m: "SETUP_MAX_S=10800" in raw("guests/ubuntu/remote/rootfs/opt/metacomputer/bin/guest-firewall")
+     and "meta time < %s" in raw("guests/ubuntu/remote/rootfs/opt/metacomputer/bin/guest-firewall")
+     and '--on-active="${left}s"' in raw("guests/ubuntu/remote/rootfs/opt/metacomputer/bin/guest-firewall")
+     and '[ "$m_boot" != "$b" ] || [ "$m_up" -gt "$u" ]' in fn_src("guests/ubuntu/remote/rootfs/opt/metacomputer/bin/guest-firewall", "setup_left")
      and 'SETUP_DEADLINE_S="${MCOMP_SETUP_DEADLINE_S:-10800}"' in raw("scripts/remote-build.sh")
      and raw("scripts/remote-build.sh").count("setup_deadline_check") >= 4
-     and "end_setup_egress' ERR" in raw("provisioning/guest/provision.sh")
+     and "end_setup_egress' ERR" in raw("guests/ubuntu/provision/provision.sh")
      and "close_guest_setup_egress" in fn_src("scripts/remote-build.sh", "cleanup_failed")
      and "close_provider_setup_egress" in fn_src("scripts/remote-build.sh", "cleanup_failed")),
     ("SECURITY.md", r"A computer set\s+up again opens both layers again for its setup and closes them the same ways",
@@ -2145,14 +2145,14 @@ CLAIMS = [
      and raw("scripts/remote-build.sh").index('[ -s "$SSH_DIR/computer-id" ] || die')
      < raw("scripts/remote-build.sh").index('gssh admin "sudo bash -s $ADMIN_USER')),
     ("SECURITY.md", r"and DHCP, whichever network stack sends it, matched by its privileged ports and a DHCP server's\s+destinations",
-     lambda m: "udp sport 546 udp dport 547 ip6 daddr { ff02::1:2, fe80::/10 } accept" in raw("provisioning/remote/rootfs/opt/metacomputer/bin/guest-firewall")
-     and raw("provisioning/remote/rootfs/opt/metacomputer/bin/guest-firewall").count("  dhcp_rules\n") == 2
-     and "skuid %s meta l4proto udp th dport { 67, 547 }" not in raw("provisioning/remote/rootfs/opt/metacomputer/bin/guest-firewall")),
+     lambda m: "udp sport 546 udp dport 547 ip6 daddr { ff02::1:2, fe80::/10 } accept" in raw("guests/ubuntu/remote/rootfs/opt/metacomputer/bin/guest-firewall")
+     and raw("guests/ubuntu/remote/rootfs/opt/metacomputer/bin/guest-firewall").count("  dhcp_rules\n") == 2
+     and "skuid %s meta l4proto udp th dport { 67, 547 }" not in raw("guests/ubuntu/remote/rootfs/opt/metacomputer/bin/guest-firewall")),
     ("SECURITY.md", r"\(systemd-networkd or\s+NetworkManager, the two Ubuntu uses; a server whose network something else manages is refused\)",
      lambda m: "Requires=metacomputer-firewall.service" in raw(
-         "provisioning/remote/rootfs/etc/systemd/system/NetworkManager.service.d/10-metacomputer-firewall.conf")
-     and "systemctl is-enabled --quiet NetworkManager.service" in raw("provisioning/guest/provision.sh")
-     and "NetworkManager.service.d/10-metacomputer-firewall.conf" in raw("provisioning/remote/rootfs/opt/metacomputer/bin/remote-uninstall")),
+         "guests/ubuntu/remote/rootfs/etc/systemd/system/NetworkManager.service.d/10-metacomputer-firewall.conf")
+     and "systemctl is-enabled --quiet NetworkManager.service" in raw("guests/ubuntu/provision/provision.sh")
+     and "NetworkManager.service.d/10-metacomputer-firewall.conf" in raw("guests/ubuntu/remote/rootfs/opt/metacomputer/bin/remote-uninstall")),
     ("SECURITY.md", r"`vm delete` checks again, under the computer's lock, that no session\s+is using it",
      lambda m: 'RDP_SIG" = "$first"' in raw("scripts/vm-commands.sh") and "lock_fd_take 6" in raw("scripts/vm-commands.sh")),
     ("SECURITY.md", r"one deleted and made again under the same name\s+is refused until it's bound again",
@@ -2204,7 +2204,7 @@ CLAIMS = [
      and 'out["billing"] = a.manifest["billing"]["note"]' in py_top_fn("lib/remote.py", "cmd_status")),
     ("SECURITY.md", r"`bootstrap\.sh` then removes that key\s+and locks root's password \(Vultr sets one\)",
      lambda m: 'if [ -z "$OWNER" ]; then\n  rm -f /root/.ssh/authorized_keys /root/.ssh/authorized_keys2\n  passwd -l root' in raw(
-         "provisioning/remote/bootstrap.sh") and '"disable_root: true"' in raw("lib/cloud/guest.py")),
+         "guests/ubuntu/remote/bootstrap.sh") and '"disable_root: true"' in raw("lib/cloud/guest.py")),
     ("SECURITY.md", r"The REST calls to those three go only to their API\s+addresses, over HTTPS, and never follow a redirect",
      lambda m: "HOSTS = manifests.api_hosts()" in raw("lib/provider_http.py")
      and set(__import__("provider_http").HOSTS) == {"api.hetzner.cloud", "api.digitalocean.com", "api.vultr.com",
@@ -2734,10 +2734,10 @@ CLAIMS = [
      and cloud_provider("sprites").DOMAIN.fullmatch("example.com") is not None),
     ("docs/sprites.md", r"sshd listens on the Sprite's own loopback, by number",
      lambda m: "ListenAddress 127.0.0.1\nListenAddress ::1" in raw("providers/sprites/guest/rootfs/etc/ssh/sshd_config.d/05-metacomputer-sprite.conf")
-     and "printf '127.0.0.1\\n' > /etc/metacomputer/vnc-listen" in raw("provisioning/guest/provision.sh")),
+     and "printf '127.0.0.1\\n' > /etc/metacomputer/vnc-listen" in raw("guests/ubuntu/provision/provision.sh")),
     ("docs/sprites.md", r"The browsers' own DNS over HTTPS is locked off",
-     lambda m: '.policies.DNSOverHTTPS = {"Enabled": false, "Locked": true}' in raw("provisioning/guest/provision.sh")
-     and '{"DnsOverHttpsMode": "off"}' in raw("provisioning/guest/provision.sh")),
+     lambda m: '.policies.DNSOverHTTPS = {"Enabled": false, "Locked": true}' in raw("guests/ubuntu/provision/provision.sh")
+     and '{"DnsOverHttpsMode": "off"}' in raw("guests/ubuntu/provision/provision.sh")),
     ("docs/sprites.md", r"one that exists already in the organization is refused \(metacomputer never takes over a Sprite it didn't make\)",
      lambda m: 'if self.cli.info(org, sprite) is not None:' in raw("providers/sprites/adapter.py")
      and 'if cur is not None and cur.get("id") != st["instance"]:' in raw("providers/sprites/adapter.py")
@@ -2796,8 +2796,8 @@ CLAIMS = [
      and "if nonPayableTotalWords.contains(wordBefore(String(before.suffix(40)))) { continue }" in raw("vault/Payments.swift")
      and "if let w = payableLabelProblem(totalLabel) { return payFinish(" in raw("vault/PaymentServer.swift")),
     ("SECURITY.md", r"and only if a person would see it \(a box of at least\s+2x2 pixels, and what's left of it once every clip on the way up is applied together has an area",
-     lambda m: "for (let e = el; e && e.nodeType === 1; e = up(e)) {" in raw("provisioning/guest/rootfs/opt/metacomputer/bin/secret-fill")
-     and "if (r.width < 2 || r.height < 2) return false;" in raw("provisioning/guest/rootfs/opt/metacomputer/bin/secret-fill")
+     lambda m: "for (let e = el; e && e.nodeType === 1; e = up(e)) {" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")
+     and "if (r.width < 2 || r.height < 2) return false;" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")
      and 'guard read.visible == true else { return (nil, "the element --total-selector names isn\'t shown on the page") }' in raw("vault/PaymentServer.swift")),
     ("SECURITY.md", r"if it can't all be\s+shown within what the dialog shows, nothing is asked and the purchase is refused\. So a purchase names at most (\w+)\s+payment-form sites, each address at most (\d+) characters",
      lambda m: "guard dialogPrefix.count + summary.count <= maxConfirmText, clean(summary, max: maxConfirmText) == summary else {" in raw("vault/PaymentServer.swift")
@@ -2868,14 +2868,14 @@ CLAIMS = [
      and 'let others = Set(a.values.keys).subtracting(["purchase", "vm"]).union(a.flags.subtracting(["done"]))' in raw("vault/Payments.swift")
      and 'if let vm = req["vm"] as? String, vm != pu.vm {' in raw("vault/PaymentServer.swift")),
     ("SECURITY.md", r"the browser's own hit test must agree: with the total scrolled into view \(every\s+scroll put back after\), points inside each text that holds its digits and renders \(one hidden or invisible isn't in\s+the text read either\) must land on that text's own element or one of its ancestors within the total",
-     lambda m: "  return hit(); })();" in raw("provisioning/guest/rootfs/opt/metacomputer/bin/secret-fill")
-     and "if (!h || !h.contains(n) || !el.contains(h)) { ok = false; break; }" in raw("provisioning/guest/rootfs/opt/metacomputer/bin/secret-fill")
-     and "const pe = n.parentElement; if (!pe || getComputedStyle(pe).visibility !== 'visible') continue;" in raw("provisioning/guest/rootfs/opt/metacomputer/bin/secret-fill")
-     and "   if (!tested) ok = false;" in raw("provisioning/guest/rootfs/opt/metacomputer/bin/secret-fill")
-     and "el.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});" in raw("provisioning/guest/rootfs/opt/metacomputer/bin/secret-fill")),
+     lambda m: "  return hit(); })();" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")
+     and "if (!h || !h.contains(n) || !el.contains(h)) { ok = false; break; }" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")
+     and "const pe = n.parentElement; if (!pe || getComputedStyle(pe).visibility !== 'visible') continue;" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")
+     and "   if (!tested) ok = false;" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")
+     and "el.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")),
     ("SECURITY.md", r"an ancestor cutting a fixed or absolutely positioned total only when it's in that total's chain of containing\s+blocks",
-     lambda m: "const cb = e === el || need === null || (need === 'abs' ? cs.position !== 'static' || fixedCB(cs) : fixedCB(cs));" in raw("provisioning/guest/rootfs/opt/metacomputer/bin/secret-fill")
-     and "if (e !== el && cb && e !== de" in raw("provisioning/guest/rootfs/opt/metacomputer/bin/secret-fill")),
+     lambda m: "const cb = e === el || need === null || (need === 'abs' ? cs.position !== 'static' || fixedCB(cs) : fixedCB(cs));" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")
+     and "if (e !== el && cb && e !== de" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")),
     ("SECURITY.md", r"never touches\s+encoded binary data \(an image's or audio's base64, a resource's non-text blob, a media data: URL\)",
      lambda m: 'if t in ("image", "audio") and "data" in d:' in raw("lib/cardmask.py") and "skip = _binary_fields(v)" in raw("lib/cardmask.py")),
     ("docs/payments.md", r"A purchase counts against them from before its first part leaves the vault, and stays counted even if that fill\s+then fails",
@@ -2888,7 +2888,7 @@ CLAIMS = [
      lambda m: f"    return {m[1]}\n" in raw("vault/PaymentServer.swift") and "guard l.count < ledgerLimit() else { throw" in raw("vault/PaymentServer.swift")
      and "l = Array(l.suffix" not in raw("vault/PaymentServer.swift") and "l.removeFirst" not in raw("vault/PaymentServer.swift")),
     ("SECURITY.md", r"In page mode the fill account's\s+secret-fill holds the tab itself to the shop \(`top_origins`\) and a frame's site to the ones approved, and says it did;\s+a VM whose helper doesn't say so \(an older image\) is refused before anything is typed",
-     lambda m: "if origin not in (self.top_origins if fid == self.top else self.origins):" in raw("provisioning/guest/rootfs/opt/metacomputer/bin/secret-fill")
+     lambda m: "if origin not in (self.top_origins if fid == self.top else self.origins):" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")
      and '"top_origins": [pu.origin]]' in raw("vault/PaymentServer.swift")
      and 'if !pu.human && c["top_checked"] as? Bool != true {' in raw("vault/PaymentServer.swift")),
     ("SECURITY.md", r"the audit log and the terminal show\s+only a short id derived from it, which isn't a key",
@@ -2978,10 +2978,10 @@ CLAIMS = [
     ("SECURITY.md", r"the payable total's own currency, when it names one,\s+must be the checkout's",
      lambda m: 'if let c = payable[0]["currency"] { guard let cs = c as? String else' in raw("vault/AP2.swift")),
     ("SECURITY.md", r"A clip-path counts only\s+when it can be placed exactly",
-     lambda m: "if ((clips && !ident) || (overflows && !aligned)) return false;" in raw("provisioning/guest/rootfs/opt/metacomputer/bin/secret-fill")
-     and "if (!(a >= 4 && a / perim(V) >= 0.5)) return false;" in raw("provisioning/guest/rootfs/opt/metacomputer/bin/secret-fill")
-     and "if (s.convex) wins.push(s.pts); else { if (concave) return false; concave = s.pts; } }" in raw("provisioning/guest/rootfs/opt/metacomputer/bin/secret-fill")
-     and "for (const w of wins) { V = clipBy(V, w); if (!V.length) return false; }" in raw("provisioning/guest/rootfs/opt/metacomputer/bin/secret-fill")),
+     lambda m: "if ((clips && !ident) || (overflows && !aligned)) return false;" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")
+     and "if (!(a >= 4 && a / perim(V) >= 0.5)) return false;" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")
+     and "if (s.convex) wins.push(s.pts); else { if (concave) return false; concave = s.pts; } }" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")
+     and "for (const w of wins) { V = clipBy(V, w); if (!V.length) return false; }" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")),
     ("SECURITY.md", r"Masking card details in what the agent reads is a defense against\s+accidental exposure to an agent that works with you, not against a malicious process running as you",
      lambda m: 'could still forge all of it (SECURITY.md, "Accepted limits")' in raw("vault/PaymentServer.swift")),
     ("SECURITY.md", r"is kept only as which refusal it was; the hub says it in its own words, with\s+the VM name and port it pinned when it started, never anything from the line",
@@ -2996,8 +2996,8 @@ CLAIMS = [
     ("SECURITY.md", r"the total check is a consistency check \(the\s+amount you approve is the one a person sees on that page\), not proof against a deceptive page",
      lambda m: "the page's own claim" in raw("vault/PaymentServer.swift")),
     ("SECURITY.md", r"overflow on the axes it clips: `overflow-x` alone leaves the height alone",
-     lambda m: "const cx = pc || cs.overflowX !== 'visible', cy = pc || cs.overflowY !== 'visible';" in raw("provisioning/guest/rootfs/opt/metacomputer/bin/secret-fill")
-     and "fromBody = !!bd && dcs.overflowX === 'visible' && dcs.overflowY === 'visible'" in raw("provisioning/guest/rootfs/opt/metacomputer/bin/secret-fill")),
+     lambda m: "const cx = pc || cs.overflowX !== 'visible', cy = pc || cs.overflowY !== 'visible';" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")
+     and "fromBody = !!bd && dcs.overflowX === 'visible' && dcs.overflowY === 'visible'" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")),
     ("SECURITY.md", r"keeps trying to find the vault folder if it starts before the vault is set up",
      lambda m: "if not vm or not self.ack_lock or not os.path.isdir(vd):" in raw("lib/mcp_hub.py") and "self._ack_stop.wait(0.5)" in raw("lib/mcp_hub.py")),
     ("SECURITY.md", r"fingerprints a result only after masking it, with an HMAC under a per-install secret beside\s+the log's signing key",

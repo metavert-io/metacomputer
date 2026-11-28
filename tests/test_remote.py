@@ -48,7 +48,7 @@ oci = cloud.registry.module("oci")
 FAILS = []
 PY = os.environ.get("MCOMP_TEST_PY") or shutil.which("python3") or sys.executable
 KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGq5" + "A" * 39
-FIREWALL = os.path.join(LAB, "provisioning", "remote", "rootfs", "opt", "metacomputer", "bin", "guest-firewall")
+FIREWALL = os.path.join(LAB, "guests", "ubuntu", "remote", "rootfs", "opt", "metacomputer", "bin", "guest-firewall")
 
 
 def check(name, cond, detail=""):
@@ -239,7 +239,7 @@ def guest_side():
     check("a key that isn't one is refused", raises(guest.key_lists, dict(keys, view="ssh-ed25519 not a key\nevil"),
                                                      kind=ValueError))
     priv = "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----\n"
-    boot = open(os.path.join(LAB, "provisioning", "remote", "bootstrap.sh")).read()
+    boot = open(os.path.join(LAB, "guests", "ubuntu", "remote", "bootstrap.sh")).read()
     fwsrc = open(FIREWALL).read()
     ud = guest.user_data("box", priv, KEY + " host", keys, boot, fwsrc, timezone="Europe/Paris")
     check("user-data: #cloud-config, passwords off, no root, no default account (users: [])",
@@ -273,7 +273,7 @@ def guest_side():
     big = bytes(os.urandom(30000)).hex()
     check("user-data too big for a provider is refused", raises(guest.user_data, "box", priv, KEY, keys, big, fwsrc,
                                                                 kind=ValueError))
-    r = subprocess.run(["/bin/bash", "-n", os.path.join(LAB, "provisioning", "remote", "bootstrap.sh")], capture_output=True)
+    r = subprocess.run(["/bin/bash", "-n", os.path.join(LAB, "guests", "ubuntu", "remote", "bootstrap.sh")], capture_output=True)
     check("bootstrap.sh parses", r.returncode == 0, r.stderr)
     for f in ("guest-firewall", "idle-stop"):
         r = subprocess.run(["/bin/sh", "-n", os.path.join(os.path.dirname(FIREWALL), f)], capture_output=True)
@@ -464,16 +464,16 @@ def fail_closed():
         """Each key in src, each after the one before (False when one is missing)."""
         at = [src.find(k) for k in keys]
         return -1 not in at and at == sorted(at)
-    unit = readf("provisioning", "remote", "rootfs", "etc", "systemd", "system", "metacomputer-firewall.service")
-    dropin = readf("provisioning", "remote", "rootfs", "etc", "systemd", "system", "systemd-networkd.service.d",
+    unit = readf("guests", "ubuntu", "remote", "rootfs", "etc", "systemd", "system", "metacomputer-firewall.service")
+    dropin = readf("guests", "ubuntu", "remote", "rootfs", "etc", "systemd", "system", "systemd-networkd.service.d",
                    "10-metacomputer-firewall.conf")
     check("the network requires the firewall (systemd-networkd: Requires= and After= it), which runs before it",
           "Requires=metacomputer-firewall.service" in dropin and "After=metacomputer-firewall.service" in dropin
           and "Before=network-pre.target systemd-networkd.service" in unit)
-    boot = readf("provisioning", "remote", "bootstrap.sh")
+    boot = readf("guests", "ubuntu", "remote", "bootstrap.sh")
     check("bootstrap.sh loads the firewall before it makes any account (review item 6)",
           in_order(boot, "/opt/metacomputer/bin/guest-firewall apply", "useradd"))
-    prov = readf("provisioning", "guest", "provision.sh")
+    prov = readf("guests", "ubuntu", "provision", "provision.sh")
     check("provision.sh: SSH settings and the firewall go in before the guest tree's sshd settings can take effect "
           "and before anything is upgraded (review item 5)",
           in_order(prov, "if [ \"$TARGET\" = remote ]; then remote_ssh_and_firewall; fi", 'step "apt: update + full upgrade"')
@@ -483,16 +483,16 @@ def fail_closed():
           in_order(fn, "/var/lib/metacomputer/rollback/sshd_config.d", 'cp -r --preserve=mode,timestamps "$PAYLOAD/remote/rootfs/." /',
                    "if ! sshd -t") and in_order(fn[fn.find("if ! sshd -t"):], "if ! sshd -t", "remote-uninstall rollback",
                                                 "systemctl reload ssh"))
-    un = readf("provisioning", "remote", "rootfs", "opt", "metacomputer", "bin", "remote-uninstall")
+    un = readf("guests", "ubuntu", "remote", "rootfs", "opt", "metacomputer", "bin", "remote-uninstall")
     check("remote-uninstall (review item 13): the service disabled, the network's dependency removed, only its own "
           "table deleted, the server's SSH settings put back, sshd checked before reload",
           "systemctl disable --now metacomputer-firewall.service" in un and "10-metacomputer-firewall.conf" in un
           and "nft delete table inet metacomputer" in un and "flush ruleset" not in un
           and in_order(un, "sshd -t", "systemctl reload ssh") and 'cp -pR "$BACKUP/sshd_config.d/."' in un)
-    r = subprocess.run(["/bin/sh", "-n", os.path.join(LAB, "provisioning", "remote", "rootfs", "opt", "metacomputer", "bin",
+    r = subprocess.run(["/bin/sh", "-n", os.path.join(LAB, "guests", "ubuntu", "remote", "rootfs", "opt", "metacomputer", "bin",
                                                        "remote-uninstall")], capture_output=True)
     check("remote-uninstall parses", bool(un) and r.returncode == 0, r.stderr)
-    nm = readf("provisioning", "remote", "rootfs", "etc", "systemd", "system", "NetworkManager.service.d",
+    nm = readf("guests", "ubuntu", "remote", "rootfs", "etc", "systemd", "system", "NetworkManager.service.d",
                "10-metacomputer-firewall.conf")
     check("NetworkManager requires the firewall too (a server Ubuntu set up with it), and the firewall runs before it "
           "(found by review: only systemd-networkd did)", "Requires=metacomputer-firewall.service" in nm
@@ -502,7 +502,7 @@ def fail_closed():
                    "remote-uninstall rollback", "false"))
     check("the setup's apt downloads for EGRESS=off: marked by bootstrap.sh and provision.sh, ended by finalize.sh, "
           "which loads the rules again", "guest-firewall mark-setup" in boot and "guest-firewall mark-setup" in fn
-          and in_order(readf("provisioning", "guest", "finalize.sh"), "rm -f /etc/metacomputer/setup-egress",
+          and in_order(readf("guests", "ubuntu", "provision", "finalize.sh"), "rm -f /etc/metacomputer/setup-egress",
                        "/opt/metacomputer/bin/guest-firewall apply", "finalized"))
     prov_fail = prov.split("end_setup_egress() {", 1)[1].split("\n}\n", 1)[0] if "end_setup_egress() {" in prov else ""
     check("a failed setup ends its downloads itself: provision.sh's failure handler removes the marker and loads the "
@@ -1441,13 +1441,13 @@ def vps_drivers():
     check("provider_http never follows a redirect (it would carry the token elsewhere)",
           provider_http._NoRedirect().redirect_request(None, None, 302, "", {}, "https://elsewhere/") is None)
     apt_mirror_rewrite()
-    prov_sh = open(os.path.join(LAB, "provisioning", "guest", "provision.sh")).read()
+    prov_sh = open(os.path.join(LAB, "guests", "ubuntu", "provision", "provision.sh")).read()
     i_off = prov_sh.find('if [ "${MCOMP_TARGET:-}" = remote ]; then\n  # A VM reached over the internet: cloud-init off before the reboot')
     check("provision.sh on a computer elsewhere: cloud-init off before the reboot into the desktop (its datasource may "
           "need the metadata service, which the firewall refuses: Vultr's fell back to none and made new host keys)",
           0 < i_off < prov_sh.index('date -Is > "$STATE/provisioned"')
           and "touch /etc/cloud/cloud-init.disabled" in prov_sh[i_off:i_off + 600])
-    bootstrap = open(os.path.join(LAB, "provisioning", "remote", "bootstrap.sh")).read()
+    bootstrap = open(os.path.join(LAB, "guests", "ubuntu", "remote", "bootstrap.sh")).read()
     check("bootstrap.sh on a provider's computer: root's key (the provider's first-boot one) removed and its password "
           "locked (Vultr sets one); your own server's root left alone",
           'if [ -z "$OWNER" ]; then\n  rm -f /root/.ssh/authorized_keys /root/.ssh/authorized_keys2\n  passwd -l root' in bootstrap)
@@ -1459,7 +1459,7 @@ def apt_mirror_rewrite():
     public source is left; your own server's sources are left alone (the call is only for a computer with no owner).
     It runs before anything uses apt, once DNS works (on DigitalOcean the resolver is let through after SSH answers).
     The block runs in a sandbox, with getent and dpkg stand-ins."""
-    src = open(os.path.join(LAB, "provisioning", "guest", "provision.sh")).read()
+    src = open(os.path.join(LAB, "guests", "ubuntu", "provision", "provision.sh")).read()
     guard = 'if [ "$TARGET" = remote ] && [ ! -s /etc/metacomputer/owner ]; then'
     blk = src[src.index("is_private4() {"):src.index(guard)]
     td = tempfile.mkdtemp(prefix="mcapt-")
@@ -1498,7 +1498,7 @@ def apt_mirror_rewrite():
         check("provision.sh: ...under its own set -E and ERR trap, a source file with no URL (Ubuntu 24.04's sources.list) "
               "and a host that doesn't resolve never run the trap (found live: they marked the setup failed)",
               not amd[3] and not arm[3] and amd[0] == 0, results)
-        boot = open(os.path.join(LAB, "provisioning", "remote", "bootstrap.sh")).read()
+        boot = open(os.path.join(LAB, "guests", "ubuntu", "remote", "bootstrap.sh")).read()
         check("...not in bootstrap.sh any more: at first boot a DigitalOcean computer can't resolve names yet (its "
               "resolver is let through once the setup reads it)", "apt_public_mirror" not in boot and "is_private4" not in boot)
     finally:
@@ -2669,7 +2669,7 @@ def uninstall_order():
                 f.write("#!/bin/sh\nexit 0\n")
         for n in os.listdir(fake):
             os.chmod(os.path.join(fake, n), 0o755)
-        src = open(os.path.join(LAB, "provisioning", "remote", "rootfs", "opt", "metacomputer", "bin", "remote-uninstall")).read()
+        src = open(os.path.join(LAB, "guests", "ubuntu", "remote", "rootfs", "opt", "metacomputer", "bin", "remote-uninstall")).read()
         src = src.replace('[ "$(id -u)" = 0 ]', "true").replace("PATH=/usr/sbin:/usr/bin:/sbin:/bin", f"PATH={fake}:/usr/bin:/bin")
         src = src.replace("/etc/", etc + "/").replace("/var/lib/metacomputer", td + "/var").replace("/run/metacomputer", td + "/run")
         script = os.path.join(td, "remote-uninstall")
@@ -3301,7 +3301,6 @@ def owner_master(td):
             return subprocess.run(["/usr/bin/ssh", "-F", cfg, "-O", "check", "-p", str(port), f"{user}@{server}"],
                                   capture_output=True, timeout=10).returncode == 0
         b = tmv.Box(td, "owner")
-        shutil.copytree(os.path.join(LAB, "provisioning"), os.path.join(b.co, "provisioning"))
         try:
             r = b.run("vm", "create", "own2", "--on", "server", "--host", server, "--user", user, "--port", str(port),
                       "--no-build", "--yes")
@@ -3512,7 +3511,6 @@ def review(td):
     import test_multi_vm as tmv
     print("\nthe review's fixes, in a copy of the checkout")
     b = tmv.Box(td, "review")
-    shutil.copytree(os.path.join(LAB, "provisioning"), os.path.join(b.co, "provisioning"))
     c = {"b": b, "td": td, "tmv": tmv, "real": f"{os.path.dirname(tmv.PY)}:/usr/bin:/bin:/usr/sbin:/sbin"}
     try:
         b.run("vm", "create", "own1", "--on", "server", "--host", "192.0.2.10", "--user", "owner", "--no-build", "--yes")
@@ -3983,9 +3981,7 @@ def remote_helpers():
 def cli(td):
     print("\nthe CLI, in a copy of the checkout (no VM, no provider)")
     import test_multi_vm as tmv
-    b = tmv.Box(td, "remote")
-    for d in ("provisioning",):
-        shutil.copytree(os.path.join(LAB, d), os.path.join(b.co, d))
+    b = tmv.Box(td, "remote")        # its copy of the checkout has the guests' folders (guests/)
     try:
         r = b.run("vm", "create", "own1", "--on", "server", "--host", "192.0.2.10", "--user", "owner", "--port", "2222",
                   "--no-build", "--yes")
@@ -4385,7 +4381,7 @@ def firefox_origin(td):
     fetches the lists again and then fails plainly (found live on a Sprite, 2026-11-24: an index that didn't arrive left
     Ubuntu's snap installer as the candidate, and the install failed on the no-snap pin)."""
     print("\nprovision.sh: Firefox from Mozilla's repository, or a plain failure")
-    prov = open(os.path.join(LAB, "provisioning", "guest", "provision.sh")).read()
+    prov = open(os.path.join(LAB, "guests", "ubuntu", "provision", "provision.sh")).read()
 
     def in_order(src, *keys):
         """Each key in src, each found after the one before (a key may appear more than once)."""

@@ -327,7 +327,7 @@ metacomputer learn report | review | approve ID | list   # lessons from your own
   (lib/mcp_lazy.py), move the session's tools to another computer's own hub: one hub per computer. A hub's claims carry
   the client connection that wrote them, and a connection that goes drops only its own (`owners.drop_claim(pid, conn)`).
   A computer elsewhere (docs/remote.md: `PLACE=server|<provider>` in a `config/vms/` file only; `lib/cloud/ubuntu_vm.py`,
-  `providers/<name>/`, `lib/remote.py`, `scripts/remote-build.sh`, `provisioning/remote/`) is reached only through
+  `providers/<name>/`, `lib/remote.py`, `scripts/remote-build.sh`, `guests/ubuntu/remote/`) is reached only through
   `lib/cloud/transport.py` (scripts/lib.sh `ssh_base`'s remote half and the vault's binding): its host key pinned as
   `mcomp-NAME`, never an address, never trusted on first use; a provider's tunnel registers there and runs through
   `lib/proxywrap.py`. Provider credentials come only from the environment and reach only `lib/remote.py`

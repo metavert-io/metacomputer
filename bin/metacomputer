@@ -1985,11 +1985,11 @@ do_inspect() { # [system|windows|processes|ports|files ...] [--minutes N] [--top
   done
   need_running
   local out
-  out="$(gssh ops "python3 -I - ${args[*]+${args[*]}}" < "$LAB_ROOT/lib/guest_inspect.py")" \
+  out="$(gssh ops "python3 -I - ${args[*]+${args[*]}}" < "$LAB_ROOT/$(mc_guest inspect)")" \
     || die "inspect failed (is the guest up? metacomputer status)"
   # Either way the VM's words reach this terminal written by the Mac: ASCII-only JSON, or the escaped summary.
-  if [ "$json" = 1 ]; then printf '%s' "$out" | "$PY" "$LAB_ROOT/lib/guest_inspect.py" --json-out
-  else printf '%s' "$out" | "$PY" "$LAB_ROOT/lib/guest_inspect.py" --render; fi
+  if [ "$json" = 1 ]; then printf '%s' "$out" | "$PY" "$LAB_ROOT/$(mc_guest inspect)" --json-out
+  else printf '%s' "$out" | "$PY" "$LAB_ROOT/$(mc_guest inspect)" --render; fi
 }
 
 browser_get() { # KEY DEFAULT: the value after config/defaults.env + config/local.env
@@ -2002,7 +2002,7 @@ browser_set() { # KEY VALUE: written to this machine's config (config/local.env)
   mv "$tmp" "$LOCAL_CONFIG"
 }
 do_browser() { # [default firefox|chrome | mode human|page|hybrid | pacing human|fast | profiles [--new NAME | --delete NAME [--firefox] [--yes]] | --json]
-  local kept_root="/home/$GUEST_USER/.local/state/metacomputer/firefox-profiles"   # lib/guest_inspect.py has the same
+  local kept_root="/home/$GUEST_USER/.local/state/metacomputer/firefox-profiles"   # the guest's inspect has the same
   case "${1:-}" in
     ""|--json)
       local b m p; b="$(browser_get BROWSER firefox)"; m="$(browser_get MODE human)"; p="$(browser_get BROWSER_PACING human)"
@@ -2070,7 +2070,7 @@ do_browser() { # [default firefox|chrome | mode human|page|hybrid | pacing human
             *) die "the $label $name wasn't deleted (exit $rc)" ;;
           esac ;;
         "")
-          gssh ops "python3 -I - browser" < "$LAB_ROOT/lib/guest_inspect.py" | "$PY" "$LAB_ROOT/lib/guest_inspect.py" --render-profiles ;;
+          gssh ops "python3 -I - browser" < "$LAB_ROOT/$(mc_guest inspect)" | "$PY" "$LAB_ROOT/$(mc_guest inspect)" --render-profiles ;;
         *) die "usage: metacomputer browser profiles [--new NAME | --delete NAME [--firefox] [--yes]]" ;;
       esac ;;
     *) die "usage: metacomputer browser [default firefox|chrome | mode human|page|hybrid | pacing human|fast | profiles [--new NAME | --delete NAME [--firefox]]]" ;;

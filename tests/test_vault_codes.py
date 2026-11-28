@@ -367,7 +367,7 @@ def offline_checks(td):
     sf = ts.__dict__.get("load_secret_fill")
     import importlib.machinery
     import importlib.util
-    loader = importlib.machinery.SourceFileLoader("secret_fill_mod", os.path.join(LAB, "provisioning/guest/rootfs/opt/metacomputer/bin/secret-fill"))
+    loader = importlib.machinery.SourceFileLoader("secret_fill_mod", os.path.join(LAB, "guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill"))
     spec = importlib.util.spec_from_loader("secret_fill_mod", loader)
     sfm = importlib.util.module_from_spec(spec)
     loader.exec_module(sfm)

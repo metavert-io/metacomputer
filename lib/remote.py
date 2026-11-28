@@ -64,6 +64,7 @@ from cloud import guest as cloud_guest  # noqa: E402
 from cloud import manifests  # noqa: E402
 from cloud import transport  # noqa: E402
 from cloud.adapter import AdapterError  # noqa: E402
+from guestkit import manifests as guest_manifests, registry as guests  # noqa: E402
 
 STATE_FILE = "remote.json"
 ROLES = ("admin", "ops", "mcp", "view")
@@ -344,14 +345,15 @@ def key_text(ssh_dir, name):
 def user_data(s):
     ssh_dir = s["SSH_DIR"]
     keys = {k: key_text(ssh_dir, f"{k}.pub") for k in ("ops", "mcp", "view", "admin")}
-    with open(os.path.join(LAB, "provisioning", "remote", "bootstrap.sh")) as f:
+    g = guests.of_computer(s)
+    with open(guest_manifests.part(g, "bootstrap")) as f:
         bootstrap = f.read()
     tz = None
     try:
         tz = os.readlink("/etc/localtime").split("zoneinfo/", 1)[1]
     except (OSError, IndexError):
         pass
-    with open(os.path.join(LAB, "provisioning", "remote", "rootfs", "opt", "metacomputer", "bin", "guest-firewall")) as f:
+    with open(guest_manifests.part(g, "firewall")) as f:
         firewall = f.read()
     return cloud_guest.user_data(s["VM_NAME"], key_text(ssh_dir, "hostkey"), key_text(ssh_dir, "hostkey.pub"), keys,
                                  bootstrap, firewall, egress=(s.get("EGRESS") or "internet").strip().lower(),

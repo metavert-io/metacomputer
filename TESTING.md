@@ -604,7 +604,7 @@ Every program in the tree: a scan finds them (tracked files that are executable,
 a `__main__`, the suites aside, and the Go programs the repository compiles, `tools/*/main.go`), and each must have an
 entry in tests/entrypoints.py, or the check fails: a new program fails until it has one. An entry is how the program
 is run and its valid command lines, as its callers pass them (one run by the repository must have a caller in it:
-bin/, scripts/, lib/, provisioning/, vault/, the installers, the launchers, bench/); a program whose parser describes
+bin/, scripts/, lib/, guests/, vault/, the installers, the launchers, bench/); a program whose parser describes
 itself (lib/strictargs.py's argparse or `expect()` forms, with `MCOMP_PARSE_ONLY=describe`) also gets a valid line
 made from its declaration for every subcommand and form. Each valid line runs with `MCOMP_PARSE_ONLY=1`: the program's
 parser takes it and ends the run there, saying what that form declares (its flags, its options that take a value, how
@@ -2361,7 +2361,7 @@ connection to the VM and checks:
 - `metacomputer sh` hands its transport exactly these arguments (captured
   through a stand-in Python, without connecting).
 
-It also resolves the VM's own sshd config (`provisioning/guest/.../sshd_config.d`, plus
+It also resolves the VM's own sshd config (`guests/ubuntu/provision/.../sshd_config.d`, plus
 the file `metacomputer-admin ssh-auth cert` writes) with this Mac's `sshd -T`: `cua` and
 `cuaadmin` read keys only from `/etc/ssh/metacomputer-keys/%u`, never a home folder;
 `mcfill` and `mcproxy` keep their own lists; with `SSH_AUTH=cert`, `cua` has no static
@@ -2753,7 +2753,7 @@ it). A VM built before the relay's read and the link's open has an older secret-
 only, the test's ssh stand-in runs this repository's secret-fill as the desktop user over the real ssh.
 
 `python3 tests/test_secret_fill.py` (201 checks) covers the VM side,
-`provisioning/guest/rootfs/opt/metacomputer/bin/secret-fill`, in three parts.
+`guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill`, in three parts.
 - **Its helpers:**
   - sites and field types;
   - `/proc/net/tcp` and `tcp6` parsing, against fixtures with decoys;

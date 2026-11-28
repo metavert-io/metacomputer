@@ -1,0 +1,61 @@
+{
+  "label": "Ubuntu",
+  "version": "24.04",
+  "codename": "noble",
+  "family": "linux",
+  "article": "an",
+  "arch": ["arm64", "x86_64"],
+  "lume_os": "linux",
+  "desktop": "XFCE",
+  "display": "Xorg",
+  "accessibility": "AT-SPI",
+  "first_boot": "cloud-init",
+  "package_tool": "apt",
+  "package_name": "^[a-z0-9][a-z0-9.+-]*$",
+  "setup_time": "apt: about 5-10 minutes",
+  "arch_command": "dpkg --print-architecture",
+  "shell": "/bin/bash",
+  "accounts": {
+    "desktop": "cua (GUEST_USER): the desktop and Cua Driver, no sudo",
+    "admin": "cuaadmin (ADMIN_USER): the setup's account, with full sudo until the setup ends",
+    "after_setup": "kept for maintenance, key only; its sudo narrowed to metacomputer-admin (finalize.sh)",
+    "ssh": "key only: root-owned key lists in /etc/ssh/metacomputer-keys/, the host key made on the Mac and pinned"
+  },
+  "health": {
+    "program": "/opt/metacomputer/bin/guest-status",
+    "build": ["xorg_running", "xfce_session_running", "session_env_published", "atspi_bus", "toolkit_accessibility"],
+    "watch": ["xorg_running", "xfce_session_running", "atspi_bus"],
+    "desktop": [["xorg_running", "Xorg"], ["xfce_session_running", "XFCE"], ["session_env_published", "session env"]],
+    "accessibility": [["atspi_bus", "AT-SPI bus"], ["toolkit_accessibility", "toolkit-accessibility"]],
+    "live_view": [["x11vnc_running", "x11vnc"]],
+    "not_ready": "Xorg, XFCE or accessibility"
+  },
+  "parts": {
+    "provision": "provision",
+    "entry": "provision/provision.sh",
+    "finalize": "provision/finalize.sh",
+    "remote": "remote",
+    "bootstrap": "remote/bootstrap.sh",
+    "firewall": "remote/rootfs/opt/metacomputer/bin/guest-firewall",
+    "inspect": "guest_inspect.py"
+  },
+  "settings": ["UBUNTU_IMAGE", "UBUNTU_RELEASE"],
+  "provides": {
+    "recorder": {"kind": "ffmpeg-x11grab", "program": "/opt/metacomputer/bin/desktop-record",
+                 "about": "the whole X display with ffmpeg, streamed to the Mac as it records (record start)"},
+    "input_reset": {"kind": "xinput", "program": "/opt/metacomputer/bin/input-reset",
+                    "about": "removes the virtual pointer and keyboard pairs the driver's background input leaves"},
+    "fill_reader": {"kind": "at-spi", "program": "/opt/metacomputer/bin/secret-fill",
+                    "about": "the focused field and its page, read through the accessibility bus as the fill account"},
+    "live_view": {"kind": "x11vnc",
+                  "about": "x11vnc on the guest's 127.0.0.1:5900, reached through the Mac's gateway or an SSH tunnel"},
+    "guest_firewall": {"kind": "nftables", "program": "/opt/metacomputer/bin/guest-firewall",
+                       "about": "one nftables table on a computer elsewhere; on this Mac the gateway is the boundary"},
+    "marking": {"kind": "wallpaper",
+                "about": "the desktop picture says VIRTUAL COMPUTER, so a screenshot is never taken for a real one"}
+  },
+  "quirks": ["focus-not-in-tree"],
+  "words": ["noble", "xfce4", "xfwm4", "xfconf", "xfdesktop", "at-spi2", "atspi", "LightDM", "Xvfb", "apt-get", "dpkg",
+            "dconf"],
+  "owners": ["@jonradoff"]
+}

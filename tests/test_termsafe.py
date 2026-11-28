@@ -18,7 +18,7 @@ LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(LAB, "lib"))
 import termsafe  # noqa: E402
 
-INSPECT = os.path.join(LAB, "lib", "guest_inspect.py")
+INSPECT = os.path.join(LAB, "guests", "ubuntu", "guest_inspect.py")
 RECORDING = os.path.join(LAB, "lib", "recording.py")
 HOSTILE = "evil\x1b]52;c;SGk=\x07\x1b[2J\r\x9b31m‮⁦\x7f"
 FAILS = []

@@ -121,7 +121,7 @@ def run(td, procs):
     mark = os.path.join(td, "old-secret-fill")
     standin = os.path.join(td, "ssh")
     open(standin, "w").write(SSH_STANDIN.format(ops=os.path.join(sshdir, "ops"), mark=mark,
-                                                fill=os.path.join(LAB, "provisioning/guest/rootfs/opt/metacomputer/bin/secret-fill")))
+                                                fill=os.path.join(LAB, "guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")))
     os.chmod(standin, 0o755)
     venv = dict(os.environ, MCOMP_VAULT_DIR=vdir, MCOMP_VAULT_BIN=BIN, MCOMP_VAULT_ALLOW_TEST_BUILD="1", MCOMP_VAULT_TEST_LOCAL_AUTH="allow",
                 MCOMP_VAULT_TEST_PROMPT_TIMEOUT="60", MCOMP_EVENTS_DIR=os.path.join(td, "events"), MCOMP_EVENTS_SPOOL=os.path.join(td, "spool"),

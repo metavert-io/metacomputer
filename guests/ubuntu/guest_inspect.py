@@ -389,9 +389,9 @@ def render(d):
 
 
 def host_escape():
-    """The Mac's terminal escaping (lib/termsafe.py). Only the host-side modes use it: in the
-    VM this file runs alone, from standard input."""
-    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    """The Mac's terminal escaping (lib/termsafe.py, two folders up: this is guests/ubuntu/). Only the host-side modes
+    use it: in the VM this file runs alone, from standard input."""
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "lib"))
     from termsafe import escape_for_terminal
     return escape_for_terminal
 

@@ -20,6 +20,8 @@ unset MC_SCRIPT_HELD
 LAB_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # The providers, as their manifests describe them (generated: scripts/gen-providers.py): data and lookups only.
 . "$LAB_ROOT/lib/cloud/providers.sh" || { echo "metacomputer: couldn't read lib/cloud/providers.sh: this checkout is incomplete" >&2; exit 1; }
+# The guest operating systems, as their manifests describe them (generated: scripts/gen-guests.py): data and a lookup.
+. "$LAB_ROOT/lib/guestkit/guests.sh" || { echo "metacomputer: couldn't read lib/guestkit/guests.sh: this checkout is incomplete" >&2; exit 1; }
 
 # --- which VM: its settings (docs/commands.md, "More than one VM") -------------------
 # config/defaults.env, then ONE settings file, never two layered:
@@ -490,6 +492,9 @@ elif [ -z "${MCOMP_CONFIG:-}" ]; then
 fi
 unset MCOMP_VM_ARG mc_sel_name
 GUEST_RUN_DIR="/home/$GUEST_USER/metacomputer-runs"
+# The computer's guest operating system (guests/<os>/, lib/guestkit/registry.py): every computer runs the default one
+# until its settings can say otherwise (no setting names one yet). MC_GUEST_DIR is its folder.
+MC_GUEST="$MC_GUEST_DEFAULT"; MC_GUEST_DIR="$LAB_ROOT/$(mc_gs "$MC_GUEST" dir)"
 # A computer elsewhere: an Ubuntu VM reached over SSH (PLACE other than mac; docs/remote.md). Its SSH goes to its own
 # address (or through its provider's tunnel), not to a port on this Mac; its lifecycle is its provider's.
 MC_REMOTE=0; [ "${PLACE:-mac}" = mac ] || MC_REMOTE=1
@@ -789,6 +794,8 @@ mc_pv_run() { # HOOK ARGS...: this computer's provider's pv_NAME_HOOK (mc_pv_has
   local p="${PROVIDER:-}" h="$1"; shift
   "pv_${p//-/_}_$h" "$@"
 }
+# The computer's guest: its words and parts (mc_guest KEY: lib/guestkit/guests.sh mc_gs).
+mc_guest() { mc_gs "$MC_GUEST" "$1"; }
 mc_join() { # SEP LAST WORD...: the words joined, the last one with LAST ("a, b or c")
   local sep="$1" last="$2" out="" i=0 n w; shift 2; n=$#
   for w in "$@"; do

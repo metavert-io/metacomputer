@@ -194,6 +194,8 @@ def cli_script(td, funcs, body, defaults=True, cfg=""):
         os.symlink(os.path.join(LAB, "lib"), os.path.join(lab, "lib"))
     if not os.path.exists(os.path.join(lab, "coding-agents")):     # the agents' tables, which lib/agentkit reads beside lib/
         os.symlink(os.path.join(LAB, "coding-agents"), os.path.join(lab, "coding-agents"))
+    if not os.path.exists(os.path.join(lab, "guests")):            # the guests' manifests, which lib/guestkit reads beside lib/
+        os.symlink(os.path.join(LAB, "guests"), os.path.join(lab, "guests"))
     return "\n".join([
         f'TD="{td}"',
         f'. "{LAB}/config/defaults.env"' if defaults else "unset RECORD_TO",

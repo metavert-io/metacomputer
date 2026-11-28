@@ -34,7 +34,7 @@ metacomputer vm create work --on server --host 203.0.113.5 --user ubuntu [--port
   1. signs in **with your own SSH** (your `~/.ssh/config`, agent and `known_hosts`, so the host key you already trust
      is the one checked), with a key only: it refuses to go on if your account would need a password to sign in,
      because setup turns password sign-in off;
-  2. runs `provisioning/remote/bootstrap.sh` with `sudo` (if `sudo` asks your password, run it in your own terminal:
+  2. runs `guests/ubuntu/remote/bootstrap.sh` with `sudo` (if `sudo` asks your password, run it in your own terminal:
      the prompt comes from your server, and the password isn't echoed). It loads the guest firewall first (SSH let in
      on every port `sshd -T` says sshd listens on, and the one you gave with `--port`), then makes the accounts `cua`
      (the desktop, no sudo) and `cuaadmin` (maintenance), each reached only with keys made on your Mac for this
@@ -311,8 +311,8 @@ nothing that's already right:
    user's shell), `mcp` (Cua Driver's MCP server, forced), `view` (one forward, to the live view), `fill` and `proxy`
    (the vault's accounts). The host key is pinned in its `known_hosts` as `mcomp-NAME`; a provider's computer gets a
    host key made here (its private half is deleted from the Mac when the setup ends), your server keeps its own.
-2. **The payload**, uploaded over SSH as `cuaadmin`: `provisioning/guest` (the same files as the Mac's VM),
-   `provisioning/remote`, Cua Driver's Linux build for the computer's architecture (`linux-arm64` or `linux-x86_64`,
+2. **The payload**, uploaded over SSH as `cuaadmin`: `guests/ubuntu/provision` (the same files as the Mac's VM),
+   `guests/ubuntu/remote`, Cua Driver's Linux build for the computer's architecture (`linux-arm64` or `linux-x86_64`,
    each pinned by SHA-256 in `config/defaults.env` and checked against the release's checksums; the pins were checked
    against the release's Sigstore bundle when they were made), the APT keys pinned by fingerprint, and the key lists.
 3. **`provision.sh` with `MCOMP_TARGET=remote`**: the desktop on Xorg's dummy driver (a display in memory: LightDM,

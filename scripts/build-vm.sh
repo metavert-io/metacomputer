@@ -127,7 +127,7 @@ MAC="$(vm_mac "$VM_NAME")"
 # Every recursive delete goes through scripts/safe-rmtree.sh (lib/safedelete.py): never a folder another VM uses.
 SEED="$RUN_DIR/seed"; "$LAB_ROOT/scripts/safe-rmtree.sh" "$SEED" "$RUN_DIR/seed.iso" || die "not deleting the old seed (above)"
 mkdir -p "$SEED/payload"
-cp -R "$LAB_ROOT/provisioning/guest/." "$SEED/payload/"
+cp -R "$LAB_ROOT/$(mc_guest payload)/." "$SEED/payload/"
 guest_env() { MCOMP_G_CUA_DRIVER_VERSION="$CUA_DRIVER_VERSION" MCOMP_G_CUA_DRIVER_SHA256="$CUA_DRIVER_SHA256" \
   MCOMP_G_UBUNTU_IMAGE="$UBUNTU_IMAGE" MCOMP_G_UBUNTU_RELEASE="$UBUNTU_RELEASE" MCOMP_G_BROWSERS="$BROWSERS" \
   MCOMP_G_EXTRA_PACKAGES="${EXTRA_PACKAGES:-}" MCOMP_G_BROWSER_EXTENSIONS="${BROWSER_EXTENSIONS:-}" \
@@ -268,7 +268,7 @@ for k in ("xorg_running", "xfce_session_running", "session_env_published", "atsp
 print(f"  resolution {s.get('resolution')}, driver {s.get('driver_version')}, doctor rc {s.get('driver_doctor_rc')}")
 sys.exit(0 if s.get("ready") else 1)
 EOF
-gssh admin "sudo bash -s cuaadmin '$GUEST_USER'" < "$LAB_ROOT/provisioning/guest/finalize.sh"
+gssh admin "sudo bash -s cuaadmin '$GUEST_USER'" < "$LAB_ROOT/$(mc_guest finalize)"
 gssh admin 'sync; test -f /var/lib/metacomputer/finalized && sudo -n -l | grep -q metacomputer-admin' \
   || die "finalize did not take effect"
 ok "finalized"
