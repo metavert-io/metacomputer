@@ -50,6 +50,10 @@ Mac's own Claude Code setup is never touched.
   plugin list can't be read, the install says so and fails). The plugin updated on its own over an older checkout:
   its launcher and the skill say to run `metacomputer update`.
 - The skill and the driver pack name both prefixes; bench and the skill-test analyzer count both.
+- Cursor's channel (coding-agents/cursor/channel.py): .cursor-plugin/marketplace.json lists cursor-plugin/, whose
+  manifest carries the listing fields, its skills and its launcher as the MCP server; a copy of cursor.directory's
+  detection rules (its "submit a plugin" form) run over the tree finds the listing metacomputer, 3 skills and 1 MCP
+  server, in the form a user's ~/.cursor/mcp.json holds (${env:HOME}/.local/bin/metacomputer mcp-lazy).
 """
 import io
 import json
@@ -1968,8 +1972,8 @@ def test_codex_openai():
                     "THIRD_PARTY_NOTICES.md", "gemini-extension.json", "lib/strictargs.py"):   # (their command lines' rules)
             os.makedirs(os.path.dirname(os.path.join(lab, rel)), exist_ok=True)
             shutil.copy2(os.path.join(LAB, rel), os.path.join(lab, rel))
-        for rel in ("plugin", "agent-plugin", ".agents", "skills/metacomputer", ".claude/skills/cua-driver",
-                    "coding-agents", "lib/agentkit"):       # (the agents' channel files, and the registry that lists them)
+        for rel in ("plugin", "agent-plugin", ".agents", "cursor-plugin", ".cursor-plugin", "skills/metacomputer",
+                    ".claude/skills/cua-driver", "coding-agents", "lib/agentkit"):   # (the agents' channel files, the registry)
             shutil.copytree(os.path.join(LAB, rel), os.path.join(lab, rel), symlinks=True,
                             ignore=shutil.ignore_patterns("__pycache__"))
         outside = os.path.join(t, "outside")
@@ -1999,7 +2003,8 @@ def test_codex_openai():
             check(f"{what} ({rel}) is refused by build-openai-plugin.py --check and by sync-plugin.py --check, and by "
                   "the package's own reading of its sources (nothing is packaged from it)",
                   [r.returncode for r in got] == [1, 1] and "is a link" in got[0].stdout + got[0].stderr
-                  and "is a link" in got[1].stdout and "is a link" in own.stdout and "PACKAGED" not in own.stdout,
+                  and "is a link" in got[1].stdout + got[1].stderr and "is a link" in own.stdout
+                  and "PACKAGED" not in own.stdout,
                   [(r.returncode, (r.stdout + r.stderr)[-300:]) for r in got] + [own.stdout[-200:] + own.stderr[-200:]])
     finally:
         shutil.rmtree(t, ignore_errors=True)
@@ -2103,7 +2108,155 @@ def test_codex_openai():
         shutil.rmtree(t, ignore_errors=True)
 
 
+# --- Cursor's channel: cursor-plugin/ and the repository's Cursor marketplace ---------------------------------------
+def directory_detects(root, files):
+    """A copy of what cursor.directory's "submit a plugin" form detects in a repository (packages/plugins/src/github.ts in
+    cursor/community-plugins, main of 2026-11-25: parseGitHubPlugin), over FILES (the repository's paths) read from ROOT:
+    the first root manifest there is, the plugin folders its plugins[].source and any <dir>/.cursor-plugin/plugin.json
+    name, and in the root and each of those: rules/*.mdc, .mcp.json or mcp.json, agents/*.md, skills/<x>/SKILL.md (one
+    level), commands/*.md, hooks/hooks.json and .lsp.json; components de-duplicated by kind and name. What it returns:
+    (the listing's name, [(kind, name, its config)])."""
+    def text(rel):
+        try:
+            with open(os.path.join(root, rel), encoding="utf-8") as f:
+                return f.read()
+        except OSError:
+            return None
+
+    def front_name(raw):                       # its parseFrontmatter, for the one field it takes from a skill: name
+        if not raw.startswith("---\n"):
+            return None
+        end = raw.find("\n---\n", 4)
+        if end < 0:
+            return None
+        for line in raw[4:end].split("\n"):
+            m = re.match(r"^([A-Za-z_][A-Za-z0-9_-]*):\s+(.+)$", line)
+            if m and m.group(1) == "name":
+                return re.sub(r"^[\"']|[\"']$", "", m.group(2))
+        return None
+
+    slug = lambda s: re.sub(r"[^a-z0-9]+", "-", s.lower()).strip("-")       # noqa: E731
+    manifest = {}
+    for mp in (".plugin/plugin.json", ".cursor-plugin/plugin.json", ".claude-plugin/plugin.json",
+               ".cursor-plugin/marketplace.json"):
+        content = text(mp) if mp in files else None
+        if content:
+            try:
+                manifest = json.loads(content)
+            except ValueError:
+                pass
+            break
+    subs = []
+    for entry in manifest.get("plugins") or []:
+        src = entry.get("source") if isinstance(entry, dict) else None
+        if isinstance(src, str) and src and ".." not in src:
+            subs.append(src.strip("/") + "/")
+    for f in sorted(files):
+        m = re.match(r"^(.+)/\.cursor-plugin/plugin\.json$", f)
+        if m and m.group(1) + "/" not in subs:
+            subs.append(m.group(1) + "/")
+    found = []
+    for prefix in [""] + subs:
+        found += [("rule", f.rsplit("/", 1)[-1][:-4], None) for f in files if re.match("^" + prefix + r"rules/.*\.mdc$", f)]
+        for mcp in (prefix + ".mcp.json", prefix + "mcp.json"):
+            content = text(mcp) if mcp in files else None
+            if content:
+                try:
+                    cfg = json.loads(content)
+                except ValueError:
+                    continue
+                found += [("mcp_server", n, c) for n, c in (cfg.get("mcpServers", cfg)).items()]
+        found += [("agent", f.rsplit("/", 1)[-1][:-3], None) for f in files if re.match("^" + prefix + r"agents/.*\.md$", f)]
+        for f in sorted(files):
+            if re.match("^" + prefix + r"skills/[^/]+/SKILL\.md$", f):
+                d = f.split("/")[f.split("/").index("skills") + 1]
+                found.append(("skill", front_name(text(f) or "") or d, None))
+        found += [("command", f.rsplit("/", 1)[-1][:-3], None) for f in files
+                  if re.match("^" + prefix + r"commands/.*\.md$", f)]
+        if prefix + "hooks/hooks.json" in files:
+            found.append(("hook", "hooks", None))
+        if prefix + ".lsp.json" in files:
+            found += [("lsp_server", n, c) for n, c in json.loads(text(prefix + ".lsp.json") or "{}").items()]
+    seen, out = set(), []
+    for kind, name, cfg in found:
+        if (kind, slug(name)) not in seen:
+            seen.add((kind, slug(name)))
+            out.append((kind, name, cfg))
+    title = manifest.get("displayName") if isinstance(manifest.get("displayName"), str) else None
+    return (title or manifest.get("name") or os.path.basename(root)), out
+
+
+def test_cursor_channel():
+    print("Cursor's channel: cursor-plugin/ and .cursor-plugin/marketplace.json")
+    sys.path.insert(0, os.path.join(LAB, "lib"))
+    from agentkit import registry
+    files = set(subprocess.run(["git", "ls-files", "--cached", "--others", "--exclude-standard"], cwd=LAB,
+                               capture_output=True, text=True).stdout.split("\n")) - {""}
+    name, found = directory_detects(LAB, files)
+    kinds = {}
+    for kind, n, _ in found:
+        kinds.setdefault(kind, []).append(n)
+    servers = {n: c for kind, n, c in found if kind == "mcp_server"}
+    check("cursor.directory's detection (a copy of its rules) finds the listing metacomputer, with 3 skills "
+          "(metacomputer, cua-driver, learn) and 1 MCP server, metacomputer, and nothing else",
+          name == "metacomputer" and sorted(kinds.get("skill", [])) == ["cua-driver", "learn", "metacomputer"]
+          and list(servers) == ["metacomputer"] and set(kinds) == {"skill", "mcp_server"}, (name, kinds))
+    ch = registry.module("cursor", "channel")
+    setup = registry.module("cursor", "setup")
+    check("...its MCP server is the form a user's ~/.cursor/mcp.json holds (its Add to Cursor link writes it there as it "
+          "is): ${env:HOME}/.local/bin/metacomputer mcp-lazy, which Cursor's install step reads as metacomputer's own",
+          servers.get("metacomputer") == {"command": setup.ENV_HOME_LINK, "args": ["mcp-lazy"]}
+          and setup.AGENT._res(servers["metacomputer"], {"HOME": "/h"})["entry"]["command"] == "/h/.local/bin/metacomputer",
+          servers)
+    probe = {".cursor-plugin/marketplace.json", "x/.cursor-plugin/plugin.json", "x/skills/a/SKILL.md", "x/skills/a/b/SKILL.md",
+             "x/mcp.json", "rules/r.mdc", "x/agents/g.md"}
+    t = tempfile.mkdtemp(prefix="mcomp-cursordir-")
+    try:
+        write(os.path.join(t, ".cursor-plugin", "marketplace.json"), json.dumps({"name": "m", "plugins": [{"source": "x"}]}))
+        write(os.path.join(t, "x", "mcp.json"), json.dumps({"mcpServers": {"s": {"command": "c"}}}))
+        for rel in probe - {".cursor-plugin/marketplace.json", "x/mcp.json"}:
+            write(os.path.join(t, rel), "---\nname: n\n---\n")
+        pname, pfound = directory_detects(t, probe)
+    finally:
+        shutil.rmtree(t, ignore_errors=True)
+    check("...the copy tried on a known tree first: one skill per folder one level down, the plugin's mcp.json, a rule "
+          "and an agent", pname == "m" and sorted((k, n) for k, n, _ in pfound) == [("agent", "g"), ("mcp_server", "s"),
+                                                                                  ("rule", "r"), ("skill", "n")], pfound)
+    mkt = json.load(open(os.path.join(LAB, ".cursor-plugin", "marketplace.json")))
+    man = json.load(open(os.path.join(LAB, "cursor-plugin", ".cursor-plugin", "plugin.json")))
+    plug = json.load(open(os.path.join(LAB, "plugin", ".claude-plugin", "plugin.json")))
+    check("the marketplace lists one plugin, metacomputer, at cursor-plugin (Cursor's required fields: name, owner, "
+          "plugins)", mkt.get("name") == "metacomputer" and mkt.get("owner", {}).get("name") == "Metavert"
+          and [(p.get("name"), p.get("source")) for p in mkt.get("plugins", [])] == [("metacomputer", "cursor-plugin")],
+          mkt)
+    check("cursor-plugin/.cursor-plugin/plugin.json: the plugin's listing fields, no version (users track commits), its "
+          "skills, and its MCP server the plugin's launcher (${CURSOR_PLUGIN_ROOT}/bin/metacomputer mcp-lazy)",
+          man.get("name") == plug["name"] and re.fullmatch(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?", man["name"])
+          and "version" not in man and man.get("license") == "MIT" and man.get("author") == plug["author"]
+          and man.get("skills") == "./skills/" and "Claude" not in man.get("description", "")
+          and man.get("mcpServers") == {"metacomputer": {"command": "${CURSOR_PLUGIN_ROOT}/bin/metacomputer",
+                                                         "args": ["mcp-lazy"]}}, man)
+    climbs = [p for p in (json.dumps(mkt), json.dumps(man)) if ".." in p or '"/' in p]
+    launcher = os.path.join(LAB, "cursor-plugin", "bin", "metacomputer")
+    check("...no path climbs out or is absolute, the logo is the plugin's PNG, and the launcher is agent-plugin's "
+          "(regular, executable)", not climbs and open(os.path.join(LAB, "cursor-plugin", man["logo"]), "rb").read(8)
+          == b"\x89PNG\r\n\x1a\n" and os.path.isfile(launcher) and not os.path.islink(launcher)
+          and os.access(launcher, os.X_OK) and open(launcher, "rb").read() == open(os.path.join(LAB, "agent-plugin", "bin",
+                                                                                                "metacomputer"), "rb").read(),
+          climbs)
+    pack = open(os.path.join(LAB, "cursor-plugin", "skills", "cua-driver", "SKILL.md")).read()
+    check("...the driver pack's links to the metacomputer skill point at ../metacomputer/ (the skills one level under "
+          "skills/), and resolve", "../../../skills/metacomputer/" not in pack and "](../metacomputer/" in pack
+          and all(os.path.isfile(os.path.normpath(os.path.join(LAB, "cursor-plugin", "skills", "cua-driver",
+                                                               x.split(")")[0].split("#")[0])))
+                  for x in pack.split("](")[1:] if x.startswith("../")))
+    readme = open(os.path.join(LAB, "cursor-plugin", "README.md")).read()
+    check("cursor-plugin/README.md says what it sends and where, and links the privacy policy",
+          "## What it sends and where" in readme and plug["privacyPolicyUrl"] in readme and "60 seconds" in readme)
+
+
 test_layout()
+test_cursor_channel()
 test_codex_openai()
 test_validate()
 test_handoff()

@@ -63,6 +63,8 @@ PROGRAMS = {
     # the launchers hand every command to an installed checkout's bin/metacomputer (or setup to get.sh)
     "agent-plugin/bin/metacomputer": THROUGH,
     "agent-plugin/bin/metacomputer#uninstalled": NONE,
+    "cursor-plugin/bin/metacomputer": THROUGH,                # (a copy of agent-plugin's)
+    "cursor-plugin/bin/metacomputer#uninstalled": NONE,
     "plugin/scripts/metacomputer": THROUGH,
     "plugin/scripts/metacomputer#setup": THROUGH,              # get.sh -> install.sh -> metacomputer build
     "plugin/scripts/metacomputer#uninstalled": NONE,

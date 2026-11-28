@@ -232,7 +232,7 @@ def sessions_cases(t, base):
 # the browsers' folders (sinks/, browsers/; lib/agentkit, the framework, holds the registry and reads the folders; it's
 # checked by its own rules below). Not in it: the agents' folders, tests (each agent's checks name it), docs and config (people's pages), the guests' folders (guests/), the
 # vault (vault/, Swift: it reads the agents' recognition tables, compiled in by scripts/build-vault.sh, and keeps its
-# rules) and the distribution folders (plugin/, agent-plugin/, .agents/: made by scripts/sync-plugin.py from the
+# rules) and the distribution folders (plugin/, agent-plugin/, .agents/, cursor-plugin/, .cursor-plugin/: made by scripts/sync-plugin.py from the
 # agents' channel files, and kept byte for byte).
 SHARED = ("bin", "scripts", "lib", "install.sh", "get.sh", "bench", "sinks", "browsers")
 # Words of a label that name no agent by themselves ("Claude Code" is named by "Claude", "Hermes Agent" by "Hermes").
@@ -673,7 +673,8 @@ def packages():
     tracked = subprocess.run(["git", "ls-files"], cwd=LAB, capture_output=True, text=True).stdout.split()
     stale_refs = []
     for rel in tracked:
-        if rel in ("CHANGELOG.md", "tests/test_agents.py") or rel.startswith(("plugin/", "agent-plugin/", ".agents/")):
+        if rel in ("CHANGELOG.md", "tests/test_agents.py") or rel.startswith(("plugin/", "agent-plugin/", ".agents/",
+                                                                              "cursor-plugin/", ".cursor-plugin/")):
             continue                        # what the changelog says moved, this check, the packages kept byte for byte
         try:
             with open(os.path.join(LAB, rel), encoding="utf-8") as f:
