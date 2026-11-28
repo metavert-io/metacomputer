@@ -3129,13 +3129,15 @@ REAP_ALLOWED = {
 
 def mac_side_files():
     """What runs on this Mac: install.sh and every file of bin/, scripts/, lib/, the providers' folders
-    (providers/<name>/), the agents' (coding-agents/<name>/) and the event sinks' (sinks/<kind>/), less what a provider
-    puts into the computer (its guest/, as provisioning/ is left out)."""
+    (providers/<name>/), the agents' (coding-agents/<name>/), the event sinks' (sinks/<kind>/) and the guests'
+    (guests/<os>/), less what a provider or a guest puts into the computer (a provider's guest/, a guest's payloads
+    provision/ and remote/)."""
     out = []
-    for top in ("bin", "scripts", "lib", "providers", "coding-agents", "sinks"):
+    for top in ("bin", "scripts", "lib", "providers", "coding-agents", "sinks", "guests"):
         for d, _, fs in os.walk(os.path.join(LAB, top)):
             rel_d = os.path.relpath(d, LAB)
-            if "__pycache__" in d or (top == "providers" and "guest" in rel_d.split(os.sep)[2:3]):
+            if "__pycache__" in d or (top == "providers" and "guest" in rel_d.split(os.sep)[2:3]) \
+                    or (top == "guests" and set(rel_d.split(os.sep)[2:3]) & {"provision", "remote"}):
                 continue
             out += [os.path.relpath(os.path.join(d, f), LAB) for f in fs]
     return ["install.sh"] + sorted(out)

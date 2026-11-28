@@ -319,7 +319,7 @@ vm_create() { # NAME [--ssh-port P] [--vnc-port P] [--no-build] [--yes] | NAME -
     || die "a new VM's name: up to 24 lowercase letters, digits and dashes, starting with a letter or digit, not ending in -baseline, -prev or a dash, and without -ckpt-"
   # Not a place's name (mac, cloud): --on PLACE and a request for that place must never mean a VM (lib/placement.py).
   a="$("$PY" "$LAB_ROOT/lib/placement.py" name-ok "$name")" || die "${a:-$name is the name of a place}; choose another name for the new VM"
-  # Where: this Mac (a Lume VM, as before), or an Ubuntu VM elsewhere (docs/remote.md): your own server, or a provider's.
+  # Where: this Mac (a Lume VM, as before), or a VM elsewhere (docs/remote.md): your own server, or a provider's.
   local rprov="" rlines=()
   for o in $MC_PROVIDER_CREATE_ONLY; do ov="opt_${o#--}"; ov="${ov//-/_}"; only="$only${!ov}"; done
   case "${on:-mac}" in

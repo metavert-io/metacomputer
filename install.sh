@@ -76,6 +76,10 @@ SWITCH=0; ALLOW_DOWNGRADE=0; ONLY_AGENTS=0
 for mc_d in $MC_AGENTS; do
   if [ -f "$ROOT/coding-agents/$mc_d/setup.sh" ]; then . "$ROOT/coding-agents/$mc_d/setup.sh"; fi
 done
+# The guest the VM runs (lib/guestkit/guests.sh, made from the guests' manifests by scripts/gen-guests.py) and its own
+# steps (guests/OS/build.sh: functions only, gs_OS_HOOK).
+. "$ROOT/lib/guestkit/guests.sh" || { echo "install.sh: couldn't read lib/guestkit/guests.sh: this checkout is incomplete" >&2; exit 1; }
+mc_d="$ROOT/$(mc_gs "$MC_GUEST_DEFAULT" dir)/build.sh"; if [ -f "$mc_d" ]; then . "$mc_d"; fi
 # Each agent's switches: FLAG (auto, yes for --FLAG, no for --no-FLAG) and ONLY_FLAG (1 for --only-FLAG), by its flag
 # in capitals; its step's FLAG_TRIED and FLAG_FAILED (agent_record).
 for mc_d in $MC_AGENT_FLAGS; do
@@ -845,9 +849,8 @@ if [ ${#need[@]} -gt 0 ]; then SPACE_NEED+=("$(brew --prefix 2>/dev/null || echo
 if [ ${#need[@]} -gt 0 ] || [ "$lume_have" = 0 ] || [ "$build_vm" = 1 ] || [ "$tools_ok" = 0 ]; then
   curl -fsS -m 15 -o /dev/null https://github.com 2>/dev/null || die "can't reach github.com, and this run downloads from it." \
     "Check this Mac's internet connection (and any proxy or firewall), then run ./install.sh again."
-  if [ "$build_vm" = 1 ]; then
-    curl -fsS -m 15 -o /dev/null "$UBUNTU_BASE_URL/SHA256SUMS" 2>/dev/null || die "can't reach Ubuntu's image server (${UBUNTU_BASE_URL%%/releases*})." \
-      "The VM is built from Ubuntu's official cloud image. Check the network, then run ./install.sh again (or use --no-build for now)."
+  if [ "$build_vm" = 1 ] && declare -F "gs_${MC_GUEST_DEFAULT}_install_reach" >/dev/null; then
+    "gs_${MC_GUEST_DEFAULT}_install_reach"     # the guest's download site answers (it dies saying so if not)
   fi
   ok "network: the download sites are reachable"
 fi

@@ -26,7 +26,7 @@ set -Eeuo pipefail
 . "$(dirname "$0")/lib.sh"
 trap 'die "failed at ${BASH_SOURCE[0]##*/} line $LINENO: $BASH_COMMAND"' ERR
 
-U="$CACHE_DIR/ubuntu-$UBUNTU_RELEASE"; mkdir -p "$U"
+mc_gs_load; mc_gs_run fetch_dir     # the guest's own steps (guests/OS/build.sh): its folder in .cache first
 # GnuPG in a short temporary home: its agent socket lives there, and socket
 # paths over ~104 characters fail (a checkout in a deep folder would).
 # Signatures are checked with gpgv against a key file, which needs no agent.
@@ -84,40 +84,7 @@ if [ "${1:-}" = remote ]; then
   esac
 fi
 
-fetch_image() {
-say "Ubuntu cloud image ($UBUNTU_RELEASE)"
-curl -fsSL -o "$U/SHA256SUMS" "$UBUNTU_BASE_URL/SHA256SUMS"
-curl -fsSL -o "$U/SHA256SUMS.gpg" "$UBUNTU_BASE_URL/SHA256SUMS.gpg"
-KEYRING="$U/ubuntu-signing-key.gpg"
-if [ ! -s "$KEYRING" ]; then
-  curl -fsSL "https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x$UBUNTU_SIGNING_KEY_FPR" -o "$U/signing-key.asc" \
-    || die "could not download Ubuntu's signing key"
-  gpg --batch --dearmor < "$U/signing-key.asc" > "$KEYRING.part" || die "could not read Ubuntu's signing key"
-  mv "$KEYRING.part" "$KEYRING"
-fi
-kfpr="$(gpg --batch --with-colons --show-keys "$KEYRING" 2>/dev/null | awk -F: '$1=="fpr"{print $10; exit}')"
-[ "$kfpr" = "$UBUNTU_SIGNING_KEY_FPR" ] || die "Ubuntu signing key fingerprint $kfpr != pinned $UBUNTU_SIGNING_KEY_FPR"
-gpgv --keyring "$KEYRING" --status-fd 1 "$U/SHA256SUMS.gpg" "$U/SHA256SUMS" 2>/dev/null \
-  | grep -q "VALIDSIG $UBUNTU_SIGNING_KEY_FPR" || die "SHA256SUMS signature is not from $UBUNTU_SIGNING_KEY_FPR"
-ok "SHA256SUMS signed by $UBUNTU_SIGNING_KEY_FPR"
-listed="$(awk -v f="*$UBUNTU_IMAGE" '$2==f{print $1}' "$U/SHA256SUMS")"
-[ "$listed" = "$UBUNTU_IMAGE_SHA256" ] || die "pinned image digest differs from the signed SHA256SUMS ($listed)"
-image_ok() { echo "$UBUNTU_IMAGE_SHA256  $1" | shasum -a 256 -c - >/dev/null 2>&1; }
-if [ ! -f "$U/$UBUNTU_IMAGE" ] || ! image_ok "$U/$UBUNTU_IMAGE"; then
-  # An interrupted download resumes from its .part file (-C -); one that can't resume starts again.
-  part="$U/$UBUNTU_IMAGE.part"
-  if [ ! -f "$part" ] || ! image_ok "$part"; then
-    say "downloading the image (about 600 MB$([ -s "$part" ] && echo "; resuming the earlier download"))"
-    curl -fL --retry 3 -C - --progress-bar -o "$part" "$UBUNTU_BASE_URL/$UBUNTU_IMAGE" \
-      || { rm -f "$part"; curl -fL --retry 3 --progress-bar -o "$part" "$UBUNTU_BASE_URL/$UBUNTU_IMAGE"; } \
-      || die "the download of Ubuntu's image stopped (network?): run the build again to resume it"
-  fi
-  mv "$part" "$U/$UBUNTU_IMAGE"
-fi
-image_ok "$U/$UBUNTU_IMAGE" || { rm -f "$U/$UBUNTU_IMAGE"; die "image digest mismatch (the file is removed; the next build downloads it again)"; }
-ok "$UBUNTU_IMAGE sha256 verified"
-}
-[ -n "$REMOTE_ARCH" ] || fetch_image
+[ -n "$REMOTE_ARCH" ] || mc_gs_run fetch_image   # its image, for a VM on this Mac
 
 say "Cua Driver $CUA_DRIVER_VERSION ($CUA_DRIVER_TARBALL)"
 D="$CACHE_DIR/cua-driver-$CUA_DRIVER_VERSION"; mkdir -p "$D"
@@ -131,22 +98,4 @@ fi
 echo "$CUA_DRIVER_SHA256  $D/$CUA_DRIVER_TARBALL" | shasum -a 256 -c - >/dev/null || die "driver digest mismatch"
 ok "$CUA_DRIVER_TARBALL sha256 verified"
 
-say "Mozilla APT signing key"
-M="$CACHE_DIR/mozilla"; mkdir -p "$M"
-curl -fsSL -o "$M/repo-signing-key.gpg" "$MOZILLA_KEY_URL"
-# Only the pinned key (and the subkeys it has bound) goes to the guest: APT trusts every
-# key in a Signed-By keyring, so an extra key in the download must not come along.
-rm -f "$M/pinned-key.asc"
-"$LAB_ROOT/scripts/pin-gpg-key.sh" "$M/repo-signing-key.gpg" "$MOZILLA_KEY_FPR" "$M/pinned-key.asc" \
-  || die "Mozilla's key file has no key with the pinned fingerprint $MOZILLA_KEY_FPR"
-ok "Mozilla key $MOZILLA_KEY_FPR (only that key kept)"
-
-case " $BROWSERS " in *" chrome "*)
-  say "Google Linux packages signing key (BROWSERS includes chrome)"
-  G="$CACHE_DIR/google"; mkdir -p "$G"
-  curl -fsSL -o "$G/linux_signing_key.pub" "$GOOGLE_KEY_URL"
-  rm -f "$G/pinned-key.asc"
-  "$LAB_ROOT/scripts/pin-gpg-key.sh" "$G/linux_signing_key.pub" "$GOOGLE_KEY_FPR" "$G/pinned-key.asc" \
-    || die "Google's key file has no key with the pinned fingerprint $GOOGLE_KEY_FPR"
-  ok "Google key $GOOGLE_KEY_FPR (only that key kept)"
-esac
+mc_gs_run fetch_keys     # the keys its packages' sources are signed by

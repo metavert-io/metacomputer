@@ -48,7 +48,8 @@ LAB = mcp_hub.LAB
 CLI = mcp_hub.CLI
 IDENTITY, OFF_MSG, DROPPED_MSG = mcp_hub.IDENTITY, mcp_hub.OFF_MSG, mcp_hub.DROPPED_MSG
 NO_HUB = ("The metacomputer bridge couldn't reach this VM's hub ({}). Check `" + CLI + " status` and `" + CLI
-          + " hub status`, then call again. (This is the virtual computer, an Ubuntu VM, not the user's Mac.)")
+          + " hub status`, then call again. (This is the virtual computer, "
+          + mcp_hub._guest_manifests.vm_words(mcp_hub._GUEST) + ", not the user's Mac.)")
 WATCH_PARENT_S = 5
 SHUTDOWN_POLL_S = 0.2               # how often the main loop looks whether the shutdown was asked for
 ENDING = "The metacomputer MCP server is ending; nothing was done. (A new session starts it again.)"

@@ -46,9 +46,12 @@ from agentkit import manifests as _manifests, registry as _registry  # noqa: E40
 from guestkit import manifests as _guest_manifests, registry as _guests  # noqa: E402  (the guest of this Mac's VMs)
 AGENT_STEPS = {_manifests.manifest(n)["flag"]: _manifests.label(n) for n in _registry.AGENTS}
 TAG_RE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
-GUEST_KEYS = ("CUA_DRIVER_VERSION", "CUA_DRIVER_SHA256", "UBUNTU_IMAGE", "UBUNTU_RELEASE", "BROWSERS", "EXTRA_PACKAGES",
-              "BROWSER_EXTENSIONS", "VIRTUAL_AUDIO", "GUEST_USER", "ADMIN_USER", "SECRETS_PROXY_PORT", "NET_GATEWAY_IP")
-GUEST_FILES = ("scripts/build-vm.sh",)    # besides the guest's payload: what builds the seed and runs in the guest
+# The settings and pins a build puts in the guest: every guest's, its own (its manifest's settings) after the driver's.
+GUEST_KEYS = (("CUA_DRIVER_VERSION", "CUA_DRIVER_SHA256") + _guest_manifests.manifest(_guests.DEFAULT)["settings"]
+              + ("BROWSERS", "EXTRA_PACKAGES", "BROWSER_EXTENSIONS", "VIRTUAL_AUDIO", "GUEST_USER", "ADMIN_USER",
+                 "SECRETS_PROXY_PORT", "NET_GATEWAY_IP"))
+# Besides the guest's payload: what builds the seed and runs in the guest (the build, and the guest's own steps in it).
+GUEST_FILES = ("scripts/build-vm.sh", f"guests/{_guests.DEFAULT}/build.sh")
 PUBLIC_REPO = "https://github.com/metavert-io/metacomputer.git"
 PROJECT_SLUG = "metavert-io/metacomputer"
 SELECTION = ("MCOMP_VM", "MCOMP_CONFIG")  # a VM picked by the caller: every child here names its own
@@ -211,7 +214,7 @@ def sha_file(path):
 
 
 def guest_digest(values):
-    """What a VM's guest is built from: its payload (guests/<os>/provision) and the build script that makes its seed
+    """What a VM's guest is built from: its payload (guests/<os>/provision) and the build scripts that make its seed
     (names and contents), and the settings and pins the build puts in it. Two VMs with the same digest got the same
     guest."""
     h = hashlib.sha256()

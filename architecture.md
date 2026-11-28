@@ -1028,7 +1028,7 @@ otherwise).
   found there, so a failed build's `abort --op` deletes only what it made) and
   identity (`computer-id`, which the vault's binding names);
   `scripts/remote-build.sh` sets it up the same way wherever it is: a provider's computer
-  boots with cloud-init user-data (`lib/cloud/guest.py`: the host key made here, no default
+  boots with cloud-init user-data (`guests/ubuntu/guest.py`: the host key made here, no default
   account, `guests/ubuntu/remote/bootstrap.sh`), your own server runs `bootstrap.sh` once over
   your own SSH; then the payload goes up over SSH and `provision.sh` runs with
   `MCOMP_TARGET=remote` (Xorg's dummy driver, `guest-firewall`, `idle-stop`, the live view

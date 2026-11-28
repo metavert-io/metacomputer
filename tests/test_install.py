@@ -1535,9 +1535,11 @@ def test_vm_dir():
         p = call("vm_dir_is", d, "mctest", STUB_GET_RC="1")
         check("vm_dir_is: a MAC address from a lume get that failed isn't trusted", p.returncode == 1)
         build = open(os.path.join(LAB, "scripts", "build-vm.sh")).read()
+        disk = open(os.path.join(LAB, "guests", "ubuntu", "build.sh")).read()     # the guest's own step: its disk
         i = build.find('VMDIR="$(vm_dir "$VM_NAME")" || die')
-        check("build-vm.sh stops on either check before it touches disk.img",
-              0 < i < build.find('vm_dir_is "$VMDIR" "$VM_NAME" || die') < build.find('rm -f "$VMDIR/disk.img"'))
+        check("build-vm.sh stops on either check before it touches disk.img (the guest's lume_disk step)",
+              0 < i < build.find('vm_dir_is "$VMDIR" "$VM_NAME" || die') < build.find("\nmc_gs_run lume_disk")
+              and 'rm -f "$VMDIR/disk.img"' in disk[disk.find("gs_ubuntu_lume_disk() {"):])
     finally:
         shutil.rmtree(t, ignore_errors=True)
 
@@ -2335,7 +2337,8 @@ def test_no_machine_paths():
     bad = re.compile(r"/Users/[a-z]|secret exec|cua-lab/VNC|taild[0-9a-f]{4}|/Volumes/Elements")
     hits = []
     for rel in ("get.sh", "install.sh", "config/defaults.env", "config/local.env.example", "scripts/build-vm.sh",
-                "scripts/fetch-artifacts.sh", "scripts/lib.sh", "bin/metacomputer", "docs/install.md"):
+                "scripts/fetch-artifacts.sh", "scripts/lib.sh", "bin/metacomputer", "docs/install.md",
+                "guests/ubuntu/build.sh"):
         p = os.path.join(LAB, rel)
         if os.path.exists(p):
             for n, line in enumerate(open(p), 1):

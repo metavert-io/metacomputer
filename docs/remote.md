@@ -117,7 +117,7 @@ Allow group <group> to inspect compartments in tenancy
 - the instance: Canonical's newest Ubuntu 24.04 image for the shape's architecture, a 50 GB boot volume, a public
   address, its security group, the IMDS v2 endpoints only (the legacy v1 ones disabled), the Oracle Cloud Agent's
   plugins off, and cloud-init user-data that pins the host key made on your Mac, makes **no default account**, and
-  runs `bootstrap.sh` (`lib/cloud/guest.py`), which loads the guest firewall before anything else.
+  runs `bootstrap.sh` (`guests/ubuntu/guest.py`), which loads the guest firewall before anything else.
 
 **What OCI can't block**: it applies no security rule to link-local addresses (169.254.0.0/16), where the instance
 metadata service (169.254.169.254), the VCN's DNS resolver and its clock answer, whatever the rules say. So the
@@ -198,7 +198,7 @@ PROVIDER` lists it even if this Mac lost its settings, and a launch whose record
   from using it, `bootstrap.sh` removes it from root and locks root's password (Vultr sets one anyway, shown in its
   console), and it's deleted with the computer;
 - **the server**: Ubuntu 24.04 for the size's architecture, IPv4 only (no IPv6 address), a public address, no
-  backups, monitoring or provider agent, and the same cloud-init user-data as on Oracle Cloud (`lib/cloud/guest.py`:
+  backups, monitoring or provider agent, and the same cloud-init user-data as on Oracle Cloud (`guests/ubuntu/guest.py`:
   the host key made on your Mac, no default account, `bootstrap.sh`). Hetzner marks it with labels
   (`metacomputer=NAME`, `metacomputer-op=OPERATION`); DigitalOcean and Vultr with its name or label,
   `mc-OPERATION-NAME`. A server that isn't marked this way is never touched.

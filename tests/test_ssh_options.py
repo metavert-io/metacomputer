@@ -155,7 +155,7 @@ def guest_key_checks(td):
     # Who writes the lists: the build puts the keys in the payload with cloud-init's options, provision.sh installs
     # them root-owned (0644 in a 0755 folder) before the sshd config that names them, finalize.sh removes the
     # bootstrap copies in the homes once sshd is shown to read the lists.
-    build = open(os.path.join(LAB, "scripts", "build-vm.sh")).read()
+    build = open(os.path.join(LAB, "guests", "ubuntu", "build.sh")).read()    # the seed the build makes (lume_seed)
     prov = open(os.path.join(LAB, "guests", "ubuntu", "provision", "provision.sh")).read()
     fin = open(os.path.join(LAB, "guests", "ubuntu", "provision", "finalize.sh")).read()
     check("build: the key lists carry the options cloud-init's copies do",

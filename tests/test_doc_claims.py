@@ -1178,7 +1178,7 @@ CLAIMS = [
     ("docs/events.md", r"Nothing the VM's recorder said is sent", lambda m: recording_events_fixed()),
     ("docs/events.md", r"duration \(this Mac's clock, record start to record stop, never the video's own\)",
      lambda m: recording_events_fixed()),
-    # The VM's SSH key lists: root-owned, outside every home (provisioning/guest; tests/test_ssh_options.py
+    # The VM's SSH key lists: root-owned, outside every home (guests/ubuntu/provision; tests/test_ssh_options.py
     # resolves the config with sshd -T)
     ("SECURITY.md", r"the VM reads its SSH keys from root-owned files, so nothing running as the desktop user can add "
                     r"a key or lock your Mac out", lambda m: keys_outside_home()),
@@ -1832,7 +1832,7 @@ CLAIMS = [
      and "DELETE_WALK_EXCEPTIONS = {" in raw("tests/test_multi_vm.py") and "TREE_SHELL_PAT = (" in raw("tests/test_multi_vm.py")
      and "        delete_inventory(td)\n" in raw("tests/test_multi_vm.py")
      and all(f in raw(p) for p, f in (("scripts/fetch-artifacts.sh", 'safe-rmtree.sh" "$R/x"'),
-                                      ("scripts/build-vm.sh", 'safe-rmtree.sh" "$SEED"'),
+                                      ("guests/ubuntu/build.sh", 'safe-rmtree.sh" "$SEED"'),
                                       ("lib/storage.py", "safedelete.rmtree(d)"), ("install.sh", "safe-rmtree.sh")))),
     ("SECURITY.md", r"Folders are compared as the folders they physically are: every link at every level is followed \(so a folder whose parent is a link counts as where it really is\), then device and inode, with the part that doesn't exist yet compared without case",
      lambda m: "def physical(path, home" in raw("lib/vms.py") and "os.path.realpath(path)" in raw("lib/vms.py")
@@ -1858,7 +1858,8 @@ CLAIMS = [
      lambda m: 'build_identity_check() { mc_identity_check --no-ports || die "not building' in raw("scripts/build-vm.sh")
      and 0 < raw("scripts/build-vm.sh").find("\nbuild_identity_check\n") < raw("scripts/build-vm.sh").find('st="$(vm_lookup "$vm")"')
      < raw("scripts/build-vm.sh").find('/build-tools.sh"\nbuild_identity_check') < raw("scripts/build-vm.sh").find('/fetch-artifacts.sh"\nbuild_identity_check')
-     < raw("scripts/build-vm.sh").find("BUILD_MARKER=") < raw("scripts/build-vm.sh").find('runner_delete "$vm"') < raw("scripts/build-vm.sh").find('safe-rmtree.sh" "$SEED"')),
+     < raw("scripts/build-vm.sh").find("BUILD_MARKER=") < raw("scripts/build-vm.sh").find('runner_delete "$vm"') < raw("scripts/build-vm.sh").find("\nmc_gs_run lume_seed\n")
+     and 'safe-rmtree.sh" "$SEED"' in fn_src("guests/ubuntu/build.sh", "gs_ubuntu_lume_seed")),
     ("docs/commands.md", r"once you type its name \(no terminal: `--confirm NAME`; `--yes` never counts\)",
      lambda m: "ASSUME_YES" not in vm_delete_src() and "confirm \"" not in vm_delete_src()
      and '[ "$v" = "$VM_NAME" ] || die' in vm_delete_src() and 'vm_lock_or_die "metacomputer vm delete' in vm_delete_src()),
@@ -2204,7 +2205,7 @@ CLAIMS = [
      and 'out["billing"] = a.manifest["billing"]["note"]' in py_top_fn("lib/remote.py", "cmd_status")),
     ("SECURITY.md", r"`bootstrap\.sh` then removes that key\s+and locks root's password \(Vultr sets one\)",
      lambda m: 'if [ -z "$OWNER" ]; then\n  rm -f /root/.ssh/authorized_keys /root/.ssh/authorized_keys2\n  passwd -l root' in raw(
-         "guests/ubuntu/remote/bootstrap.sh") and '"disable_root: true"' in raw("lib/cloud/guest.py")),
+         "guests/ubuntu/remote/bootstrap.sh") and '"disable_root: true"' in raw("guests/ubuntu/guest.py")),
     ("SECURITY.md", r"The REST calls to those three go only to their API\s+addresses, over HTTPS, and never follow a redirect",
      lambda m: "HOSTS = manifests.api_hosts()" in raw("lib/provider_http.py")
      and set(__import__("provider_http").HOSTS) == {"api.hetzner.cloud", "api.digitalocean.com", "api.vultr.com",
@@ -4247,11 +4248,12 @@ def code_fallbacks():
     """Where the code reads a security setting with a fallback (`${ACTION_LOG:-off}`, `.get("MCOMP_SSH_AUTH",
     "key")`), the fallback is config/defaults.env's value: a client that runs without the config gets the same
     protections the docs describe. Read: everything that runs on this Mac (lib/, bin/, scripts/, the installers, the
-    providers', the agents' and the event sinks' folders, the bench harness), not the guests' sides
-    (providers/<name>/guest/, bench/guest/: their defaults are the guest's own)."""
+    providers', the agents', the event sinks' and the guests' folders, the bench harness), not the guests' sides
+    (providers/<name>/guest/, guests/<os>/provision/ and remote/, bench/guest/: their defaults are the guest's own)."""
     print("the code's fallbacks for the security settings")
     files = subprocess.run(["git", "ls-files", "lib", "bin", "scripts", "providers", ":(exclude)providers/*/guest/*",
-                            "coding-agents", "sinks", "bench", ":(exclude)bench/guest/*", "install.sh", "get.sh"],
+                            "coding-agents", "sinks", "guests", ":(exclude)guests/*/provision/*",
+                            ":(exclude)guests/*/remote/*", "bench", ":(exclude)bench/guest/*", "install.sh", "get.sh"],
                            cwd=LAB, capture_output=True, text=True).stdout.split()
     seen, wrong = {}, []
     for rel in files:
@@ -4269,12 +4271,13 @@ def code_fallbacks():
                             wrong.append(f"{rel}:{n}: {k} falls back to {v!r}, config/defaults.env says {D[k]!r}")
     check("every fallback for a security setting in lib/, bin/, scripts/, the providers' and the agents' folders, the "
           "bench harness and the installers is its default", not wrong, wrong)
-    code = [f for f in subprocess.run(["git", "ls-files", "coding-agents", "sinks", "bench"], cwd=LAB, capture_output=True,
-                                      text=True).stdout.split()
-            if f.endswith((".py", ".sh")) and "/tests/" not in f and not f.startswith("bench/guest/")]
-    check("…the scan reads the code that runs on this Mac in the agents' and the sinks' folders and the bench harness "
-          "too (coding-agents/<name>/: setup.py, setup.sh, cli.sh, sessions.py, bench.py, ...; sinks/<kind>/sink.py; "
-          "bench/*.py)",
+    code = [f for f in subprocess.run(["git", "ls-files", "coding-agents", "sinks", "guests", "bench"], cwd=LAB,
+                                      capture_output=True, text=True).stdout.split()
+            if f.endswith((".py", ".sh")) and "/tests/" not in f and not f.startswith("bench/guest/")
+            and f.split("/")[2:3] not in (["provision"], ["remote"])]
+    check("…the scan reads the code that runs on this Mac in the agents', the sinks' and the guests' folders and the "
+          "bench harness too (coding-agents/<name>/: setup.py, setup.sh, cli.sh, sessions.py, bench.py, ...; "
+          "sinks/<kind>/sink.py; guests/<os>/: build.sh, guest.py, guest_inspect.py; bench/*.py)",
           len(code) >= 30 and not [f for f in code if f not in files], [f for f in code if f not in files][:8])
     check("…and the scan found them (at least one for each of the hardening settings)",
           all(seen.get(k) for k in ("ACTION_LOG", "SSH_AUTH", "DRIVER_MODE", "VM_SHELL", "SHELL_LOG", "COORD_GUARD",
