@@ -933,7 +933,7 @@ CLAIMS = [
      lambda m: "self._live = (0.0, -1, None)" in raw("lib/mcp_hub.py")),
     ("SECURITY.md", r"A `run_steps` step is judged by the window the driver runs it in, by the driver's own rules "
                     r"\(`step_targets`\)",
-     lambda m: "self.step_targets(args, CHROME_RE)" in raw("lib/mcp_hub.py")
+     lambda m: "self.step_targets(args, GUARDED_RE)" in raw("lib/mcp_hub.py")
      and "self.step_targets(args, BROWSER_RE, strict=False)" in raw("lib/mcp_hub.py")
      and "(acts and reads[i] is not None)" in raw("lib/mcp_hub.py")),
     ("SECURITY.md", r"A batch over the driver's (\d+) items is refused on the list as sent, before trailing reads are folded",

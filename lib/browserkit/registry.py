@@ -22,6 +22,7 @@ import threading
 import types
 
 BROWSERS = (
+    "chrome",
 )
 
 ROOT = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "browsers")
