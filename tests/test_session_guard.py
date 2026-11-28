@@ -1296,10 +1296,11 @@ print(json.dumps(out))
 def other_agents_checks():
     """OpenClaw, Hermes Agent and Gemini CLI count as agent sessions as Codex does (lib/owners.py agent_kind): a stand-in
     for each, as `ps` shows the real one (Gemini CLI: node running its gemini script; Hermes Agent: python running
-    hermes_cli's gateway; OpenClaw: a process named openclaw-gateway), holds a computer through a bridge under it, and
+    hermes_cli's gateway; OpenClaw: a process named openclaw-gateway; Cursor's CLI: node under the name its launcher gives
+    it, running its versions folder's index.js), holds a computer through a bridge under it, and
     a command from it that names no computer is refused on another computer, with the agent's name; at-terminal refuses
     under it. And look-alikes don't count: node or python running something else, OpenClaw's own helper processes."""
-    print("the other agents: OpenClaw, Hermes Agent, Gemini CLI, the Antigravity app, the Claude app")
+    print("the other agents: OpenClaw, Hermes Agent, Gemini CLI, the Antigravity app, the Claude app, Cursor's CLI and app")
     node, python = userterm.fake_interpreter("node"), userterm.fake_interpreter("python3")
     native = userterm.fake_interpreter("gemini")           # a native executable named gemini (Gemini CLI's standalone)
     if not node or not python or not native:
@@ -1349,6 +1350,24 @@ def other_agents_checks():
         if not os.path.exists(dst):
             shutil.copy2(native, dst)
     cases += tuple(("Claude app", [x, "--", *run], None, None) for x in claude_exes)
+    # Cursor: its CLI as its installer starts it (node under the name it was run as, ~/.local/bin/agent, running the
+    # index.js of a versions folder), and the Cursor app's own executables (the stand-in copied into the app bundle's
+    # places): the app, its extension host and the node its agent host's daemon runs on
+    cli_node = os.path.join(TD, "home", ".local", "share", "cursor-agent", "versions", "2026.11.22-e9042b2", "node")
+    cli_js = os.path.join(os.path.dirname(cli_node), "index.js")
+    cursor = os.path.join(TD, "apps", "Cursor.app", "Contents")
+    cursor_exes = (os.path.join(cursor, "MacOS", "Cursor"),
+                   os.path.join(cursor, "Frameworks", "Cursor Helper (Plugin).app", "Contents", "MacOS",
+                                "Cursor Helper (Plugin)"),
+                   os.path.join(cursor, "Resources", "app", "resources", "helpers", "node"))
+    for dst in (cli_node,) + cursor_exes:
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        if not os.path.exists(dst):
+            shutil.copy2(node, dst)
+    write(cli_js, "")
+    cases += (("Cursor", [os.path.join(TD, "home", ".local", "bin", "agent"), "--disable-sigusr1", "--use-system-ca", cli_js,
+                          "--", *run], cli_node, None),)
+    cases += tuple(("Cursor app", [x, "--", *run], None, None) for x in cursor_exes)
     for name, argv, exe, cwd in cases:
         r = subprocess.run(argv, executable=exe, capture_output=True, text=True, timeout=120, env=dict(os.environ),
                            cwd=cwd)
@@ -1395,7 +1414,9 @@ def other_agents_checks():
           owners.agent_of(500, t) == owners.UNKNOWN_AGENT and owners.claude_of(me, t) == 500, owners.claude_of(me, t))
     real = (owners.ps_table, owners.os.isatty)
     files = tempfile.mkdtemp(prefix="mcomp-argv-")
-    for f in ("opt/bin/gemini", "x/server.js", "tools/editor.js", "work/gemini", "tools/devshell.py", "w/bundle/gemini.js"):
+    cli = "home/.local/share/cursor-agent/versions/2026.11.22-e9042b2/"       # Cursor CLI's, as its installer lays it out
+    for f in ("opt/bin/gemini", "x/server.js", "tools/editor.js", "work/gemini", "tools/devshell.py", "w/bundle/gemini.js",
+              cli + "index.js", "bot/index.js"):
         os.makedirs(os.path.dirname(os.path.join(files, f)), exist_ok=True)
         open(os.path.join(files, f), "w").close()
     os.symlink(os.path.join(files, "w", "bundle", "gemini.js"), os.path.join(files, "w", "gm"))
@@ -1430,7 +1451,13 @@ def other_agents_checks():
                 ("python -u before a dev shell", "/opt/homebrew/bin/python3", None,
                  ["python3", "-u", F("tools/devshell.py"), "bash"], files),
                 ("node --no-warnings before an editor", "/opt/homebrew/bin/node", None,
-                 ["node", "--no-warnings", F("tools/editor.js"), F("work/gemini")], files)):
+                 ["node", "--no-warnings", F("tools/editor.js"), F("work/gemini")], files),
+                # Cursor CLI's node above a command (its command runner can give a command a pseudo-terminal), and an
+                # unrelated node program run under the CLI's first name, agent
+                ("Cursor CLI", F("home/.local/bin/agent"), F(cli + "node"),
+                 [F("home/.local/bin/agent"), "--disable-sigusr1", "--use-system-ca", F(cli + "index.js")], files),
+                ("a node program named agent", F("bot/bin/agent"), "/opt/homebrew/bin/node",
+                 [F("bot/bin/agent"), F("bot/index.js")], files)):
             t[500] = (400, comm)
             t.argvs[500], t.exes[500], t.cwds[500] = argv, exe, cwd
             seen[label] = (owners.agent_of(500, t), owners.at_user_terminal((0,)))
@@ -1443,6 +1470,10 @@ def other_agents_checks():
     check("...and Gemini CLI started with node options that take a value (--dns-result-order, --disable-proto, "
           "--stack-size) is still Gemini CLI: commands only the user runs refuse under it",
           all(v == ("Gemini CLI", False) for v in under.values()), under)
+    cursor_seen = {k: seen.pop(k, None) for k in ("Cursor CLI", "a node program named agent")}
+    check("...and so does the Cursor CLI's node above a command (its launcher's name for it, ~/.local/bin/agent, and the "
+          "index.js of its versions folder), while another node program run under the name agent is the user's own",
+          cursor_seen == {"Cursor CLI": ("Cursor", False), "a node program named agent": (None, True)}, cursor_seen)
     check("...and so do a native gemini (by its executable, through a link too), a relative alias of Gemini CLI's "
           "script (from the process's own working folder; unidentified when that can't be read), `node -pe` and a "
           "preload that load Gemini CLI's package, while an editor opening a file named gemini and a dev shell above a "

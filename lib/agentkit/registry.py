@@ -25,6 +25,7 @@ AGENTS = (
     "hermes",
     "gemini",
     "antigravity",
+    "cursor",
 )
 # The agent a record that names none is: claims, handoffs, the vault's records and bench's runs are older than the other
 # agents' support, so one without an agent field is this one's (and bench runs it unless told otherwise). Named here,

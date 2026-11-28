@@ -897,10 +897,10 @@ def choice_cases():
         check("--gemini sets it up again and remembers that", p.returncode == 0 and entry(b, "gemini")
               and b.choices().get("gemini") == "on", (p.stdout[-400:], b.choices()))
         st = b.agents_json()
-        check("agents.json keeps every agent's choice (claude, codex, openclaw, hermes, gemini, antigravity)",
-              set(b.choices()) == {"claude", "codex", "openclaw", "hermes", "gemini", "antigravity"}, b.choices())
-        check("agents --json reports all six agents", all(k in st for k in ("claude_code", "codex", "openclaw", "hermes",
-                                                                            "gemini", "antigravity")), list(st))
+        check("agents.json keeps every agent's choice (claude, codex, openclaw, hermes, gemini, antigravity, cursor)",
+              set(b.choices()) == {"claude", "codex", "openclaw", "hermes", "gemini", "antigravity", "cursor"}, b.choices())
+        check("agents --json reports all seven agents", all(k in st for k in ("claude_code", "codex", "openclaw", "hermes",
+                                                                              "gemini", "antigravity", "cursor")), list(st))
     finally:
         b.close()
     b = Box(agents=())

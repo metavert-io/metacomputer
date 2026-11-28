@@ -282,6 +282,13 @@ LINT_WORDS = [
                                          "a person might)"),
     ("not through Claude Code, Codex or another agent", "a message people see, as above"),
     ("not through Claude Code, Codex, a script or a pipe", "a message people see, as above"),
+    # the other cursors: a word that is also an agent's name
+    ("move_cursor", "a driver tool's name: the pointer on the VM's screen (the mouse cursor), not the agent of that name"),
+    ("get_cursor_position", "a driver tool's name, as above"),
+    ("agent_cursor", "the driver's tools for the agent's own pointer on the VM's screen (get_agent_cursor_state, "
+                     "set_agent_cursor_*), as above"),
+    ("move the cursor", "a terminal's cursor, which escape sequences in the VM's text could move (lib/termsafe.py)"),
+    ("cursor moves", "a terminal's cursor, as above"),
 ]
 # Lines allowed, by file and a piece of the line, each for its reason. An entry that matches nothing fails, so a line
 # that's gone doesn't keep its permission.
@@ -378,6 +385,12 @@ LINT_ALLOW = [
     ("scripts/vendor-driver-skill.py", 'r"^  openclaw:\\n(?: {4}.*\\n)+"', "the pattern for upstream's block, as above"),
     ("scripts/vendor-driver-skill.py", "This pack comes with metacomputer's Claude Code plugin, as",
      "the vendored SKILL.md's words (.claude/skills/cua-driver, copied into plugin/ byte for byte)"),
+    # MCP's own word: tools/list's pagination (its cursor and nextCursor fields), not an agent
+    ("lib/mcp_client.py", "out, cursor = [], None", "MCP's pagination of tools/list: the protocol's cursor, not an agent"),
+    ("lib/mcp_client.py", 'self.request("tools/list", {"cursor": cursor} if cursor else {})',
+     "MCP's pagination, as above (the request's field)"),
+    ("lib/mcp_client.py", 'cursor = res.get("nextCursor")', "MCP's pagination, as above (the reply's field)"),
+    ("lib/mcp_client.py", "if not cursor:", "MCP's pagination, as above (the last page)"),
 ]
 # Parts of files allowed, from the line holding the first piece to the one before the line holding the second.
 LINT_REGIONS = [
@@ -717,8 +730,9 @@ def packages():
               "openclaw mcp add": {"openclaw"}, "~/.openclaw-work": {"openclaw"}, "Hermes Agent": {"hermes"},
               "HERMES_HOME": {"hermes"}, "~/.gemini/settings.json": {"gemini"},
               "agy mcp add": {"antigravity"}, "Antigravity.app": {"antigravity"}, "--no-antigravity": {"antigravity"},
-              "claude_code": {"claude-code"},
-              "the coding agents": set(), "Claudette's codexes": set(), "hermetic": set(), "geminid": set(),
+              "claude_code": {"claude-code"}, "~/.cursor/mcp.json": {"cursor"}, "cursor-agent mcp list": {"cursor"},
+              "Cursor's sandbox": {"cursor"}, "precursors": set(), "cursory": set(),
+              "the coding agents": set(),"Claudette's codexes": set(), "hermetic": set(), "geminid": set(),
               "pragya": set(), "an agent's command line interface": set()}
     seen = {t: {n for n, p in words.items() if p.search(t)} for t in probes}
     check("the lint's pattern finds an agent's words and nothing else (tried on known lines first)", seen == probes,

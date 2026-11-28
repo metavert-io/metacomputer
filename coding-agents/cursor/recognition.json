@@ -1,0 +1,41 @@
+{
+  "kinds": [
+    "Cursor",
+    "Cursor app"
+  ],
+  "executables": {
+    "cursor-agent-sea": "Cursor",
+    "cursor-agent-worker-sea": "Cursor"
+  },
+  "names": {
+    "cursor-agent": "Cursor"
+  },
+  "path_words": {
+    "/cursor-agent/versions/": "Cursor"
+  },
+  "apps": [
+    {
+      "kind": "Cursor app",
+      "bundle": "/Cursor[^/]*\\.app/Contents/(?:MacOS/[^/]+|Resources/app/resources/helpers/node)$",
+      "helper": "^node$",
+      "folders": [
+        ".cursor-server"
+      ]
+    }
+  ],
+  "shared": {
+    "Cursor": {
+      "label": "Cursor CLI server",
+      "under": "the Cursor CLI serving an editor or Cursor's Cloud Agents (cursor-agent acp, cursor-agent worker)",
+      "subcommands": [
+        "acp",
+        "worker"
+      ]
+    },
+    "Cursor app": {
+      "label": "Cursor app",
+      "under": "the Cursor app",
+      "always": true
+    }
+  }
+}

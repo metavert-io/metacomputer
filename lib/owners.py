@@ -34,7 +34,7 @@ window. It isn't another controller to that client's process or its Claude Code
 session.
 
 "Self" is the caller's own agent session (its nearest agent ancestor: Claude Code, Codex,
-OpenClaw, Hermes Agent, Gemini CLI or Antigravity CLI; agent_of), or a shell it runs under, so a session never
+OpenClaw, Hermes Agent, Gemini CLI, Antigravity CLI or Cursor; agent_of), or a shell it runs under, so a session never
 blocks itself.
 
 A handoff (lib/handoff.py, `metacomputer handoff`) gives the computer to the user:

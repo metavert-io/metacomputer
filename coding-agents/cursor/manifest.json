@@ -1,0 +1,14 @@
+{
+  "label": "Cursor",
+  "flag": "cursor",
+  "prog": "cursor-agent",
+  "short": "Cursor",
+  "docs": "docs/cursor.md",
+  "owners": [
+    "@jonradoff"
+  ],
+  "tools": "metacomputer's MCP tools",
+  "install": {
+    "missing": "listed"
+  }
+}

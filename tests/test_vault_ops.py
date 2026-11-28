@@ -1567,6 +1567,44 @@ def run(td, procs):
         check(f"{label}: an agent, and no session: named in the question, 'session' allows only that use",
               [x[0] for x in res] == [0, 0] and not recs[-1].get("requester", {}).get("claude_pid")
               and recs[-1].get("requester", {}).get("agent") == label, (res, recs[-2:]))
+    # Cursor: its CLI (a process run as cursor-agent) is a session of its own; serving an editor (cursor-agent acp) or
+    # Cursor's Cloud Agents (cursor-agent worker) it runs every conversation in one process, and so does the Cursor app
+    # (its own executable, here the stand-in in its bundle's place): none of them is a session.
+    fcursor = os.path.join(td, "fakeinterp5", "cursor-agent")
+    fapp = os.path.join(td, "apps", "Cursor.app", "Contents", "MacOS", "Cursor")
+    for path in (fcursor, fapp):
+        os.makedirs(os.path.dirname(path))
+        open(path + ".c", "w").write(FAKE_INTERP_C)
+        subprocess.run(["cc", "-o", path, path + ".c"], capture_output=True, text=True)
+    p, outs = as_agent([fcursor, "-p"], proj1, ["fill", "web-each", "--vm", "opsvm", "--field", "password"],
+                       ["fill", "web-each", "--vm", "opsvm", "--field", "password"])
+    u.expect(f"Asked by Cursor in {proj1} (pid {p.pid})")
+    u.expect("Type web-each to allow")
+    n0 = u.text().count("Type web-each to allow")
+    u.send("web-each session\n")
+    res = claude_results(p, outs)
+    recs = [x for x in audit_recs() if x.get("op") == "fill" and x.get("name") == "web-each"]
+    check("a Cursor CLI session (a process run as cursor-agent) is a session: named in the question, and 'NAME session' "
+          "covers its next use", [x[0] for x in res] == [0, 0] and u.text().count("Type web-each to allow") == n0
+          and recs[-1].get("approval") == "grant:session" and recs[-1].get("requester", {}).get("agent") == "Cursor",
+          (res, recs[-1:]))
+    for argv0, said, label in (([fcursor, "acp"], "under the Cursor CLI serving an editor", "Cursor CLI server"),
+                               ([fcursor, "worker"], "under the Cursor CLI serving an editor", "Cursor CLI server"),
+                               ([fapp, "--"], "under the Cursor app,", "Cursor app")):
+        p, outs = as_agent(argv0, proj1, ["fill", "web-each", "--vm", "opsvm", "--field", "password"],
+                           ["fill", "web-each", "--vm", "opsvm", "--field", "password"])
+        u.expect(said)
+        u.expect("Type web-each to allow")
+        u.send("web-each session\n")
+        u.expect(said)
+        u.expect("Type web-each to allow")
+        u.send("web-each\n")
+        res = claude_results(p, outs)
+        recs = [x for x in audit_recs() if x.get("op") == "fill" and x.get("name") == "web-each"]
+        check(f"{label} ({os.path.basename(argv0[0])} {argv0[1]}) is no session (its conversations share the process): "
+              "'session' allows only that use, the next asks again", [x[0] for x in res] == [0, 0]
+              and not recs[-1].get("requester", {}).get("claude_pid")
+              and recs[-1].get("requester", {}).get("agent") == label, (res, recs[-2:]))
     # The same argument cases lib/owners.py is checked against (tests/test_session_guard.py), through the vault's own
     # reading of them
     sys.path.insert(0, TESTS)
