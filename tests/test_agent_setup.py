@@ -1397,10 +1397,10 @@ def skill_budget_cases():
     24,000 bytes, so the rules (refusals and the commands only the user runs, secrets and codes, payments, untrusted
     content and hidden text, isolation), handing a step to the user and the start's safety check come before the driving
     guidance and the references. Counted in the whole file's bytes (stricter than agy, which counts after the front
-    matter), in the repository's skill and both packages' copies."""
+    matter), in the repository's skill and the packages' copies."""
     print("SKILL.md: the safety sections within the first 24,000 bytes")
     for rel in ("skills/metacomputer/SKILL.md", "plugin/skills/metacomputer/SKILL.md",
-                "agent-plugin/skills/metacomputer/SKILL.md"):
+                "agent-plugin/skills/metacomputer/SKILL.md", "cursor-plugin/skills/metacomputer/SKILL.md"):
         data = open(os.path.join(LAB, rel), "rb").read()
         heads = [m.start() + 1 for m in re.finditer(rb"\n## ", data)]
 

@@ -145,8 +145,8 @@
 #                                  every new session's instructions as advice (docs/learn.md)
 #   agents [--json] | agents check [--json]
 #                                  the coding agents metacomputer is set up for (Claude Code, Codex, OpenClaw,
-#                                  Hermes Agent, Gemini CLI, Antigravity CLI), and a check of what it relies on in this Mac's Codex
-#                                  (docs/codex.md)
+#                                  Hermes Agent, Gemini CLI, Antigravity CLI, Cursor), and a check of what it relies on in this
+#                                  Mac's Codex and Cursor CLI (docs/codex.md, docs/cursor.md)
 # stop, reset, restore, baseline and test refuse while another session is
 # using the computer (metacomputer who); --override proceeds anyway (ask first).
 set -uo pipefail

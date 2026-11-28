@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The coding agents metacomputer is set up for on this Mac: Claude Code, Codex (docs/codex.md), OpenClaw
-(docs/openclaw.md), Hermes Agent (docs/hermes.md), Gemini CLI (docs/gemini.md) and Antigravity CLI
-(docs/antigravity.md).
+(docs/openclaw.md), Hermes Agent (docs/hermes.md), Gemini CLI (docs/gemini.md), Antigravity CLI (docs/antigravity.md)
+and Cursor (docs/cursor.md).
 
   metacomputer agents [--json]          each agent: installed (and its version), how it's set up, your choice
                                         (install.sh --no-FLAG, remembered for later runs): an agent with steps of

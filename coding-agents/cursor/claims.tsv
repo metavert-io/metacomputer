@@ -3,3 +3,35 @@
 # document's whitespace folded), a file in this folder, and text that file contains (a leading !: must not contain;
 # \n and \t as escapes). Lines with the same document and phrase are one promise: all must hold. Promises whose check
 # reads shared code too stay in tests/test_doc_claims.py.
+docs/cursor.md	a `metacomputer` command stops at once with exit status 77	cli.sh	         exit 77 ;;
+docs/cursor.md	a `metacomputer` command stops at once with exit status 77	cli.sh	if [ -n "${CURSOR_SANDBOX:-}" ] && [ "${MCOMP_CURSOR_SANDBOX:-}" != allow ]; then
+docs/cursor.md	`metacomputer help` still prints	cli.sh	      help|-h|--help) ;;
+docs/cursor.md	a file with comments or trailing commas isn't rewritten \(that would lose them\)	setup.py	return data, None, "has comments or trailing commas, which a rewrite would lose"
+docs/cursor.md	it's read back whole, so every other entry parses the same	setup.py	return "ok" if back == doc else "unconfirmed"
+docs/cursor.md	it's read back whole, so every other entry parses the same	setup.py	got = replace_if_unchanged(path, data, (json.dumps(doc, indent=2, ensure_ascii=False)
+docs/cursor.md	Removal takes out metacomputer's key and nothing else	setup.py	doc["mcpServers"] = {k: v for k, v in servers.items() if k != NAME}
+docs/cursor.md	`\$\{env:HOME\}/.local/bin/metacomputer` and `\$\{userHome\}/.local/bin/metacomputer` \(with `mcp-lazy`\) count as metacomputer's own	setup.py	if res["kind"] == "stdio" and res["entry"]["command"] in (USER_HOME_LINK, ENV_HOME_LINK):
+docs/cursor.md	The plugin's `mcp.json`, and so cursor.directory's \"Add to Cursor\", names it with `\$\{env:HOME\}`	channel.py	d = {"mcpServers": {SERVER: {"command": "${env:HOME}/.local/bin/metacomputer", "args": ["mcp-lazy"]}}}
+docs/cursor.md	the install gives such an entry of metacomputer's the command's whole path	setup.py	doc["mcpServers"] = dict(servers, **{NAME: dict(res["raw"], command=link)})
+docs/cursor.md	`Mcp\(metacomputer:\*\)` in `permissions.allow` of its `cli-config.json`	setup.py	allow = f"Mcp({NAME}:*)"
+docs/cursor.md	`\$CURSOR_CONFIG_DIR`, else `\$XDG_CONFIG_HOME/cursor`, else `~/.cursor`	setup.py	d = (env.get("CURSOR_CONFIG_DIR") or "").strip()
+docs/cursor.md	A `deny` rule of yours for metacomputer's tools \(or every MCP tool\) wins	setup.py	theirs = [x for x in perms.get("deny", []) if x.replace(" ", "") in ("Mcp(*)", "Mcp(*:*)", f"Mcp({NAME})")
+docs/cursor.md	\*\*only when that list is already there\*\*	setup.py	if not isinstance(doc, dict) or "mcpAllowlist" not in doc:\n            return "none"
+docs/cursor.md	\*\*only when that list is already there\*\*	setup.py	if data is None and not why:\n            return "none"
+docs/cursor.md	Each one this install added is noted in `~/.local/share/metacomputer/cursor-rules.json`	setup.py	"cursor-rules.json")
+docs/cursor.md	Each one this install added is noted in `~/.local/share/metacomputer/cursor-rules.json`	setup.py	if not (isinstance(mine, dict) and mine.get(word) == what and mine.get("file") == path):
+docs/cursor.md	\*\*Cursor ends each MCP tool call after 60 seconds\*\*	setup.py	note = ("Cursor ends each MCP tool call after 60 seconds
+docs/cursor.md	A program merely named `agent`, the CLI's other name, isn't taken for it	recognition.json	!"agent": "Cursor"
+docs/cursor.md	node running the `index.js` of a `cursor-agent/versions/` folder	recognition.json	"/cursor-agent/versions/": "Cursor"
+docs/cursor.md	`cursor-agent acp` \(serving an editor\), `cursor-agent worker` \(below\) and the app run several conversations in one process	recognition.json	"subcommands": [\n        "acp",\n        "worker"\n      ]
+docs/cursor.md	`cursor-agent acp` \(serving an editor\), `cursor-agent worker` \(below\) and the app run several conversations in one process	recognition.json	"label": "Cursor app",\n      "under": "the Cursor app",\n      "always": true
+docs/cursor.md	The CLI's own node is never taken for the app's	recognition.json	"helper": "^node$",\n      "folders": [\n        ".cursor-server"\n      ]
+docs/cursor.md	in a throwaway home with a stand-in MCP server \(never metacomputer's own server, your hub or your Cursor settings\)	setup.py	server = [sys.executable, "-I", os.path.join(HERE, "check_server.py")]
+docs/cursor.md	Every Cursor CLI run of metacomputer's has `AGENT_CLI_CREDENTIAL_STORE=memory` and `NO_OPEN_BROWSER=1`	setup.py	CLI_ENV = {"AGENT_CLI_CREDENTIAL_STORE": "memory", "NO_OPEN_BROWSER": "1"}
+docs/cursor.md	Every Cursor CLI run of metacomputer's has `AGENT_CLI_CREDENTIAL_STORE=memory` and `NO_OPEN_BROWSER=1`	setup.py	return dict(env, **CLI_ENV)
+docs/cursor.md	\*\*`metacomputer learn`\*\* doesn't read Cursor's sessions	manifest.json	"learn": "
+docs/cursor.md	\*\*`metacomputer learn`\*\* doesn't read Cursor's sessions	manifest.json	!"sessions"
+docs/cursor.md	\*\*The benchmark\*\* has no `--agent cursor`	manifest.json	"bench": "
+docs/cursor.md	\*\*The benchmark\*\* has no `--agent cursor`	manifest.json	!"switch"
+docs/cursor.md	or the app alone once it has started once \(it makes `~/.cursor`\)	setup.py	return os.path.isdir(os.path.join(home(env), ".cursor"))
+docs/cursor.md	or the app alone once it has started once \(it makes `~/.cursor`\)	setup.sh	[ -d "$HOME/.cursor" ]

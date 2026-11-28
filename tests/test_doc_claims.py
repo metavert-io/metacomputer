@@ -2936,13 +2936,15 @@ CLAIMS = [
     ("SECURITY.md", r"the audit log and the terminal show\s+only a short id derived from it, which isn't a key",
      lambda m: "id = String(sha256Hex(Array(key.utf8)).prefix(8))" in raw("vault/PaymentServer.swift")
      and 'func validPurchaseKey(_ s: String) -> Bool { matches(s, "^[0-9a-f]{32}$") }' in raw("vault/PaymentServer.swift")),
-    ("SECURITY.md", r"one started from an agent's shared process \(Codex's app\s+server, an OpenClaw or Hermes Agent gateway, Antigravity CLI serving an editor or remote devices, the Antigravity app, the Claude desktop app: every conversation in one process\) belongs to that process, so its\s+conversations aren't kept apart from each other\. One started from outside any agent session has nothing to bind\s+to, so it can't be resumed",
+    ("SECURITY.md", r"one started from an agent's shared process \(Codex's app\s+server, an OpenClaw or Hermes Agent gateway, Antigravity CLI serving an editor or remote devices, the Antigravity app, the Cursor CLI\s+serving an editor or Cloud Agents, the Cursor app, the Claude desktop app: every conversation in one process\) belongs to that process, so its\s+conversations aren't kept apart from each other\. One started from outside any agent session has nothing to bind\s+to, so it can't be resumed",
      lambda m: 'return (nil, "purchase \\(pu.id) belongs to another \\(pu.agentName ?? "agent process")")' in raw("vault/PaymentServer.swift")
      and "} else if !ending {" in raw("vault/PaymentServer.swift")
      and "if who.claudePID == nil && who.hostPID == nil && (human || fills.isEmpty) {" in raw("vault/PaymentServer.swift")
      and "agent: shared, hostPID: p, hostStart: e.start)" in raw("vault/Util.swift")
      and '"label": "OpenClaw gateway"' in raw("coding-agents/openclaw/recognition.json")
      and '"label": "Hermes Agent gateway"' in raw("coding-agents/hermes/recognition.json")
+     and '"label": "Cursor CLI server"' in raw("coding-agents/cursor/recognition.json")
+     and '"label": "Cursor app",\n      "under": "the Cursor app",\n      "always": true' in raw("coding-agents/cursor/recognition.json")
      and '"always": true' in raw("coding-agents/hermes/recognition.json")
      and '"under": "the Claude desktop app",\n      "always": true' in raw("coding-agents/claude-code/recognition.json")
      and "guard let s = sharedAgentKinds[kind] else { return nil }" in raw("vault/Util.swift")),
@@ -3180,9 +3182,10 @@ CLAIMS = [
      and 'd.get("rule") == self.allow and d.get("settings") == self.settings(env)' in function_src("coding-agents/antigravity/setup.py", "Antigravity._recorded")
      and '"link": "is a link' in function_src("coding-agents/antigravity/setup.py", "Antigravity._settings_change")
      and replaces_only_unchanged()),
-    ("docs/install.md", r"Antigravity CLI's files read again and compared right before they're replaced\. That\s+narrows the window to "
-                        r"an instant without closing it: a file can't be compared and swapped against any writer",
+    ("docs/install.md", r"Antigravity CLI's and Cursor's files read again and compared right before they're replaced\. That\s+narrows "
+                        r"the window to an instant without closing it: a file can't be compared and swapped against any writer",
      lambda m: replaces_only_unchanged()
+     and "got = replace_if_unchanged(" in function_src("coding-agents/cursor/setup.py", "Cursor._write")
      and "got = replace_if_unchanged(" in function_src("coding-agents/antigravity/setup.py", "Antigravity.settle")
      and "got = replace_if_unchanged(path, data, new)" in function_src("coding-agents/antigravity/setup.py", "Antigravity._settings_change")),
     ("docs/antigravity.md", r"Antigravity CLI loads the first ([\d,]+) bytes of a skill's text.*?come first, within those bytes\s+"

@@ -491,9 +491,15 @@ metacomputer learn report | review | approve ID | list   # lessons from your own
   a same-named entry run only when it's still missing; Antigravity CLI's `timeoutSeconds` is written by `settle` only into
   metacomputer's own entry, and its permission rule `mcp(metacomputer/*)` by `added` (only when the run adds the server;
   an ask/deny rule of the user's wins) and taken out by `removed` in `~/.gemini/antigravity-cli/settings.json`, each
-  only as plain JSON and only over the exact file read, `replace_if_unchanged`), each step recorded by `agent_step`'s `agent_record` (names
-  `openclaw`, `hermes`, `gemini`, `antigravity`; install.sh's `agent_cmd` maps a name to its command, `agy`), and `--uninstall` removes only metacomputer's own (`agent_uninstall`, before the
-  command links). Its output is lines of kinds (`ok`, `warn`, `say`, `keep`), never a configured value. `--no-plugin` keeps the server and swaps the
+  only as plain JSON and only over the exact file read, `replace_if_unchanged`; Cursor's CLI has no add or remove command,
+  so its Agent's `add_entry`/`remove_entry` write `~/.cursor/mcp.json` itself, plain JSON only, over the exact file read, read
+  back whole (a JSONC file is left with the line to add), and its tools' approval, `Mcp(metacomputer:*)` in the CLI's
+  cli-config.json and `metacomputer:*` appended to permissions.json's `mcpAllowlist` only when that list already exists
+  (never made: it would replace the app's own allowlist), is noted and taken out only when this install added it; its
+  app alone counts by `present` (install.sh: `ag_cursor_present`)), each step recorded by `agent_step`'s `agent_record` (names
+  `openclaw`, `hermes`, `gemini`, `antigravity`, `cursor`; install.sh's `agent_cmd` maps a name to its command, `agy`, `cursor-agent`), and `--uninstall` removes only metacomputer's own (`agent_uninstall`, before the
+  command links). Every Cursor CLI run metacomputer makes has `AGENT_CLI_CREDENTIAL_STORE=memory` and `NO_OPEN_BROWSER=1`
+  (its default store writes into the login keychain). Its output is lines of kinds (`ok`, `warn`, `say`, `keep`), never a configured value. `--no-plugin` keeps the server and swaps the
   plugin for a skill link; `--uninstall` reads and removes metacomputer's servers before the command links, and keeps
   the links while any entry that stays (Claude Code's or Codex's, owned or not) runs them. The plugin's launcher tells a checkout whose
   install.sh lacks the `CLAUDE_MCP=user` line (it left the server to the plugin) to run `metacomputer update`. Keep
@@ -509,7 +515,11 @@ metacomputer learn report | review | approve ID | list   # lessons from your own
   skills list replaces the default `skills/`, so it names both folders), and `scripts/build-openai-plugin.py` packages
   the same files for OpenAI's plugin directory (skills only, `requires_local_executor`, the release's version; `--check`,
   run by test_plugin; it never uploads anything; a linked source stops it, and `sync-plugin.py --check` refuses any link in
-  `plugin/`, `agent-plugin/` or `.agents/`). Skill frontmatter descriptions stay one double-quoted YAML
+  `plugin/`, `agent-plugin/`, `.agents/`, `cursor-plugin/` or `.cursor-plugin/`). It also makes `cursor-plugin/`, Cursor's
+  plugin (coding-agents/cursor/channel.py: the three skills, agent-plugin's launcher, a manifest whose inline MCP server is
+  that launcher, and `mcp.json` in the form a user's `~/.cursor/mcp.json` holds, `${env:HOME}/.local/bin/metacomputer`,
+  which cursor.directory reads), listed by `.cursor-plugin/marketplace.json`; test_plugin runs a copy of cursor.directory's
+  detection rules over the tree. Skill frontmatter descriptions stay one double-quoted YAML
   line (strict readers, Hermes Agent's, refuse a plain one with `: ` in it); tests/test_agent_setup.py checks both. Its own files: `README.md` (the directory
   listing's text, which must say everything the plugin runs, sends or fetches: keep it and PRIVACY.md current),
   `icon.png` (rendered from `icon.svg`), `skills/learn/SKILL.md` (the `learn` skill, `/metacomputer:learn`; no

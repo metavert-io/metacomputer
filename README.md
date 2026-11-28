@@ -2,7 +2,7 @@
 
 **Agentic coding plus a real desktop, with the controls you'd want around it.**
 
-metacomputer gives your coding agent (Claude Code, Codex, OpenClaw, Hermes Agent, Gemini CLI or Antigravity CLI) a disposable Ubuntu
+metacomputer gives your coding agent (Claude Code, Codex, OpenClaw, Hermes Agent, Gemini CLI, Antigravity CLI or Cursor) a disposable Ubuntu
 computer of its own: a virtual machine on your Mac. The agent operates it the way a person would: it
 reads the screen through the accessibility tree, clicks and types, uses
 Firefox and Chrome, and records video of what it did. It also works in it the
@@ -13,7 +13,8 @@ network, and what the agent does there can be logged, limited and approved.
 Every agent gets the same tools, skill and protections: Claude Code through its plugin and MCP server, the others
 through their MCP servers and skills ([Codex](docs/codex.md), with rules for its sandbox and the plugin from this
 repository's own Codex marketplace; [OpenClaw](docs/openclaw.md);
-[Hermes Agent](docs/hermes.md); [Gemini CLI](docs/gemini.md); [Antigravity CLI](docs/antigravity.md)). Install once and
+[Hermes Agent](docs/hermes.md); [Gemini CLI](docs/gemini.md); [Antigravity CLI](docs/antigravity.md); [Cursor](docs/cursor.md),
+its app and its CLI). Install once and
 whichever you have is set up.
 
 https://github.com/user-attachments/assets/9465c66c-88fd-4e58-845e-a430c61ddf1a
@@ -28,7 +29,7 @@ curl -fsSL https://raw.githubusercontent.com/metavert-io/metacomputer/main/get.s
 ```
 
 That's the whole install. There's no VM for you to set up: the script builds
-it, sets it up for each coding agent you have (Claude Code, Codex, OpenClaw, Hermes Agent, Gemini CLI, Antigravity CLI), and checks
+it, sets it up for each coding agent you have (Claude Code, Codex, OpenClaw, Hermes Agent, Gemini CLI, Antigravity CLI, Cursor), and checks
 that everything works. On a Mac
 that already has Homebrew and Apple's Command Line Tools it takes about 5 minutes
 and asks you nothing; on a new Mac it offers to install those first.
@@ -551,7 +552,7 @@ fifty, from office work and games to research and teaching it a new app.
 
 ```text
 Your Mac                                                         The VM: Ubuntu 24.04, XFCE
-Your coding agent: Claude Code, Codex, OpenClaw, Hermes Agent, Gemini CLI or Antigravity CLI
+Your coding agent: Claude Code, Codex, OpenClaw, Hermes Agent, Gemini CLI, Antigravity CLI or Cursor
  └─ metacomputer's skill + MCP tools (Claude Code: the plugin and an MCP server; the others: their config)
      └─ the hub: one per VM, every guard ───────────── SSH ──▶ Cua Driver ──▶ the desktop's apps
  metacomputer sh ───────────────────────────────────── SSH ──▶ bash, as the desktop user
@@ -692,8 +693,9 @@ detail.
   [Codex](https://github.com/openai/codex) ([docs/codex.md](docs/codex.md)),
   [OpenClaw](https://github.com/openclaw/openclaw) ([docs/openclaw.md](docs/openclaw.md)),
   [Hermes Agent](https://github.com/NousResearch/hermes-agent) ([docs/hermes.md](docs/hermes.md)) or
-  [Gemini CLI](https://github.com/google-gemini/gemini-cli) ([docs/gemini.md](docs/gemini.md)) or
-  [Antigravity CLI](https://antigravity.google/) ([docs/antigravity.md](docs/antigravity.md)), or several.
+  [Gemini CLI](https://github.com/google-gemini/gemini-cli) ([docs/gemini.md](docs/gemini.md)),
+  [Antigravity CLI](https://antigravity.google/) ([docs/antigravity.md](docs/antigravity.md)) or
+  [Cursor](https://cursor.com/), its app or its CLI ([docs/cursor.md](docs/cursor.md)), or several.
 - Optional: Google Chrome in the VM, which means accepting
   [Google's terms](https://www.google.com/chrome/terms/).
 
@@ -815,7 +817,8 @@ metacomputer vm create cloudbox --on cloudflare                            # wit
 | `metacomputer status` shows a ✗ | Read that line. `metacomputer logs` shows the logs; `metacomputer restart` stops the VM and starts it again. |
 | A Claude Code session has no metacomputer tools | Run `/mcp` and reconnect `metacomputer`, or restart Claude Code. `metacomputer agents` says what's set up; `./install.sh --only-claude` sets it up again. |
 | A Codex session has no metacomputer tools, or a `metacomputer` command exits 77 | `./install.sh --only-codex`, then a new Codex session ([docs/codex.md](docs/codex.md#if-something-doesnt-work)). |
-| An OpenClaw, Hermes Agent, Gemini CLI or Antigravity CLI session has no metacomputer tools | `metacomputer agents` says what's set up; `./install.sh --only-openclaw` (`--only-hermes`, `--only-gemini`, `--only-antigravity`) sets it up again. Gemini CLI starts MCP servers only in folders you trust ([OpenClaw](docs/openclaw.md#if-something-doesnt-work), [Hermes Agent](docs/hermes.md#if-something-doesnt-work), [Gemini CLI](docs/gemini.md#if-something-doesnt-work), [Antigravity CLI](docs/antigravity.md#if-something-doesnt-work)). |
+| An OpenClaw, Hermes Agent, Gemini CLI, Antigravity CLI or Cursor session has no metacomputer tools | `metacomputer agents` says what's set up; `./install.sh --only-openclaw` (`--only-hermes`, `--only-gemini`, `--only-antigravity`, `--only-cursor`) sets it up again. Gemini CLI starts MCP servers only in folders you trust ([OpenClaw](docs/openclaw.md#if-something-doesnt-work), [Hermes Agent](docs/hermes.md#if-something-doesnt-work), [Gemini CLI](docs/gemini.md#if-something-doesnt-work), [Antigravity CLI](docs/antigravity.md#if-something-doesnt-work), [Cursor](docs/cursor.md#if-something-doesnt-work)). |
+| In Cursor, a tool call fails after 60 seconds, or a `metacomputer` command exits 77 | Cursor ends every MCP tool call after 60 s (split long `run_steps`); 77 means it ran inside Cursor's sandbox ([docs/cursor.md](docs/cursor.md#if-something-doesnt-work)). |
 | "Another session is using the virtual computer" | `metacomputer who` shows which. Ask before taking over, then `metacomputer release`. |
 | "Paused: the user has the computer" | Your agent handed you a step (`metacomputer handoff status`). Do it in the live view, then run `metacomputer handoff done` (or `handoff cancel`). |
 | Screen Sharing rejects your password | It wants the live-view password, not your Mac's: `metacomputer view --open` brings the one Screen Sharing remembers up to date; `view --open --no-remember` puts it on the clipboard instead (paste with Cmd+V). |
@@ -836,7 +839,7 @@ metacomputer update          # --check: only say what's new
 ```
 
 It moves your checkout to the latest release, sets metacomputer up for each agent installed (Claude Code, Codex,
-OpenClaw, Hermes Agent, Gemini CLI, Antigravity CLI, including one you installed since; `--no-claude`, `--no-codex` and the like at
+OpenClaw, Hermes Agent, Gemini CLI, Antigravity CLI, Cursor, including one you installed since; `--no-claude`, `--no-codex` and the like at
 install keep one out), rebuilds only what changed, restarts
 what runs older code (it asks before restarting a VM) and tells you what's left:
 a `secrets bind` when the gateway changed, or what a VM rebuild would add
@@ -874,8 +877,9 @@ sinks and volumes stay until you delete them
 - [docs/learn.md](docs/learn.md): lessons from your own sessions.
 - [docs/codex.md](docs/codex.md): using it from Codex: setup, its sandbox and the rules, and where it differs.
 - [docs/openclaw.md](docs/openclaw.md), [docs/hermes.md](docs/hermes.md), [docs/gemini.md](docs/gemini.md),
-  [docs/antigravity.md](docs/antigravity.md): using it from OpenClaw, Hermes Agent, Gemini CLI and Antigravity CLI, and
-  their packages (the Agent Plugins package, the Gemini CLI extension).
+  [docs/antigravity.md](docs/antigravity.md), [docs/cursor.md](docs/cursor.md): using it from OpenClaw, Hermes Agent,
+  Gemini CLI, Antigravity CLI and Cursor, and their packages (the Agent Plugins package, the Gemini CLI extension, the
+  Cursor plugin).
 - [docs/moving-from-spaces.md](docs/moving-from-spaces.md): coming from Cua Spaces' Keyvault.
 - [bench/README.md](bench/README.md): the benchmark, with each cited run's records in [bench/runs/](bench/runs/).
 - [TESTING.md](TESTING.md): every test and how to run it.

@@ -15,7 +15,7 @@
 #                              the tools even if they're up to date; the checkout's .cache is left alone
 #                              (what `metacomputer setup` from the plugin uses)
 #   Every run (a first install, `metacomputer update`, the install line again) sets metacomputer up for each coding
-#   agent installed on this Mac (Claude Code, Codex, OpenClaw, Hermes Agent, Gemini CLI, Antigravity CLI), and for one
+#   agent installed on this Mac (Claude Code, Codex, OpenClaw, Hermes Agent, Gemini CLI, Antigravity CLI, Cursor), and for one
 #   installed since
 #   the last run:
 #   ./install.sh --no-claude   leave Claude Code alone (plugin, skill, MCP server), this time and in later runs
@@ -59,9 +59,9 @@
 #      the plugin declares no MCP server or hooks). Without `claude plugin`, or with --no-plugin: the
 #      `metacomputer` skill link instead of the plugin, and the same server.
 #      With Codex (see --codex): its MCP server metacomputer (tools mcp__metacomputer__*), the
-#      skills in ~/.agents/skills and $CODEX_HOME/rules/metacomputer.rules. With OpenClaw, Hermes Agent, Gemini CLI
-#      or Antigravity CLI: its MCP server metacomputer, ~/.local/bin/metacomputer mcp-lazy (lib/agent_setup.py), and the
-#      skills
+#      skills in ~/.agents/skills and $CODEX_HOME/rules/metacomputer.rules. With OpenClaw, Hermes Agent, Gemini CLI,
+#      Antigravity CLI or Cursor: its MCP server metacomputer, ~/.local/bin/metacomputer mcp-lazy (lib/agent_setup.py),
+#      and the skills
 #   6. builds the secrets vault, mcomp-vault (`metacomputer secrets`), with swiftc
 #   7. builds the VM: about 1.5 GB of downloads, then a few minutes unattended
 set -Eeuo pipefail
