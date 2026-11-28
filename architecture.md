@@ -69,7 +69,8 @@ and `/var/lib/metacomputer/package-versions.txt` (copied to `logs/` at build).
 
 ## Provisioning (unattended)
 
-`metacomputer build` → `scripts/build-vm.sh`:
+`metacomputer build` → `scripts/build-vm.sh` (the steps that are the guest operating system's, 2 to 5, are its own:
+`guests/ubuntu/`, guests/README.md):
 
 1. `build-tools.sh` builds mcomp-netgw (cua-netgw at the pinned commit, with `patches/netgw/` applied to a clean copy) and qcow2raw.
 2. `fetch-artifacts.sh` downloads and verifies the Ubuntu image (GPG-signed

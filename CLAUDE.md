@@ -301,6 +301,19 @@ metacomputer learn report | review | approve ID | list   # lessons from your own
   line that names one (its LINT_FILES, PRINTED, LINT_REGIONS, LINT_WORDS and LINT_ALLOW say why each exception is
   there). After changing a manifest or the registry, run `python3 scripts/gen-agents.py` (docs/agents.md,
   lib/agentkit/agents.sh, CODEOWNERS).
+  The guest operating system likewise: its code lives in its own folder, `guests/<os>/` (guests/README.md; `ubuntu`
+  today, the default every computer runs): its manifest (its words, accounts, what the build checks, the parts and
+  what it provides: recorder, input reset, fill reader, live view, guest firewall, marking), its payload (`provision/`:
+  provision.sh, finalize.sh and rootfs/, copied byte for byte into every computer's setup), what a computer elsewhere
+  gets besides (`remote/`: bootstrap.sh, the guest firewall), its build steps (`build.sh`: bash hooks `gs_OS_HOOK`
+  that scripts/build-vm.sh, fetch-artifacts.sh and install.sh run through scripts/lib.sh `mc_gs_run`), its Python hooks
+  (`guest.py`: a provider's VM's first-boot data) and `metacomputer inspect`'s program (`guest_inspect.py`).
+  `lib/guestkit/` is the framework: the registry (an explicit list, and `DEFAULT`), the manifests and their checks, and
+  `guests.sh` (what bash reads: `mc_guest KEY`). Shared code never names a guest: `tests/test_guests.py` fails on a
+  line that names one (its LINT_FILES, LINT_WORDS and LINT_ALLOW say why each exception is there). After changing a
+  guest's manifest or the registry, run `python3 scripts/gen-guests.py` (docs/guests.md, lib/guestkit/guests.sh,
+  `metacomputer help`'s lines for the default guest, CODEOWNERS). What's in `provision/` lands in the VM as it is:
+  change it only to change the guest (a rebuild).
   Which processes are agent sessions is `lib/owners.py` `agent_kind`/`agent_of` (Claude Code, Codex, OpenClaw, Hermes
   Agent, Gemini CLI, Antigravity CLI; by what a process executes (`process_agent`): its name, its executable (`proc_exe`, the realpath
   of its text image: a native gemini, Antigravity CLI's `agy`/`antigravity`, names matched exactly; the Antigravity app and
@@ -515,7 +528,7 @@ metacomputer learn report | review | approve ID | list   # lessons from your own
   `python3 tests/test_vault_ops.py`, `python3 tests/test_vault_tokens.py`, `python3 tests/test_vault_approvals.py`, `python3 tests/test_vault_import.py`, `python3 tests/test_secret_fill.py`, `python3 tests/test_vault_payments.py`, and the boundary checks
   `test_guest_import`, `test_termsafe`, `test_key_pinning`, `test_build_refusals`, `test_owners`,
   `test_bench_workdir`, `test_bench_checks`, `test_vm_runner`, `test_vm_stop`, `test_reset_sync`, `test_plugin`, `test_learn`, `test_storage`,
-  `test_install`, `test_events`, `test_doc_claims`, `test_release`, `test_handoff`, `test_hidden_text`, `test_multi_vm`, `test_vault_codes`, `test_guest_profiles`, `test_netpolicy`, `test_botcheck`, `test_traces`, `test_page_guest`, `test_update`, `test_agents`, `test_cloud_adapters`, `test_session_guard`, `test_remote`, `test_sprites`, `test_agent_setup`, `test_vault_payments`, `test_help`, `test_acting`, `test_vercel`, `test_cloudflare` (no VM;
+  `test_install`, `test_events`, `test_doc_claims`, `test_release`, `test_handoff`, `test_hidden_text`, `test_multi_vm`, `test_vault_codes`, `test_guest_profiles`, `test_guests`, `test_netpolicy`, `test_botcheck`, `test_traces`, `test_page_guest`, `test_update`, `test_agents`, `test_cloud_adapters`, `test_session_guard`, `test_remote`, `test_sprites`, `test_agent_setup`, `test_vault_payments`, `test_help`, `test_acting`, `test_vercel`, `test_cloudflare` (no VM;
   `scripts/release.sh` runs exactly these; the multi-VM one uses a fake runner, never this Mac's VMs),
   `tests/test_options.py` (test VM only; it switches the VM's SSH and driver settings),
   `tests/test_storage_vm.py` (test VM only; it stops, starts and resets it), and

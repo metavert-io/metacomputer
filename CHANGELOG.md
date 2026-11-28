@@ -14,6 +14,24 @@ All notable changes to metacomputer are recorded here. The format follows
   entry has no package or remote, since the MCP server is the local hub the installer sets up: it points to this
   repository and its install steps.
 
+### Changed
+
+- **The guest operating system's code lives in its own folder** ([guests/README.md](guests/README.md)), for
+  contributors: `guests/ubuntu/` holds Ubuntu's manifest (its words, accounts, what the build checks, what it provides:
+  recorder, input reset, fill reader, live view, guest firewall, marking; its reviewers), its payload (`provision/`,
+  was `provisioning/guest/`), what a computer elsewhere gets besides (`remote/`, was `provisioning/remote/`), its build
+  steps (the cloud image and APT keys fetched and verified, the VM's disk and cloud-init seed, how far the first boot
+  got: was in `scripts/build-vm.sh` and `scripts/fetch-artifacts.sh`), the first-boot data a provider's VM is given (was
+  in `lib/cloud/guest.py`), `metacomputer inspect`'s snapshot program (was `lib/guest_inspect.py`) and its page.
+  `lib/guestkit/` keeps the framework, with the registry (one line per guest). Shared code no longer names the guest:
+  it reads the manifests (bash through `lib/guestkit/guests.sh`, made by `scripts/gen-guests.py`, which also writes
+  [docs/guests.md](docs/guests.md), `metacomputer help`'s lines for the default guest and `.github/CODEOWNERS`) and the
+  hooks each folder brings, and a test fails on a line that names one (`tests/test_guests.py`). Adding a guest is its
+  folder, one registry line and a line here. Nothing a user sees changes: what lands in a VM is byte for byte as it
+  was, and every command, message, setting and file location is as it was, except that `build --help` for a computer
+  elsewhere names the payload's new folders, and that a VM's recorded build no longer matches what a rebuild would use
+  (`metacomputer version`, `update`), as after any release that changed the build.
+
 ## [0.6.0] - 2026-11-26
 
 ### Added

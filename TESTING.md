@@ -1364,6 +1364,21 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   config/netgw-rules.json kept, 0600), rules the gateway's own `-check-rules` refuses never replacing the ones in
   force (with the real mcomp-netgw when `vendor/bin` has it), list files that can't be read or are links stopping
   `render`, a base file that opens ranges refused, the timer lifting a list at its end, and the start path's wiring.
+- `python3 tests/test_guests.py`: the guest operating systems' packages (`guests/<os>/`, guests/README.md; no VM, a
+  few seconds). The registry is an explicit list of the folders in `guests/` (every folder registered, the default one
+  of them), each with its manifest and page; every manifest is sound and the parts it names are in its folder (its
+  payload, setup, finalize, bootstrap, firewall, snapshot program, and the programs it says it provides, in its
+  payload's rootfs), and a hostile or broken manifest is refused naming its field (a label with a command, a package
+  pattern with one, a part outside its folder, a brace in the not-ready text, ...), by gen-guests.py too; what's made
+  from the manifests is current (`scripts/gen-guests.py --check`: docs/guests.md, lib/guestkit/guests.sh,
+  `metacomputer help`'s lines, CODEOWNERS); a guest's `build.sh`, sourced, runs nothing and makes only its own
+  `gs_OS_` functions, every hook the build scripts run among them; the shared code reads the guest's words (the hub's
+  instructions, the event watcher's not-ready message, status's rows, the build's checks, the payload and finalize
+  paths, what a VM's guest is built from, a provider's VM's first-boot data, refused for a guest without any); and no
+  shared code (bin/, scripts/, lib/ but lib/guestkit, install.sh, get.sh, sinks/, bench/ but its tasks, results and
+  guest side, the agents' folders, tools/) names a guest, the lint's pattern tried on known lines first and every
+  allowance still needed and saying why. The guest's own behaviour is the existing suites' (guests/ubuntu/README.md
+  lists them), on the moved files.
 - `python3 tests/test_guest_profiles.py`: `lib/guest_profiles.py`, which makes and deletes browser profile
   folders inside the VM (`metacomputer browser profiles --new|--delete`), run against a temporary home and a
   stand-in `/proc`. A profiles folder that is a link (to the home folder), a link further up the way, and a profile

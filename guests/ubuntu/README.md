@@ -1,0 +1,45 @@
+# Ubuntu
+
+The default guest: Ubuntu 24.04 with the XFCE desktop on Xorg, accessible through AT-SPI, set up by cloud-init on a
+VM's first boot (on this Mac, from Ubuntu's official arm64 cloud image) or over SSH on a computer elsewhere (arm64 or
+x86_64). Its words, accounts, checks and parts are its [manifest](manifest.json); people's docs are
+[docs/install.md](../../docs/install.md), [docs/remote.md](../../docs/remote.md) and the desktop skill
+(skills/metacomputer/DESKTOP.md).
+
+## What's where
+
+```
+manifest.json          its words and parts (lib/guestkit/manifests.py)
+provision/             the payload, copied as it is into every computer's setup
+  provision.sh         the setup, run as root (cloud-init's runcmd on this Mac's VMs; over SSH elsewhere, with
+                       MCOMP_TARGET=remote, or a provider's own target: sprite, vercel, cloudflare)
+  finalize.sh          the last step, once the build has checked the desktop: the admin's sudo narrowed to
+                       metacomputer-admin, cloud-init off, the bootstrap copies of the keys gone
+  rootfs/              the files it installs (guest helpers in /opt/metacomputer/bin, metacomputer-admin, sshd,
+                       LightDM, Xorg, XFCE, apt, dconf, Firefox's and Chrome's policies, Mozilla's APT source)
+  templates/           files it fills in (LibreOffice's settings)
+remote/                what a computer elsewhere gets besides (scripts/remote-build.sh, lib/remote.py)
+  bootstrap.sh         its first step: the guest firewall, then the two accounts and sshd (cloud-init on a
+                       provider's VM, your sudo over your own SSH on your server)
+  rootfs/              the guest firewall (nftables), the idle stop, the dummy display, the uninstall
+build.sh               its build steps (bash hooks, gs_ubuntu_*): the cloud image and the APT keys fetched and
+                       verified, the VM's disk from the image, the NoCloud seed, how far the first boot got, the
+                       image server's check at install
+guest.py               the #cloud-config a provider's VM is given (user_data)
+guest_inspect.py       `metacomputer inspect`'s snapshot (/proc, wmctrl, xprop, ss) and its rendering
+```
+
+Firefox's and Chrome's files in the guest (rootfs/etc/firefox/policies/, rootfs/usr/lib/firefox/defaults/pref/,
+rootfs/etc/opt/chrome/policies/, rootfs/etc/apt/sources.list.d/mozilla.sources, rootfs/etc/apt/preferences.d/mozilla,
+and the APT keys build.sh fetches) are this guest's today; a browser package may take them later.
+
+## Its tests
+
+- `python3 tests/test_guests.py`: the package (manifest, parts, hooks, generated files, the lint).
+- `python3 tests/test_remote.py`, `tests/test_sprites.py`, `tests/test_vercel.py`, `tests/test_cloudflare.py`: the
+  setup over SSH, the bootstrap, the guest firewall and the providers' targets in provision.sh.
+- `python3 tests/test_ssh_options.py`: the guest's sshd settings and key lists.
+- `python3 tests/test_secret_fill.py`, `tests/test_storage.py`, `tests/test_termsafe.py`: the fill reader, the storage
+  helper, the snapshot's rendering.
+- `python3 tests/test_install.py`, `tests/test_build_refusals.py`: the VM build on this Mac with stand-ins.
+- The VM suites (TESTING.md) run it for real.
