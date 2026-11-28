@@ -361,7 +361,7 @@ class Lab:
                          HTTP_PROXY="http://127.0.0.1:9", HTTPS_PROXY="http://127.0.0.1:9",
                          ALL_PROXY="http://127.0.0.1:9", NO_PROXY="")
         e["PATH"] = self.standins + ":" + e["PATH"]
-        for k in ("CODEX_SANDBOX", "CLAUDECODE", "SSH_AUTH_SOCK"):
+        for k in ("CODEX_SANDBOX", "CURSOR_SANDBOX", "CLAUDECODE", "SSH_AUTH_SOCK"):
             e.pop(k, None)
         return e
 

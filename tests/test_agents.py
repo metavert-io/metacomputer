@@ -842,6 +842,43 @@ def hooks_cases(t, env):
           and json.loads(r.stdout or "null") == {"codex": None}, r.stdout)
 
 
+def sandbox_stop_cases(t):
+    """Inside Cursor's sandbox (CURSOR_SANDBOX set), bin/metacomputer stops before anything runs, exit 77, and says how to
+    run outside it (coding-agents/cursor/cli.sh, as Codex's cli.sh does for CODEX_SANDBOX); its help still prints;
+    MCOMP_CURSOR_SANDBOX=allow lets it through, and without the marker nothing stops."""
+    print("Cursor's sandbox: a command stops at once")
+    home = os.path.join(t, "sbx-home")
+    os.makedirs(home)
+    env = {"HOME": home, "PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8"}
+    cli = os.path.join(LAB, "bin", "metacomputer")
+
+    def mc(*args, **extra):
+        return subprocess.run([cli, *args], capture_output=True, text=True, env=dict(env, **extra), timeout=60,
+                              stdin=subprocess.DEVNULL)
+    r = mc("status", CURSOR_SANDBOX="seatbelt")
+    check("CURSOR_SANDBOX set: `metacomputer status` stops at once (exit 77), says it's Cursor's sandbox and how to run "
+          "outside it, and nothing was run (its HOME untouched)", r.returncode == 77
+          and "inside Cursor's sandbox (seatbelt)" in r.stderr and "Nothing was run." in r.stderr
+          and "rerun it outside the sandbox" in r.stderr and not r.stdout and os.listdir(home) == [],
+          (r.returncode, r.stderr[-400:], os.listdir(home)))
+    r = mc("start", CURSOR_SANDBOX="x\x1b[2Jy")
+    check("...the marker's value shown only as plain characters (an escape sequence in it isn't passed to the terminal)",
+          r.returncode == 77 and "\x1b" not in r.stderr and "sandbox (x2Jy)" in r.stderr, r.stderr[-300:])
+    r = mc("help", CURSOR_SANDBOX="seatbelt")
+    check("...`metacomputer help` still prints its usage (exit 0)", r.returncode == 0 and "usage" in r.stdout.lower(),
+          (r.returncode, r.stdout[:200]))
+    hook = os.path.join(LAB, "coding-agents", "cursor", "cli.sh")
+    probe = 'set -u; . "$1"; ag_cursor_cli_start status; echo went-on'
+    runs = {label: subprocess.run(["/bin/bash", "-c", probe, "probe", hook], capture_output=True, text=True,
+                                  env=dict(env, **extra), timeout=30, stdin=subprocess.DEVNULL)
+            for label, extra in (("allow", {"CURSOR_SANDBOX": "seatbelt", "MCOMP_CURSOR_SANDBOX": "allow"}),
+                                 ("no marker", {}), ("marker", {"CURSOR_SANDBOX": "seatbelt"}))}
+    check("...MCOMP_CURSOR_SANDBOX=allow lets a command through, and with no marker nothing stops; with it, the hook "
+          "exits 77", all(runs[k].returncode == 0 and runs[k].stdout == "went-on\n" and not runs[k].stderr
+                          for k in ("allow", "no marker")) and runs["marker"].returncode == 77
+          and "went-on" not in runs["marker"].stdout, {k: (v.returncode, v.stdout, v.stderr[-120:]) for k, v in runs.items()})
+
+
 def main():
     t = tempfile.mkdtemp(prefix="mcomp-agents-")
     try:
@@ -910,6 +947,7 @@ def main():
         check("a codex found only through a relative PATH entry (a downloaded folder's own) isn't run",
               r.returncode == 0 and check_doc(r).get("codex") is None, r.stdout)
         hooks_cases(t, dict(base, PATH="/usr/bin:/bin"))
+        sandbox_stop_cases(t)
         print("session files (for learn)")
         sessions_cases(t, base)
         codex = shutil.which("codex")
