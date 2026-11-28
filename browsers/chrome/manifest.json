@@ -67,6 +67,26 @@
       "google chrome"
     ]
   },
+  "web": {
+    "commands": [
+      "compare",
+      "responsive",
+      "devices",
+      "a11y",
+      "open-untrusted",
+      "gpu",
+      "debug",
+      "read",
+      "page"
+    ],
+    "default_for": [
+      "responsive",
+      "a11y",
+      "gpu",
+      "debug",
+      "read"
+    ]
+  },
   "quirks": [
     "ignores input through the driver's virtual devices, and while one of the driver's device pairs exists it ignores all keyboard input, foreground keys too: the Chrome guard",
     "page and hybrid modes launch it with the driver's DevTools route, which sites can see: account pages go through human mode",

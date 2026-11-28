@@ -18,7 +18,8 @@ outlive any one call. Every guard runs here, for every client:
 - hidden page text (HIDDEN_TEXT, lib/hidden_text.py): text a person likely can't
   see, or that addresses AI agents, is marked in the results that carry it;
 - human pacing (BROWSER_PACING, lib/pacing.py): typing, steps and pixel clicks
-  aimed at a Firefox or Chrome window go at a person's pace;
+  aimed at the window of a browser whose manifest asks for it go at a person's
+  pace;
 - the signed action log (the relay records which client made each call) and
   the event stream.
 
@@ -234,7 +235,7 @@ MPX_RE = re.compile(r"mpx_(?:uinput|pointer)|click_type_mpx|virtual master (?:ke
 GUARDED = browsers.guarded()                              # the browsers whose windows get this guard
 GUARDED_RE = re.compile(browsers.apps(GUARDED), re.I)     # their windows, by the driver's app names
 G = browsers.labels(GUARDED)                              # their name in the guard's messages
-BROWSER_RE = re.compile(r"firefox|chrom(e|ium)", re.I)    # human pacing's browsers (lib/pacing.py)
+PACED_RE = re.compile(browsers.apps(browsers.paced()), re.I)   # human pacing's browsers' windows (lib/pacing.py)
 SET_VALUE_REFUSED = (
     f"Refused by the metacomputer bridge: set_value on a {G} page types through the driver's virtual keyboard, "
     f"which {G} ignores and which then blocks {G}'s keyboard. Page-level mode: browser_type with a ref "
@@ -2554,7 +2555,7 @@ class Hub:
         return sorted(pool, key=lambda w: (-(w["z"] if w["z"] is not None else -(1 << 62)), w["order"]))
 
     def app_verdict(self, args, outer, rx, strict=True):
-        """guarded_verdict for the apps whose names match rx (BROWSER_RE: Firefox or Chrome, for pacing). A target named
+        """guarded_verdict for the apps whose names match rx (PACED_RE: the paced browsers', for pacing). A target named
         by app or title is resolved against the live window list (resolve_named). strict (the Chrome guard): it counts
         as matching when any window it could resolve to matches, or when it can't be resolved (fails closed). Not strict
         (pacing): only when every window it could resolve to matches."""
@@ -2950,15 +2951,15 @@ class Hub:
 
     # --- human pacing (BROWSER_PACING; lib/pacing.py) ------------------------------------------
     def pace(self, name, args, sess):
-        """Human pacing for a type_text or run_steps aimed at a Firefox or Chrome window, run after every guard: it
-        changes only the call's delays and adds pointer moves before pixel clicks (lib/pacing.py). It never fails a
+        """Human pacing for a type_text or run_steps aimed at a paced browser's window (PACED_RE), run after every
+        guard: it changes only the call's delays and adds pointer moves before pixel clicks (lib/pacing.py). It never fails a
         call: anything unexpected leaves the call as it was. hub.log gets counts, never text. Returns a note for the
         result when steps were added (their numbers in the driver's report shift), else None."""
         try:
             if name == "type_text":
                 v = target_view(args)
                 plan = pacing.pace_type(args, self.pace_rng) \
-                    if v is not None and self.app_verdict(v, None, BROWSER_RE, strict=False)[0] is True else None
+                    if v is not None and self.app_verdict(v, None, PACED_RE, strict=False)[0] is True else None
             else:
                 browser, limit = self.browser_steps(args)
                 if not browser:
@@ -3066,12 +3067,12 @@ class Hub:
         return ids
 
     def browser_steps(self, args):
-        """(indexes of the run_steps steps aimed at a Firefox or Chrome window, the first index from which nothing
+        """(indexes of the run_steps steps aimed at a paced browser's window, the first index from which nothing
         may be split or added), from step_targets: a step counts only when every window it could run in is a
         browser, and one aimed at the desktop (a desktop target, or scope "desktop" with no window) never counts.
         The first action step that doesn't count ends what may be added."""
         out, limit = set(), None
-        for i, tool, a, cands in self.step_targets(args, BROWSER_RE, strict=False):
+        for i, tool, a, cands in self.step_targets(args, PACED_RE, strict=False):
             if target_view(a) is not None and all(v[0] is True for v in cands):
                 out.add(i)
             elif limit is None:

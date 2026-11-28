@@ -56,6 +56,7 @@ NEVER_PROFILES = ("existing_profile",)
 # `metacomputer web` commands (lib/browser_tools.py): devices is `responsive --device`
 WEB = ("compare", "responsive", "devices", "a11y", "open-untrusted", "gpu", "debug", "read", "page")
 WEB_CHOOSE = ("responsive", "a11y", "gpu", "debug", "read", "page")   # the ones with --browser
+WEB_COUNT = {"compare": 2, "open-untrusted": 1}     # the ones that use so many browsers, whichever take part
 GUEST_KEYS = {"apps", "launch", "bounded", "titles", "whole_titles"}
 BOUNDED_KEYS = {"names", "path", "executables"}
 PROFILE_KEYS = {"kinds", "store", "flags"}
@@ -240,8 +241,9 @@ def check(name):
 
 
 def conflicts():
-    """What's wrong across the browsers: two claiming a label or a word, or a `metacomputer web` command with --browser
-    that hasn't exactly one default among the browsers that take part in it: [str]."""
+    """What's wrong across the browsers: two claiming a label or a word, a `metacomputer web` command with --browser
+    that hasn't exactly one default among the browsers that take part in it, or one that uses a set number of browsers
+    (WEB_COUNT) with another number taking part: [str]."""
     out, seen = [], {}
     for n in registry.BROWSERS:
         m = manifest(n)
@@ -255,6 +257,14 @@ def conflicts():
         defaults = [n for n in registry.BROWSERS if cmd in manifest(n)["web"]["default_for"]]
         if takers and len(defaults) != 1:
             out.append(f"`metacomputer web {cmd}` needs one default browser, not {len(defaults)} ({', '.join(defaults)})")
+    for cmd, n in WEB_COUNT.items():
+        takers = [b for b in registry.BROWSERS if cmd in manifest(b)["web"]["commands"]]
+        if takers and len(takers) != n:
+            out.append(f"`metacomputer web {cmd}` uses {n} browser(s), not {len(takers)} ({', '.join(takers)})")
+    for b in registry.BROWSERS:
+        if "open-untrusted" in manifest(b)["web"]["commands"] and "page" not in manifest(b)["modes"]:
+            out.append(f"{b}: `metacomputer web open-untrusted` drives its page through the driver's page tools, which "
+                       "needs page mode")
     return out
 
 
@@ -327,14 +337,16 @@ def web_choices(cmd):
     return (d,) + tuple(n for n in web_takers(cmd) if n != d)
 
 
-def bounded_apps(os_):
+def bounded_apps(os_=None):
     """[(names, launch path, executables, need)] of the browsers with an entry in bounded mode's manifest in a guest OS
-    (lib/driver_profiles.py APPS): need is the browser's name when the VM may be built without it, else None."""
+    (every guest OS's when os_ is None: shared code names none) (lib/driver_profiles.py APPS): need is the browser's
+    name when the VM may be built without it, else None."""
     out = []
     for n, m in checked().items():
-        b = (m["guest"].get(os_) or {}).get("bounded")
-        if b:
-            out.append((tuple(b["names"]), b["path"], list(b["executables"]), n if m["optional"] else None))
+        for g in ([m["guest"].get(os_) or {}] if os_ else m["guest"].values()):
+            b = g.get("bounded")
+            if b:
+                out.append((tuple(b["names"]), b["path"], list(b["executables"]), n if m["optional"] else None))
     return out
 
 

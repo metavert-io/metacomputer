@@ -961,10 +961,11 @@ def web_cleanup_checks():
     try:
         handoff.write_record({"v": 1, "id": "h-dddddddddddd", "status": "open", "why": "login", "say": "x",
                               "opened": now, "deadline": now + 120, "timeout_s": 120, "cwd": TD, "claude_pid": None})
-        kept = d.close_firefox({"window_id": 0x1a00003, "opened": [0x1a00003]})
+        firefox = browser_tools.browser("firefox")          # browsers/firefox/browser.py: closes the windows it opened
+        kept = firefox.close(browser_tools, d, {"window_id": 0x1a00003, "opened": [0x1a00003]})
         during = list(sent)
         handoff.end("h-dddddddddddd", "done", "process")
-        closed = d.close_firefox({"window_id": 0x1a00003, "opened": [0x1a00003]})
+        closed = firefox.close(browser_tools, d, {"window_id": 0x1a00003, "opened": [0x1a00003]})
     finally:
         browser_tools.guest = real_guest
     check("a web run's Firefox windows aren't closed over SSH while the user has the computer, and are after",
