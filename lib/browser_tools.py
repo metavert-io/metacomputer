@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """Browser checks on the virtual computer that need no model (`metacomputer web ...`).
 
-  compare URL                     the page in Firefox and Chrome, side by side,
+  compare URL                     the page in the two browsers that take part, side by side,
                                   plus differences in title, headings, links, controls, text
   responsive URL [--browser B] [--widths 1920,1280,768,500] [--baseline DIR]
                                   screenshots at several window widths; with --baseline,
                                   similarity scores and difference images against an earlier run;
-                                  --browser webkit: GNOME Web (WebKitGTK), when BROWSERS has webkit
+                                  --browser B: any browser that takes part (docs/browsers.md), if the VM has it
   a11y URL [--browser B]          accessibility smoke check: unlabelled controls, images
                                   without text alternatives, missing headings, vague link text
-  open-untrusted URL [--watch S]  open a link in a throwaway Chrome profile without touching
+  open-untrusted URL [--watch S]  open a link in a page-mode browser's throwaway profile without touching
                                   the page: redirect chain, URL changes, final page, password
                                   fields, downloads it started (these stay in the VM)
   gpu [URL] [--browser B|both]    what WebGL and WebGPU a page gets in the VM (renderer, adapter, whether it's
@@ -24,8 +24,8 @@
   responsive URL --device D,...   screenshots with phone and tablet emulation (iphone-15, pixel-8, galaxy-s24,
                                   ipad-air, laptop, desktop): size, pixel ratio, touch, user agent
   page open URL [--name N] | read [--text] | fill REF VALUE | select REF OPTION | click REF |
-       upload REF GUEST_PATH | close   precise page tools in a Firefox of their own (WebDriver BiDi;
-                                  Chrome has the driver's page tools): the page's controls by ref, exact
+       upload REF GUEST_PATH | close   precise page tools in a browser of their own (lib/page_guest.py:
+                                  WebDriver BiDi or DevTools): the page's controls by ref, exact
                                   values, uploads; never passwords or one-time codes (secrets fill --human)
 
 gpu, debug, read, responsive --device and page run in a browser of their own, started in the VM through the shell

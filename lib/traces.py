@@ -27,6 +27,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from browserkit import manifests as browsers, registry as browser_registry  # noqa: E402  (browsers/<name>/)
 
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 TOKEN_RE = re.compile(r"^(s[0-9a-f]{8}):(\d{1,9})$")
@@ -38,10 +39,13 @@ MAX_ROWS = 4000                 # element rows kept per read
 WHOLE_READ_ARGS = {"pid", "window_id", "include_screenshot", "include_accessibility_tree", "session", "target", "app",
                    "window", "max_image_dimension", "screenshot_scale", "delivery_mode"}
 MAX_AGE_S = 24 * 3600
-BROWSER_APP_RE = re.compile(r"firefox|chrome|chromium|epiphany", re.I)
-# A browser window's title ends with the browser's name (traces from hubs before 0.4.2 recorded no app for a call made
-# by element token alone; the read the token came from has the window's title).
-BROWSER_TITLE_RE = re.compile(r"\s[\u2014-]\s(?:Mozilla Firefox|Google Chrome|Chromium)\s*$|^Web$")
+BROWSER_APP_RE = re.compile(browsers.apps(browser_registry.BROWSERS), re.I)    # every browser's windows (manifests)
+# A browser window's title ends with the browser's name, or is all of one (the manifests' titles and whole_titles; traces
+# from hubs before 0.4.2 recorded no app for a call made by element token alone; the read the token came from has the
+# window's title).
+# (A title is letters, digits, spaces, . and -: the manifests' check; only its dots need escaping.)
+BROWSER_TITLE_RE = re.compile(r"\s[\u2014-]\s(?:" + "|".join(t.replace(".", r"\.") for t in browsers.title_endings())
+                              + r")\s*$" + "".join("|^" + t.replace(".", r"\.") + "$" for t in browsers.whole_titles()))
 URL_TEXT_RE = re.compile(r"^https?://[^\s\"'`\\<>]{1,2000}$")
 # An address typed without a scheme (the browser picks one): a host name or address, a port, a path.
 BARE_URL_RE = re.compile(r"^(?P<host>localhost|[0-9]{1,3}(?:\.[0-9]{1,3}){3}|\[[0-9a-fA-F:.]+\]|"

@@ -29,6 +29,7 @@ import time
 
 import session_dbs
 import transcripts
+from browserkit import manifests as browsers    # browsers/<name>/manifest.json: the browsers' rows below
 
 # --- fixed vocabularies -----------------------------------------------------------------------------
 READS = {"list_apps", "list_windows", "get_window_state", "get_desktop_state", "get_accessibility_tree",
@@ -87,10 +88,9 @@ WARNINGS = [("suspected_noop", re.compile(r"suspected_noop")), ("did_not_settle"
             ("unverifiable", re.compile(r"\bunverifiable\b"))]
 
 # Apps, matched against the app names the driver reports (and a few fixed title endings). Only these
-# canonical names are ever kept; any other app counts as "another app".
-APPS = [  # canonical name, the skill file with its notes (or None), lowercase name fragments
-    ("Firefox", "DESKTOP.md", ("firefox",)),
-    ("Chrome", "BROWSER.md", ("google-chrome", "chrome", "chromium")),
+# canonical names are ever kept; any other app counts as "another app". The browsers' rows come first, from their
+# manifests (browsers/<name>/manifest.json "learn": their label, notes, fragments and title endings).
+APPS = browsers.learn_apps() + [  # canonical name, the skill file with its notes (or None), lowercase name fragments
     ("LibreOffice Calc", "DESKTOP.md", ("libreoffice-calc", "scalc")),
     ("LibreOffice Writer", "DESKTOP.md", ("libreoffice-writer", "swriter")),
     ("LibreOffice", "DESKTOP.md", ("soffice", "libreoffice")),
@@ -107,8 +107,8 @@ APPS = [  # canonical name, the skill file with its notes (or None), lowercase n
     ("Desktop", None, ("xfdesktop", "xfce4-panel", "xfce4-pa", "xfce4-appfinder", "xfce4-session")),
 ]
 APP_NOTES = {a: f for a, f, _ in APPS}
-TITLE_ENDINGS = (("libreoffice calc", "LibreOffice Calc"), ("libreoffice writer", "LibreOffice Writer"),
-                 ("mozilla firefox", "Firefox"), ("google chrome", "Chrome"), ("- inkscape", "Inkscape"))
+TITLE_ENDINGS = ((("libreoffice calc", "LibreOffice Calc"), ("libreoffice writer", "LibreOffice Writer"))
+                 + tuple(browsers.learn_titles()) + (("- inkscape", "Inkscape"),))
 OTHER_APP = "another app"
 SHELL = "shell in the VM"
 CLI_APP = "metacomputer CLI"
