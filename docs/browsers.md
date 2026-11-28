@@ -5,7 +5,7 @@
 The browsers metacomputer drives in the VM. Each is a folder of its own, `browsers/<name>/` ([browsers/README.md](../browsers/README.md)), listed in `lib/browserkit/registry.py`; its name is the word `BROWSERS` (config/defaults.env) and `metacomputer web --browser` know it by. How an agent chooses one and a mode: [skills/metacomputer/BROWSER.md](../skills/metacomputer/BROWSER.md).
 
 - **Modes**: human (its window, like a person), page (Cua Driver's browser tools on a profile the driver owns), hybrid (both).
-- **Guards**: every window gets the hub's guards for every window (one controller, the coordinate guard, hidden text, bot checks, card masking); a browser whose manifest says so gets the Chrome guard (input in the foreground; set_value and run_script refused; input reset) too.
+- **Guards**: every window gets the hub's guards for every window (one controller, the coordinate guard, hidden text, bot checks, card masking); a browser whose manifest says so gets the Chrome guard (input in the foreground; set_value and run_script refused; input reset) too. The security floor (lib/browserkit/floor.py) says the least each browser's manifest must give (its guards, pacing, its pinned app names, page mode, its only bounded-mode entries); a browser it doesn't name gets the strictest handling.
 - **Profiles**: default (its own, as a person's browser keeps it), kept (one of ours per site, `metacomputer browser profiles --new`), isolated_new and isolated_named (the driver's, for page mode). Never the user's own (existing_profile).
 - **Optional**: the VM may be built without it (`BROWSERS`).
 

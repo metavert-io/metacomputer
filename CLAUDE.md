@@ -59,9 +59,12 @@ project; its [DESKTOP.md](skills/metacomputer/DESKTOP.md) holds the desktop rule
   by `lib/browser_tools.py` with itself as T). `lib/browserkit/` is the framework (the registry, an explicit list; the
   manifests and the tables made from them; `browsers.sh`, what bash reads). The hub's guards stay in `lib/mcp_hub.py`
   and decide there: the manifests say only which windows the Chrome guard and pacing apply to and what their messages
-  call the browser, and a manifest that fails its checks stops the hub from starting. Shared code never names a
-  browser: `tests/test_browsers.py` fails on a line that does (its LINT_FILES, LINT_PREFIXES, PRINTED, LINT_WORDS and
-  LINT_ALLOW say why each exception is there). After changing a manifest or the registry, run
+  call the browser, and a manifest that fails its checks stops the hub from starting. The security floor,
+  `lib/browserkit/floor.py` (the framework's, never a folder's), says the least each manifest must give: the guards
+  and pacing its windows get, its pinned app names and label, page mode, the only bounded-mode entries it may name; a
+  browser it doesn't name gets the strictest handling. Never let a manifest decide what a guard may skip. Shared code
+  never names a browser: `tests/test_browsers.py` fails on a line that does (its LINT_FILES, LINT_PREFIXES, PRINTED,
+  LINT_WORDS and LINT_ALLOW say why each exception is there; an allowed line's piece is all that's allowed). After changing a manifest or the registry, run
   `python3 scripts/gen-browsers.py` (docs/browsers.md, browsers.sh, `metacomputer help`'s line, CODEOWNERS).
 - Logins, 2FA codes and API keys: never ask for or type passwords, codes, keys or
   the vault passphrase. Use `metacomputer secrets list` / `fill NAME --field

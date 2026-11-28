@@ -70,7 +70,10 @@ def docs_index():
            "- **Modes**: human (its window, like a person), page (Cua Driver's browser tools on a profile the driver "
            "owns), hybrid (both).",
            f"- **Guards**: every window gets the hub's guards for every window (one controller, the coordinate guard, "
-           f"hidden text, bot checks, card masking); a browser whose manifest says so gets {GUARD_WORDS} too.",
+           f"hidden text, bot checks, card masking); a browser whose manifest says so gets {GUARD_WORDS} too. The "
+           "security floor (lib/browserkit/floor.py) says the least each browser's manifest must give (its guards, "
+           "pacing, its pinned app names, page mode, its only bounded-mode entries); a browser it doesn't name gets "
+           "the strictest handling.",
            "- **Profiles**: default (its own, as a person's browser keeps it), kept (one of ours per site, `metacomputer "
            "browser profiles --new`), isolated_new and isolated_named (the driver's, for page mode). Never the user's "
            "own (existing_profile).",

@@ -178,6 +178,47 @@ def interface_checks():
 GUEST_INSPECT = os.path.join("guests", "ubuntu", "guest_inspect.py")    # the Ubuntu guest's `metacomputer inspect` program
 
 
+# Command-line options that name a profile folder in some browser: each is tried against every browser's profiles.
+KNOWN_PROFILE_FLAGS = ("--profile", "-profile", "-P", "--user-data-dir", "--profile-directory")
+
+
+def profile_flag_problems():
+    """[str]: where lib/guest_profiles.py's in_use (what keeps `browser profiles --delete` off a profile a running
+    browser uses) doesn't recognise a browser's profile folder by exactly its own manifest's flags. Run against a
+    stand-in /proc (MCOMP_GUEST_PROC): one process of this user's naming the folder with each flag, as `FLAG DIR` and
+    as `FLAG=DIR`; a flag of its manifest must be seen, any other must not."""
+    import guest_profiles
+    import shutil
+    import tempfile
+    candidates = set(KNOWN_PROFILE_FLAGS) | {f for n in registry.BROWSERS for f in manifests.manifest(n)["profiles"]["flags"]}
+    out, t, saved = [], tempfile.mkdtemp(prefix="mcomp-flags-"), os.environ.get("MCOMP_GUEST_PROC")
+    try:
+        for n in registry.BROWSERS:
+            prof = manifests.manifest(n)["profiles"]
+            if not prof["store"]:
+                continue
+            mine, folder = set(prof["flags"]), os.path.join(t, "home", n, "kept")
+            os.makedirs(folder)
+            for k, fl in enumerate(sorted(candidates)):
+                for form, argv in (("FLAG DIR", ["browser", fl, folder]), ("FLAG=DIR", ["browser", f"{fl}={folder}"])):
+                    proc = os.path.join(t, f"proc-{n}-{k}-{form[4]}")
+                    os.makedirs(os.path.join(proc, "4242"))
+                    with open(os.path.join(proc, "4242", "cmdline"), "wb") as f:
+                        f.write("\0".join(argv).encode() + b"\0")
+                    os.environ["MCOMP_GUEST_PROC"] = proc
+                    seen = guest_profiles.in_use(n, folder)
+                    if seen != (fl in mine):
+                        out.append(f"{n}: {fl} ({form}) is {'' if seen else 'not '}seen as in use, but its manifest's "
+                                   f"flags are {sorted(mine)}")
+    finally:
+        if saved is None:
+            os.environ.pop("MCOMP_GUEST_PROC", None)
+        else:
+            os.environ["MCOMP_GUEST_PROC"] = saved
+        shutil.rmtree(t, ignore_errors=True)
+    return out
+
+
 def guest_side_checks():
     """lib/page_guest.py, lib/guest_profiles.py and the guest's inspect program (GUEST_INSPECT) run in the VM as one file
     each (sent over SSH, standard library only), so they can't read the manifests: their tables are checked against them
@@ -186,10 +227,19 @@ def guest_side_checks():
     import guest_profiles
     stores = {n: tuple(manifests.manifest(n)["profiles"]["store"].split("/")) for n in registry.BROWSERS
               if manifests.manifest(n)["profiles"]["store"]}
-    src = open(os.path.join(LAB, "lib", "guest_profiles.py")).read()
-    flags = [f for n in stores for f in manifests.manifest(n)["profiles"]["flags"] if f'"{f}"' not in src]
-    check("lib/guest_profiles.py's profile folders are the manifests' profiles.store, and it knows their flags",
-          guest_profiles.ROOTS == stores and not flags, (guest_profiles.ROOTS, stores, flags))
+    flags = profile_flag_problems()
+    check("lib/guest_profiles.py's profile folders are the manifests' profiles.store, and each browser's profiles are "
+          "recognised in use by exactly its own manifest's flags", guest_profiles.ROOTS == stores and not flags,
+          (guest_profiles.ROOTS, stores, flags))
+    real = registry.data
+    wrong = dict(real("firefox"), profiles=dict(real("firefox")["profiles"], flags=["--user-data-dir"]))
+    registry.data = lambda n: wrong if n == "firefox" else real(n)
+    try:
+        caught = profile_flag_problems()
+    finally:
+        registry.data = real
+    check("...a Firefox manifest whose flags say --user-data-dir (what lib/guest_profiles.py recognises for Chrome, not "
+          "Firefox) fails that check (codex review of 15b, P2)", any("firefox" in c for c in caught), caught)
     src = open(os.path.join(LAB, "lib", "page_guest.py")).read()
     engines = re.search(r'if engine not in \(([^)]*)\):', src)
     takers = set(manifests.web_takers("gpu")) | set(manifests.web_takers("page")) | set(manifests.web_takers("devices"))
@@ -272,10 +322,12 @@ LINT_WORDS = [
     ("MCOMP_VAULT_TEST_CHROME_KEY", "as above"),
     ("synthetic Chrome profiles", "as above"),
 ]
-# Lines allowed, by file and a piece of the line, each for its reason. An entry that matches nothing fails, so a line
-# that's gone doesn't keep its permission.
+# Lines allowed, by file and a piece of the line, each for its reason. The piece is all that's allowed: the line is
+# looked at again with it taken out (judge), so anything else on the line that names a browser is still flagged. An
+# entry that matches nothing fails, so a line that's gone doesn't keep its permission.
 LINT_ALLOW = [
-    ("lib/mcp_hub.py", '"- Sign-ins, sign-ups, checkout, account settings and posting: human mode first (Firefox, or',
+    ("lib/mcp_hub.py", '"- Sign-ins, sign-ups, checkout, account settings and posting: human mode first (Firefox, or '
+                       'Chrome from "',
      "the skill's habits, repeated word for word in the hub's instructions (skills/metacomputer/SKILL.md)"),
     ("lib/mcp_hub.py", '"launch_app; real clicks, foreground keys). Sites can flag page-mode Chrome as automated:',
      "as above"),
@@ -319,7 +371,8 @@ LINT_ALLOW = [
                          'chrome | mode page | pacing fast"', "`metacomputer browser`'s example, word for word"),
     ("bin/metacomputer", 'b="$(browser_get BROWSER firefox)"', "BROWSER's default (config/defaults.env), when no "
                                                                 "setting says it"),
-    ("bin/metacomputer", "profiles) mc_take \"browser profiles [--new NAME | --delete NAME [--firefox] [--yes]]\"",
+    ("bin/metacomputer", "profiles) mc_take \"browser profiles [--new NAME | --delete NAME [--firefox] [--yes]]\" 0 0 "
+                         "\"--firefox --yes\"",
      "`browser profiles`: kept profiles are Firefox's (human mode), the named ones the driver's (Chrome's, page mode): "
      "its --firefox option and its words, as they are"),
     ("bin/metacomputer", '*" --firefox "*', "as above (the strict parser's table for --firefox)"),
@@ -333,14 +386,12 @@ LINT_ALLOW = [
     ("bin/metacomputer", "(--no-remote lets it run beside another Firefox;", "as above"),
     ("bin/metacomputer", "local firefox=0 rest=() kind label rc=0", "as above"),
     ("bin/metacomputer", 'for a in "$@"; do [ "$a" = --firefox ] && firefox=1', "as above"),
-    ("bin/metacomputer", 'if [ "$firefox" = 1 ]; then kind=firefox label="kept Firefox profile"', "as above"),
-    ("bin/metacomputer", 'then die "no kept Firefox profile named $name', "as above"),
+    ("bin/metacomputer", 'if [ "$firefox" = 1 ]; then kind=firefox label="kept Firefox profile"; else kind=chrome '
+                         'label="Chrome profile"; fi', "as above"),
+    ("bin/metacomputer", '3) if [ "$firefox" = 1 ]; then die "no kept Firefox profile named $name (metacomputer '
+                         'browser profiles)"', "as above"),
     ("bin/metacomputer", "a kept Firefox profile needs --firefox", "as above"),
     ("bin/metacomputer", 'is in use by a running $([ "$firefox" = 1 ] && echo Firefox || echo Chrome)', "as above"),
-    ("bin/metacomputer", "#                                  (while one exists, Chrome ignores the keyboard)",
-     "`metacomputer help`'s line for input-reset (its header, printed as it is)"),
-    ("bin/metacomputer", "(a human-mode browser: Firefox)", "`metacomputer help`'s line for secrets fill --human, as "
-                                                            "above"),
     ("providers/sprites/adapter.py", "an idle desktop with Firefox open, as measured",
      "the measurement behind Sprites' memory figure (a comment on a number)"),
 ]
@@ -423,6 +474,44 @@ def naming_lines(words, files):
     return hits, used_words
 
 
+def judge(words, rel, line, printed):
+    """(the LINT_ALLOW index or "printed" that allows a naming line, or None; the browsers it still names, unallowed).
+    An allowance covers its own text only: the line is looked at again with that piece (and LINT_WORDS) taken out, so
+    whatever else on it names a browser is still flagged. Printed usage (text, never code) is allowed whole."""
+    if printed and rel in PRINTED:
+        return "printed", []
+
+    def names(text):
+        for piece, _why in LINT_WORDS:
+            text = text.replace(piece, " ")
+        return [n for n, p in words.items() if p.search(text)]
+    k = next((j for j, (f, piece, _w) in enumerate(LINT_ALLOW) if f == rel and piece in line), None)
+    if k is not None:
+        return k, names(line.replace(LINT_ALLOW[k][1], " "))
+    return None, names(line)
+
+
+def tamper_checks(words):
+    """An allowed line with more browser logic added to it is a line the lint flags (codex review of 15b, P2)."""
+    rel = "lib/driver_profiles.py"
+    text = open(os.path.join(LAB, rel), encoding="utf-8").read()
+    old = 'return need is None or need in env("BROWSERS", "firefox chrome").split()'
+    tampered = text.replace(old, old + ' or need == "webkit"', 1)
+    flagged = []
+    for i, line in enumerate(tampered.split("\n"), 1):
+        rest = line
+        for piece, _why in LINT_WORDS:
+            rest = rest.replace(piece, " ")
+        if any(p.search(rest) for p in words.values()):
+            k, left = judge(words, rel, line, False)
+            if left:
+                flagged.append((i, left))
+    check("an allowed line with browser logic added to it (`... or need == \"webkit\"` after BROWSERS' default in "
+          "lib/driver_profiles.py) is flagged: an allowance covers its own text, not the rest of the line",
+          old in text and flagged == [(next(i for i, ln in enumerate(tampered.split("\n"), 1) if old in ln), ["webkit"])],
+          flagged)
+
+
 def lint_checks():
     print("no shared code names a browser outside its folder")
     words = browser_words()
@@ -442,13 +531,14 @@ def lint_checks():
     hits, used_words = naming_lines(words, files)
     unallowed, used, printed_used = [], set(), set()
     for rel, i, line, named, printed in hits:
-        k = next((j for j, (f, piece, _w) in enumerate(LINT_ALLOW) if f == rel and piece in line), None)
+        k, left = judge(words, rel, line, printed)
         if k is not None:
             used.add(k)
-        elif printed and rel in PRINTED:
+        if k == "printed":
             printed_used.add(rel)
-        else:
-            unallowed.append(f"{rel}:{i}: {','.join(named)}: {line.strip()[:110]}")
+        if left:
+            unallowed.append(f"{rel}:{i}: {','.join(left)}: {line.strip()[:110]}")
+    used.discard("printed")
     check("no shared code names a browser outside its folder (allowed: LINT_FILES and LINT_PREFIXES, the printed usage "
           "of PRINTED's files, LINT_WORDS and LINT_ALLOW's lines, each for its reason)", not unallowed, unallowed[:15])
     texts = {}
@@ -469,10 +559,108 @@ def lint_checks():
     reasons = ([w for _f, _p, w in LINT_ALLOW] + [w for _p, w in LINT_WORDS] + list(PRINTED.values())
                + list(LINT_FILES.values()) + list(LINT_PREFIXES.values()))
     check("...and each gives its reason", all(isinstance(w, str) and len(w) >= 8 for w in reasons))
+    tamper_checks(words)
+
+
+# --- the security floor (lib/browserkit/floor.py): what no manifest may weaken -------------------------------------
+def outcome_of(changes, extra=None):
+    """manifests.checked() with the browsers' manifests changed (changes: {name: function(raw)}) and, with extra, one
+    more browser registered (extra: (name, raw)): None when it passes, else the ManifestError's text."""
+    import copy
+    real_data, real_names = registry.data, registry.BROWSERS
+    raws = {n: copy.deepcopy(real_data(n)) for n in real_names}
+    for n, fn in changes.items():
+        fn(raws[n])
+    if extra:
+        raws[extra[0]] = extra[1]
+        registry.BROWSERS = real_names + (extra[0],)
+    registry.data = lambda n: raws[n] if n in raws else real_data(n)
+    try:
+        manifests.checked()
+        return None
+    except manifests.ManifestError as e:
+        return str(e)
+    finally:
+        registry.data, registry.BROWSERS = real_data, real_names
+
+
+def setter(*path_value):
+    *path, value = path_value
+
+    def fn(raw):
+        d = raw
+        for k in path[:-1]:
+            d = d[k]
+        if value is DELETE:
+            d.pop(path[-1], None)
+        else:
+            d[path[-1]] = value
+    return fn
+
+
+DELETE = object()
+
+
+def floor_checks():
+    print("the security floor: a manifest can't weaken a guard, nor grant a bounded-mode launch (codex review of 15b, P1)")
+    cases = [("chrome", "guards omitted", setter("guards", DELETE)),
+             ("chrome", "guards []", setter("guards", [])),
+             ("chrome", "its app names swapped for an unrelated pattern", setter("guest", "ubuntu", "apps", "mousepad")),
+             ("chrome", "its app names narrowed", setter("guest", "ubuntu", "apps", "chromium")),
+             ("chrome", "its app names widened past the pin", setter("guest", "ubuntu", "apps", "chrom(e|ium)|x")),
+             ("chrome", "pacing omitted", setter("pacing", DELETE)),
+             ("chrome", "pacing false", setter("pacing", False)),
+             ("chrome", "its label (the guard's messages) changed", setter("label", "Firefox")),
+             ("firefox", "pacing omitted", setter("pacing", DELETE)),
+             ("firefox", "its app names swapped (its windows unpaced)", setter("guest", "ubuntu", "apps", "mousepad")),
+             ("firefox", "page mode", setter("modes", ["human", "page"])),
+             ("webkit", "hybrid mode", setter("modes", ["hybrid"]))]
+    for name, what, fn in cases:
+        err = outcome_of({name: fn})
+        check(f"{name}'s manifest with {what} is refused (the hub doesn't start), naming the floor", err
+              and f"browsers/{name}" in err and "floor" in err, err)
+    check("...while a manifest that only adds to its guards passes (Firefox with the Chrome guard)",
+          outcome_of({"firefox": setter("guards", ["foreground_input", "set_value_refused", "run_script_refused",
+                                                   "input_reset"])}) is None)
+    sh = {"names": ["sh"], "path": "/bin/sh", "executables": ["/bin/sh"]}
+    for name, what, fn in (
+            ("webkit", "a bounded-mode entry for /bin/sh (and optional false)",
+             lambda raw: (raw.__setitem__("optional", False), raw["guest"]["ubuntu"].__setitem__("bounded", dict(sh)))),
+            ("chrome", "its bounded path changed to /bin/sh", setter("guest", "ubuntu", "bounded", "path", "/bin/sh")),
+            ("firefox", "\"sh\" added to its bounded names",
+             lambda raw: raw["guest"]["ubuntu"]["bounded"]["names"].append("sh")),
+            ("firefox", "/bin/sh added to its bounded executables",
+             lambda raw: raw["guest"]["ubuntu"]["bounded"]["executables"].append("/bin/sh")),
+            ("chrome", "optional false (bounded mode would list it on a VM built without it)",
+             setter("optional", False))):
+        err = outcome_of({name: fn})
+        check(f"{name}'s manifest with {what} is refused, naming the floor", err and f"browsers/{name}" in err
+              and "floor" in err, err)
+    good = {"label": "Newbrowser", "about": "a browser the floor doesn't name", "docs": "browsers/newbrowser/README.md",
+            "owners": ["@jonradoff"], "modes": ["human"], "pacing": True,
+            "guards": ["foreground_input", "set_value_refused", "run_script_refused", "input_reset"],
+            "guest": {"ubuntu": {"apps": "newbrowser"}}, "web": {"commands": [], "default_for": []}}
+    check("a browser the floor doesn't name passes with the strictest handling (the Chrome guard, pacing, human mode "
+          "only, no bounded entry)", outcome_of({}, ("newbrowser", dict(good))) is None,
+          outcome_of({}, ("newbrowser", dict(good))))
+    for what, change in (("no guard", {"guards": []}), ("no pacing", {"pacing": False}),
+                         ("page mode", {"modes": ["human", "page"]}),
+                         ("a bounded-mode entry", {"guest": {"ubuntu": {"apps": "newbrowser", "bounded": dict(sh)}}})):
+        err = outcome_of({}, ("newbrowser", dict(good, **change)))
+        check(f"...and is refused with {what}: exemptions are the floor's to give", err and "browsers/newbrowser" in err
+              and "floor" in err, err)
+    code = ("import sys; sys.path.insert(0, sys.argv[1]); from browserkit import registry; real = registry.data; "
+            "registry.data = lambda n: dict(real(n), guards=[]) if n == 'chrome' else real(n); import mcp_hub")
+    r = subprocess.run([PY, "-c", code, os.path.join(LAB, "lib")], capture_output=True, text=True, timeout=60,
+                       env=dict(os.environ, MCOMP_RUN_DIR=os.path.join(LAB, ".no-such-run-dir")))
+    check("the hub doesn't start with a Chrome manifest that drops the guard (importing lib/mcp_hub.py fails with the "
+          "floor's refusal)", r.returncode != 0 and "ManifestError" in r.stderr and "floor" in r.stderr,
+          (r.returncode, r.stderr[-400:]))
 
 
 def main():
     folders_checks()
+    floor_checks()
     interface_checks()
     guest_side_checks()
     lint_checks()

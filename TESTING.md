@@ -500,7 +500,7 @@ environment. The vault's remote binding (its address, alias and the computer's i
 
 ## Browsers: `tests/test_browsers.py`
 
-`python3 tests/test_browsers.py` needs no VM (82 checks, a few seconds). Browser code and data live in
+`python3 tests/test_browsers.py` needs no VM (108 checks, a few seconds). Browser code and data live in
 `browsers/<name>/` (`firefox`, `chrome`, `webkit` for GNOME Web; browsers/README.md), the framework in `lib/browserkit/`.
 It checks:
 - the folders: every registered browser is a folder with its manifest and its page, every folder is registered, and
@@ -508,6 +508,12 @@ It checks:
 - the manifests pass their checks (lib/browserkit/manifests.py: every value held to a whitelist, the Chrome guard's
   parts all or none, never existing_profile, one default browser for each `web` command with --browser), and a
   manifest that fails makes no table (the hub doesn't start);
+- the security floor (lib/browserkit/floor.py): a manifest that drops Chrome's guard (omitted or empty), swaps, narrows
+  or widens its app names, drops its pacing or changes its label, drops Firefox's pacing or swaps its app names, gives
+  Firefox or GNOME Web page or hybrid mode, names a bounded-mode entry the floor hasn't (GNOME Web with /bin/sh,
+  Chrome's path changed, a name or an executable added to Firefox's) or flips Chrome's optional is refused, naming the
+  floor; a browser the floor doesn't name passes only with the strictest handling (the Chrome guard, pacing, human mode,
+  no bounded entry); and importing lib/mcp_hub.py with a Chrome manifest that drops the guard fails;
 - the three browsers' part of each table made from them is what shared code had written out before they had folders
   (another browser may add to a table, never change their part): the Chrome guard's windows (`chrom(e|ium)`) and its
   messages' name, human pacing's windows (`firefox|chrom(e|ium)`), traces' browsers, bounded mode's browser entries,
@@ -517,11 +523,14 @@ It checks:
 - what's made from the manifests is current (`scripts/gen-browsers.py --check`: docs/browsers.md,
   lib/browserkit/browsers.sh, `metacomputer help`'s line for `browser`, CODEOWNERS), and browsers.sh only sets
   variables;
-- the files that run in the VM as one file each agree with the manifests: lib/guest_profiles.py's profile folders and
-  flags, lib/page_guest.py's engines, guests/ubuntu/guest_inspect.py's executables and kept-profile folder;
+- the files that run in the VM as one file each agree with the manifests: lib/guest_profiles.py's profile folders, and
+  for each browser the flags its in_use recognises (a stand-in /proc: exactly that browser's manifest flags count, so
+  Firefox's set to --user-data-dir fails), lib/page_guest.py's engines, guests/ubuntu/guest_inspect.py's executables
+  and kept-profile folder;
 - no shared code (bin/, scripts/, lib/ but lib/browserkit, install.sh, get.sh, bench/, the providers', agents' and
-  sinks' folders, tools/) names a browser, the lint's pattern tried on known lines first and every allowance still
-  needed and saying why;
+  sinks' folders, tools/) names a browser, the lint's pattern tried on known lines first, an allowed line's piece the
+  only text allowed (an allowed line with `or need == "webkit"` added is flagged), and every allowance still needed and
+  saying why;
 - hostile manifests (tests/hostile_manifests.py browsers): app-name patterns that would match every window or escape
   the union, a partial guard, existing_profile, a guest OS this checkout hasn't (lib/guestkit's registry), a profile
   folder or a bounded-mode path that leaves its place, YAML or shell in a value, CODEOWNERS and docs injections: each

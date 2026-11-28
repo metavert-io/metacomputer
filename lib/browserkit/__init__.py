@@ -7,6 +7,9 @@
                      how it's launched and known in each guest OS, what `metacomputer web` does with it, its quirks; and
                      the tables made from all of them (the hub's patterns, bounded mode's apps, learn's apps, `web`'s
                      choices)
+    floor.py         the security floor: the least each browser's manifest must give the hub's guards and bounded mode
+                     (the guards, pacing, its pinned app names and label, page mode, its only bounded-mode entries),
+                     and the strictest handling for a browser it doesn't name; the framework's, never a folder's
     browsers.sh      the browsers' words as bash reads them (bin/metacomputer's `browser` command): made by
                      scripts/gen-browsers.py
 

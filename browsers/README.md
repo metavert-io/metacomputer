@@ -39,9 +39,24 @@ traces (`lib/traces.py`), learn's apps (`lib/learn_mine.py`) and `metacomputer b
    (`webkit`).
 2. One line in `lib/browserkit/registry.py` (`BROWSERS`: its order is the order of the tables, listings and choices made
    from the manifests, nothing else).
-3. `python3 scripts/gen-browsers.py`: docs/browsers.md, lib/browserkit/browsers.sh (what bash reads),
+3. Only if it needs less than the strictest handling: its entry in the security floor, `lib/browserkit/floor.py` (see
+   below), which the framework's reviewers decide, never the folder's.
+4. `python3 scripts/gen-browsers.py`: docs/browsers.md, lib/browserkit/browsers.sh (what bash reads),
    `metacomputer help`'s line for `browser` and CODEOWNERS follow from the manifests.
-4. A line in the CHANGELOG.
+5. A line in the CHANGELOG.
+
+## The security floor
+
+A browser's folder has reviewers of its own, so its manifest can't be what the hub's guards rest on. The floor
+(`lib/browserkit/floor.py`, the framework's) says, for each browser it names, the least its manifest must give: the
+guards its windows get (a manifest may add to them, never drop one), whether human pacing applies, its windows' app-name
+patterns and its name in the guard's messages, pinned exactly, whether it may take page and hybrid modes, whether the VM
+may be built without it, and the only bounded-mode entries it may name (so a manifest can never grant bounded mode an
+executable to launch). A manifest that gives less fails its check, and the hub doesn't start.
+
+A browser the floor doesn't name gets the strictest handling: the Chrome guard's four parts and pacing, human mode only,
+no bounded-mode entry. Its windows are handled as carefully as Chrome's (input in the foreground, set_value and
+run_script refused): slower, never less safe. Anything less is a line in the floor.
 
 Inside the VM, a browser is installed by the guest OS's package (guests/<os>/: its build and payload install what
 `BROWSERS` names, with the browsers' policies), and lib/page_guest.py, lib/guest_profiles.py and the guest's inspect

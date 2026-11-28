@@ -39,7 +39,10 @@ All notable changes to metacomputer are recorded here. The format follows
   closed: was in `lib/browser_tools.py`) and its page. `lib/browserkit/` keeps the framework, with the registry (one
   line per browser). The hub's Chrome guard and human pacing decide exactly as before, in `lib/mcp_hub.py`; only which
   windows each applies to and the browser's name in their messages now come from the manifests, and a manifest that
-  fails its checks stops the hub from starting. Bounded mode's apps, traces, learn's apps and `metacomputer browser`'s
+  fails its checks stops the hub from starting. Since a browser's folder has reviewers of its own, a security floor
+  that's the framework's (`lib/browserkit/floor.py`) holds the least each manifest must give: the guards and pacing
+  its windows get, its pinned app names and label, page mode, and the only bounded-mode entries it may name; a browser
+  the floor doesn't name gets the strictest handling. Bounded mode's apps, traces, learn's apps and `metacomputer browser`'s
   words read the manifests too. `scripts/gen-browsers.py` writes [docs/browsers.md](docs/browsers.md),
   `lib/browserkit/browsers.sh`, `metacomputer help`'s line for `browser` and `.github/CODEOWNERS`, and
   `tests/test_browsers.py` (a new no-VM suite) fails on shared code that names a browser. Adding a browser is its

@@ -36,7 +36,9 @@ A manifest is a JSON object, checked by check():
 Only lib/browserkit, the programs that ask it for their tables and scripts/gen-browsers.py read it. A manifest is a
 contributor's input (a pull request may touch its folder only), and its values reach the hub's patterns, bounded mode's
 manifest (YAML), generated shell, argparse choices, CODEOWNERS and the docs: check() holds each to a whitelist of its own
-(lib/gensafe.py), and the tables are made only from manifests that pass, so the hub doesn't start with one that doesn't.
+(lib/gensafe.py) and to the security floor (lib/browserkit/floor.py: the guards and pacing a browser's windows must get,
+its pinned app names and label, whether it may take page mode, the only bounded-mode entries it may name), and the
+tables are made only from manifests that pass, so the hub doesn't start with one that doesn't.
 Works under any python3 (macOS's 3.9 included)."""
 import os
 import re
@@ -241,7 +243,42 @@ def check(name):
         if isinstance(w.get("default_for"), list) and isinstance(w.get("commands"), list) \
                 and set(w["default_for"]) - set(w["commands"]):
             bad.append("web.default_for has a command that isn't in web.commands")
-    return bad
+    return bad + below_floor(name, raw)
+
+
+def below_floor(name, raw):
+    """What a browser's manifest gives less of than its security floor (lib/browserkit/floor.py): [str]."""
+    from . import floor
+    f, where = floor.of(name), "the security floor (lib/browserkit/floor.py)"
+    out = []
+    g = raw.get("guards", [])
+    if not set(f["guards"]) <= set(x for x in (g if isinstance(g, list) else []) if isinstance(x, str)):
+        out.append(f"'guards' must keep {', '.join(f['guards'])}: {where}")
+    if f["pacing"] and raw.get("pacing") is not True:
+        out.append(f"'pacing' must be true: {where}")
+    gs = raw.get("guest") if isinstance(raw.get("guest"), dict) else {}
+    apps = {g_.get("apps") for g_ in gs.values() if isinstance(g_, dict)}
+    if f["apps"] is not None and apps != set(f["apps"]):
+        out.append(f"guest.<os>.apps must be {' and '.join(f['apps'])}, exactly: {where}")
+    if f["label"] is not None and raw.get("label") != f["label"]:
+        out.append(f"'label' (the guard's messages call it so) must be {f['label']!r}: {where}")
+    modes = raw.get("modes", [])
+    if not f["page"] and set(m for m in (modes if isinstance(modes, list) else []) if isinstance(m, str)) \
+            & {"page", "hybrid"}:
+        out.append(f"'modes' can't have page or hybrid (Cua Driver's browser tools) for it: {where}")
+    if f["optional"] is not None and raw.get("optional", False) is not f["optional"]:
+        out.append(f"'optional' must be {str(f['optional']).lower()} (bounded mode lists it by that): {where}")
+    for os_, g_ in gs.items():
+        b = g_.get("bounded") if isinstance(g_, dict) else None
+        if b is None:
+            continue
+        entry = (tuple(b.get("names") or ()), b.get("path"), tuple(b.get("executables") or ())) \
+            if isinstance(b, dict) and isinstance(b.get("names"), list) and isinstance(b.get("executables"), list) \
+            else None
+        if entry not in f["bounded"]:
+            out.append(f"guest.{os_}.bounded isn't an entry bounded mode may list for it (names, path and executables "
+                       f"exactly as the floor has them, or none): {where}")
+    return out
 
 
 def conflicts():
@@ -265,6 +302,9 @@ def conflicts():
         takers = [b for b in registry.BROWSERS if cmd in manifest(b)["web"]["commands"]]
         if takers and len(takers) != n:
             out.append(f"`metacomputer web {cmd}` uses {n} browser(s), not {len(takers)} ({', '.join(takers)})")
+    from . import floor
+    out += [f"{n}: the security floor (lib/browserkit/floor.py) gives its windows a guard or pacing, so it stays "
+            "registered" for n in floor.required() if n not in registry.BROWSERS]
     for b in registry.BROWSERS:
         if "open-untrusted" in manifest(b)["web"]["commands"] and "page" not in manifest(b)["modes"]:
             out.append(f"{b}: `metacomputer web open-untrusted` drives its page through the driver's page tools, which "
