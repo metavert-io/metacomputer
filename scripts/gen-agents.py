@@ -85,8 +85,9 @@ def docs_index():
         ses = m.get("sessions")
         rows.append((gensafe.md_text(m["label"]), code(m["prog"]), opts, code(m["tools"]),
                      ("yes (" + ("its transcript files" if ses["source"] == "files" else "its session databases") + ")")
-                     if ses else "no",
-                     code(f"--agent {m['bench']['switch']}") if m.get("bench") else "no",
+                     if ses else "not yet" if (m.get("not_yet") or {}).get("learn") else "no",
+                     code(f"--agent {m['bench']['switch']}") if m.get("bench")
+                     else "not yet" if (m.get("not_yet") or {}).get("bench") else "no",
                      gensafe.md_link(m["docs"], os.path.relpath(m["docs"], "docs")),
                      gensafe.md_link(f"coding-agents/{n}/", f"../coding-agents/{n}/")))
     head = ("Agent", "Command", "install.sh", "Tools", "`learn` reads it", "`bench`", "Docs", "Code")

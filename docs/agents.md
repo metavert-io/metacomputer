@@ -12,4 +12,4 @@ The coding agents metacomputer sets itself up for: every install (and `metacompu
 | Hermes Agent | `hermes` | `--no-hermes`, `--only-hermes` | `mcp__metacomputer__*` | yes (its session databases) | `--agent hermes` | [docs/hermes.md](hermes.md) | [coding-agents/hermes/](../coding-agents/hermes/) |
 | Gemini CLI | `gemini` | `--no-gemini`, `--only-gemini` | `mcp_metacomputer_*` | yes (its transcript files) | `--agent gemini` | [docs/gemini.md](gemini.md) | [coding-agents/gemini/](../coding-agents/gemini/) |
 | Antigravity CLI | `agy` | `--no-antigravity`, `--only-antigravity` | `call_mcp_tool with server metacomputer` | yes (its transcript files) | no | [docs/antigravity.md](antigravity.md) | [coding-agents/antigravity/](../coding-agents/antigravity/) |
-| Cursor | `cursor-agent` | `--no-cursor`, `--only-cursor` | `metacomputer's MCP tools` | no | no | [docs/cursor.md](cursor.md) | [coding-agents/cursor/](../coding-agents/cursor/) |
+| Cursor | `cursor-agent` | `--no-cursor`, `--only-cursor` | `metacomputer's MCP tools` | not yet | not yet | [docs/cursor.md](cursor.md) | [coding-agents/cursor/](../coding-agents/cursor/) |

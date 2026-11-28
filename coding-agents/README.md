@@ -18,7 +18,7 @@ coding-agents/<name>/
                        owners (CODEOWNERS), tools; install (options of its own, how a missing one is said, "generic" or
                        "hooks" steps, only_note); sessions (learn reads it: files or databases, its count's key, its
                        Transcript kinds); bench (its --agent word); release_file (a channel file carrying the
-                       release's version)
+                       release's version); not_yet (what learn or bench doesn't do with it yet, and why: they say so)
   recognition.json     how its processes are told (lib/agentkit/recognition.py says each table; an app's folders in
                        lowercase, its patterns in what Python and the vault's ICU both read alike): read by
                        lib/owners.py and compiled into the vault by scripts/build-vault.sh, one copy for both

@@ -465,6 +465,8 @@ def print_report(rep, out=sys.stdout):
       + (f", {src['cut_short']} cut short at a size or time limit" if src.get("cut_short") else "") + ")")
     for note in src.get("notes") or []:          # fixed words and counts (lib/session_dbs.py Notes)
         p(f"  note: {esc(note)}")
+    for later in src.get("not_read_yet") or []:   # an agent's manifest's words (its not_yet "learn")
+        p(f"  note: {esc(later['agent'])}'s sessions aren't read yet ({esc(later['why'])})")
     if not rep["sessions"]:
         p("  nothing to learn from yet")
         return

@@ -21,6 +21,9 @@ A manifest is a JSON object, checked by check():
                   "key": learn's count of its sessions (report["sources"][KEY]), "kinds": the Transcript kinds its
                   reader makes}: present when `metacomputer learn` reads its sessions
     bench        {"switch": its --agent word}: present when bench/bench.py runs it
+    not_yet      {"learn": WHY, "bench": WHY}: what learn or bench doesn't do with it yet (learn reads none of its sessions;
+                 bench doesn't run it), each with why, one line: learn's report notes it, bench's --agent FLAG refuses
+                 with it, and docs/agents.md says "not yet" (never beside its own "sessions" or "bench")
     release_file a channel file of its at the repository's root whose top-level "version" is the release's
                  (scripts/release.sh sets it; at most one agent has one)
 Only lib/agentkit, lib/agent_setup.py and scripts/gen-agents.py read it; bash reads it through lib/agentkit/agents.sh
@@ -32,7 +35,8 @@ import re
 from . import registry
 
 KEYS = {"label", "flag", "prog", "short", "json_key", "docs", "owners", "tools", "install", "sessions", "bench",
-        "release_file"}
+        "release_file", "not_yet"}
+NOT_YET = ("learn", "bench")                               # what a manifest's not_yet may name
 REQUIRED = ("label", "flag", "prog", "short", "docs", "owners", "tools")
 INSTALL_KEYS = {"options", "missing", "steps", "only_note", "switch"}
 SESSION_KEYS = {"source", "key", "kinds"}
@@ -94,6 +98,17 @@ def release_file():
     return files[0] if files else None
 
 
+def not_yet(part):
+    """[(name, label, why)] of the agents whose manifests say `part` ("learn" or "bench") doesn't support them yet, in
+    the registry's order."""
+    out = []
+    for n in registry.AGENTS:
+        why = (manifest(n).get("not_yet") or {}).get(part)
+        if why:
+            out.append((n, manifest(n)["label"], why))
+    return out
+
+
 def generic():
     """The agents whose install and uninstall are lib/agent_setup.py's (no setup.sh steps of their own)."""
     return [n for n in registry.AGENTS if manifest(n)["install"]["steps"] == "generic"]
@@ -152,6 +167,12 @@ def check(name):
     bench = raw.get("bench")
     if bench is not None and (not isinstance(bench, dict) or set(bench) != {"switch"} or _field(bench["switch"], WORD)):
         bad.append(f"'bench' isn't {{\"switch\": {WORD[1]}}}")
+    ny = raw.get("not_yet")
+    if ny is not None and (not isinstance(ny, dict) or not ny or set(ny) - set(NOT_YET)
+                           or any(gensafe.text(v, 160) for v in ny.values())):
+        bad.append("'not_yet' isn't {\"learn\" or \"bench\": one line of text, at most 160 characters}")
+    elif ny is not None and (("learn" in ny and ses is not None) or ("bench" in ny and bench is not None)):
+        bad.append("'not_yet' names what its manifest says it does ('sessions' or 'bench')")
     if "release_file" in raw and not (isinstance(raw["release_file"], str) and "/" not in raw["release_file"]):
         bad.append("its release_file isn't a file at the repository's root")
     if isinstance(raw.get("docs"), str) and not raw["docs"].startswith("docs/"):

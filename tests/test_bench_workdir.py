@@ -240,6 +240,16 @@ def other_agents(td):
         except SystemExit:
             refused = True
         check("an agent the benchmark doesn't know is refused", refused)
+    for flag, (label, why) in sorted(bench.NOT_YET.items()):
+        try:
+            bench.switches_from(ns(agent=flag))
+            said = None
+        except SystemExit as e:
+            said = str(e.code)
+        check(f"--agent {flag}: an agent whose manifest says bench doesn't run it yet is refused, in plain words with "
+              "its manifest's reason", said == f"bench doesn't run {label} yet ({why}); --agent takes "
+              f"{'|'.join(bench.AGENTS)}", said)
+    check("...Cursor's among them, until its headless runs are checked", "cursor" in bench.NOT_YET)
     refused = []
     for bad in ("KEY=value", "A,B=c", "1BAD", "$(x)"):
         try:

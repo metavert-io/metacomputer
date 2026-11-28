@@ -10,5 +10,9 @@
   "tools": "metacomputer's MCP tools",
   "install": {
     "missing": "listed"
+  },
+  "not_yet": {
+    "learn": "how Cursor's transcripts record metacomputer's tools is checked with a signed-in Cursor first",
+    "bench": "its headless runs need a signed-in Cursor, checked first"
   }
 }
