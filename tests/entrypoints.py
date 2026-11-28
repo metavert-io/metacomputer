@@ -94,6 +94,7 @@ PROGRAMS = {
                                    ["status", "antigravity", "--root", "r", "--link", "l"]], synth=True),
     "lib/agents.py": P("py", [["check", "--quiet"], ["status", "--json"]], synth=True),
     "coding-agents/codex/setup.py": P("py", [["codex-entry", "--root", "r", "--link", "l"]], synth=True),
+    "coding-agents/cursor/check_server.py": P("py", [[]]),
     "lib/botcheck.py": P("py", [[]], stdin="{}", by="person"),
     "lib/browser_tools.py": P("py", [["read", "https://example.com"], ["page", "open", "https://example.com"]], synth=True),
     "coding-agents/claude-code/claude_mcp.py": P("py", [["user-get", "n", "--root", "r", "--link", "l"], ["user-recheck", "n"]], synth=True),

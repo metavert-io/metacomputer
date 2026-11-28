@@ -77,7 +77,13 @@ Shared code finds an agent's own behaviour by what its folder brings, never by i
   and `ag_FLAG_plan_link` (its line in the plan), `ag_FLAG_only_note`, `ag_FLAG_agents_note` and `ag_FLAG_done` (what
   a run says last), `ag_FLAG_uninstall_server`, `ag_FLAG_uninstall_after_links` and `ag_FLAG_uninstall_rest` (its part
   of --uninstall, in that order), `ag_FLAG_config_files` (a generic agent's configuration files, for an uninstall
-  without Python). A generic agent needs none but the last: lib/agent_setup.py runs its steps.
+  without Python), `ag_FLAG_present` (it's on this Mac though its command isn't on PATH: a desktop app of its own). A
+  generic agent needs none but `ag_FLAG_config_files`: lib/agent_setup.py runs its steps.
+- **lib/agent_setup.py** (from setup.py's AGENT, a generic agent's): how its MCP server is read (`read`), added and
+  removed (`add_argv`, `remove_argv`: its CLI's commands; None when it has none, and then `add_entry` and
+  `remove_entry` change its configuration file themselves, the framework keeping the lock, the read right before and
+  the read-back), what goes with it (`settle`, `added`, `removed`), where its skills go (`skills_dir`), and `present`:
+  whether it's here without its CLI (its steps then run with none, which needs `reads_files` and `add_entry`).
 - **bin/metacomputer** (from cli.sh): `ag_FLAG_cli_start`, before any command runs.
 - **lib/agents.py** (from setup.py): an agent whose manifest's install steps are "hooks" gives `status()` and
   `line(s)`; any agent may give `check(as_json, quiet)`, defined in its setup.py itself (one it imports isn't taken).

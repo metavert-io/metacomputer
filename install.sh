@@ -338,7 +338,9 @@ agent_cmd() { mc_agent "$1" prog; echo; }                        # FLAG: the age
 agent_upper() { printf '%s' "$1" | tr '[:lower:]' '[:upper:]'; }
 agent_var() { eval "printf '%s' \"\${$1:-}\""; }                # VARNAME: its value
 agent_flag() { local v; v="$(agent_var "$(agent_upper "$1")")"; printf '%s' "${v:-auto}"; }   # auto, yes, no
-has_agent() { command -v "$(agent_cmd "$1")" >/dev/null 2>&1; }   # NAME
+has_agent() { # NAME: its command is on PATH, or it's here without it (its own rule: ag_NAME_present, a desktop app's)
+  command -v "$(agent_cmd "$1")" >/dev/null 2>&1 || { declare -F "ag_${1}_present" >/dev/null && "ag_${1}_present"; }
+}
 any_agent() { # is any coding agent installed?
   local a
   for a in $MC_AGENT_FLAGS; do if has_agent "$a"; then return 0; fi; done

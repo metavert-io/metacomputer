@@ -12,7 +12,10 @@ NAME is a generic agent's folder (coding-agents/NAME). For each agent the step r
 add_argv, remove_argv and read), and links the skills metacomputer and cua-driver where the agent reads them (its
 Agent's skills_dir: ~/.agents/skills unless it says otherwise). What an agent's CLI has no option for (a tool timeout,
 a permission rule in its settings) its Agent writes itself, in settle, added and removed (its folder's README says
-which).
+which). An agent whose CLI has no command that adds or removes a server (its add_argv and remove_argv are None) writes
+its entry itself, in add_entry and remove_entry; the steps around them are the same (the lock, the read right before,
+the read-back after), and they need no CLI. One that may be on this Mac without its CLI on PATH (a desktop app that
+reads the same configuration: its Agent's present) is then set up without it.
 
 The MCP server named metacomputer follows the rule every agent's does (lib/agentkit/mcp_entry.py; an agent with steps
 of its own has them in its folder's setup.sh): it is metacomputer's own ("ok") only as a local command that is exactly the checkout's bin/metacomputer or
@@ -167,6 +170,12 @@ class Agent:
     def env(self, env):
         return dict(env)
 
+    def present(self, env):
+        """Whether the agent is on this Mac although its command isn't on PATH (a desktop app of its own that reads the
+        same configuration): its steps then run with no CLI (prog None), which only an Agent that reads its configuration
+        itself (reads_files) and writes its entry itself (add_argv and remove_argv None) can do."""
+        return False
+
     def pin(self, prog, env):
         """(env, None), or (env, why) when the configuration this run acts on can't be told."""
         return env, None
@@ -187,9 +196,23 @@ class Agent:
         raise NotImplementedError
 
     def add_argv(self, prog, link):
+        """Its CLI's command that adds metacomputer's server, or None when it has none: add_entry writes it then."""
         raise NotImplementedError
 
     def remove_argv(self, prog):
+        """Its CLI's command that removes metacomputer's server, or None when it has none: remove_entry then."""
+        raise NotImplementedError
+
+    def add_entry(self, prog, root, link, env, out):
+        """For an agent whose CLI can't add a server (add_argv None), under the agent's lock, right after its entry was
+        read missing: write metacomputer's own entry into its configuration itself, only over the very file it read
+        (replace_if_unchanged), and say (out) why when it can't. The step reads the entry back after."""
+        raise NotImplementedError
+
+    def remove_entry(self, prog, root, link, env, out):
+        """For an agent whose CLI can't remove a server (remove_argv None), under the agent's lock, right after its
+        entry was read again unchanged and metacomputer's own: take that entry out of its configuration itself, nothing
+        else, only over the very file it read, and say (out) why when it can't. The step reads it back after."""
         raise NotImplementedError
 
     def add_line(self, link_shown):
@@ -518,14 +541,19 @@ def _register(agent, prog, root, link, env, out):
         out("warn", f"{agent.label}'s MCP server {NAME} changed since it was read, so it was left as it is; run "
                     f"{again_line} again")
         return False, False
-    agent.run(agent.add_argv(prog, link), env)
+    argv = agent.add_argv(prog, link)
+    if argv is None:                    # no add command: the agent writes its entry itself
+        agent.add_entry(prog, root, link, env, out)
+    else:
+        agent.run(argv, env)
     if classify(agent.read(prog, env), root, link) == "ok":
         out("ok", f"MCP server {NAME} for every {agent.label} session (tools: {agent.tools}, there even while the VM is "
                   "off)")
         agent.settle(prog, root, link, env, out)
         agent.added(prog, root, link, env, out)
         return True, True
-    out("warn", f"could not add the MCP server to {agent.label}; run: {agent.add_line(link_shown)}")
+    out("warn", f"could not add the MCP server to {agent.label}; " + ("run: " if argv is not None else "")
+        + agent.add_line(link_shown))
     return False, False
 
 
@@ -551,7 +579,8 @@ def _link_skills(agent, root, env, out):
 def install(agent, root, link, env, out):
     """Set metacomputer up for one agent: its MCP server and its skills. True when everything finished."""
     prog, why = agents.trusted(agent.prog)
-    if not prog:
+    # Without its CLI, only an agent that's here all the same (present) and writes its entry itself can be set up.
+    if not prog and (why or not agent.present(env) or agent.add_argv(None, link) is not None):
         out("warn", why or f"{agent.label}'s {agent.prog} command isn't on PATH; after installing it, run: "
                            f"./install.sh --only-{agent.name}")
         return False
@@ -606,7 +635,8 @@ def _unregister(agent, prog, root, link, env, out):
         if mcp_entry.linked(res, link):
             out("keep", f"{agent.label}'s")
         return True
-    if prog is None:
+    argv = agent.remove_argv(prog)       # None: no remove command, the agent takes its entry out itself (no CLI needed)
+    if prog is None and argv is not None:
         out("warn", f"{agent.label}'s MCP server {NAME} is metacomputer's, but its {agent.prog} command isn't available "
                     f"to remove it: remove the {NAME} entry from {tilde(agent.config_files(env)[0], env)} yourself")
         out("keep", f"{agent.label}'s")
@@ -616,7 +646,10 @@ def _unregister(agent, prog, root, link, env, out):
         out("warn", f"run ./install.sh --uninstall again, or remove it yourself: {agent.remove_line()}")
         out("keep", f"{agent.label}'s")
         return False
-    agent.run(agent.remove_argv(prog), env)
+    if argv is None:
+        agent.remove_entry(prog, root, link, env, out)
+    else:
+        agent.run(argv, env)
     if agent.read(prog, env)["kind"] == "absent":
         out("ok", f"removed {agent.label}'s {NAME} MCP server")
         agent.removed(env, out)
@@ -683,11 +716,12 @@ def uninstall(agent, root, link, env, out):
 def status(agent, root, link, env):
     """What `metacomputer agents` reports for one agent (no secrets: the server only in mcp_entry's words)."""
     prog, why = agents.trusted(agent.prog)
-    st = {"installed": bool(prog or why), "version": agents.version(prog, env=agent.env(env)) if prog else None,
-          "choice": agents.choices().get(agent.name)}
+    present = not prog and not why and agent.present(env)       # there without its CLI (a desktop app)
+    st = {"installed": bool(prog or why or present),
+          "version": agents.version(prog, env=agent.env(env)) if prog else None, "choice": agents.choices().get(agent.name)}
     if why:
         st["untrusted"] = why
-    if not prog:
+    if not prog and not present:
         return st
     env, why = agent.pin(prog, env)
     if why:

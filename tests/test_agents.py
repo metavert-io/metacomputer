@@ -178,9 +178,21 @@ def session_file(path, sid, mtime, *, calls=(), items=(), extra_lines=()):
     os.utime(path, (mtime, mtime))
 
 
+def check_doc(r, key="codex"):
+    """`agents check --json`'s document for one agent: as it prints it when it's the only agent with a check, or under
+    its JSON key when several are (Codex's and Cursor's today)."""
+    try:
+        d = json.loads(r.stdout or "{}")
+    except ValueError:
+        return {}
+    if not isinstance(d, dict):
+        return {}
+    return d[key] if isinstance(d.get(key), dict) else d
+
+
 def session_result(home_env, fake_bin):
     r = run(["check", "--json"], dict(home_env, PATH=fake_bin + ":/usr/bin:/bin"))
-    d = {c["name"]: c for c in json.loads(r.stdout or "{}").get("checks", [])}
+    d = {c["name"]: c for c in check_doc(r).get("checks", [])}
     return d.get("session files") or {}, r
 
 
@@ -787,6 +799,8 @@ if how == "imported-status":
 elif how == "second-check":
     exec("import json\ndef check(as_json, quiet):\n    print(json.dumps({'gemini': None}) if as_json else 'nothing')\n"
          "    return 0\n", g.__dict__)
+elif how == "one-check":                    # only Codex's: Cursor's taken away
+    del registry.module("cursor", "setup").check
 import agents
 sys.exit(agents.main(sys.argv[3:]))
 '''
@@ -816,11 +830,15 @@ def hooks_cases(t, env):
         doc = json.loads(r.stdout)
     except ValueError:
         doc = None
-    check("two agents with a check of their own: `agents check --json` prints one JSON document, each agent's under "
-          "its JSON key", r.returncode == 0 and doc == {"codex": {"codex": None}, "gemini": {"gemini": None}},
+    check("several agents with a check of their own: `agents check --json` prints one JSON document, each agent's "
+          "under its JSON key", r.returncode == 0
+          and doc == {"codex": {"codex": None}, "gemini": {"gemini": None}, "cursor": {"cursor": None}},
           (r.returncode, r.stdout[-300:], r.stderr[-300:]))
     r = drive("none", "check", "--json")
-    check("...and with one (today's: Codex's), its document as it was", r.returncode == 0
+    check("...two (today's: Codex's and Cursor's) likewise", r.returncode == 0
+          and json.loads(r.stdout or "null") == {"codex": {"codex": None}, "cursor": {"cursor": None}}, r.stdout)
+    r = drive("one-check", "check", "--json")
+    check("...and with one, its document as it is", r.returncode == 0
           and json.loads(r.stdout or "null") == {"codex": None}, r.stdout)
 
 
@@ -858,7 +876,7 @@ def main():
             f.write(FAKE_CODEX)
         os.chmod(os.path.join(fake_bin, "codex"), 0o755)
         r = run(["check", "--json"], dict(base, PATH=fake_bin + ":/usr/bin:/bin"))
-        res = {c["name"]: c["ok"] for c in json.loads(r.stdout or "{}").get("checks", [])}
+        res = {c["name"]: c["ok"] for c in check_doc(r).get("checks", [])}
         check("a Codex that changed fails the check (exit 1): its rules decisions, its sandbox marker, codex mcp",
               r.returncode == 1 and res.get("rules") is False and res.get("sandbox marker") is False
               and res.get("mcp config") is False, (r.returncode, res, r.stderr[-300:]))
@@ -871,7 +889,7 @@ def main():
             f.write(FAKE_CODEX2)
         os.chmod(os.path.join(fake2, "codex"), 0o755)
         r = run(["check", "--json"], dict(base, PATH=fake2 + ":/usr/bin:/bin", CODEX_SANDBOX="seatbelt"))
-        res = {c["name"]: c["ok"] for c in json.loads(r.stdout or "{}").get("checks", [])}
+        res = {c["name"]: c["ok"] for c in check_doc(r).get("checks", [])}
         check("right-looking answers aren't enough: a failing exit status, a sandbox marker only inherited from outside, "
               "and settings its strict config rejects all fail", r.returncode == 1 and res.get("rules") is False
               and res.get("sandbox marker") is False and res.get("mcp config") is True and res.get("mcp settings") is False,
@@ -890,7 +908,7 @@ def main():
         r = subprocess.run([sys.executable, AG, "check", "--json"], capture_output=True, text=True, timeout=120,
                            stdin=subprocess.DEVNULL, cwd=fake2, env=dict(base, PATH=".:/usr/bin:/bin"))
         check("a codex found only through a relative PATH entry (a downloaded folder's own) isn't run",
-              r.returncode == 0 and json.loads(r.stdout).get("codex") is None, r.stdout)
+              r.returncode == 0 and check_doc(r).get("codex") is None, r.stdout)
         hooks_cases(t, dict(base, PATH="/usr/bin:/bin"))
         print("session files (for learn)")
         sessions_cases(t, base)
@@ -899,7 +917,7 @@ def main():
             env = dict(base, PATH=os.path.dirname(codex) + ":/usr/bin:/bin")
             before = sorted(os.listdir(base["CODEX_HOME"]))
             r = run(["check", "--json"], env)
-            d = json.loads(r.stdout or "{}")
+            d = check_doc(r)
             check(f"this Mac's Codex ({d.get('codex')}) passes every check", r.returncode == 0
                   and d.get("checks") and all(c["ok"] for c in d["checks"]), r.stdout[-600:])
             check("...without touching its Codex settings (a throwaway CODEX_HOME)",

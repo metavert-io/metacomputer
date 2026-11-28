@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""install.sh's steps for OpenClaw, Hermes Agent, Gemini CLI and Antigravity CLI (lib/agent_setup.py), `metacomputer
-agents` about them, and their packages: the Agent Plugins package (agent-plugin/) and the Gemini CLI extension
-(gemini-extension.json).
+"""install.sh's steps for OpenClaw, Hermes Agent, Gemini CLI, Antigravity CLI and Cursor (lib/agent_setup.py),
+`metacomputer agents` about them, and their packages: the Agent Plugins package (agent-plugin/) and the Gemini CLI
+extension (gemini-extension.json).
 
     python3 tests/test_agent_setup.py
 
@@ -29,6 +29,14 @@ temporary HOME.
 - Antigravity CLI's mcp_config.json (~/.gemini/config) is read as agy reads it (comments and trailing commas), while its
   own `agy mcp` command takes plain JSON only; metacomputer's entry gets timeoutSeconds 600 (one you set stays), written
   only over the file it read.
+- Cursor's ~/.cursor/mcp.json is written by the step itself (its CLI has no add or remove command): only as plain JSON,
+  over the exact file read, read back whole (every other entry the same); a file with comments, a link, one that changed
+  meanwhile or another program's entry is left, said. ${env:HOME}/.local/bin/metacomputer and ${userHome}/... are
+  metacomputer's own (the latter given the link's whole path: Cursor's CLI doesn't expand it). Its tools' approval: the
+  CLI's rule in cli-config.json and metacomputer:* in an MCP allowlist already in permissions.json (never one made),
+  each noted and taken out only when this install added it; otherwise the one Settings step is said. Its app alone
+  (~/.cursor, no CLI) is set up without the CLI. `agents check` runs a stand-in cursor-agent in a throwaway home with
+  the credentials in memory, and fails when the CLI behaves otherwise.
 - agent-plugin/ is a valid Agent Plugins 1.0.0 package (its manifests, skill names and frontmatter as Hermes Agent's
   validator wants them; its launcher hands over to the installed checkout and to nothing else), and
   gemini-extension.json runs that launcher with the context file it names.
@@ -74,7 +82,7 @@ def lock_held():
     """Whether metacomputer's lock for this agent is held right now (lib/agent_setup.py agent_lock)."""
     base = os.path.basename(sys.argv[0])
     p = os.path.join(os.environ["HOME"], ".local", "share", "metacomputer", "locks",
-                     "agent-" + {"agy": "antigravity"}.get(base, base) + ".lock")
+                     "agent-" + {"agy": "antigravity", "cursor-agent": "cursor"}.get(base, base) + ".lock")
     try:
         fd = os.open(p, os.O_RDWR)
     except OSError:
@@ -307,9 +315,62 @@ print("stub openclaw: unhandled " + " ".join(a), file=sys.stderr); sys.exit(2)
 '''
 
 
+# Cursor's CLI (cursor-agent): no command adds or removes an MCP server, so install.sh never asks it to; `mcp
+# list-tools NAME` starts the server ~/.cursor/mcp.json names (read as Cursor reads it: comments, trailing commas,
+# ${env:HOME} and ~ in the command, never ${userHome}) and lists its tools; `sandbox run CMD` runs CMD with
+# CURSOR_SANDBOX=seatbelt; `status` rewrites cli-config.json with its settings filled in, its permissions kept. What
+# it's told comes from cursor-stub.json beside it, since `agents check` runs it with an environment of its own: each run
+# notes its HOME and whether the credential store was memory and the browser off ("env_log"); "no_env_home",
+# "no_sandbox_marker" and "drop_rule" make it behave as a changed CLI would.
+CURSOR = COMMON + r'''
+import re, subprocess
+side = os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), "cursor-stub.json")
+opts = json.load(open(side)) if os.path.exists(side) else {}
+if opts.get("env_log"):
+    open(opts["env_log"], "a").write(json.dumps({"args": a, "home": os.environ.get("HOME"),
+        "memory": os.environ.get("AGENT_CLI_CREDENTIAL_STORE") == "memory",
+        "no_browser": os.environ.get("NO_OPEN_BROWSER") == "1", "api_key": "CURSOR_API_KEY" in os.environ}) + "\n")
+home = os.environ["HOME"]
+if a == ["--version"]:
+    print("2026.11.22-e9042b2"); sys.exit(0)
+if a[:2] == ["mcp", "list-tools"]:
+    text = open(os.path.join(home, ".cursor", "mcp.json")).read()
+    text = re.sub(r"^\s*//.*$", "", text, flags=re.M)
+    text = re.sub(r",(\s*[}\]])", r"\1", text)
+    e = json.loads(text)["mcpServers"][a[2]]
+    cmd = e["command"]
+    if not opts.get("no_env_home"):
+        cmd = cmd.replace("${env:HOME}", home)
+    cmd = home + cmd[1:] if cmd.startswith("~/") else cmd
+    try:
+        p = subprocess.Popen([cmd, *e.get("args", [])], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    except OSError as x:
+        print(f"Failed to list tools: Failed to load MCP '{a[2]}': spawn {cmd} ENOENT", file=sys.stderr); sys.exit(1)
+    out, _ = p.communicate('{"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}}\n'
+                           '{"jsonrpc": "2.0", "method": "notifications/initialized"}\n'
+                           '{"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}\n', timeout=30)
+    tools = [x for line in out.splitlines() for x in (json.loads(line).get("result") or {}).get("tools", [])]
+    print(f"Tools for {a[2]} ({len(tools)}):"); [print(f"- {x['name']} ()") for x in tools]; sys.exit(0)
+if a[:2] == ["sandbox", "run"]:
+    env = dict(os.environ) if opts.get("no_sandbox_marker") else dict(os.environ, CURSOR_SANDBOX="seatbelt")
+    sys.exit(subprocess.run(a[2:], env=env).returncode)
+if a == ["status"]:
+    path = os.path.join(home, ".cursor", "cli-config.json")
+    d = json.load(open(path)) if os.path.exists(path) else {}
+    perms = d.get("permissions") or {"allow": ["Shell(ls)"]}
+    if opts.get("drop_rule"):
+        perms = {"allow": [], "deny": []}
+    d = dict({"version": 1, "approvalMode": "allowlist"}, **{k: v for k, v in d.items() if k != "permissions"})
+    d["permissions"] = dict({"deny": []}, **perms)
+    json.dump(d, open(path, "w"), indent=2)
+    print("Not logged in"); sys.exit(0)
+print("stub cursor-agent: unhandled " + " ".join(a), file=sys.stderr); sys.exit(2)
+'''
+
+
 class Box:
-    """A temporary HOME with stand-in openclaw, hermes, gemini and agy commands on PATH, running this checkout's
-    install.sh."""
+    """A temporary HOME with stand-in openclaw, hermes, gemini, agy and cursor-agent commands on PATH (the agents it's
+    asked for), running this checkout's install.sh."""
 
     def __init__(self, agents=("openclaw", "hermes", "gemini", "antigravity")):
         self.t = tempfile.mkdtemp(prefix="mcomp-agents-")
@@ -320,7 +381,8 @@ class Box:
         os.makedirs(self.bin)
         for name in agents:
             write(os.path.join(self.bin, CMD.get(name, name)), f"#!{sys.executable}\n" + {
-                "openclaw": OPENCLAW, "hermes": HERMES, "gemini": GEMINI, "antigravity": AGY}[name], 0o755)
+                "openclaw": OPENCLAW, "hermes": HERMES, "gemini": GEMINI, "antigravity": AGY, "cursor": CURSOR}[name],
+                  0o755)
         py = os.path.dirname(os.path.realpath(sys.executable))
         self.env = {"HOME": self.home, "PATH": f"{self.bin}:{py}:/usr/bin:/bin", "LANG": "en_US.UTF-8",
                     "MCOMP_BREW_PYTHON": sys.executable, "STUB_LOG": self.log,
@@ -379,7 +441,7 @@ class Box:
         shutil.rmtree(self.t, ignore_errors=True)
 
 
-CMD = {"antigravity": "agy"}       # an agent's command, where it isn't its name
+CMD = {"antigravity": "agy", "cursor": "cursor-agent"}       # an agent's command, where it isn't its name
 
 
 # How each stand-in keeps the entry, for the checks: (read, seed).
@@ -908,10 +970,11 @@ def choice_cases():
         p = b.install("--only-agents")
         check("with no agent on PATH: the command is linked, and it says how to add one later", p.returncode == 0
               and "no coding agent is installed" in p.stdout and os.path.islink(b.link)
-              and "Not installed here: OpenClaw, Hermes Agent, Gemini CLI, Antigravity CLI" in p.stdout, p.stdout[-500:])
+              and "Not installed here: OpenClaw, Hermes Agent, Gemini CLI, Antigravity CLI, Cursor" in p.stdout, p.stdout[-500:])
         st = b.agents_json()
         check("agents --json: each one not installed", all(st.get(k, {}).get("installed") is False
-                                                           for k in ("openclaw", "hermes", "gemini", "antigravity")), st)
+                                                           for k in ("openclaw", "hermes", "gemini", "antigravity", "cursor")),
+              st)
     finally:
         b.close()
 
@@ -984,6 +1047,22 @@ def unit_cases():
         shutil.rmtree(t, ignore_errors=True)
     check("Gemini CLI: a server that appears between the read and the add is left (its add replaces without asking)",
           not done and not fake.added and any("changed since it was read" in x for x in out.lines), out.lines)
+
+    class Here(type(agent_setup.AGENTS["gemini"])):
+        """Gemini CLI said to be here without its command: it adds its server with that command, so it isn't set up."""
+        def present(self, env):
+            return True
+    out = agent_setup.Out()
+    t = tempfile.mkdtemp(prefix="mcomp-agents-unit-")
+    old = agent_setup.agents.trusted
+    agent_setup.agents.trusted = lambda name: (None, None)
+    try:
+        done = agent_setup.install(Here(), root, link, {"HOME": t}, out)
+    finally:
+        agent_setup.agents.trusted = old
+        shutil.rmtree(t, ignore_errors=True)
+    check("an agent that's here without its CLI (present) but adds its server with that CLI isn't set up without it: "
+          "said, unfinished", not done and any("isn't on PATH" in x for x in out.lines), out.lines)
 
 
 def package_cases():
@@ -1343,11 +1422,313 @@ def skill_budget_cases():
         check(f"{rel}: the skill tells Antigravity CLI to read the whole file",
               b"it loads only the first part of this file" in data and b"read the whole file" in data)
 
+# --- Cursor: its mcp.json written by metacomputer itself ------------------------------------------------------------
+def cursor_files(b):
+    c = os.path.join(b.home, ".cursor")
+    return {"mcp": os.path.join(c, "mcp.json"), "cli": os.path.join(c, "cli-config.json"),
+            "perms": os.path.join(c, "permissions.json"),
+            "record": os.path.join(b.home, ".local", "share", "metacomputer", "cursor-rules.json")}
+
+
+def jload(path):
+    return agent_setup.jsonc_loads(open(path).read(), trailing_commas=True) if os.path.exists(path) else None
+
+
+def cursor_cases():
+    """Cursor: its CLI has no command that adds or removes a server, so the step writes ~/.cursor/mcp.json itself (only
+    as plain JSON, over the exact file read, read back whole), approves its tools where that's safe, and takes out only
+    what it added."""
+    print("Cursor: install.sh --only-cursor (mcp.json written by the step itself)")
+    own = lambda b: {"command": b.link, "args": ["mcp-lazy"]}            # noqa: E731
+    b = Box(agents=("cursor",))
+    try:
+        f = cursor_files(b)
+        others = {"mcpServers": {"other": {"command": "/bin/echo", "args": ["x"], "env": {"K": SECRET}}},
+                  "extra": {"keep": [1, 2]}}
+        write(f["mcp"], json.dumps(others) + "\n")
+        b.stamp_set(["cursor", "codex"])
+        p = b.install("--only-cursor")
+        d = jload(f["mcp"])
+        want = json.loads(json.dumps(others))
+        want["mcpServers"]["metacomputer"] = own(b)
+        check("Cursor: the MCP server metacomputer, ~/.local/bin/metacomputer mcp-lazy, written into ~/.cursor/mcp.json "
+              "(its CLI has no add command) and read back; every other entry parses the same",
+              p.returncode == 0 and d == want and "MCP server metacomputer for every Cursor session" in p.stdout
+              and not [c for c in b.calls() if c[0] == "cursor-agent" and words(c)[:1] == ["mcp"]],
+              (p.returncode, d, p.stdout[-700:]))
+        sk = os.path.join(b.home, ".agents", "skills")
+        check("Cursor: the skills metacomputer and cua-driver linked in ~/.agents/skills (shared with Codex and Gemini CLI)",
+              os.readlink(os.path.join(sk, "metacomputer")) == os.path.join(LAB, "skills", "metacomputer")
+              and os.readlink(os.path.join(sk, "cua-driver")) == os.path.join(LAB, ".claude", "skills", "cua-driver"))
+        cli = jload(f["cli"]) or {}
+        rec = jload(f["record"]) or {}
+        check("Cursor: its CLI's rule for metacomputer's tools, Mcp(metacomputer:*), in cli-config.json (made: there was "
+              "none), and noted as this install's", cli.get("permissions", {}).get("allow") == ["Mcp(metacomputer:*)"]
+              and rec.get("cli", {}).get("rule") == "Mcp(metacomputer:*)" and "allowlist" not in rec, (cli, rec))
+        check("Cursor: with no MCP allowlist in permissions.json, no file is made and the run says the one step in "
+              "Cursor's settings; it says the 60-second limit too", not os.path.exists(f["perms"])
+              and "Settings > Agents > Approvals & Execution, add metacomputer:* to the MCP allowlist" in p.stdout
+              and "60 seconds" in p.stdout, p.stdout[-700:])
+        check("Cursor: the choice is remembered and an earlier unfinished step cleared", b.choices().get("cursor") == "on"
+              and b.stamp_incomplete() == ["codex"], (b.choices(), b.stamp_incomplete()))
+        before = {k: open(v, "rb").read() for k, v in f.items() if os.path.exists(v)}
+        p = b.install("--only-cursor")
+        check("Cursor: a second run finds it registered and changes nothing", p.returncode == 0
+              and "already registered" in p.stdout
+              and before == {k: open(v, "rb").read() for k, v in f.items() if os.path.exists(v)}, p.stdout[-400:])
+        st = b.agents_json().get("cursor") or {}
+        check("Cursor: agents --json reports it installed, its version, set up, its server and skills",
+              st.get("installed") is True and st.get("version") == "2026.11.22-e9042b2" and st.get("set_up") is True
+              and st.get("mcp_server") == "~/.local/bin/metacomputer mcp-lazy" and all((st.get("skills") or {}).values()),
+              st)
+        check("Cursor: agents (text) says it's set up", re.search(r"^Cursor +\S.*: set up \(MCP server, skills",
+                                                                  b.agents_text(), re.M) is not None)
+        p = b.install("--uninstall")
+        d = jload(f["mcp"])
+        check("Cursor: --uninstall takes out only metacomputer's entry (the rest parses as before), its CLI rule this "
+              "install added, the note, and the skill links", p.returncode == 0 and d == others
+              and "removed Cursor's metacomputer MCP server" in p.stdout
+              and (jload(f["cli"]) or {}).get("permissions", {}).get("allow") == []
+              and not os.path.exists(f["record"]) and not os.path.lexists(os.path.join(sk, "metacomputer")),
+              (p.returncode, d, jload(f["cli"]), p.stdout[-600:]))
+    finally:
+        b.close()
+
+    print("Cursor: entries and files that aren't metacomputer's to change")
+    b = Box(agents=("cursor",))
+    try:
+        f = cursor_files(b)
+        foreign = {"mcpServers": {"metacomputer": {"command": "/opt/other/bin/server", "args": ["--token", SECRET],
+                                                   "env": {"API_KEY": SECRET}}}}
+        write(f["mcp"], json.dumps(foreign) + "\n")
+        before = open(f["mcp"]).read()
+        b.stamp_set([])
+        p = b.install("--only-cursor")
+        out = p.stdout + p.stderr
+        check("Cursor: another program's server named metacomputer is left byte for byte, named by its program and how "
+              "many arguments it has, with how to remove it; exit 1, recorded as unfinished", p.returncode == 1
+              and open(f["mcp"]).read() == before
+              and "isn't metacomputer's (it runs server with 2 arguments (not shown), with variables of its own)" in out
+              and 'take the "metacomputer" entry out of mcpServers in ~/.cursor/mcp.json' in out
+              and b.stamp_incomplete() == ["cursor"] and not os.path.exists(f["cli"]), out[-700:])
+        jsonc = "{\n  // the user's own\n  \"mcpServers\": {\"x\": {\"command\": \"/bin/true\"},},\n}\n"
+        write(f["mcp"], jsonc)
+        p = b.install("--only-cursor")
+        check("Cursor: a mcp.json with comments is read as Cursor reads it (no server there) and never rewritten (that "
+              "would lose them): the run says what to add, with the command's whole path; exit 1",
+              p.returncode == 1 and open(f["mcp"]).read() == jsonc and "comments or trailing commas" in p.stdout
+              and f'"command": "{b.link}"' in p.stdout and "under mcpServers in ~/.cursor/mcp.json yourself" in p.stdout
+              and not os.path.exists(f["cli"]), p.stdout[-600:])
+        jsonc_own = ("{\n  // the user's own\n  \"mcpServers\": {\"metacomputer\": {\"command\": \"" + b.link
+                     + "\", \"args\": [\"mcp-lazy\"],},},\n}\n")
+        write(f["mcp"], jsonc_own)
+        p = b.install("--only-cursor")
+        check("Cursor: metacomputer's own entry in a mcp.json with comments and trailing commas is found (read as Cursor "
+              "reads it), and the file is left as it is", p.returncode == 0 and "already registered" in p.stdout
+              and open(f["mcp"]).read() == jsonc_own, p.stdout[-400:])
+        p = b.install("--uninstall")
+        check("...and an uninstall that can't rewrite it says how to remove it yourself, and keeps the command links",
+              p.returncode != 0 and open(f["mcp"]).read() == jsonc_own and os.path.islink(b.link)
+              and 'take the "metacomputer" entry out of mcpServers in ~/.cursor/mcp.json' in p.stdout, p.stdout[-600:])
+        os.remove(f["mcp"])
+        elsewhere = os.path.join(b.t, "dotfiles", "mcp.json")
+        write(elsewhere, json.dumps({"mcpServers": {}}) + "\n")
+        os.symlink(elsewhere, f["mcp"])
+        p = b.install("--only-cursor")
+        check("Cursor: a mcp.json that is a link stays a link, nothing written through it, with the line to add; exit 1",
+              p.returncode == 1 and os.path.islink(f["mcp"]) and json.load(open(elsewhere)) == {"mcpServers": {}}
+              and "is a link" in p.stdout and "yourself" in p.stdout, p.stdout[-500:])
+        os.remove(f["mcp"])
+        write(f["mcp"], "not json " + SECRET)
+        p = b.install("--only-cursor")
+        check("Cursor: a mcp.json it can't read at all is never taken for one without the server: left, exit 1",
+              p.returncode == 1 and "couldn't read" in p.stdout and open(f["mcp"]).read() == "not json " + SECRET,
+              p.stdout[-400:])
+    finally:
+        b.close()
+
+    print("Cursor: the forms of metacomputer's command Cursor expands")
+    b = Box(agents=("cursor",))
+    try:
+        f = cursor_files(b)
+        write(f["mcp"], json.dumps({"mcpServers": {"metacomputer": {"command": "${env:HOME}/.local/bin/metacomputer",
+                                                                    "args": ["mcp-lazy"]}}}) + "\n")
+        before = open(f["mcp"]).read()
+        p = b.install("--only-cursor")
+        check("Cursor: ${env:HOME}/.local/bin/metacomputer mcp-lazy (how cursor-plugin/mcp.json, and so cursor.directory's "
+              "Add to Cursor, names it) is metacomputer's own, left as it is", p.returncode == 0
+              and "already registered" in p.stdout and open(f["mcp"]).read() == before, p.stdout[-400:])
+        p = b.install("--uninstall")
+        check("...and an uninstall removes it", p.returncode == 0 and (jload(f["mcp"]) or {}).get("mcpServers") == {},
+              p.stdout[-400:])
+        write(f["mcp"], json.dumps({"mcpServers": {"metacomputer": {"command": "${userHome}/.local/bin/metacomputer",
+                                                                    "args": ["mcp-lazy"], "env": {"X": "1"}},
+                                                   "other": {"command": "/bin/echo"}}}) + "\n")
+        p = b.install("--only-cursor")
+        d = jload(f["mcp"])
+        check("Cursor: ${userHome}/.local/bin/metacomputer mcp-lazy (as Cursor's docs name your home) is metacomputer's "
+              "own; Cursor's CLI doesn't expand ${userHome} in a command, so its command becomes the link's whole path, "
+              "the rest of it and of the file kept", p.returncode == 0 and "already registered" in p.stdout
+              and d == {"mcpServers": {"metacomputer": {"command": b.link, "args": ["mcp-lazy"], "env": {"X": "1"}},
+                                       "other": {"command": "/bin/echo"}}}, (d, p.stdout[-500:]))
+    finally:
+        b.close()
+
+    print("Cursor: approving its tools")
+    b = Box(agents=("cursor",))
+    try:
+        f = cursor_files(b)
+        write(f["perms"], json.dumps({"mcpAllowlist": ["github:*"], "terminalAllowlist": ["git"]}) + "\n")
+        write(f["cli"], json.dumps({"permissions": {"allow": ["Mcp(metacomputer:*)", "Shell(ls)"], "deny": []},
+                                    "version": 1}) + "\n")
+        p = b.install("--only-cursor")
+        perms, rec = jload(f["perms"]), jload(f["record"]) or {}
+        check("Cursor: an MCP allowlist already in permissions.json gets metacomputer:* appended (noted); the CLI's rule "
+              "that was already there isn't noted as this install's; no Settings step said",
+              p.returncode == 0 and perms == {"mcpAllowlist": ["github:*", "metacomputer:*"], "terminalAllowlist": ["git"]}
+              and rec.get("allowlist", {}).get("entry") == "metacomputer:*" and "cli" not in rec
+              and "Approvals & Execution" not in p.stdout, (perms, rec, p.stdout[-500:]))
+        p = b.install("--uninstall")
+        check("...and --uninstall takes out only what it added: metacomputer:* goes, the rule you had stays (said)",
+              p.returncode == 0 and jload(f["perms"]) == {"mcpAllowlist": ["github:*"], "terminalAllowlist": ["git"]}
+              and "Mcp(metacomputer:*)" in jload(f["cli"])["permissions"]["allow"]
+              and "stays: metacomputer's install didn't add it" in p.stdout, p.stdout[-600:])
+        for name in ("mcp", "record"):
+            if os.path.exists(f[name]):
+                os.remove(f[name])
+        write(f["perms"], json.dumps({"terminalAllowlist": ["git"]}) + "\n")
+        write(f["cli"], json.dumps({"permissions": {"allow": [], "deny": ["Mcp(metacomputer:*)"]}}) + "\n")
+        perms_before, cli_before = open(f["perms"]).read(), open(f["cli"]).read()
+        p = b.install("--only-cursor")
+        check("Cursor: permissions.json without an MCP allowlist is left byte for byte (defining one would replace the "
+              "app's own), with the Settings step said; a deny rule of yours for its tools wins (no allow rule added)",
+              p.returncode == 0 and open(f["perms"]).read() == perms_before and open(f["cli"]).read() == cli_before
+              and "Approvals & Execution" in p.stdout and "deny metacomputer's tools" in p.stdout
+              and not os.path.exists(f["record"]), p.stdout[-600:])
+        b.install("--uninstall")
+        jsonc = '{\n  // mine\n  "mcpAllowlist": ["github:*"],\n}\n'
+        write(f["perms"], jsonc)
+        write(f["cli"], '{"permissions": {"allow": []}} // mine\n')
+        p = b.install("--only-cursor")
+        check("Cursor: a permissions.json or cli-config.json with comments isn't rewritten: the run says what to add "
+              "yourself", p.returncode == 0 and open(f["perms"]).read() == jsonc
+              and 'add "metacomputer:*" to mcpAllowlist in ~/.cursor/permissions.json yourself' in p.stdout
+              and 'add "Mcp(metacomputer:*)" to permissions.allow in ~/.cursor/cli-config.json yourself' in p.stdout,
+              p.stdout[-700:])
+    finally:
+        b.close()
+
+    print("Cursor: the app without the CLI")
+    b = Box(agents=())
+    try:
+        f = cursor_files(b)
+        p = b.install("--only-agents", "--no-claude", "--no-codex")
+        check("no CLI and no ~/.cursor: Cursor isn't installed here (said with the others)", p.returncode == 0
+              and "Cursor" in (re.search(r"Not installed here: ([^;]*)", p.stdout) or [""])[0]
+              and not os.path.exists(f["mcp"]), p.stdout[-500:])
+        os.makedirs(os.path.join(b.home, ".cursor"))
+        p = b.install("--only-cursor")
+        d = jload(f["mcp"])
+        check("Cursor's app alone (its ~/.cursor, no cursor-agent on PATH): the step runs without the CLI, writes the "
+              "server, makes no cli-config.json, and says the Settings step", p.returncode == 0
+              and d == {"mcpServers": {"metacomputer": own(b)}} and not os.path.exists(f["cli"])
+              and "Approvals & Execution" in p.stdout, (p.returncode, d, p.stdout[-600:]))
+        st = b.agents_json().get("cursor") or {}
+        check("...agents --json reports it installed and set up (no version: there's no CLI to ask)",
+              st.get("installed") is True and st.get("version") is None and st.get("set_up") is True, st)
+        p = b.install("--uninstall")
+        check("...and --uninstall removes it without the CLI", p.returncode == 0
+              and jload(f["mcp"]) == {"mcpServers": {}}, (p.returncode, p.stdout[-400:]))
+    finally:
+        b.close()
+
+    print("Cursor: a mcp.json that changes between the read and the write (in-process)")
+    t = tempfile.mkdtemp(prefix="mcomp-cursor-")
+    try:
+        home = os.path.join(t, "home")
+        link = os.path.join(home, ".local", "bin", "metacomputer")
+        ag = agent_setup.AGENTS["cursor"]
+        mod = sys.modules[type(ag).__module__]
+        path = ag.config({"HOME": home})
+        write(path, json.dumps({"mcpServers": {"x": {"command": "/bin/true"}}}) + "\n")
+        theirs = json.dumps({"mcpServers": {"x": {"command": "/bin/true"}, "y": {"command": "/bin/false"}}}) + "\n"
+        real = mod.replace_if_unchanged
+
+        def change_first(p_, data, new):
+            with open(p_, "w") as w:      # another program writes the file between the step's read and its replace
+                w.write(theirs)
+            return real(p_, data, new)
+        mod.replace_if_unchanged = change_first
+        old = agent_setup.agents.trusted
+        agent_setup.agents.trusted = lambda name: ("/bin/echo", None)
+        out = agent_setup.Out()
+        try:
+            done = agent_setup.install(ag, LAB, link, {"HOME": home}, out)
+        finally:
+            agent_setup.agents.trusted = old
+            mod.replace_if_unchanged = real
+        check("Cursor: another program's change to mcp.json between the read and the write isn't overwritten: left, said, "
+              "unfinished", not done and open(path).read() == theirs
+              and any("changed while it was being changed" in x for x in out.lines)
+              and not [n for n in os.listdir(os.path.dirname(path)) if "metacomputer-new" in n], out.lines)
+    finally:
+        shutil.rmtree(t, ignore_errors=True)
+
+
+def cursor_check_cases():
+    """`metacomputer agents check` for Cursor: what metacomputer relies on in its CLI, in a throwaway home with a stand-in
+    server, each run with the credentials in memory and no browser; a CLI that behaves otherwise fails it."""
+    print("Cursor: metacomputer agents check")
+    b = Box(agents=("cursor",))
+    try:
+        log = os.path.join(b.t, "cursor-env.log")
+        side = os.path.join(b.bin, "cursor-stub.json")
+
+        def run_check(**opts):
+            write(side, json.dumps(dict(opts, env_log=log)))
+            if os.path.exists(log):
+                os.remove(log)
+            r = subprocess.run([sys.executable, os.path.join(LAB, "lib", "agents.py"), "check", "--json"],
+                               env=dict(b.env, CURSOR_API_KEY=SECRET), capture_output=True, text=True, timeout=120,
+                               stdin=subprocess.DEVNULL)
+            try:
+                doc = json.loads(r.stdout).get("cursor") or {}     # several agents' checks: each under its JSON key
+            except (ValueError, AttributeError):
+                doc = {}
+            runs = [json.loads(x) for x in open(log)] if os.path.exists(log) else []
+            return r, {c["name"]: c["ok"] for c in doc.get("checks", [])}, runs
+        r, got, runs = run_check()
+        check("Cursor: agents check passes against a CLI that behaves as 2026.11.22 does (its tools listed from mcp.json "
+              "as install.sh writes it and as Cursor reads it, its sandbox's marker, its rule kept)", r.returncode == 0
+              and got == {"mcp.json": True, "mcp.json as Cursor reads it": True, "sandbox marker": True,
+                          "permission rule": True}, (got, r.stdout[-400:], r.stderr[-300:]))
+        check("...every run of it in a throwaway home (never yours), its credentials in memory and no browser, no API key "
+              "of yours passed on", len(runs) >= 5 and all(x["memory"] and x["no_browser"] and not x["api_key"]
+                                                           and x["home"] != b.home for x in runs)
+              and SECRET not in r.stdout + r.stderr, runs)
+        for opt, name in (("no_env_home", "mcp.json as Cursor reads it"), ("no_sandbox_marker", "sandbox marker"),
+                          ("drop_rule", "permission rule")):
+            r, got, _ = run_check(**{opt: True})
+            check(f"...and fails when the CLI changes: {name}", r.returncode == 1 and got.get(name) is False
+                  and sum(1 for v in got.values() if not v) == 1, got)
+        write(side, json.dumps({"env_log": log}))
+        if os.path.exists(log):
+            os.remove(log)
+        st = b.agents_json().get("cursor") or {}
+        runs = [json.loads(x) for x in open(log)] if os.path.exists(log) else []
+        check("Cursor: agents (status) asks its version with the credentials in memory and no browser",
+              st.get("version") and runs and all(x["memory"] and x["no_browser"] for x in runs), runs)
+    finally:
+        b.close()
+
+
 def main():
     unit_cases()
     for name in ("openclaw", "hermes", "gemini", "antigravity"):
         agent_cases(name)
     antigravity_cases()
+    cursor_cases()
+    cursor_check_cases()
     skill_budget_cases()
     link_cases()
     lock_cases()

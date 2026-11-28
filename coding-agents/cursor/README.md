@@ -8,10 +8,12 @@ metacomputer's code for Cursor: its desktop app and its CLI agent (`cursor-agent
 |---|---|
 | `manifest.json` | its words: its install option (`--cursor`, `--no-cursor`, `--only-cursor`), its command (`cursor-agent`), its docs |
 | `recognition.json` | how its processes are told: the CLI (node running a `cursor-agent/versions/` script, or run as `cursor-agent`; its single-file builds), the desktop app (its bundle's executables, its agent host's node, its remote server's node in `~/.cursor-server`); `cursor-agent acp`, `cursor-agent worker` and the app run several conversations in one process (the vault treats them as shared) |
-| `setup.py` | how its MCP server metacomputer is read: `~/.cursor/mcp.json`, as JSON with comments and trailing commas |
-| `setup.sh` | what install.sh's uninstall reads without Python: its configuration file (`ag_cursor_config_files`) |
+| `setup.py` | its install, uninstall and status steps (lib/agent_setup.py's `Agent`): `~/.cursor/mcp.json` read as Cursor reads it (comments, trailing commas; `${env:HOME}/.local/bin/metacomputer` and `${userHome}/...` as the command link) and written by the step itself (its CLI has no add or remove command: plain JSON only, over the exact file read, read back whole); its tools' approval (`Mcp(metacomputer:*)` in the CLI's cli-config.json; `metacomputer:*` in permissions.json's MCP allowlist only when that list is there; each noted and taken out only when this install added it), else the Settings step said; the app alone counts once `~/.cursor` is there (`present`); the skills in `~/.agents/skills`; and `metacomputer agents check` (`check`: its CLI in a throwaway home with a stand-in server) |
+| `check_server.py` | the stand-in MCP server that check runs in place of metacomputer's own (two tools, nothing else) |
+| `setup.sh` | what install.sh reads without Python: its configuration file (`ag_cursor_config_files`), and whether it's here without its CLI (`ag_cursor_present`) |
 | `tests/recognition_cases.json` | its recognition cases, which lib/owners.py and the vault are both checked against |
 | `claims.tsv` | its doc-claims rows (tests/test_doc_claims.py reads every agent's) |
 
-Its tests: `tests/test_session_guard.py` and `tests/test_vault_ops.py` (its recognition cases, and stand-ins for its
-processes).
+It has no session reader and no bench launcher yet: both wait for a session with a signed-in Cursor (docs/cursor.md,
+"Not yet"). Its tests: `tests/test_agent_setup.py` (its install steps and its check against a stand-in `cursor-agent`),
+`tests/test_session_guard.py` and `tests/test_vault_ops.py` (its recognition cases, and stand-ins for its processes).

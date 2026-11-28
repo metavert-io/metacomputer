@@ -3167,7 +3167,8 @@ CLAIMS = [
      and "got = replace_if_unchanged(path, data, new)" in function_src("coding-agents/antigravity/setup.py", "Antigravity._settings_change")
      and "agent.added(prog, root, link, env, out)" in function_src("lib/agent_setup.py", "_register")
      and function_src("lib/agent_setup.py", "_register").count("agent.added(") == 1
-     and function_src("lib/agent_setup.py", "_register").index("agent.run(agent.add_argv(prog, link), env)")
+     and function_src("lib/agent_setup.py", "_register").index("argv = agent.add_argv(prog, link)")
+     < function_src("lib/agent_setup.py", "_register").index("agent.run(argv, env)")
      < function_src("lib/agent_setup.py", "_register").index("agent.added(")
      and function_src("lib/agent_setup.py", "_unregister").count("agent.removed(env, out)") == 2
      and 'if got == "added" and not self._remember(env, True):' in function_src("coding-agents/antigravity/setup.py", "Antigravity.added")
