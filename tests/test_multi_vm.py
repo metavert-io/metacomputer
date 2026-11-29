@@ -634,6 +634,40 @@ def os_aware_no_settings(td):
         b.close()
 
 
+def os_aware_guest_rules(td):
+    """default and default --os hold the computer they'd point at to the GUEST rules every load holds it to
+    (scripts/lib.sh mc_guest_ok): a guest this checkout has, another than the default only in a VM of its own on this
+    Mac (F13)."""
+    print("\ndefault --os: the same GUEST rules as every load")
+    b = Box(td, "osrules")
+    try:
+        b.settings("config/local.env", "VM_NAME=mainvm\n")
+        b.settings("config/vms/mac1.env", "GUEST=macos\nSSH_PORT=2531\nVNC_PORT=6231\n")
+        b.settings("config/vms/oddball.env", "GUEST=windows\nSSH_PORT=2532\nVNC_PORT=6232\n")
+        b.settings("config/vms/far.env", "GUEST=macos\nPLACE=server\nPROVIDER=ubuntu-vm\nSSH_HOST=192.0.2.5\n"
+                                         "SSH_PORT=2533\nVNC_PORT=6233\n")
+        b.set_vms([dict(vm("mainvm"), os="linux"), dict(vm("mac1"), os="macOS")])
+        cfg = os.path.join(b.co, "config")
+        for args, want in ((["default", "--os", "macos", "oddball"], "GUEST=windows in config/vms/oddball.env isn't a guest"),
+                           (["default", "--os", "macos", "far"], "a computer elsewhere runs the default guest"),
+                           (["default", "far"], "a computer elsewhere runs the default guest"),
+                           (["default", "oddball"], "GUEST=windows in config/vms/oddball.env isn't a guest")):
+            r = b.run(*args)
+            check(f"metacomputer {' '.join(args)}: refused with the loaders' own words, nothing written",
+                  r.returncode == 1 and want in r.stderr and not [f for f in os.listdir(cfg) if f.startswith("default-vm")],
+                  (r.returncode, r.stderr))
+        r = b.run("default", "--os", "macos", "mac1")
+        check("...while a macOS VM of its own on this Mac is accepted", r.returncode == 0
+              and "now your default macOS computer" in r.stdout, r.stdout + r.stderr)
+        write(os.path.join(cfg, "default-vm-macos"), "far\n")
+        r = b.run("default", "--os", "macos")
+        check("default --os macos with a pointer (written by hand) at a computer those rules refuse: reported, exit 1",
+              r.returncode == 1 and "config/default-vm-macos makes far your default macOS computer, but" in r.stderr
+              and "a computer elsewhere runs the default guest" in r.stderr, (r.returncode, r.stderr))
+    finally:
+        b.close()
+
+
 # lib/labconfig.py as a standalone helper loads it: "OK FILE VM_NAME", or "REFUSED why".
 PY_CHOICE = r"""
 import os, sys
@@ -3765,6 +3799,7 @@ def main():
         os_aware(td)
         os_aware_no_local(td)
         os_aware_no_settings(td)
+        os_aware_guest_rules(td)
         default_computer_recheck(td)
         default_computer_recheck2(td)
         default_computer_recheck3(td)

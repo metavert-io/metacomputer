@@ -85,6 +85,20 @@ mc_read_default_os() { # OS (a guest's name)
   [ -z "$out" ] || mc_valid_vm_name "$out" || { MC_REFUSAL="config/default-vm-$1 (your default $1 computer) couldn't be read"; return 1; }
   MC_OS_DEFAULT_PTR="$out"
 }
+# GUEST KIND PLACE LABEL: the rules a computer's guest is held to wherever its settings are loaded (below, for every
+# command; `default` and `default --os` for the computer they'd point at): one this checkout has; another than the
+# default only in a VM of its own (config/vms/NAME.env) on this Mac. Status 1 with the reason in MC_REFUSAL.
+mc_guest_ok() {
+  case " $MC_GUESTS " in *" $1 "*) ;; *) MC_REFUSAL="GUEST=$1 in $4 isn't a guest this checkout has ($MC_GUESTS)"; return 1 ;; esac
+  if [ "$1" != "$MC_GUEST_DEFAULT" ] && [ "$2" != vm ]; then
+    MC_REFUSAL="GUEST=$1 in $4: only a VM of its own (config/vms/NAME.env, made by metacomputer vm create NAME --os $1) runs another guest than the default"
+    return 1
+  fi
+  if [ "$1" != "$MC_GUEST_DEFAULT" ] && [ "${3:-local}" != local ]; then
+    MC_REFUSAL="GUEST=$1 in $4: a computer elsewhere runs the default guest ($MC_GUEST_DEFAULT) for now"
+    return 1
+  fi
+}
 mc_realpath() { # PATH -> absolute, with its folder's links resolved (the file itself as named)
   local d; d="$(cd "$(dirname "$1")" 2>/dev/null && pwd -P)" || return 1
   printf '%s/%s' "$d" "$(basename "$1")"
@@ -564,14 +578,8 @@ GUEST_RUN_DIR="/home/$GUEST_USER/metacomputer-runs"   # (the guest's homes folde
 # elsewhere (its provider's image is the default guest's until a provider says which guests it offers). MC_GUEST_DIR
 # is its folder; the programs a command starts read it as MCOMP_GUEST (lib/guestkit/registry.py of_env).
 MC_GUEST="${GUEST:-$MC_GUEST_DEFAULT}"
-case " $MC_GUESTS " in *" $MC_GUEST "*) ;; *)
-  printf '%s\n' "metacomputer: GUEST=$MC_GUEST in $MC_SETTINGS_LABEL isn't a guest this checkout has ($MC_GUESTS); nothing was done" >&2; exit 1 ;; esac
-if [ "$MC_GUEST" != "$MC_GUEST_DEFAULT" ] && [ "${MC_SETTINGS_KIND:-}" != vm ]; then
-  printf '%s\n' "metacomputer: GUEST=$MC_GUEST in $MC_SETTINGS_LABEL: only a VM of its own (config/vms/NAME.env, made by metacomputer vm create NAME --os $MC_GUEST) runs another guest than the default; nothing was done" >&2; exit 1
-fi
-if [ "$MC_GUEST" != "$MC_GUEST_DEFAULT" ] && [ "${PLACE:-local}" != local ]; then
-  printf '%s\n' "metacomputer: GUEST=$MC_GUEST in $MC_SETTINGS_LABEL: a computer elsewhere runs the default guest ($MC_GUEST_DEFAULT) for now; nothing was done" >&2; exit 1
-fi
+mc_guest_ok "$MC_GUEST" "${MC_SETTINGS_KIND:-}" "${PLACE:-local}" "$MC_SETTINGS_LABEL" \
+  || { printf '%s\n' "metacomputer: $MC_REFUSAL; nothing was done" >&2; exit 1; }
 # --os OS with a VM named too (or its pick, whose settings could have changed since): it must run that OS.
 if [ -n "$mc_os_said" ] && [ "$MC_GUEST" != "$mc_os_said" ]; then
   printf '%s\n' "metacomputer: --os $mc_os_said: $VM_NAME runs $(mc_gs "$MC_GUEST" label), not $(mc_gs "$mc_os_said" label 2>/dev/null || printf '%s' "$mc_os_said") ($MC_SETTINGS_LABEL); name $(mc_gs "$mc_os_said" vm_words 2>/dev/null | sed 's/ VM$/ computer/' || printf 'a computer') (metacomputer list --os $mc_os_said), or leave out one of the two; nothing was done" >&2

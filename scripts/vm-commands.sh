@@ -183,6 +183,8 @@ vm_default() { # [NAME] [--json] | --os OS [NAME | --clear] [--json]
   esac
   # The settings NAME resolves to, as every command would load them for --vm NAME (in a subshell: only a check).
   info="$(mc_load_settings "$name" "" >/dev/null 2>&1 || { printf '%s' "$MC_REFUSAL"; exit 1; }
+          mc_guest_ok "${GUEST:-$MC_GUEST_DEFAULT}" "$MC_SETTINGS_KIND" "${PLACE:-local}" "$MC_SETTINGS_LABEL" \
+            || { printf '%s' "$MC_REFUSAL"; exit 1; }
           printf '%s\n%s\n%s' "$MC_SETTINGS_KIND" "${PLACE:-local}" "$MC_SETTINGS_LABEL")" \
     || die "$name can't be your default computer: $info. config/default-vm was left as it was"
   kind="${info%%$'\n'*}"; info="${info#*$'\n'}"; MC_DEFAULT_PLACE="${info%%$'\n'*}"; label="${info#*$'\n'}"
@@ -256,6 +258,8 @@ vm_default_os() { # OS NAME CLEAR(0|1) JSON(0|1)
     *) die "couldn't make the private lock folder (MCOMP_LOCK_DIR, or the per-user temporary folder); config/default-vm-$os was left as it was" ;;
   esac
   info="$(mc_load_settings "$name" "" >/dev/null 2>&1 || { printf '%s' "$MC_REFUSAL"; exit 1; }
+          mc_guest_ok "${GUEST:-$MC_GUEST_DEFAULT}" "$MC_SETTINGS_KIND" "${PLACE:-local}" "$MC_SETTINGS_LABEL" \
+            || { printf '%s' "$MC_REFUSAL"; exit 1; }
           printf '%s\n%s\n%s\n%s' "$MC_SETTINGS_KIND" "${PLACE:-local}" "${GUEST:-$MC_GUEST_DEFAULT}" "$MC_SETTINGS_LABEL")" \
     || die "$name can't be your default $label computer: $info. config/default-vm-$os was left as it was"
   kind="$(printf '%s\n' "$info" | sed -n 1p)"; place="$(printf '%s\n' "$info" | sed -n 2p)"
@@ -320,6 +324,8 @@ vm_default_os_show() { # OS JSON
   elif [ -n "$MC_OS_DEFAULT_PTR" ]; then
     name="$MC_OS_DEFAULT_PTR"; pointer="config/default-vm-$os"
     info="$(mc_load_settings "$name" "" >/dev/null 2>&1 || { printf '%s' "$MC_REFUSAL"; exit 1; }
+            mc_guest_ok "${GUEST:-$MC_GUEST_DEFAULT}" "$MC_SETTINGS_KIND" "${PLACE:-local}" "$MC_SETTINGS_LABEL" \
+              || { printf '%s' "$MC_REFUSAL"; exit 1; }
             printf '%s\n%s\n%s' "${PLACE:-local}" "${GUEST:-$MC_GUEST_DEFAULT}" "$MC_SETTINGS_LABEL")" \
       || err="config/default-vm-$os makes $name your default $label computer, but: $info"
     if [ -z "$err" ]; then
