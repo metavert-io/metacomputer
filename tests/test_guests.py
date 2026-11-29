@@ -311,6 +311,8 @@ LINT_ALLOW = [
      "byte by scripts/sync-plugin.py and the release): the agents' packages are unchanged by the guest packages"),
     ("coding-agents/codex/channel.py", '"metacomputer gives your coding agent a computer of its own: a disposable Ubuntu 24.04 desktop in a virtual machine "',
      "a distribution channel's description of the product, as above"),
+    ("coding-agents/codex/channel.py", 'MCP_DESCRIPTION = ("Gives your agent a disposable computer of its own: an isolated Ubuntu 24.04 desktop VM on your Mac "',
+     "a distribution channel's description of the product (the OpenAI package with the MCP server), as above"),
     ("coding-agents/hermes/channel.py", '"description": ("Gives your agent a disposable computer of its own: an isolated Ubuntu 24.04 desktop VM on your "',
      "a distribution channel's description of the product (the Agent Plugins package), as above"),
     ("coding-agents/cursor/channel.py", 'DESCRIPTION = ("Gives your agent a disposable computer of its own: an isolated Ubuntu 24.04 desktop VM on your Mac that it "',

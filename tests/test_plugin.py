@@ -2214,11 +2214,17 @@ def test_openai_mcp():
         mp = json.loads(zp.read("metacomputer/.codex-plugin/plugin.json"))
         rest = json.loads(json.dumps(m))
         rest.pop("mcpServers", None)
+        rest["description"] = mp["description"]
         rest["interface"]["longDescription"] = mp["interface"]["longDescription"]
         check("its manifest: the skills-only one with \"mcpServers\": \"./.mcp.json\" right after skills, and the "
               "version given, requires_local_executor true (Desktop only)", m.get("mcpServers") == "./.mcp.json"
               and list(m).index("mcpServers") == list(m).index("skills") + 1 and rest == mp and list(rest) == list(mp)
               and m["version"] == "9.8.7" and m["requires_local_executor"] is True, list(m))
+        check("...its own description: the plugin brings metacomputer's MCP tools, and metacomputer must be installed "
+              "(not the skills-only one's \"adds the MCP tools to your agent\"), at most 1,024 characters",
+              "This plugin brings metacomputer's MCP tools" in m["description"] and "metacomputer installed" in m["description"]
+              and "adds the MCP tools" not in m["description"] and "adds the MCP tools" in mp["description"]
+              and len(m["description"]) <= 1024, m["description"])
         long = m["interface"]["longDescription"]
         check("...and a long description that says it connects metacomputer's MCP tools (the skills-only one says "
               "\"These skills\")", "connects your agent to metacomputer's MCP tools" in long and "These skills" not in long

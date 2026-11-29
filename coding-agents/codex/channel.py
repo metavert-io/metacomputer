@@ -26,7 +26,12 @@ LONG_DESCRIPTION = LONG_INTRO + (
     "These skills tell the agent when and how to use it; metacomputer itself "
     "(the VM, its MCP tools and the command) is installed on your Mac by its install script "
     "(https://github.com/metavert-io/metacomputer), which runs locally and sends nothing to Metavert.")
-# The OpenAI package with the MCP server (build-openai-plugin.py --mcp): the same words, ending with what it brings
+# The OpenAI package with the MCP server (build-openai-plugin.py --mcp): its own description (it brings the tools;
+# metacomputer must be installed), and the same long description ending with what it brings
+MCP_DESCRIPTION = ("Gives your agent a disposable computer of its own: an isolated Ubuntu 24.04 desktop VM on your Mac "
+                   "that it operates like a person. This plugin brings metacomputer's MCP tools (Cua Driver's) and the "
+                   "skills for when and how to use them. Needs macOS on Apple silicon and metacomputer installed on the "
+                   "Mac (its install script builds the VM).")
 MCP_LONG_DESCRIPTION = LONG_INTRO + (
     "This plugin connects your agent to metacomputer's MCP tools and brings the skills that tell it when and how to use "
     "them. The tools' server is metacomputer itself, installed on your Mac by its install script "
@@ -83,8 +88,8 @@ OPENAI = {"manifest": ".codex-plugin/plugin.json", "from": "plugin/.codex-plugin
           # Codex format's). Its command is the package's own launcher, agent-plugin's, copied in byte for byte (as
           # sync-plugin copies it to cursor-plugin/), which runs the metacomputer installed on this Mac or says how to
           # set it up. Codex starts it in the plugin's folder: cwd "." (Codex CLI 0.167.0 leaves a ${PLUGIN_ROOT} in
-          # this file's cwd as it is, and sets no PLUGIN_ROOT for the server: checked 2026-11-29). The listing's long
-          # description says what it brings.
+          # this file's cwd as it is, and sets no PLUGIN_ROOT for the server: checked 2026-11-29). Its description and
+          # long description say what it brings.
           "mcp": {"config": ".mcp.json", "server": "metacomputer", "args": ["mcp-lazy"],
                   "launcher": ("agent-plugin/bin/metacomputer", "bin/metacomputer"),
-                  "longDescription": MCP_LONG_DESCRIPTION}}
+                  "description": MCP_DESCRIPTION, "longDescription": MCP_LONG_DESCRIPTION}}

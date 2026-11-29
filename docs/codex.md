@@ -114,8 +114,8 @@ servers (without that approval the portal leaves the MCP configuration out): the
 `.mcp.json` declares metacomputer's MCP server as a local stdio server, `./bin/metacomputer mcp-lazy` started in the
 plugin's folder, and the manifest names it (`"mcpServers": "./.mcp.json"`); `bin/metacomputer` is the package's
 launcher, agent-plugin's byte for byte, which runs the metacomputer installed on your Mac (`~/.local/bin/metacomputer`)
-or says how to set it up, and runs nothing else. Its listing's long description says what it brings; the skills-only
-package stays as it was, byte for byte. `--check --mcp` adds the server's rules: one server, a stdio entry whose command
+or says how to set it up, and runs nothing else. Its description and long description say what it brings; the
+skills-only package stays as it was, byte for byte. `--check --mcp` adds the server's rules: one server, a stdio entry whose command
 is the package's executable launcher, no placeholders, URL, headers or environment, and all four listing URLs. Checked
 with Codex CLI 0.167.0 in a throwaway `CODEX_HOME`: installed from a local marketplace, it starts the plugin's server
 from its plugin folder (the launcher handed over to a stand-in checkout's `mcp-lazy`), with the three skills; when
