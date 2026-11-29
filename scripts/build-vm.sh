@@ -137,6 +137,7 @@ guest_env() { mc_gs_settings_env
   MCOMP_G_SECRETS_PROXY_PORT="${SECRETS_PROXY_PORT:-18765}" MCOMP_G_NET_GATEWAY_IP="${NET_GATEWAY_IP:-}" "$@"; }
 # The guest files as this build copied them (recorded once it succeeds: metacomputer version, update).
 GUEST_DIGEST="$(guest_env "$PY" "$LAB_ROOT/lib/update.py" _guest-digest 2>/dev/null || true)"
+unset BUILD_SEED            # only the guest's lume_seed may set it (never the caller's environment)
 mc_gs_run lume_seed
 
 # --- 3. first boot: the guest's setup runs ----------------------------------

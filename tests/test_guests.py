@@ -593,10 +593,19 @@ def macos_hold_checks():
           and b.count("gs_macos_sitting_begin") == 1, b[:400])
 
 
+def build_seed_check():
+    src = open(os.path.join(LAB, "scripts", "build-vm.sh")).read()
+    check("scripts/build-vm.sh: BUILD_SEED is unset right before the guest's lume_seed, so only that hook sets it "
+          "(never the caller's environment)", "unset BUILD_SEED" in src
+          and src.index("unset BUILD_SEED") < src.index("mc_gs_run lume_seed")
+          and src[src.index("unset BUILD_SEED"):src.index("mc_gs_run lume_seed")].count("\n") == 1)
+
+
 def main():
     packages()
     bash_hooks()
     shared_parts()
+    build_seed_check()
     lint()
     macos_checks()
     macos_root_checks()
