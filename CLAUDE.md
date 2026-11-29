@@ -514,8 +514,11 @@ metacomputer learn report | review | approve ID | list   # lessons from your own
   (`.agents/plugins/marketplace.json`, `plugin/.codex-plugin/plugin.json`: Codex reads its own manifest first, and its
   skills list replaces the default `skills/`, so it names both folders), and `scripts/build-openai-plugin.py` packages
   the same files for OpenAI's plugin directory (skills only, `requires_local_executor`, the release's version; `--check`,
-  run by test_plugin; it never uploads anything; a linked source stops it, and `sync-plugin.py --check` refuses any link in
-  `plugin/`, `agent-plugin/`, `.agents/`, `cursor-plugin/` or `.cursor-plugin/`). It also makes `cursor-plugin/`, Cursor's
+  run by test_plugin; it never uploads anything; `--mcp` adds metacomputer's MCP server as a local stdio server,
+  `.mcp.json` with agent-plugin's launcher at `bin/metacomputer`, for a publisher OpenAI approved for local MCP, and the
+  skills-only ZIP must stay byte for byte what it was (test_plugin's PLAIN_BASE); a linked source stops it, and
+  `sync-plugin.py --check` refuses any link in `plugin/`, `agent-plugin/`, `.agents/`, `cursor-plugin/` or
+  `.cursor-plugin/`). It also makes `cursor-plugin/`, Cursor's
   plugin (coding-agents/cursor/channel.py: the three skills, agent-plugin's launcher, a manifest whose inline MCP server is
   that launcher, and `mcp.json` in the form a user's `~/.cursor/mcp.json` holds, `${env:HOME}/.local/bin/metacomputer`,
   which cursor.directory reads), listed by `.cursor-plugin/marketplace.json`; test_plugin runs a copy of cursor.directory's
