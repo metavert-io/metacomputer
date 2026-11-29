@@ -2107,7 +2107,8 @@ CLAIMS = [
      lambda m: 'e = read_registry(controller).get(name)' in py_top_fn("lib/hostkit/agent.py", "entry")
      and all('entry(controller, w["vm"]' in py_top_fn("lib/hostkit/agent.py", f) for f in
              ("op_status", "op_id", "_start", "_stop", "_delete", "_checkpoint", "op_view"))
-     and 'gateway_port(entry(controller, w["vm"])["vm"], "SSH_PORT")' in py_top_fn("lib/hostkit/agent.py", "op_ssh")
+     and 'hname = entry(controller, w["vm"])["vm"]' in py_top_fn("lib/hostkit/agent.py", "op_ssh")
+     and 'gateway_port(hname, "SSH_PORT")' in py_top_fn("lib/hostkit/agent.py", "op_ssh")
      and "os.chmod(path, 0o700)" in py_top_fn("lib/hostkit/agent.py", "own_dir")),
     ("SECURITY.md", r"a name the host already has settings, a runner VM or keys for is refused, never adopted",
      lambda m: "which this controller's list doesn't name: the" in py_top_fn("lib/hostkit/agent.py", "op_create")
@@ -2136,8 +2137,12 @@ CLAIMS = [
      lambda m: all(x in py_top_fn("lib/hostkit/agent.py", "gateway_port") for x in
                    ('"netgw.pid"', 'f" -config {run_dir}/gw.json" not in cmd', '"-sTCP:LISTEN"', '!= "running"'))),
     ("SECURITY.md", r"and never while the host's owner holds that VM \(their approval sitting or a handoff there",
-     lambda m: "sitting, handoff = owners.open_sitting(), owners.open_handoff()" in py_top_fn("lib/hostkit/agent.py", "gateway_port")
-     and py_top_fn("lib/hostkit/agent.py", "gateway_port").find("if sitting:") < py_top_fn("lib/hostkit/agent.py", "gateway_port").find("netgw.pid")),
+     lambda m: "sitting, handoff = owners.open_sitting(), owners.open_handoff()" in py_top_fn("lib/hostkit/agent.py", "owner_hold")
+     and py_top_fn("lib/hostkit/agent.py", "gateway_port").find("why = owner_hold(hname)") < py_top_fn("lib/hostkit/agent.py", "gateway_port").find("netgw.pid")),
+    ("SECURITY.md", r"a relay already running is closed within seconds, looked at again every (\d+) s while it lasts",
+     lambda m: f"HOLD_CHECK_S = {m.group(1)}.0" in raw("lib/hostkit/agent.py")
+     and "why = owner_hold(hname)" in py_top_fn("lib/hostkit/agent.py", "relay")
+     and "select.select([0, c] if open_in else [c], [], [], HOLD_CHECK_S)" in py_top_fn("lib/hostkit/agent.py", "relay")),
     ("SECURITY.md", r"only their public halves go to the host \(on the agent's stdin, checked to be ed25519 keys, one per role\)",
      lambda m: 'hosts.public_key(os.path.join(ssh_dir, r + ".pub"))' in py_top_fn("lib/hostkit/computer.py", "build")
      and "W.keys_document(read_stdin_doc())" in py_top_fn("lib/hostkit/agent.py", "op_create")

@@ -50,7 +50,8 @@ All notable changes to metacomputer are recorded here. The format follows
     checks everything before it writes anything, and each VM takes one change at a time (its lock, shared by create,
     delete, start, stop and checkpoints; another meanwhile is refused). Before every request the VM must still be
     the one made for that controller (its settings' line with its id, its build's host key), or it's dropped from the
-    controller's list untouched; the host's own `vm delete` of one removes its entry and keys too.
+    controller's list untouched; the host's own `vm delete` of one removes its entry and keys too. A relay that runs
+    when the host's owner takes its VM (a handoff, an approval sitting there) is closed within seconds.
   - Hosts are places: `vm create NAME --on HOST [--os macos|ubuntu] [--from APPROVED]`, `list --on HOST`, `--os macos
     --on HOST`; `list` says where (WHERE: the host NAME). The VMs are made by the host's own metacomputer and run
     behind its gateway (no host LAN, tailnet or host services); every key for them is made here and only the public

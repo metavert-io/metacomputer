@@ -682,24 +682,31 @@ def _checkpoint(controller, w):
 
 
 # --- the relay -------------------------------------------------------------------------------------------------------
-def gateway_port(hname, key):
-    """The port on this Mac's 127.0.0.1 where the VM's own gateway forwards its SSH (SSH_PORT) or live view (VNC_PORT):
-    only while the VM runs, its gateway is that VM's (its pid file and command line), and that gateway process is the
-    one listening there. Never another program's port: a relay reaches the VM, nothing of this Mac's."""
-    s = settings(hname)
-    # The host's owner holding it (their approval sitting, or a handoff, on this Mac): nothing of the controller's
-    # reaches it meanwhile, as nothing of an agent's here does (lib/owners.py).
+def owner_hold(hname):
+    """Why the host's owner holds VM HNAME now (their approval sitting at this Mac's terminal, or a handoff here), or
+    None: nothing of the controller's reaches it meanwhile, as nothing of an agent's here does (lib/owners.py). A check
+    that can't be made counts as a hold."""
     import owners
     owners.OWNERS_DIR = os.path.join(LAB, ".run-vms", hname, "owners")
     try:
         sitting, handoff = owners.open_sitting(), owners.open_handoff()
     except Exception:  # noqa: BLE001  (a check that can't be made never lets a relay through)
-        raise Refused(f"couldn't tell whether this host's owner has {hname} now: nothing was relayed") from None
+        return f"it can't be told whether this host's owner has {hname} now"
     if sitting:
-        raise Refused(f"this host's owner is approving {hname} at the host's own terminal: nothing reaches it until "
-                      "they're done; try again then")
+        return f"this host's owner is approving {hname} at the host's own terminal"
     if handoff:
-        raise Refused(f"this host's owner has {hname} now (a handoff on the host): nothing reaches it until it ends")
+        return f"this host's owner has {hname} now (a handoff on the host)"
+    return None
+
+
+def gateway_port(hname, key):
+    """The port on this Mac's 127.0.0.1 where the VM's own gateway forwards its SSH (SSH_PORT) or live view (VNC_PORT):
+    only while the VM runs, its gateway is that VM's (its pid file and command line), and that gateway process is the
+    one listening there. Never another program's port: a relay reaches the VM, nothing of this Mac's."""
+    s = settings(hname)
+    why = owner_hold(hname)
+    if why:
+        raise Refused(f"{why}: nothing reaches it until that's over; try again then")
     port = str(s.get(key) or "")
     if not port.isdigit() or not 1024 <= int(port) <= 65535:
         raise Refused(f"{hname}'s settings give no {key}")
@@ -723,15 +730,27 @@ def gateway_port(hname, key):
     return int(port)
 
 
-def relay(port):
-    """This process's stdin to 127.0.0.1:PORT and back to its stdout, until both sides are done."""
+HOLD_CHECK_S = 2.0                    # how often a relay looks again whether the host's owner holds its VM
+
+
+def relay(port, hname):
+    """This process's stdin to 127.0.0.1:PORT and back to its stdout, until both sides are done, or until the host's
+    owner holds VM HNAME (owner_hold, looked at every HOLD_CHECK_S while it lasts): then it's closed at once, and
+    Refused."""
     c = socket.create_connection(("127.0.0.1", port), timeout=10)
     c.settimeout(None)
     up = down = 0
     open_in, open_out = True, True
+    looked = time.time()
     try:
         while open_out:
-            r, _, _ = select.select([0, c] if open_in else [c], [], [])
+            r, _, _ = select.select([0, c] if open_in else [c], [], [], HOLD_CHECK_S)
+            if time.time() - looked >= HOLD_CHECK_S:
+                looked = time.time()
+                why = owner_hold(hname)
+                if why:
+                    raise Refused(f"{why}: the relay was closed (after {up} bytes up, {down} down), and nothing reaches "
+                                  "it until that's over")
             if 0 in r:
                 data = os.read(0, RELAY_CHUNK)
                 if data:
@@ -761,7 +780,8 @@ def relay(port):
 
 
 def op_ssh(controller, w):
-    return relay(gateway_port(entry(controller, w["vm"])["vm"], "SSH_PORT"))
+    hname = entry(controller, w["vm"])["vm"]
+    return relay(gateway_port(hname, "SSH_PORT"), hname)
 
 
 def op_view(controller, w):
@@ -770,7 +790,7 @@ def op_view(controller, w):
     if not manifests.has(e["os"], "guest_vnc"):
         raise Refused(f"{w['vm']}'s live view is its window on this host's screen ({manifests.label(e['os'])}: no "
                       "VNC to relay)")
-    return relay(gateway_port(e["vm"], "VNC_PORT"))
+    return relay(gateway_port(e["vm"], "VNC_PORT"), e["vm"])
 
 
 OPS = {"hello": op_hello, "list": op_list, "status": op_status, "id": op_id, "create": op_create,

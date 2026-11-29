@@ -1942,7 +1942,8 @@ boundaries:
 - **A relay reaches the VM, nothing of the host's.** `ssh NAME` and `view NAME` connect only to the port of that VM's
   own gateway on the host's 127.0.0.1, while the VM runs, once its gateway is checked to be the process listening there
   (its pid file, its command line, its socket), and never while the host's owner holds that VM (their approval
-  sitting or a handoff there: nothing of the controller's reaches it meanwhile). The VMs are behind the host's own
+  sitting or a handoff there: nothing of the controller's reaches it meanwhile; a relay already running is closed
+  within seconds, looked at again every 2 s while it lasts). The VMs are behind the host's own
   gateway, with its rules: no host LAN, tailnet or host services.
 - **End to end to the VM.** Every key for a hosted VM is made on the controller; only their public halves go to the
   host (on the agent's stdin, checked to be ed25519 keys, one per role), into the VM's root-owned key lists beside the

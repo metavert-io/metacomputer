@@ -534,6 +534,35 @@ def _agent_requests(h):
     os.remove(sit)
     r = subprocess.run(h.argv("ctrla1"), input=b"ping", capture_output=True, env=env, timeout=30)
     check("...and relayed again once it's over", r.returncode == 0 and r.stdout.endswith(b"PING"), r)
+    # A sitting or a handoff that starts while a relay runs closes it (looked at again every few seconds), and none
+    # opens while it lasts. (A handoff record that can't be read counts as one: it fails closed.)
+    hand = os.path.join(h.co, ".run-vms", "ctrla1-web", "owners", "handoff.state")
+    for kind, path, text in (("their approval sitting", sit, json.dumps({"pid": os.getpid(), "start": lstart,
+                                                                          "what": "macos approve"})),
+                             ("a handoff", hand, "not a record")):
+        p = subprocess.Popen(h.argv("ctrla1"), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             env=env)
+        banner = p.stdout.read(len(b"SSH-2.0-gateway-stand-in\r\n"))
+        p.stdin.write(b"ping")
+        p.stdin.flush()
+        got = p.stdout.read(4)
+        write(path, text)
+        t0 = time.time()
+        try:
+            p.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait()
+        took, err = time.time() - t0, p.stderr.read()
+        p.stdin.close()
+        check(f"a relay that runs when the host's owner takes its VM ({kind}): closed within seconds (exit 1), "
+              "saying why", banner.startswith(b"SSH-2.0-") and got == b"PING" and p.returncode == 1 and took < 8
+              and b"the relay was closed" in err, (p.returncode, round(took, 1), err))
+        r = subprocess.run(h.argv("ctrla1"), input=b"ping", capture_output=True, env=env, timeout=30)
+        check("...and no relay opens while it lasts", r.returncode == 1 and r.stdout == b"", r)
+        os.remove(path)
+    r = subprocess.run(h.argv("ctrla1"), input=b"ping", capture_output=True, env=env, timeout=30)
+    check("...and relays again once it's over", r.returncode == 0 and r.stdout.endswith(b"PING"), r)
     rc, ans, err = h.ask("ctrla1", "mchost/1 view web", b"")
     check("view relay: the same, to the VM's live view port (an Ubuntu VM's VNC through its gateway)",
           rc == 1 and "isn't ctrla1-web's gateway" in err, (rc, err))      # the stand-in gateway serves the SSH port only
