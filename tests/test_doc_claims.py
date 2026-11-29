@@ -836,9 +836,10 @@ CLAIMS = [
                         "netpolicy", "remote"))
      and 'elif a.startswith("-") and a != "-":' in raw("lib/guest_put.py")      # put: ./-name for such a file
      and "def strict_forms():" in raw("tests/test_help.py")),
-    ("docs/commands.md", r"and `--vm` or `--on` given twice or with an option for its value \(`--vm --help --vm NAME`\)\. The vault "
+    ("docs/commands.md", r"and `--vm`, `--on` or `--os` given twice or with an\s+option for its value \(`--vm --help --vm NAME`\)\. The vault "
                          r"checks each of its command lines against what that command's form declares",
      lambda m: raw("bin/metacomputer").index("mc_global --vm") < raw("bin/metacomputer").index('if mc_help_malformed "$@"')
+     and raw("bin/metacomputer").index('mc_global --os "${2:-}" "$MC_OS_GIVEN"') < raw("bin/metacomputer").index('if mc_help_malformed "$@"')
      and "try checkArgs(cmd, rest)" in raw("vault/Commands.swift")
      and raw("vault/Commands.swift").index("try checkArgs(cmd, rest)") < raw("vault/Commands.swift").index('case "init": return')
      and not any(re.search(r"parseArgs\([^\n]*(values|flags):", raw(f"vault/{f}"))        # no declaration but the table's
@@ -1969,9 +1970,47 @@ CLAIMS = [
      and raw("bin/metacomputer").index("*) vm_target_check ;; esac") < raw("bin/metacomputer").index('*) session_guard "$@" ;;')
      < raw("bin/metacomputer").index("test) vm_notice ;;") < raw("bin/metacomputer").index("  start)      do_start")
      and "return REFUSED" in py_top_fn("lib/sessionvm.py", "guard")),
-    ("docs/commands.md", r"\*\*Not checked:\*\* a command that names its computer \(`--vm NAME`, `MCOMP_VM`, `MCOMP_CONFIG`, or a caller that pinned\s+it\)",
+    ("docs/commands.md", r"\*\*Not checked:\*\* a command that names its computer \(`--vm NAME`, `MCOMP_VM`, `MCOMP_CONFIG`, or a caller that pinned\s+it; "
+                         r"`--os OS` names an operating system, not a computer, so a command it picked a computer for is checked like one\s+that names none",
      lambda m: '[ -z "$MC_VM_SAID$MC_ENV_SAID${MCOMP_EXPECT_VM:-}" ] || return 0' in fn_src("bin/metacomputer", "session_guard")
-     and 'MC_ENV_SAID="$MC_ENV_VM$MC_ENV_CONFIG"' in raw("bin/metacomputer")),
+     and 'MC_ENV_SAID="$MC_ENV_VM$MC_ENV_CONFIG"' in raw("bin/metacomputer")
+     # --os sets no MC_VM_SAID (its pick goes to scripts/lib.sh as MCOMP_OS_ARG), and the guard says how it chose
+     and 'MCOMP_OS_ARG="$MC_OS_ARG"' in raw("bin/metacomputer") and "MC_VM_SAID=\"$MC_OS" not in raw("bin/metacomputer")
+     and 'chosen=os' in fn_src("bin/metacomputer", "session_guard")
+     and 'if chosen == "os":' in py_top_fn("lib/sessionvm.py", "chosen_as")),
+    # Computers know their OS; choosing by OS (lib/guestkit/about.py, lib/placement.py resolve_os, scripts/lib.sh, vm-commands.sh)
+    ("docs/commands.md", r"your default computer of that OS \(`default --os OS NAME`, `config/default-vm-OS`\), else your default computer when it runs it, else the one computer that does",
+     lambda m: 0 < py_top_fn("lib/placement.py", "resolve_os").find('return os_default, "os-default"')
+     < py_top_fn("lib/placement.py", "resolve_os").find('return default, "default"')
+     < py_top_fn("lib/placement.py", "resolve_os").find('return there[0], "only"')
+     and 'mc_read_default_os "$os" || return 1' in fn_src("scripts/lib.sh", "mc_os_pick")
+     and 'lib/placement.py" resolve-os' in fn_src("scripts/lib.sh", "mc_os_pick")
+     and raw("scripts/lib.sh").index('mc_sel_name="$MC_OS_PICK"; MC_FROM_OS=1') < raw("scripts/lib.sh").index('! mc_load_settings "$mc_sel_name" "${MCOMP_CONFIG:-}"')),
+    ("docs/commands.md", r"More than one and none of them a default, or none, is refused, listing every computer with what it runs; nothing is guessed\. With `--vm` too, that VM must run `OS`",
+     lambda m: "everyone = _os_listing(comps, about)" in py_top_fn("lib/placement.py", "resolve_os")
+     and py_top_fn("lib/placement.py", "resolve_os").count("{everyone}") >= 2
+     and "({_os_listing(there, about)})" in py_top_fn("lib/placement.py", "resolve_os")
+     and 'raise Unclear(f"more than one {os_label} computer' in py_top_fn("lib/placement.py", "resolve_os")
+     and 'if [ -n "$mc_os_said" ] && [ "$MC_GUEST" != "$mc_os_said" ]; then' in raw("scripts/lib.sh")),
+    ("docs/commands.md", r"The OS comes from what the computer's guest reported when its build checked it \(its build's record, `RUN_DIR/vm-build.json`; a copy made with `--from` gets its source's\), else the release it's built from: no VM is started or asked",
+     lambda m: 'RECORD = "vm-build.json"' in raw("lib/guestkit/about.py")
+     and not re.search(r"\b(ssh|subprocess|socket)\b", raw("lib/guestkit/about.py"))
+     and 'from guestkit import about, registry as guests' in raw("lib/vms.py") and "gssh" not in fn_src("scripts/vm-commands.sh", "vm_list")
+     and '_record-build "$RUN_DIR" "$GUEST_DIGEST" "$LOG_DIR/guest-status-$TS.json"' in raw("scripts/build-vm.sh")
+     and 'rec["os_reported"] = True' in py_top_fn("lib/update.py", "record_build")
+     and 'cp "$s_run/vm-build.json"' in raw("guests/macos/cli.sh")),
+    ("docs/commands.md", r"`vm delete` refuses an OS's default without `--force`, as it does your default computer",
+     lambda m: "vm_delete_os_default" in fn_src("scripts/vm-commands.sh", "vm_delete_plan")
+     and "vm_delete_os_default" in fn_src("scripts/vm-commands.sh", "remote_delete_plan")
+     and 'elif [ "$MC_OS_DEFAULT_PTR" = "$VM_NAME" ]; then' in fn_src("scripts/vm-commands.sh", "vm_delete_os_default")),
+    ("docs/commands.md", r"`mac`, its former name, means it too, there and in a settings file's `PLACE`",
+     lambda m: 'ALIASES = {"mac": LOCAL}' in raw("lib/placement.py")
+     and 'case "${PLACE:-}" in ""|mac) PLACE=local ;; esac' in load_settings_src()
+     and '(s.get("PLACE") or "local") in ("local", "mac")' in raw("lib/remote.py")),
+    ("docs/commands.md", r"`default` takes only those \(`safari` is refused for an Ubuntu computer, `firefox` and `chrome` for a macOS one\), and `mode page`/`hybrid` only where a browser has page tools",
+     lambda m: 'mc_in_words "$2" $here || die' in fn_src("bin/metacomputer", "do_browser")
+     and '[ "$2" = human ] || [ -n "$page" ] || die' in fn_src("bin/metacomputer", "do_browser")
+     and "m.agent_defaults(sys.argv[3])" in fn_src("bin/metacomputer", "browser_guest")),
     ("SECURITY.md", r"Where `ps` can't start \(macOS's sandbox runs no setuid program, `/bin/ps` included\), the process table is read "
                     r"from the kernel instead, and a process whose name it can't give exactly as `ps` would \(another account's, or one "
                     r"beyond ASCII\) can't be told either: it counts as an agent too",

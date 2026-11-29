@@ -267,7 +267,7 @@ project; its [DESKTOP.md](skills/metacomputer/DESKTOP.md) holds the desktop rule
 metacomputer start | stop | status | reset | test [A-F] | record start|stop|moments | recordings [--sync] | view [--open|--print|--tailnet|--forget] | where
 metacomputer handoff --why captcha|login|2fa|payment|other --say "…" | handoff done|cancel|wait|status   # the user's step; Claude waits
 metacomputer --vm NAME COMMAND | vm list | vm create NAME | vm delete NAME   # more than one VM (config/vms/NAME.env)
-metacomputer list [--on PLACE] | default [NAME] | --on mac COMMAND   # where each is, the default computer (config/default-vm)
+metacomputer list [--on PLACE] [--os OS] | default [--os OS] [NAME] | --on local COMMAND | --os macos COMMAND   # what each runs and where, the defaults (config/default-vm, config/default-vm-OS)
 metacomputer inspect [windows|processes|ports|files|browser] [--json]   # read-only VM snapshot, no GUI
 metacomputer notify "TEXT" --why login --action "…" | events status|tail|sink list   # optional event stream
 metacomputer browser | web compare|responsive|a11y|open-untrusted URL | input-reset | rename P NAME

@@ -33,8 +33,35 @@ All notable changes to metacomputer are recorded here. The format follows
     from text a window or page could show. `health_report` carries the guest's note.
   - Safari is a browser package (`browsers/safari/`): human mode, human pacing, no Chrome guard, no page tools; its
     floor entry is new (lib/browserkit/floor.py).
+- **Computers know their OS** ([docs/commands.md](docs/commands.md#commands)): `list` and `vm list` have an OS column
+  ("macOS 27.2.1", "Ubuntu 24.04") and `--json` gains `os`, `os_label`, `os_version`, `os_build`, `arch` and `os_from`
+  per computer; `list --os macos|ubuntu` keeps the computers that run it and says which one `--os` acts on. The version
+  is what the guest reported when its build checked it (the build's record, `vm-build.json`, now says it; a `--from`
+  copy gets its source's), else the release it's built from: no VM is started or asked. The MCP bridge's
+  `list_computers` carries the same fields and each OS's default, `status` has a `system` row, and `health_report`
+  through the hub names the computer and what it runs on every guest (lib/guestkit/about.py).
+- **Defaults per OS, and choosing by OS:** `metacomputer default --os macos NAME` (`config/default-vm-OS`; `--clear`
+  removes it) beside the plain default, and a global `--os OS` that acts on your default computer of that OS, else
+  your default computer when it runs it, else the one computer that does. Anything else is refused, listing every
+  computer with what it runs; `--vm` and `--os` must agree. A computer `--os` picked isn't named, so the session guard
+  still keeps an agent session on its own computer. `vm delete` refuses an OS's default without `--force`. The
+  skill's "Which computer?" routes macOS, Safari, Xcode and TextEdit to the macOS default, Linux and Ubuntu to the
+  Ubuntu default, "my Mac" and "my screen" to the real computer (never a VM), and asks when it's unclear.
 
 ### Changed
+
+- **This Mac's place is `local`** (`--on local`, `list --on local`, `PLACE=local`; `list --json` says `"place":
+  "local"`): `mac`, its former name, still means it everywhere, settings files included, and `vm create` refuses both
+  as a computer's name. The words no longer collide with macOS computers.
+- **Browser defaults per computer's OS:** `browser default` takes only the browsers that computer's OS has (`safari` is
+  refused for an Ubuntu computer, `firefox` for a macOS one), `browser mode page|hybrid` only where a browser has page
+  tools, and a value its OS can't take shows as its OS's own browser; `browser --json` adds `os` and `browsers`.
+  Bounded mode's manifest lists only the browsers of the computer's OS (lib/driver_profiles.py
+  `bounded_apps(GUEST)`), with its guest's homes folder.
+- **macOS `status`:** no `resolution None`, `windows: 0` or `doctor rc=None`: a row or part the guest's status gives no
+  value for isn't shown (the macOS guest-status no longer sends placeholders: next build).
+- **The guest digest covers a guest's compiled sources** (its manifest's new `compiled` part; macOS: `mark/`), so a
+  change to mcomp-mark tells macOS VMs that a rebuild would add it.
 
 - **mcomp-vm revision 3** (`MCOMP_VM_TAG=v0.7.2-mcomp.3`): the installer builds it, and every run passes
   `--no-share-folders` too where the runner has it (a macOS VM otherwise gets Lume's live-share device).
