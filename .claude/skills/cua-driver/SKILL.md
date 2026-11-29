@@ -18,8 +18,10 @@ metadata:
 > [DESKTOP.md](../../../skills/metacomputer/DESKTOP.md); macOS, [MACOS-DESKTOP.md](../../../skills/metacomputer/MACOS-DESKTOP.md) (both in
 > `skills/metacomputer/` in the project folder). They take precedence over this pack
 > where the VMs differ: Firefox page fields need foreground keys, Ctrl+L is fine in a
-> disposable desktop, the browsers there have no typed browser route, a macOS app's
-> menus need it in front, and several app quirks.
+> disposable desktop, Firefox (a Linux computer's) and Safari (a macOS computer's) have no
+> typed browser route while Chrome on a Linux computer has page mode
+> ([BROWSER.md](../../../skills/metacomputer/BROWSER.md)), a macOS app's menus need it in front, and several app
+> quirks.
 
 Operate one exact target, observe it narrowly, act by element, and verify the user's postcondition at checkpoints.
 
@@ -78,7 +80,7 @@ Check the installed version and advertised schema before using unfamiliar parame
 | Large, truncated, or sparse tree; repeated reads          | [Bounded observation and `since` diffs](WORKFLOW.md#observe)                                                                                                        |
 | `surface_identity_unproven` or screenshot permission wait | [Wayland capture recovery](LINUX.md#capture-recovery)                                                                                                               |
 | `background_unavailable`                                  | Not a stop: that input route is closed, the task is not. Read `get_window_state` and act by element (`element_token`, `invoke_menu`); foreground only if authorized |
-| Web page in a browser | Firefox (a Linux computer's browser) and Safari (a macOS computer's) have no typed browser route: `get_browser_state` refuses `browser_route_unavailable`. Use the native tree, token clicks and foreground keys in Firefox ([lab notes](../../../skills/metacomputer/DESKTOP.md)), element tokens in Safari ([macOS notes](../../../skills/metacomputer/MACOS-DESKTOP.md)) |
+| Web page in a browser | Firefox (a Linux computer's browser) and Safari (a macOS computer's) have no typed browser route: `get_browser_state` refuses `browser_route_unavailable`. Use the native tree, token clicks and foreground keys in Firefox ([lab notes](../../../skills/metacomputer/DESKTOP.md)), element tokens in Safari ([macOS notes](../../../skills/metacomputer/MACOS-DESKTOP.md)). Chrome on a Linux computer has the typed route, page mode (`browser_prepare`, then the typed browser tools: [BROWSER.md](../../../skills/metacomputer/BROWSER.md)) |
 | LibreOffice, Thunar, GTK dialogs; macOS apps | [Lab notes](../../../skills/metacomputer/DESKTOP.md): menus by `invoke_menu`, Save As, Thunar List View; [macOS notes](../../../skills/metacomputer/MACOS-DESKTOP.md): menus with the app in front, element tokens, Cmd shortcuts |
 | Text did not visibly change                               | Reobserve before retrying; [text and value semantics](WORKFLOW.md#act-once)                                                                                         |
 | Browser setup, binding, or ref refused                    | [Browser recovery](BROWSER.md#recovery-rules)                                                                                                                       |

@@ -40,6 +40,7 @@ import safedelete  # noqa: E402  (every recursive delete: never a folder a VM us
 DROP = {"MACOS.md", "WINDOWS.md", "EMBEDDING.md"}
 NOTES = "../../../skills/metacomputer/DESKTOP.md"   # relative to DEST: the Linux computers' desktop notes
 MAC_NOTES = "../../../skills/metacomputer/MACOS-DESKTOP.md"   # ...and the macOS computers'
+BROWSER_NOTES = "../../../skills/metacomputer/BROWSER.md"     # the browsers and their modes (Chrome's page mode)
 APPROVE = "`metacomputer macos approve`"           # a macOS computer's privacy approvals: its owner's, at their terminal
 
 DESCRIPTION = (   # one YAML double-quoted string: strict YAML readers (some agents') refuse a plain one with ": " in it
@@ -62,8 +63,10 @@ LAB_NOTE = """> **metacomputer's copy of the official Cua Driver {ver} skill pac
 > [DESKTOP.md]({notes}); macOS, [MACOS-DESKTOP.md]({mac_notes}) (both in
 > `skills/metacomputer/` in the project folder). They take precedence over this pack
 > where the VMs differ: Firefox page fields need foreground keys, Ctrl+L is fine in a
-> disposable desktop, the browsers there have no typed browser route, a macOS app's
-> menus need it in front, and several app quirks.
+> disposable desktop, Firefox (a Linux computer's) and Safari (a macOS computer's) have no
+> typed browser route while Chrome on a Linux computer has page mode
+> ([BROWSER.md]({browser_notes})), a macOS app's menus need it in front, and several app
+> quirks.
 
 """
 SETUP_URL = "https://github.com/metavert-io/metacomputer#the-5-minute-install"
@@ -84,7 +87,9 @@ EDITS = [
     (r"^\| Web page in a browser +\|.*$",
      "| Web page in a browser | Firefox (a Linux computer's browser) and Safari (a macOS computer's) have no typed "
      "browser route: `get_browser_state` refuses `browser_route_unavailable`. Use the native tree, token clicks and "
-     f"foreground keys in Firefox ([lab notes]({NOTES})), element tokens in Safari ([macOS notes]({MAC_NOTES})) |"),
+     f"foreground keys in Firefox ([lab notes]({NOTES})), element tokens in Safari ([macOS notes]({MAC_NOTES})). "
+     "Chrome on a Linux computer has the typed route, page mode (`browser_prepare`, then the typed browser tools: "
+     f"[BROWSER.md]({BROWSER_NOTES})) |"),
     (r"^\| LibreOffice, Preview and other macOS editors +\|.*$",
      f"| LibreOffice, Thunar, GTK dialogs; macOS apps | [Lab notes]({NOTES}): menus by `invoke_menu`, Save As, "
      f"Thunar List View; [macOS notes]({MAC_NOTES}): menus with the app in front, element tokens, Cmd shortcuts |"),
@@ -230,7 +235,8 @@ def main(tarball):
         if pattern.startswith("^description"):
             text = rx.sub(lambda _: DESCRIPTION.format(ver=ver), text, count=1)
         elif pattern.startswith("^# cua-driver"):
-            text = rx.sub(lambda mo: mo.group(0) + LAB_NOTE.format(ver=ver, notes=NOTES, mac_notes=MAC_NOTES), text,
+            text = rx.sub(lambda mo: mo.group(0) + LAB_NOTE.format(ver=ver, notes=NOTES, mac_notes=MAC_NOTES,
+                                                                       browser_notes=BROWSER_NOTES), text,
                           count=1)
         else:
             text = rx.sub(repl, text, count=1)
