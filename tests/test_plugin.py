@@ -50,6 +50,13 @@ Mac's own Claude Code setup is never touched.
   plugin list can't be read, the install says so and fails). The plugin updated on its own over an older checkout:
   its launcher and the skill say to run `metacomputer update`.
 - The skill and the driver pack name both prefixes; bench and the skill-test analyzer count both.
+- OpenAI's package with the MCP server (scripts/build-openai-plugin.py --mcp): the skills-only package's entries plus
+  .mcp.json (one local stdio server: ./bin/metacomputer mcp-lazy, cwd ".") and bin/metacomputer (agent-plugin's
+  launcher byte for byte, 0755 whatever the checkout's modes), the manifest naming .mcp.json; built twice to the same
+  bytes; the declaration run as a host runs it (nothing set up: it says how and exits 1; set up: the checkout's
+  mcp-lazy); the skills-only ZIP byte for byte what the builder before --mcp (PLAIN_BASE) makes; --check's rules
+  refusing broken variants (the server's entry, the modes, the manifest's and the listing's fields, icons, hooks, apps,
+  the archive's paths), warnings kept apart; and --check --mcp failing on a broken source in a copy.
 - Cursor's channel (coding-agents/cursor/channel.py): .cursor-plugin/marketplace.json lists cursor-plugin/, whose
   manifest carries the listing fields, its skills and its launcher as the MCP server; a copy of cursor.directory's
   detection rules (its "submit a plugin" form) run over the tree finds the listing metacomputer, 3 skills and 1 MCP
@@ -1918,6 +1925,20 @@ def test_prefixes():
 
 
 # --- Codex's marketplace and OpenAI's plugin directory ---------------------------------------------------------------
+def openai_sources_copy(lab):
+    """A copy, at lab, of the files the OpenAI package and the plugins are made from (with the builders, their command
+    lines' rules, the agents' channel files and the registry), its links kept as links: lab."""
+    for rel in ("scripts/build-openai-plugin.py", "scripts/sync-plugin.py", "get.sh", "LICENSE",
+                "THIRD_PARTY_NOTICES.md", "gemini-extension.json", "lib/strictargs.py"):   # (their command lines' rules)
+        os.makedirs(os.path.dirname(os.path.join(lab, rel)), exist_ok=True)
+        shutil.copy2(os.path.join(LAB, rel), os.path.join(lab, rel))
+    for rel in ("plugin", "agent-plugin", ".agents", "cursor-plugin", ".cursor-plugin", "skills/metacomputer",
+                ".claude/skills/cua-driver", "coding-agents", "lib/agentkit"):   # (the agents' channel files, the registry)
+        shutil.copytree(os.path.join(LAB, rel), os.path.join(lab, rel), symlinks=True,
+                        ignore=shutil.ignore_patterns("__pycache__"))
+    return lab
+
+
 def test_codex_openai():
     """The same plugin/ folder for Codex (.agents/plugins/marketplace.json and plugin/.codex-plugin/plugin.json, which
     scripts/sync-plugin.py writes: the --check above covers them) and its package for OpenAI's plugin directory
@@ -1967,15 +1988,7 @@ def test_codex_openai():
     # in what it points to, so the package build and sync-plugin's check refuse each (in a copy of the files they read).
     t = tempfile.mkdtemp(prefix="mcomp-openai-links-")
     try:
-        lab = os.path.join(t, "lab")
-        for rel in ("scripts/build-openai-plugin.py", "scripts/sync-plugin.py", "get.sh", "LICENSE",
-                    "THIRD_PARTY_NOTICES.md", "gemini-extension.json", "lib/strictargs.py"):   # (their command lines' rules)
-            os.makedirs(os.path.dirname(os.path.join(lab, rel)), exist_ok=True)
-            shutil.copy2(os.path.join(LAB, rel), os.path.join(lab, rel))
-        for rel in ("plugin", "agent-plugin", ".agents", "cursor-plugin", ".cursor-plugin", "skills/metacomputer",
-                    ".claude/skills/cua-driver", "coding-agents", "lib/agentkit"):   # (the agents' channel files, the registry)
-            shutil.copytree(os.path.join(LAB, rel), os.path.join(lab, rel), symlinks=True,
-                            ignore=shutil.ignore_patterns("__pycache__"))
+        lab = openai_sources_copy(os.path.join(t, "lab"))
         outside = os.path.join(t, "outside")
         os.makedirs(outside)
 
@@ -2106,6 +2119,290 @@ def test_codex_openai():
               p.stdout + p.stderr)
     finally:
         shutil.rmtree(t, ignore_errors=True)
+
+
+# --- OpenAI's plugin directory: the package with the MCP server (build-openai-plugin.py --mcp) -----------------------
+# The builder whose skills-only ZIP the current one must still make, byte for byte (the --mcp variant came after it):
+# move it on only with a change meant to change that ZIP.
+PLAIN_BASE = "27ebc4ac44c7fac63f36b001f4a22df3ef96311b"
+MCP_ENTRY = {"type": "stdio", "command": "./bin/metacomputer", "args": ["mcp-lazy"], "cwd": "."}
+
+
+def zip_variant(zbytes, edit=None, drop=(), add=(), mode=None):
+    """A copy of the ZIP zbytes: entries in drop left out, edit[name](bytes) for an entry's new bytes, mode[name] its
+    new mode bits (0o100644...), and add's (name, bytes) appended as regular files (0644)."""
+    import warnings
+    buf = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(zbytes)) as src, zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as dst, \
+            warnings.catch_warnings():
+        warnings.simplefilter("ignore")                 # (a duplicate name, on purpose)
+        for i in src.infolist():
+            if i.filename in drop:
+                continue
+            data = src.read(i)
+            if edit and i.filename in edit:
+                data = edit[i.filename](data)
+            if mode and i.filename in mode:
+                i.external_attr = mode[i.filename] << 16
+            dst.writestr(i, data)
+        for name, data in add:
+            info = zipfile.ZipInfo(name, (1980, 1, 1, 0, 0, 0))
+            info.external_attr, info.create_system = 0o100644 << 16, 3
+            dst.writestr(info, data)
+    return buf.getvalue()
+
+
+def json_edit(f):
+    """An edit (for zip_variant) of a JSON entry: f changes the loaded value in place."""
+    def edit(data):
+        d = json.loads(data)
+        f(d)
+        return (json.dumps(d, indent=2) + "\n").encode()
+    return edit
+
+
+def test_openai_mcp():
+    """The MCP variant of the OpenAI package: the skills-only package's entries plus .mcp.json (one local stdio server,
+    the package's launcher running mcp-lazy in the plugin's folder) and bin/metacomputer (agent-plugin's launcher, byte
+    for byte, 0755 whatever the checkout's modes), the manifest naming .mcp.json; the skills-only ZIP unchanged, byte
+    for byte, from the builder before it; the launcher run as the host runs the declaration; and --check's rules on
+    broken variants."""
+    print("OpenAI's package with the MCP server (scripts/build-openai-plugin.py --mcp)")
+    build = os.path.join(LAB, "scripts", "build-openai-plugin.py")
+    p = subprocess.run([sys.executable, build, "--check", "--mcp"], capture_output=True, text=True, timeout=120)
+    check("build-openai-plugin.py --check --mcp: the MCP package builds and passes its checks, and says what it can't "
+          "check", p.returncode == 0 and "the OpenAI MCP package" in p.stdout and "not checked here:" in p.stdout,
+          p.stdout + p.stderr)
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("build_openai_mcp", build)
+    bo = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bo)
+    launcher_src = open(os.path.join(LAB, "agent-plugin", "bin", "metacomputer"), "rb").read()
+    t = tempfile.mkdtemp(prefix="mcomp-openai-mcp-")
+    try:
+        a, b, plain = (os.path.join(t, x) for x in ("a.zip", "b.zip", "plain.zip"))
+        for out, extra in ((a, ["--mcp"]), (b, ["--mcp"]), (plain, [])):
+            subprocess.run([sys.executable, build, *extra, "--out", out, "--version", "9.8.7"], capture_output=True,
+                           text=True, timeout=120)
+        data, pdata = open(a, "rb").read(), open(plain, "rb").read()
+        check("the same sources make the same MCP ZIP", data == open(b, "rb").read())
+        z, zp = zipfile.ZipFile(a), zipfile.ZipFile(plain)
+        names, pnames = z.namelist(), zp.namelist()
+        check("its entries: the skills-only package's, in their order, with .mcp.json after the manifest and "
+              "bin/metacomputer last, and nothing else", names == [pnames[0], "metacomputer/.mcp.json"] + pnames[1:]
+              + ["metacomputer/bin/metacomputer"], names)
+        check("...each of the skills-only package's but the manifest byte for byte the same",
+              all(z.read(n) == zp.read(n) for n in pnames[1:]))
+        info = z.getinfo("metacomputer/bin/metacomputer")
+        check("the launcher is agent-plugin's bin/metacomputer byte for byte (cursor-plugin's copy is the same), a "
+              "regular file at 0755; every other entry a regular file at 0644, from a Unix system",
+              z.read(info) == launcher_src == open(os.path.join(LAB, "cursor-plugin", "bin", "metacomputer"), "rb").read()
+              and info.external_attr >> 16 == 0o100755
+              and all(i.external_attr >> 16 == 0o100644 for i in z.infolist() if i is not info)
+              and all(i.create_system == 3 for i in z.infolist()), [(i.filename, oct(i.external_attr >> 16))
+                                                                     for i in z.infolist()][-3:])
+        m = json.loads(z.read("metacomputer/.codex-plugin/plugin.json"))
+        mp = json.loads(zp.read("metacomputer/.codex-plugin/plugin.json"))
+        rest = json.loads(json.dumps(m))
+        rest.pop("mcpServers", None)
+        rest["interface"]["longDescription"] = mp["interface"]["longDescription"]
+        check("its manifest: the skills-only one with \"mcpServers\": \"./.mcp.json\" right after skills, and the "
+              "version given, requires_local_executor true (Desktop only)", m.get("mcpServers") == "./.mcp.json"
+              and list(m).index("mcpServers") == list(m).index("skills") + 1 and rest == mp and list(rest) == list(mp)
+              and m["version"] == "9.8.7" and m["requires_local_executor"] is True, list(m))
+        long = m["interface"]["longDescription"]
+        check("...and a long description that says it connects metacomputer's MCP tools (the skills-only one says "
+              "\"These skills\")", "connects your agent to metacomputer's MCP tools" in long and "These skills" not in long
+              and "These skills" in mp["interface"]["longDescription"] and len(long) <= 4000, long[-300:])
+        cfg = json.loads(z.read("metacomputer/.mcp.json"))
+        check("the server declaration (.mcp.json): one server, metacomputer, a local stdio entry: the package's "
+              "./bin/metacomputer with mcp-lazy, in the plugin's folder (cwd \".\")",
+              cfg == {"mcpServers": {"metacomputer": MCP_ENTRY}}, cfg)
+        # The declaration run as a host runs it: the package unpacked where Codex installs a plugin, the command
+        # started in its cwd (the plugin's folder) with its arguments
+        root = os.path.join(t, "home", ".codex", "plugins", "cache", "openai", "metacomputer", "9.8.7")
+        for i in z.infolist():
+            dest = os.path.join(root, i.filename.split("/", 1)[1])
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            with open(dest, "wb") as f:
+                f.write(z.read(i))
+            os.chmod(dest, (i.external_attr >> 16) & 0o777)
+        entry = cfg["mcpServers"]["metacomputer"]
+        argv = [os.path.normpath(os.path.join(root, entry["cwd"], entry["command"]))] + entry["args"]
+        home = os.path.join(t, "home")
+        p = subprocess.run(argv, cwd=os.path.join(root, entry["cwd"]), env=base_env(home), capture_output=True,
+                           text=True, timeout=30)
+        check("...run as declared with nothing set up on the Mac: it says how to set metacomputer up and exits 1, "
+              "running nothing", p.returncode == 1 and "isn't set up on this Mac" in p.stderr and "get.sh" in p.stderr
+              and not p.stdout, (p.returncode, p.stdout, p.stderr))
+        co = os.path.join(t, "checkout")
+        write(os.path.join(co, "install.sh"), "")
+        write(os.path.join(co, "bin", "metacomputer"), '#!/bin/bash\necho "CHECKOUT $* in $PWD"\n', 0o755)
+        os.makedirs(os.path.join(home, ".local", "bin"))
+        os.symlink(os.path.join(co, "bin", "metacomputer"), os.path.join(home, ".local", "bin", "metacomputer"))
+        p = subprocess.run(argv, cwd=os.path.join(root, entry["cwd"]), env=base_env(home), capture_output=True,
+                           text=True, timeout=30)
+        check("...and with metacomputer installed (~/.local/bin/metacomputer, a checkout's): it runs that one's "
+              "mcp-lazy", p.returncode == 0 and p.stdout.startswith("CHECKOUT mcp-lazy in "), (p.returncode, p.stdout,
+                                                                                                 p.stderr))
+        # The skills-only ZIP: what the builder before the MCP variant made, byte for byte, from the same sources
+        src = subprocess.run(["git", "-C", LAB, "show", f"{PLAIN_BASE}:scripts/build-openai-plugin.py"],
+                             capture_output=True, text=True)
+        if src.returncode != 0:
+            print(f"SKIP the skills-only ZIP against the builder at {PLAIN_BASE[:8]} (not in this clone's history)")
+        else:
+            import types
+            base = types.ModuleType("build_openai_base")
+            base.__file__ = build                       # (it finds the checkout from its own path)
+            exec(compile(src.stdout, build, "exec"), base.__dict__)
+            check(f"the skills-only ZIP is unchanged: byte for byte what the builder at {PLAIN_BASE[:8]} (before --mcp) "
+                  "makes from the same sources", base.build("9.8.7") == pdata == bo.build("9.8.7")
+                  and bo.build("9.8.7", mcp=False) == pdata)
+        # --check's rules, on broken variants of the MCP ZIP
+        check("(its checks find nothing in the MCP ZIP, as it's built)", bo.problems(data, mcp=True) == [],
+              bo.problems(data, mcp=True))
+        man, mcpj, sk = "metacomputer/.codex-plugin/plugin.json", "metacomputer/.mcp.json", "metacomputer/skills/learn/SKILL.md"
+        server = lambda f: {mcpj: json_edit(lambda d: f(d["mcpServers"]["metacomputer"]))}    # noqa: E731
+        listing = lambda f: {man: json_edit(lambda d: f(d["interface"]))}                     # noqa: E731
+        png = z.read("metacomputer/assets/icon.png")
+        cases = [
+            ("no .mcp.json", dict(drop={mcpj}), "no .mcp.json"),
+            ("a manifest that doesn't name it", dict(edit={man: json_edit(lambda d: d.pop("mcpServers"))}),
+             "mcpServers isn't ./.mcp.json"),
+            ("a second server", dict(edit={mcpj: json_edit(lambda d: d["mcpServers"].update(other=dict(MCP_ENTRY)))}),
+             "declares 2 servers"),
+            ("a remote server's URL", dict(edit=server(lambda e: e.update(url="https://example.com/mcp"))), "has url"),
+            ("headers", dict(edit=server(lambda e: e.update(headers={"Authorization": "Bearer x"}))), "has headers"),
+            ("an environment", dict(edit=server(lambda e: e.update(env={"K": "v"}))), "has env"),
+            ("a type other than stdio", dict(edit=server(lambda e: e.update(type="streamable-http"))),
+             "isn't a stdio server"),
+            ("a command outside the package", dict(edit=server(lambda e: e.update(command="../bin/metacomputer"))),
+             "isn't a ./ path inside the package"),
+            ("an absolute command", dict(edit=server(lambda e: e.update(command="/bin/sh"))),
+             "isn't a ./ path inside the package"),
+            ("a command that isn't in the package", dict(edit=server(lambda e: e.update(command="./bin/nothing"))),
+             "isn't a file in the package"),
+            ("a ${PLUGIN_ROOT} placeholder (not expanded in .mcp.json)",
+             dict(edit=server(lambda e: e.update(cwd="${PLUGIN_ROOT}"))), "placeholder"),
+            ("another cwd", dict(edit=server(lambda e: e.update(cwd="./skills"))), "cwd isn't"),
+            ("args that aren't strings", dict(edit=server(lambda e: e.update(args=[1]))), "args isn't a list of strings"),
+            ("a client secret", dict(edit=server(lambda e: e.update(clientSecret="s"))), "holds mcpServers.metacomputer"
+                                                                                        ".clientSecret"),
+            ("a launcher that isn't executable", dict(mode={"metacomputer/bin/metacomputer": 0o100644}),
+             "bin/metacomputer: its mode is 644, not 755"),
+            ("an executable skill file", dict(mode={sk: 0o100755}), "skills/learn/SKILL.md: its mode is 755, not 644"),
+            ("a launcher that isn't a script", dict(edit={"metacomputer/bin/metacomputer": lambda d: b"echo hi\n"}),
+             "isn't a script"),
+            ("hooks", dict(add=[("metacomputer/hooks/hooks.json", b"{}")]), "a hooks/ folder"),
+            ("an .app.json", dict(add=[("metacomputer/.app.json", b"{}")]), "an .app.json"),
+            ("apps in the manifest", dict(edit={man: json_edit(lambda d: d.update(apps="./.app.json"))}), "declares apps"),
+            ("a second manifest", dict(add=[("metacomputer/plugin.json", b"{}")]), "a second manifest, plugin.json"),
+            ("a portable mcp.json beside it", dict(add=[("metacomputer/mcp.json", b"{}")]), "a root mcp.json"),
+            ("no requires_local_executor", dict(edit={man: json_edit(lambda d: d.pop("requires_local_executor"))}),
+             "requires_local_executor isn't true"),
+            ("a listing URL missing", dict(edit=listing(lambda i: i.pop("supportURL"))), "supportURL is missing"),
+            ("an http listing URL", dict(edit=listing(lambda i: i.update(websiteURL="http://example.com"))),
+             "websiteURL isn't an https URL"),
+            ("a URL with credentials", dict(edit=listing(lambda i: i.update(supportURL="https://u:p@example.com/"))),
+             "supportURL has credentials"),
+            ("a display name over 30 characters", dict(edit=listing(lambda i: i.update(displayName="m" * 31))),
+             "displayName is longer than 30"),
+            ("a short description on two lines", dict(edit=listing(lambda i: i.update(shortDescription="a\nb"))),
+             "shortDescription isn't one line"),
+            ("an unknown category", dict(edit=listing(lambda i: i.update(category="Tools"))), "category isn't one of"),
+            ("too many capabilities", dict(edit=listing(lambda i: i.update(capabilities=["x"] * 21))),
+             "capabilities isn't a list of at most 20"),
+            ("a starter prompt with an @mention", dict(edit=listing(lambda i: i.update(defaultPrompt=["Ask @metacomputer"]))),
+             "@mention"),
+            ("a brand color without contrast", dict(edit=listing(lambda i: i.update(brandColor="#FFFFFE"))),
+             "brandColor has less than 2:1 contrast"),
+            ("an icon that isn't square", dict(edit={"metacomputer/assets/icon.png": lambda d: d[:16] + struct_pack_wh(d, 1)}),
+             "interface.logo isn't square"),
+            ("an icon path outside", dict(edit=listing(lambda i: i.update(logo="../icon.png"))), "logo doesn't start with ./"),
+            ("an icon of another format than its name", dict(edit={"metacomputer/assets/icon.png": lambda d: b"GIF89a" + d}),
+             "isn't the format its extension names"),
+            ("an uppercase plugin name", dict(edit={man: json_edit(lambda d: d.update(name="Metacomputer"))}),
+             "isn't lowercase letters"),
+            ("a version that isn't semantic", dict(edit={man: json_edit(lambda d: d.update(version="1.0"))}),
+             "no semantic version"),
+            ("a description over 1,024 characters", dict(edit={man: json_edit(lambda d: d.update(description="x" * 1025))}),
+             "the plugin's description is longer than 1,024"),
+            ("over 25 keywords", dict(edit={man: json_edit(lambda d: d.update(keywords=["k"] * 26))}),
+             "keywords isn't a list of at most 25"),
+            ("reviewer credentials in the manifest",
+             dict(edit={man: json_edit(lambda d: d.update(extensions={"com.openai": {"review": {"test_credentials": "x"}}}))}),
+             "holds extensions.com.openai.review.test_credentials"),
+            ("a review case without its prompt",
+             dict(edit={man: json_edit(lambda d: d.update(extensions={"com.openai": {"review": {"test_cases": {
+                 "negative": [{"description": "x"}]}}}}))}), "review test case negative[0] lacks"),
+            ("an onboarding skill that isn't in the package",
+             dict(edit={man: json_edit(lambda d: d.update(extensions={"com.openai": {
+                 "onboardingSkill": "./skills/setup/SKILL.md"}}))}), "onboardingSkill isn't"),
+            ("a country code that isn't one",
+             dict(edit={man: json_edit(lambda d: d.update(extensions={"com.openai": {"publication": {"countries": ["us"]}}}))}),
+             "publication.countries isn't"),
+            ("a translated subtitle over 30 characters",
+             dict(edit={man: json_edit(lambda d: d.update(extensions={"com.openai": {"publication": {"translations": {
+                 "fr-FR": {"subtitle": "x" * 31}}}}}))}), "publication.translations.fr-FR"),
+            ("two entries that fold to one", dict(add=[("metacomputer/skills/learn/skill.md", b"x")]),
+             "one after case and Unicode folding"),
+            ("an entry twice", dict(add=[("metacomputer/LICENSE", b"x")]), "an entry twice"),
+            ("an empty path segment", dict(add=[("metacomputer/skills//x.md", b"x")]), "malformed"),
+            ("a file that is also a folder", dict(add=[("metacomputer/LICENSE/x", b"x")]), "a file and a folder"),
+            ("a skill nested in another", dict(add=[("metacomputer/skills/learn/sub/SKILL.md", b"---\nname: sub\n---\nx")]),
+             "a skill nested below another"),
+            ("a skill named as another", dict(edit={sk: lambda d: d.replace(b"name: learn", b"name: metacomputer")}),
+             "named 'metacomputer', not its folder's name"),
+        ]
+        for what, how, want in cases:
+            got = bo.problems(zip_variant(data, **how), mcp=True)
+            check(f"--check --mcp's rules refuse {what}", any(want in x for x in got), (want, got))
+        got = bo.problems(data)
+        check("...the skills-only rules refuse the MCP ZIP (mcpServers, .mcp.json, an executable entry), and the MCP "
+              "rules the skills-only ZIP (no .mcp.json)", any("declares mcpServers" in x for x in got)
+              and any("an .mcp.json in a skills-only package" in x for x in got) and any("its mode is 755" in x for x in got)
+              and any("no .mcp.json" in x for x in bo.problems(pdata, mcp=True)), got)
+        warned = bo.findings(zip_variant(data, add=[("metacomputer/skills/stray.md", b"x")]), mcp=True)[1]
+        check("...and what the portal only ignores or adjusts is a warning, not a problem (a file directly under "
+              "skills/; the driver pack's metadata)", any("directly under skills/" in w for w in warned)
+              and any("metadata" in w for w in warned)
+              and bo.problems(zip_variant(data, add=[("metacomputer/skills/stray.md", b"x")]), mcp=True) == [], warned)
+        # --check itself on a broken source: a launcher without its #! line (in a copy of the sources) fails the MCP
+        # package's check and not the skills-only one's, which doesn't carry it; and the modes in the ZIP are the
+        # builder's, whatever the checkout's
+        lab = openai_sources_copy(os.path.join(t, "lab"))
+        lb = os.path.join(lab, "scripts", "build-openai-plugin.py")
+
+        def run_lab(*args):
+            return subprocess.run([sys.executable, lb, *args], capture_output=True, text=True, timeout=120)
+        for d, _, fs in os.walk(lab):
+            for f in fs:
+                os.chmod(os.path.join(d, f), 0o755)
+        r = run_lab("--mcp", "--version", "9.8.7", "--out", os.path.join(t, "all755.zip"))
+        same755 = r.returncode == 0 and open(os.path.join(t, "all755.zip"), "rb").read() == data
+        for d, _, fs in os.walk(lab):
+            for f in fs:
+                os.chmod(os.path.join(d, f), 0o644)
+        r = run_lab("--mcp", "--version", "9.8.7", "--out", os.path.join(t, "all644.zip"))
+        check("the ZIP's modes are fixed: a copy of the sources with every file 0755, or every file 0644 (the launcher "
+              "too), builds the same MCP ZIP", same755 and r.returncode == 0
+              and open(os.path.join(t, "all644.zip"), "rb").read() == data, r.stdout + r.stderr)
+        for rel in ("agent-plugin/bin/metacomputer", "cursor-plugin/bin/metacomputer"):
+            with open(os.path.join(lab, rel), "wb") as f:
+                f.write(launcher_src.split(b"\n", 1)[1])
+        bad, ok = run_lab("--check", "--mcp"), run_lab("--check")
+        check("--check --mcp on a broken source (the launcher without its #! line, in a copy) fails and says why; the "
+              "skills-only --check still passes", bad.returncode == 1 and "isn't a script" in bad.stderr
+              and ok.returncode == 0, (bad.returncode, bad.stderr[-300:], ok.returncode, ok.stderr[-300:]))
+    finally:
+        shutil.rmtree(t, ignore_errors=True)
+
+
+def struct_pack_wh(png, dw):
+    """A PNG's IHDR width and height (bytes 16-24) with dw added to the width: the rest of a non-square icon."""
+    import struct
+    w, h = struct.unpack(">II", png[16:24])
+    return struct.pack(">II", w + dw, h) + png[24:]
 
 
 # --- Cursor's channel: cursor-plugin/ and the repository's Cursor marketplace ---------------------------------------
@@ -2258,6 +2555,7 @@ def test_cursor_channel():
 test_layout()
 test_cursor_channel()
 test_codex_openai()
+test_openai_mcp()
 test_validate()
 test_handoff()
 test_setup()

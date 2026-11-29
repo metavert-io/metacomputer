@@ -3162,8 +3162,12 @@ CLAIMS = [
      and 'json.load(open(os.path.join(LAB, release_file()), encoding="utf-8"))["version"]' in raw("scripts/build-openai-plugin.py")
      and "return manifests.release_file()" in function_src("scripts/build-openai-plugin.py", "release_file")
      and '"release_file": "gemini-extension.json"' in raw("coding-agents/gemini/manifest.json")
-     and not re.search(r"bin/metacomputer|get\.sh", raw("coding-agents/codex/channel.py").split("OPENAI = ", 1)[1])
-     and 'for k in ("mcpServers", "apps", "hooks", "commands"):' in function_src("scripts/build-openai-plugin.py", "problems")),
+     and not re.search(r"bin/metacomputer|get\.sh", raw("coding-agents/codex/channel.py").split("OPENAI = ", 1)[1]
+                       .split('"mcp":', 1)[0])
+     and 'for k in ("mcpServers", "apps", "hooks", "commands"):\n        if k in m and not (mcp and k == "mcpServers"):'
+     in function_src("scripts/build-openai-plugin.py", "findings")
+     and "    if mcp:\n        d[\"mcpServers\"]" in function_src("scripts/build-openai-plugin.py", "manifest")
+     and "    if mcp:\n        src_rel, dst_rel = MCP[\"launcher\"]" in function_src("scripts/build-openai-plugin.py", "contents")),
     ("docs/codex.md", r"Its sources are regular\s+files only: a skill folder, the icon, the license or the notices that is a link, or sits "
                       r"in a linked folder, stops the\s+build.*?`scripts/sync-plugin.py --check` refuses any link in `plugin/`,\s+"
                       r"`agent-plugin/` or `.agents/`",

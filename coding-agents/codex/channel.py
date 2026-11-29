@@ -2,7 +2,8 @@
 marketplace (`codex plugin marketplace add metavert-io/metacomputer`): .agents/plugins/marketplace.json and
 plugin/.codex-plugin/plugin.json are written here (scripts/sync-plugin.py, called with S) from the plugin's listing
 fields (Codex reads its own manifest first; a declared skills list replaces its default skills/ folder, so both skill
-folders are named). scripts/build-openai-plugin.py packages the same files for OpenAI's plugin directory (OPENAI)."""
+folders are named). scripts/build-openai-plugin.py packages the same files for OpenAI's plugin directory (OPENAI): skills
+only, or with --mcp metacomputer's MCP server too, as a local stdio server (OPENAI's "mcp")."""
 import json
 
 COPIES = []
@@ -15,14 +16,22 @@ NEUTRAL_DESCRIPTION = ("Gives your agent a disposable computer of its own: an is
                        "use it. Needs macOS on Apple silicon and metacomputer installed (its install script builds the VM "
                        "and adds the MCP tools to your agent).")
 SHORT_DESCRIPTION = "Your agent's own computer"
-LONG_DESCRIPTION = (
+LONG_INTRO = (
     "metacomputer gives your coding agent a computer of its own: a disposable Ubuntu 24.04 desktop in a virtual machine "
     "on your Mac, with Firefox, Chrome, LibreOffice and other apps. The agent reads the screen through the accessibility "
     "tree, clicks and types like a person, and works in a real browser, without touching your own screen, apps or "
     "accounts. Sign-ins come from your own vault without the agent seeing the values; at a CAPTCHA, a sign-in or a "
-    "payment the agent hands the step to you. These skills tell the agent when and how to use it; metacomputer itself "
+    "payment the agent hands the step to you. ")
+LONG_DESCRIPTION = LONG_INTRO + (
+    "These skills tell the agent when and how to use it; metacomputer itself "
     "(the VM, its MCP tools and the command) is installed on your Mac by its install script "
     "(https://github.com/metavert-io/metacomputer), which runs locally and sends nothing to Metavert.")
+# The OpenAI package with the MCP server (build-openai-plugin.py --mcp): the same words, ending with what it brings
+MCP_LONG_DESCRIPTION = LONG_INTRO + (
+    "This plugin connects your agent to metacomputer's MCP tools and brings the skills that tell it when and how to use "
+    "them. The tools' server is metacomputer itself, installed on your Mac by its install script "
+    "(https://github.com/metavert-io/metacomputer), which builds the VM, runs locally and sends nothing to Metavert; "
+    "until it's installed, the plugin starts no tools and its skills say how to install it.")
 
 
 TERMS_URL = "https://www.metavert.io/terms-of-service"
@@ -68,4 +77,14 @@ OPENAI = {"manifest": ".codex-plugin/plugin.json", "from": "plugin/.codex-plugin
           "skills": [("plugin/skills/metacomputer", "skills/metacomputer"), ("plugin/skills/learn", "skills/learn"),
                      ("plugin/.claude/skills/cua-driver", "skills/cua-driver")],
           "files": [("plugin/icon.png", "assets/icon.png"), ("plugin/LICENSE", "LICENSE"),
-                    ("plugin/THIRD_PARTY_NOTICES.md", "THIRD_PARTY_NOTICES.md")]}
+                    ("plugin/THIRD_PARTY_NOTICES.md", "THIRD_PARTY_NOTICES.md")],
+          # Its MCP variant (--mcp; local MCP servers are for partners OpenAI has approved): the same, plus metacomputer's
+          # MCP server as a local stdio server in .mcp.json, which the manifest names ("mcpServers": "./.mcp.json", the
+          # Codex format's). Its command is the package's own launcher, agent-plugin's, copied in byte for byte (as
+          # sync-plugin copies it to cursor-plugin/), which runs the metacomputer installed on this Mac or says how to
+          # set it up. Codex starts it in the plugin's folder: cwd "." (Codex CLI 0.167.0 leaves a ${PLUGIN_ROOT} in
+          # this file's cwd as it is, and sets no PLUGIN_ROOT for the server: checked 2026-11-29). The listing's long
+          # description says what it brings.
+          "mcp": {"config": ".mcp.json", "server": "metacomputer", "args": ["mcp-lazy"],
+                  "launcher": ("agent-plugin/bin/metacomputer", "bin/metacomputer"),
+                  "longDescription": MCP_LONG_DESCRIPTION}}
