@@ -12,7 +12,7 @@ up, how to use it, what's left to you); every agent is listed in [docs/agents.md
 | `setup.sh` | what install.sh's uninstall reads without Python: its configuration files (`ag_gemini_config_files`) |
 | `sessions.py` | learn's reader of its session files (`~/.gemini/tmp/<project>/chats/`), as a format lib/transcripts.py tries |
 | `bench.py` | its bench launcher: a throwaway HOME with a policy that allows metacomputer's tools and command, `gemini -p ... -o stream-json` |
-| `channel.py` | its distribution files: gemini-extension.json, kept by hand at the repository's root |
+| `channel.py` | its distribution files: gemini-extension.json at the repository's root, which it writes (through scripts/sync-plugin.py) from the listing's words, coding-agents/listing.json, keeping the version scripts/release.sh sets; its context file agent-plugin/GEMINI.md, a hand-written listing text the check reads (KEPT_TEXTS); its steps after a release's tag (RELEASE) |
 | `tests/recognition_cases.json` | its recognition cases, which lib/owners.py and the vault are both checked against |
 | `claims.tsv` | its doc-claims rows (tests/test_doc_claims.py reads every agent's) |
 
