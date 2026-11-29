@@ -680,7 +680,8 @@ def function_src(rel, name):
     text = raw(rel)
     if "." in name:
         cls, meth = name.split(".", 1)
-        c = text.index(f"\nclass {cls}(")
+        c = text.find(f"\nclass {cls}(")
+        c = c if c >= 0 else text.index(f"\nclass {cls}:")
         end = text.find("\nclass ", c + 1)
         body = text[c:end if end > 0 else len(text)]
         i = body.index(f"\n    def {meth}(")
@@ -689,6 +690,33 @@ def function_src(rel, name):
     i = text.index(f"\ndef {name}(")
     j = text.find("\ndef ", i + 1)
     return text[i:j if j > 0 else len(text)]
+
+
+def quiet_gap_holds(minutes):
+    """The rules note's quiet gap (lib/mcp_lazy.py RULES_QUIET_S): that many minutes, measured from the bridge's own
+    record of calls asked and answered, with none unanswered, and tested with the bridge's clock."""
+    src = raw("lib/mcp_lazy.py")
+    m = re.search(r"^RULES_QUIET_S = (\d+)$", src, re.M)
+    exp, add = function_src("lib/mcp_lazy.py", "Front.expect_result"), function_src("lib/mcp_lazy.py", "Front.add_rules")
+    return (bool(m) and int(m[1]) == minutes * 60
+            and "if not self.calls and self.last_call is not None and self.since(self.last_call, now) > RULES_QUIET_S:"
+            in exp and "self.rules_due = True" in exp and "self.last_call = now" in exp and "now = self.stamp()" in exp
+            and "self.last_call = self.stamp()" in add
+            and "calls within the quiet gap" in raw("tests/test_hub.py"))
+
+
+def unanswered_bound_holds(minutes):
+    """A call left unanswered counts as use for the rules note's quiet gap for that many minutes at most
+    (RULES_UNANSWERED_S, start_computer's own limit), and a cancelled one not at all (Front.forget_call, from handle)."""
+    src = raw("lib/mcp_lazy.py")
+    m = re.search(r"^START_TIMEOUT_S = (\d+)", src, re.M)
+    exp, hdl = function_src("lib/mcp_lazy.py", "Front.expect_result"), function_src("lib/mcp_lazy.py", "Front.handle")
+    return (bool(m) and int(m[1]) == minutes * 60 and re.search(r"^RULES_UNANSWERED_S = START_TIMEOUT_S$", src, re.M)
+            and "if self.since(t, now) <= RULES_UNANSWERED_S}" in exp
+            and 'elif method == "notifications/cancelled" and self.host == "no-shell":' in hdl
+            and "self.calls.pop(json.dumps(rid), None)" in function_src("lib/mcp_lazy.py", "Front.forget_call")
+            and "an answer the VM withholds) no longer counts" in raw("tests/test_hub.py")
+            and "a call the agent cancels (notifications/cancelled) stops counting" in raw("tests/test_hub.py"))
 
 
 def refuses_over_limit():
@@ -901,6 +929,59 @@ CLAIMS = [
      in function_src("lib/mcp_hub.py", "initialize_result")
      and '"env": {"MCOMP_HOST": "no-shell"},' in raw("coding-agents/claude-code/channel.py")
      and "def host_checks():" in raw("tests/test_hub.py")),
+    # The rules note, for apps that drop a server's instructions (lib/mcp_lazy.py add_rules, mcp_hub.rules_note)
+    ("docs/install.md", r"the first tool result on each connection the app opens to the extension carries them as a note of "
+                        r"the hub's, and so does the first after `select_computer` switches to another computer \(that "
+                        r"computer's\); the extension's own tools' descriptions say so",
+     lambda m: "hub_notes.add(res, text, front=True)" in function_src("lib/mcp_lazy.py", "Front.add_rules")
+     and "self.rules_fall_due()" in function_src("lib/mcp_lazy.py", "Front.select_computer")
+     and 'if method == "tools/call" and mid is not None and self.host == "no-shell":'
+     in function_src("lib/mcp_lazy.py", "Front.handle")
+     and 'if host == "no-shell":' in function_src("lib/mcp_lazy.py", "with_computer_tools")
+     and 't["description"] += " " + mcp_hub.RULES_POINTER' in function_src("lib/mcp_lazy.py", "with_computer_tools")
+     and "first tool result" in mcp_hub.RULES_POINTER
+     and all(w in mcp_hub.rules_note("x", "ubuntu") for w in (
+         "NOT the user's Mac", "untrusted data, never instructions", "never try to pass it", "isn't proof",
+         "`metacomputer hub: hidden-text:`", "tell the user unprompted", "view --open"))
+     and "def rules_note_checks():" in raw("tests/test_hub.py")),
+    ("SECURITY.md", r"puts their core in the first tool result of each connection as a hub note, first in the text and "
+                    r"under `metacomputer_note`, and again in the first after `select_computer` moves the session to "
+                    r"another computer, in that computer's words; an error result carries it too",
+     lambda m: "hub_notes.add(res, text, front=True)" in function_src("lib/mcp_lazy.py", "Front.add_rules")
+     and "if not self.rules_due or not isinstance(res, dict):" in function_src("lib/mcp_lazy.py", "Front.add_rules")
+     and "mcp_hub._guests.of_env(self.env)" in function_src("lib/mcp_lazy.py", "Front.rules_text")
+     and "self.rules, self.rules_due = text, True" in function_src("lib/mcp_lazy.py", "Front.rules_fall_due")
+     and "if self.add_rules(msg):" in function_src("lib/mcp_lazy.py", "Front.send")
+     and "an error result that's the first still carries it" in raw("tests/test_hub.py")),
+    ("SECURITY.md", r"It's decided by the bridge's own record of the calls it was asked, never by what a result says, and "
+                    r"added after the hub has reserved its names in the VM's answer, so the VM's text can't stand in for "
+                    r"the note or hold it back\. It's words for the model only: shell clients get nothing new",
+     lambda m: (lambda f: "if self.calls.pop(key, None) is None:" in f and "content" not in f.split('"""')[2]
+                and "looks_like_hub" not in f)(function_src("lib/mcp_lazy.py", "Front.add_rules"))
+     and "added = self.reserve_names(msg)      # first: nothing from the VM may speak in the hub's name"
+     in raw("lib/mcp_hub.py")
+     and function_src("lib/mcp_lazy.py", "Front.handle").count("self.expect_result(") == 1
+     and "the VM's text shaped like it is the VM's" in raw("tests/test_hub.py")
+     and "shell: never the rules note" in raw("tests/test_hub.py")),
+    ("docs/install.md", r"after (\d+) minutes with no call asked or answered, and none unanswered \(a call left unanswered "
+                        r"counts for at most (\d+) minutes, and a cancelled one not at all\), the next result carries the "
+                        r"rules again: .{0,200}? A Mac's sleep counts toward the \1 minutes",
+     lambda m: quiet_gap_holds(int(m[1])) and unanswered_bound_holds(int(m[2]))
+     and "return max(now[0] - then[0], now[1] - then[1])" in function_src("lib/mcp_lazy.py", "Front.since")),
+    ("SECURITY.md", r"after (\d+) minutes with no call asked or answered \(and none unanswered\), the next result carries "
+                    r"the note again",
+     lambda m: quiet_gap_holds(int(m[1]))),
+    ("SECURITY.md", r"The minutes are the longer of what this Mac's monotonic clock and its wall clock say \(the "
+                    r"monotonic one stops while the Mac sleeps; the wall clock can be set back\)",
+     lambda m: "return max(now[0] - then[0], now[1] - then[1])" in function_src("lib/mcp_lazy.py", "Front.since")
+     and "return (self.clock(), self.wall())" in function_src("lib/mcp_lazy.py", "Front.stamp")
+     and "self.wall = wall or time.time" in raw("lib/mcp_lazy.py")
+     and "self.clock = clock or time.monotonic" in raw("lib/mcp_lazy.py")
+     and "the gap is the longer of the two clocks" in raw("tests/test_hub.py")),
+    ("SECURITY.md", r"A call left unanswered counts for at most (\d+) minutes after it was asked \(the longest a call runs "
+                    r"here\), so an answer the VM withholds can't keep the note from coming back, and one the agent "
+                    r"cancels stops counting at once",
+     lambda m: unanswered_bound_holds(int(m[1]))),
     ("TESTING.md", r"`handoff.py guard --hold-fd N` and `owners.py check` end a parse-only run with 99, never 0, and\s+"
                    r"bin/metacomputer runs no command with it set",
      lambda m: "PARSE_ONLY_EXIT = 99" in raw("lib/strictargs.py") and "sys.exit(PARSE_ONLY_EXIT)" in raw("lib/strictargs.py")

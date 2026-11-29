@@ -1335,6 +1335,13 @@ def start_computer_checks(td):
                   "nothing but a lookup is called", res.get("isError") is True and WAITS in text
                   and (res.get("structuredContent") or {}).get("exit") == 4 and not acting_calls(called),
                   (text[:400], acting_calls(called)[:3]))
+            first = ((res.get("content") or [{}])[0].get("text") or "")
+            check(f"{host}: the session's first tool result " + ("has no rules note" if host == "shell" else
+                  "carries metacomputer's rules note, first in its text and under metacomputer_note") +
+                  " (lib/mcp_lazy.py add_rules)", (first.startswith("metacomputer hub: this computer's rules")
+                                                    == (host != "shell"))
+                  and (((res.get("structuredContent") or {}).get("metacomputer_note") == first) == (host != "shell")),
+                  first[:160])
         os.remove(os.path.join(run_dir, "owners", "handoff.state"))
         got, called = bridge([lab.box.mc, "mcp-lazy"], "no-shell")           # helpvm running (the copy's runner)
         res = (got.get(3) or {}).get("result") or {}

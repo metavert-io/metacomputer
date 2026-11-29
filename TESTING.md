@@ -730,7 +730,8 @@ environment doesn't skip its handoff check. And mcp-lazy's `start_computer`, wit
 doesn't, and through the MCP Bundle's own Node entry (`MCOMP_HOME` the copy; with no node, left out and said): it's the
 bridge's own tool beside `list_computers` and `select_computer`, the instructions are the host's (a no-shell host's offer
 `start_computer`), and with the computer stopped and its handoff open it refuses (exit 4, saying so) with nothing but a
-lookup called. A running computer is said and left as it is (the runner gets lookups only), and the main VM with no
+lookup called; that refusal, the session's first tool result, carries metacomputer's rules note for a no-shell host
+(through the Node entry too) and none for a shell one. A running computer is said and left as it is (the runner gets lookups only), and the main VM with no
 config/local.env and other VMs beside it is started by its name (the command takes it: no "say which VM").
 
 ## The Claude Code plugin: `tests/test_plugin.py`
@@ -2114,6 +2115,27 @@ insides can be checked) or as their own process, in a temporary RUN_DIR. It chec
   SIGKILL (a start that ignores SIGTERM is gone). A bot check, for each host: the read's note points a shell client to a
   handoff and a no-shell one to the live view, and the acting call is refused alike (code `bot_check`, nothing sent, the
   same fields; only the words differ);
+- the rules note, for apps that drop a server's instructions (`mcp_hub.rules_note`, mcp-lazy's `add_rules`): its words
+  are the core of IDENTITY_NO_SHELL and HABITS_NO_SHELL (each rule's phrase there too), about 1,500 characters, a hub
+  note's opening, no host or agent named, still a VM's words for a guest it doesn't know. A no-shell mcp-lazy's first
+  tool result carries it exactly once (the first block of its text, first under `metacomputer_note`), through the hub
+  (the stand-in driver's text shaped like the note, in its text, a value and the hub's own key: marked and moved as
+  the VM's, the rest of the result what a shell client gets) and from the bridge's own tools (`list_computers`; an
+  error result for a hub it can't reach); a driver's error result carries it too, and a JSON-RPC error, which has no
+  result, leaves it to the next result; the second and third results don't. `select_computer` to another computer
+  (a stand-in for the command) carries that computer's rules (its name, its macOS words, its `--vm` command), a select
+  of the same computer doesn't, and switching back brings the first computer's again; a `select_computer` that
+  arrives while the hub's answer is on its way to the agent (held right before it's written) is refused as a call
+  that hasn't answered, so the old computer's answer never carries the new computer's rules, and the select after it
+  carries them. With the bridge's clock
+  injected (no sleeps): calls within the quiet gap (`RULES_QUIET_S`, 10 minutes from the last call asked or answered)
+  don't bring it again and the first after it does, once; a call still unanswered keeps the connection in use for up
+  to `RULES_UNANSWERED_S` (15 minutes), and its answer counts as use; one unanswered for longer (an answer the VM
+  withholds) no longer counts, and one the agent cancels (`notifications/cancelled`) stops counting at once; the gap
+  is the longer of the two clocks (a Mac asleep: the monotonic clock 1 s on, the wall clock past the gap; a wall clock
+  set back while the monotonic one passes it), and within it on both, none. A shell mcp-lazy never gets it,
+  and its results are the hub's answer as they were. The bridge's own three tools' descriptions end with the pointer
+  for no-shell only, from the cache and through the hub; the driver's tools are as they came;
 - the socket is 0600 in a 0700 folder; the peer's uid and pid come from the
   kernel; a peer with another uid is refused before anything is read; a second
   hub for the same VM exits 3; a RUN_DIR too long for a socket gets a short

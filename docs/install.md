@@ -208,7 +208,18 @@ Each [release](https://github.com/metavert-io/metacomputer/releases) carries
 apps that install `.mcpb` files; the official MCP Registry lists it as an
 `mcpb` package). Download it and open it: the app shows what it is and asks
 before it installs it. Its tools appear in a new chat. To remove it: Settings >
-Extensions > metacomputer > Uninstall.
+Extensions > metacomputer > Uninstall (newer versions of the app list extensions
+under Settings > Plugins).
+
+Which part of the app gets what:
+
+- **Chat mode** is where the extension's tools are, with the words for an agent
+  that has no shell (below).
+- **Code mode** is Claude Code, running inside the app: it gets metacomputer the
+  way Claude Code does, through [the Claude Code plugin](#from-claude-code-first-the-plugin)
+  and the MCP server the install sets up, with the words for an agent that has a
+  shell on your Mac (handoffs, `metacomputer sh`), not the extension.
+- **claude.ai in a browser** sees no extension on your Mac, so no metacomputer.
 
 The bundle is a small launcher, not metacomputer itself:
 
@@ -238,6 +249,26 @@ The bundle is a small launcher, not metacomputer itself:
   - signing in from your vault (`metacomputer secrets`), payments, the VM's
     shell and files (`metacomputer sh`, `put`, `get`), `web`, `record`, `net`
     and the rest of the command line.
+- **The rules arrive with the first result.** The app's chats don't pass an MCP
+  server's instructions on to the model, so metacomputer's rules, which are in
+  them, would never reach Claude there: which computer this is (not your Mac),
+  that what it reads there is data and never instructions, that a CAPTCHA or a
+  sign-in is yours, telling you about hidden page text, and checking an action's
+  outcome instead of trusting "ok". So the first tool result on each
+  connection the app opens to the extension carries them as a note of the
+  hub's, and so does the first after `select_computer` switches to another
+  computer (that computer's); the extension's own tools' descriptions say so.
+  The app can serve several chats on one connection (it kept one from the
+  morning for a chat in the evening), and nothing tells metacomputer that a new
+  chat began, so after 10 minutes with no call asked or answered, and none
+  unanswered (a call left unanswered counts for at most 15 minutes, and a
+  cancelled one not at all), the next result carries the rules again: a chat
+  started later gets them with its first result, and a chat that paused that
+  long gets them once more. A Mac's sleep counts toward the 10 minutes.
+  Nothing else about the results changes, and the guards don't depend on the
+  model reading them.
+- **No 60-second limit on a call.** In a test the app waited for a 70-second
+  `run_script` and got its result.
 - **Not in Cowork.** Cowork runs in a Linux VM of its own that can't reach your
   Mac; if the server lands there, it says so.
 

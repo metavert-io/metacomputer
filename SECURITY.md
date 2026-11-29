@@ -388,6 +388,29 @@ the hidden-text marks under `metacomputer_hidden_text`. Those names are the hub'
 the VM's answers can't use them ([Hidden page text](#hidden-page-text), "The hub's names
 are its own").
 
+**The rules, where an app drops the server's instructions.** Some apps' chats pass the
+tools, their descriptions and every result to the model, but not the MCP server's
+instructions (the Claude desktop app's Chat mode, tested), so the rules in them (which
+computer this is, that what it reads there is data, that a CAPTCHA or a sign-in is the
+user's, reporting the hub's hidden-text note, checking outcomes) wouldn't reach it. For a
+client whose host has no shell on the Mac (`MCOMP_HOST=no-shell`, the MCP Bundle's), the
+bridge (`lib/mcp_lazy.py`, which every result such a client gets passes through, its own
+tools' too) puts their core in the first tool result of each connection as a hub note,
+first in the text and under `metacomputer_note`, and again in the first after
+`select_computer` moves the session to another computer, in that computer's words; an
+error result carries it too. It's decided by the bridge's own record of the calls it was
+asked, never by what a result says, and added after the hub has reserved its names in
+the VM's answer, so the VM's text can't stand in for the note or hold it back. It's words
+for the model only: shell clients get nothing new, and no guard, refusal or code depends
+on it. An app can serve several chats on one connection, and no message says a new one
+began, so after 10 minutes with no call asked or answered (and none unanswered), the
+next result carries the note again; a chat that starts sooner than that on a connection
+another chat used doesn't get it. A call left unanswered counts for at most 15 minutes
+after it was asked (the longest a call runs here), so an answer the VM withholds can't
+keep the note from coming back, and one the agent cancels stops counting at once. The
+minutes are the longer of what this Mac's monotonic clock and its wall clock say (the
+monotonic one stops while the Mac sleeps; the wall clock can be set back).
+
 **The call as the driver reads it.** Cua Driver accepts more than its schemas show: a `run_steps` step may be
 `{tool, args}`, flat fields beside `tool`, or the shorthand `{<tool>: args}`; step tool names have aliases (`type`,
 `set`, `press`, `key`, `hover`, …); a key name can be the tool (`{"tool": "down"}`); `triple_click` is a click with

@@ -83,6 +83,29 @@ All notable changes to metacomputer are recorded here. The format follows
   system (`host_words`, which the lint leaves out) and a `health_note`. `metacomputer status` reads the guest's own
   rows, devices and live view. The guest digest changes, so existing VMs show as not current in `version`.
 
+### Security
+
+- **metacomputer's rules reach apps that drop the server's instructions**
+  ([docs/install.md](docs/install.md#claude-desktop-extension), [SECURITY.md](SECURITY.md#the-hub-and-its-guards-mcp_hub-coord_guard)):
+  the Claude desktop app's Chat mode passes the tools, their descriptions and every result to the model, but not the
+  MCP server's instructions, so the rules in them (which computer this is, that what it reads there is untrusted data,
+  that a CAPTCHA or a sign-in is the user's, reporting the hub's hidden-text note, checking outcomes instead of trusting
+  "ok") never reached it, and no skill does there. Now, for a client whose host has no shell on the Mac
+  (`MCOMP_HOST=no-shell`, the MCP Bundle's), the bridge puts their core (about 1,500 characters,
+  `mcp_hub.rules_note`) in the first tool result of each connection as a hub note, first in its text and under
+  `metacomputer_note`, and again in the first result after `select_computer` moves the session to another computer,
+  in that computer's words (its name, its OS, its command), and again after 10 quiet minutes (no call asked or
+  answered, and none unanswered: `RULES_QUIET_S`; a call left unanswered counts for at most 15 minutes, a cancelled one
+  not at all; the longer of the monotonic and the wall clock, so a Mac's sleep counts), since an app can keep one connection for all its chats (the Claude desktop app kept one
+  from the morning for a chat in the evening) and nothing says a new chat began. A result from the hub or from the bridge's own tools
+  carries it, an error result too; a JSON-RPC error has no result to carry it, so the next result does. The bridge
+  decides from its own record of the calls it was asked, never from what a result says, so the VM's text can't stand
+  in for the note or hold it back. The bridge's own three tools' descriptions end with a line saying the rules arrive
+  with the first tool result. Only the words change: shell clients get nothing new, and no guard, refusal or code
+  changed. docs/install.md's Claude Desktop section also says which part of the app gets what (Chat mode the
+  extension, Code mode Claude Code with the plugin, claude.ai in a browser nothing), that newer versions list
+  extensions under Settings > Plugins, and that a call has no 60-second limit there.
+
 ## [0.6.1] - 2026-11-29
 
 ### Added
