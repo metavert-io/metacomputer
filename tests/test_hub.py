@@ -1967,6 +1967,42 @@ def rules_note_checks():
             check("...and switching back to the first computer brings its rules again, once",
                   once(seq[5], at_first) and none_(seq[6]), json.dumps(seq[5])[:300])
             close(f)
+        # A select_computer that arrives while an answer from the hub is on its way to the agent (its id taken out of
+        # the record, its result not yet written): it's refused as a call that hasn't answered, so the old computer's
+        # result can't carry the new computer's rules, nor the select's own answer go without them
+        out = io.StringIO()
+        f = mcp_lazy.Front(env=dict(env(), MCOMP_VM_NAME="hubtest", MCOMP_SSH_PORT=str(SSH_PORT),
+                                    MCOMP_HOST="no-shell"), out=out)
+        start_rules = f.rules
+        first = ask(f, out, 100, "list_computers")       # (the rules, delivered)
+        send, entered, release = f.send, threading.Event(), threading.Event()
+
+        def paused_send(msg):                            # the hub's answer to call 101 waits right before it's written
+            if msg.get("id") == 101:
+                entered.set()
+                release.wait(20)
+            send(msg)
+        f.send = paused_send
+        f.outstanding.add(json.dumps(101))               # (call 101 forwarded to the hub, as forward records it)
+        f.expect_result(101)
+        t = threading.Thread(target=f.from_hub, args=({"jsonrpc": "2.0", "id": 101, "result": {
+            "content": [{"type": "text", "text": "the old computer's answer"}]}},), daemon=True)
+        t.start()
+        entered.wait(20)
+        sel = ask(f, out, 102, "select_computer", {"name": "othervm"})
+        release.set()
+        t.join(20)
+        old = [m for m in answers(out) if m.get("id") == 101]
+        sel2 = ask(f, out, 103, "select_computer", {"name": "othervm"})
+        check("a select_computer while the hub's answer is on its way to the agent: refused as a call that hasn't "
+              "answered (nothing switched), the old computer's answer goes without another computer's rules, and the "
+              "select once it's written switches and carries the new computer's rules, once",
+              once(first, start_rules) and "`hubtest`" in start_rules
+              and (sel.get("result") or {}).get("isError") and "haven't answered" in json.dumps(sel)
+              and old and none_(old[0]) and "`othervm`" not in json.dumps(old[0])
+              and once(sel2, f.rules) and "`othervm`" in f.rules and f.computer()["vm"] == "othervm",
+              (json.dumps(sel)[:200], json.dumps(old)[:200], json.dumps(sel2)[:200]))
+        close(f)
         # A quiet connection: an app can serve a chat that starts later on the same connection, so after
         # RULES_QUIET_S with no call asked or answered the next result carries the rules again (the bridge's own clock,
         # injected here: no sleeps)

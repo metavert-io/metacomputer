@@ -297,15 +297,24 @@ class Front:
             return None
 
     def from_hub(self, msg):
+        """A message from the hub, to the agent. An answer's call counts as outstanding until the answer is written: so
+        select_computer, which refuses while calls are outstanding, can't switch computers (and make the next result
+        carry the other computer's rules, add_rules) between the two. This runs on the connection's reader thread, as
+        hub_closed does, so hub_closed never fails a call whose answer this wrote."""
+        rid = None
         if "method" not in msg:
             rid = json.dumps(msg.get("id"))
             with self.olock:
-                self.outstanding.discard(rid)
                 listing = rid in self.list_ids
                 self.list_ids.discard(rid)
             if listing and isinstance(msg.get("result"), dict) and isinstance(msg["result"].get("tools"), list):
                 msg = {**msg, "result": {**msg["result"], "tools": with_computer_tools(msg["result"]["tools"], self.host)}}
-        self.send(msg)
+        try:
+            self.send(msg)
+        finally:
+            if rid is not None:
+                with self.olock:
+                    self.outstanding.discard(rid)
 
     def hub_closed(self, conn):
         if getattr(conn, "retired", False):
