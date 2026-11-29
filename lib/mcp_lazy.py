@@ -24,7 +24,9 @@ computer started only when nobody can be using it: stopped, as its `status --jso
 and no handoff, as lib/owners.py check says; then metacomputer's own `start` runs as a command, its gates too, tracked,
 so it counts as an unanswered call for select_computer and never outlives the bridge). MCOMP_HOST=no-shell (an app whose agent
 has no shell on the Mac) changes only the words: what needs a command asks the user to run it in Terminal
-(mcp_hub.words_for). The computer they act on, from
+(mcp_hub.words_for), and since such apps may drop the server's instructions, the first tool result of the connection,
+and the first after select_computer moved it to another computer, carries their core as a hub note
+(mcp_hub.rules_note; Front.add_rules), which the bridge's own tools' descriptions point to. The computer they act on, from
 the start and after a selection, is recorded for the agent session above (lib/sessionvm.py), so the session's commands
 that name no computer stay on it (bin/metacomputer's session guard).
 
@@ -43,6 +45,7 @@ import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import hub_notes  # noqa: E402
 import mcp_hub  # noqa: E402
 import mcomp_sdk  # noqa: E402
 import owners  # noqa: E402
@@ -102,9 +105,15 @@ def same_computer(a, b):
     return all(a.get(k) == b.get(k) for k in ("vm", "ssh_port", "run_dir"))
 
 
-def with_computer_tools(tools):
-    """The driver's tools and the bridge's own two (a driver tool of the same name is left out)."""
-    return [t for t in tools or [] if t.get("name") not in COMPUTER_TOOL_NAMES] + json.loads(json.dumps(COMPUTER_TOOLS))
+def with_computer_tools(tools, host="shell"):
+    """The driver's tools and the bridge's own three (a driver tool of the same name is left out). For a no-shell host,
+    each of the bridge's own says where metacomputer's rules arrive (mcp_hub.RULES_POINTER, after its description):
+    only the words; a shell host's are as they are."""
+    own = json.loads(json.dumps(COMPUTER_TOOLS))
+    if host == "no-shell":
+        for t in own:
+            t["description"] += " " + mcp_hub.RULES_POINTER
+    return [t for t in tools or [] if t.get("name") not in COMPUTER_TOOL_NAMES] + own
 
 
 class Front:
@@ -136,16 +145,83 @@ class Front:
         # (hub pid, its start time). Switching away from that computer is refused while that same hub runs.
         self.legacy_hubs = {}
         self.host = mcp_hub.host_of(self.env)     # this session's host (only the words differ: mcp_hub.words_for)
+        # The rules note (no-shell only; add_rules): the tools/call requests asked and not answered yet (their ids), and
+        # whether the next tool result carries the rules of the computer the tools act on. Under rules_lock, which is
+        # taken alone or inside out_lock, never around another lock.
+        self.rules_lock = threading.Lock()
+        self.calls = set()
+        self.rules_due = True
+        self.rules = self.rules_text()
 
     # --- output ------------------------------------------------------------------------
     def send(self, msg):
+        """One message to the agent. The result that gets the rules note (add_rules) is given it and written in one
+        step under out_lock, so no other result goes out before it."""
+        with self.out_lock:
+            if self.add_rules(msg):
+                self.write(json.dumps(msg, separators=(",", ":")) + "\n")
+                return
         data = json.dumps(msg, separators=(",", ":")) + "\n"
         with self.out_lock:
+            self.write(data)
+
+    def write(self, data):
+        """(under out_lock)"""
+        try:
+            self.out.write(data)
+            self.out.flush()
+        except (BrokenPipeError, OSError, ValueError):
+            pass
+
+    # --- the rules note: for a no-shell client, whose app may not pass the server's instructions on ------------------
+    def rules_text(self):
+        """The rules note for the computer this session's tools act on: its name, its guest (its settings' MCOMP_GUEST,
+        which select_computer's `hub env --json` brings) and how the user's commands name it. Never fails: what can't be
+        told is left out of the words."""
+        try:
+            comp = self.computer()
             try:
-                self.out.write(data)
-                self.out.flush()
-            except (BrokenPipeError, OSError, ValueError):
-                pass
+                guest = mcp_hub._guests.of_env(self.env)
+            except ValueError:
+                guest = None
+            return mcp_hub.rules_note(comp["vm"] if comp else None, guest, sessionvm.naming(comp) if comp else CLI)
+        except Exception:
+            return mcp_hub.rules_note()
+
+    def expect_result(self, mid):
+        """A tools/call request of a no-shell client: its answer may be the result that carries the rules note."""
+        with self.rules_lock:
+            self.calls.add(json.dumps(mid))
+
+    def rules_fall_due(self):
+        """select_computer moved this session's tools to another computer: its rules go with the next tool result."""
+        text = self.rules_text()
+        with self.rules_lock:
+            self.rules, self.rules_due = text, True
+
+    def add_rules(self, msg):
+        """The rules note (mcp_hub.rules_note) in the first tool result of a no-shell client's connection, and in its
+        first after select_computer moved it to another computer, as a hub note: first in the text, and under
+        metacomputer_note in the structured part when there is one (lib/hub_notes.py add). What's decided is this
+        bridge's own record, the tools/call requests it was asked (expect_result, no-shell only) and rules_due, never
+        what an answer says, so text from the VM can neither stand in for the note nor hold it back; and the hub has
+        already reserved its names in every answer from the VM (its metacomputer_* keys moved, openings marked), so
+        nothing else can be under that key. A JSON-RPC error has no result to carry it: the next result does. Under
+        out_lock; True when it was added to msg."""
+        if "method" in msg or not self.calls:
+            return False
+        key = json.dumps(msg.get("id"))
+        with self.rules_lock:
+            if key not in self.calls:
+                return False
+            self.calls.discard(key)
+            res = msg.get("result")
+            if not self.rules_due or not isinstance(res, dict):
+                return False
+            self.rules_due = False
+            text = self.rules
+        hub_notes.add(res, text, front=True)
+        return True
 
     def reply(self, msg, result):
         self.send({"jsonrpc": "2.0", "id": msg["id"], "result": result})
@@ -184,7 +260,7 @@ class Front:
                 listing = rid in self.list_ids
                 self.list_ids.discard(rid)
             if listing and isinstance(msg.get("result"), dict) and isinstance(msg["result"].get("tools"), list):
-                msg = {**msg, "result": {**msg["result"], "tools": with_computer_tools(msg["result"]["tools"])}}
+                msg = {**msg, "result": {**msg["result"], "tools": with_computer_tools(msg["result"]["tools"], self.host)}}
         self.send(msg)
 
     def hub_closed(self, conn):
@@ -220,6 +296,8 @@ class Front:
         method, mid = msg.get("method"), msg.get("id")
         if method is None:                       # an answer to a server request: the hub never sends those
             return
+        if method == "tools/call" and mid is not None and self.host == "no-shell":
+            self.expect_result(mid)              # (the rules note: add_rules)
         if method == "initialize":
             want = (msg.get("params") or {}).get("protocolVersion")
             if not self.cache.get("initialize") and self.connect() is None:
@@ -233,7 +311,7 @@ class Front:
         elif method == "tools/list" and not self.connected():
             tools = (self.cache.get("tools") or {}).get("tools") or []
             self.served = mcp_hub.tool_names_hash(tools)       # the driver's tools: what the hub compares
-            self.reply(msg, {"tools": with_computer_tools(tools)})
+            self.reply(msg, {"tools": with_computer_tools(tools, self.host)})
         elif method == "tools/list" and mid is not None:
             with self.olock:
                 self.list_ids.add(json.dumps(mid))
@@ -418,6 +496,7 @@ class Front:
             if refused is not None:
                 self.tool_error(msg, refused)
                 return
+            self.rules_fall_due()                # another computer: its rules go with this answer (add_rules)
         self.selected = True
         self.note_computer()
         new = self.computer() or {"vm": name}

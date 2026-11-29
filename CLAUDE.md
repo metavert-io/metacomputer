@@ -362,8 +362,10 @@ metacomputer learn report | review | approve ID | list   # lessons from your own
   itself), so its gates apply too; the start is tracked (an unanswered call for select_computer; ended at the
   shutdown, bounded). A client's host (`MCOMP_HOST=no-shell`, its hello's `host`: an app whose agent has
   no shell on the Mac, the MCP Bundle's) changes only the words it gets (`mcp_hub.words_for`, IDENTITY_NO_SHELL,
-  HABITS_NO_SHELL; mcp_lazy's NO_HUB_NO_SHELL): never a guard, a refusal's code, a tool or a setting, and no host or
-  app is named in them (test_hub `host_checks`). A hub's claims carry
+  HABITS_NO_SHELL; mcp_lazy's NO_HUB_NO_SHELL; the rules note `mcp_hub.rules_note` that mcp_lazy's `add_rules` puts in
+  a connection's first tool result, for apps that drop server instructions, and the bridge tools' RULES_POINTER):
+  never a guard, a refusal's code, a tool or a setting, and no host or app is named in them (test_hub `host_checks`,
+  `rules_note_checks`). A hub's claims carry
   the client connection that wrote them, and a connection that goes drops only its own (`owners.drop_claim(pid, conn)`).
   A computer elsewhere (docs/remote.md: `PLACE=server|<provider>` in a `config/vms/` file only; `lib/cloud/ubuntu_vm.py`,
   `providers/<name>/`, `lib/remote.py`, `scripts/remote-build.sh`, `guests/ubuntu/remote/`) is reached only through
