@@ -429,7 +429,7 @@ def misc_checks():
               "mac1 view --open in Terminal on the Mac's screen" in r.stderr and not b.acted(), r.stderr[-300:])
         if ARM:
             for args, words in (
-                    (["--on", "hetzner"], "macOS computers are on this Mac for now"),
+                    (["--on", "hetzner"], "macOS computers are on this Mac for now (--on local)"),
                     (["--setup-help", "typo"], "--setup-help: type,paste (the default), type, paste or none"),
                     (["--after-setup", "always"], "--after-setup: off (the default) or keep"),
                     (["--approve", "maybe"], "--approve: now (the default: at your terminal right after the build) or later"),
@@ -438,6 +438,8 @@ def misc_checks():
                 check(f"vm create --os macos {' '.join(args)}: refused, nothing written", r.returncode == 1
                       and words in r.stderr and not os.path.exists(os.path.join(b.co, "config", "vms", "macx.env")),
                       r.stderr[-300:])
+            check("...and no macOS words still say the place this Mac had before it was `local` (--on mac)",
+                  "(--on mac)" not in open(os.path.join(LAB, "guests", "macos", "cli.sh")).read())
             r = b.run("vm", "create", "macx", "--os", "macos", "--no-build", "--yes")
             check("vm create --os macos says the 2-running limit up front (and the download, and the owner's step)",
                   r.returncode == 0 and "macOS allows at most 2 macOS VMs running on a Mac at once" in r.stderr

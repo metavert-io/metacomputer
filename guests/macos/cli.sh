@@ -464,7 +464,7 @@ gs_macos_cli_view() {
 gs_macos_cli_create_check() { # uses name, opt_setup_help, opt_after_setup, opt_approve, opt_from, on, ASSUME_YES
   local a
   [ "$(uname -m)" = arm64 ] || die "macOS computers need an Apple-silicon Mac"
-  case "${on:-mac}" in mac|local) ;; *) die "macOS computers are on this Mac for now (--on mac): Mac hosts and clouds come later" ;; esac
+  case "${on:-local}" in local|mac) ;; *) die "macOS computers are on this Mac for now (--on local): Mac hosts and clouds come later" ;; esac
   # (a copy, --from, has no setup of its own: nothing to ask)
   if [ -z "${opt_from:-}" ] && [ -z "$opt_setup_help" ] && [ "${ASSUME_YES:-0}" != 1 ] && [ -t 0 ] && user_tty; then
     printf '%s\n' "Setup help for its three approvals (you click them once, in the VM's window):" \
