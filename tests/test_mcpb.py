@@ -255,6 +255,10 @@ for line in sys.stdin:
              "serverInfo": {"name": "stub", "version": "0"}}
     elif m["method"] == "big":
         r = {"text": "y" * 3000000, "echo": m["params"]["x"]}
+        if m["params"].get("then") == "exit":           # answers, and is gone before its answer has been read
+            sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": r}) + "\n")
+            sys.stdout.flush()
+            os._exit(5)
     else:
         r = {"tools": [{"name": "stub_echo", "inputSchema": {"type": "object"}}]}
     sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": r}) + "\n")
@@ -349,6 +353,11 @@ def test_entry(td):
           and out[1]["result"]["echo"] == "z" * 2000000 and len(out[1]["result"]["text"]) == 3000000, (rc, len(out)))
     rc, out, err = h.run(lines(INIT), STUB_EXIT="3")
     check("...its exit status is the command's", rc == 3, (rc, err[-200:]))
+    big_exit = {"jsonrpc": "2.0", "id": 10, "method": "big", "params": {"x": "e", "then": "exit"}}
+    rc, out, err = h.run(lines(INIT, big_exit, LIST))
+    check("...and a command that answers and ends at once has its whole answer passed on before the exit",
+          rc == 5 and len(out) == 2 and isinstance(out[1], dict) and len(out[1]["result"]["text"]) == 3000000,
+          (rc, len(out), err[-200:]))
     other = Home(td, "other")
     rc, out, err = h.run(lines(INIT), MCOMP_HOME=other.co)
     check("$MCOMP_HOME's checkout comes first", rc == 0 and [r["who"] for r in h.runs()[-1:]] == ["other"], h.runs()[-1:])

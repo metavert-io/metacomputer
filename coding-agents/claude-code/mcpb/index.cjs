@@ -145,11 +145,16 @@ function serve(text) {
   };
 }
 
+// Exit with status once everything written to stdout has gone (an exit right away can cut a pipe's pending writes).
+function exitAfterOutput(status) {
+  process.stdout.write("", () => process.exit(status));
+}
+
 function serveOnly(text) {
   const feed = serve(text);
   process.stdin.setEncoding("utf8");
   process.stdin.on("data", feed);
-  process.stdin.on("end", () => process.exit(0));
+  process.stdin.on("end", () => exitAfterOutput(0));
 }
 
 // --- the installed metacomputer, on this process's own stdin and stdout ------------------------------------------
@@ -171,7 +176,7 @@ function relay(cmd) {
     fallback = (d) => words(dec.write(d));
     for (const c of pending) fallback(c);
     pending = null;
-    if (ended) process.exit(0);
+    if (ended) exitAfterOutput(0);
   });
   child.stdin.on("error", () => { /* it went: its exit ends this process */ });
   process.stdin.on("data", (d) => {
@@ -185,7 +190,7 @@ function relay(cmd) {
   });
   process.stdin.on("end", () => {
     ended = true;
-    if (fallback) process.exit(0);
+    if (fallback) exitAfterOutput(0);
     else if (!pending) child.stdin.end();
   });
   child.stdout.on("data", (d) => {
@@ -195,7 +200,7 @@ function relay(cmd) {
     }
   });
   child.on("close", (code, sig) => {
-    if (!fallback) process.exit(code === null ? (sig ? 1 : 0) : code);
+    if (!fallback) exitAfterOutput(code === null ? (sig ? 1 : 0) : code);
   });
   for (const s of ["SIGTERM", "SIGINT", "SIGHUP"]) {
     process.on(s, () => {
