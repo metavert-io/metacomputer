@@ -556,8 +556,11 @@ def _agent_requests(h):
         p = subprocess.Popen(h.argv("ctrla1"), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                              env=env)
         banner = p.stdout.read(len(b"SSH-2.0-gateway-stand-in\r\n"))
-        p.stdin.write(b"ping")
-        p.stdin.flush()
+        try:
+            p.stdin.write(b"ping")
+            p.stdin.flush()
+        except BrokenPipeError:
+            pass
         got = p.stdout.read(4)
         write(path, text)
         t0 = time.time()
@@ -567,7 +570,10 @@ def _agent_requests(h):
             p.kill()
             p.wait()
         took, err = time.time() - t0, p.stderr.read()
-        p.stdin.close()
+        try:
+            p.stdin.close()
+        except BrokenPipeError:
+            pass
         check(f"a relay that runs when the host's owner takes its VM ({kind}): closed within seconds (exit 1), "
               "saying why", banner.startswith(b"SSH-2.0-") and got == b"PING" and p.returncode == 1 and took < 8
               and b"the relay was closed" in err, (p.returncode, round(took, 1), err))

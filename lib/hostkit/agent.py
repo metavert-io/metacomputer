@@ -899,10 +899,11 @@ def gateway_port(hname, key):
     return int(port), pid
 
 
-def accepted_by(pid, port, local_port, wait=3.0):
+def accepted_by(pid, port, local_port, wait=10.0):
     """True when process PID holds the other end of this process's connection 127.0.0.1:LOCAL_PORT -> 127.0.0.1:PORT
     (lsof: its established socket 127.0.0.1:PORT->127.0.0.1:LOCAL_PORT): the gateway checked a moment ago accepted it
-    itself, not a program that took its port since. Looked at for up to WAIT seconds (until it has accepted)."""
+    itself, not a program that took its port since. Looked at for up to WAIT seconds (until it has accepted; lsof can
+    be slow on a busy Mac)."""
     want = f"n127.0.0.1:{port}->127.0.0.1:{local_port}"
     deadline = time.time() + wait
     while True:
