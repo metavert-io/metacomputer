@@ -292,6 +292,7 @@ if mc_canon MCOMP_VMS_APP_DIR "$MC_VMS_APP_DIR"; then MC_VMS_APP_DIR="$MC_CANON"
 mc_load_settings() {
   local name="$1" cfg="$2" file="" kind="" main_vm="" x_vault=0 x_spool=0 k v
   MC_REFUSAL=""; MC_IMPLICIT=0; MC_MISSING_CONFIG=""
+  unset GUEST     # a computer's guest comes from its own settings file only, never from the environment
   # shellcheck source=../config/defaults.env
   . "$LAB_ROOT/config/defaults.env"
   MC_DEFAULT_VM="$VM_NAME"
