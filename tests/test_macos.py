@@ -1,0 +1,486 @@
+#!/usr/bin/env python3
+"""macOS computers without a VM (docs/macos.md): what tests/test_macos_vm.py can't reach or shouldn't need to.
+
+- The 2-running-macOS-VM limit (scripts/lib.sh vm_running_limit_ok), counted from a stand-in runner's list that holds
+  VMs this checkout has no settings for: every running VM of that system counts, whoever's; a start that would be the
+  third is refused before anything runs; a list that can't be had or read refuses; the default guest has no limit.
+- `macos approve`: from an agent it opens a handoff that says what the owner runs and changes nothing (no sitting, no
+  start, stop or baseline, no approved mark), and it ends as the handoff and Cua Driver's own check say; on an Ubuntu
+  computer, with no VM, or with the VM off it's refused. `macos consents` reads the driver's check as it says it.
+- `vm create --os macos --from`: an unapproved source, one whose baseline runs or is missing, and a non-macOS source
+  are refused before anything is copied; a running source is not (its baseline is what's copied).
+- What else a macOS computer refuses or says without a VM: `view --open` from an agent, `vm create --os macos`'s options
+  and places, `vm delete` keeping the setup admin's Keychain item.
+
+A copy of the checkout with its own HOME and tests/test_multi_vm.py's fake runner (with `set`, and a list it can be
+told to garble), a stand-in `ssh` first on PATH that answers as a macOS guest would (Cua Driver's permissions check
+from a file the test writes; no input-reset program), and a small program named `codex` (tests/userterm.py) standing
+in for an agent session. Nothing of this Mac's VMs, settings, keys or Keychain is read or touched.
+
+    python3 tests/test_macos.py
+"""
+import json
+import os
+import pty
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(LAB, "lib"))
+import runports  # noqa: E402
+import userterm  # noqa: E402
+import test_multi_vm as tmv  # noqa: E402
+from test_multi_vm import Box, PY, vm, write  # noqa: E402
+
+FAILS, PASSES = [], [0]
+TD = tempfile.mkdtemp(prefix="mcmac-", dir="/tmp")       # short: the copies' sockets live under it
+ARM = os.uname().machine == "arm64"
+
+# The fake runner, plus `set NAME --network MODE` (what a copy stores) and a list it can be told to garble.
+_END = "else:\n    sys.exit(1)\n"
+_LS = 'if os.environ.get("FAKE_LS_FAIL") and a[:1] == ["ls"]:\n    sys.exit(1)\n'
+RUNNER = (tmv.FAKE_RUNNER
+          .replace(_LS, _LS + 'if os.environ.get("FAKE_LS_TEXT") is not None and a[:1] == ["ls"]:\n'
+                              '    print(os.environ["FAKE_LS_TEXT"])\n    sys.exit(0)\n', 1)
+          .replace(_END, 'elif a[:1] == ["set"] and "--network" in a:\n    d = load()\n    for v in d:\n'
+                         '        if v["name"] == a[1]:\n            v["networkMode"] = a[a.index("--network") + 1]\n'
+                         '    save(d)\n' + _END, 1))
+
+# A stand-in for ssh, first on PATH: it logs each call (the account and the remote command) and answers as a macOS
+# guest would. Cua Driver's permissions check prints FAKE_CONSENTS's file; there is no input-reset program.
+FAKE_SSH = r'''#!/usr/bin/env python3
+import json, os, sys
+a = sys.argv[1:]
+i = next((k for k, w in enumerate(a) if w.endswith("@127.0.0.1")), None)
+user, cmd = (a[i].split("@")[0], " ".join(a[i + 1:])) if i is not None else ("", "")
+port = a[a.index("-p") + 1] if "-p" in a else ""
+with open(os.environ["FAKE_SSH_LOG"], "a") as f:
+    f.write(json.dumps({"user": user, "port": port, "cmd": cmd}) + "\n")
+if "cua-driver permissions status --json" in cmd:
+    p = os.environ.get("FAKE_CONSENTS", "")
+    sys.stdout.write(open(p).read() if p and os.path.exists(p) else "")
+    sys.exit(0)
+if "/opt/metacomputer/bin/input-reset" in cmd:
+    sys.stderr.write("zsh:1: no such file or directory: /opt/metacomputer/bin/input-reset\n")
+    sys.exit(127)
+sys.exit(0)
+'''
+ALL_ON = {"accessibility": {"granted": True}, "screen_recording": {"granted": True},
+          "direct_capture_verification": {"verified_at": "2026-11-29T08:50:03Z"}}
+NONE_ON = {"accessibility": {"granted": False}, "screen_recording": {"granted": False},
+           "direct_capture_status": "not_verified"}
+# Words of the default guest's live view (Screen Sharing and its password, the SSH tunnel) and of an input reset:
+# none of them fits a macOS computer, whose live view is its own window and whose input leaves nothing to remove.
+NOT_MACOS = ("Screen Sharing", "live-view password", "view --tailnet", "SSH tunnel", "leftover virtual input devices",
+             "input-reset")
+
+
+def check(name, cond, detail=""):
+    if cond:
+        PASSES[0] += 1
+    else:
+        FAILS.append(name)
+    print(("PASS " if cond else "FAIL ") + name + (f"  ({str(detail)[-700:]})" if detail and not cond else ""), flush=True)
+
+
+class MacBox(Box):
+    """A Box whose runner takes `set` and whose ssh is the stand-in above."""
+
+    def __init__(self, td, tag):
+        super().__init__(td, tag)
+        check(f"({tag}: the fake runner took this suite's additions)", RUNNER.count("FAKE_LS_TEXT") == 2
+              and '["set"]' in RUNNER)
+        write(os.path.join(self.home, ".local", "bin", "mcomp-vm"), RUNNER.replace("/usr/bin/env python3", PY), 0o755)
+        self.fakebin = os.path.join(self.root, "fakebin")
+        write(os.path.join(self.fakebin, "ssh"), FAKE_SSH.replace("/usr/bin/env python3", PY), 0o755)
+        self.ssh_log = os.path.join(self.root, "ssh.log")
+        self.consents = os.path.join(self.root, "consents.json")
+        open(self.ssh_log, "w").close()
+
+    def env(self, **extra):
+        e = super().env(**extra)
+        if "PATH" not in extra:
+            e["PATH"] = self.fakebin + ":" + e["PATH"]
+        e.setdefault("FAKE_SSH_LOG", self.ssh_log)
+        e.setdefault("FAKE_CONSENTS", self.consents)
+        e.setdefault("MCOMP_HANDBACK_PANEL", "off")          # never a panel on this Mac's screen
+        return e
+
+    def set_consents(self, d):
+        write(self.consents, json.dumps(d) if isinstance(d, dict) else d)
+
+    def ssh_calls(self):
+        return [json.loads(ln) for ln in open(self.ssh_log).read().splitlines() if ln.strip()]
+
+    def runner_calls(self):
+        return [ln.split() for ln in open(self.log).read().splitlines() if ln.strip()]
+
+    def acted(self):
+        """The runner calls that change something (anything but reading its list, a VM, its settings)."""
+        return [c for c in self.runner_calls() if c[:1] not in (["ls"], ["get"], ["config"])]
+
+    def fn(self, vm_arg, body, **env):
+        """scripts/lib.sh loaded as `--vm vm_arg` loads it, then BODY: (rc, stdout, stderr)."""
+        script = 'MCOMP_VM_ARG="$1"; . "$2/scripts/lib.sh"; ' + body
+        r = subprocess.run(["/bin/bash", "-c", script, "_", vm_arg, self.co], env=self.env(**env), capture_output=True,
+                           text=True, timeout=60, stdin=subprocess.DEVNULL)
+        return r.returncode, r.stdout, r.stderr
+
+
+def as_agent(b, *args, env=None):
+    """A command with a stand-in agent session (`codex`) above it, started in the background."""
+    return subprocess.Popen([FAKE, b.mc, *args], env=env or b.env(), stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+
+def as_user(b, *args, env=None, timeout=60):
+    """A command at the user's own terminal (a pseudo-terminal, no agent session above it): (rc, out, err)."""
+    m, s = pty.openpty()
+    p = userterm.spawn([b.mc, *args], env=env or b.env(), stdin=s, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    os.close(s)
+    try:
+        o, e = p.communicate(timeout=timeout)
+    finally:
+        os.close(m)
+    return p.returncode, o.decode(errors="replace"), e.decode(errors="replace")
+
+
+def handoff_open(b, name, timeout=60):
+    """The open handoff of NAME's computer (its record), once one is open; {} when none opened in time."""
+    end = time.time() + timeout
+    while time.time() < end:
+        r = b.run("--vm", name, "handoff", "status", "--json")
+        try:
+            st = json.loads(r.stdout)
+        except ValueError:
+            st = {}
+        if st.get("open"):
+            return st.get("handoff") or {}
+        time.sleep(0.25)
+    return {}
+
+
+def finish(p, timeout=90):
+    try:
+        out, err = p.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        out, err = p.communicate()
+    return p.returncode, out, err
+
+
+def mac_settings(b, name, port=None):
+    port = port or runports.port()
+    return b.settings(f"config/vms/{name}.env", f"GUEST=macos\nSSH_PORT={port}\nVNC_PORT={runports.port()}\n")
+
+
+# --- the 2-running-macOS-VM limit -----------------------------------------------------------------------------------
+def limit_checks():
+    print("\nthe 2-running-macOS-VM limit, counted from the runner's list (whoever's VMs they are)")
+    b = MacBox(TD, "limit")
+    try:
+        b.settings("config/local.env", "VM_NAME=mainvm\n")
+        for n in ("mac1", "mac3"):
+            mac_settings(b, n)
+        theirs = [dict(vm("mainvm", "running"), os="linux"), dict(vm("mac1", "running"), os="macOS"),
+                  dict(vm("spike", "running"), os="macOS"), dict(vm("mac3"), os="macOS"),
+                  dict(vm("ubu-other", "running"), os="linux"), dict(vm("old-mac"), os="macOS")]
+        b.set_vms(theirs)
+        lim = 'vm_running_limit_ok "$1"; echo "RC=$?"; echo "REFUSAL=${MC_REFUSAL:-}"'
+        rc, out, err = b.fn("mac3", lim)
+        check("mac1 (this checkout's) and spike (no settings here: another checkout's or the owner's) run: a third "
+              "macOS VM is refused, naming both; the Linux VMs and the stopped macOS VM don't count",
+              "RC=1" in out and "macOS allows at most 2 macOS VMs running on a Mac at once, and 2 run now (mac1 and "
+              "spike): stop one first (metacomputer --vm NAME stop)" in out, (rc, out, err))
+        b.set_vms([v if v["name"] != "spike" else dict(v, status="stopped") for v in theirs])
+        rc, out, err = b.fn("mac3", lim)
+        check("...with only one running (spike stopped): allowed", "RC=0" in out, (out, err))
+        b.set_vms([v if v["name"] != "spike" else dict(v, os="macos") for v in theirs])
+        rc, out, err = b.fn("mac3", lim)
+        check("...the runner's system word in any case counts (macos)", "RC=1" in out and "(mac1 and spike)" in out, out)
+        b.set_vms([dict(v, status="running") if v["name"] == "mac3" else v for v in theirs
+                   if v["name"] != "spike"] + [dict(vm("spike", "running"), os="macOS")])
+        rc, out, err = b.fn("mac3", lim)
+        check("...a VM never counts itself (mac3 listed as running, with two others: still the two others)",
+              "RC=1" in out and "(mac1 and spike)" in out and "mac3" not in out.split("REFUSAL=")[1].split("stop one")[0],
+              out)
+        b.set_vms(theirs)
+        rc, out, err = b.fn("mac3", lim, FAKE_LS_TEXT="this isn't JSON")
+        check("...a list that can't be read: refused, saying so (never taken for none running)",
+              "RC=1" in out and "couldn't read the runner's list of VMs" in out, (out, err))
+        rc, out, err = b.fn("mac3", 'FAKE_LS_FAIL=1 vm_running_limit_ok "$1"; echo "RC=$?"; echo "REFUSAL=$MC_REFUSAL"')
+        check("...a list that can't be had: refused, saying so", "RC=1" in out and "couldn't list the VMs" in out, out)
+        b.set_vms(theirs + [dict(vm(f"u{i}", "running"), os="linux") for i in range(4)])
+        rc, out, err = b.fn("", 'echo MARK >> "$FAKE_LOG"; vm_running_limit_ok mainvm; echo "RC=$?"')
+        after = open(b.log).read().split("MARK\n", 1)[-1]
+        check("the default guest has no limit of its own: six Linux VMs running, the main VM may start, and the runner "
+              "isn't even asked", "RC=0" in out and "ls" not in after.split(), (out, after))
+        # End to end: `start` of the third, refused before anything runs.
+        b.set_vms(theirs)
+        r = b.run("--vm", "mac3", "start")
+        run_dir = os.path.join(b.co, ".run-vms", "mac3")
+        check("metacomputer --vm mac3 start with two macOS VMs running: refused with those words, nothing run (no "
+              "`run`, no gateway)", r.returncode == 1 and "not starting mac3: macOS allows at most 2 macOS VMs running"
+              in r.stderr and not b.acted() and not os.path.exists(os.path.join(run_dir, "netgw.pid")),
+              (r.returncode, r.stderr[-400:], b.acted()))
+    finally:
+        b.close()
+
+
+# --- macos approve ---------------------------------------------------------------------------------------------------
+def approve_checks():
+    print("\nmacos approve: the owner's step; from an agent a handoff that changes nothing; refused where it can't be")
+    b = MacBox(TD, "approve")
+    try:
+        b.settings("config/local.env", "VM_NAME=mainvm\n")
+        mac_settings(b, "mac1")
+        b.settings("config/vms/ubu.env", f"SSH_PORT={runports.port()}\nVNC_PORT={runports.port()}\n")
+        running = [dict(vm("mainvm"), os="linux"), dict(vm("mac1", "running"), os="macOS"),
+                   dict(vm("mac1-baseline"), os="macOS"), dict(vm("ubu", "running"), os="linux")]
+        run_dir = os.path.join(b.co, ".run-vms", "mac1")
+        mark = os.path.join(run_dir, "macos-approved")
+        sitting = os.path.join(run_dir, "owners", "sitting")
+
+        b.set_vms(running)
+        b.set_consents(NONE_ON)
+        p = as_agent(b, "--vm", "mac1", "macos", "approve")
+        rec = handoff_open(b, "mac1")
+        during = (os.path.exists(sitting), os.path.exists(mark), b.acted())
+        check("from an agent (its consents not on): a handoff opens, asking the owner to run macos approve in Terminal "
+              "on the Mac's screen", rec.get("why") == "other" and "in Terminal on this Mac's screen, run: metacomputer "
+              "--vm mac1 macos approve" in rec.get("say", "") and rec.get("timeout_s") == 2700, rec)
+        check("...and while it waits nothing is changed: no owner's sitting (that's the owner's own run), no approved "
+              "mark, the runner only read (no run, stop, clone or set)", during == (False, False, []), during)
+        rc, o, e = as_user(b, "--vm", "mac1", "handoff", "cancel")
+        rc, out, err = finish(p)
+        check("...the owner calls it off: approve ends with the handoff's exit 4, and still nothing changed",
+              rc == 4 and "handoff cancelled" in out and not b.acted() and not os.path.exists(mark), (rc, out[-400:], err))
+
+        p = as_agent(b, "--vm", "mac1", "macos", "approve")
+        handoff_open(b, "mac1")
+        as_user(b, "--vm", "mac1", "handoff", "done")
+        rc, out, err = finish(p)
+        check("a handoff done while the consents still aren't on: refused, saying so (exit 1)", rc == 1
+              and "the handoff ended, but mac1's consents aren't all on" in err, (rc, err[-300:]))
+
+        p = as_agent(b, "--vm", "mac1", "macos", "approve")
+        handoff_open(b, "mac1")
+        b.set_consents(ALL_ON)                 # the owner approved meanwhile (their own `macos approve`)
+        as_user(b, "--vm", "mac1", "handoff", "done")
+        rc, out, err = finish(p)
+        check("...and done once Cua Driver's own check says all three are on: approved (exit 0), the agent's run "
+              "writing no mark of its own (that's the owner's run's, after its baseline)", rc == 0
+              and "approved: mac1's three consents are on" in out and not os.path.exists(mark) and not b.acted(),
+              (rc, out[-300:], err[-300:]))
+
+        n = len(b.ssh_calls())
+        r = b.run("--vm", "mac1", "macos", "approve")
+        st = json.loads(b.run("--vm", "mac1", "handoff", "status", "--json").stdout or "{}")
+        check("from an agent with the three on already: says so, exit 0, no handoff opened", r.returncode == 0
+              and "three consents are on already" in r.stdout and not st.get("open") and not b.acted(),
+              (r.returncode, r.stdout, r.stderr[-200:]))
+        check("...having asked only Cua Driver's own check, as cua",
+              [(c["user"], c["cmd"]) for c in b.ssh_calls()[n:]] == [("cua", "/usr/local/bin/cua-driver permissions status --json")],
+              b.ssh_calls()[n:])
+
+        b.set_vms([v if v["name"] != "mac1" else dict(v, status="stopped") for v in running])
+        r = b.run("--vm", "mac1", "macos", "approve")
+        check("from an agent with the VM off: refused, naming start (exit 1), no handoff", r.returncode == 1
+              and "mac1 is off: metacomputer --vm mac1 start, then this again" in r.stderr
+              and not json.loads(b.run("--vm", "mac1", "handoff", "status", "--json").stdout or "{}").get("open"), r.stderr)
+
+        b.set_vms(running)
+        for who, run in (("an agent", lambda *a: (lambda r: (r.returncode, r.stdout, r.stderr))(b.run(*a))),
+                         ("the owner at their terminal", lambda *a: as_user(b, *a))):
+            rc, out, err = run("--vm", "ubu", "macos", "approve")
+            check(f"on an Ubuntu computer, from {who}: refused before anything runs, saying it's for macOS computers",
+                  rc == 1 and "metacomputer macos isn't available for ubu, which runs Ubuntu (config/vms/ubu.env): it's "
+                  "for macOS computers" in err and not b.acted(), (rc, err[-300:]))
+        rc, out, err = (lambda r: (r.returncode, r.stdout, r.stderr))(b.run("--vm", "ubu", "macos", "consents"))
+        check("...and so is macos consents", rc == 1 and "isn't available for ubu, which runs Ubuntu" in err, err)
+
+        b.set_vms([v for v in running if not v["name"].startswith("mac1")])
+        for who, run in (("an agent", lambda *a: (lambda r: (r.returncode, r.stdout, r.stderr))(b.run(*a))),
+                         ("the owner at their terminal", lambda *a: as_user(b, *a))):
+            rc, out, err = run("--vm", "mac1", "macos", "approve")
+            check(f"with no VM (settings, but none in the runner), from {who}: refused, saying how to make one",
+                  rc == 1 and "no VM 'mac1' (metacomputer vm create NAME --os macos)" in err and not b.acted()
+                  and not os.path.exists(sitting), (rc, err[-300:]))
+        r = b.run("--vm", "nosuch", "macos", "approve")
+        check("...and with no settings for that name: refused by the settings' own check", r.returncode != 0
+              and "nosuch" in r.stderr and not b.acted(), r.stderr[-300:])
+        r = b.run("--vm", "mac1", "macos", "approve", "now")
+        r2 = b.run("--vm", "mac1", "macos", "bogus")
+        check("macos approve with a word after it, and an unknown macos command: usage errors (exit 2), nothing run",
+              r.returncode == 2 and r2.returncode == 2 and "macos approve | consents" in r2.stderr, (r.stderr, r2.stderr))
+    finally:
+        b.close()
+
+
+def consents_checks():
+    print("\nmacos consents: Cua Driver's own check (as cua), as it says it")
+    b = MacBox(TD, "consents")
+    try:
+        b.settings("config/local.env", "VM_NAME=mainvm\n")
+        mac_settings(b, "mac1")
+        b.set_vms([dict(vm("mainvm"), os="linux"), dict(vm("mac1", "running"), os="macOS")])
+        cases = [
+            ("all three granted, the capture verified", ALL_ON, ("yes", "yes", "yes"), 0),
+            ("booleans, the capture's status 'verified', Screen Recording as screen_capture",
+             {"accessibility": True, "screen_capture": True, "direct_capture_status": "verified"}, ("yes", "yes", "yes"), 0),
+            ("Accessibility only", {"accessibility": {"granted": True}, "screen_recording": {"granted": False}},
+             ("yes", "no", "no"), 1),
+            ("a verification with no time", dict(ALL_ON, direct_capture_verification={"verified_at": None}),
+             ("yes", "yes", "no"), 1),
+            ("an answer that isn't JSON", "Error: not running\n", ("?", "?", "?"), 1),
+            ("a JSON list", "[true, true, true]", ("?", "?", "?"), 1),
+            ("granted given as a word", {"accessibility": {"granted": "yes"}, "screen_recording": {"granted": "true"},
+                                         "direct_capture_status": "pending"}, ("?", "?", "no"), 1),
+        ]
+        for what, said, want, rc_want in cases:
+            b.set_consents(said)
+            r = b.run("--vm", "mac1", "macos", "consents", "--json")
+            try:
+                got = json.loads(r.stdout)
+            except ValueError:
+                got = {}
+            check(f"{what}: {'/'.join(want)}, exit {rc_want}",
+                  (got.get("accessibility"), got.get("screen_recording"), got.get("direct_capture")) == want
+                  and got.get("vm") == "mac1" and r.returncode == rc_want, (r.returncode, r.stdout, r.stderr[-200:]))
+        b.set_consents(NONE_ON)
+        r = b.run("--vm", "mac1", "macos", "consents")
+        check("...and the text form names each consent and, when one is off, the owner's step", r.returncode == 1
+              and "Accessibility" in r.stdout and "Screen & System Audio Recording" in r.stdout
+              and "direct screen capture" in r.stdout and "metacomputer --vm mac1 macos approve" in r.stdout, r.stdout)
+        b.set_vms([dict(vm("mainvm"), os="linux"), dict(vm("mac1"), os="macOS")])
+        r = b.run("--vm", "mac1", "macos", "consents")
+        check("...with the VM off: refused (it reads the running computer)", r.returncode == 1
+              and "is off" in r.stderr, r.stderr[-200:])
+    finally:
+        b.close()
+
+
+# --- vm create --os macos --from -----------------------------------------------------------------------------------
+def from_checks():
+    print("\nvm create --os macos --from: the source's checks, before anything is copied")
+    if not ARM:
+        check("(not on Apple silicon: vm create --os macos refuses there before these checks)", True)
+        return
+    b = MacBox(TD, "from")
+    try:
+        b.settings("config/local.env", "VM_NAME=mainvm\n")
+        mac_settings(b, "mac1")
+        b.settings("config/vms/ubu.env", f"SSH_PORT={runports.port()}\nVNC_PORT={runports.port()}\n")
+        base = [dict(vm("mainvm"), os="linux"), dict(vm("mac1"), os="macOS"), dict(vm("mac1-baseline"), os="macOS"),
+                dict(vm("ubu"), os="linux"), dict(vm("ubu-baseline"), os="linux")]
+        mark = os.path.join(b.co, ".run-vms", "mac1", "macos-approved")
+
+        def attempt(copy, vms, what, words, cloned=False):
+            b.set_vms(vms)
+            r = b.run("vm", "create", copy, "--os", "macos", "--from", "mac1" if copy != "c-ubu" else "ubu", "--yes")
+            clones = [c for c in b.runner_calls() if c[:1] == ["clone"]]
+            ok = r.returncode == 1 and (bool(clones) == cloned)
+            if cloned:          # past every check of the source and the limit (it stops later, at the copy's start)
+                ok = ok and "--from mac1:" not in r.stderr and "run now (" not in r.stderr
+            else:
+                ok = ok and words in r.stderr and not b.acted() and copy not in b.vms()
+            check(what, ok and f"metacomputer vm delete {copy} removes it all, then metacomputer vm create {copy} --os "
+                  f"macos --from" in r.stderr, (r.returncode, r.stderr[-500:], b.acted()))
+            os.unlink(os.path.join(b.co, "config", "vms", f"{copy}.env"))
+
+        attempt("c-unapproved", base, "a source whose baseline wasn't approved here (no mark): refused, nothing copied",
+                "--from mac1: its baseline wasn't approved here (metacomputer --vm mac1 macos approve first)")
+        write(mark, "2026-11-29T08:50:08Z\n")
+        os.makedirs(os.path.join(b.co, ".run-vms", "ubu"), exist_ok=True)
+        write(os.path.join(b.co, ".run-vms", "ubu", "macos-approved"), "2026-11-29T08:50:08Z\n")
+        attempt("c-ubu", base, "a non-macOS source (an Ubuntu computer, even one with a mark): refused, nothing copied",
+                "--from ubu: it isn't a macOS computer")
+        attempt("c-baserun", [dict(v, status="running") if v["name"] == "mac1-baseline" else v for v in base],
+                "an approved source whose baseline runs: refused, nothing copied", "--from mac1: its baseline isn't stopped")
+        attempt("c-nobase", [v for v in base if v["name"] != "mac1-baseline"],
+                "an approved source with no baseline: refused, nothing copied", "--from mac1: it has no baseline")
+        attempt("c-srcrun", [dict(v, status="running") if v["name"] == "mac1" else v for v in base],
+                "a running source is no reason to refuse (its stopped baseline is what's copied): past the source's "
+                "checks and the limit, the clone is made (the stand-in runner's copy then stops at its start)",
+                "", cloned=True)
+        check("...which cloned the baseline, not the running VM, and stored its network as none",
+              ["clone", "mac1-baseline", "c-srcrun"] in b.runner_calls()
+              and ["set", "c-srcrun", "--network", "none"] in b.runner_calls(), b.runner_calls()[-8:])
+    finally:
+        b.close()
+
+
+# --- what else a macOS computer says or refuses -----------------------------------------------------------------------
+def misc_checks():
+    print("\nmacOS computers: view, vm create's options and places, vm delete, a plain handoff")
+    b = MacBox(TD, "misc")
+    try:
+        b.settings("config/local.env", "VM_NAME=mainvm\n")
+        mac_settings(b, "mac1")
+        b.set_vms([dict(vm("mainvm"), os="linux"), dict(vm("mac1", "running"), os="macOS"),
+                   dict(vm("mac1-baseline"), os="macOS")])
+        r = b.run("--vm", "mac1", "view", "--open")
+        check("view --open from an agent, the VM running without its window: refused (it would restart it, closing its "
+              "apps), naming the command for the user", r.returncode == 1 and "ask the user to run metacomputer --vm "
+              "mac1 view --open in Terminal on the Mac's screen" in r.stderr and not b.acted(), r.stderr[-300:])
+        if ARM:
+            for args, words in (
+                    (["--on", "hetzner"], "macOS computers are on this Mac for now"),
+                    (["--setup-help", "typo"], "--setup-help: type,paste (the default), type, paste or none"),
+                    (["--after-setup", "always"], "--after-setup: off (the default) or keep"),
+                    (["--approve", "maybe"], "--approve: now (the default: at your terminal right after the build) or later"),
+                    (["--from", "Bad_Name"], "--from: the name of an approved macOS VM of this checkout's")):
+                r = b.run("vm", "create", "macx", "--os", "macos", *args, "--no-build", "--yes")
+                check(f"vm create --os macos {' '.join(args)}: refused, nothing written", r.returncode == 1
+                      and words in r.stderr and not os.path.exists(os.path.join(b.co, "config", "vms", "macx.env")),
+                      r.stderr[-300:])
+            r = b.run("vm", "create", "macx", "--os", "macos", "--no-build", "--yes")
+            check("vm create --os macos says the 2-running limit up front (and the download, and the owner's step)",
+                  r.returncode == 0 and "macOS allows at most 2 macOS VMs running on a Mac at once" in r.stderr
+                  and "metacomputer --vm NAME macos approve" in r.stderr, r.stderr[-400:])
+            os.unlink(os.path.join(b.co, "config", "vms", "macx.env"))
+        for args in (["--setup-help", "type"], ["--after-setup", "keep"], ["--approve", "later"], ["--from", "mac1"]):
+            r = b.run("vm", "create", "ubux", *args, "--no-build", "--yes")
+            check(f"vm create (Ubuntu) {' '.join(args)}: refused, it's macOS's", r.returncode == 1
+                  and "are for a guest that takes them (--os macos)" in r.stderr, r.stderr[-200:])
+        b.set_vms([dict(vm("mainvm"), os="linux"), dict(vm("mac1"), os="macOS"), dict(vm("mac1-baseline"), os="macOS")])
+        r = b.run("vm", "delete", "mac1", "--confirm", "mac1")
+        check("vm delete of a macOS VM: the VM, its baseline and settings go; its plan says the setup admin's Keychain "
+              "item is kept and names the command that removes it (nothing touches the Keychain)",
+              r.returncode == 0 and "its setup admin's password in your login Keychain (metacomputer-macos-admin, "
+              "account mac1" in r.stdout and "security delete-generic-password -s metacomputer-macos-admin -a mac1"
+              in r.stdout and "mac1" not in b.vms() and "mac1-baseline" not in b.vms(), r.stdout[-600:])
+
+    finally:
+        b.close()
+
+
+def main():
+    global FAKE
+    FAKE = userterm.fake_agent("codex")
+    if not FAKE:
+        check("a C compiler to build the stand-in agent session (cc)", False, "no /usr/bin/cc")
+        return 1
+    try:
+        limit_checks()
+        approve_checks()
+        consents_checks()
+        from_checks()
+        misc_checks()
+    finally:
+        shutil.rmtree(TD, ignore_errors=True)
+    print(f"\n{PASSES[0]}/{PASSES[0] + len(FAILS)} passed")
+    if FAILS:
+        print(f"FAILED: {len(FAILS)}: " + "; ".join(FAILS))
+        return 1
+    print("all passed")
+    return 0
+
+
+FAKE = None
+if __name__ == "__main__":
+    sys.exit(main())

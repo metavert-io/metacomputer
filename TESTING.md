@@ -546,6 +546,36 @@ of client), the guard on a VM in `tests/test_chrome_guard.py`; `metacomputer web
 `tests/test_reset_sync.py`, `tests/test_handoff.py` (a run's windows stay open while the user has the computer) and
 `tests/test_termsafe.py`.
 
+## macOS computers: `tests/test_macos.py`
+
+`python3 tests/test_macos.py` (under a minute) needs no VM: a copy of the checkout with its own HOME and
+`test_multi_vm.py`'s fake runner (here with `set`, and a list it can be told to garble), a stand-in `ssh` first on
+PATH that answers as a macOS guest would (Cua Driver's `permissions status --json` from a file the test writes, no
+`input-reset` program), and a stand-in Codex session (`tests/userterm.py`). Nothing of this Mac's VMs, settings, keys
+or Keychain is read or touched.
+- The 2-running-macOS-VM limit (`vm_running_limit_ok`), from a runner list that holds VMs this checkout has no settings
+  for: two running (one of them another checkout's or the owner's) refuse a third, naming both; the Linux VMs and the
+  stopped macOS one don't count, nor does the VM itself; the runner's system word counts in any case; a list that
+  can't be had or read refuses; the default guest has no limit and the runner isn't asked. `--vm mac3 start` with two
+  running is refused with those words before anything runs (no `run`, no gateway).
+- `macos approve` from an agent (the stand-in Codex): a handoff that asks the owner to run it in Terminal on the Mac's
+  screen (45 minutes), with nothing changed meanwhile (no owner's sitting, no approved mark, the runner only read);
+  the owner's cancel ends it with exit 4; their done with the consents still off is refused, and once Cua Driver's own
+  check says all three it's approved (exit 0) with no mark of its own (the owner's run writes it, after its baseline);
+  with the three on already it says so and opens nothing, having asked only the driver's check as `cua`; with the VM
+  off it's refused naming `start`. On an Ubuntu computer it's refused (and `macos consents`) from an agent and from the
+  owner's terminal, as it is with no VM or no settings; a word after it, or an unknown `macos` command, is a usage
+  error.
+- `macos consents --json` reads Cua Driver's own check as it says it (granted objects or booleans, Screen Recording as
+  `screen_capture` too, the capture verified by a time or a status; a word for `granted`, a list or no JSON: `?`), exit
+  0 only when all three are on; the text form names each and the owner's step; with the VM off it's refused.
+- `vm create --os macos --from` (Apple silicon only): an unapproved source, a non-macOS one (even with a mark) and one
+  whose baseline runs or is missing are each refused before anything is copied, saying how to try again; a running
+  source isn't (its stopped baseline is what's cloned).
+- What else a macOS computer says: `view --open` from an agent refused, naming the command for the user; `vm create
+  --os macos`'s options and places refused, the 2-running limit said up front, its options refused for an Ubuntu
+  computer; `vm delete` naming the setup admin's Keychain item it keeps.
+
 ## An agent session's computer: `tests/test_session_guard.py`
 
 `python3 tests/test_session_guard.py` (151 checks, under ten seconds) needs no VM. A copy of the checkout with two VMs'
