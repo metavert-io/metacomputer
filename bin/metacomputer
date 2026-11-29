@@ -2145,22 +2145,49 @@ browser_set() { # KEY VALUE: written to this machine's config (config/local.env)
     echo "$1=$2"; } > "$tmp"
   mv "$tmp" "$LOCAL_CONFIG"
 }
+browser_guest() { # defaults|page: the browsers this computer's OS has (lib/browserkit: their manifests' guest entries)
+  # that `browser default` takes here (the first is its default), or that have page mode; space-separated
+  "$PY" -c 'import sys; sys.path.insert(0, sys.argv[1]); from browserkit import manifests as m
+print(" ".join(m.agent_defaults(sys.argv[3]) if sys.argv[2] == "defaults" else m.with_mode("page", sys.argv[3])))' \
+    "$LAB_ROOT/lib" "$1" "$MC_GUEST"
+}
 do_browser() { # [default BROWSER | mode human|page|hybrid | pacing human|fast | profiles [--new NAME | --delete NAME [--KEPT] [--yes]] | --json]
   local kept_root="/home/$GUEST_USER/.local/state/metacomputer/firefox-profiles"   # the guest's inspect has the same
+  # Per computer: its OS's browsers (BROWSER and MODE are its settings file's, so each computer has its own).
+  local here page label; here="$(browser_guest defaults)" || die "couldn't read the browsers' manifests (lib/browserkit)"
+  page="$(browser_guest page)" || die "couldn't read the browsers' manifests (lib/browserkit)"
+  label="$(mc_guest label)"
   case "${1:-}" in
     ""|--json)
-      local b m p; b="$(browser_get BROWSER firefox)"; m="$(browser_get MODE human)"; p="$(browser_get BROWSER_PACING human)"
-      if [ "${1:-}" = --json ]; then printf '{"browser":"%s","mode":"%s","pacing":"%s"}\n' "$b" "$m" "$p"
+      local b m p said=""; b="$(browser_get BROWSER firefox)"; m="$(browser_get MODE human)"; p="$(browser_get BROWSER_PACING human)"
+      # A value this computer's OS can't take (the defaults' or the Mac's, meant for another OS's computers) means its
+      # OS's own; said when its own settings file set it.
+      local mine=0; grep -Eq '^(export )?(BROWSER|MODE)=' "$LOCAL_CONFIG" 2>/dev/null && mine=1
+      if ! mc_in_words "$b" $here; then [ "$mine" = 0 ] || said="$b isn't on $label computers"; b="${here%% *}"; fi
+      if [ -z "$page" ] && [ "$m" != human ]; then
+        [ "$mine" = 0 ] || said="${said:+$said; }$m mode needs a browser with page tools, which $label computers don't have"; m=human
+      fi
+      if [ "${1:-}" = --json ]; then
+        printf '{"browser":"%s","mode":"%s","pacing":"%s","os":"%s","browsers":[%s]}\n' "$b" "$m" "$p" "$MC_GUEST" \
+          "$(for a in $here; do printf '"%s",' "$a"; done | sed 's/,$//')"
       else
-        echo "default browser: $b   ($MC_BROWSER_DEFAULTS_LISTED)"
-        echo "default mode:    $m   (human | page | hybrid; page and hybrid need $MC_BROWSER_PAGE; sign-ins and other account pages: human)"
+        echo "default browser: $b   (on $label computers: ${here// / | })"
+        if [ -n "$page" ]; then
+          echo "default mode:    $m   (human | page | hybrid; page and hybrid need ${page// / or }; sign-ins and other account pages: human)"
+        else
+          echo "default mode:    $m   (human: $label computers have no browser with page tools)"
+        fi
         echo "pacing:          $p   (human: typing, steps and pixel clicks in browser windows at a person's pace | fast)"
-        echo "Words in a request override the browser and mode. Change with: metacomputer browser default chrome | mode page | pacing fast"
+        [ -z "$said" ] || echo "($said, so this computer's own is shown)"
+        local other=""; for a in $here; do [ "$a" = "$b" ] || { other="$a"; break; }; done
+        echo "Words in a request override the browser and mode. Change with: metacomputer browser default ${other:-$b} | mode $([ -n "$page" ] && echo page || echo human) | pacing fast"
       fi ;;
     default) mc_in_words "${2:-}" $MC_BROWSER_DEFAULTS || die "usage: metacomputer browser default $MC_BROWSER_DEFAULTS_OR"
+             mc_in_words "$2" $here || die "$2 isn't on $label computers, and $VM_NAME runs $label: its browsers are ${here// / and } (metacomputer browser default ${here%% *}); nothing was changed"
              browser_set BROWSER "$2"; echo "default browser: $2" ;;
-    mode)    case "${2:-}" in human|page|hybrid) browser_set MODE "$2"; echo "default mode: $2" ;;
-                              *) die "usage: metacomputer browser mode human|page|hybrid" ;; esac ;;
+    mode)    case "${2:-}" in human|page|hybrid) ;; *) die "usage: metacomputer browser mode human|page|hybrid" ;; esac
+             [ "$2" = human ] || [ -n "$page" ] || die "$2 mode needs a browser with page tools ($MC_BROWSER_PAGE), which $label computers don't have ($VM_NAME runs $label): human mode only there; nothing was changed"
+             browser_set MODE "$2"; echo "default mode: $2" ;;
     pacing)  case "${2:-}" in human|fast) browser_set BROWSER_PACING "$2"
                                           echo "pacing: $2 (the hub picks it up when no session is using it; metacomputer hub stop restarts it)" ;;
                               *) die "usage: metacomputer browser pacing human|fast" ;; esac ;;

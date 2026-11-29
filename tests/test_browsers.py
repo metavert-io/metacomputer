@@ -102,6 +102,23 @@ def folders_checks():
                None),
               (("google-chrome", "google-chrome-stable", "chrome", "google chrome", "chromium"),
                "/opt/google/chrome/google-chrome", ["/opt/google/chrome/chrome"], "chrome")], manifests.bounded_apps())
+    probe = ("import sys; sys.path.insert(0, sys.argv[1]); import driver_profiles as d; "
+             "print(d.GUEST + ' ' + ','.join(p for _n, p, _e, _x in d.APPS if p in sys.argv[2:]))")
+    paths = [b[1] for b in manifests.bounded_apps()]
+    per = {}
+    for g in ("ubuntu", "macos"):
+        r = subprocess.run([sys.executable, "-c", probe, os.path.join(LAB, "lib"), *paths], capture_output=True, text=True,
+                           env=dict(os.environ, MCOMP_GUEST=g), timeout=60)
+        per[g] = r.stdout.strip()
+    check("bounded mode's manifest lists only the browsers the computer's own OS has (lib/driver_profiles.py: "
+          "bounded_apps(GUEST)): Firefox's and Chrome's on an Ubuntu computer, none on a macOS one",
+          per == {"ubuntu": "ubuntu /usr/lib/firefox/firefox,/opt/google/chrome/google-chrome", "macos": "macos"}, per)
+    check("`browser default` per OS (agent_defaults(os), with_mode(mode, os)): Firefox and Chrome on Ubuntu (page mode: "
+          "Chrome), Safari alone on macOS (no page mode); every OS's together as before",
+          manifests.agent_defaults("ubuntu") == ("firefox", "chrome") and manifests.agent_defaults("macos") == ("safari",)
+          and manifests.with_mode("page", "ubuntu") == ("chrome",) and manifests.with_mode("page", "macos") == ()
+          and manifests.agent_defaults() == ("firefox", "chrome", "safari"),
+          (manifests.agent_defaults("ubuntu"), manifests.agent_defaults("macos")))
     check("learn's browser rows (lib/learn_mine.py APPS, TITLE_ENDINGS) start with Firefox's and Chrome's, as they were",
           manifests.learn_apps()[:2] == [("Firefox", "DESKTOP.md", ("firefox",)),
                                          ("Chrome", "BROWSER.md", ("google-chrome", "chrome", "chromium"))]
@@ -367,8 +384,6 @@ LINT_ALLOW = [
      "BROWSERS' default (config/defaults.env), when no setting says it"),
     ("lib/driver_profiles.py", '"(BROWSERS=\\"firefox chrome\\", then rebuild)")',
      "the refusal's example of a BROWSERS setting with the page-mode browser in it, word for word"),
-    ("bin/metacomputer", '"Words in a request override the browser and mode. Change with: metacomputer browser default '
-                         'chrome | mode page | pacing fast"', "`metacomputer browser`'s example, word for word"),
     ("bin/metacomputer", 'b="$(browser_get BROWSER firefox)"', "BROWSER's default (config/defaults.env), when no "
                                                                 "setting says it"),
     ("bin/metacomputer", "profiles) mc_take \"browser profiles [--new NAME | --delete NAME [--firefox] [--yes]]\" 0 0 "
