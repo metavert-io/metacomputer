@@ -2153,9 +2153,10 @@ CLAIMS = [
      and "W.keys_document(read_stdin_doc())" in py_top_fn("lib/hostkit/agent.py", "op_create")
      and 'KEY = re.compile(r"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}")' in raw("lib/hostkit/words.py")
      and "mc_key_lines ops 'restrict,pty'" in raw("guests/ubuntu/build.sh") and "mc_key_lines ops 'restrict,pty'" in raw("guests/macos/build.sh")),
-    ("SECURITY.md", r"only once the person confirms its fingerprint at their own terminal, or gives the one they read on the host \(`--fingerprint`\): never on trust",
+    ("SECURITY.md", r"only by the person at their own terminal, who confirms its fingerprint or gives the one they read on the host \(`--fingerprint`\): never on trust, and never from an agent or a script, `--fingerprint` included",
      lambda m: "if want != fp:" in py_top_fn("lib/hostkit/hosts.py", "first_contact")
-     and "owners.at_user_terminal((0, 1))" in py_top_fn("lib/hostkit/hosts.py", "first_contact")
+     and (lambda f: 0 < f.find("if not owners.at_user_terminal((0, 1)):") < f.find('"/usr/bin/ssh-keyscan"') < f.find("if want is not None:"))
+     (py_top_fn("lib/hostkit/hosts.py", "first_contact"))
      and "-oStrictHostKeyChecking=yes" in py_top_fn("lib/hostkit/hosts.py", "ssh_argv")),
     ("SECURITY.md", r"the host's id for the VM, asked before every connection",
      lambda m: 'hosts.ssh_argv(h, W.command("id", args.vm), program=prog)' in py_top_fn("lib/hostkit/computer.py", "tunnel")

@@ -1951,8 +1951,10 @@ boundaries:
   host (on the agent's stdin, checked to be ed25519 keys, one per role), into the VM's root-owned key lists beside the
   host's own. The VM's host key is pinned on the controller from its build. The host relays bytes and can't sign in as
   the controller; the hub, the vault, recordings and the CLI stay on the controller.
-- **Pinned both ways.** The host's SSH key is pinned on the controller (`mchost-NAME`) only once the person confirms
-  its fingerprint at their own terminal, or gives the one they read on the host (`--fingerprint`): never on trust.
+- **Pinned both ways.** The host's SSH key is pinned on the controller (`mchost-NAME`) only by the person at their own
+  terminal, who confirms its fingerprint or gives the one they read on the host (`--fingerprint`): never on trust, and
+  never from an agent or a script, `--fingerprint` included (a fingerprint on the command line could come from the
+  same unauthenticated read of the key).
   The vault binds a hosted VM by host and VM: its tunnel (`lib/hostkit/vault-tunnel`, pinned by contents, with its
   words: the controller's key, the host's pinned key, the request), the VM's host key, and the host's id for the VM,
   asked before every connection. A VM made again under the name, or one on another host, has another id and host key.

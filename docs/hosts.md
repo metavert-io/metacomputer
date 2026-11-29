@@ -72,8 +72,10 @@ answers on one of this Mac's links. `--checkout` is the host's metacomputer chec
 Python 3.9 or later (Homebrew's, `/opt/homebrew/bin/python3`, unless given): absolute paths, as the line names them.
 
 Then it reads the host's SSH host key and shows its fingerprint for you to check on the host itself (there:
-`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`); you type `yes` at your own terminal, or give the fingerprint you
-read there with `--fingerprint`. Nothing is ever pinned on trust, and an agent can't confirm it for you. The key is
+`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`); you type `yes`, or give the fingerprint you read there with
+`--fingerprint`. Pinning is yours to do at your own terminal, `--fingerprint` too: from an agent or a script, `host add`
+prints the line and stops before it reads the host's key (a fingerprint on its command line could come from the same
+unauthenticated read). Nothing is ever pinned on trust. The key is
 pinned as `mchost-NAME` in this Mac's folder for the host; a host that answers with another key later gets nothing.
 Then it checks the line works (the agent's `hello`). Run it again once the line is there: it goes on from where it is
 (the same key, the same id).

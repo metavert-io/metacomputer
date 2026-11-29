@@ -32,8 +32,9 @@ All notable changes to metacomputer are recorded here. The format follows
   for this one. `metacomputer host add NAME --ssh ACCOUNT@HOST [--port N]` makes this Mac's key for it and prints the
   one line its owner adds to that account's authorized_keys there (`command="/usr/bin/env -i ... python3 -I -E -B
   CHECKOUT/lib/hostkit/agent.py --controller ID",restrict`: a clean environment and no bash before the agent, no shell,
-  no terminal, no forwarding of any kind; `--checkout`, `--python` where they are on the host), pins the host's key once you confirm its fingerprint at your own
-  terminal (or give the one read on the host, `--fingerprint`), and checks the line works; `host list`, `host status
+  no terminal, no forwarding of any kind; `--checkout`, `--python` where they are on the host), pins the host's key at
+  your own terminal only (you confirm its fingerprint, or give the one read on the host, `--fingerprint`; from an agent
+  or a script, neither pins), and checks the line works; `host list`, `host status
   NAME` and `host remove NAME` (which says how to remove the line there).
   - `host add` takes the host as set up only when the agent itself answers and the host's sshd doesn't pass this
     Mac's variables on (a probe): otherwise, once this Mac's key got in, REMOVE THE LINE NOW, its key deleted and the

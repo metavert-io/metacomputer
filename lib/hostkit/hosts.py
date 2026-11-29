@@ -553,9 +553,18 @@ def computers_any():
 
 
 def first_contact(h, want):
-    """The host's key, read on first contact (ssh-keyscan), shown and pinned once the person confirms it at their own
-    terminal or it's the fingerprint they gave (--fingerprint, read on the host itself). Refused otherwise."""
+    """The host's key, read on first contact (ssh-keyscan), shown and pinned once the person, at their own terminal,
+    confirms it or gave its fingerprint (--fingerprint, read on the host itself). Refused otherwise, and always
+    when it isn't the person at their own terminal (owners.at_user_terminal), --fingerprint or not: a fingerprint on
+    the command line proves nothing about who read it (a program can pass on the one this same unauthenticated read
+    gives), so pinning is the person's step, as approving a VM is."""
     name = h["name"]
+    import owners
+    if not owners.at_user_terminal((0, 1)):
+        raise Refused("pinning a host's key on first contact is yours to do, at your own terminal (not through an agent "
+                      "or a script), --fingerprint too: a fingerprint given on the command line can come from the same "
+                      "unauthenticated read of the key. Run it there: metacomputer host add "
+                      f"{name} --ssh {h['HOST_SSH']} [--fingerprint SHA256:... as you read it on the host]")
     try:
         r = subprocess.run(["/usr/bin/ssh-keyscan", "-T", "10", "-t", "ed25519", "-p", str(h["port"]), h["address"]],
                            capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
@@ -575,11 +584,6 @@ def first_contact(h, want):
                           "or it's another computer")
         say("It's the fingerprint you gave (--fingerprint).")
     else:
-        import owners
-        if not owners.at_user_terminal((0, 1)):
-            raise Refused("pinning a host's key on first contact is yours to confirm, at your own terminal (not "
-                          "through an agent or a script); or give the fingerprint you read on the host: "
-                          f"metacomputer host add {name} --ssh {h['HOST_SSH']} --fingerprint SHA256:...")
         sys.stdout.write("Type yes to pin it: ")
         sys.stdout.flush()
         if sys.stdin.readline().strip() != "yes":

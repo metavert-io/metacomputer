@@ -731,11 +731,23 @@ class Controller:
               f'SSH_PORT=2297\nVNC_PORT=5997\nSSH_DIR="{home}/.ssh/metacomputer-ctlmain"\nLUME={runner}\n')
         self.mc = os.path.join(self.co, "bin", "metacomputer")
 
+    def env(self):
+        return {"HOME": self.home, "PATH": os.environ.get("PATH", "/usr/bin:/bin"), "USER": os.environ.get("USER", ""),
+                "MCOMP_SESSIONS_DIR": os.path.join(self.home, "sessions"), "LANG": "en_US.UTF-8",
+                "MCOMP_LOCK_DIR": os.path.join(self.home, "locks")}
+
     def run(self, *args, stdin=None, timeout=120):
-        env = {"HOME": self.home, "PATH": os.environ.get("PATH", "/usr/bin:/bin"), "USER": os.environ.get("USER", ""),
-               "MCOMP_SESSIONS_DIR": os.path.join(self.home, "sessions"), "LANG": "en_US.UTF-8",
-               "MCOMP_LOCK_DIR": os.path.join(self.home, "locks")}
-        r = subprocess.run([self.mc, *args], input=stdin, capture_output=True, env=env, timeout=timeout, cwd=self.co)
+        r = subprocess.run([self.mc, *args], input=stdin, capture_output=True, env=self.env(), timeout=timeout,
+                           cwd=self.co)
+        return r.returncode, r.stdout.decode(errors="replace"), r.stderr.decode(errors="replace")
+
+    def at_terminal(self, *args, stdin=b"", timeout=120):
+        """`metacomputer host ARGS...` as the person runs it at their own terminal: lib/hostkit/hosts.py with
+        owners.at_user_terminal stood in for (this suite runs under an agent, and no command of an agent's passes it)."""
+        r = subprocess.run([PY, "-I", "-B", "-c", "import sys; sys.path.insert(0, sys.argv[1]); import owners; "
+                            "owners.at_user_terminal = lambda fds=(0,): True; from hostkit import hosts; "
+                            "sys.exit(hosts.main(sys.argv[2:]))", os.path.join(self.co, "lib"), *args],
+                           input=stdin, capture_output=True, env=self.env(), timeout=timeout, cwd=self.co)
         return r.returncode, r.stdout.decode(errors="replace"), r.stderr.decode(errors="replace")
 
 
@@ -812,15 +824,28 @@ def _controller_and_sshd(td, host, sd):
     rc, out, err = c.run("host", "add", "h1", "--ssh", target, "--port", str(sd["port"]), "--checkout", host.co,
                          "--python", PY, stdin=b"")
     check("host add without --fingerprint, not at your own terminal: the line printed, nothing pinned (exit 1)",
-          rc == 1 and "restrict ssh-ed25519" in out and "yours to confirm" in err
+          rc == 1 and "restrict ssh-ed25519" in out and "yours to do, at your own terminal" in err
           and not os.path.exists(os.path.join(host.home, ".ssh", "metacomputer@hosts", "h1", "known_hosts")), (rc, out, err))
     rc, out, err = c.run("host", "add", "h1", "--ssh", target, "--port", str(sd["port"]), "--checkout", host.co,
-                         "--python", PY, "--fingerprint", "SHA256:" + "A" * 43)
-    check("host add with a fingerprint that isn't the host's: refused, nothing pinned", rc == 1 and "isn't the fingerprint"
-          in err and not os.path.exists(os.path.join(host.home, ".ssh", "metacomputer@hosts", "h1", "known_hosts")), err)
-    rc, out, err = c.run("host", "add", "h1", "--ssh", target, "--port", str(sd["port"]), "--checkout", host.co,
                          "--python", PY, "--fingerprint", fp)
-    check("host add with the host's own fingerprint: pinned as mchost-h1; not working yet (exit 3) until the line is added",
+    check("host add with the host's own --fingerprint, not at your own terminal (an agent could have read it from the "
+          "same unauthenticated keyscan): refused, the host's key not even read, nothing pinned", rc == 1
+          and "yours to do, at your own terminal" in err and "--fingerprint too" in err and "read now from" not in out
+          and not os.path.exists(os.path.join(host.home, ".ssh", "metacomputer@hosts", "h1", "known_hosts")), (rc, out, err))
+    rc, out, err = c.at_terminal("add", "h1", "--ssh", target, "--port", str(sd["port"]), "--checkout", host.co,
+                                 "--python", PY, stdin=b"no\n")
+    check("at your own terminal, without --fingerprint: it shows the key and asks; anything but yes pins nothing",
+          rc == 1 and "Type yes to pin it" in out and "not pinned" in err
+          and not os.path.exists(os.path.join(host.home, ".ssh", "metacomputer@hosts", "h1", "known_hosts")), (rc, out, err))
+    rc, out, err = c.at_terminal("add", "h1", "--ssh", target, "--port", str(sd["port"]), "--checkout", host.co,
+                                 "--python", PY, "--fingerprint", "SHA256:" + "A" * 43)
+    check("at your own terminal, a --fingerprint that isn't the host's: refused, nothing pinned", rc == 1
+          and "isn't the fingerprint" in err
+          and not os.path.exists(os.path.join(host.home, ".ssh", "metacomputer@hosts", "h1", "known_hosts")), err)
+    rc, out, err = c.at_terminal("add", "h1", "--ssh", target, "--port", str(sd["port"]), "--checkout", host.co,
+                                 "--python", PY, "--fingerprint", fp)
+    check("at your own terminal, with the host's own fingerprint: pinned as mchost-h1; not working yet (exit 3) until "
+          "the line is added",
           rc == 3 and "Pinned as mchost-h1" in out and "doesn't take this Mac's key yet" in out, (rc, out, err))
     line = [ln for ln in out.splitlines() if ln.startswith("command=")][0]
     cid = re.search(r"--controller ([a-z0-9]{6})", line).group(1)
@@ -1130,7 +1155,7 @@ def _env_through_sshd(td, host, sd):
                                                 capture_output=True, text=True).stdout).group()
     args = ("host", "add", "he", "--ssh", f"{user}@127.0.0.1", "--port", str(sd["port"]), "--checkout", host.co,
             "--python", PY, "--fingerprint", fp)
-    rc, out, err = c.run(*args)
+    rc, out, err = c.at_terminal(*args[1:])
     hl = [ln for ln in out.splitlines() if ln.startswith("command=")]
     write(os.path.join(sd["dir"], "authorized_keys"), (hl[0] if hl else "").replace(
         f"PATH={W.LINE_PATH} ", f"PATH={W.LINE_PATH} HOME={host.home} ", 1) + "\n", 0o600)
@@ -1325,7 +1350,7 @@ def pre_empted(td):
                                                     capture_output=True, text=True).stdout).group()
         args = ("host", "add", "hf", "--ssh", f"{user}@127.0.0.1", "--port", str(sd["port"]), "--checkout", host.co,
                 "--python", PY, "--fingerprint", fp)
-        rc, out, err = c.run(*args)
+        rc, out, err = c.at_terminal(*args[1:])
         line = [ln for ln in out.splitlines() if ln.startswith("command=")]
         check("host add there, before the line is added: not working yet (exit 3), its settings kept for the next run",
               rc == 3 and line and os.path.exists(os.path.join(c.co, "config", "hosts", "hf.env")), (rc, out, err))
