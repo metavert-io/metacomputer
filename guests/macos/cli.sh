@@ -234,13 +234,27 @@ gs_macos_type_password() {
   gs_macos_admin_password | tr -d '\n' | "$PY" "$LAB_ROOT/lib/liveview.py" clip --clear-after 45 \
     && ok "the setup admin's password is on your clipboard for 45 s: paste it (Cmd+V) into the VM's password box"
 }
+# Root in this VM after the build goes through the setup admin's own sudo, authenticated: finalize.sh leaves it
+# passwordless only for metacomputer-admin. Its password (from your login Keychain, never shown, never an argument or
+# a variable) is the first line sudo -S reads on ssh's standard input; LINES follow it for the command to read.
+gs_macos_sudo_input() { # [LINE...]
+  gs_macos_admin_password | head -n 1
+  [ $# -eq 0 ] || printf '%s\n' "$@"
+}
+gs_macos_sudo_ready() {
+  gs_macos_admin_password >/dev/null 2>&1 \
+    || die "the setup admin's password isn't in your login Keychain ($GS_MACOS_KC_SERVICE, account $VM_NAME): $1"
+}
 # --setup-help none: a one-time administrator for the prompts (a real login shell: macOS's prompt refuses an account
-# without one), with a short typeable password shown only here. Made by the setup admin over SSH.
+# without one), with a short typeable password shown only here. Made as root through the setup admin's sudo (above):
+# its own password reaches sysadminctl on standard input, after the admin's.
 gs_macos_approver_make() {
-  local pw; mc_gs_load; pw="$(gs_macos_password)"
-  printf '%s\n' "$pw" | gssh admin "sudo -n /bin/sh -c 'read -r p; sysadminctl -addUser $GS_MACOS_APPROVER -fullName \"metacomputer approval\" -shell /bin/zsh -home /var/empty -admin -password \"\$p\" >/dev/null 2>&1; dscl . -create /Users/$GS_MACOS_APPROVER IsHidden 1'" \
-    </dev/stdin >/dev/null 2>&1 || true
-  gssh admin "id $GS_MACOS_APPROVER" >/dev/null 2>&1 || die "couldn't make the one-time approval account in $VM_NAME"
+  local pw out; mc_gs_load; pw="$(gs_macos_password)"
+  gs_macos_sudo_ready "the one-time approval account can't be made"
+  out="$(gs_macos_sudo_input "$pw" | gssh admin "sudo -S -p '' /bin/sh -c 'read -r p; sysadminctl -addUser $GS_MACOS_APPROVER -fullName \"metacomputer approval\" -shell /bin/zsh -home /var/empty -admin -password \"\$p\" && dscl . -create /Users/$GS_MACOS_APPROVER IsHidden 1'" 2>&1)" \
+    || die "couldn't make the one-time approval account in $VM_NAME: $(printf '%s' "$out" | tail -n 3 | term_safe)"
+  gssh admin "id $GS_MACOS_APPROVER" </dev/null >/dev/null 2>&1 \
+    || die "couldn't make the one-time approval account in $VM_NAME: it isn't there after sysadminctl"
   GS_MACOS_APPROVER_PW="$pw"
 }
 gs_macos_approver_show() {
@@ -248,17 +262,23 @@ gs_macos_approver_show() {
     "    name:     $GS_MACOS_APPROVER" "    password: $GS_MACOS_APPROVER_PW"
 }
 gs_macos_approver_remove() {
+  local out=""
   unset GS_MACOS_APPROVER_PW
-  gssh admin "sudo -n sysadminctl -deleteUser $GS_MACOS_APPROVER" </dev/null >/dev/null 2>&1 || true
+  gs_macos_sudo_ready "the one-time approval account $GS_MACOS_APPROVER can't be removed; the baseline wasn't taken"
+  out="$(gs_macos_sudo_input | gssh admin "sudo -S -p '' sysadminctl -deleteUser $GS_MACOS_APPROVER" 2>&1)" || true
   if gssh admin "id $GS_MACOS_APPROVER" </dev/null >/dev/null 2>&1; then
+    # (sysadminctl's own words, when it refused: macOS keeps SSH from deleting accounts)
+    [ -z "$out" ] || say "sysadminctl over SSH: $(printf '%s' "$out" | tail -n 1 | term_safe)"
     say "macOS keeps SSH from deleting accounts: delete $GS_MACOS_APPROVER in the VM's window (System Settings > Users & Groups > $GS_MACOS_APPROVER > Delete User), then press Return here"
     gssh ops "open 'x-apple.systempreferences:com.apple.Users-Groups-Settings.extension'" </dev/null >/dev/null 2>&1 || true
     read -r _ </dev/tty || true
   fi
   if gssh admin "id $GS_MACOS_APPROVER" </dev/null >/dev/null 2>&1; then
     # Not deleted: it can't sign in or approve anything from now on (no admin, no shell, disabled).
-    gssh admin "sudo -n /bin/sh -c 'dseditgroup -o edit -d $GS_MACOS_APPROVER -t user admin; dscl . -create /Users/$GS_MACOS_APPROVER UserShell /usr/bin/false; dscl . -append /Users/$GS_MACOS_APPROVER AuthenticationAuthority \";DisabledUser;\"'" </dev/null >/dev/null 2>&1 \
-      || die "couldn't disable $GS_MACOS_APPROVER; the baseline wasn't taken"
+    out="$(gs_macos_sudo_input | gssh admin "sudo -S -p '' /bin/sh -c 'dseditgroup -o edit -d $GS_MACOS_APPROVER -t user admin; dscl . -create /Users/$GS_MACOS_APPROVER UserShell /usr/bin/false && dscl . -append /Users/$GS_MACOS_APPROVER AuthenticationAuthority \";DisabledUser;\"'" 2>&1)" \
+      || die "couldn't disable $GS_MACOS_APPROVER: $(printf '%s' "$out" | tail -n 3 | term_safe); the baseline wasn't taken"
+    ! gssh admin "dseditgroup -o checkmember -m $GS_MACOS_APPROVER admin" </dev/null >/dev/null 2>&1 \
+      || die "$GS_MACOS_APPROVER is still an administrator in $VM_NAME; the baseline wasn't taken"
     warn "$GS_MACOS_APPROVER is disabled (no admin, no shell) but still listed; delete it in Users & Groups when you like"
   else
     ok "the one-time approval account is gone"
