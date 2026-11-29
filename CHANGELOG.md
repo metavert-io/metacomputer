@@ -99,7 +99,9 @@ All notable changes to metacomputer are recorded here. The format follows
   decides from its own record of the calls it was asked, never from what a result says, so the VM's text can't stand
   in for the note or hold it back. The bridge's own three tools' descriptions end with a line saying the rules arrive
   with the first tool result. Only the words change: shell clients get nothing new, and no guard, refusal or code
-  changed.
+  changed. docs/install.md's Claude Desktop section also says which part of the app gets what (Chat mode the
+  extension, Code mode Claude Code with the plugin, claude.ai in a browser nothing), that newer versions list
+  extensions under Settings > Plugins, and that a call has no 60-second limit there.
 
 ## [0.6.1] - 2026-11-29
 
