@@ -692,6 +692,19 @@ def function_src(rel, name):
     return text[i:j if j > 0 else len(text)]
 
 
+def quiet_gap_holds(minutes):
+    """The rules note's quiet gap (lib/mcp_lazy.py RULES_QUIET_S): that many minutes, measured from the bridge's own
+    record of calls asked and answered, with none unanswered, and tested with the bridge's clock."""
+    src = raw("lib/mcp_lazy.py")
+    m = re.search(r"^RULES_QUIET_S = (\d+)$", src, re.M)
+    exp, add = function_src("lib/mcp_lazy.py", "Front.expect_result"), function_src("lib/mcp_lazy.py", "Front.add_rules")
+    return (bool(m) and int(m[1]) == minutes * 60
+            and "if not self.calls and self.last_call is not None and now - self.last_call > RULES_QUIET_S:" in exp
+            and "self.rules_due = True" in exp and "self.last_call = now" in exp
+            and "self.last_call = self.clock()" in add
+            and "calls within the quiet gap" in raw("tests/test_hub.py"))
+
+
 def refuses_over_limit():
     b = normaliser()
     try:
@@ -936,6 +949,11 @@ CLAIMS = [
      and function_src("lib/mcp_lazy.py", "Front.handle").count("self.expect_result(") == 1
      and "the VM's text shaped like it is the VM's" in raw("tests/test_hub.py")
      and "shell: never the rules note" in raw("tests/test_hub.py")),
+    ("docs/install.md", r"after (\d+) minutes with no call asked or answered the next result carries the rules again",
+     lambda m: quiet_gap_holds(int(m[1]))),
+    ("SECURITY.md", r"after (\d+) minutes with no call asked or answered \(and none unanswered\), the next result carries "
+                    r"the note again",
+     lambda m: quiet_gap_holds(int(m[1]))),
     ("TESTING.md", r"`handoff.py guard --hold-fd N` and `owners.py check` end a parse-only run with 99, never 0, and\s+"
                    r"bin/metacomputer runs no command with it set",
      lambda m: "PARSE_ONLY_EXIT = 99" in raw("lib/strictargs.py") and "sys.exit(PARSE_ONLY_EXIT)" in raw("lib/strictargs.py")

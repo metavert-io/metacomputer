@@ -2124,7 +2124,10 @@ insides can be checked) or as their own process, in a temporary RUN_DIR. It chec
   error result for a hub it can't reach); a driver's error result carries it too, and a JSON-RPC error, which has no
   result, leaves it to the next result; the second and third results don't. `select_computer` to another computer
   (a stand-in for the command) carries that computer's rules (its name, its macOS words, its `--vm` command), a select
-  of the same computer doesn't, and switching back brings the first computer's again. A shell mcp-lazy never gets it,
+  of the same computer doesn't, and switching back brings the first computer's again. With the bridge's clock
+  injected (no sleeps): calls within the quiet gap (`RULES_QUIET_S`, 10 minutes from the last call asked or answered)
+  don't bring it again and the first after it does, once; a call still unanswered keeps the connection in use, and its
+  answer counts as use. A shell mcp-lazy never gets it,
   and its results are the hub's answer as they were. The bridge's own three tools' descriptions end with the pointer
   for no-shell only, from the cache and through the hub; the driver's tools are as they came;
 - the socket is 0600 in a 0700 folder; the peer's uid and pid come from the

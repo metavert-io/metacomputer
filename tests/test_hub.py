@@ -1967,6 +1967,44 @@ def rules_note_checks():
             check("...and switching back to the first computer brings its rules again, once",
                   once(seq[5], at_first) and none_(seq[6]), json.dumps(seq[5])[:300])
             close(f)
+        # A quiet connection: an app can serve a chat that starts later on the same connection, so after
+        # RULES_QUIET_S with no call asked or answered the next result carries the rules again (the bridge's own clock,
+        # injected here: no sleeps)
+        gap = mcp_lazy.RULES_QUIET_S
+        for host in ("no-shell", "shell"):
+            now = [1000.0]
+            out = io.StringIO()
+            f = mcp_lazy.Front(env=dict(env(), MCOMP_VM_NAME="hubtest", MCOMP_SSH_PORT=str(SSH_PORT), MCOMP_HOST=host),
+                               out=out, clock=lambda: now[0])
+
+            def at(t, mid):
+                now[0] = t
+                return ask(f, out, mid, "list_computers")
+            seq = [at(1000, 70), at(1000 + gap / 2, 71), at(1000 + gap / 2 + gap - 1, 72),
+                   at(1000 + gap / 2 + gap * 2, 73), at(1000 + gap / 2 + gap * 2 + 5, 74)]
+            # a call still unanswered keeps the connection in use, however long it runs; its answer counts as use
+            now[0] += 10
+            if host == "no-shell":               # (as handle records a no-shell tools/call the hub hasn't answered yet)
+                f.expect_result("held")
+            now[0] += gap * 2
+            mid_call = at(now[0], 75)
+            now[0] += gap * 2
+            f.send({"jsonrpc": "2.0", "id": "held", "result": {"content": [{"type": "text", "text": "done"}]}})
+            held = [m for m in answers(out) if m.get("id") == "held"]
+            after_answer = at(now[0] + gap - 1, 76)
+            rules = f.rules
+            if host == "shell":
+                check("shell: a quiet connection never brings the rules note either",
+                      all(none_(m) for m in seq + [mid_call, after_answer] + held), json.dumps(seq)[:300])
+                continue
+            check(f"no-shell: calls within the quiet gap ({gap // 60:.0f} minutes, RULES_QUIET_S, from the last call asked "
+                  "or answered) don't carry the rules again; the first call after it does, once; the next doesn't",
+                  gap == 600 and once(seq[0], rules) and none_(seq[1]) and none_(seq[2]) and once(seq[3], rules)
+                  and none_(seq[4]), [bool(once(m, rules)) for m in seq])
+            check("...a call still unanswered keeps the connection in use (no rules for a call made while it runs, "
+                  "however long), and its answer counts as use (none within the gap after it)",
+                  none_(mid_call) and held and none_(held[0]) and none_(after_answer),
+                  (json.dumps(mid_call)[:200], json.dumps(after_answer)[:200]))
     finally:
         mcp_hub.MCOMP_CLI = real_cli
         clear_claims()

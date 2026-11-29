@@ -25,8 +25,8 @@ and no handoff, as lib/owners.py check says; then metacomputer's own `start` run
 so it counts as an unanswered call for select_computer and never outlives the bridge). MCOMP_HOST=no-shell (an app whose agent
 has no shell on the Mac) changes only the words: what needs a command asks the user to run it in Terminal
 (mcp_hub.words_for), and since such apps may drop the server's instructions, the first tool result of the connection,
-and the first after select_computer moved it to another computer, carries their core as a hub note
-(mcp_hub.rules_note; Front.add_rules), which the bridge's own tools' descriptions point to. The computer they act on, from
+the first after select_computer moved it to another computer and the first after a quiet gap (RULES_QUIET_S) carry
+their core as a hub note (mcp_hub.rules_note; Front.add_rules), which the bridge's own tools' descriptions point to. The computer they act on, from
 the start and after a selection, is recorded for the agent session above (lib/sessionvm.py), so the session's commands
 that name no computer stay on it (bin/metacomputer's session guard).
 
@@ -68,6 +68,13 @@ CLI_TIMEOUT_S = 60
 START_TIMEOUT_S = 900               # start_computer: a computer elsewhere can take minutes to come up
 START_SHUTDOWN_S = 20               # ...at the shutdown, a start still running gets this long, then it's ended
 START_KILL_S = 5                    # ...after SIGTERM, this long before SIGKILL
+# The rules note again after a quiet connection (no-shell only; Front.expect_result): an app can keep one server
+# connection for all its chats, started before any of them (the Claude desktop app did: one bridge from the morning
+# served a chat in the evening), and nothing in MCP says a new chat began. A chat's own calls come within minutes of
+# each other, so a connection with no call asked or answered for this long is taken as one where a new chat may be
+# starting: its next tool result carries the rules again. Repeating them costs a chat that pauses about 1,500
+# characters; missing them costs a new chat the rules.
+RULES_QUIET_S = 600
 # What picks a computer, in the environment: never carried from one computer to another (select_computer).
 CHOICE_KEYS = ("MCOMP_VM", "MCOMP_CONFIG", "MCOMP_NO_DEFAULT_VM")
 COMPUTER_TOOLS = [
@@ -117,7 +124,7 @@ def with_computer_tools(tools, host="shell"):
 
 
 class Front:
-    def __init__(self, env=None, out=None):
+    def __init__(self, env=None, out=None, clock=None):
         self.env = dict(os.environ if env is None else env)
         self.out = out or sys.stdout
         self.out_lock = threading.Lock()
@@ -152,6 +159,8 @@ class Front:
         self.calls = set()
         self.rules_due = True
         self.rules = self.rules_text()
+        self.clock = clock or time.monotonic     # (the tests' own clock: no sleeps)
+        self.last_call = None          # when a tools/call was last asked or answered (expect_result, add_rules)
 
     # --- output ------------------------------------------------------------------------
     def send(self, msg):
@@ -189,8 +198,15 @@ class Front:
             return mcp_hub.rules_note()
 
     def expect_result(self, mid):
-        """A tools/call request of a no-shell client: its answer may be the result that carries the rules note."""
+        """A tools/call request of a no-shell client: its answer may be the result that carries the rules note. After
+        a quiet connection (no call asked or answered for RULES_QUIET_S, and none unanswered) the rules fall due again,
+        so a chat that starts later on the same connection gets them with its first result: measured from this bridge's
+        own record of the calls, never from what a result says."""
         with self.rules_lock:
+            now = self.clock()
+            if not self.calls and self.last_call is not None and now - self.last_call > RULES_QUIET_S:
+                self.rules_due = True
+            self.last_call = now
             self.calls.add(json.dumps(mid))
 
     def rules_fall_due(self):
@@ -200,8 +216,9 @@ class Front:
             self.rules, self.rules_due = text, True
 
     def add_rules(self, msg):
-        """The rules note (mcp_hub.rules_note) in the first tool result of a no-shell client's connection, and in its
-        first after select_computer moved it to another computer, as a hub note: first in the text, and under
+        """The rules note (mcp_hub.rules_note) in the first tool result of a no-shell client's connection, in its
+        first after select_computer moved it to another computer, and in its first after a quiet gap (RULES_QUIET_S:
+        expect_result), as a hub note: first in the text, and under
         metacomputer_note in the structured part when there is one (lib/hub_notes.py add). What's decided is this
         bridge's own record, the tools/call requests it was asked (expect_result, no-shell only) and rules_due, never
         what an answer says, so text from the VM can neither stand in for the note nor hold it back; and the hub has
@@ -215,6 +232,7 @@ class Front:
             if key not in self.calls:
                 return False
             self.calls.discard(key)
+            self.last_call = self.clock()        # answered: the connection was in use until now
             res = msg.get("result")
             if not self.rules_due or not isinstance(res, dict):
                 return False

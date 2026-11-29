@@ -401,8 +401,11 @@ first in the text and under `metacomputer_note`, and again in the first after
 error result carries it too. It's decided by the bridge's own record of the calls it was
 asked, never by what a result says, and added after the hub has reserved its names in
 the VM's answer, so the VM's text can't stand in for the note or hold it back. It's words
-for the model only: shell clients get nothing new, no guard, refusal or code depends on
-it, and an app that serves several chats on one connection shows it to the first only.
+for the model only: shell clients get nothing new, and no guard, refusal or code depends
+on it. An app can serve several chats on one connection, and no message says a new one
+began, so after 10 minutes with no call asked or answered (and none unanswered), the
+next result carries the note again; a chat that starts sooner than that on a connection
+another chat used doesn't get it.
 
 **The call as the driver reads it.** Cua Driver accepts more than its schemas show: a `run_steps` step may be
 `{tool, args}`, flat fields beside `tool`, or the shorthand `{<tool>: args}`; step tool names have aliases (`type`,

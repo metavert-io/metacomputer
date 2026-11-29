@@ -258,9 +258,13 @@ The bundle is a small launcher, not metacomputer itself:
   connection the app opens to the extension carries them as a note of the
   hub's, and so does the first after `select_computer` switches to another
   computer (that computer's); the extension's own tools' descriptions say so.
-  If the app serves several chats on one connection, only the chat that gets
-  that first result sees the note. Nothing else about the results changes, and
-  the guards don't depend on the model reading them.
+  The app can serve several chats on one connection (it kept one from the
+  morning for a chat in the evening), and nothing tells metacomputer that a new
+  chat began, so after 10 minutes with no call asked or answered the next
+  result carries the rules again: a chat started later gets them with its first
+  result, and a chat that paused that long gets them once more. Nothing else
+  about the results changes, and the guards don't depend on the model reading
+  them.
 - **No 60-second limit on a call.** In a test the app waited for a 70-second
   `run_script` and got its result.
 - **Not in Cowork.** Cowork runs in a Linux VM of its own that can't reach your
