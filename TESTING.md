@@ -641,6 +641,14 @@ copy's VMs (off) and are stopped at the end.
   shell and the bare command refuses again; an unknown name or a non-name is refused with the tools left where they
   were. A default changed after the session started (`metacomputer default demo`) refuses the command that now means
   `demo`. Without a bridge, a claim on `demo` (as `metacomputer sh` leaves) decides until it's gone.
+- Two systems at once (`two_os_sessions`): two stand-in Codex sessions, one whose bridge acts on `demo` (Ubuntu) and one
+  on `mosx` (macOS), with an Ubuntu default (`default --os ubuntu demo`) beside the plain default (`mainvm`). Each
+  session's record and `list_computers` name its own computer (with what each runs and `os_defaults`); each driver call
+  reaches its own computer's hub, never the other's, and each hub answers in its own system's words. `--os ubuntu stop`
+  goes on from the Ubuntu session and is refused from the macOS one (it picks demo there too, never mosx), `--os macos
+  stop` the other way round, a command that names nothing (mainvm) is refused from both, `--os macos who` reads with no
+  note from the macOS session and with one from the Ubuntu session, `--vm` and `--os` that disagree are refused in
+  either, and after all of it each session's tools still act on their own computer.
 
 ## `--help` and `-h` everywhere: `tests/test_help.py`
 
