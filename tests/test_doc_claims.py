@@ -2143,6 +2143,12 @@ CLAIMS = [
      and "pass_fds=tuple(HELD)" in py_top_fn("lib/hostkit/agent.py", "run_cli")
      and 'path = os.path.join(d, f"vm-{self.hname}.lock")' in raw("lib/hostkit/agent.py")
      and "lock_fd_held \"$fd\" \"$file\" && return 0" in fn_src("scripts/lib.sh", "lock_hold")),
+    ("SECURITY.md", r"a step's output is passed on\s+only as the controller takes it \(what it doesn't take is dropped past (\d+) KB\)",
+     lambda m: f"OUT_PENDING = {m.group(1)} << 10" in raw("lib/hostkit/agent.py")
+     and "os.set_blocking(2, False)" in py_top_fn("lib/hostkit/agent.py", "run_cli")
+     and "sys.stderr" not in py_top_fn("lib/hostkit/agent.py", "run_cli")
+     and "room = max(0, min(FORWARD_CAP - sent, OUT_PENDING - len(pending)))" in py_top_fn("lib/hostkit/agent.py", "run_cli")
+     and "os.killpg(p.pid, signal.SIGKILL)" in py_top_fn("lib/hostkit/agent.py", "run_cli")),
     ("SECURITY.md", r"The host's own `vm delete` of one removes its entry and keys folder too",
      lambda m: 'hosted_mark="$(vm_hosted_mark "$settings_file")"' in raw("scripts/vm-commands.sh")
      and '"$PY" -I -B "$LAB_ROOT/lib/hostkit/hosted.py" forget --vm "$VM_NAME"' in raw("scripts/vm-commands.sh")

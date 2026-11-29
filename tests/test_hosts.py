@@ -182,6 +182,10 @@ for fd in (7, 8):
 open(os.path.join(LAB, "stub-fds.log"), "a").write(json.dumps({"call": " ".join(a), "held": held}) + "\n")
 if os.path.exists(os.path.join(LAB, "stub-wait")) and open(os.path.join(LAB, "stub-wait")).read().strip() in " ".join(a):
     import time; time.sleep(5)
+if os.path.exists(os.path.join(LAB, "stub-loud")) and open(os.path.join(LAB, "stub-loud")).read().strip() in " ".join(a):
+    line = ("the stand-in says a lot " * 4 + "\n") * 1000
+    for _ in range(40): sys.stdout.write(line)
+    sys.stdout.flush()
 if os.path.exists(os.path.join(LAB, "stub-fail")) and open(os.path.join(LAB, "stub-fail")).read().strip() in " ".join(a):
     print("the stand-in fails as told"); sys.exit(3)
 def vmfile(n): return os.path.join(LAB, "config", "vms", n + ".env")
@@ -641,6 +645,48 @@ def _agent_requests(h):
     rc, ans, err = h.ask("ctrla1", "mchost/1 checkpoint web delete before")
     check("checkpoint delete: `--vm ctrla1-web checkpoint --delete before --yes`", rc == 0 and h.calls()[-1] ==
           "--vm ctrla1-web checkpoint --delete before --yes", h.calls()[-1:])
+    # A step that says a lot while the controller reads none of it: the agent never blocks on the controller (what it
+    # isn't taking is dropped past 256 KB), so the step ends, and this Mac's lock on the VM with it.
+    write(os.path.join(h.co, "stub-loud"), "checkpoint loud")
+    p = subprocess.Popen(h.argv("ctrla1"), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         env=h.env({"SSH_ORIGINAL_COMMAND": "mchost/1 checkpoint web save loud",
+                                    "SSH_CONNECTION": "192.0.2.7 1 192.0.2.1 22"}))
+    try:
+        rc = p.wait(timeout=30)
+    except subprocess.TimeoutExpired:
+        rc = None
+    free = None
+    if rc is not None:
+        import fcntl
+        lk = os.open(os.path.join(h.co, "locks", "vm-ctrla1-web.lock"), os.O_WRONLY)
+        try:
+            fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            free = True
+        except BlockingIOError:
+            free = False
+        finally:
+            os.close(lk)
+    else:
+        p.kill()
+        p.wait()
+    os.remove(os.path.join(h.co, "stub-loud"))
+    check("a step that prints ~3.8 MB while the controller reads none of its output: the request still ends (exit 0), "
+          "and this Mac's lock on the VM is free again", rc == 0 and free is True, (rc, free))
+    for f in (p.stdout, p.stderr):
+        f.close()
+    loud = os.path.join(h.root, "loud-forever")
+    write(loud, f"#!{PY}\nimport sys\nwhile True:\n    sys.stdout.write('x' * 4096 + '\\n')\n    sys.stdout.flush()\n", 0o755)
+    try:
+        r = subprocess.run([PY, "-I", "-c", "import json, os, sys, time; sys.path.insert(0, sys.argv[1]); "
+                            "from hostkit import agent; agent.CLI = sys.argv[2]; rd, wr = os.pipe(); os.dup2(wr, 2); "
+                            "t0 = time.time(); rc, tail = agent.run_cli(['x'], 1.0); "
+                            "print(json.dumps([rc, round(time.time() - t0, 1), tail[-1]]))", os.path.join(h.co, "lib"),
+                            loud], capture_output=True, text=True, timeout=30, env=h.env())
+        got = json.loads(r.stdout.strip().splitlines()[-1]) if r.returncode == 0 and r.stdout.strip() else None
+    except subprocess.TimeoutExpired as e:
+        r, got = e, None
+    check("...and its deadline holds with the controller reading nothing: a step that prints without end is stopped "
+          "once its time is up (124, said)", got and got[0] == 124 and got[1] < 6 and "took longer" in got[2], (got, r))
     rc, ans, err = h.ask("ctrla1", "mchost/1 stop web force")
     check("stop force: `--vm ctrla1-web stop --force`", rc == 0 and h.calls()[-1] == "--vm ctrla1-web stop --force",
           h.calls()[-1:])

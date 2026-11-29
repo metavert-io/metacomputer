@@ -133,6 +133,8 @@ The agent takes a request of the form `mchost/1 OPERATION WORDS...`, single spac
   that changes the VM (create, start, stop, delete, a checkpoint) makes that check, and runs every step, under the
   host's own lock on it (the one its build, start, `vm delete` and checkpoints take; a copy's source's too), passed on
   to each step: none of the host's own commands can delete, rebuild or replace the VM between the check and a step.
+  Nothing it does meanwhile waits on this Mac: a step's output goes on only as this Mac takes it (the rest is dropped
+  past 256 KB), and each step has a deadline, so a controller that stops reading can't keep the host's lock.
 - A create checks everything before it writes anything (the keys, the live view's password, the name free in the
   list, the host's settings, its runner and its keys folders), and one change at a time goes to each VM: create,
   delete, start, stop and checkpoints share its lock (`.hosted/ID/NAME.lock`), and another meanwhile is refused.

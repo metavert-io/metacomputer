@@ -82,7 +82,7 @@ def log(entry):
         finally:
             os.close(fd)
     except OSError as e:
-        print(f"metacomputer host: couldn't write the agent's log ({e.strerror or e})", file=sys.stderr)
+        tell(2, f"metacomputer host: couldn't write the agent's log ({e.strerror or e})\n", wait=1.0)
 
 
 def peer():
@@ -351,11 +351,18 @@ def child_env():
     return env
 
 
+OUT_PENDING = 256 << 10           # bytes of a step's output held for a controller that isn't taking them, at most
+
+
 def run_cli(args, timeout, forward=True, stdin=None, extra=None):
     """bin/metacomputer ARGS (an argument list, never a shell), in a session of its own, its output passed on to the
     controller's stderr as it comes (at most FORWARD_CAP bytes; the controller shows it escaped) and its last lines kept
-    for the log. A controller that went away (a write that fails) doesn't stop it: what it does is finished, and its
-    list updated. Returns (exit status, the last lines)."""
+    for the log. Nothing here blocks on the controller: its stderr is written only as it takes it (non-blocking), what
+    it isn't taking is held up to OUT_PENDING bytes and the rest dropped, so the step's own output is always read and
+    the step never waits on the controller, nor does anything it holds (this Mac's VM lock: host_lock). One deadline,
+    TIMEOUT seconds, for all of it: past it, the step is stopped (SIGTERM, then SIGKILL), and 124 returned (the caller
+    refuses, in words, and lets go of its locks). A controller that went away doesn't stop a step: what it does is
+    finished, and its list updated. Returns (exit status, the last lines)."""
     p = subprocess.Popen([CLI, *args], stdin=subprocess.DEVNULL if stdin is None else subprocess.PIPE,
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=dict(child_env(), **(extra or {})),
                          cwd=LAB, start_new_session=True, pass_fds=tuple(HELD))
@@ -365,39 +372,92 @@ def run_cli(args, timeout, forward=True, stdin=None, extra=None):
             p.stdin.close()
         except OSError:
             pass
-    sent, tail, deadline, gone = 0, [], time.time() + timeout, not forward
-    buf = b""
-    while True:
-        left = deadline - time.time()
-        if left <= 0:
+    deadline = time.monotonic() + timeout
+    sent, tail, gone, buf, pending, out_open = 0, [], not forward, b"", bytearray(), True
+    was = None
+    if not gone:
+        try:
+            was = os.get_blocking(2)
+            os.set_blocking(2, False)
+        except OSError:
+            gone = True
+    try:
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                try:
+                    os.killpg(p.pid, signal.SIGTERM)
+                    try:
+                        p.wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        os.killpg(p.pid, signal.SIGKILL)
+                except OSError:
+                    pass
+                p.wait()
+                return 124, tail + ["(stopped: it took longer than the agent allows)"]
+            if not out_open and p.poll() is not None:
+                break
+            r, w, _ = select.select([p.stdout] if out_open else [], [2] if pending and not gone else [], [],
+                                    min(left, 1.0 if out_open else 0.2))
+            if r:
+                chunk = os.read(p.stdout.fileno(), 65536)
+                if not chunk:
+                    out_open = False
+                else:
+                    buf += chunk
+                    *lines, buf = buf.split(b"\n")
+                    for ln in lines:
+                        tail = (tail + [W.shown(ln.decode("utf-8", "replace"), 200)])[-12:]
+                    if not gone:
+                        room = max(0, min(FORWARD_CAP - sent, OUT_PENDING - len(pending)))
+                        pending += chunk[:room]               # the rest isn't held: the controller isn't taking it
+                        sent += min(len(chunk), room)
+            if w and pending:
+                try:
+                    del pending[:os.write(2, pending[:65536])]
+                except BlockingIOError:
+                    pass
+                except OSError:
+                    gone = True          # the controller went away: the step goes on, its result is kept here
+                    pending.clear()
+        if pending and not gone:
             try:
-                os.killpg(p.pid, signal.SIGTERM)
-                time.sleep(3)
-                os.killpg(p.pid, signal.SIGKILL)
+                os.write(2, pending)                          # what it takes now; the rest is dropped
             except OSError:
                 pass
-            p.wait()
-            return 124, tail + ["(stopped: it took longer than the agent allows)"]
-        r, _, _ = select.select([p.stdout], [], [], min(left, 5.0))
-        if not r:
-            continue
-        chunk = os.read(p.stdout.fileno(), 65536)
-        if not chunk:
-            break
-        buf += chunk
-        *lines, buf = buf.split(b"\n")
-        for ln in lines:
-            tail = (tail + [W.shown(ln.decode("utf-8", "replace"), 200)])[-12:]
-        if not gone and sent < FORWARD_CAP:
+        if buf:
+            tail = (tail + [W.shown(buf.decode("utf-8", "replace"), 200)])[-12:]
+        return p.wait(), tail
+    finally:
+        if was is not None:
             try:
-                sys.stderr.buffer.write(chunk[:FORWARD_CAP - sent])
-                sys.stderr.buffer.flush()
-                sent += len(chunk)
+                os.set_blocking(2, was)
             except OSError:
-                gone = True          # the controller went away: the command goes on, its result is kept here
-    if buf:
-        tail = (tail + [W.shown(buf.decode("utf-8", "replace"), 200)])[-12:]
-    return p.wait(), tail
+                pass
+
+
+def tell(fd, text, wait=5.0):
+    """TEXT to the controller on FD (1, its answer; 2, its words), as far as it takes it within WAIT seconds: a
+    controller that isn't reading never keeps this process (nothing is held by then, but it shouldn't linger)."""
+    data, end = text.encode("utf-8", "replace"), time.monotonic() + wait
+    try:
+        was = os.get_blocking(fd)
+        os.set_blocking(fd, False)
+    except OSError:
+        return
+    try:
+        while data and time.monotonic() < end:
+            try:
+                data = data[os.write(fd, data):]
+            except BlockingIOError:
+                select.select([], [fd], [], max(0.0, end - time.monotonic()))
+            except OSError:
+                return
+    finally:
+        try:
+            os.set_blocking(fd, was)
+        except OSError:
+            pass
 
 
 def settings(hname):
@@ -1019,7 +1079,7 @@ def main(argv=None):
     bad = env_problem()
     if bad:
         log(dict(base, op=None, request=W.shown(raw or "", 120), rc=1, why=bad))
-        print(f"metacomputer host: {bad}", file=sys.stderr)
+        tell(2, f"metacomputer host: {bad}\n")
         return 1
     # No default computer here either (lib/labconfig.py reads this Mac's at import): every request names its VM, and
     # this Mac's own default, even one that doesn't resolve, never decides or blocks one of the controller's.
@@ -1028,7 +1088,7 @@ def main(argv=None):
         op, w = W.parse(raw)
     except W.Refused as e:
         log(dict(base, op=None, request=W.shown(raw or "", 120), rc=2, why=str(e)))
-        print(f"metacomputer host: {e}", file=sys.stderr)
+        tell(2, f"metacomputer host: {e}\n")
         return 2
     rec = dict(base, op=op, words={k: v for k, v in w.items()})
     if op in RELAYS or op == "create":
@@ -1037,19 +1097,15 @@ def main(argv=None):
         out = OPS[op](controller, w)
     except (Refused, W.Refused) as e:
         log(dict(rec, rc=1, why=W.shown(str(e), 300), s=round(time.time() - t0, 1)))
-        print(f"metacomputer host: {e}", file=sys.stderr)
+        tell(2, f"metacomputer host: {e}\n")
         return 1
     except Exception as e:  # noqa: BLE001  (said in one line, and logged: never a traceback to the controller)
         log(dict(rec, rc=1, why=f"{type(e).__name__}: {W.shown(e, 200)}", s=round(time.time() - t0, 1)))
-        print(f"metacomputer host: {op} failed on this host ({type(e).__name__}); its log: logs/host-agent.log",
-              file=sys.stderr)
+        tell(2, f"metacomputer host: {op} failed on this host ({type(e).__name__}); its log: logs/host-agent.log\n")
         return 1
     log(dict(rec, rc=0, s=round(time.time() - t0, 1), **({"bytes": out} if op in RELAYS else {})))
     if op not in RELAYS:
-        try:
-            print(json.dumps(out, sort_keys=True))
-        except OSError:
-            pass
+        tell(1, json.dumps(out, sort_keys=True) + "\n")
     return 0
 
 
