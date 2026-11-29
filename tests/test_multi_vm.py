@@ -1552,6 +1552,39 @@ def creating(td):
         b.close()
 
 
+def sitting_gate(td):
+    """The owner's sitting (lib/owners.py open_sitting): bin/metacomputer stops an agent's commands, reads included,
+    but those that read only this Mac; a record whose process is gone holds nothing."""
+    b = Box(td, "sitting")
+    holder = subprocess.Popen(["sleep", "120"])
+    try:
+        b.set_vms([vm("metacomputer"), vm("metacomputer-baseline")])
+        owners_dir = os.path.join(b.co, ".run", "owners")
+        os.makedirs(owners_dir, exist_ok=True)
+        lstart = " ".join(subprocess.run(["/bin/ps", "-o", "lstart=", "-p", str(holder.pid)], capture_output=True,
+                                         text=True).stdout.split())
+        write(os.path.join(owners_dir, "sitting"),
+              json.dumps({"pid": holder.pid, "start": lstart, "what": "macos approve"}) + "\n")
+        r = b.run("sh", "--read-only", "-c", "pbpaste")
+        r2 = b.run("call", "list_windows")
+        check("while the owner's sitting lasts, an agent's commands stop before reaching the computer, reads included "
+              "(sh --read-only, call): exit 4, saying why",
+              r.returncode == 4 and r2.returncode == 4 and "approving it at their own terminal" in r.stderr
+              and "macos approve" in r2.stderr, (r.returncode, r.stderr[-300:], r2.returncode, r2.stderr[-200:]))
+        r = b.run("who")
+        check("...but not those that read only this Mac or say how things are (who)", r.returncode != 4
+              and "approving it at their own terminal" not in r.stderr, (r.returncode, r.stderr[-200:]))
+        holder.kill()
+        holder.wait()
+        r = b.run("sh", "--read-only", "-c", "true")
+        check("...and a record whose process is gone holds nothing", "approving it at their own terminal" not in r.stderr,
+              (r.returncode, r.stderr[-200:]))
+    finally:
+        holder.kill()
+        holder.wait()
+        b.close()
+
+
 class Pty:
     def __init__(self, argv, env):
         self.pid, self.fd = pty.fork()
@@ -3479,6 +3512,7 @@ def main():
         default_computer_recheck3(td)
         default_computer_recheck4(td)
         creating(td)
+        sitting_gate(td)
         deleting(td)
         audit_fixes(td)
         recheck_fixes(td)

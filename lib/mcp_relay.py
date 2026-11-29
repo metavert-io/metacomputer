@@ -249,9 +249,13 @@ def main(cmd):
                 name = p.get("name", "")
                 client = clients.pop(json.dumps(msg["id"]), None)
                 acting = not isinstance(name, str) or name not in mcp_hub.READ_ONLY
-                h = owners.open_handoff() if acting else None
-                if h:                       # the user has the computer: not recorded as a call, nothing sent
-                    text = owners.handoff_refusal(h)
+                try:                        # the owner's sitting: no call, reads included (owners.open_sitting)
+                    st = owners.open_sitting()
+                except Exception:           # noqa: BLE001  (a check that can't be made lets none through)
+                    st = {"pid": None, "what": "", "unreadable": True}
+                h = None if st else owners.open_handoff() if acting else None
+                if st or h:                 # the user has the computer: not recorded as a call, nothing sent
+                    text = owners.sitting_refusal(st) if st else owners.handoff_refusal(h)
                     log.refused(str(name), p.get("arguments") or {}, text, client=client)
                     refuse(msg["id"], text)
                     continue

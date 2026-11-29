@@ -527,6 +527,68 @@ def macos_root_checks():
           and len([c for c in calls if "sudo" in c[0]]) == 1, (r.returncode, calls))
 
 
+# `macos approve` at the owner's terminal, its VM and terminal stood in for: each step logs whether the owner's sitting
+# holds the computer then (lib/owners.py's own reader, as the hub and bin/metacomputer use it). SCENE: ok (approved,
+# then Return), q (q at the terminal), die (the baseline fails).
+MACOS_APPROVE_HARNESS = r"""
+set -u
+LOG="$1"; SCENE="$2"; RUN_DIR="$3"; LAB_ROOT="$4"; PY="$5"
+. guests/macos/cli.sh
+held() { if MCOMP_RUN_DIR="$RUN_DIR" "$PY" "$LAB_ROOT/lib/owners.py" sitting >/dev/null 2>&1; then echo held; else echo free; fi; }
+die() { echo "DIE: $*" >&2; exit 3; }
+say() { :; }; ok() { :; }; warn() { :; }
+vm_exists() { return 0; }; user_tty() { return 0; }; mc_gs_load() { :; }
+gs_macos_run_display() { echo native; }; gs_macos_help_has() { [ "$1" = type ]; }
+gs_macos_typing_socket() { echo "$RUN_DIR"; }; gs_macos_start_window() { echo "window $(held)" >> "$LOG"; }
+gssh() { cat >/dev/null; return 1; }
+hub_stop() { echo "hub_stop $(held)" >> "$LOG"; }
+gs_macos_consents_now() {     # (run in $(...): its count is kept in a file)
+  local n; n=$(( $(cat "$LOG.n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$LOG.n"; echo "consents $(held)" >> "$LOG"
+  [ "$n" -lt 50 ] || { echo "LOOPING" >> "$LOG"; exit 9; }
+  if [ "$SCENE" != q ] && [ "$n" -ge 2 ]; then echo "yes yes yes"; else echo "no no no"; fi
+}
+gs_macos_type_password() { :; }; gs_macos_notice_done() { echo "notice $(held)" >> "$LOG"; }
+gs_macos_tty_read() { if [ "$SCENE" = q ]; then line=q; else line=""; fi; return 0; }
+gs_macos_after_setup() { echo "after_setup $(held)" >> "$LOG"; [ "$SCENE" != die ] || die "the baseline wasn't taken"; }
+VM_NAME=mctest-x; GUEST_USER=cua; ADMIN_USER=lume; MACOS_SETUP_HELP=type
+gs_macos_cli_approve < /dev/null
+"""
+
+
+def macos_approve_run(scene):
+    with tempfile.TemporaryDirectory() as td:
+        log = os.path.join(td, "log")
+        open(log, "w").close()
+        run = os.path.join(td, "run")
+        os.makedirs(run)
+        r = subprocess.run(["/bin/bash", "-c", MACOS_APPROVE_HARNESS, "harness", log, scene, run, LAB, sys.executable],
+                           cwd=LAB, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL,
+                           env={k: v for k, v in os.environ.items() if k != "MCOMP_RUN_DIR"})
+        steps = open(log).read().split("\n")
+        left = os.path.exists(os.path.join(run, "owners", "sitting"))
+    return r, [x for x in steps if x], left
+
+
+def macos_hold_checks():
+    print("\nmacOS: approve holds the computer for the whole sitting (the owner's sitting), and lets go on every way out")
+    for scene, words, rc in (("ok", "approved, then Return", 0), ("q", "q at the terminal", 3),
+                             ("die", "the baseline fails", 3)):
+        r, steps, left = macos_approve_run(scene)
+        during = [x for x in steps if not x.startswith(("after_setup", "notice"))] + \
+                 [x for x in steps if x.startswith(("after_setup", "notice"))]
+        check(f"{words}: held from the hub's stop (always, the window already open) through every step, and let go "
+              "when it ends", r.returncode == rc and steps and steps[0] == "hub_stop held"
+              and all(x.endswith(" held") for x in during) and not left, (r.returncode, steps, left, r.stderr[-300:]))
+    src = macos_src()
+    a = macos_body(src, "gs_macos_after_setup")
+    check("...and on success the approval lets go before the VM starts the usual way (its hub then starts on a call)",
+          0 < a.find("gs_macos_sitting_end") < a.find("do_start"), a[-500:])
+    b = macos_body(src, "gs_macos_cli_approve")
+    check("...taken on the owner's path only (an agent's is a handoff), first, then the hub stopped",
+          b.find("if ! user_tty; then") < b.find("gs_macos_sitting_begin") < b.find("hub_stop")
+          and b.count("gs_macos_sitting_begin") == 1, b[:400])
+
+
 def main():
     packages()
     bash_hooks()
@@ -534,6 +596,7 @@ def main():
     lint()
     macos_checks()
     macos_root_checks()
+    macos_hold_checks()
     print()
     if FAILS:
         print(f"FAILED: {len(FAILS)}: " + "; ".join(FAILS))

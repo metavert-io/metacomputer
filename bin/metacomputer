@@ -672,6 +672,23 @@ case "$cmd" in
   volume|refdisk|contact-sheet|checkpoints|_*) ;;
   *) session_guard "$@" ;;
 esac
+# The owner's sitting (lib/owners.py open_sitting: a guest's own approval step at its owner's terminal) holds the
+# computer more than a handoff does: an agent's command stops here (exit 4) until it ends, reads included, but those
+# that read only this Mac or say how things are; the person at their own terminal goes ahead. A check that can't be
+# made doesn't let a command through. (mcp and mcp-lazy start: each call of theirs is refused where it would reach
+# the computer, by the hub or the relay.)
+mc_sitting_gate() {
+  local f="${RUN_DIR:-}/owners/sitting" why rc
+  [ -n "${RUN_DIR:-}" ] && { [ -e "$f" ] || [ -L "$f" ]; } || return 0
+  case "$cmd" in help|-h|--help|where|version|list|default|who|status|handoff|events|actions|agents|learn|mcp|mcp-lazy) return 0 ;; esac
+  user_tty && return 0
+  if why="$(export_options; "$PY" "$LAB_ROOT/lib/owners.py" sitting 2>/dev/null)"; then rc=0; else rc=$?; fi
+  [ "$rc" != 1 ] || return 0
+  [ "$rc" = 0 ] || why="couldn't check whether the computer's owner is approving it (lib/owners.py: exit $rc); nothing was done"
+  printf 'metacomputer: %s\n' "$why" >&2
+  exit 4
+}
+mc_sitting_gate
 case "$cmd" in
   start|stop|restart|reset|restore|baseline|checkpoint|build|desktop-restart|test) vm_notice ;;
   security) [ "${1:-}" != apply ] || vm_notice ;;

@@ -71,6 +71,9 @@ Mac: see "A second macOS VM"):
 The first two ask for an administrator: the name `lume`, and its password, which metacomputer types for you (setup
 help, below). `metacomputer --vm NAME macos approve` walks you through them at your terminal on the Mac's screen:
 
+- it holds the computer for you until it ends: no agent's call reaches it, reads included (its hub stays stopped,
+  and an agent's `sh`, `call` and the rest wait), so nothing can read the clipboard the setup shares or move the
+  focus your password is typed into;
 - it restarts the VM with its window on this Mac's screen, with the setup help on;
 - it opens System Settings in the VM at the right pane (navigation only: you turn each switch on);
 - when macOS's password box is open (your click opened it), press Return at your terminal: it types the password;

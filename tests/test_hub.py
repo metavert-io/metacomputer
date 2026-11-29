@@ -1425,6 +1425,56 @@ def guest_code_checks():
           "DRIVER_CODE_RE" not in src and "driver_code(" not in src)
 
 
+def sitting_checks():
+    print("the owner's sitting (a guest's approval step at its owner's terminal): nothing of an agent's reaches the "
+          "computer, reads included")
+    holder = subprocess.Popen(["sleep", "120"])      # stands in for that command's process
+    path = owners.sitting_path()
+    try:
+        os.makedirs(owners.OWNERS_DIR, exist_ok=True)
+        json.dump({"pid": holder.pid, "start": owners.proc_lstart(holder.pid), "what": "macos approve"}, open(path, "w"))
+        r = Running()
+        check("the hub's process and the commands read the same record",
+              os.path.join(mcp_hub.run_dir(r.env), "owners", "sitting") == path, (mcp_hub.run_dir(r.env), path))
+        h = client(r, "sdk")
+        n0 = len(tool_calls())
+        rd = h.call("list_windows", {})
+        act = h.call("press_key", {"pid": 50, "window_id": W, "key": "a"})
+        check("while it lasts, a read and an action are refused alike, saying why (`metacomputer macos approve`); the "
+              "driver sees neither", rd.is_error and act.is_error and "approving it at their own terminal" in rd.text
+              and "reads included" in act.text and "macos approve" in rd.text and len(tool_calls()) == n0,
+              (rd.text[:200], act.text[:200]))
+        h.close()
+        r.stop()
+        try:
+            mcp_hub.connect_or_start(env=r.env, timeout=3).close()
+            started = "started"
+        except mcp_hub.HubError as e:
+            started = str(e)
+        check("...and no hub starts for a client meanwhile", "approving it at their own terminal" in started, started)
+        open(path, "w").write("{garbage")
+        r = Running()
+        h = client(r, "sdk")
+        rd = h.call("list_windows", {})
+        check("a sitting record that can't be read: refused (fails closed)", rd.is_error
+              and "can't be read" in rd.text, rd.text[:200])
+        json.dump({"pid": holder.pid, "start": owners.proc_lstart(holder.pid), "what": "macos approve"}, open(path, "w"))
+        holder.kill()
+        holder.wait()
+        rd = h.call("list_windows", {})
+        check("once its process is gone (a killed run's record), it holds nothing: the read goes through",
+              not rd.is_error, rd.text[:200])
+        h.close()
+        r.stop()
+    finally:
+        holder.kill()
+        holder.wait()
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+
+
 def host_checks():
     """MCOMP_HOST=no-shell (an app whose agent has no shell on the Mac: the MCP Bundle's hosts): the hub and mcp-lazy
     change their words, and nothing else: the same tools, guards, refusals and codes, the same settings."""
@@ -4577,6 +4627,7 @@ def main():
         transport_cleanup_checks()
         partial_checks()
         guest_code_checks()
+        sitting_checks()
         host_checks()          # (last: its own hub's driver calls count in no earlier check)
     finally:
         mcp_hub.stop_hub(env())

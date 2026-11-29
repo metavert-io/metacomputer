@@ -1809,7 +1809,11 @@ macOS needs:
 - **The typing channel is the owner's, during setup only.** With type help on, the approval run alone has mcomp-vm's
   typing socket (owner-only, in the VM's folder, gone when the run ends), and metacomputer types the setup admin's
   password through it only when the person at their own terminal presses Return (`owners.at_user_terminal`: never
-  under an agent). Its keystrokes look like a real keyboard to macOS, which is why it's never an MCP tool, never in an
+  under an agent). For the whole sitting the computer is held (the owner's sitting, `lib/owners.py open_sitting`):
+  the hub doesn't start and refuses every call, the relay refuses, and bin/metacomputer refuses an agent's commands,
+  reads included, until `macos approve` ends on any path. Nothing checks that the frontmost window is macOS's password
+  prompt (no check could be shown to hold without a person's click), so this hold is what keeps an agent from reading
+  the shared clipboard or moving the focus the password goes to. Its keystrokes look like a real keyboard to macOS, which is why it's never an MCP tool, never in an
   agent's reach, never on outside a setup run, and types only letters, digits and hyphens. After the approvals the VM
   runs as every computer does: no clipboard (unless you keep paste: `MACOS_AFTER_SETUP=keep`), no typing channel.
 - **Marked as virtual:** VIRTUAL COMPUTER in the menu bar and on the desktop picture, so its screenshots aren't taken

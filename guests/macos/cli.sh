@@ -139,6 +139,10 @@ gs_macos_cli_approve() {
     return 0
   fi
   say "approving Cua Driver in $VM_NAME: three switches, once (docs/macos.md, \"The three approvals\")"
+  # Held for you from here to the end, and released on every way out: no agent's call reaches the computer meanwhile,
+  # reads included, and its hub stays stopped.
+  gs_macos_sitting_begin
+  hub_stop
   printf '%s\n' "  The accounts in this VM:" \
     "    $GUEST_USER     the everyday user your agent works as: no admin rights" \
     "    $ADMIN_USER    the setup admin: macOS asks for it below (you never sign in as it)" \
@@ -186,7 +190,7 @@ gs_macos_cli_approve() {
       gssh ops 'nohup /usr/local/bin/cua-driver permissions grant </dev/null >/dev/null 2>&1 &' </dev/null >/dev/null 2>&1 || true
     fi
     line=""
-    if read -r -t 5 line </dev/tty; then
+    if gs_macos_tty_read 5; then
       case "$line" in
         q|Q) die "stopped; metacomputer --vm $VM_NAME macos approve goes on from here" ;;
         *) if [ "$did_none" = 0 ] && [ "$a$r" != yesyes ]; then gs_macos_type_password || true; fi ;;
@@ -201,7 +205,7 @@ gs_macos_cli_approve() {
   echo "  Press Return here to close $VM_NAME's window and save the computer as it is now (its baseline). q, Return: stop"
   echo "  here (the approvals stay on; this command takes the baseline later)."
   line=""
-  read -r line </dev/tty || true
+  gs_macos_tty_read "" || true
   case "$line" in q|Q) die "stopped before the baseline; metacomputer --vm $VM_NAME macos approve takes it (the approvals stay on)" ;; esac
   [ "$did_none" = 0 ] || gs_macos_approver_remove
   gs_macos_after_setup
@@ -210,6 +214,33 @@ gs_macos_cli_approve() {
 # nothing), gone after 15 minutes or when the VM stops for its baseline. Its button only closes it.
 gs_macos_notice_done() {
   gssh ops 'nohup /usr/bin/osascript -e "display dialog \"All three approvals are on.\" & return & return & \"If the macOS notice about CuaDriver is still open, click Allow there. Then press Return in Terminal on your Mac: this window closes and the computer is saved as it is now.\" with title \"metacomputer\" buttons {\"OK\"} default button 1 giving up after 900" </dev/null >/dev/null 2>&1 &' </dev/null >/dev/null 2>&1 || true
+}
+# One line from the person at this terminal (its own tty, never standard input), into the caller's `line`: within
+# SECONDS when given. (tests/test_guests.py puts a stand-in in its place.)
+gs_macos_tty_read() { # SECONDS|""
+  if [ -n "$1" ]; then read -r -t "$1" line </dev/tty; else read -r line </dev/tty; fi
+}
+# The owner's sitting (lib/owners.py open_sitting): while this approval runs, nothing of an agent's reaches the
+# computer, reads included (the hub doesn't start and refuses every call, the relay refuses, bin/metacomputer refuses
+# an agent's commands), so nothing can read the clipboard the setup run shares or move the focus the password is typed
+# into. Its record names this process ($$, bin/metacomputer's own) and its start; it's removed on every way out (the
+# traps), and by the approval's end before the VM starts the usual way. A record left by a killed run names a gone
+# process, so it holds nothing.
+gs_macos_sitting_begin() {
+  local f="$RUN_DIR/owners/sitting" start
+  start="$(ps -o lstart= -p $$ 2>/dev/null | tr -s ' ' | sed 's/^ //; s/ $//')"
+  [ -n "$start" ] || die "couldn't hold $VM_NAME for the approval (this process's start time); nothing was changed"
+  ( umask 077; mkdir -p "$RUN_DIR/owners" && printf '{"pid": %d, "start": "%s", "what": "macos approve"}\n' "$$" "$start" \
+      > "$f.tmp.$$" && mv -f "$f.tmp.$$" "$f" ) || die "couldn't hold $VM_NAME for the approval ($f); nothing was changed"
+  trap 'gs_macos_sitting_end' EXIT
+  trap 'gs_macos_sitting_end; exit 129' HUP
+  trap 'gs_macos_sitting_end; exit 130' INT
+  trap 'gs_macos_sitting_end; exit 143' TERM
+}
+gs_macos_sitting_end() { # only this process's own record
+  local f="${RUN_DIR:?}/owners/sitting"
+  if [ -f "$f" ] && grep -q "^{\"pid\": $$, " "$f" 2>/dev/null; then rm -f "$f"; fi
+  rm -f "$f.tmp.$$"
 }
 gs_macos_say_switch() { # PANE
   echo "  In the VM's window, System Settings shows $1: turn on CuaDriver."
@@ -301,6 +332,7 @@ gs_macos_after_setup() {
   ASSUME_YES=1 OVERRIDE=1 do_baseline --yes --override \
     || die "the baseline wasn't taken (above); the approvals are on in $VM_NAME: metacomputer --vm $VM_NAME macos approve takes it"
   date -u +%Y-%m-%dT%H:%M:%SZ > "$(gs_macos_approved_marker "$RUN_DIR")"
+  gs_macos_sitting_end      # the approval is over: the VM starts the usual way (headless, its hub on a first call)
   do_start
   ok "$VM_NAME is approved and ready; its setup help is over ($(gs_macos_help_has paste && [ "${MACOS_AFTER_SETUP:-off}" = keep ] && echo "paste kept" || echo "no clipboard sharing, no typing channel"))"
   # An agent's approval handoff (gs_macos_cli_approve from an agent) ends here, from this terminal: the person's.

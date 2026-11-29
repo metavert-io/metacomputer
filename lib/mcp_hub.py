@@ -2378,6 +2378,15 @@ class Hub:
         if not isinstance(params.get("arguments"), dict):
             params["arguments"] = {}
         args = params["arguments"]
+        # The owner's sitting (owners.open_sitting: a guest's approval step at its owner's terminal): no call of an
+        # agent's reaches the computer, reads included, until it ends. A check that can't be made lets none through.
+        try:
+            sitting = owners.open_sitting()
+        except Exception:       # noqa: BLE001
+            sitting = {"pid": None, "what": "", "unreadable": True}
+        if sitting:
+            self.tool_error(client, msg, "metacomputer hub: " + owners.sitting_refusal(sitting) + ". Nothing was sent.")
+            return
         # The call as the driver will run it (lib/batch_steps.py): old tool names, scalars sent as strings, and for
         # run_steps every step's shorthand and aliases, in canonical form. Every guard and pacing read this, and it's
         # what goes to the driver, so what they checked is what runs.
@@ -4544,6 +4553,19 @@ def _connect(path):
     return s
 
 
+def sitting_of(env):
+    """The owner's sitting on the computer ENV names (its run folder's owners/sitting), or None; one that can't be
+    checked counts as one."""
+    saved = owners.OWNERS_DIR
+    try:
+        owners.OWNERS_DIR = os.path.join(run_dir(env), "owners")
+        return owners.open_sitting()
+    except Exception:       # noqa: BLE001
+        return {"pid": None, "what": "", "unreadable": True}
+    finally:
+        owners.OWNERS_DIR = saved
+
+
 def connect_or_start(env=None, timeout=15.0, start=True):
     """A connected socket to this VM's hub, starting the hub first if it isn't running."""
     env = dict(os.environ if env is None else env)
@@ -4553,6 +4575,9 @@ def connect_or_start(env=None, timeout=15.0, start=True):
     except OSError:
         if not start:
             raise HubError("the metacomputer hub isn't running")
+    st = sitting_of(env)
+    if st:      # the owner's sitting: no hub starts until it ends (owners.open_sitting)
+        raise HubError(owners.sitting_refusal(st))
     try:
         os.makedirs(os.path.dirname(p["log"]), exist_ok=True)
         fd = os.open(p["log"], os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
@@ -4736,6 +4761,10 @@ def main(argv):
                                  "refresh-cache [--seed]"], prog="mcp_hub.py", usage=__doc__)
     cmd = argv[1] if len(argv) > 1 and not argv[1].startswith("-") else "status"
     if cmd == "serve":
+        st = sitting_of(os.environ)
+        if st:              # (connect_or_start doesn't start one then; nor does a hand-run serve)
+            print("metacomputer hub: " + owners.sitting_refusal(st), file=sys.stderr)
+            return 1
         if mode() == "off":
             print("metacomputer hub: MCP_HUB=off in this VM's config; clients connect directly", file=sys.stderr)
         hub = Hub()
