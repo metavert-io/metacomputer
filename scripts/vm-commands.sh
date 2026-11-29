@@ -280,7 +280,7 @@ vm_create() { # NAME [--os OS] [--ssh-port P] [--vnc-port P] [--no-build] [--yes
   local name="" ssh="" vnc="" build=1 a a2 used p f vault rows k v def tmp rc o ov only="" os="" own="" nc="" left=""
   # A guest's own options (--os macos: its setup help and when its approvals are asked: guests/OS/cli.sh's
   # gs_OS_cli_create_check reads them).
-  local opt_setup_help="" opt_after_setup="" opt_approve="" opt_from="" GS_CREATE_LINES=() GS_CREATE_INSTEAD=()
+  local opt_setup_help="" opt_after_setup="" opt_approve="" opt_from="" GS_CREATE_LINES=() GS_CREATE_INSTEAD=() GS_CREATE_AGAIN=""
   local on="${MC_ON_ARG:-}" host="" huser="" hport="" size="" egress="" idle="" region="" rlabel=""
   # A provider's own options (its manifest's create_options): each in opt_NAME (--org: opt_org), from its default's
   # variable when it has one.
@@ -337,6 +337,9 @@ vm_create() { # NAME [--os OS] [--ssh-port P] [--vnc-port P] [--no-build] [--yes
     case " $MC_GUESTS " in *" $os "*) ;; *) die "--os $os: a guest this checkout has (${MC_GUESTS// /, })" ;; esac
     declare -F "gs_${os}_cli_create_check" >/dev/null || die "--os $os: its folder (guests/$os/) doesn't say how to make one of its computers"
     "gs_${os}_cli_create_check"
+    # Made another way (GS_CREATE_INSTEAD: a copy), it's made now or not at all: a later `build` would install afresh.
+    [ "$build" = 1 ] || [ "${#GS_CREATE_INSTEAD[@]}" -eq 0 ] \
+      || die "--no-build doesn't go with a VM that's made as a copy (--from): it's made now, or not at all"
   else
     [ -z "$opt_setup_help$opt_after_setup$opt_approve$opt_from" ] || die "--setup-help, --after-setup, --approve and --from are for a guest that takes them (--os macos)"
     os=""
@@ -515,11 +518,16 @@ print(" ".join(out))') "
     if [ -n "$rprov" ]; then
       printf 'Set up %s now? %s [y/N] ' "$name" "$(if [ "$rprov" = ubuntu-vm ]; then echo "This takes your server over for metacomputer: its firewall, accounts and desktop (about 10 minutes)."; else mc_pv "$rprov" vm_create_confirm || echo "This makes the server on $rlabel, then installs the desktop (about 10 minutes)."; fi)"
     else
-    if [ -n "$os" ]; then printf 'Build the %s VM %s now? (Above: what it downloads and takes.) [y/N] ' "$(mc_gs "$os" label)" "$name"
+    if [ "${#GS_CREATE_INSTEAD[@]}" -gt 0 ]; then printf 'Make the %s VM %s now? (Above: what it is and takes.) [y/N] ' "$(mc_gs "$os" label)" "$name"
+    elif [ -n "$os" ]; then printf 'Build the %s VM %s now? (Above: what it downloads and takes.) [y/N] ' "$(mc_gs "$os" label)" "$name"
     else printf 'Build the VM %s now? About 1.5 GB of downloads the first time (kept for later builds), then a few minutes. [y/N] ' "$name"; fi
     fi
     read -r a
-    case "$a" in y|Y) ;; *) ok "not built. Its settings are in config/vms/$name.env: metacomputer --vm $name build builds it, metacomputer vm delete $name removes them"; return 0 ;; esac
+    case "$a" in y|Y) ;; *)
+      if [ "${#GS_CREATE_INSTEAD[@]}" -gt 0 ]; then
+        rm -f "$f"; ok "not made, and its settings weren't kept (a copy is made now or not at all)"; return 0
+      fi
+      ok "not built. Its settings are in config/vms/$name.env: metacomputer --vm $name build builds it, metacomputer vm delete $name removes them"; return 0 ;; esac
   fi
   rc=0
   # The build may make a provider's instance: the credentials go to it (metacomputer takes them off its environment
@@ -539,6 +547,8 @@ print(" ".join(out))') "
     printf '%s\n' "  metacomputer --vm $name start" \
       "  metacomputer --vm $name secrets init        (its own vault, in your own terminal; then secrets bind)" \
       "  a Claude Code session on it: docs/guide.md, \"Run a second VM side by side\""
+  elif [ "${#GS_CREATE_INSTEAD[@]}" -gt 0 ]; then
+    warn "making $name failed (above). Its settings stay in config/vms/$name.env: metacomputer vm delete $name removes it all${GS_CREATE_AGAIN:+, then $GS_CREATE_AGAIN tries again}"
   else
     if [ -z "$on" ] || [ "$on" = mac ]; then
       warn "the build of $name failed (above). Its settings stay in config/vms/$name.env: metacomputer --vm $name build --replace tries again; metacomputer vm delete $name removes it all"

@@ -1546,6 +1546,17 @@ def creating(td):
             check("...and it resolves for --vm macvm with the defaults for those", r.returncode == 0
                   and b.resolve("macvm")[1].get("DRIVER_MODE") == "standard" and b.resolve("macvm")[1].get("SSH_AUTH") == "key",
                   b.resolve("macvm"))
+            # A copy (--from) is made now or not at all, and a failed one says how to try again (not `build --replace`).
+            r = b.run("vm", "create", "copy1", "--os", "macos", "--from", "macvm", "--no-build", "--yes")
+            check("vm create --os macos --from with --no-build: refused, nothing written (a later build would install "
+                  "afresh)", r.returncode == 1 and "--no-build doesn't go with a VM that's made as a copy" in r.stderr
+                  and not os.path.exists(os.path.join(b.co, "config", "vms", "copy1.env")), r.stderr[-300:])
+            r = b.run("vm", "create", "copy2", "--os", "macos", "--from", "nosuch", "--yes")
+            check("...and a copy that fails (no such source here) says its own way to try again: vm delete, then the "
+                  "same vm create --from; never build --replace", r.returncode != 0
+                  and "making copy2 failed" in r.stderr and "metacomputer vm delete copy2 removes it all, then "
+                  "metacomputer vm create copy2 --os macos --from nosuch tries again" in r.stderr
+                  and "build --replace" not in r.stderr, r.stderr[-500:])
         else:
             check("vm create --os macos: (not on Apple silicon: its checks are for an Apple-silicon Mac)", True)
     finally:

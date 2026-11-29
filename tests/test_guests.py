@@ -448,6 +448,10 @@ def macos_checks():
     c = macos_body(src, "gs_macos_clone_from")
     check("...and a copy (vm create --from) gets its mark only after its baseline's clone",
           c.count(mark) == 1 and 0 < c.find('clone "$VM_NAME" "$BASELINE_NAME"') < c.index(mark))
+    check("...whose consents are checked before its baseline is taken (a copy without them gets none), and the "
+          "Mac's copy of its private host key is gone before that check",
+          0 < c.find('rm -f "${SSH_DIR:?}/hostkey"') < c.find('[ "$a$r$c" = yesyesyes ] || die') < c.find("vm_stop")
+          < c.find('clone "$VM_NAME" "$BASELINE_NAME"'), c[-900:])
 
 
 # guests/macos/cli.sh sourced by /bin/bash with stand-ins: gssh records each call's words and standard input, and

@@ -413,13 +413,14 @@ gs_macos_clone_from() { # APPROVED
     && chmod 600 "$SSH_DIR/admin-password.tmp" && mv "$SSH_DIR/admin-password.tmp" "$SSH_DIR/admin-password" \
     || rm -f "${SSH_DIR:?}/admin-password.tmp"
   mc_gs_load; mc_gs_opt lume_done
-  hub_stop; vm_stop "$VM_NAME"
-  "$LUME" clone "$VM_NAME" "$BASELINE_NAME" >/dev/null || die "couldn't make $BASELINE_NAME"
-  # Only now, with its baseline taken: the copy's approved mark (another copy may be made from it).
-  [ "$a$r$c" != yesyesyes ] || date -u +%Y-%m-%dT%H:%M:%SZ > "$(gs_macos_approved_marker "$RUN_DIR")"
   rm -f "${SSH_DIR:?}/hostkey"
   printf 'build=%s\n' "$(date +%Y%m%d-%H%M%S)" > "$SSH_DIR/guest-features"
-  [ "$a$r$c" = yesyesyes ] || die "the copy $VM_NAME doesn't have all three consents ($a $r $c): metacomputer --vm $VM_NAME macos approve"
+  # Its consents first: a copy without them gets no baseline (a reset would bring back an unapproved computer).
+  [ "$a$r$c" = yesyesyes ] || die "the copy $VM_NAME doesn't have all three consents (Accessibility $a, Screen Recording $r, direct screen capture $c), so no baseline was taken: approve it (metacomputer --vm $VM_NAME macos approve), or remove it (metacomputer vm delete $VM_NAME)"
+  hub_stop; vm_stop "$VM_NAME"
+  "$LUME" clone "$VM_NAME" "$BASELINE_NAME" >/dev/null || die "couldn't make $BASELINE_NAME (above)"
+  # Only now, with its baseline taken: the copy's approved mark (another copy may be made from it).
+  date -u +%Y-%m-%dT%H:%M:%SZ > "$(gs_macos_approved_marker "$RUN_DIR")"
   ok "$VM_NAME is a copy of $src's approved baseline, with its own keys, approved: no clicks"
 }
 
@@ -446,7 +447,7 @@ gs_macos_cli_view() {
 }
 
 # vm create NAME --os macos: its options checked (asked once at a terminal), and its settings' lines.
-gs_macos_cli_create_check() { # uses opt_setup_help, opt_after_setup, opt_approve, on, ASSUME_YES
+gs_macos_cli_create_check() { # uses name, opt_setup_help, opt_after_setup, opt_approve, opt_from, on, ASSUME_YES
   local a
   [ "$(uname -m)" = arm64 ] || die "macOS computers need an Apple-silicon Mac"
   case "${on:-mac}" in mac|local) ;; *) die "macOS computers are on this Mac for now (--on mac): Mac hosts and clouds come later" ;; esac
@@ -469,6 +470,7 @@ gs_macos_cli_create_check() { # uses opt_setup_help, opt_after_setup, opt_approv
   if [ -n "${opt_from:-}" ]; then
     [[ "$opt_from" =~ ^[a-z0-9][a-z0-9-]{0,23}$ ]] || die "--from: the name of an approved macOS VM of this checkout's"
     GS_CREATE_INSTEAD=(macos _clone-from "$opt_from")    # instead of a build: a copy of its approved baseline
+    GS_CREATE_AGAIN="metacomputer vm create $name --os macos --from $opt_from"   # (after vm delete, when it fails)
   fi
   GS_CREATE_LINES=("GUEST=macos" "ADMIN_USER=lume" "VM_DISK_BYTES=85899345920" "MACOS_SETUP_HELP=$opt_setup_help"
                    "MACOS_AFTER_SETUP=$opt_after_setup")
