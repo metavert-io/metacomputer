@@ -69,8 +69,8 @@ START_TIMEOUT_S = 900               # start_computer: a computer elsewhere can t
 START_SHUTDOWN_S = 20               # ...at the shutdown, a start still running gets this long, then it's ended
 START_KILL_S = 5                    # ...after SIGTERM, this long before SIGKILL
 # The rules note again after a quiet connection (no-shell only; Front.expect_result): an app can keep one server
-# connection for all its chats, started before any of them (the Claude desktop app did: one bridge from the morning
-# served a chat in the evening), and nothing in MCP says a new chat began. A chat's own calls come within minutes of
+# connection for all its chats, started before any of them (an app kept one bridge from the morning for a chat in the
+# evening), and nothing in MCP says a new chat began. A chat's own calls come within minutes of
 # each other, so a connection with no call asked or answered for this long is taken as one where a new chat may be
 # starting: its next tool result carries the rules again. Repeating them costs a chat that pauses about 1,500
 # characters; missing them costs a new chat the rules.
