@@ -8,7 +8,8 @@ holds. `metacomputer claude` (Claude Code inside the VM: lib/vm_claude.py) is a 
 | File | What it is |
 |---|---|
 | `manifest.json` | its words: its install options (`--claude`, `--no-claude`, `--only-claude`, `--no-plugin`), its command (`claude`), how it names metacomputer's tools (`mcp__metacomputer__*`), its docs; learn reads its session files; `bench --agent claude` (the default) |
-| `recognition.json` | how its processes are told: its own `claude` executable or the native installer's version file (`.../claude/versions/2.1.325`); for the vault, node running a script named `claude*` too |
+| `recognition.json` | how its processes are told: its own `claude` executable or the native installer's version file (`.../claude/versions/2.1.325`); for the vault, node running a script named `claude*` too. And the Claude desktop app, a session kind of its own ("Claude app"): its main executable, its `disclaimer` helper (which starts an extension's exec-lane server) and each `Claude Helper` (the utility process that runs an extension's Node server), by their path in `Claude.app`; every chat there shares one process (`shared`, always). Its Code tab's own `claude` stays Claude Code |
+| `tests/recognition_cases.json` | its recognition cases (lib/owners.py and the vault are both checked against them: tests/agent_argv_cases.py): the desktop app's executables, the Code tab's `claude`, look-alikes |
 | `setup.sh` | its install step and its part of --uninstall (install.sh's hooks `ag_claude_*`): the plugin from this checkout's marketplace (or a skill link with --no-plugin), the user-scope MCP server `~/.local/bin/metacomputer mcp-lazy` (only metacomputer's own entry ever changed, read again right before), the old names retired |
 | `claude_mcp.py` | its user-scope MCP servers, read exactly from its configuration and checked against `claude mcp get` (setup.sh's `user_server`, `user_recheck`) |
 | `setup.py` | its part of `metacomputer agents` (status, its line) |
@@ -19,5 +20,5 @@ holds. `metacomputer claude` (Claude Code inside the VM: lib/vm_claude.py) is a 
 
 Its tests: `tests/test_plugin.py` (the plugin, the MCP server and its rule against a stand-in `claude`),
 `tests/test_install.py` and `tests/test_agents.py` (its step and `metacomputer agents`), `tests/test_owners.py` and
-`tests/test_vault_ops.py` (its recognition), `tests/test_learn.py` (its session files), `tests/test_bench_workdir.py`
+`tests/test_vault_ops.py` and `tests/test_session_guard.py` (its recognition), `tests/test_learn.py` (its session files), `tests/test_bench_workdir.py`
 (its launcher).

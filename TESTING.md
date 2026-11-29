@@ -1735,16 +1735,23 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   writable) keeping the command too, said, until a run that works removes it. The
   recognition of their sessions is test_session_guard's (stand-in processes as `ps` shows each agent, a titled Hermes,
   a path with spaces, the shared cases in tests/fixtures/agent_argv.json and each agent's own, and an interpreter whose arguments can't be
-  read counting as an agent) and test_vault_ops's (Gemini CLI a session; OpenClaw's and Hermes Agent's gateways, a
-  titled Hermes and an unreadable interpreter none; the same shared cases through the test build). The shared cases
+  read counting as an agent) and test_vault_ops's (Gemini CLI a session; OpenClaw's and Hermes Agent's gateways, the
+  Claude desktop app's disclaimer helper, a titled Hermes and an unreadable interpreter none; the same shared cases
+  through the test build). The shared cases
   include Antigravity CLI's executable (`agy`, `antigravity`, a link of another name, by its realpath), the Antigravity
   app's and IDE's (the app's main executable and its language server, the IDE's Electron and a helper, a language server
   named for its platform in an Antigravity folder, one under `~/.antigravity`), and what isn't either (another app's
   Electron, another product's language server of the same name, one under `/opt/not-antigravity`, `python3 -m
   antigravity`, an editor opening a file named agy); each app pattern in the agents' tables (a bundle, a helper)
-  decides one of them that the test build tells right, so each compiles and matches in the vault's ICU.
-  test_session_guard runs a stand-in copied into an Antigravity app bundle's places (main executable, language
-  server, the IDE's Electron), and test_handoff checks that `input-reset` and `handoff done` refuse under them.
+  decides one of them that the test build tells right, so each compiles and matches in the vault's ICU. Claude Code's
+  own cases are the Claude desktop app's executables (the main one, its `disclaimer` helper, which starts an
+  extension's exec-lane server, and each `Claude Helper`, the utility process that runs an extension's Node server; in
+  /Applications, ~/Applications and a copy named in another case), the desktop app's Code tab (its lowercase
+  `claude.app/Contents/MacOS/claude`) staying Claude Code, an extension's Node server under a Node of the user's own
+  being no agent itself, and look-alikes (ClaudeNotes.app, another app's `disclaimer` or `Claude Helper`, a program
+  merely named `Claude`). test_session_guard runs a stand-in copied into an Antigravity app bundle's places (main
+  executable, language server, the IDE's Electron) and into the Claude desktop app's (main executable, `disclaimer`,
+  `Claude Helper`), and test_handoff checks that `input-reset` and `handoff done` refuse under the Antigravity ones.
 - Tests of commands only the user runs type at a pty in a process launchd has adopted
   (`tests/userterm.py`), so an agent running the suite isn't above it; `userterm.fake_agent`
   builds a small program named `codex` to stand for one. The vault suites use the TEST

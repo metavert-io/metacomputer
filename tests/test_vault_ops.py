@@ -1523,9 +1523,15 @@ def run(td, procs):
         check(f"{label} is a Gemini CLI session: named in the question and the record", [x[0] for x in res] == [0]
               and recs[-1].get("requester", {}).get("agent") == "Gemini CLI"
               and recs[-1].get("requester", {}).get("claude_pid") == p.pid, (res, recs[-1:]))
+    # The Claude desktop app: its disclaimer helper, which starts an extension's server (every chat in one process)
+    fdisclaimer = os.path.join(td, "apps", "Claude.app", "Contents", "Helpers", "disclaimer")
+    os.makedirs(os.path.dirname(fdisclaimer))
+    open(fdisclaimer + ".c", "w").write(FAKE_INTERP_C)
+    subprocess.run(["cc", "-o", fdisclaimer, fdisclaimer + ".c"], capture_output=True, text=True)
     for argv0, exe, said, label in ((["openclaw-gateway", "run"], fnode, "under OpenClaw's gateway", "OpenClaw gateway"),
                                     ([fpython, "-mhermes_cli.main"], None, "under Hermes Agent's gateway",
-                                     "Hermes Agent gateway")):
+                                     "Hermes Agent gateway"),
+                                    ([fdisclaimer, "--pgroup"], None, "under the Claude desktop app", "Claude app")):
         p, outs = as_agent(argv0, proj1, ["fill", "web-each", "--vm", "opsvm", "--field", "password"],
                            ["fill", "web-each", "--vm", "opsvm", "--field", "password"], exe=exe)
         u.expect(said)

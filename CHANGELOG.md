@@ -49,6 +49,17 @@ All notable changes to metacomputer are recorded here. The format follows
   folder, one registry line and a line here. Nothing a user sees changes: every refusal, note, event, tool result,
   `metacomputer browser` and `web` output, setting and tool is as it was, word for word.
 
+### Security
+
+- **The Claude desktop app is an agent session** ("Claude app", in `coding-agents/claude-code/recognition.json`): its
+  main executable, its `disclaimer` helper (which starts an extension's server) and each `Claude Helper` (which runs an
+  extension's Node server in the app's own Node), by their path in `Claude.app`, in /Applications or ~/Applications.
+  Until now no process of the desktop app counted as one, so a command run under it (through a terminal another
+  extension gives the model, say) could pass as the person at their terminal; now commands only you run refuse under
+  it, as under the other agents, and the vault asks under "the Claude desktop app, whose conversations share one
+  process" (every chat there is one process, so none gets a session answer). Its Code tab's own `claude` stays Claude
+  Code. The vault picks the tables up at its next build (`metacomputer update`, or `scripts/build-vault.sh`).
+
 ## [0.6.0] - 2026-11-26
 
 ### Added

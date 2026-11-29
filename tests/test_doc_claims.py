@@ -756,7 +756,7 @@ def vault_types_on_its_own_path():
 
 
 CLAIMS = [
-    ("SECURITY.md", r"commands only you run also refuse when Claude Code, Codex, OpenClaw, Hermes Agent, Gemini CLI, Antigravity\s+CLI or the Antigravity app or IDE \(whose agent runs inside the app: their own terminals included\) is above them in the\s+process tree.*?and\s+also when a node, bun, deno or python process above them can't be told.*?A process\s+is told by what it executes: its executable \(a native `gemini`.*?the first argument that isn't an option or the value of an option known\s+to take one.*?plus any of its arguments naming an agent's package by an identifier of its own \(`@google/gemini-cli`,.*?A file merely named `gemini` is no agent. It can't\s+be told when its arguments or working folder can't be read or its script isn't there",
+    ("SECURITY.md", r"commands only you run also refuse when Claude Code, Codex, OpenClaw, Hermes Agent, Gemini CLI, Antigravity\s+CLI, the Antigravity app or IDE or the Claude desktop app \(whose agent runs inside the app: their own terminals\s+included\) is above them in the\s+process tree.*?and\s+also when a node, bun, deno or python process above them can't be told.*?A process\s+is told by what it executes: its executable \(a native `gemini`.*?the first argument that isn't an option or the value of an option known\s+to take one.*?plus any of its arguments naming an agent's package by an identifier of its own \(`@google/gemini-cli`,.*?A file merely named `gemini` is no agent. It can't\s+be told when its arguments or working folder can't be read or its script isn't there",
      lambda m: "def at_user_terminal(fds=(0,)):" in raw("lib/owners.py")
      and "return ancestry_complete(os.getpid(), table) and claude_of(os.getpid(), table) is None" in raw("lib/owners.py")
      and "got = executable_agent(comm)" in function_src("lib/owners.py", "agent_kind")
@@ -785,7 +785,10 @@ CLAIMS = [
      and 'if kind == unknownAgent { return "an unidentified agent\'s process" }' in raw("vault/Util.swift")
      and all(f'"kinds": [' in raw(f"coding-agents/{n}/recognition.json") and f'"{a}"' in raw(f"coding-agents/{n}/recognition.json")
              for n, a in (("gemini", "Gemini CLI"), ("openclaw", "OpenClaw"), ("hermes", "Hermes Agent"),
-                          ("antigravity", "Antigravity CLI"), ("antigravity", "Antigravity app")))
+                          ("antigravity", "Antigravity CLI"), ("antigravity", "Antigravity app"),
+                          ("claude-code", "Claude app")))
+     and '"bundle": "/Claude\\\\.app/Contents/(?:MacOS/Claude|Helpers/disclaimer|' in raw("coding-agents/claude-code/recognition.json")
+     and '"agent": "Claude app"' in raw("coding-agents/claude-code/tests/recognition_cases.json")
      and 'AGENTS = _TABLES["kinds"] + (UNKNOWN_AGENT,)' in raw("lib/owners.py")
      and "got = name_agent(comm) or app_agent(comm)" in function_src("lib/owners.py", "agent_kind")
      and "return agentNames[base] ?? appAgent(s)" in raw("vault/Util.swift")
@@ -2895,7 +2898,7 @@ CLAIMS = [
     ("SECURITY.md", r"the audit log and the terminal show\s+only a short id derived from it, which isn't a key",
      lambda m: "id = String(sha256Hex(Array(key.utf8)).prefix(8))" in raw("vault/PaymentServer.swift")
      and 'func validPurchaseKey(_ s: String) -> Bool { matches(s, "^[0-9a-f]{32}$") }' in raw("vault/PaymentServer.swift")),
-    ("SECURITY.md", r"one started from an agent's shared process \(Codex's app\s+server, an OpenClaw or Hermes Agent gateway, Antigravity CLI serving an editor or remote devices, the Antigravity app: every conversation in one process\) belongs to that process, so its\s+conversations aren't kept apart from each other\. One started from outside any agent session has nothing to bind\s+to, so it can't be resumed",
+    ("SECURITY.md", r"one started from an agent's shared process \(Codex's app\s+server, an OpenClaw or Hermes Agent gateway, Antigravity CLI serving an editor or remote devices, the Antigravity app, the Claude desktop app: every conversation in one process\) belongs to that process, so its\s+conversations aren't kept apart from each other\. One started from outside any agent session has nothing to bind\s+to, so it can't be resumed",
      lambda m: 'return (nil, "purchase \\(pu.id) belongs to another \\(pu.agentName ?? "agent process")")' in raw("vault/PaymentServer.swift")
      and "} else if !ending {" in raw("vault/PaymentServer.swift")
      and "if who.claudePID == nil && who.hostPID == nil && (human || fills.isEmpty) {" in raw("vault/PaymentServer.swift")
@@ -2903,6 +2906,7 @@ CLAIMS = [
      and '"label": "OpenClaw gateway"' in raw("coding-agents/openclaw/recognition.json")
      and '"label": "Hermes Agent gateway"' in raw("coding-agents/hermes/recognition.json")
      and '"always": true' in raw("coding-agents/hermes/recognition.json")
+     and '"under": "the Claude desktop app",\n      "always": true' in raw("coding-agents/claude-code/recognition.json")
      and "guard let s = sharedAgentKinds[kind] else { return nil }" in raw("vault/Util.swift")),
     ("SECURITY.md", r"Node runs with a fixed command and only `PATH=/usr/bin:/bin`,\s+`LANG`, `NO_COLOR`, `OPENSSL_CONF=/dev/null` and `SHOP_AUTH_FILE`",
      lambda m: 'var env = ["PATH=/usr/bin:/bin", "HOME=\\(run)", "TMPDIR=\\(run)/", "LANG=C.UTF-8", "NO_COLOR=1", "OPENSSL_CONF=/dev/null",' in raw("vault/PaymentServer.swift")
