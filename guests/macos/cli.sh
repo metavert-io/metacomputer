@@ -272,11 +272,15 @@ gs_macos_after_setup() {
     SHARE_CLIPBOARD=on
     ok "paste stays on for $VM_NAME (MACOS_AFTER_SETUP=keep: SHARE_CLIPBOARD=on in $MC_SETTINGS_LABEL)"
   fi
-  date -u +%Y-%m-%dT%H:%M:%SZ > "$(gs_macos_approved_marker "$RUN_DIR")"
+  # The approved mark says this VM's baseline holds the approvals (vm create --from copies it): an earlier one goes
+  # first, and the new one is written only once the baseline is taken.
+  rm -f "$(gs_macos_approved_marker "$RUN_DIR")"
   say "taking the baseline (its approvals are kept: a reset or a clone of it doesn't ask again)"
   hub_stop
   vm_stop "$VM_NAME"; storage_release --quiet
-  ASSUME_YES=1 OVERRIDE=1 do_baseline --yes --override
+  ASSUME_YES=1 OVERRIDE=1 do_baseline --yes --override \
+    || die "the baseline wasn't taken (above); the approvals are on in $VM_NAME: metacomputer --vm $VM_NAME macos approve takes it"
+  date -u +%Y-%m-%dT%H:%M:%SZ > "$(gs_macos_approved_marker "$RUN_DIR")"
   do_start
   ok "$VM_NAME is approved and ready; its setup help is over ($(gs_macos_help_has paste && [ "${MACOS_AFTER_SETUP:-off}" = keep ] && echo "paste kept" || echo "no clipboard sharing, no typing channel"))"
   # An agent's approval handoff (gs_macos_cli_approve from an agent) ends here, from this terminal: the person's.
@@ -357,9 +361,10 @@ gs_macos_clone_from() { # APPROVED
     && chmod 600 "$SSH_DIR/admin-password.tmp" && mv "$SSH_DIR/admin-password.tmp" "$SSH_DIR/admin-password" \
     || rm -f "${SSH_DIR:?}/admin-password.tmp"
   mc_gs_load; mc_gs_opt lume_done
-  [ "$a$r$c" != yesyesyes ] || date -u +%Y-%m-%dT%H:%M:%SZ > "$(gs_macos_approved_marker "$RUN_DIR")"
   hub_stop; vm_stop "$VM_NAME"
   "$LUME" clone "$VM_NAME" "$BASELINE_NAME" >/dev/null || die "couldn't make $BASELINE_NAME"
+  # Only now, with its baseline taken: the copy's approved mark (another copy may be made from it).
+  [ "$a$r$c" != yesyesyes ] || date -u +%Y-%m-%dT%H:%M:%SZ > "$(gs_macos_approved_marker "$RUN_DIR")"
   rm -f "${SSH_DIR:?}/hostkey"
   printf 'build=%s\n' "$(date +%Y%m%d-%H%M%S)" > "$SSH_DIR/guest-features"
   [ "$a$r$c" = yesyesyes ] || die "the copy $VM_NAME doesn't have all three consents ($a $r $c): metacomputer --vm $VM_NAME macos approve"

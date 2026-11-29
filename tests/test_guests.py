@@ -10,6 +10,7 @@
   instructions, the event watcher's health, the first-boot data a provider's VM gets, what a VM's guest is built from.
 - No shared code names a guest operating system (guest_words, against what's allowed: LINT_FILES, LINT_WORDS and
   LINT_ALLOW, each for its reason).
+- macOS's own steps that no VM test reaches yet (macos_checks): their order and their commands' shape.
 
   python3 tests/test_guests.py
 """
@@ -422,11 +423,38 @@ def lint():
           and all(len(why) >= 15 for _w, why in LINT_WORDS) and all(len(why) >= 15 for why in LINT_FILES.values()))
 
 
+# --- macOS: what its steps do, in order, without a VM (guests/macos/cli.sh) ----------------------------------------
+def macos_src():
+    return open(os.path.join(LAB, "guests", "macos", "cli.sh")).read()
+
+
+def macos_body(src, fn):
+    """One function's body in guests/macos/cli.sh (from its line to its closing brace at the start of a line)."""
+    i = src.index(f"\n{fn}() {{")
+    return src[i:src.index("\n}\n", i)]
+
+
+def macos_checks():
+    print("\nmacOS: the approved mark, after the baseline")
+    src = macos_src()
+    mark = 'date -u +%Y-%m-%dT%H:%M:%SZ > "$(gs_macos_approved_marker "$RUN_DIR")"'
+    a = macos_body(src, "gs_macos_after_setup")
+    take = a.find("do_baseline --yes --override")
+    check("macos approve drops an earlier approved mark before it stops the VM, and writes its own only after the "
+          "baseline is taken (a failed one dies first)",
+          a.count(mark) == 1 and 0 < a.find('rm -f "$(gs_macos_approved_marker "$RUN_DIR")"') < a.find("vm_stop")
+          and 0 < take < a.index(mark) and "|| die" in a[take:a.index(mark)], a[:600])
+    c = macos_body(src, "gs_macos_clone_from")
+    check("...and a copy (vm create --from) gets its mark only after its baseline's clone",
+          c.count(mark) == 1 and 0 < c.find('clone "$VM_NAME" "$BASELINE_NAME"') < c.index(mark))
+
+
 def main():
     packages()
     bash_hooks()
     shared_parts()
     lint()
+    macos_checks()
     print()
     if FAILS:
         print(f"FAILED: {len(FAILS)}: " + "; ".join(FAILS))
