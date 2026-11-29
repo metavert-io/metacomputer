@@ -535,6 +535,9 @@ vm_create() { # NAME [--os OS] [--ssh-port P] [--vnc-port P] [--no-build] [--yes
     [ -z "$opt_setup_help$opt_after_setup$opt_approve" ] || die "--setup-help, --after-setup and --approve aren't for a VM on a Mac host: its setup is the host's own, and its approvals are its owner's, on the host's screen"
     case " $MC_GUESTS " in *" ${os:-$MC_GUEST_DEFAULT} "*) ;; *) die "--os ${os:-}: a guest this checkout has (${MC_GUESTS// /, })" ;; esac
     if [ -n "$opt_from" ]; then
+      # Only a guest whose VMs are copies of an approved one (its folder says how: guests/OS/cli.sh) is made that way.
+      declare -F "gs_${os:-$MC_GUEST_DEFAULT}_cli_create_check" >/dev/null \
+        || die "--from is for a guest whose VMs are made as copies of an approved one (--os macos); $(mc_gs "${os:-$MC_GUEST_DEFAULT}" label) VMs are built, so nothing was written"
       [[ "$opt_from" =~ ^[a-z0-9][a-z0-9-]{0,16}$ ]] && [ -f "$MC_VMS_DIR/$opt_from.env" ] \
         && [ "$(mc_file_place "$MC_VMS_DIR/$opt_from.env")" = "$on" ] \
         || die "--from: a VM of this checkout's on the host $on (metacomputer list --on $on)"

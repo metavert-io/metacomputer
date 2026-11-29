@@ -204,7 +204,8 @@ metacomputer vm create NAME --on HOST [--os macos] [--from NAME] [--no-build] [-
   `metacomputer --vm ID-NAME macos approve`. Until then the hub's notes name the owner's step; `macos approve` run here
   for a hosted VM says where to run it instead.
 - **Copies** (`vm create NAME --on HOST --os macos --from APPROVED`) are made on the host from an approved macOS VM of
-  this Mac's there: no clicks, no download.
+  this Mac's there: no clicks, no download. `--from` is only for a guest whose VMs are copies of an approved one
+  (macOS): for an Ubuntu VM it's refused before anything is written, here and by the host's agent.
 - **The 2-VM limit** is the host's: every macOS VM running there counts, the host owner's own and other controllers'
   too. `start` is refused past it, saying which run.
 

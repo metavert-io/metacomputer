@@ -911,9 +911,12 @@ def _controller_and_sshd(td, host, sd):
                      (["vm", "create", "abcdefghijklmnopqr", "--on", "h1"], "up to 17 characters"),
                      (["vm", "create", "hv2", "--on", "h1", "--os", "macos", "--approve", "later"], "aren't for a VM on a Mac host"),
                      (["vm", "create", "hv2", "--on", "h1", "--os", "macos", "--from", "nothere"], "--from"),
-                     (["vm", "create", "h1", "--on", "local"], "place's name")):
+                     (["vm", "create", "h1", "--on", "local"], "place's name"),
+                     (["vm", "create", "hv2", "--on", "h1", "--from", "hv"], "--from is for a guest whose VMs are made as copies"),
+                     (["vm", "create", "hv2", "--on", "h1", "--os", "ubuntu", "--from", "hv", "--yes"], "Ubuntu VMs are built")):
         rc, out, err = c.run(*bad)
-        check(f"vm create refuses: {' '.join(bad[2:])} ({why})", rc != 0 and why in err, (rc, err))
+        check(f"vm create refuses: {' '.join(bad[2:])} ({why}), nothing written", rc != 0 and why in err
+              and not os.path.exists(os.path.join(c.co, "config", "vms", "hv2.env")), (rc, err))
     rc, out, err = c.run("list", "--json")
     rows = {v["name"]: v for v in json.loads(out).get("vms", [])} if rc == 0 else {}
     check("list: the hosted computer, where = the host h1", rc == 0 and rows.get("hv", {}).get("where") == "the host h1"
