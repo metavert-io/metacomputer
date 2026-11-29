@@ -76,10 +76,13 @@ def check_name(name):
 
 
 def check_address(addr):
-    """An IPv4 or IPv6 address or a DNS name, nothing else (no user@, no port, nothing option-like). This Mac's own
-    loopback is taken (this Mac as its own host)."""
+    """An IPv4 or IPv6 address or a DNS name, nothing else (no user@, no port, nothing option-like; no scoped or
+    link-local address, as lib/cloud/transport.py check_host: a %zone is an interface of this Mac's, and a link-local
+    address is whoever answers on that link). This Mac's own loopback is taken (this Mac as its own host)."""
     if not isinstance(addr, str) or not addr or addr.startswith("-") or len(addr) > 253:
         raise Refused("the host's address: an IP address or a DNS name")
+    if "%" in addr:
+        raise Refused(f"{W.shown(addr, 60)!r} is a scoped address (%zone): give the host's own address or a DNS name")
     try:
         ip = ipaddress.ip_address(addr)
     except ValueError:
@@ -87,8 +90,8 @@ def check_address(addr):
         if not transport.HOST_NAME.fullmatch(addr) or addr.replace(".", "").isdigit():
             raise Refused(f"{W.shown(addr, 60)!r} isn't an IP address or a DNS name") from None
         return addr
-    if ip.is_unspecified or ip.is_multicast:
-        raise Refused(f"{addr} isn't a computer's address")
+    if ip.is_unspecified or ip.is_multicast or ip.is_link_local:
+        raise Refused(f"{addr} isn't a computer's own address (unspecified, multicast or link-local)")
     return str(ip)
 
 

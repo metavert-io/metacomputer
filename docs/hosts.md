@@ -67,7 +67,8 @@ command="/usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin \"SSH_ORIGINAL_COMMA
 /Users/you/metacomputer/lib/hostkit/agent.py --controller k3x9q2",restrict ssh-ed25519 AAAA... metacomputer-controller-k3x9q2
 ```
 
-`--checkout` is the host's metacomputer checkout (`/Users/ACCOUNT/metacomputer` unless given) and `--python` its
+`--ssh`'s address is an IP address or a DNS name: not a scoped (`%zone`) or link-local one, which would be whoever
+answers on one of this Mac's links. `--checkout` is the host's metacomputer checkout (`/Users/ACCOUNT/metacomputer` unless given) and `--python` its
 Python 3.9 or later (Homebrew's, `/opt/homebrew/bin/python3`, unless given): absolute paths, as the line names them.
 
 Then it reads the host's SSH host key and shows its fingerprint for you to check on the host itself (there:
