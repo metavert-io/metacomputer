@@ -2106,12 +2106,21 @@ CLAIMS = [
     ("SECURITY.md", r"listed in that controller's own folder \(`\.hosted/ID/vms\.json`, 0700\), which is all the agent acts on",
      lambda m: 'e = read_registry(controller).get(name)' in py_top_fn("lib/hostkit/agent.py", "entry")
      and all('entry(controller, w["vm"]' in py_top_fn("lib/hostkit/agent.py", f) for f in
-             ("op_status", "op_id", "op_start", "op_stop", "op_delete", "op_checkpoint", "op_view"))
+             ("op_status", "op_id", "_start", "_stop", "_delete", "_checkpoint", "op_view"))
      and 'gateway_port(entry(controller, w["vm"])["vm"], "SSH_PORT")' in py_top_fn("lib/hostkit/agent.py", "op_ssh")
      and "os.chmod(path, 0o700)" in py_top_fn("lib/hostkit/agent.py", "own_dir")),
-    ("SECURITY.md", r"a name the host already has settings for is refused, never adopted",
+    ("SECURITY.md", r"a name the host already has settings, a runner VM or keys for is refused, never adopted",
      lambda m: "which this controller's list doesn't name: the" in py_top_fn("lib/hostkit/agent.py", "op_create")
-     and 'os.path.exists(os.path.join(LAB, "config", "vms", hname + ".env"))' in py_top_fn("lib/hostkit/agent.py", "op_create")),
+     and 'os.path.exists(os.path.join(LAB, "config", "vms", hname + ".env"))' in py_top_fn("lib/hostkit/agent.py", "op_create")
+     and 'if hname in here or f"{hname}-baseline" in here:' in py_top_fn("lib/hostkit/agent.py", "op_create")
+     and "if os.path.lexists(ssh_dir):" in py_top_fn("lib/hostkit/agent.py", "op_create")),
+    ("SECURITY.md", r"A create checks everything before it writes anything, and each VM takes one change at a time",
+     lambda m: (lambda f: f.find("with vm_lock(controller, name):") < f.find("change_registry(controller, add)")
+                < f.find("private_file(ssh_dir, \"controller.pub\"") and f.find("if vnc and not password:") < f.find("with vm_lock"))
+     (py_top_fn("lib/hostkit/agent.py", "op_create"))
+     and all("with vm_lock(controller, w[\"vm\"]):" in py_top_fn("lib/hostkit/agent.py", o)
+             for o in ("op_start", "op_stop", "op_delete", "op_checkpoint"))
+     and "fcntl.LOCK_EX | fcntl.LOCK_NB" in raw("lib/hostkit/agent.py")),
     ("SECURITY.md", r"once its gateway is checked to be the process listening there \(its pid file, its command line, its socket\)",
      lambda m: all(x in py_top_fn("lib/hostkit/agent.py", "gateway_port") for x in
                    ('"netgw.pid"', 'f" -config {run_dir}/gw.json" not in cmd', '"-sTCP:LISTEN"', '!= "running"'))),

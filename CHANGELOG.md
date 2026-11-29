@@ -46,7 +46,9 @@ All notable changes to metacomputer are recorded here. The format follows
     logged on the host (`logs/host-agent.log`). Each controller's VMs are `ID-NAME` there and listed in its own folder
     (`.hosted/ID/`): the host owner's and other controllers' are never seen through it. A relay reaches only that
     VM's own gateway port. A VM it makes gets none of the host's own settings but its runner (keys only, nothing
-    shared, defaults for the rest), and nothing it runs there has a default computer (MCOMP_NO_DEFAULT_VM).
+    shared, defaults for the rest), and nothing it runs there has a default computer (MCOMP_NO_DEFAULT_VM). A create
+    checks everything before it writes anything, and each VM takes one change at a time (its lock, shared by create,
+    delete, start, stop and checkpoints; another meanwhile is refused).
   - Hosts are places: `vm create NAME --on HOST [--os macos|ubuntu] [--from APPROVED]`, `list --on HOST`, `--os macos
     --on HOST`; `list` says where (WHERE: the host NAME). The VMs are made by the host's own metacomputer and run
     behind its gateway (no host LAN, tailnet or host services); every key for them is made here and only the public

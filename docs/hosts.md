@@ -117,7 +117,11 @@ The agent takes a request of the form `mchost/1 OPERATION WORDS...`, single spac
   for a new VM's name); a checkpoint's name up to 40.
 - Every VM the agent acts on is in this controller's own list on the host, `.hosted/ID/vms.json` (0700): the host
   owner's VMs and another controller's are never seen, started, relayed to or deleted through it, whatever they're
-  called. A VM it didn't make is never adopted: a name the host already has settings for is refused.
+  called. A VM it didn't make is never adopted: a name the host already has settings, a runner VM or keys for is
+  refused.
+- A create checks everything before it writes anything (the keys, the live view's password, the name free in the
+  list, the host's settings, its runner and its keys folders), and one change at a time goes to each VM: create,
+  delete, start, stop and checkpoints share its lock (`.hosted/ID/NAME.lock`), and another meanwhile is refused.
 - A relay goes only to the port of that VM's own gateway (the host's `mcomp-netgw` for it, checked by its pid file,
   its command line and its listening socket), only while the VM runs, and never while the host's owner holds that VM
   (approving it, or a handoff there): never to another program on the host.

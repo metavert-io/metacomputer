@@ -145,6 +145,30 @@ class registry_lock:
         os.close(self.fd)
 
 
+class vm_lock:
+    """One change at a time to one of this controller's VMs: an flock on .hosted/ID/NAME.lock, held by a create from
+    its first check to its list's last change, and by a delete, start, stop or checkpoint throughout. Another one
+    meanwhile is refused, never kept waiting (a build takes hours)."""
+
+    def __init__(self, controller, name):
+        if not W.vm_name_ok(name):
+            raise Refused("not a VM's name")
+        self.path, self.name = os.path.join(controller_dir(controller), f"{name}.lock"), name
+
+    def __enter__(self):
+        self.fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        try:
+            fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(self.fd)
+            raise Refused(f"{self.name} is being made, deleted or changed on this host now (another request): try "
+                          "again when that's done") from None
+        return self
+
+    def __exit__(self, *exc):
+        os.close(self.fd)
+
+
 def write_registry(controller, vms):
     d = controller_dir(controller)
     tmp = os.path.join(d, f".vms.{os.getpid()}")
@@ -431,55 +455,80 @@ def read_stdin_doc():
 
 
 def op_create(controller, w):
+    """A new VM for this controller (module docstring). Everything is checked before anything is written (its keys,
+    its live view's password, its name free everywhere here: this controller's list, this Mac's settings, its runner,
+    its keys folder), all under the VM's own lock (vm_lock, shared with delete) from the first check to the list's last
+    change; once its entry is in the list, a step that fails leaves it "failed", for delete to clean up."""
     from guestkit import manifests, registry
     name, guest, src = w["vm"], w["os"], w.get("from")
     keys, password = W.keys_document(read_stdin_doc())
     hname = W.host_vm(controller, name)
-    reg = read_registry(controller)
-    if name in reg:
-        raise Refused(f"this controller has a VM {name} on this host already ({W.shown(reg[name].get('state'), 20)}): "
-                      "delete it first")
-    if os.path.exists(os.path.join(LAB, "config", "vms", hname + ".env")):
-        raise Refused(f"this host has settings for {hname} already, which this controller's list doesn't name: the "
-                      "host's owner decides what they are")
-    if src is not None:
-        se = reg.get(src)
-        if se is None or se.get("state") != "ready" or se.get("os") != guest:
-            raise Refused(f"from={src}: no {manifests.label(guest)} VM {src} of this controller's is ready on this host")
-    own_dir(os.path.join(home(), ".ssh"))
-    ssh_dir = own_dir(os.path.join(home(), ".ssh", f"metacomputer-{hname}"))
-    private_file(ssh_dir, "controller.pub", "".join(f"{r} {keys[r]}\n" for r in W.ROLES))
     vnc = manifests.has(guest, "guest_vnc")
-    if vnc:
-        if not password:
-            raise Refused(f"create: a {manifests.label(guest)} VM's live view needs its password (view_password)")
-        private_file(ssh_dir, "vnc-pass", password)
-    vid = uuid.uuid4().hex
+    if vnc and not password:
+        raise Refused(f"create: a {manifests.label(guest)} VM's live view needs its password (view_password)")
+    if not vnc and password is not None:
+        raise Refused(f"create: a {manifests.label(guest)} VM has no live view to relay: no view_password")
+    if src is not None and not registry.has(guest, "cli.sh"):
+        raise Refused(f"from={src}: a {manifests.label(guest)} VM isn't made as a copy (its guest has no copies of an "
+                      "approved VM)")
+    with vm_lock(controller, name):
+        reg = read_registry(controller)
+        if name in reg:
+            raise Refused(f"this controller has a VM {name} on this host already "
+                          f"({W.shown(reg[name].get('state'), 20)}): delete it first")
+        if os.path.exists(os.path.join(LAB, "config", "vms", hname + ".env")):
+            raise Refused(f"this host has settings for {hname} already, which this controller's list doesn't name: the "
+                          "host's owner decides what they are")
+        if src is not None:
+            se = reg.get(src)
+            if se is None or se.get("state") != "ready" or se.get("os") != guest:
+                raise Refused(f"from={src}: no {manifests.label(guest)} VM {src} of this controller's is ready on this "
+                              "host")
+        here = lume_list()
+        if hname in here or f"{hname}-baseline" in here:
+            raise Refused(f"this host's runner has a VM named {hname} already, which this controller's list doesn't "
+                          "name: the host's owner decides what it is")
+        ssh_dir = os.path.join(home(), ".ssh", f"metacomputer-{hname}")
+        if os.path.lexists(ssh_dir):
+            raise Refused(f"this host has keys for {hname} already (~/.ssh/metacomputer-{hname}), which this "
+                          "controller's list doesn't name: the host's owner removes them")
+        vid = uuid.uuid4().hex
 
-    def add(vms):
-        if name in vms:
-            raise Refused(f"this controller has a VM {name} on this host already")
-        vms[name] = {"vm": hname, "id": vid, "os": guest, "state": "creating", "keys": keys_digest(keys),
-                     "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
-    change_registry(controller, add)
-    # This Mac's vm create writes its settings as a VM kept for this controller (MCOMP_HOSTED_VM): whose it is and its
-    # id, keys only, nothing of this Mac's shared, none of this Mac's own choices but its runner (scripts/vm-commands.sh).
-    hosted = {"MCOMP_HOSTED_VM": f"{controller} {vid}"}
-    if src is not None:
-        # A copy of an approved one: made now or not at all (this Mac's vm create, its guest's own way).
-        rc, tail = run_cli(["vm", "create", hname, "--os", guest, "--from", W.host_vm(controller, src), "--yes"],
-                           CREATE_TIMEOUT_S, extra=hosted)
-    else:
-        # Its settings first, then the build.
-        rc, tail = run_cli(["vm", "create", hname, "--os", guest, "--no-build", "--yes"], STEP_TIMEOUT_S, extra=hosted)
-        if rc == 0:
-            rc, tail = run_cli(["--vm", hname, "build"], CREATE_TIMEOUT_S)
-    if rc != 0:
-        change_registry(controller, lambda vms: vms.get(name, {}).update(state="failed"))
-        raise Refused(f"making {name} on this host failed (exit {rc}): {' | '.join(tail[-3:])}. "
-                      f"mchost/1 delete {name} removes what it left")
-    hk = host_key(hname)
-    change_registry(controller, lambda vms: vms[name].update(state="ready"))
+        def add(vms):
+            if name in vms:
+                raise Refused(f"this controller has a VM {name} on this host already")
+            vms[name] = {"vm": hname, "id": vid, "os": guest, "state": "creating", "keys": keys_digest(keys),
+                         "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+        change_registry(controller, add)          # the first write: from here on, delete cleans up what's left
+        try:
+            own_dir(os.path.join(home(), ".ssh"))
+            own_dir(ssh_dir)
+            private_file(ssh_dir, "controller.pub", "".join(f"{r} {keys[r]}\n" for r in W.ROLES))
+            if vnc:
+                private_file(ssh_dir, "vnc-pass", password)
+            # This Mac's vm create writes its settings as a VM kept for this controller (MCOMP_HOSTED_VM): whose it is
+            # and its id, keys only, nothing of this Mac's shared, none of this Mac's own choices but its runner
+            # (scripts/vm-commands.sh).
+            hosted = {"MCOMP_HOSTED_VM": f"{controller} {vid}"}
+            if src is not None:
+                # A copy of an approved one: made now or not at all (this Mac's vm create, its guest's own way).
+                rc, tail = run_cli(["vm", "create", hname, "--os", guest, "--from", W.host_vm(controller, src), "--yes"],
+                                   CREATE_TIMEOUT_S, extra=hosted)
+            else:
+                # Its settings first, then the build.
+                rc, tail = run_cli(["vm", "create", hname, "--os", guest, "--no-build", "--yes"], STEP_TIMEOUT_S,
+                                   extra=hosted)
+                if rc == 0:
+                    rc, tail = run_cli(["--vm", hname, "build"], CREATE_TIMEOUT_S)
+            if rc != 0:
+                raise Refused(f"making {name} on this host failed (exit {rc}): {' | '.join(tail[-3:])}. "
+                              f"mchost/1 delete {name} removes what it left")
+            hk = host_key(hname)
+        except BaseException:
+            change_registry(controller, lambda vms: vms[name].update(state="failed")
+                            if vms.get(name, {}).get("id") == vid else None)
+            raise
+        change_registry(controller, lambda vms: vms[name].update(state="ready", host_key=hk))
     out = {"id": vid, "host_vm": hname, "host_key": hk, **os_facts(hname, guest)}
     if registry.has(guest, "cli.sh") and src is None:
         # A guest whose owner approves its driver once (its own approval command): on this Mac's screen, by its owner.
@@ -488,6 +537,11 @@ def op_create(controller, w):
 
 
 def op_start(controller, w):
+    with vm_lock(controller, w["vm"]):
+        return _start(controller, w)
+
+
+def _start(controller, w):
     e = entry(controller, w["vm"])
     rc, tail = run_cli(["--vm", e["vm"], "start"], STEP_TIMEOUT_S)
     if rc != 0:
@@ -496,6 +550,11 @@ def op_start(controller, w):
 
 
 def op_stop(controller, w):
+    with vm_lock(controller, w["vm"]):
+        return _stop(controller, w)
+
+
+def _stop(controller, w):
     e = entry(controller, w["vm"])
     rc, tail = run_cli(["--vm", e["vm"], "stop", *(["--force"] if w.get("force") else [])], STEP_TIMEOUT_S)
     if rc != 0:
@@ -504,6 +563,11 @@ def op_stop(controller, w):
 
 
 def op_delete(controller, w):
+    with vm_lock(controller, w["vm"]):
+        return _delete(controller, w)
+
+
+def _delete(controller, w):
     e = entry(controller, w["vm"], ready=False)
     hname = e["vm"]
     if os.path.exists(os.path.join(LAB, "config", "vms", hname + ".env")):
@@ -531,6 +595,13 @@ def op_delete(controller, w):
 
 
 def op_checkpoint(controller, w):
+    if w["action"] == "list":
+        return _checkpoint(controller, w)
+    with vm_lock(controller, w["vm"]):
+        return _checkpoint(controller, w)
+
+
+def _checkpoint(controller, w):
     e = entry(controller, w["vm"])
     hname, action = e["vm"], w["action"]
     if action == "list":

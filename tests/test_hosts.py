@@ -352,8 +352,9 @@ class Host:
 
 
 def keys_doc(seed, pw="Abcd2345"):
-    return json.dumps({"keys": {r: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI" + c * 43 for r, c in zip(W.ROLES, seed)},
-                       "view_password": pw}).encode()
+    """A create's stdin: a key per role, and the live view's password (none for a guest without VNC: pw=None)."""
+    doc = {"keys": {r: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI" + c * 43 for r, c in zip(W.ROLES, seed)}}
+    return json.dumps(dict(doc, **({"view_password": pw} if pw is not None else {}))).encode()
 
 
 def agent_requests(td):
@@ -423,8 +424,46 @@ def _agent_requests(h):
         rc, ans, err = h.ask("ctrla1", "mchost/1 create w2 ubuntu", doc)
         check(f"create with stdin that isn't the keys document: refused ({why}), nothing made", rc == 1 and why in err
               and not os.path.exists(os.path.join(h.co, "config", "vms", "ctrla1-w2.env")), (rc, err))
-    rc, ans, err = h.ask("ctrla1", "mchost/1 create w3 ubuntu", json.dumps({"keys": json.loads(keys_doc("FGHIJ"))["keys"]}).encode())
-    check("create of a VM with a live view and no password for it: refused", rc == 1 and "password" in err, (rc, err))
+    rc, ans, err = h.ask("ctrla1", "mchost/1 create w3 ubuntu", keys_doc("FGHIJ", pw=None))
+    reg = json.load(open(os.path.join(h.co, ".hosted", "ctrla1", "vms.json")))["vms"]
+    check("create of a VM with a live view and no password for it: refused before anything is written (no keys "
+          "folder, no entry in the list, nothing run)", rc == 1 and "password" in err and "w3" not in reg
+          and not os.path.lexists(os.path.join(h.home, ".ssh", "metacomputer-ctrla1-w3"))
+          and not any("ctrla1-w3" in c for c in h.calls()), (rc, err))
+    rc, ans, err = h.ask("ctrla1", "mchost/1 create w3 macos", keys_doc("FGHIJ"))
+    check("...and a macOS VM given a live view's password (it has none to relay): refused the same way",
+          rc == 1 and "no view_password" in err and not os.path.lexists(os.path.join(h.home, ".ssh", "metacomputer-ctrla1-w3")),
+          (rc, err))
+    os.makedirs(os.path.join(h.home, ".ssh", "metacomputer-ctrla1-w4"))
+    rc, ans, err = h.ask("ctrla1", "mchost/1 create w4 ubuntu", keys_doc("FGHIJ"))
+    check("create of a name this host has keys for already (a keys folder its list doesn't name): refused, nothing "
+          "written", rc == 1 and "has keys for ctrla1-w4 already" in err
+          and os.listdir(os.path.join(h.home, ".ssh", "metacomputer-ctrla1-w4")) == []
+          and "w4" not in json.load(open(os.path.join(h.co, ".hosted", "ctrla1", "vms.json")))["vms"], (rc, err))
+    os.rmdir(os.path.join(h.home, ".ssh", "metacomputer-ctrla1-w4"))
+    json.dump(json.load(open(os.path.join(h.co, "runner.json"))) + [{"name": "ctrla1-w5", "status": "stopped", "os": "linux"}],
+              open(os.path.join(h.co, "runner.json"), "w"))
+    rc, ans, err = h.ask("ctrla1", "mchost/1 create w5 ubuntu", keys_doc("FGHIJ"))
+    check("create of a name this host's runner has already: refused, nothing written", rc == 1 and "runner has a VM named "
+          "ctrla1-w5" in err and not os.path.lexists(os.path.join(h.home, ".ssh", "metacomputer-ctrla1-w5")), (rc, err))
+    json.dump([v for v in json.load(open(os.path.join(h.co, "runner.json"))) if v["name"] != "ctrla1-w5"],
+              open(os.path.join(h.co, "runner.json"), "w"))
+    # One change at a time to a VM: its lock (.hosted/ID/NAME.lock), shared by create, delete, start, stop and
+    # checkpoints, refuses another meanwhile (a create holds it from its first check to its list's last change).
+    import fcntl
+    lk = os.open(os.path.join(h.co, ".hosted", "ctrla1", "web.lock"), os.O_WRONLY | os.O_CREAT, 0o600)
+    fcntl.flock(lk, fcntl.LOCK_EX)
+    try:
+        n = len(h.calls())
+        for line in ("mchost/1 delete web", "mchost/1 start web", "mchost/1 stop web", "mchost/1 checkpoint web save x",
+                     "mchost/1 create web ubuntu"):
+            rc, ans, err = h.ask("ctrla1", line, keys_doc("FGHIJ") if "create" in line else b"")
+            check(f"while web is being made or changed (its lock held): {line.split(' ', 1)[1]!r} refused, nothing run",
+                  rc == 1 and "being made, deleted or changed on this host now" in err and len(h.calls()) == n, (rc, err))
+        rc, ans, err = h.ask("ctrla1", "mchost/1 status web")
+        check("...but its status and list still answer", rc == 0 and ans["state"] == "stopped", (rc, err))
+    finally:
+        os.close(lk)
     # another controller, and the host owner's own VMs
     write(os.path.join(h.co, "config", "vms", "own.env"), "VM_NAME=own\nSSH_PORT=2390\nVNC_PORT=6090\n")
     write(os.path.join(h.co, "config", "vms", "ctrlb2-web.env"), "VM_NAME=ctrlb2-web\nSSH_PORT=2391\nVNC_PORT=6091\n")
@@ -535,15 +574,15 @@ def _agent_requests(h):
     rc, ans, err = h.ask("ctrla1", "mchost/1 delete bad")
     check("...and is deleted", rc == 0 and not os.path.exists(os.path.join(h.co, "config", "vms", "ctrla1-bad.env")), err)
     # a copy of a macOS VM: only of this controller's own, ready one
-    rc, ans, err = h.ask("ctrla1", "mchost/1 create m0 macos", keys_doc("UVWXY"))
+    rc, ans, err = h.ask("ctrla1", "mchost/1 create m0 macos", keys_doc("UVWXY", pw=None))
     check("a macOS VM: made as the host makes one, with its owner's step there (approve on the host's screen)",
           rc == 0 and ans["os"] == "macos" and ans.get("owner_step") == "metacomputer --vm ctrla1-m0 macos approve"
           and not os.path.exists(os.path.join(h.home, ".ssh", "metacomputer-ctrla1-m0", "vnc-pass")), (rc, ans, err))
-    rc, ans, err = h.ask("ctrla1", "mchost/1 create m1 macos from=m0", keys_doc("abcde"))
+    rc, ans, err = h.ask("ctrla1", "mchost/1 create m1 macos from=m0", keys_doc("abcde", pw=None))
     check("a copy of it (from=m0): this Mac's `vm create ctrla1-m1 --os macos --from ctrla1-m0 --yes`, no owner's step",
           rc == 0 and h.calls()[-1] == "vm create ctrla1-m1 --os macos --from ctrla1-m0 --yes" and "owner_step" not in ans,
           (rc, ans, h.calls()[-2:]))
-    rc, ans, err = h.ask("ctrlb2", "mchost/1 create m2 macos from=m0", keys_doc("fghij"))
+    rc, ans, err = h.ask("ctrlb2", "mchost/1 create m2 macos from=m0", keys_doc("fghij", pw=None))
     check("another controller's copy of it: refused (not its own)", rc == 1 and "from=m0" in err, (rc, err))
     # the log
     log = h.log()
