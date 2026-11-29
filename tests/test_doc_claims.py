@@ -2143,6 +2143,10 @@ CLAIMS = [
      (raw("scripts/vm-commands.sh"))
      and '"ADMIN_USER=lume"' in fn_src("guests/macos/cli.sh", "gs_macos_cli_create_check")
      and '[ "${hosted:-0}" = 1 ] || [ "$(uname -m)" = arm64 ]' in fn_src("guests/macos/cli.sh", "gs_macos_cli_create_check")),
+    ("docs/hosts.md", r"A copy holds its source's lock from before it reads the source until its\s+own keys are in place",
+     lambda m: (lambda f: 0 < f.find('vm_lock_or_die "metacomputer vm create $VM_NAME --from $src"')
+                < f.find('lock_hold "$(vm_lock_name "$src")" "${MCOMP_LOCK_WAIT:-10}"') < f.find('mc_load_settings "$src"')
+                and '(its source)" 8 || lrc=$?' in f)(fn_src("guests/macos/cli.sh", "gs_macos_clone_from"))),
     ("docs/hosts.md", r"Only once the host has deleted it does this Mac let go of it: its identity",
      lambda m: (lambda f: 0 < f.find('remote_py delete --vm "$VM_NAME" --network-too \\') < f.find("remote_py identity --vm \"$VM_NAME\" --remove")
                 < f.find('"$VAULT_BIN" revoke --vm "$VM_NAME"') and f.find("hosted_first=1") > 0)

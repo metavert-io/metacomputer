@@ -1533,6 +1533,26 @@ def _hosted_settings(h):
                        env=dict(own, MCOMP_NO_DEFAULT_VM="1"))
     check("(...while a VM of the host's own still keeps its SSH keys, as before)", r.returncode == 0
           and b"SSH keys" in r.stdout.split(b"It keeps:")[-1], r)
+    # A copy (macos _clone-from SRC) holds its source's lock from before it reads the source until its own keys are in
+    # place: one that can't have it (the source being deleted or replaced) copies nothing.
+    import fcntl
+    r = subprocess.run([mc, "vm", "create", "cdst", "--os", "macos", "--no-build", "--yes"], capture_output=True,
+                       timeout=120, env=dict(own, MCOMP_NO_DEFAULT_VM="1"))
+    lk = os.open(os.path.join(h.co, "locks", "vm-csrc.lock"), os.O_WRONLY | os.O_CREAT, 0o600)
+    fcntl.flock(lk, fcntl.LOCK_EX)
+    try:
+        r = subprocess.run([mc, "--vm", "cdst", "macos", "_clone-from", "csrc"], capture_output=True, timeout=120,
+                           env=dict(own, MCOMP_NO_DEFAULT_VM="1", MCOMP_LOCK_WAIT="1"))
+        check("a copy whose source is being changed (its lock held): refused before anything is copied", r.returncode != 0
+              and b"--from csrc: it's being built, deleted or changed" in r.stderr
+              and "cdst" not in open(os.path.join(h.co, "runner.json")).read(), r)
+    finally:
+        os.close(lk)
+    r = subprocess.run([mc, "--vm", "cdst", "macos", "_clone-from", "csrc"], capture_output=True, timeout=120,
+                       env=dict(own, MCOMP_NO_DEFAULT_VM="1", MCOMP_LOCK_WAIT="1"))
+    check("...and once it isn't, it goes on (here to the source's settings, which this host has none of)", r.returncode != 0
+          and b"--from csrc: this checkout has no settings for it" in r.stderr, r)
+    os.remove(os.path.join(h.co, "config", "vms", "cdst.env"))
     r = subprocess.run(["/usr/bin/env", "-i", f"MCOMP_HOSTED_VM=ctrla5 {'a' * 32}", *[f"{k}={v}" for k, v in own.items()],
                         "MCOMP_NO_DEFAULT_VM=1", mc, "vm", "create", "ctrlb6-x", "--no-build", "--yes"],
                        capture_output=True, timeout=120)

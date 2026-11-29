@@ -373,6 +373,17 @@ gs_macos_clone_from() { # APPROVED
   local src="$1" s_ssh s_run s_port tmpk a r c k
   [[ "$src" =~ ^[a-z0-9][a-z0-9-]{0,23}$ ]] || die "--from: a VM's name"
   vm_lock_or_die "metacomputer vm create $VM_NAME --from $src"
+  # Its source's lock too, from here to the end: the clone of its baseline, the copy's first boot on the source's keys
+  # and the source admin's sudo, its own credentials put in place. Nothing deletes, rebuilds or replaces the source
+  # meanwhile (which would take the keys the copy still uses). Descriptor 8, after this VM's own (7): a host agent's
+  # create holds both and passes them on (lib/hostkit/agent.py), in the same order.
+  local lrc=0
+  lock_hold "$(vm_lock_name "$src")" "${MCOMP_LOCK_WAIT:-10}" "metacomputer vm create $VM_NAME --from $src (its source)" 8 || lrc=$?
+  case "$lrc" in
+    0) ;;
+    1) die "--from $src: it's being built, deleted or changed ($LOCK_OWNER), so nothing was copied. Run this again when it's done" ;;
+    *) die "couldn't make the private lock folder (MCOMP_LOCK_DIR, or the per-user temporary folder)" ;;
+  esac
   handoff_hold_unless_user     # as a build holds it (scripts/build-vm.sh): nothing of $VM_NAME's while the user has it
   # The source's own settings, read as every command reads them (in a subshell: these stay this VM's).
   a="$(mc_load_settings "$src" "" >/dev/null 2>&1 && printf '%s\t%s\t%s\t%s\n' "${GUEST:-}" "$SSH_DIR" "$RUN_DIR" "$SSH_PORT")" \

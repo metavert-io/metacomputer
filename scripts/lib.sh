@@ -1014,7 +1014,7 @@ mc_key_lines() {
 
 # --- locks ------------------------------------------------------------------------
 # An exclusive flock on a file in a private per-user folder, taken on a file descriptor this shell keeps
-# open (7 for a VM's lock, 8 for the install lock). Every process this shell starts inherits that
+# open (7 for a VM's lock, 8 for the install lock or a copy's source: guests/macos/cli.sh). Every process this shell starts inherits that
 # descriptor, so the lock lasts as long as the last of them (killing the shell doesn't release it while its
 # children work), and the kernel drops it once they've all exited: no stale lock survives. daemonize()
 # closes inherited descriptors, so a long-lived daemon never keeps a lock. A process that inherited a held
