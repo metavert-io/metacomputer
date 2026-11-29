@@ -2445,16 +2445,23 @@ get.sh, every suite release.sh runs and `gh` (each logs what it was asked). It c
   main, an untracked file, main behind origin, check-public failing (and then no suite
   runs), a suite failing (named, after all ran), an [Unreleased] with no entries,
   `--skip-tests` without `--dry-run`;
-- the dry run runs every check, shows the CHANGELOG change and changes nothing;
+- the dry run runs every check, shows the CHANGELOG change and server.json's (its version, and
+  `packages[0]`: the MCP Bundle, `mcpb`, the release asset's URL, its SHA-256, stdio) and changes
+  nothing;
 - the real run moves [Unreleased] to [VERSION] - DATE under a new empty [Unreleased], in
-  one commit on `release-vVERSION` that changes only the CHANGELOG, runs check-public
+  one commit on `release-vVERSION` that changes only the CHANGELOG, gemini-extension.json and
+  server.json (whose SHA-256 is the bundle that commit's files make, built with the real
+  `scripts/build-mcpb.py` and the files it's made from), runs check-public
   again before the push, pushes that branch (origin's main untouched), opens the PR against
   main and leaves the checkout on a clean main; a second run is refused;
-- `--tag` is refused before the PR is merged and when the merge commit isn't on
-  origin/main; its dry run changes nothing and shows what get.sh picks today; then an
+- `--tag` is refused before the PR is merged, when the merge commit isn't on
+  origin/main, and when the merge commit's files (`git archive`) make another bundle than its
+  server.json pins (a file the bundle is made from changed after the PR: nothing tagged or
+  drafted); its dry run changes nothing and shows the bundle's check and what get.sh picks today; then an
   annotated tag on the merge commit, pushed, get.sh's dry run (origin/main's, in a
   temporary HOME) picking it, a GitHub Release only as a draft (`--draft --verify-tag`,
-  never published) from the CHANGELOG section; a second `--tag` is refused.
+  never published) from the CHANGELOG section, with the bundle attached; a second `--tag` is refused.
+- The registry workflow (`.github/workflows/mcp-registry.yml`) isn't run here: actionlint checks it.
 
 ## SSH options: `tests/test_ssh_options.py`
 

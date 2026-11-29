@@ -17,6 +17,11 @@ arguments and answers `pr create`, `pr list` (from a file the test writes) and `
 - --tag: refused before the PR is merged, or when the merge commit isn't on origin/main; its dry run changes
   nothing; then an annotated tag on the merge commit, pushed, get.sh's dry run (from origin/main, in a temporary
   HOME) picking it, and with --draft-release a GitHub Release made only as a draft; a second --tag is refused.
+- The MCP Bundle (scripts/build-mcpb.py, the real one, with the files it's made from): the dry run shows server.json's
+  change (its version, and packages[0]: mcpb, the release asset's URL, the bundle's SHA-256, stdio); the release
+  commit holds it, and the SHA is the bundle's built from that commit's files; --tag builds it again from the merge
+  commit's files (git archive) and refuses, tagging nothing, when they make another bundle than the one pinned (a
+  file it's made from changed after the PR), and with --draft-release attaches it to the draft.
 """
 import json
 import os
@@ -148,6 +153,14 @@ class World:
                   "lib/guestkit/guests.sh"):                        # (scripts/lib.sh reads the guests' data)
             write(os.path.join(self.work, f), open(os.path.join(LAB, f)).read(), 0o755 if f.endswith(".sh") else 0o644)
         write(os.path.join(self.work, "get.sh"), GET_SH, 0o755)
+        # what the MCP Bundle is made from (scripts/build-mcpb.py, the real one), and the registry's entry it's pinned in
+        for f in ("scripts/build-mcpb.py", "scripts/sync-plugin.py", "lib/gensafe.py", "plugin/.claude-plugin/plugin.json",
+                  "plugin/icon.png", "LICENSE", "server.json"):
+            os.makedirs(os.path.dirname(os.path.join(self.work, f)), exist_ok=True)
+            shutil.copy2(os.path.join(LAB, f), os.path.join(self.work, f))
+        for d in ("lib/agentkit", "coding-agents"):
+            shutil.copytree(os.path.join(LAB, d), os.path.join(self.work, d), ignore=shutil.ignore_patterns("__pycache__"),
+                            dirs_exist_ok=True)
         for s in SUITES:
             write(os.path.join(self.work, "tests", s + ".py"), SUITE)
         self.git("-C", self.work, "add", "-A")
@@ -258,6 +271,12 @@ def prepare(w):
     check("the dry run passes its checks and shows the CHANGELOG change",
           r.returncode == 0 and f"+## [0.3.0] - {date}" in r.stdout and "Dry run: nothing was changed" in r.stdout,
           (r.returncode, (r.stdout + r.stderr)[-500:]))
+    sha = bundle_sha(w.work, "0.3.0")
+    check("…and server.json's: version 0.3.0, packages[0] the bundle (mcpb, the release asset's URL, its SHA-256, stdio)",
+          '+  "version": "0.3.0",' in r.stdout and '+      "registryType": "mcpb",' in r.stdout
+          and '+      "identifier": "https://github.com/metavert-io/metacomputer/releases/download/v0.3.0/metacomputer-0.3.0.mcpb",'
+          in r.stdout and f'+      "fileSha256": "{sha}",' in r.stdout and f"the bundle, sha256 {sha}" in r.stdout,
+          r.stdout[-1500:])
     check("…ran check-public and every suite", w.log("check") == ["check-public -a"]
           and sorted(w.log("suite")) == sorted(SUITES), (w.log("check"), len(w.log("suite"))))
     check("…and changed nothing (no branch, commit, push or PR)", w.state() == before and not w.log("gh"), w.log("gh"))
@@ -277,8 +296,19 @@ def prepare(w):
     check("…with [Unreleased] moved to [0.3.0] - DATE under a new, empty [Unreleased]", new == want, new)
     msg = w.git("-C", w.work, "log", "-1", "--format=%s", "origin/release-v0.3.0")
     files = w.git("-C", w.work, "diff", "--name-only", "origin/main", "origin/release-v0.3.0")
-    check("…in one commit that changes only the CHANGELOG and gemini-extension.json", msg == "Release 0.3.0: CHANGELOG"
-          and files.split() == ["CHANGELOG.md", "gemini-extension.json"], (msg, files))
+    check("…in one commit that changes only the CHANGELOG, gemini-extension.json and server.json",
+          msg == "Release 0.3.0: CHANGELOG" and files.split() == ["CHANGELOG.md", "gemini-extension.json", "server.json"],
+          (msg, files))
+    srv = json.loads(w.git("-C", w.work, "show", "origin/release-v0.3.0:server.json"))
+    tree = os.path.join(w.td, "branch-tree")
+    os.makedirs(tree)
+    subprocess.run(f"git archive origin/release-v0.3.0 | tar -x -C '{tree}'", shell=True, cwd=w.work, env=w.env, check=True)
+    check("…whose server.json pins the bundle that commit's files make (version 0.3.0; the asset's URL; its SHA-256)",
+          srv["version"] == "0.3.0" and srv["packages"] == [{
+              "registryType": "mcpb",
+              "identifier": "https://github.com/metavert-io/metacomputer/releases/download/v0.3.0/metacomputer-0.3.0.mcpb",
+              "fileSha256": bundle_sha(tree, "0.3.0"), "transport": {"type": "stdio"}}]
+          and list(srv)[list(srv).index("repository") + 1] == "packages", srv)
     ext = w.git("-C", w.work, "show", "origin/release-v0.3.0:gemini-extension.json") + "\n"
     check("…whose version line alone becomes 0.3.0", ext == EXTENSION.replace('"version": "0.2.0"', '"version": "0.3.0"'), ext)
     check("…check-public ran again before the push", w.log("check") == ["check-public -a", "check-public -a"], w.log("check"))
@@ -311,6 +341,19 @@ def tag(w):
     r = w.release("0.3.0", "--tag")
     check("a merge commit that isn't on origin/main is refused", r.returncode != 0 and "isn't on origin/main" in r.stderr,
           r.stderr[-300:])
+    # a file the bundle is made from changes after the PR (here a commit on main named as the merge): another bundle
+    write(os.path.join(m, "LICENSE"), open(os.path.join(m, "LICENSE")).read() + "\nchanged\n")
+    w.git("-C", m, "commit", "-q", "-am", "the license changes after the release PR")
+    w.git("-C", m, "push", "-q", "origin", "main")
+    write(w.prs, json.dumps([{"number": 99, "state": "MERGED", "mergeCommit": {"oid": w.git("-C", m, "rev-parse", "HEAD")},
+                              "url": "https://example.invalid/pull/99"}]))
+    w.git("-C", w.work, "fetch", "-q", "origin", "main")           # (what the run fetches, so state() compares the rest)
+    before = w.state()
+    r = w.release("0.3.0", "--tag", "--draft-release")
+    check("--tag refuses when the merge commit's files make another bundle than its server.json pins: nothing tagged, "
+          "nothing drafted", r.returncode != 0 and "isn't the one its server.json pins (" in r.stderr and "nothing was tagged" in r.stderr
+          and w.state() == before and not any(a[:2] == ["release", "create"] for a in map(json.loads, w.log("gh"))),
+          (r.returncode, (r.stdout + r.stderr)[-500:]))
     write(w.prs, json.dumps([{"number": 99, "state": "MERGED", "mergeCommit": {"oid": sha},
                               "url": "https://example.invalid/pull/99"}]))
     before = w.state()
@@ -319,6 +362,9 @@ def tag(w):
           r.returncode == 0 and f"git tag -a v0.3.0 {sha[:12]}" in r.stdout and "would check out release v0.2.5" in r.stdout
           and w.state() == before and not any(a[:2] == ["release", "create"] for a in map(json.loads, w.log("gh"))),
           (r.returncode, (r.stdout + r.stderr)[-500:]))
+    check("…after building the bundle again from the merge commit's files: the one its server.json pins",
+          f"the bundle built from {sha[:12]}'s files is the one its server.json pins" in r.stdout
+          and "metacomputer-0.3.0.mcpb" in r.stdout, r.stdout[-800:])
     r = w.release("0.3.0", "--tag", "--draft-release")
     out = r.stdout + r.stderr
     check("--tag tags, pushes and checks get.sh", r.returncode == 0 and "Released v0.3.0" in out, out[-600:])
@@ -336,8 +382,20 @@ def tag(w):
     notes = rel[0][rel[0].index("--notes-file") + 1] if rel and "--notes-file" in rel[0] else ""
     check("…from the CHANGELOG's section (the notes file is gone with the run's temporary folder)",
           notes and not os.path.exists(notes), notes)
+    check("…with the bundle attached (metacomputer-0.3.0.mcpb, built from the merge commit's files)",
+          rel and rel[0][-1].endswith("/metacomputer-0.3.0.mcpb") and "gh workflow run mcp-registry.yml -f version=0.3.0" in out,
+          (rel, out[-300:]))
     r = w.release("0.3.0", "--tag")
     check("a second --tag is refused (the tag exists)", r.returncode != 0 and "already exists" in r.stderr, r.stderr[-200:])
+
+
+def bundle_sha(tree, version):
+    """The SHA-256 of the bundle a tree's own scripts/build-mcpb.py makes at version."""
+    import hashlib
+    out = os.path.join(tempfile.mkdtemp(), "b.mcpb")
+    r = subprocess.run([sys.executable, "-B", os.path.join(tree, "scripts", "build-mcpb.py"), "--version", version, "--out", out],
+                       capture_output=True, text=True, timeout=120)
+    return hashlib.sha256(open(out, "rb").read()).hexdigest() if r.returncode == 0 else r.stderr
 
 
 def bash32_arrays():

@@ -533,10 +533,16 @@ metacomputer learn report | review | approve ID | list   # lessons from your own
   behind it updates its row in the same change; a weaker promise is said in the CHANGELOG.
 - Releases: `scripts/release.sh VERSION [--dry-run]` refuses unless it's on an up-to-date, clean main, the
   CHANGELOG's [Unreleased] has entries, `check-public.sh -a` passes and the no-VM suites pass; then it moves
-  [Unreleased] to [VERSION] - DATE on a branch `release-vVERSION` and opens a PR (never a push to main). After
-  the PR is merged, `scripts/release.sh VERSION --tag [--draft-release]` tags the merge commit (annotated),
+  [Unreleased] to [VERSION] - DATE on a branch `release-vVERSION` and opens a PR (never a push to main); the same
+  commit pins the MCP Bundle (`scripts/build-mcpb.py`, reproducible: stored, sorted, 1980-01-01, fixed modes) in
+  server.json: its version and `packages[0]` (mcpb, the release asset's URL, its SHA-256, stdio). After
+  the PR is merged, `scripts/release.sh VERSION --tag [--draft-release]` builds the bundle again from the merge
+  commit's files (`git archive`) and refuses unless it's the pinned one, then tags the merge commit (annotated),
   pushes the tag and checks that get.sh's dry run installs it; `--draft-release` makes a draft GitHub Release only,
-  never a published one (publishing is the owner's call). Each step has `--dry-run`. Tests: `tests/test_release.py`.
+  with the bundle attached, never a published one (publishing is the owner's call). Nothing uploads from CI: after
+  the release is published, `gh workflow run mcp-registry.yml -f version=X.Y.Z` checks out the tag, downloads the
+  asset, compares its SHA-256 with server.json's and a rebuild from the tag, then validates and publishes (`contents:
+  read`). Each step has `--dry-run`. Tests: `tests/test_release.py`, `tests/test_mcpb.py`; actionlint on the workflow.
 - Tests: `metacomputer test`, `python3 tests/test_chrome_guard.py`,
   `python3 tests/test_actionlog.py`, `python3 tests/test_recording.py`, `python3 tests/test_vm_shell.py`,
   `python3 tests/test_vm_claude.py`,

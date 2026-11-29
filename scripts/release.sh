@@ -6,17 +6,24 @@
 #       1. Prepare. Refuses unless: you're on main, up to date with origin/main, with a clean tree; the CHANGELOG
 #          has an [Unreleased] section with entries; scripts/check-public.sh -a passes; and every no-VM test suite
 #          passes (NO_VM_SUITES below, the list in CLAUDE.md). Then it moves [Unreleased] to [VERSION] - DATE
-#          (a new, empty [Unreleased] above it), sets gemini-extension.json's version to VERSION, commits that on a
-#          branch release-vVERSION, pushes the branch,
+#          (a new, empty [Unreleased] above it), sets gemini-extension.json's version to VERSION, builds the MCP Bundle
+#          (scripts/build-mcpb.py, at VERSION, from the files this commit holds) and pins it in server.json (its
+#          version, and packages[0]: the release asset's URL, its SHA-256, stdio), commits that on a branch
+#          release-vVERSION, pushes the branch,
 #          opens a pull request against main (gh) and switches back to main. Merging the PR is up to you.
 #
 #   scripts/release.sh VERSION --tag [--draft-release] [--dry-run]
-#       2. After the PR is merged: tags its merge commit vVERSION (annotated), pushes the tag, and runs get.sh's
+#       2. After the PR is merged: builds the MCP Bundle again from the merge commit's own files (git archive) and
+#          refuses unless it's the one that commit's server.json pins, byte for byte; then tags the merge commit
+#          vVERSION (annotated), pushes the tag, and runs get.sh's
 #          dry run (the get.sh on origin/main, which the one-line install downloads) in a temporary HOME to
 #          confirm it now installs vVERSION. --draft-release also drafts a GitHub Release from the CHANGELOG
-#          section: a draft only, never published (publishing it is the owner's decision).
+#          section, with the bundle attached (metacomputer-VERSION.mcpb): a draft only, never published (publishing
+#          it is the owner's decision; the registry workflow, mcp-registry.yml, runs after that). Nothing is uploaded
+#          from CI.
 #
-#   --dry-run      run every check and show what it would do (the CHANGELOG change as a diff, each command);
+#   --dry-run      run every check and show what it would do (the CHANGELOG and server.json changes as diffs, each
+#                  command);
 #                  change nothing (it does fetch origin, to know whether main is up to date)
 #   --skip-tests   with --dry-run only: leave out the test suites (a quick look at the rest); a real run always
 #                  runs them
@@ -139,6 +146,32 @@ print(prs[0]["mergeCommit"]["oid"] + " " + prs[0]["url"] if prs else "")' "$prs"
   section_of "$TMP/CHANGELOG.md" "$VERSION" > "$TMP/notes.md"
   ok "the CHANGELOG at ${sha:0:12} has [$VERSION]"
   check_public
+  # The MCP Bundle: built again from the merge commit's own files (what the tag will hold), it must be the one that
+  # commit's server.json pins, byte for byte (its build is reproducible), or nothing is tagged.
+  git show "$sha:server.json" > "$TMP/server.json" 2>/dev/null || die "no server.json in ${sha:0:12}"
+  pinned="$(python3 - "$TMP/server.json" "$VERSION" <<'PY'
+import json, re, sys
+d, v = json.load(open(sys.argv[1], encoding="utf-8")), sys.argv[2]
+p = (d.get("packages") or [{}])[0]
+ok = (d.get("version") == v and p.get("registryType") == "mcpb" and p.get("transport") == {"type": "stdio"}
+      and re.fullmatch(r"[0-9a-f]{64}", p.get("fileSha256") or "")
+      and re.fullmatch(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/releases/download/v" + re.escape(v)
+                       + r"/metacomputer-" + re.escape(v) + r"\.mcpb", p.get("identifier") or ""))
+print(p["fileSha256"] if ok else "")
+PY
+)" || die "couldn't read the server.json at ${sha:0:12}"
+  [ -n "$pinned" ] || die "the server.json at ${sha:0:12} doesn't pin the bundle for $VERSION" \
+    "(its version $VERSION, and packages[0]: mcpb, the release asset's URL, a SHA-256, stdio: what step 1 writes)"
+  mkdir -p "$TMP/tree"
+  git archive "$sha" | tar -x -C "$TMP/tree" || die "couldn't unpack the merge commit's files (git archive ${sha:0:12})"
+  BUNDLE="$TMP/metacomputer-$VERSION.mcpb"
+  python3 -B "$TMP/tree/scripts/build-mcpb.py" --version "$VERSION" --out "$BUNDLE" > "$TMP/bundle.log" 2>&1 \
+    || { cat "$TMP/bundle.log" >&2; die "the MCP Bundle didn't build from ${sha:0:12}'s files (above)"; }
+  built="$(shasum -a 256 "$BUNDLE" | cut -d' ' -f1)"
+  [ "$built" = "$pinned" ] || die "the bundle built from ${sha:0:12}'s files (sha256 $built) isn't the one its server.json pins ($pinned): nothing was tagged" \
+    "Something it's made from changed after the release PR was opened. Pin it again through a pull request" \
+    "(server.json's packages[0].fileSha256: python3 scripts/build-mcpb.py --version $VERSION prints it), then run this again."
+  ok "the bundle built from ${sha:0:12}'s files is the one its server.json pins (sha256 ${built:0:16}...)"
 
   url_origin="$(git remote get-url "$REMOTE")" || die "no remote $REMOTE"
   slug="$(printf '%s' "$url_origin" | sed -E 's#^(https://|ssh://git@|git@)github\.com[:/]##; s#\.git$##; s#/$##')"
@@ -158,7 +191,8 @@ print(prs[0]["mergeCommit"]["oid"] + " " + prs[0]["url"] if prs else "")' "$prs"
     else
       warn "get.sh's dry run failed today (exit status above 0); its output:"; cat "$TMP/get.log"
     fi
-    [ "$DRAFT" = 0 ] || would gh release create "$TAG" --draft --verify-tag --title "\"metacomputer $VERSION\"" --notes-file NOTES
+    [ "$DRAFT" = 0 ] || would gh release create "$TAG" --draft --verify-tag --title "\"metacomputer $VERSION\"" --notes-file NOTES \
+                                "metacomputer-$VERSION.mcpb"
     say ""; say "Dry run: nothing was changed. The release notes would be:"; cat "$TMP/notes.md"
     exit 0
   fi
@@ -180,10 +214,16 @@ print(prs[0]["mergeCommit"]["oid"] + " " + prs[0]["url"] if prs else "")' "$prs"
       "Look into it before announcing the release."
   fi
   if [ "$DRAFT" = 1 ]; then
-    rel="$(gh release create "$TAG" --draft --verify-tag --title "metacomputer $VERSION" --notes-file "$TMP/notes.md")" \
-      || die "gh couldn't draft the release (the tag is pushed): gh release create $TAG --draft --notes-file NOTES"
-    ok "drafted a GitHub Release (a draft, not published): $rel"
-    say "  Publishing it is your decision: review it on GitHub, then publish it there."
+    rel="$(gh release create "$TAG" --draft --verify-tag --title "metacomputer $VERSION" --notes-file "$TMP/notes.md" \
+             "$BUNDLE")" \
+      || die "gh couldn't draft the release (the tag is pushed): gh release create $TAG --draft --notes-file NOTES FILE.mcpb"
+    ok "drafted a GitHub Release (a draft, not published), with the bundle attached (metacomputer-$VERSION.mcpb): $rel"
+    say "  Publishing it is your decision: review it on GitHub, then publish it there. Then the registry entry:" \
+        "  gh workflow run mcp-registry.yml -f version=$VERSION"
+  else
+    say "  No release drafted, so the bundle isn't attached. Its bytes come again from a checkout of $TAG:" \
+        "  python3 scripts/build-mcpb.py --version $VERSION --out metacomputer-$VERSION.mcpb (sha256 ${built:0:16}...)," \
+        "  then gh release upload $TAG metacomputer-$VERSION.mcpb, before the registry workflow runs."
   fi
   say ""; say "${g}Released $TAG.${o}"
   exit 0
@@ -278,12 +318,36 @@ sys.stdout.write(new)
 PY
   FILES+=("$EXT")
 fi
+# The MCP Bundle (scripts/build-mcpb.py), built at VERSION from the files this commit holds (the tree is clean), and
+# pinned in server.json in the same commit: its version, and packages[0], the release asset's URL and SHA-256 (the
+# bundle doesn't hold server.json, so the tag builds the same bytes; step 2 and the registry workflow check that).
+python3 -B scripts/build-mcpb.py --version "$VERSION" --out "$TMP/bundle.mcpb" > "$TMP/bundle.log" 2>&1 \
+  || { cat "$TMP/bundle.log" >&2; die "the MCP Bundle didn't build (scripts/build-mcpb.py, above)"; }
+BUNDLE_SHA="$(shasum -a 256 "$TMP/bundle.mcpb" | cut -d' ' -f1)"
+python3 - server.json "$VERSION" "$BUNDLE_SHA" > "$TMP/server.new" <<'PY' || die "couldn't pin the bundle in server.json"
+import json, re, sys
+path, version, sha = sys.argv[1:4]
+d = json.load(open(path, encoding="utf-8"))
+repo = d["repository"]["url"].rstrip("/")
+if not re.fullmatch(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo) or not re.fullmatch(r"[0-9a-f]{64}", sha):
+    sys.exit(1)
+pkg = {"registryType": "mcpb", "identifier": f"{repo}/releases/download/v{version}/metacomputer-{version}.mcpb",
+       "fileSha256": sha, "transport": {"type": "stdio"}}
+d["version"] = version
+if "packages" in d:
+    d["packages"] = [pkg] + list(d["packages"] or [])[1:]
+else:                                       # after repository, where the registry's examples have it
+    d = {k: v for i in d.items() for k, v in ([i, ("packages", [pkg])] if i[0] == "repository" else [i])}
+sys.stdout.write(json.dumps(d, indent=2, ensure_ascii=False) + "\n")
+PY
+FILES+=(server.json)
 section_of "$TMP/CHANGELOG.new" "$VERSION" > "$TMP/notes.md"
 {
   printf 'Release %s: moves the CHANGELOG'"'"'s [Unreleased] entries to [%s] - %s.\n\n' "$VERSION" "$VERSION" "$DATE"
   printf 'Checked before this PR was opened: main at %s, a clean tree, `scripts/check-public.sh -a`, and the %s no-VM suites%s.\n\n' \
     "$(git rev-parse --short=12 HEAD)" "${#NO_VM_SUITES[@]}" "$([ "$SKIP_TESTS" = 1 ] && echo " (left out: dry run)")"
-  printf 'After merging: `scripts/release.sh %s --tag` tags the merge commit %s, pushes the tag and checks that get.sh installs it.\n\n' "$VERSION" "$TAG"
+  printf 'The MCP Bundle, metacomputer-%s.mcpb, is pinned in server.json: sha256 %s.\n\n' "$VERSION" "$BUNDLE_SHA"
+  printf 'After merging: `scripts/release.sh %s --tag` builds the bundle again from the merge commit (it must match), tags it %s, pushes the tag and checks that get.sh installs it.\n\n' "$VERSION" "$TAG"
   printf '## %s\n\n' "$VERSION"; cat "$TMP/notes.md"
 } > "$TMP/pr.md"
 
@@ -292,6 +356,8 @@ if [ "$DRY" = 1 ]; then
   say "  the CHANGELOG change:"
   diff -u CHANGELOG.md "$TMP/CHANGELOG.new" | sed 's/^/    /'
   [ ! -f "$TMP/ext.new" ] || diff -u "$EXT" "$TMP/ext.new" | sed 's/^/    /'
+  say "  the server.json change (the bundle, sha256 $BUNDLE_SHA):"
+  diff -u server.json "$TMP/server.new" | sed 's/^/    /'
   would git switch -c "$BRANCH"
   would git commit -m "\"Release $VERSION: CHANGELOG\"" ${FILES[@]+"${FILES[@]}"}
   would scripts/check-public.sh -a
@@ -306,6 +372,7 @@ command -v gh >/dev/null 2>&1 || die "gh (GitHub's CLI) not found: it opens the 
 git switch -q -c "$BRANCH" || die "couldn't make the branch $BRANCH"
 cp "$TMP/CHANGELOG.new" CHANGELOG.md
 [ ! -f "$TMP/ext.new" ] || cp "$TMP/ext.new" "$EXT"
+cp "$TMP/server.new" server.json
 back() { git switch -q "$MAIN" 2>/dev/null || warn "couldn't switch back to $MAIN"; }
 if ! git commit -q -m "Release $VERSION: CHANGELOG" -- ${FILES[@]+"${FILES[@]}"}; then
   git checkout -q -- ${FILES[@]+"${FILES[@]}"}; back; git branch -q -D "$BRANCH"

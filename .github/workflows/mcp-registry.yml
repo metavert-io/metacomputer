@@ -1,17 +1,24 @@
 # Lists metacomputer in the official MCP Registry (registry.modelcontextprotocol.io) as
-# io.github.metavert-io/metacomputer, from server.json.
+# io.github.metavert-io/metacomputer, from the server.json of a release tag.
 #
-# It runs only when started by hand, after a release is tagged: the Actions tab, or `gh workflow run mcp-registry.yml`.
-# The version it lists is gemini-extension.json's (scripts/release.sh sets it at each release), and it refuses one that
-# has no tag yet. It signs in to the registry with this run's GitHub OIDC token, so there are no stored secrets, and
-# the registry lets it publish only under this repository's owner (io.github.metavert-io/...).
-#
-# The entry has no package and no remote: metacomputer's MCP server is the local hub that its installer sets up, so the
-# entry points to this repository and its install steps.
+# It runs only when started by hand, after a release is tagged and its GitHub Release (with the MCP Bundle attached)
+# is published: the Actions tab, or `gh workflow run mcp-registry.yml -f version=X.Y.Z`, from main or from that tag.
+# It checks out the tag vX.Y.Z itself, never the branch it was started from, so it lists what the release holds.
+# scripts/release.sh pins the entry in the release's own commit: server.json's version, and packages[0], the bundle
+# (metacomputer-X.Y.Z.mcpb, a release asset) with its SHA-256. Before publishing, this downloads that asset and
+# checks its SHA-256 against server.json's, and against a bundle built again from the tag's files
+# (scripts/build-mcpb.py is reproducible). It uploads nothing to the repository (contents: read). It signs in to the
+# registry with this run's GitHub OIDC token, so there are no stored secrets, and the registry lets it publish only
+# under this repository's owner (io.github.metavert-io/...).
 name: MCP Registry
 
 on:
   workflow_dispatch:
+    inputs:
+      version:
+        description: "The release to list: X.Y.Z (its tag vX.Y.Z must exist, its GitHub Release published)"
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -25,10 +32,24 @@ jobs:
       id-token: write
     env:
       MCP_PUBLISHER_VERSION: v1.8.21
+      VERSION: ${{ inputs.version }}
     steps:
-      - name: Check out
+      - name: Check the version and where it was started from
+        run: |
+          set -euo pipefail
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::the version is X.Y.Z, like 0.6.1 (no v)"
+            exit 1
+          fi
+          if [ "$GITHUB_REF" != "refs/heads/main" ] && [ "$GITHUB_REF" != "refs/tags/v$VERSION" ]; then
+            echo "::error::start it from main or from the tag v$VERSION, not $GITHUB_REF"
+            exit 1
+          fi
+
+      - name: Check out the release tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: refs/tags/v${{ inputs.version }}
           persist-credentials: false
           fetch-depth: 0
 
@@ -50,16 +71,38 @@ jobs:
           tar xzf "$archive" mcp-publisher
           rm -f "$archive" "$archive.sigstore.json"
 
-      - name: Take the version from the release
+      - name: Check the tag's server.json and the bundle it lists
         run: |
           set -euo pipefail
-          version="$(jq -er .version gemini-extension.json)"
-          if ! git rev-parse --verify --quiet "refs/tags/v${version}^{commit}" >/dev/null; then
-            echo "::error::no tag v${version} yet: tag the release first (scripts/release.sh ${version} --tag)"
+          if [ "$(git rev-parse HEAD)" != "$(git rev-parse "refs/tags/v${VERSION}^{commit}")" ]; then
+            echo "::error::the checkout isn't the tag v${VERSION}'s commit"
             exit 1
           fi
-          jq --arg v "$version" '.version = $v' server.json > server.json.new
-          mv server.json.new server.json
+          jq -e --arg v "$VERSION" '.version == $v' server.json > /dev/null \
+            || { echo "::error::the tag's server.json isn't version ${VERSION} (scripts/release.sh pins it)"; exit 1; }
+          repo="$(jq -er '.repository.url' server.json)"
+          if [ "$repo" != "https://github.com/${GITHUB_REPOSITORY}" ]; then
+            echo "::error::server.json's repository ($repo) isn't this one"
+            exit 1
+          fi
+          url="${repo}/releases/download/v${VERSION}/metacomputer-${VERSION}.mcpb"
+          jq -e --arg u "$url" '.packages | length == 1 and .[0].registryType == "mcpb" and .[0].identifier == $u
+                                and .[0].transport == {"type": "stdio"}
+                                and (.[0].fileSha256 | test("^[0-9a-f]{64}$"))' server.json > /dev/null \
+            || { echo "::error::server.json's package isn't the release's bundle ($url), with a SHA-256 and stdio"; exit 1; }
+          pinned="$(jq -er '.packages[0].fileSha256' server.json)"
+          curl --fail --location --silent --show-error --proto '=https' --max-filesize 20000000 \
+            --output published.mcpb "$url" \
+            || { echo "::error::couldn't download $url: is the release published, with the bundle attached?"; exit 1; }
+          python3 -B scripts/build-mcpb.py --version "$VERSION" --out rebuilt.mcpb
+          got="$(sha256sum published.mcpb | cut -d' ' -f1)"
+          rebuilt="$(sha256sum rebuilt.mcpb | cut -d' ' -f1)"
+          echo "pinned $pinned, published $got, rebuilt from the tag $rebuilt"
+          if [ "$got" != "$pinned" ] || [ "$rebuilt" != "$pinned" ]; then
+            echo "::error::the bundle's SHA-256 differs: server.json $pinned, the release asset $got, a build from the tag $rebuilt"
+            exit 1
+          fi
+          rm -f published.mcpb rebuilt.mcpb
           ./mcp-publisher validate server.json
 
       - name: Sign in to the registry
