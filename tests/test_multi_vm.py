@@ -531,6 +531,24 @@ def os_aware(td):
         os.unlink(os.path.join(b.co, "config", "vms", "mac2.env"))
         rc, got, err = b.resolve("", MCOMP_OS_ARG="macos")
         check("--os macos with one macOS computer: it", rc == 0 and got.get("VM_NAME") == "mac1", (rc, err))
+        # browser per OS: a setting its OS can't take shows as the OS's own, and the note names only what its own file set
+        base1 = "GUEST=macos\nSSH_PORT=2502\nVNC_PORT=6202\n"
+        b.settings("config/vms/mac1.env", base1 + "MODE=page\n")
+        r = b.run("--vm", "mac1", "browser")
+        check("browser on a macOS computer whose file sets MODE=page only: safari and human, the note about the mode alone "
+              "(BROWSER, the defaults' firefox, isn't blamed on its file)",
+              r.returncode == 0 and "default browser: safari" in r.stdout and "default mode:    human" in r.stdout
+              and "page mode needs a browser with page tools" in r.stdout and "firefox isn't on macOS" not in r.stdout,
+              r.stdout + r.stderr)
+        b.settings("config/vms/mac1.env", base1 + "BROWSER=firefox\n")
+        r = b.run("--vm", "mac1", "browser")
+        check("...one whose file sets BROWSER=firefox only: the note about the browser alone",
+              r.returncode == 0 and "default browser: safari" in r.stdout and "firefox isn't on macOS computers" in r.stdout
+              and "mode needs" not in r.stdout, r.stdout + r.stderr)
+        b.settings("config/vms/mac1.env", base1)
+        r = b.run("--vm", "mac1", "browser")
+        check("...and one that sets neither: no note (the defaults' values are another OS's)", r.returncode == 0
+              and "default browser: safari" in r.stdout and "this computer's own is shown" not in r.stdout, r.stdout)
         b.settings("config/vms/mixed.env", "GUEST=macos\nSSH_PORT=2504\nVNC_PORT=6204\n")
         b.set_vms([dict(vm("mainvm"), os="linux"), dict(vm("mac1"), os="macOS"), dict(vm("mixed"), os="linux")])
         d = json_of(b.run("list", "--json"))

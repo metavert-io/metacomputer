@@ -2165,11 +2165,14 @@ do_browser() { # [default BROWSER | mode human|page|hybrid | pacing human|fast |
     ""|--json)
       local b m p said=""; b="$(browser_get BROWSER firefox)"; m="$(browser_get MODE human)"; p="$(browser_get BROWSER_PACING human)"
       # A value this computer's OS can't take (the defaults' or the Mac's, meant for another OS's computers) means its
-      # OS's own; said when its own settings file set it.
-      local mine=0; grep -Eq '^(export )?(BROWSER|MODE)=' "$LOCAL_CONFIG" 2>/dev/null && mine=1
-      if ! mc_in_words "$b" $here; then [ "$mine" = 0 ] || said="$b isn't on $label computers"; b="${here%% *}"; fi
+      # OS's own; said when its own settings file set that value (each setting on its own: a file that sets MODE alone
+      # isn't blamed for BROWSER).
+      local mine_b=0 mine_m=0
+      grep -Eq '^(export )?BROWSER=' "$LOCAL_CONFIG" 2>/dev/null && mine_b=1
+      grep -Eq '^(export )?MODE=' "$LOCAL_CONFIG" 2>/dev/null && mine_m=1
+      if ! mc_in_words "$b" $here; then [ "$mine_b" = 0 ] || said="$b isn't on $label computers"; b="${here%% *}"; fi
       if [ -z "$page" ] && [ "$m" != human ]; then
-        [ "$mine" = 0 ] || said="${said:+$said; }$m mode needs a browser with page tools, which $label computers don't have"; m=human
+        [ "$mine_m" = 0 ] || said="${said:+$said; }$m mode needs a browser with page tools, which $label computers don't have"; m=human
       fi
       if [ "${1:-}" = --json ]; then
         printf '{"browser":"%s","mode":"%s","pacing":"%s","os":"%s","browsers":[%s]}\n' "$b" "$m" "$p" "$MC_GUEST" \
