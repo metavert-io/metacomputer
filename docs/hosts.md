@@ -125,8 +125,13 @@ The agent takes a request of the form `mchost/1 OPERATION WORDS...`, single spac
   which controller, from which address, what, how it ended), refused requests too. No key, password or stdin goes in
   it.
 - What it does, it does with the host's own metacomputer (argument lists, never a shell), in the host account's own
-  environment (nothing sshd or this Mac passed on), so the host's locks, handoff gate, sitting gate and 2-VM limit hold
-  for this Mac's VMs as for its own.
+  environment (nothing sshd or this Mac passed on) and with no default computer (every command names its VM, so the
+  host's own default, even one that doesn't resolve, never decides or blocks one of this Mac's), so the host's locks,
+  handoff gate, sitting gate and 2-VM limit hold for this Mac's VMs as for its own.
+- A VM it makes gets none of the host's own settings but its runner: the host's `vm create` writes its file as a VM
+  kept for this controller (whose it is and the host's id for it, `SSH_AUTH=key`, no clipboard, audio or Rosetta
+  shared, its live view's password in a file), and metacomputer's defaults for the rest, whatever the host's own
+  `config/local.env` says (`SSH_AUTH=cert`, `DRIVER_MODE`, sharing, sizes).
 
 ## What could get in the line's way
 
@@ -178,7 +183,8 @@ metacomputer vm create NAME --on HOST [--os macos] [--from NAME] [--no-build] [-
   it again.
 - Not from here (the host's own): `reset` and `baseline` (its baseline is the host's), `net` (its network is the
   host's gateway: no host LAN, tailnet or host services, whatever its settings; egress and allowlists are the host
-  owner's to set there), volumes and Mac folders, its size (`VM_CPU`, `VM_MEMORY`: the host's defaults).
+  owner's to set there), volumes and Mac folders, its size (`VM_CPU`, `VM_MEMORY`: metacomputer's defaults on the
+  host).
 
 ## macOS on a host
 
@@ -193,8 +199,9 @@ metacomputer vm create NAME --on HOST [--os macos] [--from NAME] [--no-build] [-
 
 ## What the host's owner sees and does
 
-- Their `metacomputer list` shows each VM as `ID-NAME` (`config/vms/ID-NAME.env`, with a comment naming the
-  controller), and they can do with it anything they can do with their own: start, stop, look at it, delete it. They
+- Their `metacomputer list` shows each VM as `ID-NAME` (`config/vms/ID-NAME.env`, whose first lines after its ports
+  say which controller it's kept for and its id), and they can do with it anything they can do with their own: start,
+  stop, look at it, delete it. They
   can see and do everything in it (they own its disk and its hypervisor): **a host is trusted with what runs in its
   VMs**, the vault's fills into them included.
 - `.hosted/ID/vms.json` lists what the agent keeps for each controller; `logs/host-agent.log` says everything it was

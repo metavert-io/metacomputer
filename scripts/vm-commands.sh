@@ -511,6 +511,20 @@ vm_create() { # NAME [--os OS] [--ssh-port P] [--vnc-port P] [--no-build] [--yes
   a="$("$PY" "$LAB_ROOT/lib/placement.py" name-ok "$name")" || die "${a:-$name is the name of a place}; choose another name for the new VM"
   # --os in any case, as the global --os and default --os take it: macOS is macos.
   os="$(printf '%s' "$os" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
+  # A VM this Mac keeps for a controlling Mac (its host agent, lib/hostkit/agent.py, asks with MCOMP_HOSTED_VM="ID
+  # VMID", docs/hosts.md): on this Mac, named ID-NAME; none of this Mac's own choices are copied into it but its runner
+  # (LUME), and its file says whose it is (the agent checks that line before every request) and what it's given: keys
+  # only (SSH_AUTH=key), nothing of this Mac's shared, its live view's password in the file the agent wrote.
+  local hosted_for="" hosted_id="" hosted_lines=()
+  if [ -n "${MCOMP_HOSTED_VM:-}" ]; then
+    [[ "$MCOMP_HOSTED_VM" =~ ^([a-z][a-z0-9]{5})\ ([0-9a-f]{32})$ ]] || die "MCOMP_HOSTED_VM is a controller's id and a VM id (the host agent's); nothing was done"
+    hosted_for="${BASH_REMATCH[1]}"; hosted_id="${BASH_REMATCH[2]}"
+    [ "${name#"$hosted_for"-}" != "$name" ] || die "a VM kept for the controlling Mac $hosted_for is named $hosted_for-NAME; nothing was done"
+    case "${on:-local}" in local|mac) ;; *) die "a VM kept for a controlling Mac is on this Mac; nothing was done" ;; esac
+    hosted_lines=("# Kept for a controlling Mac (lib/hostkit/agent.py): controller $hosted_for, VM id $hosted_id (.hosted/$hosted_for/vms.json)."
+                  "# Nothing of this Mac's own settings is copied into it but its runner: keys only, nothing of this Mac's shared."
+                  "SSH_AUTH=key" "SHARE_CLIPBOARD=off" "SHARE_AUDIO=off" "SHARE_ROSETTA=off" "VNC_PASSWORD_STORE=file")
+  fi
   # A Mac host you control (--on HOST: config/hosts/HOST.env, docs/hosts.md): the host's own runner makes the VM, so
   # its guest's choices are the host's (its own setup help, its owner's approvals there); a copy (--from) is of a VM of
   # this checkout's on the same host.
@@ -674,6 +688,7 @@ print(" ".join(out))') "
       ${rlines[@]+"${rlines[@]}"} \
       ${GS_CREATE_LINES[@]+"# Its guest ($os: guests/$os/) and what a computer of it is given:"} \
       ${GS_CREATE_LINES[@]+"${GS_CREATE_LINES[@]}"} \
+      ${hosted_lines[@]+"${hosted_lines[@]}"} \
       "# Its folders are fixed by its name and can't be set here (SSH_DIR, RUN_DIR, LOG_DIR, VAULT_DIR, EVENTS_SPOOL):" \
       "#   keys $(mc_tilde "$(mc_vm_default SSH_DIR "$name")"), runtime .run-vms/$name and logs logs-vms/$name in this checkout," \
       "#   vault $(mc_tilde "$vault") (its event spool in it)."
@@ -684,6 +699,7 @@ print(" ".join(out))') "
     nc=" $( [ -z "$os" ] || mc_gs "$os" not_copied || true ) "
     a=0
     for k in $VM_COPY_KEYS; do
+      [ -z "$hosted_for" ] || [ "$k" = LUME ] || continue    # kept for a controlling Mac: its runner only
       eval "v=\${$k:-}"
       [ "$k" != LUME ] || v="${LUME_CONFIGURED:-$LUME}"   # as configured, not the lume-secure fallback
       [ "$k=$v" != "$(printf '%s\n' "$def" | grep -m1 "^$k=" || true)" ] || continue
@@ -697,7 +713,7 @@ print(" ".join(out))') "
       vm_q "$k" "$v"
     done
     # A live-view password in the Keychain is per VM (its account is the VM's name); a password command isn't.
-    [ "${VNC_PASSWORD_STORE:-file}" != keychain ] || printf '%s\n' "VNC_PASSWORD_STORE=keychain"
+    [ -n "$hosted_for" ] || [ "${VNC_PASSWORD_STORE:-file}" != keychain ] || printf '%s\n' "VNC_PASSWORD_STORE=keychain"
   } > "$tmp" || { rm -f "$tmp"; die "couldn't write $f"; }
   chmod 600 "$tmp" && mv "$tmp" "$f" || { rm -f "$tmp"; die "couldn't write $f"; }
   # The new file must resolve like every other: its names, ports and folders against every VM's (scripts/lib.sh).

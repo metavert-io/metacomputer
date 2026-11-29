@@ -189,24 +189,27 @@ def home():
 
 def child_env():
     """The environment this Mac's metacomputer runs in for a request: the account's own home and names, a fixed PATH,
-    nothing else (nothing sshd passed on, nothing the controller asked for)."""
+    no default computer (MCOMP_NO_DEFAULT_VM: every command names its VM, and this Mac's own default, even one that
+    doesn't resolve, never decides or blocks one of the controller's), nothing else (nothing sshd passed on, nothing
+    the controller asked for)."""
     pw = pwd.getpwuid(os.getuid())
     env = {"HOME": home(), "USER": pw.pw_name, "LOGNAME": pw.pw_name, "SHELL": pw.pw_shell or "/bin/sh",
-           "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "en_US.UTF-8"}
+           "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "en_US.UTF-8",
+           "MCOMP_NO_DEFAULT_VM": "1"}
     t = os.environ.get("TMPDIR") or ""
     if t.startswith("/") and all(c.isalnum() or c in "/._-" for c in t):
         env["TMPDIR"] = t
     return env
 
 
-def run_cli(args, timeout, forward=True, stdin=None):
+def run_cli(args, timeout, forward=True, stdin=None, extra=None):
     """bin/metacomputer ARGS (an argument list, never a shell), in a session of its own, its output passed on to the
     controller's stderr as it comes (at most FORWARD_CAP bytes; the controller shows it escaped) and its last lines kept
     for the log. A controller that went away (a write that fails) doesn't stop it: what it does is finished, and its
     list updated. Returns (exit status, the last lines)."""
     p = subprocess.Popen([CLI, *args], stdin=subprocess.DEVNULL if stdin is None else subprocess.PIPE,
-                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=child_env(), cwd=LAB,
-                         start_new_session=True)
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=dict(child_env(), **(extra or {})),
+                         cwd=LAB, start_new_session=True)
     if stdin is not None:
         try:
             p.stdin.write(stdin)
@@ -459,21 +462,16 @@ def op_create(controller, w):
         vms[name] = {"vm": hname, "id": vid, "os": guest, "state": "creating", "keys": keys_digest(keys),
                      "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
     change_registry(controller, add)
+    # This Mac's vm create writes its settings as a VM kept for this controller (MCOMP_HOSTED_VM): whose it is and its
+    # id, keys only, nothing of this Mac's shared, none of this Mac's own choices but its runner (scripts/vm-commands.sh).
+    hosted = {"MCOMP_HOSTED_VM": f"{controller} {vid}"}
     if src is not None:
         # A copy of an approved one: made now or not at all (this Mac's vm create, its guest's own way).
         rc, tail = run_cli(["vm", "create", hname, "--os", guest, "--from", W.host_vm(controller, src), "--yes"],
-                           CREATE_TIMEOUT_S)
+                           CREATE_TIMEOUT_S, extra=hosted)
     else:
-        # Its settings first, then what the controller's VM needs in them (its live view's password from the file
-        # this agent wrote), then the build.
-        rc, tail = run_cli(["vm", "create", hname, "--os", guest, "--no-build", "--yes"], STEP_TIMEOUT_S)
-        if rc == 0:
-            try:
-                with open(os.path.join(LAB, "config", "vms", hname + ".env"), "a") as f:
-                    f.write(f"# Kept for a controlling Mac (metacomputer host-agent, controller {controller}: "
-                            f".hosted/{controller}/vms.json).\n" + ("VNC_PASSWORD_STORE=file\n" if vnc else ""))
-            except OSError as e:
-                rc, tail = 1, [f"couldn't write {hname}'s settings: {e.strerror}"]
+        # Its settings first, then the build.
+        rc, tail = run_cli(["vm", "create", hname, "--os", guest, "--no-build", "--yes"], STEP_TIMEOUT_S, extra=hosted)
         if rc == 0:
             rc, tail = run_cli(["--vm", hname, "build"], CREATE_TIMEOUT_S)
     if rc != 0:
@@ -693,6 +691,9 @@ def main(argv=None):
         log(dict(base, op=None, request=W.shown(raw or "", 120), rc=1, why=bad))
         print(f"metacomputer host: {bad}", file=sys.stderr)
         return 1
+    # No default computer here either (lib/labconfig.py reads this Mac's at import): every request names its VM, and
+    # this Mac's own default, even one that doesn't resolve, never decides or blocks one of the controller's.
+    os.environ["MCOMP_NO_DEFAULT_VM"] = "1"
     try:
         op, w = W.parse(raw)
     except W.Refused as e:

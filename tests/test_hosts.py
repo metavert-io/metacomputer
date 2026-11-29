@@ -190,7 +190,10 @@ if a[:2] == ["vm", "create"]:
     n = a[2]; os.makedirs(os.path.join(LAB, "config", "vms"), exist_ok=True)
     if os.path.exists(vmfile(n)): print("exists"); sys.exit(1)
     p = ports(); g = a[a.index("--os") + 1] if "--os" in a else "ubuntu"
-    open(vmfile(n), "w").write(f"VM_NAME={n}\nSSH_PORT={p}\nVNC_PORT={p + 3700}\n" + (f"GUEST={g}\n" if g != "ubuntu" else ""))
+    hv = os.environ.get("MCOMP_HOSTED_VM", "").split(" ")
+    open(vmfile(n), "w").write(f"VM_NAME={n}\nSSH_PORT={p}\nVNC_PORT={p + 3700}\n" + (f"GUEST={g}\n" if g != "ubuntu" else "")
+                               + (f"# Kept for a controlling Mac (lib/hostkit/agent.py): controller {hv[0]}, VM id {hv[1]} "
+                                  f"(.hosted/{hv[0]}/vms.json).\nSSH_AUTH=key\nVNC_PASSWORD_STORE=file\n" if len(hv) == 2 else ""))
     print(f"metacomputer: new VM {n}")
     if "--from" in a or "--no-build" not in a:
         a = ["--vm", n, "build"]
@@ -206,7 +209,10 @@ if a[:1] == ["--vm"] and a[2:3] == ["build"]:
     g = "macos" if "GUEST=macos" in open(vmfile(n)).read() else "ubuntu"
     json.dump({"os": g, "os_version": "27.2.1" if g == "macos" else "24.04", "os_build": "26B131" if g == "macos" else None,
                "os_reported": g == "macos", "arch": "arm64"}, open(os.path.join(rd, "vm-build.json"), "w"))
-    save(load() + [{"name": n, "status": "stopped", "os": "macOS" if g == "macos" else "linux"}])
+    mac = "02:00:00:%02x:%02x:%02x" % tuple(os.urandom(3))
+    vd = os.path.join(os.path.dirname(LAB), "lume", n); os.makedirs(vd, exist_ok=True)
+    open(os.path.join(vd, "disk.img"), "w").write("x"); json.dump({"macAddress": mac}, open(os.path.join(vd, "config.json"), "w"))
+    save(load() + [{"name": n, "status": "stopped", "os": "macOS" if g == "macos" else "linux", "macAddress": mac}])
     print(f"built {n}"); sys.exit(0)
 if a[:1] == ["--vm"] and a[2:3] in (["start"], ["stop"]):
     n = a[1]; d = load()
@@ -243,17 +249,40 @@ def serve(c):
 while True:
     c, _ = s.accept(); threading.Thread(target=serve, args=(c,), daemon=True).start()
 '''
-RUNNER = '''#!/bin/sh
-# the runner's list, stood in for
-[ "$1" = ls ] && exec cat "$(dirname "$0")/../../../co/runner.json"
-exit 1
+RUNNER = '''#!/usr/bin/env python3
+# the runner, stood in for: its list in co/runner.json, its VMs' folders in lume/ (as the real vm create and delete
+# ask it: ls, get, config get, delete)
+import json, os, shutil, sys
+D = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+st = os.path.join(D, "co", "runner.json")
+rows = json.load(open(st))
+a = sys.argv[1:]
+if a[:1] == ["ls"]:
+    print(json.dumps(rows)); sys.exit(0)
+if a[:1] == ["config"]:
+    print("Configured VM storage locations:\\n  - home: %s (default)\\n" % os.path.join(D, "lume")); sys.exit(0)
+if a[:1] == ["get"]:
+    r = [dict(x, locationName="home") for x in rows if x["name"] == a[1]]
+    print(json.dumps(r)); sys.exit(0 if r else 1)
+if a[:1] == ["delete"]:
+    json.dump([x for x in rows if x["name"] != a[1]], open(st, "w"))
+    shutil.rmtree(os.path.join(D, "lume", a[1]), ignore_errors=True); sys.exit(0)
+sys.exit(1)
+'''
+REAL = r'''#!/bin/bash
+# The host's own metacomputer for vm create and vm delete (the real one, its locks in this checkout); the rest stood
+# in for (stub.py), each call recorded.
+LAB="$(cd "$(dirname "$0")/.." && pwd)"
+printf '%s\n' "$*" >> "$LAB/stub-calls.log"
+case "${1:-} ${2:-}" in "vm create"|"vm delete") export MCOMP_LOCK_DIR="$LAB/locks"; exec "$LAB/bin/metacomputer.real" "$@" ;; esac
+exec "@PY@" "$LAB/stub.py" "$@"
 '''
 
 
 class Host:
     """A checkout copy for the host (its own HOME), whose metacomputer is the stand-in above."""
 
-    def __init__(self, td, tag):
+    def __init__(self, td, tag, real=False):
         self.root = os.path.join(td, tag)
         self.co = os.path.join(self.root, "co")
         self.home = os.path.join(self.root, "home")
@@ -263,8 +292,12 @@ class Host:
         os.makedirs(os.path.join(self.co, "logs"))
         shutil.copy(os.path.join(LAB, "config", "defaults.env"), os.path.join(self.co, "config"))
         os.makedirs(os.path.join(self.home, ".ssh"), mode=0o700)
-        os.remove(os.path.join(self.co, "bin", "metacomputer"))
-        write(os.path.join(self.co, "bin", "metacomputer"), STUB.replace("@PY@", PY), 0o755)
+        if real:
+            os.rename(os.path.join(self.co, "bin", "metacomputer"), os.path.join(self.co, "bin", "metacomputer.real"))
+        else:
+            os.remove(os.path.join(self.co, "bin", "metacomputer"))
+        write(os.path.join(self.co, "bin", "metacomputer"), (REAL if real else STUB).replace("@PY@", PY), 0o755)
+        os.makedirs(os.path.join(self.root, "lume"))
         write(os.path.join(self.co, "stub.py"), STUB_PY)
         write(os.path.join(self.co, "echo.py"), ECHO)
         write(os.path.join(self.co, "runner.json"), "[]")
@@ -926,6 +959,67 @@ def _env_through_sshd(td, host, sd):
           and not os.path.exists(os.path.join(host.home, ".ssh", "metacomputer@hosts", "he")), err)
 
 
+def hosted_settings(td):
+    """A VM kept for a controller, made by the host's real vm create (and deleted by its real vm delete): none of the
+    host's own settings copied into it, and the host's default computer, even one that doesn't resolve, in the way of
+    neither."""
+    h = Host(td, "h5", real=True)
+    try:
+        _hosted_settings(h)
+    finally:
+        h.close()
+
+
+def _hosted_settings(h):
+    write(os.path.join(h.co, "config", "local.env"), "SSH_AUTH=cert\nDRIVER_MODE=bounded\nSHARE_CLIPBOARD=on\n"
+          "SHARE_AUDIO=on\nVM_CPU=6\n")
+    write(os.path.join(h.co, "config", "default-vm"), "gone\n")
+    own = {"HOME": h.home, "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "en_US.UTF-8",
+           "MCOMP_LOCK_DIR": os.path.join(h.co, "locks"), "USER": os.environ.get("USER", "")}
+    mc = os.path.join(h.co, "bin", "metacomputer.real")
+    r = subprocess.run([mc, "vm", "create", "own1", "--no-build", "--yes"], capture_output=True, env=own, timeout=120)
+    check("(the host's own vm create, as its owner runs it, with config/default-vm naming a VM that's gone: refused)",
+          r.returncode == 1 and b"config/default-vm makes gone your default computer" in r.stderr, r)
+    r = subprocess.run([mc, "vm", "create", "own1", "--no-build", "--yes"], capture_output=True, timeout=120,
+                       env=dict(own, MCOMP_NO_DEFAULT_VM="1"))
+    text = open(os.path.join(h.co, "config", "vms", "own1.env")).read() if r.returncode == 0 else ""
+    check("(...and its own VMs get the host's choices copied: SSH_AUTH=cert, DRIVER_MODE=bounded, the clipboard and "
+          "audio shared, VM_CPU)", all(x in text for x in ("SSH_AUTH='cert'", "DRIVER_MODE='bounded'",
+                                                           "SHARE_CLIPBOARD='on'", "SHARE_AUDIO='on'", "VM_CPU='6'")), (r, text))
+    rc, ans, err = h.ask("ctrla5", "mchost/1 create web ubuntu", keys_doc("ABCDE"))
+    vf = os.path.join(h.co, "config", "vms", "ctrla5-web.env")
+    text = open(vf).read() if os.path.exists(vf) else ""
+    check("the agent's create, with the host's default computer gone: made all the same (MCOMP_NO_DEFAULT_VM), by "
+          "the host's own vm create", rc == 0 and ans and "vm create ctrla5-web --os ubuntu --no-build --yes" in h.calls(),
+          (rc, err[-400:]))
+    vid = (ans or {}).get("id", "?")
+    check("...its settings say whose it is and its id (the agent checks that line before every request)",
+          f"# Kept for a controlling Mac (lib/hostkit/agent.py): controller ctrla5, VM id {vid} (.hosted/ctrla5/vms.json)."
+          in text, text)
+    check("...and none of the host's own choices: keys only (SSH_AUTH=key), no clipboard, audio or Rosetta shared, no "
+          "DRIVER_MODE or VM_CPU of the host's, the live view's password in the agent's file",
+          all(f"\n{x}\n" in text for x in ("SSH_AUTH=key", "SHARE_CLIPBOARD=off", "SHARE_AUDIO=off", "SHARE_ROSETTA=off",
+                                            "VNC_PASSWORD_STORE=file"))
+          and not any(x in text for x in ("cert", "bounded", "VM_CPU", "SHARE_CLIPBOARD='on'", "SHARE_AUDIO='on'")), text)
+    r = subprocess.run([PY, "-I", "-c", "import json, sys; sys.path.insert(0, sys.argv[1]); import labconfig; "
+                        "print(json.dumps(labconfig.load({'HOME': sys.argv[2], 'MCOMP_VM': 'ctrla5-web'})))",
+                        os.path.join(h.co, "lib"), h.home], capture_output=True, text=True, timeout=60,
+                       env={"HOME": h.home, "MCOMP_NO_DEFAULT_VM": "1", "PATH": "/usr/bin:/bin"})
+    got = json.loads(r.stdout) if r.returncode == 0 else {}
+    check("...as its settings read: SSH_AUTH key, DRIVER_MODE standard (the default), sharing off",
+          (got.get("SSH_AUTH"), got.get("DRIVER_MODE"), got.get("SHARE_CLIPBOARD"), got.get("SHARE_AUDIO")) ==
+          ("key", "standard", "off", "off"), {k: got.get(k) for k in ("SSH_AUTH", "DRIVER_MODE", "SHARE_CLIPBOARD")})
+    rc, ans, err = h.ask("ctrla5", "mchost/1 delete web")
+    check("the agent's delete, with the host's default computer gone: the host's own vm delete, done",
+          rc == 0 and not os.path.exists(vf) and "vm delete ctrla5-web --confirm ctrla5-web --delete-vault" in h.calls(),
+          (rc, err[-400:]))
+    r = subprocess.run(["/usr/bin/env", "-i", f"MCOMP_HOSTED_VM=ctrla5 {'a' * 32}", *[f"{k}={v}" for k, v in own.items()],
+                        "MCOMP_NO_DEFAULT_VM=1", mc, "vm", "create", "ctrlb6-x", "--no-build", "--yes"],
+                       capture_output=True, timeout=120)
+    check("vm create refuses a VM kept for a controller that isn't named for it (ID-NAME)", r.returncode == 1
+          and b"is named ctrla5-NAME" in r.stderr and not os.path.exists(os.path.join(h.co, "config", "vms", "ctrlb6-x.env")), r)
+
+
 def doctor_checks(td):
     """lib/hostkit/doctor.py on settings files of its own: what it says stands in the line's way, and what may."""
     from hostkit import doctor
@@ -1001,6 +1095,7 @@ def main():
     try:
         doctor_checks(td)
         agent_requests(td)
+        hosted_settings(td)
         controller_and_sshd(td)
         env_through_sshd(td)
         pre_empted(td)

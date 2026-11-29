@@ -1926,7 +1926,11 @@ boundaries:
   most, never a copy's name); no path, option or shell word gets through; anything else is refused (exit 2) before
   anything runs. Its own command line must be exactly `--controller ID`, and it's never a command of bin/metacomputer's
   (no bash program between sshd and it). What it does, it does with the host's own metacomputer, as argument lists, in
-  the account's own environment (nothing sshd or the controller passed on).
+  the account's own environment (nothing sshd or the controller passed on), with no default computer.
+- **None of the host's own settings in the controller's VMs.** The host's `vm create` writes a hosted VM's file as one
+  kept for that controller: its runner and nothing else of the host's `config/local.env` (no `SSH_AUTH=cert` and its
+  CA, no `DRIVER_MODE`, no shared clipboard, audio or Rosetta), keys only, sharing off, and metacomputer's defaults for
+  the rest.
 - **Each controller's VMs are its own.** They're named `ID-NAME` on the host and listed in that controller's own folder
   (`.hosted/ID/vms.json`, 0700), which is all the agent acts on: the host owner's VMs and another controller's are
   never listed, started, relayed to or deleted through it, whatever they're called, and a name the host already has

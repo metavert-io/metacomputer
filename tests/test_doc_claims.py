@@ -2095,7 +2095,14 @@ CLAIMS = [
     ("SECURITY.md", r"in the account's own environment \(nothing sshd or the controller passed on\)",
      lambda m: 'env = {"HOME": home(), "USER": pw.pw_name' in py_top_fn("lib/hostkit/agent.py", "child_env")
      and "os.environ" not in py_top_fn("lib/hostkit/agent.py", "child_env").replace('os.environ.get("TMPDIR")', "")
-     and "env=child_env()" in py_top_fn("lib/hostkit/agent.py", "run_cli") and "shell=True" not in raw("lib/hostkit/agent.py")),
+     and "env=dict(child_env(), **(extra or {}))" in py_top_fn("lib/hostkit/agent.py", "run_cli") and "shell=True" not in raw("lib/hostkit/agent.py")),
+    ("SECURITY.md", r"its runner and nothing else of the host's `config/local.env` \(no `SSH_AUTH=cert` and its CA, no `DRIVER_MODE`, no shared clipboard, audio or Rosetta\), keys only, sharing off",
+     lambda m: '[ -z "$hosted_for" ] || [ "$k" = LUME ] || continue' in raw("scripts/vm-commands.sh")
+     and '"SSH_AUTH=key" "SHARE_CLIPBOARD=off" "SHARE_AUDIO=off" "SHARE_ROSETTA=off" "VNC_PASSWORD_STORE=file")' in raw("scripts/vm-commands.sh")
+     and 'hosted = {"MCOMP_HOSTED_VM": f"{controller} {vid}"}' in py_top_fn("lib/hostkit/agent.py", "op_create")),
+    ("SECURITY.md", r"in the account's own environment \(nothing sshd or the controller passed on\), with no default computer",
+     lambda m: '"MCOMP_NO_DEFAULT_VM": "1"}' in py_top_fn("lib/hostkit/agent.py", "child_env")
+     and 'os.environ["MCOMP_NO_DEFAULT_VM"] = "1"' in py_top_fn("lib/hostkit/agent.py", "main")),
     ("SECURITY.md", r"listed in that controller's own folder \(`\.hosted/ID/vms\.json`, 0700\), which is all the agent acts on",
      lambda m: 'e = read_registry(controller).get(name)' in py_top_fn("lib/hostkit/agent.py", "entry")
      and all('entry(controller, w["vm"]' in py_top_fn("lib/hostkit/agent.py", f) for f in
