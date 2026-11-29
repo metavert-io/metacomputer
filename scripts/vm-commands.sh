@@ -508,7 +508,9 @@ vm_create() { # NAME [--os OS] [--ssh-port P] [--vnc-port P] [--no-build] [--yes
     || die "a new VM's name: up to 24 lowercase letters, digits and dashes, starting with a letter or digit, not ending in -baseline, -prev or a dash, and without -ckpt-"
   # Not a place's name (mac, cloud): --on PLACE and a request for that place must never mean a VM (lib/placement.py).
   a="$("$PY" "$LAB_ROOT/lib/placement.py" name-ok "$name")" || die "${a:-$name is the name of a place}; choose another name for the new VM"
-  # Its guest (--os): the default guest, or one whose folder says what a computer of it needs (guests/OS/cli.sh).
+  # Its guest (--os, in any case, as the global --os and default --os take it: macOS is macos): the default guest, or
+  # one whose folder says what a computer of it needs (guests/OS/cli.sh).
+  os="$(printf '%s' "$os" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
   if [ -n "$os" ] && [ "$os" != "$MC_GUEST_DEFAULT" ]; then
     case " $MC_GUESTS " in *" $os "*) ;; *) die "--os $os: a guest this checkout has (${MC_GUESTS// /, })" ;; esac
     declare -F "gs_${os}_cli_create_check" >/dev/null || die "--os $os: its folder (guests/$os/) doesn't say how to make one of its computers"

@@ -626,6 +626,14 @@ def os_aware_no_local(td):
                   "plain default (config/default-vm isn't written)", r.returncode != 0
                   and "--os needs an operating system" in r.stderr
                   and sorted(f for f in os.listdir(cfg) if f.startswith("default-vm")) == before, (r.returncode, r.stderr))
+        r = b.run("vm", "create", "zm", "--os", "macOS", "--no-build", "--yes")
+        r2 = b.run("vm", "create", "zu", "--os", "Ubuntu", "--no-build", "--yes")
+        zm = os.path.join(cfg, "vms", "zm.env")
+        check("vm create NAME --os takes the OS in any case, as the global --os does: macOS writes GUEST=macos, Ubuntu "
+              "the default guest", r.returncode == 0 and os.path.isfile(zm) and "GUEST=" in open(zm).read()
+              and re.search(r"(?m)^GUEST='?macos'?$", open(zm).read()) and r2.returncode == 0
+              and "GUEST=" not in open(os.path.join(cfg, "vms", "zu.env")).read(),
+              (r.returncode, r.stderr[-300:], r2.returncode, r2.stderr[-300:]))
     finally:
         b.close()
 
