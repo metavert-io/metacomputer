@@ -2379,6 +2379,30 @@ def test_openai_mcp():
         got = bo.problems(zip_variant(data, edit={man: json_edit(lambda d: d.update(extensions={"com.openai": nulls}))}),
                           mcp=True)
         check("...and take what the docs allow: test_cases and translations null, countries in uppercase", got == [], got)
+        # The icons' headers: an SVG's size is its width and height when it gives both, else its viewBox's, held to
+        # 48-4096 px as a raster is; JPEG fill bytes before a marker; a PNG header cut short
+        svg = lambda attrs: f'<svg xmlns="http://www.w3.org/2000/svg" {attrs}><rect/></svg>'.encode()  # noqa: E731
+        svgs = {
+            'viewBox="0 0 24 24" width="64" height="64"': None,         # drawn at 64 px: its viewBox is only its units
+            'viewBox="0 0 512 512"': None,
+            'viewBox="0 0 24 24"': "is smaller than 48 px",
+            'width="5000" height="5000"': "is larger than 4096 px",
+            'viewBox="0 0 8192 8192"': "is larger than 4096 px",
+            'viewBox="0 0 64 64" width="64px" height="64px"': "aren't plain numbers",
+            'width="64" height="48"': "isn't square",
+        }
+        got = {a: bo.image_problem("icon.svg", svg(a)) for a in svgs}
+        check("an SVG icon's size: width and height when both are given (a 24-unit viewBox drawn at 64 px is taken), else "
+              "the viewBox; under 48 or over 4096 px refused, as for a raster; units refused",
+              all((got[a] is None) if want is None else (got[a] and want in got[a]) for a, want in svgs.items()), got)
+        sof = b"\xc0\x00\x11\x08" + struct_pack_hw(48, 64) + b"\x03" + b"\x00" * 9
+        check("a JPEG's size is read past 0xFF fill bytes before its frame marker", bo.jpeg_size(b"\xff\xd8\xff" + sof)
+              == (64, 48) and bo.jpeg_size(b"\xff\xd8\xff\xff\xff" + sof) == (64, 48)
+              and bo.jpeg_size(b"\xff\xd8" + b"\xff" * 40) is None, bo.jpeg_size(b"\xff\xd8\xff\xff\xff" + sof))
+        short = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR\x00\x00\x00\x30"
+        check("a PNG header cut short (16-23 bytes) is unreadable, not a crash",
+              all(bo.png_size(short[:n]) is None for n in range(16, 24))
+              and "can't be read" in (bo.image_problem("icon.png", short) or ""), bo.image_problem("icon.png", short))
         got = bo.problems(data)
         check("...the skills-only rules refuse the MCP ZIP (mcpServers, .mcp.json, an executable entry), and the MCP "
               "rules the skills-only ZIP (no .mcp.json)", any("declares mcpServers" in x for x in got)
@@ -2418,6 +2442,12 @@ def test_openai_mcp():
               and ok.returncode == 0, (bad.returncode, bad.stderr[-300:], ok.returncode, ok.stderr[-300:]))
     finally:
         shutil.rmtree(t, ignore_errors=True)
+
+
+def struct_pack_hw(h, w):
+    """A JPEG frame header's height and width, big-endian."""
+    import struct
+    return struct.pack(">HH", h, w)
 
 
 def struct_pack_wh(png, dw):

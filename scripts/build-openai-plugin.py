@@ -266,16 +266,20 @@ def scalar(v):
 
 
 def png_size(data):
-    if data[:8] != b"\x89PNG\r\n\x1a\n" or data[12:16] != b"IHDR":
+    if len(data) < 24 or data[:8] != b"\x89PNG\r\n\x1a\n" or data[12:16] != b"IHDR":
         return None
     return struct.unpack(">II", data[16:24])
 
 
 def jpeg_size(data):
-    """(width, height) from a JPEG's first frame header, or None."""
+    """(width, height) from a JPEG's first frame header, or None. A marker may follow any number of 0xFF fill bytes."""
     i = 2
     while i + 9 < len(data):
         if data[i] != 0xFF:
+            return None
+        while i + 1 < len(data) and data[i + 1] == 0xFF:      # fill bytes before the marker
+            i += 1
+        if i + 9 >= len(data):
             return None
         marker = data[i + 1]
         if marker in (0xD8, 0x01) or 0xD0 <= marker <= 0xD7:
@@ -304,7 +308,8 @@ def webp_size(data):
 
 
 def svg_size(data):
-    """(width, height) of an SVG, from a numeric viewBox or numeric width and height, or a problem (str)."""
+    """(width, height) of an SVG, or a problem (str): its width and height when it gives both (plain numbers, no units
+    or percentages: the size it's drawn at, whatever its viewBox), else its numeric viewBox's."""
     try:
         root = ET.fromstring(data.decode("utf-8"))
     except (UnicodeDecodeError, ET.ParseError):
@@ -313,12 +318,12 @@ def svg_size(data):
         return "doesn't have <svg> as its root"
     num = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?")
     box = re.split(r"[\s,]+", (root.get("viewBox") or "").strip())
-    if len(box) == 4 and all(num.fullmatch(x) for x in box):
-        w, h = float(box[2]), float(box[3])
-    elif root.get("width") is not None and root.get("height") is not None:
+    if root.get("width") is not None and root.get("height") is not None:
         if not (num.fullmatch(root.get("width").strip()) and num.fullmatch(root.get("height").strip())):
             return "has dimensions that aren't plain numbers (no units or percentages)"
         w, h = float(root.get("width")), float(root.get("height"))
+    elif len(box) == 4 and all(num.fullmatch(x) for x in box):
+        w, h = float(box[2]), float(box[3])
     else:
         return "has no numeric viewBox, or width and height"
     if not (math.isfinite(w) and math.isfinite(h) and w > 0 and h > 0):
@@ -347,12 +352,12 @@ def image_problem(name, data):
         if not size:
             return "has a header that can't be read"
         w, h = size
-        if w > MAX_ICON or h > MAX_ICON:
-            return "is larger than 4096 px"
     if w != h:
         return "isn't square"
     if w < MIN_ICON:
         return "is smaller than 48 px"
+    if w > MAX_ICON:
+        return "is larger than 4096 px"
     return None
 
 
