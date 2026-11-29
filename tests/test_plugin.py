@@ -2344,6 +2344,24 @@ def test_openai_mcp():
             ("a translated subtitle over 30 characters",
              dict(edit={man: json_edit(lambda d: d.update(extensions={"com.openai": {"publication": {"translations": {
                  "fr-FR": {"subtitle": "x" * 31}}}}}))}), "publication.translations.fr-FR"),
+        ] + [   # the OpenAI extension's fields of the wrong shape: each a problem, never a crash or a pass
+            (f"a com.openai {what}", dict(edit={man: json_edit(lambda d, x=ext: d.update(extensions={"com.openai": x}))}),
+             want) for what, ext, want in (
+                ("review that isn't an object", {"review": "x"}, "review isn't an object"),
+                ("review.test_cases that isn't an object", {"review": {"test_cases": []}},
+                 "review.test_cases isn't an object"),
+                ("test-case side that's a number", {"review": {"test_cases": {"positive": 5}}},
+                 "review.test_cases.positive isn't a list"),
+                ("test-case side that's an object", {"review": {"test_cases": {"negative": {"prompt": "p"}}}},
+                 "review.test_cases.negative isn't a list"),
+                ("publication that isn't an object", {"publication": []}, "publication isn't an object"),
+                ("translations that aren't an object", {"publication": {"translations": ["fr-FR"]}},
+                 "publication.translations isn't an object"),
+                ("translation that's an empty list", {"publication": {"translations": {"fr-FR": []}}},
+                 "publication.translations.'fr-FR' isn't a locale with an object"),
+                ("translation that's an empty string", {"publication": {"translations": {"de-DE": ""}}},
+                 "publication.translations.'de-DE' isn't a locale with an object"))
+        ] + [
             ("two entries that fold to one", dict(add=[("metacomputer/skills/learn/skill.md", b"x")]),
              "one after case and Unicode folding"),
             ("an entry twice", dict(add=[("metacomputer/LICENSE", b"x")]), "an entry twice"),
@@ -2357,6 +2375,10 @@ def test_openai_mcp():
         for what, how, want in cases:
             got = bo.problems(zip_variant(data, **how), mcp=True)
             check(f"--check --mcp's rules refuse {what}", any(want in x for x in got), (want, got))
+        nulls = {"review": {"test_cases": None}, "publication": {"translations": None, "countries": ["US", "GB"]}}
+        got = bo.problems(zip_variant(data, edit={man: json_edit(lambda d: d.update(extensions={"com.openai": nulls}))}),
+                          mcp=True)
+        check("...and take what the docs allow: test_cases and translations null, countries in uppercase", got == [], got)
         got = bo.problems(data)
         check("...the skills-only rules refuse the MCP ZIP (mcpServers, .mcp.json, an executable entry), and the MCP "
               "rules the skills-only ZIP (no .mcp.json)", any("declares mcpServers" in x for x in got)

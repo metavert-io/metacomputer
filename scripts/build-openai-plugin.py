@@ -436,6 +436,59 @@ def keys_named(value, names, where=""):
     return out
 
 
+def extension_problems(openai, files, out):
+    """The OpenAI extension's fields, when given (out gets each problem): review (an object: its test_cases an object or
+    null, each side a list of cases with their fields; commerce true or false), onboardingSkill (a skill in the
+    package), publication (an object: countries uppercase codes; translations an object or null, each locale's an
+    object with a one-line subtitle of at most 30 characters and a description of at most 4,000)."""
+    review = openai.get("review")
+    if review is not None and not isinstance(review, dict):
+        out.append("review isn't an object")
+    elif isinstance(review, dict):
+        cases = review.get("test_cases")
+        if cases is not None and not isinstance(cases, dict):
+            out.append("review.test_cases isn't an object")
+        elif isinstance(cases, dict):
+            for side in ("positive", "negative"):
+                listed = cases.get(side)
+                if listed is None:
+                    continue
+                if not isinstance(listed, list):
+                    out.append(f"review.test_cases.{side} isn't a list")
+                    continue
+                need = ("description", "prompt") + (("tools_triggered", "expected_behavior") if side == "positive" else ())
+                for j, case in enumerate(listed):
+                    if not isinstance(case, dict) or any(not isinstance(case.get(f), str) or not case[f].strip()
+                                                         for f in need):
+                        out.append(f"review test case {side}[{j}] lacks one of {', '.join(need)}")
+        if "commerce" in review and not isinstance(review["commerce"], bool):
+            out.append("review.commerce isn't true or false")
+    onboarding = openai.get("onboardingSkill")
+    if onboarding is not None and not (isinstance(onboarding, str) and re.fullmatch(r"\./skills/[^/]+/SKILL\.md", onboarding)
+                                       and onboarding[2:] in files):
+        out.append("onboardingSkill isn't ./skills/<skill>/SKILL.md of a skill in the package")
+    pub = openai.get("publication")
+    if pub is not None and not isinstance(pub, dict):
+        out.append("publication isn't an object")
+        return
+    pub = pub or {}
+    countries = pub.get("countries")
+    if countries is not None and not (isinstance(countries, list)
+                                      and all(isinstance(c, str) and re.fullmatch(r"[A-Z]{2}", c) for c in countries)):
+        out.append("publication.countries isn't a list of uppercase country codes")
+    translations = pub.get("translations")
+    if translations is not None and not isinstance(translations, dict):
+        out.append("publication.translations isn't an object")
+        return
+    for loc, tr in (translations or {}).items():
+        if not loc.strip() or not isinstance(tr, dict):
+            out.append(f"publication.translations.{loc!r} isn't a locale with an object")
+        elif (text_problem(tr.get("subtitle"), MAX_LABEL, required=False)
+              or text_problem(tr.get("description"), MAX_LONG, lines=True, required=False)):
+            out.append(f"publication.translations.{loc}: a subtitle that isn't one line of at most 30 characters, a "
+                       "description over 4,000, or unsupported text")
+
+
 def findings(zbytes, mcp=False):
     """(problems, warnings) of this ZIP by what OpenAI's directory is documented to refuse (problems) or ignore and
     adjust (warnings), and links that lead nowhere; with mcp, as the MCP variant: [str], [str] (empty: none)."""
@@ -561,32 +614,8 @@ def findings(zbytes, mcp=False):
         out.append(f"the manifest holds {where} (credentials and reviewer instructions go in the portal, never the "
                    "package)")
     openai = ext.get("com.openai") if isinstance(ext, dict) else None
-    review = openai.get("review") if isinstance(openai, dict) else None
-    if isinstance(review, dict) and isinstance(review.get("test_cases"), dict):
-        for side in ("positive", "negative"):
-            for j, case in enumerate(review["test_cases"].get(side) or []):
-                need = ("description", "prompt") + (("tools_triggered", "expected_behavior") if side == "positive" else ())
-                if not isinstance(case, dict) or any(not isinstance(case.get(f), str) or not case[f].strip() for f in need):
-                    out.append(f"review test case {side}[{j}] lacks one of {', '.join(need)}")
-    if isinstance(review, dict) and "commerce" in review and not isinstance(review["commerce"], bool):
-        out.append("review.commerce isn't true or false")
     if isinstance(openai, dict):
-        onboarding = openai.get("onboardingSkill")
-        if onboarding is not None and not (isinstance(onboarding, str) and re.fullmatch(r"\./skills/[^/]+/SKILL\.md", onboarding)
-                                           and onboarding[2:] in files):
-            out.append("onboardingSkill isn't ./skills/<skill>/SKILL.md of a skill in the package")
-        pub = openai.get("publication")
-        if isinstance(pub, dict):
-            countries = pub.get("countries")
-            if countries is not None and not (isinstance(countries, list)
-                                              and all(isinstance(c, str) and re.fullmatch(r"[A-Z]{2}", c) for c in countries)):
-                out.append("publication.countries isn't a list of uppercase country codes")
-            for loc, tr in (pub.get("translations") or {}).items() if isinstance(pub.get("translations"), dict) else []:
-                tr = tr or {}
-                if (not loc.strip() or not isinstance(tr, dict) or text_problem(tr.get("subtitle"), MAX_LABEL, required=False)
-                        or text_problem(tr.get("description"), MAX_LONG, lines=True, required=False)):
-                    out.append(f"publication.translations.{loc}: a subtitle that isn't one line of at most 30 "
-                               "characters, a description over 4,000, or unsupported text")
+        extension_problems(openai, files, out)
     # The listing
     it = m.get("interface")
     if not isinstance(it, dict):
