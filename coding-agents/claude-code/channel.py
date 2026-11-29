@@ -37,9 +37,9 @@ def mcpb_words():
              "metacomputer first.")
     long = (
         f"metacomputer gives your agent a computer of its own: a disposable {g['label']} {g['version']} desktop in a "
-        "virtual machine on your Mac, with Firefox, Chrome and LibreOffice, which it reads through the accessibility "
-        "tree and operates like a person (Cua Driver's tools), without touching your own screen, apps or accounts. This "
-        "extension carries no VM, settings or keys of its own: it runs the metacomputer installed on this Mac "
+        "virtual machine on your Mac, with web browsers, LibreOffice and other apps, which it reads through the "
+        "accessibility tree and operates like a person (Cua Driver's tools), without touching your own screen, apps or "
+        "accounts. This extension carries no VM, settings or keys of its own: it runs the metacomputer installed on this Mac "
         "(`~/.local/bin/metacomputer`), and says how to install it when there's none.\n\n"
         "Install metacomputer first, in Terminal (macOS on Apple silicon; it says what it will do, asks first, and "
         "builds the VM):\n\n"
