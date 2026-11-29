@@ -321,7 +321,8 @@ print("stub openclaw: unhandled " + " ".join(a), file=sys.stderr); sys.exit(2)
 # CURSOR_SANDBOX=seatbelt; `status` rewrites cli-config.json with its settings filled in, its permissions kept. What
 # it's told comes from cursor-stub.json beside it, since `agents check` runs it with an environment of its own: each run
 # notes its HOME and whether the credential store was memory and the browser off ("env_log"); "no_env_home",
-# "no_sandbox_marker" and "drop_rule" make it behave as a changed CLI would.
+# "no_sandbox_marker", "drop_rule", "status_untouched" (cli-config.json not read or rewritten) and "status_fails" make
+# it behave as a changed CLI would.
 CURSOR = COMMON + r'''
 import re, subprocess
 side = os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), "cursor-stub.json")
@@ -355,6 +356,10 @@ if a[:2] == ["sandbox", "run"]:
     env = dict(os.environ) if opts.get("no_sandbox_marker") else dict(os.environ, CURSOR_SANDBOX="seatbelt")
     sys.exit(subprocess.run(a[2:], env=env).returncode)
 if a == ["status"]:
+    if opts.get("status_untouched"):            # a CLI that no longer reads (or writes) this file
+        print("Not logged in"); sys.exit(0)
+    if opts.get("status_fails"):
+        print("error: something", file=sys.stderr); sys.exit(2)
     path = os.path.join(home, ".cursor", "cli-config.json")
     d = json.load(open(path)) if os.path.exists(path) else {}
     perms = d.get("permissions") or {"allow": ["Shell(ls)"]}
@@ -1736,7 +1741,8 @@ def cursor_check_cases():
                                                            and x["home"] != b.home for x in runs)
               and SECRET not in r.stdout + r.stderr, runs)
         for opt, name in (("no_env_home", "mcp.json as Cursor reads it"), ("no_sandbox_marker", "sandbox marker"),
-                          ("drop_rule", "permission rule")):
+                          ("drop_rule", "permission rule"), ("status_untouched", "permission rule"),
+                          ("status_fails", "permission rule")):
             r, got, _ = run_check(**{opt: True})
             check(f"...and fails when the CLI changes: {name}", r.returncode == 1 and got.get(name) is False
                   and sum(1 for v in got.values() if not v) == 1, got)

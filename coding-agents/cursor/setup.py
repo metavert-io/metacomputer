@@ -464,18 +464,27 @@ def cursor_checks(prog):
         marked = rc == 0 and any(l.startswith("CURSOR_SANDBOX=") and len(l) > len("CURSOR_SANDBOX=") for l in o.splitlines())
         out.append(("sandbox marker", marked, "CURSOR_SANDBOX is set inside its sandbox" if marked
                     else f"no CURSOR_SANDBOX inside `cursor-agent sandbox run` (exit {rc}): {(e or o).strip()[:160]}"))
-        # 4. metacomputer's rule in cli-config.json stays as the CLI rewrites the file (it fills in its settings)
+        # 4. the CLI reads cli-config.json where setup.py writes it, and keeps metacomputer's rule: given a file with only
+        # that rule, `cursor-agent status` (exit 0) rewrites it with the settings it fills in (its "version" among them)
+        # and its permissions as its schema has them ("deny" added), the rule still in "allow". A file it didn't touch
+        # proves nothing (it may read another file now), so that fails too.
         cfg = os.path.join(env["HOME"], ".cursor", "cli-config.json")
         with open(cfg, "w", encoding="utf-8") as f:
             json.dump({"permissions": {"allow": [AGENT.allow]}}, f)
         rc, o, e = agents.run([prog, "status"], env=env, cwd=work)
         try:
             with open(cfg, encoding="utf-8") as f:
-                kept = AGENT.allow in ((json.load(f).get("permissions") or {}).get("allow") or [])
-        except (OSError, ValueError, AttributeError):
-            kept = False
-        out.append(("permission rule", kept, f"\"{AGENT.allow}\" stays in its cli-config.json" if kept
-                    else f"its cli-config.json lost \"{AGENT.allow}\" (exit {rc}): {(e or o).strip()[:160]}"))
+                d = json.load(f)
+            perms = d.get("permissions") if isinstance(d, dict) else None
+            read = isinstance(perms, dict) and "version" in d and isinstance(perms.get("deny"), list)
+            kept = read and AGENT.allow in (perms.get("allow") or [])
+        except (OSError, ValueError):
+            read = kept = False
+        ok = rc == 0 and kept
+        out.append(("permission rule", ok, f"its cli-config.json read and rewritten, with \"{AGENT.allow}\" kept" if ok
+                    else f"`cursor-agent status` failed (exit {rc}): {(e or o).strip()[:160]}" if rc != 0
+                    else "the CLI didn't read and rewrite ~/.cursor/cli-config.json (it may keep its settings elsewhere "
+                         "now)" if not read else f"its cli-config.json lost \"{AGENT.allow}\""))
     return ver, out
 
 

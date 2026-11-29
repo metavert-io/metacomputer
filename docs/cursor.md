@@ -185,8 +185,8 @@ process starts the server and how the app asks.
 Cursor ships often and turns features on and off remotely. `metacomputer agents check` checks what metacomputer relies on
 in this Mac's Cursor CLI, in a throwaway home with a stand-in MCP server (never metacomputer's own server, your hub or
 your Cursor settings): it starts the server from `mcp.json` as the install writes it and as Cursor reads it (comments,
-trailing commas, `${env:HOME}`), its sandbox sets `CURSOR_SANDBOX`, and the rule in `cli-config.json` stays as the CLI
-rewrites the file. No sign-in is needed; the CLI fetches its feature flags from Cursor as it starts. Every Cursor CLI run
+trailing commas, `${env:HOME}`), its sandbox sets `CURSOR_SANDBOX`, and it reads `cli-config.json` where the install
+writes it (given only metacomputer's rule, the CLI rewrites the file with its other settings) and keeps the rule. No sign-in is needed; the CLI fetches its feature flags from Cursor as it starts. Every Cursor CLI run
 of metacomputer's has `AGENT_CLI_CREDENTIAL_STORE=memory` and `NO_OPEN_BROWSER=1`: the CLI's default credential store
 writes a probe item into your login keychain.
 
