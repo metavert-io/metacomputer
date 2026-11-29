@@ -609,11 +609,34 @@ def build_seed_check():
           and src[src.index("unset BUILD_SEED"):src.index("mc_gs_run lume_seed")].count("\n") == 1)
 
 
+def build_check_gate():
+    """The build's check of guest-status (scripts/build-vm.sh), run on its own: every listed check must hold."""
+    src = open(os.path.join(LAB, "scripts", "build-vm.sh")).read()
+    i = src.index("$(mc_guest build_checks) <<'EOF'")
+    code = src[src.index("\n", i) + 1:src.index("\nEOF\n", i)]
+    keys = list(manifests.manifest("macos")["health"]["build"])
+
+    def run(status):
+        with tempfile.TemporaryDirectory() as td:
+            f = os.path.join(td, "s.json")
+            json.dump(status, open(f, "w"))
+            return subprocess.run([sys.executable, "-c", code, f, *keys], capture_output=True, text=True,
+                                  timeout=30).returncode
+    good = {"ready": True, **{k: True for k in keys}}
+    check("the build's guest check: passes when ready and every check its manifest lists (health.build) holds",
+          run(good) == 0)
+    check("...and fails when one doesn't, though ready (a guest firewall that didn't come up)",
+          run({**good, "guest_firewall": False}) == 1 and run({**good, "mark_running": False}) == 1)
+    check("...or when one is missing, or isn't a plain true", run({k: v for k, v in good.items() if k != "guest_firewall"})
+          == 1 and run({**good, "guest_firewall": "applied"}) == 1)
+
+
 def main():
     packages()
     bash_hooks()
     shared_parts()
     build_seed_check()
+    build_check_gate()
     lint()
     macos_checks()
     macos_root_checks()

@@ -182,13 +182,15 @@ if mc_guest_has guest_vnc; then "$LAB_ROOT/bin/metacomputer" _vnc-install; fi
 
 # --- 6. verify, finalize ----------------------------------------------------
 gssh ops /opt/metacomputer/bin/guest-status > "$LOG_DIR/guest-status-$TS.json"
-"$PY" - "$LOG_DIR/guest-status-$TS.json" $(mc_guest build_checks) <<'EOF' || die "guest not ready (see the guest-status log)"
+# Every check the guest's manifest lists (health.build) must hold, not only its "ready": a guest firewall or a
+# marking that didn't come up fails the build.
+"$PY" - "$LOG_DIR/guest-status-$TS.json" $(mc_guest build_checks) <<'EOF' || die "guest not ready: a check above failed (see the guest-status log)"
 import json, sys
 s = json.load(open(sys.argv[1]))
 for k in sys.argv[2:]:      # the guest's checks (its manifest's health.build)
     print(f"  {'✓' if s.get(k) else '✗'} {k}")
 print(f"  resolution {s.get('resolution')}, driver {s.get('driver_version')}, doctor rc {s.get('driver_doctor_rc')}")
-sys.exit(0 if s.get("ready") else 1)
+sys.exit(0 if s.get("ready") is True and len(sys.argv) > 2 and all(s.get(k) is True for k in sys.argv[2:]) else 1)
 EOF
 gssh admin "sudo bash -s '$ADMIN_USER' '$GUEST_USER'" < "$LAB_ROOT/$(mc_guest finalize)"
 gssh admin 'sync; test -f /var/lib/metacomputer/finalized && sudo -n -l | grep -q metacomputer-admin' \
