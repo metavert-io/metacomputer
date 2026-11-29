@@ -726,9 +726,11 @@ may be alive but can't be told (a `ps` that fails, a record with no start time, 
 wait for a holder whose process is gone or whose pid is now another process's. `metacomputer mcp` with no hub and a
 bounded driver waits before writing a missing manifest. Last, with a `lib/sessionvm.py` that crashes, is missing or
 can't be read, `metacomputer` and `scripts/build-vm.sh` refuse instead of going on, and `MC_SCRIPT_HELD=1` in a script's
-environment doesn't skip its handoff check. And mcp-lazy's `start_computer`, with a host that has a shell and one that
-doesn't: it's the bridge's own tool beside `list_computers` and `select_computer`, and while the computer's handoff is
-open, its `metacomputer start` (the copy's real command) waits (exit 4, saying so) with nothing but a lookup called.
+environment doesn't skip its handoff check. And mcp-lazy's `start_computer`, with a host that has a shell, one that
+doesn't, and through the MCP Bundle's own Node entry (`MCOMP_HOME` the copy; with no node, left out and said): it's the
+bridge's own tool beside `list_computers` and `select_computer`, the instructions are the host's (a no-shell host's offer
+`start_computer`), and while the computer's handoff is open, its `metacomputer start` (the copy's real command) waits
+(exit 4, saying so) with nothing but a lookup called.
 
 ## The Claude Code plugin: `tests/test_plugin.py`
 

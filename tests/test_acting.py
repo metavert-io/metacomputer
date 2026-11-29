@@ -1273,16 +1273,25 @@ def start_computer_checks(td):
         return
     try:
         run_dir = os.path.join(lab.box.co, ".run")
-        for host in ("shell", "no-shell"):
-            calls = os.path.join(lab.calls_dir, f"start-computer-{host}.log")
+        node = shutil.which("node")
+        entry = os.path.join(lab.box.co, "coding-agents", "claude-code", "mcpb", "index.cjs")
+        ways = [("shell", [lab.box.mc, "mcp-lazy"]), ("no-shell", [lab.box.mc, "mcp-lazy"])]
+        if node:        # the MCP Bundle's own entry, as its host runs it (MCOMP_HOST=no-shell, from its manifest)
+            ways.append(("the bundle's entry", [node, entry]))
+        else:
+            print("SKIP start_computer through the MCP Bundle's entry: no node on this Mac")
+        for host, cmd in ways:
+            calls = os.path.join(lab.calls_dir, f"start-computer-{len(host)}.log")
             env = lab.env(calls)
             env.pop("MCOMP_PARSE_ONLY", None)
-            env["MCOMP_HOST"] = host
+            env["MCOMP_HOST"] = "shell" if host == "shell" else "no-shell"
+            if cmd[0] == node:
+                env["MCOMP_HOME"] = lab.box.co
             handoff_on(run_dir)
             msgs = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
                     {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
                     {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "start_computer", "arguments": {}}}]
-            p = subprocess.Popen([PY, "-c", ALARM, "90", lab.box.mc, "mcp-lazy"], stdin=subprocess.PIPE,
+            p = subprocess.Popen([PY, "-c", ALARM, "90", *cmd], stdin=subprocess.PIPE,
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, cwd=lab.box.co, text=True)
             got = {}
             try:
@@ -1306,8 +1315,10 @@ def start_computer_checks(td):
             res = (got.get(3) or {}).get("result") or {}
             text = json.dumps(res)
             called = open(calls).read().splitlines() if os.path.exists(calls) else []
-            check(f"{host}: start_computer is the bridge's own tool, beside list_computers and select_computer",
-                  names[-3:] == ["list_computers", "select_computer", "start_computer"], names[-4:])
+            ins = (((got.get(1) or {}).get("result") or {}).get("instructions") or "")
+            check(f"{host}: start_computer is the bridge's own tool, beside list_computers and select_computer, and the "
+                  "instructions are the host's", names[-3:] == ["list_computers", "select_computer", "start_computer"]
+                  and (("call start_computer" in ins) == (host != "shell")), (names[-4:], ins[:200]))
             check(f"{host}: while the user has the computer, start_computer's `metacomputer start` waits (exit 4, saying "
                   "so) and nothing but a lookup is called", res.get("isError") is True and "exit 4" in text
                   and WAITS in text and (res.get("structuredContent") or {}).get("exit") == 4
