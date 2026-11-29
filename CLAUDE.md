@@ -368,6 +368,13 @@ metacomputer learn report | review | approve ID | list   # lessons from your own
   never a guard, a refusal's code, a tool or a setting, and no host or app is named in them (test_hub `host_checks`,
   `rules_note_checks`). A hub's claims carry
   the client connection that wrote them, and a connection that goes drops only its own (`owners.drop_claim(pid, conn)`).
+  A Mac host you control (docs/hosts.md; `lib/hostkit/`): `config/hosts/NAME.env`, this Mac's key in
+  `~/.ssh/metacomputer@hosts/NAME/`, the host's key pinned as `mchost-NAME`; its VMs are `PROVIDER=mac-host`
+  `TRANSPORT=host` computers whose SSH the host agent relays, end to end (every VM key made here). The agent
+  (`metacomputer host-agent --controller ID`, the key line's forced command, `restrict`) takes only `mchost/1` requests
+  (lib/hostkit/words.py), acts only on its controller's own list (`.hosted/ID/vms.json`), relays only to a VM's own
+  gateway port, logs everything (`logs/host-agent.log`): never widen its grammar, never act on a VM it didn't make, never
+  pass the controller anything of the host's but what an operation answers.
   A computer elsewhere (docs/remote.md: `PLACE=server|<provider>` in a `config/vms/` file only; `lib/cloud/ubuntu_vm.py`,
   `providers/<name>/`, `lib/remote.py`, `scripts/remote-build.sh`, `guests/ubuntu/remote/`) is reached only through
   `lib/cloud/transport.py` (scripts/lib.sh `ssh_base`'s remote half and the vault's binding): its host key pinned as

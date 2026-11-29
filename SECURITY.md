@@ -1896,6 +1896,57 @@ What doesn't hold:
 - **The live view is the VM's window on this Mac's screen:** whoever is at that screen (or your remote desktop to it)
   can type into the VM, as at any window of yours.
 
+## Mac hosts you control (`metacomputer host add`, `vm create NAME --on HOST`)
+
+A Mac host ([docs/hosts.md](docs/hosts.md); lib/hostkit) is another Mac of yours that keeps VMs for this one. It's a
+new way into that Mac, so the key this Mac gets there can do one thing, and the VMs it makes there keep the host's own
+boundaries:
+
+- **One forced command, nothing else.** The line the host's owner adds to that account's authorized_keys is
+  `command="... host-agent --controller ID",restrict KEY`: sshd runs only the host agent (lib/hostkit/agent.py), and
+  `restrict` takes away the terminal, every kind of forwarding (local, remote, `-W`, agent, X11) and `~/.ssh/rc`. The
+  host's sshd settings don't change.
+- **A fixed, versioned set of operations, each word checked.** The agent reads `SSH_ORIGINAL_COMMAND` (`mchost/1 ...`:
+  lowercase letters, digits, `-`, `/`, `=` and single spaces, 160 characters at most) and does only what
+  lib/hostkit/words.py lists: list, status, id, create, start, stop, delete and checkpoints of the VMs it keeps for that
+  controller, and a relay of one of them's SSH or live view. Names are matched to patterns (a VM's: 17 characters at
+  most, never a copy's name); no path, option or shell word gets through; anything else is refused (exit 2) before
+  anything runs. Its own command line must be exactly `--controller ID`, and it's only ever bin/metacomputer's first
+  word (it reads no settings and no default computer there). What it does, it does with the host's own metacomputer, as
+  argument lists, in the account's own environment (nothing sshd or the controller passed on).
+- **Each controller's VMs are its own.** They're named `ID-NAME` on the host and listed in that controller's own folder
+  (`.hosted/ID/vms.json`, 0700), which is all the agent acts on: the host owner's VMs and another controller's are
+  never listed, started, relayed to or deleted through it, whatever they're called, and a name the host already has
+  settings for is refused, never adopted. The 2-macOS-VM limit counts every VM on the host.
+- **A relay reaches the VM, nothing of the host's.** `ssh NAME` and `view NAME` connect only to the port of that VM's
+  own gateway on the host's 127.0.0.1, while the VM runs, once its gateway is checked to be the process listening there
+  (its pid file, its command line, its socket), and never while the host's owner holds that VM (their approval
+  sitting or a handoff there: nothing of the controller's reaches it meanwhile). The VMs are behind the host's own
+  gateway, with its rules: no host LAN, tailnet or host services.
+- **End to end to the VM.** Every key for a hosted VM is made on the controller; only their public halves go to the
+  host (on the agent's stdin, checked to be ed25519 keys, one per role), into the VM's root-owned key lists beside the
+  host's own. The VM's host key is pinned on the controller from its build. The host relays bytes and can't sign in as
+  the controller; the hub, the vault, recordings and the CLI stay on the controller.
+- **Pinned both ways.** The host's SSH key is pinned on the controller (`mchost-NAME`) only once the person confirms
+  its fingerprint at their own terminal, or gives the one they read on the host (`--fingerprint`): never on trust.
+  The vault binds a hosted VM by host and VM: its tunnel (`lib/hostkit/vault-tunnel`, pinned by contents, with its
+  words: the controller's key, the host's pinned key, the request), the VM's host key, and the host's id for the VM,
+  asked before every connection. A VM made again under the name, or one on another host, has another id and host key.
+- **Everything logged on the host** (`logs/host-agent.log`, 0600): each request, refused ones too, with its
+  controller, address and outcome; never a key, password or stdin.
+
+What doesn't hold:
+- **The host is trusted with its VMs.** Its owner has the VMs' disks and their hypervisor, and its own keys for them
+  (it builds and stops them): they can see and do anything in a VM it keeps, the vault's fills into it included, and
+  read the live view's password it was given. Use hosts you control.
+- **A host's own account isn't sandboxed from its VMs' requests beyond the agent:** the agent runs as the host account
+  and runs that account's metacomputer. Its checks (the grammar, the controller's list, the gateway check) are what
+  stand between the key and the rest of the account.
+- **The approvals of a macOS VM on a host are its owner's, on the host's screen** (until a live view that reaches the
+  controller exists): whoever is at that screen can type into the VM, as at any window there.
+- **Between the gateway check and the connection** (a moment), the gateway could exit and another program of the
+  host account's take its port: that's the host owner's own account, which the host is trusted with anyway.
+
 ## A computer elsewhere (`--on server`, `--on oci`, `--on hetzner|digitalocean|vultr`)
 
 A computer can be an Ubuntu 24.04 VM reached over SSH instead of a Lume VM on your Mac: your own server, or one Oracle

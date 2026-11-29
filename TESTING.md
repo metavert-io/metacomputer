@@ -339,6 +339,25 @@ request's signature with its secret, written again in the test, not imported).
   /proc: a process of an account but root's holding one ends them all, sshd first), bootstrap, sshd on port 2222,
   provision.sh's cloudflare target.
 
+## Mac hosts you control: `tests/test_hosts.py`
+
+`python3 tests/test_hosts.py` needs no VM and touches nothing of this Mac's sshd or ~/.ssh: the host's own
+metacomputer is a stand-in (it records what the agent asks and makes the files a build would), and the suite starts a
+user-level sshd of its own on 127.0.0.1 (its own config, host key and key list, as permissive as macOS's defaults; no
+root), stopped at the end.
+- The agent's grammar: every operation, and every kind of word refused (shell words, quotes, paths, options, a name too
+  long or shaped like a copy's, an operation that isn't one, a word too many or too few), and the key line's own checks.
+- The agent run as sshd runs it (`SSH_ORIGINAL_COMMAND`): hello, create with the controller's keys (and every way its
+  stdin is refused), another controller's and the host owner's VMs never seen or touched, list, status, id, the relay
+  only to the VM's own gateway (a pid file that isn't its gateway's, or another process on its port, refused), start,
+  stop, checkpoints, delete, a failed create, a macOS copy of this controller's own approved VM only; the log.
+- The controller's side through the real sshd: `host add` (its refusals, the line, the pin only with the host's own
+  fingerprint, not at an agent's terminal), the line added, `host status`, `host list`, what the key can do raw (a
+  shell command, no command, sftp, `-W`, a terminal, `-L`, `-R`: refused), `vm create --on HOST` and its refusals,
+  `list --on HOST` (and not in `cloud`), the transport's ProxyCommand, the vault's tunnel words (each one the vault
+  takes, its check run from a copy as the vault runs it: a VM made again has another id, another host's key gets no
+  answer), `remote.py` for a hosted computer, `net egress` and `reset` refused, `host remove`.
+
 ## Fly Sprites: `tests/test_sprites.py`
 
 `python3 tests/test_sprites.py` needs no VM, no network and no Fly account: a stand-in `sprite` command keeps the

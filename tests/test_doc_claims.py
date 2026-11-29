@@ -2059,6 +2059,68 @@ CLAIMS = [
      and 'MCOMP_OS_ARG="$MC_OS_ARG"' in raw("bin/metacomputer") and "MC_VM_SAID=\"$MC_OS" not in raw("bin/metacomputer")
      and 'chosen=os' in fn_src("bin/metacomputer", "session_guard")
      and 'if chosen == "os":' in py_top_fn("lib/sessionvm.py", "chosen_as")),
+    # Mac hosts you control (docs/hosts.md; lib/hostkit)
+    ("SECURITY.md", r"sshd runs only the host agent \(lib/hostkit/agent\.py\), and `restrict` takes away the terminal, every kind of forwarding \(local, remote, `-W`, agent, X11\) and `~/\.ssh/rc`",
+     lambda m: "return f'command=\"{agent} host-agent --controller {controller}\",restrict {public_key} " in raw("lib/hostkit/words.py")
+     and "W.key_line(agent, cid, public_key(key + \".pub\"))" in py_top_fn("lib/hostkit/hosts.py", "cmd_add")),
+    ("SECURITY.md", r"lowercase letters, digits, `-`, `/`, `=` and single spaces, (\d+) characters at most",
+     lambda m: f"MAX_COMMAND = {m.group(1)}" in raw("lib/hostkit/words.py")
+     and 'c in "=/-" for c in command' in py_top_fn("lib/hostkit/words.py", "parse")
+     and 'if any(w == "" for w in words):' in py_top_fn("lib/hostkit/words.py", "parse")),
+    ("SECURITY.md", r"anything else is refused \(exit 2\) before anything runs",
+     lambda m: "op, w = W.parse(raw)" in py_top_fn("lib/hostkit/agent.py", "main")
+     and py_top_fn("lib/hostkit/agent.py", "main").find("return 2") < py_top_fn("lib/hostkit/agent.py", "main").find("OPS[op](controller, w)")),
+    ("SECURITY.md", r"it's only ever bin/metacomputer's first word \(it reads no settings and no default computer there\)",
+     lambda m: 'if [ "${1:-}" = host-agent ]; then' in raw("bin/metacomputer")
+     and raw("bin/metacomputer").index('if [ "${1:-}" = host-agent ]; then') < raw("bin/metacomputer").index("MCOMP_VM_ARG=\"\"; MC_ON_ARG=\"\"")
+     and raw("bin/metacomputer").index('if [ "${1:-}" = host-agent ]; then') < raw("bin/metacomputer").index('. "$LIB"')),
+    ("SECURITY.md", r"in the account's own environment \(nothing sshd or the controller passed on\)",
+     lambda m: 'env = {"HOME": home(), "USER": pw.pw_name' in py_top_fn("lib/hostkit/agent.py", "child_env")
+     and "os.environ" not in py_top_fn("lib/hostkit/agent.py", "child_env").replace('os.environ.get("TMPDIR")', "")
+     and "env=child_env()" in py_top_fn("lib/hostkit/agent.py", "run_cli") and "shell=True" not in raw("lib/hostkit/agent.py")),
+    ("SECURITY.md", r"listed in that controller's own folder \(`\.hosted/ID/vms\.json`, 0700\), which is all the agent acts on",
+     lambda m: 'e = read_registry(controller).get(name)' in py_top_fn("lib/hostkit/agent.py", "entry")
+     and all('entry(controller, w["vm"]' in py_top_fn("lib/hostkit/agent.py", f) for f in
+             ("op_status", "op_id", "op_start", "op_stop", "op_delete", "op_checkpoint", "op_view"))
+     and 'gateway_port(entry(controller, w["vm"])["vm"], "SSH_PORT")' in py_top_fn("lib/hostkit/agent.py", "op_ssh")
+     and "os.chmod(path, 0o700)" in py_top_fn("lib/hostkit/agent.py", "own_dir")),
+    ("SECURITY.md", r"a name the host already has settings for is refused, never adopted",
+     lambda m: "which this controller's list doesn't name: the" in py_top_fn("lib/hostkit/agent.py", "op_create")
+     and 'os.path.exists(os.path.join(LAB, "config", "vms", hname + ".env"))' in py_top_fn("lib/hostkit/agent.py", "op_create")),
+    ("SECURITY.md", r"once its gateway is checked to be the process listening there \(its pid file, its command line, its socket\)",
+     lambda m: all(x in py_top_fn("lib/hostkit/agent.py", "gateway_port") for x in
+                   ('"netgw.pid"', 'f" -config {run_dir}/gw.json" not in cmd', '"-sTCP:LISTEN"', '!= "running"'))),
+    ("SECURITY.md", r"and never while the host's owner holds that VM \(their approval sitting or a handoff there",
+     lambda m: "sitting, handoff = owners.open_sitting(), owners.open_handoff()" in py_top_fn("lib/hostkit/agent.py", "gateway_port")
+     and py_top_fn("lib/hostkit/agent.py", "gateway_port").find("if sitting:") < py_top_fn("lib/hostkit/agent.py", "gateway_port").find("netgw.pid")),
+    ("SECURITY.md", r"only their public halves go to the host \(on the agent's stdin, checked to be ed25519 keys, one per role\)",
+     lambda m: 'hosts.public_key(os.path.join(ssh_dir, r + ".pub"))' in py_top_fn("lib/hostkit/computer.py", "build")
+     and "W.keys_document(read_stdin_doc())" in py_top_fn("lib/hostkit/agent.py", "op_create")
+     and 'KEY = re.compile(r"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}")' in raw("lib/hostkit/words.py")
+     and "mc_key_lines ops 'restrict,pty'" in raw("guests/ubuntu/build.sh") and "mc_key_lines ops 'restrict,pty'" in raw("guests/macos/build.sh")),
+    ("SECURITY.md", r"only once the person confirms its fingerprint at their own terminal, or gives the one they read on the host \(`--fingerprint`\): never on trust",
+     lambda m: "if want != fp:" in py_top_fn("lib/hostkit/hosts.py", "first_contact")
+     and "owners.at_user_terminal((0, 1))" in py_top_fn("lib/hostkit/hosts.py", "first_contact")
+     and "-oStrictHostKeyChecking=yes" in py_top_fn("lib/hostkit/hosts.py", "ssh_argv")),
+    ("SECURITY.md", r"the host's id for the VM, asked before every connection",
+     lambda m: 'hosts.ssh_argv(h, W.command("id", args.vm), program=prog)' in py_top_fn("lib/hostkit/computer.py", "tunnel")
+     and 'if ep["transport"] == "host":' in py_top_fn("lib/remote.py", "cmd_tunnel")
+     and "providerProblem" in raw("vault/Guest.swift")),
+    ("SECURITY.md", r"Everything logged on the host\*\* \(`logs/host-agent\.log`, 0600\): each request, refused ones too",
+     lambda m: 'LOG = os.path.join(LAB, "logs", "host-agent.log")' in raw("lib/hostkit/agent.py")
+     and "0o600" in py_top_fn("lib/hostkit/agent.py", "log")
+     and 'log(dict(base, op=None, request=W.shown(raw or "", 120), rc=2, why=str(e)))' in py_top_fn("lib/hostkit/agent.py", "main")),
+    ("docs/hosts.md", r"A host isn't part of `cloud`",
+     lambda m: "(place != LOCAL and place not in HOSTS) if where == CLOUD" in py_top_fn("lib/placement.py", "at")),
+    ("docs/hosts.md", r"every macOS VM running there counts, the host owner's own and other controllers' too",
+     lambda m: 'n = sum(1 for v in vms.values() if v["status"] == "running"' in py_top_fn("lib/hostkit/agent.py", "limits")
+     and "vm_running_limit_ok" in fn_src("scripts/lib.sh", "vm_start")),
+    ("docs/hosts.md", r"A VM's name in a request is up to (\d+) lowercase letters, digits and dashes",
+     lambda m: f"VM_NAME_MAX = {m.group(1)}" in raw("lib/hostkit/words.py")
+     and '[ ${#name} -le 17 ] || die "a VM on a Mac host' in fn_src("scripts/vm-commands.sh", "vm_create")),
+    ("docs/hosts.md", r"Not from here \(the host's own\): `reset` and `baseline`",
+     lambda m: "reset|baseline) die" in fn_src("bin/metacomputer", "hosted_snapshot")
+     and "[ \"${PROVIDER:-}\" != mac-host ] || { hosted_net" in raw("bin/metacomputer")),
     # Computers know their OS; choosing by OS (lib/guestkit/about.py, lib/placement.py resolve_os, scripts/lib.sh, vm-commands.sh)
     ("docs/commands.md", r"your default computer of that OS \(`default --os OS NAME`, `config/default-vm-OS`\), else your default computer when it runs it, else the one computer that does",
      lambda m: 0 < py_top_fn("lib/placement.py", "resolve_os").find('return os_default, "os-default"')

@@ -822,6 +822,15 @@ metacomputer vm create mymac --os macos                                     # th
 metacomputer vm create mymac2 --os macos --from mymac                       # a copy of an approved one: no build, no clicks
 ```
 
+Or another Mac of yours that runs metacomputer: a Mac host you control keeps VMs (macOS or Ubuntu) for this Mac, behind
+its own gateway, and this Mac stays the controller. Its key there may run only the host's agent, a fixed set of
+operations on the VMs it keeps for this Mac ([docs/hosts.md](docs/hosts.md)):
+
+```bash
+metacomputer host add mini --ssh you@mini.example.com   # prints the one line for the host's authorized_keys
+metacomputer vm create work --on mini                      # once the host's owner has added it
+```
+
 ## Troubleshooting
 
 | Symptom | What to do |

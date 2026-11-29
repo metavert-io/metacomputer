@@ -28,6 +28,34 @@ All notable changes to metacomputer are recorded here. The format follows
   ops` as before, now in a fresh private folder in the guest under `python3 -I` instead of `cd /tmp/bench-check &&
   python3 -`, with checklib sent along rather than put into that fixed folder first. Their results are unchanged
   (tests/test_tasks.py compares every check of both task sets with the old runner).
+- **Mac hosts you control** ([docs/hosts.md](docs/hosts.md)): another Mac of yours that runs metacomputer keeps VMs
+  for this one. `metacomputer host add NAME --ssh ACCOUNT@HOST [--port N]` makes this Mac's key for it and prints the
+  one line its owner adds to that account's authorized_keys there (`command="... host-agent --controller ID",restrict`:
+  no shell, no terminal, no forwarding of any kind), pins the host's key once you confirm its fingerprint at your own
+  terminal (or give the one read on the host, `--fingerprint`), and checks the line works; `host list`, `host status
+  NAME` and `host remove NAME` (which says how to remove the line there).
+  - `metacomputer host-agent`, the line's forced command on the host, reads `SSH_ORIGINAL_COMMAND` and does only its
+    fixed operations (protocol `mchost/1`: hello, list, status, id, create, start, stop, delete, checkpoints, and a
+    relay of a VM's SSH or live view on its stdin and stdout), every word matched to a pattern, nothing else, all of it
+    logged on the host (`logs/host-agent.log`). Each controller's VMs are `ID-NAME` there and listed in its own folder
+    (`.hosted/ID/`): the host owner's and other controllers' are never seen through it. A relay reaches only that
+    VM's own gateway port.
+  - Hosts are places: `vm create NAME --on HOST [--os macos|ubuntu] [--from APPROVED]`, `list --on HOST`, `--os macos
+    --on HOST`; `list` says where (WHERE: the host NAME). The VMs are made by the host's own metacomputer and run
+    behind its gateway (no host LAN, tailnet or host services); every key for them is made here and only the public
+    halves go to the host, so the hub, `sh`, `put`/`get`, recordings, the live view (relayed by the agent) and the
+    vault's fills are SSH from this Mac to the VM, end to end. The vault binds a hosted VM by host and VM: its tunnel
+    (`lib/hostkit/vault-tunnel`), the VM's host key, and the host's id for it, asked before every connection.
+  - macOS on a host: the approvals are its owner's, on the host's screen (`metacomputer --vm ID-NAME macos approve`
+    there; the build here says the command), copies with `--from` are made there, and the 2-VM limit counts every macOS
+    VM on the host.
+
+### Changed
+
+- **A VM's key lists may name a controlling Mac's keys:** both guests' builds (and a macOS copy's) write each role's
+  key list with the VM's own key and, for a VM kept for a controlling Mac, that Mac's key for the same role, with the
+  same options (scripts/lib.sh `mc_key_lines`); Ubuntu's provisioning installs every line of the fill and proxy
+  accounts' key files. The guest digest changes, so existing VMs show as not current in `version`.
 
 ### Security
 

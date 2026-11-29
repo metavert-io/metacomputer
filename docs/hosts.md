@@ -1,0 +1,174 @@
+# Mac hosts you control
+
+A Mac host is another Mac of yours that runs metacomputer and keeps VMs for this one: a Mac mini in a closet, a
+rented Mac, the Mac at the office. This Mac stays the controller (the hub with all its guards, the vault, recordings,
+the action log and the CLI run here); the VMs, macOS or Ubuntu, run on the host, behind the host's own gateway.
+
+```bash
+metacomputer host add mini --ssh you@mini.example.com          # prints one line for the host's authorized_keys
+metacomputer host status mini                                   # once its owner has added the line
+metacomputer vm create work --on mini                           # an Ubuntu VM on the host
+metacomputer vm create mac1 --on mini --os macos                # a macOS VM there (its owner approves it there)
+metacomputer --vm work start | status | sh -c 'uname -a' | view --open | stop
+metacomputer list --on mini                                     # the computers there, with what they run
+```
+
+## How it's put together
+
+```
+this Mac (the controller)                         the host (its account's sshd, key only)
+  hub, vault, CLI, recordings                      authorized_keys: command="... host-agent --controller ID",restrict
+  ssh -> the VM (its own keys, its pinned key)       metacomputer host-agent (its forced command)
+    ProxyCommand: ssh -> the host  ===========>       relays bytes to 127.0.0.1:PORT, the VM's own gateway
+      (this Mac's key for the host,                     -> the VM's sshd (no host LAN, tailnet or host services)
+       the host's pinned key)                         runs the host's own metacomputer for create, start, stop...
+```
+
+- **This Mac's key for the host** (`~/.ssh/metacomputer@hosts/NAME/controller`, made by `host add`) can do one thing
+  on the host: run its host agent, which does only a fixed list of operations (below). No shell, no terminal, no port,
+  agent or X11 forwarding.
+- **The VM's own keys** are made on this Mac too, one per role (the desktop user's shell, Cua Driver's MCP server,
+  maintenance, the vault's fill and API-proxy accounts). Only their public halves go to the host, which puts them in the
+  VM's root-owned key lists beside its own. The VM's host key is pinned on this Mac from its build, as `mcomp-NAME`.
+  So everything metacomputer does in the VM (the hub, `sh`, `put`/`get`, recordings, the live view, the vault's fills)
+  is SSH from this Mac to the VM, end to end: the host relays it and can't sign in as this Mac.
+- **The VM is the host's**, made and kept by the host's own metacomputer: its runner, its disk, its gateway, its
+  baseline and checkpoints, its 2-VM limit for macOS, its handoffs and locks.
+
+## Setting up the host
+
+On the host (in person, or over your own remote access to it):
+
+1. Install metacomputer as usual (`./install.sh`; `metacomputer setup`): the VM runner and the gateway are what the
+   host needs. For macOS VMs, an Apple-silicon Mac.
+2. Turn on Remote Login (System Settings > General > Sharing > Remote Login) for the account that will keep the VMs, if
+   it isn't on already. Key-only SSH is best; nothing about sshd's settings changes for this. It must be the Mac's own
+   sshd that answers this Mac's connection: an SSH server that doesn't read `authorized_keys` (Tailscale SSH, say)
+   would ignore the line's forced command and its `restrict`, so reach the host's sshd (its tailnet address with
+   Tailscale SSH off, or its LAN address).
+3. Nothing the account's shell reads for every command (`~/.zshenv`, or `~/.bashrc` for bash) may print anything:
+   sshd runs the forced command through that shell, and its output would land in the relayed SSH.
+
+On this Mac:
+
+```bash
+metacomputer host add mini --ssh you@mini.example.com [--port 22] [--agent PATH] [--fingerprint SHA256:...]
+```
+
+It makes this Mac's key for the host and prints **the line** the host's owner adds to that account's
+`~/.ssh/authorized_keys` on the host:
+
+```
+command="~/.local/bin/metacomputer host-agent --controller k3x9q2",restrict ssh-ed25519 AAAA... metacomputer-controller-k3x9q2
+```
+
+Then it reads the host's SSH host key and shows its fingerprint for you to check on the host itself (there:
+`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`); you type `yes` at your own terminal, or give the fingerprint you
+read there with `--fingerprint`. Nothing is ever pinned on trust, and an agent can't confirm it for you. The key is
+pinned as `mchost-NAME` in this Mac's folder for the host; a host that answers with another key later gets nothing.
+Then it checks the line works (the agent's `hello`). Run it again once the line is there: it goes on from where it is
+(the same key, the same id). `--agent` is where metacomputer is on the host if it isn't `~/.local/bin/metacomputer`
+(install.sh's link).
+
+`metacomputer host list` shows the hosts; `metacomputer host status NAME` asks the host's agent (its system, the VMs it
+keeps for this Mac, and how many macOS VMs run there of the 2 macOS allows).
+
+## The line, and what it allows
+
+`command="... host-agent --controller ID"` is the line's forced command: whatever this Mac asks, sshd runs only
+`metacomputer host-agent --controller ID` on the host, with the request in `SSH_ORIGINAL_COMMAND`. `restrict` takes
+away everything else that key could do: no terminal, no port forwarding (local, remote or `-W`), no agent or X11
+forwarding, no `~/.ssh/rc`. The id is this Mac's on that host: it's in the line, never in a request.
+
+The agent takes a request of the form `mchost/1 OPERATION WORDS...`, single spaces between lowercase letters, digits,
+`-`, `/` and `=`, 160 characters at most, and nothing else: no quotes, no shell, no paths, no options. The operations
+(lib/hostkit/words.py):
+
+| Request | What the host does |
+|---|---|
+| `hello` | its system, this controller's id, how many of its VMs it keeps for it, its 2-macOS-VM count |
+| `list`, `status NAME`, `id NAME` | this controller's VMs there, with what they run; one of them; the host's id for it |
+| `create NAME OS [from=NAME]` | a new VM, `ID-NAME` there, made by the host's own `vm create` and build, with this Mac's public keys (and the live view's password) on stdin: OS `ubuntu` or `macos`; `from=`: a copy of an approved macOS VM of this controller's there |
+| `start NAME`, `stop NAME [force]`, `delete NAME` | the host's own `start`, `stop`, `vm delete` of it |
+| `checkpoint NAME list`, `checkpoint NAME save\|restore\|delete LABEL` | its checkpoints, the host's own way |
+| `ssh NAME`, `view NAME` | a relay of its SSH, or its live view (an Ubuntu VM's VNC), on the agent's stdin and stdout, to the VM's own gateway on the host's 127.0.0.1 |
+
+- A VM's name in a request is up to 17 lowercase letters, digits and dashes (so `ID-NAME` fits the host's own rule
+  for a new VM's name); a checkpoint's name up to 40.
+- Every VM the agent acts on is in this controller's own list on the host, `.hosted/ID/vms.json` (0700): the host
+  owner's VMs and another controller's are never seen, started, relayed to or deleted through it, whatever they're
+  called. A VM it didn't make is never adopted: a name the host already has settings for is refused.
+- A relay goes only to the port of that VM's own gateway (the host's `mcomp-netgw` for it, checked by its pid file,
+  its command line and its listening socket), only while the VM runs, and never while the host's owner holds that VM
+  (approving it, or a handoff there): never to another program on the host.
+- Everything it's asked is logged on the host (`logs/host-agent.log` in its checkout, 0600, a JSON line each: when,
+  which controller, from which address, what, how it ended), refused requests too. No key, password or stdin goes in
+  it.
+- What it does, it does with the host's own metacomputer (argument lists, never a shell), in the host account's own
+  environment (nothing sshd or this Mac passed on), so the host's locks, handoff gate, sitting gate and 2-VM limit hold
+  for this Mac's VMs as for its own.
+
+## Making and using VMs there
+
+```bash
+metacomputer vm create NAME --on HOST [--os macos] [--from NAME] [--no-build] [--yes]
+```
+
+- `config/vms/NAME.env` here says where it is (`PLACE=HOST`, `PROVIDER=mac-host`, `TRANSPORT=host`); the build asks the
+  host's agent to make it. The host's output is shown here as it comes (escaped). Then this Mac pins its host key and
+  keeps the host's id for it (`.run-vms/NAME/remote.json`) and what it runs (`vm-build.json`), so `list`,
+  `list_computers`, `health_report` and `--os` say it without asking the VM.
+- Hosts are places: `--on HOST` and `list --on HOST` take a host's name, and `--os macos --on HOST` picks the macOS
+  computer there. A host isn't part of `cloud`.
+- `start`, `stop`, `status`, `sh`, `put`, `get`, `record`, `recordings --sync`, `call`, `view`, the hub's tools and
+  `secrets` work as for any computer reached over SSH. `checkpoint NAME` (stopped), `checkpoints`, `restore NAME` and
+  `checkpoint --delete NAME` are the host's.
+- **The live view** of an Ubuntu VM: `view --open` or `view --tunnel` listens on this Mac's `127.0.0.1:VNC_PORT` and
+  carries each connection through the host's agent to the VM's VNC (its own password, made here and given to the host
+  at create). A macOS VM's live view is its window on the host's screen.
+- **The vault** binds it by the host and the VM: the tunnel is this Mac's ssh to the host (`lib/hostkit/vault-tunnel`,
+  pinned by its contents, with its words pinned too: this Mac's key, the host's pinned key, `ssh NAME`), the VM's host
+  key, and the host's id for the VM, which the vault asks for (`id NAME`) before every connection. A VM made again
+  under the same name (on that host or another) has another id and another host key, and gets nothing until you bind
+  it again.
+- Not from here (the host's own): `reset` and `baseline` (its baseline is the host's), `net` (its network is the
+  host's gateway: no host LAN, tailnet or host services, whatever its settings; egress and allowlists are the host
+  owner's to set there), volumes and Mac folders, its size (`VM_CPU`, `VM_MEMORY`: the host's defaults).
+
+## macOS on a host
+
+- **The approvals need the host's screen**, until a live view that reaches this Mac exists: the VM's window is on the
+  host. The build here ends with the exact command for the host's owner to run there, at the host's own terminal:
+  `metacomputer --vm ID-NAME macos approve`. Until then the hub's notes name the owner's step; `macos approve` run here
+  for a hosted VM says where to run it instead.
+- **Copies** (`vm create NAME --on HOST --os macos --from APPROVED`) are made on the host from an approved macOS VM of
+  this Mac's there: no clicks, no download.
+- **The 2-VM limit** is the host's: every macOS VM running there counts, the host owner's own and other controllers'
+  too. `start` is refused past it, saying which run.
+
+## What the host's owner sees and does
+
+- Their `metacomputer list` shows each VM as `ID-NAME` (`config/vms/ID-NAME.env`, with a comment naming the
+  controller), and they can do with it anything they can do with their own: start, stop, look at it, delete it. They
+  can see and do everything in it (they own its disk and its hypervisor): **a host is trusted with what runs in its
+  VMs**, the vault's fills into them included.
+- `.hosted/ID/vms.json` lists what the agent keeps for each controller; `logs/host-agent.log` says everything it was
+  asked.
+- The host keeps its own keys for each VM (it builds and stops it), and the controller's public keys beside them.
+
+## Removing a controller
+
+- On the controller: delete its VMs there first (`metacomputer vm delete NAME` deletes them on the host too), then
+  `metacomputer host remove NAME`, which removes this Mac's settings and key for the host and says what's left there.
+- On the host: remove the line (the one ending in `metacomputer-controller-ID`) from that account's
+  `~/.ssh/authorized_keys`. From then on that key gets nothing there. VMs it left are the host owner's to delete:
+  `metacomputer vm delete ID-NAME`. A macOS VM's setup admin's password stays in the host's login Keychain until
+  `security delete-generic-password -s metacomputer-macos-admin -a ID-NAME` there, as for any macOS VM.
+
+## What isn't supported yet
+
+- A live view of a macOS VM from this Mac (a loopback live view in the runner is a later item), and so its approvals
+  from here.
+- Host-side recordings: recordings are made in the VM and copied out over its SSH, as on any computer.
+- Moving a VM between hosts, or between this Mac and a host.
+- A host's own network rules from the controller (egress, allowlists).
