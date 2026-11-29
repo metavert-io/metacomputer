@@ -1921,14 +1921,17 @@ boundaries:
   REMOVE THE LINE NOW first, deletes this Mac's key for the host and doesn't save it; `host status` deletes the key
   too. The key goes even when this checkout has computers on the host: they can't be reached until the host is safe
   and `host add` makes a new key and line.
-  `host doctor` on the host reads its sshd's settings files and the login shell for the same (no root).
+  `host doctor` on the host asks its sshd for the same (`sshd -T`, no root) and checks the login shell.
 - **Nothing the login shell reads may come from the controller.** The login shell runs before the line's `env -i`,
   so a variable it reads is a way in (`BASH_ENV=$(command)` runs in bash with no file of the controller's). The agent
-  reads the settings of the sshd that serves it (`/etc/ssh/sshd_config`, or its listener's `-f`), and every file
-  they include: `AcceptEnv` wider than `LANG LC_*`, a `PermitUserEnvironment` that isn't `no`, a `ForceCommand` or a
-  `ChrootDirectory`, globally or in any `Match` block whose `User` and `Group` criteria could take the account (any
-  other criterion counts), a file it can't read, or a login shell other than `/bin/zsh`, `/bin/bash` or `/bin/sh` is
-  a stop, and `host add` and `host status` refuse a host with one, whether the probe got through or not.
+  doesn't parse sshd's settings: it asks the sshd that serves it (`sshd -T`, its own configuration dump, with the
+  listener's own `-f` and `-o` arguments in order, or Remote Login's job's none, for this connection), so quoting,
+  `Include` and `Match` patterns are sshd's own. `AcceptEnv` wider than `LANG LC_*`, a `PermitUserEnvironment` that
+  isn't `no`, a `ForceCommand` or a `ChrootDirectory` is a stop; so is everything it can't tell: an `sshd -T` that
+  fails, parents or a listener command line it can't read exactly, another launchd job, an `Include` whose folder the
+  account can't list, a `Match` block that could hold for another connection, and a login shell other than `/bin/zsh`,
+  `/bin/bash` or `/bin/sh`. `host add` and `host status` refuse a host with one (or with no findings at all), whether
+  the probe got through or not.
 - **A fixed, versioned set of operations, each word checked.** The agent reads `SSH_ORIGINAL_COMMAND` (`mchost/1 ...`:
   lowercase letters, digits, `-`, `/`, `=` and single spaces, 160 characters at most) and does only what
   lib/hostkit/words.py lists: list, status, id, create, start, stop, delete and checkpoints of the VMs it keeps for that
@@ -1980,10 +1983,10 @@ boundaries:
 What doesn't hold:
 - **What runs before the line is the host's sshd's and its login shell's.** The line's env -i protects the agent and
   what it runs, not the shell that reads the line: an sshd setting added after `host add` (a `ForceCommand`, a wider
-  `AcceptEnv`) isn't seen until the next `host status`, and `host doctor` reads settings files, not `sshd -T`: a
-  `Match` block's address and host criteria aren't evaluated (it counts them as holding), and an sshd started with
-  another settings file whose command line this account can't read is checked against the system's. Tailscale SSH
-  ignores the line altogether.
+  `AcceptEnv`) isn't seen until the next `host status`, and `sshd -T` reads the settings files as they are now, not
+  what a listener loaded when it started. Remote Login's own sshd is taken to have no settings file or option of its
+  own (launchd's job runs `/usr/sbin/sshd -i` through Apple's keygen wrapper, whose own options are for macOS's base
+  system). Tailscale SSH ignores the line altogether.
 - **The host is trusted with its VMs.** Its owner has the VMs' disks and their hypervisor, and its own keys for them
   (it builds and stops them): they can see and do anything in a VM it keeps, the vault's fills into it included, and
   read the live view's password it was given. Use hosts you control.

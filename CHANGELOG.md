@@ -39,10 +39,10 @@ All notable changes to metacomputer are recorded here. The format follows
   - `host add` takes the host as set up only when the agent itself answers, the host's sshd doesn't pass this Mac's
     variables on (a probe), and the agent's reading of that sshd's settings finds nothing in the way: otherwise, once
     this Mac's key got in, REMOVE THE LINE NOW, its key deleted (by host status too, and with computers on the host:
-    they wait for a new key and line) and the host not saved. `host doctor` on the host reads
-    the serving sshd's settings and every file they include (ForceCommand, ChrootDirectory, AcceptEnv wider than
-    `LANG LC_*`, PermitUserEnvironment, globally or in a Match block that could apply to the account; a file it can't
-    read) and the login shell (only `/bin/zsh`, `/bin/bash` or `/bin/sh`, with what each reads before the line).
+    they wait for a new key and line) and the host not saved. `host doctor` on the host asks the serving sshd for its
+    effective settings (`sshd -T` with its listener's own `-f`/`-o`, or Remote Login's job's; ForceCommand,
+    ChrootDirectory, AcceptEnv wider than `LANG LC_*`, PermitUserEnvironment; refused whenever it can't tell) and
+    checks the login shell (only `/bin/zsh`, `/bin/bash` or `/bin/sh`, with what each reads before the line).
   - The host agent (`lib/hostkit/agent.py`), the line's forced command on the host, refuses to run with any variable
     its line doesn't give it, reads `SSH_ORIGINAL_COMMAND` and does only its
     fixed operations (protocol `mchost/1`: hello, list, status, id, create, start, stop, delete, checkpoints, and a

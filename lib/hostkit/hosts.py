@@ -408,7 +408,7 @@ def check_agent(h):
     if rc == 0 and ans is not None and ans.get("protocol") == W.PROTOCOL and ans.get("controller") == h["HOST_CONTROLLER"]:
         import termsafe
         stops = [str(c.get("what"))[:400] for c in ans.get("checks") or [] if isinstance(c, dict) and c.get("level") == "stop"]
-        if stops or not isinstance(ans.get("checks"), list):
+        if stops or not isinstance(ans.get("checks"), list) or not ans["checks"]:
             return {"verdict": "remove", "answer": ans, "why": (
                 "the host's own check (host doctor, in its agent's answer) finds what lets code run in that account's "
                 "login shell before the line's command, or runs instead of it: "
@@ -732,14 +732,13 @@ def cmd_doctor(a):
     """On a host: what could stand in a controller's key line's way here (lib/hostkit/doctor.py), and what the line
     needs. Exit 1 when something is in the way."""
     from hostkit import doctor
-    found = doctor.findings()
+    found = doctor.findings(under_sshd=False)
     if a.json:
-        print(json.dumps({"checks": found, "shell": doctor.shell_name(), "checkout": LAB,
-                          "sshd_config": doctor.sshd_config_in_use()}, sort_keys=True))
+        print(json.dumps({"checks": found, "shell": doctor.shell_name(), "checkout": LAB}, sort_keys=True))
         return 1 if any(f["level"] == "stop" for f in found) else 0
-    say("metacomputer host doctor: what could stand between a controlling Mac's key line and this Mac's host agent.",
+    say("metacomputer host doctor: what could stand between a controlling Mac's key line and this Mac's host agent,",
+        "as the sshd that serves it says (sshd -T; run here, not through sshd: Remote Login's own).",
         f"  this checkout   {LAB}   (host add --checkout {LAB})",
-        f"  sshd settings   {doctor.sshd_config_in_use()} and what it includes",
         f"  login shell     {doctor.shell_name() or '?'}")
     for f in found:
         say(f"  {f['level']:<6}          {f['what']}")

@@ -1,35 +1,49 @@
 """What on this Mac could stand between a controlling Mac's key line and the host agent (docs/hosts.md, "What could
-get in the line's way"), as far as it can be told without root: the settings of the sshd that serves the line (the
-system's, /etc/ssh/sshd_config, or the one its listener was started with: sshd_config_in_use), every file they
-include, and the account's login shell. Read by `metacomputer host doctor` here and by the agent's hello: host add
-and host status refuse a host it finds a "stop" on (lib/hostkit/hosts.py check_agent: REMOVE THE LINE NOW).
+get in the line's way"), as sshd itself says it: the effective settings of the sshd that serves the line, from its
+own configuration dump (`sshd -T`, with that sshd's own settings files and options, for this connection), and the
+account's login shell. Read by `metacomputer host doctor` here and by the agent's hello: host add and host status
+refuse a host it finds a "stop" on (lib/hostkit/hosts.py check_agent: REMOVE THE LINE NOW).
 
 The login shell runs before the line's command (sshd hands the line to it), so any variable a shell reads that the
 connecting Mac can set is a way in, whatever the line does after: BASH_ENV=$(command) runs in bash before env -i.
-So sshd may take no variable from it but the locale ones macOS's own settings take (AcceptEnv LANG LC_*), and
-none from ~/.ssh/environment (PermitUserEnvironment no), in every Match block that could apply to this account too.
+So sshd may take no variable from it but the locale ones macOS's own settings take (AcceptEnv LANG LC_*), and none
+from ~/.ssh/environment (PermitUserEnvironment no), and run nothing else instead of the line (ForceCommand none,
+ChrootDirectory none).
+
+Which sshd, with which settings (serving_sshd): the listener among this process's parents, with every -f and -o of
+its own command line, in order (sshd takes the last -f); or, with none (an sshd launchd starts for each connection),
+Remote Login's own job, launchd's com.openssh.sshd, which runs /usr/sbin/sshd -i with no settings file or option of
+its own. Anything else (parents that can't be read, a listener's command line that can't be read exactly, another
+launchd job) can't be told: a stop.
+
+What `sshd -T` needs, run as this account (no root): a host key it can read, since the system's are root's only (it
+stops with "no hostkeys available" otherwise): a throwaway one, made for the run (-h; it changes nothing checked
+here). Every settings file it reads must be readable by this account (macOS's are): one that isn't makes it fail, a
+stop. An Include whose folder this account can't list matches nothing for it but may for root: a stop (from its own
+-ddd account of what it included). Its Match blocks are evaluated by it, for this connection (-C: this account, the
+controller's address and the address and port it reached, from SSH_CONNECTION; 127.0.0.1 and 22 where they aren't
+known); one that doesn't hold for this connection but could for another (any criterion but User and Group, which
+are fixed for this account) is a stop too.
 
 Each finding is {"level", "what"}:
-    stop   in the way, or unsafe: AcceptEnv wider than LANG LC_*, PermitUserEnvironment that isn't no, a
-           ForceCommand or ChrootDirectory, globally or in a Match block that could apply to this account (its User
-           and Group criteria are checked; any other one could hold, so it counts), a settings file that can't be
-           read, a login shell other than /bin/zsh, /bin/bash or /bin/sh
-    check  may be: another source of keys (AuthorizedKeysCommand, AuthorizedKeysFile elsewhere)
-    note   worth knowing: what the login shell reads before the line, /etc/ssh/sshrc
+    stop   in the way, unsafe, or not known: as above, and a login shell other than /bin/zsh, /bin/bash or /bin/sh
+    check  may be: another source of keys (AuthorizedKeysCommand, an AuthorizedKeysFile elsewhere)
+    note   worth knowing: what the login shell reads before the line, which sshd it is, /etc/ssh/sshrc
 
 What it can't see: Tailscale SSH (which ignores authorized_keys: reach this Mac's own sshd), what the login shell's
-own startup files print, and an sshd started with another settings file whose command line this account can't read.
-Pure reads; nothing is changed."""
-import fnmatch
-import glob
-import grp
+own startup files print, and settings edited since the listener started (it reads the files as they are now).
+Nothing is changed."""
 import os
 import pwd
 import re
+import shutil
+import stat
 import subprocess
+import tempfile
 
-SSHD_CONFIG = "/etc/ssh/sshd_config"
-INCLUDE_DEPTH = 8
+SSHD = "/usr/sbin/sshd"
+KEYGEN = "/usr/bin/ssh-keygen"
+ENV = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin"}
 # The login shells the line is taken through, and what each reads before the line's command (so: what sshd may never
 # take from the connecting computer).
 SHELLS = {
@@ -39,132 +53,242 @@ SHELLS = {
     "/bin/sh": "what the shell /private/var/select/sh names reads (bash in sh mode unless changed: ENV, SHELLOPTS, "
                "BASHOPTS and PS4)",
 }
+# sshd's own options (sshd.c's getopt string): those that take a value, and those that don't.
+WITH_VALUE, FLAGS = set("CEbcfghkopu"), set("46DGQRTdeiqrtV")
+
+
+class Unknown(Exception):
+    """What can't be told about the sshd that serves the line: the host isn't taken (a stop)."""
+
+
+def _parent(pid):
+    """(its parent's pid, its command line as ps shows it), or None when ps can't say."""
+    try:
+        out = subprocess.run(["/bin/ps", "-ww", "-o", "ppid=", "-o", "command=", "-p", str(pid)], capture_output=True,
+                             text=True, timeout=5, env=ENV, stdin=subprocess.DEVNULL).stdout.split(None, 1)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return (int(out[0]), out[1].strip()) if len(out) == 2 and out[0].isdigit() else None
+
+
+def listener_args(argv):
+    """(the sshd program, its settings arguments: every -f and -o, in order) from a listener's command line, as its
+    process title shows it (its words joined by spaces); Unknown when that can't be read exactly (a word that isn't one
+    of sshd's options or their values: a value with a space in it, which the title can't keep apart)."""
+    if not argv or not argv[0].startswith("/") or not os.access(argv[0], os.X_OK):
+        raise Unknown(f"the listener's program ({(argv or ['?'])[0][:80]}) isn't one this account can run")
+    out, i = [], 1
+    while i < len(argv):
+        w = argv[i]
+        if len(w) < 2 or w[0] != "-" or w == "--":
+            raise Unknown(f"the listener's command line can't be read exactly (at {w[:40]!r})")
+        j = 1
+        while j < len(w):
+            ch = w[j]
+            if ch in FLAGS:
+                j += 1
+                continue
+            if ch not in WITH_VALUE:
+                raise Unknown(f"the listener's command line has an option this check doesn't know (-{ch})")
+            if j + 1 < len(w):
+                val = w[j + 1:]
+            elif i + 1 < len(argv):
+                i += 1
+                val = argv[i]
+            else:
+                raise Unknown(f"the listener's -{ch} has no value")
+            if ch == "f" and not val.startswith("/"):
+                raise Unknown(f"the listener's settings file ({val[:60]}) is relative to a folder this check can't know")
+            if ch in "fo":
+                out += [f"-{ch}", val]
+            break
+        i += 1
+    return argv[0], out
+
+
+def remote_login():
+    """Remote Login's own sshd: launchd's com.openssh.sshd job runs /usr/libexec/sshd-keygen-wrapper, which runs
+    /usr/sbin/sshd -i with no settings file or option of its own (macOS's base system, in Recovery, adds
+    -oPamServiceName and -oAppleBaseSystem, which change nothing checked here). Unknown when launchd's job isn't that."""
+    try:
+        out = subprocess.run(["/bin/launchctl", "print", "system/com.openssh.sshd"], capture_output=True, text=True,
+                             timeout=10, env=ENV, stdin=subprocess.DEVNULL).stdout
+    except (OSError, subprocess.SubprocessError):
+        out = ""
+    m = re.search(r"\n\s*arguments = \{\n((?:[^\n}]*\n)*?)\s*\}", out)
+    if "\n\tprogram = /usr/libexec/sshd-keygen-wrapper\n" not in out or not m \
+            or [ln.strip() for ln in m.group(1).splitlines() if ln.strip()] != ["sshd-keygen-wrapper"]:
+        raise Unknown("the sshd launchd started for this connection isn't Remote Login's own (com.openssh.sshd, "
+                      "/usr/libexec/sshd-keygen-wrapper), as far as launchctl says, so its settings can't be told")
+    return SSHD, [], "Remote Login's own sshd (launchd's com.openssh.sshd: /usr/sbin/sshd -i)"
+
+
+def serving_sshd(under_sshd=True):
+    """(program, settings arguments, which one it is) of the sshd that serves this process (module docstring).
+    UNDER_SSHD false (host doctor, run at a terminal): with no sshd among its parents, Remote Login's."""
+    pid, seen, sshd_seen = os.getppid(), 0, False
+    while pid > 1 and seen < 64:
+        seen += 1
+        got = _parent(pid)
+        if got is None:
+            raise Unknown("this process's parents can't be read (ps), so which sshd serves it can't be told")
+        ppid, cmd = got
+        words = cmd.split()
+        if words[:1] == ["sshd:"] and "[listener]" in words:
+            prog, args = listener_args(words[1:words.index("[listener]")])
+            return prog, args, "its listener: " + " ".join(words[1:words.index("[listener]")])[:200]
+        if words and os.path.basename(words[0].rstrip(":")).startswith("sshd"):
+            sshd_seen = True
+        pid = ppid
+    if pid != 1:
+        raise Unknown("this process's parents go on too long to tell which sshd serves it")
+    if sshd_seen or not under_sshd:
+        return remote_login()
+    raise Unknown("no sshd is among this process's parents, so which settings serve the line can't be told")
+
+
+def _listable(pattern):
+    """Whether this account could see every file an Include's PATTERN (absolute, as sshd resolved it) matches: each
+    folder on the way exists and can be searched, the last can be listed, and none on the way has a wildcard (one
+    that can't be listed would hide matches root sees). A folder that isn't there matches nothing for root either."""
+    parts = pattern.split("/")[1:]
+    if not pattern.startswith("/") or any(set("*?[") & set(p) for p in parts[:-1]):
+        return False
+    path = "/"
+    for p in parts[:-1]:
+        path = os.path.join(path, p)
+        try:
+            st = os.stat(path)
+        except FileNotFoundError:
+            return True
+        except OSError:
+            return False
+        if not stat.S_ISDIR(st.st_mode):
+            return True
+    return os.access(path, os.R_OK | os.X_OK)
+
+
+def _connection(conn):
+    """sshd -T's -C for this connection: the controller's address, and the address and port it reached (SSH_CONNECTION:
+    "client port server port"), checked to look like addresses; 127.0.0.1 and 22 where they aren't known."""
+    words = (conn if conn is not None else os.environ.get("SSH_CONNECTION") or "").split()
+    ok = lambda w: bool(w) and len(w) <= 45 and all(c in "0123456789abcdefABCDEF.:" for c in w)  # noqa: E731
+    addr = words[0] if len(words) == 4 and ok(words[0]) else "127.0.0.1"
+    laddr = words[2] if len(words) == 4 and ok(words[2]) else "127.0.0.1"
+    lport = words[3] if len(words) == 4 and words[3].isdigit() else "22"
+    return addr, laddr, lport
+
+
+def dump(program, args, user, conn=None):
+    """sshd's own effective settings for a connection to USER (sshd -T -ddd, with ARGS, a throwaway host key and -C):
+    ({keyword: [values]}, [Include patterns it matched nothing for], [(line, criteria) of Match blocks that don't hold
+    for this connection]). Unknown when it can't run or its answer can't be read."""
+    addr, laddr, lport = _connection(conn)
+    td = tempfile.mkdtemp(prefix="mcomp-sshd-T-")
+    try:
+        r = subprocess.run([KEYGEN, "-q", "-t", "ed25519", "-N", "", "-f", os.path.join(td, "hk")], capture_output=True,
+                           timeout=30, env=ENV, stdin=subprocess.DEVNULL)
+        if r.returncode != 0:
+            raise Unknown("couldn't make the throwaway host key sshd -T needs (ssh-keygen)")
+        try:
+            r = subprocess.run([program, "-T", "-ddd", *args, "-h", os.path.join(td, "hk"), "-C",
+                                f"user={user},host={addr},addr={addr},laddr={laddr},lport={lport}"],
+                               capture_output=True, text=True, timeout=30, env=ENV, stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError) as e:
+            raise Unknown(f"sshd -T couldn't run as this account ({type(e).__name__})") from None
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
+    errs = [ln for ln in r.stderr.splitlines() if not ln.startswith("debug")]
+    if r.returncode != 0:
+        raise Unknown("sshd -T, as this account, didn't give this sshd's settings ("
+                      + (errs[-1][:200] if errs else f"exit {r.returncode}") + ")")
+    settings = {}
+    for ln in r.stdout.splitlines():
+        kw, _, val = ln.partition(" ")
+        if not re.fullmatch(r"[a-z0-9]+", kw):
+            raise Unknown("sshd -T's answer can't be read")
+        settings.setdefault(kw, []).append(val.strip())
+    if not {"port", "permituserenvironment", "forcecommand", "chrootdirectory"} <= set(settings) \
+            or "load_server_config: filename" not in r.stderr:
+        raise Unknown("sshd -T's answer isn't the one this check reads")
+    missed = [m.group(3) for m in re.finditer(r"^debug2: (.*) line (\d+): no match for (.+)$", r.stderr, re.M)]
+    syntax = re.findall(r"^debug3: checking syntax for 'Match (.*)' on line (\d+)$", r.stderr, re.M)
+    unmatched, checking, checked = [], None, 0
+    for ln in r.stderr.splitlines():        # each "checking match" is followed by its own "match (not) found"
+        m = re.match(r"debug3: checking match for '(.*)' user .* on line (\d+)$", ln)
+        if m:
+            checking, checked = (m.group(2), m.group(1)), checked + 1
+            continue
+        m = re.match(r"debug3: match (found|not found) on line (\d+)$", ln)
+        if m and checking and m.group(2) == checking[0]:
+            if m.group(1) == "not found":
+                unmatched.append(checking)
+            checking = None
+    if checked != len(syntax) or checking is not None:
+        raise Unknown("sshd -T didn't say how each Match block applies")
+    return settings, missed, unmatched
+
+
+def _keywords(criteria):
+    """The criteria's names in a Match line (as sshd printed it: names, then values; quotes as written)."""
+    words = criteria.split()
+    names, i = [], 0
+    while i < len(words):
+        k = words[i].strip('"').lower()
+        names.append(k)
+        i += 1 if k == "all" else 2
+    return names
 
 
 def _env_ok(pattern):
-    """An AcceptEnv pattern within macOS's own (LANG LC_*): every name it takes is LANG or starts with LC_."""
+    """An AcceptEnv value within macOS's own (LANG LC_*): every name it takes is LANG or starts with LC_."""
     return pattern == "LANG" or pattern.startswith("LC_")
 
 
-def _account():
-    pw = pwd.getpwuid(os.getuid())
-    names = set()
-    try:
-        gids = os.getgrouplist(pw.pw_name, pw.pw_gid)
-    except OSError:
-        gids = [pw.pw_gid]
-    for g in gids:
-        try:
-            names.add(grp.getgrgid(g).gr_name)
-        except KeyError:
-            pass
-    return pw.pw_name, names
-
-
-def _plist_match(plist, values):
-    """sshd's pattern-list match: a pattern of the comma-separated list matches one of VALUES (shell-style, * and ?),
-    and no negated one (!pattern) does."""
-    hit = False
-    for p in plist.split(","):
-        neg = p.startswith("!")
-        p = p[1:] if neg else p
-        if p and any(fnmatch.fnmatchcase(v, p) for v in values):
-            if neg:
-                return False
-            hit = True
-    return hit
-
-
-def could_apply(criteria, user, groups):
-    """Whether a Match block (its criteria, the words after Match) could apply to a connection to this account: its
-    User and Group criteria are checked against it; any other (Address, Host, LocalAddress, LocalPort, RDomain, ...)
-    could hold for some connection, so it counts. All criteria must hold, as sshd has it."""
-    words = criteria.split()
-    i = 0
-    while i < len(words):
-        k = words[i].lower()
-        if k == "all":
-            i += 1
-            continue
-        if i + 1 >= len(words):
-            return True                      # one it can't read counts
-        v = words[i + 1]
-        if (k == "user" and not _plist_match(v, [user])) or (k == "group" and not _plist_match(v, sorted(groups))):
-            return False
-        i += 2
-    return True
-
-
-def _lines(text):
-    for n, ln in enumerate(text.splitlines(), 1):
-        t = ln.strip()
-        if not t or t.startswith("#"):
-            continue
-        m = re.match(r"(\S+?)\s*(?:=\s*|\s+)(.*)$", t) or re.match(r"(\S+)()$", t)
-        yield n, m.group(1).lower(), m.group(2).strip()
-
-
-def sshd_findings(config=None, account=None):
-    """The findings on the settings file CONFIG (sshd_config_in_use() when None) and what it includes, in place
-    (relative Includes in /etc/ssh, globs sorted). A Match block inside an included file ends with it (sshd may keep
-    it longer: then what follows counts as applying everywhere, which is stricter)."""
-    config = config or sshd_config_in_use()
-    user, groups = account or _account()
+def sshd_findings(program=None, args=None, user=None, conn=None, under_sshd=True):
+    """The findings on the sshd that serves the line (serving_sshd), or on PROGRAM with ARGS."""
+    user = user or pwd.getpwuid(os.getuid()).pw_name
     out = []
+    try:
+        if program is None:
+            program, args, which = serving_sshd(under_sshd)
+        else:
+            which = f"{program} {' '.join(args or [])}"[:200]
+        settings, missed, unmatched = dump(program, args or [], user, conn)
+    except Unknown as e:
+        return [{"level": "stop", "what": f"{e}: the host isn't taken"}]
+    out.append({"level": "note", "what": f"the sshd serving the line: {which}; its settings as sshd -T gives them"})
 
-    def add(level, what, where, block):
-        if block is not None:
-            what = f"{what}, in a Match block that could apply to this account ({block[0]})"
-        out.append({"level": level, "what": f"{what} ({where})"})
-
-    def judge(kw, val, where, block):
-        if block is not None and not block[1]:
-            return                           # a Match block that can't apply to this account
-        if kw == "acceptenv":
-            bad = [p for p in val.split() if not _env_ok(p)]
-            if bad:
-                add("stop", f"sshd takes {' '.join(bad[:6])} from the connecting computer (AcceptEnv): a variable it "
-                    "takes reaches this account's login shell before the line's command (BASH_ENV=$(...) for bash; "
-                    "ZDOTDIR or HOME for zsh). It must be LANG LC_* at most (macOS's own)", where, block)
-        elif kw == "permituserenvironment" and val.lower() != "no":
-            add("stop", f"PermitUserEnvironment {val[:40]}: sshd reads ~/.ssh/environment and environment= options into "
-                "the login shell's environment before the line's command. It must be no (sshd's default)", where, block)
-        elif kw == "forcecommand" and val.lower() != "none":
-            add("stop", f"ForceCommand {val[:60]}: sshd runs that instead of every key's own command, the line's too, so "
-                "the agent doesn't run and whatever that is gets the key", where, block)
-        elif kw == "chrootdirectory" and val.lower() != "none":
-            add("stop", f"ChrootDirectory {val[:60]}: the line's absolute paths aren't there", where, block)
-        elif kw == "authorizedkeyscommand" and val.lower() != "none":
-            add("check", f"AuthorizedKeysCommand {val[:60]}: sshd also takes keys from it, and a line it gives for this "
-                "key could carry other options", where, block)
-        elif kw == "authorizedkeysfile" and not any(w in (".ssh/authorized_keys", "%h/.ssh/authorized_keys")
-                                                     for w in val.split()):
-            add("check", f"AuthorizedKeysFile {val[:60]}: sshd reads keys there, not from ~/.ssh/authorized_keys",
-                where, block)
-
-    def scan(path, block, depth):
-        try:
-            with open(path, encoding="utf-8", errors="replace") as f:
-                text = f.read(1 << 20)
-        except OSError as e:
-            out.append({"level": "stop", "what": f"couldn't read {path} ({e.strerror or e}): what it says can't be "
-                        "checked, so the host isn't taken"})
-            return
-        for n, kw, val in _lines(text):
-            where = f"{path} line {n}"
-            if kw == "include":
-                if depth >= INCLUDE_DEPTH:
-                    out.append({"level": "stop", "what": f"Includes nested too deep to check ({where})"})
-                    continue
-                for pat in val.split():
-                    pat = pat if pat.startswith("/") else os.path.join(os.path.dirname(SSHD_CONFIG), pat)
-                    for inc in sorted(glob.glob(pat)):
-                        scan(inc, block, depth + 1)
-            elif kw == "match":
-                block = None if val.lower() == "all" else (f"{where}: Match {val[:80]}", could_apply(val, user, groups))
-            else:
-                judge(kw, val, where, block)
-    scan(config, None, 0)
+    def stop(what):
+        out.append({"level": "stop", "what": what})
+    bad = [name for line in settings.get("acceptenv", []) for name in line.split() if not _env_ok(name)]
+    if bad:
+        stop(f"sshd takes {' '.join(bad[:6])} from the connecting computer (AcceptEnv): a variable it takes reaches "
+             "this account's login shell before the line's command (BASH_ENV=$(...) for bash; ZDOTDIR or HOME for "
+             "zsh). It must be LANG LC_* at most (macOS's own)")
+    for kw, safe, why in (("permituserenvironment", "no", "sshd reads ~/.ssh/environment and environment= options into "
+                           "the login shell's environment before the line's command. It must be no (sshd's default)"),
+                          ("forcecommand", "none", "sshd runs that instead of every key's own command, the line's too, "
+                           "so the agent doesn't run and whatever that is gets the key"),
+                          ("chrootdirectory", "none", "the line's absolute paths aren't there")):
+        vals = settings.get(kw, [])
+        if vals != [safe]:
+            stop(f"{kw} {' '.join(vals)[:60]}: {why}")
+    for pattern in missed:
+        if not _listable(pattern):
+            stop(f"Include {pattern[:120]} matches nothing this account can see, but may match what root sees: "
+                 "what it says can't be checked")
+    for line, crit in unmatched:
+        if set(_keywords(crit)) - {"user", "group", "all"}:
+            stop(f"a Match block (line {line}: Match {crit[:80]}) doesn't hold for this connection but could for "
+                 "another to this account (it has criteria other than User and Group): what it sets can't be checked")
+    if settings.get("authorizedkeyscommand", ["none"]) != ["none"]:
+        out.append({"level": "check", "what": f"AuthorizedKeysCommand {settings['authorizedkeyscommand'][0][:60]}: "
+                    "sshd also takes keys from it, and a line it gives for this key could carry other options"})
+    akf = " ".join(settings.get("authorizedkeysfile", [])).split()
+    if not any(w in (".ssh/authorized_keys", "%h/.ssh/authorized_keys") for w in akf):
+        out.append({"level": "check", "what": f"AuthorizedKeysFile {' '.join(akf)[:60]}: sshd reads keys there, not "
+                    "from ~/.ssh/authorized_keys"})
     if os.path.exists("/etc/ssh/sshrc"):
         out.append({"level": "note", "what": "sshd runs /etc/ssh/sshrc before every command, the line's too (restrict "
                     "keeps only ~/.ssh/rc from running): it must print nothing"})
@@ -182,33 +306,8 @@ def shell_findings(shell=None):
              "PermitUserEnvironment no)"}]
 
 
-def sshd_config_in_use():
-    """The settings file of the sshd that runs this process: the -f its listener was started with, when one of this
-    process's ancestors shows it (an sshd started by hand, or by a test), else the system's (Remote Login's sshd, which
-    launchd starts without one). One that can't be told (a relative -f) is a path that can't be read: a stop."""
-    pid, seen = os.getppid(), set()
-    while pid > 1 and pid not in seen and len(seen) < 32:
-        seen.add(pid)
-        try:
-            out = subprocess.run(["/bin/ps", "-ww", "-o", "ppid=", "-o", "command=", "-p", str(pid)], capture_output=True,
-                                 text=True, timeout=5, env={"PATH": "/usr/bin:/bin"}).stdout.split(None, 1)
-        except (OSError, subprocess.SubprocessError):
-            break
-        if len(out) != 2 or not out[0].isdigit():
-            break
-        words = out[1].split()
-        if words and os.path.basename(words[0].rstrip(":")).startswith("sshd"):
-            for i, w in enumerate(words):
-                if w == "-f" and i + 1 < len(words):
-                    return words[i + 1] if words[i + 1].startswith("/") else "(a relative -f: " + words[i + 1][:60] + ")"
-                if w.startswith("-f") and len(w) > 2:
-                    return w[2:] if w[2:].startswith("/") else "(a relative -f: " + w[2:62] + ")"
-        pid = int(out[0])
-    return SSHD_CONFIG
-
-
-def findings(config=None, shell=None):
-    found = sshd_findings(config) + shell_findings(shell)
+def findings(under_sshd=True, shell=None):
+    found = sshd_findings(under_sshd=under_sshd) + shell_findings(shell)
     return sorted(found, key=lambda f: {"stop": 0, "check": 1}.get(f["level"], 2))
 
 

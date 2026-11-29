@@ -580,15 +580,15 @@ def private_file(folder, name, text):
 # --- the operations -------------------------------------------------------------------------------------------------
 def op_hello(controller, w):
     """This host and this controller, as the agent sees them; and what could stand in its line's way here
-    (lib/hostkit/doctor.py: this Mac's sshd settings, the login shell), and whether host add's probe variable got
-    through sshd (env_from_client: then BASH_ENV and the like would too, into the login shell before the line)."""
+    (lib/hostkit/doctor.py: the effective settings of the sshd that serves it, from sshd -T, and the login shell), and
+    whether host add's probe variable got through sshd (env_from_client: then BASH_ENV and the like would too, into
+    the login shell before the line)."""
     from hostkit import doctor
     vms = lume_list()
-    config = doctor.sshd_config_in_use()
     return {"protocol": W.PROTOCOL, "controller": controller, "host": host_facts(), "limits": limits(vms),
             "vms": len(read_registry(controller)), "env_from_client": bool(os.environ.get(W.ENV_PROBE)),
-            "shell": doctor.shell_name(), "sshd_config": W.shown(config, 120),
-            "checks": [{"level": f["level"], "what": W.shown(f["what"], 400)} for f in doctor.findings(config)][:20]}
+            "shell": doctor.shell_name(),
+            "checks": [{"level": f["level"], "what": W.shown(f["what"], 400)} for f in doctor.findings()][:20]}
 
 
 def host_facts():

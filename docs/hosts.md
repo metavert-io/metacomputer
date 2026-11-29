@@ -47,8 +47,9 @@ On the host (in person, or over your own remote access to it):
    would ignore the line's forced command and its `restrict`, so reach the host's sshd (its tailnet address with
    Tailscale SSH off, or its LAN address).
 3. Nothing in that sshd's settings may stand in the line's way: no `ForceCommand` or `ChrootDirectory`, `AcceptEnv`
-   no wider than `LANG LC_*` (macOS's own) and `PermitUserEnvironment no` (the default), globally and in every `Match`
-   block that could apply to that account, and every settings file readable by it. `metacomputer host doctor`, run
+   no wider than `LANG LC_*` (macOS's own) and `PermitUserEnvironment no` (the default), as sshd itself gives them for
+   that account (`sshd -T`), no `Match` block that could hold for another connection to it, and every settings file
+   readable by it. `metacomputer host doctor`, run
    there, checks it ([below](#what-could-get-in-the-lines-way)); `host add` refuses a host that doesn't pass.
 4. The account's login shell is `/bin/zsh`, `/bin/bash` or `/bin/sh`, and nothing it reads for every command
    (`~/.zshenv` for zsh) prints anything: sshd runs the forced command through that shell, and its output would land in
@@ -181,15 +182,23 @@ the account's login shell, after its own settings, so these on the host can pre-
   command (`restrict` keeps only `~/.ssh/rc` from running), and the shell's own startup files must print nothing.
 - **Tailscale SSH** (or any SSH server that doesn't read `authorized_keys`): it ignores the line altogether.
 
-`metacomputer host doctor [--json]`, run on the host, reads the settings of the sshd that serves the line
-(`/etc/ssh/sshd_config`, Remote Login's, or the `-f` file its listener was started with) and every file they include
-(no root: not `sshd -T`), and the account's login shell, and says what it finds: **stop** (in the way: any of the
-above, globally or in a `Match` block that could apply to the account, or a settings file it can't read), **check**
-(another key source) or **note** (what the login shell reads). A `Match` block's `User` and `Group` criteria are
-checked against the account; any other criterion (an address, a host) could hold for some connection, so its block
-counts. The agent's `hello` carries the same findings, and `host add` and `host status` refuse a host with any stop:
-REMOVE THE LINE NOW. It can't see Tailscale SSH, what the shell's startup files print, or the settings file of an sshd
-whose command line the account can't read.
+`metacomputer host doctor [--json]`, run on the host, doesn't read sshd's settings itself: it asks sshd for them
+(`sshd -T`, sshd's own configuration dump, for this connection), so quoting, `Include`, `Match` and its patterns are
+sshd's own. Which sshd: the listener among the agent's parents, with every `-f` and `-o` of its own command line, in
+order (sshd takes the last `-f`); with none (sshd started by launchd for each connection), Remote Login's own
+(launchd's `com.openssh.sshd`, which runs `/usr/sbin/sshd -i` with no settings file or option of its own). It says
+**stop** for any of the above, and whenever it can't tell: parents it can't read, a listener command line it can't
+read exactly (a value with a space in it), another launchd job, an `sshd -T` that fails, an `Include` whose folder the
+account can't list (root's sshd may see files there it can't), or a `Match` block that doesn't hold for this
+connection but could for another (any criterion but `User` and `Group`). Then **check** (another key source) and
+**note** (which sshd, what the login shell reads). The agent's `hello` carries the same findings, and `host add` and
+`host status` refuse a host with any stop, or with no findings at all: REMOVE THE LINE NOW. Run at a terminal there,
+not through sshd, it checks Remote Login's own.
+
+`sshd -T` as the account (no root) needs a host key it can read: the system's are root's only, so it stops with "no
+hostkeys available"; the check makes a throwaway one for each run (`-h`, which changes nothing checked). Every
+settings file has to be readable by the account (macOS's are). It can't see Tailscale SSH, what the shell's startup
+files print, or settings edited since the listener started (it reads the files as they are now).
 
 ## Making and using VMs there
 

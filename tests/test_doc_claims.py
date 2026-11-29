@@ -2086,22 +2086,28 @@ CLAIMS = [
      and 'print(f"metacomputer: {remove_now(h, v[\'why\'])}.", file=sys.stderr)' in py_top_fn("lib/hostkit/hosts.py", "cmd_add")
      and "forget_host(name)" in py_top_fn("lib/hostkit/hosts.py", "cmd_add")
      and '"env_from_client": bool(os.environ.get(W.ENV_PROBE))' in py_top_fn("lib/hostkit/agent.py", "op_hello")),
-    ("SECURITY.md", r"`host doctor` on the host reads its sshd's settings files and the login shell for the same \(no root\)",
-     lambda m: all(x in py_top_fn("lib/hostkit/doctor.py", "sshd_findings") for x in
-                   ('if kw == "acceptenv":', 'elif kw == "match":', 'kw == "forcecommand"', 'kw == "permituserenvironment"'))
-     and 'SSHD_CONFIG = "/etc/ssh/sshd_config"' in raw("lib/hostkit/doctor.py")),
+    ("SECURITY.md", r"`host doctor` on the host asks its sshd for the same \(`sshd -T`, no root\) and checks the login shell",
+     lambda m: all(x in py_top_fn("lib/hostkit/doctor.py", "dump") for x in ('[program, "-T", "-ddd", *args, "-h"', '"-C",'))
+     and "def could_apply" not in raw("lib/hostkit/doctor.py") and "glob" not in raw("lib/hostkit/doctor.py")
+     and 'SSHD = "/usr/sbin/sshd"' in raw("lib/hostkit/doctor.py")),
     ("SECURITY.md", r"`host status` deletes the key\s+too\. The key goes even when this checkout has computers on the host",
      lambda m: "drop_key(name)" in py_top_fn("lib/hostkit/hosts.py", "cmd_add")
      and 'drop_key(h["name"])' in py_top_fn("lib/hostkit/hosts.py", "cmd_status")
      and "kept" not in py_top_fn("lib/hostkit/hosts.py", "cmd_add")),
-    ("SECURITY.md", r"is\s+a stop, and `host add` and `host status` refuse a host with one, whether the probe got through or not",
-     lambda m: 'if stops or not isinstance(ans.get("checks"), list):' in py_top_fn("lib/hostkit/hosts.py", "check_agent")
+    ("SECURITY.md", r"`host add` and `host status` refuse a host with one \(or with no findings at all\), whether\s+the probe got through or not",
+     lambda m: 'if stops or not isinstance(ans.get("checks"), list) or not ans["checks"]:' in py_top_fn("lib/hostkit/hosts.py", "check_agent")
      and py_top_fn("lib/hostkit/hosts.py", "check_agent").find("if stops or") < py_top_fn("lib/hostkit/hosts.py", "check_agent").find('if ans.get("env_from_client"):')
      and 'return pattern == "LANG" or pattern.startswith("LC_")' in raw("lib/hostkit/doctor.py")
-     and "could_apply(val, user, groups)" in py_top_fn("lib/hostkit/doctor.py", "sshd_findings")
-     and 'out.append({"level": "stop", "what": f"couldn\'t read {path}' in py_top_fn("lib/hostkit/doctor.py", "sshd_findings")
+     and 'return [{"level": "stop", "what": f"{e}: the host isn\'t taken"}]' in py_top_fn("lib/hostkit/doctor.py", "sshd_findings")
+     and 'if set(_keywords(crit)) - {"user", "group", "all"}:' in py_top_fn("lib/hostkit/doctor.py", "sshd_findings")
+     and "if not _listable(pattern):" in py_top_fn("lib/hostkit/doctor.py", "sshd_findings")
      and 'if shell not in SHELLS:' in py_top_fn("lib/hostkit/doctor.py", "shell_findings")
-     and 'config = doctor.sshd_config_in_use()' in py_top_fn("lib/hostkit/agent.py", "op_hello")),
+     and "doctor.findings()" in py_top_fn("lib/hostkit/agent.py", "op_hello")),
+    ("SECURITY.md", r"with the\s+listener's own `-f` and `-o` arguments in order, or Remote Login's job's none",
+     lambda m: 'if ch in "fo":' in py_top_fn("lib/hostkit/doctor.py", "listener_args")
+     and 'raise Unknown(f"the listener\'s command line can\'t be read exactly' in py_top_fn("lib/hostkit/doctor.py", "listener_args")
+     and '"\\n\\tprogram = /usr/libexec/sshd-keygen-wrapper\\n"' in py_top_fn("lib/hostkit/doctor.py", "remote_login")
+     and 'raise Unknown("this process\'s parents can\'t be read (ps)' in py_top_fn("lib/hostkit/doctor.py", "serving_sshd")),
     ("SECURITY.md", r"it's never a command of bin/metacomputer's\s+\(no bash program between sshd and it\)",
      lambda m: "host-agent" not in raw("bin/metacomputer") and raw("lib/hostkit/agent.py").startswith("#!/usr/bin/env python3")),
     ("SECURITY.md", r"in the account's own environment \(nothing sshd or the controller passed on\)",
