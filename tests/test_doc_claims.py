@@ -4221,6 +4221,33 @@ def agent_claims():
 CLAIMS += agent_claims()
 
 
+def guest_claims():
+    """Each registered guest's promises (guests/<name>/claims.tsv, as a provider's): rows of CLAIMS, its conditions
+    against files in its own folder."""
+    from guestkit import registry
+    promises = {}
+    for name in registry.GUESTS:
+        rel = os.path.join("guests", name, "claims.tsv")
+        if not os.path.isfile(os.path.join(LAB, rel)):
+            continue
+        for i, line in enumerate(raw(rel).splitlines(), 1):
+            if not line.strip() or line.startswith("#"):
+                continue
+            parts = line.split("\t")
+            if len(parts) != 4:
+                raise ValueError(f"{rel}:{i}: a document, a phrase, a file and its text, tab-separated")
+            d, phrase, f, text = parts
+            promises.setdefault((d, phrase), []).append((os.path.join("guests", name, f),
+                                                         text.replace("\\n", "\n").replace("\\t", "\t")))
+
+    def holds(conds):
+        return lambda m: all((t[1:] not in raw(f)) if t.startswith("!") else (t in raw(f)) for f, t in conds)
+    return [(d, phrase, holds(conds)) for (d, phrase), conds in promises.items()]
+
+
+CLAIMS += guest_claims()
+
+
 def run_claims():
     print("each promise in the docs, against the code or setting that keeps it")
     for rel, pattern, test in CLAIMS:
