@@ -113,6 +113,18 @@ def folders_checks():
     check("bounded mode's manifest lists only the browsers the computer's own OS has (lib/driver_profiles.py: "
           "bounded_apps(GUEST)): Firefox's and Chrome's on an Ubuntu computer, none on a macOS one",
           per == {"ubuntu": "ubuntu /usr/lib/firefox/firefox,/opt/google/chrome/google-chrome", "macos": "macos"}, per)
+    rend = {}
+    for g in ("ubuntu", "macos"):
+        r = subprocess.run([sys.executable, os.path.join(LAB, "lib", "driver_profiles.py"), "render"], capture_output=True,
+                           text=True, timeout=60, env=dict(os.environ, MCOMP_GUEST=g, MCOMP_DRIVER_PROFILE="browser",
+                                                           MCOMP_DRIVER_ORIGINS="https://example.com",
+                                                           MCOMP_BROWSERS="firefox chrome", MCOMP_DRIVER_MANIFEST=""))
+        rend[g] = (r.returncode, r.stdout, r.stderr)
+    check("DRIVER_PROFILE=browser asks for the page-tool browsers of the computer's own OS: rendered on an Ubuntu "
+          "computer (Chrome's path in it), refused on a macOS one, which has none, saying so (never Linux Chrome's path)",
+          rend["ubuntu"][0] == 0 and "/opt/google/chrome/chrome" in rend["ubuntu"][1]
+          and rend["macos"][0] == 1 and not rend["macos"][1]
+          and "macOS computers have no browser with them" in rend["macos"][2], {g: (v[0], v[2][-200:]) for g, v in rend.items()})
     check("`browser default` per OS (agent_defaults(os), with_mode(mode, os)): Firefox and Chrome on Ubuntu (page mode: "
           "Chrome), Safari alone on macOS (no page mode); every OS's together as before",
           manifests.agent_defaults("ubuntu") == ("firefox", "chrome") and manifests.agent_defaults("macos") == ("safari",)

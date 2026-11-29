@@ -125,7 +125,11 @@ def render():
         text = open(path).read()
     origins = env("DRIVER_ORIGINS").split()
     if "@ORIGINS@" in text:
-        page = browsers.with_mode("page")       # the browsers the page tools drive
+        page = browsers.with_mode("page", GUEST)    # the browsers the page tools drive, on this computer's OS
+        if not page and not manifest:
+            raise ProfileError(f"DRIVER_PROFILE=browser drives a browser's page tools, and "
+                               f"{guest_manifests.label(GUEST)} computers have no browser with them: use "
+                               "DRIVER_PROFILE=desktop or readonly (or your own DRIVER_MANIFEST)")
         if not any(installed(n if browsers.manifest(n)["optional"] else None) for n in page) and not manifest:
             raise ProfileError(f"DRIVER_PROFILE=browser drives {browsers.labels(page)}'s page tools; the VM needs "
                                f"{browsers.labels(page)} "
