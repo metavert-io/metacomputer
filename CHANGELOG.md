@@ -22,8 +22,19 @@ All notable changes to metacomputer are recorded here. The format follows
   metacomputer itself: install metacomputer first. With it installed, the bundle runs its MCP server
   (`~/.local/bin/metacomputer mcp-lazy`, only a checkout's own command); without it, in Claude's Cowork VM or on
   another system than macOS, its one read-only tool, `metacomputer_setup`, says why in the chat. Apple silicon only,
-  unsigned, and GUI tools only: the app gives Claude no shell on the Mac, so `start`, handoffs, the vault and the
-  shell stay in Terminal.
+  unsigned, and GUI tools only: the app gives Claude no shell on the Mac, so handoffs, the vault and the shell stay in
+  Terminal (Claude starts a computer that's off with `start_computer`).
+
+- **`start_computer`, the MCP bridge's own tool** beside `list_computers` and `select_computer`, for every agent: it
+  starts the computer the session's tools act on by running `metacomputer start` as a command, so every check of that
+  command applies (it waits while the user has the computer, and the session guard decides as for any command). It
+  says how the start ended.
+
+- **Words for an agent with no shell on the Mac** (`MCOMP_HOST=no-shell`, which the MCP Bundle sets): the hub and the
+  bridge tell such a client, in their instructions and messages, to ask the user to run in Terminal what needs a
+  command (`start`, a status check, a CAPTCHA or sign-in through the live view), and say plainly that handoffs, the
+  vault and the VM's shell aren't available there. Only the words differ: the tools, every guard, the refusals and
+  their codes, and the settings are the same for every client of a hub.
 
 ### Changed
 

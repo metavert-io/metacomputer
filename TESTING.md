@@ -605,7 +605,7 @@ copy's VMs (off) and are stopped at the end.
   shell (`zsh -lc`, with a profile that puts `~/.local/bin` first, as `path_helper` and many profiles do) finds the main
   install ahead of the wrapper, and its `metacomputer stop` (`mainvm`) is refused before it acts, naming both and each
   way on; the wrapper's own command, `--vm mainvm`, `MCOMP_VM=mainvm` and `each main` go on; `who` gets a note, `list`
-  none. `tools/list` carries `list_computers` and `select_computer`; `list_computers` gives every computer, the default
+  none. `tools/list` carries `list_computers`, `select_computer` and `start_computer`; `list_computers` gives every computer, the default
   and the session's; `select_computer mainvm` moves the session (its record says selected; the login shell's command now
   goes on; a driver call reaches `mainvm`'s own hub, not `demo`'s); `select_computer demo` gives `--vm demo` for the
   shell and the bare command refuses again; an unknown name or a non-name is refused with the tools left where they
@@ -726,7 +726,9 @@ may be alive but can't be told (a `ps` that fails, a record with no start time, 
 wait for a holder whose process is gone or whose pid is now another process's. `metacomputer mcp` with no hub and a
 bounded driver waits before writing a missing manifest. Last, with a `lib/sessionvm.py` that crashes, is missing or
 can't be read, `metacomputer` and `scripts/build-vm.sh` refuse instead of going on, and `MC_SCRIPT_HELD=1` in a script's
-environment doesn't skip its handoff check.
+environment doesn't skip its handoff check. And mcp-lazy's `start_computer`, with a host that has a shell and one that
+doesn't: it's the bridge's own tool beside `list_computers` and `select_computer`, and while the computer's handoff is
+open, its `metacomputer start` (the copy's real command) waits (exit 4, saying so) with nothing but a lookup called.
 
 ## The Claude Code plugin: `tests/test_plugin.py`
 
@@ -2063,6 +2065,18 @@ insides can be checked) or as their own process, in a temporary RUN_DIR. It chec
   client's "off", a relative store or one that doesn't exist means no lessons for it
   (never the hub's); its status reports the store's hash; only `learned_notes()` and `lessons_status()`
   read the store, and lessons aren't part of the hub's settings;
+- a client's host (`MCOMP_HOST=no-shell`, its hello's `host`): `initialize` differs only in its instructions (a
+  shell host's are IDENTITY and HABITS as they were; a no-shell host's ask the user to run commands in Terminal, offer
+  `start_computer`, point a step that's the user's to the live view, and say that handoffs, the vault and the VM's
+  shell aren't there), and no no-shell word names a host or an agent; each hub message that names a command maps to
+  its no-shell words and nothing else does (a page's text stays as it is); a hello without a host, or with junk, is
+  shell; the host isn't one of the hub's settings; only the hub's and mcp-lazy's reply paths read it (by the source).
+  One hub serves a shell client and a no-shell one at once, each in its own words, with the same tools, and while the
+  user has the computer refuses both alike (the same code, effect and fields; only the hint differs). mcp-lazy with
+  no-shell says so when it can't reach the hub and for a dropped call, and `start_computer` runs metacomputer's
+  `start` (a stand-in here) for the session's computer named as its commands name it (`start` for the main VM with
+  `MCOMP_NO_DEFAULT_VM=1`, `--vm NAME start` for a config/vms one), with the command's exit status and words in the
+  result;
 - the socket is 0600 in a 0700 folder; the peer's uid and pid come from the
   kernel; a peer with another uid is refused before anything is read; a second
   hub for the same VM exits 3; a RUN_DIR too long for a socket gets a short

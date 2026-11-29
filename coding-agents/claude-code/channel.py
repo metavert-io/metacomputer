@@ -44,10 +44,11 @@ def mcpb_words():
         "Install metacomputer first, in Terminal (macOS on Apple silicon; it says what it will do, asks first, and "
         "builds the VM):\n\n"
         "    " + MCPB_INSTALL + "\n\n"
-        "Here your agent gets the desktop's tools, with every guard metacomputer has. What needs a terminal stays in "
-        "Terminal, for you to run: starting the computer when it's off (`metacomputer start`), a CAPTCHA or a sign-in "
-        "that's yours to do (`metacomputer handoff`), signing in from your vault (`metacomputer secrets`) and the VM's "
-        "shell (`metacomputer sh`). The bundle isn't signed.")
+        "Here your agent gets the desktop's tools, with every guard metacomputer has, and can start the computer when "
+        "it's off (start_computer, which runs `metacomputer start` with all its checks). What needs a terminal stays in "
+        "Terminal, for you to run: a CAPTCHA or a sign-in that's yours to do (in the live view, `metacomputer view "
+        "--open`: there's no `metacomputer handoff` from here), signing in from your vault (`metacomputer secrets`) and "
+        "the VM's shell (`metacomputer sh`). The bundle isn't signed.")
     return short, long
 
 

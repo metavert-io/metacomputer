@@ -17,9 +17,13 @@ session without a restart:
 - while the VM is off, a call returns a clear "start it, then retry" error;
 - a dropped connection (the VM or the hub stopped) is reopened on the next call.
 
-Two tools of its own, answered here, never by the driver: `list_computers` (the user's computers, as `metacomputer
-list --json` has them, and which one this session's tools act on) and `select_computer` (this session's tools act on
-another computer from then on, through that computer's own hub: one hub per computer). The computer they act on, from
+Three tools of its own, answered here, never by the driver: `list_computers` (the user's computers, as `metacomputer
+list --json` has them, and which one this session's tools act on), `select_computer` (this session's tools act on
+another computer from then on, through that computer's own hub: one hub per computer) and `start_computer` (that
+computer started by metacomputer's own `start`, run as a command, so every check it makes applies: it waits while the
+user has the computer, a handoff, and refuses what the session guard refuses). MCOMP_HOST=no-shell (an app whose agent
+has no shell on the Mac) changes only the words: what needs a command asks the user to run it in Terminal
+(mcp_hub.words_for). The computer they act on, from
 the start and after a selection, is recorded for the agent session above (lib/sessionvm.py), so the session's commands
 that name no computer stay on it (bin/metacomputer's session guard).
 
@@ -50,10 +54,14 @@ IDENTITY, OFF_MSG, DROPPED_MSG = mcp_hub.IDENTITY, mcp_hub.OFF_MSG, mcp_hub.DROP
 NO_HUB = ("The metacomputer bridge couldn't reach this VM's hub ({}). Check `" + CLI + " status` and `" + CLI
           + " hub status`, then call again. (This is the virtual computer, "
           + mcp_hub._guest_manifests.vm_words(mcp_hub._GUEST) + ", not the user's Mac.)")
+NO_HUB_NO_SHELL = ("The metacomputer bridge couldn't reach this VM's hub ({}). Ask the user to run `" + CLI + " status` "
+                   "and `" + CLI + " hub status` in Terminal on the Mac, then call again. (This is the virtual computer, "
+                   + mcp_hub._guest_manifests.vm_words(mcp_hub._GUEST) + ", not the user's Mac.)")
 WATCH_PARENT_S = 5
 SHUTDOWN_POLL_S = 0.2               # how often the main loop looks whether the shutdown was asked for
 ENDING = "The metacomputer MCP server is ending; nothing was done. (A new session starts it again.)"
 CLI_TIMEOUT_S = 60
+START_TIMEOUT_S = 900               # start_computer: a computer elsewhere can take minutes to come up
 # What picks a computer, in the environment: never carried from one computer to another (select_computer).
 CHOICE_KEYS = ("MCOMP_VM", "MCOMP_CONFIG", "MCOMP_NO_DEFAULT_VM")
 COMPUTER_TOOLS = [
@@ -72,6 +80,15 @@ COMPUTER_TOOLS = [
          "type": "string", "description": "The computer's name, as list_computers shows it",
          "pattern": "^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$"}}, "required": ["name"], "additionalProperties": False},
      "annotations": {"title": "Select computer", "readOnlyHint": False, "destructiveHint": False,
+                     "idempotentHint": True, "openWorldHint": False}},
+    {"name": "start_computer",
+     "description": ("metacomputer: start the computer this session's metacomputer tools act on (list_computers says "
+                     "which, and whether it's off), with metacomputer's own `start` (about 12 s on this Mac; a computer "
+                     "elsewhere can take minutes). Every check of that command applies: it waits while the user has "
+                     "the computer (a handoff) and refuses what the session's guard refuses. A computer that's running "
+                     "stays as it is. Says how it ended."),
+     "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+     "annotations": {"title": "Start computer", "readOnlyHint": False, "destructiveHint": False,
                      "idempotentHint": True, "openWorldHint": False}},
 ]
 COMPUTER_TOOL_NAMES = {t["name"] for t in COMPUTER_TOOLS}
@@ -114,6 +131,7 @@ class Front:
         # Hubs from an earlier metacomputer (no conn_claims) found serving a computer: (vm, ssh port, run folder) ->
         # (hub pid, its start time). Switching away from that computer is refused while that same hub runs.
         self.legacy_hubs = {}
+        self.host = mcp_hub.host_of(self.env)     # this session's host (only the words differ: mcp_hub.words_for)
 
     # --- output ------------------------------------------------------------------------
     def send(self, msg):
@@ -146,10 +164,8 @@ class Front:
                 return None
             try:
                 conn = mcomp_sdk.open_connection(self.env, kind="claude-code", tools_hash=self.served)
-            except mcp_hub.HubError as e:
-                return NO_HUB.format(e)
-            except OSError as e:
-                return NO_HUB.format(e)
+            except (mcp_hub.HubError, OSError) as e:
+                return (NO_HUB_NO_SHELL if self.host == "no-shell" else NO_HUB).format(e)
             conn.on_message = self.from_hub
             conn.on_close = lambda c=conn: self.hub_closed(c)
             self.conn = conn
@@ -177,7 +193,8 @@ class Front:
         with self.olock:
             ids, self.outstanding = list(self.outstanding), set()
         for key in ids:
-            self.send({"jsonrpc": "2.0", "id": json.loads(key), "error": {"code": -32603, "message": DROPPED_MSG}})
+            self.send({"jsonrpc": "2.0", "id": json.loads(key), "error": {
+                "code": -32603, "message": mcp_hub.words_for(self.host, DROPPED_MSG)}})
 
     def forward(self, msg):
         if msg.get("id") is not None:
@@ -188,10 +205,11 @@ class Front:
             if msg.get("id") is not None:
                 with self.olock:
                     self.outstanding.discard(json.dumps(msg["id"]))
+                dropped = mcp_hub.words_for(self.host, DROPPED_MSG)
                 if msg.get("method") == "tools/call":
-                    self.tool_error(msg, DROPPED_MSG)
+                    self.tool_error(msg, dropped)
                 else:
-                    self.send({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32603, "message": DROPPED_MSG}})
+                    self.send({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32603, "message": dropped}})
 
     # --- messages from the agent --------------------------------------------------------
     def handle(self, msg):
@@ -203,7 +221,7 @@ class Front:
             if not self.cache.get("initialize") and self.connect() is None:
                 self.forward(msg)
                 return
-            self.reply(msg, mcp_hub.initialize_result(self.cache, want))
+            self.reply(msg, mcp_hub.initialize_result(self.cache, want, host=self.host))
         elif method == "notifications/initialized":
             pass
         elif method == "ping":
@@ -221,6 +239,8 @@ class Front:
             args = p.get("arguments") if isinstance(p.get("arguments"), dict) else {}
             if p["name"] == "list_computers":
                 self.list_computers(msg)
+            elif p["name"] == "start_computer":
+                self.start_computer(msg)
             else:
                 self.select_computer(msg, args)
         elif method in ("resources/list", "resources/templates/list", "prompts/list") and not self.connected():
@@ -273,11 +293,11 @@ class Front:
             env.pop(k, None)
         return env
 
-    def run_cli(self, args, env):
+    def run_cli(self, args, env, timeout=CLI_TIMEOUT_S):
         """A metacomputer command of this checkout's, its output read; (exit status, stdout, stderr)."""
         try:
             r = subprocess.run([mcp_hub.MCOMP_CLI, *args], env=env, capture_output=True, text=True,
-                               timeout=CLI_TIMEOUT_S, stdin=subprocess.DEVNULL, cwd=LAB)
+                               timeout=timeout, stdin=subprocess.DEVNULL, cwd=LAB)
             return r.returncode, r.stdout, r.stderr
         except (OSError, subprocess.SubprocessError) as e:
             return 1, "", str(e)
@@ -325,8 +345,12 @@ class Front:
             lines.append(f"- {r['name']}: {r.get('where') or '?'}, {r.get('state') or '?'}"
                          + (f"; {', '.join(tags)}" if tags else "") + (f"; settings refused: {r['error']}" if r.get("error") else ""))
         lines += [f"! {p}" for p in problems]
-        lines.append(f"select_computer switches this session's tools. In the shell, name a computer that isn't the "
-                     f"default: {CLI} --vm NAME ...")
+        if self.host == "no-shell":
+            lines.append(f"select_computer switches this session's tools; start_computer starts the one they act on. In "
+                         f"Terminal, the user names a computer that isn't the default: {CLI} --vm NAME ...")
+        else:
+            lines.append(f"select_computer switches this session's tools. In the shell, name a computer that isn't the "
+                         f"default: {CLI} --vm NAME ...")
         result["message"] = lines[0] + " " + lines[-1]
         self.reply_tool(msg, "\n".join(lines), result)
 
@@ -393,13 +417,50 @@ class Front:
         default = bare.get("vm") if bare else None
         result = {"computer": name, "previous": cur.get("vm"), "default": default, "is_default": is_default,
                   "where": "this Mac", "place": "mac", "cli": prefix, "settings": new.get("config") or None}
+        if self.host == "no-shell":
+            how = ("It's the default computer, so the user's commands in Terminal reach it as they are: " if is_default
+                   else "The user names it in every command for it in Terminal: ")
+        else:
+            how = ("It's the default computer, so shell commands reach it as they are: " if is_default else
+                   "Name it in every shell command for it: ")
         text = (f"metacomputer: this session's tools now act on {name} (this Mac)"
                 + (f", not {cur.get('vm')}" if cur.get("vm") and cur.get("vm") != name else "") + ". "
-                + ("It's the default computer, so shell commands reach it as they are: " if is_default else
-                   "Name it in every shell command for it: ")
-                + f"`{prefix} COMMAND`. Nothing was started or stopped; if it's off, a call says so.")
+                + how + f"`{prefix} COMMAND`. Nothing was started or stopped; if it's off, a call says so.")
         result["message"] = text
         self.reply_tool(msg, text, result)
+
+    def start_computer(self, msg):
+        """metacomputer's own `start` for the computer this session's tools act on, run as a command (so the handoff
+        gate, the session guard and the rest of its checks apply, as for any agent's command), on a thread of its own
+        (a start takes seconds, a computer elsewhere minutes); its exit status and last words are the result."""
+        cur = self.computer()
+        if not cur:
+            self.tool_error(msg, "This session's computer can't be told (list_computers shows them); nothing was started.")
+            return
+        if cur.get("kind") == "config":            # named as sessionvm.naming names it: its settings file
+            argv, env = ["start"], dict(self.base_env(), MCOMP_CONFIG=cur["config"])
+        elif cur.get("kind") == "main":            # the checkout's main VM, with no settings file of its own
+            argv, env = ["start"], dict(self.base_env(), MCOMP_NO_DEFAULT_VM="1")
+        else:
+            argv, env = ["--vm", cur["vm"], "start"], self.base_env()
+
+        def run():
+            rc, out, err = self.run_cli(argv, env, timeout=START_TIMEOUT_S)
+            said = self.said((err or "") + " " + (out or ""))
+            result = {"computer": cur["vm"], "started": rc == 0, "exit": rc, "said": said}
+            if rc == 0:
+                text = (f"metacomputer: {cur['vm']} is running (`metacomputer start` exit 0). Call its tools again; "
+                        f"element tokens from before it was off are stale. It said: {said or 'nothing'}")
+                result["message"] = text
+                self.reply_tool(msg, text, result)
+            else:
+                waits = rc == 4
+                text = (f"metacomputer: `metacomputer start` didn't start {cur['vm']} (exit {rc}"
+                        + ("; the user has the computer: wait until they're done" if waits else "") + "). It said: "
+                        + (said or "nothing"))
+                self.reply(msg, {"content": [{"type": "text", "text": text}], "isError": True,
+                                 "structuredContent": dict(result, message=text)})
+        threading.Thread(target=run, daemon=True, name="mcp-lazy-start").start()
 
     def retire(self, old):
         """Let go of the computer before a select_computer: its hub lets go of this session (its claim, its driver

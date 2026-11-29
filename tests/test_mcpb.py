@@ -233,9 +233,11 @@ def test_words():
     check("for any agent and any host: no agent's or host's name in its display name, description or long description",
           not any(said.values()), said)
     ld = m["long_description"]
-    check("the long description gives the install line, says what needs Terminal (start, handoff, the vault, the shell) "
-          "and that it isn't signed", B.PACKAGE["install"] in ld and all(w in ld for w in (
-              "metacomputer start", "metacomputer handoff", "metacomputer secrets", "metacomputer sh", "isn't signed")), ld)
+    check("the long description gives the install line, says the agent can start the computer (start_computer) and "
+          "what needs Terminal (the live view for a step that's yours, the vault, the shell), and that it isn't signed",
+          B.PACKAGE["install"] in ld and all(w in ld for w in (
+              "start_computer", "metacomputer start", "view --open", "metacomputer handoff", "metacomputer secrets",
+              "metacomputer sh", "isn't signed")), ld)
     check("the description says to install metacomputer first", "Install metacomputer first" in m["description"])
 
 

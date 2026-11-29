@@ -1263,6 +1263,59 @@ def held_records_checks(td):
         lab.close()
 
 
+def start_computer_checks(td):
+    """mcp-lazy's start_computer runs metacomputer's own `start` as a command, so the CLI's gates apply: while the
+    user has the computer (a handoff), it waits (exit 4) and nothing is called, whatever host the bridge serves."""
+    print("\nmcp-lazy's start_computer, while the computer's handoff is open")
+    lab = make_lab(td, "sc")
+    if lab is None:
+        check("the copy runs a plain command first (start_computer)", False, "warm-up failed")
+        return
+    try:
+        run_dir = os.path.join(lab.box.co, ".run")
+        for host in ("shell", "no-shell"):
+            calls = os.path.join(lab.calls_dir, f"start-computer-{host}.log")
+            env = lab.env(calls)
+            env.pop("MCOMP_PARSE_ONLY", None)
+            env["MCOMP_HOST"] = host
+            handoff_on(run_dir)
+            msgs = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
+                    {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+                    {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "start_computer", "arguments": {}}}]
+            p = subprocess.Popen([PY, "-c", ALARM, "90", lab.box.mc, "mcp-lazy"], stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, cwd=lab.box.co, text=True)
+            got = {}
+            try:
+                for m in msgs:
+                    p.stdin.write(json.dumps(m) + "\n")
+                p.stdin.flush()
+                end = time.time() + 80
+                while time.time() < end and 3 not in got:
+                    line = p.stdout.readline()
+                    if not line:
+                        break
+                    m = json.loads(line)
+                    got[m.get("id")] = m
+            finally:
+                p.stdin.close()
+                try:
+                    p.wait(30)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+            names = [x["name"] for x in ((got.get(2) or {}).get("result") or {}).get("tools") or []]
+            res = (got.get(3) or {}).get("result") or {}
+            text = json.dumps(res)
+            called = open(calls).read().splitlines() if os.path.exists(calls) else []
+            check(f"{host}: start_computer is the bridge's own tool, beside list_computers and select_computer",
+                  names[-3:] == ["list_computers", "select_computer", "start_computer"], names[-4:])
+            check(f"{host}: while the user has the computer, start_computer's `metacomputer start` waits (exit 4, saying "
+                  "so) and nothing but a lookup is called", res.get("isError") is True and "exit 4" in text
+                  and WAITS in text and (res.get("structuredContent") or {}).get("exit") == 4
+                  and not acting_calls(called), (text[:400], acting_calls(called)[:3]))
+    finally:
+        lab.close()
+
+
 def main():
     td = tempfile.mkdtemp(prefix="mcact-", dir="/tmp")
     try:
@@ -1281,6 +1334,7 @@ def main():
         default_name_checks(td)
         cloud_setup_checks(td)
         mcp_manifest_checks(td)
+        start_computer_checks(td)
         script_mark_checks(td)
         entry_checks(td, rows)
         bin_checks(td)

@@ -1309,6 +1309,150 @@ def lessons_checks():
           not any("lesson" in k for k in mcp_hub.settings_of(os.environ)))
 
 
+def host_checks():
+    """MCOMP_HOST=no-shell (an app whose agent has no shell on the Mac: the MCP Bundle's hosts): the hub and mcp-lazy
+    change their words, and nothing else: the same tools, guards, refusals and codes, the same settings."""
+    print("a host with no shell on the Mac: the words change, nothing else")
+    import io
+    import ast
+    import handoff
+    import mcp_lazy
+    names = ("Claude", "Codex", "Cowork", "Cherry", "Desktop", "Gemini", "Hermes", "OpenClaw", "Antigravity")
+    shell = mcp_hub.initialize_result({}, "2025-06-18")
+    none_ = mcp_hub.initialize_result({}, "2025-06-18", host="no-shell")
+    check("initialize: only the instructions differ between the hosts",
+          {k: v for k, v in shell.items() if k != "instructions"} == {k: v for k, v in none_.items() if k != "instructions"})
+    check("...a shell host's are as they were (IDENTITY, HABITS)",
+          shell["instructions"].startswith(mcp_hub.IDENTITY + "\n\n" + mcp_hub.HABITS + "\n\n"))
+    ins = none_["instructions"]
+    check("...a no-shell host's ask the user to run commands in Terminal, offer start_computer, and say plainly what "
+          "isn't there: handoffs, the vault, the VM's shell", ins.startswith(mcp_hub.IDENTITY_NO_SHELL + "\n\n"
+                                                                          + mcp_hub.HABITS_NO_SHELL + "\n\n")
+          and "start_computer" in ins and "in Terminal on the Mac" in ins and "no `metacomputer handoff`" in ins
+          and "vault" in ins and "`metacomputer sh`" in ins and "Run `metacomputer handoff" not in ins
+          and "view --open" in ins, ins[:300])
+    words = [mcp_hub.IDENTITY_NO_SHELL, mcp_hub.HABITS_NO_SHELL, mcp_hub.OFF_MSG_NO_SHELL, mcp_hub.DROPPED_MSG_NO_SHELL,
+             mcp_hub.LIMIT_MSG_NO_SHELL, mcp_hub.HANDOFF_HINT_NO_SHELL, mcp_hub.BOT_CHECK_HINT_NO_SHELL,
+             mcp_lazy.NO_HUB_NO_SHELL]
+    check("...no host's or agent's name in any of the no-shell words", not [n for w in words for n in names if n in w])
+    mapped = [mcp_hub.OFF_MSG, mcp_hub.DROPPED_MSG, mcp_hub.LIMIT_MSG, mcp_hub.HANDOFF_REFUSED["hint"],
+              mcp_hub.BOT_CHECK_HINT, f"Could not connect to the virtual computer (x). Check `{mcp_hub.CLI} status`."]
+    check("words_for: each hub message that names a command the agent can't run has no-shell words; a shell host's "
+          "are unchanged, and any other text too", all(mcp_hub.words_for("no-shell", m) != m for m in mapped)
+          and all(mcp_hub.words_for("shell", m) == m for m in mapped)
+          and mcp_hub.words_for("no-shell", "a page's own text: metacomputer start") == "a page's own text: metacomputer start"
+          and "Ask the user to run" in mcp_hub.words_for("no-shell", mapped[-1]))
+    check("a host from a hello: no-shell only when it says so (an older client, junk: shell); MCOMP_HOST picks it",
+          [mcp_hub.host_from_hello(v) for v in (None, "junk", "shell", "no-shell", 1)] == ["shell", "shell", "shell",
+                                                                                          "no-shell", "shell"]
+          and mcp_hub.host_of({"MCOMP_HOST": "no-shell"}) == "no-shell" and mcp_hub.host_of({}) == "shell"
+          and mcp_hub.host_of({"MCOMP_HOST": "No-Shell"}) == "shell")
+    check("the host isn't one of the hub's settings (two hosts share one hub)",
+          mcp_hub.settings_of(dict(os.environ, MCOMP_HOST="no-shell")) == mcp_hub.settings_of(dict(os.environ, MCOMP_HOST="shell")))
+    # Nothing but the words reads the host: in the hub, only the reply paths; in mcp-lazy, only its messages.
+    for rel, allowed in (("lib/mcp_hub.py", {"host_of"}),
+                         ("lib/mcp_lazy.py", {"connect", "hub_closed", "forward", "handle", "list_computers",
+                                              "select_computer"})):
+        tree = ast.parse(open(os.path.join(LAB, rel)).read())
+        users = set()
+        for f in ast.walk(tree):
+            if isinstance(f, ast.FunctionDef):
+                if any((isinstance(n, ast.Attribute) and n.attr == "host" and isinstance(n.ctx, ast.Load))
+                       or (isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "getattr"
+                           and len(n.args) > 1 and isinstance(n.args[1], ast.Constant) and n.args[1].value == "host")
+                       for n in ast.walk(f)):
+                    users.add(f.name)
+        check(f"{rel}: only its message paths read a client's host ({', '.join(sorted(users))})",
+              users and users <= allowed, sorted(users - allowed))
+    tree = ast.parse(open(os.path.join(LAB, "lib", "mcp_hub.py")).read())
+    callers = {f.name for f in ast.walk(tree) if isinstance(f, ast.FunctionDef)
+               for n in ast.walk(f) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+               and n.func.attr in ("words", "host_of") and isinstance(n.func.value, ast.Name) and n.func.value.id == "self"}
+    check(f"lib/mcp_hub.py: the hub's words for a host are used only where it replies ({', '.join(sorted(callers))})",
+          callers and callers <= {"handle", "tool_error", "_answer_refused", "_upstream_closed", "_forward", "words"},
+          sorted(callers))
+    # A live hub: two clients, one of each host
+    clear_claims()
+    r = Running()
+    hs = mcomp_sdk.Hub(env=dict(r.env, MCOMP_HOST="shell"), kind="sdk", timeout=20).connect()
+    hn = mcomp_sdk.Hub(env=dict(r.env, MCOMP_HOST="no-shell"), kind="sdk", timeout=20).connect()
+    try:
+        i_s = (hs.request("initialize", {"protocolVersion": "2025-06-18"}) or {}).get("instructions") or ""
+        i_n = (hn.request("initialize", {"protocolVersion": "2025-06-18"}) or {}).get("instructions") or ""
+        check("one hub answers each client in its own host's words (a shell client and a no-shell one at once)",
+              i_s.startswith(mcp_hub.IDENTITY) and i_n.startswith(mcp_hub.IDENTITY_NO_SHELL), (i_s[:80], i_n[:80]))
+        tl_s, tl_n = hs.request("tools/list", {}), hn.request("tools/list", {})
+        check("...the same tools", tl_s == tl_n and len((tl_s or {}).get("tools") or []) > 50)
+        now = time.time()
+        rec = {"v": 1, "id": "h-eeeeeeeeeeee", "status": "open", "why": "captcha", "say": "Tick the box",
+               "opened": now, "deadline": now + 120, "timeout_s": 120, "cwd": "/handoff/project",
+               "claude_pid": owners.claude_of(os.getpid(), owners.ps_table())}
+        handoff.write_record(rec)
+        n0 = len(tool_calls("press_key"))
+        a = hs.call("press_key", {"pid": 50, "window_id": W, "key": "a"})
+        b = hn.call("press_key", {"pid": 50, "window_id": W, "key": "a"})
+        sa, sb = dict(a.structured or {}), dict(b.structured or {})
+        check("...while the user has the computer both are refused alike (the same code and effect, nothing reaches the "
+              "driver); only the hint's words differ", a.is_error and b.is_error and len(tool_calls("press_key")) == n0
+              and sa.get("code") == sb.get("code") == "user_has_computer" and sa.get("effect") == sb.get("effect")
+              and sa.get("hint") == mcp_hub.HANDOFF_REFUSED["hint"] and sb.get("hint") == mcp_hub.HANDOFF_HINT_NO_SHELL
+              and {k: v for k, v in sa.items() if k != "hint"} == {k: v for k, v in sb.items() if k != "hint"}, (sa, sb))
+        handoff.end(rec["id"], "done", "process")
+    finally:
+        hs.close()
+        hn.close()
+        r.stop()
+        clear_claims()
+    # mcp-lazy's own words, and start_computer through the command (a stand-in for it here; tests/test_acting.py runs
+    # the real one while a handoff is open)
+    out = io.StringIO()
+    base = dict(env(), MCOMP_VM_NAME="hostvm", MCOMP_SSH_PORT="2299", MCOMP_RUN_DIR=os.path.join(TD, "hostvm-run"))
+    f = mcp_lazy.Front(env=dict(base, MCOMP_HOST="no-shell"), out=out)
+    real_open = mcomp_sdk.open_connection
+
+    def refuse(*a, **k):
+        raise mcp_hub.HubError("no hub here")
+    mcomp_sdk.open_connection = refuse
+    try:
+        err = f.connect()
+    finally:
+        mcomp_sdk.open_connection = real_open
+    check("mcp-lazy (no-shell): a hub it can't reach asks the user to check in Terminal", err ==
+          mcp_lazy.NO_HUB_NO_SHELL.format("no hub here"), err)
+    f.forward({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "click", "arguments": {}}})
+    check("...a call with no connection gets the no-shell words for a dropped one",
+          mcp_hub.DROPPED_MSG_NO_SHELL in out.getvalue(), out.getvalue()[-300:])
+    stub = os.path.join(TD, "stub-cli")
+    log = os.path.join(TD, "stub-cli.log")
+    with open(stub, "w") as fh:
+        fh.write("#!/bin/sh\nprintf '%s|%s|%s\\n' \"$*\" \"${MCOMP_NO_DEFAULT_VM:-}\" \"${MCOMP_CONFIG:-}\" >> \"" + log
+                 + "\"\necho \"stand-in says: $*\" >&2\nexit \"${STUB_RC:-0}\"\n")
+    os.chmod(stub, 0o755)
+    real_cli = mcp_hub.MCOMP_CLI
+    mcp_hub.MCOMP_CLI = stub
+    try:
+        vmfile = os.path.join(LAB, "config", "vms", "hostvm.env")      # (named only: never read here)
+        for rc, host, extra, want in ((0, "no-shell", {}, "start|1|"),
+                                      (4, "shell", {"MCOMP_CONFIG": vmfile}, "--vm hostvm start||")):
+            out = io.StringIO()
+            f = mcp_lazy.Front(env=dict(base, MCOMP_HOST=host, STUB_RC=str(rc), **extra), out=out)
+            f.handle({"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "start_computer",
+                                                                                    "arguments": {}}})
+            end = time.time() + 20
+            while time.time() < end and '"id":9' not in out.getvalue():
+                time.sleep(0.05)
+            res = json.loads(out.getvalue().splitlines()[-1])["result"] if '"id":9' in out.getvalue() else {}
+            sc = res.get("structuredContent") or {}
+            check(f"start_computer ({host}, the command's exit {rc}): it runs metacomputer's `start` for this session's "
+                  f"computer, named as its commands name it ({want}), and says how it ended",
+                  open(log).read().splitlines()[-1:] == [want]
+                  and sc.get("exit") == rc and sc.get("started") is (rc == 0) and bool(res.get("isError")) is (rc != 0)
+                  and "stand-in says" in sc.get("said", "") and (rc != 4 or "the user has the computer" in sc["message"]),
+                  res)
+    finally:
+        mcp_hub.MCOMP_CLI = real_cli
+
+
 def chrome_checks():
     print("the Chrome guard, for every kind of client")
     r = Running()
@@ -4219,6 +4363,7 @@ def main():
         answer_id_checks()
         transport_cleanup_checks()
         partial_checks()
+        host_checks()          # (last: its own hub's driver calls count in no earlier check)
     finally:
         mcp_hub.stop_hub(env())
         shutil.rmtree(TD, ignore_errors=True)

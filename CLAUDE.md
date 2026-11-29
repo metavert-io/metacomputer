@@ -352,7 +352,12 @@ metacomputer learn report | review | approve ID | list   # lessons from your own
   only records written there are removed, through `lib/safedelete.py`; the folder's permissions are never changed.
   Every command in the dispatch is sorted in `sessionvm.py`, from its arguments as it parses them, in any order
   (`tests/test_session_guard.py` fails on a new one). The bridge's own tools, `list_computers` and `select_computer`
-  (lib/mcp_lazy.py), move the session's tools to another computer's own hub: one hub per computer. A hub's claims carry
+  (lib/mcp_lazy.py), move the session's tools to another computer's own hub: one hub per computer; `start_computer`
+  runs `metacomputer start` for the session's computer as a command (never in the bridge itself), so the handoff gate
+  and the session guard decide it. A client's host (`MCOMP_HOST=no-shell`, its hello's `host`: an app whose agent has
+  no shell on the Mac, the MCP Bundle's) changes only the words it gets (`mcp_hub.words_for`, IDENTITY_NO_SHELL,
+  HABITS_NO_SHELL; mcp_lazy's NO_HUB_NO_SHELL): never a guard, a refusal's code, a tool or a setting, and no host or
+  app is named in them (test_hub `host_checks`). A hub's claims carry
   the client connection that wrote them, and a connection that goes drops only its own (`owners.drop_claim(pid, conn)`).
   A computer elsewhere (docs/remote.md: `PLACE=server|<provider>` in a `config/vms/` file only; `lib/cloud/ubuntu_vm.py`,
   `providers/<name>/`, `lib/remote.py`, `scripts/remote-build.sh`, `guests/ubuntu/remote/`) is reached only through

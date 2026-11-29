@@ -225,9 +225,12 @@ The bundle is a small launcher, not metacomputer itself:
 - **GUI tools only.** In the app's chats Claude has no shell on your Mac, so it
   gets the desktop's tools, with every guard the hub applies (one controller at
   a time, the Chrome guard, bounded mode, the coordinate guard, the bot-check
-  and hidden-text notes). What needs a shell stays yours to run in Terminal, and
-  metacomputer's messages there say so:
-  - `metacomputer start` when the computer is off;
+  and hidden-text notes), and `start_computer`, which starts the computer when
+  it's off by running `metacomputer start`, with all its checks (it waits while
+  the computer is yours, during a handoff). The bundle tells metacomputer that
+  its host has no shell (`MCOMP_HOST=no-shell`), so metacomputer's messages
+  there ask you to run in Terminal what needs a shell, and say what isn't
+  available; nothing else about them changes:
   - a CAPTCHA, a sign-in or a 2FA step that's yours: there's no handoff from
     the app. The hub keeps refusing actions on that window; open the live view
     (`metacomputer view --open`), do the step there, then tell Claude to go on;

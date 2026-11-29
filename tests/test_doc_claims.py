@@ -877,6 +877,23 @@ CLAIMS = [
      and "ref: refs/tags/v${{ inputs.version }}" in raw(".github/workflows/mcp-registry.yml")
      and "contents: read" in raw(".github/workflows/mcp-registry.yml")
      and "contents: write" not in raw(".github/workflows/mcp-registry.yml")),
+    ("docs/install.md", r"`start_computer`, which starts the computer when it's off by running `metacomputer start`, with all "
+                        r"its checks \(it waits while the computer is yours, during a handoff\)",
+     lambda m: 'argv, env = ["--vm", cur["vm"], "start"], self.base_env()' in raw("lib/mcp_lazy.py")
+     and "rc, out, err = self.run_cli(argv, env, timeout=START_TIMEOUT_S)" in raw("lib/mcp_lazy.py")
+     and "def start_computer_checks(td):" in raw("tests/test_acting.py")
+     and "exit 4" in function_src("tests/test_acting.py", "start_computer_checks")),
+    ("docs/install.md", r"The bundle tells metacomputer that its host has no shell \(`MCOMP_HOST=no-shell`\), so metacomputer's "
+                        r"messages there ask you to run in Terminal what needs a shell, and say what isn't available; nothing "
+                        r"else about them changes",
+     lambda m: '"host": mcp_hub.host_of(env)' in raw("lib/mcomp_sdk.py")
+     and "client.host = host_from_hello(p.get(\"host\"))" in raw("lib/mcp_hub.py")
+     and "text = self.words(client, text)" in raw("lib/mcp_hub.py")
+     and 'return words_for(self.host_of(client), text)' in raw("lib/mcp_hub.py")
+     and 'identity, habits = (IDENTITY, HABITS) if host != "no-shell" else (IDENTITY_NO_SHELL, HABITS_NO_SHELL)'
+     in function_src("lib/mcp_hub.py", "initialize_result")
+     and '"env": {"MCOMP_HOST": "no-shell"},' in raw("coding-agents/claude-code/channel.py")
+     and "def host_checks():" in raw("tests/test_hub.py")),
     ("TESTING.md", r"`handoff.py guard --hold-fd N` and `owners.py check` end a parse-only run with 99, never 0, and\s+"
                    r"bin/metacomputer runs no command with it set",
      lambda m: "PARSE_ONLY_EXIT = 99" in raw("lib/strictargs.py") and "sys.exit(PARSE_ONLY_EXIT)" in raw("lib/strictargs.py")
@@ -1327,7 +1344,8 @@ CLAIMS = [
     ("SECURITY.md", r"a refusal from the coordinate guard or the Chrome guard, the end of a bounded session, \"answer too "
                     r"complex\", the Chrome guard's and bounded mode's notes, under `(metacomputer_note)`",
      lambda m: m[1] == hub_notes.NOTE_KEY and all(s in raw("lib/mcp_hub.py") for s in (
-         "{hub_notes.NOTE_KEY: text, **structured}", "hub_notes.NOTE_KEY: LIMIT_MSG", "hub_notes.add(res, BOUNDED_END",
+         "{hub_notes.NOTE_KEY: text, **structured}", 'hub_notes.NOTE_KEY: limit, "code": "answer_too_complex"',
+         "limit = self.words(pend[\"client\"], LIMIT_MSG)", "hub_notes.add(res, BOUNDED_END",
          "hub_notes.add(res, note, front=True)"))),
     ("docs/events.md", r"A scan that was only cut short, with nothing found, sends no event",
      lambda m: '(summary["hidden"] or summary["instruction_like"]) and self.hidden_events.allow' in raw("lib/mcp_hub.py")),
