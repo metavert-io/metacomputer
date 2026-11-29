@@ -209,6 +209,8 @@ metacomputer vm create NAME --on HOST [--os macos] [--from NAME] [--no-build] [-
 - **Copies** (`vm create NAME --on HOST --os macos --from APPROVED`) are made on the host from an approved macOS VM of
   this Mac's there: no clicks, no download. `--from` is only for a guest whose VMs are copies of an approved one
   (macOS): for an Ubuntu VM it's refused before anything is written, here and by the host's agent.
+- **Its settings here** are its guest's own, as for a macOS VM on this Mac (`vm create --os macos` runs the guest's
+  create check: `GUEST=macos`, `ADMIN_USER=lume` and the rest its computers are given), with the hosted ones.
 - **The 2-VM limit** is the host's: every macOS VM running there counts, the host owner's own and other controllers'
   too. `start` is refused past it, saying which run.
 

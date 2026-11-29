@@ -936,6 +936,15 @@ def _controller_and_sshd(td, host, sd):
     check("vm create NAME --on HOST: a hosted computer's settings (PLACE, PROVIDER=mac-host, TRANSPORT=host, SSH_HOST)",
           rc == 0 and all(x in text for x in ("PLACE=h1\n", "PROVIDER=mac-host\n", "TRANSPORT=host\n", "SSH_HOST=h1\n",
                                               "VNC_PASSWORD_STORE=file\n")), (rc, out, err, text))
+    rc, out, err = c.run("vm", "create", "hm", "--on", "h1", "--os", "macos", "--no-build")
+    mf = os.path.join(c.co, "config", "vms", "hm.env")
+    text = open(mf).read() if os.path.exists(mf) else ""
+    check("vm create NAME --on HOST --os macos: the guest's own create check and lines (GUEST, ADMIN_USER=lume, its "
+          "disk and setup lines) with the hosted ones, its approval said to be the host owner's",
+          rc == 0 and all(x in text for x in ("GUEST=macos\n", "ADMIN_USER=lume\n", "VM_DISK_BYTES=", "MACOS_SETUP_HELP=",
+                                              "PLACE=h1\n", "PROVIDER=mac-host\n", "TRANSPORT=host\n"))
+          and "the host's owner approves Cua Driver once, in the VM's window on the host's screen" in err, (rc, err, text))
+    os.remove(mf)
     for bad, why in ((["vm", "create", "hv2", "--on", "h1", "--egress", "off"], "its network is the host's gateway"),
                      (["vm", "create", "hv2", "--on", "h1", "--size", "x"], "aren't for a VM on a Mac host"),
                      (["vm", "create", "abcdefghijklmnopqr", "--on", "h1"], "up to 17 characters"),

@@ -2126,6 +2126,11 @@ CLAIMS = [
      lambda m: 'hosted_mark="$(vm_hosted_mark "$settings_file")"' in raw("scripts/vm-commands.sh")
      and '"$PY" -I -B "$LAB_ROOT/lib/hostkit/hosted.py" forget --vm "$VM_NAME"' in raw("scripts/vm-commands.sh")
      and "agent.forget_vm(a.controller, a.vm, a.id)" in raw("lib/hostkit/hosted.py")),
+    ("docs/hosts.md", r"`vm create --os macos` runs the guest's create check: `GUEST=macos`, `ADMIN_USER=lume` and the rest its computers are given",
+     lambda m: (lambda b: b.find('if [ "$hosted" = 1 ]; then') < b.find('"gs_${os}_cli_create_check"\n      GS_CREATE_INSTEAD=(); GS_CREATE_AGAIN=""'))
+     (raw("scripts/vm-commands.sh"))
+     and '"ADMIN_USER=lume"' in fn_src("guests/macos/cli.sh", "gs_macos_cli_create_check")
+     and '[ "${hosted:-0}" = 1 ] || [ "$(uname -m)" = arm64 ]' in fn_src("guests/macos/cli.sh", "gs_macos_cli_create_check")),
     ("SECURITY.md", r"A create checks everything before it writes anything, and each VM takes one change at a time",
      lambda m: (lambda f: f.find("with vm_lock(controller, name):") < f.find("change_registry(controller, add)")
                 < f.find("private_file(ssh_dir, \"controller.pub\"") and f.find("if vnc and not password:") < f.find("with vm_lock"))

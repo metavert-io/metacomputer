@@ -56,7 +56,8 @@ All notable changes to metacomputer are recorded here. The format follows
     relays a byte until the gateway is checked to be the process that accepted its connection. Every request to a
     host has one deadline, its output streamed or not: past it, its ssh is stopped and the request refused, saying so.
     A second live view while the first one's relay is open uses it again; stop and delete close it. A host's address
-    is never a scoped (`%zone`) or link-local one.
+    is never a scoped (`%zone`) or link-local one. A hosted computer's settings are its guest's own (the guest's create
+    check runs: a macOS one gets `ADMIN_USER=lume` and the rest), and `--from` is refused for a guest that isn't copied.
   - Hosts are places: `vm create NAME --on HOST [--os macos|ubuntu] [--from APPROVED]`, `list --on HOST`, `--os macos
     --on HOST`; `list` says where (WHERE: the host NAME). The VMs are made by the host's own metacomputer and run
     behind its gateway (no host LAN, tailnet or host services); every key for them is made here and only the public

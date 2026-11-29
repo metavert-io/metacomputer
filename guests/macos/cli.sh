@@ -488,12 +488,14 @@ gs_macos_key_list() {
   done
   printf "printf '%%s\\\\n'%s > \$K/%s.new && mv \$K/%s.new \$K/%s\n" "$q" "$u" "$u" "$u"
 }
-gs_macos_cli_create_check() { # uses name, opt_setup_help, opt_after_setup, opt_approve, opt_from, on, ASSUME_YES
+gs_macos_cli_create_check() { # uses name, opt_setup_help, opt_after_setup, opt_approve, opt_from, on, hosted, ASSUME_YES
+  # (hosted=1: a computer on a Mac host you control, made there by the host's own metacomputer: its Mac is the host,
+  # and its setup the host's own; here, only the lines its computers are given)
   local a
-  [ "$(uname -m)" = arm64 ] || die "macOS computers need an Apple-silicon Mac"
-  case "${on:-local}" in local|mac) ;; *) die "macOS computers are on this Mac (--on local) or on a Mac host you control (metacomputer host add; --on HOST) for now: clouds come later" ;; esac
-  # (a copy, --from, has no setup of its own: nothing to ask)
-  if [ -z "${opt_from:-}" ] && [ -z "$opt_setup_help" ] && [ "${ASSUME_YES:-0}" != 1 ] && [ -t 0 ] && user_tty; then
+  [ "${hosted:-0}" = 1 ] || [ "$(uname -m)" = arm64 ] || die "macOS computers need an Apple-silicon Mac"
+  case "${on:-local}" in local|mac) ;; *) [ "${hosted:-0}" = 1 ] || die "macOS computers are on this Mac (--on local) or on a Mac host you control (metacomputer host add; --on HOST) for now: clouds come later" ;; esac
+  # (a copy, --from, has no setup of its own: nothing to ask; a hosted one's setup is its host's)
+  if [ "${hosted:-0}" != 1 ] && [ -z "${opt_from:-}" ] && [ -z "$opt_setup_help" ] && [ "${ASSUME_YES:-0}" != 1 ] && [ -t 0 ] && user_tty; then
     printf '%s\n' "Setup help for its three approvals (you click them once, in the VM's window):" \
       "  - metacomputer types the setup admin's password into the VM when you say the password box is open" \
       "  - paste into the VM's window works during the setup" \
@@ -522,7 +524,7 @@ gs_macos_cli_create_check() { # uses name, opt_setup_help, opt_after_setup, opt_
   fi
   printf '%s\n' "metacomputer: a macOS VM: Apple silicon; macOS allows at most 2 macOS VMs running on a Mac at once." \
     "  The build installs from Apple's restore image (about ${MACOS_IPSW_GB:-26} GB the first time, kept for later builds: about $(( ${MACOS_IPSW_GB:-26} * 1000 / 20 / 60 )) minutes at 20 MB/s), then takes about 10 minutes." \
-    "  Then the owner approves Cua Driver once, in the VM's window (metacomputer --vm NAME macos approve)." >&2
+    "  Then $(if [ "${hosted:-0}" = 1 ]; then echo "the host's owner approves Cua Driver once, in the VM's window on the host's screen (its build says the command there)"; else echo "the owner approves Cua Driver once, in the VM's window (metacomputer --vm NAME macos approve)"; fi)." >&2
 }
 # What `vm delete` keeps besides its logs and SSH keys: the setup admin's password (useless once the VM and its baselines
 # are gone; it goes with the command it names).

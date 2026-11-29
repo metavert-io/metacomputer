@@ -545,9 +545,17 @@ vm_create() { # NAME [--os OS] [--ssh-port P] [--vnc-port P] [--no-build] [--yes
       [ "$build" = 1 ] || die "--no-build doesn't go with a VM that's made as a copy (--from): it's made now, or not at all"
     fi
     GS_CREATE_LINES=()
-    [ -z "$os" ] || [ "$os" = "$MC_GUEST_DEFAULT" ] || GS_CREATE_LINES+=("GUEST=$os")
+    if [ -n "$os" ] && [ "$os" != "$MC_GUEST_DEFAULT" ]; then
+      # The guest's own check and lines (GUEST, ADMIN_USER and the rest its computers are given here), as for one on
+      # this Mac (guests/OS/cli.sh, which knows a hosted one: hosted=1). What it would make another way (a copy) is
+      # the host's to make: this computer's build asks the host's agent (HOST_FROM).
+      declare -F "gs_${os}_cli_create_check" >/dev/null || die "--os $os: its folder (guests/$os/) doesn't say how to make one of its computers"
+      "gs_${os}_cli_create_check"
+      GS_CREATE_INSTEAD=(); GS_CREATE_AGAIN=""
+    else
+      os=""
+    fi
     [ -z "$opt_from" ] || GS_CREATE_LINES+=("HOST_FROM=$opt_from")
-    [ "${os:-$MC_GUEST_DEFAULT}" != "$MC_GUEST_DEFAULT" ] || os=""
   # Its guest (--os): the default guest, or one whose folder says what a computer of it needs (guests/OS/cli.sh).
   elif [ -n "$os" ] && [ "$os" != "$MC_GUEST_DEFAULT" ]; then
     case " $MC_GUESTS " in *" $os "*) ;; *) die "--os $os: a guest this checkout has (${MC_GUESTS// /, })" ;; esac
