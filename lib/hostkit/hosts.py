@@ -31,6 +31,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LIB = os.path.dirname(HERE)
@@ -226,12 +227,12 @@ def fingerprint(key):
 CHECK_OPTS = (f"-oSetEnv={W.ENV_PROBE}=1", "-oLogLevel=VERBOSE")
 
 
-def ssh_argv(h, line, program=SSH, extra=()):
+def ssh_argv(h, line, program=None, extra=()):
     """The ssh command that sends request LINE (mchost/1 ...) to host H's agent: 16 words at most after the program (the
     vault pins a tunnel's words: at most 16), each one the vault takes (letters, digits and ._:/@=+_-). EXTRA: options
     of host add's check (CHECK_OPTS), never in the vault's words."""
     W.parse(line)
-    return [program, "-F/dev/null", "-oBatchMode=yes", "-oIdentitiesOnly=yes",
+    return [program or SSH, "-F/dev/null", "-oBatchMode=yes", "-oIdentitiesOnly=yes",
             f"-oIdentityFile={os.path.join(key_dir(h['name']), 'controller')}",
             f"-oUserKnownHostsFile={known_hosts(h['name'])}", "-oGlobalKnownHostsFile=/dev/null",
             "-oStrictHostKeyChecking=yes", f"-oHostKeyAlias={ALIAS_PREFIX}{h['name']}", "-oConnectTimeout=15",
@@ -250,31 +251,116 @@ def ask(h, op, *words, stdin=None, timeout=120, stream=None, extra=()):
     return rc, ans if isinstance(ans, dict) else None, err
 
 
+class TimedOut(Refused):
+    """A request that didn't end within its time: its ssh was stopped. OUT and ERR: what it had said by then."""
+
+    def __init__(self, msg, out=b"", err=""):
+        super().__init__(msg)
+        self.out, self.err = out, err
+
+
+MAX_ANSWER = 1 << 20                    # bytes of an agent's answer (stdout) kept, at most
+
+
 def run_request(h, op, *words, stdin=None, timeout=120, stream=None, extra=()):
-    """The ssh of one request to host H's agent: (exit status, its stdout, its stderr)."""
+    """The ssh of one request to host H's agent: (exit status, its stdout, its stderr). One deadline, TIMEOUT seconds,
+    for all of it (its stdin written as ssh takes it, its answer, its exit), whether its stderr is streamed (STREAM:
+    a binary file it goes to as it comes, escaped) or not: past it, ssh is stopped (SIGKILL) and TimedOut is raised,
+    in words (why()). An ssh that goes away before it has taken its stdin ends the writing, not the request: its exit
+    status and what it said tell why."""
+    import selectors
+    import termsafe
     if pinned(h["name"]) is None:
         raise Refused(f"the host {h['name']}'s key isn't pinned yet: metacomputer host add {h['name']} --ssh "
                       f"{h['HOST_SSH']} pins it")
     argv = ssh_argv(h, W.command(op, *words), extra=extra)
     env = {k: v for k, v in os.environ.items() if k in ("HOME", "USER", "LOGNAME", "PATH", "TMPDIR", "LANG")}
-    if stream is None:
-        r = subprocess.run(argv, input=stdin, capture_output=True, timeout=timeout, env=env,
-                           stdin=None if stdin is not None else subprocess.DEVNULL)
-        return r.returncode, r.stdout, r.stderr.decode("utf-8", "replace")
-    import termsafe
+    deadline = time.monotonic() + timeout
     p = subprocess.Popen(argv, stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
-                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
-    if stdin is not None:
-        p.stdin.write(stdin)
-        p.stdin.close()
-    tail = []
-    for ln in iter(p.stderr.readline, b""):
-        s = ln.decode("utf-8", "replace")
-        tail = (tail + [s])[-20:]
-        stream.write(termsafe.escape_for_terminal(s).encode())
-        stream.flush()
-    out = p.stdout.read()
-    return p.wait(timeout=timeout), out, "".join(tail)
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, start_new_session=True)
+    sel = selectors.DefaultSelector()
+    pending = memoryview(stdin) if stdin is not None else None
+    if pending is not None:
+        os.set_blocking(p.stdin.fileno(), False)
+        sel.register(p.stdin, selectors.EVENT_WRITE)
+    sel.register(p.stdout, selectors.EVENT_READ)
+    sel.register(p.stderr, selectors.EVENT_READ)
+    out, err, line = bytearray(), [], b""
+
+    def said(chunk, last=False):
+        nonlocal line
+        whole = (line + chunk).split(b"\n")
+        line = whole.pop()                       # a line not ended yet: kept for the next chunk, or the last
+        if last and line:
+            whole, line = whole + [line], b""
+        for ln in whole:
+            t = ln.decode("utf-8", "replace") + "\n"
+            err.append(t)
+            del err[:-40]
+            if stream is not None:
+                try:
+                    stream.write(termsafe.escape_for_terminal(t).encode())
+                    stream.flush()
+                except OSError:
+                    pass
+
+    def stop(why_now):
+        try:
+            p.kill()
+        except OSError:
+            pass
+        p.wait()
+        for f in (p.stdin, p.stdout, p.stderr):
+            try:
+                if f:
+                    f.close()
+            except OSError:
+                pass
+        said(b"", last=True)
+        e = "".join(err)
+        raise TimedOut(f"{why_now}: its ssh was stopped" + (f" ({why(255, e, h['name'])})" if e.strip() else ""),
+                       bytes(out), e)
+    try:
+        reading = 2
+        while reading:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                stop(f"the host {h['name']} didn't answer {op} within {timeout:g} s")
+            for key, _ in sel.select(min(left, 1.0)):
+                f = key.fileobj
+                if f is p.stdin:
+                    try:
+                        n = os.write(f.fileno(), pending[:65536])
+                        pending = pending[n:]
+                    except BlockingIOError:
+                        continue
+                    except (BrokenPipeError, ConnectionResetError):
+                        pending = pending[:0]
+                    if not len(pending):
+                        sel.unregister(f)
+                        try:
+                            f.close()
+                        except OSError:
+                            pass
+                    continue
+                chunk = os.read(f.fileno(), 65536)
+                if not chunk:
+                    sel.unregister(f)
+                    reading -= 1
+                elif f is p.stdout:
+                    out += chunk[:max(0, MAX_ANSWER - len(out))]
+                else:
+                    said(chunk)
+        try:
+            rc = p.wait(timeout=max(0.1, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            stop(f"the host {h['name']}'s ssh didn't end within {timeout:g} s ({op})")
+    finally:
+        sel.close()
+    said(b"", last=True)
+    for f in (p.stdout, p.stderr):
+        f.close()
+    return rc, bytes(out), "".join(err)
 
 
 def why(rc, err, name):
@@ -302,9 +388,8 @@ def check_agent(h):
     and something else answered, or the host's sshd takes this Mac's variables), "why": words, "answer": hello's}."""
     try:
         rc, out, err = run_request(h, "hello", timeout=60, extra=CHECK_OPTS)
-    except subprocess.TimeoutExpired as e:
-        err = (e.stderr or b"").decode("utf-8", "replace") if isinstance(e.stderr, bytes) else str(e.stderr or "")
-        rc, out = None, (e.stdout or b"") if isinstance(e.stdout, bytes) else b""
+    except TimedOut as e:
+        rc, out, err = None, e.out, e.err
     try:
         ans = json.loads(out.decode("utf-8").strip().splitlines()[-1]) if out.strip() else None
     except (UnicodeDecodeError, ValueError, IndexError):

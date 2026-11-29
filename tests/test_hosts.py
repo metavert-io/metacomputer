@@ -1191,6 +1191,60 @@ def _hosted_settings(h):
           and b"is named ctrla5-NAME" in r.stderr and not os.path.exists(os.path.join(h.co, "config", "vms", "ctrlb6-x.env")), r)
 
 
+def ask_deadlines(td):
+    """hosts.run_request's one deadline, streamed or not, with stdin or not: past it, ssh is stopped and the request
+    refused in words; an ssh that leaves before it takes its stdin isn't an error of its own (an ssh stood in for)."""
+    import io
+    from hostkit import hosts
+    home = os.path.join(td, "askhome")
+    write(os.path.join(home, ".ssh", "metacomputer@hosts", "t1", "known_hosts"),
+          "mchost-t1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI" + "H" * 43 + "\n")
+    h = {"name": "t1", "HOST_SSH": "u@192.0.2.1", "account": "u", "address": "192.0.2.1", "port": 22,
+         "HOST_CONTROLLER": "abc123"}
+    pidf = os.path.join(td, "fake-ssh.pid")
+    hang, quick = os.path.join(td, "ssh-hangs"), os.path.join(td, "ssh-leaves")
+    write(hang, f"#!/bin/sh\necho $$ > {pidf}\necho 'debug1: still trying' >&2\nexec sleep 60\n", 0o755)
+    write(quick, "#!/bin/sh\nprintf 'metacomputer host: refused by the stand-in \\033[31mred\\n' >&2\nexit 1\n", 0o755)
+    old_home, old_ssh = os.environ.get("HOME"), hosts.SSH
+    os.environ["HOME"] = home
+    try:
+        hosts.SSH = hang
+        for mode, kw in (("not streamed", {}), ("streamed", {"stream": io.BytesIO()}),
+                         ("streamed, with 300 KB of stdin it never reads", {"stream": io.BytesIO(), "stdin": b"x" * 300000}),
+                         ("not streamed, with 300 KB of stdin it never reads", {"stdin": b"x" * 300000})):
+            t0 = time.time()
+            try:
+                hosts.run_request(h, "hello", timeout=2, **kw)
+                got = "answered"
+            except hosts.TimedOut as e:
+                got = str(e)
+            took = time.time() - t0
+            pid = int(open(pidf).read())
+            try:
+                os.kill(pid, 0)
+                alive = True
+            except ProcessLookupError:
+                alive = False
+            check(f"a host that doesn't answer ({mode}): refused once its time is up, in words, and its ssh stopped",
+                  took < 6 and "didn't answer hello within 2 s: its ssh was stopped" in got and not alive,
+                  (round(took, 1), got, alive))
+        hosts.SSH = quick
+        for mode, kw in (("not streamed", {}), ("streamed", {"stream": io.BytesIO()})):
+            buf = kw.get("stream")
+            rc, out, err = hosts.run_request(h, "create", "w", "ubuntu", stdin=b"x" * 300000, timeout=10, **kw)
+            check(f"an ssh that leaves before it takes its stdin ({mode}): its exit status and words, no error of its own",
+                  rc == 1 and hosts.why(rc, err, "t1").startswith("refused by the stand-in"), (rc, err))
+            if buf is not None:
+                check("...and what it said streamed as it came, escaped (no terminal control reaches this Mac's)",
+                      b"refused by the stand-in" in buf.getvalue() and b"\x1b" not in buf.getvalue(), buf.getvalue())
+    finally:
+        hosts.SSH = old_ssh
+        if old_home is None:
+            os.environ.pop("HOME", None)
+        else:
+            os.environ["HOME"] = old_home
+
+
 def doctor_checks(td):
     """lib/hostkit/doctor.py on settings files of its own: what it says stands in the line's way, and what may."""
     from hostkit import doctor
@@ -1265,6 +1319,7 @@ def main():
     td = tempfile.mkdtemp(prefix="mcho-", dir="/tmp")      # short: Unix socket paths on macOS
     try:
         doctor_checks(td)
+        ask_deadlines(td)
         agent_requests(td)
         hosted_settings(td)
         controller_and_sshd(td)
