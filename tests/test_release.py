@@ -273,7 +273,9 @@ def prepare(w):
           (r.returncode, (r.stdout + r.stderr)[-500:]))
     sha = bundle_sha(w.work, "0.3.0")
     check("…and server.json's: version 0.3.0, packages[0] the bundle (mcpb, the release asset's URL, its SHA-256, stdio)",
-          '+  "version": "0.3.0",' in r.stdout and '+      "registryType": "mcpb",' in r.stdout
+          # the mcpb line is added by the first release with a bundle and unchanged context after it (server.json is the
+          # repository's own); the real run's check below pins packages[0] exactly
+          '+  "version": "0.3.0",' in r.stdout and '"registryType": "mcpb",' in r.stdout
           and '+      "identifier": "https://github.com/metavert-io/metacomputer/releases/download/v0.3.0/metacomputer-0.3.0.mcpb",'
           in r.stdout and f'+      "fileSha256": "{sha}",' in r.stdout and f"the bundle, sha256 {sha}" in r.stdout,
           r.stdout[-1500:])
