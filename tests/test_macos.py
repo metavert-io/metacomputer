@@ -13,6 +13,7 @@
   and places, `vm delete` keeping the setup admin's Keychain item.
 - The copy itself (guests/macos/cli.sh gs_macos_clone_from, its runner and guest stood in for): Cua Driver's check
   asked again while it can't tell yet, and no baseline for a copy whose consents it never says are on.
+- macOS's limit before a copy: with two macOS VMs running, `vm create --from` is refused before anything is copied.
 
 A copy of the checkout with its own HOME and tests/test_multi_vm.py's fake runner (with `set`, and a list it can be
 told to garble), a stand-in `ssh` first on PATH that answers as a macOS guest would (Cua Driver's permissions check
@@ -405,6 +406,12 @@ def from_checks():
                 "an approved source whose baseline runs: refused, nothing copied", "--from mac1: its baseline isn't stopped")
         attempt("c-nobase", [v for v in base if v["name"] != "mac1-baseline"],
                 "an approved source with no baseline: refused, nothing copied", "--from mac1: it has no baseline")
+        two = [dict(v, status="running") if v["name"] == "mac1" else v for v in base] + \
+              [dict(vm("spike", "running"), os="macOS")]
+        attempt("c-two", two, "two macOS VMs running (the source and another's): refused before the clone, saying the "
+                "limit (the copy would be the third), nothing copied",
+                "not copying mac1 to c-two: macOS allows at most 2 macOS VMs running on a Mac at once, and 2 run now "
+                "(mac1 and spike): stop one first (metacomputer --vm NAME stop); nothing was copied")
         attempt("c-srcrun", [dict(v, status="running") if v["name"] == "mac1" else v for v in base],
                 "a running source is no reason to refuse (its stopped baseline is what's copied): past the source's "
                 "checks and the limit, the clone is made (the stand-in runner's copy then stops at its start)",
@@ -477,6 +484,10 @@ def in_order(steps, *items):
 
 def clone_flow_checks():
     print("\nvm create --from's copy (gs_macos_clone_from), its runner and guest stood in for")
+    r, steps, marked, keys = clone_run(LIMIT="refused")
+    check("two macOS VMs running: refused at the limit's check, before any key is made or anything cloned or started",
+          r.returncode == 3 and "not copying src to copy: macOS allows at most 2 (a and b); nothing was copied" in r.stderr
+          and steps == ["limit copy"] and not keys and not marked, (r.returncode, steps, r.stderr[-300:]))
     r, steps, marked, keys = clone_run(YES_AT=3)
     cons = [x for x in steps if x.startswith("consents")]
     check("the copy's consents asked again while Cua Driver can't tell yet (its daemon not up): the third answer has all "
@@ -484,6 +495,8 @@ def clone_flow_checks():
                                                                                          "consents 3"]
           and in_order(steps, "consents 3", "stop copy", "lume clone copy copy-baseline") and marked,
           (r.returncode, steps, r.stderr[-300:]))
+    check("...the limit checked before the clone, and the clone made from the source's baseline, then started",
+          in_order(steps, "limit copy", "lume clone src-baseline copy", "start copy"), steps)
     r, steps, marked, keys = clone_run(YES_AT=99)
     cons = [x for x in steps if x.startswith("consents")]
     check("...and when the check never says all three (a minute of asking): no baseline, no mark, saying how to go on",

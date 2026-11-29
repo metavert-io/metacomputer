@@ -578,6 +578,8 @@ or Keychain is read or touched.
 - The copy itself (`gs_macos_clone_from` under /bin/bash, its runner, start, SSH and Cua Driver's check stood in for):
   the consents asked again while the driver can't tell yet (its daemon starting), then its baseline and its mark; a
   check that never says all three (a minute of asking) gives no baseline and no mark.
+- macOS's limit before a copy: with two macOS VMs running, `vm create --from` is refused before anything is copied,
+  and `gs_macos_clone_from` checks it before any key is made.
 
 ## An agent session's computer: `tests/test_session_guard.py`
 

@@ -16,7 +16,7 @@ Terms, §9.5.
 ## What you need
 
 - An Apple-silicon Mac. macOS allows **at most 2 macOS VMs running on a Mac at once** (whoever's they are);
-  `metacomputer start` says so before it tries a third.
+  `metacomputer start` says so before it tries a third, and `vm create --from` before it copies anything.
 - mcomp-vm 0.7.2-mcomp.3 or later (`./install.sh` installs it): it installs macOS with no network device and can set it
   up without ever booting it on NAT.
 - About 26 GB for Apple's restore image the first time (kept in `~/.local/share/metacomputer/ipsw`, `MACOS_IPSW_DIR`,

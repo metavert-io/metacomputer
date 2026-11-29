@@ -382,6 +382,9 @@ gs_macos_clone_from() { # APPROVED
   [ "$(vm_lookup "$src-baseline")" = present ] || die "--from $src: it has no baseline"
   [ "$(vm_status "$src-baseline")" = stopped ] || die "--from $src: its baseline isn't stopped"
   [ "$(vm_lookup "$VM_NAME")" = absent ] || die "the runner has a VM named $VM_NAME already"
+  # The copy starts once it's made: macOS's own limit of running VMs is checked before anything is copied, not at that
+  # start (which would leave a clone that can't run).
+  vm_running_limit_ok "$VM_NAME" || die "not copying $src to $VM_NAME: $MC_REFUSAL; nothing was copied"
   for k in admin ops mcp hostkey; do
     [ -f "$SSH_DIR/$k" ] || { mkdir -p -m 700 "$SSH_DIR"; rm -f "${SSH_DIR:?}/${k:?}.pub"; ssh-keygen -q -t ed25519 -N '' -C "mcomp-$k" -f "$SSH_DIR/$k"; }
   done
