@@ -18,7 +18,7 @@ coding-agents/<name>/
                        owners (CODEOWNERS), tools; install (options of its own, how a missing one is said, "generic" or
                        "hooks" steps, only_note); sessions (learn reads it: files or databases, its count's key, its
                        Transcript kinds); bench (its --agent word); release_file (a channel file carrying the
-                       release's version)
+                       release's version); not_yet (what learn or bench doesn't do with it yet, and why: they say so)
   recognition.json     how its processes are told (lib/agentkit/recognition.py says each table; an app's folders in
                        lowercase, its patterns in what Python and the vault's ICU both read alike): read by
                        lib/owners.py and compiled into the vault by scripts/build-vault.sh, one copy for both
@@ -77,11 +77,19 @@ Shared code finds an agent's own behaviour by what its folder brings, never by i
   and `ag_FLAG_plan_link` (its line in the plan), `ag_FLAG_only_note`, `ag_FLAG_agents_note` and `ag_FLAG_done` (what
   a run says last), `ag_FLAG_uninstall_server`, `ag_FLAG_uninstall_after_links` and `ag_FLAG_uninstall_rest` (its part
   of --uninstall, in that order), `ag_FLAG_config_files` (a generic agent's configuration files, for an uninstall
-  without Python). A generic agent needs none but the last: lib/agent_setup.py runs its steps.
+  without Python), `ag_FLAG_present` (it's on this Mac though its command isn't on PATH: a desktop app of its own). A
+  generic agent needs none but `ag_FLAG_config_files`: lib/agent_setup.py runs its steps.
+- **lib/agent_setup.py** (from setup.py's AGENT, a generic agent's): how its MCP server is read (`read`), added and
+  removed (`add_argv`, `remove_argv`: its CLI's commands; None when it has none, and then `add_entry` and
+  `remove_entry` change its configuration file themselves, the framework keeping the lock, the read right before and
+  the read-back), what goes with it (`settle`, `added`, `removed`; a `settle` that returns False leaves the step
+  unfinished), where its skills go (`skills_dir`), and `present`:
+  whether it's here without its CLI (its steps then run with none, which needs `reads_files` and `add_entry`).
 - **bin/metacomputer** (from cli.sh): `ag_FLAG_cli_start`, before any command runs.
 - **lib/agents.py** (from setup.py): an agent whose manifest's install steps are "hooks" gives `status()` and
   `line(s)`; any agent may give `check(as_json, quiet)`, defined in its setup.py itself (one it imports isn't taken).
-  `agents check --json` prints one document: one agent's as it prints it, several under their JSON keys.
+  `agents check --json` prints one document: one agent's as it prints it, several under their JSON keys; `agents check
+  --agent FLAG` runs that agent's alone (what an agent's own install step asks for).
 - **learn** (from sessions.py): an agent whose sessions are files gives `roots(env)` (folders to walk) or `files(env)`,
   `MARKER` (how a file that used metacomputer's tools is spotted) and `FORMAT = (ORDER, take)`, which
   lib/transcripts.py's parse() tries in ORDER (Antigravity CLI's 20, Gemini CLI's 30, Codex's 40); one whose sessions

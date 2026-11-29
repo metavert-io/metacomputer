@@ -1742,8 +1742,8 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   runs nothing when sourced and `mc_agent` gives each back exactly; docs/agents.md keeps its table (tools with
   backticks, |, HTML and a link stay in their code span); a label with a quote and backslashes is one Swift literal of
   exactly that value; CODEOWNERS refuses an owner with a line break.
-- `python3 tests/test_agent_setup.py`: install.sh's steps for OpenClaw, Hermes Agent, Gemini CLI and Antigravity CLI
-  against stand-in `openclaw`, `hermes`, `gemini` and `agy` commands (each answering the parts of its CLI the step uses,
+- `python3 tests/test_agent_setup.py`: install.sh's steps for OpenClaw, Hermes Agent, Gemini CLI, Antigravity CLI and
+  Cursor against stand-in `openclaw`, `hermes`, `gemini`, `agy` and `cursor-agent` commands (each answering the parts of its CLI the step uses,
   as the real one does)
   in a temporary HOME: the MCP server registered with the agent's own command and read back, the skills linked, the
   choice remembered and an earlier unfinished step cleared, a second run changing nothing; an entry that isn't
@@ -1801,6 +1801,18 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   another app kept in a folder named after it, `Claude.app.backup/Other.app`, a program merely named `Claude`). test_session_guard runs a stand-in copied into an Antigravity app bundle's places (main
   executable, language server, the IDE's Electron) and into the Claude desktop app's (main executable, `disclaimer`,
   `Claude Helper`), and test_handoff checks that `input-reset` and `handoff done` refuse under the Antigravity ones.
+  Cursor's (coding-agents/cursor/): its `~/.cursor/mcp.json` written by the step itself (its CLI has no add or remove
+  command) only as plain JSON, over the exact file read, read back whole (every other entry the same), a file with
+  comments, a link, a change between the read and the write and another program's entry left; `${env:HOME}` and
+  `${userHome}` forms read as metacomputer's own; its tools' approval (the CLI's rule made or added, an MCP allowlist
+  already in permissions.json appended to and never made, a deny rule of yours winning) and its uninstall taking out
+  only what the install noted; the app alone (`~/.cursor`, no CLI) set up without the CLI; `agents check` against a
+  stand-in `cursor-agent` in a throwaway home, every run with the credentials in memory. Its recognition cases pin the
+  CLI's node (by its versions folder's script and as `cursor-agent`), a node program merely named `agent`, the CLI's
+  node running something else, the app's executables, helpers, agent-host daemon node and remote server node, and
+  look-alikes; test_session_guard runs stand-ins for the CLI and the app's executables (at_user_terminal false under
+  the CLI's node), and test_vault_ops checks a CLI session, `acp`, `worker` and the app through the vault.
+  test_agents checks the stop inside Cursor's sandbox (exit 77) and test_plugin what cursor.directory detects.
 - Tests of commands only the user runs type at a pty in a process launchd has adopted
   (`tests/userterm.py`), so an agent running the suite isn't above it; `userterm.fake_agent`
   builds a small program named `codex` to stand for one. The vault suites use the TEST

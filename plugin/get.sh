@@ -50,9 +50,9 @@ Options:
                 accepting Google's terms: https://www.google.com/chrome/terms/)
   --no-build    set everything up but don't build the VM yet (later: metacomputer build)
   --no-claude   leave Claude Code alone; --no-codex  leave Codex alone; --no-openclaw, --no-hermes, --no-gemini,
-                --no-antigravity likewise for OpenClaw, Hermes Agent, Gemini CLI and Antigravity CLI (by default
-                metacomputer is set up for each one installed; remembered for later updates: docs/codex.md,
-                docs/openclaw.md, docs/hermes.md, docs/gemini.md, docs/antigravity.md)
+                --no-antigravity, --no-cursor likewise for OpenClaw, Hermes Agent, Gemini CLI, Antigravity CLI and
+                Cursor (by default metacomputer is set up for each one installed; remembered for later updates:
+                docs/codex.md, docs/openclaw.md, docs/hermes.md, docs/gemini.md, docs/antigravity.md, docs/cursor.md)
   --replace-vm  delete the VM and its clean snapshot and build them again (for a build that didn't
                 finish, or a VM without its snapshot); never implied by --yes
   --confirm     explain what it will do and ask before changing anything
@@ -567,6 +567,7 @@ install() {
   [ "$NO_HERMES" = 1 ] && args+=(--no-hermes)
   [ "$NO_GEMINI" = 1 ] && args+=(--no-gemini)
   [ "$NO_ANTIGRAVITY" = 1 ] && args+=(--no-antigravity)
+  [ "$NO_CURSOR" = 1 ] && args+=(--no-cursor)
   [ "$REPLACE_VM" = 1 ] && args+=(--replace-vm)
   if [ "$NO_CHROME" = 0 ]; then
     note "the VM gets Google Chrome next to Firefox, which means accepting Google's terms"
@@ -700,14 +701,14 @@ EOF
 
 main() {
   DIR=""; DIR_FROM=""; REF=""; REF_KIND=""; REF_COMMIT=""; REF_BRANCH=""; REPO="$MC_REPO"; NO_CHROME=0; NO_BUILD=0; NO_CODEX=0; NO_CLAUDE=0; REPLACE_VM=0
-  NO_OPENCLAW=0; NO_HERMES=0; NO_GEMINI=0; NO_ANTIGRAVITY=0
+  NO_OPENCLAW=0; NO_HERMES=0; NO_GEMINI=0; NO_ANTIGRAVITY=0; NO_CURSOR=0
   DRY=0; YES=0; CONFIRM=0; HEALTH=""; VM_NEW=0
   # metacomputer's command-line rules (scripts/strictargs.sh; this file runs on its own, so they're here): exactly -h or
   # --help prints the usage; each option once; a value never starts with '-'; anything else is refused (exit 2), and
   # nothing is done.
   local a o seen=" "
   # Its options (each case below is one of these; tests/test_help.py makes every misuse from this declaration):
-  local flags="--no-chrome --no-build --no-codex --no-claude --no-openclaw --no-hermes --no-gemini --no-antigravity --replace-vm --confirm --yes --dry-run"
+  local flags="--no-chrome --no-build --no-codex --no-claude --no-openclaw --no-hermes --no-gemini --no-antigravity --no-cursor --replace-vm --confirm --yes --dry-run"
   local vals="--dir --ref --repo"
   for a in "$@"; do case "$a" in -h|--help) usage; exit 0 ;; esac; done
   while [ $# -gt 0 ]; do
@@ -735,6 +736,7 @@ main() {
       --no-hermes) NO_HERMES=1 ;;
       --no-gemini) NO_GEMINI=1 ;;
       --no-antigravity) NO_ANTIGRAVITY=1 ;;
+      --no-cursor) NO_CURSOR=1 ;;
       --replace-vm) REPLACE_VM=1 ;;
       --confirm) CONFIRM=1 ;;
       -y|--yes) YES=1 ;;

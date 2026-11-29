@@ -224,10 +224,10 @@ ag_codex_step() {
   else
     warn "couldn't write $CODEX_RULES (Codex's checker didn't accept it); approve metacomputer commands when Codex asks instead"
   fi
-  # What metacomputer relies on in this Codex (its setup.py check, which lib/agents.py check runs): an update to Codex
-  # that changes it shows here.
+  # What metacomputer relies on in this Codex (its setup.py check, which lib/agents.py check --agent codex runs alone):
+  # an update to Codex that changes it shows here.
   local chk
-  chk="$("$CPY" "$ROOT/lib/agents.py" check --quiet 2>&1 || echo "__check_failed__")"
+  chk="$("$CPY" "$ROOT/lib/agents.py" check --agent codex --quiet 2>&1 || echo "__check_failed__")"
   case "$chk" in
     *__check_failed__*) printf '%s\n' "${chk%__check_failed__}" | sed '/^$/d'
                         warn "this Codex works differently from the one metacomputer was checked with (above; docs/codex.md)" ;;

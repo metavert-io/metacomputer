@@ -343,7 +343,7 @@ class Lab:
         write(os.path.join(self.box.home, ".local", "bin", "mcomp-vm"), RUNNER, 0o755)          # the VM runner
         write(os.path.join(self.box.home, ".local", "share", "metacomputer", "bin", "mcomp-vault"), RECORDER, 0o755)
         write(self.box.vault, VAULT_RECORDER, 0o755)                                              # MCOMP_VAULT_BIN
-        for d in ("bench", "plugin", "agent-plugin", os.path.join("tests", "skill")):
+        for d in ("bench", "plugin", "agent-plugin", "cursor-plugin", os.path.join("tests", "skill")):
             shutil.copytree(os.path.join(LAB, d), os.path.join(self.box.co, d), ignore=shutil.ignore_patterns("__pycache__"))
         for f in ("run_tests.py", "agentic_claude.sh"):
             shutil.copy(os.path.join(LAB, "tests", f), os.path.join(self.box.co, "tests", f))
@@ -361,7 +361,7 @@ class Lab:
                          HTTP_PROXY="http://127.0.0.1:9", HTTPS_PROXY="http://127.0.0.1:9",
                          ALL_PROXY="http://127.0.0.1:9", NO_PROXY="")
         e["PATH"] = self.standins + ":" + e["PATH"]
-        for k in ("CODEX_SANDBOX", "CLAUDECODE", "SSH_AUTH_SOCK"):
+        for k in ("CODEX_SANDBOX", "CURSOR_SANDBOX", "CLAUDECODE", "SSH_AUTH_SOCK"):
             e.pop(k, None)
         return e
 

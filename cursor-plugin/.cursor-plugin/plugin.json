@@ -1,0 +1,30 @@
+{
+  "name": "metacomputer",
+  "description": "Gives your agent a disposable computer of its own: an isolated Ubuntu 24.04 desktop VM on your Mac that it operates like a person, through Cua Driver's MCP tools, with skills for when and how to use it. Needs macOS on Apple silicon and metacomputer installed (its install script builds the VM and adds the MCP tools to Cursor).",
+  "author": {
+    "name": "Metavert",
+    "url": "https://github.com/metavert-io"
+  },
+  "homepage": "https://github.com/metavert-io/metacomputer",
+  "repository": "https://github.com/metavert-io/metacomputer",
+  "license": "MIT",
+  "keywords": [
+    "computer-use",
+    "virtual-machine",
+    "desktop",
+    "linux",
+    "mcp",
+    "cua-driver",
+    "sandbox"
+  ],
+  "logo": "icon.png",
+  "skills": "./skills/",
+  "mcpServers": {
+    "metacomputer": {
+      "command": "${CURSOR_PLUGIN_ROOT}/bin/metacomputer",
+      "args": [
+        "mcp-lazy"
+      ]
+    }
+  }
+}

@@ -473,7 +473,11 @@ def agents(check):
                                 (inst("options", ["--ok\n--evil"]), "install.options", "an option with a line break"),
                                 (inst("only_note", "Done.\n: > " + MARK), "install.only_note",
                                  "an only_note with a line break"),
-                                (inst("switch", "x\x1b[2J"), "install.switch", "a switch with an escape")):
+                                (inst("switch", "x\x1b[2J"), "install.switch", "a switch with an escape"),
+                                (top("not_yet", {"learn": "soon\n: > " + MARK}), "'not_yet'",
+                                 "a not_yet reason with a line break"),
+                                (top("not_yet", {"bench": "soon\x1b[2J"}), "'not_yet'", "a not_yet reason with an escape"),
+                                (top("not_yet", {"other": "soon"}), "'not_yet'", "a not_yet part it doesn't know")):
         with patched("manifest", change):
             bad = manifests.check(name)
             made = outcome(gen.wanted)

@@ -54,7 +54,7 @@ if [ "${1:-}" = setup ]; then
   # metacomputer's command-line rules (scripts/strictargs.sh; the plugin carries no scripts/): each option once, a
   # folder for --dir (never an option), nothing shaped like a request for usage but -h or --help. Its options (each
   # case below is one of these; tests/test_help.py makes every misuse from this declaration):
-  mc_flags="--no-chrome --no-build --no-codex --no-claude --no-openclaw --no-hermes --no-gemini --no-antigravity --yes --dry-run"
+  mc_flags="--no-chrome --no-build --no-codex --no-claude --no-openclaw --no-hermes --no-gemini --no-antigravity --no-cursor --yes --dry-run"
   mc_vals="--dir"
   while [ $# -gt 0 ]; do
     case "$1" in -h?*|--h|--he|--hel|--help=*) echo "metacomputer setup: '$1' isn't a request for usage: -h or --help" >&2; exit 2 ;; esac

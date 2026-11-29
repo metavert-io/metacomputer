@@ -1577,6 +1577,10 @@ def test_db_sessions():
                                                    "flush": lambda self: None})())
         check("the report names OpenClaw's and Hermes Agent's sessions",
               "3 OpenClaw sessions" in "".join(out) and "3 Hermes Agent sessions" in "".join(out), "".join(out)[:500])
+        later = [x["agent"] for x in rep["sources"].get("not_read_yet") or []]
+        check("...and notes, in plain words, the agents whose sessions it doesn't read yet (their manifests' not_yet: "
+              "Cursor's)", "Cursor" in later and "note: Cursor's sessions aren't read yet (" in "".join(out)
+              and all(f"note: {a}'s sessions aren't read yet" in "".join(out) for a in later), (later, "".join(out)[-600:]))
     finally:
         writer.rollback()
         writer.close()

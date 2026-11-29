@@ -126,7 +126,7 @@ computer ([More than one VM](#more-than-one-vm)).
 | `ssh [ops\|admin] [CMD...]` | A raw SSH shell in the VM (`ops` is the desktop user); prefer `sh` |
 | `logs [N]` | The last lines of the Lume, gateway and VM logs |
 | `where` | Project, config, skill, docs and results folders; VM names |
-| `mcp-lazy` / `mcp` | The MCP bridge the agents use (Claude Code, Codex, OpenClaw, Hermes Agent, Gemini CLI, Antigravity CLI), through the hub (`mcp` with `MCOMP_DIRECT_BRIDGE=1` is the hub's own connection; only the transport tests open it otherwise). Besides the driver's tools it has three of its own, `list_computers`, `select_computer` ([An agent session's computer](#an-agent-sessions-computer)) and `start_computer` (`metacomputer start` for the session's computer, run as a command, only when it's stopped and no other session or handoff has it). With `MCOMP_HOST=no-shell` (an app whose agent has no shell on the Mac, as the MCP Bundle sets it) its words and the hub's ask the user to run in Terminal what needs a command |
+| `mcp-lazy` / `mcp` | The MCP bridge the agents use (Claude Code, Codex, OpenClaw, Hermes Agent, Gemini CLI, Antigravity CLI, Cursor), through the hub (`mcp` with `MCOMP_DIRECT_BRIDGE=1` is the hub's own connection; only the transport tests open it otherwise). Besides the driver's tools it has three of its own, `list_computers`, `select_computer` ([An agent session's computer](#an-agent-sessions-computer)) and `start_computer` (`metacomputer start` for the session's computer, run as a command, only when it's stopped and no other session or handoff has it). With `MCOMP_HOST=no-shell` (an app whose agent has no shell on the Mac, as the MCP Bundle sets it) its words and the hub's ask the user to run in Terminal what needs a command |
 | `call [--session NAME] TOOL 'JSON'` (or `TOOL -`: the JSON on stdin) / `hub [status\|stop [--if-idle]]` | One tool call through the hub (with `--session`, tokens and driver state carry over between calls; text with an apostrophe goes on stdin, `TOOL - <<'JSON'`, since inside `'...'` the shell drops each `'`; options go before `TOOL`, and more than one argument after it is refused); the hub's pid, clients and idle time; `stop --if-idle` stops it only when no client is connected, no call or recording is running and no handoff is open (exit 3 otherwise) |
 
 `stop`, `reset`, `restore`, `baseline`, `test`, `desktop-restart`, `sh` and
@@ -250,7 +250,7 @@ Refused rather than guessed (nothing runs):
 
 ### An agent session's computer
 
-An agent session (Claude Code, Codex, OpenClaw, Hermes Agent, Gemini CLI or Antigravity CLI) reaches a computer two ways: through the metacomputer MCP tools, and through
+An agent session (Claude Code, Codex, OpenClaw, Hermes Agent, Gemini CLI, Antigravity CLI or Cursor) reaches a computer two ways: through the metacomputer MCP tools, and through
 the commands it runs in a shell. The tools act on the computer the session's MCP server started on (your default
 computer at that moment), or on the one the session chose with `select_computer`. Each command picks its own: `--vm`,
 `MCOMP_VM`, `MCOMP_CONFIG`, else the default computer as it is now. The two can differ: the default changed after the
@@ -561,6 +561,7 @@ every one (`--json` for a program):
 | Hermes Agent | `hermes config set` (`$HERMES_HOME/config.yaml`), with a 600 s timeout | `$HERMES_HOME/skills` | `mcp__metacomputer__*` | [hermes.md](hermes.md) |
 | Gemini CLI | `gemini mcp add -s user --trust` (`~/.gemini/settings.json`) | `~/.agents/skills` | `mcp_metacomputer_*` | [gemini.md](gemini.md) |
 | Antigravity CLI | `agy mcp add` (`~/.gemini/config/mcp_config.json`), with a 600 s timeout the install adds to metacomputer's entry, and its tools allowed (`mcp(metacomputer/*)` in its settings.json) | `~/.gemini/antigravity-cli/skills` | `call_mcp_tool` with server `metacomputer` | [antigravity.md](antigravity.md) |
+| Cursor | written by the install itself (`~/.cursor/mcp.json`: its CLI has no add command; the app reads it too), and its tools allowed in the CLI (`Mcp(metacomputer:*)` in its cli-config.json) and in an MCP allowlist already in `~/.cursor/permissions.json` | `~/.agents/skills` | the server's tools, as Cursor names them | [cursor.md](cursor.md) |
 
 Each registers `~/.local/bin/metacomputer mcp-lazy` (Codex: the checkout's `bin/metacomputer`), and follows the rule
 Claude Code's does: only metacomputer's own entry (a local command, exactly `~/.local/bin/metacomputer` or the checkout's

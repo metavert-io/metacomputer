@@ -87,6 +87,8 @@ from agentkit import manifests as _manifests, registry as _registry  # noqa: E40
 # says none and an old run.json without one, is the registry's DEFAULT agent (by name, never its place in the list).
 BENCH_AGENTS = {m["bench"]["switch"]: n for n, m in ((n, _manifests.manifest(n)) for n in _registry.AGENTS)
                 if m.get("bench")}
+# The agents bench doesn't run yet (their manifests' not_yet "bench"), by their install word: --agent WORD says why.
+NOT_YET = {_manifests.manifest(n)["flag"]: (label, why) for n, label, why in _manifests.not_yet("bench")}
 AGENTS = tuple(sorted(BENCH_AGENTS))
 DEFAULT_AGENT = _manifests.manifest(_registry.DEFAULT)["bench"]["switch"]
 B = sys.modules[__name__]
@@ -653,6 +655,9 @@ def switches_from(a):
         v = getattr(a, k, None)
         sw[k] = v if v not in (None, "") else os.environ.get("BENCH_" + k.upper(), d)
     sw["skill"] = os.path.abspath(os.path.expanduser(sw["skill"]))
+    if sw["agent"] in NOT_YET and sw["agent"] not in AGENTS:
+        label, why = NOT_YET[sw["agent"]]
+        sys.exit(f"bench doesn't run {label} yet ({why}); --agent takes {'|'.join(AGENTS)}")
     if sw["shell"] not in ("allow", "forbid") or sw["coord_guard"] not in ("on", "off") or sw["reset"] not in ("each", "none") \
             or sw["hub"] not in ("", "on", "off") or sw["lessons"] not in ("on", "off") or sw["agent"] not in AGENTS:
         sys.exit("bad switch value (shell allow|forbid, coord-guard on|off, hub on|off, reset each|none, lessons on|off, "

@@ -38,6 +38,25 @@ All notable changes to metacomputer are recorded here. The format follows
   vault and the VM's shell aren't available there. Only the words differ: the tools, every guard, the refusals and
   their codes, and the settings are the same for every client of a hub.
 
+- **Cursor** ([docs/cursor.md](docs/cursor.md); `coding-agents/cursor/`), its desktop app and its CLI agent
+  (`cursor-agent`): every install sets metacomputer up for it, with `--cursor`, `--no-cursor` and `--only-cursor` (and
+  `get.sh --no-cursor`). The install writes metacomputer's MCP server into `~/.cursor/mcp.json` itself (Cursor's CLI has
+  no command for it): only as plain JSON, over the exact file it read, read back whole; a file with comments is left
+  with the line to add. When it adds the server it allows the tools in the CLI (`Mcp(metacomputer:*)` in
+  `cli-config.json`) and appends `metacomputer:*` to an MCP allowlist already in `~/.cursor/permissions.json` (it never
+  makes one, which would replace the app's own); otherwise it says the one step in Cursor's settings. `--uninstall`
+  takes out only what it added. The skills are the links in `~/.agents/skills`. The app alone counts once `~/.cursor` is
+  there. `metacomputer agents check` checks Cursor's CLI in a throwaway home with a stand-in server. **Cursor's sessions
+  now count as agent sessions** (the CLI, the app's processes, its agent host's daemon), so the commands only you run
+  refuse in Cursor's terminals, which can give a command a terminal of its own; `cursor-agent acp`, `cursor-agent
+  worker` and the app are shared processes to the vault. Inside Cursor's sandbox a `metacomputer` command stops at once
+  (exit 77). Cursor ends each MCP tool call after 60 seconds, so the skill tells the agent to keep calls short. The
+  repository is also a Cursor marketplace (`.cursor-plugin/marketplace.json`, `cursor-plugin/`). Not yet: `learn`
+  doesn't read Cursor's sessions and `bench` doesn't run it (each says so); both wait for a check with a signed-in
+  Cursor. For contributors: an agent's manifest can say what learn or bench doesn't support yet (`not_yet`), and a
+  generic agent whose CLI has no add or remove command writes its entry itself (`add_entry`, `remove_entry`), or may be
+  there without its CLI (`present`, and install.sh's `ag_FLAG_present`).
+
 ### Changed
 
 - **The guest operating system's code lives in its own folder** ([guests/README.md](guests/README.md)), for

@@ -568,6 +568,13 @@ def session_sources():
     return out
 
 
+def not_read_yet():
+    """[{"agent", "why"}] of the agents whose sessions learn doesn't read yet (their manifests' not_yet "learn"), for the
+    report's note: a manifest's words, never a session's."""
+    from agentkit import manifests
+    return [{"agent": label, "why": why} for _n, label, why in manifests.not_yet("learn")]
+
+
 def source_of(kind):
     """The agent (its folder's name) a Transcript kind is, from the manifests' sessions kinds: a project file
     (Transcript's own default kind) is the agent whose files those are."""
@@ -800,7 +807,7 @@ def aggregate(mined, stats, action, events, since_label, cutoff, project):
                    "to": time.strftime("%Y-%m-%d", time.localtime(max(ends))) if ends else None},
         "sources": {**{key: src[name] for name, key, _label in session_sources()},
                     "headless_transcripts": src["headless"],
-                    "benchmark_sessions": src["bench"], **stats},
+                    "benchmark_sessions": src["bench"], **stats, "not_read_yet": not_read_yet()},
         "sessions": n, "driver_calls": driver, "failed_calls": failed,
         "failed_share": round(failed / driver, 4) if driver else 0,
         "failures": failures,

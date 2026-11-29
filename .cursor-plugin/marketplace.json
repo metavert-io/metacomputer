@@ -1,0 +1,16 @@
+{
+  "name": "metacomputer",
+  "owner": {
+    "name": "Metavert"
+  },
+  "metadata": {
+    "description": "metacomputer: a disposable Ubuntu desktop on your Mac for your agent to use as its own computer."
+  },
+  "plugins": [
+    {
+      "name": "metacomputer",
+      "source": "cursor-plugin",
+      "description": "Gives your agent a disposable computer of its own: an isolated Ubuntu 24.04 desktop VM on your Mac that it operates like a person, through Cua Driver's MCP tools, with skills for when and how to use it. Needs macOS on Apple silicon and metacomputer installed (its install script builds the VM and adds the MCP tools to Cursor)."
+    }
+  ]
+}

@@ -63,6 +63,8 @@ PROGRAMS = {
     # the launchers hand every command to an installed checkout's bin/metacomputer (or setup to get.sh)
     "agent-plugin/bin/metacomputer": THROUGH,
     "agent-plugin/bin/metacomputer#uninstalled": NONE,
+    "cursor-plugin/bin/metacomputer": THROUGH,                # (a copy of agent-plugin's)
+    "cursor-plugin/bin/metacomputer#uninstalled": NONE,
     "plugin/scripts/metacomputer": THROUGH,
     "plugin/scripts/metacomputer#setup": THROUGH,              # get.sh -> install.sh -> metacomputer build
     "plugin/scripts/metacomputer#uninstalled": NONE,
@@ -107,6 +109,7 @@ PROGRAMS = {
     "lib/agent_setup.py": NONE,
     "lib/agents.py": NONE,
     "coding-agents/codex/setup.py": NONE,                 # Codex's MCP server, read (codex mcp get)
+    "coding-agents/cursor/check_server.py": NONE,         # agents check's stand-in MCP server: answers on stdin, nothing else
     "lib/botcheck.py": NONE,
     # the hub, metacomputer sh, ssh, task, get, and its cleanup under owners.acting()
     "lib/browser_tools.py": {k: THROUGH for k in ("compare", "responsive", "a11y", "open-untrusted", "gpu", "debug",

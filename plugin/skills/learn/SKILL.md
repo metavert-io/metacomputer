@@ -7,7 +7,7 @@ allowed-tools: Bash(~/.local/bin/metacomputer learn report:*), Bash(~/.local/bin
 Help the user turn their own sessions on the virtual computer into lessons for later sessions
 (`metacomputer learn`; the project's docs/learn.md has the details). It reads the sessions of every coding agent
 metacomputer knows on this Mac (Claude Code, Codex, Gemini CLI, Antigravity CLI, OpenClaw, Hermes Agent) that used the
-metacomputer tools.
+metacomputer tools; Cursor's aren't read yet (the report notes it).
 
 1. Run `~/.local/bin/metacomputer learn report` as one shell command, with nothing else on the line; add
    `--since 7d` (or `12h`, `2w`, a date) or `--project PATH` only when the user gave them. It reads only this Mac's

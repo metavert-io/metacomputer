@@ -178,9 +178,21 @@ def session_file(path, sid, mtime, *, calls=(), items=(), extra_lines=()):
     os.utime(path, (mtime, mtime))
 
 
+def check_doc(r, key="codex"):
+    """`agents check --json`'s document for one agent: as it prints it when it's the only agent with a check, or under
+    its JSON key when several are (Codex's and Cursor's today)."""
+    try:
+        d = json.loads(r.stdout or "{}")
+    except ValueError:
+        return {}
+    if not isinstance(d, dict):
+        return {}
+    return d[key] if isinstance(d.get(key), dict) else d
+
+
 def session_result(home_env, fake_bin):
     r = run(["check", "--json"], dict(home_env, PATH=fake_bin + ":/usr/bin:/bin"))
-    d = {c["name"]: c for c in json.loads(r.stdout or "{}").get("checks", [])}
+    d = {c["name"]: c for c in check_doc(r).get("checks", [])}
     return d.get("session files") or {}, r
 
 
@@ -220,7 +232,7 @@ def sessions_cases(t, base):
 # the browsers' folders (sinks/, browsers/; lib/agentkit, the framework, holds the registry and reads the folders; it's
 # checked by its own rules below). Not in it: the agents' folders, tests (each agent's checks name it), docs and config (people's pages), the guests' folders (guests/), the
 # vault (vault/, Swift: it reads the agents' recognition tables, compiled in by scripts/build-vault.sh, and keeps its
-# rules) and the distribution folders (plugin/, agent-plugin/, .agents/: made by scripts/sync-plugin.py from the
+# rules) and the distribution folders (plugin/, agent-plugin/, .agents/, cursor-plugin/, .cursor-plugin/: made by scripts/sync-plugin.py from the
 # agents' channel files, and kept byte for byte).
 SHARED = ("bin", "scripts", "lib", "install.sh", "get.sh", "bench", "sinks", "browsers")
 # Words of a label that name no agent by themselves ("Claude Code" is named by "Claude", "Hermes Agent" by "Hermes").
@@ -282,6 +294,13 @@ LINT_WORDS = [
                                          "a person might)"),
     ("not through Claude Code, Codex or another agent", "a message people see, as above"),
     ("not through Claude Code, Codex, a script or a pipe", "a message people see, as above"),
+    # the other cursors: a word that is also an agent's name
+    ("move_cursor", "a driver tool's name: the pointer on the VM's screen (the mouse cursor), not the agent of that name"),
+    ("get_cursor_position", "a driver tool's name, as above"),
+    ("agent_cursor", "the driver's tools for the agent's own pointer on the VM's screen (get_agent_cursor_state, "
+                     "set_agent_cursor_*), as above"),
+    ("move the cursor", "a terminal's cursor, which escape sequences in the VM's text could move (lib/termsafe.py)"),
+    ("cursor moves", "a terminal's cursor, as above"),
 ]
 # Lines allowed, by file and a piece of the line, each for its reason. An entry that matches nothing fails, so a line
 # that's gone doesn't keep its permission.
@@ -378,6 +397,12 @@ LINT_ALLOW = [
     ("scripts/vendor-driver-skill.py", 'r"^  openclaw:\\n(?: {4}.*\\n)+"', "the pattern for upstream's block, as above"),
     ("scripts/vendor-driver-skill.py", "This pack comes with metacomputer's Claude Code plugin, as",
      "the vendored SKILL.md's words (.claude/skills/cua-driver, copied into plugin/ byte for byte)"),
+    # MCP's own word: tools/list's pagination (its cursor and nextCursor fields), not an agent
+    ("lib/mcp_client.py", "out, cursor = [], None", "MCP's pagination of tools/list: the protocol's cursor, not an agent"),
+    ("lib/mcp_client.py", 'self.request("tools/list", {"cursor": cursor} if cursor else {})',
+     "MCP's pagination, as above (the request's field)"),
+    ("lib/mcp_client.py", 'cursor = res.get("nextCursor")', "MCP's pagination, as above (the reply's field)"),
+    ("lib/mcp_client.py", "if not cursor:", "MCP's pagination, as above (the last page)"),
 ]
 # Parts of files allowed, from the line holding the first piece to the one before the line holding the second.
 LINT_REGIONS = [
@@ -648,7 +673,8 @@ def packages():
     tracked = subprocess.run(["git", "ls-files"], cwd=LAB, capture_output=True, text=True).stdout.split()
     stale_refs = []
     for rel in tracked:
-        if rel in ("CHANGELOG.md", "tests/test_agents.py") or rel.startswith(("plugin/", "agent-plugin/", ".agents/")):
+        if rel in ("CHANGELOG.md", "tests/test_agents.py") or rel.startswith(("plugin/", "agent-plugin/", ".agents/",
+                                                                              "cursor-plugin/", ".cursor-plugin/")):
             continue                        # what the changelog says moved, this check, the packages kept byte for byte
         try:
             with open(os.path.join(LAB, rel), encoding="utf-8") as f:
@@ -717,8 +743,9 @@ def packages():
               "openclaw mcp add": {"openclaw"}, "~/.openclaw-work": {"openclaw"}, "Hermes Agent": {"hermes"},
               "HERMES_HOME": {"hermes"}, "~/.gemini/settings.json": {"gemini"},
               "agy mcp add": {"antigravity"}, "Antigravity.app": {"antigravity"}, "--no-antigravity": {"antigravity"},
-              "claude_code": {"claude-code"},
-              "the coding agents": set(), "Claudette's codexes": set(), "hermetic": set(), "geminid": set(),
+              "claude_code": {"claude-code"}, "~/.cursor/mcp.json": {"cursor"}, "cursor-agent mcp list": {"cursor"},
+              "Cursor's sandbox": {"cursor"}, "precursors": set(), "cursory": set(),
+              "the coding agents": set(),"Claudette's codexes": set(), "hermetic": set(), "geminid": set(),
               "pragya": set(), "an agent's command line interface": set()}
     seen = {t: {n for n, p in words.items() if p.search(t)} for t in probes}
     check("the lint's pattern finds an agent's words and nothing else (tried on known lines first)", seen == probes,
@@ -773,6 +800,8 @@ if how == "imported-status":
 elif how == "second-check":
     exec("import json\ndef check(as_json, quiet):\n    print(json.dumps({'gemini': None}) if as_json else 'nothing')\n"
          "    return 0\n", g.__dict__)
+elif how == "one-check":                    # only Codex's: Cursor's taken away
+    del registry.module("cursor", "setup").check
 import agents
 sys.exit(agents.main(sys.argv[3:]))
 '''
@@ -802,12 +831,105 @@ def hooks_cases(t, env):
         doc = json.loads(r.stdout)
     except ValueError:
         doc = None
-    check("two agents with a check of their own: `agents check --json` prints one JSON document, each agent's under "
-          "its JSON key", r.returncode == 0 and doc == {"codex": {"codex": None}, "gemini": {"gemini": None}},
+    check("several agents with a check of their own: `agents check --json` prints one JSON document, each agent's "
+          "under its JSON key", r.returncode == 0
+          and doc == {"codex": {"codex": None}, "gemini": {"gemini": None}, "cursor": {"cursor": None}},
           (r.returncode, r.stdout[-300:], r.stderr[-300:]))
     r = drive("none", "check", "--json")
-    check("...and with one (today's: Codex's), its document as it was", r.returncode == 0
+    check("...two (today's: Codex's and Cursor's) likewise", r.returncode == 0
+          and json.loads(r.stdout or "null") == {"codex": {"codex": None}, "cursor": {"cursor": None}}, r.stdout)
+    r = drive("one-check", "check", "--json")
+    check("...and with one, its document as it is", r.returncode == 0
           and json.loads(r.stdout or "null") == {"codex": None}, r.stdout)
+
+
+def install_help_cases(t):
+    """`install.sh --help` (its header, printed as it is) names every agent's install options and its page."""
+    print("install.sh --help: every agent's options")
+    home = os.path.join(t, "help-home")
+    os.makedirs(home, exist_ok=True)
+    r = subprocess.run([os.path.join(LAB, "install.sh"), "--help"], capture_output=True, text=True, timeout=60,
+                       stdin=subprocess.DEVNULL, env={"HOME": home, "PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8"})
+    words = set(re.findall(r"--[a-z][a-z0-9-]*|docs/[a-z0-9-]+\.md", r.stdout))
+    missing = {n: sorted(w for w in (f"--{m['flag']}", f"--no-{m['flag']}", f"--only-{m['flag']}", m["docs"],
+                                     *m["install"]["options"]) if w not in words)
+               for n, m in ((n, manifests.manifest(n)) for n in registry.AGENTS)}
+    missing = {n: w for n, w in missing.items() if w}
+    check("install.sh --help names each agent's --FLAG, --no-FLAG, --only-FLAG, its own options and its docs page",
+          r.returncode == 0 and not missing, (r.returncode, missing))
+
+
+def sandbox_stop_cases(t):
+    """Inside Cursor's sandbox (CURSOR_SANDBOX set), bin/metacomputer stops before anything runs, exit 77, and says how to
+    run outside it (coding-agents/cursor/cli.sh, as Codex's cli.sh does for CODEX_SANDBOX); its help still prints;
+    MCOMP_CURSOR_SANDBOX=allow lets it through, and without the marker nothing stops."""
+    print("Cursor's sandbox: a command stops at once")
+    home = os.path.join(t, "sbx-home")
+    os.makedirs(home)
+    env = {"HOME": home, "PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8"}
+    cli = os.path.join(LAB, "bin", "metacomputer")
+
+    def mc(*args, **extra):
+        return subprocess.run([cli, *args], capture_output=True, text=True, env=dict(env, **extra), timeout=60,
+                              stdin=subprocess.DEVNULL)
+    r = mc("status", CURSOR_SANDBOX="seatbelt")
+    check("CURSOR_SANDBOX set: `metacomputer status` stops at once (exit 77), says it's Cursor's sandbox and how to run "
+          "outside it, and nothing was run (its HOME untouched)", r.returncode == 77
+          and "inside Cursor's sandbox (seatbelt)" in r.stderr and "Nothing was run." in r.stderr
+          and "rerun it outside the sandbox" in r.stderr and not r.stdout and os.listdir(home) == [],
+          (r.returncode, r.stderr[-400:], os.listdir(home)))
+    r = mc("start", CURSOR_SANDBOX="x\x1b[2Jy")
+    check("...the marker's value shown only as plain characters (an escape sequence in it isn't passed to the terminal)",
+          r.returncode == 77 and "\x1b" not in r.stderr and "sandbox (x2Jy)" in r.stderr, r.stderr[-300:])
+    r = mc("help", CURSOR_SANDBOX="seatbelt")
+    check("...`metacomputer help` still prints its usage (exit 0)", r.returncode == 0 and "usage" in r.stdout.lower(),
+          (r.returncode, r.stdout[:200]))
+    hook = os.path.join(LAB, "coding-agents", "cursor", "cli.sh")
+    probe = 'set -u; . "$1"; ag_cursor_cli_start status; echo went-on'
+    runs = {label: subprocess.run(["/bin/bash", "-c", probe, "probe", hook], capture_output=True, text=True,
+                                  env=dict(env, **extra), timeout=30, stdin=subprocess.DEVNULL)
+            for label, extra in (("allow", {"CURSOR_SANDBOX": "seatbelt", "MCOMP_CURSOR_SANDBOX": "allow"}),
+                                 ("no marker", {}), ("marker", {"CURSOR_SANDBOX": "seatbelt"}))}
+    check("...MCOMP_CURSOR_SANDBOX=allow lets a command through, and with no marker nothing stops; with it, the hook "
+          "exits 77", all(runs[k].returncode == 0 and runs[k].stdout == "went-on\n" and not runs[k].stderr
+                          for k in ("allow", "no marker")) and runs["marker"].returncode == 77
+          and "went-on" not in runs["marker"].stdout, {k: (v.returncode, v.stdout, v.stderr[-120:]) for k, v in runs.items()})
+
+
+def check_filter_cases(t, base):
+    """`agents check --agent FLAG` runs that agent's check alone (Codex's install step asks for its own: an other agent's
+    failure isn't Codex's), a bare `agents check` still runs every agent's, and --quiet prints nothing for an agent
+    that isn't installed."""
+    print("agents check --agent")
+    fake = os.path.join(t, "fakebin-filter")
+    os.makedirs(fake)
+    with open(os.path.join(fake, "cursor-agent"), "w") as f:      # a Cursor CLI whose every answer fails
+        f.write("#!/bin/sh\necho broken >&2\nexit 3\n")
+    os.chmod(os.path.join(fake, "cursor-agent"), 0o755)
+    env = dict(base, PATH=fake + ":/usr/bin:/bin")
+    r = run(["check", "--agent", "codex", "--json"], env)
+    try:
+        doc = json.loads(r.stdout)
+    except ValueError:
+        doc = None
+    check("--agent codex: Codex's check alone, its document as it prints it (no Cursor in it), its own exit status",
+          r.returncode == 0 and doc == {"codex": None} and "ursor" not in r.stdout + r.stderr, (r.returncode, r.stdout[-300:]))
+    r = run(["check", "--agent", "codex", "--quiet"], env)
+    check("...and with --quiet nothing of another agent's", r.returncode == 0 and "ursor" not in r.stdout + r.stderr,
+          (r.returncode, r.stdout[-300:]))
+    r = run(["check", "--json"], env)
+    check("a bare `agents check` still runs every agent's (here a Cursor CLI that fails: exit 1)", r.returncode == 1
+          and set(json.loads(r.stdout or "{}")) == {"codex", "cursor"}, (r.returncode, r.stdout[-300:]))
+    r = run(["check", "--quiet"], dict(base, PATH="/usr/bin:/bin"))
+    check("...and with --quiet, no Cursor CLI installed is nothing to print (Codex's line is as it was)",
+          r.returncode == 0 and "ursor" not in r.stdout and "Codex isn't installed" in r.stdout, r.stdout[-300:])
+    r = run(["check", "--agent", "nope"], env)
+    check("--agent with a word that isn't an agent's is refused (exit 2)", r.returncode == 2, (r.returncode, r.stderr[-200:]))
+    r = run(["--agent", "codex"], env)
+    check("...and so is --agent without check", r.returncode == 2, (r.returncode, r.stderr[-200:]))
+    step = open(os.path.join(LAB, "coding-agents", "codex", "setup.sh")).read()
+    check("Codex's install step asks for Codex's check alone", '"$ROOT/lib/agents.py" check --agent codex --quiet' in step
+          and '"$ROOT/lib/agents.py" check --quiet' not in step)
 
 
 def main():
@@ -844,7 +966,7 @@ def main():
             f.write(FAKE_CODEX)
         os.chmod(os.path.join(fake_bin, "codex"), 0o755)
         r = run(["check", "--json"], dict(base, PATH=fake_bin + ":/usr/bin:/bin"))
-        res = {c["name"]: c["ok"] for c in json.loads(r.stdout or "{}").get("checks", [])}
+        res = {c["name"]: c["ok"] for c in check_doc(r).get("checks", [])}
         check("a Codex that changed fails the check (exit 1): its rules decisions, its sandbox marker, codex mcp",
               r.returncode == 1 and res.get("rules") is False and res.get("sandbox marker") is False
               and res.get("mcp config") is False, (r.returncode, res, r.stderr[-300:]))
@@ -857,7 +979,7 @@ def main():
             f.write(FAKE_CODEX2)
         os.chmod(os.path.join(fake2, "codex"), 0o755)
         r = run(["check", "--json"], dict(base, PATH=fake2 + ":/usr/bin:/bin", CODEX_SANDBOX="seatbelt"))
-        res = {c["name"]: c["ok"] for c in json.loads(r.stdout or "{}").get("checks", [])}
+        res = {c["name"]: c["ok"] for c in check_doc(r).get("checks", [])}
         check("right-looking answers aren't enough: a failing exit status, a sandbox marker only inherited from outside, "
               "and settings its strict config rejects all fail", r.returncode == 1 and res.get("rules") is False
               and res.get("sandbox marker") is False and res.get("mcp config") is True and res.get("mcp settings") is False,
@@ -876,8 +998,11 @@ def main():
         r = subprocess.run([sys.executable, AG, "check", "--json"], capture_output=True, text=True, timeout=120,
                            stdin=subprocess.DEVNULL, cwd=fake2, env=dict(base, PATH=".:/usr/bin:/bin"))
         check("a codex found only through a relative PATH entry (a downloaded folder's own) isn't run",
-              r.returncode == 0 and json.loads(r.stdout).get("codex") is None, r.stdout)
+              r.returncode == 0 and check_doc(r).get("codex") is None, r.stdout)
         hooks_cases(t, dict(base, PATH="/usr/bin:/bin"))
+        check_filter_cases(t, base)
+        install_help_cases(t)
+        sandbox_stop_cases(t)
         print("session files (for learn)")
         sessions_cases(t, base)
         codex = shutil.which("codex")
@@ -885,7 +1010,7 @@ def main():
             env = dict(base, PATH=os.path.dirname(codex) + ":/usr/bin:/bin")
             before = sorted(os.listdir(base["CODEX_HOME"]))
             r = run(["check", "--json"], env)
-            d = json.loads(r.stdout or "{}")
+            d = check_doc(r)
             check(f"this Mac's Codex ({d.get('codex')}) passes every check", r.returncode == 0
                   and d.get("checks") and all(c["ok"] for c in d["checks"]), r.stdout[-600:])
             check("...without touching its Codex settings (a throwaway CODEX_HOME)",

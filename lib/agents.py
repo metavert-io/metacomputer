@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The coding agents metacomputer is set up for on this Mac: Claude Code, Codex (docs/codex.md), OpenClaw
-(docs/openclaw.md), Hermes Agent (docs/hermes.md), Gemini CLI (docs/gemini.md) and Antigravity CLI
-(docs/antigravity.md).
+(docs/openclaw.md), Hermes Agent (docs/hermes.md), Gemini CLI (docs/gemini.md), Antigravity CLI (docs/antigravity.md)
+and Cursor (docs/cursor.md).
 
   metacomputer agents [--json]          each agent: installed (and its version), how it's set up, your choice
                                         (install.sh --no-FLAG, remembered for later runs): an agent with steps of
@@ -9,12 +9,13 @@
                                         setup.py (status, line); a generic one, lib/agent_setup.py's status (the
                                         MCP server metacomputer as it keeps it, read by its own CLI or from its
                                         settings, and the skill links)
-  metacomputer agents check [--json]    what metacomputer relies on in an agent, checked without a model and
+  metacomputer agents check [--agent FLAG] [--json] [--quiet]
+                                        what metacomputer relies on in an agent, checked without a model and
                                         without touching its settings: each agent's setup.py check, where it
                                         defines one (its folder's README says what it checks; with --json, one
-                                        agent's document as it prints it, several under their JSON keys). Only a
-                                        command from an absolute PATH entry, yours or root's and not writable by
-                                        others, is run
+                                        agent's document as it prints it, several under their JSON keys); --agent
+                                        FLAG (its install.sh word) checks that agent alone. Only a command from an
+                                        absolute PATH entry, yours or root's and not writable by others, is run
 
 install.sh runs an agent's check after setting it up, so an update to the agent that changes one of these is
 reported there, and `metacomputer update` runs install.sh. Exit status of `check`: 0 all passed (or nothing to
@@ -132,9 +133,22 @@ def main(argv):
     ap.add_argument("what", nargs="?", default="status", choices=("status", "check"))
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--quiet", action="store_true", help="check: print only what failed")
+    ap.add_argument("--agent", metavar="FLAG", help="check: only that agent's check (its install.sh word)")
     a = ap.parse_args(argv)
+    if a.agent is not None and a.what != "check":
+        ap.error("--agent goes with check")
     if a.what == "check":                  # what metacomputer relies on in each agent that has a check of its own
-        return check_all([(n, own(h, "check")) for n, h in hooks() if own(h, "check")], a.json, a.quiet)
+        checks = [(n, own(h, "check")) for n, h in hooks() if own(h, "check")]
+        if a.agent is not None:            # that agent's alone (an install step asks for its own agent's)
+            from agentkit import manifests
+            name = manifests.by_flag(a.agent)
+            if name is None:
+                ap.error(f"--agent: no agent's install word is {a.agent!r}")
+            checks = [(n, f) for n, f in checks if n == name]
+            if not checks:
+                print(json.dumps({}) if a.json else f"{manifests.label(name)} has no check of its own.")
+                return 0
+        return check_all(checks, a.json, a.quiet)
     import agent_setup
     from agentkit import manifests, registry
     setups = dict(hooks())

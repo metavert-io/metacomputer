@@ -89,6 +89,22 @@ int main(int argc, char **argv) {
     return WIFEXITED(st) ? WEXITSTATUS(st) : 1;
 }
 """
+FAKE_ARGV_C = r"""
+#include <stdlib.h>
+#include <sys/wait.h>
+#include <unistd.h>
+/* Stands in for an agent whose arguments are all its own (any, or none): the project folder and the command come from
+   the environment (MCOMP_STANDIN_PROJECT; MCOMP_STANDIN_COMMAND, which /bin/sh runs). */
+int main(void) {
+    const char *proj = getenv("MCOMP_STANDIN_PROJECT"), *cmd = getenv("MCOMP_STANDIN_COMMAND");
+    if (!proj || !cmd || chdir(proj) != 0) return 111;
+    pid_t p = fork();
+    if (p == 0) { execl("/bin/sh", "sh", "-c", cmd, (char *)0); _exit(127); }
+    int st = 0;
+    waitpid(p, &st, 0);
+    return WIFEXITED(st) ? WEXITSTATUS(st) : 1;
+}
+"""
 FAKE_CLAUDE_C = r"""
 #include <stdlib.h>
 #include <sys/wait.h>
@@ -651,6 +667,18 @@ def run(td, procs):
         script = "; ".join(f"{shlex.join([BIN, *c])} >{shlex.quote(o)} 2>&1; echo $? >{shlex.quote(o + '.rc')}"
                            for c, o in zip(commands, outs))
         p = subprocess.Popen([*argv0, project, "/bin/sh", "-c", script], env=env, stdin=subprocess.DEVNULL, executable=exe)
+        procs.append(p)
+        return p, outs
+
+    def as_argv(argv, project, *commands, exe=None):
+        """as_agent, under a stand-in whose arguments are exactly argv (FAKE_ARGV_C: the project and the commands reach
+        it through its environment); exe runs another program under argv[0]'s name."""
+        counter[0] += 1
+        outs = [os.path.join(td, f"av{counter[0]}-{i}.out") for i in range(len(commands))]
+        script = "; ".join(f"{shlex.join([BIN, *c])} >{shlex.quote(o)} 2>&1; echo $? >{shlex.quote(o + '.rc')}"
+                           for c, o in zip(commands, outs))
+        p = subprocess.Popen(argv, env=dict(env, MCOMP_STANDIN_PROJECT=project, MCOMP_STANDIN_COMMAND=script),
+                             stdin=subprocess.DEVNULL, executable=exe)
         procs.append(p)
         return p, outs
 
@@ -1565,6 +1593,84 @@ def run(td, procs):
         res = claude_results(p, outs)
         recs = [x for x in audit_recs() if x.get("op") == "fill" and x.get("name") == "web-each"]
         check(f"{label}: an agent, and no session: named in the question, 'session' allows only that use",
+              [x[0] for x in res] == [0, 0] and not recs[-1].get("requester", {}).get("claude_pid")
+              and recs[-1].get("requester", {}).get("agent") == label, (res, recs[-2:]))
+    # Cursor: its CLI (a process run as cursor-agent) is a session of its own; serving an editor (cursor-agent acp) or
+    # Cursor's Cloud Agents (cursor-agent worker) it runs every conversation in one process, and so does the Cursor app
+    # (its own executable, here the stand-in in its bundle's place): none of them is a session.
+    fcursor = os.path.join(td, "fakeinterp5", "cursor-agent")
+    fapp = os.path.join(td, "apps", "Cursor.app", "Contents", "MacOS", "Cursor")
+    for path in (fcursor, fapp):
+        os.makedirs(os.path.dirname(path))
+        open(path + ".c", "w").write(FAKE_INTERP_C)
+        subprocess.run(["cc", "-o", path, path + ".c"], capture_output=True, text=True)
+    p, outs = as_agent([fcursor, "-p"], proj1, ["fill", "web-each", "--vm", "opsvm", "--field", "password"],
+                       ["fill", "web-each", "--vm", "opsvm", "--field", "password"])
+    u.expect(f"Asked by Cursor in {proj1} (pid {p.pid})")
+    u.expect("Type web-each to allow")
+    n0 = u.text().count("Type web-each to allow")
+    u.send("web-each session\n")
+    res = claude_results(p, outs)
+    recs = [x for x in audit_recs() if x.get("op") == "fill" and x.get("name") == "web-each"]
+    check("a Cursor CLI session (a process run as cursor-agent) is a session: named in the question, and 'NAME session' "
+          "covers its next use", [x[0] for x in res] == [0, 0] and u.text().count("Type web-each to allow") == n0
+          and recs[-1].get("approval") == "grant:session" and recs[-1].get("requester", {}).get("agent") == "Cursor",
+          (res, recs[-1:]))
+    for argv0, said, label in (([fcursor, "acp"], "under the Cursor CLI serving an editor", "Cursor CLI server"),
+                               ([fcursor, "worker"], "under the Cursor CLI serving an editor", "Cursor CLI server"),
+                               ([fapp, "--"], "under the Cursor app,", "Cursor app")):
+        p, outs = as_agent(argv0, proj1, ["fill", "web-each", "--vm", "opsvm", "--field", "password"],
+                           ["fill", "web-each", "--vm", "opsvm", "--field", "password"])
+        u.expect(said)
+        u.expect("Type web-each to allow")
+        u.send("web-each session\n")
+        u.expect(said)
+        u.expect("Type web-each to allow")
+        u.send("web-each\n")
+        res = claude_results(p, outs)
+        recs = [x for x in audit_recs() if x.get("op") == "fill" and x.get("name") == "web-each"]
+        check(f"{label} ({os.path.basename(argv0[0])} {argv0[1]}) is no session (its conversations share the process): "
+              "'session' allows only that use, the next asks again", [x[0] for x in res] == [0, 0]
+              and not recs[-1].get("requester", {}).get("claude_pid")
+              and recs[-1].get("requester", {}).get("agent") == label, (res, recs[-2:]))
+    # Cursor's worker build (cursor-agent-worker-sea) is the Cursor worker, always shared, by its executable: as Cursor
+    # runs it, through a link of another name, with no arguments, with its own options only. And the vault tells the
+    # CLI's servers by the words acp and worker among its arguments, so a CLI session whose prompt holds one (cursor-agent
+    # fix worker) is taken for a server too, as is acp after an option of node's it doesn't know: it asks each time.
+    sea = os.path.join(td, "home", ".cursor", "cursor-agent-sea", "2026.11.22-e9042b2")
+    fworker, fcli, fnode2 = (os.path.join(sea, "cursor-agent-worker-sea"), os.path.join(td, "fakeargv", "cursor-agent"),
+                             os.path.join(td, "fakeargv2", "node"))
+    for path in (fworker, fcli, fnode2):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        open(path + ".c", "w").write(FAKE_ARGV_C)
+        subprocess.run(["cc", "-o", path, path + ".c"], capture_output=True, text=True)
+    cw = os.path.join(td, "fakeargv", "cw")
+    os.symlink(fworker, cw)
+    index_js = os.path.join(td, "home", ".local", "share", "cursor-agent", "versions", "2026.11.22-e9042b2", "index.js")
+    os.makedirs(os.path.dirname(index_js), exist_ok=True)
+    open(index_js, "w").close()
+    worker_said = "under the Cursor CLI's worker build serving Cursor's Cloud Agents"
+    cli_said = "under the Cursor CLI serving an editor"
+    for argv, exe, said, label, what in (
+            ([fworker, "worker"], None, worker_said, "Cursor worker", "its worker build as Cursor runs it"),
+            ([cw, "--pool", "p1"], None, worker_said, "Cursor worker", "its worker build through a link of another name"),
+            ([fworker], None, worker_said, "Cursor worker", "its worker build with no arguments"),
+            ([fworker, "--pool", "p1", "--name", "mac"], None, worker_said, "Cursor worker",
+             "its worker build with its own options only"),
+            ([fcli, "fix", "worker"], None, cli_said, "Cursor CLI server", "a CLI session whose prompt holds worker"),
+            ([os.path.join(td, "home", ".local", "bin", "cursor-agent"), "--v8-pool-size", "4", index_js, "acp"], fnode2,
+             cli_said, "Cursor CLI server", "node run as cursor-agent with an option of node's before the script, acp")):
+        p, outs = as_argv(argv, proj1, ["fill", "web-each", "--vm", "opsvm", "--field", "password"],
+                          ["fill", "web-each", "--vm", "opsvm", "--field", "password"], exe=exe)
+        u.expect(said)
+        u.expect("Type web-each to allow")
+        u.send("web-each session\n")
+        u.expect(said)
+        u.expect("Type web-each to allow")
+        u.send("web-each\n")
+        res = claude_results(p, outs)
+        recs = [x for x in audit_recs() if x.get("op") == "fill" and x.get("name") == "web-each"]
+        check(f"Cursor: {what} is no session ({label}): 'session' allows only that use, the next asks again",
               [x[0] for x in res] == [0, 0] and not recs[-1].get("requester", {}).get("claude_pid")
               and recs[-1].get("requester", {}).get("agent") == label, (res, recs[-2:]))
     # The same argument cases lib/owners.py is checked against (tests/test_session_guard.py), through the vault's own

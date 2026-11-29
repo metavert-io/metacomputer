@@ -1,0 +1,47 @@
+{
+  "kinds": [
+    "Cursor",
+    "Cursor app",
+    "Cursor worker"
+  ],
+  "executables": {
+    "cursor-agent-sea": "Cursor",
+    "cursor-agent-worker-sea": "Cursor worker"
+  },
+  "names": {
+    "cursor-agent": "Cursor"
+  },
+  "path_words": {
+    "/cursor-agent/versions/": "Cursor"
+  },
+  "apps": [
+    {
+      "kind": "Cursor app",
+      "bundle": "/Cursor\\.app/Contents/(?:MacOS/Cursor|Resources/app/resources/helpers/node|Frameworks/(?:Cursor Helper\\.app/Contents/MacOS/Cursor Helper|Cursor Helper \\(Plugin\\)\\.app/Contents/MacOS/Cursor Helper \\(Plugin\\)|Cursor Helper \\(Renderer\\)\\.app/Contents/MacOS/Cursor Helper \\(Renderer\\)|Cursor Helper \\(GPU\\)\\.app/Contents/MacOS/Cursor Helper \\(GPU\\)))$",
+      "helper": "^node$",
+      "folders": [
+        ".cursor-server"
+      ]
+    }
+  ],
+  "shared": {
+    "Cursor": {
+      "label": "Cursor CLI server",
+      "under": "the Cursor CLI serving an editor or Cursor's Cloud Agents (cursor-agent acp, cursor-agent worker)",
+      "subcommands": [
+        "acp",
+        "worker"
+      ]
+    },
+    "Cursor app": {
+      "label": "Cursor app",
+      "under": "the Cursor app",
+      "always": true
+    },
+    "Cursor worker": {
+      "label": "Cursor worker",
+      "under": "the Cursor CLI's worker build serving Cursor's Cloud Agents (cursor-agent-worker-sea)",
+      "always": true
+    }
+  }
+}

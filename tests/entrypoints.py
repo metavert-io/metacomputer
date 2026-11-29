@@ -49,6 +49,8 @@ PROGRAMS = {
     "bin/metacomputer": "FORMS",                       # every command of its dispatch: tests/test_help.py FORMS
     "agent-plugin/bin/metacomputer": P("bash", [["status"], ["checkpoint", "--delete", "keep", "--yes"]], {"MCOMP_HOME": CO}),
     "agent-plugin/bin/metacomputer#uninstalled": P("uninstalled", [["--help"], ["-h"]]),
+    "cursor-plugin/bin/metacomputer": P("bash", [["status"], ["checkpoint", "--delete", "keep", "--yes"]], {"MCOMP_HOME": CO}),
+    "cursor-plugin/bin/metacomputer#uninstalled": P("uninstalled", [["--help"], ["-h"]]),
     "plugin/scripts/metacomputer": P("bash", [["status"], ["checkpoint", "--delete", "keep", "--yes"]], {"MCOMP_HOME": CO}),
     "plugin/scripts/metacomputer#setup": P("bash", [["setup", "--no-build"], ["setup", "--dir", "x", "--yes"]],
                                        {"CLAUDE_CODE_PLUGIN_CACHE_DIR": CO}),
@@ -92,8 +94,9 @@ PROGRAMS = {
     "lib/actionlog.py": P("py", [["list"], ["show", "latest", "--json"], ["verify", "--all"], ["verify", "f.jsonl"]]),
     "lib/agent_setup.py": P("py", [["link-ours", "p", "--root", "r"], ["install", "openclaw", "--root", "r", "--link", "l"],
                                    ["status", "antigravity", "--root", "r", "--link", "l"]], synth=True),
-    "lib/agents.py": P("py", [["check", "--quiet"], ["status", "--json"]], synth=True),
+    "lib/agents.py": P("py", [["check", "--quiet"], ["check", "--agent", "codex", "--quiet"], ["status", "--json"]], synth=True),
     "coding-agents/codex/setup.py": P("py", [["codex-entry", "--root", "r", "--link", "l"]], synth=True),
+    "coding-agents/cursor/check_server.py": P("py", [[]]),
     "lib/botcheck.py": P("py", [[]], stdin="{}", by="person"),
     "lib/browser_tools.py": P("py", [["read", "https://example.com"], ["page", "open", "https://example.com"]], synth=True),
     "coding-agents/claude-code/claude_mcp.py": P("py", [["user-get", "n", "--root", "r", "--link", "l"], ["user-recheck", "n"]], synth=True),
@@ -275,7 +278,7 @@ def caller_lines(rel):
     """The lines of the repository that run REL (by its file name), outside REL itself and comments."""
     base = os.path.basename(rel)
     out = subprocess.run(["git", "-C", LAB, "grep", "-n", "-F", base, "--", "bin", "scripts", "lib", "guests",
-                          "providers", "coding-agents", "vault", "install.sh", "get.sh", "plugin/scripts", "agent-plugin/bin", "tests/run_tests.py", "bench",
+                          "providers", "coding-agents", "vault", "install.sh", "get.sh", "plugin/scripts", "agent-plugin/bin", "cursor-plugin/bin", "tests/run_tests.py", "bench",
                           "gemini-extension.json"], capture_output=True, text=True).stdout.splitlines()
     return [ln for ln in out if not ln.startswith(rel + ":") and not re.match(r"^[^:]+:\d+:\s*#", ln)]
 

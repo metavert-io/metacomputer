@@ -15,7 +15,7 @@
 #                              the tools even if they're up to date; the checkout's .cache is left alone
 #                              (what `metacomputer setup` from the plugin uses)
 #   Every run (a first install, `metacomputer update`, the install line again) sets metacomputer up for each coding
-#   agent installed on this Mac (Claude Code, Codex, OpenClaw, Hermes Agent, Gemini CLI, Antigravity CLI), and for one
+#   agent installed on this Mac (Claude Code, Codex, OpenClaw, Hermes Agent, Gemini CLI, Antigravity CLI, Cursor), and for one
 #   installed since
 #   the last run:
 #   ./install.sh --no-claude   leave Claude Code alone (plugin, skill, MCP server), this time and in later runs
@@ -27,13 +27,13 @@
 #   ./install.sh --codex       set Codex up even if an earlier run had --no-codex
 #   ./install.sh --only-codex  only the Codex step: its MCP server, the skills in ~/.agents/skills and metacomputer's
 #                              rules for its sandbox (no tools, Lume, settings, vault or VM)
-#   ./install.sh --no-openclaw, --no-hermes, --no-gemini, --no-antigravity   leave OpenClaw, Hermes Agent, Gemini CLI
-#                              or Antigravity CLI alone, this time and in later runs (docs/openclaw.md, docs/hermes.md,
-#                              docs/gemini.md, docs/antigravity.md)
-#   ./install.sh --openclaw, --hermes, --gemini, --antigravity   set it up even if an earlier run said --no-...
-#   ./install.sh --only-openclaw, --only-hermes, --only-gemini, --only-antigravity   only that agent's step: its MCP
-#                              server (registered with its own CLI) and the skills where it reads them (no tools, Lume,
-#                              settings, vault or VM)
+#   ./install.sh --no-openclaw, --no-hermes, --no-gemini, --no-antigravity, --no-cursor   leave OpenClaw, Hermes
+#                              Agent, Gemini CLI, Antigravity CLI or Cursor alone, this time and in later runs
+#                              (docs/openclaw.md, docs/hermes.md, docs/gemini.md, docs/antigravity.md, docs/cursor.md)
+#   ./install.sh --openclaw, --hermes, --gemini, --antigravity, --cursor   set it up even if an earlier run said --no-...
+#   ./install.sh --only-openclaw, --only-hermes, --only-gemini, --only-antigravity, --only-cursor   only that agent's
+#                              step: its MCP server (registered with its own CLI; Cursor's written by the step) and the
+#                              skills where it reads them (no tools, Lume, settings, vault or VM)
 #   ./install.sh --only-agents only the agents' steps, for whichever agents are installed (after installing one)
 #   ./install.sh --uninstall   remove what this installed for the agents, and the command (the VM stays)
 #   ./install.sh --switch      the metacomputer command runs another checkout: move it (and Claude Code's plugin
@@ -59,9 +59,9 @@
 #      the plugin declares no MCP server or hooks). Without `claude plugin`, or with --no-plugin: the
 #      `metacomputer` skill link instead of the plugin, and the same server.
 #      With Codex (see --codex): its MCP server metacomputer (tools mcp__metacomputer__*), the
-#      skills in ~/.agents/skills and $CODEX_HOME/rules/metacomputer.rules. With OpenClaw, Hermes Agent, Gemini CLI
-#      or Antigravity CLI: its MCP server metacomputer, ~/.local/bin/metacomputer mcp-lazy (lib/agent_setup.py), and the
-#      skills
+#      skills in ~/.agents/skills and $CODEX_HOME/rules/metacomputer.rules. With OpenClaw, Hermes Agent, Gemini CLI,
+#      Antigravity CLI or Cursor: its MCP server metacomputer, ~/.local/bin/metacomputer mcp-lazy (lib/agent_setup.py),
+#      and the skills
 #   6. builds the secrets vault, mcomp-vault (`metacomputer secrets`), with swiftc
 #   7. builds the VM: about 1.5 GB of downloads, then a few minutes unattended
 set -Eeuo pipefail
@@ -338,7 +338,9 @@ agent_cmd() { mc_agent "$1" prog; echo; }                        # FLAG: the age
 agent_upper() { printf '%s' "$1" | tr '[:lower:]' '[:upper:]'; }
 agent_var() { eval "printf '%s' \"\${$1:-}\""; }                # VARNAME: its value
 agent_flag() { local v; v="$(agent_var "$(agent_upper "$1")")"; printf '%s' "${v:-auto}"; }   # auto, yes, no
-has_agent() { command -v "$(agent_cmd "$1")" >/dev/null 2>&1; }   # NAME
+has_agent() { # NAME: its command is on PATH, or it's here without it (its own rule: ag_NAME_present, a desktop app's)
+  command -v "$(agent_cmd "$1")" >/dev/null 2>&1 || { declare -F "ag_${1}_present" >/dev/null && "ag_${1}_present"; }
+}
 any_agent() { # is any coding agent installed?
   local a
   for a in $MC_AGENT_FLAGS; do if has_agent "$a"; then return 0; fi; done

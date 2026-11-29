@@ -81,6 +81,8 @@ type the answers (see "Tampering" below).
   for the folder; [antigravity.md](antigravity.md)): its calls of metacomputer's server through `call_mcp_tool` and its
   `run_command` shell commands, the project folder from `conversation_summaries.db` beside it (read like OpenClaw's and
   Hermes Agent's databases, below).
+- **Not yet Cursor's:** how Cursor's transcripts name metacomputer's tools waits for a check with a signed-in Cursor,
+  so `report` notes that it doesn't read them ([cursor.md](cursor.md#not-yet)).
 - **OpenClaw's sessions**, kept in SQLite: `<state>/agents/<agent>/agent/openclaw-agent.sqlite` for `~/.openclaw`, each
   `~/.openclaw-<profile>` and `$OPENCLAW_STATE_DIR` (`$OPENCLAW_HOME` moves `~`; [openclaw.md](openclaw.md)): its MCP
   calls (`metacomputer__*`, and the same calls made through its tool search's `dispatch_action`) and its `exec` shell

@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "metacomputer": {
+      "command": "${env:HOME}/.local/bin/metacomputer",
+      "args": [
+        "mcp-lazy"
+      ]
+    }
+  }
+}
