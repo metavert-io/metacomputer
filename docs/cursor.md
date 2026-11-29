@@ -139,10 +139,12 @@ and the one-controller rule, handoffs and the vault treat it as a session. What'
 - **The CLI** (session kind "Cursor"): node running the `index.js` of a `cursor-agent/versions/` folder, as its launcher
   starts it; a process run as `cursor-agent`; and its single-file builds (`cursor-agent-sea`,
   `cursor-agent-worker-sea`). A program merely named `agent`, the CLI's other name, isn't taken for it.
-- **The app** ("Cursor app"): its own executables in `Cursor.app` (the app and its helpers, the extension host among
-  them), the node its agent host's daemon runs on (`Contents/Resources/app/resources/helpers/node`; the daemon runs
-  detached from the app), and the node of its remote server on this Mac (`~/.cursor-server`, when Cursor on another
-  computer works here over SSH: its folder as the app's `product.json` names it). The CLI's own node is never taken for
+- **The app** ("Cursor app"): its own executables in `Cursor.app`, by their names (the app's `Contents/MacOS/Cursor`
+  and its four helpers, `Cursor Helper` and its Plugin, Renderer and GPU ones, the extension host among them), the node
+  its agent host's daemon runs on (`Contents/Resources/app/resources/helpers/node`; the daemon runs detached from the
+  app), and the node of its remote server on this Mac (`~/.cursor-server`, when Cursor on another computer works here
+  over SSH: its folder as the app's `product.json` names it). An app whose name only starts with Cursor
+  (`CursorTools.app`) and a helper Cursor doesn't ship aren't the Cursor app, and the CLI's own node is never taken for
   the app's. Checked against the bundle of Cursor 3.32.10 (not run).
 - `cursor-agent acp` (serving an editor), `cursor-agent worker` (below) and the app run several conversations in one
   process, so the vault answers none of their requests as a session's: no "for this session" answers, project rules or

@@ -25,7 +25,7 @@ docs/cursor.md	A program merely named `agent`, the CLI's other name, isn't taken
 docs/cursor.md	node running the `index.js` of a `cursor-agent/versions/` folder	recognition.json	"/cursor-agent/versions/": "Cursor"
 docs/cursor.md	`cursor-agent acp` \(serving an editor\), `cursor-agent worker` \(below\) and the app run several conversations in one process	recognition.json	"subcommands": [\n        "acp",\n        "worker"\n      ]
 docs/cursor.md	`cursor-agent acp` \(serving an editor\), `cursor-agent worker` \(below\) and the app run several conversations in one process	recognition.json	"label": "Cursor app",\n      "under": "the Cursor app",\n      "always": true
-docs/cursor.md	The CLI's own node is never taken for the app's	recognition.json	"helper": "^node$",\n      "folders": [\n        ".cursor-server"\n      ]
+docs/cursor.md	the CLI's own node is never taken for the app's	recognition.json	"helper": "^node$",\n      "folders": [\n        ".cursor-server"\n      ]
 docs/cursor.md	in a throwaway home with a stand-in MCP server \(never metacomputer's own server, your hub or your Cursor settings\)	setup.py	server = [sys.executable, "-I", os.path.join(HERE, "check_server.py")]
 docs/cursor.md	Every Cursor CLI run of metacomputer's has `AGENT_CLI_CREDENTIAL_STORE=memory` and `NO_OPEN_BROWSER=1`	setup.py	CLI_ENV = {"AGENT_CLI_CREDENTIAL_STORE": "memory", "NO_OPEN_BROWSER": "1"}
 docs/cursor.md	Every Cursor CLI run of metacomputer's has `AGENT_CLI_CREDENTIAL_STORE=memory` and `NO_OPEN_BROWSER=1`	setup.py	return dict(env, **CLI_ENV)
@@ -35,3 +35,5 @@ docs/cursor.md	\*\*The benchmark\*\* has no `--agent cursor`	manifest.json	"benc
 docs/cursor.md	\*\*The benchmark\*\* has no `--agent cursor`	manifest.json	!"switch"
 docs/cursor.md	or the app alone once it has started once \(it makes `~/.cursor`\)	setup.py	return os.path.isdir(os.path.join(home(env), ".cursor"))
 docs/cursor.md	or the app alone once it has started once \(it makes `~/.cursor`\)	setup.sh	[ -d "$HOME/.cursor" ]
+docs/cursor.md	its own executables in `Cursor.app`, by their names	recognition.json	"bundle": "/Cursor\\.app/Contents/(?:MacOS/Cursor|Resources/app/resources/helpers/node|Frameworks/(?:Cursor Helper\\.app/
+docs/cursor.md	An app whose name only starts with Cursor \(`CursorTools.app`\)	recognition.json	!Cursor[^/]*

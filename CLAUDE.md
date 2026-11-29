@@ -332,7 +332,7 @@ metacomputer learn report | review | approve ID | list   # lessons from your own
   Agent, Gemini CLI, Antigravity CLI, Cursor; by what a process executes (`process_agent`): its name, its executable (`proc_exe`, the realpath
   of its text image: a native gemini, Antigravity CLI's `agy`/`antigravity`, names matched exactly; the Antigravity app and
   IDE, "Antigravity app", and the Cursor app, "Cursor app", by `app_agent`: an executable in the app's bundle (an
-  Antigravity app's `Contents/MacOS`; Cursor.app's executables and the node its agent host's daemon runs on) or a helper of
+  Antigravity app's `Contents/MacOS`; Cursor.app's own executables, by name, and the node its agent host's daemon runs on) or a helper of
   its in a folder of its own (an Antigravity language server; the node of Cursor's remote server, `~/.cursor-server`;
   never a node in the Cursor CLI's `cursor-agent` folder); the Claude desktop app, "Claude app", likewise: its main
   executable, its `disclaimer` helper and each `Claude Helper`, while its Code tab's own `claude` stays Claude Code) and,
