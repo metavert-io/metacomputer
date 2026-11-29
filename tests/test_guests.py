@@ -313,10 +313,9 @@ LINT_ALLOW = [
      "the publish check's allowlist says which file its entries come from: a path in the guest's folder"),
     ("scripts/check-public.sh", '"runner", "linuxbrew", "ubuntu", "vscode", "node"]',
      "the publish check's home folders that belong to no one (the default user of cloud images), not the guest"),
-    ("scripts/vendor-driver-skill.py", '"description: \\"Detailed Cua Driver {ver} guidance for operating the virtual computer (the metacomputer project, an Ubuntu "',
-     "the vendored driver skill's description, which the skills keep as it is until they're per guest (plan item 20)"),
-    ("scripts/vendor-driver-skill.py", '"24.04 XFCE VM) through the metacomputer MCP tools (mcp__metacomputer__*, or mcp__plugin_metacomputer_metacomputer__* "',
-     "the vendored driver skill's description, as above"),
+    ("scripts/vendor-driver-skill.py", '"description: \\"Detailed Cua Driver {ver} guidance for operating metacomputer\'s virtual computers (Ubuntu or macOS "',
+     "the vendored driver skill's description: a listing text every channel carries, which names the computers' "
+     "systems as the listing's words do (lib/agentkit/listing.py KEPT)"),
     ("coding-agents/codex/channel.py", 'NEUTRAL_DESCRIPTION = ("Gives your agent a disposable computer of its own: an isolated Ubuntu 24.04 desktop VM on your Mac "',
      "a distribution channel's description of the product (Codex's marketplace and the OpenAI package, kept byte for "
      "byte by scripts/sync-plugin.py and the release): the agents' packages are unchanged by the guest packages"),

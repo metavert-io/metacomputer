@@ -1,8 +1,8 @@
 # Cua Driver agent skill
 
-> **metacomputer's copy** of Cua Driver 0.53.0's skill pack, Linux guide only. Here Cua
-> Driver runs only inside metacomputer's VM, which metacomputer's installer builds:
-> see [the 5-minute install](https://github.com/metavert-io/metacomputer#the-5-minute-install).
+> **metacomputer's copy** of Cua Driver 0.53.0's skill pack, with its Linux guide (metacomputer's
+> own notes cover its macOS computers). Here Cua Driver runs only inside metacomputer's VMs,
+> which metacomputer builds: see [the 5-minute install](https://github.com/metavert-io/metacomputer#the-5-minute-install).
 > Don't install Cua Driver on your Mac or give it permissions there. The install and
 > update sections below are adapted for this; the rest is Cua's text. Cua's license:
 > [LICENSE](LICENSE).
@@ -21,11 +21,12 @@ failure before a caller escalates to foreground input.
 
 ## Install Cua Driver
 
-In metacomputer, Cua Driver runs only inside the VM. metacomputer's installer
-downloads the pinned release (`CUA_DRIVER_VERSION` in `config/defaults.env`),
-checks its SHA-256 and installs it in the VM when it builds the VM. Don't run
-Cua's installer on your Mac, and don't grant Cua Driver Accessibility or Screen
-Recording permission there. To set up metacomputer, see
+In metacomputer, Cua Driver runs only inside the VMs. metacomputer downloads the
+pinned release (`CUA_DRIVER_VERSION` in `config/defaults.env`), checks its SHA-256
+and installs it in a VM when it builds the VM: its Linux build, or its macOS build
+in a macOS VM, whose owner approves it there once (`metacomputer macos approve`).
+Don't run Cua's installer on your Mac, and don't grant Cua Driver Accessibility or
+Screen Recording permission there. To set up metacomputer, see
 [the 5-minute install](https://github.com/metavert-io/metacomputer#the-5-minute-install).
 
 ## Install the skill
@@ -41,8 +42,8 @@ This pack comes with metacomputer's Claude Code plugin, as `metacomputer:cua-dri
 - `RUNTIME.md`: preflight, transport/session ownership, authorization, cursor,
   and cleanup.
 - `LINUX.md`: host-specific launch, capture, accessibility, input delivery,
-  permissions, and refusal boundaries (the macOS and Windows guides aren't in
-  this Linux-only copy).
+  permissions, and refusal boundaries on Linux (Cua's macOS and Windows guides
+  aren't in this copy: metacomputer's macOS notes cover its macOS computers).
 - `BROWSER.md`: exact browser-window binding, explicit profile preparation,
   page refs, trust-classified click/type/navigation, and native fallbacks.
 - `VISUAL.md`: frozen (no new work). Load it only when the user explicitly asks for

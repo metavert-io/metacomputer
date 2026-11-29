@@ -264,7 +264,6 @@ PRINTED = {
     "lib/mcp_lazy.py": "mcp_lazy.py's usage is its docstring",
     "bench/bench.py": "bench.py --help prints its docstring",
     "scripts/sync-plugin.py": "sync-plugin.py's usage is its docstring",
-    "scripts/vendor-driver-skill.py": "vendor-driver-skill.py's usage is its docstring",
 }
 # Pieces allowed anywhere in shared code, each for its reason: taken out of a line before it's looked at.
 LINT_WORDS = [

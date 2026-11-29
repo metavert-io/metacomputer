@@ -3535,6 +3535,13 @@ CLAIMS = [
     ("SECURITY.md", r"`stop` \(your own server's too: it ends this Mac's hub, which keeps your browser alive\)",
      lambda m: (lambda f: f.index("handoff_hold_unless_override") < f.index("if ! remote_made; then"))(
          fn_src("bin/metacomputer", "do_stop_remote"))),
+    # A macOS computer's desktop notes (skills/metacomputer/MACOS-DESKTOP.md), where they say what the hub does
+    ("skills/metacomputer/MACOS-DESKTOP.md", r"In a `run_steps` batch the coordinate guard counts any key with Cmd as one "
+                                             r"that can open or close windows: it refuses a pixel step after it "
+                                             r"\(`pixels_after_window_change`\)",
+     lambda m: '"cmd", "command"' in raw("lib/mcp_hub.py") and 'BATCH_CODE = "pixels_after_window_change"' in raw("lib/mcp_hub.py")),
+    ("skills/metacomputer/MACOS-DESKTOP.md", r"the hub calls a read once more by itself, 8 s later, never an action",
+     lambda m: "PERM_RETRY_S = 8.0" in raw("lib/mcp_hub.py")),
 ]
 
 

@@ -25,7 +25,7 @@ Use the CLI by default when a shell is available, or the existing MCP connection
 
 Bare MCP owns a runtime on Windows/Linux and uses the signed service identity on macOS. `cua-driver mcp --socket <endpoint>` explicitly selects a service. One-shot CLI calls are service-backed. Starting a process that serves MCP is not the same as connecting a client: use the harness's MCP integration, not independent shell writes to a dead stdin.
 
-In metacomputer, Cua Driver is installed only inside the VM, at the version metacomputer pins ([README.md](README.md#install-cua-driver)). Missing or mismatched driver software there is fixed by rebuilding the VM, never by installing or updating from a task: don't run `update --apply` (`check-update` is read-only). Never install Cua Driver on the Mac or approve its macOS permissions.
+In metacomputer, Cua Driver is installed only inside the VMs, at the version metacomputer pins ([README.md](README.md#install-cua-driver)). Missing or mismatched driver software there is fixed by rebuilding the VM, never by installing or updating from a task: don't run `update --apply` (`check-update` is read-only). Never install Cua Driver on the Mac, and never approve its macOS permissions yourself: on a macOS computer they're its owner's (`metacomputer macos approve`).
 
 This pack is metacomputer's copy: `scripts/vendor-driver-skill.py` replaces it when the pinned driver version changes. Don't run `skills install` or `skills update` from a task.
 
@@ -57,7 +57,7 @@ Use Cua's tools rather than shell activation/input shims. `bring_to_front` is re
 
 ## Keep authorization separate from sessions
 
-This section is about Cua Driver's authorization profile. It is separate from the macOS privacy approvals (TCC) that the app itself needs on a Mac, which don't arise in this VM.
+This section is about Cua Driver's authorization profile. It is separate from the macOS privacy approvals (TCC) that the app itself needs on macOS: on a metacomputer macOS computer its owner gives those once (`metacomputer macos approve`), never an agent.
 
 The trusted host selects one permission profile at startup. `standard` keeps
 the normal profile behavior and residual approval requirements, `bounded`

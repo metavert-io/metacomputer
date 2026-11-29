@@ -66,6 +66,13 @@ All notable changes to metacomputer are recorded here. The format follows
 - **Tests for macOS computers** ([TESTING.md](TESTING.md)): `tests/test_macos.py` (no VM),
   `tests/test_macos_vm.py --from APPROVED` (a VM suite on a copy of an approved macOS test baseline; TESTING.md says
   how to make one), and two agent sessions at once, on an Ubuntu and a macOS computer, in `tests/test_session_guard.py`.
+- **The skill on a macOS computer:** `health_report` says which system a computer runs, and the skill follows that
+  system's notes: an Ubuntu computer's in DESKTOP.md, a macOS computer's in the new
+  [MACOS-DESKTOP.md](skills/metacomputer/MACOS-DESKTOP.md) (Safari, TextEdit, Finder, Cmd shortcuts, menus with the app
+  in front, which apps the driver can end, macOS's BSD tools in the shell, its owner's approvals and their re-asks,
+  what's off-limits there). One skill for every agent's loader, with a notes file per system beside it; a macOS report
+  without the hub's note naming the virtual computer stops the agent (it could be the Mac itself). Cua Driver's
+  vendored skill covers both systems (its description and lab note, its macOS permission rule: never an agent's here).
 
 ### Changed
 
