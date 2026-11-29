@@ -158,7 +158,7 @@ class World:
                   "plugin/icon.png", "LICENSE", "server.json"):
             os.makedirs(os.path.dirname(os.path.join(self.work, f)), exist_ok=True)
             shutil.copy2(os.path.join(LAB, f), os.path.join(self.work, f))
-        for d in ("lib/agentkit", "coding-agents"):
+        for d in ("lib/agentkit", "lib/guestkit", "coding-agents", "guests"):
             shutil.copytree(os.path.join(LAB, d), os.path.join(self.work, d), ignore=shutil.ignore_patterns("__pycache__"),
                             dirs_exist_ok=True)
         for s in SUITES:

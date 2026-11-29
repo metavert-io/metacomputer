@@ -26,20 +26,31 @@ LINK_TOPS = ("plugin",)                 # its folder holds regular files only
 # the icon and the license. MCOMP_HOST=no-shell tells metacomputer's MCP server that the agent there has no shell on
 # the Mac, so its words ask the user to run in Terminal what needs one.
 MCPB_INSTALL = "curl -fsSL https://raw.githubusercontent.com/metavert-io/metacomputer/main/get.sh | bash"
-MCPB_SHORT = "Your agent's own disposable computer: an Ubuntu desktop VM on your Mac. Install metacomputer first."
-MCPB_LONG = (
-    "metacomputer gives your agent a computer of its own: a disposable Ubuntu 24.04 desktop in a virtual machine on "
-    "your Mac, with Firefox, Chrome and LibreOffice, which it reads through the accessibility tree and operates like a "
-    "person (Cua Driver's tools), without touching your own screen, apps or accounts. This extension carries no VM, "
-    "settings or keys of its own: it runs the metacomputer installed on this Mac (`~/.local/bin/metacomputer`), and "
-    "says how to install it when there's none.\n\n"
-    "Install metacomputer first, in Terminal (macOS on Apple silicon; it says what it will do, asks first, and builds "
-    "the VM):\n\n"
-    "    " + MCPB_INSTALL + "\n\n"
-    "Here your agent gets the desktop's tools, with every guard metacomputer has. What needs a terminal stays in "
-    "Terminal, for you to run: starting the computer when it's off (`metacomputer start`), a CAPTCHA or a sign-in "
-    "that's yours to do (`metacomputer handoff`), signing in from your vault (`metacomputer secrets`) and the VM's "
-    "shell (`metacomputer sh`). The bundle isn't signed.")
+
+
+def mcpb_words():
+    """(description, long description): the guest's words from its package (guests/<os>/manifest.json), as shared
+    code takes them, read only when the bundle is made (the other channels' tools load this file without them)."""
+    from guestkit import manifests as guest, registry as guests
+    g = guest.manifest(guests.DEFAULT)
+    short = (f"Your agent's own disposable computer: {g['article']} {g['label']} desktop VM on your Mac. Install "
+             "metacomputer first.")
+    long = (
+        f"metacomputer gives your agent a computer of its own: a disposable {g['label']} {g['version']} desktop in a "
+        "virtual machine on your Mac, with Firefox, Chrome and LibreOffice, which it reads through the accessibility "
+        "tree and operates like a person (Cua Driver's tools), without touching your own screen, apps or accounts. This "
+        "extension carries no VM, settings or keys of its own: it runs the metacomputer installed on this Mac "
+        "(`~/.local/bin/metacomputer`), and says how to install it when there's none.\n\n"
+        "Install metacomputer first, in Terminal (macOS on Apple silicon; it says what it will do, asks first, and "
+        "builds the VM):\n\n"
+        "    " + MCPB_INSTALL + "\n\n"
+        "Here your agent gets the desktop's tools, with every guard metacomputer has. What needs a terminal stays in "
+        "Terminal, for you to run: starting the computer when it's off (`metacomputer start`), a CAPTCHA or a sign-in "
+        "that's yours to do (`metacomputer handoff`), signing in from your vault (`metacomputer secrets`) and the VM's "
+        "shell (`metacomputer sh`). The bundle isn't signed.")
+    return short, long
+
+
 MCPB = {"entry": ("coding-agents/claude-code/mcpb/index.cjs", "server/index.cjs"),
         "files": [("plugin/icon.png", "icon.png"), ("LICENSE", "LICENSE")],
         "env": {"MCOMP_HOST": "no-shell"},
@@ -51,8 +62,9 @@ def mcpb_manifest(S, version):
     """The bundle's manifest.json (as a dict), from the plugin's listing fields (S.listing()) and the words above."""
     claude = S.listing()
     entry = MCPB["entry"][1]
+    short, long = mcpb_words()
     return {"manifest_version": "0.3", "name": claude["name"], "display_name": claude["name"], "version": version,
-            "description": MCPB_SHORT, "long_description": MCPB_LONG, "author": claude["author"],
+            "description": short, "long_description": long, "author": claude["author"],
             "repository": {"type": "git", "url": claude["repository"]}, "homepage": claude["homepage"],
             "documentation": MCPB["docs"], "support": claude["supportUrl"], "icon": "icon.png",
             "server": {"type": "node", "entry_point": entry,

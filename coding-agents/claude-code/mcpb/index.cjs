@@ -86,7 +86,7 @@ const SETUP = "To set it up, the user runs this in Terminal on the Mac (macOS on
   "extension in the app's settings (or the app) to load metacomputer's tools. Tell the user; you can't run it from " +
   "here.";
 const WORDS = {
-  missing: "metacomputer isn't set up on this Mac, so its tools (a disposable Ubuntu desktop for you to use) aren't " +
+  missing: "metacomputer isn't set up on this Mac, so its tools (a disposable desktop computer for you to use) aren't " +
     "here. " + SETUP,
   foreign: "metacomputer isn't set up on this Mac: its command there (~/.local/bin/metacomputer, or $MCOMP_HOME's) " +
     "leads to another program, not a metacomputer checkout's own command, so this extension doesn't run it and its " +
