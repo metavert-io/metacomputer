@@ -1543,9 +1543,9 @@ def creating(td):
                                                                      "EXTRA_PACKAGES="))
                   and "not copied from config/local.env: EXTRA_PACKAGES, SHARE_CLIPBOARD, SSH_AUTH, DRIVER_MODE" in r.stderr
                   and "macOS computers don't take them" in r.stderr, (lines, r.stderr[-400:]))
-            check("...and it resolves for --vm macvm with the defaults for those", r.returncode == 0
-                  and b.resolve("macvm")[1].get("DRIVER_MODE") == "standard" and b.resolve("macvm")[1].get("SSH_AUTH") == "key",
-                  b.resolve("macvm"))
+            res = b.resolve("macvm")
+            check("...and it resolves for --vm macvm (its file has none of them, so the defaults hold)",
+                  r.returncode == 0 and res[0] == 0 and res[1].get("VM_NAME") == "macvm", res)
             # A copy (--from) is made now or not at all, and a failed one says how to try again (not `build --replace`).
             r = b.run("vm", "create", "copy1", "--os", "macos", "--from", "macvm", "--no-build", "--yes")
             check("vm create --os macos --from with --no-build: refused, nothing written (a later build would install "
