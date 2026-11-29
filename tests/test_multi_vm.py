@@ -111,8 +111,9 @@ class Box:
         os.makedirs(os.path.join(self.co, "config"))
         for f in os.listdir(os.path.join(LAB, "config")):
             src = os.path.join(LAB, "config", f)
-            if f in ("local.env", "vms", "default-vm") or f.endswith(".local.env") or f.startswith(".default-vm."):
-                continue                        # never this Mac's own settings (nor its default computer)
+            if (f in ("local.env", "vms", "default-vm") or f.endswith(".local.env") or f.startswith(".default-vm.")
+                    or f.startswith("default-vm-")):
+                continue                        # never this Mac's own settings (nor its default computers)
             (shutil.copytree if os.path.isdir(src) else shutil.copy)(src, os.path.join(self.co, "config", f))
         self.home = os.path.join(self.root, "home")
         write(os.path.join(self.home, ".local", "bin", "mcomp-vm"), FAKE_RUNNER.replace("/usr/bin/env python3", PY), 0o755)
