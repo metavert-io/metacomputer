@@ -6,6 +6,8 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-11-29
+
 ### Added
 
 - **A listing in the official MCP Registry** as `io.github.metavert-io/metacomputer` (`server.json`): the workflow
