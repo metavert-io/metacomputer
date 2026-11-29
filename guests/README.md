@@ -5,8 +5,10 @@ change that folder and little else: shared code never names a guest (a test fail
 and each folder has its own reviewers (`.github/CODEOWNERS`).
 
 The list of guests, what each provides and where its code is: [docs/guests.md](../docs/guests.md) (made from the
-manifests). Every computer runs the default guest today (`lib/guestkit/registry.py` `DEFAULT`): a computer that says
-which guest it runs comes with the next one.
+manifests). A computer runs the guest its settings name: `GUEST` in config/vms/NAME.env, which `metacomputer vm create
+NAME --os OS` writes (lib/guestkit/registry.py `of_computer`; scripts/lib.sh `MC_GUEST`, and `MCOMP_GUEST` for the
+programs a command starts), else the default guest (`DEFAULT`). Only a VM of its own on this Mac runs another guest
+for now.
 
 ## What a guest's folder holds
 
@@ -30,6 +32,8 @@ guests/<name>/
   build.sh             optional: its own build steps, bash functions gs_<name>_<hook> (see Hooks); sourced, it runs
                        nothing
   guest.py             optional: its Python hooks (see Hooks)
+  cli.sh               optional: its part of bin/metacomputer (see Hooks)
+  claims.tsv           optional: its promises in the docs, pinned to its own files (tests/test_doc_claims.py)
   guest_inspect.py     the snapshot program `metacomputer inspect` sends to the guest, and renders here
   README.md            its page for contributors: what's where, its tests
 ```
@@ -68,10 +72,18 @@ that fails, naming the guest and the field.
 Shared code finds a guest's own behaviour by what its folder brings, never by its name:
 
 - **bash** (`build.sh`, loaded by `scripts/lib.sh` `mc_gs_load` and run with `mc_gs_run HOOK`, with the calling
-  script's variables): `fetch_dir`, `fetch_image` and `fetch_keys` (scripts/fetch-artifacts.sh: its folder in .cache,
-  its image for a VM on this Mac, the keys its packages are signed by), `lume_disk` (scripts/build-vm.sh: the new VM's
-  disk), `lume_seed` (what its first boot is given, with the payload in it), `lume_progress` (one line: how far the
-  first boot's setup got), `install_reach` (install.sh: its download site answers).
+  script's variables): `fetch_image` (scripts/fetch-artifacts.sh: its image for a VM on this Mac), `lume_disk`
+  (scripts/build-vm.sh: the new VM's disk), `lume_seed` (what its first boot is given, with the payload in it; a guest
+  whose first boot takes no seed disk sets `BUILD_SEED=""`), `lume_progress` (one line: how far its setup got),
+  `install_reach` (install.sh: its download site answers). Optional ones, run with `mc_gs_opt HOOK` only when the guest
+  brings them: `fetch_dir` (first: its folder in .cache), `fetch_keys` (the keys its packages are signed by),
+  `fetch_more` (anything else its builds take), `lume_create` (the VM itself, when the runner's plain `create` isn't the
+  guest's way: an installer), `lume_first_login` (as root, once its admin's SSH answers), `lume_provision` (its setup
+  started over SSH, for a guest whose first boot doesn't run it), `lume_done` (the build's last step).
+- **Its part of the command** (`cli.sh`, sourced by bin/metacomputer: functions only, `gs_<name>_cli_HOOK`):
+  `metacomputer <name> ...` for a computer that runs it (`cli_strict`, `cli_run`), what `vm create NAME --os <name>`
+  adds to its settings (`cli_create_check`, `cli_after_build`), its live view (`cli_view`, when it isn't the VNC
+  one), and what `vm delete` keeps of its own (`cli_delete_keeps`).
 - **Python** (`guest.py`, loaded by `lib/guestkit/registry.py` hooks): `user_data(G, name, host_private, host_public,
   keys, bootstrap, firewall, egress, hostname, timezone)`, the first-boot data a VM a provider makes is given
   (lib/cloud/guest.py passes itself as G: `check_name`, `key_lists`, `MAX_USER_DATA`).

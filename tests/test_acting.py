@@ -144,9 +144,13 @@ def table_checks(rows):
     bad = [(k, r) for k, rs in rows.items() for r in rs if acting.classify(k, r) not in acting.LABELS]
     check(f"each of their {sum(len(r) for r in rows.values())} valid lines (every declared subcommand among them) has "
           "a label", not bad, bad[:8])
-    cmds = dispatch_commands()
+    # (with the guests' own commands, guests/OS/cli.sh, which the dispatch's last arm runs: mc_guest_run)
+    sys.path.insert(0, os.path.join(LAB, "lib"))
+    from guestkit import registry as guests
+    cmds = dispatch_commands() | {g for g in guests.GUESTS if os.path.isfile(guests.path(g, "cli.sh"))}
     missing = sorted(c for c in cmds if c not in acting.BIN)
-    check(f"every command of bin/metacomputer's dispatch ({len(cmds)}) is classified", not missing, missing)
+    check(f"every command of bin/metacomputer's dispatch ({len(cmds)}, a guest's own among them) is classified",
+          not missing, missing)
     check("...and the table names no command the dispatch doesn't have", not (set(acting.BIN) - cmds),
           sorted(set(acting.BIN) - cmds))
     bad = [(c, a) for _vm, c, a in FORMS if acting.classify_bin(c, [x for x in a if x != H]) not in acting.LABELS]

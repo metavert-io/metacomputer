@@ -135,7 +135,7 @@ KINDS = ("claude-code", "call", "sdk", "status", "test", "web")
 
 CLI = owners.cli()
 from guestkit import manifests as _guest_manifests, registry as _guests  # noqa: E402  (the guest's words)
-_GUEST = _guests.DEFAULT                # the guest this hub's VM runs (every computer runs the default one today)
+_GUEST = _guests.of_env()               # the guest this hub's VM runs (its settings' GUEST: MCOMP_GUEST), else the default
 IDENTITY = (
     "THIS SERVER IS THE VIRTUAL COMPUTER (the metacomputer project): an isolated "
     + _guest_manifests.described(_GUEST) + " desktop VM on the "
@@ -257,6 +257,53 @@ BOT_CHECK_HINT_NO_SHELL = ("ask the user to do that step in the live view (`" + 
 NOT_CONNECTED_TAIL = (f"). Check `{CLI} status`.", f"). Ask the user to run `{CLI} status` in Terminal on the Mac.")
 HABITS_NO_SHELL = HABITS.replace(_HANDOFF_HABIT, _HANDOFF_HABIT_NO_SHELL)
 
+# --- what a guest's driver says before its owner has approved it (a macOS guest: guests/macos/) -----------------------
+# Cua Driver on macOS refuses with these codes, read only from its own structured fields, never from any text (a
+# window's or a page's words can say anything): an error result (isError) whose structuredContent carries
+# refusal.code (its refusal: {"refusal": {"code", "message"}, "status": "refused"}) or code (its error shape), or a
+# JSON-RPC error whose data carries them; for the screen-capture consent also get_window_state's screenshot_error (a
+# read that returns its tree without the image): its code, or a string that starts with the code and a colon. Only on
+# a computer whose guest brings its own approval command.
+# permissions_pending: its permission gate is still starting (just after its daemon started), or its owner hasn't
+# approved it. A read (READ_ONLY) is called once more, PERM_RETRY_S later, through every guard as a new call, and that
+# answer is passed on; an action is never sent again by the hub. direct_capture_consent_required: the driver refused
+# the screenshot until the owner's screen-capture step. Either way the hub's note says the owner's step, which is the
+# guest's own approval command run as a handoff (its folder brings it: guests/OS/cli.sh), never a command in the VM.
+DRIVER_CODES = ("permissions_pending", "direct_capture_consent_required")
+PERM_RETRY_S = 8.0                  # (tests/test_hub.py shortens it on the module)
+_VM = os.environ.get("MCOMP_VM_NAME", "") if re.fullmatch(r"[A-Za-z0-9._-]{1,64}", os.environ.get("MCOMP_VM_NAME", "")) else ""
+_APPROVE = (f"{CLI} --vm {_VM} {_GUEST} approve" if _VM else f"{CLI} {_GUEST} approve")
+CONSENT_NOTE = (
+    "metacomputer hub: the computer's owner hasn't yet given macOS's one-time Allow for Cua Driver to capture the screen "
+    "(\"bypass the private window picker\"), or macOS asks again, so screenshots are refused until they do; reads "
+    f"without a screenshot work. It's the owner's step: run `{_APPROVE}`, which hands the computer to them (a handoff), "
+    "and wait for it to return. Don't ask them to run cua-driver in the VM.")
+PENDING_NOTE = (
+    "metacomputer hub: Cua Driver's permission gate says permissions_pending (for a read, still after the hub's one "
+    "retry; an action isn't sent again): on a macOS computer that means its owner hasn't approved Accessibility and "
+    "Screen Recording for it yet. It's the owner's step: "
+    f"run `{_APPROVE}`, which hands the computer to them (a handoff), and wait for it to return. Never click macOS's "
+    "privacy prompts yourself.")
+PENDING_NOTE_NO_SHELL = (
+    "metacomputer hub: Cua Driver's permission gate says permissions_pending (for a read, still after the hub's one "
+    "retry; an action isn't sent again): on a macOS computer that means its owner hasn't approved Accessibility and "
+    "Screen Recording for it yet. It's the owner's step: "
+    f"ask the user to run `{_APPROVE}` in Terminal on the Mac, then to tell you to go on.")
+CONSENT_NOTE_NO_SHELL = (
+    "metacomputer hub: the computer's owner hasn't yet given macOS's one-time Allow for Cua Driver to capture the screen "
+    "(\"bypass the private window picker\"), or macOS asks again, so screenshots are refused until they do; reads "
+    f"without a screenshot work. It's the owner's step: ask the user to run `{_APPROVE}` in Terminal on the Mac, then "
+    "to tell you to go on.")
+# Whether the guest brings its own approval command (guests/OS/cli.sh: `metacomputer OS approve`), named in the notes.
+_GUEST_APPROVES = os.path.isfile(_guests.path(_GUEST, "cli.sh"))
+# A guest's line for health_report (its manifest's health_note), as the hub's note there.
+_HEALTH_NOTE = _guest_manifests.manifest(_GUEST).get("health_note") or ""
+_VM_WORDS = _guest_manifests.vm_words(_GUEST, version=True)        # "a macOS 27.2 VM": without its own article
+_VM_WORDS = _VM_WORDS[len(_guest_manifests.manifest(_GUEST)["article"]) + 1:]
+HEALTH_NOTE = (f"metacomputer hub: this virtual computer runs {_VM_WORDS}. "
+               + _HEALTH_NOTE + (f" Its owner's approvals: `{_APPROVE.replace(' approve', ' consents')}` shows them."
+                                 if _HEALTH_NOTE else "")) if _HEALTH_NOTE else ""
+
 
 def host_of(env=None):
     """This process's host, for its hello: "no-shell" when MCOMP_HOST says so, else "shell"."""
@@ -274,7 +321,8 @@ def words_for(host, text):
     if host != "no-shell" or not isinstance(text, str):
         return text
     known = {OFF_MSG: OFF_MSG_NO_SHELL, DROPPED_MSG: DROPPED_MSG_NO_SHELL, LIMIT_MSG: LIMIT_MSG_NO_SHELL,
-             HANDOFF_REFUSED["hint"]: HANDOFF_HINT_NO_SHELL, BOT_CHECK_HINT: BOT_CHECK_HINT_NO_SHELL}
+             HANDOFF_REFUSED["hint"]: HANDOFF_HINT_NO_SHELL, BOT_CHECK_HINT: BOT_CHECK_HINT_NO_SHELL,
+             CONSENT_NOTE: CONSENT_NOTE_NO_SHELL, PENDING_NOTE: PENDING_NOTE_NO_SHELL}
     if text in known:
         return known[text]
     if text.startswith("Could not connect to the virtual computer (") and text.endswith(NOT_CONNECTED_TAIL[0]):
@@ -2079,6 +2127,8 @@ class Hub:
                     self.note(f"observe failed: {e!r}")
             if pend.get("orphan"):
                 return True
+            if self.retry_later(pend, msg):
+                return True
             if card_n and isinstance(msg.get("result"), dict):
                 hub_notes.add(msg["result"], CARD_NOTE, front=True)
             out = dict(msg)
@@ -2263,13 +2313,82 @@ class Hub:
                     "code": -32603, "message": self.words(client, DROPPED_MSG)}})
         return key
 
-    def on_tools_call(self, client, msg):
+    def driver_refusal(self, msg):
+        """The driver's own refusal code in an answer (one of DRIVER_CODES), or None. Only its structured fields are
+        read (DRIVER_CODES' comment), never any text, and only on a computer whose guest brings its own approval
+        command (_GUEST_APPROVES): elsewhere these codes mean nothing to the hub."""
+        if not _GUEST_APPROVES:
+            return None
+
+        def code_of(d):
+            if not isinstance(d, dict):
+                return None
+            ref = d.get("refusal")
+            c = ref.get("code") if isinstance(ref, dict) else d.get("code")
+            return c if isinstance(c, str) and c in DRIVER_CODES else None
+        res = msg.get("result") if isinstance(msg.get("result"), dict) else None
+        if res is not None and res.get("isError") is True:
+            c = code_of(res.get("structuredContent"))
+            if c:
+                return c
+        err = msg.get("error")
+        if isinstance(err, dict):
+            c = code_of(err.get("data"))
+            if c:
+                return c
+        sc = res.get("structuredContent") if res is not None else None
+        se = sc.get("screenshot_error") if isinstance(sc, dict) else None
+        if (isinstance(se, dict) and se.get("code") == "direct_capture_consent_required") \
+                or (isinstance(se, str) and se.startswith("direct_capture_consent_required:")):
+            return "direct_capture_consent_required"     # (the driver's field, its code first; never a search)
+        return None
+
+    def retry_later(self, pend, msg):
+        """A read the driver refused with permissions_pending (its permission gate still starting; the read wasn't
+        made): the hub calls again once, PERM_RETRY_S later, through every guard as a new call from that client, and
+        that answer is the one passed on. Never an action (anything outside READ_ONLY): that one's refusal goes back
+        with the owner's note (observe). True when it will (this answer isn't passed on)."""
+        again = pend.get("retry_msg")
+        if again is None or pend.get("orphan") or pend.get("tool") not in READ_ONLY \
+                or self.driver_refusal(msg) != "permissions_pending":
+            return False
+        client = pend["client"]
+        if getattr(client, "closed", False):
+            return False
+        self.note(f"{clean(pend.get('tool') or 'a call', 40)}: the driver's permission gate is starting; calling once "
+                  f"more in {PERM_RETRY_S:g} s", kind="permissions pending")
+
+        def again_now():
+            if not getattr(client, "closed", False):
+                try:
+                    self.on_tools_call(client, again, retried=True)
+                except Exception as e:      # never leave the client without an answer
+                    self.note(f"retry failed: {e!r}"[:300], kind="permissions pending")
+                    self.tool_error(client, again, DROPPED_MSG)
+        t = threading.Timer(PERM_RETRY_S, again_now)
+        t.daemon = True
+        t.start()
+        return True
+
+    def on_tools_call(self, client, msg, retried=False):
+        # The call as the client sent it, for one retry when the driver's permission gate is still starting
+        # (retry_later): a copy, since what follows normalises it in place.
+        retry_msg = None if retried else json.loads(json.dumps(msg))
         params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
         msg["params"] = params
         name = params.get("name", "")
         if not isinstance(params.get("arguments"), dict):
             params["arguments"] = {}
         args = params["arguments"]
+        # The owner's sitting (owners.open_sitting: a guest's approval step at its owner's terminal): no call of an
+        # agent's reaches the computer, reads included, until it ends. A check that can't be made lets none through.
+        try:
+            sitting = owners.open_sitting()
+        except Exception:       # noqa: BLE001
+            sitting = {"pid": None, "what": "", "unreadable": True}
+        if sitting:
+            self.tool_error(client, msg, "metacomputer hub: " + owners.sitting_refusal(sitting) + ". Nothing was sent.")
+            return
         # The call as the driver will run it (lib/batch_steps.py): old tool names, scalars sent as strings, and for
         # run_steps every step's shorthand and aliases, in canonical form. Every guard and pacing read this, and it's
         # what goes to the driver, so what they checked is what runs.
@@ -2362,7 +2481,8 @@ class Hub:
                 and not args.get("display_only"):
             pre = lambda key: self.capture_layout(key)  # noqa: E731  (list_windows goes just before the read)
         ht = self.hidden_text_prepare(name, args) if self.hidden_on else None
-        extra = {"tool": name, "args": args, "session": sess, "note": note, "acting": acting, "hidden_text": ht}
+        extra = {"tool": name, "args": args, "session": sess, "note": note, "acting": acting, "hidden_text": ht,
+                 "retry_msg": retry_msg, "retried": retried}
         if not acting:
             with self.send_gate:
                 if self.up_gen != gen0 and uses_ids:
@@ -3414,6 +3534,16 @@ class Hub:
         note = pend.get("note")
         if note:
             hub_notes.add(res, note, front=True)
+        code = None if pend.get("orphan") else self.driver_refusal(msg)
+        if code == "direct_capture_consent_required":
+            hub_notes.add(res, self.words(client, CONSENT_NOTE), front=True)
+            self.note("macOS's screen-capture Allow is the owner's step (the hub's note says how)", kind="owner consent")
+        elif code == "permissions_pending" and (pend.get("retried") or tool not in READ_ONLY):
+            hub_notes.add(res, self.words(client, PENDING_NOTE), front=True)
+            self.note("the driver's permission gate is still pending after the retry (the owner's approvals)",
+                      kind="owner consent")
+        if tool == "health_report" and HEALTH_NOTE and not pend.get("orphan"):
+            hub_notes.add(res, HEALTH_NOTE, front=True)
 
     # --- traces (metacomputer trace; lib/traces.py) ------------------------------------------------------------------
     def trace_call(self, name, args, sess):
@@ -4425,6 +4555,19 @@ def _connect(path):
     return s
 
 
+def sitting_of(env):
+    """The owner's sitting on the computer ENV names (its run folder's owners/sitting), or None; one that can't be
+    checked counts as one."""
+    saved = owners.OWNERS_DIR
+    try:
+        owners.OWNERS_DIR = os.path.join(run_dir(env), "owners")
+        return owners.open_sitting()
+    except Exception:       # noqa: BLE001
+        return {"pid": None, "what": "", "unreadable": True}
+    finally:
+        owners.OWNERS_DIR = saved
+
+
 def connect_or_start(env=None, timeout=15.0, start=True):
     """A connected socket to this VM's hub, starting the hub first if it isn't running."""
     env = dict(os.environ if env is None else env)
@@ -4434,6 +4577,9 @@ def connect_or_start(env=None, timeout=15.0, start=True):
     except OSError:
         if not start:
             raise HubError("the metacomputer hub isn't running")
+    st = sitting_of(env)
+    if st:      # the owner's sitting: no hub starts until it ends (owners.open_sitting)
+        raise HubError(owners.sitting_refusal(st))
     try:
         os.makedirs(os.path.dirname(p["log"]), exist_ok=True)
         fd = os.open(p["log"], os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
@@ -4617,6 +4763,10 @@ def main(argv):
                                  "refresh-cache [--seed]"], prog="mcp_hub.py", usage=__doc__)
     cmd = argv[1] if len(argv) > 1 and not argv[1].startswith("-") else "status"
     if cmd == "serve":
+        st = sitting_of(os.environ)
+        if st:              # (connect_or_start doesn't start one then; nor does a hand-run serve)
+            print("metacomputer hub: " + owners.sitting_refusal(st), file=sys.stderr)
+            return 1
         if mode() == "off":
             print("metacomputer hub: MCP_HUB=off in this VM's config; clients connect directly", file=sys.stderr)
         hub = Hub()

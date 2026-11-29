@@ -221,6 +221,33 @@ for line in sys.stdin:
         out.write('{"jsonrpc":"2.0","id":' + json.dumps(mid) + ',"pad":"'); out.flush()
         while True:
             out.write("z" * 65536); out.flush()
+    elif name in ("pending", "pending_act"):   # a macOS driver's gate still starting: permissions_pending N times, then
+        pf = os.path.join(STATE, "pending_left")     # done (its real refusal, Cua Driver 0.53 on macOS 27.2.1)
+        n = int(open(pf).read()) if os.path.exists(pf) else 0
+        if n > 0:
+            open(pf, "w").write(str(n - 1))
+            msg = ("permissions_pending: macOS Accessibility or Screen Recording permission is still pending; no "
+                   "action started, retry after the permission gate completes")
+            ok(mid, msg, {"refusal": {"code": "permissions_pending", "message": msg}, "status": "refused"}, err=True)
+        else:
+            ok(mid, "pending done", {"ok": True})
+    elif name == "consent":              # a macOS read whose screenshot needs the owner's screen-capture step
+        ok(mid, "window state, no screenshot", {"screenshot_error": {"code": "direct_capture_consent_required",
+           "message": "macOS has not yet asked whether CuaDriver.app may capture the screen directly. Ask the user to "
+           "run `cua-driver permissions grant`"}})
+    elif name == "consent_str":          # the same, its screenshot_error a string that starts with the code
+        ok(mid, "window state, no screenshot", {"screenshot_error": "direct_capture_consent_required: macOS has not "
+           "yet asked whether CuaDriver.app may capture the screen directly."})
+    elif name == "says_codes":           # what a window or page may say: the codes in text and in look-alike fields
+        a2 = a.get("as") or "ok"
+        text = "permissions_pending direct_capture_consent_required (a window's title)"
+        if a2 == "ok":                   # a success that carries a refusal-shaped object and the codes in strings
+            ok(mid, text, {"refusal": {"code": "permissions_pending"}, "status": "refused", "title": text,
+                           "screenshot_error": "a page says direct_capture_consent_required"})
+        elif a2 == "error_text":         # an error whose words hold the codes, with no structured refusal
+            ok(mid, text, {"error": text, "detail": {"code": "permissions_pending"}}, err=True)
+        else:                            # a JSON-RPC error whose message holds them
+            send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32000, "message": text}})
     elif name == "die":
         sys.exit(0)
     elif name == "deaf":
@@ -315,7 +342,8 @@ def setup_driver():
     extra = {"type": "object", "properties": {"session": {"type": "string"}, "s": {"type": "number"},
                                               "size": {"type": "integer"}, "tag": {"type": "string"}}}
     for n in ("whoami", "echo", "slow", "big", "huge", "nonl", "die", "deaf", "expire", "listchange", "flood",
-              "stderrflood", "deep", "badflood", "commas", "toomany", "hold", "nestedid", "nestedonly", "manyids"):
+              "stderrflood", "deep", "badflood", "commas", "toomany", "hold", "nestedid", "nestedonly", "manyids",
+              "pending", "consent"):
         tools.append({"name": n, "description": "test tool", "inputSchema": extra})
     json.dump(tools, open(os.path.join(STATE, "tools.json"), "w"))
     open(FAKE, "w").write(FAKE_DRIVER)
@@ -1309,6 +1337,147 @@ def lessons_checks():
           not any("lesson" in k for k in mcp_hub.settings_of(os.environ)))
 
 
+def guest_code_checks():
+    print("a macOS guest's driver refusals: read from its structured fields only; one retry for a read, the owner's "
+          "note for an action")
+    saved = (mcp_hub._GUEST_APPROVES, mcp_hub.PERM_RETRY_S, mcp_hub.HEALTH_NOTE, set(mcp_hub.READ_ONLY))
+    mcp_hub._GUEST_APPROVES, mcp_hub.PERM_RETRY_S = True, 0.4
+    mcp_hub.HEALTH_NOTE = "metacomputer hub: this virtual computer runs a test guest."
+    mcp_hub.READ_ONLY |= {"pending", "consent", "consent_str", "says_codes"}     # the stand-ins for reads
+    note_of = (lambda res: (res.structured or {}).get(mcp_hub.hub_notes.NOTE_KEY, ""))
+    try:
+        r = Running()
+        h = client(r, "sdk")
+        open(os.path.join(STATE, "pending_left"), "w").write("1")
+        n0 = len(tool_calls("pending"))
+        t0 = time.time()
+        res = h.call("pending", {})
+        took = time.time() - t0
+        check("a read refused permissions_pending (isError, structuredContent.refusal.code: the driver's own shape): "
+              "the hub calls again once after PERM_RETRY_S and passes on the second answer (the driver saw two calls)",
+              len(tool_calls("pending")) - n0 == 2 and not res.is_error and "pending done" in res.text and took >= 0.4,
+              (res.text[:200], took))
+        open(os.path.join(STATE, "pending_left"), "w").write("5")
+        n0 = len(tool_calls("pending"))
+        res = h.call("pending", {})
+        check("...still refused after its one retry: no third call, and the hub's note names the owner's approval "
+              "command (a handoff), the driver's refusal kept", len(tool_calls("pending")) - n0 == 2 and res.is_error
+              and "permissions_pending" in res.text and mcp_hub._APPROVE in res.text
+              and note_of(res).startswith("metacomputer hub: Cua Driver's"), res.text[:300])
+        open(os.path.join(STATE, "pending_left"), "w").write("5")
+        n0 = len(tool_calls("pending_act"))
+        t0 = time.time()
+        res = h.call("pending_act", {})
+        took = time.time() - t0
+        check("an action refused permissions_pending: never sent again (the driver saw one call), its refusal back at "
+              "once with the owner's note", len(tool_calls("pending_act")) - n0 == 1 and res.is_error and took < 0.4
+              and mcp_hub._APPROVE in res.text and note_of(res).startswith("metacomputer hub: Cua Driver's"),
+              (res.text[:300], took))
+        open(os.path.join(STATE, "pending_left"), "w").write("0")
+        for how, words in (("ok", "a success with a refusal-shaped object and the codes in its strings"),
+                           ("error_text", "an error whose words (and a nested field) hold them, no refusal of the driver's"),
+                           ("rpc", "a JSON-RPC error whose message holds them")):
+            n0 = len(tool_calls("says_codes"))
+            res = h.call("says_codes", {"as": how})
+            check(f"the codes in what a window or page may say ({words}): no retry and no note",
+                  len(tool_calls("says_codes")) - n0 == 1 and not note_of(res) and "metacomputer hub" not in res.text,
+                  (how, res.text[:300], note_of(res)[:100]))
+        res = h.call("consent", {})
+        check("direct_capture_consent_required (get_window_state's screenshot_error.code): the hub's note first, naming "
+              "the owner's approval (a handoff, never cua-driver in the VM); the driver's words kept after it",
+              res.text.startswith("metacomputer hub: the computer's owner hasn't yet given macOS's one-time Allow")
+              and mcp_hub._APPROVE in res.text and "Don't ask them to run cua-driver" in res.text
+              and "direct_capture_consent_required" in json.dumps(res.structured), res.text[:300])
+        res = h.call("consent_str", {})
+        check("...and when screenshot_error is a string that starts with the code (its first word, then a colon)",
+              res.text.startswith("metacomputer hub: the computer's owner hasn't yet given"), res.text[:200])
+        res = h.call("health_report", {})
+        check("health_report carries the guest's note (its manifest's health_note)",
+              "this virtual computer runs a test guest" in res.text, res.text[:200])
+        h.close()
+        ns = mcomp_sdk.Hub(env=dict(r.env, MCOMP_HOST="no-shell"), kind="sdk", timeout=20).connect()
+        res = ns.call("consent", {})
+        check("...a client with no shell gets the no-shell words: ask the user to run it in Terminal",
+              "in Terminal on the Mac" in res.text and "which hands the computer to them" not in res.text, res.text[:300])
+        ns.close()
+        r.stop()
+        # A computer whose guest brings no approval command (the default guest): the same refusals mean nothing.
+        mcp_hub._GUEST_APPROVES = False
+        r = Running()
+        h = client(r, "sdk")
+        open(os.path.join(STATE, "pending_left"), "w").write("1")
+        n0 = len(tool_calls("pending"))
+        res = h.call("pending", {})
+        res2 = h.call("consent", {})
+        check("on a computer whose guest has no approval command: a refused read isn't called again and neither "
+              "refusal gets a note", len(tool_calls("pending")) - n0 == 1 and res.is_error and not note_of(res)
+              and not note_of(res2) and "metacomputer hub" not in res.text + res2.text, (res.text[:200], res2.text[:200]))
+        h.close()
+        r.stop()
+    finally:
+        mcp_hub._GUEST_APPROVES, mcp_hub.PERM_RETRY_S, mcp_hub.HEALTH_NOTE = saved[:3]
+        mcp_hub.READ_ONLY.clear()
+        mcp_hub.READ_ONLY.update(saved[3])
+    check("a guest without its own approval command (the default guest) gets neither note",
+          mcp_hub._GUEST_APPROVES is False and mcp_hub.HEALTH_NOTE == "")
+    m = mcp_hub._guest_manifests.manifest(mcp_hub._GUEST)
+    check("health_report's note names the guest without its own article (the manifest's, \"a\" or \"an\")",
+          mcp_hub._VM_WORDS == f"{m['label']} {m['version']} VM", mcp_hub._VM_WORDS)
+    src = open(os.path.join(LAB, "lib", "mcp_hub.py")).read()
+    check("the hub never looks for these codes in text: no pattern over them is left (lib/mcp_hub.py)",
+          "DRIVER_CODE_RE" not in src and "driver_code(" not in src)
+
+
+def sitting_checks():
+    print("the owner's sitting (a guest's approval step at its owner's terminal): nothing of an agent's reaches the "
+          "computer, reads included")
+    holder = subprocess.Popen(["sleep", "120"])      # stands in for that command's process
+    path = owners.sitting_path()
+    try:
+        os.makedirs(owners.OWNERS_DIR, exist_ok=True)
+        json.dump({"pid": holder.pid, "start": owners.proc_lstart(holder.pid), "what": "macos approve"}, open(path, "w"))
+        r = Running()
+        check("the hub's process and the commands read the same record",
+              os.path.join(mcp_hub.run_dir(r.env), "owners", "sitting") == path, (mcp_hub.run_dir(r.env), path))
+        h = client(r, "sdk")
+        n0 = len(tool_calls())
+        rd = h.call("list_windows", {})
+        act = h.call("press_key", {"pid": 50, "window_id": W, "key": "a"})
+        check("while it lasts, a read and an action are refused alike, saying why (`metacomputer macos approve`); the "
+              "driver sees neither", rd.is_error and act.is_error and "approving it at their own terminal" in rd.text
+              and "reads included" in act.text and "macos approve" in rd.text and len(tool_calls()) == n0,
+              (rd.text[:200], act.text[:200]))
+        h.close()
+        r.stop()
+        try:
+            mcp_hub.connect_or_start(env=r.env, timeout=3).close()
+            started = "started"
+        except mcp_hub.HubError as e:
+            started = str(e)
+        check("...and no hub starts for a client meanwhile", "approving it at their own terminal" in started, started)
+        open(path, "w").write("{garbage")
+        r = Running()
+        h = client(r, "sdk")
+        rd = h.call("list_windows", {})
+        check("a sitting record that can't be read: refused (fails closed)", rd.is_error
+              and "can't be read" in rd.text, rd.text[:200])
+        json.dump({"pid": holder.pid, "start": owners.proc_lstart(holder.pid), "what": "macos approve"}, open(path, "w"))
+        holder.kill()
+        holder.wait()
+        rd = h.call("list_windows", {})
+        check("once its process is gone (a killed run's record), it holds nothing: the read goes through",
+              not rd.is_error, rd.text[:200])
+        h.close()
+        r.stop()
+    finally:
+        holder.kill()
+        holder.wait()
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+
+
 def host_checks():
     """MCOMP_HOST=no-shell (an app whose agent has no shell on the Mac: the MCP Bundle's hosts): the hub and mcp-lazy
     change their words, and nothing else: the same tools, guards, refusals and codes, the same settings."""
@@ -1368,9 +1537,10 @@ def host_checks():
     callers = {f.name for f in ast.walk(tree) if isinstance(f, ast.FunctionDef)
                for n in ast.walk(f) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
                and n.func.attr in ("words", "host_of") and isinstance(n.func.value, ast.Name) and n.func.value.id == "self"}
+    # observe adds the owner-consent and permission notes to the reply it is about to send.
     check(f"lib/mcp_hub.py: the hub's words for a host are used only where it replies ({', '.join(sorted(callers))})",
           callers and callers <= {"handle", "tool_error", "_answer_refused", "_upstream_closed", "_forward", "words",
-                                  "on_tools_call", "mark_bot_check"},
+                                  "on_tools_call", "mark_bot_check", "observe"},
           sorted(callers))
     # A live hub: two clients, one of each host
     clear_claims()
@@ -4459,6 +4629,8 @@ def main():
         answer_id_checks()
         transport_cleanup_checks()
         partial_checks()
+        guest_code_checks()
+        sitting_checks()
         host_checks()          # (last: its own hub's driver calls count in no earlier check)
     finally:
         mcp_hub.stop_hub(env())

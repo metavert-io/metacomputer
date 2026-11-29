@@ -187,6 +187,26 @@ End each task, and each checkpoint that matters, with the cheapest check that pr
 - **xfce4-terminal:** its text isn't in the tree. Read command output with `metacomputer sh`, or from a screenshot.
 - **Closing apps.** Prefer each app's own Close or Quit control. Use `kill_app` only if the app is stuck.
 
+### macOS
+
+A macOS computer (`metacomputer list` says macOS; docs/macos.md) is driven through the same tools, by macOS
+accessibility's element tokens. What differs:
+
+- **Menus are disabled while an app is in the background.** `bring_to_front` the app first, then `invoke_menu`
+  (TextEdit's File > Save… is greyed out, and named "Save" without the dots, until it's in front).
+- **Safari and TextEdit work by element tokens:** `set_value` on Safari's address field, then `press_key` Return;
+  `type_text` into TextEdit's text area by its token. Safari has no page tools (they're Chromium's): human mode only.
+- **Cua Driver ends only the apps it launched:** `kill_app` refuses others (an app the user opened); close those with
+  their own Quit.
+- **`permissions_pending`** just after the driver starts: the hub calls a read once more by itself, never an action.
+  A refused action, or a second refusal, means wait a few seconds and call again; if it stays, it's the owner's step
+  (the hub's note says how).
+- **Screenshots refused with `direct_capture_consent_required`:** macOS wants its owner's one-time screen-capture Allow
+  (again). It's the owner's step: run the command the hub's note gives (`metacomputer --vm NAME macos approve`, a
+  handoff) and wait. Never ask them to run `cua-driver` in the VM, and never try to click macOS's privacy prompts.
+- **The shell** (`metacomputer sh`) runs zsh's environment for `cua`, a standard user (no sudo); `python3` there is
+  metacomputer's own. Some folders are closed to it by macOS's privacy protections (other apps' data).
+
 ## Recording and evidence
 
 - **Recording.** `start_recording {output_dir: RECORDING_DIR, record_video: true}` produces a 1920×1080, 30 fps MP4 and per-action `turn-NNNNN` folders with before and after state, screenshots and click markers. `stop_recording` ends it, and `get_recording_state` reports `last_video_path`.

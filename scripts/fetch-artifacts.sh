@@ -26,7 +26,7 @@ set -Eeuo pipefail
 . "$(dirname "$0")/lib.sh"
 trap 'die "failed at ${BASH_SOURCE[0]##*/} line $LINENO: $BASH_COMMAND"' ERR
 
-mc_gs_load; mc_gs_run fetch_dir     # the guest's own steps (guests/OS/build.sh): its folder in .cache first
+mc_gs_load; mc_gs_opt fetch_dir     # the guest's own steps (guests/OS/build.sh): its folder in .cache first
 # GnuPG in a short temporary home: its agent socket lives there, and socket
 # paths over ~104 characters fail (a checkout in a deep folder would).
 # Signatures are checked with gpgv against a key file, which needs no agent.
@@ -98,4 +98,5 @@ fi
 echo "$CUA_DRIVER_SHA256  $D/$CUA_DRIVER_TARBALL" | shasum -a 256 -c - >/dev/null || die "driver digest mismatch"
 ok "$CUA_DRIVER_TARBALL sha256 verified"
 
-mc_gs_run fetch_keys     # the keys its packages' sources are signed by
+mc_gs_opt fetch_keys     # the keys its packages' sources are signed by (a guest with no package sources has none)
+mc_gs_opt fetch_more     # anything else its builds take (a guest's own tools), verified as it's fetched

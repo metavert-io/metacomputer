@@ -1,0 +1,15 @@
+#!/bin/sh
+# session-ready: exit 0 once this account's desktop session is up (the Mac's wait_session, run as the desktop user over
+# SSH): it's the one at the VM's screen, and its Finder and Dock run.
+# metacomputer's command-line rules (scripts/strictargs.sh; this runs in the VM on its own, so they're here):
+# exactly -h or --help shows the usage; an option, anything shaped like one, or a form it doesn't take is
+# refused (exit 2), and nothing is done.
+mc_usage="session-ready (no arguments)"
+case "$*" in -h|--help) echo "usage: $mc_usage"; exit 0 ;; esac
+case "$#" in 0) ;; *) echo "session-ready: usage: $mc_usage (nothing was run)" >&2; exit 2 ;; esac
+# end of the command-line rules
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+[ "$(stat -f %Su /dev/console 2>/dev/null)" = "$(id -un)" ] || exit 1
+pgrep -qx -u "$(id -u)" Finder || exit 1
+pgrep -qx -u "$(id -u)" Dock || exit 1
+exit 0

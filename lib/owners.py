@@ -49,6 +49,7 @@ CLI (used by bin/metacomputer):
   owners.py at-terminal [--stderr]   exit 0 when stdin (and stderr) is the user's own terminal (at_user_terminal)
   owners.py internal-caller [--user] [cli:SUB|script:NAME...]   exit 0 when bin/metacomputer was started by one of
                               them (internal_caller), or, with --user, at the user's own terminal
+  owners.py sitting           exit 0, saying why, while the owner's sitting holds the computer (open_sitting); 1: none
 """
 import contextlib
 import json
@@ -918,6 +919,65 @@ def open_handoff(now=None):
     return None
 
 
+# --- the owner's sitting -----------------------------------------------------------------------------------------------
+# A guest's own approval step at its owner's terminal (`metacomputer macos approve`: macOS's privacy approvals, with
+# the setup admin's password typed into the VM's window) holds the computer more than a handoff does: while its
+# process lives, nothing of an agent's reaches the computer, reads included. The hub doesn't start and refuses every
+# call, the relay (MCP_HUB=off) refuses every call, and bin/metacomputer refuses an agent's commands but the few that
+# read only this Mac (mc_sitting_gate); the person at their own terminal goes ahead. Its record (.run/owners/sitting:
+# JSON with the command's pid, that process's start as `ps -o lstart=` prints it, and what it is) is written and
+# removed by that command (guests/OS/cli.sh), on every way out; a record whose process is gone, or whose pid has been
+# used again since, is no sitting. One that can't be read counts as one for HANDOFF_MAX_S from its last change.
+SITTING_FILE = "sitting"
+SITTING_WHAT_RE = re.compile(r"[a-z0-9][a-z0-9 ._-]{0,39}")
+
+
+def sitting_path():
+    return os.path.join(OWNERS_DIR, SITTING_FILE)
+
+
+def proc_lstart(pid):
+    """A process's start as `ps -o lstart=` prints it (its spaces squeezed), or "" when there's no such process."""
+    try:
+        r = subprocess.run(["/bin/ps", "-o", "lstart=", "-p", str(int(pid))], capture_output=True, text=True,
+                           timeout=5, stdin=subprocess.DEVNULL)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return ""
+    return " ".join(r.stdout.split()) if r.returncode == 0 else ""
+
+
+def open_sitting(now=None):
+    """The owner's sitting that holds this computer ({pid, what}, or {unreadable: True}), or None."""
+    p = sitting_path()
+    try:
+        st = os.lstat(p)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return {"pid": None, "what": "", "unreadable": True}
+    now = time.time() if now is None else now
+    try:
+        if not stat.S_ISREG(st.st_mode) or st.st_size > 4096:
+            raise ValueError("not a small regular file")
+        with open(p, encoding="utf-8") as f:
+            rec = json.loads(f.read(4096))
+        pid, start = int(rec["pid"]), " ".join(str(rec["start"]).split())
+        what = rec.get("what") if isinstance(rec.get("what"), str) and SITTING_WHAT_RE.fullmatch(rec["what"]) else ""
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {"pid": None, "what": "", "unreadable": True} if now - st.st_ctime < HANDOFF_MAX_S else None
+    if pid > 1 and start and proc_lstart(pid) == start:
+        return {"pid": pid, "what": what}
+    return None
+
+
+def sitting_refusal(s):
+    what = f" (`metacomputer {s['what']}`)" if s.get("what") else ""
+    tail = (f"; a record of it that can't be read ({short(sitting_path())}) counts as one for up to "
+            f"{HANDOFF_MAX_S // 3600} h from its last change" if s.get("unreadable") else "")
+    return ("the computer's owner is approving it at their own terminal" + what + ": nothing of an agent's reaches it "
+            "until they're done, reads included. It ends with their command; wait, then call again" + tail)
+
+
 def fmt_s(s):
     s = max(0, int(s))
     return f"{s // 60} min {s % 60} s" if s >= 60 else f"{s} s"
@@ -1170,8 +1230,14 @@ def main(argv):
     # refused, or the usage shown, before any claim is read or released.
     import strictargs
     strictargs.expect(argv[1:], ["[who] [--json]", "check", "release", "at-terminal [--stderr]",
-                                 "internal-caller [--user] [CALLER...]"], prog="owners.py", usage=__doc__)
+                                 "internal-caller [--user] [CALLER...]", "sitting"], prog="owners.py", usage=__doc__)
     cmd = argv[1] if len(argv) > 1 and not argv[1].startswith("-") else "who"
+    if cmd == "sitting":        # the owner's sitting: its refusal, exit 0; none: exit 1, nothing printed
+        st = open_sitting()
+        if st:
+            print(sitting_refusal(st))
+            return 0
+        return 1
     if cmd == "who":
         table = ps_table()
         me = claude_of(os.getpid(), table)

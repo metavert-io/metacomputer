@@ -276,8 +276,14 @@ def parse(argv):
     return o
 
 
+def guest_homes():
+    """The folder the guest's homes are in (its manifest's homes: MCOMP_GUEST's guest; lib/guestkit)."""
+    from guestkit import manifests as _gm, registry as _gr
+    return _gm.manifest(_gr.of_env())["homes"]
+
+
 def guest_cwd(p, user):
-    home = f"/home/{user}"
+    home = f"{guest_homes()}/{user}"
     if not p or p == "~":
         return home
     if p.startswith("~/"):

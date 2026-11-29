@@ -65,6 +65,10 @@ elif a[:1] == ["stop"]:
     save(d)
 elif a[:1] == ["run"]:
     print("--no-host-sharing")
+elif a[:1] == ["clone"] and any(v["name"] == a[1] for v in load()) and not any(v["name"] == a[2] for v in load()):
+    save(load() + [{"name": a[2], "status": "stopped", "locationName": "home"}])
+    if os.path.isdir(os.path.join(storage, a[1])):
+        shutil.copytree(os.path.join(storage, a[1]), os.path.join(storage, a[2]))
 else:
     sys.exit(1)
 '''
@@ -1519,7 +1523,99 @@ def creating(td):
         check("vm create while that name's lock is held (a build): refused, nothing written", r.returncode == 1
               and "another build or change of the VM busy" in r.stderr and not os.path.exists(os.path.join(b.co, "config/vms/busy.env")),
               r.stderr)
+        # A guest's own lines win over this checkout's choices, and what its computers don't take (its manifest's
+        # not_copied) isn't copied, said once. The default guest's computers copy everything, as before.
+        b.settings("config/local.env", 'VM_NAME=metacomputer\nVM_DISK_BYTES=1234567890\nDRIVER_MODE=bounded\n'
+                   'SSH_AUTH=cert\nSHARE_CLIPBOARD=on\nEXTRA_PACKAGES="gimp"\nVM_MEMORY=4GB\nLUME="$HOME/.local/bin/lume"\n')
+        r = b.run("vm", "create", "ubu", "--no-build")
+        ubu = open(os.path.join(b.co, "config", "vms", "ubu.env")).read() if r.returncode == 0 else ""
+        check("vm create (the default guest): every choice that differs is copied, as before",
+              all(x in ubu for x in ("VM_DISK_BYTES='1234567890'", "DRIVER_MODE='bounded'", "SSH_AUTH='cert'",
+                                     "SHARE_CLIPBOARD='on'", "EXTRA_PACKAGES='gimp'", "VM_MEMORY='4GB'"))
+              and "not copied" not in r.stderr, (ubu, r.stderr))
+        if os.uname().machine == "arm64":
+            r = b.run("vm", "create", "macvm", "--os", "macos", "--no-build", "--yes")
+            mac = open(os.path.join(b.co, "config", "vms", "macvm.env")).read() if r.returncode == 0 else ""
+            lines = [ln for ln in mac.splitlines() if not ln.startswith("#")]
+            check("vm create --os macos: the guest's own VM_DISK_BYTES wins (one line, its own), this Mac's memory is "
+                  "still copied", r.returncode == 0 and [ln for ln in lines if ln.startswith("VM_DISK_BYTES=")]
+                  == ["VM_DISK_BYTES=85899345920"] and "VM_MEMORY='4GB'" in lines and "GUEST=macos" in lines,
+                  (mac, r.stderr))
+            check("...what a macOS computer doesn't take isn't copied (the bounded driver, SSH certificates, clipboard "
+                  "sharing, packages), and it says which",
+                  not any(ln.startswith(k) for ln in lines for k in ("DRIVER_MODE=", "SSH_AUTH=", "SHARE_CLIPBOARD=",
+                                                                     "EXTRA_PACKAGES="))
+                  and "not copied from config/local.env: EXTRA_PACKAGES, SHARE_CLIPBOARD, SSH_AUTH, DRIVER_MODE" in r.stderr
+                  and "macOS computers don't take them" in r.stderr, (lines, r.stderr[-400:]))
+            res = b.resolve("macvm")
+            check("...and it resolves for --vm macvm (its file has none of them, so the defaults hold)",
+                  r.returncode == 0 and res[0] == 0 and res[1].get("VM_NAME") == "macvm", res)
+            # A copy (--from) is made now or not at all, and a failed one says how to try again (not `build --replace`).
+            r = b.run("vm", "create", "copy1", "--os", "macos", "--from", "macvm", "--no-build", "--yes")
+            check("vm create --os macos --from with --no-build: refused, nothing written (a later build would install "
+                  "afresh)", r.returncode == 1 and "--no-build doesn't go with a VM that's made as a copy" in r.stderr
+                  and not os.path.exists(os.path.join(b.co, "config", "vms", "copy1.env")), r.stderr[-300:])
+            r = b.run("vm", "create", "copy2", "--os", "macos", "--from", "nosuch", "--yes")
+            check("...and a copy that fails (no such source here) says its own way to try again: vm delete, then the "
+                  "same vm create --from; never build --replace", r.returncode != 0
+                  and "making copy2 failed" in r.stderr and "metacomputer vm delete copy2 removes it all, then "
+                  "metacomputer vm create copy2 --os macos --from nosuch tries again" in r.stderr
+                  and "build --replace" not in r.stderr, r.stderr[-500:])
+        else:
+            check("vm create --os macos: (not on Apple silicon: its checks are for an Apple-silicon Mac)", True)
     finally:
+        b.close()
+
+
+def baseline_of_stopped(td):
+    """`baseline` of a stopped VM ends with 0 once the copy is made (a caller that checks its status, as the macOS
+    approval step does, must not read a finished baseline as a failure)."""
+    b = Box(td, "baseline-stopped")
+    try:
+        b.set_vms([vm("metacomputer")])
+        r = b.run("baseline", "--yes")
+        check("baseline of a stopped VM: the copy is made and the command ends with 0",
+              r.returncode == 0 and "baseline updated" in r.stdout + r.stderr and "metacomputer-baseline" in b.vms(),
+              (r.returncode, (r.stdout + r.stderr)[-400:], b.vms()))
+    finally:
+        b.close()
+
+
+def sitting_gate(td):
+    """The owner's sitting (lib/owners.py open_sitting): bin/metacomputer stops an agent's commands, reads included,
+    but those that read only this Mac; a record whose process is gone holds nothing."""
+    b = Box(td, "sitting")
+    holder = subprocess.Popen(["sleep", "120"])
+    try:
+        b.set_vms([vm("metacomputer"), vm("metacomputer-baseline")])
+        owners_dir = os.path.join(b.co, ".run", "owners")
+        os.makedirs(owners_dir, exist_ok=True)
+        lstart = " ".join(subprocess.run(["/bin/ps", "-o", "lstart=", "-p", str(holder.pid)], capture_output=True,
+                                         text=True).stdout.split())
+        write(os.path.join(owners_dir, "sitting"),
+              json.dumps({"pid": holder.pid, "start": lstart, "what": "macos approve"}) + "\n")
+        r = b.run("sh", "--read-only", "-c", "pbpaste")
+        r2 = b.run("call", "list_windows")
+        check("while the owner's sitting lasts, an agent's commands stop before reaching the computer, reads included "
+              "(sh --read-only, call): exit 4, saying why",
+              r.returncode == 4 and r2.returncode == 4 and "approving it at their own terminal" in r.stderr
+              and "macos approve" in r2.stderr, (r.returncode, r.stderr[-300:], r2.returncode, r2.stderr[-200:]))
+        r3 = b.run("mcp", env={**b.env(), "MCOMP_MCP_HUB": "off"})
+        r4 = b.run("mcp", env={**b.env(), "MCOMP_DIRECT_BRIDGE": "1"})
+        check("...and so does mcp when it would reach the driver itself (no hub, or the direct bridge): exit 4",
+              r3.returncode == 4 and "approving it at their own terminal" in r3.stderr and r4.returncode == 4,
+              (r3.returncode, r3.stderr[-200:], r4.returncode, r4.stderr[-200:]))
+        r = b.run("who")
+        check("...but not those that read only this Mac or say how things are (who)", r.returncode != 4
+              and "approving it at their own terminal" not in r.stderr, (r.returncode, r.stderr[-200:]))
+        holder.kill()
+        holder.wait()
+        r = b.run("sh", "--read-only", "-c", "true")
+        check("...and a record whose process is gone holds nothing", "approving it at their own terminal" not in r.stderr,
+              (r.returncode, r.stderr[-200:]))
+    finally:
+        holder.kill()
+        holder.wait()
         b.close()
 
 
@@ -2875,6 +2971,7 @@ DELETE_EXCEPTIONS = [
     # command it runs; the payload's folder in the computer, before a new one is unpacked.
     ("scripts/remote-build.sh", "rc=\\$?; rm -rf ~/$rdir; exit \\$rc", "guest"),
     ("scripts/remote-build.sh", "gssh admin 'sudo rm -rf /opt/metacomputer-payload && sudo install -d", "guest"),
+    ("guests/macos/build.sh", "gssh admin 'sudo -n /bin/sh -c \"rm -rf /opt/metacomputer-payload && mkdir -p", "guest"),
     # ...and a Fly Sprite's bootstrap folder, a temporary one in the Sprite, removed there by the command Fly's exec runs
     ("providers/sprites/build.sh", 'bash "$d/bootstrap.sh" "$d"; rc=$?; rm -rf "$d"; exit $rc', "guest"),
     # ...and a Vercel sandbox's, removed there by the command Vercel's API runs
@@ -3449,6 +3546,8 @@ def main():
         default_computer_recheck3(td)
         default_computer_recheck4(td)
         creating(td)
+        sitting_gate(td)
+        baseline_of_stopped(td)
         deleting(td)
         audit_fixes(td)
         recheck_fixes(td)

@@ -67,8 +67,13 @@ def candidates(name, is_dir):
         n += 1
 
 def rename_noreplace(a, b):
-    libc = ctypes.CDLL("libc.so.6", use_errno=True)
-    if libc.renameat2(-100, a.encode("utf-8", "surrogateescape"), -100, b.encode("utf-8", "surrogateescape"), 1) != 0:
+    if sys.platform == "darwin":        # a macOS guest: renamex_np with RENAME_EXCL
+        libc = ctypes.CDLL(None, use_errno=True)
+        rc = libc.renamex_np(a.encode("utf-8", "surrogateescape"), b.encode("utf-8", "surrogateescape"), 4)
+    else:
+        libc = ctypes.CDLL("libc.so.6", use_errno=True)
+        rc = libc.renameat2(-100, a.encode("utf-8", "surrogateescape"), -100, b.encode("utf-8", "surrogateescape"), 1)
+    if rc != 0:
         e = ctypes.get_errno()
         raise OSError(e, os.strerror(e), b)
 
@@ -155,7 +160,8 @@ def compare(host, guest):
 
 
 def guest_dir(p, user):
-    home = f"/home/{user}"
+    from guestkit import manifests as _gm, registry as _gr     # the guest's homes folder (its manifest's)
+    home = f"{_gm.manifest(_gr.of_env())['homes']}/{user}"
     if p == "~":
         p = home
     elif p.startswith("~/"):

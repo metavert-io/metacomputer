@@ -19,6 +19,14 @@
 #   vm list [--on PLACE] [--json]  the same as list: this checkout's VMs (settings files and the runner)
 #   vm create NAME [--ssh-port P --vnc-port P] [--no-build] [--yes]
 #                                  a VM of its own: writes config/vms/NAME.env (ports, keys, folders, vault) and builds it
+#   vm create NAME --os macos [--setup-help type,paste|type|paste|none] [--after-setup off|keep] [--approve now|later]
+#                                  a macOS VM on this Mac (Apple silicon; at most 2 running): installed from Apple's
+#                                  restore image, then its owner approves Cua Driver once (docs/macos.md)
+#   vm create NAME --os macos --from APPROVED
+#                                  a copy of an approved macOS VM's baseline, with keys of its own: approved, no clicks
+#   macos approve | consents [--json]
+#                                  a macOS computer's three approvals, by its owner in the VM's window (from an agent: a
+#                                  handoff), then its baseline; consents: what Cua Driver's own check says
 #   vm create NAME --on server --host ADDRESS --user ACCOUNT [--port P] | --on oci [--size SIZE] [--egress internet|off]
 #             | --on hetzner|digitalocean|vultr [--size SIZE] [--region REGION] [--egress internet|off]
 #                                  a computer elsewhere, an Ubuntu 24.04 VM reached over SSH (docs/remote.md): your
@@ -46,7 +54,7 @@
 #   hub [status [--json] | start | stop]   the hub: one connection per VM shared by every client
 #   inspect [system|windows|processes|ports|files|browser] [--minutes N] [--json]
 #                                  read-only snapshot of the VM (no GUI, changes nothing)
-#   browser [default firefox|chrome | mode human|page|hybrid | pacing human|fast |
+#   browser [default firefox|chrome|safari | mode human|page|hybrid | pacing human|fast |
 #            profiles [--new NAME | --delete NAME [--firefox]]]
 #   input-reset [--check]          remove the driver's leftover virtual input devices
 #                                  (while one exists, Chrome ignores the keyboard); prints the count
@@ -175,6 +183,15 @@ for mc_d in $MC_AGENTS; do
   if [ -f "$(dirname "$SELF")/../coding-agents/$mc_d/cli.sh" ]; then . "$(dirname "$SELF")/../coding-agents/$mc_d/cli.sh"; fi
 done
 unset mc_d
+# The guest operating systems' data (lib/guestkit/guests.sh, made by scripts/gen-guests.py) and each one's own part of
+# this command (guests/OS/cli.sh: functions only, gs_OS_cli_HOOK): `metacomputer OS ...` for a computer that runs it.
+. "$(dirname "$SELF")/../lib/guestkit/guests.sh" || exit 1
+for mc_d in $MC_GUESTS; do
+  if [ -f "$(dirname "$SELF")/../guests/$mc_d/cli.sh" ]; then . "$(dirname "$SELF")/../guests/$mc_d/cli.sh"; fi
+done
+unset mc_d
+# Whether WORD is a guest's own command (a guest that brings gs_WORD_cli_run).
+mc_guest_cmd() { case " $MC_GUESTS " in *" $1 "*) declare -F "gs_${1}_cli_run" >/dev/null ;; *) return 1 ;; esac; }
 # --vm NAME before the command picks the VM (scripts/lib.sh: config/vms/NAME.env; MCOMP_VM=NAME does the same);
 # --on PLACE picks it by where it is (lib/placement.py, below, once the settings are read).
 # Each is given once, and its value is a name or a place, never an option or a request for usage (no VM name or place
@@ -200,6 +217,19 @@ while [ $# -gt 0 ]; do
   esac
 done
 unset mc_vm_given
+# A guest's own command also takes --vm NAME after it (`metacomputer macos approve --vm NAME`): the same as --vm NAME
+# before the command, and given once in all.
+if [ $# -gt 0 ] && mc_guest_cmd "$1"; then
+  mc_g=("$1"); shift
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --vm) mc_global --vm "${2:-}" "$([ -n "$MCOMP_VM_ARG" ] && echo 1 || echo 0)"; MCOMP_VM_ARG="$2"; shift 2 ;;
+      --vm=*) mc_global --vm "${1#--vm=}" "$([ -n "$MCOMP_VM_ARG" ] && echo 1 || echo 0)"; MCOMP_VM_ARG="${1#--vm=}"; shift ;;
+      *) mc_g+=("$1"); shift ;;
+    esac
+  done
+  set -- "${mc_g[@]}"; unset mc_g
+fi
 # --help and -h, wherever a person types them (after the command, its subcommand or its arguments; up to a `--`,
 # after which the words are a script's or another command's), print the command's usage and exit 0 here, before
 # anything else runs: no settings are read (a computer named with --vm isn't even looked up), nothing reaches a VM,
@@ -223,7 +253,7 @@ mc_value_options() { # CMD
     checkpoint) echo "--delete" ;;
     vm) echo "\
       --on --host --user --port --size --region --egress --idle-stop $MC_PROVIDER_CREATE_OPTIONS --ssh-port --vnc-port \
-      --confirm" ;;
+      --confirm --os --setup-help --after-setup --approve --from" ;;
     list) echo "--on" ;;
     cloud) echo "$MC_PROVIDER_CLOUD_OPTIONS --forget" ;;
     handoff) echo "--why --say --timeout --note" ;;
@@ -521,6 +551,7 @@ mc_strict() { # CMD ARGS...
                        $MC_AGENT_INSTALL_FLAGS --lume=mcomp-vm \
                        --lume=standard --lume=secure" "" "$@" ;;
     _task-sync)      mc_take "_task-sync NAME" 1 1 "" "" "$@" ;;
+    *)               if mc_guest_cmd "$c"; then "gs_${c}_cli_strict" "$@"; fi ;;   # a guest's own command
   esac
   return 0
 }
@@ -641,6 +672,25 @@ case "$cmd" in
   volume|refdisk|contact-sheet|checkpoints|_*) ;;
   *) session_guard "$@" ;;
 esac
+# The owner's sitting (lib/owners.py open_sitting: a guest's own approval step at its owner's terminal) holds the
+# computer more than a handoff does: an agent's command stops here (exit 4) until it ends, reads included, but those
+# that read only this Mac or say how things are; the person at their own terminal goes ahead. A check that can't be
+# made doesn't let a command through. (mcp-lazy, and mcp through the hub, start: each call of theirs is refused where
+# it would reach the computer, by the hub. mcp without the hub, or the direct bridge, would reach the driver itself, so
+# it stops here like any other command.)
+mc_sitting_gate() {
+  local f="${RUN_DIR:-}/owners/sitting" why rc
+  [ -n "${RUN_DIR:-}" ] && { [ -e "$f" ] || [ -L "$f" ]; } || return 0
+  case "$cmd" in help|-h|--help|where|version|list|default|who|status|handoff|events|actions|agents|learn|mcp-lazy) return 0 ;; esac
+  if [ "$cmd" = mcp ] && [ "${MCOMP_DIRECT_BRIDGE:-}" != 1 ] && [ "${MCOMP_MCP_HUB:-${MCP_HUB:-on}}" = on ]; then return 0; fi
+  user_tty && return 0
+  if why="$(export_options; "$PY" "$LAB_ROOT/lib/owners.py" sitting 2>/dev/null)"; then rc=0; else rc=$?; fi
+  [ "$rc" != 1 ] || return 0
+  [ "$rc" = 0 ] || why="couldn't check whether the computer's owner is approving it (lib/owners.py: exit $rc); nothing was done"
+  printf 'metacomputer: %s\n' "$why" >&2
+  exit 4
+}
+mc_sitting_gate
 case "$cmd" in
   start|stop|restart|reset|restore|baseline|checkpoint|build|desktop-restart|test) vm_notice ;;
   security) [ "${1:-}" != apply ] || vm_notice ;;
@@ -722,7 +772,8 @@ dispatch_hold() {
 
 guest_path() { # PATH -> absolute guest path; refuses shell metacharacters
   local p="$1"
-  case "$p" in "~") p="/home/$GUEST_USER" ;; "~/"*) p="/home/$GUEST_USER/${p#\~/}" ;; /*) ;; *) p="/home/$GUEST_USER/$p" ;; esac
+  local h; h="$(mc_guest homes)/$GUEST_USER"     # the guest's homes folder (its manifest's)
+  case "$p" in "~") p="$h" ;; "~/"*) p="$h/${p#\~/}" ;; /*) ;; *) p="$h/$p" ;; esac
   [[ "$p" =~ ^[A-Za-z0-9._/@+,:=\ -]+$ ]] || die "unsupported characters in guest path: $1"
   printf '%s' "$p"
 }
@@ -1333,7 +1384,8 @@ do_status() {
       # What the VM actually has from the host: virtio console port names (the
       # SPICE clipboard port), virtio device ids (0x0019 = sound) and virtiofs
       # tags (the Rosetta share is tagged "rosetta").
-      [ "${MC_REMOTE:-0}" = 1 ] || hs="$(gssh ops 'cat /sys/class/virtio-ports/*/name 2>/dev/null; echo ---; cat /sys/bus/virtio/devices/*/device 2>/dev/null; echo ---; cat /sys/fs/virtiofs/*/tag 2>/dev/null' 2>/dev/null || true)"
+      # (A guest that isn't Linux reports what it has in its own status: guest-status's host_sharing.)
+      [ "${MC_REMOTE:-0}" = 1 ] || [ "$(mc_guest family)" != linux ] || hs="$(gssh ops 'cat /sys/class/virtio-ports/*/name 2>/dev/null; echo ---; cat /sys/bus/virtio/devices/*/device 2>/dev/null; echo ---; cat /sys/fs/virtiofs/*/tag 2>/dev/null' 2>/dev/null || true)"
     fi
   fi
   export_options
@@ -1368,6 +1420,8 @@ if hs:
     shares = 1 if any(i.get("kind") in ("folder", "s3") for i in (stg or {}).get("items", [])) else 0
     sharing = {"clipboard": "com.redhat.spice.0" in ports, "audio": "0x0019" in devices,
                "rosetta": "rosetta" in tags or (devices.count("0x001a") > shares and not tags)}
+elif isinstance(gs.get("host_sharing"), dict):     # a guest that reports its own (its devices, as it sees them)
+    sharing = {k: bool(gs["host_sharing"].get(k)) for k in ("clipboard", "audio", "folders")}
 out = {"vm": vm, "baseline": base, "gateway": gw == "true", "forwards_on": fwd.split(),
        "lease": lease, "ssh": sshok == "true", "guest": gs, "mcp": mcp,
        "host_sharing": sharing, "lume": lume, "guest_layout": layout,
@@ -1428,22 +1482,31 @@ if layout == "old":
           "'metacomputer build --replace' (or start a new VM under another VM_NAME)")
 if gs:
     from guestkit import manifests as gm, registry as guests    # the guest's status rows (its manifest's health)
-    rows = gm.manifest(guests.DEFAULT)["health"]
+    gman = gm.manifest(guests.of_env())
+    rows = gman["health"]
     def row(name): return "  ".join(f"{m(gs.get(k))} {label}" for k, label in rows[name])
     print(f"desktop       {row('desktop')}  resolution {gs.get('resolution')}")
     print(f"accessibility {row('accessibility')}")
     print(f"active window {gs.get('active_window_title')!r}   windows: {len(gs.get('windows', []))}")
-    print(f"driver        {gs.get('driver_version')}   doctor rc={gs.get('driver_doctor_rc')}   uinput {m(gs.get('uinput_writable'))}"
+    print(f"driver        {gs.get('driver_version')}   doctor rc={gs.get('driver_doctor_rc')}"
+          + (f"   uinput {m(gs.get('uinput_writable'))}" if "uinput_writable" in gs else "")
           + (os.environ.get("MC_PV_STATUS_UINPUT", "") if remote else ""))
-    print(f"live view     {row('live_view')} (metacomputer view)")
+    if rows["live_view"]:
+        print(f"live view     {row('live_view')} (metacomputer view)")
+    else:
+        print(f"live view     {gman['provides']['live_view']['about']}")
     sf = gs.get("secrets_fill") or {}
-    if sf.get("present"):
+    if "secrets" not in gman["features"]:
+        print(f"secrets       not on {gman['label']} computers yet (the vault's fills need the guest's fill account)")
+    elif sf.get("present"):
         print(f"secrets       {m(sf.get('script_root_owned') and sf.get('keys_root_owned') and sf.get('home_root_owned'))} "
               "fill account (mcfill) for metacomputer secrets")
     else:
         print("secrets       no fill account: built before secrets support (rebuild to use metacomputer secrets)")
     sp = gs.get("secrets_proxy") or {}
-    if sp.get("present"):
+    if "secrets" not in gman["features"]:
+        pass
+    elif sp.get("present"):
         print(f"api proxy     {m(sp.get('keys_root_owned'))} proxy account (mcproxy) for metacomputer secrets tokens")
     elif sf.get("present"):
         print("api proxy     no proxy account: built before API tokens (rebuild to use metacomputer secrets token)")
@@ -1480,8 +1543,9 @@ elif hub:
 if sharing is not None:
     def onoff(k): return ("\033[33mon\033[0m" if sharing[k] else "off")
     runner = os.path.basename(lume) + (", mcomp-vm's former name" if os.path.basename(lume) == "lume-secure" else "")
-    print(f"host sharing  clipboard {onoff('clipboard')}  audio {onoff('audio')}  rosetta {onoff('rosetta')}"
-          f"   (seen from inside the VM; Lume: {runner})")
+    print(f"host sharing  clipboard {onoff('clipboard')}  audio {onoff('audio')}  "
+          + (f"rosetta {onoff('rosetta')}" if "rosetta" in sharing else f"folders {onoff('folders')}")
+          + f"   (seen from inside the VM; Lume: {runner})")
 o = out["options"]
 if o["action_log"] == "on" or o["ssh_auth"] == "cert" or o["driver_mode"] == "bounded":
     parts = (["action log on"] if o["action_log"] == "on" else []) + (["SSH certificates"] if o["ssh_auth"] == "cert" else []) \
@@ -1673,7 +1737,7 @@ do_baseline() {
   "$LUME" clone "$VM_NAME" "$BASELINE_NAME" >/dev/null || die "clone failed"
   emit_event lifecycle baseline info "The baseline $BASELINE_NAME was replaced by the current state of $VM_NAME" ""
   ok "baseline updated"
-  [ $was_running = 1 ] && do_start
+  if [ $was_running = 1 ]; then do_start; fi    # (an if, so a baseline of a stopped VM ends with 0)
 }
 
 record_dir() { # the folder on the Mac for recordings (RECORD_DIR); made if only the last part is missing
@@ -1726,7 +1790,10 @@ sync_or_stop() { # WHAT (reset, restored, baseline)
   say "saving guest recordings to the host first"
   do_recordings --sync >/dev/null && whole=1
   mkdir -p "$RUN_DIR"; listing="$(mktemp "$RUN_DIR/unsynced.XXXXXX")" || die "stopped before $what: nothing was deleted (cannot write in $RUN_DIR)"
-  if ! vm_answer 4194304 60 'cd ~/metacomputer-runs 2>/dev/null || exit 0; find . -type f -printf "%s\t%P\0"' > "$listing" 2>/dev/null; then
+  # The listing: GNU find's -printf where the guest's find has it (as it always was), else python3 writing the same
+  # records (SIZE, a tab, the path under the folder, a NUL; regular files only, symlinks not followed): a guest whose
+  # find is BSD's (macOS) has no -printf. (No quote, $, backslash or backtick in the python: it's in double quotes.)
+  if ! vm_answer 4194304 60 'cd ~/metacomputer-runs 2>/dev/null || exit 0; if find . -maxdepth 0 -printf "" 2>/dev/null; then find . -type f -printf "%s\t%P\0"; else python3 -c "import os,stat,sys; w=sys.stdout.buffer.write; [w(str(s.st_size).encode()+bytes([9])+p[2:]+bytes([0])) for d,ds,fs in os.walk(os.fsencode(os.curdir)) for p in (os.path.join(d,n) for n in ds+fs) for s in (os.lstat(p),) if stat.S_ISREG(s.st_mode)]"; fi' > "$listing" 2>/dev/null; then
     rm -f "$listing"
     listing="$listing.unavailable"      # recording.py says the VM couldn't be asked: never whole, even after a copy
   fi
@@ -2119,7 +2186,10 @@ do_desktop_restart() { # [--override]: log the desktop session out and back in (
   if mc_pv_has desktop_restart; then
     mc_pv_run desktop_restart          # a desktop its provider's own channel restarts
   else
-  gssh admin 'sudo /usr/local/sbin/metacomputer-admin restart-desktop' >/dev/null 2>&1 || true
+  # The guest's own helper: its refusal or failure is said, never taken for a restart.
+  local out=""
+  out="$(gssh admin 'sudo /usr/local/sbin/metacomputer-admin restart-desktop' 2>&1)" \
+    || die "the VM didn't restart its desktop session: $(printf '%s' "$out" | tail -n 3 | term_safe)"
   fi
   sleep 5
   wait_session 120 || die "the desktop session did not come back (metacomputer status)"
@@ -2547,6 +2617,14 @@ do_view() { # [--open | --print | --tailnet | --forget] [--remember | --no-remem
     esac
   done
   case "$mode:$flag" in tailnet:?*|print:?*|forget:?*) die "usage: --$flag goes with --open or plain view" ;; esac
+  # A guest whose live view is its window on this Mac's screen (guests/OS/cli.sh gs_OS_cli_view): no VNC, no tunnel.
+  if declare -F "gs_${MC_GUEST}_cli_view" >/dev/null; then
+    case "$mode:$flag" in
+      open:|:) vm_running "$VM_NAME" || [ "$mode" = open ] || { echo "$VM_NAME is off; its live view is its window on this Mac's screen: metacomputer --vm $VM_NAME view --open"; return 0; }
+               "gs_${MC_GUEST}_cli_view"; return $? ;;
+      *) die "$VM_NAME's live view is its own window on this Mac's screen (no VNC): metacomputer --vm $VM_NAME view --open; a loopback live view for other devices is a later item" ;;
+    esac
+  fi
   case "$mode" in
     open) view_open "$flag"; return $? ;;
     print) view_print; return 0 ;;
@@ -3131,6 +3209,29 @@ if [ "${MC_REMOTE:-0}" = 1 ]; then
               gssh admin "sudo /usr/local/sbin/metacomputer-admin logs $n" 2>/dev/null | term_safe; exit 0 ;;
   esac
 fi
+# What a computer's guest takes part in (its manifest's features): a command it has no part for says so, before it does
+# anything (a macOS computer has no desktop recorder of metacomputer's, no fill account, no coding agent's terminal yet).
+# (Functions, not command substitutions in the case below: macOS's bash 3.2 misparses some inside a case.)
+mc_no_feature() { die "metacomputer $1 isn't available for $(mc_guest label) computers yet ($VM_NAME is one; docs/$MC_GUEST.md, What isn't supported yet)${2:+. $2}"; }   # FEATURE [WHAT TO USE]
+mc_no_input_reset() {
+  [ "$(mc_guest input_reset)" = none ] || return 0
+  echo "metacomputer: $VM_NAME needs no input reset ($(mc_guest label): the driver's input leaves nothing behind)"; exit 0
+}
+# A guest's own command (guests/OS/cli.sh), for a computer that runs that guest (its settings' GUEST).
+mc_guest_run() { # OS ARGS...
+  local g="$1"; shift
+  [ "$MC_GUEST" = "$g" ] || die "metacomputer $g isn't available for $VM_NAME, which runs $(mc_guest label) ($MC_SETTINGS_LABEL): it's for $(mc_gs "$g" label) computers; name one: metacomputer --vm NAME $g ..."
+  "gs_${g}_cli_run" "$@"
+}
+case "$cmd" in
+  record)  [ "${1:-status}" != start ] || mc_guest_has desktop_record || mc_no_feature "record start" ;;
+  claude)  case "${1:-}" in -h|--help|help) ;; *) mc_guest_has agent_terminal || mc_no_feature claude ;; esac ;;
+  desktop-restart) case "${1:-}" in -h|--help|help) ;; *) mc_guest_has desktop_restart || mc_no_feature desktop-restart "metacomputer restart restarts the whole computer" ;; esac ;;
+  browser) case "${1:-}:${2:-}" in profiles:--new|profiles:--delete) mc_guest_has browser_profiles || mc_no_feature "browser profiles $2" ;; esac ;;
+  shot)    mc_guest_has desktop_shot || mc_no_feature shot "metacomputer call get_desktop_state saves Cua Driver's screenshot (in screenshots/)" ;;
+  secrets) case "${1:-}" in fill|login|token|session|code|relay|pay|shop-card|shop-complete) mc_guest_has secrets || mc_no_feature "secrets ${1}" ;; esac ;;
+  input-reset) mc_no_input_reset ;;
+esac
 case "$cmd" in
   start)      do_start "$@" ;;
   stop)       do_stop "$@" ;;
@@ -3262,5 +3363,6 @@ case "$cmd" in
   _vnc-install) do_vnc_install ;;
   _vnc-push)  do_vnc_push ;;
   help|-h|--help) sed -n '2,/^set -uo/p' "$SELF" | sed '$d' | sed 's/^# \{0,1\}//' ;;
-  *) die "unknown command '$cmd' (metacomputer help)" ;;
+  *) if mc_guest_cmd "$cmd"; then mc_guest_run "$cmd" "$@"; exit $?; fi
+     die "unknown command '$cmd' (metacomputer help)" ;;
 esac

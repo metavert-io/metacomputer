@@ -1776,6 +1776,61 @@ another VM:
   the same without one. Claude's skill passes `--confirm` only for a VM you named for
   deletion.
 
+## macOS computers (`vm create NAME --os macos`)
+
+A macOS VM on this Mac ([docs/macos.md](docs/macos.md); guests/macos/) keeps the Ubuntu VMs' boundaries, and adds what
+macOS needs:
+
+- **Never on NAT.** mcomp-vm installs it with no network device (`create --isolated-install`) and sets it up without
+  booting it (`setup --no-boot`); the VM is stored with network "none", so a run that doesn't name a network is refused
+  instead of falling back to NAT. Every boot, the build's first one to the setup screen included, is on this Mac's
+  gateway (scripts/lib.sh `vm_start`), with the same rules: no LAN, tailnet or Mac services, the same allowlists.
+- **Nothing shared:** every run leaves out the clipboard, audio and folder devices (`--no-share-clipboard`,
+  `--no-share-audio`, `--no-share-rosetta`, `--no-share-folders`), and the VM's window follows them (its Copy, Paste,
+  Share Folder and file drops refuse). Only the owner's approval run shares the clipboard, and only with paste help on
+  (`MACOS_SETUP_HELP`), for that run.
+- **A guest firewall as a second layer:** a pf anchor (`com.apple/metacomputer`) loaded at every boot, refusing private
+  ranges, link-local, CGNAT, multicast and IPv6 out, and everything in but SSH. The gateway stays the boundary.
+- **SSH key only, host key pinned from the first connection:** the host key is made on this Mac and placed on the
+  VM's disk before its first boot, with root-owned key lists outside the homes and no passwords
+  (`PasswordAuthentication no`); file owners the offline setup couldn't set (every account could read the admin's
+  autologin password until then) are fixed as root at the admin's first login, before anything else runs.
+- **The setup admin is kept, key-only (D9):** it's the VM's SecureToken holder. Its password is typeable and short, in
+  your login Keychain (`metacomputer-macos-admin`, account VM_NAME), never shown, never an argument, a variable or in
+  a log; without it, the admin may run only `metacomputer-admin` with sudo. `cua`, the account the agent works as, is a
+  standard user with no sudo.
+- **The privacy approvals are a person's.** macOS lets only a person turn on an app's Accessibility and Screen
+  Recording, with an administrator's name and password. Direct screen capture follows from Screen Recording: on macOS
+  27.2.1 the first direct capture is allowed and recorded, and macOS then shows a notice ("bypass the system private
+  window picker"); its answer doesn't change the approval, and turning Screen Recording off does. `metacomputer macos
+  approve` opens System Settings at the pane (navigation only) and checks Cua Driver's own report; it never clicks a
+  switch. An agent reaches it only as a handoff (`metacomputer handoff`: every acting call waits meanwhile), and the
+  hub turns the driver's `direct_capture_consent_required` into a note naming that handoff, never a way around it.
+- **The typing channel is the owner's, during setup only.** With type help on, the approval run alone has mcomp-vm's
+  typing socket (owner-only, in the VM's folder, gone when the run ends), and metacomputer types the setup admin's
+  password through it only when the person at their own terminal presses Return (`owners.at_user_terminal`: never
+  under an agent). For the whole sitting the computer is held (the owner's sitting, `lib/owners.py open_sitting`):
+  the hub doesn't start and refuses every call, the relay refuses, and bin/metacomputer refuses an agent's commands,
+  reads included (and `mcp` without the hub, which would reach the driver itself), until `macos approve` ends on any path. Nothing checks that the frontmost window is macOS's password
+  prompt (no check could be shown to hold without a person's click), so this hold is what keeps an agent from reading
+  the shared clipboard or moving the focus the password goes to. Its keystrokes look like a real keyboard to macOS, which is why it's never an MCP tool, never in an
+  agent's reach, never on outside a setup run, and types only letters, digits and hyphens. After the approvals the VM
+  runs as every computer does: no clipboard (unless you keep paste: `MACOS_AFTER_SETUP=keep`), no typing channel.
+- **Marked as virtual:** VIRTUAL COMPUTER in the menu bar and on the desktop picture, so its screenshots aren't taken
+  for your Mac's.
+- **No Apple Account, no updates of its own:** Setup Assistant's account panes are skipped and nothing signs in;
+  Software Update makes no checks or installs of its own.
+
+What doesn't hold:
+- **The approval is the VM's, kept on its disk.** A clone or a restored baseline arrives approved: anyone who can run
+  this account's commands can copy an approved VM. Cua Driver's consents are keyed to its code signature, so a
+  signed update keeps them.
+- **Root over SSH can't reach everything:** macOS's privacy protections keep other apps' data, and deleting accounts,
+  from SSH sessions, so `inspect` and `get` don't see them and the one-time approval account of `--setup-help none` is
+  deleted in the VM's own Users & Groups (disabled when it isn't).
+- **The live view is the VM's window on this Mac's screen:** whoever is at that screen (or your remote desktop to it)
+  can type into the VM, as at any window of yours.
+
 ## A computer elsewhere (`--on server`, `--on oci`, `--on hetzner|digitalocean|vultr`)
 
 A computer can be an Ubuntu 24.04 VM reached over SSH instead of a Lume VM on your Mac: your own server, or one Oracle

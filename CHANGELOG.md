@@ -6,6 +6,46 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **macOS computers** ([docs/macos.md](docs/macos.md)): `metacomputer vm create NAME --os macos` makes a macOS VM on
+  this Mac (Apple silicon; macOS allows at most 2 running), driven through the same hub, guards and tools as the
+  Ubuntu one, on the same gateway. It's installed from Apple's restore image (pinned 27.2.1 and checked against its
+  SHA-256, or `MACOS_IPSW=latest`; kept in `~/.local/share/metacomputer/ipsw` for later builds) with no network
+  device, set up offline and never booted on NAT (mcomp-vm revision 3: network "none"). The build makes `cua` (a
+  standard user, autologin), keeps the setup admin `lume` key-only with a typeable password in your login Keychain,
+  installs Cua Driver's macOS build (pinned) and a standalone Python for metacomputer's helpers, marks the desktop
+  VIRTUAL COMPUTER, loads a pf guest firewall as a second layer, and turns Software Update, Setup Assistant's
+  post-login panes and desktop widgets off. Then the owner approves Cua Driver once (`metacomputer macos approve`):
+  the VM's window on this Mac's screen, System Settings opened at the pane, the setup admin's password typed on your
+  cue (setup help: `--setup-help type,paste|type|paste|none`, `--after-setup off|keep`), each consent ticked from Cua
+  Driver's own check, then the baseline. From an agent it's a handoff. `macos consents` shows the three.
+  - The guest's package is `guests/macos/` (its manifest, payload, build hooks, snapshot program, its part of the
+    command, its doc-claims rows); a computer's guest is its settings' `GUEST`, which the build, `status`, `inspect`,
+    the hub's instructions and the event watcher read.
+  - `view --open` on a macOS computer opens its own window on this Mac's screen (no listener); a loopback live view
+    for other devices is a later item.
+  - `vm create NAME --os macos --from APPROVED`: a copy of an approved VM's baseline (an APFS clone) with SSH keys and a
+    host key of its own, its consents checked by Cua Driver's own check: approve once per Mac.
+  - When Cua Driver refuses a read with `permissions_pending` the hub calls it once more, 8 s later (an action is
+    never sent again: its refusal comes back with the note), and it turns `direct_capture_consent_required` into a
+    note that names the owner's approval handoff. It reads these only from the driver's structured refusal, never
+    from text a window or page could show. `health_report` carries the guest's note.
+  - Safari is a browser package (`browsers/safari/`): human mode, human pacing, no Chrome guard, no page tools; its
+    floor entry is new (lib/browserkit/floor.py).
+
+### Changed
+
+- **mcomp-vm revision 3** (`MCOMP_VM_TAG=v0.7.2-mcomp.3`): the installer builds it, and every run passes
+  `--no-share-folders` too where the runner has it (a macOS VM otherwise gets Lume's live-share device).
+- **Guest packages:** a guest's hooks may be optional (`mc_gs_opt`: `fetch_dir`, `fetch_keys`, `fetch_more`,
+  `lume_create`, `lume_first_login`, `lume_provision`, `lume_done`); the build waits for a reboot and a desktop by the
+  guest's own commands (its manifest's `boot_id`, `session_ready`), copies the live-view password only to a guest that
+  has a live view inside it, and writes `storage=1` only for a guest with storage (`features`); manifests may say a
+  guest's homes folder, its running-VM limit (`max_running`), multi-word names, words that also name the Mac's own
+  system (`host_words`, which the lint leaves out) and a `health_note`. `metacomputer status` reads the guest's own
+  rows, devices and live view. The guest digest changes, so existing VMs show as not current in `version`.
+
 ## [0.6.1] - 2026-11-29
 
 ### Added

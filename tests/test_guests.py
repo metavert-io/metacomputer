@@ -10,12 +10,15 @@
   instructions, the event watcher's health, the first-boot data a provider's VM gets, what a VM's guest is built from.
 - No shared code names a guest operating system (guest_words, against what's allowed: LINT_FILES, LINT_WORDS and
   LINT_ALLOW, each for its reason).
+- macOS's own steps that no VM test reaches yet (macos_checks, macos_root_checks): their order and their
+  commands' shape.
 
   python3 tests/test_guests.py
 """
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -60,8 +63,19 @@ def packages():
                      if os.path.isdir(os.path.join(LAB, "guests", d)) and d != "__pycache__")
     check("...and every folder in guests/ is registered (a folder isn't used by being there)",
           folders == sorted(registry.GUESTS), folders)
-    check("every computer runs the default guest (no setting names one yet: registry.of_computer)",
-          registry.of_computer({"VM_NAME": "x", "PLACE": "server"}) == registry.DEFAULT == registry.of_computer())
+    check("a computer runs the guest its settings name (GUEST), else the default (registry.of_computer, of_env)",
+          registry.of_computer({"VM_NAME": "x", "PLACE": "server"}) == registry.DEFAULT == registry.of_computer()
+          and all(registry.of_computer({"GUEST": n}) == n for n in registry.GUESTS)
+          and registry.of_env({"MCOMP_GUEST": registry.GUESTS[-1]}) == registry.GUESTS[-1]
+          and registry.of_env({}) == registry.DEFAULT)
+    refused = []
+    for bad in ("plan9", "Ubuntu", "../ubuntu", "ubuntu "):
+        try:
+            registry.of_computer({"GUEST": bad})
+        except ValueError:
+            refused.append(bad)
+    check("...and a GUEST this checkout doesn't have is refused, never taken for another guest", len(refused) == 4,
+          refused)
     need = ("manifest.json", "README.md")
     missing = [f"{n}/{f}" for n in registry.GUESTS for f in need if not os.path.isfile(os.path.join(LAB, "guests", n, f))]
     check("each guest's folder has its manifest and its page", not missing, missing)
@@ -90,7 +104,15 @@ def packages():
         "a provided part without its kind": {"provides": dict(manifests.manifest(registry.DEFAULT)["provides"],
                                                               recorder={"about": "x"})},
         "a setting that isn't a name": {"settings": ["UBUNTU IMAGE"]},
-        "a word with a space": {"words": ["x y"]},
+        "a word with a line break": {"words": ["x\ny"]},
+        "a word of four words": {"words": ["a b c d"]},
+        "a host word that isn't its name or label": {"host_words": ["linux"]},
+        "a running limit that isn't a number": {"max_running": "2"},
+        "a feature it doesn't know": {"features": ["teleport"]},
+        "a boot command with a quote": {"boot_id": "cat '/proc/x'"},
+        "a session command with a semicolon": {"session_ready": "true; touch x"},
+        "a health note with a backtick": {"health_note": "run `x`"},
+        "homes that aren't a folder": {"homes": "home"},
         "a command with a quote": {"arch_command": "dpkg '--print-architecture'"},
     }
     got = {k: problems_with(v) for k, v in hostile.items()}
@@ -165,8 +187,8 @@ def shared_parts():
           and f"guests/{d}/build.sh" in update.GUEST_FILES and "scripts/build-vm.sh" in update.GUEST_FILES,
           (update.GUEST_KEYS, update.GUEST_FILES))
     src = open(os.path.join(LAB, "lib", "update.py")).read()
-    check("...the digest walks the guest's payload folder", 'root = _guest_manifests.part(_guests.DEFAULT, "provision")'
-          in src)
+    check("...the digest walks the guest's payload folder (the computer's guest: MCOMP_GUEST)",
+          'root = _guest_manifests.part(_GUEST, "provision")' in src and "_GUEST = _guests.of_env()" in src)
     from cloud import guest as cloud_guest
     keys = {k: "ssh-ed25519 " + "A" * 68 + f" {k}" for k in ("ops", "mcp", "view", "admin")}
     host = "-----BEGIN OPENSSH PRIVATE KEY-----\nx\n-----END OPENSSH PRIVATE KEY-----"
@@ -188,7 +210,7 @@ def shared_parts():
     check("...and a guest without one is refused, never given another's", refused)
     mc = open(os.path.join(LAB, "bin", "metacomputer")).read()
     check("metacomputer status's desktop, accessibility and live-view rows are the guest's (health)",
-          'rows = gm.manifest(guests.DEFAULT)["health"]' in mc and "row('desktop')" in mc
+          'gman = gm.manifest(guests.of_env())' in mc and 'rows = gman["health"]' in mc and "row('desktop')" in mc
           and "row('accessibility')" in mc and "row('live_view')" in mc)
     for script in ("scripts/build-vm.sh", "scripts/remote-build.sh"):
         s = open(os.path.join(LAB, script)).read()
@@ -271,6 +293,9 @@ LINT_ALLOW = [
     ("lib/browser_tools.py", 'ATSPI_ROLE = {"push button": "button", "toggle button": "button", "link": "link", "entry": "textbox",',
      "browser code (plan item 15b's): its table of the accessibility tree's roles, unchanged by the guest packages (Firefox's "
      "reading of it is in browsers/firefox/browser.py now)"),
+    ("lib/liveview.py", 'if manager != "Aqua":',
+     "the Mac's own screen session (launchctl managername), not the guest: Aqua is also the name of the session macOS "
+     "gives the person at a Mac's screen"),
     ("lib/learn_mine.py", '("Terminal", None, ("xfce4-term",)),',
      "learn's one table of apps by the names the driver reports, for sessions on any computer: the default guest's "
      "terminal among them (apps as packages are a later item)"),
@@ -400,11 +425,273 @@ def lint():
           and all(len(why) >= 15 for _w, why in LINT_WORDS) and all(len(why) >= 15 for why in LINT_FILES.values()))
 
 
+# --- macOS: what its steps do, in order, without a VM (guests/macos/cli.sh) ----------------------------------------
+def macos_src():
+    return open(os.path.join(LAB, "guests", "macos", "cli.sh")).read()
+
+
+def macos_body(src, fn):
+    """One function's body in guests/macos/cli.sh (from its line to its closing brace at the start of a line)."""
+    i = src.index(f"\n{fn}() {{")
+    return src[i:src.index("\n}\n", i)]
+
+
+def macos_checks():
+    print("\nmacOS: the approved mark, after the baseline")
+    src = macos_src()
+    mark = 'date -u +%Y-%m-%dT%H:%M:%SZ > "$(gs_macos_approved_marker "$RUN_DIR")"'
+    a = macos_body(src, "gs_macos_after_setup")
+    take = a.find("do_baseline --yes --override")
+    check("macos approve drops an earlier approved mark before it stops the VM, and writes its own only after the "
+          "baseline is taken (a failed one dies first)",
+          a.count(mark) == 1 and 0 < a.find('rm -f "$(gs_macos_approved_marker "$RUN_DIR")"') < a.find("vm_stop")
+          and 0 < take < a.index(mark) and "|| die" in a[take:a.index(mark)], a[:600])
+    c = macos_body(src, "gs_macos_clone_from")
+    check("...and a copy (vm create --from) gets its mark only after its baseline's clone",
+          c.count(mark) == 1 and 0 < c.find('clone "$VM_NAME" "$BASELINE_NAME"') < c.index(mark))
+    check("...whose consents are checked before its baseline is taken (a copy without them gets none), and the "
+          "Mac's copy of its private host key is gone before that check",
+          0 < c.find('rm -f "${SSH_DIR:?}/hostkey"') < c.find('[ "$a$r$c" = yesyesyes ] || die') < c.find("vm_stop")
+          < c.find('clone "$VM_NAME" "$BASELINE_NAME"'), c[-900:])
+
+
+# guests/macos/cli.sh sourced by /bin/bash with stand-ins: gssh records each call's words and standard input, and
+# answers as the VM would (SUDO_FAIL: sudo refuses; ID_PRESENT: the account is there; NO_PW: no Keychain item).
+MACOS_HARNESS = r"""
+set -u
+LOG="$1"; FN="$2"
+. guests/macos/cli.sh
+mc_gs_load() { :; }
+gs_macos_password() { echo apple-banana-cherry-delta-42; }
+gs_macos_admin_password() { [ "${NO_PW:-0}" = 1 ] && return 1; echo ADMIN-SECRET-PW; }
+die() { echo "DIE: $*" >&2; exit 3; }
+say() { echo "SAY: $*"; }; ok() { echo "OK: $*"; }; warn() { echo "WARN: $*"; }
+term_safe() { cat; }
+VM_NAME=mctest-x
+gssh() {
+  local input; input="$(cat)"
+  printf 'ARGV %s\n' "$*" >> "$LOG"
+  printf 'STDIN %s\n' "$(printf '%s' "$input" | tr '\n' '|')" >> "$LOG"
+  case "$*" in
+    *"sudo -S"*) if [ "${SUDO_FAIL:-0}" = 1 ]; then echo "Sorry, try again."; return 1; fi; return 0 ;;
+    "admin id "*) [ "${ID_PRESENT:-1}" = 1 ]; return ;;
+    *checkmember*) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+"$FN" < /dev/null
+"""
+
+
+def macos_root_run(fn, **env):
+    with tempfile.TemporaryDirectory() as td:
+        log = os.path.join(td, "log")
+        open(log, "w").close()
+        e = {k: v for k, v in os.environ.items() if k not in ("SUDO_FAIL", "ID_PRESENT", "NO_PW")}
+        e.update({k: str(v) for k, v in env.items()})
+        r = subprocess.run(["/bin/bash", "-c", MACOS_HARNESS, "harness", log, fn], cwd=LAB, env=e,
+                           capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        lines = open(log).read().splitlines()
+    calls = [(a[5:], b[6:]) for a, b in zip(lines[0::2], lines[1::2])]
+    return r, calls
+
+
+def macos_root_checks():
+    print("\nmacOS: root after the build goes through the setup admin's sudo, with its password on stdin")
+    src = macos_src()
+    check("no `sudo -n` left in guests/macos/cli.sh (finalize.sh's narrowed sudo refuses it)", "sudo -n" not in src)
+    r, calls = macos_root_run("gs_macos_approver_make")
+    sudo = [c for c in calls if "sudo -S -p ''" in c[0]]
+    check("--setup-help none: the one-time account is made as root through `sudo -S -p ''`, the admin's password the "
+          "first line on stdin and the account's the second",
+          r.returncode == 0 and len(sudo) == 1 and sudo[0][0].startswith("admin sudo -S -p '' /bin/sh -c 'read -r p; ")
+          and "sysadminctl -addUser mcapprove" in sudo[0][0]
+          and sudo[0][1] == "ADMIN-SECRET-PW|apple-banana-cherry-delta-42", (r.returncode, calls, r.stderr[-300:]))
+    check("...neither password is ever in a command's words",
+          not any("ADMIN-SECRET-PW" in a or "apple-banana" in a for a, _i in calls), calls)
+    r, calls = macos_root_run("gs_macos_approver_make", SUDO_FAIL=1)
+    check("...a refused sudo stops it, saying the VM's words (no `|| true` hiding it)",
+          r.returncode == 3 and "couldn't make the one-time approval account" in r.stderr and "Sorry, try again." in r.stderr,
+          (r.returncode, r.stderr[-300:]))
+    r, calls = macos_root_run("gs_macos_approver_make", NO_PW=1)
+    check("...without the Keychain item it stops before any SSH call, saying so",
+          r.returncode == 3 and "isn't in your login Keychain" in r.stderr and not calls, (r.returncode, calls, r.stderr[-300:]))
+    r, calls = macos_root_run("gs_macos_approver_remove", ID_PRESENT=1)
+    sudo = [c for c in calls if "sudo -S -p ''" in c[0]]
+    check("removing it: the delete, then (macOS refusing it over SSH) the disable, each through `sudo -S -p ''` with the "
+          "admin's password alone on stdin",
+          r.returncode == 0 and len(sudo) == 2 and "sysadminctl -deleteUser mcapprove" in sudo[0][0]
+          and "dseditgroup -o edit -d mcapprove -t user admin" in sudo[1][0] and all(i == "ADMIN-SECRET-PW" for _a, i in sudo)
+          and "is disabled" in r.stdout, (r.returncode, calls, r.stdout[-300:], r.stderr[-300:]))
+    r, calls = macos_root_run("gs_macos_approver_remove", ID_PRESENT=1, SUDO_FAIL=1)
+    check("...and a disable that fails stops before the baseline, saying the VM's words",
+          r.returncode == 3 and "couldn't disable mcapprove" in r.stderr and "Sorry, try again." in r.stderr
+          and "the baseline wasn't taken" in r.stderr, (r.returncode, r.stderr[-300:]))
+    r, calls = macos_root_run("gs_macos_approver_remove", ID_PRESENT=0)
+    check("...and when the delete worked, nothing more is run", r.returncode == 0 and "is gone" in r.stdout
+          and len([c for c in calls if "sudo" in c[0]]) == 1, (r.returncode, calls))
+
+
+# `macos approve` at the owner's terminal, its VM and terminal stood in for: each step logs whether the owner's sitting
+# holds the computer then (lib/owners.py's own reader, as the hub and bin/metacomputer use it). SCENE: ok (approved,
+# then Return), q (q at the terminal), die (the baseline fails).
+MACOS_APPROVE_HARNESS = r"""
+set -u
+LOG="$1"; SCENE="$2"; RUN_DIR="$3"; LAB_ROOT="$4"; PY="$5"
+. guests/macos/cli.sh
+held() { if MCOMP_RUN_DIR="$RUN_DIR" "$PY" "$LAB_ROOT/lib/owners.py" sitting >/dev/null 2>&1; then echo held; else echo free; fi; }
+die() { echo "DIE: $*" >&2; exit 3; }
+say() { :; }; ok() { :; }; warn() { :; }
+vm_exists() { return 0; }; user_tty() { return 0; }; mc_gs_load() { :; }
+gs_macos_run_display() { echo native; }
+gs_macos_help_has() { case ",${HELP:-type}," in *",$1,"*) return 0 ;; esac; return 1; }
+gs_macos_run_clipboard() { [ "${CLIP:-1}" = 1 ]; }
+gs_macos_typing_socket() { echo "$RUN_DIR"; }; gs_macos_start_window() { echo "window $(held)" >> "$LOG"; }
+gssh() { cat >/dev/null; return 1; }
+hub_stop() { echo "hub_stop $(held)" >> "$LOG"; }
+gs_macos_consents_now() {     # (run in $(...): its count is kept in a file)
+  local n; n=$(( $(cat "$LOG.n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$LOG.n"; echo "consents $(held)" >> "$LOG"
+  [ "$n" -lt 50 ] || { echo "LOOPING" >> "$LOG"; exit 9; }
+  if [ "$SCENE" != q ] && [ "$n" -ge 2 ]; then echo "yes yes yes"; else echo "no no no"; fi
+}
+gs_macos_type_password() { :; }; gs_macos_notice_done() { echo "notice $(held)" >> "$LOG"; }
+gs_macos_tty_read() { if [ "$SCENE" = q ]; then line=q; else line=""; fi; return 0; }
+gs_macos_after_setup() { echo "after_setup $(held)" >> "$LOG"; [ "$SCENE" != die ] || die "the baseline wasn't taken"; }
+VM_NAME=mctest-x; GUEST_USER=cua; ADMIN_USER=lume; MACOS_SETUP_HELP=type
+gs_macos_cli_approve < /dev/null
+"""
+
+
+def macos_approve_run(scene, **env):
+    with tempfile.TemporaryDirectory() as td:
+        log = os.path.join(td, "log")
+        open(log, "w").close()
+        run = os.path.join(td, "run")
+        os.makedirs(run)
+        r = subprocess.run(["/bin/bash", "-c", MACOS_APPROVE_HARNESS, "harness", log, scene, run, LAB, sys.executable],
+                           cwd=LAB, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL,
+                           env={**{k: v for k, v in os.environ.items() if k not in ("MCOMP_RUN_DIR", "HELP", "CLIP")},
+                                **{k: str(v) for k, v in env.items()}})
+        steps = open(log).read().split("\n")
+        left = os.path.exists(os.path.join(run, "owners", "sitting"))
+    return r, [x for x in steps if x], left
+
+
+def macos_hold_checks():
+    print("\nmacOS: approve holds the computer for the whole sitting (the owner's sitting), and lets go on every way out")
+    for scene, words, rc in (("ok", "approved, then Return", 0), ("q", "q at the terminal", 3),
+                             ("die", "the baseline fails", 3)):
+        r, steps, left = macos_approve_run(scene)
+        during = [x for x in steps if not x.startswith(("after_setup", "notice"))] + \
+                 [x for x in steps if x.startswith(("after_setup", "notice"))]
+        check(f"{words}: held from the hub's stop (always, the window already open) through every step, and let go "
+              "when it ends", r.returncode == rc and steps and steps[0] == "hub_stop held"
+              and all(x.endswith(" held") for x in during) and not left, (r.returncode, steps, left, r.stderr[-300:]))
+    r, steps, left = macos_approve_run("ok", HELP="paste", CLIP=0)
+    check("paste help, the window already open without a shared clipboard (view --open): the setup run starts again",
+          r.returncode == 0 and "window held" in steps, (r.returncode, steps, r.stderr[-200:]))
+    r, steps, left = macos_approve_run("ok", HELP="paste", CLIP=1)
+    check("...and not when the open run shares it already", r.returncode == 0 and "window held" not in steps, steps)
+    src = macos_src()
+    a = macos_body(src, "gs_macos_after_setup")
+    check("...and on success the approval lets go before the VM starts the usual way (its hub then starts on a call)",
+          0 < a.find("gs_macos_sitting_end") < a.find("do_start"), a[-500:])
+    b = macos_body(src, "gs_macos_cli_approve")
+    check("...taken on the owner's path only (an agent's is a handoff), first, then the hub stopped",
+          b.find("if ! user_tty; then") < b.find("gs_macos_sitting_begin") < b.find("hub_stop")
+          and b.count("gs_macos_sitting_begin") == 1, b[:400])
+
+
+def build_seed_check():
+    src = open(os.path.join(LAB, "scripts", "build-vm.sh")).read()
+    check("scripts/build-vm.sh: BUILD_SEED is unset right before the guest's lume_seed, so only that hook sets it "
+          "(never the caller's environment)", "unset BUILD_SEED" in src
+          and src.index("unset BUILD_SEED") < src.index("mc_gs_run lume_seed")
+          and src[src.index("unset BUILD_SEED"):src.index("mc_gs_run lume_seed")].count("\n") == 1)
+
+
+def build_check_gate():
+    """The build's check of guest-status (scripts/build-vm.sh), run on its own: every listed check must hold."""
+    src = open(os.path.join(LAB, "scripts", "build-vm.sh")).read()
+    i = src.index("$(mc_guest build_checks) <<'EOF'")
+    code = src[src.index("\n", i) + 1:src.index("\nEOF\n", i)]
+    keys = list(manifests.manifest("macos")["health"]["build"])
+
+    def run(status):
+        with tempfile.TemporaryDirectory() as td:
+            f = os.path.join(td, "s.json")
+            json.dump(status, open(f, "w"))
+            return subprocess.run([sys.executable, "-c", code, f, *keys], capture_output=True, text=True,
+                                  timeout=30).returncode
+    good = {"ready": True, **{k: True for k in keys}}
+    check("the build's guest check: passes when ready and every check its manifest lists (health.build) holds",
+          run(good) == 0)
+    check("...and fails when one doesn't, though ready (a guest firewall that didn't come up)",
+          run({**good, "guest_firewall": False}) == 1 and run({**good, "mark_running": False}) == 1)
+    check("...or when one is missing, or isn't a plain true", run({k: v for k, v in good.items() if k != "guest_firewall"})
+          == 1 and run({**good, "guest_firewall": "applied"}) == 1)
+
+
+def runs_listing_check():
+    """The guest recordings' listing before reset/restore/baseline (bin/metacomputer sync_or_stop), its real command
+    run here: this Mac's find is BSD's (no -printf), as a macOS guest's is, so its python3 branch writes the records."""
+    src = open(os.path.join(LAB, "bin", "metacomputer")).read()
+    i = src.index("vm_answer 4194304 60 '") + len("vm_answer 4194304 60 '")
+    cmd = src[i:src.index("' > \"$listing\"", i)]
+    with tempfile.TemporaryDirectory() as home:
+        root = os.path.join(home, "metacomputer-runs")
+        os.makedirs(os.path.join(root, "run-1", "frames"))
+        files = {"a.mp4": b"x" * 1000, "run-1/b.json": b"{}", "run-1/frames/0001.png": b"p" * 37, ".hidden": b"h",
+                 "run-1/name with space.txt": b"sp", "empty": b""}
+        for rel, data in files.items():
+            open(os.path.join(root, rel), "wb").write(data)
+        os.symlink(os.path.join(root, "a.mp4"), os.path.join(root, "link.mp4"))          # not a regular file
+        os.symlink(os.path.join(root, "run-1"), os.path.join(root, "linkdir"))           # not followed
+        r = subprocess.run(["/bin/bash", "-c", cmd], env=dict(os.environ, HOME=home), capture_output=True, timeout=60,
+                           cwd=home, stdin=subprocess.DEVNULL)
+        got = sorted(r.stdout.split(b"\0")[:-1]) if r.stdout.endswith(b"\0") else ["(no trailing NUL)", r.stdout[:200]]
+        want = sorted(b"%d\t%s" % (len(d), k.encode()) for k, d in files.items())
+        has_printf = subprocess.run(["find", ".", "-maxdepth", "0", "-printf", ""], capture_output=True, cwd=home).returncode == 0
+        check("the recordings' listing where find has no -printf (BSD's, as on macOS): python3 writes GNU find's records "
+              "(size, tab, path under the folder, NUL; regular files only, symlinks not followed)" if not has_printf else
+              "the recordings' listing (this find has -printf: GNU find's own records)",
+              r.returncode == 0 and got == want, (r.returncode, got, want, r.stderr[-200:]))
+        shutil.rmtree(root)
+        r = subprocess.run(["/bin/bash", "-c", cmd], env=dict(os.environ, HOME=home), capture_output=True, timeout=60,
+                           cwd=home, stdin=subprocess.DEVNULL)
+        check("...and no folder: nothing listed, exit 0", r.returncode == 0 and r.stdout == b"", (r.returncode, r.stdout))
+    check("...and GNU find's command is kept as it was where it works (Ubuntu's listing unchanged)",
+          'then find . -type f -printf "%s\\t%P\\0"; else python3 -c' in cmd, cmd[:200])
+
+
+def feature_gate_checks():
+    """Commands a guest has no part for (its manifest's features) are refused before they do anything."""
+    print("\ncommands a guest has no part for, refused up front (its manifest's features)")
+    src = open(os.path.join(LAB, "bin", "metacomputer")).read()
+    gates = {"desktop_restart": "desktop-restart)", "browser_profiles": "browser)", "desktop_shot": "shot)"}
+    for feat, arm in gates.items():
+        line = next((ln for ln in src.splitlines() if ln.strip().startswith(arm) and "mc_guest_has" in ln), "")
+        check(f"{arm[:-1]}: refused for a guest without '{feat}' (macOS), before anything runs; Ubuntu has it",
+              f"mc_guest_has {feat} || mc_no_feature" in line and feat in manifests.manifest("ubuntu")["features"]
+              and feat not in manifests.manifest("macos")["features"], line)
+    body = src[src.index("do_desktop_restart() {"):]
+    body = body[:body.index("\n}\n")]
+    check("desktop-restart says the guest helper's failure (no `|| true` after it)",
+          "metacomputer-admin restart-desktop' 2>&1)\" \\\n    || die" in body and "|| true" not in body, body[-400:])
+
+
 def main():
     packages()
     bash_hooks()
     shared_parts()
+    build_seed_check()
+    build_check_gate()
+    runs_listing_check()
+    feature_gate_checks()
     lint()
+    macos_checks()
+    macos_root_checks()
+    macos_hold_checks()
     print()
     if FAILS:
         print(f"FAILED: {len(FAILS)}: " + "; ".join(FAILS))

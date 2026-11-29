@@ -112,8 +112,12 @@ done
 # the locks. Volumes and their files stay; the new VM attaches them at its first start.
 ( export_options; "$PY" "$LAB_ROOT/lib/storage.py" release --quiet ) || true
 say "creating $VM_NAME ($VM_CPU vCPU, $VM_MEMORY, $VM_DISPLAY)"
+if mc_gs_has lume_create; then
+  mc_gs_opt lume_create    # the guest's own way (guests/OS/build.sh): an installer, say
+else
 "$LUME" create "$VM_NAME" --os "$(mc_guest lume_os)" --cpu "$VM_CPU" --memory "$VM_MEMORY" \
   --disk-size "$((VM_DISK_BYTES / 1024 / 1024 / 1024))GB" --display "$VM_DISPLAY" --network nat
+fi
 # The new VM's folder, from Lume's own settings (~/.lume unless you configured another storage location).
 # Its empty disk is replaced only when the folder is certainly this VM's: found without guessing, and with
 # the MAC address Lume reports for $VM_NAME.
@@ -133,14 +137,17 @@ guest_env() { mc_gs_settings_env
   MCOMP_G_SECRETS_PROXY_PORT="${SECRETS_PROXY_PORT:-18765}" MCOMP_G_NET_GATEWAY_IP="${NET_GATEWAY_IP:-}" "$@"; }
 # The guest files as this build copied them (recorded once it succeeds: metacomputer version, update).
 GUEST_DIGEST="$(guest_env "$PY" "$LAB_ROOT/lib/update.py" _guest-digest 2>/dev/null || true)"
+unset BUILD_SEED            # only the guest's lume_seed may set it (never the caller's environment)
 mc_gs_run lume_seed
 
 # --- 3. first boot: the guest's setup runs ----------------------------------
 say "first boot (provisioning runs inside the guest: about 2 minutes on a fast connection, 10 or more on a slow one)"
-vm_start "$VM_NAME" "$RUN_DIR/seed.iso"
+vm_start "$VM_NAME" "${BUILD_SEED-$RUN_DIR/seed.iso}"     # a guest's lume_seed may give it no seed disk (BUILD_SEED="")
 wait_ssh admin 600 || die "admin SSH never came up (see logs/lume-$VM_NAME.log)"
 ok "admin SSH up"
-BOOT1="$(gssh admin 'cat /proc/sys/kernel/random/boot_id')"
+mc_gs_opt lume_first_login    # what the guest does first, as root, once its admin's SSH answers (guests/OS/build.sh)
+BOOT1="$(gssh admin "$(mc_guest boot_id)")"
+mc_gs_opt lume_provision      # a guest whose setup the build starts over SSH (one whose first boot doesn't run it)
 last=""
 start=$(date +%s)
 while :; do
@@ -161,7 +168,7 @@ gssh admin 'sudo cat /var/log/metacomputer-provision.log' > "$LOG_DIR/provision-
 say "waiting for the reboot into $(mc_guest desktop)"
 start=$(date +%s)
 while :; do
-  b="$(gssh admin 'cat /proc/sys/kernel/random/boot_id' 2>/dev/null || true)"
+  b="$(gssh admin "$(mc_guest boot_id)" 2>/dev/null || true)"
   [ -n "$b" ] && [ "$b" != "$BOOT1" ] && break
   [ $(( $(date +%s) - start )) -gt 600 ] && die "guest did not reboot after provisioning"
   sleep 5
@@ -170,19 +177,22 @@ wait_session 300 || die "desktop session never became ready"
 ok "desktop session ready"
 
 # --- 5. live-view password (VNC_PASSWORD_STORE: 0600 file or your command) --
-"$LAB_ROOT/bin/metacomputer" _vnc-install
+# A guest whose live view is in it (guest_vnc); one whose live view is its window on this Mac's screen needs none.
+if mc_guest_has guest_vnc; then "$LAB_ROOT/bin/metacomputer" _vnc-install; fi
 
 # --- 6. verify, finalize ----------------------------------------------------
 gssh ops /opt/metacomputer/bin/guest-status > "$LOG_DIR/guest-status-$TS.json"
-"$PY" - "$LOG_DIR/guest-status-$TS.json" $(mc_guest build_checks) <<'EOF' || die "guest not ready (see the guest-status log)"
+# Every check the guest's manifest lists (health.build) must hold, not only its "ready": a guest firewall or a
+# marking that didn't come up fails the build.
+"$PY" - "$LOG_DIR/guest-status-$TS.json" $(mc_guest build_checks) <<'EOF' || die "guest not ready: a check above failed (see the guest-status log)"
 import json, sys
 s = json.load(open(sys.argv[1]))
 for k in sys.argv[2:]:      # the guest's checks (its manifest's health.build)
     print(f"  {'✓' if s.get(k) else '✗'} {k}")
 print(f"  resolution {s.get('resolution')}, driver {s.get('driver_version')}, doctor rc {s.get('driver_doctor_rc')}")
-sys.exit(0 if s.get("ready") else 1)
+sys.exit(0 if s.get("ready") is True and len(sys.argv) > 2 and all(s.get(k) is True for k in sys.argv[2:]) else 1)
 EOF
-gssh admin "sudo bash -s cuaadmin '$GUEST_USER'" < "$LAB_ROOT/$(mc_guest finalize)"
+gssh admin "sudo bash -s '$ADMIN_USER' '$GUEST_USER'" < "$LAB_ROOT/$(mc_guest finalize)"
 gssh admin 'sync; test -f /var/lib/metacomputer/finalized && sudo -n -l | grep -q metacomputer-admin' \
   || die "finalize did not take effect"
 ok "finalized"
@@ -204,7 +214,9 @@ rm -f "$BUILD_MARKER"
 # it from there). On the Mac only the public half is needed (known_hosts, the secrets
 # vault's pin); anything able to read the private half could pose as the VM.
 rm -f "$SSH_DIR/hostkey"
-# storage=1: storage-helper and `metacomputer-admin storage` (volumes, Mac folders, reference disks).
-printf 'storage=1\nbuild=%s\n' "$TS" > "$SSH_DIR/guest-features"
+# storage=1: storage-helper and `metacomputer-admin storage` (volumes, Mac folders, reference disks), for a guest that
+# has them (its manifest's features).
+if mc_guest_has storage; then printf 'storage=1\nbuild=%s\n' "$TS"; else printf 'build=%s\n' "$TS"; fi > "$SSH_DIR/guest-features"
 ok "removed the VM's private host key from $SSH_DIR (the VM keeps it; a rebuild makes a new one)"
+mc_gs_opt lume_done           # the guest's last step (guests/OS/build.sh)
 say "build complete. Start it with: $(mc_cmd) start"

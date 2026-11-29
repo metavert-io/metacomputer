@@ -1,0 +1,28 @@
+# This guest's promises in the docs, pinned to its own files (tests/test_doc_claims.py reads every registered guest's).
+# One condition a line, tab-separated: the document, a phrase it must contain (a regular expression, matched with the
+# document's whitespace folded), a file in this folder, and text that file contains (a leading !: must not contain; \n
+# and \t as escapes). Lines with the same document and phrase are one promise: all must hold. Promises whose check
+# reads shared code too stay in tests/test_doc_claims.py.
+SECURITY.md	mcomp-vm installs it with no network device \(`create --isolated-install`\)	build.sh	"$LUME" create "$VM_NAME" --os macos --ipsw "$ipsw" --isolated-install
+SECURITY.md	mcomp-vm installs it with no network device \(`create --isolated-install`\)	build.sh	!--network nat
+SECURITY.md	the VM is stored with network \"none\", so a run that doesn't name a network is refused	build.sh	[ "$(lume_field "$VM_NAME" networkMode 2>/dev/null)" != nat ] || die
+SECURITY.md	a pf anchor \(`com.apple/metacomputer`\) loaded at every boot, refusing private ranges, link-local, CGNAT, multicast and IPv6 out, and everything in but SSH	provision/rootfs/opt/metacomputer/bin/guest-firewall	ANCHOR=com.apple/metacomputer
+SECURITY.md	a pf anchor \(`com.apple/metacomputer`\) loaded at every boot, refusing private ranges, link-local, CGNAT, multicast and IPv6 out, and everything in but SSH	provision/rootfs/opt/metacomputer/bin/guest-firewall	10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12
+SECURITY.md	a pf anchor \(`com.apple/metacomputer`\) loaded at every boot, refusing private ranges, link-local, CGNAT, multicast and IPv6 out, and everything in but SSH	provision/rootfs/opt/metacomputer/bin/guest-firewall	block drop out quick inet6 all
+SECURITY.md	a pf anchor \(`com.apple/metacomputer`\) loaded at every boot, refusing private ranges, link-local, CGNAT, multicast and IPv6 out, and everything in but SSH	provision/rootfs/opt/metacomputer/bin/guest-firewall	pass in quick inet proto tcp from any to any port 22 flags any keep state\npass in quick inet proto udp from any port 67 to any port 68\nblock drop in quick all
+SECURITY.md	a pf anchor \(`com.apple/metacomputer`\) loaded at every boot, refusing private ranges, link-local, CGNAT, multicast and IPv6 out, and everything in but SSH	provision/rootfs/Library/LaunchDaemons/io.metavert.metacomputer.firewall.plist	<key>RunAtLoad</key><true/>
+SECURITY.md	with root-owned key lists outside the homes and no passwords \(`PasswordAuthentication no`\)	build.sh	"AuthorizedKeysFile /etc/ssh/metacomputer-keys/%u" "PasswordAuthentication no" "KbdInteractiveAuthentication no"
+SECURITY.md	with root-owned key lists outside the homes and no passwords \(`PasswordAuthentication no`\)	provision/finalize.sh	grep -qix 'passwordauthentication no'
+SECURITY.md	are fixed as root at the admin's first login, before anything else runs	build.sh	{ cat "$pw"; echo; cat "$RUN_DIR/first-login.sh"; } | gssh admin
+SECURITY.md	Its password is typeable and short, in your login Keychain \(`metacomputer-macos-admin`, account VM_NAME\), never shown, never an argument, a variable or in a log	build.sh	| security -i >/dev/null 2>&1
+SECURITY.md	Its password is typeable and short, in your login Keychain \(`metacomputer-macos-admin`, account VM_NAME\), never shown, never an argument, a variable or in a log	cli.sh	gs_macos_admin_password | tr -d
+SECURITY.md	without it, the admin may run only `metacomputer-admin` with sudo	provision/finalize.sh	$ADMIN ALL=(root) NOPASSWD: /usr/local/sbin/metacomputer-admin
+SECURITY.md	without it, the admin may run only `metacomputer-admin` with sudo	provision/finalize.sh	rm -f /etc/sudoers.d/89-metacomputer-setup
+SECURITY.md	metacomputer types the setup admin's password through it only when the person at their own terminal presses Return \(`owners.at_user_terminal`: never under an agent\)	cli.sh	  if ! user_tty; then\n    # An agent (or a script): the approvals are the owner's.
+SECURITY.md	metacomputer types the setup admin's password through it only when the person at their own terminal presses Return \(`owners.at_user_terminal`: never under an agent\)	cli.sh	if [ -n "$1" ]; then read -r -t "$1" line </dev/tty; else read -r line </dev/tty; fi
+SECURITY.md	metacomputer types the setup admin's password through it only when the person at their own terminal presses Return \(`owners.at_user_terminal`: never under an agent\)	cli.sh	if gs_macos_tty_read 5; then
+SECURITY.md	it never clicks a switch	cli.sh	open 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'
+SECURITY.md	Software Update makes no checks or installs of its own	provision/provision.sh	AutomaticCheckEnabled AutomaticDownload AutomaticallyInstallMacOSUpdates CriticalUpdateInstall ConfigDataInstall
+docs/macos.md	`cua`: the everyday user your agent works as, a standard user \(no admin rights, no sudo\)	provision/provision.sh	dseditgroup -o checkmember -m "$GUSER" admin >/dev/null 2>&1 && { echo "$GUSER is an admin"; exit 1; }
+docs/macos.md	`cua`: the everyday user your agent works as, a standard user \(no admin rights, no sudo\)	provision/finalize.sh	if sudo -l -U "$GUSER" 2>/dev/null | grep -Eq
+docs/macos.md	Cua Driver\*\* 0.53.0's macOS build \(CuaDriver.app, Developer ID \"Cua AI, Inc.\", notarized\), pinned by its SHA-256, with its telemetry and its own update check off	provision/driver-settings.py	cfg["update_check_enabled"] = False
