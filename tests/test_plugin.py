@@ -2737,6 +2737,11 @@ def test_listing_words():
             shutil.copy2(os.path.join(LAB, rel), os.path.join(td, rel))
         readme = os.path.join(td, "agent-plugin", "README.md")
         open(readme, "w").write(open(readme).read().replace(w["oses"], "Ubuntu"))
+        bad_words = dict(w, short="x" * 40)
+        got = listing.problems(td, d=bad_words)
+        check("...words handed to the check are checked too (a short label over 30 characters)",
+              got and all(g.startswith(listing.SOURCE) for g in got) and any("short is longer than 30" in g for g in got),
+              got)
         got = listing.problems(td)
         check("...one that names only the old systems is named by the check (agent-plugin/README.md's opening)",
               len(got) == 1 and got[0].startswith("agent-plugin/README.md: its opening paragraph"), got)

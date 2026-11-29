@@ -154,13 +154,19 @@ def kept_texts():
 
 
 def problems(lab=None, d=None):
-    """[str]: what in the listings doesn't follow the source: the source's own problems, then each hand-written listing
-    text that is missing or doesn't name the computers as oses does."""
+    """[str]: what in the listings doesn't follow the source: the source's own problems (check(), on the words d when
+    they're given, else on lab's file), then each hand-written listing text that is missing or doesn't name the
+    computers as oses does."""
     lab = lab or LAB
-    try:
-        d = d if d is not None else load(lambda rel: open(os.path.join(lab, rel), "rb").read())
-    except (ValueError, OSError) as e:
-        return [str(e)]
+    if d is not None:
+        bad = check(d)
+        if bad:
+            return bad
+    else:
+        try:
+            d = load(lambda rel: open(os.path.join(lab, rel), "rb").read())
+        except ValueError as e:
+            return [str(e)]
     out = []
     for rel, which in kept_texts():
         p = os.path.join(lab, rel)
