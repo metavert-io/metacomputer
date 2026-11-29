@@ -77,6 +77,12 @@ gs_macos_run_display() {
   local p; p="$(vm_run_pid "$VM_NAME")" || { echo off; return 0; }
   case " $(proc_field command "$p") " in *" --display native "*) echo native ;; *) echo none ;; esac
 }
+# Whether the run shares the clipboard (its runner wasn't told --no-share-clipboard): no, when it isn't running.
+gs_macos_run_clipboard() {
+  local p; p="$(vm_run_pid "$VM_NAME")" || return 1
+  case " $(proc_field command "$p") " in *" --no-share-clipboard "*) return 1 ;; esac
+  return 0
+}
 gs_macos_typing_socket() { local d; d="$(vm_dir "$VM_NAME")" || return 1; printf '%s/setup-typing.sock' "$d"; }
 gs_macos_help_has() { case ",${MACOS_SETUP_HELP:-type,paste}," in *",$1,"*) return 0 ;; esac; return 1; }
 # A start with the VM's window on this Mac's screen: SETUP=setup adds the setup help (MACOS_SETUP_HELP: the typing
@@ -147,7 +153,10 @@ gs_macos_cli_approve() {
     "    $GUEST_USER     the everyday user your agent works as: no admin rights" \
     "    $ADMIN_USER    the setup admin: macOS asks for it below (you never sign in as it)" \
     "  Setup help: ${MACOS_SETUP_HELP:-type,paste} (MACOS_SETUP_HELP)."
-  if [ "$(gs_macos_run_display)" != native ] || { gs_macos_help_has type && [ ! -S "$(gs_macos_typing_socket)" ]; }; then
+  # The setup run: its window, and what its help needs that the run doesn't have (the typing channel, a shared
+  # clipboard), e.g. after `view --open`, whose run has neither.
+  if [ "$(gs_macos_run_display)" != native ] || { gs_macos_help_has type && [ ! -S "$(gs_macos_typing_socket)" ]; } \
+      || { gs_macos_help_has paste && ! gs_macos_run_clipboard; }; then
     gs_macos_start_window setup
   fi
   ok "the VM's window is on this Mac's screen (its title: $VM_NAME)"

@@ -542,7 +542,9 @@ held() { if MCOMP_RUN_DIR="$RUN_DIR" "$PY" "$LAB_ROOT/lib/owners.py" sitting >/d
 die() { echo "DIE: $*" >&2; exit 3; }
 say() { :; }; ok() { :; }; warn() { :; }
 vm_exists() { return 0; }; user_tty() { return 0; }; mc_gs_load() { :; }
-gs_macos_run_display() { echo native; }; gs_macos_help_has() { [ "$1" = type ]; }
+gs_macos_run_display() { echo native; }
+gs_macos_help_has() { case ",${HELP:-type}," in *",$1,"*) return 0 ;; esac; return 1; }
+gs_macos_run_clipboard() { [ "${CLIP:-1}" = 1 ]; }
 gs_macos_typing_socket() { echo "$RUN_DIR"; }; gs_macos_start_window() { echo "window $(held)" >> "$LOG"; }
 gssh() { cat >/dev/null; return 1; }
 hub_stop() { echo "hub_stop $(held)" >> "$LOG"; }
@@ -559,7 +561,7 @@ gs_macos_cli_approve < /dev/null
 """
 
 
-def macos_approve_run(scene):
+def macos_approve_run(scene, **env):
     with tempfile.TemporaryDirectory() as td:
         log = os.path.join(td, "log")
         open(log, "w").close()
@@ -567,7 +569,8 @@ def macos_approve_run(scene):
         os.makedirs(run)
         r = subprocess.run(["/bin/bash", "-c", MACOS_APPROVE_HARNESS, "harness", log, scene, run, LAB, sys.executable],
                            cwd=LAB, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL,
-                           env={k: v for k, v in os.environ.items() if k != "MCOMP_RUN_DIR"})
+                           env={**{k: v for k, v in os.environ.items() if k not in ("MCOMP_RUN_DIR", "HELP", "CLIP")},
+                                **{k: str(v) for k, v in env.items()}})
         steps = open(log).read().split("\n")
         left = os.path.exists(os.path.join(run, "owners", "sitting"))
     return r, [x for x in steps if x], left
@@ -583,6 +586,11 @@ def macos_hold_checks():
         check(f"{words}: held from the hub's stop (always, the window already open) through every step, and let go "
               "when it ends", r.returncode == rc and steps and steps[0] == "hub_stop held"
               and all(x.endswith(" held") for x in during) and not left, (r.returncode, steps, left, r.stderr[-300:]))
+    r, steps, left = macos_approve_run("ok", HELP="paste", CLIP=0)
+    check("paste help, the window already open without a shared clipboard (view --open): the setup run starts again",
+          r.returncode == 0 and "window held" in steps, (r.returncode, steps, r.stderr[-200:]))
+    r, steps, left = macos_approve_run("ok", HELP="paste", CLIP=1)
+    check("...and not when the open run shares it already", r.returncode == 0 and "window held" not in steps, steps)
     src = macos_src()
     a = macos_body(src, "gs_macos_after_setup")
     check("...and on success the approval lets go before the VM starts the usual way (its hub then starts on a call)",
