@@ -512,7 +512,7 @@ def findings(zbytes, mcp=False):
     if len(infos) > MAX_ENTRIES:
         out.append(f"more than {MAX_ENTRIES} entries")
     if sum(i.file_size for i in infos) > MAX_UNPACKED:
-        out.append("more than 512 MiB unpacked")
+        return out + ["more than 512 MiB unpacked (nothing in it was read)"], warn
     names = [i.filename for i in infos]
     tops = {n.split("/", 1)[0] for n in names}
     if tops != {ROOT}:
@@ -541,7 +541,8 @@ def findings(zbytes, mcp=False):
             out.append(f"encrypted, or compressed in a way the directory doesn't read: {n}")
             continue
         if i.file_size > MAX_MEMBER:
-            out.append(f"an entry over 100 MiB: {n}")
+            out.append(f"an entry over 100 MiB: {n} (not read)")
+            continue
         try:
             data = z.read(i)
         except (zipfile.BadZipFile, OSError, ValueError, RuntimeError):
@@ -734,7 +735,8 @@ def findings(zbytes, mcp=False):
             if n in files:
                 out.append(f"an {n} in a skills-only package")
     else:
-        launchers = mcp_problems(m, files, modes, out)
+        # the package's launcher (the spec's) at 0755 even when .mcp.json can't be read, and any command it declares
+        launchers = {MCP["launcher"][1]} | mcp_problems(m, files, modes, out)
     for n, mode in modes.items():
         if mode != (0o755 if n in launchers else 0o644):
             out.append(f"{n}: its mode is {mode:o}, not {'755' if n in launchers else '644'}")

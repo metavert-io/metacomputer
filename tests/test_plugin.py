@@ -2399,6 +2399,38 @@ def test_openai_mcp():
         check("a JPEG's size is read past 0xFF fill bytes before its frame marker", bo.jpeg_size(b"\xff\xd8\xff" + sof)
               == (64, 48) and bo.jpeg_size(b"\xff\xd8\xff\xff\xff" + sof) == (64, 48)
               and bo.jpeg_size(b"\xff\xd8" + b"\xff" * 40) is None, bo.jpeg_size(b"\xff\xd8\xff\xff\xff" + sof))
+        # The launcher's mode is the builder's contract: still 0755 when .mcp.json is missing or can't be read (only that
+        # is reported), and a declared command must be 0755 too
+        for what, how in (("missing", dict(drop={mcpj})), ("unreadable", dict(edit={mcpj: lambda d: b"{"}))):
+            got = bo.problems(zip_variant(data, **how), mcp=True)
+            check(f"a .mcp.json that's {what} is reported, and the launcher's 0755 isn't (the spec names it)",
+                  any(".mcp.json" in x for x in got) and not any("its mode is" in x for x in got), got)
+        got = bo.problems(zip_variant(data, edit=server(lambda e: e.update(command="./LICENSE"))), mcp=True)
+        check("...a command declared in it is held to 0755 (and must be a script)", any("LICENSE: its mode is 644, not 755"
+              in x for x in got) and any("isn't a script" in x for x in got), got)
+        # Members over the limits aren't decompressed: one over 100 MiB (here, the limit made small) is reported and
+        # never read; an archive over 512 MiB unpacked is reported with nothing in it read
+        reads, real_read = [], zipfile.ZipFile.read
+
+        def counting_read(self, name, pwd=None):
+            reads.append(getattr(name, "filename", name))
+            return real_read(self, name, pwd)
+        limits = bo.MAX_MEMBER, bo.MAX_UNPACKED
+        zipfile.ZipFile.read = counting_read
+        try:
+            bo.MAX_MEMBER = 30000
+            got_member, read_member = bo.problems(data, mcp=True), list(reads)
+            bo.MAX_MEMBER, bo.MAX_UNPACKED = limits[0], 300000
+            del reads[:]
+            got_total, read_total = bo.problems(data, mcp=True), list(reads)
+        finally:
+            zipfile.ZipFile.read = real_read
+            bo.MAX_MEMBER, bo.MAX_UNPACKED = limits
+        big = [i.filename for i in z.infolist() if i.file_size > 30000]
+        check("an entry over the member limit is reported and not read; an archive over the unpacked limit is reported "
+              "and nothing in it is read", big and all(any(f"over 100 MiB: {n}" in x for x in got_member) for n in big)
+              and not set(big) & set(read_member) and read_member and any("512 MiB unpacked" in x for x in got_total)
+              and read_total == [], (big, read_member[:3], got_total, read_total[:3]))
         short = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR\x00\x00\x00\x30"
         check("a PNG header cut short (16-23 bytes) is unreadable, not a crash",
               all(bo.png_size(short[:n]) is None for n in range(16, 24))
