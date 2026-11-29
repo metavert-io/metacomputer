@@ -163,5 +163,6 @@ them again.
 - `metacomputer claude`, `record start`, `web` with Safari, `input-reset` (none is needed), bounded driver mode
   (`DRIVER_MODE=bounded`), SSH certificates (`SSH_AUTH=cert`).
 - `desktop-restart`: `metacomputer restart` restarts the whole computer instead.
+- `browser profiles --new` and `--delete`: Safari's own profile is the one there is (`browser profiles` lists it).
 - macOS computers elsewhere (Mac hosts, AWS): Phase 3 and 4 of the plan.
 - The live view for other devices (above).

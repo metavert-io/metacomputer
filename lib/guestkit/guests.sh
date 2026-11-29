@@ -41,7 +41,7 @@ mc_gs() { # GUEST KEY: that guest's dir (its folder), label, version, article, v
     ubuntu:boot_id) printf '%s' 'cat /proc/sys/kernel/random/boot_id' ;;
     ubuntu:session_ready) printf '%s' 'test -s /run/user/$(id -u)/metacomputer/session-ready' ;;
     ubuntu:max_running) printf '%s' '' ;;
-    ubuntu:features) printf '%s' 'storage secrets guest_vnc desktop_record agent_terminal desktop_restart' ;;
+    ubuntu:features) printf '%s' 'storage secrets guest_vnc desktop_record agent_terminal desktop_restart browser_profiles' ;;
     ubuntu:live_view) printf '%s' 'x11vnc' ;;
     ubuntu:recorder) printf '%s' 'ffmpeg-x11grab' ;;
     ubuntu:fill_reader) printf '%s' 'at-spi' ;;

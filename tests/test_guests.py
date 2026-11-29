@@ -668,7 +668,7 @@ def feature_gate_checks():
     """Commands a guest has no part for (its manifest's features) are refused before they do anything."""
     print("\ncommands a guest has no part for, refused up front (its manifest's features)")
     src = open(os.path.join(LAB, "bin", "metacomputer")).read()
-    gates = {"desktop_restart": "desktop-restart)"}
+    gates = {"desktop_restart": "desktop-restart)", "browser_profiles": "browser)"}
     for feat, arm in gates.items():
         line = next((ln for ln in src.splitlines() if ln.strip().startswith(arm) and "mc_guest_has" in ln), "")
         check(f"{arm[:-1]}: refused for a guest without '{feat}' (macOS), before anything runs; Ubuntu has it",
