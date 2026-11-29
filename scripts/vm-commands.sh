@@ -277,7 +277,7 @@ print(json.dumps({"default": n or None, "place": place if n and not err else Non
 vm_port_in_use() { lsof -nP -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1; }
 
 vm_create() { # NAME [--os OS] [--ssh-port P] [--vnc-port P] [--no-build] [--yes] | NAME --on PLACE [--host H --user U --port P] [--size S] [--region R] [--egress E]
-  local name="" ssh="" vnc="" build=1 a a2 used p f vault rows k v def tmp rc o ov only="" os=""
+  local name="" ssh="" vnc="" build=1 a a2 used p f vault rows k v def tmp rc o ov only="" os="" own="" nc="" left=""
   # A guest's own options (--os macos: its setup help and when its approvals are asked: guests/OS/cli.sh's
   # gs_OS_cli_create_check reads them).
   local opt_setup_help="" opt_after_setup="" opt_approve="" opt_from="" GS_CREATE_LINES=() GS_CREATE_INSTEAD=()
@@ -463,11 +463,17 @@ print(" ".join(out))') "
       "#   keys $(mc_tilde "$(mc_vm_default SSH_DIR "$name")"), runtime .run-vms/$name and logs logs-vms/$name in this checkout," \
       "#   vault $(mc_tilde "$vault") (its event spool in it)."
     def="$( . "$LAB_ROOT/config/defaults.env"; for k in $VM_COPY_KEYS; do eval "printf '%s=%s\n' \"\$k\" \"\${$k:-}\""; done )"
+    # A guest's own lines (above) win: nothing copied here may set them again. And what its computers don't take (its
+    # manifest's not_copied: what it can't run, or what its own setup decides) is left out, said below.
+    own=" "; for v in ${GS_CREATE_LINES[@]+"${GS_CREATE_LINES[@]}"}; do own="$own${v%%=*} "; done
+    nc=" $( [ -z "$os" ] || mc_gs "$os" not_copied || true ) "
     a=0
     for k in $VM_COPY_KEYS; do
       eval "v=\${$k:-}"
       [ "$k" != LUME ] || v="${LUME_CONFIGURED:-$LUME}"   # as configured, not the lume-secure fallback
       [ "$k=$v" != "$(printf '%s\n' "$def" | grep -m1 "^$k=" || true)" ] || continue
+      case "$own" in *" $k "*) continue ;; esac
+      case "$nc" in *" $k "*) left="${left:+$left, }$k"; continue ;; esac
       case "$k" in ACTION_LOG_KEY|SSH_CA_KEY|DRIVER_MANIFEST|STORAGE_DIR) [ -n "$v" ] || continue ;; esac
       [ "$a" = 1 ] || { printf '%s\n' "# Copied from $MC_SETTINGS_LABEL when this file was made (they differ from the defaults):"; a=1; }
       # A runner in your home is written as install.sh writes it ("$HOME/..."), a plain value get.sh accepts.
@@ -488,6 +494,7 @@ print(" ".join(out))') "
     printf '%s\n' "metacomputer: new computer $name ($(if [ "$rprov" = ubuntu-vm ]; then echo "your own server, $huser@$host"; elif mc_pv_has vm_said "$rprov"; then "pv_${rprov//-/_}_vm_said"; else echo "$rlabel, $size${region:+ in $region}"; fi)): config/vms/$name.env, live view through SSH on 127.0.0.1:$vnc, vault $(mc_tilde "$vault")" >&2
   else
   printf '%s\n' "metacomputer: new VM $name: config/vms/$name.env, SSH 127.0.0.1:$ssh, live view 127.0.0.1:$vnc, vault $(mc_tilde "$vault")" >&2
+  [ -z "$left" ] || printf '%s\n' "metacomputer: not copied from $MC_SETTINGS_LABEL: $left ($(mc_gs "$os" label) computers don't take them; $name has the defaults)" >&2
   fi
   emit_event lifecycle vm_created info "Settings for a new VM $name were made (config/vms/$name.env)" "metacomputer --vm $name build" "name=$name"
   if [ "$build" = 0 ]; then

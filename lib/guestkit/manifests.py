@@ -48,6 +48,9 @@ A manifest is a JSON object, checked by check():
                    the vault's fill and proxy accounts, "guest_vnc": a live view in the guest, given the live-view
                    password, "desktop_record": `metacomputer record`, "agent_terminal": a coding agent's terminal in the
                    computer, `metacomputer claude`)
+    not_copied     optional: settings a new computer of it doesn't take from this checkout's own (`vm create` copies
+                   the Mac's choices into its file): the ones it can't run, or that its own setup decides. Each is left
+                   out, saying so; its computers have the default.
     health_note    optional: one line the hub adds to health_report's answer on its computers (what an agent should
                    know there)
     owners         who reviews its folder (.github/CODEOWNERS)
@@ -63,7 +66,7 @@ from . import registry
 KEYS = {"label", "version", "codename", "family", "article", "arch", "lume_os", "desktop", "display", "accessibility",
         "first_boot", "package_tool", "package_name", "setup_time", "arch_command", "shell", "accounts", "health",
         "parts", "settings", "provides", "quirks", "words", "owners", "host_words", "homes", "boot_id",
-        "session_ready", "max_running", "features", "health_note"}
+        "session_ready", "max_running", "features", "health_note", "not_copied"}
 REQUIRED = ("label", "version", "family", "article", "arch", "lume_os", "desktop", "display", "accessibility",
             "first_boot", "package_tool", "package_name", "setup_time", "arch_command", "shell", "accounts", "health",
             "parts", "settings", "provides", "words", "owners", "homes", "boot_id", "session_ready", "features")
@@ -117,6 +120,7 @@ def manifest(name):
     out["words"] = tuple(raw.get("words") or ())
     out["host_words"] = tuple(raw.get("host_words") or ())
     out["features"] = tuple(raw.get("features") or ())
+    out["not_copied"] = tuple(raw.get("not_copied") or ())
     out["codename"] = raw.get("codename") or ""
     out["max_running"] = raw.get("max_running") or 0     # 0: no limit of the system's own
     return out
@@ -267,6 +271,10 @@ def check(name):
         bad.append(f"'health_note' isn't {gensafe.text(raw['health_note'], 300) or 'text without backticks'}")
     if "max_running" in raw and gensafe.number(raw["max_running"], 1, 64):
         bad.append(f"'max_running' isn't {gensafe.number(raw['max_running'], 1, 64)}")
+    nc = raw.get("not_copied")
+    if "not_copied" in raw and not (isinstance(nc, list) and len(set(nc)) == len(nc) and len(nc) <= 64
+                                    and all(isinstance(k, str) and re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}", k) for k in nc)):
+        bad.append("'not_copied' isn't a list of setting names (A-Z, digits, _; each once)")
     ft = raw.get("features")
     if "features" in raw and not (isinstance(ft, list) and len(set(ft)) == len(ft) and all(f in FEATURES for f in ft)):
         bad.append(f"'features' isn't a list of {', '.join(FEATURES)} (each once)")

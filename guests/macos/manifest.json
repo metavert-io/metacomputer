@@ -19,6 +19,9 @@
   "session_ready": "/opt/metacomputer/bin/session-ready",
   "max_running": 2,
   "features": [],
+  "not_copied": ["BROWSERS", "EXTRA_PACKAGES", "BROWSER_EXTENSIONS", "VIRTUAL_AUDIO", "STORAGE_DIR", "SHARE_CLIPBOARD",
+                 "SSH_AUTH", "SSH_CERT_TTL", "SSH_CA_KEY", "DRIVER_MODE", "DRIVER_PROFILE", "DRIVER_ORIGINS",
+                 "DRIVER_MANIFEST", "DRIVER_EXPIRES", "DRIVER_IDLE"],
   "accounts": {
     "desktop": "cua (GUEST_USER): a standard user with autologin, the desktop and Cua Driver, no sudo",
     "admin": "lume (ADMIN_USER): mcomp-vm's setup admin, the SecureToken holder and Volume Owner, with full sudo until the setup ends",

@@ -43,7 +43,7 @@ SHELL_KEYS = ("dir", "label", "version", "article", "vm_words", "desktop", "disp
               "package_tool", "package_name", "setup_time", "arch_command", "lume_os", "payload", "payload_entry",
               "finalize", "remote", "bootstrap", "firewall", "inspect", "build_checks", "health_watch", "settings",
               "family", "homes", "boot_id", "session_ready", "max_running", "features", "live_view", "recorder",
-              "fill_reader", "input_reset")
+              "fill_reader", "input_reset", "not_copied")
 
 sh_quote = gensafe.sh_quote     # one shell word, in single quotes
 
@@ -68,8 +68,8 @@ def shell_value(name, key):
         return " ".join(m["health"]["watch"])
     if key == "settings":
         return " ".join(m["settings"])
-    if key == "features":
-        return " ".join(m["features"])
+    if key in ("features", "not_copied"):
+        return " ".join(m[key])
     if key == "max_running":
         return str(m["max_running"] or "")
     if key in ("live_view", "recorder", "fill_reader", "input_reset"):
@@ -89,8 +89,8 @@ def guests_sh():
            "  # the repository's root; empty: none), build_checks (the status keys a build prints), health_watch (the ones",
            "  # the event watcher reports), settings (its own, in what a VM's guest is built from), family, homes (its",
            "  # accounts' homes folder), boot_id and session_ready (commands run in the guest), max_running (the system's",
-           "  # limit of running VMs per Mac; empty: none), features, or live_view, recorder, fill_reader and input_reset (what kind each",
-           "  # is); status 1: no such guest or key",
+           "  # limit of running VMs per Mac; empty: none), features, live_view, recorder, fill_reader and input_reset (what kind each",
+           "  # is), not_copied (settings vm create leaves out for it); status 1: no such guest or key",
            "  case \"$1:$2\" in"]
     for n in registry.GUESTS:
         if not registry.NAME.fullmatch(n):        # a case pattern: checked again where it's written

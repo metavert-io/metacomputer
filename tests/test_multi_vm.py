@@ -1519,6 +1519,35 @@ def creating(td):
         check("vm create while that name's lock is held (a build): refused, nothing written", r.returncode == 1
               and "another build or change of the VM busy" in r.stderr and not os.path.exists(os.path.join(b.co, "config/vms/busy.env")),
               r.stderr)
+        # A guest's own lines win over this checkout's choices, and what its computers don't take (its manifest's
+        # not_copied) isn't copied, said once. The default guest's computers copy everything, as before.
+        b.settings("config/local.env", 'VM_NAME=metacomputer\nVM_DISK_BYTES=1234567890\nDRIVER_MODE=bounded\n'
+                   'SSH_AUTH=cert\nSHARE_CLIPBOARD=on\nEXTRA_PACKAGES="gimp"\nVM_MEMORY=4GB\nLUME="$HOME/.local/bin/lume"\n')
+        r = b.run("vm", "create", "ubu", "--no-build")
+        ubu = open(os.path.join(b.co, "config", "vms", "ubu.env")).read() if r.returncode == 0 else ""
+        check("vm create (the default guest): every choice that differs is copied, as before",
+              all(x in ubu for x in ("VM_DISK_BYTES='1234567890'", "DRIVER_MODE='bounded'", "SSH_AUTH='cert'",
+                                     "SHARE_CLIPBOARD='on'", "EXTRA_PACKAGES='gimp'", "VM_MEMORY='4GB'"))
+              and "not copied" not in r.stderr, (ubu, r.stderr))
+        if os.uname().machine == "arm64":
+            r = b.run("vm", "create", "macvm", "--os", "macos", "--no-build", "--yes")
+            mac = open(os.path.join(b.co, "config", "vms", "macvm.env")).read() if r.returncode == 0 else ""
+            lines = [ln for ln in mac.splitlines() if not ln.startswith("#")]
+            check("vm create --os macos: the guest's own VM_DISK_BYTES wins (one line, its own), this Mac's memory is "
+                  "still copied", r.returncode == 0 and [ln for ln in lines if ln.startswith("VM_DISK_BYTES=")]
+                  == ["VM_DISK_BYTES=85899345920"] and "VM_MEMORY='4GB'" in lines and "GUEST=macos" in lines,
+                  (mac, r.stderr))
+            check("...what a macOS computer doesn't take isn't copied (the bounded driver, SSH certificates, clipboard "
+                  "sharing, packages), and it says which",
+                  not any(ln.startswith(k) for ln in lines for k in ("DRIVER_MODE=", "SSH_AUTH=", "SHARE_CLIPBOARD=",
+                                                                     "EXTRA_PACKAGES="))
+                  and "not copied from config/local.env: EXTRA_PACKAGES, SHARE_CLIPBOARD, SSH_AUTH, DRIVER_MODE" in r.stderr
+                  and "macOS computers don't take them" in r.stderr, (lines, r.stderr[-400:]))
+            check("...and it resolves for --vm macvm with the defaults for those", r.returncode == 0
+                  and b.resolve("macvm")[1].get("DRIVER_MODE") == "standard" and b.resolve("macvm")[1].get("SSH_AUTH") == "key",
+                  b.resolve("macvm"))
+        else:
+            check("vm create --os macos: (not on Apple silicon: its checks are for an Apple-silicon Mac)", True)
     finally:
         b.close()
 
