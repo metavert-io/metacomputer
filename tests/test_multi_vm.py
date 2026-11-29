@@ -588,6 +588,14 @@ def os_aware_no_local(td):
         d = json_of(b.run("list", "--os", "ubuntu", "--json"))
         check("...and list --os ubuntu says --os acts on it", (d.get("os_pick") or {}).get("name") == main
               and (d.get("os_pick") or {}).get("how") == "os-default", d.get("os_pick"))
+        cfg = os.path.join(b.co, "config")
+        before = sorted(f for f in os.listdir(cfg) if f.startswith("default-vm"))
+        for args in (["default", "--os=", "ubu"], ["default", "--os", "", "ubu"], ["default", "--os=", "--json"]):
+            r = b.run(*args)
+            check(f"metacomputer {' '.join(repr(a) if not a else a for a in args)}: an empty --os is refused, never the "
+                  "plain default (config/default-vm isn't written)", r.returncode != 0
+                  and "--os needs an operating system" in r.stderr
+                  and sorted(f for f in os.listdir(cfg) if f.startswith("default-vm")) == before, (r.returncode, r.stderr))
     finally:
         b.close()
 

@@ -151,20 +151,23 @@ vm_list() { # [--on PLACE] [--os OS] [--json]
 # The pointer is written in one step: a temporary file in config/, renamed over it. Only that file changes: no VM
 # is started, stopped or changed, and a hub or session already running keeps the VM it started with.
 vm_default() { # [NAME] [--json] | --os OS [NAME | --clear] [--json]
-  local name="" json=0 a info kind label os="" clear=0 usage="usage: metacomputer default [NAME] [--json] | default --os OS [NAME | --clear] [--json]"
+  local name="" json=0 a info kind label os="" os_given=0 clear=0 usage="usage: metacomputer default [NAME] [--json] | default --os OS [NAME | --clear] [--json]"
   sa_check metacomputer "${usage#usage: }" 0 1 "--json --clear" "--os=" "$@" || return 0
   while [ $# -gt 0 ]; do
     case "$1" in
       --json) json=1 ;;
       --clear) clear=1 ;;
-      --os) [ $# -ge 2 ] || die "$usage"; os="$2"; shift ;;
-      --os=*) os="${1#--os=}" ;;
+      --os) [ $# -ge 2 ] || die "$usage"; os="$2"; os_given=1; shift ;;
+      --os=*) os="${1#--os=}"; os_given=1 ;;
       -*) die "$usage" ;;
       *) [ -z "$name" ] || die "one computer, please (got '$name' and '$1'); $usage"; name="$1" ;;
     esac
     shift
   done
-  if [ -n "$os" ]; then vm_default_os "$os" "$name" "$clear" "$json"; return; fi
+  # --os given with no value (--os= or --os "") is refused here: never taken for the plain default, which would change
+  # config/default-vm.
+  [ "$os_given" = 0 ] || [ -n "$os" ] || die "--os needs an operating system: ${MC_GUESTS// / or }; config/default-vm and config/default-vm-OS were left as they were ($usage)"
+  if [ "$os_given" = 1 ]; then vm_default_os "$os" "$name" "$clear" "$json"; return; fi
   [ "$clear" = 0 ] || die "--clear is for an OS's default (metacomputer default --os OS --clear); your default computer changes with metacomputer default NAME"
   if [ -z "$name" ]; then vm_default_show "$json"; return; fi
   mc_valid_vm_name "$name" || die "'$name' isn't a VM name (letters, digits, '.', '-' and '_'); config/default-vm was left as it was"
