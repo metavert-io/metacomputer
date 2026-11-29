@@ -157,6 +157,7 @@ FORMS = [
                   "--checkout", "/opt/m", "--python", "/usr/bin/python3", H]),
     ([], "host", ["list", H]), ([], "host", ["list", "--json", H]), ([], "host", ["status", "hh", H]),
     ([], "host", ["status", "hh", "--json", H]), ([], "host", ["remove", "hh", H]),
+    ([], "host", ["doctor", H]), ([], "host", ["doctor", "--json", H]),
     # (a host's agent is its key line's own program, not a command of bin/metacomputer's: entrypoints'
     # lib/hostkit/agent.py row and tests/test_hosts.py run it)
     *[(["--vm", "hv"], c, a) for c, a in (

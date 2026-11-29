@@ -147,7 +147,7 @@ PROGRAMS = {
     # (bin/metacomputer view), and the vault's tunnel to one (lib/hostkit/computer.py tunnel)
     "lib/hostkit/agent.py": P("py", [["--controller", "abc123"]]),
     "lib/hostkit/hosts.py": P("py", [["list"], ["list", "--json"], ["status", "h1"], ["add", "h1", "--ssh", "u@192.0.2.9"],
-                                     ["remove", "h1"]], synth=True),
+                                     ["remove", "h1"], ["doctor"], ["doctor", "--json"]], synth=True),
     "lib/hostkit/computer.py": P("py", [["build", "--vm", "v"], ["view-relay", "--vm", "v", "--port", "6000"]], synth=True),
     "lib/hostkit/vault-tunnel": P("sh", [["-F/dev/null", "-oBatchMode=yes", "-oIdentitiesOnly=yes", "-oIdentityFile=/h/.ssh/metacomputer@hosts/h1/controller", "-oUserKnownHostsFile=/h/.ssh/metacomputer@hosts/h1/known_hosts", "-oGlobalKnownHostsFile=/dev/null", "-oStrictHostKeyChecking=yes", "-oHostKeyAlias=mchost-h1", "-oConnectTimeout=15", "-oServerAliveInterval=15", "-oClearAllForwardings=yes", "-p22", "u@192.0.2.9", "mchost/1", "id", "hv"]]),
     # scripts/lib.sh proc_field and proc_commands, where ps can't start

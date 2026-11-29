@@ -35,6 +35,10 @@ All notable changes to metacomputer are recorded here. The format follows
   no terminal, no forwarding of any kind; `--checkout`, `--python` where they are on the host), pins the host's key once you confirm its fingerprint at your own
   terminal (or give the one read on the host, `--fingerprint`), and checks the line works; `host list`, `host status
   NAME` and `host remove NAME` (which says how to remove the line there).
+  - `host add` takes the host as set up only when the agent itself answers and the host's sshd doesn't pass this
+    Mac's variables on (a probe): otherwise, once this Mac's key got in, REMOVE THE LINE NOW, its key deleted and the
+    host not saved. `host doctor` on the host reads sshd's settings and the login shell for what could pre-empt the
+    line (ForceCommand, Match, ChrootDirectory, AcceptEnv, PermitUserEnvironment, other key sources).
   - The host agent (`lib/hostkit/agent.py`), the line's forced command on the host, refuses to run with any variable
     its line doesn't give it, reads `SSH_ORIGINAL_COMMAND` and does only its
     fixed operations (protocol `mchost/1`: hello, list, status, id, create, start, stop, delete, checkpoints, and a

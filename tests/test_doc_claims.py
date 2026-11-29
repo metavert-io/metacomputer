@@ -2079,6 +2079,17 @@ CLAIMS = [
     ("SECURITY.md", r"anything else is refused \(exit 2\) before anything runs",
      lambda m: "op, w = W.parse(raw)" in py_top_fn("lib/hostkit/agent.py", "main")
      and py_top_fn("lib/hostkit/agent.py", "main").find("return 2") < py_top_fn("lib/hostkit/agent.py", "main").find("OPS[op](controller, w)")),
+    ("SECURITY.md", r"it says REMOVE THE LINE NOW first, deletes this Mac's key for the host and doesn't save it",
+     lambda m: 'if ans.get("env_from_client"):' in py_top_fn("lib/hostkit/hosts.py", "check_agent")
+     and 'ans.get("controller") == h["HOST_CONTROLLER"]' in py_top_fn("lib/hostkit/hosts.py", "check_agent")
+     and 'f"-oSetEnv={W.ENV_PROBE}=1"' in raw("lib/hostkit/hosts.py")
+     and 'print(f"metacomputer: {remove_now(h, v[\'why\'])}.", file=sys.stderr)' in py_top_fn("lib/hostkit/hosts.py", "cmd_add")
+     and "forget_host(name)" in py_top_fn("lib/hostkit/hosts.py", "cmd_add")
+     and '"env_from_client": bool(os.environ.get(W.ENV_PROBE))' in py_top_fn("lib/hostkit/agent.py", "op_hello")),
+    ("SECURITY.md", r"`host doctor` on the host reads its sshd's settings files and the login shell for the same \(no root\)",
+     lambda m: all(f'elif kw == "{k}"' in py_top_fn("lib/hostkit/doctor.py", "sshd_findings") for k in
+                   ("acceptenv", "match")) and 'kw == "forcecommand"' in py_top_fn("lib/hostkit/doctor.py", "sshd_findings")
+     and 'SSHD_CONFIG = "/etc/ssh/sshd_config"' in raw("lib/hostkit/doctor.py")),
     ("SECURITY.md", r"it's never a command of bin/metacomputer's\s+\(no bash program between sshd and it\)",
      lambda m: "host-agent" not in raw("bin/metacomputer") and raw("lib/hostkit/agent.py").startswith("#!/usr/bin/env python3")),
     ("SECURITY.md", r"in the account's own environment \(nothing sshd or the controller passed on\)",

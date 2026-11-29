@@ -660,6 +660,19 @@ def _controller_and_sshd(td, host, sd):
     lst = json.loads(out) if rc == 0 else {}
     check("host list --json: the host, its id and pinned fingerprint", rc == 0 and lst["hosts"][0]["name"] == "h1"
           and lst["hosts"][0]["controller"] == cid and lst["hosts"][0]["pinned"] == fp, (rc, out, err))
+    # A line whose command isn't the agent (here: echo): host status says REMOVE THE LINE NOW, first.
+    write(os.path.join(sd["dir"], "authorized_keys"),
+          'command="/bin/echo hi",restrict ' + test_line.split('",restrict ', 1)[1] + "\n", 0o600)
+    rc, out, err = c.run("host", "status", "h1")
+    check("host status when what answers this Mac's key isn't the agent: REMOVE THE LINE NOW, first, and why",
+          rc == 1 and "problem    REMOVE THE LINE NOW from" in out and f"metacomputer-controller-{cid}" in out
+          and "isn't the host agent the line names" in out, (rc, out, err))
+    write(os.path.join(sd["dir"], "authorized_keys"), test_line + "\n", 0o600)
+    rc, out, err = c.run("host", "doctor", "--json")
+    doc = json.loads(out) if out.strip().startswith("{") else {}
+    check("host doctor --json (run on a host): its checks, its login shell and its checkout",
+          rc in (0, 1) and isinstance(doc.get("checks"), list) and doc.get("checkout") == os.path.realpath(c.co)
+          and doc.get("shell"), (rc, out, err))
     # what the key can do through sshd, raw: only the agent's requests
     k = os.path.join(host.home, ".ssh", "metacomputer@hosts", "h1")
     raw = ["ssh", "-F", "/dev/null", "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-i", f"{k}/controller",
@@ -886,15 +899,111 @@ def _env_through_sshd(td, host, sd):
     log = host.log()
     check("...the agent saw none of it: its hello logged with no refusal for its environment",
           log and log[-1].get("op") == "hello" and log[-1].get("rc") == 0, log[-1:])
+    if shell == "zsh":
+        # What the line can't help with: the login shell reads the line, and runs before it. zsh reads ZDOTDIR's
+        # .zshenv: so an sshd that takes this Mac's variables is refused by host add (below).
+        zd = os.path.join(td, "zdot")
+        zmark = os.path.join(td, "zdotdir-ran")
+        write(os.path.join(zd, ".zshenv"), f"echo ran > {zmark}\n")
+        r = subprocess.run([x if not x.startswith("SetEnv=BASH_ENV") else f"SetEnv=ZDOTDIR={zd}" for x in ssh],
+                           capture_output=True, timeout=30, stdin=subprocess.DEVNULL)
+        check("(and what no line can help with: with AcceptEnv *, ZDOTDIR reaches zsh, the login shell, which runs "
+              "before the line's command: so host add refuses such an sshd)", os.path.exists(zmark), r)
+    c = Controller(td, "ctl-env", host.home)
+    fp = re.search(r"SHA256:\S+", subprocess.run(["/usr/bin/ssh-keygen", "-lf", os.path.join(sd["dir"], "hostkey.pub")],
+                                                capture_output=True, text=True).stdout).group()
+    args = ("host", "add", "he", "--ssh", f"{user}@127.0.0.1", "--port", str(sd["port"]), "--checkout", host.co,
+            "--python", PY, "--fingerprint", fp)
+    rc, out, err = c.run(*args)
+    hl = [ln for ln in out.splitlines() if ln.startswith("command=")]
+    write(os.path.join(sd["dir"], "authorized_keys"), (hl[0] if hl else "").replace(
+        f"PATH={W.LINE_PATH} ", f"PATH={W.LINE_PATH} HOME={host.home} ", 1) + "\n", 0o600)
+    rc, out, err = c.run(*args)
+    check("host add through an sshd that takes this Mac's variables (its probe got through): REMOVE THE LINE NOW, "
+          "first, saying AcceptEnv and the login shell (exit 1)", rc == 1 and err.startswith("metacomputer: REMOVE THE LINE NOW")
+          and "AcceptEnv" in err and "login shell" in err, (rc, out, err))
+    check("...and the host isn't saved", not os.path.exists(os.path.join(c.co, "config", "hosts", "he.env"))
+          and not os.path.exists(os.path.join(host.home, ".ssh", "metacomputer@hosts", "he")), err)
+
+
+def doctor_checks(td):
+    """lib/hostkit/doctor.py on settings files of its own: what it says stands in the line's way, and what may."""
+    from hostkit import doctor
+    d = os.path.join(td, "doctor")
+    os.makedirs(os.path.join(d, "sshd_config.d"))
+    cases = (
+        ("Include sshd_config.d/*\nUsePAM yes\nAcceptEnv LANG LC_*\nSubsystem sftp /usr/libexec/sftp-server\n", [], "macOS's own"),
+        ("AcceptEnv *\n", ["stop"], "AcceptEnv *"), ("AcceptEnv LANG BASH_ENV\n", ["stop"], "AcceptEnv BASH_ENV"),
+        ("AcceptEnv=LC_* Z*\n", ["stop"], "AcceptEnv=... Z*"),
+        ("ForceCommand /usr/bin/logger x\n", ["stop"], "ForceCommand"),
+        ("Match User someone\n  ForceCommand internal-sftp\n", ["check"], "ForceCommand in a Match block"),
+        ("Match User x\n  AcceptEnv *\nMatch all\nForceCommand /x\n", ["check", "stop"], "Match all ends a block"),
+        ("PermitUserEnvironment yes\n", ["stop"], "PermitUserEnvironment"), ("ChrootDirectory /var/empty\n", ["stop"], "ChrootDirectory"),
+        ("AuthorizedKeysCommand /usr/local/bin/keys %u\n", ["check"], "AuthorizedKeysCommand"),
+        ("AuthorizedKeysFile /etc/keys/%u\n", ["check"], "AuthorizedKeysFile elsewhere"),
+        ("Include /nonexistent/x.conf\nInclude " + os.path.join(d, "unreadable") + "\n", ["check"], "an Include it can't read"))
+    for text, want, why in cases:
+        write(os.path.join(d, "sshd_config"), text)
+        os.chmod(os.path.join(d, "sshd_config"), 0o644)
+        if "unreadable" in text:
+            write(os.path.join(d, "unreadable"), "ForceCommand /x\n", 0o000)
+        got = [f["level"] for f in doctor.sshd_findings(os.path.join(d, "sshd_config")) if f["level"] != "note"]
+        check(f"host doctor on sshd settings: {why} -> {want or 'nothing'}", got == want,
+              doctor.sshd_findings(os.path.join(d, "sshd_config")))
+    write(os.path.join(d, "sshd_config.d", "100-x.conf"), "AcceptEnv *\n")
+    write(os.path.join(d, "sshd_config"), f"Include {d}/sshd_config.d/*\n")
+    check("...an included file's settings count (its file and line said)", [f["what"].endswith("100-x.conf line 1)")
+          for f in doctor.sshd_findings(os.path.join(d, "sshd_config"))] == [True])
+    for sh, want in (("/bin/zsh", []), ("/bin/bash", ["note"]), ("/bin/sh", []), ("/opt/homebrew/bin/fish", ["stop"]),
+                     ("/usr/bin/false", ["stop"]), ("", ["stop"])):
+        check(f"host doctor on the login shell {sh or '(none)'}: {want or 'nothing'}",
+              [f["level"] for f in doctor.shell_findings(sh)] == want)
+
+
+def pre_empted(td):
+    """An sshd whose ForceCommand runs instead of the line's command: host add says REMOVE THE LINE NOW, and keeps
+    nothing."""
+    host = Host(td, "h4")
+    sd = sshd_probe(td, "sshd-fc", extra=("ForceCommand /bin/echo pre-empted",))
+    check("a third user-level sshd, with a ForceCommand (it runs instead of every key's command)", sd is not None)
+    if sd is None:
+        host.close()
+        return
+    try:
+        c = Controller(td, "ctl-fc", host.home)
+        user = subprocess.run(["id", "-un"], capture_output=True, text=True).stdout.strip()
+        fp = re.search(r"SHA256:\S+", subprocess.run(["/usr/bin/ssh-keygen", "-lf", os.path.join(sd["dir"], "hostkey.pub")],
+                                                    capture_output=True, text=True).stdout).group()
+        args = ("host", "add", "hf", "--ssh", f"{user}@127.0.0.1", "--port", str(sd["port"]), "--checkout", host.co,
+                "--python", PY, "--fingerprint", fp)
+        rc, out, err = c.run(*args)
+        line = [ln for ln in out.splitlines() if ln.startswith("command=")]
+        check("host add there, before the line is added: not working yet (exit 3), its settings kept for the next run",
+              rc == 3 and line and os.path.exists(os.path.join(c.co, "config", "hosts", "hf.env")), (rc, out, err))
+        write(os.path.join(sd["dir"], "authorized_keys"), line[0] + "\n", 0o600)
+        rc, out, err = c.run(*args)
+        kd = os.path.join(host.home, ".ssh", "metacomputer@hosts", "hf")
+        check("host add once the line is there, and sshd's ForceCommand answers instead of the agent: REMOVE THE LINE "
+              "NOW, first and plainly, with why (exit 1)", rc == 1 and err.startswith("metacomputer: REMOVE THE LINE NOW from ")
+              and "metacomputer-controller-" in err and "isn't the host agent the line names" in err
+              and "pre-empted" in err and "ForceCommand" in err, (rc, err))
+        check("...and the host isn't saved: its settings and this Mac's key for it are gone (the line is useless now)",
+              not os.path.exists(os.path.join(c.co, "config", "hosts", "hf.env")) and not os.path.exists(kd)
+              and "the host wasn't saved" in err, (os.listdir(os.path.join(c.co, "config", "hosts")), err))
+    finally:
+        stop_sshd(sd)
+        host.close()
 
 
 def main():
     grammar()
     td = tempfile.mkdtemp(prefix="mcho-", dir="/tmp")      # short: Unix socket paths on macOS
     try:
+        doctor_checks(td)
         agent_requests(td)
         controller_and_sshd(td)
         env_through_sshd(td)
+        pre_empted(td)
     finally:
         shutil.rmtree(td, ignore_errors=True)
     print(f"\n{COUNT[0]} checks; {'all passed' if not FAILS else str(len(FAILS)) + ' failed: ' + ', '.join(FAILS)}")

@@ -46,8 +46,11 @@ On the host (in person, or over your own remote access to it):
    sshd that answers this Mac's connection: an SSH server that doesn't read `authorized_keys` (Tailscale SSH, say)
    would ignore the line's forced command and its `restrict`, so reach the host's sshd (its tailnet address with
    Tailscale SSH off, or its LAN address).
-3. Nothing the account's shell reads for every command (`~/.zshenv`, or `~/.bashrc` for bash) may print anything:
-   sshd runs the forced command through that shell, and its output would land in the relayed SSH.
+3. Nothing in that sshd's settings may stand in the line's way: no `ForceCommand` and no `Match` block that applies to
+   that account, and `AcceptEnv` no wider than `LANG LC_*` (macOS's own). `metacomputer host doctor`, run there, checks
+   what it can ([below](#what-could-get-in-the-lines-way)).
+4. The account's login shell is zsh, bash or sh, and nothing it reads for every command (`~/.zshenv` for zsh) prints
+   anything: sshd runs the forced command through that shell, and its output would land in the relayed SSH.
 
 On this Mac:
 
@@ -74,8 +77,13 @@ pinned as `mchost-NAME` in this Mac's folder for the host; a host that answers w
 Then it checks the line works (the agent's `hello`). Run it again once the line is there: it goes on from where it is
 (the same key, the same id).
 
+When this Mac's key gets in but what answers isn't the host agent the line names (its `hello`, with this Mac's id),
+or the host's sshd passes this Mac's variables on (a probe variable `host add` sends gets through), `host add` says
+**REMOVE THE LINE NOW**, first, and why; it deletes this Mac's key for the host and doesn't save it, so the line can't
+be used from here. `host status` says the same.
+
 `metacomputer host list` shows the hosts; `metacomputer host status NAME` asks the host's agent (its system, the VMs it
-keeps for this Mac, and how many macOS VMs run there of the 2 macOS allows).
+keeps for this Mac, how many macOS VMs run there of the 2 macOS allows, and what `host doctor` finds there).
 
 ## The line, and what it allows
 
@@ -98,7 +106,7 @@ The agent takes a request of the form `mchost/1 OPERATION WORDS...`, single spac
 
 | Request | What the host does |
 |---|---|
-| `hello` | its system, this controller's id, how many of its VMs it keeps for it, its 2-macOS-VM count |
+| `hello` | its system, this controller's id, how many of its VMs it keeps for it, its 2-macOS-VM count, its login shell, what `host doctor` finds there, and whether host add's probe variable got through sshd |
 | `list`, `status NAME`, `id NAME` | this controller's VMs there, with what they run; one of them; the host's id for it |
 | `create NAME OS [from=NAME]` | a new VM, `ID-NAME` there, made by the host's own `vm create` and build, with this Mac's public keys (and the live view's password) on stdin: OS `ubuntu` or `macos`; `from=`: a copy of an approved macOS VM of this controller's there |
 | `start NAME`, `stop NAME [force]`, `delete NAME` | the host's own `start`, `stop`, `vm delete` of it |
@@ -119,6 +127,31 @@ The agent takes a request of the form `mchost/1 OPERATION WORDS...`, single spac
 - What it does, it does with the host's own metacomputer (argument lists, never a shell), in the host account's own
   environment (nothing sshd or this Mac passed on), so the host's locks, handoff gate, sitting gate and 2-VM limit hold
   for this Mac's VMs as for its own.
+
+## What could get in the line's way
+
+The line's `env -i` protects the agent; it can't protect what runs before it. sshd runs a key's forced command through
+the account's login shell, after its own settings, so these on the host can pre-empt or undermine the line:
+
+- **`ForceCommand`** (anywhere, or in a `Match` block that applies to the account): sshd runs it instead of every key's
+  own command, the line's too. The agent never runs, and whatever that is gets this Mac's key. A `Match` block that
+  applies to the account can set any of what follows, and wins.
+- **`ChrootDirectory`**: the line's absolute paths aren't there.
+- **`AcceptEnv` wider than `LANG LC_*`, or `PermitUserEnvironment`**: the connecting Mac's variables (or
+  `~/.ssh/environment`) reach the login shell before the line's command: `BASH_ENV` runs code in bash, `ZDOTDIR` or
+  `HOME` in zsh. `host add` sends a probe variable and refuses a host whose sshd lets it through.
+- **Another source of keys**: an `AuthorizedKeysCommand`, an `AuthorizedKeysFile` elsewhere, or another line for the
+  same key earlier in the file (sshd uses the first that matches, with its options).
+- **The login shell**: it must be zsh, bash or sh (fish and csh don't read the line); `/etc/ssh/sshrc`, which sshd runs
+  before every command (`restrict` keeps only `~/.ssh/rc` from running), and the shell's own startup file must print
+  nothing.
+- **Tailscale SSH** (or any SSH server that doesn't read `authorized_keys`): it ignores the line altogether.
+
+`metacomputer host doctor [--json]`, run on the host, reads its sshd's settings files and what they include (no root:
+not `sshd -T`) and the account's login shell, and says what it finds: **stop** (in the way), **check** (may be: inside a
+`Match` block, another key source, a file it can't read) or **note**. It can't see a `Match` block's conditions, Tailscale
+SSH, or what the shell's startup files print. The agent's `hello` carries the same findings, so `host add` and `host
+status` show them here.
 
 ## Making and using VMs there
 

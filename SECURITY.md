@@ -1913,6 +1913,12 @@ boundaries:
   or what it runs), in an isolated Python (`-I -E -B`: no PYTHON* variable, no user site-packages, not the script's
   folder on its path), every path absolute. The agent refuses to do anything when it sees a variable its line doesn't
   give it (a line that isn't that one).
+- **The line checked, and removed when it's pre-empted.** `host add` takes the host as set up only when its `hello`
+  comes from the agent (its protocol and this controller's id) and a probe variable this Mac sends doesn't get through
+  the host's sshd. When this Mac's key got in and either fails (a `ForceCommand` or `Match` block answering instead,
+  a `ChrootDirectory`, another key source, or an sshd whose `AcceptEnv` passes the controller's variables to the login
+  shell before the line), it says REMOVE THE LINE NOW first, deletes this Mac's key for the host and doesn't save it.
+  `host doctor` on the host reads its sshd's settings files and the login shell for the same (no root).
 - **A fixed, versioned set of operations, each word checked.** The agent reads `SSH_ORIGINAL_COMMAND` (`mchost/1 ...`:
   lowercase letters, digits, `-`, `/`, `=` and single spaces, 160 characters at most) and does only what
   lib/hostkit/words.py lists: list, status, id, create, start, stop, delete and checkpoints of the VMs it keeps for that
@@ -1943,6 +1949,10 @@ boundaries:
   controller, address and outcome; never a key, password or stdin.
 
 What doesn't hold:
+- **What runs before the line is the host's sshd's and its login shell's.** The line's env -i protects the agent and
+  what it runs, not the shell that reads the line: an sshd setting added after `host add` (a `ForceCommand`, a wider
+  `AcceptEnv`) isn't seen until the next `host status`, and `host doctor` reads settings files, not `sshd -T` or a
+  `Match` block's conditions. Tailscale SSH ignores the line altogether.
 - **The host is trusted with its VMs.** Its owner has the VMs' disks and their hypervisor, and its own keys for them
   (it builds and stops them): they can see and do anything in a VM it keeps, the vault's fills into it included, and
   read the live view's password it was given. Use hosts you control.

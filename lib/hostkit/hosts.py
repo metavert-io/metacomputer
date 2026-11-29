@@ -4,6 +4,7 @@ Mac reaches a host's agent.
 
     hosts.py add NAME --ssh ACCOUNT@ADDRESS [--port N] [--checkout DIR] [--python PATH] [--fingerprint SHA256:...]
     hosts.py list [--json] | status NAME [--json] | remove NAME
+    hosts.py doctor [--json]          on a host: what could stand in a controller's key line's way there
 
 A host is a place (`vm create NAME --on HOST`): its settings are config/hosts/NAME.env (0600; this Mac's, never
 committed), its keys ~/.ssh/metacomputer@hosts/NAME/ (0700): this Mac's own key for it (`controller`, made here, its
@@ -220,53 +221,60 @@ def fingerprint(key):
 
 
 # --- reaching a host's agent -----------------------------------------------------------------------------------------
-def ssh_argv(h, line, program=SSH):
+# host add's and host status's hello: the probe variable (an sshd that takes it takes BASH_ENV and the like too) and
+# ssh's "Authenticated to" line (this Mac's key got in, so what answered ran with it).
+CHECK_OPTS = (f"-oSetEnv={W.ENV_PROBE}=1", "-oLogLevel=VERBOSE")
+
+
+def ssh_argv(h, line, program=SSH, extra=()):
     """The ssh command that sends request LINE (mchost/1 ...) to host H's agent: 16 words at most after the program (the
-    vault pins a tunnel's words: at most 16), each one the vault takes (letters, digits and ._:/@=+_-)."""
+    vault pins a tunnel's words: at most 16), each one the vault takes (letters, digits and ._:/@=+_-). EXTRA: options
+    of host add's check (CHECK_OPTS), never in the vault's words."""
     W.parse(line)
     return [program, "-F/dev/null", "-oBatchMode=yes", "-oIdentitiesOnly=yes",
             f"-oIdentityFile={os.path.join(key_dir(h['name']), 'controller')}",
             f"-oUserKnownHostsFile={known_hosts(h['name'])}", "-oGlobalKnownHostsFile=/dev/null",
             "-oStrictHostKeyChecking=yes", f"-oHostKeyAlias={ALIAS_PREFIX}{h['name']}", "-oConnectTimeout=15",
-            "-oServerAliveInterval=15", "-oClearAllForwardings=yes", f"-p{h['port']}",
+            "-oServerAliveInterval=15", "-oClearAllForwardings=yes", *extra, f"-p{h['port']}",
             f"{h['account']}@{h['address']}", *line.split(" ")]
 
 
-def ask(h, op, *words, stdin=None, timeout=120, stream=None):
+def ask(h, op, *words, stdin=None, timeout=120, stream=None, extra=()):
     """Send one request to host H's agent: (exit status, its JSON answer or None, what it said on stderr). STREAM: a
     binary file its stderr goes to as it comes, escaped (lib/termsafe.py), for a request that takes a while."""
-    if pinned(h["name"]) is None:
-        raise Refused(f"the host {h['name']}'s key isn't pinned yet: metacomputer host add {h['name']} --ssh "
-                      f"{h['HOST_SSH']} pins it")
-    argv = ssh_argv(h, W.command(op, *words))
-    env = {k: v for k, v in os.environ.items() if k in ("HOME", "USER", "LOGNAME", "PATH", "TMPDIR", "LANG")}
-    if stream is None:
-        r = subprocess.run(argv, input=stdin, capture_output=True, timeout=timeout, env=env,
-                           stdin=None if stdin is not None else subprocess.DEVNULL)
-        err = r.stderr.decode("utf-8", "replace")
-        out = r.stdout
-        rc = r.returncode
-    else:
-        import termsafe
-        p = subprocess.Popen(argv, stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
-                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
-        if stdin is not None:
-            p.stdin.write(stdin)
-            p.stdin.close()
-        tail = []
-        for ln in iter(p.stderr.readline, b""):
-            s = ln.decode("utf-8", "replace")
-            tail = (tail + [s])[-20:]
-            stream.write(termsafe.escape_for_terminal(s).encode())
-            stream.flush()
-        out = p.stdout.read()
-        rc = p.wait(timeout=timeout)
-        err = "".join(tail)
+    rc, out, err = run_request(h, op, *words, stdin=stdin, timeout=timeout, stream=stream, extra=extra)
     try:
         ans = json.loads(out.decode("utf-8").strip().splitlines()[-1]) if out.strip() else None
     except (UnicodeDecodeError, ValueError, IndexError):
         ans = None
     return rc, ans if isinstance(ans, dict) else None, err
+
+
+def run_request(h, op, *words, stdin=None, timeout=120, stream=None, extra=()):
+    """The ssh of one request to host H's agent: (exit status, its stdout, its stderr)."""
+    if pinned(h["name"]) is None:
+        raise Refused(f"the host {h['name']}'s key isn't pinned yet: metacomputer host add {h['name']} --ssh "
+                      f"{h['HOST_SSH']} pins it")
+    argv = ssh_argv(h, W.command(op, *words), extra=extra)
+    env = {k: v for k, v in os.environ.items() if k in ("HOME", "USER", "LOGNAME", "PATH", "TMPDIR", "LANG")}
+    if stream is None:
+        r = subprocess.run(argv, input=stdin, capture_output=True, timeout=timeout, env=env,
+                           stdin=None if stdin is not None else subprocess.DEVNULL)
+        return r.returncode, r.stdout, r.stderr.decode("utf-8", "replace")
+    import termsafe
+    p = subprocess.Popen(argv, stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+    if stdin is not None:
+        p.stdin.write(stdin)
+        p.stdin.close()
+    tail = []
+    for ln in iter(p.stderr.readline, b""):
+        s = ln.decode("utf-8", "replace")
+        tail = (tail + [s])[-20:]
+        stream.write(termsafe.escape_for_terminal(s).encode())
+        stream.flush()
+    out = p.stdout.read()
+    return p.wait(timeout=timeout), out, "".join(tail)
 
 
 def why(rc, err, name):
@@ -286,6 +294,78 @@ def why(rc, err, name):
         import termsafe
         return f"couldn't reach the host {name} over SSH ({termsafe.escape_for_terminal((lines or ['no answer'])[-1][:200])})"
     return f"the host {name}'s agent failed (exit {rc})"
+
+
+def check_agent(h):
+    """Whether what answers this Mac's key on host H is its agent, as the line says, and safe: {"verdict": "ok" |
+    "pending" (the key isn't taken yet, or the host can't be reached: nothing ran with it) | "remove" (the key got in
+    and something else answered, or the host's sshd takes this Mac's variables), "why": words, "answer": hello's}."""
+    try:
+        rc, out, err = run_request(h, "hello", timeout=60, extra=CHECK_OPTS)
+    except subprocess.TimeoutExpired as e:
+        err = (e.stderr or b"").decode("utf-8", "replace") if isinstance(e.stderr, bytes) else str(e.stderr or "")
+        rc, out = None, (e.stdout or b"") if isinstance(e.stdout, bytes) else b""
+    try:
+        ans = json.loads(out.decode("utf-8").strip().splitlines()[-1]) if out.strip() else None
+    except (UnicodeDecodeError, ValueError, IndexError):
+        ans = None
+    ans = ans if isinstance(ans, dict) else None
+    authed = any(ln.startswith("Authenticated to ") for ln in err.splitlines())
+    lines = [ln for ln in err.splitlines() if ln.strip() and not ln.startswith(("Authenticated to ", "Transferred: ",
+                                                                                  "Bytes per second"))]
+    if rc == 0 and ans is not None and ans.get("protocol") == W.PROTOCOL and ans.get("controller") == h["HOST_CONTROLLER"]:
+        if ans.get("env_from_client"):
+            return {"verdict": "remove", "answer": ans, "why": (
+                "the host's sshd takes variables from the connecting computer (its AcceptEnv: this Mac's probe "
+                f"variable {W.ENV_PROBE} got through), and they reach that account's login shell before the line's "
+                "command: BASH_ENV (bash), ZDOTDIR or HOME (zsh) would let this key run code there. Its owner keeps "
+                "AcceptEnv to LANG LC_* (macOS's own) first")}
+        return {"verdict": "ok", "answer": ans, "why": ""}
+    if rc in (255, None) and not authed:
+        return {"verdict": "pending", "answer": None,
+                "why": why(255, "\n".join(lines), h["name"]) if rc == 255 else f"the host {h['name']} didn't answer in time"}
+    import termsafe
+    said = [ln for ln in out.decode("utf-8", "replace").splitlines() if ln.strip()][:2] + lines[-2:]
+    said = termsafe.escape_for_terminal(" | ".join(said)[:300]) if said else "nothing"
+    return {"verdict": "remove", "answer": None, "why": (
+        "this Mac's key got in, but what answered isn't the host agent the line names ("
+        + (f"exit {rc}" if rc is not None else "no answer in 60 s") + f"; it said: {said}). Something in that Mac's "
+        "SSH runs instead of the line's command (a ForceCommand, a Match block, a ChrootDirectory, an "
+        "AuthorizedKeysCommand, another line for this key, Tailscale SSH), or the line's paths aren't there "
+        "(--checkout, --python); whatever answers may give this key more than the agent's fixed operations")}
+
+
+def remove_now(h, reason):
+    """REMOVE THE LINE NOW, first and plainly: which line, why, and what this Mac did about it."""
+    return (f"REMOVE THE LINE NOW from {h['HOST_SSH']}'s ~/.ssh/authorized_keys (the one ending in "
+            f"metacomputer-controller-{h['HOST_CONTROLLER']}). Why: {reason}. On the host, `metacomputer host doctor` "
+            "says what in its SSH settings may be in the way (docs/hosts.md, What could get in the line's way)")
+
+
+def forget_host(name):
+    """This Mac's settings and key for host NAME (and its pinned key): gone, so its key line can't be used from here."""
+    try:
+        os.remove(host_file(name))
+    except FileNotFoundError:
+        pass
+    d = key_dir(name)
+    if os.path.isdir(d) and not os.path.islink(d):
+        for f in ("controller", "controller.pub", "known_hosts"):
+            try:
+                os.remove(os.path.join(d, f))
+            except FileNotFoundError:
+                pass
+        try:
+            os.rmdir(d)
+        except OSError:
+            say(f"(left {d}: it holds files host add didn't make)")
+
+
+def show_checks(ans):
+    import termsafe
+    for c in (ans or {}).get("checks") or []:
+        if isinstance(c, dict) and c.get("level") in ("stop", "check", "note"):
+            say(f"  host doctor, {c['level']}: {termsafe.escape_for_terminal(str(c.get('what'))[:300])}")
 
 
 def computers_on(name):
@@ -353,13 +433,26 @@ def cmd_add(a):
         hk = first_contact(h, a.fingerprint)
     else:
         say(f"The host's key is pinned already: {fingerprint(hk)}")
-    rc, ans, err = ask(h, "hello", timeout=60)
-    if rc != 0 or ans is None:
-        say("", f"Not working yet: {why(rc, err, name)}.",
+    v = check_agent(h)
+    if v["verdict"] == "pending":
+        say("", f"Not working yet: {v['why']}.",
             f"Once the line is there: metacomputer host status {name} (or this again).")
         return 3
-    say("", f"The host's agent answers: {describe(ans)}.",
-        f"Make a VM there: metacomputer vm create NAME --on {name} [--os OS]")
+    if v["verdict"] == "remove":
+        on = computers_on(name)
+        print(f"metacomputer: {remove_now(h, v['why'])}.", file=sys.stderr)
+        if on:
+            print(f"metacomputer: this checkout still has computers on {name} ({', '.join(on)}), so its settings and key "
+                  "here were kept: metacomputer vm delete NAME each, then host remove", file=sys.stderr)
+        else:
+            forget_host(name)
+            print(f"metacomputer: this Mac's key for {name} was deleted and the host wasn't saved, so that line can't be "
+                  "used from here any more. Once the host is fixed: host add again (a new key and line)", file=sys.stderr)
+        return 1
+    ans = v["answer"]
+    say("", f"The host's agent answers: {describe(ans)}.")
+    show_checks(ans)
+    say(f"Make a VM there: metacomputer vm create NAME --on {name} [--os OS]")
     return 0
 
 
@@ -452,13 +545,15 @@ def cmd_status(a):
            "pinned": fingerprint(hk) if hk else None, "computers": computers_on(h["name"])}
     ok = False
     if hk:
-        rc, ans, err = ask(h, "hello", timeout=60)
-        if rc == 0 and ans:
+        v = check_agent(h)
+        if v["verdict"] == "ok":
             rc2, lst, err2 = ask(h, "list", timeout=60)
-            out.update(agent=ans, vms=(lst or {}).get("vms") if rc2 == 0 else None)
+            out.update(agent=v["answer"], vms=(lst or {}).get("vms") if rc2 == 0 else None)
             ok = True
+        elif v["verdict"] == "remove":
+            out["problem"] = remove_now(h, v["why"])
         else:
-            out["problem"] = why(rc, err, h["name"])
+            out["problem"] = v["why"]
     else:
         out["problem"] = f"its host key isn't pinned yet: metacomputer host add {h['name']} --ssh {h['HOST_SSH']}"
     if a.json:
@@ -468,6 +563,7 @@ def cmd_status(a):
         f"  host key   {out['pinned'] or 'not pinned'}")
     if ok:
         say(f"  agent      {describe(out['agent'])}")
+        show_checks(out["agent"])
         for v in out.get("vms") or []:
             say(f"  vm         {W.shown(v.get('name'), 20)}: {W.shown(v.get('state'), 12)}, "
                 f"{W.shown(v.get('os_label') or v.get('os') or '?', 12)} {W.shown(v.get('os_version') or '', 12)} "
@@ -491,20 +587,9 @@ def cmd_remove(a):
         cid, target = h["HOST_CONTROLLER"], h["HOST_SSH"]
     except Refused:
         cid, target = None, None
-    os.remove(host_file(name))
-    # This Mac's key for it and its pinned key: the three files host add makes there, and the folder once it's empty
-    # (anything else in it is left, and said).
-    d = key_dir(name)
-    if os.path.isdir(d) and not os.path.islink(d):
-        for f in ("controller", "controller.pub", "known_hosts"):
-            try:
-                os.remove(os.path.join(d, f))
-            except FileNotFoundError:
-                pass
-        try:
-            os.rmdir(d)
-        except OSError:
-            say(f"(left {d}: it holds files host add didn't make)")
+    # Its settings, this Mac's key for it and its pinned key: the three files host add makes there, and the folder once
+    # it's empty (anything else in it is left, and said).
+    forget_host(name)
     say(f"metacomputer: removed the host {name} from this Mac: its settings (config/hosts/{name}.env) and this Mac's key "
         "for it, so this Mac can't reach it any more.",
         "On the host, its owner removes the line from that account's ~/.ssh/authorized_keys"
@@ -512,6 +597,25 @@ def cmd_remove(a):
         "VMs this Mac left there, if any, are the host owner's to delete there: metacomputer list shows them"
         + (f" as {cid}-NAME; metacomputer vm delete {cid}-NAME deletes one" if cid else "") + ".")
     return 0
+
+
+def cmd_doctor(a):
+    """On a host: what could stand in a controller's key line's way here (lib/hostkit/doctor.py), and what the line
+    needs. Exit 1 when something is in the way."""
+    from hostkit import doctor
+    found = doctor.findings()
+    if a.json:
+        print(json.dumps({"checks": found, "shell": doctor.shell_name(), "checkout": LAB}, sort_keys=True))
+        return 1 if any(f["level"] == "stop" for f in found) else 0
+    say("metacomputer host doctor: what could stand between a controlling Mac's key line and this Mac's host agent.",
+        f"  this checkout   {LAB}   (host add --checkout {LAB})",
+        f"  login shell     {doctor.shell_name() or '?'}")
+    for f in found:
+        say(f"  {f['level']:<6}          {f['what']}")
+    if not found:
+        say("  nothing in the way that its settings files show (sshd -T, Match blocks' conditions and Tailscale SSH "
+            "aren't seen here: docs/hosts.md)")
+    return 1 if any(f["level"] == "stop" for f in found) else 0
 
 
 def main(argv=None):
@@ -532,9 +636,12 @@ def main(argv=None):
     p.add_argument("--json", action="store_true")
     p = sub.add_parser("remove")
     p.add_argument("name")
+    p = sub.add_parser("doctor")
+    p.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
     try:
-        return {"add": cmd_add, "list": cmd_list, "status": cmd_status, "remove": cmd_remove}[a.cmd](a)
+        return {"add": cmd_add, "list": cmd_list, "status": cmd_status, "remove": cmd_remove,
+                "doctor": cmd_doctor}[a.cmd](a)
     except (Refused, W.Refused) as e:
         print(f"metacomputer: {e}", file=sys.stderr)
         return 1

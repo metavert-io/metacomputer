@@ -56,6 +56,7 @@
 #           | host list [--json] | host status NAME [--json] | host remove NAME
 #                                  the Mac hosts this Mac controls: the line for the host's authorized_keys, its
 #                                  pinned key, what its agent keeps for this Mac (docs/hosts.md)
+#   host doctor [--json]           on a host: what could stand in a controlling Mac's key line's way there
 #   cloud status|doctor|setup|teardown PROVIDER [--json] [--org ORG] [--forget OP]
 #                                  what metacomputer made at a provider (oci, sprites, hetzner, digitalocean, vultr,
 #                                  vercel, cloudflare),
