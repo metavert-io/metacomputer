@@ -500,7 +500,7 @@ environment. The vault's remote binding (its address, alias and the computer's i
 
 ## Browsers: `tests/test_browsers.py`
 
-`python3 tests/test_browsers.py` needs no VM (108 checks, a few seconds). Browser code and data live in
+`python3 tests/test_browsers.py` needs no VM (117 checks, a few seconds). Browser code and data live in
 `browsers/<name>/` (`firefox`, `chrome`, `webkit` for GNOME Web; browsers/README.md), the framework in `lib/browserkit/`.
 It checks:
 - the folders: every registered browser is a folder with its manifest and its page, every folder is registered, and
@@ -512,8 +512,9 @@ It checks:
   or widens its app names, drops its pacing or changes its label, drops Firefox's pacing or swaps its app names, gives
   Firefox or GNOME Web page or hybrid mode, names a bounded-mode entry the floor hasn't (GNOME Web with /bin/sh,
   Chrome's path changed, a name or an executable added to Firefox's) or flips Chrome's optional is refused, naming the
-  floor; a browser the floor doesn't name passes only with the strictest handling (the Chrome guard, pacing, human mode,
-  no bounded entry); and importing lib/mcp_hub.py with a Chrome manifest that drops the guard fails;
+  floor; a registered browser the floor doesn't name is refused, even with every guard and pacing (over its own app
+  name, or one its windows don't have); an app-name pattern of the wrong type ([], {}, a list, a number) is a
+  manifest error, not a crash; and importing lib/mcp_hub.py with a Chrome manifest that drops the guard fails;
 - the three browsers' part of each table made from them is what shared code had written out before they had folders
   (another browser may add to a table, never change their part): the Chrome guard's windows (`chrom(e|ium)`) and its
   messages' name, human pacing's windows (`firefox|chrom(e|ium)`), traces' browsers, bounded mode's browser entries,

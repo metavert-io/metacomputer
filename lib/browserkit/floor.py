@@ -19,11 +19,10 @@ For each browser it names:
     bounded    the only entries bounded mode may list for it ((names, launch path, executables), any guest OS): a
                manifest names one of these or none, so it can never grant bounded mode another executable to launch
 
-A browser it doesn't name gets DEFAULT, the strictest: the Chrome guard's four parts and pacing, human mode only, and
-no bounded-mode entry. Its windows are handled as carefully as Chrome's until a reviewer of this file gives it less (a
-line here); nothing in its own folder can. That's the safe direction for a browser nobody here has measured: the guard
-only ever moves its input to the foreground and refuses set_value and run_script, which costs speed, never safety.
-Works under any python3 (macOS's 3.9 included)."""
+Every registered browser needs its entry here: a browser this file doesn't name is refused (and so the hub doesn't
+start), whatever its manifest says. Its own folder can't be what says which windows are its own: guards declared there
+over an app-name pattern its windows don't have would guard nothing. So a new browser is a line here too, which this
+file's reviewers decide, never the folder's. Works under any python3 (macOS's 3.9 included)."""
 
 GUARD = ("foreground_input", "set_value_refused", "run_script_refused", "input_reset")
 
@@ -39,13 +38,11 @@ FLOOR = {
                "bounded": ()},
 }
 
-DEFAULT = {"guards": GUARD, "pacing": True, "apps": None, "label": None, "page": False, "optional": None,
-           "bounded": ()}
 
 
 def of(name):
-    """The floor for a browser: its own entry, or DEFAULT."""
-    return FLOOR.get(name, DEFAULT)
+    """The floor for a browser, or None when this file doesn't name it (such a browser is refused)."""
+    return FLOOR.get(name)
 
 
 def required():

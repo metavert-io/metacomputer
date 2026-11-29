@@ -42,7 +42,7 @@ All notable changes to metacomputer are recorded here. The format follows
   fails its checks stops the hub from starting. Since a browser's folder has reviewers of its own, a security floor
   that's the framework's (`lib/browserkit/floor.py`) holds the least each manifest must give: the guards and pacing
   its windows get, its pinned app names and label, page mode, and the only bounded-mode entries it may name; a browser
-  the floor doesn't name gets the strictest handling. Bounded mode's apps, traces, learn's apps and `metacomputer browser`'s
+  the floor doesn't name is refused. Bounded mode's apps, traces, learn's apps and `metacomputer browser`'s
   words read the manifests too. `scripts/gen-browsers.py` writes [docs/browsers.md](docs/browsers.md),
   `lib/browserkit/browsers.sh`, `metacomputer help`'s line for `browser` and `.github/CODEOWNERS`, and
   `tests/test_browsers.py` (a new no-VM suite) fails on shared code that names a browser. Adding a browser is its

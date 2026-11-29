@@ -39,8 +39,8 @@ traces (`lib/traces.py`), learn's apps (`lib/learn_mine.py`) and `metacomputer b
    (`webkit`).
 2. One line in `lib/browserkit/registry.py` (`BROWSERS`: its order is the order of the tables, listings and choices made
    from the manifests, nothing else).
-3. Only if it needs less than the strictest handling: its entry in the security floor, `lib/browserkit/floor.py` (see
-   below), which the framework's reviewers decide, never the folder's.
+3. Its entry in the security floor, `lib/browserkit/floor.py` (see below), which the framework's reviewers decide, never
+   the folder's: a registered browser without one is refused.
 4. `python3 scripts/gen-browsers.py`: docs/browsers.md, lib/browserkit/browsers.sh (what bash reads),
    `metacomputer help`'s line for `browser` and CODEOWNERS follow from the manifests.
 5. A line in the CHANGELOG.
@@ -54,9 +54,9 @@ patterns and its name in the guard's messages, pinned exactly, whether it may ta
 may be built without it, and the only bounded-mode entries it may name (so a manifest can never grant bounded mode an
 executable to launch). A manifest that gives less fails its check, and the hub doesn't start.
 
-A browser the floor doesn't name gets the strictest handling: the Chrome guard's four parts and pacing, human mode only,
-no bounded-mode entry. Its windows are handled as carefully as Chrome's (input in the foreground, set_value and
-run_script refused): slower, never less safe. Anything less is a line in the floor.
+Every registered browser needs its entry in the floor; one without is refused, and the hub doesn't start. Its own folder
+can't be what says which windows are its own: guards it declared over an app-name pattern its windows don't have would
+guard nothing.
 
 Inside the VM, a browser is installed by the guest OS's package (guests/<os>/: its build and payload install what
 `BROWSERS` names, with the browsers' policies), and lib/page_guest.py, lib/guest_profiles.py and the guest's inspect

@@ -37,8 +37,9 @@ Only lib/browserkit, the programs that ask it for their tables and scripts/gen-b
 contributor's input (a pull request may touch its folder only), and its values reach the hub's patterns, bounded mode's
 manifest (YAML), generated shell, argparse choices, CODEOWNERS and the docs: check() holds each to a whitelist of its own
 (lib/gensafe.py) and to the security floor (lib/browserkit/floor.py: the guards and pacing a browser's windows must get,
-its pinned app names and label, whether it may take page mode, the only bounded-mode entries it may name), and the
-tables are made only from manifests that pass, so the hub doesn't start with one that doesn't.
+its pinned app names and label, whether it may take page mode, the only bounded-mode entries it may name; a browser
+the floor doesn't name is refused), and the tables are made only from manifests that pass, so the hub doesn't start
+with one that doesn't.
 Works under any python3 (macOS's 3.9 included)."""
 import os
 import re
@@ -250,6 +251,9 @@ def below_floor(name, raw):
     """What a browser's manifest gives less of than its security floor (lib/browserkit/floor.py): [str]."""
     from . import floor
     f, where = floor.of(name), "the security floor (lib/browserkit/floor.py)"
+    if f is None:
+        return [f"it isn't in {where}: every registered browser needs its entry there (its guards, pacing, its pinned "
+                "app names, page mode, its bounded-mode entries), which only that file's reviewers give"]
     out = []
     g = raw.get("guards", [])
     if not set(f["guards"]) <= set(x for x in (g if isinstance(g, list) else []) if isinstance(x, str)):
@@ -257,8 +261,8 @@ def below_floor(name, raw):
     if f["pacing"] and raw.get("pacing") is not True:
         out.append(f"'pacing' must be true: {where}")
     gs = raw.get("guest") if isinstance(raw.get("guest"), dict) else {}
-    apps = {g_.get("apps") for g_ in gs.values() if isinstance(g_, dict)}
-    if f["apps"] is not None and apps != set(f["apps"]):
+    apps = [g_.get("apps") for g_ in gs.values() if isinstance(g_, dict)]
+    if f["apps"] is not None and (not all(isinstance(a, str) for a in apps) or set(apps) != set(f["apps"])):
         out.append(f"guest.<os>.apps must be {' and '.join(f['apps'])}, exactly: {where}")
     if f["label"] is not None and raw.get("label") != f["label"]:
         out.append(f"'label' (the guard's messages call it so) must be {f['label']!r}: {where}")

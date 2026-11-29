@@ -580,6 +580,8 @@ def outcome_of(changes, extra=None):
         return None
     except manifests.ManifestError as e:
         return str(e)
+    except Exception as e:          # noqa: BLE001  (anything but a ManifestError is a crash the checks must not have)
+        return f"CRASH {type(e).__name__}: {e}"
     finally:
         registry.data, registry.BROWSERS = real_data, real_names
 
@@ -636,19 +638,20 @@ def floor_checks():
         err = outcome_of({name: fn})
         check(f"{name}'s manifest with {what} is refused, naming the floor", err and f"browsers/{name}" in err
               and "floor" in err, err)
-    good = {"label": "Newbrowser", "about": "a browser the floor doesn't name", "docs": "browsers/newbrowser/README.md",
-            "owners": ["@jonradoff"], "modes": ["human"], "pacing": True,
-            "guards": ["foreground_input", "set_value_refused", "run_script_refused", "input_reset"],
-            "guest": {"ubuntu": {"apps": "newbrowser"}}, "web": {"commands": [], "default_for": []}}
-    check("a browser the floor doesn't name passes with the strictest handling (the Chrome guard, pacing, human mode "
-          "only, no bounded entry)", outcome_of({}, ("newbrowser", dict(good))) is None,
-          outcome_of({}, ("newbrowser", dict(good))))
-    for what, change in (("no guard", {"guards": []}), ("no pacing", {"pacing": False}),
-                         ("page mode", {"modes": ["human", "page"]}),
-                         ("a bounded-mode entry", {"guest": {"ubuntu": {"apps": "newbrowser", "bounded": dict(sh)}}})):
-        err = outcome_of({}, ("newbrowser", dict(good, **change)))
-        check(f"...and is refused with {what}: exemptions are the floor's to give", err and "browsers/newbrowser" in err
-              and "floor" in err, err)
+    strict = {"label": "Newbrowser", "about": "a browser the floor doesn't name", "docs": "browsers/newbrowser/README.md",
+              "owners": ["@jonradoff"], "modes": ["human"], "pacing": True,
+              "guards": ["foreground_input", "set_value_refused", "run_script_refused", "input_reset"],
+              "web": {"commands": [], "default_for": []}}
+    for what, apps in (("its own app name", "newbrowser"), ("an app name its windows don't have", "mousepad")):
+        err = outcome_of({}, ("newbrowser", dict(strict, guest={"ubuntu": {"apps": apps}})))
+        check(f"a registered browser the floor doesn't name is refused even with every guard, pacing and {what} "
+              "(nothing in its folder can say which windows are its own: every browser needs a floor entry; codex "
+              "re-check of 15b, P1)", err and "browsers/newbrowser" in err and "floor" in err, err)
+    for name in ("chrome", "firefox", "webkit"):
+        for bad in ([], {}, ["chrom(e|ium)"], 7):
+            err = outcome_of({name: setter("guest", "ubuntu", "apps", bad)})
+            check(f"{name}'s guest.ubuntu.apps set to {bad!r} is a manifest error, not a crash (codex re-check of 15b, P3)",
+                  err and not err.startswith("CRASH") and "guest.ubuntu.apps" in err, err)
     code = ("import sys; sys.path.insert(0, sys.argv[1]); from browserkit import registry; real = registry.data; "
             "registry.data = lambda n: dict(real(n), guards=[]) if n == 'chrome' else real(n); import mcp_hub")
     r = subprocess.run([PY, "-c", code, os.path.join(LAB, "lib")], capture_output=True, text=True, timeout=60,
