@@ -65,6 +65,10 @@ elif a[:1] == ["stop"]:
     save(d)
 elif a[:1] == ["run"]:
     print("--no-host-sharing")
+elif a[:1] == ["clone"] and any(v["name"] == a[1] for v in load()) and not any(v["name"] == a[2] for v in load()):
+    save(load() + [{"name": a[2], "status": "stopped", "locationName": "home"}])
+    if os.path.isdir(os.path.join(storage, a[1])):
+        shutil.copytree(os.path.join(storage, a[1]), os.path.join(storage, a[2]))
 else:
     sys.exit(1)
 '''
@@ -1563,6 +1567,20 @@ def creating(td):
         b.close()
 
 
+def baseline_of_stopped(td):
+    """`baseline` of a stopped VM ends with 0 once the copy is made (a caller that checks its status, as the macOS
+    approval step does, must not read a finished baseline as a failure)."""
+    b = Box(td, "baseline-stopped")
+    try:
+        b.set_vms([vm("metacomputer")])
+        r = b.run("baseline", "--yes")
+        check("baseline of a stopped VM: the copy is made and the command ends with 0",
+              r.returncode == 0 and "baseline updated" in r.stdout + r.stderr and "metacomputer-baseline" in b.vms(),
+              (r.returncode, (r.stdout + r.stderr)[-400:], b.vms()))
+    finally:
+        b.close()
+
+
 def sitting_gate(td):
     """The owner's sitting (lib/owners.py open_sitting): bin/metacomputer stops an agent's commands, reads included,
     but those that read only this Mac; a record whose process is gone holds nothing."""
@@ -1582,6 +1600,11 @@ def sitting_gate(td):
               "(sh --read-only, call): exit 4, saying why",
               r.returncode == 4 and r2.returncode == 4 and "approving it at their own terminal" in r.stderr
               and "macos approve" in r2.stderr, (r.returncode, r.stderr[-300:], r2.returncode, r2.stderr[-200:]))
+        r3 = b.run("mcp", env={**b.env(), "MCOMP_MCP_HUB": "off"})
+        r4 = b.run("mcp", env={**b.env(), "MCOMP_DIRECT_BRIDGE": "1"})
+        check("...and so does mcp when it would reach the driver itself (no hub, or the direct bridge): exit 4",
+              r3.returncode == 4 and "approving it at their own terminal" in r3.stderr and r4.returncode == 4,
+              (r3.returncode, r3.stderr[-200:], r4.returncode, r4.stderr[-200:]))
         r = b.run("who")
         check("...but not those that read only this Mac or say how things are (who)", r.returncode != 4
               and "approving it at their own terminal" not in r.stderr, (r.returncode, r.stderr[-200:]))
@@ -3524,6 +3547,7 @@ def main():
         default_computer_recheck4(td)
         creating(td)
         sitting_gate(td)
+        baseline_of_stopped(td)
         deleting(td)
         audit_fixes(td)
         recheck_fixes(td)

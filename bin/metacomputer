@@ -675,12 +675,14 @@ esac
 # The owner's sitting (lib/owners.py open_sitting: a guest's own approval step at its owner's terminal) holds the
 # computer more than a handoff does: an agent's command stops here (exit 4) until it ends, reads included, but those
 # that read only this Mac or say how things are; the person at their own terminal goes ahead. A check that can't be
-# made doesn't let a command through. (mcp and mcp-lazy start: each call of theirs is refused where it would reach
-# the computer, by the hub or the relay.)
+# made doesn't let a command through. (mcp-lazy, and mcp through the hub, start: each call of theirs is refused where
+# it would reach the computer, by the hub. mcp without the hub, or the direct bridge, would reach the driver itself, so
+# it stops here like any other command.)
 mc_sitting_gate() {
   local f="${RUN_DIR:-}/owners/sitting" why rc
   [ -n "${RUN_DIR:-}" ] && { [ -e "$f" ] || [ -L "$f" ]; } || return 0
-  case "$cmd" in help|-h|--help|where|version|list|default|who|status|handoff|events|actions|agents|learn|mcp|mcp-lazy) return 0 ;; esac
+  case "$cmd" in help|-h|--help|where|version|list|default|who|status|handoff|events|actions|agents|learn|mcp-lazy) return 0 ;; esac
+  if [ "$cmd" = mcp ] && [ "${MCOMP_DIRECT_BRIDGE:-}" != 1 ] && [ "${MCOMP_MCP_HUB:-${MCP_HUB:-on}}" = on ]; then return 0; fi
   user_tty && return 0
   if why="$(export_options; "$PY" "$LAB_ROOT/lib/owners.py" sitting 2>/dev/null)"; then rc=0; else rc=$?; fi
   [ "$rc" != 1 ] || return 0
@@ -1735,7 +1737,7 @@ do_baseline() {
   "$LUME" clone "$VM_NAME" "$BASELINE_NAME" >/dev/null || die "clone failed"
   emit_event lifecycle baseline info "The baseline $BASELINE_NAME was replaced by the current state of $VM_NAME" ""
   ok "baseline updated"
-  [ $was_running = 1 ] && do_start
+  if [ $was_running = 1 ]; then do_start; fi    # (an if, so a baseline of a stopped VM ends with 0)
 }
 
 record_dir() { # the folder on the Mac for recordings (RECORD_DIR); made if only the last part is missing
