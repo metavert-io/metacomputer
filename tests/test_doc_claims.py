@@ -2090,6 +2090,10 @@ CLAIMS = [
      lambda m: all(x in py_top_fn("lib/hostkit/doctor.py", "sshd_findings") for x in
                    ('if kw == "acceptenv":', 'elif kw == "match":', 'kw == "forcecommand"', 'kw == "permituserenvironment"'))
      and 'SSHD_CONFIG = "/etc/ssh/sshd_config"' in raw("lib/hostkit/doctor.py")),
+    ("SECURITY.md", r"`host status` deletes the key\s+too\. The key goes even when this checkout has computers on the host",
+     lambda m: "drop_key(name)" in py_top_fn("lib/hostkit/hosts.py", "cmd_add")
+     and 'drop_key(h["name"])' in py_top_fn("lib/hostkit/hosts.py", "cmd_status")
+     and "kept" not in py_top_fn("lib/hostkit/hosts.py", "cmd_add")),
     ("SECURITY.md", r"is\s+a stop, and `host add` and `host status` refuse a host with one, whether the probe got through or not",
      lambda m: 'if stops or not isinstance(ans.get("checks"), list):' in py_top_fn("lib/hostkit/hosts.py", "check_agent")
      and py_top_fn("lib/hostkit/hosts.py", "check_agent").find("if stops or") < py_top_fn("lib/hostkit/hosts.py", "check_agent").find('if ans.get("env_from_client"):')

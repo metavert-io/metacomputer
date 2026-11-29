@@ -38,7 +38,8 @@ All notable changes to metacomputer are recorded here. The format follows
   NAME` and `host remove NAME` (which says how to remove the line there).
   - `host add` takes the host as set up only when the agent itself answers, the host's sshd doesn't pass this Mac's
     variables on (a probe), and the agent's reading of that sshd's settings finds nothing in the way: otherwise, once
-    this Mac's key got in, REMOVE THE LINE NOW, its key deleted and the host not saved. `host doctor` on the host reads
+    this Mac's key got in, REMOVE THE LINE NOW, its key deleted (by host status too, and with computers on the host:
+    they wait for a new key and line) and the host not saved. `host doctor` on the host reads
     the serving sshd's settings and every file they include (ForceCommand, ChrootDirectory, AcceptEnv wider than
     `LANG LC_*`, PermitUserEnvironment, globally or in a Match block that could apply to the account; a file it can't
     read) and the login shell (only `/bin/zsh`, `/bin/bash` or `/bin/sh`, with what each reads before the line).

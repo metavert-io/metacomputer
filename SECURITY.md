@@ -1918,7 +1918,9 @@ boundaries:
   the host's sshd, and the agent's own reading of that sshd's settings finds nothing in the way. When this Mac's key
   got in and any of these fails (a `ForceCommand` or `Match` block answering instead, a `ChrootDirectory`, another key
   source, or an sshd whose `AcceptEnv` passes the controller's variables to the login shell before the line), it says
-  REMOVE THE LINE NOW first, deletes this Mac's key for the host and doesn't save it.
+  REMOVE THE LINE NOW first, deletes this Mac's key for the host and doesn't save it; `host status` deletes the key
+  too. The key goes even when this checkout has computers on the host: they can't be reached until the host is safe
+  and `host add` makes a new key and line.
   `host doctor` on the host reads its sshd's settings files and the login shell for the same (no root).
 - **Nothing the login shell reads may come from the controller.** The login shell runs before the line's `env -i`,
   so a variable it reads is a way in (`BASH_ENV=$(command)` runs in bash with no file of the controller's). The agent

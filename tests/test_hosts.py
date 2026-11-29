@@ -901,10 +901,23 @@ def _controller_and_sshd(td, host, sd):
     # A line whose command isn't the agent (here: echo): host status says REMOVE THE LINE NOW, first.
     write(os.path.join(sd["dir"], "authorized_keys"),
           'command="/bin/echo hi",restrict ' + test_line.split('",restrict ', 1)[1] + "\n", 0o600)
+    keyf = os.path.join(host.home, ".ssh", "metacomputer@hosts", "h1", "controller")
     rc, out, err = c.run("host", "status", "h1")
     check("host status when what answers this Mac's key isn't the agent: REMOVE THE LINE NOW, first, and why",
           rc == 1 and "problem    REMOVE THE LINE NOW from" in out and f"metacomputer-controller-{cid}" in out
           and "isn't the host agent the line names" in out, (rc, out, err))
+    check("...and this Mac's key for it deleted (the line can't be used from here), saying host add makes a new one",
+          not os.path.exists(keyf) and not os.path.exists(keyf + ".pub") and "key for h1 was deleted" in out
+          and "makes a new key and line" in out and os.path.exists(hostfile), (out[-600:],))
+    rc, out, err = c.run("host", "status", "h1")
+    check("...and then host status says it has no key for it", rc == 1 and "no key for it" in out, out[-300:])
+    rc, out, err = c.run("host", "add", "h1", "--ssh", target, "--port", str(sd["port"]), "--checkout", host.co,
+                         "--python", PY)
+    newline = [ln for ln in out.splitlines() if ln.startswith("command=")]
+    check("host add again: a new key and line, the same controller id (the pin kept)", rc == 3 and newline
+          and f"--controller {cid}" in newline[0] and newline[0] != line and os.path.exists(keyf), (rc, out[-400:], err))
+    line = newline[0] if newline else line
+    test_line = line.replace(f"PATH={W.LINE_PATH} ", f"PATH={W.LINE_PATH} HOME={host.home} ", 1)
     write(os.path.join(sd["dir"], "authorized_keys"), test_line + "\n", 0o600)
     rc, out, err = c.run("host", "status", "h1", "--json")
     st = json.loads(out) if out.strip().startswith("{") else {}
@@ -963,6 +976,26 @@ def _controller_and_sshd(td, host, sd):
     check("vm create NAME --on HOST: a hosted computer's settings (PLACE, PROVIDER=mac-host, TRANSPORT=host, SSH_HOST)",
           rc == 0 and all(x in text for x in ("PLACE=h1\n", "PROVIDER=mac-host\n", "TRANSPORT=host\n", "SSH_HOST=h1\n",
                                               "VNC_PASSWORD_STORE=file\n")), (rc, out, err, text))
+    # REMOVE THE LINE NOW with a computer on the host: this Mac's key is deleted all the same (its computers wait for a
+    # new key and line); its settings stay, so they're the controller's computers again after host add.
+    write(os.path.join(sd["dir"], "authorized_keys"),
+          'command="/bin/echo hi",restrict ' + test_line.split('",restrict ', 1)[1] + "\n", 0o600)
+    rc, out, err = c.run("host", "add", "h1", "--ssh", target, "--port", str(sd["port"]), "--checkout", host.co,
+                         "--python", PY)
+    check("host add that finds the line unsafe while this checkout has a computer there: REMOVE THE LINE NOW, and this "
+          "Mac's key deleted all the same, saying the computer can't be reached until host add runs again",
+          rc == 1 and err.startswith("metacomputer: REMOVE THE LINE NOW") and not os.path.exists(keyf)
+          and "computers there (hv) can't be reached until the host is safe again" in err and os.path.exists(hostfile),
+          (rc, err[-500:]))
+    rc, out, err = c.run("host", "add", "h1", "--ssh", target, "--port", str(sd["port"]), "--checkout", host.co,
+                         "--python", PY)
+    newline = [ln for ln in out.splitlines() if ln.startswith("command=")]
+    line = newline[0] if newline else line
+    test_line = line.replace(f"PATH={W.LINE_PATH} ", f"PATH={W.LINE_PATH} HOME={host.home} ", 1)
+    write(os.path.join(sd["dir"], "authorized_keys"), test_line + "\n", 0o600)
+    rc, out, err = c.run("host", "status", "h1")
+    check("...and with the new line its owner adds, the host works again (the same controller id)", rc == 0
+          and f"controller id {cid}" in out, (rc, out[-300:]))
     rc, out, err = c.run("vm", "create", "hm", "--on", "h1", "--os", "macos", "--no-build")
     mf = os.path.join(c.co, "config", "vms", "hm.env")
     text = open(mf).read() if os.path.exists(mf) else ""
@@ -1437,6 +1470,7 @@ def ask_deadlines(td):
     home = os.path.join(td, "askhome")
     write(os.path.join(home, ".ssh", "metacomputer@hosts", "t1", "known_hosts"),
           "mchost-t1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI" + "H" * 43 + "\n")
+    write(os.path.join(home, ".ssh", "metacomputer@hosts", "t1", "controller"), "(a stand-in key)\n", 0o600)
     h = {"name": "t1", "HOST_SSH": "u@192.0.2.1", "account": "u", "address": "192.0.2.1", "port": 22,
          "HOST_CONTROLLER": "abc123"}
     pidf = os.path.join(td, "fake-ssh.pid")

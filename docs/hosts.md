@@ -85,7 +85,9 @@ Then it checks the line works (the agent's `hello`). Run it again once the line 
 When this Mac's key gets in but what answers isn't the host agent the line names (its `hello`, with this Mac's id),
 or the host's sshd passes this Mac's variables on (a probe variable `host add` sends gets through), `host add` says
 **REMOVE THE LINE NOW**, first, and why; it deletes this Mac's key for the host and doesn't save it, so the line can't
-be used from here. `host status` says the same.
+be used from here. `host status` says the same and deletes the key too. When this checkout has computers on that host,
+its settings stay but the key goes all the same: those computers can't be reached until the host is safe again and
+`host add` runs again, which makes a new key and line (the same controller id, so they're its computers again).
 
 `metacomputer host list` shows the hosts; `metacomputer host status NAME` asks the host's agent (its system, the VMs it
 keeps for this Mac, how many macOS VMs run there of the 2 macOS allows, and what `host doctor` finds there).

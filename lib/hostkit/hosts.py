@@ -276,6 +276,10 @@ def run_request(h, op, *words, stdin=None, timeout=120, stream=None, extra=()):
     if pinned(h["name"]) is None:
         raise Refused(f"the host {h['name']}'s key isn't pinned yet: metacomputer host add {h['name']} --ssh "
                       f"{h['HOST_SSH']} pins it")
+    if not os.path.isfile(os.path.join(key_dir(h["name"]), "controller")):
+        raise Refused(f"this Mac has no key for the host {h['name']} (deleted when its line wasn't safe: REMOVE THE LINE "
+                      f"NOW): once the host is safe again, metacomputer host add {h['name']} --ssh {h['HOST_SSH']} makes "
+                      "a new key and line")
     argv = ssh_argv(h, W.command(op, *words), extra=extra)
     env = {k: v for k, v in os.environ.items() if k in ("HOME", "USER", "LOGNAME", "PATH", "TMPDIR", "LANG")}
     deadline = time.monotonic() + timeout
@@ -437,6 +441,27 @@ def remove_now(h, reason):
             "says what in its SSH settings may be in the way (docs/hosts.md, What could get in the line's way)")
 
 
+def drop_key(name):
+    """This Mac's key for host NAME, both halves: gone, so its line on the host can't be used from here (its settings
+    and its pinned host key stay, for this checkout's computers there and the next host add)."""
+    d = key_dir(name)
+    for f in ("controller", "controller.pub"):
+        try:
+            os.remove(os.path.join(d, f))
+        except FileNotFoundError:
+            pass
+
+
+def key_gone(h, computers):
+    """What deleting this Mac's key for host H means for this checkout's COMPUTERS there."""
+    there = (f"This checkout's computers there ({', '.join(computers)}) can't be reached until the host is safe again and "
+             if computers else "Once the host is safe again, ")
+    return (f"This Mac's key for {h['name']} was deleted, so that line can't be used from here any more. {there}"
+            f"metacomputer host add {h['name']} --ssh {h['HOST_SSH']} --port {h['port']} --checkout {h['HOST_CHECKOUT']} "
+            f"--python {h['HOST_PYTHON']} makes a new key and line (the same controller id, {h['HOST_CONTROLLER']}, so they "
+            "are its computers again once its owner adds it)")
+
+
 def forget_host(name):
     """This Mac's settings and key for host NAME (and its pinned key): gone, so its key line can't be used from here."""
     try:
@@ -537,8 +562,8 @@ def cmd_add(a):
         on = computers_on(name)
         print(f"metacomputer: {remove_now(h, v['why'])}.", file=sys.stderr)
         if on:
-            print(f"metacomputer: this checkout still has computers on {name} ({', '.join(on)}), so its settings and key "
-                  "here were kept: metacomputer vm delete NAME each, then host remove", file=sys.stderr)
+            drop_key(name)
+            print(f"metacomputer: {key_gone(h, on)}", file=sys.stderr)
         else:
             forget_host(name)
             print(f"metacomputer: this Mac's key for {name} was deleted and the host wasn't saved, so that line can't be "
@@ -643,14 +668,19 @@ def cmd_status(a):
     out = {"name": h["name"], "ssh": h["HOST_SSH"], "port": h["port"], "controller": h["HOST_CONTROLLER"],
            "pinned": fingerprint(hk) if hk else None, "computers": computers_on(h["name"])}
     ok = False
-    if hk:
+    if hk and not os.path.isfile(os.path.join(key_dir(h["name"]), "controller")):
+        out["problem"] = (f"this Mac has no key for it (deleted when its line wasn't safe): once the host is safe again, "
+                          f"metacomputer host add {h['name']} --ssh {h['HOST_SSH']} makes a new key and line")
+    elif hk:
         v = check_agent(h)
         if v["verdict"] == "ok":
             rc2, lst, err2 = ask(h, "list", timeout=60)
             out.update(agent=v["answer"], vms=(lst or {}).get("vms") if rc2 == 0 else None)
             ok = True
         elif v["verdict"] == "remove":
-            out["problem"] = remove_now(h, v["why"])
+            drop_key(h["name"])
+            out["problem"] = f"{remove_now(h, v['why'])}. {key_gone(h, out['computers'])}"
+            out["key_deleted"] = True
         else:
             out["problem"] = v["why"]
     else:
