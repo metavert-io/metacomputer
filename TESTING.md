@@ -580,6 +580,8 @@ or Keychain is read or touched.
   check that never says all three (a minute of asking) gives no baseline and no mark.
 - macOS's limit before a copy: with two macOS VMs running, `vm create --from` is refused before anything is copied,
   and `gs_macos_clone_from` checks it before any key is made.
+- `record start`, `stop` and `status` (and plain `record`) on a macOS computer: refused before the guest is asked,
+  naming Cua Driver's recorder; `record moments` isn't.
 
 ## An agent session's computer: `tests/test_session_guard.py`
 

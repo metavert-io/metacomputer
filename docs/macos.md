@@ -122,7 +122,8 @@ The hub, its guards and the MCP tools are the same. What differs on macOS (skill
   more 8 s later; an action isn't sent again (its refusal comes back with the hub's note: call it again yourself).
 
 Recordings: Cua Driver's own (`start_recording`, ScreenCaptureKit under its consent), copied to this Mac with
-`metacomputer recordings --sync` or `get`. `metacomputer record start` (the desktop recorder) isn't on macOS yet.
+`metacomputer recordings --sync` or `get`. `metacomputer record` (the desktop recorder: `start`, `stop`, `status`) isn't
+on macOS yet.
 
 ## The live view
 
@@ -161,8 +162,8 @@ them again.
 
 - The vault's fills and API tokens (`secrets fill`, `token`): they need a macOS fill reader and its accounts.
 - Volumes and Mac folders, reference disks (`VOLUMES`, `REFDISKS`).
-- `metacomputer claude`, `record start`, `web` with Safari, `input-reset` (none is needed), bounded driver mode
-  (`DRIVER_MODE=bounded`), SSH certificates (`SSH_AUTH=cert`).
+- `metacomputer claude`, `record` (`start`, `stop`, `status`), `web` with Safari, `input-reset` (none is needed),
+  bounded driver mode (`DRIVER_MODE=bounded`), SSH certificates (`SSH_AUTH=cert`).
 - `desktop-restart`: `metacomputer restart` restarts the whole computer instead.
 - `browser profiles --new` and `--delete`: Safari's own profile is the one there is (`browser profiles` lists it).
 - `metacomputer shot`: `metacomputer call get_desktop_state` saves Cua Driver's screenshot instead (in screenshots/).

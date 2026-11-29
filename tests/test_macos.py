@@ -14,6 +14,7 @@
 - The copy itself (guests/macos/cli.sh gs_macos_clone_from, its runner and guest stood in for): Cua Driver's check
   asked again while it can't tell yet, and no baseline for a copy whose consents it never says are on.
 - macOS's limit before a copy: with two macOS VMs running, `vm create --from` is refused before anything is copied.
+- `record start`, `stop` and `status`: refused on a macOS computer before the guest is asked.
 
 A copy of the checkout with its own HOME and tests/test_multi_vm.py's fake runner (with `set`, and a list it can be
 told to garble), a stand-in `ssh` first on PATH that answers as a macOS guest would (Cua Driver's permissions check
@@ -547,6 +548,24 @@ def misc_checks():
               r.returncode == 0 and "its setup admin's password in your login Keychain (metacomputer-macos-admin, "
               "account mac1" in r.stdout and "security delete-generic-password -s metacomputer-macos-admin -a mac1"
               in r.stdout and "mac1" not in b.vms() and "mac1-baseline" not in b.vms(), r.stdout[-600:])
+
+        # metacomputer's own desktop recorder: none on macOS (Cua Driver's start_recording is its recorder).
+        mac_settings(b, "mac2")
+        b.set_vms([dict(vm("mainvm"), os="linux"), dict(vm("mac2", "running"), os="macOS")])
+        n = len(b.ssh_calls())
+        for sub in ("start", "status", "stop"):
+            r = b.run("--vm", "mac2", "record", sub)
+            check(f"record {sub} on a macOS computer: refused before the guest is asked, naming Cua Driver's recorder",
+                  r.returncode == 1 and f"metacomputer record {sub} isn't available for macOS computers yet" in r.stderr
+                  and "start_recording" in r.stderr, (r.returncode, r.stderr[-300:]))
+        r = b.run("--vm", "mac2", "record")
+        check("...and plain `record` (its status) the same way", r.returncode == 1
+              and "record status isn't available for macOS computers yet" in r.stderr, r.stderr[-300:])
+        check("...none of them reached the guest (no desktop-record there to ask)",
+              not any("desktop-record" in c["cmd"] for c in b.ssh_calls()[n:]), b.ssh_calls()[n:])
+        r = b.run("--vm", "mac2", "record", "moments", os.path.join(b.root, "none.mp4"))
+        check("...while record moments (it reads a recording's file on this Mac) isn't refused for it",
+              "isn't available" not in r.stderr, r.stderr[-300:])
 
     finally:
         b.close()

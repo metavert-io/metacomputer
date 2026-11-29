@@ -2080,6 +2080,9 @@ CLAIMS = [
      and '_record-build "$RUN_DIR" "$GUEST_DIGEST" "$LOG_DIR/guest-status-$TS.json"' in raw("scripts/build-vm.sh")
      and 'rec["os_reported"] = True' in py_top_fn("lib/update.py", "record_build")
      and 'cp "$s_run/vm-build.json"' in raw("guests/macos/cli.sh")),
+    ("docs/macos.md", r"`metacomputer record` \(the desktop recorder: `start`, `stop`, `status`\) isn't on macOS yet",
+     lambda m: 'record)  case "${1:-status}" in start|stop|status) mc_guest_has desktop_record || mc_no_feature "record ${1:-status}"'
+     in raw("bin/metacomputer") and "desktop_record" not in raw("guests/macos/manifest.json")),
     ("docs/commands.md", r"`vm delete` refuses an OS's default without `--force`, as it does your default computer",
      lambda m: "vm_delete_os_default" in fn_src("scripts/vm-commands.sh", "vm_delete_plan")
      and "vm_delete_os_default" in fn_src("scripts/vm-commands.sh", "remote_delete_plan")
