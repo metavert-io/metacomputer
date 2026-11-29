@@ -433,8 +433,9 @@ shared by every VM, and each event names its VM.
   ([skills/metacomputer/](../skills/metacomputer/)), which says when a task belongs on
   the virtual computer and how to drive this desktop; Cua Driver's own guide, as
   `metacomputer:cua-driver`; `/metacomputer:learn`, which runs the lessons report in a
-  chat; and its `bin/metacomputer`, the `metacomputer` command on Claude Code's PATH.
-  The plugin declares no MCP server and no hooks.
+  chat; and its `scripts/metacomputer`, a launcher the skill runs to set metacomputer up when it
+  isn't (it isn't on Claude Code's PATH: claude.ai and Cowork don't install a plugin with a top-level
+  `bin/`). The plugin declares no MCP server and no hooks.
 - the MCP server `metacomputer`, at user scope (`claude mcp add -s user metacomputer
   ~/.local/bin/metacomputer mcp-lazy`), which lists the tools even while the VM is off
   and reaches the VM through the hub. It runs the checkout the `metacomputer` command

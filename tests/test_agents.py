@@ -341,7 +341,7 @@ LINT_ALLOW = [
     ("bin/metacomputer", 'echo "codes:    $([ "${CODES_VIA:-vault}" = claude ] && echo "Claude may read and type one-time',
      "the setting CODES_VIA=claude (config/defaults.env) and `status`'s line about it: a setting's value people write"),
     ("install.sh", "CLAUDE_MCP=user    # this installer registers Claude Code's MCP server itself",
-     "plugin/bin/metacomputer looks for this exact line in install.sh (plugin/ stays byte for byte)"),
+     "plugin/scripts/metacomputer looks for this exact line in install.sh (plugin/ stays byte for byte)"),
     # the hub's protocol and records (lib/mcp_hub.py is left unchanged)
     ("lib/mcp_lazy.py", 'kind="claude-code"', "the hub's connection kind for the agents' bridge, which the hub "
      "(lib/mcp_hub.py, unchanged) and its records read"),

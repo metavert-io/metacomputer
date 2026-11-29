@@ -49,10 +49,10 @@ PROGRAMS = {
     "bin/metacomputer": "FORMS",                       # every command of its dispatch: tests/test_help.py FORMS
     "agent-plugin/bin/metacomputer": P("bash", [["status"], ["checkpoint", "--delete", "keep", "--yes"]], {"MCOMP_HOME": CO}),
     "agent-plugin/bin/metacomputer#uninstalled": P("uninstalled", [["--help"], ["-h"]]),
-    "plugin/bin/metacomputer": P("bash", [["status"], ["checkpoint", "--delete", "keep", "--yes"]], {"MCOMP_HOME": CO}),
-    "plugin/bin/metacomputer#setup": P("bash", [["setup", "--no-build"], ["setup", "--dir", "x", "--yes"]],
+    "plugin/scripts/metacomputer": P("bash", [["status"], ["checkpoint", "--delete", "keep", "--yes"]], {"MCOMP_HOME": CO}),
+    "plugin/scripts/metacomputer#setup": P("bash", [["setup", "--no-build"], ["setup", "--dir", "x", "--yes"]],
                                        {"CLAUDE_CODE_PLUGIN_CACHE_DIR": CO}),
-    "plugin/bin/metacomputer#uninstalled": P("uninstalled", [["--help"], ["-h"]]),
+    "plugin/scripts/metacomputer#uninstalled": P("uninstalled", [["--help"], ["-h"]]),
     "get.sh": P("bash", [["--confirm", "--no-build"], ["--dir", "x", "--ref", "v1.0.0", "--yes"]]),
     "plugin/get.sh": P("bash", [["--confirm", "--no-build"]]),
     "install.sh": P("bash", [["--yes"], ["--no-build"], ["--lume=standard", "--no-claude"], ["--uninstall"]]),
@@ -272,7 +272,7 @@ def caller_lines(rel):
     """The lines of the repository that run REL (by its file name), outside REL itself and comments."""
     base = os.path.basename(rel)
     out = subprocess.run(["git", "-C", LAB, "grep", "-n", "-F", base, "--", "bin", "scripts", "lib", "guests",
-                          "providers", "coding-agents", "vault", "install.sh", "get.sh", "plugin/bin", "agent-plugin/bin", "tests/run_tests.py", "bench",
+                          "providers", "coding-agents", "vault", "install.sh", "get.sh", "plugin/scripts", "agent-plugin/bin", "tests/run_tests.py", "bench",
                           "gemini-extension.json"], capture_output=True, text=True).stdout.splitlines()
     return [ln for ln in out if not ln.startswith(rel + ":") and not re.match(r"^[^:]+:\d+:\s*#", ln)]
 

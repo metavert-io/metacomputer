@@ -141,18 +141,18 @@ without leaving Claude Code:
 /plugin install metacomputer@metacomputer
 ```
 
-The plugin brings the skills and the `metacomputer` command, but not the VM or
-the tools: the setup builds the VM and adds metacomputer's MCP server to Claude
+The plugin brings the skills and a small launcher (`scripts/metacomputer`), but
+not the VM or the tools: the setup builds the VM and adds metacomputer's MCP server to Claude
 Code. Ask Claude to use its virtual computer, or to set up metacomputer. Its
 skill sees that nothing is set up, says what setup does and asks you. When you
-say yes, it runs the plugin's own `metacomputer setup --yes`, which is the same
+say yes, it runs the plugin's own `scripts/metacomputer setup --yes`, which is the same
 get.sh as above, shipped inside the plugin. Nothing is downloaded and run from
 elsewhere. When it's done, restart Claude Code (or run `/mcp`) to load the
-tools. You can also run it yourself in Terminal; the plugin's command
+tools. You can also run it yourself in Terminal; the plugin's launcher
 prints its full path when it finds nothing set up:
 
 ```bash
-~/.claude/plugins/cache/metacomputer/metacomputer/<version>/bin/metacomputer setup
+~/.claude/plugins/cache/metacomputer/metacomputer/<version>/scripts/metacomputer setup
 ```
 
 Run that way, it shows the plan and asks `Set up metacomputer now? [Y/n]`.

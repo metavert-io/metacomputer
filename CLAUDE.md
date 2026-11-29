@@ -502,8 +502,9 @@ metacomputer learn report | review | approve ID | list   # lessons from your own
   line (strict readers, Hermes Agent's, refuse a plain one with `: ` in it); tests/test_agent_setup.py checks both. Its own files: `README.md` (the directory
   listing's text, which must say everything the plugin runs, sends or fetches: keep it and PRIVACY.md current),
   `icon.png` (rendered from `icon.svg`), `skills/learn/SKILL.md` (the `learn` skill, `/metacomputer:learn`; no
-  `$ARGUMENTS`, which Codex doesn't fill) and `bin/metacomputer`, a short launcher, not a copy of
-  the command (the `metacomputer` command on Claude Code's PATH while the plugin is on): it hands over to the
+  `$ARGUMENTS`, which Codex doesn't fill) and `scripts/metacomputer`, a short launcher, not a copy of
+  the command (in `scripts/`, never a top-level `bin/`: claude.ai and Cowork don't install a plugin that has one, so
+  it isn't on Claude Code's PATH; the skill's setup line runs it by its path): it hands over to the
   installed checkout (`$MCOMP_HOME`, else `~/.local/bin/metacomputer`), whether Claude Code loads the plugin in place
   (`install.sh`'s local marketplace) or from a GitHub install's copy. With no checkout, its only other action, in a
   copy inside Claude Code's plugin folder or Codex's plugin cache (`$CODEX_HOME/plugins/cache`), is `setup`: `/bin/bash` with the `get.sh` at that copy's root, with

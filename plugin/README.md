@@ -22,9 +22,10 @@ me what it does".
 - **Skills:** `metacomputer`, which tells Claude when a task belongs on the VM and how to drive this desktop, and
   `cua-driver`, the guide to Cua Driver's tools on Linux (from Cua, MIT-licensed).
 - **A skill**, `learn` (`/metacomputer:learn`), which reports repeated mistakes in your own metacomputer sessions.
-- **`bin/metacomputer`**, a short launcher that Claude Code puts on its Bash tool's PATH: it runs the metacomputer
-  installed on your Mac with the same arguments.
-- **`get.sh`**, the installer that `metacomputer setup` runs when nothing is installed yet.
+- **`scripts/metacomputer`**, a short launcher: it runs the metacomputer installed on your Mac with the same arguments,
+  and with nothing installed its `setup` runs the plugin's `get.sh`. It isn't put on Claude Code's PATH (the plugin has
+  no `bin/` folder, which claude.ai and Cowork don't install); the `metacomputer` skill runs it by its path.
+- **`get.sh`**, the installer that the launcher's `setup` runs when nothing is installed yet.
 
 The plugin declares no MCP server and no hooks: nothing in it runs unless Claude or you run its command. The tools come
 from metacomputer's MCP server, which the installer adds to Claude Code (below): Cua Driver's tools, which run inside the VM, with every call
@@ -34,8 +35,9 @@ the limits of bounded mode).
 ## Setting it up
 
 The plugin needs the VM, which metacomputer's installer builds. If it isn't installed, ask Claude to set up the
-metacomputer, or run `metacomputer setup` yourself. It runs the plugin's `get.sh`, which says what it will do and asks
-before doing anything. The installer:
+metacomputer (the skill runs the plugin's `scripts/metacomputer setup`), or run the install line in Terminal:
+`curl -fsSL https://raw.githubusercontent.com/metavert-io/metacomputer/main/get.sh | bash`. Either runs `get.sh`,
+which says what it will do and asks before doing anything. The installer:
 
 - offers Homebrew and Apple's Command Line Tools if they're missing, then installs what it needs through Homebrew
   (git, curl, Go, GnuPG, ffmpeg and Python);

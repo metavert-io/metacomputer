@@ -764,8 +764,10 @@ a folder there, both files populated, a byte-order mark), with a temporary `HOME
 - The marketplace lists the plugin at `./plugin`, which holds no links: its copies of
   `skills/metacomputer`, `.claude/skills/cua-driver`, `get.sh`, `LICENSE` and
   `THIRD_PARTY_NOTICES.md` are the repository's files (`scripts/sync-plugin.py --check`),
-  and the driver pack's `../` links resolve from both copies. `plugin/bin/metacomputer` is
-  its own short launcher, and `bin/metacomputer` no longer carries a hand-over. The
+  and the driver pack's `../` links resolve from both copies. `plugin/scripts/metacomputer` is
+  its own short launcher (in `scripts/`: the plugin has no top-level `bin/`, which claude.ai and Cowork don't
+  install, and the skill's setup line names `../../scripts/metacomputer`), and `bin/metacomputer` no longer carries
+  a hand-over. The
   directory's file rules hold: a README of 40+ words outside code blocks that says what
   the plugin sends and links the privacy policy, a license, a PNG icon in the plugin,
   https documentation, support and privacy-policy URLs (the last `PRIVACY.md`), at most
@@ -780,7 +782,7 @@ a folder there, both files populated, a byte-order mark), with a temporary `HOME
 - `claude plugin validate` on the repository and on `plugin/` (skipped without
   `claude`): no errors, and no warning other than the missing version (so `--strict`
   fails on exactly that one, by design).
-- The plugin's launcher (the `metacomputer` command on Claude Code's PATH), copied into
+- The plugin's launcher (`plugin/scripts/metacomputer`, which the skill runs by its path), copied into
   Claude Code's plugin folder (`~/.claude/plugins`, `$CLAUDE_CONFIG_DIR/plugins`,
   `$CLAUDE_CODE_PLUGIN_CACHE_DIR`), execs
   `$MCOMP_HOME/bin/metacomputer` or else `~/.local/bin/metacomputer` with the same

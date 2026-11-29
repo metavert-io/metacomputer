@@ -48,6 +48,13 @@ All notable changes to metacomputer are recorded here. The format follows
   `tests/test_browsers.py` (a new no-VM suite) fails on shared code that names a browser. Adding a browser is its
   folder, one registry line and a line here. Nothing a user sees changes: every refusal, note, event, tool result,
   `metacomputer browser` and `web` output, setting and tool is as it was, word for word.
+- **The Claude Code plugin's launcher moved from `plugin/bin/` to `plugin/scripts/metacomputer`**, so claude.ai and
+  Cowork accept the plugin (they don't install one with a top-level `bin/`, and an organization's sync refuses it). It
+  is no longer on Claude Code's Bash PATH while the plugin is on; nothing used it there (the skill runs
+  `~/.local/bin/metacomputer` by its path), and the skill's setup line, `<skill>/../../scripts/metacomputer setup
+  --yes`, names its new place. Run by hand, it's `~/.claude/plugins/cache/metacomputer/metacomputer/<version>/scripts/metacomputer
+  setup`. agent-plugin/, the Agent Plugins package that Hermes Agent and OpenClaw install and gemini-extension.json
+  runs, keeps its `bin/metacomputer`: it isn't a Claude plugin, and its manifest names that launcher.
 
 ### Security
 

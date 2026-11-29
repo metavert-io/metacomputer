@@ -1,9 +1,11 @@
 #!/bin/bash
 # metacomputer: the plugin's launcher (the Claude Code plugin, which Codex installs too). The plugin carries no settings,
 # VM keys or tools of its own: this runs the metacomputer checkout that ./install.sh (or get.sh) set up on this Mac, with
-# the same arguments: $MCOMP_HOME/bin/metacomputer, or else ~/.local/bin/metacomputer (the link install.sh makes). It is
-# the `metacomputer` command on Claude Code's PATH while the plugin is on. The plugin declares no MCP server or hooks:
-# install.sh registers the agents' MCP server itself (Claude Code's at user scope: ~/.local/bin/metacomputer mcp-lazy).
+# the same arguments: $MCOMP_HOME/bin/metacomputer, or else ~/.local/bin/metacomputer (the link install.sh makes). It
+# lives in the plugin's scripts/, not bin/: claude.ai and Cowork don't install a plugin with a top-level bin/, so it
+# isn't put on Claude Code's PATH; the metacomputer skill runs it by its path (<plugin>/scripts/metacomputer setup).
+# The plugin declares no MCP server or hooks: install.sh registers the agents' MCP server itself (Claude Code's at user
+# scope: ~/.local/bin/metacomputer mcp-lazy).
 #
 # With no checkout set up, the only thing it runs is `setup`: /bin/bash with the get.sh at the root of this plugin copy,
 # which says what it will do and asks first (--confirm). Only the options below pass through; no setting or variable

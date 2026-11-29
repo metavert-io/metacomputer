@@ -857,9 +857,9 @@ CLAIMS = [
     ("docs/commands.md", r"launchers \(with nothing set up, `--help` still prints their usage\), the programs the VM runs and the ones the\s+"
                          r"repository compiles \(`tools/qcow2raw`\); what follows a `--` they pass on stays that program's own\."
                          r" tests/test_help.py\s+finds each by a scan, checks that each takes the command lines its callers give it",
-     lambda m: all('case "$*" in -h|--help)' in raw(f"{d}/bin/metacomputer") for d in ("plugin", "agent-plugin"))
+     lambda m: all('case "$*" in -h|--help)' in raw(f) for f in ("plugin/scripts/metacomputer", "agent-plugin/bin/metacomputer"))
      and "func checkArgs(" in raw("tools/qcow2raw/main.go") and '"tools/qcow2raw": P("go"' in raw("tests/entrypoints.py")
-     and '"plugin/bin/metacomputer#uninstalled"' in raw("tests/entrypoints.py")
+     and '"plugin/scripts/metacomputer#uninstalled"' in raw("tests/entrypoints.py")
      and '["exec", "--vm", "demo", "--", "/usr/bin/true", "--help"]' in raw("tests/entrypoints.py")
      and 'PARSE_ONLY = os.environ.get("MCOMP_PARSE_ONLY") == "1"' in raw("lib/strictargs.py")
      and "a valid line (as its callers pass it" in raw("tests/test_help.py")),
@@ -2653,8 +2653,8 @@ CLAIMS = [
      lambda m: 'installed_here = (stamp.get("commit") == tcommit and not stamp.get("incomplete") and' in raw("lib/update.py")
      and 'MCOMP_INSTALL_INCOMPLETE="$incomplete" "$PY311" "$ROOT/lib/update.py" _after-install' in install_steps()),
     ("docs/commands.md", r"The plugin's `metacomputer status` \(and `agents`, `where`, `help`, `version`\) says so",
-     lambda m: "case \"${1:-}\" in \"\"|status|agents|where|help|version)" in raw("plugin/bin/metacomputer")
-     and "grep -q '^CLAUDE_MCP=user' \"$mc_co/install.sh\"" in raw("plugin/bin/metacomputer")
+     lambda m: "case \"${1:-}\" in \"\"|status|agents|where|help|version)" in raw("plugin/scripts/metacomputer")
+     and "grep -q '^CLAUDE_MCP=user' \"$mc_co/install.sh\"" in raw("plugin/scripts/metacomputer")
      and re.search(r"^CLAUDE_MCP=user ", install_steps(), re.M) is not None),
     ("plugin/README.md", r"A server of that name that isn't metacomputer's is never changed, and the installer says how to remove it yourself",
      lambda m: "To use metacomputer's instead: claude mcp remove metacomputer -s user, then ./install.sh --only-claude" in install_steps()

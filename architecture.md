@@ -106,9 +106,10 @@ registers (`register_server`, in coding-agents/claude-code/setup.sh; it reads an
 `mcp__metacomputer__*`. The `metacomputer` plugin (`plugin/`) brings the skills, not
 the server: it declares no MCP server and no hooks, so Anthropic's plugin directory
 has no hook or server script to follow (an older copy declared the server, and its tools
-were `mcp__plugin_metacomputer_metacomputer__*`). The plugin's own `bin/metacomputer`, the
-`metacomputer` command on Claude Code's PATH, is a short launcher
-(`plugin/bin/metacomputer`, in place or in a GitHub install's copy) that hands over to
+were `mcp__plugin_metacomputer_metacomputer__*`). The plugin's own `scripts/metacomputer`
+(in `scripts/`, not `bin/`: claude.ai and Cowork don't install a plugin with a top-level `bin/`, so it
+isn't on Claude Code's PATH; the skill runs it by its path) is a short launcher
+(`plugin/scripts/metacomputer`, in place or in a GitHub install's copy) that hands over to
 the checkout `install.sh` set up (`MCOMP_HOME`, else `~/.local/bin/metacomputer`). The
 bridge answers `initialize` and `tools/list` from a saved copy of the
 driver's handshake (`config/driver-mcp-cache.json`, refreshed under `.run/` on
