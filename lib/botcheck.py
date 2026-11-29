@@ -88,11 +88,21 @@ def detect(res):
     return None
 
 
-def note(kind, window_id, refusing):
+# For a client whose agent has no shell on the Mac (the hub's host "no-shell": lib/mcp_hub.py words_for): the same
+# notes and refusals, with the user's live view in place of a handoff it can't open. Only the words differ.
+NO_SHELL_STEP = ("there's no handoff from here (no shell on the Mac): tell the user what it asks and where, and ask them "
+                 "to do that step in the live view (`metacomputer view --open` in Terminal on the Mac), then to tell "
+                 "you when they're done")
+
+
+def note(kind, window_id, refusing, host="shell"):
     what = LABEL.get(kind, "a human check")
     where = f"window {window_id}" if isinstance(window_id, int) else "this window"
     tail = (f" Until a fresh read of {where} no longer shows it, the hub refuses acting calls aimed there"
             " (BOT_CHECK=on); reads still work." if refusing else "")
+    if host == "no-shell":
+        return (f"metacomputer hub: bot check: {where} shows {what}. Don't try to pass it, retry it or switch browsers, "
+                "modes or profiles to get around it: " + NO_SHELL_STEP + "." + tail)
     return (f"metacomputer hub: bot check: {where} shows {what}. Don't try to pass it, retry it or switch browsers, "
             "modes or profiles to get around it: hand it to the user now with `metacomputer handoff --why captcha "
             "--say \"<what to do, and where>\"` (SKILL.md, \"When a step is the user's\")." + tail)
@@ -101,11 +111,14 @@ def note(kind, window_id, refusing):
 REFUSED = ("Refused by the metacomputer hub (bot check): {where} showed {what} at its last read. A person has to do "
            "that: run `metacomputer handoff --why captcha --say \"<what to do>\"` and wait for it; when it returns, "
            "read the window again (a read without the check lifts this). Nothing was sent.")
+REFUSED_NO_SHELL = ("Refused by the metacomputer hub (bot check): {where} showed {what} at its last read. A person has to "
+                    "do that: " + NO_SHELL_STEP + "; then read the window again (a read without the check lifts this). "
+                    "Nothing was sent.")
 
 
-def refusal(kind, window_id):
-    return REFUSED.format(where=f"window {window_id}" if isinstance(window_id, int) else "the window",
-                          what=LABEL.get(kind, "a human check"))
+def refusal(kind, window_id, host="shell"):
+    return (REFUSED_NO_SHELL if host == "no-shell" else REFUSED).format(
+        where=f"window {window_id}" if isinstance(window_id, int) else "the window", what=LABEL.get(kind, "a human check"))
 
 
 def event_of(kind, host=None):

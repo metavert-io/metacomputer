@@ -1,6 +1,7 @@
 {
   "kinds": [
-    "Claude Code"
+    "Claude Code",
+    "Claude app"
   ],
   "executables": {
     "claude": "Claude Code"
@@ -10,5 +11,22 @@
   },
   "node_scripts": {
     "claude": "Claude Code"
+  },
+  "apps": [
+    {
+      "kind": "Claude app",
+      "bundle": "/[Cc][Ll][Aa][Uu][Dd][Ee]\\.[Aa][Pp][Pp]/Contents/(?:MacOS/Claude|Helpers/disclaimer)$",
+      "helper": "^Claude Helper(?: \\([A-Za-z]+\\))?$",
+      "folders": [
+        "claude.app"
+      ]
+    }
+  ],
+  "shared": {
+    "Claude app": {
+      "label": "Claude app",
+      "under": "the Claude desktop app",
+      "always": true
+    }
   }
 }

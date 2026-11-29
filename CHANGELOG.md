@@ -9,10 +9,34 @@ All notable changes to metacomputer are recorded here. The format follows
 ### Added
 
 - **A listing in the official MCP Registry** as `io.github.metavert-io/metacomputer` (`server.json`): the workflow
-  `.github/workflows/mcp-registry.yml` publishes it, started by hand after a release is tagged (`gh workflow run
-  mcp-registry.yml`), with the version from `gemini-extension.json` and GitHub's OIDC sign-in (no stored secrets). The
-  entry has no package or remote, since the MCP server is the local hub the installer sets up: it points to this
-  repository and its install steps.
+  `.github/workflows/mcp-registry.yml` publishes it, started by hand after a release is published (`gh workflow run
+  mcp-registry.yml -f version=X.Y.Z`), with GitHub's OIDC sign-in (no stored secrets). It checks out that release's tag
+  (never the branch it was started from) and lists the server.json the release pinned: its version, and the MCP Bundle
+  as an `mcpb` package (the release asset `metacomputer-X.Y.Z.mcpb` and its SHA-256), which it downloads and checks
+  against server.json and a build from the tag's files before it publishes.
+
+- **An MCP Bundle for the Claude desktop app** ([docs/install.md](docs/install.md#claude-desktop-extension)):
+  `metacomputer-X.Y.Z.mcpb`, attached to each GitHub release from the next one on and listed in the MCP Registry as an
+  `mcpb` package, for one-click installs in the Claude desktop app and other apps that take bundles. It's a small Node
+  launcher (`coding-agents/claude-code/mcpb/index.cjs`, packed by `scripts/build-mcpb.py`, reproducibly), not
+  metacomputer itself: install metacomputer first. With it installed, the bundle runs its MCP server
+  (`~/.local/bin/metacomputer mcp-lazy`, only a checkout's own command); without it, in Claude's Cowork VM or on
+  another system than macOS, its one read-only tool, `metacomputer_setup`, says why in the chat. Apple silicon only,
+  unsigned, and GUI tools only: the app gives Claude no shell on the Mac, so handoffs, the vault and the shell stay in
+  Terminal (Claude starts a computer that's off with `start_computer`).
+
+- **`start_computer`, the MCP bridge's own tool** beside `list_computers` and `select_computer`, for every agent: it
+  starts the computer the session's tools act on only when nobody can be using it: it's stopped, and no other session
+  and no handoff has it (a running computer is left as it is, said; one in use, or whose state can't be told, is
+  refused, saying why). Then it runs `metacomputer start` as a command, so that command's gates apply too, and says how
+  the start ended. A start under way counts as an unanswered call for `select_computer`, and the bridge ends it
+  (bounded) when it shuts down.
+
+- **Words for an agent with no shell on the Mac** (`MCOMP_HOST=no-shell`, which the MCP Bundle sets): the hub and the
+  bridge tell such a client, in their instructions and messages, to ask the user to run in Terminal what needs a
+  command (`start`, a status check, a CAPTCHA or sign-in through the live view), and say plainly that handoffs, the
+  vault and the VM's shell aren't available there. Only the words differ: the tools, every guard, the refusals and
+  their codes, and the settings are the same for every client of a hub.
 
 ### Changed
 
@@ -48,6 +72,25 @@ All notable changes to metacomputer are recorded here. The format follows
   `tests/test_browsers.py` (a new no-VM suite) fails on shared code that names a browser. Adding a browser is its
   folder, one registry line and a line here. Nothing a user sees changes: every refusal, note, event, tool result,
   `metacomputer browser` and `web` output, setting and tool is as it was, word for word.
+- **The Claude Code plugin's launcher moved from `plugin/bin/` to `plugin/scripts/metacomputer`**, so claude.ai and
+  Cowork accept the plugin (they don't install one with a top-level `bin/`, and an organization's sync refuses it). It
+  is no longer on Claude Code's Bash PATH while the plugin is on; nothing used it there (the skill runs
+  `~/.local/bin/metacomputer` by its path), and the skill's setup line, `<skill>/../../scripts/metacomputer setup
+  --yes`, names its new place. Run by hand, it's `~/.claude/plugins/cache/metacomputer/metacomputer/<version>/scripts/metacomputer
+  setup`. agent-plugin/, the Agent Plugins package that Hermes Agent and OpenClaw install and gemini-extension.json
+  runs, keeps its `bin/metacomputer`: it isn't a Claude plugin, and its manifest names that launcher.
+
+### Security
+
+- **The Claude desktop app is an agent session** ("Claude app", in `coding-agents/claude-code/recognition.json`): its
+  main executable and its `disclaimer` helper (which starts an extension's server), by their path in `Claude.app` (its
+  folder's name in any case, as macOS reads it), and each `Claude Helper` (which runs an extension's Node server in the
+  app's own Node) in a folder of the app's own, in /Applications or ~/Applications.
+  Until now no process of the desktop app counted as one, so a command run under it (through a terminal another
+  extension gives the model, say) could pass as the person at their terminal; now commands only you run refuse under
+  it, as under the other agents, and the vault asks under "the Claude desktop app, whose conversations share one
+  process" (every chat there is one process, so none gets a session answer). Its Code tab's own `claude` stays Claude
+  Code. The vault picks the tables up at its next build (`metacomputer update`, or `scripts/build-vault.sh`).
 
 ## [0.6.0] - 2026-11-26
 

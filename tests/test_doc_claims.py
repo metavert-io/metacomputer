@@ -756,7 +756,7 @@ def vault_types_on_its_own_path():
 
 
 CLAIMS = [
-    ("SECURITY.md", r"commands only you run also refuse when Claude Code, Codex, OpenClaw, Hermes Agent, Gemini CLI, Antigravity\s+CLI or the Antigravity app or IDE \(whose agent runs inside the app: their own terminals included\) is above them in the\s+process tree.*?and\s+also when a node, bun, deno or python process above them can't be told.*?A process\s+is told by what it executes: its executable \(a native `gemini`.*?the first argument that isn't an option or the value of an option known\s+to take one.*?plus any of its arguments naming an agent's package by an identifier of its own \(`@google/gemini-cli`,.*?A file merely named `gemini` is no agent. It can't\s+be told when its arguments or working folder can't be read or its script isn't there",
+    ("SECURITY.md", r"commands only you run also refuse when Claude Code, Codex, OpenClaw, Hermes Agent, Gemini CLI, Antigravity\s+CLI, the Antigravity app or IDE or the Claude desktop app \(whose agent runs inside the app: their own terminals\s+included\) is above them in the\s+process tree.*?and\s+also when a node, bun, deno or python process above them can't be told.*?A process\s+is told by what it executes: its executable \(a native `gemini`.*?the first argument that isn't an option or the value of an option known\s+to take one.*?plus any of its arguments naming an agent's package by an identifier of its own \(`@google/gemini-cli`,.*?A file merely named `gemini` is no agent. It can't\s+be told when its arguments or working folder can't be read or its script isn't there",
      lambda m: "def at_user_terminal(fds=(0,)):" in raw("lib/owners.py")
      and "return ancestry_complete(os.getpid(), table) and claude_of(os.getpid(), table) is None" in raw("lib/owners.py")
      and "got = executable_agent(comm)" in function_src("lib/owners.py", "agent_kind")
@@ -785,7 +785,12 @@ CLAIMS = [
      and 'if kind == unknownAgent { return "an unidentified agent\'s process" }' in raw("vault/Util.swift")
      and all(f'"kinds": [' in raw(f"coding-agents/{n}/recognition.json") and f'"{a}"' in raw(f"coding-agents/{n}/recognition.json")
              for n, a in (("gemini", "Gemini CLI"), ("openclaw", "OpenClaw"), ("hermes", "Hermes Agent"),
-                          ("antigravity", "Antigravity CLI"), ("antigravity", "Antigravity app")))
+                          ("antigravity", "Antigravity CLI"), ("antigravity", "Antigravity app"),
+                          ("claude-code", "Claude app")))
+     and '"bundle": "/[Cc][Ll][Aa][Uu][Dd][Ee]\\\\.[Aa][Pp][Pp]/Contents/(?:MacOS/Claude|Helpers/disclaimer)$"'
+     in raw("coding-agents/claude-code/recognition.json")
+     and '"helper": "^Claude Helper(?: \\\\([A-Za-z]+\\\\))?$"' in raw("coding-agents/claude-code/recognition.json")
+     and '"agent": "Claude app"' in raw("coding-agents/claude-code/tests/recognition_cases.json")
      and 'AGENTS = _TABLES["kinds"] + (UNKNOWN_AGENT,)' in raw("lib/owners.py")
      and "got = name_agent(comm) or app_agent(comm)" in function_src("lib/owners.py", "agent_kind")
      and "return agentNames[base] ?? appAgent(s)" in raw("vault/Util.swift")
@@ -854,12 +859,47 @@ CLAIMS = [
     ("docs/commands.md", r"launchers \(with nothing set up, `--help` still prints their usage\), the programs the VM runs and the ones the\s+"
                          r"repository compiles \(`tools/qcow2raw`\); what follows a `--` they pass on stays that program's own\."
                          r" tests/test_help.py\s+finds each by a scan, checks that each takes the command lines its callers give it",
-     lambda m: all('case "$*" in -h|--help)' in raw(f"{d}/bin/metacomputer") for d in ("plugin", "agent-plugin"))
+     lambda m: all('case "$*" in -h|--help)' in raw(f) for f in ("plugin/scripts/metacomputer", "agent-plugin/bin/metacomputer"))
      and "func checkArgs(" in raw("tools/qcow2raw/main.go") and '"tools/qcow2raw": P("go"' in raw("tests/entrypoints.py")
-     and '"plugin/bin/metacomputer#uninstalled"' in raw("tests/entrypoints.py")
+     and '"plugin/scripts/metacomputer#uninstalled"' in raw("tests/entrypoints.py")
      and '["exec", "--vm", "demo", "--", "/usr/bin/true", "--help"]' in raw("tests/entrypoints.py")
      and 'PARSE_ONLY = os.environ.get("MCOMP_PARSE_ONLY") == "1"' in raw("lib/strictargs.py")
      and "a valid line (as its callers pass it" in raw("tests/test_help.py")),
+    ("SECURITY.md", r"Nor against an agent that operates your own screen \(the Claude desktop app's computer use, say\): typing "
+                    r"into Terminal.app, it is you to any process check, since that terminal is yours and no agent is above it",
+     lambda m: "return ancestry_complete(os.getpid(), table) and claude_of(os.getpid(), table) is None" in raw("lib/owners.py")
+     and "for p in ancestors(pid, table)[1:]:" in function_src("lib/owners.py", "claude_of")),
+    ("docs/install.md", r"Each \[release\]\(https://github.com/metavert-io/metacomputer/releases\) carries `metacomputer-X.Y.Z.mcpb`, an "
+                        r"MCP Bundle for the Claude desktop app \(and other apps that install `.mcpb` files; the official MCP Registry "
+                        r"lists it as an `mcpb` package\)",
+     lambda m: 'pkg = {"registryType": "mcpb", "identifier": f"{repo}/releases/download/v{version}/metacomputer-{version}.mcpb",'
+     in raw("scripts/release.sh") and '"$BUNDLE")" \\' in raw("scripts/release.sh")
+     and "./mcp-publisher publish server.json" in raw(".github/workflows/mcp-registry.yml")
+     and 'if [ "$got" != "$pinned" ] || [ "$rebuilt" != "$pinned" ]; then' in raw(".github/workflows/mcp-registry.yml")
+     and "ref: refs/tags/v${{ inputs.version }}" in raw(".github/workflows/mcp-registry.yml")
+     and "contents: read" in raw(".github/workflows/mcp-registry.yml")
+     and "contents: write" not in raw(".github/workflows/mcp-registry.yml")),
+    ("docs/install.md", r"`start_computer`, which starts the computer by running `metacomputer start`, only when it's stopped "
+                        r"and nobody else has it \(no other session, no handoff\): a computer that's running is left as it is",
+     lambda m: 'if state == "running":' in raw("lib/mcp_lazy.py") and 'if state != "stopped":' in raw("lib/mcp_lazy.py")
+     and 'os.path.join(LAB, "lib", "owners.py"), "check"]' in raw("lib/mcp_lazy.py")
+     and "rc, said = self.who_has(cur)" in raw("lib/mcp_lazy.py")
+     and 'naming, env = ["--vm", cur["vm"]], self.base_env()' in raw("lib/mcp_lazy.py")
+     and "self.end_starts()" in raw("lib/mcp_lazy.py")
+     and "def start_computer_checks(td):" in raw("tests/test_acting.py")
+     and "exit 4" in function_src("tests/test_acting.py", "start_computer_checks")
+     and "another session is using it" in raw("tests/test_hub.py")),
+    ("docs/install.md", r"The bundle tells metacomputer that its host has no shell \(`MCOMP_HOST=no-shell`\), so metacomputer's "
+                        r"messages there ask you to run in Terminal what needs a shell, and say what isn't available; nothing "
+                        r"else about them changes",
+     lambda m: '"host": mcp_hub.host_of(env)' in raw("lib/mcomp_sdk.py")
+     and "client.host = host_from_hello(p.get(\"host\"))" in raw("lib/mcp_hub.py")
+     and "text = self.words(client, text)" in raw("lib/mcp_hub.py")
+     and 'return words_for(self.host_of(client), text)' in raw("lib/mcp_hub.py")
+     and 'identity, habits = (IDENTITY, HABITS) if host != "no-shell" else (IDENTITY_NO_SHELL, HABITS_NO_SHELL)'
+     in function_src("lib/mcp_hub.py", "initialize_result")
+     and '"env": {"MCOMP_HOST": "no-shell"},' in raw("coding-agents/claude-code/channel.py")
+     and "def host_checks():" in raw("tests/test_hub.py")),
     ("TESTING.md", r"`handoff.py guard --hold-fd N` and `owners.py check` end a parse-only run with 99, never 0, and\s+"
                    r"bin/metacomputer runs no command with it set",
      lambda m: "PARSE_ONLY_EXIT = 99" in raw("lib/strictargs.py") and "sys.exit(PARSE_ONLY_EXIT)" in raw("lib/strictargs.py")
@@ -1310,7 +1350,8 @@ CLAIMS = [
     ("SECURITY.md", r"a refusal from the coordinate guard or the Chrome guard, the end of a bounded session, \"answer too "
                     r"complex\", the Chrome guard's and bounded mode's notes, under `(metacomputer_note)`",
      lambda m: m[1] == hub_notes.NOTE_KEY and all(s in raw("lib/mcp_hub.py") for s in (
-         "{hub_notes.NOTE_KEY: text, **structured}", "hub_notes.NOTE_KEY: LIMIT_MSG", "hub_notes.add(res, BOUNDED_END",
+         "{hub_notes.NOTE_KEY: text, **structured}", 'hub_notes.NOTE_KEY: limit, "code": "answer_too_complex"',
+         "limit = self.words(pend[\"client\"], LIMIT_MSG)", "hub_notes.add(res, BOUNDED_END",
          "hub_notes.add(res, note, front=True)"))),
     ("docs/events.md", r"A scan that was only cut short, with nothing found, sends no event",
      lambda m: '(summary["hidden"] or summary["instruction_like"]) and self.hidden_events.allow' in raw("lib/mcp_hub.py")),
@@ -2650,8 +2691,8 @@ CLAIMS = [
      lambda m: 'installed_here = (stamp.get("commit") == tcommit and not stamp.get("incomplete") and' in raw("lib/update.py")
      and 'MCOMP_INSTALL_INCOMPLETE="$incomplete" "$PY311" "$ROOT/lib/update.py" _after-install' in install_steps()),
     ("docs/commands.md", r"The plugin's `metacomputer status` \(and `agents`, `where`, `help`, `version`\) says so",
-     lambda m: "case \"${1:-}\" in \"\"|status|agents|where|help|version)" in raw("plugin/bin/metacomputer")
-     and "grep -q '^CLAUDE_MCP=user' \"$mc_co/install.sh\"" in raw("plugin/bin/metacomputer")
+     lambda m: "case \"${1:-}\" in \"\"|status|agents|where|help|version)" in raw("plugin/scripts/metacomputer")
+     and "grep -q '^CLAUDE_MCP=user' \"$mc_co/install.sh\"" in raw("plugin/scripts/metacomputer")
      and re.search(r"^CLAUDE_MCP=user ", install_steps(), re.M) is not None),
     ("plugin/README.md", r"A server of that name that isn't metacomputer's is never changed, and the installer says how to remove it yourself",
      lambda m: "To use metacomputer's instead: claude mcp remove metacomputer -s user, then ./install.sh --only-claude" in install_steps()
@@ -2895,7 +2936,7 @@ CLAIMS = [
     ("SECURITY.md", r"the audit log and the terminal show\s+only a short id derived from it, which isn't a key",
      lambda m: "id = String(sha256Hex(Array(key.utf8)).prefix(8))" in raw("vault/PaymentServer.swift")
      and 'func validPurchaseKey(_ s: String) -> Bool { matches(s, "^[0-9a-f]{32}$") }' in raw("vault/PaymentServer.swift")),
-    ("SECURITY.md", r"one started from an agent's shared process \(Codex's app\s+server, an OpenClaw or Hermes Agent gateway, Antigravity CLI serving an editor or remote devices, the Antigravity app: every conversation in one process\) belongs to that process, so its\s+conversations aren't kept apart from each other\. One started from outside any agent session has nothing to bind\s+to, so it can't be resumed",
+    ("SECURITY.md", r"one started from an agent's shared process \(Codex's app\s+server, an OpenClaw or Hermes Agent gateway, Antigravity CLI serving an editor or remote devices, the Antigravity app, the Claude desktop app: every conversation in one process\) belongs to that process, so its\s+conversations aren't kept apart from each other\. One started from outside any agent session has nothing to bind\s+to, so it can't be resumed",
      lambda m: 'return (nil, "purchase \\(pu.id) belongs to another \\(pu.agentName ?? "agent process")")' in raw("vault/PaymentServer.swift")
      and "} else if !ending {" in raw("vault/PaymentServer.swift")
      and "if who.claudePID == nil && who.hostPID == nil && (human || fills.isEmpty) {" in raw("vault/PaymentServer.swift")
@@ -2903,6 +2944,7 @@ CLAIMS = [
      and '"label": "OpenClaw gateway"' in raw("coding-agents/openclaw/recognition.json")
      and '"label": "Hermes Agent gateway"' in raw("coding-agents/hermes/recognition.json")
      and '"always": true' in raw("coding-agents/hermes/recognition.json")
+     and '"under": "the Claude desktop app",\n      "always": true' in raw("coding-agents/claude-code/recognition.json")
      and "guard let s = sharedAgentKinds[kind] else { return nil }" in raw("vault/Util.swift")),
     ("SECURITY.md", r"Node runs with a fixed command and only `PATH=/usr/bin:/bin`,\s+`LANG`, `NO_COLOR`, `OPENSSL_CONF=/dev/null` and `SHOP_AUTH_FILE`",
      lambda m: 'var env = ["PATH=/usr/bin:/bin", "HOME=\\(run)", "TMPDIR=\\(run)/", "LANG=C.UTF-8", "NO_COLOR=1", "OPENSSL_CONF=/dev/null",' in raw("vault/PaymentServer.swift")

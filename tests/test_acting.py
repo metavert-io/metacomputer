@@ -51,9 +51,10 @@ import json, os, sys
 a = sys.argv[1:]
 with open(os.environ.get("MCOMP_HELP_CALLS") or os.devnull, "a") as f:
     f.write("standin mcomp-vm " + " ".join(a) + "\n")
-vms = [{"name": n, "status": s, "locationName": "home", "macAddress": "aa:bb:cc:dd:ee:01"}
-       for n, s in (("helpvm", "running"), ("helpvm-baseline", "stopped"), ("helpvm-ckpt-ck", "stopped"),
-                    ("other", "running"), ("other-baseline", "stopped"), ("bnd", "running"))]
+states = dict((("helpvm", "running"), ("helpvm-baseline", "stopped"), ("helpvm-ckpt-ck", "stopped"),
+               ("other", "running"), ("other-baseline", "stopped"), ("bnd", "running")))
+states.update(json.loads(os.environ.get("FAKE_STATES") or "{}"))      # (a test's own: start_computer_checks)
+vms = [{"name": n, "status": s, "locationName": "home", "macAddress": "aa:bb:cc:dd:ee:01"} for n, s in states.items()]
 if a[:2] == ["config", "get"]:
     st = os.environ["FAKE_STORAGE"]
     print(f"Default VM storage: home ({st})\n\nConfigured VM storage locations:\n  - home: {st} (default)\n")
@@ -1263,6 +1264,98 @@ def held_records_checks(td):
         lab.close()
 
 
+def start_computer_checks(td):
+    """mcp-lazy's start_computer, with the copy's real command: it starts a computer only when it's stopped and nobody
+    else has it, so while the user has the computer (a handoff) it refuses and nothing is called, whatever host the
+    bridge serves (and through the MCP Bundle's own Node entry); a running computer is said and left as it is; and the
+    main VM is named as its commands name it, so it starts with no config/local.env and other VMs beside it."""
+    print("\nmcp-lazy's start_computer, with the copy's real command")
+    lab = make_lab(td, "sc")
+    if lab is None:
+        check("the copy runs a plain command first (start_computer)", False, "warm-up failed")
+        return
+    try:
+        run_dir = os.path.join(lab.box.co, ".run")
+        node = shutil.which("node")
+        entry = os.path.join(lab.box.co, "coding-agents", "claude-code", "mcpb", "index.cjs")
+
+        def bridge(cmd, host, extra=None, run_on=None):
+            calls = os.path.join(lab.calls_dir, f"start-computer-{lab.n}.log")
+            lab.n += 1
+            env = lab.env(calls)
+            env.pop("MCOMP_PARSE_ONLY", None)
+            env["MCOMP_HOST"] = host
+            env.update(extra or {})
+            msgs = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
+                    {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+                    {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "start_computer", "arguments": {}}}]
+            p = subprocess.Popen([PY, "-c", ALARM, "90", *cmd], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, env=env, cwd=lab.box.co, text=True)
+            got = {}
+            try:
+                for m in msgs:
+                    p.stdin.write(json.dumps(m) + "\n")
+                p.stdin.flush()
+                end = time.time() + 80
+                while time.time() < end and 3 not in got:
+                    line = p.stdout.readline()
+                    if not line:
+                        break
+                    m = json.loads(line)
+                    got[m.get("id")] = m
+            finally:
+                p.stdin.close()
+                try:
+                    p.wait(40)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+            called = open(calls).read().splitlines() if os.path.exists(calls) else []
+            return got, called
+        ways = [("shell", [lab.box.mc, "mcp-lazy"], {}), ("no-shell", [lab.box.mc, "mcp-lazy"], {})]
+        if node:        # the MCP Bundle's own entry, as its host runs it (MCOMP_HOST=no-shell, from its manifest)
+            ways.append(("the bundle's entry", [node, entry], {"MCOMP_HOME": lab.box.co}))
+        else:
+            print("SKIP start_computer through the MCP Bundle's entry: no node on this Mac")
+        stopped = {"FAKE_STATES": json.dumps({"helpvm": "stopped"})}
+        for host, cmd, extra in ways:
+            handoff_on(run_dir)
+            got, called = bridge(cmd, "shell" if host == "shell" else "no-shell", dict(extra, **stopped))
+            names = [x["name"] for x in ((got.get(2) or {}).get("result") or {}).get("tools") or []]
+            res = (got.get(3) or {}).get("result") or {}
+            text = json.dumps(res)
+            ins = (((got.get(1) or {}).get("result") or {}).get("instructions") or "")
+            check(f"{host}: start_computer is the bridge's own tool, beside list_computers and select_computer, and the "
+                  "instructions are the host's", names[-3:] == ["list_computers", "select_computer", "start_computer"]
+                  and (("call start_computer" in ins) == (host != "shell")), (names[-4:], ins[:200]))
+            check(f"{host}: stopped, while the user has the computer: start_computer refuses (exit 4, saying so) and "
+                  "nothing but a lookup is called", res.get("isError") is True and WAITS in text
+                  and (res.get("structuredContent") or {}).get("exit") == 4 and not acting_calls(called),
+                  (text[:400], acting_calls(called)[:3]))
+        os.remove(os.path.join(run_dir, "owners", "handoff.state"))
+        got, called = bridge([lab.box.mc, "mcp-lazy"], "no-shell")           # helpvm running (the copy's runner)
+        res = (got.get(3) or {}).get("result") or {}
+        runner = [c for c in acting_calls(called) if c.startswith("standin mcomp-vm")]
+        check("running: start_computer says so and starts nothing (its status read: the runner gets lookups only)",
+              not res.get("isError") and (res.get("structuredContent") or {}).get("state") == "running"
+              and not runner, (json.dumps(res)[:300], runner[:3]))
+        # The main VM with no config/local.env, other VMs beside it: its start names it, so the command takes it
+        local = os.path.join(lab.box.co, "config", "local.env")
+        saved = open(local).read()
+        os.remove(local)
+        try:
+            got, called = bridge([lab.box.mc, "--vm", "metacomputer", "mcp-lazy"], "no-shell",
+                                 {"FAKE_STATES": json.dumps({"metacomputer": "stopped"}), "MCOMP_NO_DEFAULT_VM": "1"})
+            res = (got.get(3) or {}).get("result") or {}
+            text = json.dumps(res)
+            check("the main VM with no config/local.env and other VMs beside it: start_computer's `start` names it, "
+                  "so the command takes it and starts it (here it stops at the copy's missing host tools)",
+                  res and "Say which VM" not in text and "starting metacomputer" in text, (text[:400], called[-4:]))
+        finally:
+            open(local, "w").write(saved)
+    finally:
+        lab.close()
+
+
 def main():
     td = tempfile.mkdtemp(prefix="mcact-", dir="/tmp")
     try:
@@ -1281,6 +1374,7 @@ def main():
         default_name_checks(td)
         cloud_setup_checks(td)
         mcp_manifest_checks(td)
+        start_computer_checks(td)
         script_mark_checks(td)
         entry_checks(td, rows)
         bin_checks(td)

@@ -175,7 +175,7 @@ old_target() {
   return 1
 }
 TAB=$'\t'; US=$'\037'
-CLAUDE_MCP=user    # this installer registers Claude Code's MCP server itself, at user scope; plugin/bin/metacomputer looks
+CLAUDE_MCP=user    # this installer registers Claude Code's MCP server itself, at user scope; plugin/scripts/metacomputer looks
                    # for this line (an install.sh without it relied on the plugin for the server)
 # An agent's FLAG_FAILED is 1 when its setup didn't finish: the run ends with exit status 1, after everything else;
 # FLAG_TRIED is 1 once this run set it up (its step, with its command there): only then is its result recorded

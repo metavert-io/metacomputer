@@ -106,7 +106,7 @@ finished steps are skipped, and it never deletes a VM.
 
 Then ask Claude to set up metacomputer. The plugin brings the skills but not
 the VM or the tools. Its skill sees that nothing is set up, says what setup does
-and asks you; on a yes it runs the plugin's own `metacomputer setup --yes`, the
+and asks you; on a yes it runs the plugin's own `scripts/metacomputer setup --yes`, the
 same get.sh shipped inside the plugin, so nothing is downloaded and run from
 elsewhere. Setup adds metacomputer's MCP server to Claude Code; restart it (or
 run `/mcp`) to load the tools. If Homebrew is missing, run that setup command in Terminal instead,

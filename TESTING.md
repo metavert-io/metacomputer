@@ -605,7 +605,7 @@ copy's VMs (off) and are stopped at the end.
   shell (`zsh -lc`, with a profile that puts `~/.local/bin` first, as `path_helper` and many profiles do) finds the main
   install ahead of the wrapper, and its `metacomputer stop` (`mainvm`) is refused before it acts, naming both and each
   way on; the wrapper's own command, `--vm mainvm`, `MCOMP_VM=mainvm` and `each main` go on; `who` gets a note, `list`
-  none. `tools/list` carries `list_computers` and `select_computer`; `list_computers` gives every computer, the default
+  none. `tools/list` carries `list_computers`, `select_computer` and `start_computer`; `list_computers` gives every computer, the default
   and the session's; `select_computer mainvm` moves the session (its record says selected; the login shell's command now
   goes on; a driver call reaches `mainvm`'s own hub, not `demo`'s); `select_computer demo` gives `--vm demo` for the
   shell and the bare command refuses again; an unknown name or a non-name is refused with the tools left where they
@@ -726,7 +726,12 @@ may be alive but can't be told (a `ps` that fails, a record with no start time, 
 wait for a holder whose process is gone or whose pid is now another process's. `metacomputer mcp` with no hub and a
 bounded driver waits before writing a missing manifest. Last, with a `lib/sessionvm.py` that crashes, is missing or
 can't be read, `metacomputer` and `scripts/build-vm.sh` refuse instead of going on, and `MC_SCRIPT_HELD=1` in a script's
-environment doesn't skip its handoff check.
+environment doesn't skip its handoff check. And mcp-lazy's `start_computer`, with a host that has a shell, one that
+doesn't, and through the MCP Bundle's own Node entry (`MCOMP_HOME` the copy; with no node, left out and said): it's the
+bridge's own tool beside `list_computers` and `select_computer`, the instructions are the host's (a no-shell host's offer
+`start_computer`), and with the computer stopped and its handoff open it refuses (exit 4, saying so) with nothing but a
+lookup called. A running computer is said and left as it is (the runner gets lookups only), and the main VM with no
+config/local.env and other VMs beside it is started by its name (the command takes it: no "say which VM").
 
 ## The Claude Code plugin: `tests/test_plugin.py`
 
@@ -764,8 +769,10 @@ a folder there, both files populated, a byte-order mark), with a temporary `HOME
 - The marketplace lists the plugin at `./plugin`, which holds no links: its copies of
   `skills/metacomputer`, `.claude/skills/cua-driver`, `get.sh`, `LICENSE` and
   `THIRD_PARTY_NOTICES.md` are the repository's files (`scripts/sync-plugin.py --check`),
-  and the driver pack's `../` links resolve from both copies. `plugin/bin/metacomputer` is
-  its own short launcher, and `bin/metacomputer` no longer carries a hand-over. The
+  and the driver pack's `../` links resolve from both copies. `plugin/scripts/metacomputer` is
+  its own short launcher (in `scripts/`: the plugin has no top-level `bin/`, which claude.ai and Cowork don't
+  install, and the skill's setup line names `../../scripts/metacomputer`), and `bin/metacomputer` no longer carries
+  a hand-over. The
   directory's file rules hold: a README of 40+ words outside code blocks that says what
   the plugin sends and links the privacy policy, a license, a PNG icon in the plugin,
   https documentation, support and privacy-policy URLs (the last `PRIVACY.md`), at most
@@ -780,7 +787,7 @@ a folder there, both files populated, a byte-order mark), with a temporary `HOME
 - `claude plugin validate` on the repository and on `plugin/` (skipped without
   `claude`): no errors, and no warning other than the missing version (so `--strict`
   fails on exactly that one, by design).
-- The plugin's launcher (the `metacomputer` command on Claude Code's PATH), copied into
+- The plugin's launcher (`plugin/scripts/metacomputer`, which the skill runs by its path), copied into
   Claude Code's plugin folder (`~/.claude/plugins`, `$CLAUDE_CONFIG_DIR/plugins`,
   `$CLAUDE_CODE_PLUGIN_CACHE_DIR`), execs
   `$MCOMP_HOME/bin/metacomputer` or else `~/.local/bin/metacomputer` with the same
@@ -905,6 +912,48 @@ a folder there, both files populated, a byte-order mark), with a temporary `HOME
   notice stops.
 - The skill and the driver pack name both prefixes; bench's metrics and allowed
   tools and the skill-test analyzer count both.
+
+## The MCP Bundle: `tests/test_mcpb.py`
+
+`python3 tests/test_mcpb.py` needs no VM and no network; the Node entry's checks run under this Mac's `node` (with
+none, they're left out, and it says so). What `scripts/build-mcpb.py` packs (the bundle the claude-code channel's
+`MCPB` describes, for the Claude desktop app and other hosts that install `.mcpb` files) and its Node entry,
+`coding-agents/claude-code/mcpb/index.cjs`:
+- Two builds give the same bytes: in one process, the command run as its own process, and macOS's `/usr/bin/python3`
+  when that's another Python. Exactly `LICENSE`, `icon.png`, `manifest.json` and `server/index.cjs`, sorted, stored,
+  dated 1980-01-01, regular files with Unix modes (the entry 0755); the files byte for byte their sources. `--check`
+  passes at the release's version and writes nothing; with `--out`, or a `--version` that isn't X.Y.Z, it's refused. A
+  source that is a link, or under a folder that is one, is refused, and so is a manifest input that is one (the plugin's
+  `plugin.json`, the guest's manifest).
+- `--check` refuses an unknown key (anywhere: the format's strict 0.3 schema, which a custom client key in
+  `compatibility` fails too, though the spec's text shows one), a missing required key, a type or enum value the schema
+  doesn't take (0.4's `uv`, another `manifest_version`), an environment without `MCOMP_HOST=no-shell`, another platform
+  than macOS, an http URL, an optional setting with no default (a host passes an unset one's placeholder through as
+  text), the entry run otherwise than `node ${__dirname}/server/index.cjs`, a long description without the install
+  line, a description over 100 characters or of two lines, another version, the entry at 0644, a compressed or
+  otherwise dated entry, a link or folder entry, a path that climbs out, a file more, a file that isn't its source's,
+  a non-square icon, and what isn't a ZIP.
+- Its words name no agent or host (display name, description, long description); they give the install line and say
+  what needs Terminal (`start`, `handoff`, the vault, the shell) and that it isn't signed.
+- The entry: with a stand-in checkout at `~/.local/bin/metacomputer` (or `$MCOMP_HOME`'s, which comes first), it runs
+  `mcp-lazy` with no terminal on stdin, `MCOMP_HOST` passed on, and relays the messages both ways byte for byte (a
+  3 MB answer to a 2 MB request too), ending with the command's exit status. In a stand-in for the Claude desktop
+  app's own Node (its `mcp-runtime/nodeHost.js` gives a server `process.stdin` and `process.stdout` as message streams,
+  so a child that inherited the descriptors would never reach the app) the answers reach the host through those
+  streams and nothing goes to the descriptors. With nothing set up it answers as a small MCP server: instructions that
+  say so with the install line, one read-only tool (`metacomputer_setup`) that gives the same words, ping; an unknown
+  tool or method refused, a notification or a line that isn't JSON unanswered, a line over 1 MiB dropped and the next
+  answered, also when a request over 1 MiB arrives whole, newline and all (as the desktop app's Node hands messages
+  over): it's dropped, never parsed. A `~/.local/bin/metacomputer` leading to anything but a checkout's own command is
+  never run, and it says so: another package's launcher, the entry itself, a program whose grandparent folder happens to
+  hold an `install.sh` (`other-product/scripts/worker`), a `bin/metacomputer` without the command's mark (the line that
+  runs `lib/mcp_lazy.py`), a marked one in a folder with no `lib/mcp_lazy.py`. A command that ignores the end of its
+  input and every signal never outlives the entry: at the end of input it gets a deadline, then SIGTERM, then SIGKILL,
+  and on a SIGTERM to the entry (also under a host whose own handler would exit at once) SIGTERM, then SIGKILL; the
+  entry exits once it's gone. In Claude's Cowork VM (`CLAUDE_MCP_HOSTED_IN=cowork-vm`) and on
+  another system than macOS (a preload sets `process.platform`) it says so and runs nothing, set up or not. An argument
+  is refused (exit 2); `-h` and `--help` print its usage (exit 0); `MCOMP_PARSE_ONLY=1` ends the run with 99. The built
+  bundle's own `server/index.cjs` runs as its source does and reports the bundle's version.
 
 ## The installers: `tests/test_install.py`
 
@@ -1735,16 +1784,23 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   writable) keeping the command too, said, until a run that works removes it. The
   recognition of their sessions is test_session_guard's (stand-in processes as `ps` shows each agent, a titled Hermes,
   a path with spaces, the shared cases in tests/fixtures/agent_argv.json and each agent's own, and an interpreter whose arguments can't be
-  read counting as an agent) and test_vault_ops's (Gemini CLI a session; OpenClaw's and Hermes Agent's gateways, a
-  titled Hermes and an unreadable interpreter none; the same shared cases through the test build). The shared cases
+  read counting as an agent) and test_vault_ops's (Gemini CLI a session; OpenClaw's and Hermes Agent's gateways, the
+  Claude desktop app's disclaimer helper, a titled Hermes and an unreadable interpreter none; the same shared cases
+  through the test build). The shared cases
   include Antigravity CLI's executable (`agy`, `antigravity`, a link of another name, by its realpath), the Antigravity
   app's and IDE's (the app's main executable and its language server, the IDE's Electron and a helper, a language server
   named for its platform in an Antigravity folder, one under `~/.antigravity`), and what isn't either (another app's
   Electron, another product's language server of the same name, one under `/opt/not-antigravity`, `python3 -m
   antigravity`, an editor opening a file named agy); each app pattern in the agents' tables (a bundle, a helper)
-  decides one of them that the test build tells right, so each compiles and matches in the vault's ICU.
-  test_session_guard runs a stand-in copied into an Antigravity app bundle's places (main executable, language
-  server, the IDE's Electron), and test_handoff checks that `input-reset` and `handoff done` refuse under them.
+  decides one of them that the test build tells right, so each compiles and matches in the vault's ICU. Claude Code's
+  own cases are the Claude desktop app's executables (the main one, its `disclaimer` helper, which starts an
+  extension's exec-lane server, and each `Claude Helper`, the utility process that runs an extension's Node server; in
+  /Applications, ~/Applications and a copy named in another case, `claude.app`), the desktop app's Code tab (its
+  lowercase `claude.app/Contents/MacOS/claude`) staying Claude Code, an extension's Node server under a Node of the
+  user's own being no agent itself, and look-alikes (ClaudeNotes.app, another app's `disclaimer` or `Claude Helper`,
+  another app kept in a folder named after it, `Claude.app.backup/Other.app`, a program merely named `Claude`). test_session_guard runs a stand-in copied into an Antigravity app bundle's places (main
+  executable, language server, the IDE's Electron) and into the Claude desktop app's (main executable, `disclaimer`,
+  `Claude Helper`), and test_handoff checks that `input-reset` and `handoff done` refuse under the Antigravity ones.
 - Tests of commands only the user runs type at a pty in a process launchd has adopted
   (`tests/userterm.py`), so an agent running the suite isn't above it; `userterm.fake_agent`
   builds a small program named `codex` to stand for one. The vault suites use the TEST
@@ -2019,6 +2075,23 @@ insides can be checked) or as their own process, in a temporary RUN_DIR. It chec
   client's "off", a relative store or one that doesn't exist means no lessons for it
   (never the hub's); its status reports the store's hash; only `learned_notes()` and `lessons_status()`
   read the store, and lessons aren't part of the hub's settings;
+- a client's host (`MCOMP_HOST=no-shell`, its hello's `host`): `initialize` differs only in its instructions (a
+  shell host's are IDENTITY and HABITS as they were; a no-shell host's ask the user to run commands in Terminal, offer
+  `start_computer`, point a step that's the user's to the live view, and say that handoffs, the vault and the VM's
+  shell aren't there), and no no-shell word names a host or an agent; each hub message that names a command maps to
+  its no-shell words and nothing else does (a page's text stays as it is); a hello without a host, or with junk, is
+  shell; the host isn't one of the hub's settings; only the hub's and mcp-lazy's reply paths read it (by the source).
+  One hub serves a shell client and a no-shell one at once, each in its own words, with the same tools, and while the
+  user has the computer refuses both alike (the same code, effect and fields; only the hint differs). mcp-lazy with
+  no-shell says so when it can't reach the hub and for a dropped call. `start_computer` (the command a stand-in, the
+  owners check the real one on this test's run folder): stopped and nobody else's, it runs `start` for the session's
+  computer named as its commands name it (`--vm NAME start`, the main VM too; `start` with a settings file elsewhere),
+  with the command's exit status and words in the result; running, it says so and runs no `start`; a state that's
+  neither, another session's claim and a handoff each refuse it, saying why, with no `start`; a start under way counts
+  as an unanswered call (select_computer refuses meanwhile) and at the shutdown gets a bounded wait, then SIGTERM, then
+  SIGKILL (a start that ignores SIGTERM is gone). A bot check, for each host: the read's note points a shell client to a
+  handoff and a no-shell one to the live view, and the acting call is refused alike (code `bot_check`, nothing sent, the
+  same fields; only the words differ);
 - the socket is 0600 in a 0700 folder; the peer's uid and pid come from the
   kernel; a peer with another uid is refused before anything is read; a second
   hub for the same VM exits 3; a RUN_DIR too long for a socket gets a short
@@ -2401,16 +2474,23 @@ get.sh, every suite release.sh runs and `gh` (each logs what it was asked). It c
   main, an untracked file, main behind origin, check-public failing (and then no suite
   runs), a suite failing (named, after all ran), an [Unreleased] with no entries,
   `--skip-tests` without `--dry-run`;
-- the dry run runs every check, shows the CHANGELOG change and changes nothing;
+- the dry run runs every check, shows the CHANGELOG change and server.json's (its version, and
+  `packages[0]`: the MCP Bundle, `mcpb`, the release asset's URL, its SHA-256, stdio) and changes
+  nothing;
 - the real run moves [Unreleased] to [VERSION] - DATE under a new empty [Unreleased], in
-  one commit on `release-vVERSION` that changes only the CHANGELOG, runs check-public
+  one commit on `release-vVERSION` that changes only the CHANGELOG, gemini-extension.json and
+  server.json (whose SHA-256 is the bundle that commit's files make, built with the real
+  `scripts/build-mcpb.py` and the files it's made from), runs check-public
   again before the push, pushes that branch (origin's main untouched), opens the PR against
   main and leaves the checkout on a clean main; a second run is refused;
-- `--tag` is refused before the PR is merged and when the merge commit isn't on
-  origin/main; its dry run changes nothing and shows what get.sh picks today; then an
+- `--tag` is refused before the PR is merged, when the merge commit isn't on
+  origin/main, and when the merge commit's files (`git archive`) make another bundle than its
+  server.json pins (a file the bundle is made from changed after the PR: nothing tagged or
+  drafted); its dry run changes nothing and shows the bundle's check and what get.sh picks today; then an
   annotated tag on the merge commit, pushed, get.sh's dry run (origin/main's, in a
   temporary HOME) picking it, a GitHub Release only as a draft (`--draft --verify-tag`,
-  never published) from the CHANGELOG section; a second `--tag` is refused.
+  never published) from the CHANGELOG section, with the bundle attached; a second `--tag` is refused.
+- The registry workflow (`.github/workflows/mcp-registry.yml`) isn't run here: actionlint checks it.
 
 ## SSH options: `tests/test_ssh_options.py`
 

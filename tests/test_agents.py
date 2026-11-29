@@ -286,6 +286,10 @@ LINT_WORDS = [
 # Lines allowed, by file and a piece of the line, each for its reason. An entry that matches nothing fails, so a line
 # that's gone doesn't keep its permission.
 LINT_ALLOW = [
+    # The MCP Bundle format's own key (scripts/build-mcpb.py --check mirrors its strict 0.3 schema, every key in it)
+    ("scripts/build-mcpb.py", '"compatibility": ({"claude_desktop": str,',
+     "a key of the MCP Bundle format's 0.3 schema itself (compatibility.claude_desktop, a host's version range), which "
+     "--check mirrors so a manifest with an unknown key is refused: the format's word; the bundle never sets it"),
     # `metacomputer claude` (lib/vm_claude.py): a command of its own, named for the agent it runs inside the VM
     ("bin/metacomputer", 'claude) echo "--session --token --ttl --model --cwd --file --timeout --quiet --lines" ;;',
      "`metacomputer claude`'s options for the strict parser: a command's name, not an agent's setup"),
@@ -341,7 +345,7 @@ LINT_ALLOW = [
     ("bin/metacomputer", 'echo "codes:    $([ "${CODES_VIA:-vault}" = claude ] && echo "Claude may read and type one-time',
      "the setting CODES_VIA=claude (config/defaults.env) and `status`'s line about it: a setting's value people write"),
     ("install.sh", "CLAUDE_MCP=user    # this installer registers Claude Code's MCP server itself",
-     "plugin/bin/metacomputer looks for this exact line in install.sh (plugin/ stays byte for byte)"),
+     "plugin/scripts/metacomputer looks for this exact line in install.sh (plugin/ stays byte for byte)"),
     # the hub's protocol and records (lib/mcp_hub.py is left unchanged)
     ("lib/mcp_lazy.py", 'kind="claude-code"', "the hub's connection kind for the agents' bridge, which the hub "
      "(lib/mcp_hub.py, unchanged) and its records read"),

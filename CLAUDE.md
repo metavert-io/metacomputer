@@ -332,14 +332,15 @@ metacomputer learn report | review | approve ID | list   # lessons from your own
   Agent, Gemini CLI, Antigravity CLI; by what a process executes (`process_agent`): its name, its executable (`proc_exe`, the realpath
   of its text image: a native gemini, Antigravity CLI's `agy`/`antigravity`, names matched exactly; the Antigravity app and
   IDE, "Antigravity app", by `app_agent`: an executable in an Antigravity app bundle's `Contents/MacOS` or an Antigravity
-  language server) and, for an interpreter (node, bun, deno, python), the program it runs
+  language server; the Claude desktop app, "Claude app", likewise: its main executable, its `disclaimer` helper and each
+  `Claude Helper`, while its Code tab's own `claude` stays Claude Code) and, for an interpreter (node, bun, deno, python), the program it runs
   (`script_agent`: its script, the first argument that isn't an option or the value of an option known to take one
   (`NODE_VALUE_FLAGS`, `DENO_VALUE_FLAGS`; unknown options take none), relative ones from its working folder
   (`proc_cwd`), checked as written and resolved against `AGENT_NAMES`/`AGENT_PATH_WORDS`; a preload; a -m module) plus
   any argument naming an agent's package (`AGENT_PACKAGE_WORDS`, `AGENT_PACKAGE_FOLDERS`, as written or resolved;
   OpenClaw's own helpers excepted), read only through ps_table's `ProcTable`; arguments or a working folder that can't be read, or a script
   that isn't there, are `UNKNOWN_AGENT`, an agent: fail closed) and, for the vault, `vault/Util.swift` `agentKindOf` (and `sharedAgentProcess`:
-  Codex's app server, OpenClaw's and Hermes Agent's gateways, `agy acp`/`agy remote-control`, the Antigravity app and an unidentified agent get no session answers): keep the
+  Codex's app server, OpenClaw's and Hermes Agent's gateways, `agy acp`/`agy remote-control`, the Antigravity app, the Claude app and an unidentified agent get no session answers): keep the
   two the same; tests/fixtures/agent_argv.json (the shared ones) and each agent's
   `coding-agents/<name>/tests/recognition_cases.json` hold the cases both are checked against (test_session_guard, and
   test_vault_ops through the test build's `test-agent-kind`).
@@ -351,7 +352,14 @@ metacomputer learn report | review | approve ID | list   # lessons from your own
   only records written there are removed, through `lib/safedelete.py`; the folder's permissions are never changed.
   Every command in the dispatch is sorted in `sessionvm.py`, from its arguments as it parses them, in any order
   (`tests/test_session_guard.py` fails on a new one). The bridge's own tools, `list_computers` and `select_computer`
-  (lib/mcp_lazy.py), move the session's tools to another computer's own hub: one hub per computer. A hub's claims carry
+  (lib/mcp_lazy.py), move the session's tools to another computer's own hub: one hub per computer; `start_computer`
+  starts the session's computer only when nobody can be using it (stopped, by its `status --json`; no other session's
+  claim and no handoff, by `lib/owners.py check`), then runs `metacomputer start` as a command (never in the bridge
+  itself), so its gates apply too; the start is tracked (an unanswered call for select_computer; ended at the
+  shutdown, bounded). A client's host (`MCOMP_HOST=no-shell`, its hello's `host`: an app whose agent has
+  no shell on the Mac, the MCP Bundle's) changes only the words it gets (`mcp_hub.words_for`, IDENTITY_NO_SHELL,
+  HABITS_NO_SHELL; mcp_lazy's NO_HUB_NO_SHELL): never a guard, a refusal's code, a tool or a setting, and no host or
+  app is named in them (test_hub `host_checks`). A hub's claims carry
   the client connection that wrote them, and a connection that goes drops only its own (`owners.drop_claim(pid, conn)`).
   A computer elsewhere (docs/remote.md: `PLACE=server|<provider>` in a `config/vms/` file only; `lib/cloud/ubuntu_vm.py`,
   `providers/<name>/`, `lib/remote.py`, `scripts/remote-build.sh`, `guests/ubuntu/remote/`) is reached only through
@@ -501,8 +509,9 @@ metacomputer learn report | review | approve ID | list   # lessons from your own
   line (strict readers, Hermes Agent's, refuse a plain one with `: ` in it); tests/test_agent_setup.py checks both. Its own files: `README.md` (the directory
   listing's text, which must say everything the plugin runs, sends or fetches: keep it and PRIVACY.md current),
   `icon.png` (rendered from `icon.svg`), `skills/learn/SKILL.md` (the `learn` skill, `/metacomputer:learn`; no
-  `$ARGUMENTS`, which Codex doesn't fill) and `bin/metacomputer`, a short launcher, not a copy of
-  the command (the `metacomputer` command on Claude Code's PATH while the plugin is on): it hands over to the
+  `$ARGUMENTS`, which Codex doesn't fill) and `scripts/metacomputer`, a short launcher, not a copy of
+  the command (in `scripts/`, never a top-level `bin/`: claude.ai and Cowork don't install a plugin that has one, so
+  it isn't on Claude Code's PATH; the skill's setup line runs it by its path): it hands over to the
   installed checkout (`$MCOMP_HOME`, else `~/.local/bin/metacomputer`), whether Claude Code loads the plugin in place
   (`install.sh`'s local marketplace) or from a GitHub install's copy. With no checkout, its only other action, in a
   copy inside Claude Code's plugin folder or Codex's plugin cache (`$CODEX_HOME/plugins/cache`), is `setup`: `/bin/bash` with the `get.sh` at that copy's root, with
@@ -531,17 +540,23 @@ metacomputer learn report | review | approve ID | list   # lessons from your own
   behind it updates its row in the same change; a weaker promise is said in the CHANGELOG.
 - Releases: `scripts/release.sh VERSION [--dry-run]` refuses unless it's on an up-to-date, clean main, the
   CHANGELOG's [Unreleased] has entries, `check-public.sh -a` passes and the no-VM suites pass; then it moves
-  [Unreleased] to [VERSION] - DATE on a branch `release-vVERSION` and opens a PR (never a push to main). After
-  the PR is merged, `scripts/release.sh VERSION --tag [--draft-release]` tags the merge commit (annotated),
+  [Unreleased] to [VERSION] - DATE on a branch `release-vVERSION` and opens a PR (never a push to main); the same
+  commit pins the MCP Bundle (`scripts/build-mcpb.py`, reproducible: stored, sorted, 1980-01-01, fixed modes) in
+  server.json: its version and `packages[0]` (mcpb, the release asset's URL, its SHA-256, stdio). After
+  the PR is merged, `scripts/release.sh VERSION --tag [--draft-release]` builds the bundle again from the merge
+  commit's files (`git archive`) and refuses unless it's the pinned one, then tags the merge commit (annotated),
   pushes the tag and checks that get.sh's dry run installs it; `--draft-release` makes a draft GitHub Release only,
-  never a published one (publishing is the owner's call). Each step has `--dry-run`. Tests: `tests/test_release.py`.
+  with the bundle attached, never a published one (publishing is the owner's call). Nothing uploads from CI: after
+  the release is published, `gh workflow run mcp-registry.yml -f version=X.Y.Z` checks out the tag, downloads the
+  asset, compares its SHA-256 with server.json's and a rebuild from the tag, then validates and publishes (`contents:
+  read`). Each step has `--dry-run`. Tests: `tests/test_release.py`, `tests/test_mcpb.py`; actionlint on the workflow.
 - Tests: `metacomputer test`, `python3 tests/test_chrome_guard.py`,
   `python3 tests/test_actionlog.py`, `python3 tests/test_recording.py`, `python3 tests/test_vm_shell.py`,
   `python3 tests/test_vm_claude.py`,
   `python3 tests/test_ssh_options.py`, `python3 tests/test_hub.py`, `python3 tests/test_secrets.py`,
   `python3 tests/test_vault_ops.py`, `python3 tests/test_vault_tokens.py`, `python3 tests/test_vault_approvals.py`, `python3 tests/test_vault_import.py`, `python3 tests/test_secret_fill.py`, `python3 tests/test_vault_payments.py`, and the boundary checks
   `test_guest_import`, `test_termsafe`, `test_key_pinning`, `test_build_refusals`, `test_owners`,
-  `test_bench_workdir`, `test_bench_checks`, `test_vm_runner`, `test_vm_stop`, `test_reset_sync`, `test_plugin`, `test_learn`, `test_storage`,
+  `test_bench_workdir`, `test_bench_checks`, `test_vm_runner`, `test_vm_stop`, `test_reset_sync`, `test_plugin`, `test_mcpb`, `test_learn`, `test_storage`,
   `test_install`, `test_events`, `test_doc_claims`, `test_release`, `test_handoff`, `test_hidden_text`, `test_multi_vm`, `test_vault_codes`, `test_guest_profiles`, `test_guests`, `test_netpolicy`, `test_botcheck`, `test_browsers`, `test_traces`, `test_page_guest`, `test_update`, `test_agents`, `test_cloud_adapters`, `test_session_guard`, `test_remote`, `test_sprites`, `test_agent_setup`, `test_vault_payments`, `test_help`, `test_acting`, `test_vercel`, `test_cloudflare` (no VM;
   `scripts/release.sh` runs exactly these; the multi-VM one uses a fake runner, never this Mac's VMs),
   `tests/test_options.py` (test VM only; it switches the VM's SSH and driver settings),

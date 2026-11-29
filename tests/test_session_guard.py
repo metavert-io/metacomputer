@@ -1299,7 +1299,7 @@ def other_agents_checks():
     hermes_cli's gateway; OpenClaw: a process named openclaw-gateway), holds a computer through a bridge under it, and
     a command from it that names no computer is refused on another computer, with the agent's name; at-terminal refuses
     under it. And look-alikes don't count: node or python running something else, OpenClaw's own helper processes."""
-    print("the other agents: OpenClaw, Hermes Agent, Gemini CLI, the Antigravity app")
+    print("the other agents: OpenClaw, Hermes Agent, Gemini CLI, the Antigravity app, the Claude app")
     node, python = userterm.fake_interpreter("node"), userterm.fake_interpreter("python3")
     native = userterm.fake_interpreter("gemini")           # a native executable named gemini (Gemini CLI's standalone)
     if not node or not python or not native:
@@ -1339,6 +1339,16 @@ def other_agents_checks():
         if not os.path.exists(dst):
             shutil.copy2(native, dst)
     cases += tuple(("Antigravity app", [x, "--", *run], None, None) for x in app_exes)
+    # The Claude desktop app: its main executable, the disclaimer helper that starts an extension's exec-lane server,
+    # and the Claude Helper utility process that runs an extension's Node server (the stand-in in each place)
+    claude = os.path.join(TD, "apps", "Claude.app", "Contents")
+    claude_exes = (os.path.join(claude, "MacOS", "Claude"), os.path.join(claude, "Helpers", "disclaimer"),
+                   os.path.join(claude, "Frameworks", "Claude Helper.app", "Contents", "MacOS", "Claude Helper"))
+    for dst in claude_exes:
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        if not os.path.exists(dst):
+            shutil.copy2(native, dst)
+    cases += tuple(("Claude app", [x, "--", *run], None, None) for x in claude_exes)
     for name, argv, exe, cwd in cases:
         r = subprocess.run(argv, executable=exe, capture_output=True, text=True, timeout=120, env=dict(os.environ),
                            cwd=cwd)

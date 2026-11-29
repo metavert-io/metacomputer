@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The Claude Code plugin: its manifests and layout, the plugin's launcher (plugin/bin/metacomputer) handing
+"""The Claude Code plugin: its manifests and layout, the plugin's launcher (plugin/scripts/metacomputer) handing
 over to the installed checkout, install.sh's Claude Code step (the plugin and the user-scope MCP server), and the
 two tool-name prefixes. No VM;
 install.sh runs against a stub `claude` that records its arguments, in a temporary HOME, so this
@@ -22,7 +22,8 @@ Mac's own Claude Code setup is never touched.
   reviewer when a hook or MCP server runs a script it can't follow.
 - `claude plugin validate` (when claude is installed): no errors; the only warning is the missing version
   (on purpose: users track commits).
-- plugin/bin/metacomputer (the `metacomputer` command on Claude Code's PATH)
+- plugin/scripts/metacomputer (in scripts/, not bin/: claude.ai and Cowork don't install a plugin with a top-level
+  bin/; the skill runs it by its path)
   execs $MCOMP_HOME/bin/metacomputer, else ~/.local/bin/metacomputer, never one inside Claude Code's plugin folder
   ($CLAUDE_CODE_PLUGIN_CACHE_DIR, else $CLAUDE_CONFIG_DIR/plugins or ~/.claude/plugins); with neither it prints how
   to set up and exits 1 (loaded in place from a checkout: run ./install.sh there).
@@ -62,7 +63,7 @@ import zipfile
 
 LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CLI = os.path.join(LAB, "bin", "metacomputer")
-PLUGIN_CLI = os.path.join(LAB, "plugin", "bin", "metacomputer")
+PLUGIN_CLI = os.path.join(LAB, "plugin", "scripts", "metacomputer")
 FAILS = []
 REAL = "--real-claude" in sys.argv
 PLUGIN_PREFIX = "mcp__plugin_metacomputer_metacomputer__"   # the names an older copy of the plugin gave the tools
@@ -127,7 +128,7 @@ def test_layout():
                        capture_output=True, text=True, timeout=60)
     check("plugin/'s copies are the repository's files (scripts/sync-plugin.py --check)", p.returncode == 0, p.stdout + p.stderr)
     launcher = open(PLUGIN_CLI).read()
-    check("plugin/bin/metacomputer is its own small launcher (regular, executable, not bin/metacomputer)",
+    check("plugin/scripts/metacomputer is its own small launcher (regular, executable, not bin/metacomputer)",
           os.path.isfile(PLUGIN_CLI) and os.access(PLUGIN_CLI, os.X_OK) and len(launcher) < 8192
           and "mc_in_plugins" in launcher and launcher != open(CLI).read())
     check("bin/metacomputer no longer carries the plugin's hand-over", "mc_in_plugins" not in open(CLI).read())
@@ -201,6 +202,12 @@ def test_directory_rules(plug):
     check("plugin/: no system files", not system, system)
     climbs = [k for k, v in plug.items() if ".." in json.dumps(v)]
     check("plugin.json and the launcher name no path with '..'", not climbs and ".." not in open(PLUGIN_CLI).read(), climbs)
+    check("plugin/ has no top-level bin/ (claude.ai and Cowork don't install a plugin that has one; the launcher is in "
+          "scripts/)", not os.path.lexists(os.path.join(root, "bin")), sorted(os.listdir(root)))
+    skill = open(os.path.join(root, "skills", "metacomputer", "SKILL.md")).read()
+    check("the skill's setup line runs the launcher at its place (scripts/metacomputer, two folders above the skill)",
+          "`<this skill's base directory>/../../scripts/metacomputer setup --yes`" in skill and "../../bin/" not in skill
+          and os.path.isfile(os.path.normpath(os.path.join(root, "skills", "metacomputer", "../../scripts/metacomputer"))))
 
 
 def test_validate():
@@ -234,7 +241,7 @@ def test_handoff():
     t = tempfile.mkdtemp(prefix="mcomp-plugin-")
     try:
         home = os.path.join(t, "home")
-        cached = os.path.join(home, ".claude", "plugins", "cache", "metacomputer", "metacomputer", "abc", "bin", "metacomputer")
+        cached = os.path.join(home, ".claude", "plugins", "cache", "metacomputer", "metacomputer", "abc", "scripts", "metacomputer")
         os.makedirs(os.path.dirname(cached))
         shutil.copy2(PLUGIN_CLI, cached)
         fake = os.path.join(t, "checkout", "bin", "metacomputer")
@@ -264,12 +271,12 @@ def test_handoff():
               p.stdout + p.stderr)
         os.remove(local)
         os.symlink(fake, local)
-        cfg_copy = os.path.join(t, "cfg", "plugins", "cache", "x", "bin", "metacomputer")
+        cfg_copy = os.path.join(t, "cfg", "plugins", "cache", "x", "scripts", "metacomputer")
         os.makedirs(os.path.dirname(cfg_copy))
         shutil.copy2(PLUGIN_CLI, cfg_copy)
         p = run([cfg_copy, "where"], base_env(home, CLAUDE_CONFIG_DIR=os.path.join(t, "cfg")))
         check("a copy under $CLAUDE_CONFIG_DIR/plugins hands over", p.stdout.strip() == "CHECKOUT where", p.stdout + p.stderr)
-        alt_copy = os.path.join(t, "pc", "cache", "x", "bin", "metacomputer")
+        alt_copy = os.path.join(t, "pc", "cache", "x", "scripts", "metacomputer")
         os.makedirs(os.path.dirname(alt_copy))
         shutil.copy2(PLUGIN_CLI, alt_copy)
         p = run([alt_copy, "where"], base_env(home, CLAUDE_CODE_PLUGIN_CACHE_DIR=os.path.join(t, "pc")))
@@ -302,7 +309,7 @@ def test_setup():
     try:
         home = os.path.join(t, "home")
         root = os.path.join(home, ".claude", "plugins", "cache", "metacomputer", "metacomputer", "abc")
-        cached = os.path.join(root, "bin", "metacomputer")
+        cached = os.path.join(root, "scripts", "metacomputer")
         os.makedirs(os.path.dirname(cached))
         shutil.copy2(PLUGIN_CLI, cached)
         get = os.path.join(root, "get.sh")
@@ -1299,7 +1306,7 @@ def test_plugin_only_update():
         b.seed(mkts=GITHUB, plugins={"metacomputer@metacomputer": {"scope": "user", "enabled": True}})
         cache = os.path.join(b.home, ".claude", "plugins", "cache", "metacomputer", "metacomputer", "new")
         shutil.copytree(os.path.join(LAB, "plugin"), cache)
-        launcher = os.path.join(cache, "bin", "metacomputer")
+        launcher = os.path.join(cache, "scripts", "metacomputer")
         check("plugin-only update: no tools anywhere (no plugin server, no user-scope one)", b.sources() == [], b.sources())
         for cmd in (["status"], ["agents"], []):
             p = run([launcher, *cmd], base_env(b.home))
@@ -2068,7 +2075,7 @@ def test_codex_openai():
         # The launcher in Codex's plugin cache: it hands over, and with nothing set up runs only its own get.sh
         home = os.path.join(t, "home")
         root = os.path.join(home, ".codex", "plugins", "cache", "metacomputer", "metacomputer", "local")
-        cached = os.path.join(root, "bin", "metacomputer")
+        cached = os.path.join(root, "scripts", "metacomputer")
         os.makedirs(os.path.dirname(cached))
         shutil.copy2(PLUGIN_CLI, cached)
         write(os.path.join(root, "get.sh"), '#!/bin/bash\necho "GET.SH RAN $*"\n')
@@ -2076,7 +2083,7 @@ def test_codex_openai():
         check("a copy in Codex's plugin cache (~/.codex/plugins/cache), nothing set up: setup runs its own get.sh with "
               "--confirm, --no-antigravity passed on", p.returncode == 0 and "GET.SH RAN --confirm --no-antigravity" in p.stdout,
               p.stdout + p.stderr)
-        alt = os.path.join(t, "cx", "plugins", "cache", "m", "local", "bin", "metacomputer")
+        alt = os.path.join(t, "cx", "plugins", "cache", "m", "local", "scripts", "metacomputer")
         os.makedirs(os.path.dirname(alt))
         shutil.copy2(PLUGIN_CLI, alt)
         fake = os.path.join(t, "checkout", "bin", "metacomputer")
