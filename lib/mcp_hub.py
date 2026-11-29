@@ -5,11 +5,12 @@ connection to Cua Driver in the VM and serves every client on this Mac
 
 Clients are Claude Code's bridge (`metacomputer mcp-lazy`), `metacomputer call`
 and scripts (lib/mcomp_sdk.py). They share one driver connection, so element
-tokens, driver sessions, recordings and a Chrome that browser_prepare started
+tokens, driver sessions, recordings and a browser that browser_prepare started
 outlive any one call. Every guard runs here, for every client:
 - one controller at a time (owners.py), checked and claimed as one step under
   the owners lock;
-- the Chrome input guard (docs/chrome-investigation.md);
+- the Chrome guard, for the windows of the browsers whose manifests take it
+  (browsers/<name>/manifest.json "guards"; docs/chrome-investigation.md);
 - bounded mode: apps launched by path, refusal events, the end of a bounded
   session;
 - the coordinate guard (COORD_GUARD): pixel input is refused when the windows
@@ -17,7 +18,8 @@ outlive any one call. Every guard runs here, for every client:
 - hidden page text (HIDDEN_TEXT, lib/hidden_text.py): text a person likely can't
   see, or that addresses AI agents, is marked in the results that carry it;
 - human pacing (BROWSER_PACING, lib/pacing.py): typing, steps and pixel clicks
-  aimed at a Firefox or Chrome window go at a person's pace;
+  aimed at the window of a browser whose manifest asks for it go at a person's
+  pace;
 - the signed action log (the relay records which client made each call) and
   the event stream.
 
@@ -65,6 +67,7 @@ LIB = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, LIB)
 import batch_steps  # noqa: E402
 import driver_profiles  # noqa: E402
+from browserkit import manifests as browsers  # noqa: E402  (browsers/<name>/manifest.json: which windows get which guard)
 import hidden_text  # noqa: E402
 import botcheck  # noqa: E402
 import cardmask  # noqa: E402
@@ -216,36 +219,41 @@ READ_ONLY = {
 
 # --- Chrome guard (docs/chrome-investigation.md) ---------------------------------
 # Background input that Cua Driver routes through its virtual X devices (a
-# "CUA v1..." master pointer/keyboard pair) is ignored by Google Chrome, and
-# while such a pair exists Chrome ignores ALL keyboard input, even foreground
-# keys. So: input aimed at Chrome is sent in the foreground; set_value and
-# run_script aimed at Chrome are refused with the route to use instead; and
-# before Chrome gets keyboard input, a pair left by any earlier background
-# action is removed (`metacomputer input-reset`).
+# "CUA v1..." master pointer/keyboard pair) is ignored by some browsers, and
+# while such a pair exists they ignore ALL keyboard input, even foreground
+# keys. Their manifests say so ("guards": browsers/<name>/manifest.json). So:
+# input aimed at one of their windows is sent in the foreground; set_value and
+# run_script aimed at one are refused with the route to use instead; and
+# before one gets keyboard input, a pair left by any earlier background
+# action is removed (`metacomputer input-reset`). Which windows those are, and
+# their names in the messages, come from the manifests (lib/browserkit); what
+# the guard decides is all here.
 INPUT_TOOLS = {"click", "double_click", "right_click", "drag", "type_text", "press_key", "hotkey", "scroll",
                "mouse_button_down", "mouse_drag", "mouse_button_up", "parallel_mouse_drag"}
 KEY_TOOLS = {"type_text", "press_key", "hotkey"}
 MPX_RE = re.compile(r"mpx_(?:uinput|pointer)|click_type_mpx|virtual master (?:keyboard|pointer)")
-CHROME_RE = re.compile(r"chrom(e|ium)", re.I)
-BROWSER_RE = re.compile(r"firefox|chrom(e|ium)", re.I)    # human pacing's browsers (lib/pacing.py)
-SET_VALUE_CHROME = (
-    "Refused by the metacomputer bridge: set_value on a Chrome page types through the driver's virtual keyboard, "
-    "which Chrome ignores and which then blocks Chrome's keyboard. Page-level mode: browser_type with a ref "
+GUARDED = browsers.guarded()                              # the browsers whose windows get this guard
+GUARDED_RE = re.compile(browsers.apps(GUARDED), re.I)     # their windows, by the driver's app names
+G = browsers.labels(GUARDED)                              # their name in the guard's messages
+PACED_RE = re.compile(browsers.apps(browsers.paced()), re.I)   # human pacing's browsers' windows (lib/pacing.py)
+SET_VALUE_REFUSED = (
+    f"Refused by the metacomputer bridge: set_value on a {G} page types through the driver's virtual keyboard, "
+    f"which {G} ignores and which then blocks {G}'s keyboard. Page-level mode: browser_type with a ref "
     "from get_browser_state. Human-like mode: a click on the field, then type_text without element_token, "
     "both with delivery_mode \"foreground\" (run_steps works).")
-SCRIPT_CHROME = (
-    "Refused by the metacomputer bridge: run_script can't keep Chrome's input in the foreground, and background "
-    "input to Chrome blocks its keyboard. For Chrome use run_steps with delivery_mode \"foreground\", or the "
+SCRIPT_REFUSED = (
+    f"Refused by the metacomputer bridge: run_script can't keep {G}'s input in the foreground, and background "
+    f"input to {G} blocks its keyboard. For {G} use run_steps with delivery_mode \"foreground\", or the "
     "browser_* page tools; run_script is fine for other apps.")
 TOKEN_UNKNOWN = (
     "Refused by the metacomputer bridge: this element_token isn't from a window read the bridge has seen on this "
-    "connection, so it can't tell which app it belongs to (input to Chrome has to go in the foreground, and set_value "
-    "to Chrome is refused), and a pid or window_id next to it doesn't say. Read the window again (get_window_state) "
+    f"connection, so it can't tell which app it belongs to (input to {G} has to go in the foreground, and set_value "
+    f"to {G} is refused), and a pid or window_id next to it doesn't say. Read the window again (get_window_state) "
     "and use a token from that read.")
 TOKEN_CODE = "element_token_unknown"
 WINDOW_UNKNOWN = (
     "Refused by the metacomputer bridge: the driver doesn't list this window_id, so the bridge can't tell which app "
-    "the call is aimed at (input to Chrome has to go in the foreground, and set_value to Chrome is refused). Run "
+    f"the call is aimed at (input to {G} has to go in the foreground, and set_value to {G} is refused). Run "
     "list_windows and use a current window_id with its pid.")
 TARGET_CONFLICT = (
     "Refused by the metacomputer bridge: the pid, window_id and element_token this call names belong to different "
@@ -902,7 +910,7 @@ class Hub:
         self._live = (0.0, -1, None)
         self._direct = (0.0, None)
         self.owner_lock = threading.Lock()
-        self.chrome_lock = threading.Lock()
+        self.guard_lock = threading.Lock()    # the Chrome guard's input resets, one at a time
         self.deferred, self.deferred_lock, self.deferred_thread = [], threading.Lock(), None   # end_session later
         self.local_done = threading.Event()   # MCP_HUB=off: set once the core's own teardown has run
         self._lease_retry = set()   # lease teardowns put off by a handoff: the keeper tries them again
@@ -2246,8 +2254,8 @@ class Hub:
                 self.refuse(client, msg, err)
                 tool = re.sub(r"[^A-Za-z0-9_.-]", "", str(name))[:40] or "a tool"
                 self.event(client, "security", "chrome_input_refused",
-                           f"The bridge refused {tool} aimed at Chrome (background input there would block "
-                           "Chrome's keyboard)", data={"tool": tool}, debounce=f"bridge{client.peer_pid}:{tool}")
+                           f"The bridge refused {tool} aimed at {G} (background input there would block "
+                           f"{G}'s keyboard)", data={"tool": tool}, debounce=f"bridge{client.peer_pid}:{tool}")
                 return
             if self.pacing_on and name in ("type_text", "run_steps"):
                 pace_note = self.pace(name, args, sess)   # after every guard: it changes only delays and adds moves
@@ -2478,13 +2486,14 @@ class Hub:
             pid = self.window_pid.get(wid)
         return pid
 
-    def chrome_verdict(self, args, outer=None):
+    def guarded_verdict(self, args, outer=None):
         """Is a call (or a run_steps step; outer = its batch, whose target applies when the step names none) aimed at
-        Chrome? (True, None) or (False, None) when that's known; (None, reason) when it can't be told, which the
-        guard refuses: an element token whose read the hub never saw ("token"; the token carries its pid to the
+        a window the Chrome guard applies to (GUARDED_RE)? (True, None) or (False, None) when that's known; (None,
+        reason) when it can't be told, which the guard refuses: an element token whose read the hub never saw
+        ("token"; the token carries its pid to the
         driver, not to the hub), a window id the driver doesn't list ("window"), or a token whose app disagrees with
         the pid or window the call also names ("conflict"). Naming something else never makes a target safe."""
-        return self.app_verdict(args, outer, CHROME_RE)
+        return self.app_verdict(args, outer, GUARDED_RE)
 
     def named_windows(self):
         """The driver's window list with app names and titles, for resolving a target named by app or title
@@ -2546,7 +2555,7 @@ class Hub:
         return sorted(pool, key=lambda w: (-(w["z"] if w["z"] is not None else -(1 << 62)), w["order"]))
 
     def app_verdict(self, args, outer, rx, strict=True):
-        """chrome_verdict for the apps whose names match rx (BROWSER_RE: Firefox or Chrome, for pacing). A target named
+        """guarded_verdict for the apps whose names match rx (PACED_RE: the paced browsers', for pacing). A target named
         by app or title is resolved against the live window list (resolve_named). strict (the Chrome guard): it counts
         as matching when any window it could resolve to matches, or when it can't be resolved (fails closed). Not strict
         (pacing): only when every window it could resolve to matches."""
@@ -2571,8 +2580,8 @@ class Hub:
                 titled = isinstance(layer.get("window"), str) and layer.get("window").strip()
                 if ws is None or not self.named_complete() or (titled and any(rx.search(w["app"]) for w in ws)):
                     return True, None
-            # strict: every window the name matches, off-screen ones too (a minimised Chrome that a step in the batch
-            # brings forward is one the driver can resolve the name to later)
+            # strict: every window the name matches, off-screen ones too (a minimised browser window that a step in
+            # the batch brings forward is one the driver can resolve the name to later)
             pool = self.resolve_named({k: layer.get(k) for k in ("pid", "window_id", "app", "window")}, every=strict)
             if not pool:
                 return (True, None) if strict else (False, None)
@@ -2592,7 +2601,7 @@ class Hub:
             if wpid is not None:
                 hints.add(wpid)
         if any(rx.search(self.app_name(p)) for p in hints):
-            return True, None                    # Chrome by what the call names: the stricter handling applies
+            return True, None                    # matching by what the call names: the stricter handling applies
         if wid is not None and wpid is None and isinstance(wid, int) and not isinstance(wid, bool):
             return None, "window"
         if len(hints) > 1:
@@ -2618,12 +2627,12 @@ class Hub:
             return None, "conflict"              # every hint must agree with the token's app, not just one
         return False, None
 
-    def chrome_target(self, args, outer=None):
-        """True, False, or None (can't be told: see chrome_verdict)."""
-        return self.chrome_verdict(args, outer)[0]
+    def guarded_target(self, args, outer=None):
+        """True, False, or None (can't be told: see guarded_verdict)."""
+        return self.guarded_verdict(args, outer)[0]
 
-    def is_chrome(self, args):
-        return bool(self.chrome_target(args))
+    def is_guarded(self, args):
+        return bool(self.guarded_target(args))
 
     def input_reset(self):
         """The Chrome guard's reset: the driver's leftover virtual device pairs removed in the guest (lib/input_reset.py),
@@ -2632,7 +2641,7 @@ class Hub:
         never while a call is still running in the driver (or, with MCP_HUB=off, when other bridges' calls can't be
         seen); recorded before it starts, so the next call that may use the devices gets a fresh driver first
         (before_send). Returns a note or None."""
-        later = f"if Chrome ignores typing, run `{CLI} input-reset` once nothing else is running"
+        later = f"if {G} ignores typing, run `{CLI} input-reset` once nothing else is running"
         if self.local or input_reset.outside_connections(self.pid) is not False:
             return ("left the driver's leftover virtual input devices as they are: another connection to the driver (a "
                     "bridge with MCP_HUB=off, a script with a hub of its own) may be running a call, which removing "
@@ -2654,7 +2663,7 @@ class Hub:
         self.mpx_dirty = False
         if n:
             self.note(f"input-reset removed {n} pair(s)")
-            return (f"removed {n} leftover virtual input device pair(s) so Chrome accepts "
+            return (f"removed {n} leftover virtual input device pair(s) so {G} accepts "
                     "the keyboard. The driver connection starts again before its next background input to another "
                     "app (its old pair is gone); read that window again then, since element tokens from before are stale.")
         return None
@@ -2877,80 +2886,80 @@ class Hub:
         return (err, None) if err else None
 
     def chrome_guard(self, name, args):
-        """Adjust or refuse a call aimed at Chrome. Returns (error, note)."""
+        """Adjust or refuse a call aimed at a window the Chrome guard applies to (GUARDED_RE). Returns (error, note)."""
         if not isinstance(args, dict):
             return None, None
         notes, keyboard = [], False
         if name == "run_script":
             script = args.get("script") or ""
-            pids = [p for p, n in self.app_of.items() if CHROME_RE.search(n or "")]
+            pids = [p for p, n in self.app_of.items() if GUARDED_RE.search(n or "")]
             if not isinstance(script, str):
                 script = json.dumps(script)
-            if CHROME_RE.search(script) or any(re.search(rf"\b{p}\b", script) for p in pids):
-                return SCRIPT_CHROME, None
+            if GUARDED_RE.search(script) or any(re.search(rf"\b{p}\b", script) for p in pids):
+                return SCRIPT_REFUSED, None
             return None, None
         if name == "set_value":
-            target, why = self.chrome_verdict(args)
-            return (UNKNOWN_TARGET[why][0] if target is None else SET_VALUE_CHROME if target else None), None
+            target, why = self.guarded_verdict(args)
+            return (UNKNOWN_TARGET[why][0] if target is None else SET_VALUE_REFUSED if target else None), None
         if name in INPUT_TOOLS:
-            target, why = self.chrome_verdict(args)
+            target, why = self.guarded_verdict(args)
             if target is None:
                 return UNKNOWN_TARGET[why][0], None
             if not target:
                 return None, None
             if args.get("delivery_mode") != "foreground":
                 args["delivery_mode"] = "foreground"
-                notes.append("sent in the foreground (background input to Chrome is ignored)")
+                notes.append(f"sent in the foreground (background input to {G} is ignored)")
             keyboard = name in KEY_TOOLS
         elif name == "run_steps":
             # Each step's window by the driver's own rules (step_targets); where more than one window could be the
-            # one, the stricter verdict counts (Chrome over unknown over not Chrome). A batch whose default is Chrome
-            # counts every step as Chrome.
-            default = self.chrome_verdict(args) if names_target(args) else (False, None)
-            top_chrome = default[0] is True
-            chrome_steps = []
-            for _i, t, a, cands in self.step_targets(args, CHROME_RE):
-                target, why = (True, None) if top_chrome else strictest(cands)
+            # one, the stricter verdict counts (guarded over unknown over not guarded). A batch whose default window
+            # is guarded counts every step as guarded.
+            default = self.guarded_verdict(args) if names_target(args) else (False, None)
+            top_guarded = default[0] is True
+            guarded_steps = []
+            for _i, t, a, cands in self.step_targets(args, GUARDED_RE):
+                target, why = (True, None) if top_guarded else strictest(cands)
                 if target is None and (t in INPUT_TOOLS or t == "set_value"):
                     return UNKNOWN_TARGET[why][0], None
                 if target:
-                    chrome_steps.append((t, a))
-            if not chrome_steps:
+                    guarded_steps.append((t, a))
+            if not guarded_steps:
                 return None, None
-            if any(t == "set_value" for t, _ in chrome_steps):
-                return SET_VALUE_CHROME, None
-            if top_chrome and args.get("delivery_mode") != "foreground":
+            if any(t == "set_value" for t, _ in guarded_steps):
+                return SET_VALUE_REFUSED, None
+            if top_guarded and args.get("delivery_mode") != "foreground":
                 args["delivery_mode"] = "foreground"
-                notes.append("batch sent in the foreground (background input to Chrome is ignored)")
-            for t, a in chrome_steps:
+                notes.append(f"batch sent in the foreground (background input to {G} is ignored)")
+            for t, a in guarded_steps:
                 # explicit background, or no mode in a batch whose default isn't foreground
                 if t in INPUT_TOOLS and a.get("delivery_mode") != "foreground" and (
                         a.get("delivery_mode") == "background" or args.get("delivery_mode") != "foreground"):
                     a["delivery_mode"] = "foreground"
-                    if not top_chrome and not notes:
-                        notes.append("Chrome steps sent in the foreground (background input to Chrome is ignored)")
-            keyboard = any(t in KEY_TOOLS for t, _ in chrome_steps)
+                    if not top_guarded and not notes:
+                        notes.append(f"{G} steps sent in the foreground (background input to {G} is ignored)")
+            keyboard = any(t in KEY_TOOLS for t, _ in guarded_steps)
         else:
             return None, None
         if keyboard and self.mpx_dirty is not False:
-            with self.chrome_lock:
+            with self.guard_lock:
                 n = self.input_reset() if self.mpx_dirty is not False else None
             if n:
                 notes.append(n)
-        note = ("metacomputer bridge (Chrome): " + "; ".join(notes)) if notes else None
+        note = (f"metacomputer bridge ({G}): " + "; ".join(notes)) if notes else None
         return None, note
 
     # --- human pacing (BROWSER_PACING; lib/pacing.py) ------------------------------------------
     def pace(self, name, args, sess):
-        """Human pacing for a type_text or run_steps aimed at a Firefox or Chrome window, run after every guard: it
-        changes only the call's delays and adds pointer moves before pixel clicks (lib/pacing.py). It never fails a
+        """Human pacing for a type_text or run_steps aimed at a paced browser's window (PACED_RE), run after every
+        guard: it changes only the call's delays and adds pointer moves before pixel clicks (lib/pacing.py). It never fails a
         call: anything unexpected leaves the call as it was. hub.log gets counts, never text. Returns a note for the
         result when steps were added (their numbers in the driver's report shift), else None."""
         try:
             if name == "type_text":
                 v = target_view(args)
                 plan = pacing.pace_type(args, self.pace_rng) \
-                    if v is not None and self.app_verdict(v, None, BROWSER_RE, strict=False)[0] is True else None
+                    if v is not None and self.app_verdict(v, None, PACED_RE, strict=False)[0] is True else None
             else:
                 browser, limit = self.browser_steps(args)
                 if not browser:
@@ -3058,12 +3067,12 @@ class Hub:
         return ids
 
     def browser_steps(self, args):
-        """(indexes of the run_steps steps aimed at a Firefox or Chrome window, the first index from which nothing
+        """(indexes of the run_steps steps aimed at a paced browser's window, the first index from which nothing
         may be split or added), from step_targets: a step counts only when every window it could run in is a
         browser, and one aimed at the desktop (a desktop target, or scope "desktop" with no window) never counts.
         The first action step that doesn't count ends what may be added."""
         out, limit = set(), None
-        for i, tool, a, cands in self.step_targets(args, BROWSER_RE, strict=False):
+        for i, tool, a, cands in self.step_targets(args, PACED_RE, strict=False):
             if target_view(a) is not None and all(v[0] is True for v in cands):
                 out.add(i)
             elif limit is None:
@@ -3275,7 +3284,7 @@ class Hub:
             self.bounded_refused(client, tool or "a tool", res)
         sc = res.get("structuredContent") if isinstance(res.get("structuredContent"), dict) else {}
         if tool in ("list_windows", "launch_app", "get_window_state", "list_apps", "get_desktop_state", "run_steps"):
-            # also whose element tokens a read handed out (chrome_target)
+            # also whose element tokens a read handed out (guarded_target)
             self.learn_apps(sc, by_name=tool not in ("get_desktop_state", "run_steps"))
         if tool and MPX_RE.search(json.dumps(res)[:200000]):
             self.mpx_dirty = True
@@ -3692,7 +3701,7 @@ def target_view(a):
 
 
 def strictest(verdicts):
-    """Of several Chrome verdicts, the one that asks for the most care (stricter, over all of them)."""
+    """Of several of the Chrome guard's verdicts, the one that asks for the most care (stricter, over all of them)."""
     out = (False, None)
     for v in verdicts:
         out = stricter(out, v)
@@ -3700,7 +3709,8 @@ def strictest(verdicts):
 
 
 def stricter(v1, v2):
-    """Of two Chrome verdicts ((True|False|None, reason)), the one that asks for more care: Chrome, then unknown."""
+    """Of two of the Chrome guard's verdicts ((True|False|None, reason)), the one that asks for more care: guarded, then
+    unknown."""
     for want in (True, None):
         for v in (v1, v2):
             if v[0] is want:

@@ -85,6 +85,7 @@ PROGRAMS = {
     "scripts/gen-agents.py": NONE,                         # files of this checkout, made from the agents' manifests
     "scripts/gen-sinks.py": NONE,                          # files of this checkout, made from the sinks' manifests
     "scripts/gen-guests.py": NONE,                         # files of this checkout, made from the guests' manifests
+    "scripts/gen-browsers.py": NONE,                       # files of this checkout, made from the browsers' manifests
     "scripts/build-openai-plugin.py": NONE,
     "scripts/vendor-driver-skill.py": NONE,
     "scripts/verify-audit.py": NONE,

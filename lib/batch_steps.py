@@ -6,8 +6,8 @@ the shorthand `{<tool>: args}`; step tool names have aliases (`type` is type_tex
 press_key, or a click when it names an element); a key name can be the tool (`{"tool": "down"}`); `triple_click` is a
 click with count 3; a one-key hotkey is a press_key, and a press_key of a printable symbol types it; and a string
 where the schema wants a number or a boolean (`"pid": "4211"`, `"delay_ms": "200"`) is turned into one. A guard that
-tested only the canonical forms could be walked past with the others (a `{"type": {...}}` step aimed at Chrome went
-out as background input).
+tested only the canonical forms could be walked past with the others (a `{"type": {...}}` step aimed at a window the
+Chrome guard covers went out as background input).
 
 So the hub normalises once, as the call arrives (lib/mcp_hub.py on_tools_call), before any guard: a direct call's
 top-level scalars are coerced against its schema, and a run_steps batch is rewritten into canonical steps

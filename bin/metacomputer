@@ -166,6 +166,8 @@ LIB="$(dirname "$SELF")/../scripts/lib.sh"
 . "$(dirname "$SELF")/../scripts/strictargs.sh"
 # The providers' data (their manifests', made into bash by scripts/gen-providers.py): their own options, below.
 . "$(dirname "$SELF")/../lib/cloud/providers.sh" || exit 1
+# The browsers' words (lib/browserkit/browsers.sh, made by scripts/gen-browsers.py): `metacomputer browser`'s, below.
+. "$(dirname "$SELF")/../lib/browserkit/browsers.sh" || exit 1
 # The coding agents' data (lib/agentkit/agents.sh, made by scripts/gen-agents.py) and each one's own part of this
 # command (coding-agents/NAME/cli.sh: functions only, ag_FLAG_cli_HOOK).
 . "$(dirname "$SELF")/../lib/agentkit/agents.sh" || exit 1
@@ -491,7 +493,7 @@ mc_strict() { # CMD ARGS...
                     mc_usage_error "usage: metacomputer browser profiles [--new NAME | --delete NAME [--firefox] [--yes]]" ;; esac
                   case " $* " in *" --new "*|*" --delete "*) ;; "  ") ;; *)
                     mc_usage_error "usage: metacomputer browser profiles [--new NAME | --delete NAME [--firefox] [--yes]]" ;; esac ;;
-        *) mc_usage_error "usage: metacomputer browser [default firefox|chrome | mode human|page|hybrid | pacing human|fast | profiles ... | --json]" ;;
+        *) mc_usage_error "usage: metacomputer browser [default $MC_BROWSER_DEFAULTS_OR | mode human|page|hybrid | pacing human|fast | profiles ... | --json]" ;;
       esac ;;
     net)
       sub="${1:-status}"; [ $# -gt 0 ] && shift
@@ -1999,26 +2001,31 @@ do_inspect() { # [system|windows|processes|ports|files ...] [--minutes N] [--top
 browser_get() { # KEY DEFAULT: the value after config/defaults.env + config/local.env
   local v; eval "v=\"\${$1:-}\""; printf '%s' "${v:-$2}"
 }
+mc_in_words() { # WORD WORD...: whether the first is one of the others
+  local w="$1" x; shift
+  for x in "$@"; do [ "$x" = "$w" ] && return 0; done
+  return 1
+}
 browser_set() { # KEY VALUE: written to this machine's config (config/local.env)
   local tmp; tmp="$(mktemp)"
   { if [ -f "$LOCAL_CONFIG" ]; then grep -v "^$1=" "$LOCAL_CONFIG"; else echo "# This Mac's settings for metacomputer (see config/local.env.example)"; fi
     echo "$1=$2"; } > "$tmp"
   mv "$tmp" "$LOCAL_CONFIG"
 }
-do_browser() { # [default firefox|chrome | mode human|page|hybrid | pacing human|fast | profiles [--new NAME | --delete NAME [--firefox] [--yes]] | --json]
+do_browser() { # [default BROWSER | mode human|page|hybrid | pacing human|fast | profiles [--new NAME | --delete NAME [--KEPT] [--yes]] | --json]
   local kept_root="/home/$GUEST_USER/.local/state/metacomputer/firefox-profiles"   # the guest's inspect has the same
   case "${1:-}" in
     ""|--json)
       local b m p; b="$(browser_get BROWSER firefox)"; m="$(browser_get MODE human)"; p="$(browser_get BROWSER_PACING human)"
       if [ "${1:-}" = --json ]; then printf '{"browser":"%s","mode":"%s","pacing":"%s"}\n' "$b" "$m" "$p"
       else
-        echo "default browser: $b   (firefox | chrome)"
-        echo "default mode:    $m   (human | page | hybrid; page and hybrid need chrome; sign-ins and other account pages: human)"
+        echo "default browser: $b   ($MC_BROWSER_DEFAULTS_LISTED)"
+        echo "default mode:    $m   (human | page | hybrid; page and hybrid need $MC_BROWSER_PAGE; sign-ins and other account pages: human)"
         echo "pacing:          $p   (human: typing, steps and pixel clicks in browser windows at a person's pace | fast)"
         echo "Words in a request override the browser and mode. Change with: metacomputer browser default chrome | mode page | pacing fast"
       fi ;;
-    default) case "${2:-}" in firefox|chrome) browser_set BROWSER "$2"; echo "default browser: $2" ;;
-                              *) die "usage: metacomputer browser default firefox|chrome" ;; esac ;;
+    default) mc_in_words "${2:-}" $MC_BROWSER_DEFAULTS || die "usage: metacomputer browser default $MC_BROWSER_DEFAULTS_OR"
+             browser_set BROWSER "$2"; echo "default browser: $2" ;;
     mode)    case "${2:-}" in human|page|hybrid) browser_set MODE "$2"; echo "default mode: $2" ;;
                               *) die "usage: metacomputer browser mode human|page|hybrid" ;; esac ;;
     pacing)  case "${2:-}" in human|fast) browser_set BROWSER_PACING "$2"
@@ -2077,7 +2084,7 @@ do_browser() { # [default firefox|chrome | mode human|page|hybrid | pacing human
           gssh ops "python3 -I - browser" < "$LAB_ROOT/$(mc_guest inspect)" | "$PY" "$LAB_ROOT/$(mc_guest inspect)" --render-profiles ;;
         *) die "usage: metacomputer browser profiles [--new NAME | --delete NAME [--firefox] [--yes]]" ;;
       esac ;;
-    *) die "usage: metacomputer browser [default firefox|chrome | mode human|page|hybrid | pacing human|fast | profiles [--new NAME | --delete NAME [--firefox]]]" ;;
+    *) die "usage: metacomputer browser [default $MC_BROWSER_DEFAULTS_OR | mode human|page|hybrid | pacing human|fast | profiles [--new NAME | --delete NAME [--firefox]]]" ;;
   esac
 }
 

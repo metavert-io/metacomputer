@@ -1,7 +1,8 @@
 """Human pacing for browser windows (BROWSER_PACING; skills/metacomputer/BROWSER.md, "Human pacing").
 
 The hub (lib/mcp_hub.py) calls this, after every guard and right before an acting call leaves for the driver, for
-type_text and run_steps aimed at a Firefox or Chrome window, so it applies to every client. With
+type_text and run_steps aimed at the window of a browser whose manifest asks for pacing (browsers/<name>/manifest.json),
+so it applies to every client. With
 BROWSER_PACING=human (the default) it changes only the call's own arguments, with what Cua Driver offers:
 - type_text's delay_ms, the driver's pause between characters (one value for a whole call, 0..200 ms), set to a
   random value in KEY_MS. In a run_steps batch, a text of RUN_MIN_CHARS or more typed into the focus is typed in

@@ -484,7 +484,8 @@ environment. The vault's remote binding (its address, alias and the computer's i
   each with its adapter (registered under its folder's name, in the registry's order), manifest, settings (comments
   only), page and doc-claims rows; every `CLI` manifest is sound and a broken one refused; what's made from them is
   current (`scripts/gen-providers.py --check`: docs/providers.md, lib/cloud/providers.sh, the credential lines,
-  CODEOWNERS); and no shared code (bin/, scripts/, lib/, install.sh, get.sh) names a provider: the lint's pattern is
+  CODEOWNERS); and no shared code (bin/, scripts/, lib/, install.sh, get.sh, the sinks' and browsers' folders) names a
+  provider: the lint's pattern is
   tried on known lines first, and every line it allows (`LINT_ALLOW`) is still there and says why. A provider's own
   tests stay in tests/ for now (each is one of release.sh's suites by its name): `test_sprites.py` for Fly Sprites, `test_vercel.py` for Vercel Sandbox, `test_cloudflare.py` for Cloudflare Containers,
   `test_remote.py` for the providers on servers (Oracle Cloud, Hetzner Cloud, DigitalOcean, Vultr) and the shared
@@ -496,6 +497,54 @@ environment. The vault's remote binding (its address, alias and the computer's i
   `scripts/gen-providers.py` (which makes nothing), naming the provider and the field; lib/cloud/providers.sh, handed
   words with a line break, quotes and shell metacharacters past the check, runs nothing when sourced and `mc_pv` gives
   each back exactly; docs/providers.md keeps its table and lines; CODEOWNERS refuses an owner with a line break.
+
+## Browsers: `tests/test_browsers.py`
+
+`python3 tests/test_browsers.py` needs no VM (129 checks, a few seconds). Browser code and data live in
+`browsers/<name>/` (`firefox`, `chrome`, `webkit` for GNOME Web; browsers/README.md), the framework in `lib/browserkit/`.
+It checks:
+- the folders: every registered browser is a folder with its manifest and its page, every folder is registered, and
+  the folder's name isn't one Gemini CLI loads as part of the extension;
+- the manifests pass their checks (lib/browserkit/manifests.py: every value held to a whitelist, the Chrome guard's
+  parts all or none, never existing_profile, one default browser for each `web` command with --browser), and a
+  manifest that fails makes no table (the hub doesn't start);
+- the security floor (lib/browserkit/floor.py): a manifest that drops Chrome's guard (omitted or empty), swaps, narrows
+  or widens its app names, drops its pacing or changes its label, drops Firefox's pacing or swaps its app names, gives
+  Firefox or GNOME Web page or hybrid mode, names a bounded-mode entry the floor hasn't (GNOME Web with /bin/sh,
+  Chrome's path changed, a name or an executable added to Firefox's) or flips Chrome's optional is refused, naming the
+  floor; every browser's app names and label are pinned (GNOME Web with every guard, pacing and the pattern
+  `a|e|i|o|u| |-`, its pattern widened alone, its label changed, and Firefox with the Chrome guard and a label of its
+  own are refused), and a manifest asking for a guard or pacing where its floor entry pins neither is refused as a
+  backstop; a registered browser the floor doesn't name is refused, even with every guard and pacing (over its own app
+  name, or one its windows don't have); a value of the wrong type (an app-name pattern of [], {}, a list or a number;
+  a list or an object inside guards, web.commands or web.default_for) is a manifest error, not a crash; a `web`
+  command no browser takes part in (open-untrusted, a11y), or too few (compare), is refused; and importing lib/mcp_hub.py with a Chrome manifest that drops the guard fails;
+- the three browsers' part of each table made from them is what shared code had written out before they had folders
+  (another browser may add to a table, never change their part): the Chrome guard's windows (`chrom(e|ium)`) and its
+  messages' name, human pacing's windows (`firefox|chrom(e|ium)`), traces' browsers, bounded mode's browser entries,
+  learn's browser rows, every `web` command's --browser choices and default, and `metacomputer browser`'s words;
+- each `browser.py` brings what its manifest's `web` commands call (start, page, shot, close, a11y, title...), and
+  the browsers' code and the framework import nothing they don't use;
+- what's made from the manifests is current (`scripts/gen-browsers.py --check`: docs/browsers.md,
+  lib/browserkit/browsers.sh, `metacomputer help`'s line for `browser`, CODEOWNERS), and browsers.sh only sets
+  variables;
+- the files that run in the VM as one file each agree with the manifests: lib/guest_profiles.py's profile folders, and
+  for each browser the flags its in_use recognises (a stand-in /proc: exactly that browser's manifest flags count, so
+  Firefox's set to --user-data-dir fails), lib/page_guest.py's engines, guests/ubuntu/guest_inspect.py's executables
+  and kept-profile folder;
+- no shared code (bin/, scripts/, lib/ but lib/browserkit, install.sh, get.sh, bench/, the providers', agents' and
+  sinks' folders, tools/) names a browser, the lint's pattern tried on known lines first, an allowed line's piece the
+  only text allowed (an allowed line with `or need == "webkit"` added is flagged), and every allowance still needed and
+  saying why;
+- hostile manifests (tests/hostile_manifests.py browsers): app-name patterns that would match every window or escape
+  the union, a partial guard, existing_profile, a guest OS this checkout hasn't (lib/guestkit's registry), a profile
+  folder or a bounded-mode path that leaves its place, YAML or shell in a value, CODEOWNERS and docs injections: each
+  refused by the check, by gen-browsers and by the hub's tables, naming the folder and the field.
+
+The guards themselves are tested where they were: the Chrome guard and pacing in `tests/test_hub.py` (for every kind
+of client), the guard on a VM in `tests/test_chrome_guard.py`; `metacomputer web` in `tests/test_page_guest.py`,
+`tests/test_reset_sync.py`, `tests/test_handoff.py` (a run's windows stay open while the user has the computer) and
+`tests/test_termsafe.py`.
 
 ## An agent session's computer: `tests/test_session_guard.py`
 
@@ -1055,8 +1104,8 @@ CA, made with `openssl` (the syslog checks are skipped without it). It checks:
   (`lib/sinkkit/vault.py check`); each `sink.py` brings the interface (`check_url`, and `request`, with `accepted` if it
   reads answers, or `deliver`); each kind's docs are a page that's there, and the section they name is in it (docs
   with no section, such as the kind's own README.md, pass too); what's made from the manifests is current (`scripts/gen-sinks.py --check`: docs/sinks.md, `metacomputer help`'s line for the event stream,
-  CODEOWNERS); no shared code (bin/, scripts/, lib/ but lib/sinkkit, install.sh, get.sh, bench/, the providers' and
-  the agents' folders, tools/) names a kind, the lint's pattern tried on known lines first and every allowance still
+  CODEOWNERS); no shared code (bin/, scripts/, lib/ but lib/sinkkit, install.sh, get.sh, bench/, the providers',
+  the agents' and the browsers' folders, tools/) names a kind, the lint's pattern tried on known lines first and every allowance still
   needed and saying why; the stream's code (lib/events.py, lib/sinkkit, each `sink.py`) imports nothing it doesn't
   use; and the stream answers every case in tests/fixtures/sink_cases.json and each kind's
   `tests/vault_cases.json` as they say (tests/sink_cases.py; test_vault_ops runs the same cases through the vault).
@@ -1625,7 +1674,8 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   folder; an agent's bash (setup.sh, cli.sh), sourced under a trace, only sets variables and defines functions, its
   hooks named for its own flag and none clashing with another agent's or with what sources it; what's made from the
   manifests is current (`scripts/gen-agents.py --check`: docs/agents.md, lib/agentkit/agents.sh, CODEOWNERS); and no
-  shared code (bin/, scripts/, lib/ but lib/agentkit, install.sh, get.sh and bench's harness) names an agent: the lint's
+  shared code (bin/, scripts/, lib/ but lib/agentkit, install.sh, get.sh, bench's harness, the sinks' and browsers'
+  folders) names an agent: the lint's
   pattern is tried on known lines first, and every allowance (a whole file, printed usage, a region, a word, a line) is
   still needed and says why. An agent's tests stay in tests/ (each is one of release.sh's suites by its name):
   test_agent_setup for the generic agents' steps, test_agents, test_install and test_plugin for Claude Code's and

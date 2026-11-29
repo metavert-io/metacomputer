@@ -617,7 +617,7 @@ def pacing_after_guards():
     body = c[c.index("    def on_tools_call("):c.index("    def session_for(")]
     order = [body.find(x) for x in ("self.coord_guard(", "self.chrome_guard(", "self.pace(name, args, sess)",
                                     "with owners.acting(), self.send_gate:")]
-    rx = mcp_hub.BROWSER_RE
+    rx = mcp_hub.PACED_RE
     return all(i > 0 for i in order) and order == sorted(order) and bool(rx.search("firefox")) \
         and bool(rx.search("Google-chrome")) and not rx.search("Mousepad") and not rx.search("libreoffice")
 
@@ -933,8 +933,8 @@ CLAIMS = [
      lambda m: "self._live = (0.0, -1, None)" in raw("lib/mcp_hub.py")),
     ("SECURITY.md", r"A `run_steps` step is judged by the window the driver runs it in, by the driver's own rules "
                     r"\(`step_targets`\)",
-     lambda m: "self.step_targets(args, CHROME_RE)" in raw("lib/mcp_hub.py")
-     and "self.step_targets(args, BROWSER_RE, strict=False)" in raw("lib/mcp_hub.py")
+     lambda m: "self.step_targets(args, GUARDED_RE)" in raw("lib/mcp_hub.py")
+     and "self.step_targets(args, PACED_RE, strict=False)" in raw("lib/mcp_hub.py")
      and "(acts and reads[i] is not None)" in raw("lib/mcp_hub.py")),
     ("SECURITY.md", r"A batch over the driver's (\d+) items is refused on the list as sent, before trailing reads are folded",
      lambda m: int(m[1]) == normaliser().MAX_STEPS and refuses_over_limit()),

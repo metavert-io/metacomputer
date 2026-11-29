@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """Browser checks on the virtual computer that need no model (`metacomputer web ...`).
 
-  compare URL                     the page in Firefox and Chrome, side by side,
+  compare URL                     the page in the two browsers that take part, side by side,
                                   plus differences in title, headings, links, controls, text
   responsive URL [--browser B] [--widths 1920,1280,768,500] [--baseline DIR]
                                   screenshots at several window widths; with --baseline,
                                   similarity scores and difference images against an earlier run;
-                                  --browser webkit: GNOME Web (WebKitGTK), when BROWSERS has webkit
+                                  --browser B: any browser that takes part (docs/browsers.md), if the VM has it
   a11y URL [--browser B]          accessibility smoke check: unlabelled controls, images
                                   without text alternatives, missing headings, vague link text
-  open-untrusted URL [--watch S]  open a link in a throwaway Chrome profile without touching
+  open-untrusted URL [--watch S]  open a link in a page-mode browser's throwaway profile without touching
                                   the page: redirect chain, URL changes, final page, password
                                   fields, downloads it started (these stay in the VM)
   gpu [URL] [--browser B|both]    what WebGL and WebGPU a page gets in the VM (renderer, adapter, whether it's
@@ -24,8 +24,8 @@
   responsive URL --device D,...   screenshots with phone and tablet emulation (iphone-15, pixel-8, galaxy-s24,
                                   ipad-air, laptop, desktop): size, pixel ratio, touch, user agent
   page open URL [--name N] | read [--text] | fill REF VALUE | select REF OPTION | click REF |
-       upload REF GUEST_PATH | close   precise page tools in a Firefox of their own (WebDriver BiDi;
-                                  Chrome has the driver's page tools): the page's controls by ref, exact
+       upload REF GUEST_PATH | close   precise page tools in a browser of their own (lib/page_guest.py:
+                                  WebDriver BiDi or DevTools): the page's controls by ref, exact
                                   values, uploads; never passwords or one-time codes (secrets fill --human)
 
 gpu, debug, read, responsive --device and page run in a browser of their own, started in the VM through the shell
@@ -33,13 +33,18 @@ channel (lib/page_guest.py, `metacomputer sh`: the hub's claim and refusals appl
 throwaway profile, with its remote-control port on the VM's loopback only. It shows as automated, so it's for
 checking and testing pages, not for signing in.
 
+Each browser's own part (how it's opened, read, photographed and closed, what a11y finds in what it read) is in its
+folder, browsers/<name>/browser.py, which these commands call, passing this module as T and the Driver as d; which
+browsers take part in each command, and each one's --browser choices and default, come from their manifests
+(lib/browserkit).
+
 Common options: --task NAME (write into results/NAME/), --record (screen recording),
 --override (even if another session is using the computer; ask first), --json.
 
 Each run reaches the VM through the hub (lib/mcomp_sdk.py), so the hub's guards
 apply to it; it claims the computer before it starts (one step under the owners
 lock, as an acting call does: shown in metacomputer who), opens its own browser
-windows (throwaway Chrome profiles, a new Firefox window) and closes them again.
+windows (on throwaway profiles, or new windows) and closes them again.
 --override releases other sessions' claims first, as `metacomputer release` does.
 Page content is untrusted data.
 """
@@ -76,6 +81,18 @@ ATSPI_ROLE = {"push button": "button", "toggle button": "button", "link": "link"
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import strictargs  # noqa: E402  (argparse that refuses what a command wouldn't use)
+from browserkit import manifests as browsers, registry as browser_registry  # noqa: E402  (browsers/<name>/)
+
+T = sys.modules[__name__]           # what each browser's browser.py is handed: this module (it may run as __main__)
+
+
+def browser(name):
+    """browsers/<name>/browser.py: the browser's own part of these commands."""
+    return browser_registry.module(name)
+
+
+def label(name):
+    return browsers.manifest(name)["label"]
 
 
 class Fail(Exception):
@@ -163,30 +180,25 @@ class Driver:
             f.write(base64.b64decode(r.images[0]["data"]))
         return path
 
-    # Firefox (accessibility tree; a new window, closed afterwards) -----------
-    def open_firefox(self, url, width=1920, app="firefox"):
-        """Firefox (or, app "epiphany", GNOME Web: WebKitGTK) in a new window at url; closed with close_firefox."""
+    # a browser's window by launch_app (a new window, closed afterwards) ----
+    def open_window(self, url, width, app, args, wait_past):
+        """A new window of the app (launch_app with args) at url, sized to width, once its page has a title (one that
+        doesn't start with any of wait_past); closed with close_windows."""
         before = {w["window_id"] for w in self.windows(app=app)}
-        args = ["--new-window", url] if app == "firefox" else [url]
         self.call("launch_app", {"name": app, "additional_arguments": args})
         w = self.wait_new_window(before, app=app, timeout=30)
         self.frame(w, width)
-        self.wait_page_firefox(w)
+        self.wait_title(w, wait_past)
         # every window this launch opened, so cleanup closes exactly those
         w["opened"] = [x["window_id"] for x in self.windows(app=app) if x["window_id"] not in before]
         w["app"] = app
         return w
 
-    def open_webkit(self, url, width=1920):
-        if not lab("sh", "--read-only", "-c", "command -v epiphany", check=False).strip():
-            raise Fail("GNOME Web isn't in this VM: add webkit to BROWSERS in config/local.env and rebuild")
-        return self.open_firefox(url, width, app="epiphany")
-
-    def wait_page_firefox(self, w, timeout=25):
+    def wait_title(self, w, wait_past, timeout=25):
         end, last = time.time() + timeout, None
         while time.time() < end:
             t = next((x.get("title") for x in self.windows(pid=w["pid"]) if x["window_id"] == w["window_id"]), "")
-            if t and t != last and not t.startswith(("Mozilla Firefox", "New Tab", "Blank page")):
+            if t and t != last and not t.startswith(wait_past):
                 last = t
                 time.sleep(1.5)  # let late content settle
                 cur = next((x.get("title") for x in self.windows(pid=w["pid"]) if x["window_id"] == w["window_id"]), "")
@@ -196,9 +208,10 @@ class Driver:
             time.sleep(0.5)
         w["title"] = last or ""
 
-    def close_firefox(self, w):
+    def close_windows(self, w, label, app):
         """Close the windows this run opened, as the window manager's close button does
-        (WM_DELETE_WINDOW via wmctrl), then confirm they're gone. Other Firefox windows stay."""
+        (WM_DELETE_WINDOW via wmctrl), then confirm they're gone (app: whose windows to look in). Other windows of the
+        browser stay; messages call them `label` windows."""
         ids = w.get("opened") or [w["window_id"]]
         # Closing goes to the VM over SSH, not through the hub, so it looks for a handoff itself (under the dispatch
         # lock, held while it closes them): while the user has the computer the windows stay open.
@@ -207,112 +220,25 @@ class Driver:
                 for wid in ids:
                     guest(f"/opt/metacomputer/bin/session-run wmctrl -ic {hex(wid)}")
         except owners.HandoffOpen:
-            say(f"left this run's Firefox window(s) {[hex(x) for x in ids]} open: the user has the computer "
+            say(f"left this run's {label} window(s) {[hex(x) for x in ids]} open: the user has the computer "
                 "(metacomputer handoff)")
             return False
         except (OSError, TimeoutError) as e:
-            say(f"left this run's Firefox window(s) {[hex(x) for x in ids]} open: couldn't check for a handoff ({e})")
+            say(f"left this run's {label} window(s) {[hex(x) for x in ids]} open: couldn't check for a handoff ({e})")
             return False
         end = time.time() + 10
         while time.time() < end:
-            left = [x for x in self.windows(app=w.get("app") or "firefox") if x["window_id"] in ids]
+            left = [x for x in self.windows(app=app) if x["window_id"] in ids]
             if not left:
                 return True
             time.sleep(0.5)
-        say(f"warning: Firefox window(s) {[hex(x['window_id']) for x in left]} did not close")
+        say(f"warning: {label} window(s) {[hex(x['window_id']) for x in left]} did not close")
         return False
 
-    def firefox_page(self, w):
-        r = self.call("get_window_state", {"pid": w["pid"], "window_id": w["window_id"], "include_screenshot": False,
-                                           "tree_format": "elements", "max_elements": 3000, "timeout_ms": 5000})
-        els = (r.structured or {}).get("elements", [])
-        def idx(e):
-            tok = e.get("element_token") or ""
-            return int(tok.rsplit(":", 1)[1]) if ":" in tok else e.get("element_index")
-        by = {idx(e): e for e in els}
-
-        def under(e, root):
-            seen, p = 0, e.get("parent_index")
-            while p is not None and seen < 64:
-                if p == root:
-                    return True
-                p, seen = (by.get(p) or {}).get("parent_index"), seen + 1
-            return False
-        # A read returns every window of the Firefox process; use this window's frame.
-        title = (w.get("title") or "").strip()
-        frame = next((e for e in els if e.get("role") == "frame" and (e.get("label") or "").strip() == title), None)
-        doc = next((e for e in els if e.get("role") == "document web" and (frame is None or under(e, idx(frame)))), None)
-        if not doc:
-            return {"title": title, "items": [], "text": ""}
-        root = idx(doc)
-
-        def inside(e):
-            return under(e, root)
-        items, words = [], []
-        for e in els:
-            if e is doc or not inside(e):
-                continue
-            role = ATSPI_ROLE.get(e.get("role", ""), e.get("role", ""))
-            name = (e.get("label") or "").replace("\ufffc", "").strip()
-            if role == "button" and " Browse\u2026" in name:
-                name = name.split(" Browse\u2026", 1)[0]  # Firefox names file inputs "<label> Browse… <state>"
-            items.append({"role": role, "name": name, "ref": e.get("element_token")})
-            if role in ("text", "heading", "link", "listitem", "label", "static", "button") and name:
-                words.append(name)
-        return {"title": (doc.get("label") or "").strip(), "items": items, "text": " ".join(words)}
-
-    # Chrome (driver-owned throwaway profile; page tools) ---------------------
-    def open_chrome(self, url, session, width=1920, profile=None):
-        # A name of its own for every run: the hub keeps one driver connection, and Cua Driver keeps an
-        # ended session's name ended for that connection's lifetime, so a fixed name works only once.
-        session = f"{session}-{os.getpid()}-{len(self.sessions) + 1}-{int(time.time() * 1000) % 1000000}"
-        r = self.call("browser_prepare", {"session": session, "allow_launch": True,
-                                          "profile": profile or {"mode": "isolated_new"}})
-        self.sessions.add(session)
-        pid = (r.structured or {}).get("prepared_pid")
-        w = self.wait_new_window(set(), pid=pid)
-        self.frame(w, width)
-        b = self.call("get_browser_state", {"pid": pid, "window_id": w["window_id"], "session": session}).structured
-        tgt = {"target_id": b["target_id"], "tab_id": b["tabs"][0]["tab_id"], "session": session}
-        w["target"] = tgt
-        if url:
-            self.call("browser_navigate", {**tgt, "url": url})
-            self.wait_page_chrome(w)
-        return w
-
+    # a browser's page through the driver's page tools (page mode) -----------
     def bind(self, w):
         return self.call("get_browser_state", {"pid": w["pid"], "window_id": w["window_id"],
                                                "session": w["target"]["session"]}, ok=False).structured or {}
-
-    def wait_page_chrome(self, w, timeout=25):
-        end, last = time.time() + timeout, None
-        while time.time() < end:
-            tabs = self.bind(w).get("tabs") or [{}]
-            cur = (tabs[0].get("url"), tabs[0].get("title"))
-            if cur == last and cur[0] and cur[0] != "about:blank":
-                return
-            last = cur
-            time.sleep(0.8)
-
-    def chrome_page(self, w):
-        s = self.call("get_browser_state", {**w["target"], "snapshot_format": "semantic_v2"}).structured or {}
-        items = []
-        for r in (s.get("refs") or []) + (s.get("content_refs") or []):
-            items.append({"role": (r.get("role") or "").lower(), "name": (r.get("name") or "").strip(),
-                          "ref": r.get("ref"), "states": r.get("states") or {}})
-        words = [i["name"] for i in items if i["role"] in ("statictext", "heading", "link", "button") and i["name"]]
-        dom = self.call("get_browser_state", {**w["target"], "snapshot_format": "dom_refs_v1"}, ok=False).structured or {}
-        page = s.get("page") or {}
-        return {"title": page.get("title", ""), "url": page.get("url", ""), "items": items, "text": " ".join(words),
-                "outline": s.get("outline", ""), "dom": dom.get("refs") or []}
-
-    def chrome_viewport_png(self, w, path):
-        r = self.call("get_browser_state", {**w["target"], "snapshot_format": "semantic_v2", "include_screenshot": True})
-        if r.images:
-            with open(path, "wb") as f:
-                f.write(base64.b64decode(r.images[0]["data"]))
-            return path
-        return self.window_png(w, path)
 
 
 # --- shared plumbing -----------------------------------------------------------
@@ -387,35 +313,40 @@ def ssim_and_diff(new, old, diff_out):
 def cmd_compare(a):
     run = Run("compare", a)
     d = run.d
-    ff = d.open_firefox(a.url)
-    ff_page = d.firefox_page(ff)
-    d.window_png(ff, run.path("firefox.png"))
-    ch = d.open_chrome(a.url, "web-compare")
-    ch_page = d.chrome_page(ch)
-    d.window_png(ch, run.path("chrome.png"))
-    d.close_firefox(ff)
-    side_by_side([run.path("firefox.png"), run.path("chrome.png")], run.path("side-by-side.png"))
+    one, two = browsers.web_takers("compare")      # the page in each of the two, side by side
+    b1, b2 = browser(one), browser(two)
+    w1 = b1.start(T, d, a.url, session="web-compare")
+    p1 = b1.page(T, d, w1)
+    d.window_png(w1, run.path(f"{one}.png"))
+    w2 = b2.start(T, d, a.url, session="web-compare")
+    p2 = b2.page(T, d, w2)
+    d.window_png(w2, run.path(f"{two}.png"))
+    b1.close(T, d, w1)
+    b2.close(T, d, w2)
+    side_by_side([run.path(f"{one}.png"), run.path(f"{two}.png")], run.path("side-by-side.png"))
+    l1, l2 = label(one), label(two)
 
     def pick(page, roles):
         return [i["name"] for i in page["items"] if i["role"] in roles and i["name"]]
     rows, diffs = [], {}
-    for label, roles in (("headings", {"heading"}), ("links", {"link"}),
-                         ("controls", {"button", "textbox", "combobox", "checkbox", "radio"})):
-        f, c = pick(ff_page, roles), pick(ch_page, roles)
+    for what, roles in (("headings", {"heading"}), ("links", {"link"}),
+                        ("controls", {"button", "textbox", "combobox", "checkbox", "radio"})):
+        f, c = pick(p1, roles), pick(p2, roles)
         only_f, only_c = sorted(set(f) - set(c)), sorted(set(c) - set(f))
-        diffs[label] = {"firefox": len(f), "chrome": len(c), "only_firefox": only_f[:30], "only_chrome": only_c[:30]}
-        rows.append(f"| {label} | {len(f)} | {len(c)} | {', '.join(only_f[:6]) or '-'} | {', '.join(only_c[:6]) or '-'} |")
-    sim = difflib.SequenceMatcher(None, ff_page["text"].split(), ch_page["text"].split()).ratio()
-    report = {"url": a.url, "titles": {"firefox": ff.get("title"), "chrome": ch_page["title"]},
+        diffs[what] = {one: len(f), two: len(c), f"only_{one}": only_f[:30], f"only_{two}": only_c[:30]}
+        rows.append(f"| {what} | {len(f)} | {len(c)} | {', '.join(only_f[:6]) or '-'} | {', '.join(only_c[:6]) or '-'} |")
+    sim = difflib.SequenceMatcher(None, p1["text"].split(), p2["text"].split()).ratio()
+    t1, t2 = b1.title(w1, p1), b2.title(w2, p2)
+    report = {"url": a.url, "titles": {one: t1, two: t2},
               "text_similarity": round(sim, 3), "differences": diffs,
-              "files": {"side_by_side": run.path("side-by-side.png"), "firefox": run.path("firefox.png"),
-                        "chrome": run.path("chrome.png")}}
+              "files": {"side_by_side": run.path("side-by-side.png"), one: run.path(f"{one}.png"),
+                        two: run.path(f"{two}.png")}}
     md = "\n".join([f"# Cross-browser check: {a.url}", "",
-                    f"- Firefox window title: {ff.get('title')}", f"- Chrome page title: {ch_page['title']}",
+                    f"- {l1} {b1.TITLE_WORDS}: {t1}", f"- {l2} {b2.TITLE_WORDS}: {t2}",
                     f"- Visible-text similarity (word sequence): {sim:.0%}", "",
-                    "| | Firefox | Chrome | only in Firefox | only in Chrome |", "|---|---|---|---|---|", *rows, "",
+                    f"| | {l1} | {l2} | only in {l1} | only in {l2} |", "|---|---|---|---|---|", *rows, "",
                     f"Side by side: {run.path('side-by-side.png')}",
-                    "Names compare the accessibility tree (Firefox) with Chrome's page snapshot; small "
+                    f"Names compare {b1.READS} with {b2.READS}; small "
                     "wording differences can come from how each browser names things."])
     return run.finish(report, md)
 
@@ -424,14 +355,14 @@ def cmd_responsive(a):
     run = Run("responsive", a)
     d = run.d
     widths = [int(x) for x in a.widths.split(",")]
-    w = (d.open_chrome(a.url, "web-responsive", widths[0]) if a.browser == "chrome" else
-         d.open_webkit(a.url, widths[0]) if a.browser == "webkit" else d.open_firefox(a.url, widths[0]))
+    b = browser(a.browser)
+    w = b.start(T, d, a.url, widths[0], session="web-responsive")
     shots, scores = [], []
     for wd in widths:
         d.frame(w, wd)
         time.sleep(1.2)
         p = run.path(f"{a.browser}-{wd}.png")
-        (d.chrome_viewport_png(w, p) if a.browser == "chrome" else d.window_png(w, p))
+        b.shot(T, d, w, p)
         shots.append(p)
         if a.baseline:
             old = os.path.join(a.baseline, os.path.basename(p))
@@ -441,8 +372,7 @@ def cmd_responsive(a):
                                "diff": run.path(f"diff-{a.browser}-{wd}.png")})
             else:
                 scores.append({"width": wd, "ssim": None, "changed": None, "note": "no baseline image"})
-    if a.browser in ("firefox", "webkit"):
-        d.close_firefox(w)
+    b.close(T, d, w)
     side_by_side(shots, run.path("sheet.png"), height=600)
     report = {"url": a.url, "browser": a.browser, "widths": widths, "screenshots": shots,
               "sheet": run.path("sheet.png"), "baseline": a.baseline, "comparison": scores}
@@ -459,33 +389,12 @@ def cmd_responsive(a):
 def cmd_a11y(a):
     run = Run("a11y", a)
     d = run.d
-    findings = []
-    if a.browser == "chrome":
-        w = d.open_chrome(a.url, "web-a11y")
-        page = d.chrome_page(w)
-        for i in page["items"]:
-            if i["role"] in INTERACTIVE and not i["name"] and i["role"] != "option":
-                findings.append({"issue": f"unlabelled {i['role']}", "ref": i["ref"]})
-            if i["role"] in ("image", "img") and not i["name"]:
-                findings.append({"issue": "image without a text alternative", "ref": i["ref"]})
-            if i["role"] == "link" and i["name"].lower() in VAGUE_LINKS:
-                findings.append({"issue": f"vague link text \"{i['name']}\"", "ref": i["ref"]})
-        for r in page["dom"]:
-            if r.get("node") == "img" and "alt=" not in (r.get("label") or ""):
-                findings.append({"issue": "img element without an alt attribute", "ref": r.get("ref")})
-        d.window_png(w, run.path("page.png"))
-    else:
-        w = d.open_firefox(a.url)
-        page = d.firefox_page(w)
-        for i in page["items"]:
-            if i["role"] in INTERACTIVE and not i["name"]:
-                findings.append({"issue": f"unlabelled {i['role']}", "ref": i["ref"]})
-            if i["role"] == "image" and not i["name"]:
-                findings.append({"issue": "image without a text alternative", "ref": i["ref"]})
-            if i["role"] == "link" and i["name"].lower() in VAGUE_LINKS:
-                findings.append({"issue": f"vague link text \"{i['name']}\"", "ref": i["ref"]})
-        d.window_png(w, run.path("page.png"))
-        d.close_firefox(w)
+    b = browser(a.browser)
+    w = b.start(T, d, a.url, session="web-a11y")
+    page = b.page(T, d, w)
+    findings = b.a11y(T, page)
+    d.window_png(w, run.path("page.png"))
+    b.close(T, d, w)
     headings = [i for i in page["items"] if i["role"] == "heading"]
     if not headings:
         findings.append({"issue": "no headings on the page"})
@@ -583,7 +492,9 @@ def cmd_open_untrusted(a):
         elif line.lower().startswith("location:") and chain:
             chain[-1]["location"] = line.split(":", 1)[1].strip()
     before = set(guest("ls -1 ~/Downloads 2>/dev/null").split("\n"))
-    w = d.open_chrome(None, "web-untrusted")
+    name, = browsers.web_takers("open-untrusted")      # a page-mode browser on a throwaway profile
+    page_mode = browser(name)
+    w = page_mode.start(T, d, None, session="web-untrusted")
     d.call("browser_navigate", {**w["target"], "url": a.url})
     seen, end = [], time.time() + a.watch
     while time.time() < end:
@@ -596,8 +507,8 @@ def cmd_open_untrusted(a):
             pw = sum(1 for r in dom.get("refs") or [] if "type=password" in (r.get("label") or ""))
             seen.append({"t": round(a.watch - (end - time.time()), 1), "tabs": state, "password_fields": pw})
         time.sleep(0.4)
-    page = d.chrome_page(w)
-    d.chrome_viewport_png(w, run.path("final.png"))
+    page = page_mode.page(T, d, w)
+    page_mode.shot(T, d, w, run.path("final.png"))
     after = set(guest("ls -1 ~/Downloads 2>/dev/null").split("\n"))
     new_files = sorted(x for x in after - before if x)
     passwords = [r for r in page["dom"] if "type=password" in (r.get("label") or "")]
@@ -612,7 +523,8 @@ def cmd_open_untrusted(a):
               "password_fields": len(passwords), "asked_for_password_on": asked, "forms_fields": sum(1 for r in page["dom"] if r.get("node") in ("input", "textarea", "select")),
               "new_downloads_in_vm": new_files, "screenshot": run.path("final.png")}
     md = "\n".join([f"# Untrusted link: {a.url}", "",
-                    "Opened in a throwaway Chrome profile in the VM; nothing on the page was clicked or typed into.", "",
+                    f"Opened in a throwaway {label(name)} profile in the VM; nothing on the page was clicked or typed "
+                    "into.", "",
                     "Server redirects (curl inside the VM): " + (" -> ".join(
                         f"{c['status']}" + (f" {c['location']}" if c.get("location") else "") for c in chain) or "none"),
                     f"Browser URL/tab changes over {a.watch} s: {len(seen)}",
@@ -738,7 +650,7 @@ NO_GPU = ("The VM has no GPU: WebGL and WebGPU run in software there (Mesa's llv
 
 def cmd_gpu(a):
     d = results_dir("gpu", a)
-    engines = ["chrome", "firefox"] if a.browser == "both" else [a.browser]
+    engines = list(browsers.web_choices("gpu")) if a.browser == "both" else [a.browser]
     per = {}
     lines = [f"# WebGL and WebGPU: {a.url or '(a blank page)'}", ""]
     for eng in engines:
@@ -939,10 +851,8 @@ def main(argv):
         p.add_argument("--override", action="store_true", help="run even if another session is using the computer")
         p.add_argument("--json", action="store_true", help="print the report as JSON")
         if name in ("responsive", "a11y"):
-            # GNOME Web (webkit) for screenshots only: its page content isn't in the accessibility tree the driver
-            # reads (WebKitGTK 6 on GTK 4), so there's nothing for a11y to check there.
-            p.add_argument("--browser", choices=("chrome", "firefox", "webkit") if name == "responsive"
-                           else ("chrome", "firefox"), default="chrome")
+            # each browser that takes part (its manifest's web commands), its default first
+            p.add_argument("--browser", choices=browsers.web_choices(name), default=browsers.web_default(name))
         if name == "responsive":
             p.add_argument("--device", help="phone and tablet emulation instead of window widths: "
                                             "iphone-15,pixel-8,galaxy-s24,ipad-air,laptop,desktop")
@@ -955,8 +865,8 @@ def main(argv):
     for name in ("gpu", "debug", "read"):
         p = sub.add_parser(name)
         p.add_argument("url", nargs="?" if name == "gpu" else None, default="")
-        p.add_argument("--browser", choices=("chrome", "firefox", "both") if name == "gpu" else ("chrome", "firefox"),
-                       default="chrome")
+        p.add_argument("--browser", choices=browsers.web_choices(name) + (("both",) if name == "gpu" else ()),
+                       default=browsers.web_default(name))
         p.add_argument("--wait", type=float, default=5.0 if name == "gpu" else 3.0, help="seconds after load")
         p.add_argument("--task", help="write into results/TASK/")
         p.add_argument("--override", action="store_true", help="run even if another session is using the computer")
@@ -970,7 +880,7 @@ def main(argv):
     p.add_argument("action", choices=("open", "read", "fill", "select", "click", "upload", "close"))
     p.add_argument("rest", nargs="*")
     p.add_argument("--name", default="default")
-    p.add_argument("--browser", choices=("firefox", "chrome"), default="firefox")
+    p.add_argument("--browser", choices=browsers.web_choices("page"), default=browsers.web_default("page"))
     p.add_argument("--device")
     p.add_argument("--downloads", help="a folder in the VM where downloads go without asking (open)")
     p.add_argument("--text", action="store_true", help="read: the page's main text too")
@@ -1000,8 +910,10 @@ def main(argv):
     if a.cmd in ("gpu", "debug", "read") and a.url and not URL_RE.fullmatch(a.url):
         say("metacomputer web: give an http:// or https:// URL")
         return 2
-    if a.cmd == "responsive" and a.device and a.browser == "webkit":
-        say("metacomputer web responsive: --device emulation is for chrome or firefox (GNOME Web runs at window widths)")
+    emulates = [n for n in browsers.web_choices("responsive") if n in browsers.web_takers("devices")]
+    if a.cmd == "responsive" and a.device and a.browser not in emulates:
+        say(f"metacomputer web responsive: --device emulation is for {' or '.join(emulates)} ({label(a.browser)} runs "
+            "at window widths)")
         return 2
     fn = {"compare": cmd_compare, "responsive": cmd_responsive_devices if a.cmd == "responsive" and a.device else cmd_responsive,
           "a11y": cmd_a11y, "open-untrusted": cmd_open_untrusted, "gpu": cmd_gpu, "debug": cmd_debug,
@@ -1011,7 +923,7 @@ def main(argv):
     except (Fail, KeyError, OSError, subprocess.CalledProcessError) as e:
         for r in CURRENT:
             try:
-                r.d.close()        # ends its sessions (driver-owned Chrome windows close) and the claim
+                r.d.close()        # ends its sessions (the windows of the driver's own browsers close) and the claim
             except Exception:
                 pass
         say(f"metacomputer web {a.cmd}: {e}")

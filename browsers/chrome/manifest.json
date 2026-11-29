@@ -1,0 +1,96 @@
+{
+  "label": "Chrome",
+  "about": "Google Chrome, optional (BROWSERS; ./install.sh --no-chrome): human mode from launch_app, and page and hybrid modes through Cua Driver's browser tools on a profile the driver owns",
+  "docs": "docs/chrome-investigation.md",
+  "owners": [
+    "@jonradoff"
+  ],
+  "words": [
+    "Google Chrome",
+    "Chromium"
+  ],
+  "optional": true,
+  "modes": [
+    "human",
+    "page",
+    "hybrid"
+  ],
+  "agent_default": true,
+  "guards": [
+    "foreground_input",
+    "set_value_refused",
+    "run_script_refused",
+    "input_reset"
+  ],
+  "pacing": true,
+  "profiles": {
+    "kinds": [
+      "default",
+      "isolated_new",
+      "isolated_named"
+    ],
+    "store": ".local/state/cua-driver/browser-profiles",
+    "flags": [
+      "--user-data-dir"
+    ]
+  },
+  "guest": {
+    "ubuntu": {
+      "apps": "chrom(e|ium)",
+      "bounded": {
+        "names": [
+          "google-chrome",
+          "google-chrome-stable",
+          "chrome",
+          "google chrome",
+          "chromium"
+        ],
+        "path": "/opt/google/chrome/google-chrome",
+        "executables": [
+          "/opt/google/chrome/chrome"
+        ]
+      },
+      "titles": [
+        "Google Chrome",
+        "Chromium"
+      ]
+    }
+  },
+  "learn": {
+    "notes": "BROWSER.md",
+    "fragments": [
+      "google-chrome",
+      "chrome",
+      "chromium"
+    ],
+    "titles": [
+      "google chrome"
+    ]
+  },
+  "web": {
+    "commands": [
+      "compare",
+      "responsive",
+      "devices",
+      "a11y",
+      "open-untrusted",
+      "gpu",
+      "debug",
+      "read",
+      "page"
+    ],
+    "default_for": [
+      "responsive",
+      "a11y",
+      "gpu",
+      "debug",
+      "read"
+    ]
+  },
+  "quirks": [
+    "ignores input through the driver's virtual devices, and while one of the driver's device pairs exists it ignores all keyboard input, foreground keys too: the Chrome guard",
+    "page and hybrid modes launch it with the driver's DevTools route, which sites can see: account pages go through human mode",
+    "page mode only on a profile the driver owns (isolated_new, thrown away with the session, or isolated_named, kept): never the user's own (existing_profile)",
+    "WebGL in the VM only through SwiftShader, which it no longer falls back to by itself (lib/page_guest.py passes the flag)"
+  ]
+}

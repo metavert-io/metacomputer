@@ -100,7 +100,7 @@ class Box:
     def __init__(self, td, tag):
         self.root = os.path.join(td, tag)
         self.co = os.path.join(self.root, "co")
-        for d in ("bin", "scripts", "lib", "providers", "coding-agents", "sinks", "guests"):
+        for d in ("bin", "scripts", "lib", "providers", "coding-agents", "sinks", "guests", "browsers"):
             shutil.copytree(os.path.join(LAB, d), os.path.join(self.co, d),
                             ignore=shutil.ignore_patterns("__pycache__"))
         shutil.copy(os.path.join(LAB, "install.sh"), self.co)
@@ -3129,11 +3129,11 @@ REAP_ALLOWED = {
 
 def mac_side_files():
     """What runs on this Mac: install.sh and every file of bin/, scripts/, lib/, the providers' folders
-    (providers/<name>/), the agents' (coding-agents/<name>/), the event sinks' (sinks/<kind>/) and the guests'
-    (guests/<os>/), less what a provider or a guest puts into the computer (a provider's guest/, a guest's payloads
-    provision/ and remote/)."""
+    (providers/<name>/), the agents' (coding-agents/<name>/), the event sinks' (sinks/<kind>/), the guests'
+    (guests/<os>/) and the browsers' (browsers/<name>/), less what a provider or a guest puts into the computer (a
+    provider's guest/, a guest's payloads provision/ and remote/)."""
     out = []
-    for top in ("bin", "scripts", "lib", "providers", "coding-agents", "sinks", "guests"):
+    for top in ("bin", "scripts", "lib", "providers", "coding-agents", "sinks", "guests", "browsers"):
         for d, _, fs in os.walk(os.path.join(LAB, top)):
             rel_d = os.path.relpath(d, LAB)
             if "__pycache__" in d or (top == "providers" and "guest" in rel_d.split(os.sep)[2:3]) \

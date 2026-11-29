@@ -1,0 +1,78 @@
+{
+  "label": "Firefox",
+  "about": "Mozilla's Firefox, the VM's own browser: human mode through its accessibility tree, with kept profiles for sign-ins; metacomputer web page drives a Firefox of its own through WebDriver BiDi",
+  "docs": "skills/metacomputer/DESKTOP.md#firefox",
+  "owners": [
+    "@jonradoff"
+  ],
+  "words": [
+    "Mozilla"
+  ],
+  "optional": false,
+  "modes": [
+    "human"
+  ],
+  "agent_default": true,
+  "guards": [],
+  "pacing": true,
+  "profiles": {
+    "kinds": [
+      "default",
+      "kept"
+    ],
+    "store": ".local/state/metacomputer/firefox-profiles",
+    "flags": [
+      "--profile",
+      "-profile"
+    ]
+  },
+  "guest": {
+    "ubuntu": {
+      "apps": "firefox",
+      "launch": "firefox",
+      "bounded": {
+        "names": [
+          "firefox",
+          "firefox-esr",
+          "mozilla firefox"
+        ],
+        "path": "/usr/lib/firefox/firefox",
+        "executables": [
+          "/usr/lib/firefox/firefox-bin"
+        ]
+      },
+      "titles": [
+        "Mozilla Firefox"
+      ]
+    }
+  },
+  "learn": {
+    "notes": "DESKTOP.md",
+    "fragments": [
+      "firefox"
+    ],
+    "titles": [
+      "mozilla firefox"
+    ]
+  },
+  "web": {
+    "commands": [
+      "compare",
+      "responsive",
+      "devices",
+      "a11y",
+      "gpu",
+      "debug",
+      "read",
+      "page"
+    ],
+    "default_for": [
+      "page"
+    ]
+  },
+  "quirks": [
+    "page fields ignore background typing and set_value: typing goes in the foreground, without an element token (skills/metacomputer/DESKTOP.md)",
+    "the driver has no page route for it (get_browser_state refuses with browser_route_unavailable): page and hybrid modes are Chrome's",
+    "a read of one of its windows returns every one of its windows' trees, one frame each"
+  ]
+}

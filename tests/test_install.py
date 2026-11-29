@@ -725,10 +725,11 @@ def test_install_lock():
 
 def copy_agents(root):
     """The agents' folders and their framework (lib/agentkit), which lib/owners.py and install.sh read; the event
-    sinks' (sinks/, lib/sinkkit), which lib/events.py reads; and the guests' (guests/, lib/guestkit), which install.sh,
-    the build scripts and lib/update.py read."""
+    sinks' (sinks/, lib/sinkkit), which lib/events.py reads; the guests' (guests/, lib/guestkit), which install.sh,
+    the build scripts and lib/update.py read; and the browsers' (browsers/, lib/browserkit), which bin/metacomputer
+    (lib/browserkit/browsers.sh) and the hub's helpers read."""
     for d in ("coding-agents", os.path.join("lib", "agentkit"), "sinks", os.path.join("lib", "sinkkit"), "guests",
-              os.path.join("lib", "guestkit")):
+              os.path.join("lib", "guestkit"), "browsers", os.path.join("lib", "browserkit")):
         if not os.path.exists(os.path.join(root, d)):
             shutil.copytree(os.path.join(LAB, d), os.path.join(root, d), ignore=shutil.ignore_patterns("__pycache__"))
 

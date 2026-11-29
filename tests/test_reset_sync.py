@@ -101,8 +101,9 @@ class FakeDriver(browser_tools.Driver):
 
 
 d = FakeDriver()
-w1 = d.open_chrome(None, "web-untrusted")
-w2 = d.open_chrome(None, "web-untrusted")
+chrome = browser_tools.browser("chrome")        # browsers/chrome/browser.py: names each run's driver session
+w1 = chrome.start(browser_tools, d, None, session="web-untrusted")
+w2 = chrome.start(browser_tools, d, None, session="web-untrusted")
 names = [a["session"] for t, a in calls if t == "browser_prepare"]
 check("two runs, two session names", len(names) == 2 and names[0] != names[1], str(names))
 check("names keep their readable prefix", all(n.startswith("web-untrusted-") for n in names), str(names))

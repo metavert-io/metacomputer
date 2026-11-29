@@ -52,6 +52,20 @@ project; its [DESKTOP.md](skills/metacomputer/DESKTOP.md) holds the desktop rule
   puts typed text in a log. Never
   send background input or `set_value` to Chrome (the hub enforces it);
   `metacomputer input-reset` if Chrome ignores typing.
+  Each browser's code and data live in its own folder, `browsers/<name>/` (browsers/README.md; `firefox`, `chrome`,
+  `webkit` for GNOME Web): its manifest (its modes, the guards its windows get, human pacing, its profiles, how it's
+  launched and known in each guest OS, learn's words, the `metacomputer web` commands it takes part in, its quirks, its
+  reviewers) and, where its part of `metacomputer web` differs, `browser.py` (start, page, shot, close, a11y, called
+  by `lib/browser_tools.py` with itself as T). `lib/browserkit/` is the framework (the registry, an explicit list; the
+  manifests and the tables made from them; `browsers.sh`, what bash reads). The hub's guards stay in `lib/mcp_hub.py`
+  and decide there: the manifests say only which windows the Chrome guard and pacing apply to and what their messages
+  call the browser, and a manifest that fails its checks stops the hub from starting. The security floor,
+  `lib/browserkit/floor.py` (the framework's, never a folder's), says the least each manifest must give: the guards
+  and pacing its windows get, its pinned app names and label, page mode, the only bounded-mode entries it may name; a
+  browser it doesn't name is refused. Never let a manifest decide what a guard may skip. Shared code
+  never names a browser: `tests/test_browsers.py` fails on a line that does (its LINT_FILES, LINT_PREFIXES, PRINTED,
+  LINT_WORDS and LINT_ALLOW say why each exception is there; an allowed line's piece is all that's allowed). After changing a manifest or the registry, run
+  `python3 scripts/gen-browsers.py` (docs/browsers.md, browsers.sh, `metacomputer help`'s line, CODEOWNERS).
 - Logins, 2FA codes and API keys: never ask for or type passwords, codes, keys or
   the vault passphrase. Use `metacomputer secrets list` / `fill NAME --field
   password|username|otp` in page-mode Chrome (`--human` for the focused field of the VM's
@@ -528,7 +542,7 @@ metacomputer learn report | review | approve ID | list   # lessons from your own
   `python3 tests/test_vault_ops.py`, `python3 tests/test_vault_tokens.py`, `python3 tests/test_vault_approvals.py`, `python3 tests/test_vault_import.py`, `python3 tests/test_secret_fill.py`, `python3 tests/test_vault_payments.py`, and the boundary checks
   `test_guest_import`, `test_termsafe`, `test_key_pinning`, `test_build_refusals`, `test_owners`,
   `test_bench_workdir`, `test_bench_checks`, `test_vm_runner`, `test_vm_stop`, `test_reset_sync`, `test_plugin`, `test_learn`, `test_storage`,
-  `test_install`, `test_events`, `test_doc_claims`, `test_release`, `test_handoff`, `test_hidden_text`, `test_multi_vm`, `test_vault_codes`, `test_guest_profiles`, `test_guests`, `test_netpolicy`, `test_botcheck`, `test_traces`, `test_page_guest`, `test_update`, `test_agents`, `test_cloud_adapters`, `test_session_guard`, `test_remote`, `test_sprites`, `test_agent_setup`, `test_vault_payments`, `test_help`, `test_acting`, `test_vercel`, `test_cloudflare` (no VM;
+  `test_install`, `test_events`, `test_doc_claims`, `test_release`, `test_handoff`, `test_hidden_text`, `test_multi_vm`, `test_vault_codes`, `test_guest_profiles`, `test_guests`, `test_netpolicy`, `test_botcheck`, `test_browsers`, `test_traces`, `test_page_guest`, `test_update`, `test_agents`, `test_cloud_adapters`, `test_session_guard`, `test_remote`, `test_sprites`, `test_agent_setup`, `test_vault_payments`, `test_help`, `test_acting`, `test_vercel`, `test_cloudflare` (no VM;
   `scripts/release.sh` runs exactly these; the multi-VM one uses a fake runner, never this Mac's VMs),
   `tests/test_options.py` (test VM only; it switches the VM's SSH and driver settings),
   `tests/test_storage_vm.py` (test VM only; it stops, starts and resets it), and

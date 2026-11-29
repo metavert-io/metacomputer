@@ -16,15 +16,14 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import labconfig  # noqa: E402
+from browserkit import manifests as browsers  # noqa: E402  (browsers/<name>/manifest.json: their bounded-mode entries)
 
 LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PROFILES = os.path.join(LAB, "config", "driver-profiles")
 
-# (names people use, launch path, process executables whose windows it opens, needs)
-APPS = [
-    (("firefox", "firefox-esr", "mozilla firefox"), "/usr/lib/firefox/firefox", ["/usr/lib/firefox/firefox-bin"], None),
-    (("google-chrome", "google-chrome-stable", "chrome", "google chrome", "chromium"),
-     "/opt/google/chrome/google-chrome", ["/opt/google/chrome/chrome"], "chrome"),
+# (names people use, launch path, process executables whose windows it opens, needs): the browsers' first, from their
+# manifests (guest.<os>.bounded; needs: the browser's name when the VM may be built without it), then the other apps
+APPS = browsers.bounded_apps() + [
     (("mousepad", "text editor"), "/usr/bin/mousepad", ["/usr/bin/mousepad"], None),
     (("gnome-calculator", "calculator", "org.gnome.calculator"), "/usr/bin/gnome-calculator",
      ["/usr/bin/gnome-calculator"], None),
@@ -65,7 +64,7 @@ def launch_path_for(name):
 
 
 def rewrite_launch(args):
-    """In bounded mode, turn launch_app {"name": "firefox"} into the absolute path the manifest allows.
+    """In bounded mode, turn launch_app {"name": NAME} into the absolute path the manifest allows.
     Returns a note when it changed something, else None."""
     if not isinstance(args, dict) or not isinstance(args.get("name"), str):
         return None
@@ -115,8 +114,10 @@ def render():
         text = open(path).read()
     origins = env("DRIVER_ORIGINS").split()
     if "@ORIGINS@" in text:
-        if not installed("chrome") and not manifest:
-            raise ProfileError("DRIVER_PROFILE=browser drives Chrome's page tools; the VM needs Chrome "
+        page = browsers.with_mode("page")       # the browsers the page tools drive
+        if not any(installed(n if browsers.manifest(n)["optional"] else None) for n in page) and not manifest:
+            raise ProfileError(f"DRIVER_PROFILE=browser drives {browsers.labels(page)}'s page tools; the VM needs "
+                               f"{browsers.labels(page)} "
                                "(BROWSERS=\"firefox chrome\", then rebuild)")
         if not origins:
             raise ProfileError("DRIVER_PROFILE=browser needs DRIVER_ORIGINS: the sites it may open, "
