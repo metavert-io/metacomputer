@@ -1,0 +1,33 @@
+#!/bin/sh
+# metacomputer: the vault's tunnel program for a VM on a Mac host you control (docs/hosts.md; lib/hostkit/computer.py
+# tunnel). The vault pins its tunnel program by its contents and runs a copy of it from its own folder, and macOS
+# doesn't run a copy of its own ssh from anywhere else: so this runs the system's ssh, at its own path, with the words
+# the vault's binding pinned. They're checked here first, word by word, against the one shape lib/hostkit/hosts.py
+# ssh_argv makes (this Mac's key for the host, the host's pinned key, no ssh config, the agent's request `ssh NAME` or
+# `id NAME`); anything else, a request for usage included, is a usage error (exit 2), and nothing runs.
+#
+#   vault-tunnel -F/dev/null -oBatchMode=yes -oIdentitiesOnly=yes -oIdentityFile=.../controller
+#                -oUserKnownHostsFile=.../known_hosts -oGlobalKnownHostsFile=/dev/null -oStrictHostKeyChecking=yes
+#                -oHostKeyAlias=mchost-HOST -oConnectTimeout=15 -oServerAliveInterval=15 -oClearAllForwardings=yes
+#                -pPORT ACCOUNT@ADDRESS mchost/1 ssh|id NAME
+usage() { echo "usage: vault-tunnel -F/dev/null -oKEY=VALUE... -pPORT ACCOUNT@ADDRESS mchost/1 ssh|id NAME (the vault runs it; docs/hosts.md)" >&2; exit 2; }
+[ $# -eq 16 ] || usage
+i=0
+for a in "$@"; do
+  i=$((i + 1))
+  case "$a" in ""|*[!A-Za-z0-9._:/@=+-]*) usage ;; esac
+  case "$i:$a" in
+    1:-F/dev/null|2:-oBatchMode=yes|3:-oIdentitiesOnly=yes|6:-oGlobalKnownHostsFile=/dev/null) ;;
+    7:-oStrictHostKeyChecking=yes|9:-oConnectTimeout=15|10:-oServerAliveInterval=15|11:-oClearAllForwardings=yes) ;;
+    4:-oIdentityFile=/*/metacomputer@hosts/*/controller|5:-oUserKnownHostsFile=/*/metacomputer@hosts/*/known_hosts) ;;
+    8:-oHostKeyAlias=mchost-[a-z]*|12:-p[1-9]*|13:[A-Za-z_]*@[A-Za-z0-9:]*|14:mchost/1|15:ssh|15:id|16:[a-z0-9]*) ;;
+    *) usage ;;
+  esac
+done
+case "$*" in *..*) usage ;; esac
+if [ "${MCOMP_PARSE_ONLY:-}" = 1 ]; then    # (the tests' switch: what it declares, then nothing run)
+  echo 'parse-only: vault-tunnel: taken {"flags": [], "values": [], "words": 16, "max_words": 16}'
+  echo "parse only: nothing was done" >&2
+  exit 99
+fi
+exec /usr/bin/ssh "$@"

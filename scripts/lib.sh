@@ -85,17 +85,18 @@ mc_read_default_os() { # OS (a guest's name)
   [ -z "$out" ] || mc_valid_vm_name "$out" || { MC_REFUSAL="config/default-vm-$1 (your default $1 computer) couldn't be read"; return 1; }
   MC_OS_DEFAULT_PTR="$out"
 }
-# GUEST KIND PLACE LABEL: the rules a computer's guest is held to wherever its settings are loaded (below, for every
-# command; `default` and `default --os` for the computer they'd point at): one this checkout has; another than the
-# default only in a VM of its own (config/vms/NAME.env) on this Mac. Status 1 with the reason in MC_REFUSAL.
+# GUEST KIND PLACE LABEL [PROVIDER]: the rules a computer's guest is held to wherever its settings are loaded (below, for
+# every command; `default` and `default --os` for the computer they'd point at): one this checkout has; another than
+# the default only in a VM of its own (config/vms/NAME.env) on this Mac, or on a Mac host you control (PROVIDER=mac-host,
+# lib/hostkit: the host's own runner makes it, as it makes its own). Status 1 with the reason in MC_REFUSAL.
 mc_guest_ok() {
   case " $MC_GUESTS " in *" $1 "*) ;; *) MC_REFUSAL="GUEST=$1 in $4 isn't a guest this checkout has ($MC_GUESTS)"; return 1 ;; esac
   if [ "$1" != "$MC_GUEST_DEFAULT" ] && [ "$2" != vm ]; then
     MC_REFUSAL="GUEST=$1 in $4: only a VM of its own (config/vms/NAME.env, made by metacomputer vm create NAME --os $1) runs another guest than the default"
     return 1
   fi
-  if [ "$1" != "$MC_GUEST_DEFAULT" ] && [ "${3:-local}" != local ]; then
-    MC_REFUSAL="GUEST=$1 in $4: a computer elsewhere runs the default guest ($MC_GUEST_DEFAULT) for now"
+  if [ "$1" != "$MC_GUEST_DEFAULT" ] && [ "${3:-local}" != local ] && [ "${5:-}" != mac-host ]; then
+    MC_REFUSAL="GUEST=$1 in $4: a computer elsewhere runs the default guest ($MC_GUEST_DEFAULT) for now (but a VM on a Mac host you control: vm create NAME --on HOST --os $1)"
     return 1
   fi
 }
@@ -578,7 +579,7 @@ GUEST_RUN_DIR="/home/$GUEST_USER/metacomputer-runs"   # (the guest's homes folde
 # elsewhere (its provider's image is the default guest's until a provider says which guests it offers). MC_GUEST_DIR
 # is its folder; the programs a command starts read it as MCOMP_GUEST (lib/guestkit/registry.py of_env).
 MC_GUEST="${GUEST:-$MC_GUEST_DEFAULT}"
-mc_guest_ok "$MC_GUEST" "${MC_SETTINGS_KIND:-}" "${PLACE:-local}" "$MC_SETTINGS_LABEL" \
+mc_guest_ok "$MC_GUEST" "${MC_SETTINGS_KIND:-}" "${PLACE:-local}" "$MC_SETTINGS_LABEL" "${PROVIDER:-}" \
   || { printf '%s\n' "metacomputer: $MC_REFUSAL; nothing was done" >&2; exit 1; }
 # --os OS with a VM named too (or its pick, whose settings could have changed since): it must run that OS.
 if [ -n "$mc_os_said" ] && [ "$MC_GUEST" != "$mc_os_said" ]; then
@@ -859,8 +860,13 @@ mc_owner_ssh_opts() {
     -o KbdInteractiveAuthentication=no -o ConnectTimeout=15 -p "${1:-22}")
 }
 remote_can_ask() { # whether the provider can be asked from here: its credentials (its manifest's ask_needs) are in this
-  # command's environment, or its own check says so (pv_NAME_can_ask: a command that keeps its own sign-in)
+  # command's environment, or its own check says so (pv_NAME_can_ask: a command that keeps its own sign-in); a VM on a
+  # Mac host you control: the host's settings and this Mac's key for it are here (config/hosts/HOST.env, lib/hostkit)
   local k need
+  if [ "${PROVIDER:-}" = mac-host ]; then
+    [ -f "$LAB_ROOT/config/hosts/${SSH_HOST:-none}.env" ] && [ -f "$HOME/.ssh/metacomputer@hosts/${SSH_HOST:-none}/controller" ]
+    return $?
+  fi
   mc_pv_known "${PROVIDER:-}" || return 1
   if mc_pv_has can_ask; then mc_pv_run can_ask; return $?; fi
   need="$(mc_pv "$PROVIDER" ask_needs || true)"; [ -n "$need" ] || return 1
@@ -990,6 +996,20 @@ vm_dir_is() {
   mac="$(vm_info "$name" macAddress)" || return 1
   "$PY" -c 'import json, sys
 sys.exit(0 if str(json.load(open(sys.argv[1])).get("macAddress", "")).lower() == sys.argv[2].lower() else 1)' "$dir/config.json" "$mac" 2>/dev/null
+}
+
+# ROLE OPTIONS: the root-owned key list lines for one of this VM's roles (a guest's build writes them): its own key's
+# (SSH_DIR/ROLE.pub, the first line) with OPTIONS, then, for a VM this Mac keeps for a controlling Mac (lib/hostkit/agent.py
+# wrote SSH_DIR/controller.pub: "ROLE KEY" lines), that Mac's key for the same role with the same OPTIONS: an ed25519
+# key and nothing else, or the build stops. (The controlling Mac holds the private halves; this Mac never has them.)
+mc_key_lines() {
+  local role="$1" opts="$2" k re='^ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}$'
+  printf '%s\n' "${opts:+$opts }$(head -n 1 "$SSH_DIR/$role.pub")"
+  [ -f "$SSH_DIR/controller.pub" ] || return 0
+  k="$(sed -n "s/^$role //p" "$SSH_DIR/controller.pub" | head -n 1)"
+  [ -n "$k" ] || return 0
+  [[ "$k" =~ $re ]] || die "$SSH_DIR/controller.pub: the controlling Mac's $role key isn't an ed25519 public key"
+  printf '%s\n' "${opts:+$opts }$k"
 }
 
 # --- locks ------------------------------------------------------------------------

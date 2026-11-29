@@ -1,0 +1,534 @@
+#!/usr/bin/env python3
+"""The Mac hosts this Mac controls (docs/hosts.md): `metacomputer host add|list|status|remove`, and the one way this
+Mac reaches a host's agent.
+
+    hosts.py add NAME --ssh ACCOUNT@ADDRESS [--port N] [--fingerprint SHA256:...] [--agent PATH]
+    hosts.py list [--json] | status NAME [--json] | remove NAME
+
+A host is a place (`vm create NAME --on HOST`): its settings are config/hosts/NAME.env (0600; this Mac's, never
+committed), its keys ~/.ssh/metacomputer@hosts/NAME/ (0700): this Mac's own key for it (`controller`, made here, its
+private half never leaves this Mac) and the host's pinned host key (known_hosts, under the name mchost-NAME).
+
+`add` makes the key and prints the one line the host's owner adds to that account's authorized_keys there:
+`command="... host-agent --controller ID",restrict KEY`: the key may run only the host agent (lib/hostkit/agent.py),
+with no terminal and no forwarding of any kind. Then it pins the host's key on first contact: its fingerprint is shown
+for you to confirm at your own terminal (or given with --fingerprint, read on the host itself: `ssh-keygen -lf
+/etc/ssh/ssh_host_ed25519_key.pub` there), never taken on trust. Then it checks the line works (the agent's hello).
+Run it again after the host's owner has added the line: it goes on from where it is.
+
+Every connection to a host: no ssh config file (-F /dev/null), only this key, only the pinned host key, nothing
+forwarded, the request as the agent's protocol words (lib/hostkit/words.py) and nothing else."""
+import argparse
+import ipaddress
+import json
+import os
+import re
+import secrets
+import stat
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+LIB = os.path.dirname(HERE)
+LAB = os.path.dirname(LIB)
+sys.path.insert(0, LIB)
+from hostkit import words as W  # noqa: E402
+
+HOSTS_DIR = os.path.join(LAB, "config", "hosts")
+SSH = "/usr/bin/ssh"
+KEYS = ("HOST_SSH", "HOST_PORT", "HOST_CONTROLLER", "HOST_AGENT")
+FINGERPRINT = re.compile(r"SHA256:[A-Za-z0-9+/]{43}")
+ALIAS_PREFIX = "mchost-"
+
+
+class Refused(ValueError):
+    """What can't be done with a host, in words."""
+
+
+def say(*lines):
+    for ln in lines:
+        print(ln)
+
+
+# --- a host's settings and keys --------------------------------------------------------------------------------------
+def home():
+    return os.environ.get("HOME") or os.path.expanduser("~")
+
+
+def keys_root():
+    return os.path.join(home(), ".ssh", "metacomputer@hosts")
+
+
+def key_dir(name):
+    return os.path.join(keys_root(), check_name(name))
+
+
+def check_name(name):
+    if not isinstance(name, str) or not W.HOST_NAME.fullmatch(name):
+        raise Refused(f"{W.shown(name, 30)!r} isn't a host's name (a letter, then up to 23 lowercase letters, digits "
+                      "and dashes)")
+    return name
+
+
+def check_address(addr):
+    """An IPv4 or IPv6 address or a DNS name, nothing else (no user@, no port, nothing option-like). This Mac's own
+    loopback is taken (this Mac as its own host)."""
+    if not isinstance(addr, str) or not addr or addr.startswith("-") or len(addr) > 253:
+        raise Refused("the host's address: an IP address or a DNS name")
+    try:
+        ip = ipaddress.ip_address(addr)
+    except ValueError:
+        from cloud import transport
+        if not transport.HOST_NAME.fullmatch(addr) or addr.replace(".", "").isdigit():
+            raise Refused(f"{W.shown(addr, 60)!r} isn't an IP address or a DNS name") from None
+        return addr
+    if ip.is_unspecified or ip.is_multicast:
+        raise Refused(f"{addr} isn't a computer's address")
+    return str(ip)
+
+
+def host_file(name):
+    return os.path.join(HOSTS_DIR, check_name(name) + ".env")
+
+
+def read_host(name):
+    """{HOST_SSH, HOST_PORT, HOST_CONTROLLER, HOST_AGENT, account, address, port} of host NAME, from its settings file,
+    every line checked (a comment, or KEY=VALUE of a key it has); Refused when it isn't there or isn't that."""
+    p = host_file(name)
+    try:
+        fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        raise Refused(f"there's no host called {name} (metacomputer host list; metacomputer host add {name} --ssh "
+                      "ACCOUNT@ADDRESS adds one)") from None
+    with os.fdopen(fd) as f:
+        text = f.read(8192)
+    out = {}
+    for ln in text.splitlines():
+        if not ln.strip() or ln.startswith("#"):
+            continue
+        k, eq, v = ln.partition("=")
+        if not eq or k not in KEYS or k in out:
+            raise Refused(f"config/hosts/{name}.env: {W.shown(ln, 60)!r} isn't one of its settings")
+        out[k] = v
+    if set(out) != set(KEYS):
+        raise Refused(f"config/hosts/{name}.env doesn't have every setting ({', '.join(KEYS)})")
+    acct, at, addr = out["HOST_SSH"].partition("@")
+    if not at or not W.ACCOUNT.fullmatch(acct):
+        raise Refused(f"config/hosts/{name}.env: HOST_SSH is ACCOUNT@ADDRESS")
+    out.update(account=acct, address=check_address(addr), name=name)
+    if not out["HOST_PORT"].isdigit() or not 1 <= int(out["HOST_PORT"]) <= 65535:
+        raise Refused(f"config/hosts/{name}.env: HOST_PORT is a port")
+    out["port"] = int(out["HOST_PORT"])
+    if not W.CONTROLLER_ID.fullmatch(out["HOST_CONTROLLER"]) or not W.AGENT_PATH.fullmatch(out["HOST_AGENT"]):
+        raise Refused(f"config/hosts/{name}.env: HOST_CONTROLLER or HOST_AGENT isn't one")
+    return out
+
+
+def write_host(name, values):
+    os.makedirs(HOSTS_DIR, mode=0o700, exist_ok=True)
+    body = ["# metacomputer: a Mac host this Mac controls (metacomputer host add; docs/hosts.md). Plain KEY=value lines.",
+            *(f"{k}={values[k]}" for k in KEYS)]
+    fd, tmp = tempfile.mkstemp(prefix=f".{name}.", dir=HOSTS_DIR)
+    with os.fdopen(fd, "w") as f:
+        f.write("\n".join(body) + "\n")
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, host_file(name))
+
+
+def hosts():
+    """The hosts this checkout has settings for: {name: settings}, each read strictly (one that doesn't read is left
+    out of this dict and said by `host list`)."""
+    out = {}
+    try:
+        files = sorted(os.listdir(HOSTS_DIR))
+    except FileNotFoundError:
+        return out
+    for f in files:
+        if f.endswith(".env") and W.HOST_NAME.fullmatch(f[:-4]):
+            try:
+                out[f[:-4]] = read_host(f[:-4])
+            except Refused:
+                pass
+    return out
+
+
+def names():
+    """The hosts' names (the places they are), whether or not each one's settings read."""
+    try:
+        return sorted(f[:-4] for f in os.listdir(HOSTS_DIR) if f.endswith(".env") and W.HOST_NAME.fullmatch(f[:-4]))
+    except FileNotFoundError:
+        return []
+
+
+def own_dir(path):
+    os.makedirs(path, mode=0o700, exist_ok=True)
+    st = os.lstat(path)
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
+        raise Refused(f"{path} isn't a folder of this account's own")
+    if stat.S_IMODE(st.st_mode) & 0o077:
+        os.chmod(path, 0o700)
+    return path
+
+
+def public_key(path):
+    with open(path) as f:
+        parts = f.read(4096).split()
+    k = " ".join(parts[:2])
+    if not W.KEY.fullmatch(k):
+        raise Refused(f"{path} isn't an ed25519 public key")
+    return k
+
+
+def make_key(path, comment):
+    """An ed25519 key at PATH (PATH.pub beside it), made once."""
+    if os.path.exists(path):
+        return
+    own_dir(os.path.dirname(path))
+    subprocess.run(["/usr/bin/ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", comment, "-f", path], check=True,
+                   stdin=subprocess.DEVNULL)
+
+
+def known_hosts(name):
+    return os.path.join(key_dir(name), "known_hosts")
+
+
+def pinned(name):
+    """The host's pinned key ("ssh-ed25519 AAAA...") or None."""
+    try:
+        with open(known_hosts(name)) as f:
+            for ln in f:
+                p = ln.split()
+                if len(p) >= 3 and p[0] == ALIAS_PREFIX + name and W.KEY.fullmatch(f"{p[1]} {p[2]}"):
+                    return f"{p[1]} {p[2]}"
+    except OSError:
+        pass
+    return None
+
+
+def fingerprint(key):
+    r = subprocess.run(["/usr/bin/ssh-keygen", "-lf", "-"], input=key + "\n", capture_output=True, text=True, timeout=10)
+    m = FINGERPRINT.search(r.stdout or "")
+    if r.returncode != 0 or not m:
+        raise Refused("couldn't read the host key's fingerprint")
+    return m.group()
+
+
+# --- reaching a host's agent -----------------------------------------------------------------------------------------
+def ssh_argv(h, line, program=SSH):
+    """The ssh command that sends request LINE (mchost/1 ...) to host H's agent: 16 words at most after the program (the
+    vault pins a tunnel's words: at most 16), each one the vault takes (letters, digits and ._:/@=+_-)."""
+    W.parse(line)
+    return [program, "-F/dev/null", "-oBatchMode=yes", "-oIdentitiesOnly=yes",
+            f"-oIdentityFile={os.path.join(key_dir(h['name']), 'controller')}",
+            f"-oUserKnownHostsFile={known_hosts(h['name'])}", "-oGlobalKnownHostsFile=/dev/null",
+            "-oStrictHostKeyChecking=yes", f"-oHostKeyAlias={ALIAS_PREFIX}{h['name']}", "-oConnectTimeout=15",
+            "-oServerAliveInterval=15", "-oClearAllForwardings=yes", f"-p{h['port']}",
+            f"{h['account']}@{h['address']}", *line.split(" ")]
+
+
+def ask(h, op, *words, stdin=None, timeout=120, stream=None):
+    """Send one request to host H's agent: (exit status, its JSON answer or None, what it said on stderr). STREAM: a
+    binary file its stderr goes to as it comes, escaped (lib/termsafe.py), for a request that takes a while."""
+    if pinned(h["name"]) is None:
+        raise Refused(f"the host {h['name']}'s key isn't pinned yet: metacomputer host add {h['name']} --ssh "
+                      f"{h['HOST_SSH']} pins it")
+    argv = ssh_argv(h, W.command(op, *words))
+    env = {k: v for k, v in os.environ.items() if k in ("HOME", "USER", "LOGNAME", "PATH", "TMPDIR", "LANG")}
+    if stream is None:
+        r = subprocess.run(argv, input=stdin, capture_output=True, timeout=timeout, env=env,
+                           stdin=None if stdin is not None else subprocess.DEVNULL)
+        err = r.stderr.decode("utf-8", "replace")
+        out = r.stdout
+        rc = r.returncode
+    else:
+        import termsafe
+        p = subprocess.Popen(argv, stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+        if stdin is not None:
+            p.stdin.write(stdin)
+            p.stdin.close()
+        tail = []
+        for ln in iter(p.stderr.readline, b""):
+            s = ln.decode("utf-8", "replace")
+            tail = (tail + [s])[-20:]
+            stream.write(termsafe.escape_for_terminal(s).encode())
+            stream.flush()
+        out = p.stdout.read()
+        rc = p.wait(timeout=timeout)
+        err = "".join(tail)
+    try:
+        ans = json.loads(out.decode("utf-8").strip().splitlines()[-1]) if out.strip() else None
+    except (UnicodeDecodeError, ValueError, IndexError):
+        ans = None
+    return rc, ans if isinstance(ans, dict) else None, err
+
+
+def why(rc, err, name):
+    """What a failed request means, in words: the host's own line when its agent refused, else what ssh says."""
+    lines = [ln for ln in err.splitlines() if ln.strip()]
+    mine = [ln[len("metacomputer host: "):] for ln in lines if ln.startswith("metacomputer host: ")]
+    if mine:
+        import termsafe
+        return termsafe.escape_for_terminal(mine[-1][:400])
+    if rc == 255 and any("Permission denied" in ln for ln in lines):
+        return (f"the host {name} doesn't take this Mac's key yet: its owner adds the line `metacomputer host add "
+                f"{name}` printed to that account's ~/.ssh/authorized_keys")
+    if rc == 255 and any("Host key verification failed" in ln or "REMOTE HOST IDENTIFICATION" in ln for ln in lines):
+        return (f"the host {name} answered with another host key than the one pinned: nothing was sent. If it was set up "
+                f"again, metacomputer host remove {name}, then host add again (and check its fingerprint)")
+    if rc == 255:
+        import termsafe
+        return f"couldn't reach the host {name} over SSH ({termsafe.escape_for_terminal((lines or ['no answer'])[-1][:200])})"
+    return f"the host {name}'s agent failed (exit {rc})"
+
+
+def computers_on(name):
+    """This checkout's computers on host NAME (config/vms/ files whose PLACE is it)."""
+    import labconfig
+    try:
+        return sorted(c["name"] for c in labconfig.computers(LAB) if c.get("place") == name)
+    except Exception as e:  # noqa: BLE001
+        raise Refused(f"couldn't read this checkout's computers' settings ({e})") from None
+
+
+# --- the commands ----------------------------------------------------------------------------------------------------
+def cmd_add(a):
+    name = check_name(a.name)
+    acct, at, addr = (a.ssh or "").partition("@")
+    if not at or not W.ACCOUNT.fullmatch(acct):
+        raise Refused("--ssh ACCOUNT@ADDRESS: the host's account (the one whose authorized_keys gets the line) and its "
+                      "address")
+    addr = check_address(addr)
+    port = a.port or "22"
+    if not str(port).isdigit() or not 1 <= int(port) <= 65535:
+        raise Refused("--port: the host's SSH port")
+    if a.fingerprint is not None and not FINGERPRINT.fullmatch(a.fingerprint):
+        raise Refused("--fingerprint: the host key's SHA256 fingerprint (SHA256:..., as ssh-keygen -lf prints it)")
+    agent = a.agent or W.DEFAULT_AGENT
+    if not W.AGENT_PATH.fullmatch(agent):
+        raise Refused("--agent: where metacomputer is on the host (an absolute path, or ~/..., ending in /metacomputer)")
+    import placement
+    if placement.place_name(name, providers=placement.PROVIDERS, hosts={}):
+        raise Refused(f"{name} is a place's name already (local, mac, cloud, server or a provider's): choose another")
+    target = f"{acct}@{addr}"
+    if os.path.exists(host_file(name)):
+        h = read_host(name)
+        if (h["HOST_SSH"], h["HOST_PORT"], h["HOST_AGENT"]) != (target, str(port), agent):
+            raise Refused(f"the host {name} is {h['HOST_SSH']} port {h['HOST_PORT']} (agent {h['HOST_AGENT']}) "
+                          f"already: metacomputer host remove {name} first to change it")
+        cid = h["HOST_CONTROLLER"]
+    else:
+        if name in computers_any():
+            raise Refused(f"{name} is a computer's name here: a host's name is a place (--on {name}), so choose another")
+        cid = "".join([secrets.choice("abcdefghijklmnopqrstuvwxyz")]
+                      + [secrets.choice("abcdefghijklmnopqrstuvwxyz0123456789") for _ in range(5)])
+    own_dir(os.path.dirname(keys_root()))
+    own_dir(keys_root())
+    own_dir(key_dir(name))
+    key = os.path.join(key_dir(name), "controller")
+    make_key(key, f"metacomputer-controller-{cid}")
+    write_host(name, {"HOST_SSH": target, "HOST_PORT": str(port), "HOST_CONTROLLER": cid, "HOST_AGENT": agent})
+    h = read_host(name)
+    line = W.key_line(agent, cid, public_key(key + ".pub"))
+    say(f"metacomputer: the host {name} ({target}, port {port}), controller id {cid} there.",
+        "On the host, its owner adds this one line to that account's ~/.ssh/authorized_keys:", "", line, "",
+        "What it allows: this Mac's key may run only metacomputer's host agent there (its forced command), which does",
+        "only its fixed operations on the VMs it keeps for this Mac (docs/hosts.md): no shell, no terminal, no port,",
+        "agent or X11 forwarding. Nothing else of that account's is reachable with it.")
+    hk = pinned(name)
+    if hk is None:
+        hk = first_contact(h, a.fingerprint)
+    else:
+        say(f"The host's key is pinned already: {fingerprint(hk)}")
+    rc, ans, err = ask(h, "hello", timeout=60)
+    if rc != 0 or ans is None:
+        say("", f"Not working yet: {why(rc, err, name)}.",
+            f"Once the line is there: metacomputer host status {name} (or this again).")
+        return 3
+    say("", f"The host's agent answers: {describe(ans)}.",
+        f"Make a VM there: metacomputer vm create NAME --on {name} [--os OS]")
+    return 0
+
+
+def computers_any():
+    import labconfig
+    try:
+        return {c["name"] for c in labconfig.computers(LAB)}
+    except Exception:  # noqa: BLE001
+        return set()
+
+
+def first_contact(h, want):
+    """The host's key, read on first contact (ssh-keyscan), shown and pinned once the person confirms it at their own
+    terminal or it's the fingerprint they gave (--fingerprint, read on the host itself). Refused otherwise."""
+    name = h["name"]
+    try:
+        r = subprocess.run(["/usr/bin/ssh-keyscan", "-T", "10", "-t", "ed25519", "-p", str(h["port"]), h["address"]],
+                           capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        raise Refused(f"couldn't reach {h['address']} port {h['port']} to read its host key") from None
+    keys = sorted({f"{p[1]} {p[2]}" for p in (ln.split() for ln in r.stdout.splitlines() if not ln.startswith("#"))
+                   if len(p) >= 3 and W.KEY.fullmatch(f"{p[1]} {p[2]}")})
+    if len(keys) != 1:
+        raise Refused(f"{h['address']} port {h['port']} gave {'no' if not keys else 'more than one'} ed25519 host key: "
+                      "nothing was pinned")
+    fp = fingerprint(keys[0])
+    say("", f"The host's key, read now from {h['address']}: {fp} (ed25519).",
+        "Check it on the host itself before you pin it: there, ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub")
+    if want is not None:
+        if want != fp:
+            raise Refused(f"that isn't the fingerprint you gave ({want}): nothing was pinned. Someone may be in between, "
+                          "or it's another computer")
+        say("It's the fingerprint you gave (--fingerprint).")
+    else:
+        import owners
+        if not owners.at_user_terminal((0, 1)):
+            raise Refused("pinning a host's key on first contact is yours to confirm, at your own terminal (not "
+                          "through an agent or a script); or give the fingerprint you read on the host: "
+                          f"metacomputer host add {name} --ssh {h['HOST_SSH']} --fingerprint SHA256:...")
+        sys.stdout.write("Type yes to pin it: ")
+        sys.stdout.flush()
+        if sys.stdin.readline().strip() != "yes":
+            raise Refused("not pinned")
+    fd, tmp = tempfile.mkstemp(prefix=".known_hosts.", dir=key_dir(name))
+    with os.fdopen(fd, "w") as f:
+        f.write(f"{ALIAS_PREFIX}{name} {keys[0]}\n")
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, known_hosts(name))
+    say(f"Pinned as {ALIAS_PREFIX}{name}.")
+    return keys[0]
+
+
+def describe(ans):
+    host = ans.get("host") or {}
+    lim = ", ".join(f"{x.get('running')} of {x.get('max')} {W.shown(x.get('label'), 20)} VMs running"
+                    for x in ans.get("limits") or [] if isinstance(x, dict))
+    return (f"macOS {W.shown(host.get('system') or '?', 20)} ({W.shown(host.get('arch') or '?', 10)}), this Mac's "
+            f"controller id {W.shown(ans.get('controller'), 10)}, {int(ans.get('vms') or 0)} VM(s) of this Mac's there"
+            + (f"; {lim}" if lim else ""))
+
+
+def cmd_list(a):
+    rows = []
+    for n in names():
+        try:
+            h = read_host(n)
+            hk = pinned(n)
+            rows.append({"name": n, "ssh": h["HOST_SSH"], "port": h["port"], "controller": h["HOST_CONTROLLER"],
+                         "pinned": fingerprint(hk) if hk else None, "computers": computers_on(n)})
+        except Refused as e:
+            rows.append({"name": n, "problem": str(e)})
+    if a.json:
+        print(json.dumps({"hosts": rows}, sort_keys=True))
+        return 0
+    if not rows:
+        say("No Mac hosts yet (metacomputer host add NAME --ssh ACCOUNT@ADDRESS).")
+    for r in rows:
+        if "problem" in r:
+            say(f"{r['name']}: {r['problem']}")
+            continue
+        say(f"{r['name']:<16} {r['ssh']} port {r['port']}  controller {r['controller']}  host key "
+            f"{r['pinned'] or 'not pinned yet'}  computers here: {', '.join(r['computers']) or 'none'}")
+    return 0
+
+
+def cmd_status(a):
+    h = read_host(check_name(a.name))
+    hk = pinned(h["name"])
+    out = {"name": h["name"], "ssh": h["HOST_SSH"], "port": h["port"], "controller": h["HOST_CONTROLLER"],
+           "pinned": fingerprint(hk) if hk else None, "computers": computers_on(h["name"])}
+    ok = False
+    if hk:
+        rc, ans, err = ask(h, "hello", timeout=60)
+        if rc == 0 and ans:
+            rc2, lst, err2 = ask(h, "list", timeout=60)
+            out.update(agent=ans, vms=(lst or {}).get("vms") if rc2 == 0 else None)
+            ok = True
+        else:
+            out["problem"] = why(rc, err, h["name"])
+    else:
+        out["problem"] = f"its host key isn't pinned yet: metacomputer host add {h['name']} --ssh {h['HOST_SSH']}"
+    if a.json:
+        print(json.dumps(out, sort_keys=True))
+        return 0 if ok else 1
+    say(f"host {h['name']}: {h['HOST_SSH']} port {h['port']}, this Mac's controller id there {h['HOST_CONTROLLER']}",
+        f"  host key   {out['pinned'] or 'not pinned'}")
+    if ok:
+        say(f"  agent      {describe(out['agent'])}")
+        for v in out.get("vms") or []:
+            say(f"  vm         {W.shown(v.get('name'), 20)}: {W.shown(v.get('state'), 12)}, "
+                f"{W.shown(v.get('os_label') or v.get('os') or '?', 12)} {W.shown(v.get('os_version') or '', 12)} "
+                f"(there: {W.shown(v.get('host_vm'), 30)})")
+    else:
+        say(f"  problem    {out['problem']}")
+    say(f"  computers  {', '.join(out['computers']) or 'none'} (this checkout's settings)")
+    return 0 if ok else 1
+
+
+def cmd_remove(a):
+    name = check_name(a.name)
+    if not os.path.exists(host_file(name)):
+        raise Refused(f"there's no host called {name} (metacomputer host list)")
+    on = computers_on(name)
+    if on:
+        raise Refused(f"this checkout still has computers on {name} ({', '.join(on)}): metacomputer vm delete NAME "
+                      "each first (that deletes them on the host too); nothing was removed")
+    try:
+        h = read_host(name)
+        cid, target = h["HOST_CONTROLLER"], h["HOST_SSH"]
+    except Refused:
+        cid, target = None, None
+    os.remove(host_file(name))
+    # This Mac's key for it and its pinned key: the three files host add makes there, and the folder once it's empty
+    # (anything else in it is left, and said).
+    d = key_dir(name)
+    if os.path.isdir(d) and not os.path.islink(d):
+        for f in ("controller", "controller.pub", "known_hosts"):
+            try:
+                os.remove(os.path.join(d, f))
+            except FileNotFoundError:
+                pass
+        try:
+            os.rmdir(d)
+        except OSError:
+            say(f"(left {d}: it holds files host add didn't make)")
+    say(f"metacomputer: removed the host {name} from this Mac: its settings (config/hosts/{name}.env) and this Mac's key "
+        "for it, so this Mac can't reach it any more.",
+        "On the host, its owner removes the line from that account's ~/.ssh/authorized_keys"
+        + (f" ({target}): the one ending in metacomputer-controller-{cid}" if cid else "") + ".",
+        "VMs this Mac left there, if any, are the host owner's to delete there: metacomputer list shows them"
+        + (f" as {cid}-NAME; metacomputer vm delete {cid}-NAME deletes one" if cid else "") + ".")
+    return 0
+
+
+def main(argv=None):
+    import strictargs
+    ap = strictargs.Parser(prog="metacomputer host")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("add")
+    p.add_argument("name")
+    p.add_argument("--ssh", required=True)
+    p.add_argument("--port")
+    p.add_argument("--fingerprint")
+    p.add_argument("--agent")
+    p = sub.add_parser("list")
+    p.add_argument("--json", action="store_true")
+    p = sub.add_parser("status")
+    p.add_argument("name")
+    p.add_argument("--json", action="store_true")
+    p = sub.add_parser("remove")
+    p.add_argument("name")
+    a = ap.parse_args(argv)
+    try:
+        return {"add": cmd_add, "list": cmd_list, "status": cmd_status, "remove": cmd_remove}[a.cmd](a)
+    except (Refused, W.Refused) as e:
+        print(f"metacomputer: {e}", file=sys.stderr)
+        return 1
+    except subprocess.SubprocessError as e:
+        print(f"metacomputer: {type(e).__name__}: the host didn't answer in time", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,816 @@
+#!/usr/bin/env python3
+"""No-VM checks for Mac hosts you control (docs/hosts.md; lib/hostkit): the host agent's grammar (every operation and
+every kind of word it refuses), what it does with a request (each controller's VMs its own, the host owner's never
+seen, everything logged), its relay (only to the VM's own gateway), the controller's side (host add, its key line, the
+pin on first contact, list, status, remove), a hosted computer's settings, transport and vault binding words, and the
+same requests through a real sshd: a user-level one this suite starts on 127.0.0.1 (its own config, host key and key
+list; no root, nothing of this Mac's sshd or ~/.ssh), with the key line's `restrict` and forced command.
+
+The host's own metacomputer is a stand-in here (it records what the agent asks and makes the files a build would); the
+agent, the controller's commands and sshd are the real ones. Nothing here builds or starts a VM.
+
+Run: python3 tests/test_hosts.py"""
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(LAB, "lib"))
+from hostkit import words as W  # noqa: E402
+
+PY = shutil.which("python3") or sys.executable
+FAILS = []
+COUNT = [0]
+
+
+def check(name, cond, detail=""):
+    COUNT[0] += 1
+    print(("PASS " if cond else "FAIL ") + name + (f"  ({str(detail)[:600]})" if detail and not cond else ""))
+    if not cond:
+        FAILS.append(name)
+
+
+def write(path, text, mode=None):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        f.write(text)
+    if mode is not None:
+        os.chmod(path, mode)
+
+
+def free_port():
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    p = s.getsockname()[1]
+    s.close()
+    return p
+
+
+# --- the grammar ------------------------------------------------------------------------------------------------------
+GOOD = {
+    "mchost/1 hello": ("hello", {}), "mchost/1 list": ("list", {}),
+    "mchost/1 status a1": ("status", {"vm": "a1"}), "mchost/1 id a1": ("id", {"vm": "a1"}),
+    "mchost/1 create web1 ubuntu": ("create", {"vm": "web1", "os": "ubuntu"}),
+    "mchost/1 create m1 macos from=m0": ("create", {"vm": "m1", "os": "macos", "from": "m0"}),
+    "mchost/1 start w": ("start", {"vm": "w"}), "mchost/1 stop w": ("stop", {"vm": "w"}),
+    "mchost/1 stop w force": ("stop", {"vm": "w", "force": True}), "mchost/1 delete w": ("delete", {"vm": "w"}),
+    "mchost/1 checkpoint w list": ("checkpoint", {"vm": "w", "action": "list"}),
+    "mchost/1 checkpoint w save before-1": ("checkpoint", {"vm": "w", "action": "save", "label": "before-1"}),
+    "mchost/1 checkpoint w restore b": ("checkpoint", {"vm": "w", "action": "restore", "label": "b"}),
+    "mchost/1 checkpoint w delete b": ("checkpoint", {"vm": "w", "action": "delete", "label": "b"}),
+    "mchost/1 ssh abcdefghijklmnopq": ("ssh", {"vm": "abcdefghijklmnopq"}), "mchost/1 view w": ("view", {"vm": "w"}),
+}
+BAD = {
+    None: "no request", "": "no request", "hello": "protocol", "mchost/2 hello": "protocol", "mchost/1": "operation",
+    "mchost/1 shell": "operation", "mchost/1 exec ls": "operation", "mchost/1 scp x": "operation",
+    "mchost/1 status": "missing", "mchost/1 status a1 b": "too many", "mchost/1 hello x": "too many",
+    "mchost/1 status A1": "lowercase", "mchost/1  list": "single spaces", "mchost/1 list ": "single spaces",
+    " mchost/1 list": "single spaces", "mchost/1 status ../x": "lowercase", "mchost/1 status /etc": "name",
+    "mchost/1 status a;id": "lowercase", "mchost/1 status $(id)": "lowercase", "mchost/1 status `id`": "lowercase",
+    "mchost/1 status a|b": "lowercase", "mchost/1 status a&b": "lowercase", "mchost/1 status a>b": "lowercase",
+    "mchost/1 status 'a'": "lowercase", 'mchost/1 status "a"': "lowercase", "mchost/1 status a\\b": "lowercase",
+    "mchost/1 status a\nb": "lowercase", "mchost/1 status a\tb": "lowercase", "mchost/1 status a\x00b": "lowercase",
+    "mchost/1 status é": "lowercase", "mchost/1 status *": "lowercase", "mchost/1 status ~": "lowercase",
+    "mchost/1 " + "a" * 200: "characters at most", "mchost/1 status -x": "name", "mchost/1 status --help": "name",
+    "mchost/1 status a-": "name", "mchost/1 status -": "name", "mchost/1 status x-baseline": "name",
+    "mchost/1 status x-baseline-prev": "name", "mchost/1 status x-prev": "name", "mchost/1 status a-ckpt-b": "name",
+    "mchost/1 status abcdefghijklmnopqr": "name", "mchost/1 status a.b": "lowercase", "mchost/1 status a_b": "lowercase",
+    "mchost/1 create w": "missing", "mchost/1 create w windows": "operating system", "mchost/1 create w ubuntu x": "from=",
+    "mchost/1 create w ubuntu from=x": "approved once", "mchost/1 create w macos from=": "from=",
+    "mchost/1 create w macos from=w": "copy of itself", "mchost/1 create w macos to=x": "from=",
+    "mchost/1 create w ubuntu --yes": "from=", "mchost/1 create w macos from=x y": "too many",
+    "mchost/1 stop w now": "isn't force", "mchost/1 stop w --force": "isn't force", "mchost/1 stop w force x": "too many",
+    "mchost/1 checkpoint w": "missing", "mchost/1 checkpoint w save": "missing", "mchost/1 checkpoint w drop b": "isn't list",
+    "mchost/1 checkpoint w list b": "takes no label", "mchost/1 checkpoint w save B": "lowercase",
+    "mchost/1 checkpoint w save " + "b" * 41: "checkpoint's name", "mchost/1 checkpoint w save b c": "too many",
+    "mchost/1 ssh": "missing", "mchost/1 ssh a b": "too many", "mchost/1 view w x": "too many",
+}
+
+
+def grammar():
+    for line, want in GOOD.items():
+        try:
+            got = W.parse(line)
+        except W.Refused as e:
+            got = e
+        check(f"the agent takes {line!r}", got == want, got)
+    for line, why in BAD.items():
+        try:
+            W.parse(line)
+            check(f"the agent refuses {line!r}", False, "taken")
+        except W.Refused as e:
+            check(f"the agent refuses {str(line)[:60]!r} ({why})", why in str(e), e)
+    check("every operation is in the grammar, and nothing else is", set(W.OPERATIONS) == {
+        "hello", "list", "status", "id", "create", "start", "stop", "delete", "checkpoint", "ssh", "view"})
+    check("the operating systems a host makes are the registered guests", tuple(W.OSES) == ("ubuntu", "macos"), W.OSES)
+    try:
+        W.command("status", "a b")
+        check("command() refuses what parse() refuses", False)
+    except W.Refused:
+        check("command() refuses what parse() refuses", True)
+    check("command() makes the request parse() takes", W.command("checkpoint", "w", "save", "x") ==
+          "mchost/1 checkpoint w save x")
+    k = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI" + "A" * 43
+    line = W.key_line("~/.local/bin/metacomputer", "abc123", k)
+    check("the key line: restrict and the forced command with this controller's id, then the key",
+          line == f'command="~/.local/bin/metacomputer host-agent --controller abc123",restrict {k} '
+                  "metacomputer-controller-abc123", line)
+    for agent in ("metacomputer", "/x/y/metacomputer;id", "/x y/metacomputer", "/x/$(id)/metacomputer",
+                  '/x/"/metacomputer', "/x/meta", "~user/metacomputer", "/x/../metacomputer\n"):
+        try:
+            W.key_line(agent, "abc123", k)
+            check(f"the key line refuses the agent path {agent!r}", False)
+        except W.Refused:
+            check(f"the key line refuses the agent path {agent!r}", True)
+    for cid in ("ABC123", "1bc123", "abc12", "abc1234", "abc-12"):
+        try:
+            W.key_line("~/.local/bin/metacomputer", cid, k)
+            check(f"the key line refuses the controller id {cid!r}", False)
+        except W.Refused:
+            check(f"the key line refuses the controller id {cid!r}", True)
+    keys = {r: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI" + c * 43 for r, c in zip(W.ROLES, "ABCDE")}
+    check("create's keys document: one key per role, and the live view's password",
+          W.keys_document({"keys": keys, "view_password": "Abcd2345"}) == (keys, "Abcd2345"))
+    for bad, why in (({"keys": keys, "x": 1}, "nothing else"), ({"keys": dict(keys, extra=k)}, "no other"),
+                     ({"keys": {r: keys[r] for r in W.ROLES[1:]}}, "no other"),
+                     ({"keys": dict(keys, ops=keys["ops"] + " c")}, "isn't an ed25519"),
+                     ({"keys": dict(keys, ops="ssh-rsa AAAA")}, "isn't an ed25519"),
+                     ({"keys": dict(keys, mcp=keys["ops"])}, "of its own"),
+                     ({"keys": keys, "view_password": "a b"}, "password"), ({"keys": keys, "view_password": 5}, "password"),
+                     ([keys], "nothing else")):
+        try:
+            W.keys_document(bad)
+            check(f"create's keys document refused: {why}", False)
+        except W.Refused as e:
+            check(f"create's keys document refused: {why}", why in str(e), e)
+
+
+# --- a checkout copy for the host, with its own metacomputer stand-in -----------------------------------------------
+STUB = r'''#!/bin/bash
+# The host's own metacomputer, stood in for (tests/test_hosts.py): host-agent goes to the real one; the rest is
+# recorded and does what a build, a start or a delete would leave (files, the runner's list, a gateway stand-in).
+LAB="$(cd "$(dirname "$0")/.." && pwd)"
+if [ "${1:-}" = host-agent ]; then exec "$LAB/bin/metacomputer.real" "$@"; fi
+printf '%s\n' "$*" >> "$LAB/stub-calls.log"
+exec "@PY@" "$LAB/stub.py" "$@"
+'''
+STUB_PY = r'''import json, os, subprocess, sys
+LAB = os.path.dirname(os.path.abspath(__file__))
+HOME = os.environ["HOME"]
+st_path = os.path.join(LAB, "runner.json")
+def load(): return json.load(open(st_path))
+def save(d): json.dump(d, open(st_path, "w"))
+a = sys.argv[1:]
+if os.path.exists(os.path.join(LAB, "stub-fail")) and open(os.path.join(LAB, "stub-fail")).read().strip() in " ".join(a):
+    print("the stand-in fails as told"); sys.exit(3)
+def vmfile(n): return os.path.join(LAB, "config", "vms", n + ".env")
+def ports():
+    used = set()
+    for f in os.listdir(os.path.join(LAB, "config", "vms")):
+        for ln in open(os.path.join(LAB, "config", "vms", f)):
+            if ln.startswith(("SSH_PORT=", "VNC_PORT=")): used.add(int(ln.split("=")[1]))
+    p = 2300
+    while p in used or p + 3700 in used: p += 1
+    return p
+if a[:2] == ["vm", "create"]:
+    n = a[2]; os.makedirs(os.path.join(LAB, "config", "vms"), exist_ok=True)
+    if os.path.exists(vmfile(n)): print("exists"); sys.exit(1)
+    p = ports(); g = a[a.index("--os") + 1] if "--os" in a else "ubuntu"
+    open(vmfile(n), "w").write(f"VM_NAME={n}\nSSH_PORT={p}\nVNC_PORT={p + 3700}\n" + (f"GUEST={g}\n" if g != "ubuntu" else ""))
+    print(f"metacomputer: new VM {n}")
+    if "--from" in a or "--no-build" not in a:
+        a = ["--vm", n, "build"]
+    else:
+        sys.exit(0)
+if a[:1] == ["--vm"] and a[2:3] == ["build"]:
+    n = a[1]; d = os.path.join(HOME, ".ssh", "metacomputer-" + n); os.makedirs(d, exist_ok=True)
+    if not os.path.exists(os.path.join(d, "controller.pub")): print("no controller.pub"); sys.exit(5)
+    port = [ln.split("=")[1].strip() for ln in open(vmfile(n)) if ln.startswith("SSH_PORT=")][0]
+    hk = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI" + "H" * 43
+    open(os.path.join(d, "known_hosts"), "w").write(f"[127.0.0.1]:{port} {hk}\n")
+    rd = os.path.join(LAB, ".run-vms", n); os.makedirs(rd, exist_ok=True)
+    g = "macos" if "GUEST=macos" in open(vmfile(n)).read() else "ubuntu"
+    json.dump({"os": g, "os_version": "27.2.1" if g == "macos" else "24.04", "os_build": "26B131" if g == "macos" else None,
+               "os_reported": g == "macos", "arch": "arm64"}, open(os.path.join(rd, "vm-build.json"), "w"))
+    save(load() + [{"name": n, "status": "stopped", "os": "macOS" if g == "macos" else "linux"}])
+    print(f"built {n}"); sys.exit(0)
+if a[:1] == ["--vm"] and a[2:3] in (["start"], ["stop"]):
+    n = a[1]; d = load()
+    for v in d:
+        if v["name"] == n: v["status"] = "running" if a[2] == "start" else "stopped"
+    save(d)
+    if a[2] == "start":
+        port = int([ln.split("=")[1] for ln in open(vmfile(n)) if ln.startswith("SSH_PORT=")][0])
+        rd = os.path.join(LAB, ".run-vms", n)
+        gw = subprocess.Popen([sys.executable, os.path.join(LAB, "echo.py"), str(port), "-config", os.path.join(rd, "gw.json")],
+                              start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        open(os.path.join(rd, "netgw.pid"), "w").write(str(gw.pid))
+        import time, socket
+        for _ in range(50):
+            try: socket.create_connection(("127.0.0.1", port), timeout=0.2).close(); break
+            except OSError: time.sleep(0.1)
+    print(a[2] + "ed"); sys.exit(0)
+if a[:2] == ["vm", "delete"]:
+    n = a[2]; os.remove(vmfile(n)); save([v for v in load() if v["name"] != n]); print("deleted"); sys.exit(0)
+if a[:1] == ["--vm"] and a[2:3] in (["checkpoint"], ["restore"]):
+    print("checkpoint " + " ".join(a[3:])); sys.exit(0)
+print("the stand-in doesn't know " + " ".join(a)); sys.exit(9)
+'''
+ECHO = r'''import socket, sys, threading
+port = int(sys.argv[1])
+s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("127.0.0.1", port)); s.listen(4)
+def serve(c):
+    with c:
+        c.sendall(b"SSH-2.0-gateway-stand-in\r\n")
+        while True:
+            d = c.recv(4096)
+            if not d: break
+            c.sendall(d.upper())
+while True:
+    c, _ = s.accept(); threading.Thread(target=serve, args=(c,), daemon=True).start()
+'''
+RUNNER = '''#!/bin/sh
+# the runner's list, stood in for
+[ "$1" = ls ] && exec cat "$(dirname "$0")/../../../co/runner.json"
+exit 1
+'''
+
+
+class Host:
+    """A checkout copy for the host (its own HOME), whose metacomputer is the stand-in above."""
+
+    def __init__(self, td, tag):
+        self.root = os.path.join(td, tag)
+        self.co = os.path.join(self.root, "co")
+        self.home = os.path.join(self.root, "home")
+        for d in ("bin", "scripts", "lib", "providers", "coding-agents", "sinks", "guests", "browsers"):
+            shutil.copytree(os.path.join(LAB, d), os.path.join(self.co, d), ignore=shutil.ignore_patterns("__pycache__"))
+        os.makedirs(os.path.join(self.co, "config", "vms"))
+        os.makedirs(os.path.join(self.co, "logs"))
+        shutil.copy(os.path.join(LAB, "config", "defaults.env"), os.path.join(self.co, "config"))
+        os.makedirs(os.path.join(self.home, ".ssh"), mode=0o700)
+        os.rename(os.path.join(self.co, "bin", "metacomputer"), os.path.join(self.co, "bin", "metacomputer.real"))
+        write(os.path.join(self.co, "bin", "metacomputer"), STUB.replace("@PY@", PY), 0o755)
+        write(os.path.join(self.co, "stub.py"), STUB_PY)
+        write(os.path.join(self.co, "echo.py"), ECHO)
+        write(os.path.join(self.co, "runner.json"), "[]")
+        write(os.path.join(self.home, ".local", "bin", "mcomp-vm"), RUNNER, 0o755)
+        write(os.path.join(self.co, "config", "local.env"), f'LUME="{self.home}/.local/bin/mcomp-vm"\n')
+        self.agent = os.path.join(self.co, "bin", "metacomputer")
+        self.gws = []
+
+    def env(self, extra=None):
+        e = {"HOME": self.home, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "STUB_PY": PY, "USER": os.environ.get("USER", ""),
+             "LANG": "en_US.UTF-8"}
+        e.update(extra or {})
+        return e
+
+    def ask(self, controller, line, stdin=b"", peer="192.0.2.7 50000 192.0.2.1 22", timeout=60):
+        """The agent, as sshd runs it: its forced command, with the request in SSH_ORIGINAL_COMMAND."""
+        env = self.env({"SSH_CONNECTION": peer})
+        if line is not None:
+            env["SSH_ORIGINAL_COMMAND"] = line
+        r = subprocess.run([self.agent, "host-agent", "--controller", controller], input=stdin, capture_output=True,
+                           env=env, timeout=timeout)
+        out = r.stdout.decode(errors="replace").strip()
+        try:
+            ans = json.loads(out.splitlines()[-1]) if out else None
+        except ValueError:
+            ans = None
+        return r.returncode, ans, r.stderr.decode(errors="replace")
+
+    def log(self):
+        try:
+            return [json.loads(ln) for ln in open(os.path.join(self.co, "logs", "host-agent.log"))]
+        except FileNotFoundError:
+            return []
+
+    def calls(self):
+        try:
+            return open(os.path.join(self.co, "stub-calls.log")).read().splitlines()
+        except FileNotFoundError:
+            return []
+
+    def close(self):
+        for f in os.listdir(os.path.join(self.co, ".run-vms")) if os.path.isdir(os.path.join(self.co, ".run-vms")) else []:
+            p = os.path.join(self.co, ".run-vms", f, "netgw.pid")
+            if os.path.exists(p):
+                try:
+                    os.kill(int(open(p).read()), 15)
+                except (OSError, ValueError):
+                    pass
+
+
+def keys_doc(seed, pw="Abcd2345"):
+    return json.dumps({"keys": {r: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI" + c * 43 for r, c in zip(W.ROLES, seed)},
+                       "view_password": pw}).encode()
+
+
+def agent_requests(td):
+    h = Host(td, "agent")
+    try:
+        _agent_requests(h)
+    finally:
+        h.close()
+
+
+def _agent_requests(h):
+    rc, ans, err = h.ask("ctrla1", "mchost/1 hello")
+    check("hello: the protocol, this controller's id, the host's facts and the 2-VM limit", rc == 0 and ans and
+          ans["protocol"] == "mchost/1" and ans["controller"] == "ctrla1" and ans["vms"] == 0 and
+          any(x["os"] == "macos" and x["max"] == 2 for x in ans["limits"]), (rc, ans, err))
+    rc, ans, err = h.ask("ctrla1", None)
+    check("no request (ssh with no command, or sftp): refused, exit 2", rc == 2 and "no request" in err, (rc, err))
+    n = len(h.log())
+    r = subprocess.run([h.agent, "host-agent", "--controller", "ctrla1"], capture_output=True,
+                       env=h.env({"SSH_ORIGINAL_COMMAND": "mchost/1 hello", "MCOMP_PARSE_ONLY": "1"}))
+    check("under MCOMP_PARSE_ONLY the agent takes its command line and ends there (exit 99), nothing done or logged",
+          r.returncode == 99 and len(h.log()) == n and not r.stdout.strip().startswith(b"{"), r)
+    rc, ans, err = h.ask("ctrla1", "mchost/1 status a;id")
+    check("a request that isn't one: refused (exit 2), nothing run", rc == 2 and not h.calls(), (rc, err, h.calls()))
+    for argv in (["host-agent"], ["host-agent", "--controller"], ["host-agent", "--controller", "A"],
+                 ["host-agent", "--controller", "ctrla1", "x"], ["host-agent", "--vm", "x"]):
+        r = subprocess.run([h.agent, *argv], capture_output=True, env=h.env({"SSH_ORIGINAL_COMMAND": "mchost/1 hello"}))
+        check(f"the agent's own command line must be --controller ID: {' '.join(argv[1:]) or '(none)'} refused",
+              r.returncode == 2 and b"usage" in r.stderr, r)
+    r = subprocess.run([h.agent, "--vm", "x", "host-agent", "--controller", "ctrla1"], capture_output=True,
+                       env=h.env({"SSH_ORIGINAL_COMMAND": "mchost/1 hello"}))
+    check("host-agent is only ever the first word (never after --vm)", r.returncode != 0 and b"protocol" not in r.stdout, r)
+    os.remove(os.path.join(h.co, "stub-calls.log"))     # (the stand-in recorded that one: it isn't the agent's)
+    # create, with the controller's keys
+    rc, ans, err = h.ask("ctrla1", "mchost/1 create web ubuntu", keys_doc("ABCDE"))
+    check("create: made through this Mac's own vm create and build, its id and host key answered", rc == 0 and ans and
+          W.VM_ID.fullmatch(ans["id"]) and ans["host_key"].startswith("ssh-ed25519 ") and ans["host_vm"] == "ctrla1-web"
+          and ans["os"] == "ubuntu", (rc, ans, err))
+    vid = (ans or {}).get("id")
+    check("...as `vm create ctrla1-web --os ubuntu --no-build --yes`, then `--vm ctrla1-web build` (argument lists)",
+          h.calls()[:2] == ["vm create ctrla1-web --os ubuntu --no-build --yes", "--vm ctrla1-web build"], h.calls())
+    cp = os.path.join(h.home, ".ssh", "metacomputer-ctrla1-web", "controller.pub")
+    check("...the controller's public keys in the VM's folder (a line per role, 0600), for the build's key lists",
+          open(cp).read().splitlines()[0].startswith("ops ssh-ed25519 ") and oct(os.stat(cp).st_mode & 0o777) == "0o600")
+    vp = os.path.join(h.home, ".ssh", "metacomputer-ctrla1-web", "vnc-pass")
+    check("...its live view's password from the controller (0600), and VNC_PASSWORD_STORE=file in its settings",
+          open(vp).read() == "Abcd2345" and oct(os.stat(vp).st_mode & 0o777) == "0o600"
+          and "VNC_PASSWORD_STORE=file" in open(os.path.join(h.co, "config", "vms", "ctrla1-web.env")).read())
+    reg = json.load(open(os.path.join(h.co, ".hosted", "ctrla1", "vms.json")))
+    check("...listed in this controller's own folder (.hosted/ID/vms.json, 0700), ready",
+          reg["vms"]["web"]["state"] == "ready" and reg["vms"]["web"]["id"] == vid
+          and oct(os.stat(os.path.join(h.co, ".hosted", "ctrla1")).st_mode & 0o777) == "0o700", reg)
+    rc, ans, err = h.ask("ctrla1", "mchost/1 create web ubuntu", keys_doc("ABCDE"))
+    check("create again under the same name: refused", rc == 1 and "already" in err, (rc, err))
+    for doc, why in ((b"{", "isn't JSON"), (b"x" * 20000, "at most"), (keys_doc("AACDE"), "of its own"),
+                     (json.dumps({"keys": {}}).encode(), "one key for each")):
+        rc, ans, err = h.ask("ctrla1", "mchost/1 create w2 ubuntu", doc)
+        check(f"create with stdin that isn't the keys document: refused ({why}), nothing made", rc == 1 and why in err
+              and not os.path.exists(os.path.join(h.co, "config", "vms", "ctrla1-w2.env")), (rc, err))
+    rc, ans, err = h.ask("ctrla1", "mchost/1 create w3 ubuntu", json.dumps({"keys": json.loads(keys_doc("FGHIJ"))["keys"]}).encode())
+    check("create of a VM with a live view and no password for it: refused", rc == 1 and "password" in err, (rc, err))
+    # another controller, and the host owner's own VMs
+    write(os.path.join(h.co, "config", "vms", "own.env"), "VM_NAME=own\nSSH_PORT=2390\nVNC_PORT=6090\n")
+    write(os.path.join(h.co, "config", "vms", "ctrlb2-web.env"), "VM_NAME=ctrlb2-web\nSSH_PORT=2391\nVNC_PORT=6091\n")
+    json.dump(json.load(open(os.path.join(h.co, "runner.json"))) + [{"name": "own", "status": "running", "os": "macOS"},
+                                                                     {"name": "ctrlb2-web", "status": "running", "os": "linux"}],
+              open(os.path.join(h.co, "runner.json"), "w"))
+    rc, ans, err = h.ask("ctrlb2", "mchost/1 list")
+    check("another controller's list: none of the first one's VMs, none of the host owner's (whatever their names)",
+          rc == 0 and ans["vms"] == [], (rc, ans, err))
+    check("...but the 2-macOS-VM limit counts every VM on the host (the host owner's running macOS VM)",
+          [x["running"] for x in ans["limits"] if x["os"] == "macos"] == [1], ans)
+    for line in ("mchost/1 status web", "mchost/1 start web", "mchost/1 stop web", "mchost/1 delete web",
+                 "mchost/1 ssh web", "mchost/1 id web", "mchost/1 checkpoint web list", "mchost/1 view web"):
+        n = len(h.calls())
+        rc, ans, err = h.ask("ctrlb2", line)
+        check(f"another controller's {line.split(' ', 1)[1]!r}: no VM of its own by that name, nothing done",
+              rc == 1 and "no VM web of this controller's" in err and len(h.calls()) == n, (rc, err))
+    rc, ans, err = h.ask("ctrlb2", "mchost/1 create web ubuntu", keys_doc("KLMNO"))
+    check("another controller's VM of a name the host already has settings for (ctrlb2-web, made there by hand): refused",
+          rc == 1 and "the host's owner decides" in err, (rc, err))
+    rc, ans, err = h.ask("ctrla1", "mchost/1 status own")
+    check("the host owner's VM, asked for by its name: no VM of this controller's", rc == 1 and "no VM own" in err, err)
+    # the list, status, id
+    rc, ans, err = h.ask("ctrla1", "mchost/1 list")
+    check("list: this controller's VM, with its OS from its build's record", rc == 0 and [v["name"] for v in ans["vms"]] ==
+          ["web"] and ans["vms"][0]["os"] == "ubuntu" and ans["vms"][0]["os_version"] == "24.04"
+          and ans["vms"][0]["state"] == "stopped", ans)
+    rc, ans, err = h.ask("ctrla1", "mchost/1 id web")
+    check("id: the host's id for it (the vault asks it before every connection)", rc == 0 and ans == {"id": vid}, ans)
+    rc, ans, err = h.ask("ctrla1", "mchost/1 status web")
+    check("status: its state, id, host key and the digest of the keys it was made with", rc == 0 and ans["id"] == vid
+          and ans["host_key"].startswith("ssh-ed25519") and re.fullmatch("[0-9a-f]{64}", ans["keys"] or ""), ans)
+    # the relay: only to the VM's own gateway, only while it runs
+    rc, ans, err = h.ask("ctrla1", "mchost/1 ssh web", b"hello")
+    check("ssh relay of a stopped VM: refused", rc == 1 and "isn't running" in err, (rc, err))
+    rc, ans, err = h.ask("ctrla1", "mchost/1 start web")
+    check("start: this Mac's own `--vm ctrla1-web start`", rc == 0 and ans == {"state": "running"}
+          and h.calls()[-1] == "--vm ctrla1-web start", (rc, ans, h.calls()[-1:]))
+    env = h.env({"SSH_ORIGINAL_COMMAND": "mchost/1 ssh web", "SSH_CONNECTION": "192.0.2.7 1 192.0.2.1 22"})
+    r = subprocess.run([h.agent, "host-agent", "--controller", "ctrla1"], input=b"ping", capture_output=True, env=env, timeout=30)
+    check("ssh relay: the agent's stdin to the VM's gateway, and back (the gateway's answer, byte for byte)",
+          r.returncode == 0 and r.stdout == b"SSH-2.0-gateway-stand-in\r\nPING", r)
+    gwpid = int(open(os.path.join(h.co, ".run-vms", "ctrla1-web", "netgw.pid")).read())
+    write(os.path.join(h.co, ".run-vms", "ctrla1-web", "netgw.pid"), str(os.getpid()))
+    r = subprocess.run([h.agent, "host-agent", "--controller", "ctrla1"], input=b"ping", capture_output=True, env=env, timeout=30)
+    check("ssh relay when the pid on record isn't that VM's gateway (another process of the host's): refused, nothing relayed",
+          r.returncode == 1 and r.stdout == b"" and b"isn't ctrla1-web's gateway" in r.stderr, r)
+    other = subprocess.Popen([PY, os.path.join(h.co, "echo.py"), str(free_port()), "-config",
+                              os.path.join(h.co, ".run-vms", "ctrla1-web", "gw.json")], start_new_session=True)
+    try:
+        time.sleep(0.5)
+        write(os.path.join(h.co, ".run-vms", "ctrla1-web", "netgw.pid"), str(other.pid))
+        r = subprocess.run([h.agent, "host-agent", "--controller", "ctrla1"], input=b"ping", capture_output=True, env=env,
+                           timeout=30)
+        check("ssh relay when that VM's gateway isn't the one listening on its port: refused, nothing relayed",
+              r.returncode == 1 and r.stdout == b"" and b"isn't ctrla1-web's gateway" in r.stderr, r)
+    finally:
+        other.kill()
+    write(os.path.join(h.co, ".run-vms", "ctrla1-web", "netgw.pid"), str(gwpid))
+    # The host's owner holding the VM: their approval sitting, or a handoff (lib/owners.py), refuses every relay.
+    lstart = " ".join(subprocess.run(["/bin/ps", "-o", "lstart=", "-p", str(os.getpid())], capture_output=True,
+                                     text=True).stdout.split())
+    sit = os.path.join(h.co, ".run-vms", "ctrla1-web", "owners", "sitting")
+    write(sit, json.dumps({"pid": os.getpid(), "start": lstart, "what": "macos approve"}))
+    r = subprocess.run([h.agent, "host-agent", "--controller", "ctrla1"], input=b"ping", capture_output=True, env=env, timeout=30)
+    check("ssh relay while the host's owner is approving that VM (their sitting): refused, nothing relayed",
+          r.returncode == 1 and r.stdout == b"" and b"approving" in r.stderr, r)
+    os.remove(sit)
+    r = subprocess.run([h.agent, "host-agent", "--controller", "ctrla1"], input=b"ping", capture_output=True, env=env, timeout=30)
+    check("...and relayed again once it's over", r.returncode == 0 and r.stdout.endswith(b"PING"), r)
+    rc, ans, err = h.ask("ctrla1", "mchost/1 view web", b"")
+    check("view relay: the same, to the VM's live view port (an Ubuntu VM's VNC through its gateway)",
+          rc == 1 and "isn't ctrla1-web's gateway" in err, (rc, err))      # the stand-in gateway serves the SSH port only
+    # checkpoints, stop, delete
+    rc, ans, err = h.ask("ctrla1", "mchost/1 checkpoint web save before")
+    check("checkpoint save: this Mac's own `--vm ctrla1-web checkpoint before`", rc == 0 and h.calls()[-1] ==
+          "--vm ctrla1-web checkpoint before", h.calls()[-1:])
+    rc, ans, err = h.ask("ctrla1", "mchost/1 checkpoint web restore before")
+    check("checkpoint restore: `--vm ctrla1-web restore before --yes`", rc == 0 and h.calls()[-1] ==
+          "--vm ctrla1-web restore before --yes", h.calls()[-1:])
+    rc, ans, err = h.ask("ctrla1", "mchost/1 checkpoint web delete before")
+    check("checkpoint delete: `--vm ctrla1-web checkpoint --delete before --yes`", rc == 0 and h.calls()[-1] ==
+          "--vm ctrla1-web checkpoint --delete before --yes", h.calls()[-1:])
+    rc, ans, err = h.ask("ctrla1", "mchost/1 stop web force")
+    check("stop force: `--vm ctrla1-web stop --force`", rc == 0 and h.calls()[-1] == "--vm ctrla1-web stop --force",
+          h.calls()[-1:])
+    write(os.path.join(h.co, "stub-fail"), "ctrla1-web start")
+    rc, ans, err = h.ask("ctrla1", "mchost/1 start web")
+    check("a step this Mac's metacomputer refuses (the 2-VM limit, a handoff): refused, with its words, exit 1",
+          rc == 1 and "the stand-in fails as told" in err, (rc, err))
+    os.remove(os.path.join(h.co, "stub-fail"))
+    rc, ans, err = h.ask("ctrla1", "mchost/1 delete web")
+    check("delete: this Mac's own `vm delete ctrla1-web --confirm ctrla1-web --delete-vault`, its list entry and keys "
+          "gone", rc == 0 and h.calls()[-1] == "vm delete ctrla1-web --confirm ctrla1-web --delete-vault"
+          and "web" not in json.load(open(os.path.join(h.co, ".hosted", "ctrla1", "vms.json")))["vms"]
+          and not os.path.exists(os.path.join(h.home, ".ssh", "metacomputer-ctrla1-web")), (rc, ans, err, h.calls()[-1:]))
+    rc, ans, err = h.ask("ctrla1", "mchost/1 id web")
+    check("a deleted VM's id: none (a VM made again under the name has another)", rc == 1, (rc, err))
+    # a create the host's build fails
+    write(os.path.join(h.co, "stub-fail"), "ctrla1-bad build")
+    rc, ans, err = h.ask("ctrla1", "mchost/1 create bad ubuntu", keys_doc("PQRST"))
+    check("a create whose build fails: refused, listed as failed, and delete removes what it left",
+          rc == 1 and "failed" in err and json.load(open(os.path.join(h.co, ".hosted", "ctrla1", "vms.json")))["vms"]["bad"]
+          ["state"] == "failed", (rc, err))
+    os.remove(os.path.join(h.co, "stub-fail"))
+    rc, ans, err = h.ask("ctrla1", "mchost/1 start bad")
+    check("...a failed one isn't started or relayed to", rc == 1 and "isn't ready" in err, err)
+    rc, ans, err = h.ask("ctrla1", "mchost/1 delete bad")
+    check("...and is deleted", rc == 0 and not os.path.exists(os.path.join(h.co, "config", "vms", "ctrla1-bad.env")), err)
+    # a copy of a macOS VM: only of this controller's own, ready one
+    rc, ans, err = h.ask("ctrla1", "mchost/1 create m0 macos", keys_doc("UVWXY"))
+    check("a macOS VM: made as the host makes one, with its owner's step there (approve on the host's screen)",
+          rc == 0 and ans["os"] == "macos" and ans.get("owner_step") == "metacomputer --vm ctrla1-m0 macos approve"
+          and not os.path.exists(os.path.join(h.home, ".ssh", "metacomputer-ctrla1-m0", "vnc-pass")), (rc, ans, err))
+    rc, ans, err = h.ask("ctrla1", "mchost/1 create m1 macos from=m0", keys_doc("abcde"))
+    check("a copy of it (from=m0): this Mac's `vm create ctrla1-m1 --os macos --from ctrla1-m0 --yes`, no owner's step",
+          rc == 0 and h.calls()[-1] == "vm create ctrla1-m1 --os macos --from ctrla1-m0 --yes" and "owner_step" not in ans,
+          (rc, ans, h.calls()[-2:]))
+    rc, ans, err = h.ask("ctrlb2", "mchost/1 create m2 macos from=m0", keys_doc("fghij"))
+    check("another controller's copy of it: refused (not its own)", rc == 1 and "from=m0" in err, (rc, err))
+    # the log
+    log = h.log()
+    check("every request is logged on the host, refused ones too (controller, peer, op, words, rc)",
+          len(log) >= 40 and all(set(e) >= {"t", "controller", "from", "op", "rc"} or e.get("phase") == "start" for e in log)
+          and any(e["op"] is None and e["rc"] == 2 and "a;id" in e.get("request", "") for e in log)
+          and all(e["from"] == "192.0.2.7" for e in log if e.get("controller") == "ctrla1"), log[-3:])
+    st = os.stat(os.path.join(h.co, "logs", "host-agent.log"))
+    check("...the log 0600", oct(st.st_mode & 0o777) == "0o600")
+    check("...and no key, password or stdin in it", "Abcd2345" not in open(os.path.join(h.co, "logs", "host-agent.log")).read()
+          and "AAAAC3Nza" not in open(os.path.join(h.co, "logs", "host-agent.log")).read())
+
+
+# --- the controller's side -----------------------------------------------------------------------------------------
+class Controller:
+    """A checkout copy for the controlling Mac (its own HOME): the real metacomputer."""
+
+    def __init__(self, td, tag, home):
+        self.co = os.path.join(td, tag)
+        self.home = home
+        for d in ("bin", "scripts", "lib", "providers", "coding-agents", "sinks", "guests", "browsers"):
+            shutil.copytree(os.path.join(LAB, d), os.path.join(self.co, d), ignore=shutil.ignore_patterns("__pycache__"))
+        os.makedirs(os.path.join(self.co, "config", "vms"))
+        os.makedirs(os.path.join(self.co, "logs"))
+        shutil.copy(os.path.join(LAB, "config", "defaults.env"), os.path.join(self.co, "config"))
+        runner = os.path.join(td, tag + "-runner")
+        os.makedirs(os.path.join(td, tag + "-lume"))
+        write(runner, "#!/bin/sh\n# the controller's runner, stood in for: no VMs, one storage location\n"
+              f'case "$1" in ls) echo "[]" ;; config) printf "Configured VM storage locations:\\n  - home: {td}/{tag}-lume '
+              '(default)\\n\\n" ;; *) exit 1 ;; esac\n', 0o755)
+        write(os.path.join(self.co, "config", "local.env"), "VM_NAME=ctlmain\nBASELINE_NAME=ctlmain-baseline\n"
+              f'SSH_PORT=2297\nVNC_PORT=5997\nSSH_DIR="{home}/.ssh/metacomputer-ctlmain"\nLUME={runner}\n')
+        self.mc = os.path.join(self.co, "bin", "metacomputer")
+
+    def run(self, *args, stdin=None, timeout=120):
+        env = {"HOME": self.home, "PATH": os.environ.get("PATH", "/usr/bin:/bin"), "USER": os.environ.get("USER", ""),
+               "MCOMP_SESSIONS_DIR": os.path.join(self.home, "sessions"), "LANG": "en_US.UTF-8",
+               "MCOMP_LOCK_DIR": os.path.join(self.home, "locks")}
+        r = subprocess.run([self.mc, *args], input=stdin, capture_output=True, env=env, timeout=timeout, cwd=self.co)
+        return r.returncode, r.stdout.decode(errors="replace"), r.stderr.decode(errors="replace")
+
+
+def sshd_probe(td):
+    """A user-level sshd on 127.0.0.1 for this suite only, as permissive as macOS's own defaults; None when this Mac
+    won't run one that way (then the stand-in transport above is what's checked)."""
+    d = os.path.join(td, "sshd")
+    os.makedirs(d, mode=0o700)
+    subprocess.run(["/usr/bin/ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", os.path.join(d, "hostkey")], check=True)
+    port = free_port()
+    write(os.path.join(d, "authorized_keys"), "", 0o600)
+    write(os.path.join(d, "sshd_config"), "\n".join([
+        "ListenAddress 127.0.0.1", f"Port {port}", f"HostKey {d}/hostkey", f"AuthorizedKeysFile {d}/authorized_keys",
+        f"PidFile {d}/sshd.pid", "UsePAM no", "PasswordAuthentication no", "KbdInteractiveAuthentication no",
+        "StrictModes no", f"AllowUsers {os.environ.get('USER') or subprocess.run(['id', '-un'], capture_output=True, text=True).stdout.strip()}",
+        "AllowTcpForwarding yes", "AllowStreamLocalForwarding yes", "AllowAgentForwarding yes", "PermitTTY yes",
+        "PermitTunnel yes", "X11Forwarding yes", "Subsystem sftp /usr/libexec/sftp-server", "AcceptEnv LANG LC_*",
+        "LogLevel VERBOSE", ""]))
+    p = subprocess.Popen(["/usr/sbin/sshd", "-D", "-e", "-f", os.path.join(d, "sshd_config")],
+                         stdout=open(os.path.join(d, "sshd.log"), "w"), stderr=subprocess.STDOUT, start_new_session=True)
+    for _ in range(50):
+        try:
+            socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
+            return {"dir": d, "port": port, "proc": p}
+        except OSError:
+            if p.poll() is not None:
+                return None
+            time.sleep(0.1)
+    p.kill()
+    return None
+
+
+def controller_and_sshd(td):
+    host = Host(td, "h2")
+    sd = sshd_probe(td)
+    check("a user-level sshd runs on this Mac (127.0.0.1, its own config, host key and key list; no root)", sd is not None)
+    if sd is None:
+        host.close()
+        return
+    try:
+        _controller_and_sshd(td, host, sd)
+    finally:
+        sd["proc"].terminate()
+        try:
+            sd["proc"].wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            sd["proc"].kill()
+        host.close()
+
+
+def _controller_and_sshd(td, host, sd):
+    c = Controller(td, "ctl", host.home)
+    user = subprocess.run(["id", "-un"], capture_output=True, text=True).stdout.strip()
+    fp = re.search(r"SHA256:\S+", subprocess.run(["/usr/bin/ssh-keygen", "-lf", os.path.join(sd["dir"], "hostkey.pub")],
+                                                capture_output=True, text=True).stdout).group()
+    target = f"{user}@127.0.0.1"
+    for bad, why in ((["host", "add", "Bad", "--ssh", target], "isn't a host's name"),
+                     (["host", "add", "local", "--ssh", target], "a place's name"),
+                     (["host", "add", "cloud", "--ssh", target], "a place's name"),
+                     (["host", "add", "ctlmain", "--ssh", target], "a computer's name"),
+                     (["host", "add", "h1", "--ssh", "127.0.0.1"], "ACCOUNT@ADDRESS"),
+                     (["host", "add", "h1", "--ssh", "a;b@127.0.0.1"], "ACCOUNT@ADDRESS"),
+                     (["host", "add", "h1", "--ssh", f"{user}@-oProxyCommand=x"], "IP address or a DNS name"),
+                     (["host", "add", "h1", "--ssh", target, "--port", "x"], "port"),
+                     (["host", "add", "h1", "--ssh", target, "--agent", "/x y/metacomputer"], "--agent"),
+                     (["host", "add", "h1", "--ssh", target, "--fingerprint", "MD5:x"], "--fingerprint")):
+        rc, out, err = c.run(*bad)
+        check(f"host add refuses: {' '.join(bad[2:])[:60]} ({why})", rc != 0 and why in (out + err)
+              and not os.path.exists(os.path.join(c.co, "config", "hosts", "h1.env")), (rc, out, err))
+    rc, out, err = c.run("host", "add", "h1", "--ssh", target, "--port", str(sd["port"]), "--agent",
+                         os.path.join(host.co, "bin", "metacomputer"), stdin=b"")
+    check("host add without --fingerprint, not at your own terminal: the line printed, nothing pinned (exit 1)",
+          rc == 1 and "restrict ssh-ed25519" in out and "yours to confirm" in err
+          and not os.path.exists(os.path.join(host.home, ".ssh", "metacomputer@hosts", "h1", "known_hosts")), (rc, out, err))
+    rc, out, err = c.run("host", "add", "h1", "--ssh", target, "--port", str(sd["port"]), "--agent",
+                         os.path.join(host.co, "bin", "metacomputer"), "--fingerprint", "SHA256:" + "A" * 43)
+    check("host add with a fingerprint that isn't the host's: refused, nothing pinned", rc == 1 and "isn't the fingerprint"
+          in err and not os.path.exists(os.path.join(host.home, ".ssh", "metacomputer@hosts", "h1", "known_hosts")), err)
+    rc, out, err = c.run("host", "add", "h1", "--ssh", target, "--port", str(sd["port"]), "--agent",
+                         os.path.join(host.co, "bin", "metacomputer"), "--fingerprint", fp)
+    check("host add with the host's own fingerprint: pinned as mchost-h1; not working yet (exit 3) until the line is added",
+          rc == 3 and "Pinned as mchost-h1" in out and "doesn't take this Mac's key yet" in out, (rc, out, err))
+    line = [ln for ln in out.splitlines() if ln.startswith("command=")][0]
+    cid = re.search(r"--controller ([a-z0-9]{6})", line).group(1)
+    check("the line: the agent as its forced command, restrict, this Mac's ed25519 key", re.fullmatch(
+        r'command="' + re.escape(os.path.join(host.co, "bin", "metacomputer")) + r' host-agent --controller [a-z][a-z0-9]{5}"'
+        r",restrict ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43} metacomputer-controller-[a-z0-9]{6}", line), line)
+    hostfile = os.path.join(c.co, "config", "hosts", "h1.env")
+    check("the host's settings: config/hosts/h1.env, 0600; its key and pinned host key in ~/.ssh/metacomputer@hosts/h1 (0700)",
+          oct(os.stat(hostfile).st_mode & 0o777) == "0o600"
+          and oct(os.stat(os.path.join(host.home, ".ssh", "metacomputer@hosts", "h1")).st_mode & 0o777) == "0o700"
+          and open(os.path.join(host.home, ".ssh", "metacomputer@hosts", "h1", "known_hosts")).read().startswith("mchost-h1 ssh-ed25519 "))
+    # The host's owner adds the line (here: HOME set to the host's own for the stand-in; the agent and sshd are real).
+    write(os.path.join(sd["dir"], "authorized_keys"), line.replace('command="', f'command="HOME={host.home} ', 1) + "\n", 0o600)
+    rc, out, err = c.run("host", "status", "h1")
+    check("host status: the agent answers through sshd (the forced command)", rc == 0 and f"controller id {cid}" in out
+          and "0 of 2 macOS VMs running" in out, (rc, out, err))
+    rc, out, err = c.run("host", "add", "h1", "--ssh", target, "--port", str(sd["port"]), "--agent",
+                         os.path.join(host.co, "bin", "metacomputer"))
+    check("host add again: goes on from where it is (the same key and id, the pin kept), and now works", rc == 0
+          and f"controller id {cid}" in out and "pinned already" in out and "The host's agent answers" in out, (rc, out, err))
+    rc, out, err = c.run("host", "add", "h1", "--ssh", f"{user}@127.0.0.2", "--port", str(sd["port"]))
+    check("host add of the same name to another address: refused (remove it first)", rc == 1 and "remove h1 first" in err, err)
+    rc, out, err = c.run("host", "list", "--json")
+    lst = json.loads(out) if rc == 0 else {}
+    check("host list --json: the host, its id and pinned fingerprint", rc == 0 and lst["hosts"][0]["name"] == "h1"
+          and lst["hosts"][0]["controller"] == cid and lst["hosts"][0]["pinned"] == fp, (rc, out, err))
+    # what the key can do through sshd, raw: only the agent's requests
+    k = os.path.join(host.home, ".ssh", "metacomputer@hosts", "h1")
+    raw = ["ssh", "-F", "/dev/null", "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-i", f"{k}/controller",
+           "-o", f"UserKnownHostsFile={k}/known_hosts", "-o", "HostKeyAlias=mchost-h1", "-o", "StrictHostKeyChecking=yes",
+           "-p", str(sd["port"]), target]
+
+    def rawrun(extra, inp=b"", t=15):
+        try:
+            r = subprocess.run(raw + extra, input=inp, capture_output=True, timeout=t)
+            return r.returncode, (r.stdout + r.stderr).decode(errors="replace")
+        except subprocess.TimeoutExpired:
+            return "timeout", ""
+    for extra, why, want in ((["id"], "a shell command", "protocol"), ([], "no command (a login shell)", "no request"),
+                             (["mchost/1 hello; id"], "a request with a shell's words", "lowercase"),
+                             (["-s", "sftp"], "sftp", ""),
+                             (["-W", "127.0.0.1:22"], "-W (a TCP connection through the host)", "prohibited"),
+                             (["-tt", "mchost/1 hello"], "a terminal", "PTY allocation request failed"),
+                             (["-N", "-o", "ExitOnForwardFailure=yes", "-R", "127.0.0.1:0:127.0.0.1:22"], "-R (a remote forward)",
+                              "remote port forwarding failed")):
+        rc, out = rawrun(extra)
+        check(f"the key through sshd: {why} refused", rc not in (0, "timeout") and want in out, (rc, out[-300:]))
+    check("...and the agent logged the sftp request it refused (sshd ran it as the forced command)",
+          any(e.get("op") is None and "sftp" in e.get("request", "") for e in host.log()), host.log()[-3:])
+    lp = free_port()
+    p = subprocess.Popen(raw + ["-N", "-L", f"127.0.0.1:{lp}:127.0.0.1:22"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        got = None
+        for _ in range(50):
+            try:
+                s = socket.create_connection(("127.0.0.1", lp), timeout=2)
+                s.settimeout(3)
+                got = s.recv(64)
+                s.close()
+                break
+            except OSError:
+                time.sleep(0.1)
+        check("the key through sshd: -L (a local forward to the host) carries nothing", got == b"", got)
+    finally:
+        p.terminate()
+        p.communicate(timeout=10)
+    # a hosted computer here: its settings, transport and vault words
+    rc, out, err = c.run("vm", "create", "hv", "--on", "h1", "--no-build")
+    vf = os.path.join(c.co, "config", "vms", "hv.env")
+    text = open(vf).read() if os.path.exists(vf) else ""
+    check("vm create NAME --on HOST: a hosted computer's settings (PLACE, PROVIDER=mac-host, TRANSPORT=host, SSH_HOST)",
+          rc == 0 and all(x in text for x in ("PLACE=h1\n", "PROVIDER=mac-host\n", "TRANSPORT=host\n", "SSH_HOST=h1\n",
+                                              "VNC_PASSWORD_STORE=file\n")), (rc, out, err, text))
+    for bad, why in ((["vm", "create", "hv2", "--on", "h1", "--egress", "off"], "its network is the host's gateway"),
+                     (["vm", "create", "hv2", "--on", "h1", "--size", "x"], "aren't for a VM on a Mac host"),
+                     (["vm", "create", "abcdefghijklmnopqr", "--on", "h1"], "up to 17 characters"),
+                     (["vm", "create", "hv2", "--on", "h1", "--os", "macos", "--approve", "later"], "aren't for a VM on a Mac host"),
+                     (["vm", "create", "hv2", "--on", "h1", "--os", "macos", "--from", "nothere"], "--from"),
+                     (["vm", "create", "h1", "--on", "local"], "place's name")):
+        rc, out, err = c.run(*bad)
+        check(f"vm create refuses: {' '.join(bad[2:])} ({why})", rc != 0 and why in err, (rc, err))
+    rc, out, err = c.run("list", "--json")
+    rows = {v["name"]: v for v in json.loads(out).get("vms", [])} if rc == 0 else {}
+    check("list: the hosted computer, where = the host h1", rc == 0 and rows.get("hv", {}).get("where") == "the host h1"
+          and rows["hv"]["place"] == "h1", (rc, out[:400], err))
+    check("...not set up while its host key isn't pinned here", rows.get("hv", {}).get("state") == "not set up", rows.get("hv"))
+    rc, out, err = c.run("list", "--on", "h1", "--json")
+    check("list --on HOST: only the computers there", rc == 0 and [v["name"] for v in json.loads(out)["vms"]] == ["hv"], out)
+    rc, out, err = c.run("list", "--on", "cloud", "--json")
+    check("...and a host isn't part of cloud", rc == 0 and [v["name"] for v in json.loads(out)["vms"]] == [], out)
+    env = {"HOME": host.home, "PATH": os.environ.get("PATH", ""), "MCOMP_VM": "hv"}
+    tgt = subprocess.run([PY, os.path.join(c.co, "lib", "remote.py"), "target", "--vm", "hv", "--user", "cua",
+                          "--transport", "host", "--host", "h1", "--port", "22", "--run-dir",
+                          os.path.join(c.co, ".run-vms", "hv")], capture_output=True, env=env)
+    words = tgt.stdout.decode().split("\0")
+    pc = [w for w in words if w.startswith("ProxyCommand=")]
+    check("its transport: ssh to the host as ProxyCommand (this Mac's key, the pinned host key, the request `ssh hv`), "
+          "the VM's own key pinned as mcomp-hv", tgt.returncode == 0 and "HostKeyAlias=mcomp-hv" in words and pc
+          and "/usr/bin/ssh -F/dev/null" in pc[0] and "-oHostKeyAlias=mchost-h1" in pc[0] and pc[0].endswith(
+              "mchost/1 ssh hv") and "proxywrap.py" in pc[0], (tgt, words))
+    os.makedirs(os.path.join(c.co, ".run-vms", "hv"), exist_ok=True)
+    write(os.path.join(c.co, ".run-vms", "hv", "remote.json"), json.dumps({"provider": "mac-host", "instance": "a" * 32}))
+    tun = subprocess.run([PY, os.path.join(c.co, "lib", "remote.py"), "tunnel", "--vm", "hv", "--transport", "host",
+                          "--host", "h1", "--port", "22", "--run-dir", os.path.join(c.co, ".run-vms", "hv")],
+                         capture_output=True, env=env)
+    tl = tun.stdout.decode().splitlines()
+    targs = [x[len("--tunnel-arg="):] for x in tl if x.startswith("--tunnel-arg=")]
+    cargs = [x[len("--tunnel-check-arg="):] for x in tl if x.startswith("--tunnel-check-arg=")]
+    vw = re.compile(r"[A-Za-z0-9._:/@=+_-]{1,200}")     # vault/Store.swift validTunnelArg
+    check("the vault's binding: lib/hostkit/vault-tunnel pinned (the system's ssh at its own path: macOS kills a copy "
+          "of it run from the vault's folder), at most 16 words each the vault takes, the host's id for the VM, checked "
+          "with `id hv` through the same host", tun.returncode == 0
+          and tl[:2] == ["--tunnel", os.path.join(c.co, "lib", "hostkit", "vault-tunnel")]
+          and len(targs) <= 16 and len(cargs) <= 16 and all(vw.fullmatch(x) for x in targs + cargs)
+          and "--tunnel-id" in tl and tl[tl.index("--tunnel-id") + 1] == "a" * 32 and targs[-3:] == ["mchost/1", "ssh", "hv"]
+          and cargs[-3:] == ["mchost/1", "id", "hv"] and targs[:-3] == cargs[:-3], (tun, tl))
+    vt = os.path.join(c.co, "lib", "hostkit", "vault-tunnel")
+    for i, bad in ((3, "-oIdentityFile=/x/y"), (12, "-oProxyCommand=sh"), (15, "x;id"), (15, "x y"), (14, "rm"),
+                   (13, "mchost/2"), (0, "-G")):
+        words = list(targs)
+        words[i] = bad
+        r = subprocess.run([vt, *words], capture_output=True, timeout=30)
+        check(f"the vault's tunnel program refuses a word that isn't its binding's shape ({bad!r}), nothing run",
+              r.returncode == 2 and b"usage" in r.stderr, r)
+    r = subprocess.run([vt, *targs, "-v"], capture_output=True, timeout=30)
+    check("...and a word too many (exit 2)", r.returncode == 2, r)
+    r = subprocess.run([vt, *targs], capture_output=True, timeout=30, env={"MCOMP_PARSE_ONLY": "1", "PATH": "/usr/bin:/bin"})
+    check("...under MCOMP_PARSE_ONLY it takes its binding's words and ends there (exit 99)", r.returncode == 99, r)
+    write(os.path.join(c.co, ".run-vms", "hv", "remote.json"), json.dumps({"provider": "mac-host"}))
+    tun = subprocess.run([PY, os.path.join(c.co, "lib", "remote.py"), "tunnel", "--vm", "hv", "--transport", "host",
+                          "--host", "h1", "--port", "22", "--run-dir", os.path.join(c.co, ".run-vms", "hv")],
+                         capture_output=True, env=env)
+    check("...and nothing to bind for one with no id from its host on record", tun.returncode == 1 and not tun.stdout, tun)
+    # The vault's check, run as the vault runs it: a VM made again under the name, or on another host, has another id.
+    rc, ans, err = host.ask(cid, "mchost/1 create hv ubuntu", keys_doc("ABCDE"))
+    first = (ans or {}).get("id")
+    staged = os.path.join(td, "staged-tunnel")
+    shutil.copy(os.path.join(c.co, "lib", "hostkit", "vault-tunnel"), staged)
+    os.chmod(staged, 0o500)
+    chk = subprocess.run([staged, *cargs], capture_output=True, timeout=30)
+    check("the vault's check through sshd, run as the vault runs it (a copy of its tunnel program, in another folder): "
+          "the host's id for the VM now", chk.returncode == 0 and
+          json.loads(chk.stdout.decode().strip()).get("id") == first, chk)
+    host.ask(cid, "mchost/1 delete hv")
+    host.ask(cid, "mchost/1 create hv ubuntu", keys_doc("ABCDE"))
+    chk = subprocess.run([staged, *cargs], capture_output=True, timeout=30)
+    again = json.loads(chk.stdout.decode().strip() or "{}").get("id")
+    check("...made again under the same name: another id (the vault refuses the binding)", chk.returncode == 0 and again
+          and again != first, (first, again))
+    chk = subprocess.run([staged, *[x.replace("mchost-h1", "mchost-h9") for x in cargs]], capture_output=True,
+                         timeout=30)
+    check("...and the same words naming another host's key: no answer (the host's pinned key is the one checked)",
+          chk.returncode != 0 and not chk.stdout, chk)
+    # status and lifecycle of the hosted computer through sshd (this Mac's remote.py, as bin/metacomputer runs it)
+    write(os.path.join(c.co, ".run-vms", "hv", "remote.json"), json.dumps({"provider": "mac-host", "instance": again}))
+    rp = subprocess.run([PY, os.path.join(c.co, "lib", "remote.py"), "state", "--vm", "hv"], capture_output=True, env=env,
+                        cwd=c.co, timeout=60)
+    check("remote.py state for a hosted computer: the agent's status, through sshd", rp.stdout.decode().strip() == "stopped", rp)
+    write(os.path.join(host.home, ".ssh", "metacomputer-hv", "known_hosts"), f"mcomp-hv {(ans or {}).get('host_key', '')}\n")
+    rc, out, err = c.run("list", "--json")
+    rows = {v["name"]: v for v in json.loads(out).get("vms", [])} if rc == 0 else {}
+    check("list: a hosted computer's state from its host's agent, within a few seconds (stopped there)",
+          rows.get("hv", {}).get("state") == "stopped", rows.get("hv"))
+    rp = subprocess.run([PY, os.path.join(c.co, "lib", "remote.py"), "egress", "--vm", "hv", "--set", "off"],
+                        capture_output=True, env=env, cwd=c.co, timeout=60)
+    check("remote.py egress --set for a hosted computer: refused (the host's gateway, set there)", rp.returncode == 1
+          and b"gateway" in rp.stderr, rp)
+    for sub in (["exec", "--vm", "hv", "--", "id"], ["allow", "--vm", "hv", "example.com"],
+                ["resolvers", "--vm", "hv", "--pinned"], ["create", "--vm", "hv"]):
+        rp = subprocess.run([PY, os.path.join(c.co, "lib", "remote.py"), *sub], capture_output=True, env=env, cwd=c.co,
+                            timeout=60)
+        check(f"remote.py {sub[0]} for a hosted computer: refused", rp.returncode == 1, rp)
+    rc, out, err = c.run("--vm", "hv", "net", "egress", "off")
+    check("net egress for a hosted computer: refused, its network is the host's gateway", rc != 0 and "gateway, set there" in err,
+          (rc, out, err))
+    rc, out, err = c.run("--vm", "hv", "reset", "--yes")
+    check("reset for a hosted computer: refused (its baseline is the host's own); checkpoints said instead", rc != 0
+          and "checkpoint NAME" in err, (rc, err))
+    rc, out, err = c.run("host", "remove", "h1")
+    check("host remove while this checkout has computers on it: refused, nothing removed", rc == 1 and "hv" in err
+          and os.path.exists(hostfile), err)
+    os.remove(vf)
+    rc, out, err = c.run("host", "remove", "h1")
+    check("host remove: its settings and this Mac's key for it gone; how to remove the line on the host said",
+          rc == 0 and not os.path.exists(hostfile) and not os.path.exists(k) and f"metacomputer-controller-{cid}" in out
+          and f"{cid}-NAME" in out, (rc, out, err))
+    rc, out, err = c.run("host", "status", "h1")
+    check("...then it's no host here any more", rc == 1 and "no host called h1" in err, err)
+
+
+def main():
+    grammar()
+    td = tempfile.mkdtemp(prefix="mcho-", dir="/tmp")      # short: Unix socket paths on macOS
+    try:
+        agent_requests(td)
+        controller_and_sshd(td)
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
+    print(f"\n{COUNT[0]} checks; {'all passed' if not FAILS else str(len(FAILS)) + ' failed: ' + ', '.join(FAILS)}")
+    return 1 if FAILS else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

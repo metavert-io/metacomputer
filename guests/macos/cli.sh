@@ -401,12 +401,16 @@ gs_macos_clone_from() { # APPROVED
       -o UserKnownHostsFile="$tmpk" -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o ClearAllForwardings=yes \
       -o ControlPath=none -o ProxyCommand=none -o ConnectTimeout=5 -o LogLevel=ERROR -p "$SSH_PORT" "$ADMIN_USER@127.0.0.1" "$@"; }
   k=0; until src_ssh true 2>/dev/null; do k=$((k + 1)); [ $k -lt 80 ] || { rm -f "${tmpk:?}"; die "the copy's SSH didn't come up"; }; sleep 3; done
+  # The copy's key lists, a line per key, each quoted (scripts/lib.sh mc_key_lines: its own keys, and a controlling Mac's
+  # for a copy this Mac keeps for one: docs/hosts.md), made before anything is sent: one that can't be made stops here.
+  local kls
+  kls="$(gs_macos_key_list "$ADMIN_USER" "admin:restrict,pty" \
+         && gs_macos_key_list "$GUEST_USER" "ops:restrict,pty" 'mcp:restrict,command="/opt/metacomputer/bin/driver-mcp"')" \
+    || { rm -f "${tmpk:?}"; die "couldn't make the copy $VM_NAME's key lists (above)"; }
   # As root, through the source admin's sudo (its password, from the source's Keychain item, on ssh's standard input).
   { ( VM_NAME="$src"; SSH_DIR="$s_ssh"; gs_macos_admin_password ) | head -n 1; echo
     printf '%s\n' 'set -e; umask 022; K=/etc/ssh/metacomputer-keys'
-    printf "printf '%%s\\\\n' %q > \$K/%s.new && mv \$K/%s.new \$K/%s\n" "restrict,pty $(head -n 1 "$SSH_DIR/admin.pub")" "$ADMIN_USER" "$ADMIN_USER" "$ADMIN_USER"
-    printf "printf '%%s\\\\n%%s\\\\n' %q %q > \$K/%s.new && mv \$K/%s.new \$K/%s\n" "restrict,pty $(head -n 1 "$SSH_DIR/ops.pub")" \
-      "restrict,command=\"/opt/metacomputer/bin/driver-mcp\" $(head -n 1 "$SSH_DIR/mcp.pub")" "$GUEST_USER" "$GUEST_USER" "$GUEST_USER"
+    printf '%s\n' "$kls"
     printf "printf '%%s\\\\n' %q > /etc/ssh/ssh_host_ed25519_key.pub\n" "$(cat "$SSH_DIR/hostkey.pub")"
     printf '%s\n' "umask 077; cat > /etc/ssh/ssh_host_ed25519_key <<'MCOMPKEY'"; cat "$SSH_DIR/hostkey"; echo MCOMPKEY
     printf '%s\n' "chown root:wheel /etc/ssh/ssh_host_ed25519_key /etc/ssh/ssh_host_ed25519_key.pub \$K/*; chmod 600 /etc/ssh/ssh_host_ed25519_key; chmod 644 \$K/*"
@@ -474,10 +478,20 @@ gs_macos_cli_view() {
 }
 
 # vm create NAME --os macos: its options checked (asked once at a terminal), and its settings' lines.
+# ACCOUNT ROLE:OPTIONS...: the root shell line that writes that account's key list in a copy (macos _clone-from), a line
+# per key (scripts/lib.sh mc_key_lines), each quoted; status 1 when a key can't be listed.
+gs_macos_key_list() {
+  local u="$1" r l q="" out; shift
+  for r in "$@"; do
+    out="$(mc_key_lines "${r%%:*}" "${r#*:}")" || return 1
+    while IFS= read -r l; do q="$q $(printf '%q' "$l")"; done <<< "$out"
+  done
+  printf "printf '%%s\\\\n'%s > \$K/%s.new && mv \$K/%s.new \$K/%s\n" "$q" "$u" "$u" "$u"
+}
 gs_macos_cli_create_check() { # uses name, opt_setup_help, opt_after_setup, opt_approve, opt_from, on, ASSUME_YES
   local a
   [ "$(uname -m)" = arm64 ] || die "macOS computers need an Apple-silicon Mac"
-  case "${on:-local}" in local|mac) ;; *) die "macOS computers are on this Mac for now (--on local): Mac hosts and clouds come later" ;; esac
+  case "${on:-local}" in local|mac) ;; *) die "macOS computers are on this Mac (--on local) or on a Mac host you control (metacomputer host add; --on HOST) for now: clouds come later" ;; esac
   # (a copy, --from, has no setup of its own: nothing to ask)
   if [ -z "${opt_from:-}" ] && [ -z "$opt_setup_help" ] && [ "${ASSUME_YES:-0}" != 1 ] && [ -t 0 ] && user_tty; then
     printf '%s\n' "Setup help for its three approvals (you click them once, in the VM's window):" \

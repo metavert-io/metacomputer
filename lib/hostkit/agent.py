@@ -1,0 +1,684 @@
+#!/usr/bin/env python3
+"""metacomputer host-agent --controller ID: the one command a controlling Mac's key may run on this Mac (docs/hosts.md).
+sshd runs it as that key's forced command (its authorized_keys line: `command="... host-agent --controller ID",restrict`),
+with what the controller asked for in SSH_ORIGINAL_COMMAND. Nothing else that key can do: no shell, no terminal, no
+forwarding of any kind.
+
+It reads SSH_ORIGINAL_COMMAND and does only what lib/hostkit/words.py lists (the protocol mchost/1): VMs it keeps for
+that controller (list, status, create, start, stop, delete, checkpoints), and a relay of one of them's SSH or live view
+on its own stdin and stdout. Every word is checked against its pattern before anything runs (names, an operating
+system, a checkpoint's name; no paths, no options, no shell); an operation that isn't listed is refused. What it does,
+it does with this Mac's own metacomputer (bin/metacomputer, as argument lists: never a shell), so everything a person
+here gets (the VM's lock, the handoff gate, the 2-VM limit, the gateway) holds for the controller's VMs too.
+
+Each controller's VMs are its own: named ID-NAME here (config/vms/ID-NAME.env, made by this Mac's `vm create`), and
+listed in its own folder, .hosted/ID/vms.json (0700), which is the only thing the agent acts on: a VM of this Mac's
+owner, or another controller's, is never seen, started, relayed to or deleted through it, whatever its name. The
+2-macOS-VM limit counts every VM here (the host owner's too): this Mac's `start` refuses past it.
+
+Every request is logged here (logs/host-agent.log, 0600, a JSON line each: when, which controller, from where, what,
+how it ended), refused ones too. Exit status: 0 done, 1 refused or failed (one line on stderr says why), 2 a request
+that isn't one."""
+import errno
+import fcntl
+import hashlib
+import json
+import os
+import platform
+import pwd
+import select
+import signal
+import socket
+import stat
+import subprocess
+import sys
+import time
+import uuid
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+LIB = os.path.dirname(HERE)
+LAB = os.path.dirname(LIB)
+sys.path.insert(0, LIB)
+from hostkit import words as W  # noqa: E402
+
+CLI = os.path.join(LAB, "bin", "metacomputer")
+HOSTED = os.path.join(LAB, ".hosted")
+LOG = os.path.join(LAB, "logs", "host-agent.log")
+CREATE_TIMEOUT_S = 3 * 3600          # a macOS VM's first build downloads Apple's restore image
+STEP_TIMEOUT_S = 1800                # start, stop, delete, a checkpoint
+FORWARD_CAP = 4 << 20                # bytes of this Mac's own output passed on to the controller per request
+RELAY_CHUNK = 65536
+
+
+class Refused(Exception):
+    """A request this agent won't or can't do, in words for the controller and the log."""
+
+
+# --- the log ----------------------------------------------------------------------------------------------------------
+def log(entry):
+    """One JSON line in logs/host-agent.log (0600; its folder made 0700 when it's missing), never through a link. A log
+    that can't be written doesn't stop the request: it's said on stderr."""
+    try:
+        d = os.path.dirname(LOG)
+        try:
+            os.mkdir(d, 0o700)
+        except FileExistsError:
+            pass
+        st = os.lstat(d)
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
+            raise OSError(errno.EPERM, "the log's folder isn't this account's own")
+        fd = os.open(LOG, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        try:
+            if os.fstat(fd).st_uid != os.getuid():
+                raise OSError(errno.EPERM, "the log isn't this account's own")
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            os.write(fd, (json.dumps(entry, sort_keys=True) + "\n").encode())
+        finally:
+            os.close(fd)
+    except OSError as e:
+        print(f"metacomputer host: couldn't write the agent's log ({e.strerror or e})", file=sys.stderr)
+
+
+def peer():
+    """The controller's address, as sshd says it (SSH_CONNECTION's first word), checked to look like one."""
+    w = (os.environ.get("SSH_CONNECTION") or "").split(" ")[0]
+    return w if w and len(w) <= 45 and all(c in "0123456789abcdefABCDEF.:" for c in w) else None
+
+
+# --- this controller's folder and its list of VMs ------------------------------------------------------------------
+def own_dir(path):
+    """A folder of this account's own (made 0700 when it's missing), never a link; Refused otherwise."""
+    try:
+        os.mkdir(path, 0o700)
+    except FileExistsError:
+        pass
+    st = os.lstat(path)
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
+        raise Refused(f"{path} isn't a folder of this account's own")
+    if stat.S_IMODE(st.st_mode) & 0o077:
+        os.chmod(path, 0o700)
+    return path
+
+
+def controller_dir(controller):
+    own_dir(HOSTED)
+    return own_dir(os.path.join(HOSTED, controller))
+
+
+def read_registry(controller):
+    p = os.path.join(controller_dir(controller), "vms.json")
+    try:
+        fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return {}
+    with os.fdopen(fd) as f:
+        data = f.read(1 << 20)
+    try:
+        d = json.loads(data)
+    except ValueError:
+        raise Refused(f"{p} isn't the list this agent writes: look at it on the host") from None
+    vms = d.get("vms") if isinstance(d, dict) else None
+    if not isinstance(vms, dict):
+        raise Refused(f"{p} isn't the list this agent writes")
+    return {k: v for k, v in vms.items() if W.vm_name_ok(k) and isinstance(v, dict)
+            and v.get("vm") == W.host_vm(controller, k) and W.VM_ID.fullmatch(str(v.get("id") or ""))}
+
+
+class registry_lock:
+    """This controller's list, changed by one request at a time (an flock on .hosted/ID/.lock)."""
+
+    def __init__(self, controller):
+        self.path = os.path.join(controller_dir(controller), ".lock")
+
+    def __enter__(self):
+        self.fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        fcntl.flock(self.fd, fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, *exc):
+        os.close(self.fd)
+
+
+def write_registry(controller, vms):
+    d = controller_dir(controller)
+    tmp = os.path.join(d, f".vms.{os.getpid()}")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump({"controller": controller, "vms": vms}, f, indent=2, sort_keys=True)
+        f.write("\n")
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, os.path.join(d, "vms.json"))
+
+
+def change_registry(controller, fn):
+    with registry_lock(controller):
+        vms = read_registry(controller)
+        out = fn(vms)
+        write_registry(controller, vms)
+        return out
+
+
+def entry(controller, name, ready=True):
+    """This controller's VM `name`, from its list (never another's, never the host owner's): Refused when it has none,
+    or (ready) when it isn't made yet."""
+    e = read_registry(controller).get(name)
+    if e is None:
+        raise Refused(f"there's no VM {name} of this controller's on this host")
+    if ready and e.get("state") != "ready":
+        raise Refused(f"{name} isn't ready on this host ({W.shown(e.get('state') or '?', 20)}): its create didn't "
+                      "finish; delete it and create it again")
+    return e
+
+
+# --- this Mac's own metacomputer ---------------------------------------------------------------------------------------
+def home():
+    """The account's home, as sshd set HOME for it (the controller can't set the environment: sshd takes none of its
+    variables but LANG and LC_*, and the key line allows no environment), else its password entry's."""
+    h = os.environ.get("HOME") or ""
+    if h.startswith("/") and os.path.isdir(h) and os.stat(h).st_uid == os.getuid():
+        return h
+    return pwd.getpwuid(os.getuid()).pw_dir
+
+
+def child_env():
+    """The environment this Mac's metacomputer runs in for a request: the account's own home and names, a fixed PATH,
+    nothing else (nothing sshd passed on, nothing the controller asked for)."""
+    pw = pwd.getpwuid(os.getuid())
+    env = {"HOME": home(), "USER": pw.pw_name, "LOGNAME": pw.pw_name, "SHELL": pw.pw_shell or "/bin/sh",
+           "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "en_US.UTF-8"}
+    t = os.environ.get("TMPDIR") or ""
+    if t.startswith("/") and all(c.isalnum() or c in "/._-" for c in t):
+        env["TMPDIR"] = t
+    return env
+
+
+def run_cli(args, timeout, forward=True, stdin=None):
+    """bin/metacomputer ARGS (an argument list, never a shell), in a session of its own, its output passed on to the
+    controller's stderr as it comes (at most FORWARD_CAP bytes; the controller shows it escaped) and its last lines kept
+    for the log. A controller that went away (a write that fails) doesn't stop it: what it does is finished, and its
+    list updated. Returns (exit status, the last lines)."""
+    p = subprocess.Popen([CLI, *args], stdin=subprocess.DEVNULL if stdin is None else subprocess.PIPE,
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=child_env(), cwd=LAB,
+                         start_new_session=True)
+    if stdin is not None:
+        try:
+            p.stdin.write(stdin)
+            p.stdin.close()
+        except OSError:
+            pass
+    sent, tail, deadline, gone = 0, [], time.time() + timeout, not forward
+    buf = b""
+    while True:
+        left = deadline - time.time()
+        if left <= 0:
+            try:
+                os.killpg(p.pid, signal.SIGTERM)
+                time.sleep(3)
+                os.killpg(p.pid, signal.SIGKILL)
+            except OSError:
+                pass
+            p.wait()
+            return 124, tail + ["(stopped: it took longer than the agent allows)"]
+        r, _, _ = select.select([p.stdout], [], [], min(left, 5.0))
+        if not r:
+            continue
+        chunk = os.read(p.stdout.fileno(), 65536)
+        if not chunk:
+            break
+        buf += chunk
+        *lines, buf = buf.split(b"\n")
+        for ln in lines:
+            tail = (tail + [W.shown(ln.decode("utf-8", "replace"), 200)])[-12:]
+        if not gone and sent < FORWARD_CAP:
+            try:
+                sys.stderr.buffer.write(chunk[:FORWARD_CAP - sent])
+                sys.stderr.buffer.flush()
+                sent += len(chunk)
+            except OSError:
+                gone = True          # the controller went away: the command goes on, its result is kept here
+    if buf:
+        tail = (tail + [W.shown(buf.decode("utf-8", "replace"), 200)])[-12:]
+    return p.wait(), tail
+
+
+def settings(hname):
+    """The settings of this Mac's VM `hname` (config/vms/HNAME.env, as every helper reads them)."""
+    import labconfig
+    if not os.path.isfile(os.path.join(LAB, "config", "vms", hname + ".env")):
+        raise Refused(f"this host has no settings for {hname} (config/vms/{hname}.env): delete it and create it again")
+    env = dict(child_env(), MCOMP_VM=hname)
+    s = labconfig.load(env)
+    if s.get("VM_NAME") != hname:
+        raise Refused(f"config/vms/{hname}.env names another VM")
+    return s
+
+
+def main_settings():
+    """This Mac's own settings (config/local.env, else the defaults), as its metacomputer reads them with no VM named."""
+    import labconfig
+    return labconfig.load(dict(child_env(), MCOMP_NO_DEFAULT_VM="1"))
+
+
+def lume_path(s=None):
+    """The VM runner (a VM's settings' LUME, else this Mac's own), as an absolute path to a program; None when none."""
+    hm = home()
+    v = (s if s is not None else main_settings()).get("LUME") or "$HOME/.local/bin/mcomp-vm"
+    for h in ("${HOME}", "$HOME"):
+        v = v.replace(h, hm, 1) if v.startswith(h) else v
+    if v.startswith("~/"):
+        v = os.path.join(hm, v[2:])
+    if not v.startswith("/") or not os.access(v, os.X_OK):
+        former = os.path.join(hm, ".local", "bin", "lume-secure")
+        return former if os.access(former, os.X_OK) else None
+    return v
+
+
+def lume_list(s=None):
+    """The runner's VMs here ({name: {status, os}}), every one of them (the host owner's too): Refused when it can't
+    be listed."""
+    lb = lume_path(s)
+    if lb is None:
+        raise Refused("this host has no VM runner (mcomp-vm): ./install.sh on the host installs it")
+    try:
+        out = subprocess.run([lb, "ls", "--format", "json"], capture_output=True, timeout=60, env=child_env(),
+                             stdin=subprocess.DEVNULL)
+        rows = json.loads(out.stdout.decode("utf-8", "replace") or "[]")
+    except (OSError, subprocess.SubprocessError, ValueError):
+        raise Refused("couldn't list this host's VMs") from None
+    if out.returncode != 0 or not isinstance(rows, list):
+        raise Refused("couldn't list this host's VMs")
+    return {str(r.get("name")): {"status": str(r.get("status") or ""), "os": str(r.get("os") or "")}
+            for r in rows if isinstance(r, dict) and r.get("name")}
+
+
+def limits(vms):
+    """[{os, label, max, running}] for each guest that has a limit of VMs running at once on a Mac (its manifest's
+    max_running): every VM here of that system counts, whoever's."""
+    from guestkit import manifests, registry
+    out = []
+    for g in registry.GUESTS:
+        m = manifests.manifest(g)
+        if m.get("max_running"):
+            n = sum(1 for v in vms.values() if v["status"] == "running" and v["os"].lower() == str(m["lume_os"]).lower())
+            out.append({"os": g, "label": m["label"], "max": int(m["max_running"]), "running": n})
+    return out
+
+
+def os_facts(hname, guest):
+    """What the VM runs (lib/guestkit/about.py, from its build's record here)."""
+    from guestkit import about
+    info = about.of(guest, os.path.join(LAB, ".run-vms", hname), "local")
+    return {k: info[k] for k in ("os", "os_label", "os_version", "os_build", "arch")}
+
+
+def state_of(e, vms):
+    if e.get("state") != "ready":
+        return e.get("state") or "unknown"
+    v = vms.get(e["vm"])
+    if v is None:
+        return "absent"
+    return v["status"] if v["status"] in ("running", "stopped", "starting", "stopping") else "unknown"
+
+
+def row(name, e, vms):
+    out = {"name": name, "id": e["id"], "state": state_of(e, vms), "host_vm": e["vm"]}
+    try:
+        out.update(os_facts(e["vm"], e["os"]))
+    except (KeyError, ValueError, OSError):
+        out.update(os=e.get("os"))
+    return out
+
+
+def host_key(hname):
+    """The VM's host key as this Mac pinned it at its build (its known_hosts line), "ssh-ed25519 AAAA..."."""
+    p = os.path.join(home(), ".ssh", f"metacomputer-{hname}", "known_hosts")
+    try:
+        with open(p) as f:
+            for ln in f:
+                parts = ln.split()
+                if len(parts) >= 3 and W.KEY.fullmatch(f"{parts[1]} {parts[2]}"):
+                    return f"{parts[1]} {parts[2]}"
+    except OSError:
+        pass
+    raise Refused(f"{hname}'s host key isn't pinned on this host")
+
+
+def keys_digest(keys):
+    return hashlib.sha256(json.dumps(keys, sort_keys=True).encode()).hexdigest()
+
+
+def private_file(folder, name, text):
+    """FOLDER/NAME holds TEXT, 0600, replaced whole (never through a link)."""
+    tmp = os.path.join(folder, f".{name}.{os.getpid()}")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, os.path.join(folder, name))
+
+
+# --- the operations -------------------------------------------------------------------------------------------------
+def op_hello(controller, w):
+    vms = lume_list()
+    return {"protocol": W.PROTOCOL, "controller": controller, "host": host_facts(), "limits": limits(vms),
+            "vms": len(read_registry(controller))}
+
+
+def host_facts():
+    out = {"arch": platform.machine() or None, "system": None}
+    try:
+        v = subprocess.run(["/usr/bin/sw_vers", "-productVersion"], capture_output=True, timeout=10, text=True,
+                           env=child_env()).stdout.strip()
+        out["system"] = v if v and len(v) <= 20 and all(c.isdigit() or c == "." for c in v) else None
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return out
+
+
+def op_list(controller, w):
+    vms = lume_list()
+    return {"vms": [row(n, e, vms) for n, e in sorted(read_registry(controller).items())], "limits": limits(vms)}
+
+
+def op_status(controller, w):
+    e = entry(controller, w["vm"], ready=False)
+    vms = lume_list()
+    out = row(w["vm"], e, vms)
+    out["limits"] = limits(vms)
+    if e.get("state") == "ready":
+        try:
+            out["host_key"] = host_key(e["vm"])
+        except Refused:
+            pass
+        out["keys"] = e.get("keys")
+    return out
+
+
+def op_id(controller, w):
+    return {"id": entry(controller, w["vm"])["id"]}
+
+
+def read_stdin_doc():
+    data = b""
+    while len(data) <= W.MAX_STDIN:
+        chunk = os.read(0, 65536)
+        if not chunk:
+            break
+        data += chunk
+    if len(data) > W.MAX_STDIN:
+        raise Refused(f"create's stdin is {W.MAX_STDIN} bytes at most")
+    try:
+        return json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        raise Refused("create's stdin isn't JSON") from None
+
+
+def op_create(controller, w):
+    from guestkit import manifests, registry
+    name, guest, src = w["vm"], w["os"], w.get("from")
+    keys, password = W.keys_document(read_stdin_doc())
+    hname = W.host_vm(controller, name)
+    reg = read_registry(controller)
+    if name in reg:
+        raise Refused(f"this controller has a VM {name} on this host already ({W.shown(reg[name].get('state'), 20)}): "
+                      "delete it first")
+    if os.path.exists(os.path.join(LAB, "config", "vms", hname + ".env")):
+        raise Refused(f"this host has settings for {hname} already, which this controller's list doesn't name: the "
+                      "host's owner decides what they are")
+    if src is not None:
+        se = reg.get(src)
+        if se is None or se.get("state") != "ready" or se.get("os") != guest:
+            raise Refused(f"from={src}: no {manifests.label(guest)} VM {src} of this controller's is ready on this host")
+    own_dir(os.path.join(home(), ".ssh"))
+    ssh_dir = own_dir(os.path.join(home(), ".ssh", f"metacomputer-{hname}"))
+    private_file(ssh_dir, "controller.pub", "".join(f"{r} {keys[r]}\n" for r in W.ROLES))
+    vnc = manifests.has(guest, "guest_vnc")
+    if vnc:
+        if not password:
+            raise Refused(f"create: a {manifests.label(guest)} VM's live view needs its password (view_password)")
+        private_file(ssh_dir, "vnc-pass", password)
+    vid = uuid.uuid4().hex
+
+    def add(vms):
+        if name in vms:
+            raise Refused(f"this controller has a VM {name} on this host already")
+        vms[name] = {"vm": hname, "id": vid, "os": guest, "state": "creating", "keys": keys_digest(keys),
+                     "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+    change_registry(controller, add)
+    if src is not None:
+        # A copy of an approved one: made now or not at all (this Mac's vm create, its guest's own way).
+        rc, tail = run_cli(["vm", "create", hname, "--os", guest, "--from", W.host_vm(controller, src), "--yes"],
+                           CREATE_TIMEOUT_S)
+    else:
+        # Its settings first, then what the controller's VM needs in them (its live view's password from the file
+        # this agent wrote), then the build.
+        rc, tail = run_cli(["vm", "create", hname, "--os", guest, "--no-build", "--yes"], STEP_TIMEOUT_S)
+        if rc == 0:
+            try:
+                with open(os.path.join(LAB, "config", "vms", hname + ".env"), "a") as f:
+                    f.write(f"# Kept for a controlling Mac (metacomputer host-agent, controller {controller}: "
+                            f".hosted/{controller}/vms.json).\n" + ("VNC_PASSWORD_STORE=file\n" if vnc else ""))
+            except OSError as e:
+                rc, tail = 1, [f"couldn't write {hname}'s settings: {e.strerror}"]
+        if rc == 0:
+            rc, tail = run_cli(["--vm", hname, "build"], CREATE_TIMEOUT_S)
+    if rc != 0:
+        change_registry(controller, lambda vms: vms.get(name, {}).update(state="failed"))
+        raise Refused(f"making {name} on this host failed (exit {rc}): {' | '.join(tail[-3:])}. "
+                      f"mchost/1 delete {name} removes what it left")
+    hk = host_key(hname)
+    change_registry(controller, lambda vms: vms[name].update(state="ready"))
+    out = {"id": vid, "host_vm": hname, "host_key": hk, **os_facts(hname, guest)}
+    if registry.has(guest, "cli.sh") and src is None:
+        # A guest whose owner approves its driver once (its own approval command): on this Mac's screen, by its owner.
+        out["owner_step"] = f"metacomputer --vm {hname} {guest} approve"
+    return out
+
+
+def op_start(controller, w):
+    e = entry(controller, w["vm"])
+    rc, tail = run_cli(["--vm", e["vm"], "start"], STEP_TIMEOUT_S)
+    if rc != 0:
+        raise Refused(f"{w['vm']} didn't start on this host (exit {rc}): {' | '.join(tail[-3:])}")
+    return {"state": state_of(e, lume_list())}
+
+
+def op_stop(controller, w):
+    e = entry(controller, w["vm"])
+    rc, tail = run_cli(["--vm", e["vm"], "stop", *(["--force"] if w.get("force") else [])], STEP_TIMEOUT_S)
+    if rc != 0:
+        raise Refused(f"{w['vm']} didn't stop on this host (exit {rc}): {' | '.join(tail[-3:])}")
+    return {"state": state_of(e, lume_list())}
+
+
+def op_delete(controller, w):
+    e = entry(controller, w["vm"], ready=False)
+    hname = e["vm"]
+    if os.path.exists(os.path.join(LAB, "config", "vms", hname + ".env")):
+        # Stopped first, the usual way (this Mac's own stop: a handoff of its owner's holds it), so its delete needs no
+        # --force (which would also pass over this Mac's own reasons not to: a session on it, its owner's default).
+        if lume_list(settings(hname)).get(hname, {}).get("status") == "running":
+            rc, tail = run_cli(["--vm", hname, "stop"], STEP_TIMEOUT_S)
+            if rc != 0:
+                raise Refused(f"{w['vm']} couldn't be stopped on this host to delete it (exit {rc}): {' | '.join(tail[-3:])}")
+        rc, tail = run_cli(["vm", "delete", hname, "--confirm", hname, "--delete-vault"], STEP_TIMEOUT_S)
+        if rc != 0:
+            raise Refused(f"{w['vm']} wasn't deleted on this host (exit {rc}): {' | '.join(tail[-3:])}")
+    elif hname in lume_list():
+        raise Refused(f"this host's runner has {hname} but no settings for it: the host's owner deletes it")
+    change_registry(controller, lambda vms: vms.pop(w["vm"], None))
+    # Its keys here (this Mac's own for it, and the controller's public ones): nothing uses them any more.
+    gone = ["its VM, baseline and checkpoints", "its settings"]
+    d = os.path.join(home(), ".ssh", f"metacomputer-{hname}")
+    if os.path.isdir(d) and not os.path.islink(d):
+        r = subprocess.run([os.path.join(LAB, "scripts", "safe-rmtree.sh"), d], capture_output=True, timeout=60,
+                           env=child_env(), stdin=subprocess.DEVNULL)
+        if r.returncode == 0:
+            gone.append("its keys on the host")
+    return {"deleted": True, "gone": gone}
+
+
+def op_checkpoint(controller, w):
+    e = entry(controller, w["vm"])
+    hname, action = e["vm"], w["action"]
+    if action == "list":
+        pre = hname + "-ckpt-"
+        return {"checkpoints": sorted(n[len(pre):] for n in lume_list(settings(hname)) if n.startswith(pre))}
+    args = {"save": ["checkpoint", w["label"]], "restore": ["restore", w["label"], "--yes"],
+            "delete": ["checkpoint", "--delete", w["label"], "--yes"]}[action]
+    rc, tail = run_cli(["--vm", hname, *args], STEP_TIMEOUT_S)
+    if rc != 0:
+        raise Refused(f"checkpoint {action} {w['label']} of {w['vm']} failed on this host (exit {rc}): "
+                      f"{' | '.join(tail[-3:])}")
+    return {"done": action, "label": w["label"]}
+
+
+# --- the relay -------------------------------------------------------------------------------------------------------
+def gateway_port(hname, key):
+    """The port on this Mac's 127.0.0.1 where the VM's own gateway forwards its SSH (SSH_PORT) or live view (VNC_PORT):
+    only while the VM runs, its gateway is that VM's (its pid file and command line), and that gateway process is the
+    one listening there. Never another program's port: a relay reaches the VM, nothing of this Mac's."""
+    s = settings(hname)
+    # The host's owner holding it (their approval sitting, or a handoff, on this Mac): nothing of the controller's
+    # reaches it meanwhile, as nothing of an agent's here does (lib/owners.py).
+    import owners
+    owners.OWNERS_DIR = os.path.join(LAB, ".run-vms", hname, "owners")
+    try:
+        sitting, handoff = owners.open_sitting(), owners.open_handoff()
+    except Exception:  # noqa: BLE001  (a check that can't be made never lets a relay through)
+        raise Refused(f"couldn't tell whether this host's owner has {hname} now: nothing was relayed") from None
+    if sitting:
+        raise Refused(f"this host's owner is approving {hname} at the host's own terminal: nothing reaches it until "
+                      "they're done; try again then")
+    if handoff:
+        raise Refused(f"this host's owner has {hname} now (a handoff on the host): nothing reaches it until it ends")
+    port = str(s.get(key) or "")
+    if not port.isdigit() or not 1024 <= int(port) <= 65535:
+        raise Refused(f"{hname}'s settings give no {key}")
+    if lume_list(s).get(hname, {}).get("status") != "running":
+        raise Refused(f"{hname} isn't running on this host (mchost/1 start NAME)")
+    run_dir = os.path.join(LAB, ".run-vms", hname)
+    try:
+        with open(os.path.join(run_dir, "netgw.pid")) as f:
+            pid = int((f.readline().strip() or "0")[:10])
+    except (OSError, ValueError):
+        raise Refused(f"{hname}'s gateway isn't running on this host") from None
+    try:
+        cmd = subprocess.run(["/bin/ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True,
+                             timeout=10, env=child_env()).stdout
+        who = subprocess.run(["/usr/sbin/lsof", "-nP", "-a", "-p", str(pid), f"-iTCP@127.0.0.1:{port}",
+                              "-sTCP:LISTEN", "-t"], capture_output=True, text=True, timeout=10, env=child_env()).stdout
+    except (OSError, subprocess.SubprocessError):
+        raise Refused(f"couldn't tell whether {hname}'s gateway is the one listening") from None
+    if f" -config {run_dir}/gw.json" not in cmd or str(pid) not in who.split():
+        raise Refused(f"what listens on 127.0.0.1:{port} isn't {hname}'s gateway: nothing was relayed")
+    return int(port)
+
+
+def relay(port):
+    """This process's stdin to 127.0.0.1:PORT and back to its stdout, until both sides are done."""
+    c = socket.create_connection(("127.0.0.1", port), timeout=10)
+    c.settimeout(None)
+    up = down = 0
+    open_in, open_out = True, True
+    try:
+        while open_out:
+            r, _, _ = select.select([0, c] if open_in else [c], [], [])
+            if 0 in r:
+                data = os.read(0, RELAY_CHUNK)
+                if data:
+                    c.sendall(data)
+                    up += len(data)
+                else:
+                    open_in = False
+                    try:
+                        c.shutdown(socket.SHUT_WR)
+                    except OSError:
+                        pass
+            if c in r:
+                data = c.recv(RELAY_CHUNK)
+                if not data:
+                    open_out = False
+                    break
+                view = memoryview(data)
+                while view:
+                    n = os.write(1, view)
+                    view = view[n:]
+                down += len(data)
+    except (BrokenPipeError, ConnectionResetError):
+        pass
+    finally:
+        c.close()
+    return {"up": up, "down": down}
+
+
+def op_ssh(controller, w):
+    return relay(gateway_port(entry(controller, w["vm"])["vm"], "SSH_PORT"))
+
+
+def op_view(controller, w):
+    from guestkit import manifests
+    e = entry(controller, w["vm"])
+    if not manifests.has(e["os"], "guest_vnc"):
+        raise Refused(f"{w['vm']}'s live view is its window on this host's screen ({manifests.label(e['os'])}: no "
+                      "VNC to relay)")
+    return relay(gateway_port(e["vm"], "VNC_PORT"))
+
+
+OPS = {"hello": op_hello, "list": op_list, "status": op_status, "id": op_id, "create": op_create,
+       "start": op_start, "stop": op_stop, "delete": op_delete, "checkpoint": op_checkpoint,
+       "ssh": op_ssh, "view": op_view}
+RELAYS = ("ssh", "view")
+
+
+USAGE = ("usage: metacomputer host-agent --controller ID   (the forced command of a controlling Mac's key in "
+         "authorized_keys; what it does comes from SSH_ORIGINAL_COMMAND: docs/hosts.md)")
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    import strictargs
+    # (strictargs: -h/--help, an option it doesn't have, a word too many; MCOMP_PARSE_ONLY ends the run here, exit 99)
+    a = strictargs.expect(argv, ["--controller ID"], prog="metacomputer host-agent", usage=USAGE, defer=True)
+    controller = a.opts.get("--controller") or ""
+    if not W.CONTROLLER_ID.fullmatch(controller):
+        print(USAGE, file=sys.stderr)
+        return 2
+    strictargs.parsed("metacomputer host-agent", a.info)
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)      # a controller that goes away doesn't cut a build in half
+    raw = os.environ.get("SSH_ORIGINAL_COMMAND")
+    t0 = time.time()
+    base = {"t": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "controller": controller, "from": peer()}
+    try:
+        op, w = W.parse(raw)
+    except W.Refused as e:
+        log(dict(base, op=None, request=W.shown(raw or "", 120), rc=2, why=str(e)))
+        print(f"metacomputer host: {e}", file=sys.stderr)
+        return 2
+    rec = dict(base, op=op, words={k: v for k, v in w.items()})
+    if op in RELAYS or op == "create":
+        log(dict(rec, phase="start"))
+    try:
+        out = OPS[op](controller, w)
+    except (Refused, W.Refused) as e:
+        log(dict(rec, rc=1, why=W.shown(str(e), 300), s=round(time.time() - t0, 1)))
+        print(f"metacomputer host: {e}", file=sys.stderr)
+        return 1
+    except Exception as e:  # noqa: BLE001  (said in one line, and logged: never a traceback to the controller)
+        log(dict(rec, rc=1, why=f"{type(e).__name__}: {W.shown(e, 200)}", s=round(time.time() - t0, 1)))
+        print(f"metacomputer host: {op} failed on this host ({type(e).__name__}); its log: logs/host-agent.log",
+              file=sys.stderr)
+        return 1
+    log(dict(rec, rc=0, s=round(time.time() - t0, 1), **({"bytes": out} if op in RELAYS else {})))
+    if op not in RELAYS:
+        try:
+            print(json.dumps(out, sort_keys=True))
+        except OSError:
+            pass
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

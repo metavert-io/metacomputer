@@ -158,10 +158,15 @@ def guest_key_checks(td):
     build = open(os.path.join(LAB, "guests", "ubuntu", "build.sh")).read()    # the seed the build makes (lume_seed)
     prov = open(os.path.join(LAB, "guests", "ubuntu", "provision", "provision.sh")).read()
     fin = open(os.path.join(LAB, "guests", "ubuntu", "provision", "finalize.sh")).read()
+    # (each role's line comes from scripts/lib.sh mc_key_lines: the VM's own key with those options, and a controlling
+    # Mac's for the same role, with the same options, for a VM kept for one: docs/hosts.md)
+    lib_sh = open(os.path.join(LAB, "scripts", "lib.sh")).read()
     check("build: the key lists carry the options cloud-init's copies do",
-          "printf 'restrict,pty %s\\n' \"$(head -n 1 \"$SSH_DIR/ops.pub\")\"" in build
-          and "printf 'restrict,command=\"/opt/metacomputer/bin/driver-mcp\" %s\\n' \"$(head -n 1 \"$SSH_DIR/mcp.pub\")\"" in build
-          and "printf 'restrict,pty %s\\n' \"$(head -n 1 \"$SSH_DIR/admin.pub\")\" > \"$SEED/payload/keys-admin\"" in build
+          "mc_key_lines ops 'restrict,pty'" in build
+          and "mc_key_lines mcp 'restrict,command=\"/opt/metacomputer/bin/driver-mcp\"'" in build
+          and "mc_key_lines admin 'restrict,pty' > \"$SEED/payload/keys-admin\"" in build
+          and 'printf \'%s\\n\' "${opts:+$opts }$(head -n 1 "$SSH_DIR/$role.pub")"' in lib_sh
+          and 'printf \'%s\\n\' "${opts:+$opts }$k"' in lib_sh
           and "'restrict,pty ' + k('ops.pub')" in build and "'restrict,command=\"/opt/metacomputer/bin/driver-mcp\" ' + k('mcp.pub')" in build)
     i_dir = prov.find(f"install -d -o root -g root -m 0755 {KEYS_DIR}")
     i_lst = prov.find('install -o root -g root -m 0644 "$PAYLOAD/${pair#*:}" "/etc/ssh/metacomputer-keys/${pair%%:*}"')

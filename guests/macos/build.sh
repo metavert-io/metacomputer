@@ -174,9 +174,10 @@ install -m 644 "$SSH_DIR/hostkey.pub" "$O/private/etc/ssh/ssh_host_ed25519_key.p
     "PermitUserEnvironment no" "ClientAliveInterval 30" "ClientAliveCountMax 4"
 } > "$O/private/etc/ssh/sshd_config.d/10-metacomputer.conf"
 chmod 644 "$O/private/etc/ssh/sshd_config.d/10-metacomputer.conf"
-printf 'restrict,pty %s\n' "$(head -n 1 "$SSH_DIR/admin.pub")" > "$O/private/etc/ssh/metacomputer-keys/$ADMIN_USER"
-{ printf 'restrict,pty %s\n' "$(head -n 1 "$SSH_DIR/ops.pub")"
-  printf 'restrict,command="/opt/metacomputer/bin/driver-mcp" %s\n' "$(head -n 1 "$SSH_DIR/mcp.pub")"
+# (A VM this Mac keeps for a controlling Mac lists that Mac's key for each role too: scripts/lib.sh mc_key_lines.)
+mc_key_lines admin 'restrict,pty' > "$O/private/etc/ssh/metacomputer-keys/$ADMIN_USER"
+{ mc_key_lines ops 'restrict,pty'
+  mc_key_lines mcp 'restrict,command="/opt/metacomputer/bin/driver-mcp"'
 } > "$O/private/etc/ssh/metacomputer-keys/$GUEST_USER"
 chmod 644 "$O/private/etc/ssh/metacomputer-keys/"*
 rm -f "$RUN_DIR/first-login.sh"

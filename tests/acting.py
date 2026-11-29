@@ -142,6 +142,15 @@ PROGRAMS = {
     "lib/owners.py": NONE,
     "lib/page_guest.py": GUEST,
     "lib/placement.py": NONE,
+    # Mac hosts (docs/hosts.md). The host's agent changes computers only through the host's own metacomputer commands,
+    # each of which waits on its own there (create, start, stop, delete, checkpoints); its relays carry the controller's
+    # SSH, refused while the host's owner holds that VM (a handoff, an approval sitting). This Mac's host commands
+    # change only this Mac's settings and keys (and read the host's agent); a hosted computer's build makes it on the
+    # host (it waits here, as a build does); its live view relay is the person's live view.
+    "lib/hostkit/agent.py": THROUGH,
+    "lib/hostkit/hosts.py": NONE,
+    "lib/hostkit/computer.py": {"build": ACTS, "view-relay": NONE},
+    "lib/hostkit/vault-tunnel": THROUGH,                    # ssh to a host's agent, as the vault's binding pinned it
     "lib/procinfo.py": NONE,                               # reads the Mac's process table
     "lib/proxywrap.py": THROUGH,                            # the caller's command (a provider's tunnel)
     # A Vercel sandbox's broker: started by lib/remote.py's create, wake and checkpoint hooks (each waits), it carries
@@ -257,6 +266,9 @@ BIN = {
     "view": lambda a: RESET if "--open" in a or not [w for w in a if w not in ("--remember", "--no-remember")]
                       else NONE,
     "sh": PER_CALL, "claude": PER_CALL,
+    # the Mac hosts this Mac controls (settings and keys here; reads of the host's agent). (On a host, `host-agent` is
+    # bin/metacomputer's first word, before its dispatch: lib/hostkit/agent.py's row.)
+    "host": NONE,
     # mcp: per call through the relay; its start, with DRIVER_MODE=bounded and no manifest in the guest yet, writes one
     # under handoff_hold_unless_user first (tests/test_acting.py mcp_manifest_checks)
     "mcp": PER_CALL,

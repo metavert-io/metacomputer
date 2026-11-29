@@ -48,6 +48,14 @@ for a in "$@"; do case "$a" in --keep-on-failure) KEEP_ON_FAILURE=1 ;; *) die "u
 # computer (it sets it up again: services restart), held for the rest of the build (scripts/lib.sh).
 script_session_guard "$MC_SCRIPT_SAID" build "$@" || exit 1
 script_handoff_hold || { BUILD_QUIET_EXIT=1; exit 4; }
+# A VM on a Mac host you control (docs/hosts.md): the host's own build makes it there (its runner, its gateway), given
+# this Mac's public keys for it; this Mac pins its host key and keeps its record (lib/hostkit/computer.py build).
+# Nothing below (a provider's instance, a server's bootstrap, the payload) is a hosted VM's.
+if [ "${PROVIDER:-}" = mac-host ]; then
+  ( export_options; exec "$PY" "$LAB_ROOT/lib/hostkit/computer.py" build --vm "$VM_NAME" ) || { BUILD_QUIET_EXIT=1; exit 1; }
+  say "$VM_NAME is made on the host ${SSH_HOST:-?}. Next: metacomputer --vm $VM_NAME start"
+  exit 0
+fi
 # This build's operation: its launch is tagged with it and journaled under it (lib/remote.py create --op), so a
 # failure deletes only what this operation made (lib/remote.py abort --op), never an instance it found.
 ABORT_OP=""
