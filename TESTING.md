@@ -546,7 +546,7 @@ of client), the guard on a VM in `tests/test_chrome_guard.py`; `metacomputer web
 `tests/test_reset_sync.py`, `tests/test_handoff.py` (a run's windows stay open while the user has the computer) and
 `tests/test_termsafe.py`.
 
-## macOS computers: `tests/test_macos.py`
+## macOS computers: `tests/test_macos.py`, `tests/test_macos_vm.py`
 
 `python3 tests/test_macos.py` (under a minute) needs no VM: a copy of the checkout with its own HOME and
 `test_multi_vm.py`'s fake runner (here with `set`, and a list it can be told to garble), a stand-in `ssh` first on
@@ -586,6 +586,30 @@ or Keychain is read or touched.
   `macos approve` from an agent and an agent's plain `handoff`, the VM's own window on this Mac's screen, no line for
   another device, nothing of a guest VNC live view, and no input reset tried in the guest; the default guest keeps its
   words and its reset.
+
+`python3 tests/test_macos_vm.py --from APPROVED [--copy NAME]` (47 checks, about 5 minutes) runs on a copy of an
+approved macOS test baseline: `vm create COPY --os macos --from APPROVED` (default `mctest-macrun`), so a run needs no
+clicks, and the copy is deleted at the end with what `vm delete` keeps (its SSH keys, logs and Keychain item). The
+baseline itself is never started or changed. It refuses (exit 2) a source that isn't an approved macOS VM of this
+checkout with a baseline, a copy name that's taken, or two macOS VMs running already. It checks the copy (no clicks,
+its own baseline, approved mark, build record, host key and SSH keys, its source's key refused, its marking renamed,
+the three consents on), `start` and `status` (ready, the guest firewall applied, nothing shared), health_report's note,
+the hub driving TextEdit (type by element token, read back from the accessibility tree, saved through File > Save…
+and read from the guest's disk with `textutil`) and Safari (a page served in the guest, reached through the address
+field: title, heading and the server's log), Cua Driver's recorder (`start_recording` with video, copied out with
+`get`, H.264 by `ffprobe` when it's there), `sh` (cua, zsh, the macOS version, the standalone Python, no sudo),
+`put`/`get` (a second put as "name (1)", SHA-256 equal, a missing file's exit 1), the refusals (`record start`,
+`status`, `stop`, `secrets fill`, `shot`, `desktop-restart`, `browser profiles --new/--delete`), `macos approve` from an
+agent with nothing to do, an agent's handoff in macOS's words (cancelled by the user), the isolation probes from inside
+the guest as `cua` (no TCP to any of this Mac's own addresses, its router, the gateway, private, CGNAT and link-local
+ranges or outbound mail; no answer from a private resolver; HTTPS to the internet; the gateway's log naming the mail
+port's refusal, since the guest's pf drops private ranges before the gateway sees them), `stop` and a cold `start`
+(consents and capture after it), `reset --yes` (the baseline again, consents and capture kept) and `vm delete`.
+
+**The approved test baseline.** Once per Mac, at the owner's terminal: `metacomputer vm create mctest-maca --os macos`
+(setup help on: `--setup-help type,paste`; names are lowercase), then `metacomputer --vm mctest-maca macos approve` in
+Terminal on the Mac's screen (docs/macos.md, "The three approvals"). Keep it: every run copies its baseline, and a
+rebuild means approving again. Run with `--from mctest-maca`.
 
 ## An agent session's computer: `tests/test_session_guard.py`
 

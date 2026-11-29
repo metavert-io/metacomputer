@@ -581,7 +581,9 @@ metacomputer learn report | review | approve ID | list   # lessons from your own
   `tests/test_options.py` (test VM only; it switches the VM's SSH and driver settings),
   `tests/test_storage_vm.py` (test VM only; it stops, starts and resets it), and
   `tests/test_chrome_guard.py`, `tests/test_vault_vm.py`, `tests/test_vault_codes_vm.py`, `tests/test_vm_claude_vm.py` and
-  `tests/test_hidden_text_vm.py` and `tests/test_payments_vm.py` (test VM only: `MCOMP_CONFIG`). See TESTING.md.
+  `tests/test_hidden_text_vm.py` and `tests/test_payments_vm.py` (test VM only: `MCOMP_CONFIG`), and
+  `tests/test_macos_vm.py --from APPROVED` (a copy of an approved macOS test baseline, made and deleted by the run).
+  See TESTING.md.
 - The secrets vault (`vault/`, Swift) runs from an installed copy,
   `~/.local/share/metacomputer/bin/mcomp-vault`: after changing `vault/`, rebuild
   it with `scripts/build-vault.sh`. Values must never reach output, logs or a

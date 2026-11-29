@@ -61,6 +61,9 @@ All notable changes to metacomputer are recorded here. The format follows
   rules (the archive's paths and limits, the manifest's and the listing's fields and lengths, the icons' formats and
   sizes, apps and hooks, duplicate skill names), prints the portal's warnings apart and says what it can't check;
   `--check --mcp` adds the server's. It builds the file only: nothing is uploaded or submitted.
+- **Tests for macOS computers** ([TESTING.md](TESTING.md)): `tests/test_macos.py` (no VM),
+  `tests/test_macos_vm.py --from APPROVED` (a VM suite on a copy of an approved macOS test baseline; TESTING.md says
+  how to make one), and two agent sessions at once, on an Ubuntu and a macOS computer, in `tests/test_session_guard.py`.
 
 ### Changed
 
