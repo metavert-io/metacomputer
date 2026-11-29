@@ -511,6 +511,15 @@ def os_aware(td):
         r = b.run("default", "--os", "macos", "--clear")
         check("default --os macos --clear: removed", r.returncode == 0 and not os.path.exists(ptr)
               and "no default macOS computer now" in r.stdout, r.stdout + r.stderr)
+        write(ptr, "mac1\nmac2\n")
+        rc, got, err = b.resolve("", MCOMP_OS_ARG="macos")
+        d = json_of(b.run("list", "--json"))
+        check("a config/default-vm-macos that isn't one name on one line: refused in that file's own words (the reader "
+              "names config/default-vm-macos, not config/default-vm), and list reports it the same way",
+              rc == 1 and "config/default-vm-macos (your default macos computer) must hold one VM name on one line" in err
+              and "config/default-vm (your default computer)" not in err
+              and any("config/default-vm-macos (your default macos computer) must hold one VM name" in p
+                      for p in d.get("problems", [])), (rc, err, d.get("problems")))
         write(ptr, "gone\n")
         rc, got, err = b.resolve("", MCOMP_OS_ARG="macos")
         check("a macOS default with no settings here: refused, never another computer", rc == 1
