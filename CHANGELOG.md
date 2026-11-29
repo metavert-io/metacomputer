@@ -15,6 +15,16 @@ All notable changes to metacomputer are recorded here. The format follows
   as an `mcpb` package (the release asset `metacomputer-X.Y.Z.mcpb` and its SHA-256), which it downloads and checks
   against server.json and a build from the tag's files before it publishes.
 
+- **An MCP Bundle for the Claude desktop app** ([docs/install.md](docs/install.md#claude-desktop-extension)):
+  `metacomputer-X.Y.Z.mcpb`, attached to each GitHub release from the next one on and listed in the MCP Registry as an
+  `mcpb` package, for one-click installs in the Claude desktop app and other apps that take bundles. It's a small Node
+  launcher (`coding-agents/claude-code/mcpb/index.cjs`, packed by `scripts/build-mcpb.py`, reproducibly), not
+  metacomputer itself: install metacomputer first. With it installed, the bundle runs its MCP server
+  (`~/.local/bin/metacomputer mcp-lazy`, only a checkout's own command); without it, in Claude's Cowork VM or on
+  another system than macOS, its one read-only tool, `metacomputer_setup`, says why in the chat. Apple silicon only,
+  unsigned, and GUI tools only: the app gives Claude no shell on the Mac, so `start`, handoffs, the vault and the
+  shell stay in Terminal.
+
 ### Changed
 
 - **The guest operating system's code lives in its own folder** ([guests/README.md](guests/README.md)), for

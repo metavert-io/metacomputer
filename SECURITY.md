@@ -3915,7 +3915,9 @@ something waits for you:
   either: it counts as an agent too. Every name there is written as `ps` writes it (another account's process by its
   kernel name, escaped the same way), so a name holding a newline can't add a row to the table, and a table that lists
   a pid twice can't be told: it's refused, as one that can't be read. It isn't a barrier against your own account,
-  since a program can open a pseudo-terminal outside an agent's process tree.
+  since a program can open a pseudo-terminal outside an agent's process tree. Nor against an agent that operates
+  your own screen (the Claude desktop app's computer use, say): typing into Terminal.app, it is you to any process
+  check, since that terminal is yours and no agent is above it.
 
   **Recognising agent sessions is best-effort defense in depth.** It's read from the process table, which any
   program running as you can arrange (a renamed interpreter, a process started outside the agent's tree), and it

@@ -863,6 +863,20 @@ CLAIMS = [
      and '["exec", "--vm", "demo", "--", "/usr/bin/true", "--help"]' in raw("tests/entrypoints.py")
      and 'PARSE_ONLY = os.environ.get("MCOMP_PARSE_ONLY") == "1"' in raw("lib/strictargs.py")
      and "a valid line (as its callers pass it" in raw("tests/test_help.py")),
+    ("SECURITY.md", r"Nor against an agent that operates your own screen \(the Claude desktop app's computer use, say\): typing "
+                    r"into Terminal.app, it is you to any process check, since that terminal is yours and no agent is above it",
+     lambda m: "return ancestry_complete(os.getpid(), table) and claude_of(os.getpid(), table) is None" in raw("lib/owners.py")
+     and "for p in ancestors(pid, table)[1:]:" in function_src("lib/owners.py", "claude_of")),
+    ("docs/install.md", r"Each \[release\]\(https://github.com/metavert-io/metacomputer/releases\) carries `metacomputer-X.Y.Z.mcpb`, an "
+                        r"MCP Bundle for the Claude desktop app \(and other apps that install `.mcpb` files; the official MCP Registry "
+                        r"lists it as an `mcpb` package\)",
+     lambda m: 'pkg = {"registryType": "mcpb", "identifier": f"{repo}/releases/download/v{version}/metacomputer-{version}.mcpb",'
+     in raw("scripts/release.sh") and '"$BUNDLE")" \\' in raw("scripts/release.sh")
+     and "./mcp-publisher publish server.json" in raw(".github/workflows/mcp-registry.yml")
+     and 'if [ "$got" != "$pinned" ] || [ "$rebuilt" != "$pinned" ]; then' in raw(".github/workflows/mcp-registry.yml")
+     and "ref: refs/tags/v${{ inputs.version }}" in raw(".github/workflows/mcp-registry.yml")
+     and "contents: read" in raw(".github/workflows/mcp-registry.yml")
+     and "contents: write" not in raw(".github/workflows/mcp-registry.yml")),
     ("TESTING.md", r"`handoff.py guard --hold-fd N` and `owners.py check` end a parse-only run with 99, never 0, and\s+"
                    r"bin/metacomputer runs no command with it set",
      lambda m: "PARSE_ONLY_EXIT = 99" in raw("lib/strictargs.py") and "sys.exit(PARSE_ONLY_EXIT)" in raw("lib/strictargs.py")

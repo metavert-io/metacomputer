@@ -3,3 +3,13 @@
 # document's whitespace folded), a file in this folder, and text that file contains (a leading !: must not contain;
 # \n and \t as escapes). Lines with the same document and phrase are one promise: all must hold. Promises whose check
 # reads shared code too stay in tests/test_doc_claims.py.
+docs/install.md	The bundle carries no VM, settings or keys: it runs the metacomputer on your Mac \(`~/.local/bin/metacomputer mcp-lazy`, the same server every agent gets\), and only a checkout's own command, never another program at that path	mcpb/index.cjs	spawn(cmd, ["mcp-lazy"]
+docs/install.md	The bundle carries no VM, settings or keys: it runs the metacomputer on your Mac \(`~/.local/bin/metacomputer mcp-lazy`, the same server every agent gets\), and only a checkout's own command, never another program at that path	mcpb/index.cjs	places.push(path.join(os.homedir(), ".local", "bin", "metacomputer"));
+docs/install.md	The bundle carries no VM, settings or keys: it runs the metacomputer on your Mac \(`~/.local/bin/metacomputer mcp-lazy`, the same server every agent gets\), and only a checkout's own command, never another program at that path	mcpb/index.cjs	fs.statSync(path.join(path.dirname(path.dirname(real)), "install.sh")).isFile();
+docs/install.md	The bundle carries no VM, settings or keys: it runs the metacomputer on your Mac \(`~/.local/bin/metacomputer mcp-lazy`, the same server every agent gets\), and only a checkout's own command, never another program at that path	channel.py	"files": [("plugin/icon.png", "icon.png"), ("LICENSE", "LICENSE")],
+docs/install.md	With nothing installed, its one tool, `metacomputer_setup`, says in the chat how to install it, and nothing else runs	mcpb/index.cjs	name: "metacomputer_setup", title: "Set up metacomputer",
+docs/install.md	With nothing installed, its one tool, `metacomputer_setup`, says in the chat how to install it, and nothing else runs	mcpb/index.cjs	  else serveOnly(WORDS[why]);
+docs/install.md	The bundle format has no field for the processor, so its long description says it	channel.py	"Install metacomputer first, in Terminal (macOS on Apple silicon; it says what it will do, asks first, and builds "
+docs/install.md	\*\*Unsigned\.\*\* The app shows it as an unsigned extension	channel.py	The bundle isn't signed.
+docs/install.md	\*\*GUI tools only\.\*\* In the app's chats Claude has no shell on your Mac	channel.py	"env": {"MCOMP_HOST": "no-shell"},
+docs/install.md	\*\*Not in Cowork\.\*\* Cowork runs in a Linux VM of its own that can't reach your Mac; if the server lands there, it says so	mcpb/index.cjs	if (process.env.CLAUDE_MCP_HOSTED_IN === "cowork-vm") {\n  serveOnly(WORDS.cowork);

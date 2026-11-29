@@ -9,6 +9,7 @@ Claude to use the virtual computer (you almost certainly do).
 
 - [The 5-minute install](#the-5-minute-install)
 - [From Claude Code first (the plugin)](#from-claude-code-first-the-plugin)
+- [Claude Desktop (extension)](#claude-desktop-extension)
 - [By hand: clone and ./install.sh](#by-hand-clone-and-installsh)
 - [Options](#options)
 - [What goes where](#what-goes-where)
@@ -197,8 +198,44 @@ Two limits:
   `setup` is that checkout's `./install.sh`, which asks first, or needs
   `--yes` when there's no terminal).
 
-Once a checkout exists, the plugin's copy of `bin/metacomputer` hands every
+Once a checkout exists, the plugin's copy of `scripts/metacomputer` hands every
 command to it (through `~/.local/bin/metacomputer`, or `$MCOMP_HOME`).
+
+## Claude Desktop (extension)
+
+Each [release](https://github.com/metavert-io/metacomputer/releases) carries
+`metacomputer-X.Y.Z.mcpb`, an MCP Bundle for the Claude desktop app (and other
+apps that install `.mcpb` files; the official MCP Registry lists it as an
+`mcpb` package). Download it and open it: the app shows what it is and asks
+before it installs it. Its tools appear in a new chat. To remove it: Settings >
+Extensions > metacomputer > Uninstall.
+
+The bundle is a small launcher, not metacomputer itself:
+
+- **Install metacomputer first**, with [the 5-minute install](#the-5-minute-install).
+  The bundle carries no VM, settings or keys: it runs the metacomputer on your
+  Mac (`~/.local/bin/metacomputer mcp-lazy`, the same server every agent gets),
+  and only a checkout's own command, never another program at that path. With
+  nothing installed, its one tool, `metacomputer_setup`, says in the chat how to
+  install it, and nothing else runs.
+- **Apple silicon only**, as metacomputer is. The bundle format has no field
+  for the processor, so its long description says it.
+- **Unsigned.** The app shows it as an unsigned extension, and where an
+  organization requires signed extensions it won't install.
+- **GUI tools only.** In the app's chats Claude has no shell on your Mac, so it
+  gets the desktop's tools, with every guard the hub applies (one controller at
+  a time, the Chrome guard, bounded mode, the coordinate guard, the bot-check
+  and hidden-text notes). What needs a shell stays yours to run in Terminal, and
+  metacomputer's messages there say so:
+  - `metacomputer start` when the computer is off;
+  - a CAPTCHA, a sign-in or a 2FA step that's yours: there's no handoff from
+    the app. The hub keeps refusing actions on that window; open the live view
+    (`metacomputer view --open`), do the step there, then tell Claude to go on;
+  - signing in from your vault (`metacomputer secrets`), payments, the VM's
+    shell and files (`metacomputer sh`, `put`, `get`), `web`, `record`, `net`
+    and the rest of the command line.
+- **Not in Cowork.** Cowork runs in a Linux VM of its own that can't reach your
+  Mac; if the server lands there, it says so.
 
 ## By hand: clone and ./install.sh
 
