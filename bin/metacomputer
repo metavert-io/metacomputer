@@ -1788,7 +1788,10 @@ sync_or_stop() { # WHAT (reset, restored, baseline)
   say "saving guest recordings to the host first"
   do_recordings --sync >/dev/null && whole=1
   mkdir -p "$RUN_DIR"; listing="$(mktemp "$RUN_DIR/unsynced.XXXXXX")" || die "stopped before $what: nothing was deleted (cannot write in $RUN_DIR)"
-  if ! vm_answer 4194304 60 'cd ~/metacomputer-runs 2>/dev/null || exit 0; find . -type f -printf "%s\t%P\0"' > "$listing" 2>/dev/null; then
+  # The listing: GNU find's -printf where the guest's find has it (as it always was), else python3 writing the same
+  # records (SIZE, a tab, the path under the folder, a NUL; regular files only, symlinks not followed): a guest whose
+  # find is BSD's (macOS) has no -printf. (No quote, $, backslash or backtick in the python: it's in double quotes.)
+  if ! vm_answer 4194304 60 'cd ~/metacomputer-runs 2>/dev/null || exit 0; if find . -maxdepth 0 -printf "" 2>/dev/null; then find . -type f -printf "%s\t%P\0"; else python3 -c "import os,stat,sys; w=sys.stdout.buffer.write; [w(str(s.st_size).encode()+bytes([9])+p[2:]+bytes([0])) for d,ds,fs in os.walk(os.fsencode(os.curdir)) for p in (os.path.join(d,n) for n in ds+fs) for s in (os.lstat(p),) if stat.S_ISREG(s.st_mode)]"; fi' > "$listing" 2>/dev/null; then
     rm -f "$listing"
     listing="$listing.unavailable"      # recording.py says the VM couldn't be asked: never whole, even after a copy
   fi

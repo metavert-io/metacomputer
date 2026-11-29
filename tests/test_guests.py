@@ -18,6 +18,7 @@
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -631,12 +632,45 @@ def build_check_gate():
           == 1 and run({**good, "guest_firewall": "applied"}) == 1)
 
 
+def runs_listing_check():
+    """The guest recordings' listing before reset/restore/baseline (bin/metacomputer sync_or_stop), its real command
+    run here: this Mac's find is BSD's (no -printf), as a macOS guest's is, so its python3 branch writes the records."""
+    src = open(os.path.join(LAB, "bin", "metacomputer")).read()
+    i = src.index("vm_answer 4194304 60 '") + len("vm_answer 4194304 60 '")
+    cmd = src[i:src.index("' > \"$listing\"", i)]
+    with tempfile.TemporaryDirectory() as home:
+        root = os.path.join(home, "metacomputer-runs")
+        os.makedirs(os.path.join(root, "run-1", "frames"))
+        files = {"a.mp4": b"x" * 1000, "run-1/b.json": b"{}", "run-1/frames/0001.png": b"p" * 37, ".hidden": b"h",
+                 "run-1/name with space.txt": b"sp", "empty": b""}
+        for rel, data in files.items():
+            open(os.path.join(root, rel), "wb").write(data)
+        os.symlink(os.path.join(root, "a.mp4"), os.path.join(root, "link.mp4"))          # not a regular file
+        os.symlink(os.path.join(root, "run-1"), os.path.join(root, "linkdir"))           # not followed
+        r = subprocess.run(["/bin/bash", "-c", cmd], env=dict(os.environ, HOME=home), capture_output=True, timeout=60,
+                           cwd=home, stdin=subprocess.DEVNULL)
+        got = sorted(r.stdout.split(b"\0")[:-1]) if r.stdout.endswith(b"\0") else ["(no trailing NUL)", r.stdout[:200]]
+        want = sorted(b"%d\t%s" % (len(d), k.encode()) for k, d in files.items())
+        has_printf = subprocess.run(["find", ".", "-maxdepth", "0", "-printf", ""], capture_output=True, cwd=home).returncode == 0
+        check("the recordings' listing where find has no -printf (BSD's, as on macOS): python3 writes GNU find's records "
+              "(size, tab, path under the folder, NUL; regular files only, symlinks not followed)" if not has_printf else
+              "the recordings' listing (this find has -printf: GNU find's own records)",
+              r.returncode == 0 and got == want, (r.returncode, got, want, r.stderr[-200:]))
+        shutil.rmtree(root)
+        r = subprocess.run(["/bin/bash", "-c", cmd], env=dict(os.environ, HOME=home), capture_output=True, timeout=60,
+                           cwd=home, stdin=subprocess.DEVNULL)
+        check("...and no folder: nothing listed, exit 0", r.returncode == 0 and r.stdout == b"", (r.returncode, r.stdout))
+    check("...and GNU find's command is kept as it was where it works (Ubuntu's listing unchanged)",
+          'then find . -type f -printf "%s\\t%P\\0"; else python3 -c' in cmd, cmd[:200])
+
+
 def main():
     packages()
     bash_hooks()
     shared_parts()
     build_seed_check()
     build_check_gate()
+    runs_listing_check()
     lint()
     macos_checks()
     macos_root_checks()
