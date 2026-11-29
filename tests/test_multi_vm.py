@@ -531,6 +531,18 @@ def os_aware(td):
         os.unlink(os.path.join(b.co, "config", "vms", "mac2.env"))
         rc, got, err = b.resolve("", MCOMP_OS_ARG="macos")
         check("--os macos with one macOS computer: it", rc == 0 and got.get("VM_NAME") == "mac1", (rc, err))
+        bad = b.settings("config/vms/oddball.env", "GUEST=windows\nSSH_PORT=2509\nVNC_PORT=6209\n")
+        rc, got, err = b.resolve("", MCOMP_OS_ARG="macos")
+        rc2, got2, err2 = b.resolve("", MCOMP_OS_ARG="ubuntu")
+        d = json_of(b.run("list", "--json"))
+        check("a settings file with a GUEST this checkout doesn't have matches no OS: --os macos still picks mac1, --os "
+              "ubuntu your default computer, and list still reports the file",
+              rc == 0 and got.get("VM_NAME") == "mac1" and rc2 == 0 and got2.get("VM_NAME") == "mainvm"
+              and any("GUEST=windows isn't an operating system this checkout has" in p for p in d.get("problems", [])),
+              (rc, err, rc2, err2, d.get("problems")))
+        rc, got, err = b.resolve("oddball")
+        check("...and loading it by name is refused, as before", rc == 1 and "GUEST=windows" in err, (rc, err))
+        os.unlink(bad)
         # browser per OS: a setting its OS can't take shows as the OS's own, and the note names only what its own file set
         base1 = "GUEST=macos\nSSH_PORT=2502\nVNC_PORT=6202\n"
         b.settings("config/vms/mac1.env", base1 + "MODE=page\n")

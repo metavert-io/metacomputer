@@ -340,14 +340,19 @@ def _main_os(a):
         pairs = _pairs(a.computer)
         guests = dict(_pairs(a.guest, "OS"))
         runs = dict(_pairs(a.run_dir, "DIR"))
-        for n, g in guests.items():
-            if g not in _guests.GUESTS:
-                raise Refused(f"{n}'s settings name GUEST={g}, which isn't an operating system this checkout has")
         places = computers(pairs)
         about = {}
         for n in places:
+            g = guests.get(n) or _guests.DEFAULT
+            if g not in _guests.GUESTS:
+                # A GUEST this checkout doesn't have (scripts/lib.sh mc_file_guest says "?"): that computer runs no OS
+                # --os can mean, so it matches none (as a computer at an unknown place matches no --on), and every load
+                # of it refuses on its own; `list` reports it.
+                guests[n] = "?"
+                about[n] = "a GUEST this checkout doesn't have"
+                continue
             try:
-                about[n] = _about.words(_about.of(guests.get(n) or _guests.DEFAULT, runs.get(n), places[n]))
+                about[n] = _about.words(_about.of(g, runs.get(n), places[n]))
             except (KeyError, ValueError, OSError):
                 about[n] = None
         on = None
