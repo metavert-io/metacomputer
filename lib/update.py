@@ -215,17 +215,24 @@ def sha_file(path):
 
 
 def guest_digest(values):
-    """What a VM's guest is built from: its payload (guests/<os>/provision) and the build scripts that make its seed
-    (names and contents), and the settings and pins the build puts in it. Two VMs with the same digest got the same
-    guest."""
+    """What a VM's guest is built from: its payload (guests/<os>/provision), the sources its build compiles into it
+    (the manifest's "compiled" part) and the build scripts that make its seed (names and contents), and the settings
+    and pins the build puts in it. Two VMs with the same digest got the same guest."""
     h = hashlib.sha256()
-    root = _guest_manifests.part(_GUEST, "provision")
-    for d, dirs, files in os.walk(root):
-        dirs.sort()
-        for f in sorted(files):
-            p = os.path.join(d, f)
-            h.update(os.path.relpath(p, root).encode() + b"\0")
-            h.update((sha_file(p) or "").encode() + b"\0")
+    # The payload, then the sources the build compiles into it (the manifest's "compiled" part, when it has one: a
+    # change to them is a change to what lands in the guest too).
+    for key in ("provision", "compiled"):
+        root = _guest_manifests.part(_GUEST, key)
+        if not root:
+            continue
+        if key != "provision":
+            h.update(f"[{key}]\0".encode())
+        for d, dirs, files in os.walk(root):
+            dirs.sort()
+            for f in sorted(files):
+                p = os.path.join(d, f)
+                h.update(os.path.relpath(p, root).encode() + b"\0")
+                h.update((sha_file(p) or "").encode() + b"\0")
     for rel in GUEST_FILES:
         h.update(rel.encode() + b"\0" + (sha_file(os.path.join(LAB, rel)) or "").encode() + b"\0")
     for k in GUEST_KEYS:

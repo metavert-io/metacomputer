@@ -28,8 +28,9 @@ A manifest is a JSON object, checked by check():
                    "entry" and "finalize" (in the payload: the setup, run as root at the first boot or over SSH, and
                    its last step, run by the build), "remote" (optional: the folder a computer elsewhere also gets),
                    "bootstrap" and "firewall" (optional: a computer elsewhere's first step and its own firewall),
-                   "inspect" (the snapshot program `metacomputer inspect` sends the guest and renders here); each a
-                   path in the guest's folder
+                   "inspect" (the snapshot program `metacomputer inspect` sends the guest and renders here),
+                   "compiled" (optional: a folder of sources the build compiles into the payload, which count in what a
+                   VM's guest is built from, lib/update.py guest_digest); each a path in the guest's folder
     settings       the settings (config/defaults.env) the build puts in a guest of this kind, besides every guest's:
                    they count in what a VM's guest is built from (lib/update.py guest_digest)
     provides       {"recorder", "input_reset", "fill_reader", "live_view", "guest_firewall", "marking": {"kind": a word,
@@ -77,7 +78,7 @@ FEATURES = ("storage", "secrets", "guest_vnc", "desktop_record", "agent_terminal
             "browser_profiles", "desktop_shot")
 ACCOUNT_KEYS = ("desktop", "admin", "after_setup", "ssh")
 HEALTH_KEYS = {"program", "build", "watch", "desktop", "accessibility", "live_view", "not_ready"}
-PART_KEYS = {"provision", "entry", "finalize", "remote", "bootstrap", "firewall", "inspect"}
+PART_KEYS = {"provision", "entry", "finalize", "remote", "bootstrap", "firewall", "inspect", "compiled"}
 PART_REQUIRED = ("provision", "entry", "finalize", "inspect")
 PROVIDES = ("recorder", "input_reset", "fill_reader", "live_view", "guest_firewall", "marking")
 FAMILIES = ("linux", "macos")
@@ -294,7 +295,7 @@ def missing_parts(name):
     out = []
     for k, rel in sorted(m["parts"].items()):
         p = registry.path(name, *rel.split("/"))
-        if not (os.path.isdir(p) if k in ("provision", "remote") else os.path.isfile(p)):
+        if not (os.path.isdir(p) if k in ("provision", "remote", "compiled") else os.path.isfile(p)):
             out.append(f"parts.{k}: guests/{name}/{rel} isn't there")
     for k in ("entry", "finalize"):
         if not m["parts"][k].startswith(m["parts"]["provision"] + "/"):

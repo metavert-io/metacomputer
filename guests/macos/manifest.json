@@ -41,7 +41,8 @@
     "provision": "provision",
     "entry": "provision/provision.sh",
     "finalize": "provision/finalize.sh",
-    "inspect": "guest_inspect.py"
+    "inspect": "guest_inspect.py",
+    "compiled": "mark"
   },
   "settings": ["MACOS_IPSW", "MACOS_IPSW_FILE", "MACOS_IPSW_SHA256", "MACOS_CUA_DRIVER_TARBALL", "MACOS_CUA_DRIVER_SHA256",
                "MACOS_PYTHON_TARBALL", "MACOS_PYTHON_SHA256"],

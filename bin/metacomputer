@@ -1550,10 +1550,14 @@ if gs:
     gman = gm.manifest(guests.of_env())
     rows = gman["health"]
     def row(name): return "  ".join(f"{m(gs.get(k))} {label}" for k, label in rows[name])
-    print(f"desktop       {row('desktop')}  resolution {gs.get('resolution')}")
+    # Rows the guest's own status gives values for (a guest that reports no resolution, window list or driver doctor
+    # gets no row or part for it, never a placeholder).
+    print(f"desktop       {row('desktop')}" + (f"  resolution {gs['resolution']}" if gs.get("resolution") is not None else ""))
     print(f"accessibility {row('accessibility')}")
-    print(f"active window {gs.get('active_window_title')!r}   windows: {len(gs.get('windows', []))}")
-    print(f"driver        {gs.get('driver_version')}   doctor rc={gs.get('driver_doctor_rc')}"
+    if isinstance(gs.get("windows"), list):
+        print(f"active window {gs.get('active_window_title')!r}   windows: {len(gs['windows'])}")
+    print(f"driver        {gs.get('driver_version')}"
+          + (f"   doctor rc={gs['driver_doctor_rc']}" if gs.get("driver_doctor_rc") is not None else "")
           + (f"   uinput {m(gs.get('uinput_writable'))}" if "uinput_writable" in gs else "")
           + (os.environ.get("MC_PV_STATUS_UINPUT", "") if remote else ""))
     if rows["live_view"]:

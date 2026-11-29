@@ -55,7 +55,6 @@ out["driver_installed"] = os.path.isdir("/Applications/CuaDriver.app") and os.pa
 rc, v = run(["/usr/local/bin/cua-driver", "--version"]) if out["driver_installed"] else (-1, "")
 m = re.search(r"([0-9]+\.[0-9]+\.[0-9]+)", v or "")
 out["driver_version"] = m.group(1) if m else None
-out["driver_doctor_rc"] = None
 try:
     with open("/var/run/metacomputer-firewall") as f:
         fw = f.read(400).strip()
@@ -111,7 +110,6 @@ for cls, key in (("AppleVirtIOConsole", "clipboard"), ("AppleVirtIOSound", "audi
     rc, t = run(["ioreg", "-rc", cls])
     dev[key] = bool(rc == 0 and t.strip())
 out["host_sharing"] = dev
-out["resolution"] = None
-out["windows"] = []
-out["active_window_title"] = None
+# No resolution, window list or driver doctor here: the Mac's status shows only what the guest reports (the
+# driver's own reads give the windows: list_windows, get_desktop_state).
 print(json.dumps(out))
