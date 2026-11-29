@@ -30,7 +30,7 @@ do_vm() { # list [--on PLACE] [--json] | create NAME ... | delete NAME ...
     create) vm_create "$@" ;;
     delete) vm_delete "$@" ;;
     help|-h|--help) sed -n '/^#   --vm NAME/,/^#   start /p' "$SELF" | sed '$d' | sed 's/^# \{0,1\}//' ;;
-    *) die "usage: metacomputer vm list [--on PLACE] [--json] | create NAME [--ssh-port P --vnc-port P] [--no-build] [--yes] | create NAME --on server --host ADDRESS --user ACCOUNT [--port P] | create NAME --on oci|hetzner|digitalocean|vultr [--size SIZE] [--region REGION] [--egress internet|off] | create NAME --on sprites --org ORG [--sprite SPRITE] [--egress internet|off] | delete NAME [--confirm NAME] [--force] [--delete-vault] [--delete-volumes] [--checked-provider]" ;;
+    *) die "usage: metacomputer vm list [--on PLACE] [--json] | create NAME [--ssh-port P --vnc-port P] [--no-build] [--yes] | create NAME --on server --host ADDRESS --user ACCOUNT [--port P] | create NAME --on oci|hetzner|digitalocean|vultr [--size SIZE] [--region REGION] [--egress internet|off] | create NAME --on sprites --org ORG [--sprite SPRITE] [--egress internet|off] | delete NAME [--confirm NAME] [--force] [--delete-vault] [--delete-volumes] [--checked-provider] [--forget]" ;;
   esac
 }
 
@@ -816,10 +816,10 @@ vm_q() { # KEY VALUE: KEY='VALUE' for a settings file (quoted for bash, each ' a
 
 # `vm delete NAME` runs with NAME's own settings (its baseline, lock, runtime folders): when this command's settings
 # are another VM's, it runs itself again with --vm NAME, and the checks below happen there.
-vm_delete() { # NAME [--confirm NAME] [--force] [--delete-vault] [--delete-volumes]
-  local name="" confirm_name="" force=0 del_vault=0 del_vols=0 yes_given=0 remove_from_server=0 checked_provider="" a args=("$@")
-  sa_check metacomputer "vm delete NAME [--confirm NAME] [--force] [--delete-vault] [--delete-volumes] [--remove-from-server] [--checked-provider] [--yes]" \
-    1 1 "--force --delete-vault --delete-volumes --remove-from-server --checked-provider --yes -y" "--confirm=" "$@" || return 0
+vm_delete() { # NAME [--confirm NAME] [--force] [--delete-vault] [--delete-volumes] [--forget]
+  local name="" confirm_name="" force=0 del_vault=0 del_vols=0 yes_given=0 remove_from_server=0 checked_provider="" forget=0 a args=("$@")
+  sa_check metacomputer "vm delete NAME [--confirm NAME] [--force] [--delete-vault] [--delete-volumes] [--remove-from-server] [--checked-provider] [--forget] [--yes]" \
+    1 1 "--force --delete-vault --delete-volumes --remove-from-server --checked-provider --forget --yes -y" "--confirm=" "$@" || return 0
   while [ $# -gt 0 ]; do
     case "$1" in
       --confirm) vc_once --confirm; [ $# -ge 2 ] || die "--confirm needs the VM's name"; confirm_name="$2"; shift ;;
@@ -829,8 +829,9 @@ vm_delete() { # NAME [--confirm NAME] [--force] [--delete-vault] [--delete-volum
       --delete-volumes) del_vols=1 ;;
       --remove-from-server) remove_from_server=1 ;;
       --checked-provider) checked_provider=--checked-provider ;;   # an unresolved launch: you've looked at the provider (your own terminal)
+      --forget) forget=1 ;;   # a VM on a Mac host that can't be reached: let go of it here only (your own terminal)
       --yes|-y) yes_given=1 ;;
-      -*) die "unknown option $1 (metacomputer vm delete NAME [--confirm NAME] [--force] [--delete-vault] [--delete-volumes] [--remove-from-server] [--checked-provider])" ;;
+      -*) die "unknown option $1 (metacomputer vm delete NAME [--confirm NAME] [--force] [--delete-vault] [--delete-volumes] [--remove-from-server] [--checked-provider] [--forget])" ;;
       *) [ -z "$name" ] || die "one VM at a time (got '$name' and '$1')"; name="$1" ;;
     esac
     shift
@@ -860,6 +861,7 @@ vm_delete() { # NAME [--confirm NAME] [--force] [--delete-vault] [--delete-volum
   script_handoff_hold || exit 4
   if [ "${MC_REMOTE:-0}" = 1 ]; then vm_delete_remote; return $?; fi
   [ "$remove_from_server" = 0 ] || die "--remove-from-server is for your own server (a computer reached over SSH); nothing was deleted"
+  [ "$forget" = 0 ] || die "--forget is for a VM on a Mac host you control whose host can't be reached; nothing was deleted"
   command -v "$LUME" >/dev/null 2>&1 || die "the VM runner $LUME isn't installed; nothing was deleted"
   local settings_file="" own_vault="$MC_VMS_APP_DIR/$VM_NAME" lab_p first v hosted_mark=""
   [ "$MC_SETTINGS_KIND" = vm ] && settings_file="$LOCAL_CONFIG"
@@ -988,9 +990,20 @@ vm_delete_remote() {
   lab_p="$(cd "$LAB_ROOT" && pwd -P)" || die "can't read the checkout's folder; nothing was deleted"
   if remote_made; then remote_can_ask || die "deleting $VM_NAME's instance needs $(remote_where)'s credentials ($(remote_cred_names)) in this command's environment (docs/remote.md); nothing was deleted"; fi
   [ "$remove_from_server" = 0 ] || ! remote_made || die "--remove-from-server is for your own server: $(remote_where) deletes its computer whole; nothing was deleted"
+  if [ "$forget" = 1 ]; then
+    [ "${PROVIDER:-}" = mac-host ] || die "--forget is for a VM on a Mac host you control whose host can't be reached; nothing was deleted"
+    # It lets go of the VM here without its host (one that's gone, or can't be reached): what may be left there stays,
+    # so only the person decides that, at their own terminal. (After the handoff hold, as every change here.)
+    user_tty || die "vm delete $VM_NAME --forget lets go of it here and leaves whatever is left of it on its host, so it's yours to run: in your own terminal (not through Claude Code, Codex or another agent). Nothing was deleted"
+    # Only for a host that doesn't answer: one whose agent does deletes the VM itself (without --forget).
+    if "$PY" "$LAB_ROOT/lib/hostkit/hosts.py" status "${SSH_HOST:-}" --json >/dev/null 2>&1; then
+      die "$(remote_where) answers, so it deletes $VM_NAME itself: metacomputer vm delete $VM_NAME, without --forget. Nothing was deleted"
+    fi
+  fi
   remote_delete_plan
   printf '%s\n' "This deletes:"
   if remote_made && mc_pv_has vm_delete_what; then mc_pv_run vm_delete_what
+  elif [ "${PROVIDER:-}" = mac-host ] && [ "$forget" = 1 ]; then printf '%s\n' "  nothing on $(remote_where), which doesn't answer (--forget): what may be left there is said at the end"
   elif [ "${PROVIDER:-}" = mac-host ]; then printf '%s\n' "  its VM on $(remote_where), through the host's agent: its disk, baseline and checkpoints there, and its settings and keys there"
   elif remote_made; then printf '%s\n' "  its server on $(remote_where) and the server's disk (everything on it), its firewall and its first-boot SSH key there"
   elif [ "$remove_from_server" = 1 ]; then printf '%s\n' "  metacomputer's setup on your server at ${SSH_HOST:-?}, through your own SSH and sudo: its SSH settings (yours put back), its firewall, its sudo rules and its accounts' access (their homes and the packages stay)"
@@ -1022,7 +1035,9 @@ vm_delete_remote() {
   # host that refuses, or can't be reached, leaves everything here as it was (vm delete --forget, at your own
   # terminal, is for a host that's gone).
   local hosted_first=0
-  if [ "${PROVIDER:-}" = mac-host ]; then
+  if [ "${PROVIDER:-}" = mac-host ] && [ "$forget" = 1 ]; then
+    hosted_first=1      # nothing asked of a host that doesn't answer
+  elif [ "${PROVIDER:-}" = mac-host ]; then
     say "deleting $VM_NAME on $(remote_where) first (its agent's delete: its checkpoints and baseline there too)"
     remote_py delete --vm "$VM_NAME" --network-too \
       || die "it wasn't deleted on $(remote_where) (above), so nothing here was changed: its identity, tokens, vault binding and settings stay, and you can run this again"
@@ -1071,6 +1086,16 @@ vm_delete_remote() {
   emit_event lifecycle vm_deleted info "The computer $VM_NAME was deleted" "" "name=$VM_NAME"
   local list=""; for v in ${gone[@]+"${gone[@]}"}; do list="${list:+$list, }$v"; done
   ok "deleted: ${list:-nothing}"
+  if [ "$forget" = 1 ]; then
+    a="$("$PY" -c 'import sys; sys.path.insert(0, sys.argv[1]); from hostkit import hosts
+try: print(hosts.read_host(sys.argv[2])["HOST_CONTROLLER"])
+except Exception: print("ID")' "$LAB_ROOT/lib" "${SSH_HOST:-}" 2>/dev/null || echo ID)"
+    printf '%s\n' "Forgotten here only (--forget): $(remote_where) wasn't asked. If it's still there, it may keep $a-$VM_NAME: the" \
+      "VM (its disk, baseline and checkpoints), its settings and keys there, and its entry in .hosted/$a/vms.json." \
+      "Its owner removes them there: metacomputer --vm $a-$VM_NAME checkpoint --delete LABEL for each checkpoint" \
+      "(metacomputer --vm $a-$VM_NAME checkpoints lists them), then metacomputer vm delete $a-$VM_NAME (which removes" \
+      "its entry and keys too). This Mac's settings and key for the host stay: metacomputer host remove ${SSH_HOST:-HOST}."
+  fi
   if ! remote_made && [ "$remove_from_server" = 0 ]; then
     printf '%s\n' "Your server still has metacomputer's setup: its accounts (cua, cuaadmin, mcfill, mcproxy), its desktop, its" \
       "SSH settings and its firewall, and its keys here still sign in to it. To take it off: on the server, with sudo," \

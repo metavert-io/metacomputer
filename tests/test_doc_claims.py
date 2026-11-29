@@ -2137,6 +2137,11 @@ CLAIMS = [
      (fn_src("scripts/vm-commands.sh", "vm_delete_remote"))
      and (lambda f: f.find('for label in sorted(n[len(pre):] for n in here if n.startswith(pre)):') < f.find('run_cli(["vm", "delete", hname'))
      (py_top_fn("lib/hostkit/agent.py", "_delete"))),
+    ("docs/hosts.md", r"`metacomputer vm delete NAME --forget`, at your own terminal \(an agent gives you the command; it's refused while the host's agent answers\)",
+     lambda m: 'user_tty || die "vm delete $VM_NAME --forget' in fn_src("scripts/vm-commands.sh", "vm_delete_remote")
+     and fn_src("scripts/vm-commands.sh", "vm_delete").find("script_handoff_hold || exit 4") < fn_src("scripts/vm-commands.sh", "vm_delete").find("vm_delete_remote; return")
+     and 'if "$PY" "$LAB_ROOT/lib/hostkit/hosts.py" status "${SSH_HOST:-}" --json >/dev/null 2>&1; then' in fn_src("scripts/vm-commands.sh", "vm_delete_remote")
+     and '[ "${PROVIDER:-}" = mac-host ] || die "--forget is for a VM on a Mac host' in fn_src("scripts/vm-commands.sh", "vm_delete_remote")),
     ("SECURITY.md", r"A create checks everything before it writes anything, and each VM takes one change at a time",
      lambda m: (lambda f: f.find("with vm_lock(controller, name):") < f.find("change_registry(controller, add)")
                 < f.find("private_file(ssh_dir, \"controller.pub\"") and f.find("if vnc and not password:") < f.find("with vm_lock"))

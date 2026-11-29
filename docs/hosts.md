@@ -234,6 +234,12 @@ the host has deleted it does this Mac let go of it: its identity (so its vault b
 stop working), its live view's relay, its settings. A host that refuses (a checkpoint that won't go, a handoff there)
 leaves everything here as it was, so the same command can run again.
 
+A host that's gone, or can't be reached any more: `metacomputer vm delete NAME --forget`, at your own terminal (an
+agent gives you the command; it's refused while the host's agent answers). It lets go of the VM here only (its
+identity, tokens, vault binding and settings) and says what may be left on the host (`ID-NAME`: its disk, baseline,
+checkpoints, settings and keys, and its entry in `.hosted/ID/vms.json`) and how its owner removes it there. Then
+`host remove` goes ahead.
+
 ## Removing a controller
 
 - On the controller: delete its VMs there first (`metacomputer vm delete NAME` deletes them on the host too), then

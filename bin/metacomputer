@@ -61,9 +61,10 @@
 #                                  what metacomputer made at a provider (oci, sprites, hetzner, digitalocean, vultr,
 #                                  vercel, cloudflare),
 #                                  checks, its network, removing it
-#   vm delete NAME [--confirm NAME] [--force] [--delete-vault] [--delete-volumes]
+#   vm delete NAME [--confirm NAME] [--force] [--delete-vault] [--delete-volumes] [--forget]
 #                                  delete a VM, its baseline and config/vms/NAME.env, after you type its name
-#                                  (--yes doesn't count); volumes and the vault folder stay unless their flag asks
+#                                  (--yes doesn't count); volumes and the vault folder stay unless their flag asks;
+#                                  --forget (your own terminal): a VM on a Mac host that doesn't answer, here only
 #   start [--no-volumes] | stop [--force] | restart | status [--json] | reset [--yes] [--discard-unsynced]
 #   who | release                  who is using the virtual computer / hand it over
 #   where                          project, config, skill and results folders

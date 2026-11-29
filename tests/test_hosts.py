@@ -1121,12 +1121,87 @@ def _controller_and_sshd(td, host, sd):
           "no more", rc == 0 and not os.path.exists(ident) and not os.path.exists(vf)
           and "hv" not in json.load(open(os.path.join(host.co, ".hosted", cid, "vms.json")))["vms"]
           and out.find("first") >= 0, (rc, out[-600:], err[-600:]))
+    forget_checks(td, c, host, sd, cid)
     rc, out, err = c.run("host", "remove", "h1")
     check("host remove: its settings and this Mac's key for it gone; how to remove the line on the host said",
           rc == 0 and not os.path.exists(hostfile) and not os.path.exists(k) and f"metacomputer-controller-{cid}" in out
           and f"{cid}-NAME" in out, (rc, out, err))
     rc, out, err = c.run("host", "status", "h1")
     check("...then it's no host here any more", rc == 1 and "no host called h1" in err, err)
+
+
+def in_pty(argv, env, cwd, timeout=120):
+    """ARGV with a pseudo-terminal as its stdin, stdout and stderr: (exit status, what it showed)."""
+    import select as _select
+    m, sl = os.openpty()
+    p = subprocess.Popen(argv, stdin=sl, stdout=sl, stderr=sl, env=env, cwd=cwd, start_new_session=True)
+    os.close(sl)
+    out, deadline = b"", time.time() + timeout
+    while time.time() < deadline:
+        r, _, _ = _select.select([m], [], [], 1.0)
+        if r:
+            try:
+                d = os.read(m, 65536)
+            except OSError:
+                break
+            if not d:
+                break
+            out += d
+        elif p.poll() is not None:
+            break
+    if p.poll() is None:
+        p.kill()
+    p.wait()
+    os.close(m)
+    return p.returncode, out.decode(errors="replace")
+
+
+def forget_checks(td, c, host, sd, cid):
+    """vm delete --forget: a hosted computer whose host doesn't answer, let go of here only, by the person at their own
+    terminal; refused while the host answers."""
+    rc, out, err = c.run("vm", "create", "hz", "--on", "h1", "--no-build")
+    hostfile = os.path.join(c.co, "config", "hosts", "h1.env")
+    good = open(hostfile).read()
+    write(hostfile, good.replace(f"HOST_PORT={sd['port']}\n", f"HOST_PORT={free_port()}\n"), 0o600)   # a host gone
+    zf = os.path.join(c.co, "config", "vms", "hz.env")
+    try:
+        rc, out, err = c.run("vm", "delete", "hz", "--confirm", "hz")
+        check("vm delete of a computer on a host that doesn't answer: refused, nothing here changed", rc != 0
+              and "nothing here was changed" in err and os.path.exists(zf), (rc, err[-400:]))
+        rc, out, err = c.run("vm", "delete", "hz", "--confirm", "hz", "--forget")
+        check("vm delete --forget from an agent or a script: refused (it's the person's, at their own terminal)",
+              rc != 0 and "--forget lets go of it here" in err and "in your own terminal" in err and os.path.exists(zf),
+              (rc, err[-400:]))
+        # The person at their own terminal: a pseudo-terminal, and owners.at_user_terminal stood in for in a copy of
+        # this checkout (this suite runs under an agent).
+        c2 = Controller(td, "ctl-forget", host.home)
+        os.makedirs(os.path.join(c2.co, "config", "hosts"), mode=0o700)
+        h2file = os.path.join(c2.co, "config", "hosts", "h1.env")
+        write(h2file, good, 0o600)
+        shutil.copy(zf, os.path.join(c2.co, "config", "vms", "hz.env"))
+        op = os.path.join(c2.co, "lib", "owners.py")
+        src = open(op).read()
+        write(op, src.replace('\nif __name__ == "__main__":', '\ndef at_user_terminal(fds=(0,)):  # (tests/test_hosts.py)\n'
+                              '    return True\n\n\nif __name__ == "__main__":', 1))
+        z2 = os.path.join(c2.co, "config", "vms", "hz.env")
+        rc, shown = in_pty([c2.mc, "vm", "delete", "hz", "--confirm", "hz", "--forget"], c2.env(), c2.co)
+        check("vm delete --forget at your own terminal, its host answering: refused (the host deletes it: without "
+              "--forget)", rc != 0 and "answers, so it deletes hz itself" in shown and os.path.exists(z2), (rc, shown[-500:]))
+        write(h2file, open(hostfile).read(), 0o600)                     # the host gone again, for this checkout too
+        rc, shown = in_pty([c2.mc, "vm", "delete", "hz", "--confirm", "hz", "--forget"], c2.env(), c2.co)
+        check("vm delete --forget at your own terminal, its host not answering: its settings here go, and it says what may "
+              "be left on the host and how its owner removes it", rc == 0 and not os.path.exists(z2)
+              and "Forgotten here only (--forget)" in shown and f"{cid}-hz" in shown
+              and f"metacomputer vm delete {cid}-hz" in shown and "checkpoint --delete" in shown, (rc, shown[-800:]))
+        write(h2file, good, 0o600)
+        rc, out, err = c2.run("host", "list", "--json")
+        rows = json.loads(out)["hosts"] if rc == 0 else []
+        check("...and with no computer left on it there, that checkout's host remove isn't held back by it",
+              rc == 0 and rows and rows[0]["computers"] == [], (rc, out, err))
+    finally:
+        write(hostfile, good, 0o600)
+        if os.path.exists(zf):
+            os.remove(zf)
 
 
 def stop_sshd(sd):

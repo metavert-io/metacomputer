@@ -164,7 +164,7 @@ FORMS = [
         ("start", [H]), ("stop", ["--force", H]), ("build", [H]), ("checkpoint", ["ck", H]),
         ("checkpoint", ["--delete", "ck", H]), ("checkpoints", [H]), ("restore", ["ck", H]), ("reset", ["--yes", H]),
         ("net", ["status", H]), ("net", ["egress", "off", H]), ("view", ["--tunnel", H]), ("status", [H]),
-        ("macos", ["approve", H]), ("vm", ["delete", "hv", H]))],
+        ("macos", ["approve", H]), ("vm", ["delete", "hv", H]), ("vm", ["delete", "hv", "--forget", H]))],
     # a guest's own command (guests/macos/cli.sh)
     ([], "macos", [H]), ([], "macos", ["approve", H]), ([], "macos", ["consents", "--json", H]),
     (["--vm", "other"], "macos", ["approve", H]), ([], "macos", ["approve", "--vm", "other", H]),
