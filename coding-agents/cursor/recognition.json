@@ -1,11 +1,12 @@
 {
   "kinds": [
     "Cursor",
-    "Cursor app"
+    "Cursor app",
+    "Cursor worker"
   ],
   "executables": {
     "cursor-agent-sea": "Cursor",
-    "cursor-agent-worker-sea": "Cursor"
+    "cursor-agent-worker-sea": "Cursor worker"
   },
   "names": {
     "cursor-agent": "Cursor"
@@ -35,6 +36,11 @@
     "Cursor app": {
       "label": "Cursor app",
       "under": "the Cursor app",
+      "always": true
+    },
+    "Cursor worker": {
+      "label": "Cursor worker",
+      "under": "the Cursor CLI's worker build serving Cursor's Cloud Agents (cursor-agent-worker-sea)",
       "always": true
     }
   }

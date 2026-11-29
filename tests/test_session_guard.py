@@ -1368,6 +1368,17 @@ def other_agents_checks():
     cases += (("Cursor", [os.path.join(TD, "home", ".local", "bin", "agent"), "--disable-sigusr1", "--use-system-ca", cli_js,
                           "--", *run], cli_node, None),)
     cases += tuple(("Cursor app", [x, "--", *run], None, None) for x in cursor_exes)
+    # Cursor's worker build (cursor-agent-worker-sea, a native executable: the stand-in copied under its name), as Cursor
+    # starts it and through a link of another name: the Cursor worker, by its executable whatever argv[0] says
+    worker = os.path.join(TD, "home", ".cursor", "cursor-agent-sea", "2026.11.22-e9042b2", "cursor-agent-worker-sea")
+    worker_link = os.path.join(TD, "home", "bin", "cw")
+    os.makedirs(os.path.dirname(worker), exist_ok=True)
+    os.makedirs(os.path.dirname(worker_link), exist_ok=True)
+    if not os.path.exists(worker):
+        shutil.copy2(native, worker)
+    if not os.path.lexists(worker_link):
+        os.symlink(worker, worker_link)
+    cases += tuple(("Cursor worker", [x, "--", *run], None, None) for x in (worker, worker_link))
     for name, argv, exe, cwd in cases:
         r = subprocess.run(argv, executable=exe, capture_output=True, text=True, timeout=120, env=dict(os.environ),
                            cwd=cwd)
@@ -1403,6 +1414,15 @@ def other_agents_checks():
           f"named anywhere in its arguments (-pe code, --import, a folder, a link into it); a file merely named gemini "
           f"never; it can't be told only when its arguments or working folder can't be read or its script isn't there "
           f"({len(cases)} shared cases)", cases and not wrong, wrong)
+    # Cursor's worker build is a kind of its own, the Cursor worker, which the vault always takes for a shared process
+    # (recognition.json's shared, always: no session answers whatever its arguments): its four cases (as Cursor runs it,
+    # through a link of another name, with no arguments, with its own options only) tell it, and no other case does
+    from agentkit import recognition as mcrecognition
+    worker_cases = [c["why"] for c in cases if c["agent"] == "Cursor worker"]
+    worker_shared = mcrecognition.tables()["shared"].get("Cursor worker") or {}
+    check(f"Cursor's worker build is the Cursor worker however it's started ({len(worker_cases)} cases), a kind the "
+          "vault always treats as shared", len(worker_cases) == 4 and worker_shared.get("always") is True
+          and worker_shared.get("label") == "Cursor worker", (worker_cases, worker_shared))
     t = {30: (1, "node")}
     check("a plain process table (the tests' known processes) reads no arguments: an interpreter there isn't an agent",
           owners.agent_of(30, t) is None)

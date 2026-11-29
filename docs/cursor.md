@@ -138,8 +138,10 @@ and the one-controller rule, handoffs and the vault treat it as a session. What'
 (`coding-agents/cursor/recognition.json`, read by `lib/owners.py` and compiled into the vault):
 
 - **The CLI** (session kind "Cursor"): node running the `index.js` of a `cursor-agent/versions/` folder, as its launcher
-  starts it; a process run as `cursor-agent`; and its single-file builds (`cursor-agent-sea`,
-  `cursor-agent-worker-sea`). A program merely named `agent`, the CLI's other name, isn't taken for it.
+  starts it; a process run as `cursor-agent`; and its single-file build (`cursor-agent-sea`). A program merely named
+  `agent`, the CLI's other name, isn't taken for it.
+- **The worker's build** ("Cursor worker"): `cursor-agent-worker-sea`, by its executable, so whatever name it was
+  started under (a link of another name) and whatever its arguments, none included.
 - **The app** ("Cursor app"): its own executables in `Cursor.app`, by their names (the app's `Contents/MacOS/Cursor`
   and its four helpers, `Cursor Helper` and its Plugin, Renderer and GPU ones, the extension host among them), the node
   its agent host's daemon runs on (`Contents/Resources/app/resources/helpers/node`; the daemon runs detached from the
@@ -147,9 +149,12 @@ and the one-controller rule, handoffs and the vault treat it as a session. What'
   over SSH: its folder as the app's `product.json` names it). An app whose name only starts with Cursor
   (`CursorTools.app`) and a helper Cursor doesn't ship aren't the Cursor app, and the CLI's own node is never taken for
   the app's. Checked against the bundle of Cursor 3.32.10 (not run).
-- `cursor-agent acp` (serving an editor), `cursor-agent worker` (below) and the app run several conversations in one
-  process, so the vault answers none of their requests as a session's: no "for this session" answers, project rules or
-  session tokens; each use asks.
+- `cursor-agent acp` (serving an editor), `cursor-agent worker` (below), the worker's build and the app run several
+  conversations in one process, so the vault answers none of their requests as a session's: no "for this session"
+  answers, project rules or session tokens; each use asks.
+- The vault tells the CLI's servers by the words `acp` and `worker` anywhere among the CLI's arguments, not by their
+  place. So **a CLI session whose arguments contain `acp` or `worker`** (a prompt such as `cursor-agent fix worker`)
+  **is treated as shared too**: the vault asks each time it's used, and nothing given "for this session" applies to it.
 
 ## Self-hosted workers
 

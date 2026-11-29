@@ -3289,7 +3289,7 @@ a purchase sends one.
    only a short id derived from it, which isn't a key. A purchase started from an agent session (Claude Code, Codex,
    OpenClaw, Hermes Agent, Gemini CLI, Antigravity CLI, Cursor) belongs to that session; one started from an agent's shared process (Codex's app
    server, an OpenClaw or Hermes Agent gateway, Antigravity CLI serving an editor or remote devices, the Antigravity app, the Cursor CLI
-   serving an editor or Cloud Agents, the Cursor app, the Claude desktop app: every conversation in one process) belongs to that process, so its
+   serving an editor or Cloud Agents, its worker build, the Cursor app, the Claude desktop app: every conversation in one process) belongs to that process, so its
    conversations aren't kept apart from each other. One started from outside any agent session has nothing to bind
    to, so it can't be resumed: its own `pay` call fills the parts it names (`--fill`) and the key only ends it; a `pay`
    from there that would need resuming (no `--fill`, or human mode) is refused before anything is asked. Ending a

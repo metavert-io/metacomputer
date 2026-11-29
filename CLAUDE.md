@@ -344,7 +344,7 @@ metacomputer learn report | review | approve ID | list   # lessons from your own
   any argument naming an agent's package (`AGENT_PACKAGE_WORDS`, `AGENT_PACKAGE_FOLDERS`, as written or resolved;
   OpenClaw's own helpers excepted), read only through ps_table's `ProcTable`; arguments or a working folder that can't be read, or a script
   that isn't there, are `UNKNOWN_AGENT`, an agent: fail closed) and, for the vault, `vault/Util.swift` `agentKindOf` (and `sharedAgentProcess`:
-  Codex's app server, OpenClaw's and Hermes Agent's gateways, `agy acp`/`agy remote-control`, the Antigravity app, `cursor-agent acp`/`cursor-agent worker`, the Cursor app, the Claude app and an unidentified agent get no session answers): keep the
+  Codex's app server, OpenClaw's and Hermes Agent's gateways, `agy acp`/`agy remote-control`, the Antigravity app, `cursor-agent acp`/`cursor-agent worker` (by either word among its arguments, so a prompt holding one too), the Cursor worker (`cursor-agent-worker-sea`, by its executable), the Cursor app, the Claude app and an unidentified agent get no session answers): keep the
   two the same; tests/fixtures/agent_argv.json (the shared ones) and each agent's
   `coding-agents/<name>/tests/recognition_cases.json` hold the cases both are checked against (test_session_guard, and
   test_vault_ops through the test build's `test-agent-kind`).

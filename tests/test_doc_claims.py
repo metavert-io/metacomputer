@@ -2936,7 +2936,7 @@ CLAIMS = [
     ("SECURITY.md", r"the audit log and the terminal show\s+only a short id derived from it, which isn't a key",
      lambda m: "id = String(sha256Hex(Array(key.utf8)).prefix(8))" in raw("vault/PaymentServer.swift")
      and 'func validPurchaseKey(_ s: String) -> Bool { matches(s, "^[0-9a-f]{32}$") }' in raw("vault/PaymentServer.swift")),
-    ("SECURITY.md", r"one started from an agent's shared process \(Codex's app\s+server, an OpenClaw or Hermes Agent gateway, Antigravity CLI serving an editor or remote devices, the Antigravity app, the Cursor CLI\s+serving an editor or Cloud Agents, the Cursor app, the Claude desktop app: every conversation in one process\) belongs to that process, so its\s+conversations aren't kept apart from each other\. One started from outside any agent session has nothing to bind\s+to, so it can't be resumed",
+    ("SECURITY.md", r"one started from an agent's shared process \(Codex's app\s+server, an OpenClaw or Hermes Agent gateway, Antigravity CLI serving an editor or remote devices, the Antigravity app, the Cursor CLI\s+serving an editor or Cloud Agents, its worker build, the Cursor app, the Claude desktop app: every conversation in one process\) belongs to that process, so its\s+conversations aren't kept apart from each other\. One started from outside any agent session has nothing to bind\s+to, so it can't be resumed",
      lambda m: 'return (nil, "purchase \\(pu.id) belongs to another \\(pu.agentName ?? "agent process")")' in raw("vault/PaymentServer.swift")
      and "} else if !ending {" in raw("vault/PaymentServer.swift")
      and "if who.claudePID == nil && who.hostPID == nil && (human || fills.isEmpty) {" in raw("vault/PaymentServer.swift")
@@ -2945,6 +2945,8 @@ CLAIMS = [
      and '"label": "Hermes Agent gateway"' in raw("coding-agents/hermes/recognition.json")
      and '"label": "Cursor CLI server"' in raw("coding-agents/cursor/recognition.json")
      and '"label": "Cursor app",\n      "under": "the Cursor app",\n      "always": true' in raw("coding-agents/cursor/recognition.json")
+     and '"cursor-agent-worker-sea": "Cursor worker"' in raw("coding-agents/cursor/recognition.json")
+     and '"label": "Cursor worker",' in raw("coding-agents/cursor/recognition.json")
      and '"always": true' in raw("coding-agents/hermes/recognition.json")
      and '"under": "the Claude desktop app",\n      "always": true' in raw("coding-agents/claude-code/recognition.json")
      and "guard let s = sharedAgentKinds[kind] else { return nil }" in raw("vault/Util.swift")),
