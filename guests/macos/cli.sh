@@ -228,7 +228,7 @@ gs_macos_type_password() {
     gs_macos_admin_password | tr -d '\n' | "$LUME" type --socket "$(gs_macos_typing_socket)" \
       && { ok "typed into the VM's password box; now click Modify Settings (or press Return) in the VM's window"; return 0; }
     warn "couldn't type it (above): the VM's window must be open and not minimized, Caps Lock off"
-    return 1
+    gs_macos_help_has paste || return 1
   fi
   # Paste only: the password on this Mac's clipboard for 45 s, for Cmd+V in the VM's window.
   gs_macos_admin_password | tr -d '\n' | "$PY" "$LAB_ROOT/lib/liveview.py" clip --clear-after 45 \
