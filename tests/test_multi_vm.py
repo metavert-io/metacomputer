@@ -600,6 +600,28 @@ def os_aware_no_local(td):
         b.close()
 
 
+def os_aware_no_settings(td):
+    """--os in a checkout with no settings at all: its pick (the defaults' main VM) is as unasked-for as a bare command's,
+    so the settings-less check still refuses it when the runner has other VMs (F9)."""
+    print("\n--os with no settings at all: the implicit-target check still holds")
+    b = Box(td, "osnone")
+    try:
+        main = re.search(r"(?m)^VM_NAME=(\S+)", open(os.path.join(b.co, "config", "defaults.env")).read()).group(1)
+        b.set_vms([dict(vm(main), os="linux"), dict(vm("someone-elses"), os="linux")])
+        for args in (["--os", "ubuntu", "stop"], ["stop"]):
+            open(b.log, "w").close()
+            r = b.run(*args)
+            check(f"metacomputer {' '.join(args)} with no settings and another VM in the runner: refused, nothing stopped",
+                  r.returncode == 1 and "the runner has VMs besides" in r.stderr
+                  and not any(ln.split()[:1] == ["stop"] for ln in open(b.log).read().splitlines()), (r.returncode, r.stderr))
+        b.set_vms([dict(vm(main), os="linux")])
+        r = b.run("--os", "ubuntu", "who")
+        check("...with only the main VM in the runner, --os ubuntu goes on (as a bare command would)",
+              r.returncode == 0 and "runner has VMs besides" not in r.stderr, (r.returncode, r.stderr[-300:]))
+    finally:
+        b.close()
+
+
 # lib/labconfig.py as a standalone helper loads it: "OK FILE VM_NAME", or "REFUSED why".
 PY_CHOICE = r"""
 import os, sys
@@ -3730,6 +3752,7 @@ def main():
         default_computer_audit(td)
         os_aware(td)
         os_aware_no_local(td)
+        os_aware_no_settings(td)
         default_computer_recheck(td)
         default_computer_recheck2(td)
         default_computer_recheck3(td)

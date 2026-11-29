@@ -538,6 +538,11 @@ if [ -n "$MC_DEFAULT_PROBLEM" ]; then
   export MCOMP_NO_DEFAULT_VM=1
   mc_load_settings "" "${MCOMP_CONFIG:-}" || { printf '%s\n' "metacomputer: $MC_REFUSAL" >&2; exit 1; }
 fi
+# A computer --os picked from no settings at all (the defaults' main VM, as the one computer of that OS it found; no
+# config/local.env, no pointer) is as unasked-for as the defaults themselves: it stays implicit, so vm_target_check still
+# refuses it where a bare command would be (config/vms/ has files, or the runner has other VMs). --os never makes a
+# command act on a computer that couldn't have been chosen without that check.
+if [ "$MC_FROM_OS" = 1 ] && [ "$MC_OS_HOW" = only ] && [ "${MC_SETTINGS_KIND:-}" = defaults ]; then MC_IMPLICIT=1; fi
 # Everything this command starts (scripts, the hub, the Python helpers, metacomputer itself) gets the same settings:
 # a VM chosen by name (or as the default computer) is passed on as its settings file; the main VM, chosen because
 # no VM was named and there's no default computer, as MCOMP_NO_DEFAULT_VM, so a config/default-vm written meanwhile
