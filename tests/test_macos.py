@@ -11,6 +11,8 @@
   are refused before anything is copied; a running source is not (its baseline is what's copied).
 - What else a macOS computer refuses or says without a VM: `view --open` from an agent, `vm create --os macos`'s options
   and places, `vm delete` keeping the setup admin's Keychain item.
+- The copy itself (guests/macos/cli.sh gs_macos_clone_from, its runner and guest stood in for): Cua Driver's check
+  asked again while it can't tell yet, and no baseline for a copy whose consents it never says are on.
 
 A copy of the checkout with its own HOME and tests/test_multi_vm.py's fake runner (with `set`, and a list it can be
 told to garble), a stand-in `ssh` first on PATH that answers as a macOS guest would (Cua Driver's permissions check
@@ -414,6 +416,82 @@ def from_checks():
         b.close()
 
 
+# guests/macos/cli.sh gs_macos_clone_from under /bin/bash with stand-ins for the runner, the start, SSH and Cua Driver's
+# check: each step is logged. LIMIT=refused: two macOS VMs run; YES_AT=N: the driver's check can tell (all three on)
+# from its Nth answer (before that, its daemon isn't up: "? ? no").
+CLONE_HARNESS = r"""
+set -u
+LOG="$1"; TD="$2"
+. guests/macos/cli.sh
+die() { echo "DIE: $*" >&2; exit 3; }
+say() { :; }; ok() { :; }; warn() { :; }
+step() { echo "$*" >> "$LOG"; }
+vm_lock_or_die() { :; }; handoff_hold_unless_user() { :; }; hub_stop() { :; }; mc_gs_load() { :; }
+mc_load_settings() { GUEST=macos; SSH_DIR="$TD/src-ssh"; RUN_DIR="$TD/src-run"; SSH_PORT=2999; }
+vm_lookup() { case "$1" in src-baseline) echo present ;; *) echo absent ;; esac; }
+vm_status() { echo stopped; }
+vm_running_limit_ok() { step "limit $1"; [ "${LIMIT:-ok}" = ok ] && return 0; MC_REFUSAL="macOS allows at most 2 (a and b)"; return 1; }
+lume_field() { echo none; }
+vm_start() { step "start $1"; }; vm_stop() { step "stop $1"; }
+wait_ssh() { return 0; }; wait_session() { return 0; }
+sleep() { step "sleep $1"; }
+gs_macos_admin_password() { echo ADMIN-PW; }
+gs_macos_consents_now() {
+  local n; n=$(( $(cat "$LOG.n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$LOG.n"; step "consents $n"
+  if [ "$n" -ge "${YES_AT:-1}" ]; then echo "yes yes yes"; else echo "? ? no"; fi
+}
+mc_gs_opt() { step "opt $1"; }
+LUME="$TD/lume"
+VM_NAME=copy; BASELINE_NAME=copy-baseline; RUN_DIR="$TD/run"; SSH_DIR="$TD/ssh"; KNOWN_HOSTS="$TD/ssh/known_hosts"
+GUEST_USER=cua; ADMIN_USER=lume; SSH_PORT=2998
+gs_macos_clone_from src
+"""
+
+
+def clone_run(**env):
+    with tempfile.TemporaryDirectory(dir="/tmp") as td:
+        log = os.path.join(td, "log")
+        open(log, "w").close()
+        for d in ("run", "src-run", "src-ssh", "fakebin"):
+            os.makedirs(os.path.join(td, d))
+        write(os.path.join(td, "src-run", "macos-approved"), "2026-11-29T21:28:01Z\n")    # the source's approval
+        write(os.path.join(td, "src-ssh", "known_hosts"), "[127.0.0.1]:2999 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIx\n")
+        write(os.path.join(td, "lume"), f'#!/bin/sh\necho "lume $*" >> "{log}"\n', 0o755)
+        write(os.path.join(td, "fakebin", "ssh"), FAKE_SSH.replace("/usr/bin/env python3", PY), 0o755)
+        e = {k: v for k, v in os.environ.items() if k not in ("LIMIT", "YES_AT")}
+        e.update(PATH=os.path.join(td, "fakebin") + ":" + e.get("PATH", "/usr/bin:/bin"),
+                 FAKE_SSH_LOG=os.path.join(td, "ssh.log"), **{k: str(v) for k, v in env.items()})
+        r = subprocess.run(["/bin/bash", "-c", CLONE_HARNESS, "harness", log, td], cwd=LAB, env=e, capture_output=True,
+                           text=True, timeout=120, stdin=subprocess.DEVNULL)
+        steps = [x for x in open(log).read().splitlines() if x]
+        marked = os.path.exists(os.path.join(td, "run", "macos-approved"))
+        keys = os.path.exists(os.path.join(td, "ssh", "admin"))
+    return r, steps, marked, keys
+
+
+def in_order(steps, *items):
+    """Each item is a step, in this order."""
+    at = [steps.index(x) if x in steps else -1 for x in items]
+    return -1 not in at and at == sorted(at)
+
+
+def clone_flow_checks():
+    print("\nvm create --from's copy (gs_macos_clone_from), its runner and guest stood in for")
+    r, steps, marked, keys = clone_run(YES_AT=3)
+    cons = [x for x in steps if x.startswith("consents")]
+    check("the copy's consents asked again while Cua Driver can't tell yet (its daemon not up): the third answer has all "
+          "three, and only then its baseline and its mark", r.returncode == 0 and cons == ["consents 1", "consents 2",
+                                                                                         "consents 3"]
+          and in_order(steps, "consents 3", "stop copy", "lume clone copy copy-baseline") and marked,
+          (r.returncode, steps, r.stderr[-300:]))
+    r, steps, marked, keys = clone_run(YES_AT=99)
+    cons = [x for x in steps if x.startswith("consents")]
+    check("...and when the check never says all three (a minute of asking): no baseline, no mark, saying how to go on",
+          r.returncode == 3 and len(cons) == 20 and "lume clone copy copy-baseline" not in steps and not marked
+          and "doesn't have all three consents" in r.stderr and "macos approve" in r.stderr,
+          (r.returncode, len(cons), r.stderr[-300:]))
+
+
 # --- what else a macOS computer says or refuses -----------------------------------------------------------------------
 def misc_checks():
     print("\nmacOS computers: view, vm create's options and places, vm delete, a plain handoff")
@@ -472,6 +550,7 @@ def main():
         approve_checks()
         consents_checks()
         from_checks()
+        clone_flow_checks()
         misc_checks()
     finally:
         shutil.rmtree(TD, ignore_errors=True)

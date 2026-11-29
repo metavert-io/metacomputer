@@ -27,6 +27,7 @@ All notable changes to metacomputer are recorded here. The format follows
     for other devices is a later item.
   - `vm create NAME --os macos --from APPROVED`: a copy of an approved VM's baseline (an APFS clone) with SSH keys and a
     host key of its own, its consents checked by Cua Driver's own check: approve once per Mac.
+  - The copy asks Cua Driver's check again for up to a minute while the driver starts in it.
   - When Cua Driver refuses a read with `permissions_pending` the hub calls it once more, 8 s later (an action is
     never sent again: its refusal comes back with the note), and it turns `direct_capture_consent_required` into a
     note that names the owner's approval handoff. It reads these only from the driver's structured refusal, never

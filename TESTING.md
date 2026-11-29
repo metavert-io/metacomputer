@@ -575,6 +575,9 @@ or Keychain is read or touched.
 - What else a macOS computer says: `view --open` from an agent refused, naming the command for the user; `vm create
   --os macos`'s options and places refused, the 2-running limit said up front, its options refused for an Ubuntu
   computer; `vm delete` naming the setup admin's Keychain item it keeps.
+- The copy itself (`gs_macos_clone_from` under /bin/bash, its runner, start, SSH and Cua Driver's check stood in for):
+  the consents asked again while the driver can't tell yet (its daemon starting), then its baseline and its mark; a
+  check that never says all three (a minute of asking) gives no baseline and no mark.
 
 ## An agent session's computer: `tests/test_session_guard.py`
 

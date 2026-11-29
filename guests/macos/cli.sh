@@ -415,7 +415,13 @@ gs_macos_clone_from() { # APPROVED
   sleep 10
   wait_ssh ops 300 || die "$VM_NAME didn't come back as itself (its own keys)"
   wait_session 240 || die "$GUEST_USER's desktop didn't come up in $VM_NAME"
-  read -r a r c k <<<"$(gs_macos_consents_now) x"
+  # Cua Driver's own check, asked again for up to a minute: just after cua's session comes up its daemon isn't there
+  # yet, and the check can't say ("?"). The consents are on the copy's disk; waiting changes only whether it can tell.
+  for k in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    read -r a r c _ <<<"$(gs_macos_consents_now) x"
+    [ "$a$r$c" != yesyesyes ] || break
+    sleep 3
+  done
   ok "the copy's consents, as Cua Driver sees them: Accessibility $a, Screen Recording $r, direct screen capture $c"
   # The admin's password (the source's), kept for this VM too: its Keychain item (lume_done).
   ( VM_NAME="$src"; SSH_DIR="$s_ssh"; gs_macos_admin_password ) > "${SSH_DIR:?}/admin-password.tmp" 2>/dev/null \
