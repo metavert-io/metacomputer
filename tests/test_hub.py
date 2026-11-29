@@ -1369,7 +1369,8 @@ def host_checks():
                for n in ast.walk(f) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
                and n.func.attr in ("words", "host_of") and isinstance(n.func.value, ast.Name) and n.func.value.id == "self"}
     check(f"lib/mcp_hub.py: the hub's words for a host are used only where it replies ({', '.join(sorted(callers))})",
-          callers and callers <= {"handle", "tool_error", "_answer_refused", "_upstream_closed", "_forward", "words"},
+          callers and callers <= {"handle", "tool_error", "_answer_refused", "_upstream_closed", "_forward", "words",
+                                  "on_tools_call", "mark_bot_check"},
           sorted(callers))
     # A live hub: two clients, one of each host
     clear_claims()
@@ -1422,35 +1423,130 @@ def host_checks():
     f.forward({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "click", "arguments": {}}})
     check("...a call with no connection gets the no-shell words for a dropped one",
           mcp_hub.DROPPED_MSG_NO_SHELL in out.getvalue(), out.getvalue()[-300:])
+    # start_computer, with a stand-in for the command (`list --json` says the computer's state; `start` is logged),
+    # and the real lib/owners.py check on this test's run folder (another session's claim, a handoff)
+    import handoff
     stub = os.path.join(TD, "stub-cli")
     log = os.path.join(TD, "stub-cli.log")
     with open(stub, "w") as fh:
-        fh.write("#!/bin/sh\nprintf '%s|%s|%s\\n' \"$*\" \"${MCOMP_NO_DEFAULT_VM:-}\" \"${MCOMP_CONFIG:-}\" >> \"" + log
-                 + "\"\necho \"stand-in says: $*\" >&2\nexit \"${STUB_RC:-0}\"\n")
+        fh.write("#!/bin/sh\nprintf '%s|%s|%s\\n' \"$*\" \"${MCOMP_NO_DEFAULT_VM:-}\" \"${MCOMP_CONFIG:-}\" >> \"" + log + "\"\n"
+                 "case \" $* \" in *\" status --json \"*) printf '{\"vm\": \"%s\", \"ready\": false}\\n' "
+                 "\"${STUB_STATE:-stopped}\"; exit 1 ;; esac\n"
+                 "[ -n \"${STUB_SLEEP:-}\" ] && { trap '' TERM; sleep \"$STUB_SLEEP\"; }\n"
+                 "echo \"stand-in says: $*\" >&2\nexit \"${STUB_RC:-0}\"\n")
     os.chmod(stub, 0o755)
     real_cli = mcp_hub.MCOMP_CLI
     mcp_hub.MCOMP_CLI = stub
+    base = dict(env(), MCOMP_VM_NAME="hostvm", MCOMP_SSH_PORT="2299", MCOMP_RUN_DIR=RUN)
+
+    def start(host="no-shell", wait=30, **extra):
+        out = io.StringIO()
+        f = mcp_lazy.Front(env=dict(base, MCOMP_HOST=host, **{k: str(v) for k, v in extra.items()}), out=out)
+        open(log, "w").close()
+        f.handle({"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "start_computer", "arguments": {}}})
+        end = time.time() + wait
+        while time.time() < end and '"id":9' not in out.getvalue():
+            time.sleep(0.05)
+        res = json.loads(out.getvalue().splitlines()[-1])["result"] if '"id":9' in out.getvalue() else {}
+        return res, res.get("structuredContent") or {}, [x.split("|")[0] for x in open(log).read().splitlines()], f
     try:
-        vmfile = os.path.join(LAB, "config", "vms", "hostvm.env")      # (named only: never read here)
-        for rc, host, extra, want in ((0, "no-shell", {}, "start|1|"),
-                                      (4, "shell", {"MCOMP_CONFIG": vmfile}, "--vm hostvm start||")):
-            out = io.StringIO()
-            f = mcp_lazy.Front(env=dict(base, MCOMP_HOST=host, STUB_RC=str(rc), **extra), out=out)
-            f.handle({"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "start_computer",
-                                                                                    "arguments": {}}})
-            end = time.time() + 20
-            while time.time() < end and '"id":9' not in out.getvalue():
-                time.sleep(0.05)
-            res = json.loads(out.getvalue().splitlines()[-1])["result"] if '"id":9' in out.getvalue() else {}
-            sc = res.get("structuredContent") or {}
-            check(f"start_computer ({host}, the command's exit {rc}): it runs metacomputer's `start` for this session's "
-                  f"computer, named as its commands name it ({want}), and says how it ended",
-                  open(log).read().splitlines()[-1:] == [want]
-                  and sc.get("exit") == rc and sc.get("started") is (rc == 0) and bool(res.get("isError")) is (rc != 0)
-                  and "stand-in says" in sc.get("said", "") and (rc != 4 or "the user has the computer" in sc["message"]),
-                  res)
+        clear_claims()
+        elsewhere = os.path.join(TD, "elsewhere.env")                  # (named only: never read here)
+        for rc, host, extra, want in ((0, "no-shell", {}, "--vm hostvm start"),
+                                      (2, "shell", {"MCOMP_CONFIG": elsewhere}, "start")):
+            st = want.replace("start", "status --json")
+            res, sc, ran, _ = start(host, STUB_RC=rc, **extra)
+            check(f"start_computer ({host}), stopped and nobody else's: it runs metacomputer's `start` for this "
+                  f"session's computer, named as its commands name it (`{want}`: the main VM by its name, as with no "
+                  "config/local.env and other VMs beside it; a settings file elsewhere by MCOMP_CONFIG), and says how "
+                  "it ended", ran == [st, want] and sc.get("exit") == rc and sc.get("started") is (rc == 0)
+                  and bool(res.get("isError")) is (rc != 0) and "stand-in says" in sc.get("said", ""), (ran, res))
+        st = "--vm hostvm status --json"         # this computer's own status: no other computer is asked
+        res, sc, ran, _ = start(STUB_STATE="running")
+        check("start_computer, running: says so and starts nothing (no `start`)", ran == [st]
+              and not res.get("isError") and sc.get("state") == "running" and sc.get("started") is False
+              and "already running" in sc.get("message", ""), (ran, res))
+        res, sc, ran, _ = start(STUB_STATE="unknown")
+        check("start_computer, a state that isn't stopped or running: refused, nothing started", ran == [st]
+              and res.get("isError") and "only when it's stopped" in sc.get("message", ""), (ran, res))
+        other = foreign_claim()
+        try:
+            res, sc, ran, _ = start()
+            check("start_computer, stopped but another session's (its claim): refused, saying who, nothing started",
+                  ran == [st] and res.get("isError") and sc.get("exit") == 3
+                  and "another session is using it" in sc.get("message", "") and "/another/project" in sc.get("said", ""),
+                  (ran, res))
+        finally:
+            drop_foreign(other)
+        now = time.time()
+        handoff.write_record({"v": 1, "id": "h-ffffffffffff", "status": "open", "why": "captcha", "say": "x",
+                              "opened": now, "deadline": now + 120, "timeout_s": 120, "cwd": "/h", "claude_pid": None})
+        try:
+            res, sc, ran, _ = start()
+            check("start_computer, stopped while the user has the computer (a handoff): refused, saying so, nothing "
+                  "started", ran == [st] and res.get("isError") and sc.get("exit") == 4
+                  and "the user has the computer" in sc.get("message", ""), (ran, res))
+        finally:
+            handoff.end("h-ffffffffffff", "done", "process")
+            clear_claims()
+        # A start under way counts as an unanswered call, and never outlives the bridge (end_starts at the shutdown)
+        out = io.StringIO()
+        f = mcp_lazy.Front(env=dict(base, MCOMP_HOST="shell", STUB_SLEEP="60"), out=out)
+        f.handle({"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "start_computer", "arguments": {}}})
+        end = time.time() + 20
+        while time.time() < end and not any(p is not None for p in f.starts.values()):
+            time.sleep(0.05)
+        procs = [p for p in f.starts.values() if p is not None]
+        f.select_computer({"jsonrpc": "2.0", "id": 10, "method": "tools/call"}, {"name": "elsewhere"})
+        sel = [json.loads(x) for x in out.getvalue().splitlines() if '"id":10' in x]
+        check("a start_computer under way counts as an unanswered call: select_computer refuses meanwhile",
+              procs and sel and sel[-1]["result"].get("isError") and "haven't answered" in json.dumps(sel[-1]), sel)
+        real_kill = mcp_lazy.START_KILL_S
+        mcp_lazy.START_KILL_S = 1
+        t0 = time.time()
+        try:
+            f.end_starts(wait=0.5)
+        finally:
+            mcp_lazy.START_KILL_S = real_kill
+        check("...and at the shutdown it gets a bounded wait, then SIGTERM, then SIGKILL (a start that ignores "
+              "SIGTERM too): it's gone", procs and procs[0].poll() is not None and time.time() - t0 < 10,
+              (procs and procs[0].poll(), round(time.time() - t0, 1)))
+        src = open(os.path.join(LAB, "lib", "mcp_lazy.py")).read()
+        shut = src[src.index("    def shutdown(self"):src.index("    def watch_parent(self")]
+        check("...the shutdown ends the starts before it exits", "self.end_starts()" in shut
+              and shut.index("self.end_starts()") < shut.index("os._exit(0)"))
     finally:
         mcp_hub.MCOMP_CLI = real_cli
+    # Bot checks: a no-shell client's note and refusal point to the live view; the decisions and fields are the same
+    robot = win(W, 50, "Mousepad", 100, 100, 800, 600, "Sign in")
+    robot["tree"] = '- [0] document "Sign in" [actions=[]]\n  - [3] check box "I\'m not a robot" [actions=[press]]'
+    set_windows([win(1, 10, "Xfdesktop", 0, 0, 1920, 1080), robot, win(2, 11, "Xfce4-panel", 0, 0, 1920, 27)])
+    r = Running(MCOMP_BROWSER_PACING="fast")
+    got = {}
+    try:
+        for host in ("shell", "no-shell"):
+            h = mcomp_sdk.Hub(env=dict(r.env, MCOMP_HOST=host), kind="call", session="bot" + host[:2], timeout=20).connect()
+            read = h.call("get_window_state", {"pid": 50, "window_id": W, "include_screenshot": False})
+            n0 = len(calls())
+            res = h.call("click", {"pid": 50, "window_id": W, "element_token": f"{read.structured['snapshot_id']}:3"})
+            got[host] = (read, res, not sent_args("click", n0))
+            h.close()
+        (rs, cs, ns), (rn, cn, nn) = got["shell"], got["no-shell"]
+        key = mcp_hub.hub_notes.NOTE_KEY
+        strip = lambda d: {k: v for k, v in (d or {}).items() if k not in (key, "hint", "snapshot_id")}  # noqa: E731
+        check("bot checks for a no-shell client: the read's note points to the live view, not a handoff; a shell "
+              "client's is as it was", "metacomputer handoff --why captcha" in rs.text and "view --open" in rn.text
+              and "metacomputer handoff" not in rn.text and "bot check" in rn.text, (rs.text[:160], rn.text[:160]))
+        check("...the acting call is refused alike for both (code bot_check, nothing sent, the same fields); only the "
+              "words differ", cs.is_error and cn.is_error and ns and nn
+              and cs.structured.get("code") == cn.structured.get("code") == "bot_check"
+              and strip(cs.structured) == strip(cn.structured) and "view --open" in cn.text
+              and "metacomputer handoff" not in cn.text and "metacomputer handoff --why captcha" in cs.text,
+              (cs.structured, cn.structured, cn.text[:200]))
+        check("...and the reads' results have the same fields", sorted(strip(rs.structured)) == sorted(strip(rn.structured)))
+    finally:
+        r.stop()
+        clear_claims()
 
 
 def chrome_checks():

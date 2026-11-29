@@ -49,6 +49,27 @@ function realpath(p) {
   try { return fs.realpathSync(p); } catch (_) { return null; }
 }
 
+// A checkout's own command, proved without running it: its realpath is CHECKOUT/bin/metacomputer, a regular executable
+// file that starts with #! and carries the line that runs the MCP bridge (MARK), in a checkout that holds install.sh
+// and lib/mcp_lazy.py as regular files. Anything else (another package's launcher, a program elsewhere whose
+// grandparent folder happens to hold an install.sh, this file) isn't it.
+const MARK = '"$LAB_ROOT/lib/mcp_lazy.py"';
+const MAX_COMMAND_BYTES = 4 << 20;
+function regular(p) {
+  try { const st = fs.lstatSync(p); return st.isFile() ? st : null; } catch (_) { return null; }
+}
+function checkoutCommand(real, self) {
+  if (!real || real === self || path.basename(real) !== "metacomputer" || path.basename(path.dirname(real)) !== "bin")
+    return false;
+  const st = regular(real), co = path.dirname(path.dirname(real));
+  if (!st || (st.mode & 0o111) === 0 || st.size > MAX_COMMAND_BYTES || !regular(path.join(co, "install.sh")) ||
+      !regular(path.join(co, "lib", "mcp_lazy.py")))
+    return false;
+  let text;
+  try { text = fs.readFileSync(real, "latin1"); } catch (_) { return false; }
+  return text.startsWith("#!") && text.includes(MARK);
+}
+
 // The installed metacomputer's command: [its realpath, null], or [null, why there's none] ("missing": no such file;
 // "foreign": ~/.local/bin/metacomputer (or $MCOMP_HOME's) leads to something that isn't a checkout's own command).
 function installed() {
@@ -62,13 +83,7 @@ function installed() {
     try { fs.lstatSync(p); there = true; } catch (_) { /* not there */ }
     if (!there) continue;
     const real = realpath(p);
-    let ok = false;
-    try {
-      const st = fs.statSync(real);
-      ok = real !== self && st.isFile() && (st.mode & 0o111) !== 0 &&
-        fs.statSync(path.join(path.dirname(path.dirname(real)), "install.sh")).isFile();
-    } catch (_) { ok = false; }
-    if (ok) return [real, null];
+    if (checkoutCommand(real, self)) return [real, null];
     why = "foreign";
   }
   return [null, why];
@@ -131,17 +146,25 @@ function serve(text) {
       fail(-32601, "Method not found");
     }
   }
+  // Every line is held to MAX_LINE, however the input arrives (in pieces, or a whole message at a time): a longer one
+  // is dropped, never parsed, and what's kept of a line that has no end yet never grows past MAX_LINE.
   return function feed(chunk) {
-    buf += chunk;
-    for (let i; (i = buf.indexOf("\n")) >= 0;) {
-      const line = buf.slice(0, i);
-      buf = buf.slice(i + 1);
+    let at = 0;
+    while (at < chunk.length) {
+      const i = chunk.indexOf("\n", at);
+      const piece = chunk.slice(at, i < 0 ? chunk.length : i);
+      at = i < 0 ? chunk.length : i + 1;
+      if (!dropping) {
+        if (buf.length + piece.length > MAX_LINE) { buf = ""; dropping = true; } else buf += piece;
+      }
+      if (i < 0) break;
+      const line = buf;
+      buf = "";
       if (dropping) { dropping = false; continue; }
       let m;
       try { m = JSON.parse(line); } catch (_) { continue; }
       answer(m);
     }
-    if (buf.length > MAX_LINE) { buf = ""; dropping = true; }
   };
 }
 
@@ -160,16 +183,37 @@ function serveOnly(text) {
 // --- the installed metacomputer, on this process's own stdin and stdout ------------------------------------------
 // Relayed, not inherited: in the Claude desktop app's own Node, this process's stdin and stdout are message streams
 // (its file descriptors aren't the host's), so the command reads and writes through pipes this process relays.
+// It never outlives this process: at the end of input it gets EOF_GRACE_MS to finish, then, as on a signal to this
+// process, SIGTERM and KILL_AFTER_MS more before SIGKILL; this process exits once it's gone. Ending by any other
+// route (an exit the host forces), the command is killed outright.
+const EOF_GRACE_MS = 10000, KILL_AFTER_MS = 2000;
 function relay(cmd) {
   const child = spawn(cmd, ["mcp-lazy"], { stdio: ["pipe", "pipe", "inherit"], env: process.env });
-  let pending = [], ended = false, fallback = null;
+  let pending = [], ended = false, fallback = null, gone = false, status = 0, stopping = false;
+  const alive = () => !gone && child.exitCode === null && child.signalCode === null;
+  function finish() {
+    if (alive()) return;
+    exitAfterOutput(status);
+  }
+  function stop(code) {                       // SIGTERM, then SIGKILL after KILL_AFTER_MS; exit once it's gone
+    if (stopping) return;
+    stopping = true;
+    status = code;
+    if (!alive()) return finish();
+    try { child.kill("SIGTERM"); } catch (_) { /* gone */ }
+    setTimeout(() => {
+      if (alive()) { try { child.kill("SIGKILL"); } catch (_) { /* gone */ } }
+    }, KILL_AFTER_MS);
+    setTimeout(() => process.exit(status), KILL_AFTER_MS + 3000).unref();   // never waits for ever
+  }
   child.on("spawn", () => {
     for (const c of pending) child.stdin.write(c);
-    if (ended) child.stdin.end();
+    if (ended) { child.stdin.end(); setTimeout(() => stop(0), EOF_GRACE_MS).unref(); }
     pending = null;
   });
   child.on("error", (e) => {                 // it couldn't be started: say so, as the small server
     if (pending === null || fallback) return;
+    gone = true;
     const code = String((e && e.code) || "error").replace(/[^A-Za-z0-9_]/g, "").slice(0, 24);
     const words = serve(WORDS.start.replace("@CODE@", code));
     const dec = new StringDecoder("utf8");
@@ -190,8 +234,10 @@ function relay(cmd) {
   });
   process.stdin.on("end", () => {
     ended = true;
-    if (fallback) exitAfterOutput(0);
-    else if (!pending) child.stdin.end();
+    if (fallback) return exitAfterOutput(0);
+    if (pending) return;                       // (the spawn ends its input, and starts the grace)
+    child.stdin.end();
+    setTimeout(() => stop(0), EOF_GRACE_MS).unref();
   });
   child.stdout.on("data", (d) => {
     if (process.stdout.write(d) === false) {
@@ -200,18 +246,19 @@ function relay(cmd) {
     }
   });
   child.on("close", (code, sig) => {
-    if (!fallback) exitAfterOutput(code === null ? (sig ? 1 : 0) : code);
+    gone = true;
+    if (fallback) return;
+    if (!stopping) status = code === null ? (sig ? 1 : 0) : code;
+    finish();
   });
+  // The signals that end this process end the command first: the host's own handlers (the desktop app's Node exits
+  // at once on SIGTERM) are replaced, so the command isn't left behind.
   for (const s of ["SIGTERM", "SIGINT", "SIGHUP"]) {
-    process.on(s, () => {
-      try { child.kill(s); } catch (_) { /* gone */ }
-      setTimeout(() => process.exit(0), 5000).unref();
-    });
+    process.removeAllListeners(s);
+    process.on(s, () => stop(0));
   }
   process.on("exit", () => {
-    if (child.exitCode === null && child.signalCode === null) {
-      try { child.kill("SIGTERM"); } catch (_) { /* gone */ }
-    }
+    if (alive()) { try { child.kill("SIGKILL"); } catch (_) { /* gone */ } }
   });
 }
 

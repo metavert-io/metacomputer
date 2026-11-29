@@ -7,7 +7,7 @@ import bundles. Nothing is uploaded or submitted here.
     python3 scripts/build-mcpb.py --check                               # build in memory, check, write nothing
 
 The bundle is a ZIP of four files, described by an agent's channel (its channel.py MCPB): manifest.json (written here,
-from the channel's words and the plugin's listing fields), the channel's small Node entry (server/index.cjs, which runs
+from the channel's words, the plugin's listing fields and the guest's manifest), the channel's small Node entry (server/index.cjs, which runs
 the metacomputer installed on the Mac, or says how to set it up), the icon and the license. It carries no VM, settings,
 keys or third-party files. The version is the release's (an agent's manifest's "release_file", which
 scripts/release.sh sets), unless --version names another.
@@ -22,7 +22,8 @@ known, with its type; required keys; enums and patterns) and the rules hosts app
 in the bundle at 0755, run as `node ${__dirname}/ENTRY`; MCOMP_HOST=no-shell in its environment; macOS only; a
 square PNG icon of at least 256 px; https URLs; the install line in the long description; every optional setting
 with a default (a host passes an unset one's placeholder through as text); the version the release's; and the
-bundle's files byte for byte their sources, as exactly these entries. Stdlib only.
+bundle's files byte for byte their sources, as exactly these entries. Every input (the files it packs, the
+listing, the guest's manifest, the release file) is a regular file reached with no link on its way. Stdlib only.
 """
 import io
 import json
@@ -57,18 +58,35 @@ PACKAGE = _package()
 ENTRY_SRC, ENTRY = PACKAGE["entry"]
 
 
-def sync_plugin():
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("sync_plugin", os.path.join(LAB, "scripts", "sync-plugin.py"))
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+LISTING = "plugin/.claude-plugin/plugin.json"    # the plugin's listing fields, which every channel's manifest takes
+
+
+def read_json(rel):
+    """The repository's regular file rel (regular_file: no link on its way) as JSON."""
+    try:
+        return json.loads(regular_file(rel).decode("utf-8"))
+    except ValueError as e:
+        raise SystemExit(f"build-mcpb: {rel} isn't JSON ({e})") from None
+
+
+def guest_manifest():
+    """The default guest's manifest (guests/<os>/manifest.json), read as every other input is."""
+    from guestkit import registry as guests
+    # (its path in the checkout: the guests' folder and the guest's own, as the registry places them)
+    return read_json(os.path.relpath(guests.path(guests.DEFAULT, "manifest.json"), os.path.dirname(guests.ROOT)))
+
+
+def inputs():
+    """What the channel's manifest is made from, each read with the regular-file, no-link rule: the plugin's listing
+    fields and the default guest's manifest."""
+    import types
+    return types.SimpleNamespace(LAB=LAB, listing=lambda: read_json(LISTING), guest=guest_manifest)
 
 
 def release_version():
     """The release's version: the one its channel file carries (an agent's manifest's "release_file")."""
     from agentkit import manifests
-    return json.load(open(os.path.join(LAB, manifests.release_file()), encoding="utf-8"))["version"]
+    return read_json(manifests.release_file())["version"]
 
 
 def regular_file(rel):
@@ -89,7 +107,7 @@ def regular_file(rel):
 
 def manifest(version):
     """manifest.json's bytes: the channel's manifest for VERSION (its keys in their order), as JSON."""
-    d = PACKAGE["manifest"](sync_plugin().S, version)
+    d = PACKAGE["manifest"](inputs(), version)
     return (json.dumps(d, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
 
 

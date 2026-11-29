@@ -26,9 +26,11 @@ All notable changes to metacomputer are recorded here. The format follows
   Terminal (Claude starts a computer that's off with `start_computer`).
 
 - **`start_computer`, the MCP bridge's own tool** beside `list_computers` and `select_computer`, for every agent: it
-  starts the computer the session's tools act on by running `metacomputer start` as a command, so every check of that
-  command applies (it waits while the user has the computer, and the session guard decides as for any command). It
-  says how the start ended.
+  starts the computer the session's tools act on only when nobody can be using it: it's stopped, and no other session
+  and no handoff has it (a running computer is left as it is, said; one in use, or whose state can't be told, is
+  refused, saying why). Then it runs `metacomputer start` as a command, so that command's gates apply too, and says how
+  the start ended. A start under way counts as an unanswered call for `select_computer`, and the bridge ends it
+  (bounded) when it shuts down.
 
 - **Words for an agent with no shell on the Mac** (`MCOMP_HOST=no-shell`, which the MCP Bundle sets): the hub and the
   bridge tell such a client, in their instructions and messages, to ask the user to run in Terminal what needs a
@@ -81,8 +83,9 @@ All notable changes to metacomputer are recorded here. The format follows
 ### Security
 
 - **The Claude desktop app is an agent session** ("Claude app", in `coding-agents/claude-code/recognition.json`): its
-  main executable, its `disclaimer` helper (which starts an extension's server) and each `Claude Helper` (which runs an
-  extension's Node server in the app's own Node), by their path in `Claude.app`, in /Applications or ~/Applications.
+  main executable and its `disclaimer` helper (which starts an extension's server), by their path in `Claude.app` (its
+  folder's name in any case, as macOS reads it), and each `Claude Helper` (which runs an extension's Node server in the
+  app's own Node) in a folder of the app's own, in /Applications or ~/Applications.
   Until now no process of the desktop app counted as one, so a command run under it (through a terminal another
   extension gives the model, say) could pass as the person at their terminal; now commands only you run refuse under
   it, as under the other agents, and the vault asks under "the Claude desktop app, whose conversations share one

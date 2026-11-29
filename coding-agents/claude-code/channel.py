@@ -28,11 +28,9 @@ LINK_TOPS = ("plugin",)                 # its folder holds regular files only
 MCPB_INSTALL = "curl -fsSL https://raw.githubusercontent.com/metavert-io/metacomputer/main/get.sh | bash"
 
 
-def mcpb_words():
-    """(description, long description): the guest's words from its package (guests/<os>/manifest.json), as shared
-    code takes them, read only when the bundle is made (the other channels' tools load this file without them)."""
-    from guestkit import manifests as guest, registry as guests
-    g = guest.manifest(guests.DEFAULT)
+def mcpb_words(g):
+    """(description, long description), with the guest's words from its manifest g (guests/<os>/manifest.json, which
+    the builder reads and hands over: S.guest())."""
     short = (f"Your agent's own disposable computer: {g['article']} {g['label']} desktop VM on your Mac. Install "
              "metacomputer first.")
     long = (
@@ -60,10 +58,11 @@ MCPB = {"entry": ("coding-agents/claude-code/mcpb/index.cjs", "server/index.cjs"
 
 
 def mcpb_manifest(S, version):
-    """The bundle's manifest.json (as a dict), from the plugin's listing fields (S.listing()) and the words above."""
+    """The bundle's manifest.json (as a dict), from the plugin's listing fields (S.listing()), the guest's manifest
+    (S.guest()) and the words above. The builder reads both (scripts/build-mcpb.py: no link on their way)."""
     claude = S.listing()
     entry = MCPB["entry"][1]
-    short, long = mcpb_words()
+    short, long = mcpb_words(S.guest())
     return {"manifest_version": "0.3", "name": claude["name"], "display_name": claude["name"], "version": version,
             "description": short, "long_description": long, "author": claude["author"],
             "repository": {"type": "git", "url": claude["repository"]}, "homepage": claude["homepage"],

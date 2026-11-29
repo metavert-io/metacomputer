@@ -20,8 +20,9 @@ session without a restart:
 Three tools of its own, answered here, never by the driver: `list_computers` (the user's computers, as `metacomputer
 list --json` has them, and which one this session's tools act on), `select_computer` (this session's tools act on
 another computer from then on, through that computer's own hub: one hub per computer) and `start_computer` (that
-computer started by metacomputer's own `start`, run as a command, so every check it makes applies: it waits while the
-user has the computer, a handoff, and refuses what the session guard refuses). MCOMP_HOST=no-shell (an app whose agent
+computer started only when nobody can be using it: stopped, as its `status --json` says, with no other session's claim
+and no handoff, as lib/owners.py check says; then metacomputer's own `start` runs as a command, its gates too, tracked,
+so it counts as an unanswered call for select_computer and never outlives the bridge). MCOMP_HOST=no-shell (an app whose agent
 has no shell on the Mac) changes only the words: what needs a command asks the user to run it in Terminal
 (mcp_hub.words_for). The computer they act on, from
 the start and after a selection, is recorded for the agent session above (lib/sessionvm.py), so the session's commands
@@ -62,6 +63,8 @@ SHUTDOWN_POLL_S = 0.2               # how often the main loop looks whether the 
 ENDING = "The metacomputer MCP server is ending; nothing was done. (A new session starts it again.)"
 CLI_TIMEOUT_S = 60
 START_TIMEOUT_S = 900               # start_computer: a computer elsewhere can take minutes to come up
+START_SHUTDOWN_S = 20               # ...at the shutdown, a start still running gets this long, then it's ended
+START_KILL_S = 5                    # ...after SIGTERM, this long before SIGKILL
 # What picks a computer, in the environment: never carried from one computer to another (select_computer).
 CHOICE_KEYS = ("MCOMP_VM", "MCOMP_CONFIG", "MCOMP_NO_DEFAULT_VM")
 COMPUTER_TOOLS = [
@@ -83,10 +86,9 @@ COMPUTER_TOOLS = [
                      "idempotentHint": True, "openWorldHint": False}},
     {"name": "start_computer",
      "description": ("metacomputer: start the computer this session's metacomputer tools act on (list_computers says "
-                     "which, and whether it's off), with metacomputer's own `start` (about 12 s on this Mac; a computer "
-                     "elsewhere can take minutes). Every check of that command applies: it waits while the user has "
-                     "the computer (a handoff) and refuses what the session's guard refuses. A computer that's running "
-                     "stays as it is. Says how it ended."),
+                     "which), with metacomputer's own `start` (about 12 s on this Mac), only when it's stopped and no "
+                     "other session or handoff has it: a computer that's running is left as it is, and one in use or "
+                     "whose state can't be told is refused, saying why. Says how it ended."),
      "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
      "annotations": {"title": "Start computer", "readOnlyHint": False, "destructiveHint": False,
                      "idempotentHint": True, "openWorldHint": False}},
@@ -122,6 +124,7 @@ class Front:
         self.agent = self.agent_name = None   # the agent session above this bridge (register)
         self.list_ids = set()          # tools/list requests passed to the hub: its answer gets COMPUTER_TOOLS
         self.retiring = []             # threads ending the connections of computers before a select_computer
+        self.starts = {}               # start_computer calls under way: their `start` command, once it runs
         # Letting go of a connection (select_computer's switch, a refusal's close) and the shutdown don't overlap: the
         # shutdown, which only the main loop makes (finish), waits until the connection being let go of is one it
         # waits for, and none starts after it. Signal handlers only set stop_requested.
@@ -362,7 +365,7 @@ class Front:
             return
         cur = self.computer() or {}
         with self.olock:
-            busy = len(self.outstanding)
+            busy = len(self.outstanding) + len(self.starts)       # a start_computer under way counts too
         if busy and name != cur.get("vm"):
             self.tool_error(msg, f"{busy} call(s) on {cur.get('vm')} haven't answered yet; select another computer once "
                                  "they have. Nothing was changed.")
@@ -429,38 +432,137 @@ class Front:
         result["message"] = text
         self.reply_tool(msg, text, result)
 
+    def computer_state(self, cur, naming, env):
+        """(state, why): this session's computer's state as `metacomputer status --json` gives it ("running",
+        "stopped", or what else it says), asked of that computer only, or (None, why it can't be told)."""
+        rc, out, err = self.run_cli([*naming, "status", "--json"], env)
+        try:
+            data = json.loads(out) if out.strip() else None
+        except ValueError:
+            data = None
+        if not isinstance(data, dict) or not isinstance(data.get("vm"), str):
+            return None, f"`{CLI} status` didn't say (exit {rc}): {self.said(err) or 'no output'}"
+        return data["vm"], None
+
+    def who_has(self, cur):
+        """(exit, words) of lib/owners.py check for this session's computer, from this session (its own claims don't
+        count): 0 nobody else has it, 3 another session is using it, 4 the user has it (a handoff)."""
+        env = dict(self.env, MCOMP_RUN_DIR=cur["run_dir"])
+        try:
+            r = subprocess.run([sys.executable, "-B", os.path.join(LAB, "lib", "owners.py"), "check"], env=env,
+                               capture_output=True, text=True, timeout=CLI_TIMEOUT_S, stdin=subprocess.DEVNULL, cwd=LAB)
+            return r.returncode, self.said((r.stderr or "") + " " + (r.stdout or ""))
+        except (OSError, subprocess.SubprocessError) as e:
+            return 1, str(e)
+
     def start_computer(self, msg):
-        """metacomputer's own `start` for the computer this session's tools act on, run as a command (so the handoff
-        gate, the session guard and the rest of its checks apply, as for any agent's command), on a thread of its own
-        (a start takes seconds, a computer elsewhere minutes); its exit status and last words are the result."""
+        """Start this session's computer only when nobody can be using it: it's stopped (`status --json`), no other
+        session has it and no handoff is open (lib/owners.py check, as the commands that stop a computer check). Then
+        metacomputer's own `start` runs as a command, so its handoff gate and session guard apply too. A computer
+        that's running is left as it is (said); anything that can't be told refuses. On a thread of its own, its
+        `start` tracked (self.starts): it counts as an unanswered call for select_computer, and the shutdown ends it
+        (end_starts)."""
         cur = self.computer()
         if not cur:
             self.tool_error(msg, "This session's computer can't be told (list_computers shows them); nothing was started.")
             return
         if cur.get("kind") == "config":            # named as sessionvm.naming names it: its settings file
-            argv, env = ["start"], dict(self.base_env(), MCOMP_CONFIG=cur["config"])
-        elif cur.get("kind") == "main":            # the checkout's main VM, with no settings file of its own
-            argv, env = ["start"], dict(self.base_env(), MCOMP_NO_DEFAULT_VM="1")
-        else:
-            argv, env = ["--vm", cur["vm"], "start"], self.base_env()
+            naming, env = [], dict(self.base_env(), MCOMP_CONFIG=cur["config"])
+        else:                                      # by its name (the main VM too, with or without config/local.env)
+            naming, env = ["--vm", cur["vm"]], self.base_env()
+        argv = [*naming, "start"]
+        name = cur["vm"]
+        token = object()
+        with self.olock:
+            if self.stopping:
+                self.tool_error(msg, ENDING)
+                return
+            self.starts[token] = None
+
+        def answer(text, result, error):
+            result["message"] = text
+            if error:
+                self.reply(msg, {"content": [{"type": "text", "text": text}], "isError": True,
+                                 "structuredContent": result})
+            else:
+                self.reply_tool(msg, text, result)
 
         def run():
-            rc, out, err = self.run_cli(argv, env, timeout=START_TIMEOUT_S)
-            said = self.said((err or "") + " " + (out or ""))
-            result = {"computer": cur["vm"], "started": rc == 0, "exit": rc, "said": said}
-            if rc == 0:
-                text = (f"metacomputer: {cur['vm']} is running (`metacomputer start` exit 0). Call its tools again; "
-                        f"element tokens from before it was off are stale. It said: {said or 'nothing'}")
-                result["message"] = text
-                self.reply_tool(msg, text, result)
-            else:
-                waits = rc == 4
-                text = (f"metacomputer: `metacomputer start` didn't start {cur['vm']} (exit {rc}"
-                        + ("; the user has the computer: wait until they're done" if waits else "") + "). It said: "
-                        + (said or "nothing"))
-                self.reply(msg, {"content": [{"type": "text", "text": text}], "isError": True,
-                                 "structuredContent": dict(result, message=text)})
+            try:
+                state, why = self.computer_state(cur, naming, env)
+                base = {"computer": name, "started": False, "state": state}
+                if state == "running":
+                    return answer(f"metacomputer: {name} is already running; nothing was started or changed. Call "
+                                  "its tools.", base, False)
+                if state != "stopped":
+                    return answer(f"metacomputer: start_computer starts {name} only when it's stopped, and "
+                                  f"{'it is ' + repr(state) if state else 'that can' + chr(39) + 't be told: ' + why}; "
+                                  f"nothing was started. Ask the user to run `{CLI} --vm {name} start` in Terminal on "
+                                  "the Mac if it should start.", base, True)
+                rc, said = self.who_has(cur)
+                if rc != 0:
+                    whose = ("the user has the computer (a handoff): wait until they're done" if rc == 4 else
+                             "another session is using it" if rc == 3 else f"who has it can't be told (exit {rc})")
+                    return answer(f"metacomputer: {name} wasn't started: {whose}. {said}".strip(),
+                                  dict(base, exit=rc, said=said), True)
+                with self.olock:
+                    if self.stopping:
+                        return answer(ENDING, base, True)
+                    try:
+                        p = subprocess.Popen([mcp_hub.MCOMP_CLI, *argv], env=env, stdin=subprocess.DEVNULL,
+                                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=LAB,
+                                             start_new_session=True)
+                    except OSError as e:
+                        return answer(f"metacomputer: `{CLI} start` couldn't be run: {e}", base, True)
+                    self.starts[token] = p
+                try:
+                    out, err = p.communicate(timeout=START_TIMEOUT_S)
+                    rc = p.returncode
+                except subprocess.TimeoutExpired:
+                    self.end_process(p)
+                    out, err, rc = "", f"no answer in {START_TIMEOUT_S} s; it was stopped", "timeout"
+                said = self.said((err or "") + " " + (out or ""))
+                result = dict(base, started=rc == 0, exit=rc, said=said)
+                if rc == 0:
+                    return answer(f"metacomputer: {name} is running (`metacomputer start` exit 0). Call its tools "
+                                  f"again; element tokens from before it was off are stale. It said: {said or 'nothing'}",
+                                  result, False)
+                return answer(f"metacomputer: `metacomputer start` didn't start {name} (exit {rc}"
+                              + ("; the user has the computer: wait until they're done" if rc == 4 else "")
+                              + "). It said: " + (said or "nothing"), result, True)
+            finally:
+                with self.olock:
+                    self.starts.pop(token, None)
         threading.Thread(target=run, daemon=True, name="mcp-lazy-start").start()
+
+    @staticmethod
+    def end_process(p, grace=None):
+        """A start's command and what it runs (its own process group): SIGTERM, then SIGKILL after grace seconds
+        (START_KILL_S)."""
+        grace = START_KILL_S if grace is None else grace
+        for sig, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, grace)):
+            try:
+                os.killpg(p.pid, sig)
+            except (ProcessLookupError, PermissionError, OSError):
+                return
+            try:
+                p.wait(wait)
+                return
+            except subprocess.TimeoutExpired:
+                continue
+
+    def end_starts(self, wait=None):
+        """At the shutdown: a start still running gets WAIT seconds (START_SHUTDOWN_S) to finish, then it's ended
+        (end_process). Never more than WAIT plus twice START_KILL_S."""
+        wait = START_SHUTDOWN_S if wait is None else wait
+        with self.olock:
+            procs = [p for p in self.starts.values() if p is not None]
+        end = time.monotonic() + wait
+        for p in procs:
+            try:
+                p.wait(max(0.0, end - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                self.end_process(p)
 
     def retire(self, old):
         """Let go of the computer before a select_computer: its hub lets go of this session (its claim, its driver
@@ -570,6 +672,7 @@ class Front:
             c.close(keep_for_handoff=True)
         for t in list(self.retiring):
             t.join()                     # the computers before a select_computer, the same way (each bounded)
+        self.end_starts()                # a start_computer's command never outlives the bridge
         os._exit(0)
 
     def watch_parent(self):

@@ -353,8 +353,10 @@ metacomputer learn report | review | approve ID | list   # lessons from your own
   Every command in the dispatch is sorted in `sessionvm.py`, from its arguments as it parses them, in any order
   (`tests/test_session_guard.py` fails on a new one). The bridge's own tools, `list_computers` and `select_computer`
   (lib/mcp_lazy.py), move the session's tools to another computer's own hub: one hub per computer; `start_computer`
-  runs `metacomputer start` for the session's computer as a command (never in the bridge itself), so the handoff gate
-  and the session guard decide it. A client's host (`MCOMP_HOST=no-shell`, its hello's `host`: an app whose agent has
+  starts the session's computer only when nobody can be using it (stopped, by its `status --json`; no other session's
+  claim and no handoff, by `lib/owners.py check`), then runs `metacomputer start` as a command (never in the bridge
+  itself), so its gates apply too; the start is tracked (an unanswered call for select_computer; ended at the
+  shutdown, bounded). A client's host (`MCOMP_HOST=no-shell`, its hello's `host`: an app whose agent has
   no shell on the Mac, the MCP Bundle's) changes only the words it gets (`mcp_hub.words_for`, IDENTITY_NO_SHELL,
   HABITS_NO_SHELL; mcp_lazy's NO_HUB_NO_SHELL): never a guard, a refusal's code, a tool or a setting, and no host or
   app is named in them (test_hub `host_checks`). A hub's claims carry

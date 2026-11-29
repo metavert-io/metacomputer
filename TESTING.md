@@ -729,8 +729,9 @@ can't be read, `metacomputer` and `scripts/build-vm.sh` refuse instead of going 
 environment doesn't skip its handoff check. And mcp-lazy's `start_computer`, with a host that has a shell, one that
 doesn't, and through the MCP Bundle's own Node entry (`MCOMP_HOME` the copy; with no node, left out and said): it's the
 bridge's own tool beside `list_computers` and `select_computer`, the instructions are the host's (a no-shell host's offer
-`start_computer`), and while the computer's handoff is open, its `metacomputer start` (the copy's real command) waits
-(exit 4, saying so) with nothing but a lookup called.
+`start_computer`), and with the computer stopped and its handoff open it refuses (exit 4, saying so) with nothing but a
+lookup called. A running computer is said and left as it is (the runner gets lookups only), and the main VM with no
+config/local.env and other VMs beside it is started by its name (the command takes it: no "say which VM").
 
 ## The Claude Code plugin: `tests/test_plugin.py`
 
@@ -922,7 +923,8 @@ none, they're left out, and it says so). What `scripts/build-mcpb.py` packs (the
   when that's another Python. Exactly `LICENSE`, `icon.png`, `manifest.json` and `server/index.cjs`, sorted, stored,
   dated 1980-01-01, regular files with Unix modes (the entry 0755); the files byte for byte their sources. `--check`
   passes at the release's version and writes nothing; with `--out`, or a `--version` that isn't X.Y.Z, it's refused. A
-  source that is a link, or under a folder that is one, is refused.
+  source that is a link, or under a folder that is one, is refused, and so is a manifest input that is one (the plugin's
+  `plugin.json`, the guest's manifest).
 - `--check` refuses an unknown key (anywhere: the format's strict 0.3 schema, which a custom client key in
   `compatibility` fails too, though the spec's text shows one), a missing required key, a type or enum value the schema
   doesn't take (0.4's `uv`, another `manifest_version`), an environment without `MCOMP_HOST=no-shell`, another platform
@@ -941,8 +943,14 @@ none, they're left out, and it says so). What `scripts/build-mcpb.py` packs (the
   streams and nothing goes to the descriptors. With nothing set up it answers as a small MCP server: instructions that
   say so with the install line, one read-only tool (`metacomputer_setup`) that gives the same words, ping; an unknown
   tool or method refused, a notification or a line that isn't JSON unanswered, a line over 1 MiB dropped and the next
-  answered. A `~/.local/bin/metacomputer` leading to another package's launcher (no `install.sh` beside its `bin/`) or
-  to the entry itself is never run, and it says so. In Claude's Cowork VM (`CLAUDE_MCP_HOSTED_IN=cowork-vm`) and on
+  answered, also when a request over 1 MiB arrives whole, newline and all (as the desktop app's Node hands messages
+  over): it's dropped, never parsed. A `~/.local/bin/metacomputer` leading to anything but a checkout's own command is
+  never run, and it says so: another package's launcher, the entry itself, a program whose grandparent folder happens to
+  hold an `install.sh` (`other-product/scripts/worker`), a `bin/metacomputer` without the command's mark (the line that
+  runs `lib/mcp_lazy.py`), a marked one in a folder with no `lib/mcp_lazy.py`. A command that ignores the end of its
+  input and every signal never outlives the entry: at the end of input it gets a deadline, then SIGTERM, then SIGKILL,
+  and on a SIGTERM to the entry (also under a host whose own handler would exit at once) SIGTERM, then SIGKILL; the
+  entry exits once it's gone. In Claude's Cowork VM (`CLAUDE_MCP_HOSTED_IN=cowork-vm`) and on
   another system than macOS (a preload sets `process.platform`) it says so and runs nothing, set up or not. An argument
   is refused (exit 2); `-h` and `--help` print its usage (exit 0); `MCOMP_PARSE_ONLY=1` ends the run with 99. The built
   bundle's own `server/index.cjs` runs as its source does and reports the bundle's version.
@@ -1787,10 +1795,10 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   decides one of them that the test build tells right, so each compiles and matches in the vault's ICU. Claude Code's
   own cases are the Claude desktop app's executables (the main one, its `disclaimer` helper, which starts an
   extension's exec-lane server, and each `Claude Helper`, the utility process that runs an extension's Node server; in
-  /Applications, ~/Applications and a copy named in another case), the desktop app's Code tab (its lowercase
-  `claude.app/Contents/MacOS/claude`) staying Claude Code, an extension's Node server under a Node of the user's own
-  being no agent itself, and look-alikes (ClaudeNotes.app, another app's `disclaimer` or `Claude Helper`, a program
-  merely named `Claude`). test_session_guard runs a stand-in copied into an Antigravity app bundle's places (main
+  /Applications, ~/Applications and a copy named in another case, `claude.app`), the desktop app's Code tab (its
+  lowercase `claude.app/Contents/MacOS/claude`) staying Claude Code, an extension's Node server under a Node of the
+  user's own being no agent itself, and look-alikes (ClaudeNotes.app, another app's `disclaimer` or `Claude Helper`,
+  another app kept in a folder named after it, `Claude.app.backup/Other.app`, a program merely named `Claude`). test_session_guard runs a stand-in copied into an Antigravity app bundle's places (main
   executable, language server, the IDE's Electron) and into the Claude desktop app's (main executable, `disclaimer`,
   `Claude Helper`), and test_handoff checks that `input-reset` and `handoff done` refuse under the Antigravity ones.
 - Tests of commands only the user runs type at a pty in a process launchd has adopted
@@ -2075,10 +2083,15 @@ insides can be checked) or as their own process, in a temporary RUN_DIR. It chec
   shell; the host isn't one of the hub's settings; only the hub's and mcp-lazy's reply paths read it (by the source).
   One hub serves a shell client and a no-shell one at once, each in its own words, with the same tools, and while the
   user has the computer refuses both alike (the same code, effect and fields; only the hint differs). mcp-lazy with
-  no-shell says so when it can't reach the hub and for a dropped call, and `start_computer` runs metacomputer's
-  `start` (a stand-in here) for the session's computer named as its commands name it (`start` for the main VM with
-  `MCOMP_NO_DEFAULT_VM=1`, `--vm NAME start` for a config/vms one), with the command's exit status and words in the
-  result;
+  no-shell says so when it can't reach the hub and for a dropped call. `start_computer` (the command a stand-in, the
+  owners check the real one on this test's run folder): stopped and nobody else's, it runs `start` for the session's
+  computer named as its commands name it (`--vm NAME start`, the main VM too; `start` with a settings file elsewhere),
+  with the command's exit status and words in the result; running, it says so and runs no `start`; a state that's
+  neither, another session's claim and a handoff each refuse it, saying why, with no `start`; a start under way counts
+  as an unanswered call (select_computer refuses meanwhile) and at the shutdown gets a bounded wait, then SIGTERM, then
+  SIGKILL (a start that ignores SIGTERM is gone). A bot check, for each host: the read's note points a shell client to a
+  handoff and a no-shell one to the live view, and the acting call is refused alike (code `bot_check`, nothing sent, the
+  same fields; only the words differ);
 - the socket is 0600 in a 0700 folder; the peer's uid and pid come from the
   kernel; a peer with another uid is refused before anything is read; a second
   hub for the same VM exits 3; a RUN_DIR too long for a socket gets a short

@@ -787,7 +787,9 @@ CLAIMS = [
              for n, a in (("gemini", "Gemini CLI"), ("openclaw", "OpenClaw"), ("hermes", "Hermes Agent"),
                           ("antigravity", "Antigravity CLI"), ("antigravity", "Antigravity app"),
                           ("claude-code", "Claude app")))
-     and '"bundle": "/Claude\\\\.app/Contents/(?:MacOS/Claude|Helpers/disclaimer|' in raw("coding-agents/claude-code/recognition.json")
+     and '"bundle": "/[Cc][Ll][Aa][Uu][Dd][Ee]\\\\.[Aa][Pp][Pp]/Contents/(?:MacOS/Claude|Helpers/disclaimer)$"'
+     in raw("coding-agents/claude-code/recognition.json")
+     and '"helper": "^Claude Helper(?: \\\\([A-Za-z]+\\\\))?$"' in raw("coding-agents/claude-code/recognition.json")
      and '"agent": "Claude app"' in raw("coding-agents/claude-code/tests/recognition_cases.json")
      and 'AGENTS = _TABLES["kinds"] + (UNKNOWN_AGENT,)' in raw("lib/owners.py")
      and "got = name_agent(comm) or app_agent(comm)" in function_src("lib/owners.py", "agent_kind")
@@ -877,12 +879,16 @@ CLAIMS = [
      and "ref: refs/tags/v${{ inputs.version }}" in raw(".github/workflows/mcp-registry.yml")
      and "contents: read" in raw(".github/workflows/mcp-registry.yml")
      and "contents: write" not in raw(".github/workflows/mcp-registry.yml")),
-    ("docs/install.md", r"`start_computer`, which starts the computer when it's off by running `metacomputer start`, with all "
-                        r"its checks \(it waits while the computer is yours, during a handoff\)",
-     lambda m: 'argv, env = ["--vm", cur["vm"], "start"], self.base_env()' in raw("lib/mcp_lazy.py")
-     and "rc, out, err = self.run_cli(argv, env, timeout=START_TIMEOUT_S)" in raw("lib/mcp_lazy.py")
+    ("docs/install.md", r"`start_computer`, which starts the computer by running `metacomputer start`, only when it's stopped "
+                        r"and nobody else has it \(no other session, no handoff\): a computer that's running is left as it is",
+     lambda m: 'if state == "running":' in raw("lib/mcp_lazy.py") and 'if state != "stopped":' in raw("lib/mcp_lazy.py")
+     and 'os.path.join(LAB, "lib", "owners.py"), "check"]' in raw("lib/mcp_lazy.py")
+     and "rc, said = self.who_has(cur)" in raw("lib/mcp_lazy.py")
+     and 'naming, env = ["--vm", cur["vm"]], self.base_env()' in raw("lib/mcp_lazy.py")
+     and "self.end_starts()" in raw("lib/mcp_lazy.py")
      and "def start_computer_checks(td):" in raw("tests/test_acting.py")
-     and "exit 4" in function_src("tests/test_acting.py", "start_computer_checks")),
+     and "exit 4" in function_src("tests/test_acting.py", "start_computer_checks")
+     and "another session is using it" in raw("tests/test_hub.py")),
     ("docs/install.md", r"The bundle tells metacomputer that its host has no shell \(`MCOMP_HOST=no-shell`\), so metacomputer's "
                         r"messages there ask you to run in Terminal what needs a shell, and say what isn't available; nothing "
                         r"else about them changes",

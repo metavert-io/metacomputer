@@ -2328,7 +2328,7 @@ class Hub:
                 return
             hit = self.bot_target(name, args) if self.bot_mode == "on" and self.bot_marks else None
             if hit:
-                self.refuse(client, msg, botcheck.refusal(hit[1], hit[0]),
+                self.refuse(client, msg, botcheck.refusal(hit[1], hit[0], self.host_of(client)),
                             {"code": "bot_check", "effect": "refused", "window_id": hit[0], "kind": hit[1],
                              "hint": BOT_CHECK_HINT})
                 return
@@ -3458,7 +3458,8 @@ class Hub:
                 pid = args.get("pid") if isinstance(args.get("pid"), int) else self.window_pid.get(wid)
                 if self.bot_mode == "on":
                     self._remember(self.bot_marks, wid, (kind, pid, now), 64)
-                hub_notes.add(res, botcheck.note(kind, wid, self.bot_mode == "on"), front=True)
+                hub_notes.add(res, botcheck.note(kind, wid, self.bot_mode == "on", self.host_of(pend.get("client"))),
+                              front=True)
                 self.note(f"human check in window {wid}: {kind}", kind="bot check")
                 if now - self.bot_events.get(wid, 0.0) > 600:
                     self._remember(self.bot_events, wid, now, 64)

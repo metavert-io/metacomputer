@@ -15,8 +15,8 @@
   "apps": [
     {
       "kind": "Claude app",
-      "bundle": "/Claude\\.app/Contents/(?:MacOS/Claude|Helpers/disclaimer|Frameworks/Claude Helper(?: \\([A-Za-z]+\\))?\\.app/Contents/MacOS/Claude Helper(?: \\([A-Za-z]+\\))?)$",
-      "helper": "^disclaimer$",
+      "bundle": "/[Cc][Ll][Aa][Uu][Dd][Ee]\\.[Aa][Pp][Pp]/Contents/(?:MacOS/Claude|Helpers/disclaimer)$",
+      "helper": "^Claude Helper(?: \\([A-Za-z]+\\))?$",
       "folders": [
         "claude.app"
       ]

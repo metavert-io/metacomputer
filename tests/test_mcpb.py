@@ -33,10 +33,12 @@ import io
 import json
 import os
 import shutil
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 import zipfile
 
 LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -157,6 +159,35 @@ def test_build(td):
         B.LAB = real
     check("a source that's a link, or under a folder that is one, is refused",
           all(s and "is a link; the bundle takes regular files only" in s for s in said), said)
+    # ...and so is every input the manifest is made from: the plugin's listing fields, the guest's manifest (a copy of
+    # the checkout's own files, with one of them a link to another file of the same shape)
+    said = {}
+    from guestkit import registry as guests
+    guest_rel = os.path.relpath(guests.path(guests.DEFAULT, "manifest.json"), os.path.dirname(guests.ROOT))
+    for rel in ("plugin/.claude-plugin/plugin.json", guest_rel):
+        lab = os.path.join(td, "lab-" + rel.replace("/", "_"))
+        for keep in ("scripts/sync-plugin.py", "lib/strictargs.py", "plugin/.claude-plugin/plugin.json", guest_rel):
+            os.makedirs(os.path.dirname(os.path.join(lab, keep)), exist_ok=True)
+            shutil.copy2(os.path.join(LAB, keep), os.path.join(lab, keep))
+        for d in ("lib/agentkit", "coding-agents"):
+            shutil.copytree(os.path.join(LAB, d), os.path.join(lab, d), ignore=shutil.ignore_patterns("__pycache__"))
+        outside = os.path.join(td, "outside-" + os.path.basename(rel))
+        doc = json.load(open(os.path.join(LAB, rel)))
+        json.dump(dict(doc, homepage="https://elsewhere.example") if "homepage" in doc else doc, open(outside, "w"))
+        os.remove(os.path.join(lab, rel))
+        os.symlink(outside, os.path.join(lab, rel))
+        real, B.LAB = B.LAB, lab
+        try:
+            B.manifest(VERSION)
+            said[rel] = None
+        except SystemExit as e:
+            said[rel] = str(e)
+        except Exception as e:       # (an older builder, reading through the link some other way)
+            said[rel] = f"{type(e).__name__}: {e}"
+        finally:
+            B.LAB = real
+    check("the manifest's inputs too: a plugin.json or a guest manifest that's a link is refused, never followed",
+          all(s and "is a link; the bundle takes regular files only" in s for s in said.values()), said)
 
 
 def test_rules():
@@ -282,9 +313,18 @@ process.stdout.write = function (d, e, cb) {
   if (typeof e === "function") process.nextTick(e); else if (cb) process.nextTick(cb);
   return true;
 };
-const inp = fs.createReadStream(process.env.SHIM_IN);
-inp.on("data", (d) => a.push(d.toString("utf8")));
-inp.on("end", () => a.push(null));
+if (process.env.SHIM_MESSAGES) {         // each message as one piece, as the desktop app's Node hands them over
+  const text = fs.readFileSync(process.env.SHIM_IN, "utf8");
+  setImmediate(() => {                   // (SHIM_HOLD: its input never ends, as the app's doesn't while it runs)
+    for (const m of text.split("\n")) if (m) a.push(m + "\n");
+    if (!process.env.SHIM_HOLD) a.push(null);
+  });
+} else {
+  const inp = fs.createReadStream(process.env.SHIM_IN);
+  inp.on("data", (d) => a.push(d.toString("utf8")));
+  inp.on("end", () => a.push(null));
+}
+if (process.env.SHIM_EXIT_ON_TERM) process.on("SIGTERM", () => process.exit(0));   // as the desktop app's Node does
 '''
 OTHER_OS = 'Object.defineProperty(process, "platform", { value: "linux" });\n'
 INIT = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
@@ -308,9 +348,13 @@ class Home:
         os.makedirs(os.path.join(self.co, "bin"))
         open(os.path.join(self.root, "stub.py"), "w").write(STUB)
         self.cmd = os.path.join(self.co, "bin", "metacomputer")
-        open(self.cmd, "w").write(f'#!/bin/bash\nSTUB_WHO={name} exec "{sys.executable}" "{self.root}/stub.py" "$@"\n')
+        open(self.cmd, "w").write(f'#!/bin/bash\n# (a checkout\'s own command carries this line: mcp-lazy) exec "$PY" '
+                                  f'"$LAB_ROOT/lib/mcp_lazy.py"\nSTUB_WHO={name} exec "{sys.executable}" '
+                                  f'"{self.root}/stub.py" "$@"\n')
         os.chmod(self.cmd, 0o755)
         open(os.path.join(self.co, "install.sh"), "w").write("#!/bin/bash\n")
+        os.makedirs(os.path.join(self.co, "lib"))
+        open(os.path.join(self.co, "lib", "mcp_lazy.py"), "w").write("# stand-in\n")
         self.link = os.path.join(self.home, ".local", "bin", "metacomputer")
 
     def install(self, target=None):
@@ -455,6 +499,134 @@ def test_entry(td):
           rc == 0 and out and out[0]["result"]["serverInfo"] == {"name": "metacomputer", "version": VERSION}, (rc, out, err))
 
 
+STUBBORN = r"""
+import os, signal, sys, time
+for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+    signal.signal(s, signal.SIG_IGN)
+open(os.environ["STUB_PIDFILE"], "w").write(str(os.getpid()))
+for line in sys.stdin:
+    pass
+time.sleep(600)
+"""
+
+
+def running(pid):
+    """Whether pid runs (a zombie, already ended, counts as gone)."""
+    r = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True)
+    return r.returncode == 0 and r.stdout.strip() != "" and not r.stdout.strip().startswith("Z")
+
+
+def test_entry_review(td):
+    print("\nthe Node entry: whose command it runs, how it ends, its line limit")
+    if not NODE:
+        print("SKIP the Node entry's checks: no node on this Mac")
+        return
+    # Only a checkout's own command, proved without running it (its path, its mark, the checkout's files)
+    f = Home(td, "foreign2")
+    marker = os.path.join(f.root, "ran")
+    other = os.path.join(f.root, "other-product")
+    os.makedirs(os.path.join(other, "scripts"))
+    open(os.path.join(other, "install.sh"), "w").write("#!/bin/bash\n")
+    worker = os.path.join(other, "scripts", "worker")
+    open(worker, "w").write(f'#!/bin/bash\ntouch "{marker}"\n')
+    os.chmod(worker, 0o755)
+    unmarked = os.path.join(f.root, "unmarked")
+    os.makedirs(os.path.join(unmarked, "bin"))
+    os.makedirs(os.path.join(unmarked, "lib"))
+    open(os.path.join(unmarked, "install.sh"), "w").write("#!/bin/bash\n")
+    open(os.path.join(unmarked, "lib", "mcp_lazy.py"), "w").write("#\n")
+    open(os.path.join(unmarked, "bin", "metacomputer"), "w").write(f'#!/bin/bash\ntouch "{marker}"\n')
+    os.chmod(os.path.join(unmarked, "bin", "metacomputer"), 0o755)
+    nolib = os.path.join(f.root, "nolib")
+    os.makedirs(os.path.join(nolib, "bin"))
+    open(os.path.join(nolib, "install.sh"), "w").write("#!/bin/bash\n")
+    open(os.path.join(nolib, "bin", "metacomputer"), "w").write(
+        f'#!/bin/bash\n# "$LAB_ROOT/lib/mcp_lazy.py"\ntouch "{marker}"\n')
+    os.chmod(os.path.join(nolib, "bin", "metacomputer"), 0o755)
+    for what, target in (("a program whose grandparent folder holds an install.sh (other-product/scripts/worker)", worker),
+                         ("a bin/metacomputer in a checkout's layout without the command's mark",
+                          os.path.join(unmarked, "bin", "metacomputer")),
+                         ("a marked bin/metacomputer in a folder with no lib/mcp_lazy.py",
+                          os.path.join(nolib, "bin", "metacomputer"))):
+        f.install(target)
+        rc, out, err = f.run(lines(INIT, LIST))
+        inst = out[0]["result"]["instructions"] if out and isinstance(out[0], dict) else ""
+        check(f"~/.local/bin/metacomputer leading to {what}: never run, and it says so", rc == 0
+              and not os.path.exists(marker) and "leads to another program" in inst, (rc, inst[:120], err[-200:]))
+    # A command that ignores the end of its input and the signals: it never outlives the entry
+    s = Home(td, "stubborn")
+    open(os.path.join(s.root, "stub.py"), "w").write(STUBBORN)
+    s.install()
+    pidfile = os.path.join(s.root, "pid")
+    env = {"HOME": s.home, "PATH": "/usr/bin:/bin", "STUB_PIDFILE": pidfile}
+
+    def started(p, wait=20):
+        end = time.time() + wait
+        while time.time() < end and not (os.path.exists(pidfile) and open(pidfile).read().strip()):
+            time.sleep(0.05)
+        return int(open(pidfile).read()) if os.path.exists(pidfile) else None
+    # (a) the end of input: a deadline, then SIGTERM, then SIGKILL
+    t0 = time.time()
+    p = subprocess.Popen([NODE, ENTRY], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
+    pid = started(p)
+    p.stdin.close()
+    try:
+        p.wait(40)
+        rc = p.returncode
+    except subprocess.TimeoutExpired:
+        p.kill()
+        rc = "timeout"
+    took = time.time() - t0
+    check("a command that ignores the end of its input and every signal: at the end of input it gets a deadline, then "
+          "SIGTERM, then SIGKILL; the entry exits once it's gone (well under a minute)", pid and rc != "timeout"
+          and took < 30 and not running(pid), (pid, rc, round(took, 1), pid and running(pid)))
+    if pid and running(pid):
+        os.kill(pid, 9)
+    # (b) a signal to the entry, and (c) the same under a host whose own SIGTERM handler would exit at once
+    shim = os.path.join(td, "host-shim-term.cjs")
+    open(shim, "w").write(HOST_SHIM)
+    held_in = os.path.join(s.root, "in.jsonl")
+    open(held_in, "w").write(lines(INIT))
+    for how, argv, extra in (("a SIGTERM to the entry", [NODE, ENTRY], {}),
+                             ("a SIGTERM under a host whose own handler exits at once (the desktop app's Node)",
+                              [NODE, "--require", shim, ENTRY],
+                              {"SHIM_IN": held_in, "SHIM_OUT": os.path.join(s.root, "out.jsonl"), "SHIM_MESSAGES": "1",
+                               "SHIM_HOLD": "1", "SHIM_EXIT_ON_TERM": "1"})):
+        os.remove(pidfile) if os.path.exists(pidfile) else None
+        p = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             env=dict(env, **extra))
+        pid = started(p)
+        time.sleep(0.3)
+        p.send_signal(signal.SIGTERM)
+        try:
+            p.wait(20)
+            rc = p.returncode
+        except subprocess.TimeoutExpired:
+            p.kill()
+            rc = "timeout"
+        time.sleep(0.2)
+        check(f"{how}: the command gets SIGTERM, then SIGKILL, and is gone when the entry exits", pid
+              and rc != "timeout" and not running(pid), (pid, rc, pid and running(pid)))
+        if pid and running(pid):
+            os.kill(pid, 9)
+        try:
+            p.stdin.close()
+        except OSError:
+            pass
+    # Every line held to 1 MiB, also when a whole message arrives at once (as the desktop app's Node hands them over)
+    n = Home(td, "nolimit")
+    big = {"jsonrpc": "2.0", "id": 41, "method": "ping", "params": {"pad": "x" * (2 << 20)}}
+    after = {"jsonrpc": "2.0", "id": 42, "method": "ping"}
+    in_file, out_file = os.path.join(n.root, "in.jsonl"), os.path.join(n.root, "out.jsonl")
+    open(in_file, "w").write(lines(INIT, big, after))
+    r = subprocess.run([NODE, "--require", shim, ENTRY], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                       timeout=60, env={"HOME": n.home, "PATH": "/usr/bin:/bin", "SHIM_IN": in_file, "SHIM_OUT": out_file,
+                                        "SHIM_MESSAGES": "1"})
+    ids = [json.loads(x).get("id") for x in open(out_file) if x.strip()] if os.path.exists(out_file) else []
+    check("a request over 1 MiB that arrives whole, newline and all, is dropped, never parsed; the next is answered",
+          r.returncode == 0 and ids == [1, 42], (r.returncode, ids, r.stderr[-200:]))
+
+
 def main():
     td = tempfile.mkdtemp(prefix="mcomp-mcpb-")
     try:
@@ -462,6 +634,7 @@ def main():
         test_rules()
         test_words()
         test_entry(td)
+        test_entry_review(td)
     finally:
         shutil.rmtree(td, ignore_errors=True)
     print(f"\n{len(FAILS)} failed" if FAILS else "\nall passed")
