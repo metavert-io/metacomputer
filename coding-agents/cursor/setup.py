@@ -488,7 +488,8 @@ def check(as_json, quiet):
         print(json.dumps({"cursor": None, "refused": why}) if as_json else f"Not checked: {why}")
         return 1
     if not prog:
-        print(json.dumps({"cursor": None}) if as_json else "Cursor's CLI isn't installed: nothing to check.")
+        if as_json or not quiet:           # --quiet: only what failed
+            print(json.dumps({"cursor": None}) if as_json else "Cursor's CLI isn't installed: nothing to check.")
         return 0
     ver, res = cursor_checks(prog)
     failed = [r for r in res if not r[1]]

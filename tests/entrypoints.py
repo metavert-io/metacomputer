@@ -94,7 +94,7 @@ PROGRAMS = {
     "lib/actionlog.py": P("py", [["list"], ["show", "latest", "--json"], ["verify", "--all"], ["verify", "f.jsonl"]]),
     "lib/agent_setup.py": P("py", [["link-ours", "p", "--root", "r"], ["install", "openclaw", "--root", "r", "--link", "l"],
                                    ["status", "antigravity", "--root", "r", "--link", "l"]], synth=True),
-    "lib/agents.py": P("py", [["check", "--quiet"], ["status", "--json"]], synth=True),
+    "lib/agents.py": P("py", [["check", "--quiet"], ["check", "--agent", "codex", "--quiet"], ["status", "--json"]], synth=True),
     "coding-agents/codex/setup.py": P("py", [["codex-entry", "--root", "r", "--link", "l"]], synth=True),
     "coding-agents/cursor/check_server.py": P("py", [[]]),
     "lib/botcheck.py": P("py", [[]], stdin="{}", by="person"),

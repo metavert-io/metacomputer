@@ -88,7 +88,8 @@ Shared code finds an agent's own behaviour by what its folder brings, never by i
 - **bin/metacomputer** (from cli.sh): `ag_FLAG_cli_start`, before any command runs.
 - **lib/agents.py** (from setup.py): an agent whose manifest's install steps are "hooks" gives `status()` and
   `line(s)`; any agent may give `check(as_json, quiet)`, defined in its setup.py itself (one it imports isn't taken).
-  `agents check --json` prints one document: one agent's as it prints it, several under their JSON keys.
+  `agents check --json` prints one document: one agent's as it prints it, several under their JSON keys; `agents check
+  --agent FLAG` runs that agent's alone (what an agent's own install step asks for).
 - **learn** (from sessions.py): an agent whose sessions are files gives `roots(env)` (folders to walk) or `files(env)`,
   `MARKER` (how a file that used metacomputer's tools is spotted) and `FORMAT = (ORDER, take)`, which
   lib/transcripts.py's parse() tries in ORDER (Antigravity CLI's 20, Gemini CLI's 30, Codex's 40); one whose sessions

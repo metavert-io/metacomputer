@@ -880,6 +880,42 @@ def sandbox_stop_cases(t):
           and "went-on" not in runs["marker"].stdout, {k: (v.returncode, v.stdout, v.stderr[-120:]) for k, v in runs.items()})
 
 
+def check_filter_cases(t, base):
+    """`agents check --agent FLAG` runs that agent's check alone (Codex's install step asks for its own: an other agent's
+    failure isn't Codex's), a bare `agents check` still runs every agent's, and --quiet prints nothing for an agent
+    that isn't installed."""
+    print("agents check --agent")
+    fake = os.path.join(t, "fakebin-filter")
+    os.makedirs(fake)
+    with open(os.path.join(fake, "cursor-agent"), "w") as f:      # a Cursor CLI whose every answer fails
+        f.write("#!/bin/sh\necho broken >&2\nexit 3\n")
+    os.chmod(os.path.join(fake, "cursor-agent"), 0o755)
+    env = dict(base, PATH=fake + ":/usr/bin:/bin")
+    r = run(["check", "--agent", "codex", "--json"], env)
+    try:
+        doc = json.loads(r.stdout)
+    except ValueError:
+        doc = None
+    check("--agent codex: Codex's check alone, its document as it prints it (no Cursor in it), its own exit status",
+          r.returncode == 0 and doc == {"codex": None} and "ursor" not in r.stdout + r.stderr, (r.returncode, r.stdout[-300:]))
+    r = run(["check", "--agent", "codex", "--quiet"], env)
+    check("...and with --quiet nothing of another agent's", r.returncode == 0 and "ursor" not in r.stdout + r.stderr,
+          (r.returncode, r.stdout[-300:]))
+    r = run(["check", "--json"], env)
+    check("a bare `agents check` still runs every agent's (here a Cursor CLI that fails: exit 1)", r.returncode == 1
+          and set(json.loads(r.stdout or "{}")) == {"codex", "cursor"}, (r.returncode, r.stdout[-300:]))
+    r = run(["check", "--quiet"], dict(base, PATH="/usr/bin:/bin"))
+    check("...and with --quiet, no Cursor CLI installed is nothing to print (Codex's line is as it was)",
+          r.returncode == 0 and "ursor" not in r.stdout and "Codex isn't installed" in r.stdout, r.stdout[-300:])
+    r = run(["check", "--agent", "nope"], env)
+    check("--agent with a word that isn't an agent's is refused (exit 2)", r.returncode == 2, (r.returncode, r.stderr[-200:]))
+    r = run(["--agent", "codex"], env)
+    check("...and so is --agent without check", r.returncode == 2, (r.returncode, r.stderr[-200:]))
+    step = open(os.path.join(LAB, "coding-agents", "codex", "setup.sh")).read()
+    check("Codex's install step asks for Codex's check alone", '"$ROOT/lib/agents.py" check --agent codex --quiet' in step
+          and '"$ROOT/lib/agents.py" check --quiet' not in step)
+
+
 def main():
     t = tempfile.mkdtemp(prefix="mcomp-agents-")
     try:
@@ -948,6 +984,7 @@ def main():
         check("a codex found only through a relative PATH entry (a downloaded folder's own) isn't run",
               r.returncode == 0 and check_doc(r).get("codex") is None, r.stdout)
         hooks_cases(t, dict(base, PATH="/usr/bin:/bin"))
+        check_filter_cases(t, base)
         sandbox_stop_cases(t)
         print("session files (for learn)")
         sessions_cases(t, base)
