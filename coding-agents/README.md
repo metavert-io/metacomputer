@@ -30,15 +30,22 @@ coding-agents/<name>/
   sessions.py          optional: its session reader for `metacomputer learn` (see Session readers)
   bench.py             optional: its bench launcher (bench/bench.py; see the launchers there)
   channel.py           optional: its distribution files (scripts/sync-plugin.py: COPIES, WRITTEN, LINK_TOPS; and
-                       OPENAI for scripts/build-openai-plugin.py)
+                       OPENAI for scripts/build-openai-plugin.py, MCPB for scripts/build-mcpb.py), with the listing's
+                       words (S.words(): listing.json, below) and only its own channel's lines; and KEPT_TEXTS
+                       (its hand-written listing pages, which must name the computers as the listing does)
   README.md            its page for contributors: what's where, its tests (people's docs stay in docs/)
   claims.tsv           its doc-claims rows (tests/test_doc_claims.py reads every registered agent's)
   tests/recognition_cases.json   optional: its recognition cases (lib/owners.py and the vault are both checked
                        against them: tests/agent_argv_cases.py)
 ```
 
+`listing.json`, beside the folders, is metacomputer's listing words for every channel, for any agent (it names none):
+its tagline, summary, short label, description, needs and long description (`lib/agentkit/listing.py` checks them).
+Every channel's manifest and package takes its words from it; edit them there, then run `python3
+scripts/sync-plugin.py`.
+
 The framework is `lib/agentkit/` (the registry, the manifests, the recognition tables, the rule every agent's MCP
-server entry is read by, and agents.sh, what bash reads) and the shared programs that call into the folders:
+server entry is read by, the listing's words, and agents.sh, what bash reads) and the shared programs that call into the folders:
 `lib/agent_setup.py` (the install and uninstall steps, the ownership of an entry and of a skill link, the locks,
 replace-if-unchanged), `lib/agents.py` (`metacomputer agents`), `lib/owners.py` (whose session a process is),
 `lib/transcripts.py` and `lib/session_dbs.py` (the session readers' interface), `lib/learn_mine.py` (learn's sources),

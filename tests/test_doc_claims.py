@@ -3542,6 +3542,12 @@ CLAIMS = [
      lambda m: '"cmd", "command"' in raw("lib/mcp_hub.py") and 'BATCH_CODE = "pixels_after_window_change"' in raw("lib/mcp_hub.py")),
     ("skills/metacomputer/MACOS-DESKTOP.md", r"the hub calls a read once more by itself, 8 s later, never an action",
      lambda m: "PERM_RETRY_S = 8.0" in raw("lib/mcp_hub.py")),
+    # One listing for every channel (coding-agents/listing.json): drift fails sync-plugin --check
+    ("CLAUDE.md", r"`--check` also fails on a hand-written listing text \(the skills' descriptions, each channel's README "
+                  r"or context file: `listing.kept_texts\(\)`\) that doesn't name the computers as its `oses` does",
+     lambda m: "texts = listing_problems()" in raw("scripts/sync-plugin.py")
+     and "return 1 if diffs or texts else 0" in raw("scripts/sync-plugin.py")
+     and "if not got or d[\"oses\"] not in got:" in raw("lib/agentkit/listing.py")),
 ]
 
 

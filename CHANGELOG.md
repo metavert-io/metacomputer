@@ -79,6 +79,13 @@ All notable changes to metacomputer are recorded here. The format follows
   user, for `com.trycua.driver` of team YCK386LBJ7, `forceBypassScreenCaptureAlert`, Setup Assistant's panes skipped
   with Safety Settings, Software Update off). It's untested (no MDM to try it with), and some payloads may need a
   supervised Mac.
+- **One listing for every channel** (`coding-agents/listing.json`, for any agent): the MCP Bundle's manifest and
+  server.json, gemini-extension.json, the Agent Plugins package, the Claude Code plugin and its marketplace, Codex's
+  manifest and the OpenAI packages (skills only, and `--mcp`'s with its own two lines), and Cursor's plugin and
+  marketplace all take their words from it, each channel adding only its own lines; `scripts/sync-plugin.py --check` fails on a channel file that isn't current, and on a
+  hand-written listing text (the skills' descriptions, each channel's README or context file) that doesn't name the
+  computers as the listing does. The words for this release: Ubuntu or macOS computers on your Mac, or Ubuntu in a
+  cloud.
 
 ### Changed
 
@@ -96,6 +103,9 @@ All notable changes to metacomputer are recorded here. The format follows
   value for isn't shown (the macOS guest-status no longer sends placeholders: next build).
 - **The guest digest covers a guest's compiled sources** (its manifest's new `compiled` part; macOS: `mark/`), so a
   change to mcomp-mark tells macOS VMs that a rebuild would add it.
+- **The listings' words:** every channel now describes Ubuntu or macOS computers (macOS on your Mac only), in words
+  for any agent: the Claude Code plugin's and marketplace's say "your agent" where they said Claude, and the MCP
+  Bundle's description is the tagline and "Install metacomputer first".
 - **Docs:** docs/macos.md reworked for a new reader (its parts linked at the top, driving it summed up, the licence
   line linking the Terms of Service); the README, the plugins' pages and Gemini CLI's context file name macOS
   computers.

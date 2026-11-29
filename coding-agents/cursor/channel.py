@@ -27,19 +27,21 @@ COPIES = [  # (source in the repository, copy, how the copy's bytes come from th
 ]
 LINK_TOPS = ("cursor-plugin", ".cursor-plugin")      # its folders hold regular files only
 SERVER = "metacomputer"
-DESCRIPTION = ("Gives your agent a disposable computer of its own: an isolated Ubuntu 24.04 desktop VM on your Mac that it "
-               "operates like a person, through Cua Driver's MCP tools, with skills for when and how to use it. Needs "
-               "macOS on Apple silicon and metacomputer installed (its install script builds the VM and adds the MCP "
-               "tools to Cursor).")
+KEPT_TEXTS = [("cursor-plugin/README.md", "opening")]     # its page in the plugin's folder: lib/agentkit/listing.py
+
+
+def description(S):
+    """The plugin's description: the listing's words (S.words(): coding-agents/listing.json)."""
+    w = S.words()
+    return f"{w['description']} {w['needs']}"
 
 
 def marketplace_json(S):
     """.cursor-plugin/marketplace.json: the repository as a Cursor marketplace of one plugin, cursor-plugin/."""
     claude = S.listing()
     d = {"name": claude["name"], "owner": {"name": claude["author"]["name"]},
-         "metadata": {"description": "metacomputer: a disposable Ubuntu desktop on your Mac for your agent to use as its "
-                                     "own computer."},
-         "plugins": [{"name": claude["name"], "source": "cursor-plugin", "description": DESCRIPTION}]}
+         "metadata": {"description": S.words()["summary"]},
+         "plugins": [{"name": claude["name"], "source": "cursor-plugin", "description": description(S)}]}
     return (json.dumps(d, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
 
 
@@ -47,7 +49,7 @@ def plugin_json(S):
     """cursor-plugin/.cursor-plugin/plugin.json: the plugin's listing fields (S.listing()), its skills folder and its
     MCP server, the plugin's launcher."""
     claude = S.listing()
-    d = {"name": claude["name"], "description": DESCRIPTION, "author": claude["author"], "homepage": claude["homepage"],
+    d = {"name": claude["name"], "description": description(S), "author": claude["author"], "homepage": claude["homepage"],
          "repository": claude["repository"], "license": claude["license"], "keywords": claude["keywords"],
          "logo": "icon.png", "skills": "./skills/",
          "mcpServers": {SERVER: {"command": "${CURSOR_PLUGIN_ROOT}/bin/metacomputer", "args": ["mcp-lazy"]}}}

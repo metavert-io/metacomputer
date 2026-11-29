@@ -1,9 +1,19 @@
 #!/usr/bin/env python3
-"""Keep the plugins' copies the same as the repository's own files: the Claude Code plugin (plugin/), which is Codex's
-plugin too, and the Agent Plugins package (agent-plugin/, what Hermes Agent installs).
+"""Keep every channel's files the same as what the repository's own files make: the copies the plugins carry (the Claude
+Code plugin, plugin/, which is Codex's plugin too; the Agent Plugins package, agent-plugin/, what Hermes Agent installs;
+Cursor's cursor-plugin/), and the channels' manifests, written with the listing's words.
 
-    python3 scripts/sync-plugin.py           # copy what changed into plugin/ and agent-plugin/
+    python3 scripts/sync-plugin.py           # copy and write what changed
     python3 scripts/sync-plugin.py --check   # change nothing; exit 1 and list what differs
+
+The listing's words come from one source, coding-agents/listing.json (lib/agentkit/listing.py), for any agent: each
+channel's writers take them (S.words()) and add only their own channel's lines. The manifests written with them: the
+Claude Code plugin's and its marketplace (.claude-plugin/marketplace.json), server.json (the MCP Registry's entry; its
+version and package stay as scripts/release.sh writes them), Codex's (.codex-plugin) and its marketplace, the Agent
+Plugins package's, Cursor's and its marketplace, and gemini-extension.json (its version stays the release's). The
+listing texts written by hand (the skills' descriptions, a channel's README or context file: listing.kept_texts()) are
+checked too: each must name the computers as the source's "oses" does, or --check fails, so a change of the words can't
+leave one behind.
 
 Anthropic's plugin directory takes regular files only (no symbolic links), and a plugin installed from GitHub gets
 the plugin folder alone, so plugin/ holds copies of the files it carries: the metacomputer skill, Cua Driver's skill
@@ -61,7 +71,23 @@ def channels():
     return out
 
 
-S = types.SimpleNamespace(LAB=LAB, listing=listing, relink=relink)     # what a channel's writers use
+def words():
+    """The listing's words (coding-agents/listing.json), checked (lib/agentkit/listing.py)."""
+    sys.path.insert(0, os.path.join(LAB, "lib"))
+    from agentkit import listing as words_source
+    return words_source.words()
+
+
+def kept(rel):
+    """A channel file as it is (JSON), for the parts of it its writer keeps: the version and the package that
+    scripts/release.sh writes at a release. A link or a missing file is refused."""
+    p = os.path.join(LAB, rel)
+    if os.path.islink(p) or not os.path.isfile(p):
+        raise SystemExit(f"sync-plugin: {rel} is missing or a link; it's a channel file of regular text")
+    return json.load(open(p, encoding="utf-8"))
+
+
+S = types.SimpleNamespace(LAB=LAB, listing=listing, relink=relink, words=words, kept=kept)  # what a channel's writers use
 HOW = {None: None, "relink": relink}
 COPIES = [(s, d, HOW[h] if not callable(h) else h) for c, _, _ in channels() for s, d, h in c]
 WRITTEN = [w for _, ws, _ in channels() for w in ws]
@@ -142,10 +168,23 @@ def differences():
     return out
 
 
+def listing_problems():
+    """What in the listings doesn't follow coding-agents/listing.json (lib/agentkit/listing.py problems): the source's
+    own problems, and each hand-written listing text that doesn't name the computers as its oses does."""
+    sys.path.insert(0, os.path.join(LAB, "lib"))
+    from agentkit import listing as words_source
+    return words_source.problems(LAB)
+
+
 def main(argv):
     sys.path.insert(0, os.path.join(LAB, "lib"))
     import strictargs           # anything but [--check] (-hx, --bogus, a word) is refused before anything is copied
     check = bool(strictargs.expect(argv, ["[--check]"], prog="sync-plugin.py", usage=__doc__).opts.get("--check"))
+    texts = listing_problems()
+    for t in texts:
+        print(f"listing: {t}")
+    if texts and any(t.startswith("coding-agents/listing.json") for t in texts):
+        return 1                    # the words themselves: nothing is written from them
     if not check:
         for _, dst_rel, _ in COPIES:    # an older layout's link in place of a copy: the link itself goes, never a folder
             dst = os.path.join(LAB, dst_rel)
@@ -158,11 +197,11 @@ def main(argv):
             what = {"missing": "missing", "differs": "differs from", "mode": "has another mode than",
                     "extra": "isn't in the source", "link": "is a link; the plugins take regular files only"}[kind]
             src = os.path.relpath(s, LAB) if s else "what scripts/sync-plugin.py writes"
-            print(f"plugin copy {os.path.relpath(d, LAB)} {what}"
+            print(f"{'plugin copy' if s else 'channel file'} {os.path.relpath(d, LAB)} {what}"
                   + (f" {src}" if kind not in ("missing", "extra", "link") else ""))
         if diffs:
             print("run: python3 scripts/sync-plugin.py")
-        return 1 if diffs else 0
+        return 1 if diffs or texts else 0
     links = [d for kind, d, _, want in diffs if kind == "link" and want is None]
     if links:                       # a linked folder (or a file of the plugin's own): nothing is written through it
         print("these are links; the plugins take regular files only, so nothing was written: replace each with what it "
@@ -184,8 +223,8 @@ def main(argv):
         print("these copies have no source any more; remove them: git rm " + " ".join(os.path.relpath(d, LAB) for d in extra))
         return 1
     if not diffs:
-        print("plugin/ and agent-plugin/ are up to date")
-    return 0
+        print("the channels' files are up to date")
+    return 1 if texts else 0
 
 
 if __name__ == "__main__":

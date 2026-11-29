@@ -525,7 +525,12 @@ metacomputer learn report | review | approve ID | list   # lessons from your own
   plugin (coding-agents/cursor/channel.py: the three skills, agent-plugin's launcher, a manifest whose inline MCP server is
   that launcher, and `mcp.json` in the form a user's `~/.cursor/mcp.json` holds, `${env:HOME}/.local/bin/metacomputer`,
   which cursor.directory reads), listed by `.cursor-plugin/marketplace.json`; test_plugin runs a copy of cursor.directory's
-  detection rules over the tree. Skill frontmatter descriptions stay one double-quoted YAML
+  detection rules over the tree. Every channel's words (the plugins' and marketplaces' descriptions, server.json's,
+  gemini-extension.json's, Codex's and OpenAI's interface, the MCP Bundle's) come from one source for any agent,
+  `coding-agents/listing.json` (`lib/agentkit/listing.py`): a channel's writer adds only its own lines (the bundle's
+  no-shell lines, the skills-only package's), never a second copy. Change the words there, then run sync-plugin;
+  `--check` also fails on a hand-written listing text (the skills' descriptions, each channel's README or context
+  file: `listing.kept_texts()`) that doesn't name the computers as its `oses` does. Skill frontmatter descriptions stay one double-quoted YAML
   line (strict readers, Hermes Agent's, refuse a plain one with `: ` in it); tests/test_agent_setup.py checks both. Its own files: `README.md` (the directory
   listing's text, which must say everything the plugin runs, sends or fetches: keep it and PRIVACY.md current),
   `icon.png` (rendered from `icon.svg`), `skills/learn/SKILL.md` (the `learn` skill, `/metacomputer:learn`; no

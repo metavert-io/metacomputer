@@ -1,6 +1,6 @@
 {
   "name": "metacomputer",
-  "description": "Gives Claude a disposable computer of its own: an isolated Ubuntu 24.04 desktop VM on your Mac that it operates like a person, through Cua Driver's MCP tools, with skills for when and how to use it. Needs macOS on Apple silicon; metacomputer's install script builds the VM.",
+  "description": "Gives your agent a disposable computer of its own: an isolated Ubuntu or macOS desktop VM on your Mac, or an Ubuntu one in a cloud, that it operates like a person through Cua Driver's MCP tools, with skills for when and how to use it. Needs macOS on Apple silicon and metacomputer installed (its install script builds the first computer and adds the MCP tools to your agent).",
   "author": {
     "name": "Metavert",
     "url": "https://github.com/metavert-io"
@@ -17,9 +17,12 @@
     "virtual-machine",
     "desktop",
     "linux",
+    "macos",
     "mcp",
     "cua-driver",
     "sandbox"
   ],
-  "skills": ["./.claude/skills"]
+  "skills": [
+    "./.claude/skills"
+  ]
 }

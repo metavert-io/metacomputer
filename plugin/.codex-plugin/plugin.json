@@ -1,6 +1,6 @@
 {
   "name": "metacomputer",
-  "description": "Gives your agent a disposable computer of its own: an isolated Ubuntu 24.04 desktop VM on your Mac that it operates like a person, through Cua Driver's MCP tools, with skills for when and how to use it. Needs macOS on Apple silicon and metacomputer installed (its install script builds the VM and adds the MCP tools to your agent).",
+  "description": "Gives your agent a disposable computer of its own: an isolated Ubuntu or macOS desktop VM on your Mac, or an Ubuntu one in a cloud, that it operates like a person through Cua Driver's MCP tools, with skills for when and how to use it. Needs macOS on Apple silicon and metacomputer installed (its install script builds the first computer and adds the MCP tools to your agent).",
   "author": {
     "name": "Metavert",
     "url": "https://github.com/metavert-io"
@@ -13,6 +13,7 @@
     "virtual-machine",
     "desktop",
     "linux",
+    "macos",
     "mcp",
     "cua-driver",
     "sandbox"
@@ -24,7 +25,7 @@
   "interface": {
     "displayName": "metacomputer",
     "shortDescription": "Your agent's own computer",
-    "longDescription": "metacomputer gives your coding agent a computer of its own: a disposable Ubuntu 24.04 desktop in a virtual machine on your Mac, with Firefox, Chrome, LibreOffice and other apps. The agent reads the screen through the accessibility tree, clicks and types like a person, and works in a real browser, without touching your own screen, apps or accounts. Sign-ins come from your own vault without the agent seeing the values; at a CAPTCHA, a sign-in or a payment the agent hands the step to you. These skills tell the agent when and how to use it; metacomputer itself (the VM, its MCP tools and the command) is installed on your Mac by its install script (https://github.com/metavert-io/metacomputer), which runs locally and sends nothing to Metavert.",
+    "longDescription": "metacomputer gives your coding agent a computer of its own: a disposable desktop in a virtual machine, Ubuntu or macOS on your Mac, or Ubuntu in a cloud. The agent reads the screen through the accessibility tree, clicks and types like a person, and works in real browsers and apps (Firefox, Chrome and LibreOffice on Ubuntu; on macOS, Safari and the apps you build and test), without touching your own screen, apps or accounts. At a CAPTCHA, a sign-in or a payment it hands the step to you; on Ubuntu, sign-ins can come from your own vault without the agent seeing the values. These skills tell the agent when and how to use it; metacomputer itself (the computers, their MCP tools and the command) is installed on your Mac by its install script (https://github.com/metavert-io/metacomputer), which runs locally and sends nothing to Metavert.",
     "developerName": "Metavert",
     "category": "Developer Tools",
     "capabilities": [],

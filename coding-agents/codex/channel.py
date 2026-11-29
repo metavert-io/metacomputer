@@ -10,41 +10,38 @@ COPIES = []
 LINK_TOPS = (".agents",)                # its folder holds regular files only (plugin/ is the plugin's own)
 
 
-# Words for any agent, shared by Codex's manifest and the OpenAI package (scripts/build-openai-plugin.py)
-NEUTRAL_DESCRIPTION = ("Gives your agent a disposable computer of its own: an isolated Ubuntu 24.04 desktop VM on your Mac "
-                       "that it operates like a person, through Cua Driver's MCP tools, with skills for when and how to "
-                       "use it. Needs macOS on Apple silicon and metacomputer installed (its install script builds the VM "
-                       "and adds the MCP tools to your agent).")
-SHORT_DESCRIPTION = "Your agent's own computer"
-LONG_INTRO = (
-    "metacomputer gives your coding agent a computer of its own: a disposable Ubuntu 24.04 desktop in a virtual machine "
-    "on your Mac, with Firefox, Chrome, LibreOffice and other apps. The agent reads the screen through the accessibility "
-    "tree, clicks and types like a person, and works in a real browser, without touching your own screen, apps or "
-    "accounts. Sign-ins come from your own vault without the agent seeing the values; at a CAPTCHA, a sign-in or a "
-    "payment the agent hands the step to you. ")
-LONG_DESCRIPTION = LONG_INTRO + (
-    "These skills tell the agent when and how to use it; metacomputer itself "
-    "(the VM, its MCP tools and the command) is installed on your Mac by its install script "
-    "(https://github.com/metavert-io/metacomputer), which runs locally and sends nothing to Metavert.")
-# The OpenAI package with the MCP server (build-openai-plugin.py --mcp): its own description (it brings the tools;
-# metacomputer must be installed), and the same long description ending with what it brings
-MCP_DESCRIPTION = ("Gives your agent a disposable computer of its own: an isolated Ubuntu 24.04 desktop VM on your Mac "
-                   "that it operates like a person. This plugin brings metacomputer's MCP tools (Cua Driver's) and the "
-                   "skills for when and how to use them. Needs macOS on Apple silicon and metacomputer installed on the "
-                   "Mac (its install script builds the VM).")
-MCP_LONG_DESCRIPTION = LONG_INTRO + (
-    "This plugin connects your agent to metacomputer's MCP tools and brings the skills that tell it when and how to use "
-    "them. The tools' server is metacomputer itself, installed on your Mac by its install script "
-    "(https://github.com/metavert-io/metacomputer), which builds the VM, runs locally and sends nothing to Metavert; "
-    "until it's installed, the plugin starts no tools and its skills say how to install it.")
+# Codex's manifest and the OpenAI package (scripts/build-openai-plugin.py) take the listing's words (S.words():
+# coding-agents/listing.json), with one line of their own after the long description: the plugin folder is skills only
+# (no MCP server or command), so it says where metacomputer itself comes from.
+SKILLS_ONLY = ("These skills tell the agent when and how to use it; metacomputer itself (the computers, their MCP tools "
+               "and the command) is installed on your Mac by its install script "
+               "(https://github.com/metavert-io/metacomputer), which runs locally and sends nothing to Metavert.")
+# The OpenAI package with the MCP server (build-openai-plugin.py --mcp, OPENAI's "mcp" below): the listing's description
+# and long description, each with that variant's own line instead of the skills-only ones (the plugin brings the
+# tools; metacomputer must be installed on the Mac): never a second copy of the listing's words.
+MCP_BRINGS = ("This plugin brings metacomputer's MCP tools (Cua Driver's) and those skills; it needs macOS on Apple "
+              "silicon and metacomputer installed on the Mac (its install script builds the first computer).")
+MCP_CONNECTS = ("This plugin connects your agent to metacomputer's MCP tools and brings the skills that tell it when and "
+                "how to use them. The tools' server is metacomputer itself, installed on your Mac by its install script "
+                "(https://github.com/metavert-io/metacomputer), which builds the first computer, runs locally and sends "
+                "nothing to Metavert; until it's installed, the plugin starts no tools and its skills say how to install "
+                "it.")
+
+
+def mcp_words(S):
+    """(description, long description) of the OpenAI package's MCP variant: the listing's words (S.words()), each with
+    the variant's own line."""
+    w = S.words()
+    return f"{w['description']} {MCP_BRINGS}", f"{w['long']} {MCP_CONNECTS}"
 
 
 TERMS_URL = "https://www.metavert.io/terms-of-service"
 
 
-def codex_interface(claude, icon):
-    """The listing fields Codex and OpenAI's plugin directory read (interface): names, descriptions, the icon."""
-    return {"displayName": claude["name"], "shortDescription": SHORT_DESCRIPTION, "longDescription": LONG_DESCRIPTION,
+def codex_interface(claude, w, icon):
+    """The listing fields Codex and OpenAI's plugin directory read (interface): names, the listing's descriptions (w),
+    the icon."""
+    return {"displayName": claude["name"], "shortDescription": w["short"], "longDescription": f"{w['long']} {SKILLS_ONLY}",
             "developerName": claude["author"]["name"], "category": "Developer Tools", "capabilities": [],
             "websiteURL": claude["homepage"], "supportURL": claude["supportUrl"],
             "privacyPolicyURL": claude["privacyPolicyUrl"], "termsOfServiceURL": TERMS_URL, "composerIcon": icon,
@@ -55,11 +52,11 @@ def codex_plugin_json(S):
     """plugin/.codex-plugin/plugin.json: Codex's manifest for the same plugin folder. Codex reads it before Claude Code's;
     its skills list replaces the default skills/ folder, so it names both: skills/ (metacomputer, learn) and the driver
     pack's .claude/skills/. No version, as the Claude Code plugin has none (Codex then keeps it as "local")."""
-    claude = S.listing()
-    d = {"name": claude["name"], "description": NEUTRAL_DESCRIPTION, "author": claude["author"],
+    claude, w = S.listing(), S.words()
+    d = {"name": claude["name"], "description": f"{w['description']} {w['needs']}", "author": claude["author"],
          "homepage": claude["homepage"], "repository": claude["repository"], "license": claude["license"],
          "keywords": claude["keywords"], "skills": ["./skills/", "./.claude/skills/"],
-         "interface": codex_interface(claude, "./icon.png")}
+         "interface": codex_interface(claude, w, "./icon.png")}
     return (json.dumps(d, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
 
 
@@ -89,7 +86,6 @@ OPENAI = {"manifest": ".codex-plugin/plugin.json", "from": "plugin/.codex-plugin
           # sync-plugin copies it to cursor-plugin/), which runs the metacomputer installed on this Mac or says how to
           # set it up. Codex starts it in the plugin's folder: cwd "." (Codex CLI 0.167.0 leaves a ${PLUGIN_ROOT} in
           # this file's cwd as it is, and sets no PLUGIN_ROOT for the server: checked 2026-11-29). Its description and
-          # long description say what it brings.
+          # long description say what it brings ("words": mcp_words, called with the writers' S).
           "mcp": {"config": ".mcp.json", "server": "metacomputer", "args": ["mcp-lazy"],
-                  "launcher": ("agent-plugin/bin/metacomputer", "bin/metacomputer"),
-                  "description": MCP_DESCRIPTION, "longDescription": MCP_LONG_DESCRIPTION}}
+                  "launcher": ("agent-plugin/bin/metacomputer", "bin/metacomputer"), "words": mcp_words}}

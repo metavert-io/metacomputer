@@ -846,6 +846,15 @@ install and update checks with the real `claude` CLI, and checks that Claude Cod
 `coding-agents/claude-code/claude_mcp.py` read the same configuration file (an empty legacy `.config.json`,
 a folder there, both files populated, a byte-order mark), with a temporary `HOME` and
 `CLAUDE_CONFIG_DIR`; it needs no network.
+- One listing for every channel (`coding-agents/listing.json`, `lib/agentkit/listing.py`): its words pass their checks
+  (one line each, the lengths the channels take, no agent's name, the computers named as `oses` says) and say, for
+  v0.7.0, Ubuntu and macOS on your Mac and only Ubuntu in a cloud; a source naming an agent, or a summary that doesn't
+  name the computers, is refused; every channel file's words are the source's (the plugins' and marketplaces'
+  descriptions, server.json's, gemini-extension.json's, Codex's and OpenAI's interface with their one skills-only line,
+  the MCP Bundle's tagline and long description with its own lines); changing the words leaves exactly the eight
+  channel files that carry them stale for `sync-plugin.py --check`; the hand-written listing texts (the skills'
+  descriptions, each channel's README or context file) name the computers as the source does, and one that names only
+  the old systems, or is missing, is named by the check.
 - Codex and OpenAI: Codex's marketplace (`.agents/plugins/marketplace.json`, a local source `./plugin`) and manifest
   (`plugin/.codex-plugin/plugin.json`: both skill folders, paths inside the plugin, no MCP server, hooks or version,
   words for any agent); the `learn` skill in place of the old command (its name, a quoted description, only `learn

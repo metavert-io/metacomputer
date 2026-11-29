@@ -274,6 +274,8 @@ SHARED = ("bin", "scripts", "lib", "install.sh", "get.sh", "sinks", "bench", "co
 NOT_SHARED = ("lib/guestkit/", "bench/guest/", "bench/tasks/", "bench/tasks-lessons/", "bench/runs/")
 # Whole files allowed, each for its reason.
 LINT_FILES = {
+    "coding-agents/listing.json": "the listing's words for people, one source for every channel (lib/agentkit/listing.py): "
+                                  "they say which systems the computers run, as a channel's listing must",
     "get.sh": "the one-line installer: it runs before any checkout exists, so it can't read a manifest, and plugin/get.sh "
               "is its byte copy (the plugin's folder is kept byte for byte)",
 }
@@ -316,19 +318,6 @@ LINT_ALLOW = [
     ("scripts/vendor-driver-skill.py", '"description: \\"Detailed Cua Driver {ver} guidance for operating metacomputer\'s virtual computers (Ubuntu or macOS "',
      "the vendored driver skill's description: a listing text every channel carries, which names the computers' "
      "systems as the listing's words do (lib/agentkit/listing.py KEPT)"),
-    ("coding-agents/codex/channel.py", 'NEUTRAL_DESCRIPTION = ("Gives your agent a disposable computer of its own: an isolated Ubuntu 24.04 desktop VM on your Mac "',
-     "a distribution channel's description of the product (Codex's marketplace and the OpenAI package, kept byte for "
-     "byte by scripts/sync-plugin.py and the release): the agents' packages are unchanged by the guest packages"),
-    ("coding-agents/codex/channel.py", '"metacomputer gives your coding agent a computer of its own: a disposable Ubuntu 24.04 desktop in a virtual machine "',
-     "a distribution channel's description of the product, as above"),
-    ("coding-agents/codex/channel.py", 'MCP_DESCRIPTION = ("Gives your agent a disposable computer of its own: an isolated Ubuntu 24.04 desktop VM on your Mac "',
-     "a distribution channel's description of the product (the OpenAI package with the MCP server), as above"),
-    ("coding-agents/hermes/channel.py", '"description": ("Gives your agent a disposable computer of its own: an isolated Ubuntu 24.04 desktop VM on your "',
-     "a distribution channel's description of the product (the Agent Plugins package), as above"),
-    ("coding-agents/cursor/channel.py", 'DESCRIPTION = ("Gives your agent a disposable computer of its own: an isolated Ubuntu 24.04 desktop VM on your Mac that it "',
-     "a distribution channel's description of the product (Cursor's plugin and marketplace), as above"),
-    ("coding-agents/cursor/channel.py", '"metadata": {"description": "metacomputer: a disposable Ubuntu desktop on your Mac for your agent to use as its "',
-     "a distribution channel's description of the product (Cursor's marketplace), as above"),
     ("lib/hidden_text.py", 'NO_WEB_APP_RE = re.compile(r"libreoffice|soffice|calculator|mousepad|thunar|xfce|xfdesktop|inkscape|audacity|"',
      "the hub's hidden-text guard's apps that hold no web pages: a guard, unchanged by the guest packages"),
     ("lib/mcp_hub.py", "# foreground press or an AT-SPI hit, and desktop pixels aren't checked at all. So",

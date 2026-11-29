@@ -159,14 +159,13 @@ def test_build(td):
         B.LAB = real
     check("a source that's a link, or under a folder that is one, is refused",
           all(s and "is a link; the bundle takes regular files only" in s for s in said), said)
-    # ...and so is every input the manifest is made from: the plugin's listing fields, the guest's manifest (a copy of
+    # ...and so is every input the manifest is made from: the plugin's listing fields, the listing's words (a copy of
     # the checkout's own files, with one of them a link to another file of the same shape)
     said = {}
-    from guestkit import registry as guests
-    guest_rel = os.path.relpath(guests.path(guests.DEFAULT, "manifest.json"), os.path.dirname(guests.ROOT))
-    for rel in ("plugin/.claude-plugin/plugin.json", guest_rel):
+    words_rel = "coding-agents/listing.json"
+    for rel in ("plugin/.claude-plugin/plugin.json", words_rel):
         lab = os.path.join(td, "lab-" + rel.replace("/", "_"))
-        for keep in ("scripts/sync-plugin.py", "lib/strictargs.py", "plugin/.claude-plugin/plugin.json", guest_rel):
+        for keep in ("scripts/sync-plugin.py", "lib/strictargs.py", "plugin/.claude-plugin/plugin.json"):
             os.makedirs(os.path.dirname(os.path.join(lab, keep)), exist_ok=True)
             shutil.copy2(os.path.join(LAB, keep), os.path.join(lab, keep))
         for d in ("lib/agentkit", "coding-agents"):
@@ -186,7 +185,7 @@ def test_build(td):
             said[rel] = f"{type(e).__name__}: {e}"
         finally:
             B.LAB = real
-    check("the manifest's inputs too: a plugin.json or a guest manifest that's a link is refused, never followed",
+    check("the manifest's inputs too: a plugin.json or the listing's words that are a link are refused, never followed",
           all(s and "is a link; the bundle takes regular files only" in s for s in said.values()), said)
 
 
