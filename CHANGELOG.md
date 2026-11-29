@@ -55,7 +55,8 @@ All notable changes to metacomputer are recorded here. The format follows
     delete, start, stop and checkpoints; another meanwhile is refused). Before every request the VM must still be
     the one made for that controller (its settings' line with its id, its build's host key), or it's dropped from the
     controller's list untouched; the host's own `vm delete` of one removes its entry and keys too. A relay that runs
-    when the host's owner takes its VM (a handoff, an approval sitting there) is closed within seconds, and none
+    when the host's owner takes its VM (a handoff, an approval sitting there) is closed within seconds (nothing in it
+    blocks: a side that stops reading can't keep it open, and what it holds is bounded and dropped), and none
     relays a byte until the gateway is checked to be the process that accepted its connection. Every request to a
     host has one deadline, its output streamed or not: past it, its ssh is stopped and the request refused, saying so.
     A second live view while the first one's relay is open uses it again; stop and delete close it. A host's address

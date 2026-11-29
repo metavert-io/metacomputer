@@ -763,57 +763,97 @@ def accepted_by(pid, port, local_port, wait=3.0):
 
 
 HOLD_CHECK_S = 2.0                    # how often a relay looks again whether the host's owner holds its VM
+RELAY_BUFFER = 256 << 10              # bytes a relay holds for a side that isn't taking them, at most, each way
 
 
 def relay(where, hname):
     """This process's stdin to 127.0.0.1:PORT and back to its stdout (WHERE: (PORT, the gateway's pid), from
     gateway_port), once the gateway is checked to be the process that accepted the connection (accepted_by: nothing is
-    sent or relayed before), until both sides are done, or until the host's owner holds VM HNAME (owner_hold, looked
-    at every HOLD_CHECK_S while it lasts): then it's closed at once, and Refused."""
+    sent or relayed before), until both sides are done, or until the host's owner holds VM HNAME: then it's closed at
+    once, what it holds for either side dropped (never delivered), and Refused.
+
+    Nothing in it blocks: every descriptor is non-blocking and one select (at most HOLD_CHECK_S long) drives both
+    directions, so the owner's hold (owner_hold) is looked at every HOLD_CHECK_S, whatever either side does (one that
+    stops reading, one that floods). What a side isn't taking is held up to RELAY_BUFFER bytes; past that, the relay
+    stops reading from the other side until it's taken."""
     port, pid = where
     c = socket.create_connection(("127.0.0.1", port), timeout=10)
     if not accepted_by(pid, port, c.getsockname()[1]):
         c.close()
         raise Refused(f"what took this relay's connection on 127.0.0.1:{port} isn't {hname}'s gateway (another "
                       "program has its port now): nothing was relayed")
-    c.settimeout(None)
+    c.setblocking(False)
+    blocking = {fd: os.get_blocking(fd) for fd in (0, 1)}
+    for fd in (0, 1):
+        os.set_blocking(fd, False)
+    to_vm, to_ctl = bytearray(), bytearray()       # read from one side, not yet taken by the other
     up = down = 0
-    open_in, open_out = True, True
-    looked = time.time()
+    in_open, vm_open, shut_wr = True, True, False
+    looked = time.monotonic()
     try:
-        while open_out:
-            r, _, _ = select.select([0, c] if open_in else [c], [], [], HOLD_CHECK_S)
-            if time.time() - looked >= HOLD_CHECK_S:
-                looked = time.time()
+        while True:
+            now = time.monotonic()
+            if now - looked >= HOLD_CHECK_S:
+                looked = now
                 why = owner_hold(hname)
                 if why:
-                    raise Refused(f"{why}: the relay was closed (after {up} bytes up, {down} down), and nothing reaches "
-                                  "it until that's over")
+                    raise Refused(f"{why}: the relay was closed (after {up} bytes up, {down} down; "
+                                  f"{len(to_vm) + len(to_ctl)} it held dropped), and nothing reaches it until that's over")
+            if not in_open and not to_vm and not shut_wr:
+                try:
+                    c.shutdown(socket.SHUT_WR)
+                except OSError:
+                    pass
+                shut_wr = True
+            if not vm_open and not to_ctl:
+                break                                # the VM's side is done, and all it said is taken
+            rl = ([0] if in_open and len(to_vm) < RELAY_BUFFER else []) + \
+                 ([c] if vm_open and len(to_ctl) < RELAY_BUFFER else [])
+            wl = ([c] if to_vm else []) + ([1] if to_ctl else [])
+            r, w, _ = select.select(rl, wl, [], max(0.0, HOLD_CHECK_S - (time.monotonic() - looked)))
             if 0 in r:
-                data = os.read(0, RELAY_CHUNK)
-                if data:
-                    c.sendall(data)
+                try:
+                    data = os.read(0, RELAY_CHUNK)
+                except BlockingIOError:
+                    data = None
+                if data == b"":
+                    in_open = False
+                elif data:
+                    to_vm += data
                     up += len(data)
-                else:
-                    open_in = False
-                    try:
-                        c.shutdown(socket.SHUT_WR)
-                    except OSError:
-                        pass
             if c in r:
-                data = c.recv(RELAY_CHUNK)
-                if not data:
-                    open_out = False
-                    break
-                view = memoryview(data)
-                while view:
-                    n = os.write(1, view)
-                    view = view[n:]
-                down += len(data)
+                try:
+                    data = c.recv(RELAY_CHUNK)
+                except BlockingIOError:
+                    data = None
+                if data == b"":
+                    vm_open = False
+                elif data:
+                    to_ctl += data
+                    down += len(data)
+            if c in w and to_vm:
+                try:
+                    n = c.send(to_vm[:RELAY_CHUNK])
+                    del to_vm[:n]
+                except BlockingIOError:
+                    pass
+            if 1 in w and to_ctl:
+                try:
+                    n = os.write(1, to_ctl[:RELAY_CHUNK])
+                    del to_ctl[:n]
+                except BlockingIOError:
+                    pass
     except (BrokenPipeError, ConnectionResetError):
         pass
     finally:
+        to_vm.clear()
+        to_ctl.clear()
         c.close()
+        for fd, b in blocking.items():
+            try:
+                os.set_blocking(fd, b)
+            except OSError:
+                pass
     return {"up": up, "down": down}
 
 

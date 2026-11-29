@@ -137,7 +137,9 @@ The agent takes a request of the form `mchost/1 OPERATION WORDS...`, single spac
   its command line and its listening socket, and once connected, that it's the process that accepted the connection:
   nothing is relayed before), only while the VM runs, and never while the host's owner holds that VM
   (approving it, or a handoff there): never to another program on the host. A relay that's running when they take it
-  is closed within seconds (the agent looks again every 2 s while it lasts).
+  is closed within seconds (the agent looks again every 2 s while it lasts, whatever either side does: nothing in the
+  relay blocks, so a side that stops reading can't hold it open; what it holds for a side, 256 KB at most each way, is
+  dropped, not delivered).
 - Everything it's asked is logged on the host (`logs/host-agent.log` in its checkout, 0600, a JSON line each: when,
   which controller, from which address, what, how it ended), refused requests too. No key, password or stdin goes in
   it.

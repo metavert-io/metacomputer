@@ -2169,13 +2169,18 @@ CLAIMS = [
      and py_top_fn("lib/hostkit/agent.py", "gateway_port").find("why = owner_hold(hname)") < py_top_fn("lib/hostkit/agent.py", "gateway_port").find("netgw.pid")),
     ("SECURITY.md", r"once connected, to be the process that accepted the connection \(nothing is relayed before: a program that took its port meanwhile gets nothing\)",
      lambda m: (lambda f: f.find("if not accepted_by(pid, port, c.getsockname()[1]):") > f.find("socket.create_connection")
-                and f.find("if not accepted_by(") < f.find("c.sendall(data)") and f.find("if not accepted_by(") < f.find("os.write(1, view)"))
+                and 0 < f.find("if not accepted_by(") < f.find("c.send(to_vm[:RELAY_CHUNK])") and f.find("if not accepted_by(") < f.find("os.write(1, to_ctl[:RELAY_CHUNK])"))
      (py_top_fn("lib/hostkit/agent.py", "relay"))
      and 'want = f"n127.0.0.1:{port}->127.0.0.1:{local_port}"' in py_top_fn("lib/hostkit/agent.py", "accepted_by")),
     ("SECURITY.md", r"a relay already running is closed within seconds, looked at again every (\d+) s while it lasts",
      lambda m: f"HOLD_CHECK_S = {m.group(1)}.0" in raw("lib/hostkit/agent.py")
      and "why = owner_hold(hname)" in py_top_fn("lib/hostkit/agent.py", "relay")
-     and "select.select([0, c] if open_in else [c], [], [], HOLD_CHECK_S)" in py_top_fn("lib/hostkit/agent.py", "relay")),
+     and "r, w, _ = select.select(rl, wl, [], max(0.0, HOLD_CHECK_S - (time.monotonic() - looked)))" in py_top_fn("lib/hostkit/agent.py", "relay")
+     and "sendall" not in py_top_fn("lib/hostkit/agent.py", "relay") and "c.setblocking(False)" in py_top_fn("lib/hostkit/agent.py", "relay")),
+    ("SECURITY.md", r"what it holds, (\d+) KB at most each way, is dropped, not delivered",
+     lambda m: f"RELAY_BUFFER = {m.group(1)} << 10" in raw("lib/hostkit/agent.py")
+     and "len(to_vm) < RELAY_BUFFER" in py_top_fn("lib/hostkit/agent.py", "relay")
+     and (lambda f: f.find("to_vm.clear()") > f.find("finally:"))(py_top_fn("lib/hostkit/agent.py", "relay"))),
     ("SECURITY.md", r"only their public halves go to the host \(on the agent's stdin, checked to be ed25519 keys, one per role\)",
      lambda m: 'hosts.public_key(os.path.join(ssh_dir, r + ".pub"))' in py_top_fn("lib/hostkit/computer.py", "build")
      and "W.keys_document(read_stdin_doc())" in py_top_fn("lib/hostkit/agent.py", "op_create")

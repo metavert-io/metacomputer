@@ -1955,7 +1955,8 @@ boundaries:
   (nothing is relayed before: a program that took its port meanwhile gets nothing), and never while the host's owner
   holds that VM (their approval
   sitting or a handoff there: nothing of the controller's reaches it meanwhile; a relay already running is closed
-  within seconds, looked at again every 2 s while it lasts). The VMs are behind the host's own
+  within seconds, looked at again every 2 s while it lasts, whatever either side does: nothing in it blocks, so a side
+  that stops reading can't hold it open, and what it holds, 256 KB at most each way, is dropped, not delivered). The VMs are behind the host's own
   gateway, with its rules: no host LAN, tailnet or host services.
 - **End to end to the VM.** Every key for a hosted VM is made on the controller; only their public halves go to the
   host (on the agent's stdin, checked to be ed25519 keys, one per role), into the VM's root-owned key lists beside the

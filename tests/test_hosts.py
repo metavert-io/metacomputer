@@ -611,6 +611,7 @@ def _agent_requests(h):
             imp.kill()
         gw.kill()
         gw.wait()
+    backpressure(h, env, port, rd, listening, sit, lstart)
     eg = subprocess.Popen([PY, os.path.join(h.co, "echo.py"), str(port), "-config", os.path.join(rd, "gw.json")],
                           start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     write(os.path.join(rd, "netgw.pid"), str(eg.pid))
@@ -730,6 +731,83 @@ def _agent_requests(h):
     check("...the log 0600", oct(st.st_mode & 0o777) == "0o600")
     check("...and no key, password or stdin in it", "Abcd2345" not in open(os.path.join(h.co, "logs", "host-agent.log")).read()
           and "AAAAC3Nza" not in open(os.path.join(h.co, "logs", "host-agent.log")).read())
+
+
+PEER = r'''import socket, sys, time
+# A gateway stand-in that doesn't play along: "deaf" never reads what it's sent; "flood" sends without end.
+port, mode = int(sys.argv[1]), sys.argv[2]
+s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("127.0.0.1", port)); s.listen(4)
+c, _ = s.accept()
+if mode == "deaf":
+    c.sendall(b"SSH-2.0-deaf\\r\\n"); time.sleep(120)
+else:
+    chunk = b"x" * 65536
+    while True:
+        c.sendall(chunk)
+'''
+
+
+def backpressure(h, env, port, rd, listening, sit, lstart):
+    """A relay whose other side stops taking what it's sent (the VM's, or the controller's) still looks at the host
+    owner's hold every 2 s, and closes on it, dropping what it holds."""
+    import threading
+    peer = os.path.join(h.root, "peer.py")
+    write(peer, PEER)
+    for mode, who in (("deaf", "the VM's side stops reading while the controller floods it"),
+                      ("flood", "the controller stops reading while the VM's side floods it")):
+        for _ in range(50):
+            if not subprocess.run(["/usr/sbin/lsof", "-nP", f"-iTCP@127.0.0.1:{port}", "-sTCP:LISTEN", "-t"],
+                                  capture_output=True, text=True).stdout.strip():
+                break
+            time.sleep(0.1)
+        g = subprocess.Popen([PY, peer, str(port), mode, "-config", os.path.join(rd, "gw.json")], start_new_session=True)
+        try:
+            for _ in range(50):
+                if listening(g.pid):
+                    break
+                time.sleep(0.1)
+            write(os.path.join(rd, "netgw.pid"), str(g.pid))
+            p = subprocess.Popen(h.argv("ctrla1"), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                 env=env, bufsize=0)
+            stop = threading.Event()
+
+            def feed():
+                try:
+                    while not stop.is_set():
+                        p.stdin.write(b"y" * 65536)
+                        p.stdin.flush()
+                except (BrokenPipeError, OSError, ValueError):
+                    pass
+            if mode == "deaf":
+                threading.Thread(target=feed, daemon=True).start()
+                banner = p.stdout.read(len(b"SSH-2.0-deaf\r\n"))
+            else:
+                banner = b"(not read)"
+            time.sleep(3)                                     # long enough for every buffer on the way to fill
+            stuck = p.poll() is None
+            write(sit, json.dumps({"pid": os.getpid(), "start": lstart, "what": "macos approve"}))
+            t0 = time.time()
+            try:
+                p.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait()
+            took = time.time() - t0
+            stop.set()
+            err = p.stderr.read().decode(errors="replace")
+            for f in (p.stdin, p.stdout, p.stderr):
+                try:
+                    f.close()
+                except OSError:
+                    pass
+            check(f"a relay where {who}: still running, and closed within seconds once the host's owner takes the VM "
+                  "(exit 1), what it held dropped", stuck and p.returncode == 1 and took < 6
+                  and "the relay was closed" in err and "it held dropped" in err, (mode, stuck, p.returncode,
+                                                                                    round(took, 1), err[-300:], banner))
+            os.remove(sit)
+        finally:
+            g.kill()
+            g.wait()
 
 
 # --- the controller's side -----------------------------------------------------------------------------------------
