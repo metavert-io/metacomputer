@@ -127,7 +127,8 @@ The agent takes a request of the form `mchost/1 OPERATION WORDS...`, single spac
   list, the host's settings, its runner and its keys folders), and one change at a time goes to each VM: create,
   delete, start, stop and checkpoints share its lock (`.hosted/ID/NAME.lock`), and another meanwhile is refused.
 - A relay goes only to the port of that VM's own gateway (the host's `mcomp-netgw` for it, checked by its pid file,
-  its command line and its listening socket), only while the VM runs, and never while the host's owner holds that VM
+  its command line and its listening socket, and once connected, that it's the process that accepted the connection:
+  nothing is relayed before), only while the VM runs, and never while the host's owner holds that VM
   (approving it, or a handoff there): never to another program on the host. A relay that's running when they take it
   is closed within seconds (the agent looks again every 2 s while it lasts).
 - Everything it's asked is logged on the host (`logs/host-agent.log` in its checkout, 0600, a JSON line each: when,

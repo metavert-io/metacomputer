@@ -563,6 +563,61 @@ def _agent_requests(h):
         os.remove(path)
     r = subprocess.run(h.argv("ctrla1"), input=b"ping", capture_output=True, env=env, timeout=30)
     check("...and relays again once it's over", r.returncode == 0 and r.stdout.endswith(b"PING"), r)
+    # Between the gateway check and the connection, another program can take the port: here one that listens on it
+    # beside the gateway (SO_REUSEPORT), which macOS hands every new connection. The gateway still listens there, so
+    # every check before the connection passes; the one after it (who accepted it) refuses, before a byte moves.
+    port = int([ln.split("=")[1] for ln in open(os.path.join(h.co, "config", "vms", "ctrla1-web.env"))
+                if ln.startswith("SSH_PORT=")][0])
+    rd = os.path.join(h.co, ".run-vms", "ctrla1-web")
+    os.kill(int(open(os.path.join(rd, "netgw.pid")).read()), 15)
+    twin = os.path.join(h.root, "twin.py")
+    write(twin, "import socket, sys\nport, word = int(sys.argv[1]), sys.argv[2].encode()\ns = socket.socket()\n"
+          "s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)\ns.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)\n"
+          "s.bind(('127.0.0.1', port)); s.listen(4)\nwhile True:\n    c, _ = s.accept(); c.recv(64); c.sendall(word + b'\\r\\n')\n"
+          "    c.close()\n")
+
+    def listening(pid):
+        return str(pid) in subprocess.run(["/usr/sbin/lsof", "-nP", "-a", "-p", str(pid), f"-iTCP@127.0.0.1:{port}",
+                                           "-sTCP:LISTEN", "-t"], capture_output=True, text=True).stdout.split()
+    for _ in range(50):
+        if not subprocess.run(["/usr/sbin/lsof", "-nP", f"-iTCP@127.0.0.1:{port}", "-sTCP:LISTEN", "-t"],
+                              capture_output=True, text=True).stdout.strip():
+            break
+        time.sleep(0.1)
+    gw = subprocess.Popen([PY, twin, str(port), "GATEWAY", "-config", os.path.join(rd, "gw.json")], start_new_session=True)
+    imp = None
+    try:
+        for _ in range(50):
+            if listening(gw.pid):
+                break
+            time.sleep(0.1)
+        write(os.path.join(rd, "netgw.pid"), str(gw.pid))
+        imp = subprocess.Popen([PY, twin, str(port), "IMPOSTOR"], start_new_session=True)
+        for _ in range(50):
+            if listening(imp.pid):
+                break
+            time.sleep(0.1)
+        r = subprocess.run(h.argv("ctrla1"), input=b"ping", capture_output=True, env=env, timeout=30)
+        check("a relay whose connection another program took (it listens on the gateway's port beside it): refused "
+              "once connected, before a byte is relayed", r.returncode == 1 and r.stdout == b""
+              and b"isn't ctrla1-web's gateway (another program has its port now)" in r.stderr, r)
+        imp.kill()
+        imp.wait()
+        r = subprocess.run(h.argv("ctrla1"), input=b"ping", capture_output=True, env=env, timeout=30)
+        check("...and relayed once the gateway is the one that accepts it again", r.returncode == 0
+              and r.stdout == b"GATEWAY\r\n", r)
+    finally:
+        if imp is not None and imp.poll() is None:
+            imp.kill()
+        gw.kill()
+        gw.wait()
+    eg = subprocess.Popen([PY, os.path.join(h.co, "echo.py"), str(port), "-config", os.path.join(rd, "gw.json")],
+                          start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    write(os.path.join(rd, "netgw.pid"), str(eg.pid))
+    for _ in range(50):
+        if listening(eg.pid):
+            break
+        time.sleep(0.1)
     rc, ans, err = h.ask("ctrla1", "mchost/1 view web", b"")
     check("view relay: the same, to the VM's live view port (an Ubuntu VM's VNC through its gateway)",
           rc == 1 and "isn't ctrla1-web's gateway" in err, (rc, err))      # the stand-in gateway serves the SSH port only

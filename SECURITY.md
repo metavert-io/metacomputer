@@ -1941,7 +1941,9 @@ boundaries:
   to it. The host's own `vm delete` of one removes its entry and keys folder too. The 2-macOS-VM limit counts every VM on the host.
 - **A relay reaches the VM, nothing of the host's.** `ssh NAME` and `view NAME` connect only to the port of that VM's
   own gateway on the host's 127.0.0.1, while the VM runs, once its gateway is checked to be the process listening there
-  (its pid file, its command line, its socket), and never while the host's owner holds that VM (their approval
+  (its pid file, its command line, its socket) and, once connected, to be the process that accepted the connection
+  (nothing is relayed before: a program that took its port meanwhile gets nothing), and never while the host's owner
+  holds that VM (their approval
   sitting or a handoff there: nothing of the controller's reaches it meanwhile; a relay already running is closed
   within seconds, looked at again every 2 s while it lasts). The VMs are behind the host's own
   gateway, with its rules: no host LAN, tailnet or host services.
@@ -1970,8 +1972,6 @@ What doesn't hold:
   stand between the key and the rest of the account.
 - **The approvals of a macOS VM on a host are its owner's, on the host's screen** (until a live view that reaches the
   controller exists): whoever is at that screen can type into the VM, as at any window there.
-- **Between the gateway check and the connection** (a moment), the gateway could exit and another program of the
-  host account's take its port: that's the host owner's own account, which the host is trusted with anyway.
 
 ## A computer elsewhere (`--on server`, `--on oci`, `--on hetzner|digitalocean|vultr`)
 

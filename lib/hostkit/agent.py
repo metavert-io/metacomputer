@@ -727,17 +727,42 @@ def gateway_port(hname, key):
         raise Refused(f"couldn't tell whether {hname}'s gateway is the one listening") from None
     if f" -config {run_dir}/gw.json" not in cmd or str(pid) not in who.split():
         raise Refused(f"what listens on 127.0.0.1:{port} isn't {hname}'s gateway: nothing was relayed")
-    return int(port)
+    return int(port), pid
+
+
+def accepted_by(pid, port, local_port, wait=3.0):
+    """True when process PID holds the other end of this process's connection 127.0.0.1:LOCAL_PORT -> 127.0.0.1:PORT
+    (lsof: its established socket 127.0.0.1:PORT->127.0.0.1:LOCAL_PORT): the gateway checked a moment ago accepted it
+    itself, not a program that took its port since. Looked at for up to WAIT seconds (until it has accepted)."""
+    want = f"n127.0.0.1:{port}->127.0.0.1:{local_port}"
+    deadline = time.time() + wait
+    while True:
+        try:
+            out = subprocess.run(["/usr/sbin/lsof", "-nP", "-a", "-p", str(pid), "-iTCP", "-sTCP:ESTABLISHED", "-Fn"],
+                                 capture_output=True, text=True, timeout=10, env=child_env()).stdout
+        except (OSError, subprocess.SubprocessError):
+            return False
+        if want in out.splitlines():
+            return True
+        if time.time() >= deadline:
+            return False
+        time.sleep(0.1)
 
 
 HOLD_CHECK_S = 2.0                    # how often a relay looks again whether the host's owner holds its VM
 
 
-def relay(port, hname):
-    """This process's stdin to 127.0.0.1:PORT and back to its stdout, until both sides are done, or until the host's
-    owner holds VM HNAME (owner_hold, looked at every HOLD_CHECK_S while it lasts): then it's closed at once, and
-    Refused."""
+def relay(where, hname):
+    """This process's stdin to 127.0.0.1:PORT and back to its stdout (WHERE: (PORT, the gateway's pid), from
+    gateway_port), once the gateway is checked to be the process that accepted the connection (accepted_by: nothing is
+    sent or relayed before), until both sides are done, or until the host's owner holds VM HNAME (owner_hold, looked
+    at every HOLD_CHECK_S while it lasts): then it's closed at once, and Refused."""
+    port, pid = where
     c = socket.create_connection(("127.0.0.1", port), timeout=10)
+    if not accepted_by(pid, port, c.getsockname()[1]):
+        c.close()
+        raise Refused(f"what took this relay's connection on 127.0.0.1:{port} isn't {hname}'s gateway (another "
+                      "program has its port now): nothing was relayed")
     c.settimeout(None)
     up = down = 0
     open_in, open_out = True, True

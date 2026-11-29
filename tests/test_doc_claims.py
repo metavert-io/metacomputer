@@ -2139,6 +2139,11 @@ CLAIMS = [
     ("SECURITY.md", r"and never while the host's owner holds that VM \(their approval sitting or a handoff there",
      lambda m: "sitting, handoff = owners.open_sitting(), owners.open_handoff()" in py_top_fn("lib/hostkit/agent.py", "owner_hold")
      and py_top_fn("lib/hostkit/agent.py", "gateway_port").find("why = owner_hold(hname)") < py_top_fn("lib/hostkit/agent.py", "gateway_port").find("netgw.pid")),
+    ("SECURITY.md", r"once connected, to be the process that accepted the connection \(nothing is relayed before: a program that took its port meanwhile gets nothing\)",
+     lambda m: (lambda f: f.find("if not accepted_by(pid, port, c.getsockname()[1]):") > f.find("socket.create_connection")
+                and f.find("if not accepted_by(") < f.find("c.sendall(data)") and f.find("if not accepted_by(") < f.find("os.write(1, view)"))
+     (py_top_fn("lib/hostkit/agent.py", "relay"))
+     and 'want = f"n127.0.0.1:{port}->127.0.0.1:{local_port}"' in py_top_fn("lib/hostkit/agent.py", "accepted_by")),
     ("SECURITY.md", r"a relay already running is closed within seconds, looked at again every (\d+) s while it lasts",
      lambda m: f"HOLD_CHECK_S = {m.group(1)}.0" in raw("lib/hostkit/agent.py")
      and "why = owner_hold(hname)" in py_top_fn("lib/hostkit/agent.py", "relay")
