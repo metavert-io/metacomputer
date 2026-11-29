@@ -2818,6 +2818,40 @@ def test_listing_inputs():
             if os.path.isdir(src):
                 os.rmdir(src)
         open(src, "wb").write(saved)
+        # A link in place of an input (the listing's words; the plugin's listing fields, which every manifest takes):
+        # refused in both modes, nothing written, never followed into the outside file's words.
+        for rel, change in (("coding-agents/listing.json", lambda d: dict(d, summary=d["summary"].replace("cloud", "fog"))),
+                            ("plugin/.claude-plugin/plugin.json", lambda d: dict(d, homepage="https://elsewhere.example"))):
+            p = os.path.join(lab, rel)
+            outside = os.path.join(td, "outside-" + os.path.basename(rel))
+            json.dump(change(json.load(open(p))), open(outside, "w"), indent=2)
+            kept_bytes = open(p, "rb").read()
+            os.remove(p)
+            os.symlink(outside, p)
+            before, outside_before = lab_files(lab), open(outside, "rb").read()
+            got = [lab_run(lab, "sync-plugin.py", "--check"), lab_run(lab, "sync-plugin.py"),
+                   lab_run(lab, "build-openai-plugin.py", "--check")]
+            check(f"{rel} a link to a file outside: sync-plugin --check, sync-plugin and build-openai-plugin --check "
+                  "each refuse (exit 1, naming it as a link), with no traceback; nothing is written, and neither the "
+                  "outside file's words nor its address reach a manifest",
+                  all(rc == 1 and f"{rel} is a link" in o and "Traceback" not in o for rc, o in got)
+                  and lab_files(lab) == before and open(outside, "rb").read() == outside_before
+                  and not any(b"elsewhere.example" in v or b"in a fog" in v for k, v in lab_files(lab).items()
+                              if isinstance(v, bytes)), [(rc, o[-300:]) for rc, o in got])
+            os.remove(p)
+            open(p, "wb").write(kept_bytes)
+        sys.path.insert(0, os.path.join(LAB, "lib"))
+        from agentkit import listing
+        os.symlink(os.path.join(lab, "coding-agents", "listing.json"), os.path.join(td, "linked.json"))
+        try:
+            listing.read_regular("linked.json", td)
+            said = None
+        except ValueError as e:
+            said = str(e)
+        check("...lib/agentkit/listing.py's reader (the one the three programs share) refuses a link itself",
+              said and said.startswith("linked.json is a link"), said)
+        rc, out = lab_run(lab, "sync-plugin.py", "--check")
+        check("...and with the files put back, the copy checks clean again", rc == 0, out[-300:])
 
 
 test_layout()

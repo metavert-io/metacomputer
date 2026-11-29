@@ -185,8 +185,11 @@ def test_build(td):
             said[rel] = f"{type(e).__name__}: {e}"
         finally:
             B.LAB = real
-    check("the manifest's inputs too: a plugin.json or the listing's words that are a link are refused, never followed",
-          all(s and "is a link; the bundle takes regular files only" in s for s in said.values()), said)
+    check("the manifest's inputs too: a plugin.json or the listing's words that are a link are refused, never followed "
+          "(the words through lib/agentkit/listing.py's reader, which the channels share)",
+          said.get("plugin/.claude-plugin/plugin.json", "") and "is a link; the bundle takes regular files only"
+          in said["plugin/.claude-plugin/plugin.json"] and said.get(words_rel, "")
+          and said[words_rel].startswith("build-mcpb: coding-agents/listing.json is a link"), said)
 
 
 def test_rules():

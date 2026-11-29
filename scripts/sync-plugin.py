@@ -50,10 +50,22 @@ def relink(data):
     return data.replace(DRIVER_LINK.encode(), AGENT_DRIVER_LINK.encode())
 
 
+def regular_json(rel):
+    """This checkout's channel file rel as JSON, read with lib/agentkit/listing.py's reader (no link anywhere on its
+    way: a link there would bring another file's words into every manifest); one that is a link, isn't a regular
+    file, can't be read or isn't JSON ends the run (exit 1) naming it, before anything is written."""
+    sys.path.insert(0, os.path.join(LAB, "lib"))
+    from agentkit import listing as words_source
+    try:
+        return json.loads(words_source.read_regular(rel, LAB).decode("utf-8"))
+    except ValueError as e:
+        raise SystemExit(f"sync-plugin: {e}") from None
+
+
 def listing():
     """The plugin's listing fields (name, author, homepage, license, keywords...), kept in the plugin folder's own
     manifest: every channel's manifest takes them from it."""
-    return json.load(open(os.path.join(LAB, "plugin", ".claude-plugin", "plugin.json"), encoding="utf-8"))
+    return regular_json("plugin/.claude-plugin/plugin.json")
 
 
 def channels():
@@ -78,18 +90,15 @@ def words():
     sys.path.insert(0, os.path.join(LAB, "lib"))
     from agentkit import listing as words_source
     try:
-        return words_source.words()
+        return words_source.load(lambda rel: words_source.read_regular(rel, LAB))
     except ValueError as e:
         raise SystemExit(f"sync-plugin: {e}") from None
 
 
 def kept(rel):
     """A channel file as it is (JSON), for the parts of it its writer keeps: the version and the package that
-    scripts/release.sh writes at a release. A link or a missing file is refused."""
-    p = os.path.join(LAB, rel)
-    if os.path.islink(p) or not os.path.isfile(p):
-        raise SystemExit(f"sync-plugin: {rel} is missing or a link; it's a channel file of regular text")
-    return json.load(open(p, encoding="utf-8"))
+    scripts/release.sh writes at a release. A link, a missing file or one that isn't JSON is refused (regular_json)."""
+    return regular_json(rel)
 
 
 S = types.SimpleNamespace(LAB=LAB, listing=listing, relink=relink, words=words, kept=kept)  # what a channel's writers use

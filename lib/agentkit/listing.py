@@ -24,6 +24,7 @@ Works under any python3 (macOS's 3.9 included)."""
 import json
 import os
 import re
+import stat
 
 from . import manifests, registry
 
@@ -82,12 +83,32 @@ def check(d):
     return out
 
 
-def load(read=None):
-    """The source's words, checked: ValueError naming the source and every problem, a file that can't be read
-    included. read(rel) -> bytes reads the file (a builder's own reader, which refuses a link); the default opens it
-    in this checkout."""
+def read_regular(rel, lab=None):
+    """The bytes of the regular file rel in lab (default: this checkout), read with no link anywhere on its way: a
+    ValueError naming it when it, or a folder on its way from lab, is a link, when it isn't a regular file, or when it
+    can't be read. The one reader for the listing's inputs (the words, the plugin's listing fields, the channel files a
+    writer keeps parts of): scripts/sync-plugin.py, scripts/build-openai-plugin.py (through it) and
+    scripts/build-mcpb.py use it, so a link there is refused, never followed into another file's words."""
+    lab = lab or LAB
+    p = lab
+    for part in rel.split("/"):
+        p = os.path.join(p, part)
+        if os.path.islink(p):
+            raise ValueError(f"{rel} is a link (or a folder on its way is); the channels take regular files only")
     try:
-        raw = read(SOURCE) if read else open(os.path.join(LAB, SOURCE), "rb").read()
+        with open(p, "rb", opener=lambda f, flags: os.open(f, flags | os.O_NOFOLLOW)) as fh:
+            if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                raise ValueError(f"{rel} isn't a regular file")
+            return fh.read()
+    except OSError as e:
+        raise ValueError(f"{rel} can't be read ({e.strerror or e})") from None
+
+
+def load(read=None):
+    """The source's words, checked: ValueError naming the source and every problem, a file that can't be read or is
+    a link included. read(rel) -> bytes reads the file; the default is read_regular in this checkout."""
+    try:
+        raw = read(SOURCE) if read else read_regular(SOURCE)
     except OSError as e:
         raise ValueError(f"{SOURCE} can't be read ({e.strerror or e})") from None
     try:
@@ -164,7 +185,7 @@ def problems(lab=None, d=None):
             return bad
     else:
         try:
-            d = load(lambda rel: open(os.path.join(lab, rel), "rb").read())
+            d = load(lambda rel: read_regular(rel, lab))
         except ValueError as e:
             return [str(e)]
     out = []

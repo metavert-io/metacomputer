@@ -74,7 +74,7 @@ def listing_words():
     is."""
     from agentkit import listing
     try:
-        return listing.load(read=regular_file)
+        return listing.load(read=lambda rel: listing.read_regular(rel, LAB))
     except ValueError as e:
         raise SystemExit(f"build-mcpb: {e}") from None
 
