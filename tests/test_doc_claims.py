@@ -2131,6 +2131,12 @@ CLAIMS = [
      (raw("scripts/vm-commands.sh"))
      and '"ADMIN_USER=lume"' in fn_src("guests/macos/cli.sh", "gs_macos_cli_create_check")
      and '[ "${hosted:-0}" = 1 ] || [ "$(uname -m)" = arm64 ]' in fn_src("guests/macos/cli.sh", "gs_macos_cli_create_check")),
+    ("docs/hosts.md", r"Only once the host has deleted it does this Mac let go of it: its identity",
+     lambda m: (lambda f: 0 < f.find('remote_py delete --vm "$VM_NAME" --network-too \\') < f.find("remote_py identity --vm \"$VM_NAME\" --remove")
+                < f.find('"$VAULT_BIN" revoke --vm "$VM_NAME"') and f.find("hosted_first=1") > 0)
+     (fn_src("scripts/vm-commands.sh", "vm_delete_remote"))
+     and (lambda f: f.find('for label in sorted(n[len(pre):] for n in here if n.startswith(pre)):') < f.find('run_cli(["vm", "delete", hname'))
+     (py_top_fn("lib/hostkit/agent.py", "_delete"))),
     ("SECURITY.md", r"A create checks everything before it writes anything, and each VM takes one change at a time",
      lambda m: (lambda f: f.find("with vm_lock(controller, name):") < f.find("change_registry(controller, add)")
                 < f.find("private_file(ssh_dir, \"controller.pub\"") and f.find("if vnc and not password:") < f.find("with vm_lock"))

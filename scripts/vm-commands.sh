@@ -1017,6 +1017,17 @@ vm_delete_remote() {
   first="$RDP_SIG"
   remote_delete_plan
   [ "$RDP_SIG" = "$first" ] || die "$VM_NAME changed while you were confirming ($first, now $RDP_SIG); nothing was deleted. Run this again"
+  # A VM on a Mac host you control: the host deletes it first (its checkpoints, baseline, settings and keys there:
+  # its agent's delete), and only then does this Mac let go of it (its identity, tokens, vault binding, settings). A
+  # host that refuses, or can't be reached, leaves everything here as it was (vm delete --forget, at your own
+  # terminal, is for a host that's gone).
+  local hosted_first=0
+  if [ "${PROVIDER:-}" = mac-host ]; then
+    say "deleting $VM_NAME on $(remote_where) first (its agent's delete: its checkpoints and baseline there too)"
+    remote_py delete --vm "$VM_NAME" --network-too \
+      || die "it wasn't deleted on $(remote_where) (above), so nothing here was changed: its identity, tokens, vault binding and settings stay, and you can run this again"
+    gone+=("its VM on $(remote_where)"); hosted_first=1
+  fi
   events_watcher_stop
   hub_stop
   [ "${PROVIDER:-}" != mac-host ] || view_tunnel_close     # its live view's relay, if one is open
@@ -1043,7 +1054,7 @@ vm_delete_remote() {
   if [ "$(mc_vault_dir)" = "$own_vault" ] && [ -S "$own_vault/vault.sock" ] && [ -x "$VAULT_BIN" ]; then
     MCOMP_VAULT_DIR="$own_vault" "$VAULT_BIN" lock >/dev/null 2>&1 && gone+=("its vault's live tokens and tunnel (the vault is locked)")
   fi
-  if remote_made; then
+  if remote_made && [ "$hosted_first" = 0 ]; then
     local had=0
     "$PY" -c 'import json, sys; sys.exit(0 if json.load(open(sys.argv[1])).get("instance") else 1)' "$RUN_DIR/remote.json" 2>/dev/null && had=1
     say "deleting what $(remote_where) has for $VM_NAME"

@@ -646,6 +646,28 @@ def _agent_requests(h):
           and not os.path.exists(os.path.join(h.home, ".ssh", "metacomputer-ctrla1-web")), (rc, ans, err, h.calls()[-1:]))
     rc, ans, err = h.ask("ctrla1", "mchost/1 id web")
     check("a deleted VM's id: none (a VM made again under the name has another)", rc == 1, (rc, err))
+    # A VM with checkpoints: the agent deletes them first (this Mac's vm delete refuses a VM that has any), all of them
+    # or the VM isn't deleted.
+    rc, ans, err = h.ask("ctrla1", "mchost/1 create ck ubuntu", keys_doc("VWXYZ"))
+    json.dump(json.load(open(os.path.join(h.co, "runner.json"))) + [
+        {"name": f"ctrla1-ck-ckpt-{x}", "status": "stopped", "os": "linux"} for x in ("before", "x")],
+        open(os.path.join(h.co, "runner.json"), "w"))
+    write(os.path.join(h.co, "stub-fail"), "checkpoint --delete x")
+    n = len(h.calls())
+    rc, ans, err = h.ask("ctrla1", "mchost/1 delete ck")
+    check("delete of a VM with checkpoints, one of which won't go: refused, saying which, and the VM not deleted (still "
+          "in the list)", rc == 1 and "checkpoint x wasn't deleted" in err and "the VM wasn't deleted" in err
+          and not any(c.startswith("vm delete ctrla1-ck") for c in h.calls()[n:])
+          and "ck" in json.load(open(os.path.join(h.co, ".hosted", "ctrla1", "vms.json")))["vms"], (rc, err, h.calls()[n:]))
+    os.remove(os.path.join(h.co, "stub-fail"))
+    n = len(h.calls())
+    rc, ans, err = h.ask("ctrla1", "mchost/1 delete ck")
+    check("...and once they go: each checkpoint by this Mac's own checkpoint --delete, then its vm delete",
+          rc == 0 and h.calls()[n:] == ["--vm ctrla1-ck checkpoint --delete before --yes",
+                                        "--vm ctrla1-ck checkpoint --delete x --yes",
+                                        "vm delete ctrla1-ck --confirm ctrla1-ck --delete-vault"], (rc, err, h.calls()[n:]))
+    json.dump([v for v in json.load(open(os.path.join(h.co, "runner.json"))) if not v["name"].startswith("ctrla1-ck")],
+              open(os.path.join(h.co, "runner.json"), "w"))
     # The VM by its name here must still be the one made for this controller: its settings' line with its id, and its
     # build's host key. Otherwise it's taken off the list, and nothing is done to it.
     reg_of = lambda: json.load(open(os.path.join(h.co, ".hosted", "ctrla1", "vms.json")))["vms"]  # noqa: E731
@@ -1078,7 +1100,27 @@ def _controller_and_sshd(td, host, sd):
     rc, out, err = c.run("host", "remove", "h1")
     check("host remove while this checkout has computers on it: refused, nothing removed", rc == 1 and "hv" in err
           and os.path.exists(hostfile), err)
-    os.remove(vf)
+    # vm delete of a hosted computer: the host first; only then this Mac's side (its identity, tokens, vault binding,
+    # settings). A host that refuses leaves everything here as it was.
+    menv = dict(env, PATH=os.environ.get("PATH", ""), MCOMP_LOCK_DIR=os.path.join(host.home, "locks"))
+    r = subprocess.run([PY, os.path.join(c.co, "lib", "remote.py"), "identity", "--vm", "hv", "--write"],
+                       capture_output=True, env=menv, cwd=c.co, timeout=60)
+    check("(its identity here, as its build makes it)", r.returncode == 0, r)
+    ident = os.path.join(host.home, ".ssh", "metacomputer-hv", "computer-id")
+    rj = os.path.join(c.co, ".run-vms", "hv", "remote.json")
+    write(os.path.join(host.co, "stub-fail"), f"vm delete {cid}-hv")
+    rc, out, err = c.run("vm", "delete", "hv", "--confirm", "hv")
+    check("vm delete of a hosted computer whose host refuses: refused, and nothing here changed (its identity, its "
+          "record with the host's id, its settings)", rc != 0 and "nothing here was changed" in err
+          and os.path.exists(ident) and os.path.exists(vf) and json.load(open(rj)).get("instance") == again
+          and "hv" in json.load(open(os.path.join(host.co, ".hosted", cid, "vms.json")))["vms"],
+          (rc, os.path.exists(ident), os.path.exists(vf), json.load(open(rj)), err[-500:]))
+    os.remove(os.path.join(host.co, "stub-fail"))
+    rc, out, err = c.run("vm", "delete", "hv", "--confirm", "hv")
+    check("...and once the host deletes it (asked first): its identity and settings here go, the host's list has it "
+          "no more", rc == 0 and not os.path.exists(ident) and not os.path.exists(vf)
+          and "hv" not in json.load(open(os.path.join(host.co, ".hosted", cid, "vms.json")))["vms"]
+          and out.find("first") >= 0, (rc, out[-600:], err[-600:]))
     rc, out, err = c.run("host", "remove", "h1")
     check("host remove: its settings and this Mac's key for it gone; how to remove the line on the host said",
           rc == 0 and not os.path.exists(hostfile) and not os.path.exists(k) and f"metacomputer-controller-{cid}" in out

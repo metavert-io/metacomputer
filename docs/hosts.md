@@ -226,6 +226,14 @@ metacomputer vm create NAME --on HOST [--os macos] [--from NAME] [--no-build] [-
   (`~/.ssh/metacomputer-ID-NAME`, the controller's public keys with it), as the agent's delete does; its plan says so.
 - The host keeps its own keys for each VM (it builds and stops it), and the controller's public keys beside them.
 
+## Deleting a VM there
+
+`metacomputer vm delete NAME` asks the host first: its agent deletes the VM's checkpoints (each with the host's own
+`checkpoint --delete`), then the VM with the host's own `vm delete` (its baseline, settings and keys there). Only once
+the host has deleted it does this Mac let go of it: its identity (so its vault binding and every token made for it
+stop working), its live view's relay, its settings. A host that refuses (a checkpoint that won't go, a handoff there)
+leaves everything here as it was, so the same command can run again.
+
 ## Removing a controller
 
 - On the controller: delete its VMs there first (`metacomputer vm delete NAME` deletes them on the host too), then

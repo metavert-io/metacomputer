@@ -58,6 +58,8 @@ All notable changes to metacomputer are recorded here. The format follows
     A second live view while the first one's relay is open uses it again; stop and delete close it. A host's address
     is never a scoped (`%zone`) or link-local one. A hosted computer's settings are its guest's own (the guest's create
     check runs: a macOS one gets `ADMIN_USER=lume` and the rest), and `--from` is refused for a guest that isn't copied.
+    `vm delete` of a hosted computer asks the host first (its agent deletes the VM's checkpoints, then the VM), and only
+    then removes its identity, tokens and vault binding here: a host that refuses changes nothing here.
   - Hosts are places: `vm create NAME --on HOST [--os macos|ubuntu] [--from APPROVED]`, `list --on HOST`, `--os macos
     --on HOST`; `list` says where (WHERE: the host NAME). The VMs are made by the host's own metacomputer and run
     behind its gateway (no host LAN, tailnet or host services); every key for them is made here and only the public

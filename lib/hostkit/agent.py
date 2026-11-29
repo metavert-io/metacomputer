@@ -626,10 +626,22 @@ def _delete(controller, w):
     if os.path.exists(os.path.join(LAB, "config", "vms", hname + ".env")):
         # Stopped first, the usual way (this Mac's own stop: a handoff of its owner's holds it), so its delete needs no
         # --force (which would also pass over this Mac's own reasons not to: a session on it, its owner's default).
-        if lume_list(settings(hname)).get(hname, {}).get("status") == "running":
+        here = lume_list(settings(hname))
+        if here.get(hname, {}).get("status") == "running":
             rc, tail = run_cli(["--vm", hname, "stop"], STEP_TIMEOUT_S)
             if rc != 0:
                 raise Refused(f"{w['vm']} couldn't be stopped on this host to delete it (exit {rc}): {' | '.join(tail[-3:])}")
+        # Its checkpoints, each by this Mac's own checkpoint --delete (vm delete refuses a VM that has any): all of
+        # them, or the VM isn't deleted (what's left is said; the controller's side stays as it is).
+        pre = hname + "-ckpt-"
+        for label in sorted(n[len(pre):] for n in here if n.startswith(pre)):
+            if not W.CHECKPOINT.fullmatch(label):
+                raise Refused(f"{w['vm']} has a checkpoint this agent can't name ({W.shown(label, 40)}): the host's owner "
+                              "deletes it; nothing was deleted")
+            rc, tail = run_cli(["--vm", hname, "checkpoint", "--delete", label, "--yes"], STEP_TIMEOUT_S)
+            if rc != 0:
+                raise Refused(f"{w['vm']}'s checkpoint {label} wasn't deleted on this host (exit {rc}): "
+                              f"{' | '.join(tail[-3:])}; the VM wasn't deleted")
         rc, tail = run_cli(["vm", "delete", hname, "--confirm", hname, "--delete-vault"], STEP_TIMEOUT_S)
         if rc != 0:
             raise Refused(f"{w['vm']} wasn't deleted on this host (exit {rc}): {' | '.join(tail[-3:])}")
