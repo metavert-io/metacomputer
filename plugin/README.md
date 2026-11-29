@@ -1,10 +1,10 @@
 # metacomputer
 
-metacomputer gives Claude a disposable computer of its own: an Ubuntu 24.04 desktop in a virtual machine on your Mac.
-Claude operates it the way a person would, reading the screen through the accessibility tree, clicking and typing in
-Firefox, Chrome and other desktop apps, and recording video of what it did. It also works there the way a programmer
-would, with a shell, Python and the usual tools. The VM is kept away from your files, your accounts, your Mac and
-your network.
+metacomputer gives Claude a disposable computer of its own: an Ubuntu or macOS desktop in a virtual machine on your
+Mac, or an Ubuntu one in a cloud. Claude operates it the way a person would, reading the screen through the
+accessibility tree, clicking and typing in Firefox, Chrome, Safari and other desktop apps, and recording video of what
+it did. It also works there the way a programmer would, with a shell, Python and the usual tools. The VM is kept away
+from your files, your accounts, your Mac and your network.
 
 Use it when a task needs a real browser or a graphical app, when you want a link or a file opened somewhere other
 than your own machine, or when you want a recording of the work. For example: "use Firefox in the metacomputer to
@@ -14,13 +14,15 @@ me what it does".
 ## Requirements
 
 - A Mac with Apple silicon (M1 or later), macOS 14 or later, and about 15 GB of free disk. The secrets vault needs
-  macOS 15.
+  macOS 15. A macOS computer takes more: about 26 GB for Apple's restore image the first time, and about 31 GB for
+  each computer (docs/macos.md in the repository).
 - Claude Code. The plugin works in Claude Code only: the VM runs on your Mac.
 
 ## What the plugin contains
 
 - **Skills:** `metacomputer`, which tells Claude when a task belongs on the VM and how to drive this desktop, and
-  `cua-driver`, the guide to Cua Driver's tools on Linux (from Cua, MIT-licensed).
+  `cua-driver`, the guide to Cua Driver's tools (from Cua, MIT-licensed, its Linux guide; metacomputer's own notes
+  cover macOS).
 - **A skill**, `learn` (`/metacomputer:learn`), which reports repeated mistakes in your own metacomputer sessions.
 - **`scripts/metacomputer`**, a short launcher: it runs the metacomputer installed on your Mac with the same arguments,
   and with nothing installed its `setup` runs the plugin's `get.sh`. It isn't put on Claude Code's PATH (the plugin has

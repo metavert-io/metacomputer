@@ -3,7 +3,7 @@
 macOS on this Mac: a VM installed from Apple's restore image with no network device, set up offline by mcomp-vm
 (revision 3), then over SSH on this Mac's gateway; the owner approves Cua Driver once in the VM's own window. Its
 words, accounts, checks and parts are its [manifest](manifest.json); people's docs are [docs/macos.md](../../docs/macos.md)
-and the desktop skill's macOS notes (skills/metacomputer/DESKTOP.md, "macOS").
+and the desktop skill's macOS notes (skills/metacomputer/MACOS-DESKTOP.md).
 
 ## What's where
 
@@ -27,6 +27,8 @@ provision/             the payload, copied over SSH into the VM after its first 
                        LaunchDaemon
 mark/main.swift        mcomp-mark: VIRTUAL COMPUTER in the menu bar and a desktop picture (a LaunchAgent in cua's session)
 words.txt              the words a typeable password is made of
+mdm/cua-driver.mobileconfig   a sample configuration profile for an organisation that enrols these VMs in its own MDM
+                       (docs/macos.md, "If your organisation runs MDM"): untested, never installed by metacomputer
 guest_inspect.py       `metacomputer inspect`'s snapshot (sw_vers, vm_stat, lsappinfo, ps, lsof) and its rendering
 claims.tsv             its promises in the docs, pinned to its files (tests/test_doc_claims.py)
 ```
@@ -38,6 +40,7 @@ mode, SSH certificates, computers elsewhere.
 ## Its tests
 
 - `python3 tests/test_guests.py`: the package (manifest, parts, hooks, generated files, the lint).
-- `python3 tests/test_doc_claims.py`: its claims.tsv rows.
+- `python3 tests/test_doc_claims.py`: its claims.tsv rows (the sample profile's among them).
+- `plutil -lint guests/macos/mdm/cua-driver.mobileconfig`: the sample profile is a well-formed property list.
 - Live (a macOS VM; Apple's limit of two running applies): `metacomputer vm create NAME --os macos`, then
   `metacomputer --vm NAME macos approve` at your terminal on the Mac's screen.

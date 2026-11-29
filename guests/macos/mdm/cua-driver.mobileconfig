@@ -1,0 +1,204 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  A SAMPLE configuration profile for metacomputer's macOS computers, for an organisation that already runs MDM and
+  enrols them as it enrols any Mac (docs/macos.md, "If your organisation runs MDM"). UNTESTED: metacomputer has no MDM
+  to try it with. Some payloads need a supervised Mac, and macOS honours the privacy (PPPC) payload only from a profile
+  an MDM installs, never one installed by hand.
+
+  Before using it: replace com.example with your organisation's identifier, give every PayloadUUID a new value
+  (uuidgen), check Cua Driver's code requirement on a reference VM (codesign -dr - /Applications/CuaDriver.app), and try
+  it on one computer first.
+
+  It sets:
+  - Accessibility for Cua Driver (com.trycua.driver, Developer ID team YCK386LBJ7), pre-approved;
+  - Screen & System Audio Recording for Cua Driver as AllowStandardUserToSetSystemService: macOS lets no profile turn
+    it on, so a person still turns it on once, but cua (a standard user) may, with no administrator password;
+  - forceBypassScreenCaptureAlert (macOS 15.1 and later; supervised): macOS's recurring screen-capture notice skipped;
+  - Setup Assistant's panes after a login skipped, Safety Settings among them;
+  - Software Update's automatic checks, downloads and installs off (new macOS versions are a rebuild).
+-->
+<plist version="1.0">
+<dict>
+	<key>PayloadType</key>
+	<string>Configuration</string>
+	<key>PayloadVersion</key>
+	<integer>1</integer>
+	<key>PayloadScope</key>
+	<string>System</string>
+	<key>PayloadIdentifier</key>
+	<string>com.example.metacomputer.cua-driver</string>
+	<key>PayloadUUID</key>
+	<string>379972F0-C482-4566-BA97-6FAA3EE7E94A</string>
+	<key>PayloadDisplayName</key>
+	<string>metacomputer: Cua Driver (sample)</string>
+	<key>PayloadDescription</key>
+	<string>An untested sample for metacomputer's macOS computers: Cua Driver's privacy approvals, Setup Assistant's panes skipped and Software Update off. Replace its identifiers and UUIDs before use.</string>
+	<key>PayloadOrganization</key>
+	<string>Example (replace)</string>
+	<key>PayloadRemovalDisallowed</key>
+	<true/>
+	<key>PayloadContent</key>
+	<array>
+		<dict>
+			<key>PayloadType</key>
+			<string>com.apple.TCC.configuration-profile-policy</string>
+			<key>PayloadVersion</key>
+			<integer>1</integer>
+			<key>PayloadIdentifier</key>
+			<string>com.example.metacomputer.cua-driver.privacy</string>
+			<key>PayloadUUID</key>
+			<string>54943FE1-AFC3-4F7A-B6FE-3D806B30AD2F</string>
+			<key>PayloadDisplayName</key>
+			<string>Cua Driver: Accessibility and Screen Recording</string>
+			<key>Services</key>
+			<dict>
+				<key>Accessibility</key>
+				<array>
+					<dict>
+						<key>Identifier</key>
+						<string>com.trycua.driver</string>
+						<key>IdentifierType</key>
+						<string>bundleID</string>
+						<key>CodeRequirement</key>
+						<string>identifier "com.trycua.driver" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YCK386LBJ7</string>
+						<key>StaticCode</key>
+						<false/>
+						<key>Authorization</key>
+						<string>Allow</string>
+						<key>Comment</key>
+						<string>Cua Driver (/Applications/CuaDriver.app), the agent's driver in metacomputer's macOS computers</string>
+					</dict>
+				</array>
+				<key>ScreenCapture</key>
+				<array>
+					<dict>
+						<key>Identifier</key>
+						<string>com.trycua.driver</string>
+						<key>IdentifierType</key>
+						<string>bundleID</string>
+						<key>CodeRequirement</key>
+						<string>identifier "com.trycua.driver" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = YCK386LBJ7</string>
+						<key>StaticCode</key>
+						<false/>
+						<key>Authorization</key>
+						<string>AllowStandardUserToSetSystemService</string>
+						<key>Comment</key>
+						<string>macOS lets no profile turn Screen Recording on: a person does, once, and a standard user may</string>
+					</dict>
+				</array>
+			</dict>
+		</dict>
+		<dict>
+			<key>PayloadType</key>
+			<string>com.apple.applicationaccess</string>
+			<key>PayloadVersion</key>
+			<integer>1</integer>
+			<key>PayloadIdentifier</key>
+			<string>com.example.metacomputer.cua-driver.restrictions</string>
+			<key>PayloadUUID</key>
+			<string>D229EB35-A6E9-4F82-8A52-D21287532087</string>
+			<key>PayloadDisplayName</key>
+			<string>Screen capture without macOS's recurring notice</string>
+			<key>forceBypassScreenCaptureAlert</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>PayloadType</key>
+			<string>com.apple.SetupAssistant.managed</string>
+			<key>PayloadVersion</key>
+			<integer>1</integer>
+			<key>PayloadIdentifier</key>
+			<string>com.example.metacomputer.cua-driver.setupassistant</string>
+			<key>PayloadUUID</key>
+			<string>A07A406F-821C-4CE4-9FFB-67B587C79880</string>
+			<key>PayloadDisplayName</key>
+			<string>Setup Assistant's panes after a login skipped</string>
+			<key>SkipCloudSetup</key>
+			<true/>
+			<key>SkipiCloudStorageSetup</key>
+			<true/>
+			<key>SkipPrivacySetup</key>
+			<true/>
+			<key>SkipSiriSetup</key>
+			<true/>
+			<key>SkipScreenTime</key>
+			<true/>
+			<key>SkipTouchIDSetup</key>
+			<true/>
+			<key>SkipTrueTone</key>
+			<true/>
+			<key>SkipAppearance</key>
+			<true/>
+			<key>SkipAccessibility</key>
+			<true/>
+			<key>SkipUnlockWithWatch</key>
+			<true/>
+			<key>SkipFileVault</key>
+			<true/>
+			<key>SkipWallpaper</key>
+			<true/>
+			<key>SkipIntelligence</key>
+			<true/>
+			<key>SkipAppleIntelligence</key>
+			<true/>
+			<key>SkipTOS</key>
+			<true/>
+			<key>SkipTermsOfAddress</key>
+			<true/>
+			<key>SkipSetupItems</key>
+			<array>
+				<string>AppleID</string>
+				<string>Privacy</string>
+				<string>SafetySettings</string>
+				<string>SafetyAndHandling</string>
+				<string>Siri</string>
+				<string>ScreenTime</string>
+				<string>iCloudStorage</string>
+				<string>iCloudDiagnostics</string>
+				<string>Diagnostics</string>
+				<string>Intelligence</string>
+				<string>Appearance</string>
+				<string>Accessibility</string>
+				<string>TermsOfAddress</string>
+				<string>Welcome</string>
+				<string>Wallet</string>
+				<string>Lockdown</string>
+				<string>AppStore</string>
+				<string>Biometric</string>
+				<string>Payment</string>
+				<string>Registration</string>
+				<string>Location</string>
+				<string>FileVault</string>
+				<string>TOS</string>
+				<string>UnlockWithWatch</string>
+				<string>Wallpaper</string>
+			</array>
+		</dict>
+		<dict>
+			<key>PayloadType</key>
+			<string>com.apple.SoftwareUpdate</string>
+			<key>PayloadVersion</key>
+			<integer>1</integer>
+			<key>PayloadIdentifier</key>
+			<string>com.example.metacomputer.cua-driver.softwareupdate</string>
+			<key>PayloadUUID</key>
+			<string>541DA4CC-B533-4734-9D30-372A3685D6B5</string>
+			<key>PayloadDisplayName</key>
+			<string>Software Update off: new macOS versions are a rebuild</string>
+			<key>AutomaticCheckEnabled</key>
+			<false/>
+			<key>AutomaticDownload</key>
+			<false/>
+			<key>AutomaticallyInstallMacOSUpdates</key>
+			<false/>
+			<key>AutomaticallyInstallAppUpdates</key>
+			<false/>
+			<key>CriticalUpdateInstall</key>
+			<false/>
+			<key>ConfigDataInstall</key>
+			<false/>
+		</dict>
+	</array>
+</dict>
+</plist>

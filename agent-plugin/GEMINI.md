@@ -1,7 +1,8 @@
 # metacomputer
 
-This extension gives you metacomputer: a disposable Ubuntu 24.04 desktop VM on this Mac that you operate through the
-MCP tools `mcp_metacomputer_*` (Cua Driver, running inside the VM, reached through metacomputer's hub on the Mac).
+This extension gives you metacomputer: disposable Ubuntu or macOS desktop VMs on this Mac (Ubuntu ones in a cloud too)
+that you operate through the MCP tools `mcp_metacomputer_*` (Cua Driver, running inside the VM, reached through
+metacomputer's hub on the Mac).
 
 - Before you use them, activate the `metacomputer` skill: it says when the virtual computer is the right tool and how to
   drive it (read the screen through the accessibility tree, act, then check the result).

@@ -73,6 +73,12 @@ All notable changes to metacomputer are recorded here. The format follows
   what's off-limits there). One skill for every agent's loader, with a notes file per system beside it; a macOS report
   without the hub's note naming the virtual computer stops the agent (it could be the Mac itself). Cua Driver's
   vendored skill covers both systems (its description and lab note, its macOS permission rule: never an agent's here).
+- **MDM, bring your own** ([docs/macos.md](docs/macos.md#if-your-organisation-runs-mdm)): for an organisation that
+  already runs MDM, how to enrol the macOS VMs as any Mac, and a sample configuration profile for Cua Driver
+  (`guests/macos/mdm/cua-driver.mobileconfig`: Accessibility pre-approved and Screen Recording settable by a standard
+  user, for `com.trycua.driver` of team YCK386LBJ7, `forceBypassScreenCaptureAlert`, Setup Assistant's panes skipped
+  with Safety Settings, Software Update off). It's untested (no MDM to try it with), and some payloads may need a
+  supervised Mac.
 
 ### Changed
 
@@ -90,7 +96,9 @@ All notable changes to metacomputer are recorded here. The format follows
   value for isn't shown (the macOS guest-status no longer sends placeholders: next build).
 - **The guest digest covers a guest's compiled sources** (its manifest's new `compiled` part; macOS: `mark/`), so a
   change to mcomp-mark tells macOS VMs that a rebuild would add it.
-
+- **Docs:** docs/macos.md reworked for a new reader (its parts linked at the top, driving it summed up, the licence
+  line linking the Terms of Service); the README, the plugins' pages and Gemini CLI's context file name macOS
+  computers.
 - **mcomp-vm revision 3** (`MCOMP_VM_TAG=v0.7.2-mcomp.3`): the installer builds it, and every run passes
   `--no-share-folders` too where the runner has it (a macOS VM otherwise gets Lume's live-share device).
 - **Guest packages:** a guest's hooks may be optional (`mc_gs_opt`: `fetch_dir`, `fetch_keys`, `fetch_more`,
