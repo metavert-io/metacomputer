@@ -134,7 +134,7 @@ TOKEN_RE = re.compile(r"^(s[0-9a-f]{8}):[0-9]+$")    # an element token: <snapsh
 KINDS = ("claude-code", "call", "sdk", "status", "test", "web")
 
 CLI = owners.cli()
-from guestkit import manifests as _guest_manifests, registry as _guests  # noqa: E402  (the guest's words)
+from guestkit import about as _guest_about, manifests as _guest_manifests, registry as _guests  # noqa: E402  (the guest's words)
 _GUEST = _guests.of_env()               # the guest this hub's VM runs (its settings' GUEST: MCOMP_GUEST), else the default
 IDENTITY = (
     "THIS SERVER IS THE VIRTUAL COMPUTER (the metacomputer project): an isolated "
@@ -296,13 +296,15 @@ CONSENT_NOTE_NO_SHELL = (
     "to tell you to go on.")
 # Whether the guest brings its own approval command (guests/OS/cli.sh: `metacomputer OS approve`), named in the notes.
 _GUEST_APPROVES = os.path.isfile(_guests.path(_GUEST, "cli.sh"))
-# A guest's line for health_report (its manifest's health_note), as the hub's note there.
+# health_report's note: which operating system this computer runs (its build's record, lib/guestkit/about.py: what the
+# guest reported when it was built, else its release; nothing is asked of the VM), then a guest's own line (its
+# manifest's health_note) and, with it, where its owner's approvals show.
 _HEALTH_NOTE = _guest_manifests.manifest(_GUEST).get("health_note") or ""
-_VM_WORDS = _guest_manifests.vm_words(_GUEST, version=True)        # "a macOS 27.2 VM": without its own article
-_VM_WORDS = _VM_WORDS[len(_guest_manifests.manifest(_GUEST)["article"]) + 1:]
-HEALTH_NOTE = (f"metacomputer hub: this virtual computer runs {_VM_WORDS}. "
-               + _HEALTH_NOTE + (f" Its owner's approvals: `{_APPROVE.replace(' approve', ' consents')}` shows them."
-                                 if _HEALTH_NOTE else "")) if _HEALTH_NOTE else ""
+_OS = _guest_about.of(_GUEST, os.environ.get("MCOMP_RUN_DIR") or None, os.environ.get("MCOMP_PLACE") or None)
+_OS_WORDS = _guest_about.words(_OS) + (f" ({_OS['arch']})" if _OS["arch"] else "")     # "macOS 27.2.1 (arm64)"
+HEALTH_NOTE = (f"metacomputer hub: this virtual computer{f' ({_VM})' if _VM else ''} runs {_OS_WORDS}, in a VM: not "
+               "the user's Mac." + (f" {_HEALTH_NOTE} Its owner's approvals: "
+                                    f"`{_APPROVE.replace(' approve', ' consents')}` shows them." if _HEALTH_NOTE else ""))
 
 
 def host_of(env=None):

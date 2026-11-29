@@ -41,7 +41,7 @@ vm_settings_row() {
       # A computer elsewhere (PLACE): whether its SSH answers now (a few seconds at most; its provider isn't asked,
       # except one whose own API says asleep or awake without waking it: its transport's probe).
       local rstate=""
-      if [ "${PLACE:-mac}" != mac ]; then
+      if [ "${PLACE:-local}" != local ]; then
         mc_t_where
         rstate="$("$PY" "$LAB_ROOT/lib/remote.py" probe --vm "$VM_NAME" --run-dir "${RUN_DIR:-$LAB_ROOT/.run-vms/$VM_NAME}" \
                    "${MC_T_WHERE[@]}" --timeout 2 2>/dev/null || echo unknown)"
@@ -49,11 +49,11 @@ vm_settings_row() {
       fi
       "$PY" -c 'import json, sys
 k = ["file", "kind", "vm", "baseline", "ssh_port", "vnc_port", "vault", "spool", "volumes", "ssh_dir", "run_dir", "log_dir",
-     "place", "remote_state", "provider"]
+     "place", "remote_state", "provider", "guest"]
 print(json.dumps(dict(zip(k, sys.argv[1:]), ok=True)))' \
         "$MC_SETTINGS_LABEL" "$MC_SETTINGS_KIND" "$VM_NAME" "$BASELINE_NAME" "$SSH_PORT" "$VNC_PORT" "$(mc_vault_dir)" \
         "${EVENTS_SPOOL:-}" "${VOLUMES:-}" "$SSH_DIR" "${RUN_DIR:-$LAB_ROOT/.run}" "${LOG_DIR:-$LAB_ROOT/logs}" \
-        "${PLACE:-mac}" "$rstate" "${PROVIDER:-local-lume}"
+        "${PLACE:-local}" "$rstate" "${PROVIDER:-local-lume}" "${GUEST:-$MC_GUEST_DEFAULT}"
     else
       # Refused, but still a VM's settings: its names and folders as the file says them (unchecked) go in the row,
       # so nothing that's that VM's can be deleted with another; `vm delete` refuses folders it can't know.
@@ -74,21 +74,36 @@ vm_all_settings() {
   if [ "${MC_SETTINGS_KIND:-}" = config ]; then vm_settings_row "" "$LOCAL_CONFIG" "$MC_SETTINGS_LABEL"; fi
 }
 
-# `metacomputer list` and `vm list` (the same): every VM, where it is (lib/placement.py; every one is on this Mac),
-# the one these settings act on (*), and the default computer.
-vm_list() { # [--on PLACE] [--json]
-  local json=() on=() a tmp rc=0 sel="$VM_NAME" def="" problem="${MC_DEFAULT_PROBLEM:-}"
-  local usage="usage: metacomputer list [--on PLACE] [--json]   (or: metacomputer vm list ...)"
-  sa_check metacomputer "${usage#usage: }" 0 0 "--json" "--on=" "$@" || return 0   # (-h/--help: bin/metacomputer's)
+# `metacomputer list` and `vm list` (the same): every VM, what it runs (lib/guestkit/about.py: its build's record, no VM
+# asked), where it is (lib/placement.py), the one these settings act on (*), the default computer and each OS's.
+vm_list() { # [--on PLACE] [--os OS] [--json]
+  local json=() on=() os=() a g tmp rc=0 sel="$VM_NAME" def="" problem="${MC_DEFAULT_PROBLEM:-}" osdef=()
+  local usage="usage: metacomputer list [--on PLACE] [--os OS] [--json]   (or: metacomputer vm list ...)"
+  sa_check metacomputer "${usage#usage: }" 0 0 "--json" "--on= --os=" "$@" || return 0   # (-h/--help: bin/metacomputer's)
   while [ $# -gt 0 ]; do
     case "$1" in
       --json) json=(--json) ;;
-      --on) vc_once --on; [ $# -ge 2 ] && [ -n "$2" ] || die "--on needs a place: mac (this Mac) or cloud ($usage)"; on=(--on "$2"); shift ;;
-      --on=*) vc_once --on; [ -n "${1#--on=}" ] || die "--on needs a place: mac (this Mac) or cloud ($usage)"; on=(--on "${1#--on=}") ;;
+      --on) vc_once --on; [ $# -ge 2 ] && [ -n "$2" ] || die "--on needs a place: local (this Mac) or cloud ($usage)"; on=(--on "$2"); shift ;;
+      --on=*) vc_once --on; [ -n "${1#--on=}" ] || die "--on needs a place: local (this Mac) or cloud ($usage)"; on=(--on "${1#--on=}") ;;
+      --os) vc_once --os; [ $# -ge 2 ] && [ -n "$2" ] || die "--os needs an operating system: ${MC_GUESTS// / or } ($usage)"; os=(--os "$2"); shift ;;
+      --os=*) vc_once --os; [ -n "${1#--os=}" ] || die "--os needs an operating system: ${MC_GUESTS// / or } ($usage)"; os=(--os "${1#--os=}") ;;
       *) die "$usage" ;;
     esac
     shift
   done
+  # Each OS's own default (config/default-vm-OS): its name, or why it can't be read (a listing reports it).
+  for g in $MC_GUESTS; do
+    if mc_read_default_os "$g"; then [ -z "$MC_OS_DEFAULT_PTR" ] || osdef+=(--os-default "$g=$MC_OS_DEFAULT_PTR")
+    else osdef+=(--os-default-problem "$g=$MC_REFUSAL"); fi
+  done
+  # With --os: which computer `--os OS` acts on now (scripts/lib.sh mc_os_pick, the resolver's own), or why none.
+  if [ ${#os[@]} -gt 0 ]; then
+    g="$(printf '%s' "${os[1]}" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
+    case " $MC_GUESTS " in *" $g "*)
+      if MC_ON_ARG="${on[1]:-}" mc_os_pick "$g" "${MC_ENV_NODEF:-}"; then osdef+=(--os-pick "$MC_OS_PICK" --os-pick-how "$MC_OS_HOW")
+      else osdef+=(--os-pick-problem "$MC_REFUSAL"); fi ;;
+    esac
+  fi
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/mcomp-vms.XXXXXX")" || die "couldn't make a temporary folder"
   vm_all_settings > "$tmp/settings.jsonl"
   local runner=(--runner-failed)
@@ -123,7 +138,8 @@ vm_list() { # [--on PLACE] [--json]
   elif [ -n "${MC_ENV_NODEF:-}" ] && { [ -n "${MC_DEFAULT_PTR:-}" ] || [ -n "$problem" ]; }; then ovr="MCOMP_NO_DEFAULT_VM=$MC_ENV_NODEF"
   fi
   "$PY" "$LAB_ROOT/lib/vms.py" list --settings "$tmp/settings.jsonl" "${runner[@]}" --selected "$sel" --default "$def" \
-    --default-problem "$problem" --overridden-by "$ovr" ${on[@]+"${on[@]}"} ${json[@]+"${json[@]}"} || rc=$?
+    --default-problem "$problem" --overridden-by "$ovr" ${on[@]+"${on[@]}"} ${os[@]+"${os[@]}"} \
+    ${osdef[@]+"${osdef[@]}"} ${json[@]+"${json[@]}"} || rc=$?
   "$LAB_ROOT/scripts/safe-rmtree.sh" --quiet "$tmp"
   return $rc
 }
@@ -134,16 +150,22 @@ vm_list() { # [--on PLACE] [--json]
 # or the main VM's own name, which removes config/default-vm: config/local.env's VM again, as before there was one).
 # The pointer is written in one step: a temporary file in config/, renamed over it. Only that file changes: no VM
 # is started, stopped or changed, and a hub or session already running keeps the VM it started with.
-vm_default() { # [NAME] [--json]
-  local name="" json=0 a info kind label usage="usage: metacomputer default [NAME] [--json]"
-  sa_check metacomputer "${usage#usage: }" 0 1 "--json" "" "$@" || return 0
-  for a in "$@"; do
-    case "$a" in
+vm_default() { # [NAME] [--json] | --os OS [NAME | --clear] [--json]
+  local name="" json=0 a info kind label os="" clear=0 usage="usage: metacomputer default [NAME] [--json] | default --os OS [NAME | --clear] [--json]"
+  sa_check metacomputer "${usage#usage: }" 0 1 "--json --clear" "--os=" "$@" || return 0
+  while [ $# -gt 0 ]; do
+    case "$1" in
       --json) json=1 ;;
+      --clear) clear=1 ;;
+      --os) [ $# -ge 2 ] || die "$usage"; os="$2"; shift ;;
+      --os=*) os="${1#--os=}" ;;
       -*) die "$usage" ;;
-      *) [ -z "$name" ] || die "one computer, please (got '$name' and '$a'); $usage"; name="$a" ;;
+      *) [ -z "$name" ] || die "one computer, please (got '$name' and '$1'); $usage"; name="$1" ;;
     esac
+    shift
   done
+  if [ -n "$os" ]; then vm_default_os "$os" "$name" "$clear" "$json"; return; fi
+  [ "$clear" = 0 ] || die "--clear is for an OS's default (metacomputer default --os OS --clear); your default computer changes with metacomputer default NAME"
   if [ -z "$name" ]; then vm_default_show "$json"; return; fi
   mc_valid_vm_name "$name" || die "'$name' isn't a VM name (letters, digits, '.', '-' and '_'); config/default-vm was left as it was"
   # NAME's lock, the one a build, vm delete, reset, restore and start of it hold, from the check below to the write:
@@ -158,7 +180,7 @@ vm_default() { # [NAME] [--json]
   esac
   # The settings NAME resolves to, as every command would load them for --vm NAME (in a subshell: only a check).
   info="$(mc_load_settings "$name" "" >/dev/null 2>&1 || { printf '%s' "$MC_REFUSAL"; exit 1; }
-          printf '%s\n%s\n%s' "$MC_SETTINGS_KIND" "${PLACE:-mac}" "$MC_SETTINGS_LABEL")" \
+          printf '%s\n%s\n%s' "$MC_SETTINGS_KIND" "${PLACE:-local}" "$MC_SETTINGS_LABEL")" \
     || die "$name can't be your default computer: $info. config/default-vm was left as it was"
   kind="${info%%$'\n'*}"; info="${info#*$'\n'}"; MC_DEFAULT_PLACE="${info%%$'\n'*}"; label="${info#*$'\n'}"
   local had="" ok=1
@@ -188,26 +210,168 @@ vm_default() { # [NAME] [--json]
     *) die "$name can't be your default computer: its settings are $label, not config/vms/$name.env or the main VM's; config/default-vm was left as it was" ;;
   esac
 }
-vm_default_write() { # NAME: config/default-vm holds NAME, written whole (a rename over the old one)
-  local tmp
-  [ ! -d "$MC_DEFAULT_FILE" ] || [ -L "$MC_DEFAULT_FILE" ] || die "config/default-vm is a folder, not the file metacomputer writes; nothing was changed (look at it, then remove it yourself)"
-  tmp="$(mktemp "$LAB_ROOT/config/.default-vm.XXXXXX" 2>/dev/null)" || die "couldn't write config/default-vm (no temporary file in config/); it was left as it was"
-  if printf '%s\n' "$1" > "$tmp" && "$PY" -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$tmp" "$MC_DEFAULT_FILE"; then
+vm_default_write() { # NAME [FILE]: config/default-vm (or FILE, an OS's: config/default-vm-OS) holds NAME, written whole
+  # (a rename over the old one)
+  local tmp f="${2:-$MC_DEFAULT_FILE}" shown
+  shown="config/$(basename "$f")"
+  [ ! -d "$f" ] || [ -L "$f" ] || die "$shown is a folder, not the file metacomputer writes; nothing was changed (look at it, then remove it yourself)"
+  tmp="$(mktemp "$LAB_ROOT/config/.default-vm.XXXXXX" 2>/dev/null)" || die "couldn't write $shown (no temporary file in config/); it was left as it was"
+  if printf '%s\n' "$1" > "$tmp" && "$PY" -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$tmp" "$f"; then
     return 0
   fi
   rm -f "$tmp"
-  die "couldn't write config/default-vm; it was left as it was"
+  die "couldn't write $shown; it was left as it was"
+}
+# `metacomputer default --os OS [NAME | --clear] [--json]`: your default computer of that OS, the one --os OS acts on
+# (config/default-vm-OS; scripts/lib.sh reads it as the first choice for --os OS). With NAME: NAME must resolve to
+# settings exactly as --vm NAME would, and run OS; written in one step under NAME's lock, as `default NAME` is.
+# --clear removes it (then --os OS acts on your default computer when it runs OS, else on the one computer that does).
+# Without either: which it is, or what --os OS would choose now and why. Only that file changes: no VM does.
+vm_default_os() { # OS NAME CLEAR(0|1) JSON(0|1)
+  local os name="$2" clear="$3" json="$4" file label info kind place slabel guest rc=0 had="" ok=1
+  os="$(printf '%s' "$1" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
+  case " $MC_GUESTS " in *" $os "*) ;; *) die "--os takes an operating system: ${MC_GUESTS// / or }, not '$1'" ;; esac
+  file="$MC_DEFAULT_FILE-$os"; label="$(mc_gs "$os" label)"
+  if [ "$clear" = 1 ]; then
+    [ -z "$name" ] || die "--clear takes no computer's name: metacomputer default --os $os --clear"
+    if [ -e "$file" ] || [ -L "$file" ]; then
+      [ ! -d "$file" ] || [ -L "$file" ] || die "config/default-vm-$os is a folder, not the file metacomputer writes; nothing was changed (look at it, then remove it yourself)"
+      rm -f "$file" || die "couldn't remove config/default-vm-$os; nothing was changed"
+      vm_default_os_said "$json" "$os" "" "" removed "You have no default $label computer now (config/default-vm-$os removed): --os $os acts on your default computer when it runs $label, else on the one $label computer"
+    else
+      vm_default_os_said "$json" "$os" "" "" unchanged "You have no default $label computer (no config/default-vm-$os); nothing was changed"
+    fi
+    return 0
+  fi
+  if [ -z "$name" ]; then vm_default_os_show "$os" "$json"; return; fi
+  mc_valid_vm_name "$name" || die "'$name' isn't a VM name (letters, digits, '.', '-' and '_'); config/default-vm-$os was left as it was"
+  # NAME's lock from the check to the write, as for `default NAME`.
+  lock_hold "$(vm_lock_name "$name")" "${MCOMP_LOCK_WAIT:-10}" "metacomputer default --os $os $name" || rc=$?
+  case "$rc" in
+    0) ;;
+    1) die "the VM $name is being built, deleted or changed ($LOCK_OWNER); config/default-vm-$os was left as it was. Run this again when it's done" ;;
+    *) die "couldn't make the private lock folder (MCOMP_LOCK_DIR, or the per-user temporary folder); config/default-vm-$os was left as it was" ;;
+  esac
+  info="$(mc_load_settings "$name" "" >/dev/null 2>&1 || { printf '%s' "$MC_REFUSAL"; exit 1; }
+          printf '%s\n%s\n%s\n%s' "$MC_SETTINGS_KIND" "${PLACE:-local}" "${GUEST:-$MC_GUEST_DEFAULT}" "$MC_SETTINGS_LABEL")" \
+    || die "$name can't be your default $label computer: $info. config/default-vm-$os was left as it was"
+  kind="$(printf '%s\n' "$info" | sed -n 1p)"; place="$(printf '%s\n' "$info" | sed -n 2p)"
+  guest="$(printf '%s\n' "$info" | sed -n 3p)"; slabel="$(printf '%s\n' "$info" | sed -n '4,$p')"
+  case "$kind" in vm|local|defaults) ;; *)
+    die "$name can't be your default $label computer: its settings are $slabel, not config/vms/$name.env or the main VM's; config/default-vm-$os was left as it was" ;; esac
+  if [ "$guest" != "$os" ]; then
+    die "$name runs $(mc_gs "$guest" label 2>/dev/null || printf '%s' "$guest"), not $label, so it can't be your default $label computer ($(vm_os_listing)); config/default-vm-$os was left as it was"
+  fi
+  mc_read_default_os "$os" 2>/dev/null && had="$MC_OS_DEFAULT_PTR" || ok=0
+  MC_DEFAULT_PLACE="$place"
+  if [ "$ok" = 1 ] && [ "$had" = "$name" ]; then
+    vm_default_os_said "$json" "$os" "$name" "$slabel" unchanged "already your default $label computer"
+    return 0
+  fi
+  vm_default_write "$name" "$file"
+  vm_default_os_said "$json" "$os" "$name" "$slabel" set "now your default $label computer: --os $os acts on it"
+}
+vm_default_os_said() { # JSON OS NAME LABEL CHANGE WORDS
+  local where=""
+  if [ -n "$3" ]; then
+    where="$("$PY" -c 'import sys; sys.path.insert(0, sys.argv[1]); import placement; print(placement.label(sys.argv[2]))' \
+             "$LAB_ROOT/lib" "${MC_DEFAULT_PLACE:-local}" 2>/dev/null)" || where="this Mac"
+  fi
+  if [ "$1" = 1 ]; then
+    "$PY" -c 'import json, sys
+os_, n, label, change, place, where, words = sys.argv[1:8]
+print(json.dumps({"os": os_, "default": n or None, "place": place if n else None, "where": where or None,
+                  "settings": label or None, "pointer": ("config/default-vm-" + os_) if n else None, "change": change,
+                  "message": words, "ok": True}))' "$2" "$3" "$4" "$5" "${MC_DEFAULT_PLACE:-local}" "$where" "$6"
+  elif [ -n "$3" ]; then
+    printf '%s\n' "$3 ($where, $4) is $6."
+  else
+    printf '%s\n' "$6."
+  fi
+}
+# Every computer here with what it runs, for a refusal: "NAME (LABEL VERSION), ..." (lib/guestkit/about.py).
+vm_os_listing() {
+  local tmp out
+  tmp="$(mktemp "${TMPDIR:-/tmp}/mcomp-vms.XXXXXX")" || { printf 'metacomputer list --os shows them'; return 0; }
+  vm_all_settings > "$tmp" 2>/dev/null
+  out="$("$PY" -c 'import json, sys
+sys.path.insert(0, sys.argv[2])
+from guestkit import about, registry
+rows = []
+for line in open(sys.argv[1]):
+    try: r = json.loads(line)
+    except ValueError: continue
+    if not r.get("ok") or not r.get("vm"): continue
+    g = r.get("guest") or registry.DEFAULT
+    w = about.words(about.of(g, r.get("run_dir"), r.get("place"))) if g in registry.GUESTS else "GUEST=" + g
+    rows.append(r["vm"] + " (" + w + ")")
+print("the computers: " + (", ".join(sorted(rows)) or "none"))' "$tmp" "$LAB_ROOT/lib" 2>/dev/null)" || out="metacomputer list --os shows them"
+  rm -f "$tmp"
+  printf '%s' "$out"
+}
+vm_default_os_show() { # OS JSON
+  local os="$1" json="$2" label name="" slabel="" err="" pointer="" pick="" how="" place=local info words nopick=""
+  label="$(mc_gs "$os" label)"
+  if ! mc_read_default_os "$os"; then
+    err="$MC_REFUSAL"
+  elif [ -n "$MC_OS_DEFAULT_PTR" ]; then
+    name="$MC_OS_DEFAULT_PTR"; pointer="config/default-vm-$os"
+    info="$(mc_load_settings "$name" "" >/dev/null 2>&1 || { printf '%s' "$MC_REFUSAL"; exit 1; }
+            printf '%s\n%s\n%s' "${PLACE:-local}" "${GUEST:-$MC_GUEST_DEFAULT}" "$MC_SETTINGS_LABEL")" \
+      || err="config/default-vm-$os makes $name your default $label computer, but: $info"
+    if [ -z "$err" ]; then
+      place="$(printf '%s\n' "$info" | sed -n 1p)"; slabel="$(printf '%s\n' "$info" | sed -n '3,$p')"
+      [ "$(printf '%s\n' "$info" | sed -n 2p)" = "$os" ] \
+        || err="config/default-vm-$os makes $name your default $label computer, but it runs $(mc_gs "$(printf '%s\n' "$info" | sed -n 2p)" label 2>/dev/null || echo another system)"
+    fi
+  elif mc_os_pick "$os" "${MC_ENV_NODEF:-}"; then
+    pick="$MC_OS_PICK"; how="$MC_OS_HOW"
+  else
+    err="$MC_REFUSAL"; nopick=1      # no default of its own, and --os can't choose one
+  fi
+  case "$how" in
+    default) words="your default computer, which runs $label" ;;
+    only) words="the one $label computer here" ;;
+    *) words="" ;;
+  esac
+  if [ "$json" = 1 ]; then
+    "$PY" -c 'import json, sys
+sys.path.insert(0, sys.argv[10])
+import placement
+os_, n, label, pointer, err, pick, how, place, words = sys.argv[1:10]
+print(json.dumps({"os": os_, "default": n or None, "pointer": pointer or None, "settings": label or None,
+                  "place": place if n and not err else None, "where": placement.label(place) if n and not err else None,
+                  "chosen": (n or pick or None) if not err else None, "how": ("os-default" if n else how) or None,
+                  "ok": not err, "error": err or None, "message": words or None}))' \
+      "$os" "$name" "$slabel" "$pointer" "$err" "$pick" "$how" "$place" "$words" "$LAB_ROOT/lib"
+    [ -z "$err" ]; return
+  fi
+  if [ -n "$nopick" ]; then
+    printf '%s\n' "You have no default $label computer (config/default-vm-$os), and --os $os can't choose one: $err." >&2
+    return 1
+  fi
+  if [ -n "$err" ]; then
+    printf '%s\n' "metacomputer: $err." "--os $os refuses until it's fixed (it never falls back to another computer): metacomputer default --os $os NAME chooses one (metacomputer list --os $os shows them)." >&2
+    return 1
+  fi
+  if [ -n "$name" ]; then
+    local where; where="$("$PY" -c 'import sys; sys.path.insert(0, sys.argv[1]); import placement; print(placement.label(sys.argv[2]))' "$LAB_ROOT/lib" "$place")"
+    printf '%s\n' "$name ($where, $slabel) is your default $label computer (config/default-vm-$os): --os $os acts on it."
+  else
+    printf '%s\n' "You have no default $label computer (config/default-vm-$os), so --os $os acts on $pick, $words. metacomputer default --os $os NAME chooses one."
+  fi
+  return 0
 }
 vm_default_said() { # JSON NAME LABEL WORDS CHANGE(set|unchanged|removed) POINTER; where it is: MC_DEFAULT_PLACE (mac
   # unless its settings say another place: a computer elsewhere)
   local where
   where="$("$PY" -c 'import sys; sys.path.insert(0, sys.argv[1]); import placement; print(placement.label(sys.argv[2]))' \
-           "$LAB_ROOT/lib" "${MC_DEFAULT_PLACE:-mac}" 2>/dev/null)" || where="this Mac"
+           "$LAB_ROOT/lib" "${MC_DEFAULT_PLACE:-local}" 2>/dev/null)" || where="this Mac"
   if [ "$1" = 1 ]; then
     "$PY" -c 'import json, sys
 n, label, change, pointer, place, where = sys.argv[1:7]
 print(json.dumps({"default": n, "place": place, "where": where, "settings": label, "pointer": pointer or None,
-                  "change": change, "ok": True}))' "$2" "$3" "$5" "$6" "${MC_DEFAULT_PLACE:-mac}" "${where:-this Mac}"
+                  "change": change, "ok": True}))' "$2" "$3" "$5" "$6" "${MC_DEFAULT_PLACE:-local}" "${where:-this Mac}"
   else
     printf '%s\n' "$2 (${where:-this Mac}, $3) is $4."
   fi
@@ -226,12 +390,12 @@ vm_main_is_default() {
 # Which computer is the default, and where its settings are; refused (exit 1) when config/default-vm doesn't resolve,
 # or when there's none (no config/local.env, and more than one VM to choose from).
 vm_default_show() { # JSON
-  local name="" label="" pointer="" err="" env="" place=mac
+  local name="" label="" pointer="" err="" env="" place=local
   if ! mc_read_default; then
     err="$MC_REFUSAL"
   elif [ -n "$MC_DEFAULT_PTR" ]; then
     name="$MC_DEFAULT_PTR"; pointer="config/default-vm"
-    label="$(mc_load_settings "$name" "" >/dev/null 2>&1 || { printf '%s' "$MC_REFUSAL"; exit 1; }; printf '%s\n%s' "$MC_SETTINGS_LABEL" "${PLACE:-mac}")" \
+    label="$(mc_load_settings "$name" "" >/dev/null 2>&1 || { printf '%s' "$MC_REFUSAL"; exit 1; }; printf '%s\n%s' "$MC_SETTINGS_LABEL" "${PLACE:-local}")" \
       || { err="config/default-vm makes $name your default computer, but: $label"; label=""; }
     [ -n "$err" ] || { place="$(printf '%s\n' "$label" | tail -1)"; label="$(printf '%s\n' "$label" | head -1)"; }
   elif vm_main_is_default; then
@@ -347,8 +511,8 @@ vm_create() { # NAME [--os OS] [--ssh-port P] [--vnc-port P] [--no-build] [--yes
   # Where: this Mac (a Lume VM, as before), or a VM elsewhere (docs/remote.md): your own server, or a provider's.
   local rprov="" rlines=()
   for o in $MC_PROVIDER_CREATE_ONLY; do ov="opt_${o#--}"; ov="${ov//-/_}"; only="$only${!ov}"; done
-  case "${on:-mac}" in
-    mac) [ -z "$host$huser$hport$size$egress$idle$region$only" ] || die "$(mc_join ", " " and " --host --user --port --size --region --egress --idle-stop $MC_PROVIDER_CREATE_ONLY) are for a computer elsewhere (--on $(mc_pv_list ", " " or " place server))" ;;
+  case "${on:-local}" in
+    local|mac) on=""; [ -z "$host$huser$hport$size$egress$idle$region$only" ] || die "$(mc_join ", " " and " --host --user --port --size --region --egress --idle-stop $MC_PROVIDER_CREATE_ONLY) are for a computer elsewhere (--on $(mc_pv_list ", " " or " place server))" ;;
     server)
       rprov=ubuntu-vm
       [ -n "$host" ] && [ -n "$huser" ] || die "your own server: --host ADDRESS --user YOUR_ACCOUNT (an account that signs in with a key and may use sudo)"
@@ -360,7 +524,7 @@ except Exception as e: print(e); sys.exit(1)' "$LAB_ROOT/lib" "$host" "$hport")"
       [[ "$huser" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "--user: an account name"
       rlines=("SSH_HOST=$host" "SSH_HOST_PORT=${hport:-22}" "SETUP_USER=$huser" "IDLE_STOP=off") ;;
     *)
-      mc_pv_known "$on" || die "--on $on: vm create makes a VM on this Mac (mac), sets up your own server (server), or makes one on $(mc_pv_list ", " " or " label_place)"
+      mc_pv_known "$on" || die "--on $on: vm create makes a VM on this Mac (local), sets up your own server (server), or makes one on $(mc_pv_list ", " " or " label_place)"
       rprov="$on"; rlabel="$(mc_pv "$on" label || true)"
       if mc_pv_has vm_create "$on"; then
         "pv_${on//-/_}_vm_create"          # the provider's own checks and settings (providers/NAME/cli.sh)
@@ -550,7 +714,7 @@ print(" ".join(out))') "
   elif [ "${#GS_CREATE_INSTEAD[@]}" -gt 0 ]; then
     warn "making $name failed (above). Its settings stay in config/vms/$name.env: metacomputer vm delete $name removes it all${GS_CREATE_AGAIN:+, then $GS_CREATE_AGAIN tries again}"
   else
-    if [ -z "$on" ] || [ "$on" = mac ]; then
+    if [ -z "$on" ]; then
       warn "the build of $name failed (above). Its settings stay in config/vms/$name.env: metacomputer --vm $name build --replace tries again; metacomputer vm delete $name removes it all"
     else
       warn "the build of $name failed (above). Its settings stay in config/vms/$name.env: metacomputer --vm $name build tries again; metacomputer vm delete $name removes it all"
@@ -687,6 +851,9 @@ vm_delete() { # NAME [--confirm NAME] [--force] [--delete-vault] [--delete-volum
   elif [ "$MC_DEFAULT_PTR" = "$VM_NAME" ]; then
     warn "config/default-vm still makes $VM_NAME your default computer, so commands that name no VM refuse until you choose another: metacomputer default NAME"
   fi
+  if mc_read_default_os "$MC_GUEST" && [ "$MC_OS_DEFAULT_PTR" = "$VM_NAME" ]; then
+    warn "config/default-vm-$MC_GUEST still makes $VM_NAME your default $(mc_guest label) computer, so --os $MC_GUEST refuses until you choose another (metacomputer default --os $MC_GUEST NAME) or remove it (--clear)"
+  fi
   for v in $DP_VOLS; do
     say "volume $v:"
     storage_py volume delete "$v" || warn "volume $v was kept (above)"
@@ -709,6 +876,7 @@ remote_delete_plan() {
   [ "$del_vault" = 0 ] || { a="$(vm_rmtree "$MC_VMS_APP_DIR" "$VM_NAME" --check)" || die "--delete-vault: $a. Nothing was deleted"; }
   if ! mc_read_default; then why+=("which VM is your default computer can't be told, so it may be this one ($MC_REFUSAL)")
   elif [ "$MC_DEFAULT_PTR" = "$VM_NAME" ]; then why+=("it's your default computer (metacomputer default NAME chooses another first)"); fi
+  vm_delete_os_default
   "$PY" "$LAB_ROOT/lib/owners.py" check >/dev/null 2>&1 || why+=("a session or a handoff is using it (metacomputer --vm $VM_NAME who)")
   if [ ${#why[@]} -gt 0 ] && [ "$force" != 1 ]; then
     a=""; for v in "${why[@]}"; do a="${a:+$a; }$v"; done
@@ -893,6 +1061,7 @@ for line in sys.stdin:
   elif [ "$MC_DEFAULT_PTR" = "$VM_NAME" ]; then
     why+=("it's your default computer (config/default-vm; metacomputer default NAME chooses another first)")
   fi
+  vm_delete_os_default
   [ "$DP_STATE" != running ] || why+=("it's running")
   "$PY" "$LAB_ROOT/lib/owners.py" check >/dev/null 2>&1 || why+=("a session is using it (metacomputer --vm $VM_NAME who)")
   if [ ${#why[@]} -gt 0 ] && [ "$force" != 1 ]; then
@@ -900,6 +1069,15 @@ for line in sys.stdin:
     die "not deleting $VM_NAME: $w. Add --force to delete it anyway; nothing was deleted"
   fi
   DP_SIG="vm=$DP_VM/$DP_STATE base=$DP_BASE prev=$DP_PREV in-use=${#why[@]}"
+}
+# ...and your default computer of its OS (config/default-vm-OS, --os OS's first choice), the same way: appended to the
+# caller's why (a pointer that can't be read may be naming this VM).
+vm_delete_os_default() {
+  if ! mc_read_default_os "$MC_GUEST"; then
+    why+=("which VM is your default $(mc_guest label) computer can't be told, so it may be this one ($MC_REFUSAL; metacomputer default --os $MC_GUEST shows it)")
+  elif [ "$MC_OS_DEFAULT_PTR" = "$VM_NAME" ]; then
+    why+=("it's your default $(mc_guest label) computer (config/default-vm-$MC_GUEST; metacomputer default --os $MC_GUEST NAME chooses another, or --clear removes it)")
+  fi
 }
 vm_path() { case "$1" in "$LAB_ROOT"/*) printf '%s' "${1#"$LAB_ROOT"/}" ;; *) mc_tilde "$1" ;; esac; }
 vm_human() { "$PY" -c 'import sys

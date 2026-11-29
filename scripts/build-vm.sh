@@ -189,7 +189,13 @@ import json, sys
 s = json.load(open(sys.argv[1]))
 for k in sys.argv[2:]:      # the guest's checks (its manifest's health.build)
     print(f"  {'✓' if s.get(k) else '✗'} {k}")
-print(f"  resolution {s.get('resolution')}, driver {s.get('driver_version')}, doctor rc {s.get('driver_doctor_rc')}")
+# What the guest reports (its resolution, its driver's version and doctor): only the values it gives.
+shown = lambda v: "".join(c if c.isprintable() else "?" for c in str(v))[:40]   # noqa: E731  (the VM's words)
+said = [f"{w} {shown(s[k])}" for k, w in (("os_version", "system"), ("resolution", "resolution"),
+                                          ("driver_version", "driver"), ("driver_doctor_rc", "doctor rc"))
+        if s.get(k) is not None]
+if said:
+    print("  " + ", ".join(said))
 sys.exit(0 if s.get("ready") is True and len(sys.argv) > 2 and all(s.get(k) is True for k in sys.argv[2:]) else 1)
 EOF
 gssh admin "sudo bash -s '$ADMIN_USER' '$GUEST_USER'" < "$LAB_ROOT/$(mc_guest finalize)"
@@ -206,8 +212,9 @@ vm_known_or_die "$VM_NAME" "copying it to the baseline" "The VM is built, but it
 "$LUME" clone "$VM_NAME" "$BASELINE_NAME"
 rm -f "$RUN_DIR/seed.iso"
 ok "baseline $BASELINE_NAME created"
-# Which version and guest files built this VM (metacomputer version, update: whether a rebuild would add something).
-guest_env "$PY" "$LAB_ROOT/lib/update.py" _record-build "$RUN_DIR" "$GUEST_DIGEST" \
+# Which version and guest files built this VM (metacomputer version, update: whether a rebuild would add something),
+# and which operating system it runs, as its guest-status said it (metacomputer list: no VM is asked).
+guest_env "$PY" "$LAB_ROOT/lib/update.py" _record-build "$RUN_DIR" "$GUEST_DIGEST" "$LOG_DIR/guest-status-$TS.json" \
   || warn "couldn't record which version built the VM (metacomputer version)"
 rm -f "$BUILD_MARKER"
 # The VM's private host key now lives only in its disk and the baseline (reset restores

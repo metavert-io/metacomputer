@@ -230,8 +230,12 @@ FORMS = [
     ([], "shot", [H]), ([], "shot", ["out.png", H]), ([], "contact-sheet", [H]), ([], "contact-sheet", ["x.mp4", H]),
     ([], "task", [H]), ([], "task", ["start", "slug", H]), ([], "task", ["start", "slug", "--no-sync", H]),
     ([], "task", ["finish", "mcomp-20260101-000000-slug", H]),
-    ([], "list", [H]), ([], "list", ["--json", H]), ([], "list", ["--on", "mac", H]),
+    ([], "list", [H]), ([], "list", ["--json", H]), ([], "list", ["--on", "mac", H]), ([], "list", ["--on", "local", H]),
+    ([], "list", ["--os", "macos", H]), ([], "list", ["--os", "ubuntu", "--json", H]),
     ([], "default", [H]), ([], "default", ["other", H]), ([], "default", ["--json", H]),
+    ([], "default", ["--os", "macos", H]), ([], "default", ["--os", "macos", "other", H]),
+    ([], "default", ["--os", "macos", "--clear", H]), ([], "default", ["--os", "ubuntu", "--json", H]),
+    (["--os", "ubuntu"], "status", [H]), (["--os", "macos"], "who", [H]),
     ([], "volume", [H]), ([], "volume", ["create", "v", "--size", "1G", H]), ([], "volume", ["create", "v", H]),
     ([], "volume", ["create", "v", "--folder", "/tmp", H]),
     ([], "volume", ["create", "v", "--s3", "--bucket", "b", "--endpoint", URL, H]), ([], "volume", ["list", H]),
@@ -755,6 +759,7 @@ FILLS_A_WORD = {("vm", ("create",)), ("vm", ("delete",)), ("notify", ()), ("call
                 ("record", ("start",)), ("default", ()), ("restore", ()), ("checkpoint", ()), ("get", ()),
                 ("contact-sheet", ()), ("rename", ()), ("task", ("start",)), ("actions", ("show",)),
                 ("actions", ("verify",)), ("call", ("list_windows",)), ("default", ("--json",)), ("get", ("x",)),
+                ("default", ("--os", "macos")), ("default", ("--os", "ubuntu", "--json")),
                 ("web", ("gpu",)), ("web", ("debug",)), ("cloud", ("teardown",))}
 
 
@@ -762,7 +767,7 @@ FILLS_A_WORD = {("vm", ("create",)), ("vm", ("delete",)), ("notify", ()), ("call
 # another option) for a value. `metacomputer --vm --help --vm NAME reset --yes` once reset the VM: the second --vm
 # replaced the first, and nothing after saw the --help. Each is prefixed to every form: a usage error, nothing run.
 GLOBAL_MISUSE = (("--vm", "--help", "--vm", "helpvm"), ("--vm", "-h"), ("--vm=--help=x",), ("--vm", "helpvm", "--vm", "helpvm"),
-                 ("--on", "mac", "--on", "mac"), ("--on", "-hx"))
+                 ("--on", "mac", "--on", "mac"), ("--on", "-hx"), ("--os", "ubuntu", "--os", "ubuntu"), ("--os", "-h"))
 
 
 def strict_forms():

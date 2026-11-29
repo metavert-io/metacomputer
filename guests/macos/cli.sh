@@ -428,8 +428,13 @@ gs_macos_clone_from() { # APPROVED
   [ "$a$r$c" = yesyesyes ] || die "the copy $VM_NAME doesn't have all three consents (Accessibility $a, Screen Recording $r, direct screen capture $c), so no baseline was taken: approve it (metacomputer --vm $VM_NAME macos approve), or remove it (metacomputer vm delete $VM_NAME)"
   hub_stop; vm_stop "$VM_NAME"
   "$LUME" clone "$VM_NAME" "$BASELINE_NAME" >/dev/null || die "couldn't make $BASELINE_NAME (above)"
-  # Only now, with its baseline taken: the copy's approved mark (another copy may be made from it).
+  # Only now, with its baseline taken: the copy's approved mark (another copy may be made from it), and the source's
+  # build record (the same guest, built by the same version: metacomputer list and update read it; no VM is asked).
   date -u +%Y-%m-%dT%H:%M:%SZ > "$(gs_macos_approved_marker "$RUN_DIR")"
+  if [ -f "$s_run/vm-build.json" ] && [ ! -L "$s_run/vm-build.json" ]; then
+    cp "$s_run/vm-build.json" "$RUN_DIR/vm-build.json.tmp" && mv "$RUN_DIR/vm-build.json.tmp" "$RUN_DIR/vm-build.json" \
+      || { rm -f "$RUN_DIR/vm-build.json.tmp"; warn "couldn't copy $src's build record (metacomputer list shows its release instead)"; }
+  fi
   ok "$VM_NAME is a copy of $src's approved baseline, with its own keys, approved: no clicks"
 }
 

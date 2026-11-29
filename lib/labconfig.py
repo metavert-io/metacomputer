@@ -577,7 +577,7 @@ def computers(root=None, home=None, env=None):
         c = kept(os.path.abspath(cfg))
         if c["name"] in names:
             raise Unclear(f"MCOMP_CONFIG ({cfg}) names the VM {c['name']}, which config/vms/{c['name']}.env is")
-        if c["place"] not in ("", "mac"):
+        if c["place"] not in ("", "local", "mac"):        # this Mac's place (mac: its former name)
             raise Unclear(f"MCOMP_CONFIG ({cfg}) says PLACE={c['place']}: only a config/vms/ computer can be elsewhere")
         out.insert(0, c)
     return out

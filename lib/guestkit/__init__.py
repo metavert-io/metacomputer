@@ -6,6 +6,8 @@
     manifests.py     its manifest (guests/<name>/manifest.json): its words, accounts, what the build checks, where its
                      parts are, what it provides
     guests.sh        what bash reads (made from the manifests by scripts/gen-guests.py)
+    about.py         which operating system a computer runs, as listings and the hub say it: its guest, the version
+                     its build's record says (what the guest reported then), else its release; never asks a VM
 
 What a guest's folder brings, and who uses it (the interface; the manifest's "parts" say where each is):
     provision/       the payload: copied as it is into every computer's setup (scripts/build-vm.sh for this Mac's VMs,

@@ -453,6 +453,41 @@ def macos_checks():
           "Mac's copy of its private host key is gone before that check",
           0 < c.find('rm -f "${SSH_DIR:?}/hostkey"') < c.find('[ "$a$r$c" = yesyesyes ] || die') < c.find("vm_stop")
           < c.find('clone "$VM_NAME" "$BASELINE_NAME"'), c[-900:])
+    check("...and gets its source's build record (the same guest, built by the same version: list's OS, update), "
+          "copied without following a link", 0 < c.index(mark) < c.find('cp "$s_run/vm-build.json"')
+          and '[ ! -L "$s_run/vm-build.json" ]' in c, c[-700:])
+
+
+def os_record_checks():
+    print("\nwhat a computer runs: the build's record, and status's rows")
+    with tempfile.TemporaryDirectory() as td:
+        status = os.path.join(td, "gs.json")
+        out = {}
+        for g, said in (("macos", {"os_version": "27.2.1", "os_build": "26B131"}),
+                        ("macos", {"os_version": "27.2.1; rm -rf ~", "os_build": "26B131"}),
+                        ("ubuntu", {})):
+            json.dump(said, open(status, "w"))
+            rd = os.path.join(td, f"run-{len(out)}")
+            os.makedirs(rd)
+            r = subprocess.run([sys.executable, os.path.join(LAB, "lib", "update.py"), "_record-build", rd, "d" * 64, status],
+                               capture_output=True, text=True, timeout=60, env=dict(os.environ, MCOMP_GUEST=g))
+            rec = json.load(open(os.path.join(rd, "vm-build.json"))) if r.returncode == 0 else {}
+            from guestkit import about
+            out[len(out)] = (rec, about.of(g, rd, "local"))
+    (a, aa), (b, bb), (c, cc) = out[0], out[1], out[2]
+    mv = manifests.manifest("macos")["version"]
+    check("update.py _record-build RUN_DIR DIGEST STATUS: the record says which OS the guest runs, the version and "
+          "build its status reported (os_reported), and the arch (this Mac's); lib/guestkit/about.py reads them back",
+          (a.get("os"), a.get("os_version"), a.get("os_build"), a.get("os_reported"), a.get("arch")) ==
+          ("macos", "27.2.1", "26B131", True, "arm64") and a.get("guest") == "d" * 64
+          and (aa["os_version"], aa["os_build"], aa["os_from"]) == ("27.2.1", "26B131", "guest"), (a, aa))
+    check("...a version that isn't one is left out (the release instead, never the guest's words)",
+          b.get("os_version") == mv and "os_reported" not in b and "os_build" not in b
+          and (bb["os_version"], bb["os_from"]) == (mv, "release"), (b, bb))
+    check("...and a guest whose status says none (the default guest's) gets its release",
+          (c.get("os"), c.get("os_version")) == ("ubuntu", manifests.manifest("ubuntu")["version"])
+          and cc["os_from"] == "release", (c, cc))
+
 
 
 # guests/macos/cli.sh sourced by /bin/bash with stand-ins: gssh records each call's words and standard input, and
@@ -690,6 +725,7 @@ def main():
     feature_gate_checks()
     lint()
     macos_checks()
+    os_record_checks()
     macos_root_checks()
     macos_hold_checks()
     print()

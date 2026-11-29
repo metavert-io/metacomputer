@@ -23,11 +23,12 @@ are ever removed (those whose session has ended, or that no longer stand), throu
 
 The guard (bin/metacomputer, for a command that names no computer): from an agent session that holds a computer, a
 command that would act on another one refuses, naming both and how to go on; one that only reads goes ahead with a
-note. A session's MCP tools decide (its bridges), else the claims it holds. A command that names its computer
+note. A computer --os OS picked counts as named by none (an OS isn't a computer): the session stays on its own. A session's MCP tools decide (its bridges), else the claims it holds. A command that names its computer
 (--vm, MCOMP_VM, MCOMP_CONFIG, a caller that pinned it) isn't checked. It guards against accidents, not a program set
 on getting past it; when the process table can't be read, it says so and lets the command go on.
 
-  sessionvm.py guard --vm NAME --ssh-port PORT [--chosen default|main] [--settings LABEL] -- COMMAND [ARGS...]
+  sessionvm.py guard --vm NAME --ssh-port PORT [--chosen default|main|os] [--settings LABEL] -- COMMAND [ARGS...]
+                     (--chosen os: --os OS picked it; LABEL then says how)
                      exit 0: go on (with a note on stderr when it only reads another computer); 3: refused (why, on
                      stderr); 2: couldn't tell (why, on stderr)
   sessionvm.py show [--json]         the computers this agent session holds, and how
@@ -579,6 +580,8 @@ def holding(recs, agent_name):
 def chosen_as(target, chosen, settings):
     if chosen == "default":
         return "your default computer, config/default-vm"
+    if chosen == "os":          # --os OS: how it picked the computer, in bin/metacomputer's words
+        return settings or "the computer --os chose"
     return f"{settings or 'the main VM'}'s VM, as the command names none"
 
 

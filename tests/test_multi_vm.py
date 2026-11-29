@@ -420,6 +420,126 @@ def listing(td):
     finally:
         b.close()
 
+def os_aware(td):
+    """Computers know their OS (plan items 17-18): list's OS column and --json os/os_version/arch (the build's record,
+    no VM asked), list --os, the per-OS default (default --os OS), the resolver's --os (that OS's default, else the
+    default computer when it runs it, else the only one; refusals listing every computer with what it runs), --vm and
+    --os that must agree, and vm delete keeping an OS's default."""
+    print("\ncomputers know their OS: list, --os, default --os")
+    b = Box(td, "osaware")
+    try:
+        b.settings("config/local.env", "VM_NAME=mainvm\n")
+        b.settings("config/vms/ubu.env", "SSH_PORT=2501\nVNC_PORT=6201\n")
+        b.settings("config/vms/mac1.env", "GUEST=macos\nSSH_PORT=2502\nVNC_PORT=6202\n")
+        b.settings("config/vms/mac2.env", "GUEST=macos\nSSH_PORT=2503\nVNC_PORT=6203\nPLACE=mac\n")
+        rd = os.path.join(b.co, ".run-vms", "mac1")
+        os.makedirs(rd)
+        json.dump({"os": "macos", "os_version": "27.2.1", "os_build": "26B131", "os_reported": True, "arch": "arm64"},
+                  open(os.path.join(rd, "vm-build.json"), "w"))
+        b.set_vms([dict(vm("mainvm"), os="linux"), dict(vm("ubu"), os="linux"), dict(vm("mac1"), os="macOS"),
+                   dict(vm("mac2"), os="macOS"), dict(vm("stray"), os="macOS")])
+        mver = json.load(open(os.path.join(LAB, "guests", "macos", "manifest.json")))["version"]
+        d = json_of(b.run("list", "--json"))
+        by = {v["name"]: v for v in d.get("vms", [])}
+        m1, m2, u = by.get("mac1", {}), by.get("mac2", {}), by.get("ubu", {})
+        check("list --json: each computer's os, os_version and arch; mac1's version is what its guest reported at its "
+              "build (its record), mac2's the release it's built from; no VM was asked",
+              (m1.get("os"), m1.get("os_label"), m1.get("os_version"), m1.get("os_build"), m1.get("arch"), m1.get("os_from"))
+              == ("macos", "macOS", "27.2.1", "26B131", "arm64", "guest")
+              and (m2.get("os"), m2.get("os_version"), m2.get("os_from")) == ("macos", mver, "release")
+              and (u.get("os"), u.get("os_version"), u.get("arch")) == ("ubuntu", "24.04", "arm64")
+              and by.get("mainvm", {}).get("os") == "ubuntu" and d.get("os_defaults") == {"ubuntu": None, "macos": None}
+              and not any(ln.split()[:1] in (["run"], ["ssh"]) for ln in open(b.log).read().splitlines()), d)
+        check("...a settings file's PLACE=mac (this Mac's former name) is this Mac: place local",
+              m2.get("place") == "local" and m2.get("where") == "this Mac", m2)
+        r = b.run("list")
+        rows = {ln.split()[0].lstrip("*"): ln for ln in r.stdout.splitlines()[1:6] if ln.strip()}
+        check("list: an OS column (macOS 27.2.1, Ubuntu 24.04), and the runner's other VMs with the system it says",
+              r.stdout.splitlines()[0].split()[:3] == ["VM", "OS", "WHERE"] and "macOS 27.2.1" in r.stdout
+              and "Ubuntu 24.04" in r.stdout and "OS (the runner's)" in r.stdout
+              and any(ln.split()[:2] == ["stray", "macOS"] for ln in r.stdout.splitlines()), r.stdout)
+        d = json_of(b.run("list", "--os", "macos", "--json"))
+        check("list --os macos: only the macOS computers (and the runner's other macOS VMs), and why --os macos can't "
+              "choose one (two, no macOS default), listing each with what it runs",
+              sorted(v["name"] for v in d.get("vms", [])) == ["mac1", "mac2"] and [o["name"] for o in d.get("other", [])] == ["stray"]
+              and d.get("os") == "macos" and (d.get("os_pick") or {}).get("name") is None
+              and "mac1 (macOS 27.2.1)" in (d.get("os_pick") or {}).get("problem", ""), d)
+        r = b.run("--os", "macOS", "list", "--json")
+        check("--os macOS list: the same as list --os macos (a label, in any case)", r.returncode == 0
+              and sorted(v["name"] for v in json_of(r).get("vms", [])) == ["mac1", "mac2"], r.stdout[-300:] + r.stderr)
+        r = b.run("list", "--os", "ubuntu")
+        check("list --os ubuntu: the Ubuntu computers, and that --os ubuntu acts on your default computer (it runs it)",
+              r.returncode == 0 and "--os ubuntu acts on mainvm (your default computer)" in r.stdout
+              and "mac1" not in r.stdout, r.stdout)
+        d = json_of(b.run("list", "--os", "windows", "--json"))
+        check("list --os windows: none, saying there's no such system here", d.get("vms") == []
+              and "no operating system called 'windows'" in (d.get("note") or ""), d)
+        # The resolver (scripts/lib.sh), as bin/metacomputer sources it.
+        rc, got, err = b.resolve("", MCOMP_OS_ARG="ubuntu")
+        check("--os ubuntu: your default computer, which runs Ubuntu (the main VM here)", rc == 0
+              and got.get("VM_NAME") == "mainvm", (rc, got.get("VM_NAME"), err))
+        rc, got, err = b.resolve("", MCOMP_OS_ARG="macos")
+        check("--os macos with two macOS computers and no macOS default: refused, listing every computer with what it "
+              "runs, never one of them guessed", rc == 1 and not got and "more than one macOS computer" in err
+              and "mac1 (macOS 27.2.1)" in err and "default --os macos NAME" in err, (rc, err))
+        r = b.run("default", "--os", "macos", "ubu")
+        check("default --os macos ubu: refused (it runs Ubuntu), listing the computers with their systems",
+              r.returncode == 1 and "ubu runs Ubuntu, not macOS" in r.stderr and "mac1 (macOS 27.2.1)" in r.stderr
+              and not os.path.exists(os.path.join(b.co, "config", "default-vm-macos")), r.stderr)
+        r = b.run("default", "--os", "macos", "mac2")
+        ptr = os.path.join(b.co, "config", "default-vm-macos")
+        check("default --os macos mac2: config/default-vm-macos written, saying so", r.returncode == 0
+              and "now your default macOS computer" in r.stdout and open(ptr).read() == "mac2\n", r.stdout + r.stderr)
+        rc, got, err = b.resolve("", MCOMP_OS_ARG="macos")
+        check("--os macos: the macOS default, loaded exactly as --vm mac2, and passed on as its settings file",
+              rc == 0 and got.get("VM_NAME") == "mac2" and got.get("X_CONFIG", "").endswith("config/vms/mac2.env"), (rc, got, err))
+        d = json_of(b.run("default", "--os", "macos", "--json"))
+        check("default --os macos --json: its name, pointer and how --os chooses it", d.get("default") == "mac2"
+              and d.get("pointer") == "config/default-vm-macos" and d.get("how") == "os-default" and d.get("ok") is True, d)
+        d = json_of(b.run("list", "--json"))
+        check("list --json: os_defaults, and os_default on that computer", d.get("os_defaults") == {"ubuntu": None, "macos": "mac2"}
+              and [v["name"] for v in d.get("vms", []) if v.get("os_default")] == ["mac2"], d.get("os_defaults"))
+        rc, got, err = b.resolve("mac1", MCOMP_OS_ARG="macos")
+        check("--vm mac1 --os macos: the VM named (it runs macOS)", rc == 0 and got.get("VM_NAME") == "mac1", (rc, err))
+        rc, got, err = b.resolve("mac1", MCOMP_OS_ARG="ubuntu")
+        check("--vm mac1 --os ubuntu: refused, they disagree (mac1 runs macOS)", rc == 1
+              and "mac1 runs macOS, not Ubuntu" in err, (rc, err))
+        r = b.run("vm", "delete", "mac2", "--confirm", "mac2")
+        check("vm delete mac2 (the macOS default): refused without --force, saying why", r.returncode == 1
+              and "it's your default macOS computer" in r.stderr and "mac2" in b.vms(), r.stderr)
+        r = b.run("default", "--os", "macos", "--clear")
+        check("default --os macos --clear: removed", r.returncode == 0 and not os.path.exists(ptr)
+              and "no default macOS computer now" in r.stdout, r.stdout + r.stderr)
+        write(ptr, "gone\n")
+        rc, got, err = b.resolve("", MCOMP_OS_ARG="macos")
+        check("a macOS default with no settings here: refused, never another computer", rc == 1
+              and "your default macOS computer, gone" in err, err)
+        write(ptr, "ubu\n")
+        rc, got, err = b.resolve("", MCOMP_OS_ARG="macos")
+        check("a macOS default that runs Ubuntu: refused, saying so", rc == 1 and "runs Ubuntu 24.04, not macOS" in err, err)
+        d = json_of(b.run("list", "--json"))
+        check("...and list reports it as a problem", any("config/default-vm-macos makes ubu" in p for p in d.get("problems", [])),
+              d.get("problems"))
+        os.unlink(ptr)
+        os.unlink(os.path.join(b.co, "config", "vms", "mac2.env"))
+        rc, got, err = b.resolve("", MCOMP_OS_ARG="macos")
+        check("--os macos with one macOS computer: it", rc == 0 and got.get("VM_NAME") == "mac1", (rc, err))
+        b.settings("config/vms/mixed.env", "GUEST=macos\nSSH_PORT=2504\nVNC_PORT=6204\n")
+        b.set_vms([dict(vm("mainvm"), os="linux"), dict(vm("mac1"), os="macOS"), dict(vm("mixed"), os="linux")])
+        d = json_of(b.run("list", "--json"))
+        check("a VM whose settings and runner disagree about its system: a problem, naming both",
+              any("mixed's settings say it runs macOS" in p and "linux" in p for p in d.get("problems", [])), d.get("problems"))
+        for args, want in ((["--os", "macos", "default"], "default takes --os after it"),
+                           (["--os", "macos", "vm", "create", "x"], "vm create takes no --os before it"),
+                           (["--os", "macos", "update"], "takes no --os"),
+                           (["--os", "windows", "status"], "--os takes an operating system")):
+            r = b.run(*args)
+            check(f"metacomputer {' '.join(args)}: a usage error, nothing run", r.returncode == 2 and want in r.stderr,
+                  (r.returncode, r.stderr))
+    finally:
+        b.close()
+
+
 # lib/labconfig.py as a standalone helper loads it: "OK FILE VM_NAME", or "REFUSED why".
 PY_CHOICE = r"""
 import os, sys
@@ -569,7 +689,7 @@ def default_computer(td):
               and "mainvm (this Mac, config/local.env) is your default computer" in r.stdout, r.stdout + r.stderr)
         d = json_of(b.run("default", "--json"))
         check("...--json", d.get("default") == "mainvm" and d.get("pointer") is None and d.get("settings") == "config/local.env"
-              and d.get("place") == "mac" and d.get("ok") is True, d)
+              and d.get("place") == "local" and d.get("ok") is True, d)
         open(b.log, "w").close()
         r = b.run("default", "demo")
         check("default demo: written, saying so", r.returncode == 0 and "demo (this Mac, config/vms/demo.env) is now your default computer"
@@ -616,15 +736,16 @@ def default_computer(td):
         r1, r2 = b.run("list"), b.run("vm", "list")
         check("list is vm list", r1.returncode == 0 and r1.stdout == r2.stdout, (r1.stdout, r2.stdout))
         lines = r1.stdout.splitlines()
-        check("...with a WHERE column, this Mac for each", lines[0].split()[:3] == ["VM", "WHERE", "STATE"]
-              and all("this Mac" in ln for ln in lines[1:3]), r1.stdout)
+        check("...with an OS and a WHERE column, Ubuntu 24.04 and this Mac for each",
+              lines[0].split()[:4] == ["VM", "OS", "WHERE", "STATE"]
+              and all("this Mac" in ln and "Ubuntu 24.04" in ln for ln in lines[1:3]), r1.stdout)
         check("...the default marked *, and said", any(ln.startswith("*") and " demo " in ln for ln in lines)
               and "your default computer (demo)" in r1.stdout, r1.stdout)
         d = json_of(b.run("list", "--json"))
         by = {v["name"]: v for v in d.get("vms", [])}
-        check("list --json: place, where and default, and the fields it had", d.get("default") == "demo"
+        check("list --json: place (local: this Mac), where and default, and the fields it had", d.get("default") == "demo"
               and by.get("demo", {}).get("default") is True and by.get("mainvm", {}).get("default") is False
-              and all(v.get("place") == "mac" and v.get("where") == "this Mac" for v in by.values())
+              and all(v.get("place") == "local" and v.get("where") == "this Mac" for v in by.values())
               and all(k in by.get("demo", {}) for k in ("name", "settings", "kind", "error", "selected", "state", "disk_bytes",
                                                          "baseline", "checkpoints", "ssh_port", "vnc_port", "vault", "spool", "volumes"))
               and by["demo"]["selected"] is True, d)
@@ -633,6 +754,8 @@ def default_computer(td):
               and any(ln.startswith("*") and " mainvm " in ln for ln in r.stdout.splitlines())
               and "Your default computer is demo" in r.stdout, r.stdout)
         check("list --on mac: the same computers", json_of(b.run("list", "--on", "mac", "--json")).get("vms") == d.get("vms"))
+        check("list --on local (this Mac's place, mac its former name): the same computers",
+              json_of(b.run("list", "--on", "local", "--json")).get("vms") == d.get("vms"))
         # Every computer is on this Mac: cloud has none, a provider's place has none yet, and a word that's no place
         # is said to be none (the providers are your own server and Oracle Cloud).
         said = {"cloud": "has no cloud computers set up", "oci": "no computer on Oracle Cloud yet",
@@ -3541,6 +3664,7 @@ def main():
         listing(td)
         default_computer(td)
         default_computer_audit(td)
+        os_aware(td)
         default_computer_recheck(td)
         default_computer_recheck2(td)
         default_computer_recheck3(td)

@@ -70,7 +70,8 @@ CHOICE_KEYS = ("MCOMP_VM", "MCOMP_CONFIG", "MCOMP_NO_DEFAULT_VM")
 COMPUTER_TOOLS = [
     {"name": "list_computers",
      "description": ("metacomputer: the user's computers (the virtual computers this Mac's metacomputer has): each one's "
-                     "name, where it is, its state, which is the default computer, and which one this session's "
+                     "name, the operating system it runs (os, os_label and os_version), where it is, its "
+                     "state, which is the default computer and each OS's default, and which one this session's "
                      "metacomputer tools act on. Changes nothing; works while they're off."),
      "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
      "annotations": {"title": "List computers", "readOnlyHint": True, "openWorldHint": False}},
@@ -329,23 +330,31 @@ class Front:
             if not isinstance(v, dict) or not isinstance(v.get("name"), str):
                 continue
             row = {"name": v["name"], "place": v.get("place"), "where": v.get("where"), "state": v.get("state"),
-                   "default": bool(v.get("default")),
+                   "os": v.get("os"), "os_label": v.get("os_label"), "os_version": v.get("os_version"),
+                   "arch": v.get("arch"), "default": bool(v.get("default")), "os_default": bool(v.get("os_default")),
                    "this_session": v["name"] == cur.get("vm") and str(v.get("ssh_port") or "") == cur.get("ssh_port"),
                    "settings": v.get("settings")}
             if v.get("error"):
                 row["error"] = self.said(v["error"], 300)
             rows.append(row)
         if cur and not any(r["this_session"] for r in rows):
-            rows.append({"name": cur["vm"], "place": "mac", "where": "this Mac", "state": "unknown", "default": False,
-                         "this_session": True, "settings": cur["config"] or None})
+            rows.append({"name": cur["vm"], "place": "local", "where": "this Mac", "state": "unknown",
+                         "os": None, "os_label": None, "os_version": None, "arch": None, "default": False,
+                         "os_default": False, "this_session": True, "settings": cur["config"] or None})
         problems = [self.said(p, 300) for p in data.get("problems") or [] if isinstance(p, str)]
-        result = {"computers": rows, "default": data.get("default"), "this_session": cur.get("vm"),
-                  "selected": self.selected, "problems": problems}
+        ods = data.get("os_defaults") if isinstance(data.get("os_defaults"), dict) else {}
+        result = {"computers": rows, "default": data.get("default"),
+                  "os_defaults": {k: v for k, v in ods.items() if isinstance(k, str) and (v is None or isinstance(v, str))},
+                  "this_session": cur.get("vm"), "selected": self.selected, "problems": problems}
         lines = [f"metacomputer: {len(rows)} computer(s); this session's tools act on {cur.get('vm') or '?'}"
                  + (" (selected)." if self.selected else ".")]
         for r in rows:
-            tags = [t for t, on in (("the default", r["default"]), ("this session's", r["this_session"])) if on]
-            lines.append(f"- {r['name']}: {r.get('where') or '?'}, {r.get('state') or '?'}"
+            system = f"{r['os_label']} {r['os_version']}" if r.get("os_label") and r.get("os_version") else None
+            tags = [t for t, on in (("the default", r["default"]),
+                                    (f"the {r.get('os_label')} default", r["os_default"] and r.get("os_label")),
+                                    ("this session's", r["this_session"])) if on]
+            lines.append(f"- {r['name']}: " + (f"{system}, " if system else "") + f"{r.get('where') or '?'}, "
+                         f"{r.get('state') or '?'}"
                          + (f"; {', '.join(tags)}" if tags else "") + (f"; settings refused: {r['error']}" if r.get("error") else ""))
         lines += [f"! {p}" for p in problems]
         if self.host == "no-shell":
@@ -419,7 +428,7 @@ class Front:
         prefix = CLI if is_default else (sessionvm.naming(new) if new.get("lab") else f"{CLI} --vm {name}")
         default = bare.get("vm") if bare else None
         result = {"computer": name, "previous": cur.get("vm"), "default": default, "is_default": is_default,
-                  "where": "this Mac", "place": "mac", "cli": prefix, "settings": new.get("config") or None}
+                  "where": "this Mac", "place": "local", "cli": prefix, "settings": new.get("config") or None}
         if self.host == "no-shell":
             how = ("It's the default computer, so the user's commands in Terminal reach it as they are: " if is_default
                    else "The user names it in every command for it in Terminal: ")

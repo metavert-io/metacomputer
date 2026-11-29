@@ -1418,11 +1418,29 @@ def guest_code_checks():
         mcp_hub._GUEST_APPROVES, mcp_hub.PERM_RETRY_S, mcp_hub.HEALTH_NOTE = saved[:3]
         mcp_hub.READ_ONLY.clear()
         mcp_hub.READ_ONLY.update(saved[3])
-    check("a guest without its own approval command (the default guest) gets neither note",
-          mcp_hub._GUEST_APPROVES is False and mcp_hub.HEALTH_NOTE == "")
     m = mcp_hub._guest_manifests.manifest(mcp_hub._GUEST)
-    check("health_report's note names the guest without its own article (the manifest's, \"a\" or \"an\")",
-          mcp_hub._VM_WORDS == f"{m['label']} {m['version']} VM", mcp_hub._VM_WORDS)
+    check("a guest without its own approval command (the default guest) gets no approvals note, and its health_report "
+          "note says only which operating system it runs",
+          mcp_hub._GUEST_APPROVES is False and "approv" not in mcp_hub.HEALTH_NOTE
+          and mcp_hub.HEALTH_NOTE.startswith("metacomputer hub: this virtual computer")
+          and f"runs {m['label']} {mcp_hub._OS['os_version']}" in mcp_hub.HEALTH_NOTE
+          and "not the user's Mac" in mcp_hub.HEALTH_NOTE, mcp_hub.HEALTH_NOTE)
+    about = mcp_hub._guest_about
+    with tempfile.TemporaryDirectory() as td:
+        json.dump({"os": "ubuntu", "os_version": "24.04", "arch": "arm64"}, open(os.path.join(td, "vm-build.json"), "w"))
+        a = about.of(mcp_hub._GUEST, td, "local")
+        json.dump({"os": mcp_hub._GUEST, "os_version": "9.9.9", "os_build": "Z1", "os_reported": True, "arch": "amd64"},
+                  open(os.path.join(td, "vm-build.json"), "w"))
+        b = about.of(mcp_hub._GUEST, td, "local")
+        json.dump({"os": mcp_hub._GUEST, "os_version": "9.9.9; rm -rf /", "arch": "sparc"},
+                  open(os.path.join(td, "vm-build.json"), "w"))
+        c = about.of(mcp_hub._GUEST, td, "local")
+    check("which OS health_report names comes from the build's record (lib/guestkit/about.py): the version the guest "
+          "reported and its build, the arch said as metacomputer says it; a value that isn't a version or an arch is "
+          "left out (the release and this Mac's arch instead)",
+          b["os_version"] == "9.9.9" and b["os_build"] == "Z1" and b["os_from"] == "guest" and b["arch"] == "x86_64"
+          and c["os_version"] == m["version"] and c["arch"] == m["arch"][0] and c["os_from"] == "release"
+          and (a["os_version"] == "24.04" or a["os_from"] == "release"), (a, b, c))
     src = open(os.path.join(LAB, "lib", "mcp_hub.py")).read()
     check("the hub never looks for these codes in text: no pattern over them is left (lib/mcp_hub.py)",
           "DRIVER_CODE_RE" not in src and "driver_code(" not in src)
