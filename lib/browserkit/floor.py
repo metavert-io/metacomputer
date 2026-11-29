@@ -10,9 +10,10 @@ For each browser it names:
     guards     the hub's guards its windows must get: a manifest may add to them, never drop one
     pacing     whether human pacing must apply to its windows
     apps       its windows' app-name patterns, exactly (every guest OS's, as a set): for a browser with guards or pacing,
-               an unrelated or narrower pattern would take its windows out of them, and a wider one would change which
-               other windows get them; None: not pinned (neither guards nor pacing depend on it)
-    label      its name in the guard's messages, exactly (a browser with guards)
+               an unrelated or narrower pattern would take its windows out of them, a wider one would put other apps'
+               windows under them (and under traces' browsers); pinned for every browser, since a manifest may add
+               guards or pacing
+    label      its name, exactly: the guard's messages, which agents read and trust, name a guarded browser by it
     page       whether it may take page and hybrid modes (Cua Driver's browser tools)
     optional   whether the VM may be built without it, exactly: bounded mode lists an optional browser only when
                BROWSERS names it
@@ -27,15 +28,15 @@ file's reviewers decide, never the folder's. Works under any python3 (macOS's 3.
 GUARD = ("foreground_input", "set_value_refused", "run_script_refused", "input_reset")
 
 FLOOR = {
-    "firefox": {"guards": (), "pacing": True, "apps": ("firefox",), "label": None, "page": False, "optional": False,
+    "firefox": {"guards": (), "pacing": True, "apps": ("firefox",), "label": "Firefox", "page": False, "optional": False,
                 "bounded": ((("firefox", "firefox-esr", "mozilla firefox"), "/usr/lib/firefox/firefox",
                              ("/usr/lib/firefox/firefox-bin",)),)},
     "chrome": {"guards": GUARD, "pacing": True, "apps": ("chrom(e|ium)",), "label": "Chrome", "page": True,
                "optional": True,
                "bounded": ((("google-chrome", "google-chrome-stable", "chrome", "google chrome", "chromium"),
                             "/opt/google/chrome/google-chrome", ("/opt/google/chrome/chrome",)),)},
-    "webkit": {"guards": (), "pacing": False, "apps": None, "label": None, "page": False, "optional": True,
-               "bounded": ()},
+    "webkit": {"guards": (), "pacing": False, "apps": ("epiphany",), "label": "GNOME Web", "page": False,
+               "optional": True, "bounded": ()},
 }
 
 

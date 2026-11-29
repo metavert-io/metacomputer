@@ -191,7 +191,7 @@ def check(name):
     bad += _list_of(raw, "modes", MODES, "modes")
     bad += _list_of(raw, "guards", GUARD, "the Chrome guard's parts")
     g = raw.get("guards", [])
-    if isinstance(g, list) and g and set(g) != set(GUARD):
+    if isinstance(g, list) and g and all(isinstance(x, str) for x in g) and set(g) != set(GUARD):
         bad.append("'guards' are one guard in the hub: all of " + ", ".join(GUARD) + ", or none")
     p = raw.get("profiles", {})
     if not isinstance(p, dict) or set(p) - PROFILE_KEYS:
@@ -242,6 +242,7 @@ def check(name):
         bad += [f"web.{e}" for e in _list_of(w, "commands", WEB, "`metacomputer web` commands")]
         bad += [f"web.{e}" for e in _list_of(w, "default_for", WEB_CHOOSE, "`metacomputer web` commands with --browser")]
         if isinstance(w.get("default_for"), list) and isinstance(w.get("commands"), list) \
+                and all(isinstance(c, str) for c in w["default_for"] + w["commands"]) \
                 and set(w["default_for"]) - set(w["commands"]):
             bad.append("web.default_for has a command that isn't in web.commands")
     return bad + below_floor(name, raw)
@@ -260,6 +261,8 @@ def below_floor(name, raw):
         out.append(f"'guards' must keep {', '.join(f['guards'])}: {where}")
     if f["pacing"] and raw.get("pacing") is not True:
         out.append(f"'pacing' must be true: {where}")
+    if (raw.get("pacing") is True or (isinstance(g, list) and g)) and (f.get("apps") is None or f.get("label") is None):
+        out.append(f"'guards' and 'pacing' need its app names and label pinned in {where}, which this entry doesn't")
     gs = raw.get("guest") if isinstance(raw.get("guest"), dict) else {}
     apps = [g_.get("apps") for g_ in gs.values() if isinstance(g_, dict)]
     if f["apps"] is not None and (not all(isinstance(a, str) for a in apps) or set(apps) != set(f["apps"])):
@@ -287,8 +290,9 @@ def below_floor(name, raw):
 
 def conflicts():
     """What's wrong across the browsers: two claiming a label or a word, a `metacomputer web` command with --browser
-    that hasn't exactly one default among the browsers that take part in it, or one that uses a set number of browsers
-    (WEB_COUNT) with another number taking part: [str]."""
+    that no browser takes part in or that hasn't exactly one default among those that do, or one that uses a set number
+    of browsers (WEB_COUNT) with another number taking part (none included): [str]. `web` builds its command line from
+    these, so each must have its browsers."""
     out, seen = [], {}
     for n in registry.BROWSERS:
         m = manifest(n)
@@ -300,11 +304,13 @@ def conflicts():
     for cmd in WEB_CHOOSE:
         takers = [n for n in registry.BROWSERS if cmd in manifest(n)["web"]["commands"]]
         defaults = [n for n in registry.BROWSERS if cmd in manifest(n)["web"]["default_for"]]
-        if takers and len(defaults) != 1:
+        if not takers:
+            out.append(f"`metacomputer web {cmd}` has no browser that takes part in it (web.commands)")
+        elif len(defaults) != 1:
             out.append(f"`metacomputer web {cmd}` needs one default browser, not {len(defaults)} ({', '.join(defaults)})")
     for cmd, n in WEB_COUNT.items():
         takers = [b for b in registry.BROWSERS if cmd in manifest(b)["web"]["commands"]]
-        if takers and len(takers) != n:
+        if len(takers) != n:
             out.append(f"`metacomputer web {cmd}` uses {n} browser(s), not {len(takers)} ({', '.join(takers)})")
     from . import floor
     out += [f"{n}: the security floor (lib/browserkit/floor.py) gives its windows a guard or pacing, so it stays "

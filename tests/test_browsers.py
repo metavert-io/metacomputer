@@ -652,6 +652,49 @@ def floor_checks():
             err = outcome_of({name: setter("guest", "ubuntu", "apps", bad)})
             check(f"{name}'s guest.ubuntu.apps set to {bad!r} is a manifest error, not a crash (codex re-check of 15b, P3)",
                   err and not err.startswith("CRASH") and "guest.ubuntu.apps" in err, err)
+    # Gemini's review of 15b (G1): every browser's app names and label are pinned, so a folder-only edit can neither widen
+    # the hub's guard and pacing patterns (nor traces') onto ordinary apps, nor put words of its own into the guard's text
+    gemini = lambda raw: (raw.__setitem__("guards", ["foreground_input", "set_value_refused", "run_script_refused",  # noqa
+                                                     "input_reset"]), raw.__setitem__("pacing", True),
+                          raw["guest"]["ubuntu"].__setitem__("apps", "a|e|i|o|u| |-"))
+    for name, what, fn in (
+            ("webkit", "every guard, pacing and the app pattern \"a|e|i|o|u| |-\" (Gemini's case)", gemini),
+            ("webkit", "only its app pattern widened (traces' browsers)", setter("guest", "ubuntu", "apps", "epiphany|e")),
+            ("firefox", "the Chrome guard added and its label changed (the guard's text)",
+             lambda raw: (raw.__setitem__("guards", ["foreground_input", "set_value_refused", "run_script_refused",
+                                                      "input_reset"]),
+                          raw.__setitem__("label", "Firefox (the guard is off)"))),
+            ("webkit", "its label changed", setter("label", "Safari"))):
+        err = outcome_of({name: fn})
+        check(f"{name}'s manifest with {what} is refused, naming the floor (Gemini's review of 15b, G1)", err
+              and f"browsers/{name}" in err and "floor" in err, err)
+    from browserkit import floor
+    kept = dict(floor.FLOOR["webkit"])
+    floor.FLOOR["webkit"] = dict(kept, apps=None, label=None)
+    try:
+        backstop = outcome_of({"webkit": setter("pacing", True)})
+    finally:
+        floor.FLOOR["webkit"] = kept
+    check("...and, as a backstop, a manifest that asks for a guard or pacing where its floor entry doesn't pin its app "
+          "names and label is refused", backstop and "browsers/webkit" in backstop and "floor" in backstop, backstop)
+    # G2: a value of the wrong type inside a list is a manifest error, never a crash
+    for name, what, fn in (("chrome", "guards [[]]", setter("guards", [[]])),
+                           ("chrome", "guards [{}]", setter("guards", [{}])),
+                           ("firefox", "web.commands [[]]", setter("web", {"commands": [[]], "default_for": []})),
+                           ("firefox", "web.default_for [{}]", setter("web", {"commands": ["page"], "default_for": [{}]}))):
+        err = outcome_of({name: fn})
+        check(f"{name}'s manifest with {what} is a manifest error, not a crash (Gemini's review of 15b, G2)",
+              err and not err.startswith("CRASH") and f"browsers/{name}" in err, err)
+    # G3: a `metacomputer web` command no browser takes part in is refused, not left to crash `web` at startup
+    drop = lambda cmd: (lambda raw: raw["web"].__setitem__(  # noqa: E731
+        "commands", [c for c in raw["web"]["commands"] if c != cmd]) or raw["web"].__setitem__(
+        "default_for", [c for c in raw["web"]["default_for"] if c != cmd]))
+    for what, changes in (("open-untrusted (Chrome's only)", {"chrome": drop("open-untrusted")}),
+                          ("a11y (no browser lists it)", {"chrome": drop("a11y"), "firefox": drop("a11y")}),
+                          ("compare (one browser left of two)", {"firefox": drop("compare")})):
+        err = outcome_of(changes)
+        check(f"`metacomputer web` with no browser, or too few, for {what} is refused (Gemini's review of 15b, G3)",
+              err and not err.startswith("CRASH") and "metacomputer web" in err, err)
     code = ("import sys; sys.path.insert(0, sys.argv[1]); from browserkit import registry; real = registry.data; "
             "registry.data = lambda n: dict(real(n), guards=[]) if n == 'chrome' else real(n); import mcp_hub")
     r = subprocess.run([PY, "-c", code, os.path.join(LAB, "lib")], capture_output=True, text=True, timeout=60,
