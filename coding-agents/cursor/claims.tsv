@@ -37,3 +37,4 @@ docs/cursor.md	or the app alone once it has started once \(it makes `~/.cursor`\
 docs/cursor.md	or the app alone once it has started once \(it makes `~/.cursor`\)	setup.sh	[ -d "$HOME/.cursor" ]
 docs/cursor.md	its own executables in `Cursor.app`, by their names	recognition.json	"bundle": "/Cursor\\.app/Contents/(?:MacOS/Cursor|Resources/app/resources/helpers/node|Frameworks/(?:Cursor Helper\\.app/
 docs/cursor.md	An app whose name only starts with Cursor \(`CursorTools.app`\)	recognition.json	!Cursor[^/]*
+docs/cursor.md	When it can.t \(a file with comments, a link\), the run says what to change by hand and the step counts as unfinished	setup.py	out("warn", f"Cursor's mcp.json {self._left(got)}: {by_hand}")\n        return False

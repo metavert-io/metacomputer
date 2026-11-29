@@ -1571,6 +1571,35 @@ def cursor_cases():
               "the rest of it and of the file kept", p.returncode == 0 and "already registered" in p.stdout
               and d == {"mcpServers": {"metacomputer": {"command": b.link, "args": ["mcp-lazy"], "env": {"X": "1"}},
                                        "other": {"command": "/bin/echo"}}}, (d, p.stdout[-500:]))
+        # ...and when that can't be done (a file with comments, a link), the step isn't finished: Cursor's CLI couldn't
+        # start the server as it stands
+        jsonc = ("{\n  // the user's own\n  \"mcpServers\": {\"metacomputer\": {\"command\": \"${userHome}/.local/bin/"
+                 "metacomputer\", \"args\": [\"mcp-lazy\"]}},\n}\n")
+        write(f["mcp"], jsonc)
+        b.stamp_set([])
+        p = b.install("--only-cursor")
+        check("Cursor: a ${userHome} entry of metacomputer's in a mcp.json with comments can't be given its whole path: the "
+              "file is left as it is, the run says what to change by hand, exit 1, recorded as unfinished",
+              p.returncode == 1 and open(f["mcp"]).read() == jsonc and "change its command to " + b.link in p.stdout
+              and b.stamp_incomplete() == ["cursor"], (p.returncode, p.stdout[-600:], b.stamp_incomplete()))
+        os.remove(f["mcp"])
+        elsewhere = os.path.join(b.t, "dotfiles", "mcp.json")
+        write(elsewhere, json.dumps({"mcpServers": {"metacomputer": {"command": "${userHome}/.local/bin/metacomputer",
+                                                                     "args": ["mcp-lazy"]}}}) + "\n")
+        before = open(elsewhere).read()
+        os.symlink(elsewhere, f["mcp"])
+        b.stamp_set([])
+        p = b.install("--only-cursor")
+        check("...nor in a mcp.json that is a link (nothing written through it): exit 1, recorded as unfinished",
+              p.returncode == 1 and os.path.islink(f["mcp"]) and open(elsewhere).read() == before
+              and "is a link" in p.stdout and b.stamp_incomplete() == ["cursor"], (p.returncode, p.stdout[-600:]))
+        os.remove(f["mcp"])
+        write(f["mcp"], json.dumps({"mcpServers": {"metacomputer": {"command": "${userHome}/.local/bin/metacomputer",
+                                                                    "args": ["mcp-lazy"]}}}) + "\n")
+        p = b.install("--only-cursor")
+        check("...and the run that can give it its whole path finishes, clearing the unfinished step", p.returncode == 0
+              and b.stamp_incomplete() == [] and (jload(f["mcp"]) or {})["mcpServers"]["metacomputer"]["command"] == b.link,
+              (p.returncode, p.stdout[-400:]))
     finally:
         b.close()
 

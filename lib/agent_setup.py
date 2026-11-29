@@ -229,7 +229,9 @@ class Agent:
         return None
 
     def settle(self, prog, root, link, env, out):
-        """After its MCP server is metacomputer's (under the agent's lock): what the agent's CLI couldn't set."""
+        """After its MCP server is metacomputer's (under the agent's lock): what the agent's CLI couldn't set. False when
+        something the agent needs to run the server couldn't be set (said, with what to do by hand): the step is then
+        unfinished. None (or anything else): done, or nothing it couldn't do without."""
         return None
 
     def added(self, prog, root, link, env, out):
@@ -533,8 +535,7 @@ def _register(agent, prog, root, link, env, out):
         return False, False
     if own == "ok":
         out("ok", f"MCP server {NAME} already registered (tools: {agent.tools})")
-        agent.settle(prog, root, link, env, out)
-        return True, True
+        return agent.settle(prog, root, link, env, out) is not False, True
     # Missing: read again right before the add (most of these CLIs' adds replace an entry of the same name), then add
     # it and read it back.
     if classify(agent.read(prog, env), root, link) != "absent":
@@ -549,9 +550,9 @@ def _register(agent, prog, root, link, env, out):
     if classify(agent.read(prog, env), root, link) == "ok":
         out("ok", f"MCP server {NAME} for every {agent.label} session (tools: {agent.tools}, there even while the VM is "
                   "off)")
-        agent.settle(prog, root, link, env, out)
+        settled = agent.settle(prog, root, link, env, out) is not False
         agent.added(prog, root, link, env, out)
-        return True, True
+        return settled, True
     out("warn", f"could not add the MCP server to {agent.label}; " + ("run: " if argv is not None else "")
         + agent.add_line(link_shown))
     return False, False

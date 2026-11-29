@@ -223,29 +223,32 @@ class Cursor(Agent):
     def settle(self, prog, root, link, env, out):
         """metacomputer's own entry named with ${userHome} (as Cursor's docs write it): Cursor's CLI doesn't expand that
         in a command, so the entry gets the command link's whole path instead, written as add_entry writes (only over the
-        file read; read back whole). Anything else stays as it is."""
+        file read; read back whole). When that can't be done (a file with comments, a link, one that changed), it says
+        what to change by hand and returns False: Cursor's CLI couldn't start the server as it stands, so the step is
+        unfinished. Anything else stays as it is."""
         res = self.read(prog, env)
         if classify(res, root, link) != "ok" or (res.get("raw") or {}).get("command") != USER_HOME_LINK:
-            return
+            return None
         path = self.config(env)
         by_hand = f"change its command to {os.path.expanduser(tilde(link, env))} in ~/.cursor/mcp.json yourself"
         data, doc, why = self._load(path)
         if why:
             out("warn", f"metacomputer's MCP server names its command with ${{userHome}}, which Cursor's CLI doesn't expand, "
                         f"and Cursor's mcp.json {why}: {by_hand}")
-            return
+            return False
         servers = doc.get("mcpServers") if isinstance(doc, dict) else None
         if not isinstance(servers, dict) or servers.get(NAME) != res["raw"]:
             out("warn", f"Cursor's mcp.json changed while it was read: {by_hand}")
-            return
+            return False
         doc = dict(doc)
         doc["mcpServers"] = dict(servers, **{NAME: dict(res["raw"], command=link)})
         got = self._write(path, data, doc)
         if got == "ok":
             out("ok", f"metacomputer's MCP server names {tilde(link, env)} in full (Cursor's CLI doesn't expand "
                       "${userHome} in a command)")
-        else:
-            out("warn", f"Cursor's mcp.json {self._left(got)}: {by_hand}")
+            return None
+        out("warn", f"Cursor's mcp.json {self._left(got)}: {by_hand}")
+        return False
 
     # --- the approval of its tools ---------------------------------------------------------------------------------
     def _recorded(self, env):

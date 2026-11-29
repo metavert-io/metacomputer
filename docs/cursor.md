@@ -64,7 +64,8 @@ names it by its program and how many arguments it has, says how to remove it, an
 - `${env:HOME}/.local/bin/metacomputer` and `${userHome}/.local/bin/metacomputer` (with `mcp-lazy`) count as
   metacomputer's own. The plugin's `mcp.json`, and so cursor.directory's "Add to Cursor", names it with `${env:HOME}`.
   Cursor's docs list `${userHome}` too, but Cursor's CLI doesn't expand it in a command (checked with 2026.11.22), so
-  the install gives such an entry of metacomputer's the command's whole path.
+  the install gives such an entry of metacomputer's the command's whole path. When it can't (a file with comments, a
+  link), the run says what to change by hand and the step counts as unfinished, so `metacomputer update` tries again.
 
 A running Cursor may write its files again from what it loaded: install with it closed, or start it again afterwards.
 The check that a file is still what was read is made right before it's replaced, but a program writing it in that very

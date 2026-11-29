@@ -82,7 +82,8 @@ Shared code finds an agent's own behaviour by what its folder brings, never by i
 - **lib/agent_setup.py** (from setup.py's AGENT, a generic agent's): how its MCP server is read (`read`), added and
   removed (`add_argv`, `remove_argv`: its CLI's commands; None when it has none, and then `add_entry` and
   `remove_entry` change its configuration file themselves, the framework keeping the lock, the read right before and
-  the read-back), what goes with it (`settle`, `added`, `removed`), where its skills go (`skills_dir`), and `present`:
+  the read-back), what goes with it (`settle`, `added`, `removed`; a `settle` that returns False leaves the step
+  unfinished), where its skills go (`skills_dir`), and `present`:
   whether it's here without its CLI (its steps then run with none, which needs `reads_files` and `add_entry`).
 - **bin/metacomputer** (from cli.sh): `ag_FLAG_cli_start`, before any command runs.
 - **lib/agents.py** (from setup.py): an agent whose manifest's install steps are "hooks" gives `status()` and
