@@ -195,7 +195,10 @@ organisation that manages Macs already has. If yours does, enrol the macOS VMs a
    - **`forceBypassScreenCaptureAlert`** (a restriction, macOS 15.1 and later): macOS's recurring screen-capture
      notice skipped;
    - **Setup Assistant's panes** after a login skipped (`com.apple.SetupAssistant.managed`), Safety Settings among them;
-   - **Software Update** off: no automatic checks, downloads or installs (new macOS versions stay a rebuild).
+   - **Software Update** off: no automatic checks, downloads or installs (new macOS versions stay a rebuild). That
+     also stops Apple's security data updates (XProtect, Gatekeeper, MRT: `ConfigDataInstall` and
+     `CriticalUpdateInstall` false), as the guest's own settings do; an organisation that wants them sets those two
+     keys true.
 3. **Take a new baseline** once the profile is in (`metacomputer --vm NAME baseline`), so a reset comes back enrolled,
    with the profile. Enrol each VM itself: a copy made `--from` an enrolled VM would carry that VM's enrolment (we
    haven't checked what an MDM makes of two), so copy from an approved VM that isn't enrolled.

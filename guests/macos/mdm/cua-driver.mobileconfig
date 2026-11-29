@@ -16,7 +16,9 @@
     it on, so a person still turns it on once, but cua (a standard user) may, with no administrator password;
   - forceBypassScreenCaptureAlert (macOS 15.1 and later; supervised): macOS's recurring screen-capture notice skipped;
   - Setup Assistant's panes after a login skipped, Safety Settings among them;
-  - Software Update's automatic checks, downloads and installs off (new macOS versions are a rebuild).
+  - Software Update's automatic checks, downloads and installs off (new macOS versions are a rebuild). That also
+    stops Apple's security data updates (XProtect, Gatekeeper, MRT: ConfigDataInstall and CriticalUpdateInstall
+    false), as the guest's own settings do; an organisation that wants them sets those two keys true.
 -->
 <plist version="1.0">
 <dict>
