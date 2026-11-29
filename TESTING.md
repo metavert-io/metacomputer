@@ -772,7 +772,8 @@ a folder there, both files populated, a byte-order mark), with a temporary `HOME
   checkout's modes: a copy of the sources all 0755, then all 0644, builds the same ZIP); the manifest the skills-only one
   plus `"mcpServers": "./.mcp.json"` and its long description; the declaration run as a host runs it (nothing set up:
   how to set it up, exit 1; set up: the checkout's `mcp-lazy`); the skills-only ZIP byte for byte what the builder at
-  `PLAIN_BASE` makes; its rules refusing broken variants (the server's entry, modes, hooks, apps, a second manifest,
+  `PLAIN_BASE` makes (only a shallow clone without that commit skips it; a full one fails); every build's exit status
+  and stderr checked before its ZIP is read; its rules refusing broken variants (the server's entry, modes, hooks, apps, a second manifest,
   the listing's fields and URLs, icons, the archive's paths) with warnings kept apart; `--check --mcp` failing on a
   launcher without its `#!` line, in a copy of the sources.
 - The marketplace lists the plugin at `./plugin`, which holds no links: its copies of

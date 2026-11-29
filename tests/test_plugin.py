@@ -2025,8 +2025,10 @@ def test_codex_openai():
     try:
         a, b = os.path.join(t, "a.zip"), os.path.join(t, "b.zip")
         for out in (a, b):
-            subprocess.run([sys.executable, build, "--out", out, "--version", "9.8.7"], capture_output=True, text=True,
-                           timeout=120)
+            r = subprocess.run([sys.executable, build, "--out", out, "--version", "9.8.7"], capture_output=True, text=True,
+                               timeout=120)
+            check(f"(the build of {os.path.basename(out)} succeeds, with only warnings on stderr)", built_cleanly(r),
+                  (r.returncode, r.stderr[-400:]))
         z = zipfile.ZipFile(a)
         names = z.namelist()
         m = json.loads(z.read("metacomputer/.codex-plugin/plugin.json"))
@@ -2128,6 +2130,11 @@ PLAIN_BASE = "27ebc4ac44c7fac63f36b001f4a22df3ef96311b"
 MCP_ENTRY = {"type": "stdio", "command": "./bin/metacomputer", "args": ["mcp-lazy"], "cwd": "."}
 
 
+def built_cleanly(r):
+    """Whether a build-openai-plugin.py run (a CompletedProcess) succeeded with nothing on stderr but its warnings."""
+    return r.returncode == 0 and all(line.startswith("build-openai-plugin: warning") for line in r.stderr.splitlines())
+
+
 def zip_variant(zbytes, edit=None, drop=(), add=(), mode=None):
     """A copy of the ZIP zbytes: entries in drop left out, edit[name](bytes) for an entry's new bytes, mode[name] its
     new mode bits (0o100644...), and add's (name, bytes) appended as regular files (0644)."""
@@ -2182,8 +2189,10 @@ def test_openai_mcp():
     try:
         a, b, plain = (os.path.join(t, x) for x in ("a.zip", "b.zip", "plain.zip"))
         for out, extra in ((a, ["--mcp"]), (b, ["--mcp"]), (plain, [])):
-            subprocess.run([sys.executable, build, *extra, "--out", out, "--version", "9.8.7"], capture_output=True,
-                           text=True, timeout=120)
+            r = subprocess.run([sys.executable, build, *extra, "--out", out, "--version", "9.8.7"], capture_output=True,
+                               text=True, timeout=120)
+            check(f"(the build {' '.join(extra + ['--out', os.path.basename(out)])} succeeds, with only warnings on "
+                  "stderr)", built_cleanly(r), (r.returncode, r.stderr[-400:]))
         data, pdata = open(a, "rb").read(), open(plain, "rb").read()
         check("the same sources make the same MCP ZIP", data == open(b, "rb").read())
         z, zp = zipfile.ZipFile(a), zipfile.ZipFile(plain)
@@ -2248,8 +2257,13 @@ def test_openai_mcp():
         # The skills-only ZIP: what the builder before the MCP variant made, byte for byte, from the same sources
         src = subprocess.run(["git", "-C", LAB, "show", f"{PLAIN_BASE}:scripts/build-openai-plugin.py"],
                              capture_output=True, text=True)
-        if src.returncode != 0:
-            print(f"SKIP the skills-only ZIP against the builder at {PLAIN_BASE[:8]} (not in this clone's history)")
+        shallow = subprocess.run(["git", "-C", LAB, "rev-parse", "--is-shallow-repository"], capture_output=True,
+                                 text=True).stdout.strip() == "true"
+        if src.returncode != 0 and shallow:
+            print(f"SKIP the skills-only ZIP against the builder at {PLAIN_BASE[:8]} (a shallow clone without it)")
+        elif src.returncode != 0:
+            check(f"the builder at {PLAIN_BASE[:8]} (before --mcp) is in this clone's history, to compare the skills-only "
+                  "ZIP with (only a shallow clone may lack it)", False, src.stderr.strip()[-300:])
         else:
             import types
             base = types.ModuleType("build_openai_base")
