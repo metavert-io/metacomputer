@@ -8,7 +8,9 @@ The list of guests, what each provides and where its code is: [docs/guests.md](.
 manifests). A computer runs the guest its settings name: `GUEST` in config/vms/NAME.env, which `metacomputer vm create
 NAME --os OS` writes (lib/guestkit/registry.py `of_computer`; scripts/lib.sh `MC_GUEST`, and `MCOMP_GUEST` for the
 programs a command starts), else the default guest (`DEFAULT`). Only a VM of its own on this Mac runs another guest
-for now.
+for now. What a computer runs, as the listings, `--os`, `list_computers` and `health_report` say it, is
+lib/guestkit/about.py's: its guest, and the version its guest reported when its build checked it (the build's record),
+else the guest's release.
 
 ## What a guest's folder holds
 
@@ -33,6 +35,8 @@ guests/<name>/
                        nothing
   guest.py             optional: its Python hooks (see Hooks)
   cli.sh               optional: its part of bin/metacomputer (see Hooks)
+  <sources>/           optional: sources its build compiles into the payload (its manifest's parts.compiled), which
+                       count in what a VM's guest is built from (lib/update.py guest_digest)
   claims.tsv           optional: its promises in the docs, pinned to its own files (tests/test_doc_claims.py)
   guest_inspect.py     the snapshot program `metacomputer inspect` sends to the guest, and renders here
   README.md            its page for contributors: what's where, its tests

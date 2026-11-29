@@ -562,6 +562,10 @@ def record_words_checks():
           "this Codex session's MCP tools act on alpha" in text and "would act on beta" in text
           and "your default computer, config/default-vm" in text and REFUSED_WORDS in text
           and "--vm beta stop ..." in text and "--vm alpha stop ..." in text and "select_computer" in text, text)
+    ost = sessionvm.refusal([rb], comp("beta", 2402), "stop", "os", "the one macOS computer here, as --os macos chose it",
+                            "Codex")
+    check("...and, for a computer --os picked, how it chose (an OS names no computer: the session keeps its own)",
+          "would act on beta (the one macOS computer here, as --os macos chose it)" in ost and REFUSED_WORDS in ost, ost)
     sel = sessionvm.refusal([{**rb, "selected": True}], comp("beta", 2402), "sh", "main", "config/local.env", "Claude Code")
     check("...says when the session selected its computer, and when the other is just the main VM",
           "selected alpha for its MCP tools (select_computer)" in sel
@@ -1231,6 +1235,37 @@ def end_to_end(fake):
               and "would act on demo (your default computer, config/default-vm)" in r2.get("err", ""), (r, r2))
         s.run([installed, "default", "mainvm"])
         s.close()
+
+        # --os OS names an operating system, not a computer: the session still holds its own (plan item 18, "the
+        # computer guard keeps a session on the computer it chose").
+        mac_cfg = b.settings("config/vms/mosx.env", "GUEST=macos\nSSH_PORT=2402\nVNC_PORT=6102\n")
+        s = Session(fake, env)
+        sessions.append(s)
+        s.start_bridge("b", [wrapper, "mcp-lazy"])
+        rec = wait_for(lambda: records_of(s.pid, "mcp"))
+        r = zl(s, "--os", "macos", "stop")
+        err = r.get("err", "")
+        check("MCP on demo (Ubuntu); `--os macos stop` picks mosx (the one macOS computer): refused, saying how --os chose",
+              rec and rec[0]["computer"]["vm"] == "demo" and r.get("rc") == 1 and REFUSED_WORDS in err
+              and "would act on mosx (the one macOS computer here, as --os macos chose it)" in err
+              and "--vm mosx stop ..." in err and "--vm demo stop ..." in err, r)
+        r = zl(s, "--os", "ubuntu", "who")
+        check("...`--os ubuntu who` picks your default computer (mainvm, which runs Ubuntu): a read, with a note",
+              r.get("rc") == 0 and "this reads mainvm (your default computer, which runs Ubuntu, as --os ubuntu chose it)"
+              in r.get("err", ""), r)
+        r = zl(s, "--os", "macos", "--vm", "mosx", "stop")
+        check("...while --vm mosx --os macos names it: it goes on", REFUSED_WORDS not in r.get("err", "")
+              and "no VM 'mosx'" in r.get("err", ""), r)
+        res = s.tool("b", "list_computers")
+        rows = {c["name"]: c for c in structured(res).get("computers") or []}
+        check("list_computers carries each computer's os, os_version and arch, and os_defaults",
+              rows.get("mosx", {}).get("os") == "macos" and rows.get("demo", {}).get("os") == "ubuntu"
+              and rows.get("demo", {}).get("os_version") == "24.04" and rows.get("mosx", {}).get("arch") == "arm64"
+              and structured(res).get("os_defaults") == {"ubuntu": None, "macos": None}
+              and "mosx: macOS " in text_of(res), res)
+        s.ask(op="stop", name="b")
+        s.close()
+        os.unlink(mac_cfg)
 
         # No MCP: a claim the session holds (as `metacomputer --vm demo sh` leaves) decides.
         s = Session(fake, env)

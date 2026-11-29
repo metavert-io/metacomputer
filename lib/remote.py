@@ -171,7 +171,7 @@ def settings_for(vm):
     s = labconfig.load(env)
     if s.get("VM_NAME") != vm:
         raise Refused(f"the settings for {vm} name {s.get('VM_NAME')!r}")
-    if (s.get("PLACE") or "mac") == "mac":
+    if (s.get("PLACE") or "local") in ("local", "mac"):     # this Mac's place (mac: its former name)
         raise Refused(f"{vm} is a VM on this Mac, not one reached over SSH")
     # Its folders are fixed by its name (scripts/lib.sh mc_vm_default; a config/vms/ file can't set them). When
     # metacomputer runs this for that computer, its own values come along and must be the same folders.

@@ -364,14 +364,16 @@ def labels(names, last="or"):
     return in_words([ms[n]["label"] for n in registry.BROWSERS if n in names], last)
 
 
-def with_mode(mode):
-    """The browsers that take a mode (human, page, hybrid), in the registry's order."""
-    return tuple(n for n, m in checked().items() if mode in m["modes"])
+def with_mode(mode, os_=None):
+    """The browsers that take a mode (human, page, hybrid), in the registry's order; with os_ (a guest OS's name), only
+    those its computers have (their manifest's guest entry for it)."""
+    return tuple(n for n, m in checked().items() if mode in m["modes"] and (os_ is None or os_ in m["guest"]))
 
 
-def agent_defaults():
-    """The browsers `metacomputer browser default` may make the agent's."""
-    return tuple(n for n, m in checked().items() if m["agent_default"])
+def agent_defaults(os_=None):
+    """The browsers `metacomputer browser default` may make the agent's; with os_ (a guest OS's name), only those its
+    computers have, in the registry's order (the first is that OS's default browser)."""
+    return tuple(n for n, m in checked().items() if m["agent_default"] and (os_ is None or os_ in m["guest"]))
 
 
 def web_takers(cmd):

@@ -187,8 +187,39 @@ def shared_parts():
           and f"guests/{d}/build.sh" in update.GUEST_FILES and "scripts/build-vm.sh" in update.GUEST_FILES,
           (update.GUEST_KEYS, update.GUEST_FILES))
     src = open(os.path.join(LAB, "lib", "update.py")).read()
-    check("...the digest walks the guest's payload folder (the computer's guest: MCOMP_GUEST)",
-          'root = _guest_manifests.part(_GUEST, "provision")' in src and "_GUEST = _guests.of_env()" in src)
+    check("...the digest walks the guest's payload folder and the sources its build compiles into it (the manifest's "
+          "compiled part; the computer's guest: MCOMP_GUEST)",
+          'for key in ("provision", "compiled"):' in src and 'root = _guest_manifests.part(_GUEST, key)' in src
+          and "_GUEST = _guests.of_env()" in src)
+    import importlib
+    digests = {}
+    for g in registry.GUESTS:
+        old_env = os.environ.get("MCOMP_GUEST")
+        os.environ["MCOMP_GUEST"] = g
+        try:
+            upd = importlib.reload(update)
+            base = upd.guest_digest({})
+            comp = manifests.part(g, "compiled")
+            if comp:
+                f = sorted(os.path.join(d, n) for d, _ds, ns in os.walk(comp) for n in ns)[0]
+                real = upd.sha_file
+                upd.sha_file = lambda p, _f=f, _r=real: "changed" if p == _f else _r(p)
+                try:
+                    digests[g] = (base, upd.guest_digest({}))
+                finally:
+                    upd.sha_file = real
+            else:
+                digests[g] = (base, None)
+        finally:
+            if old_env is None:
+                os.environ.pop("MCOMP_GUEST", None)
+            else:
+                os.environ["MCOMP_GUEST"] = old_env
+    importlib.reload(update)
+    check("...a change to a guest's compiled sources changes its digest (update then says a rebuild would add it); a "
+          "guest without them has none to walk",
+          all(after is None or after != base for base, after in digests.values())
+          and any(after is not None for _b, after in digests.values()), digests)
     from cloud import guest as cloud_guest
     keys = {k: "ssh-ed25519 " + "A" * 68 + f" {k}" for k in ("ops", "mcp", "view", "admin")}
     host = "-----BEGIN OPENSSH PRIVATE KEY-----\nx\n-----END OPENSSH PRIVATE KEY-----"
@@ -453,6 +484,41 @@ def macos_checks():
           "Mac's copy of its private host key is gone before that check",
           0 < c.find('rm -f "${SSH_DIR:?}/hostkey"') < c.find('[ "$a$r$c" = yesyesyes ] || die') < c.find("vm_stop")
           < c.find('clone "$VM_NAME" "$BASELINE_NAME"'), c[-900:])
+    check("...and gets its source's build record (the same guest, built by the same version: list's OS, update), "
+          "copied without following a link", 0 < c.index(mark) < c.find('cp "$s_run/vm-build.json"')
+          and '[ ! -L "$s_run/vm-build.json" ]' in c, c[-700:])
+
+
+def os_record_checks():
+    print("\nwhat a computer runs: the build's record, and status's rows")
+    with tempfile.TemporaryDirectory() as td:
+        status = os.path.join(td, "gs.json")
+        out = {}
+        for g, said in (("macos", {"os_version": "27.2.1", "os_build": "26B131"}),
+                        ("macos", {"os_version": "27.2.1; rm -rf ~", "os_build": "26B131"}),
+                        ("ubuntu", {})):
+            json.dump(said, open(status, "w"))
+            rd = os.path.join(td, f"run-{len(out)}")
+            os.makedirs(rd)
+            r = subprocess.run([sys.executable, os.path.join(LAB, "lib", "update.py"), "_record-build", rd, "d" * 64, status],
+                               capture_output=True, text=True, timeout=60, env=dict(os.environ, MCOMP_GUEST=g))
+            rec = json.load(open(os.path.join(rd, "vm-build.json"))) if r.returncode == 0 else {}
+            from guestkit import about
+            out[len(out)] = (rec, about.of(g, rd, "local"))
+    (a, aa), (b, bb), (c, cc) = out[0], out[1], out[2]
+    mv = manifests.manifest("macos")["version"]
+    check("update.py _record-build RUN_DIR DIGEST STATUS: the record says which OS the guest runs, the version and "
+          "build its status reported (os_reported), and the arch (this Mac's); lib/guestkit/about.py reads them back",
+          (a.get("os"), a.get("os_version"), a.get("os_build"), a.get("os_reported"), a.get("arch")) ==
+          ("macos", "27.2.1", "26B131", True, "arm64") and a.get("guest") == "d" * 64
+          and (aa["os_version"], aa["os_build"], aa["os_from"]) == ("27.2.1", "26B131", "guest"), (a, aa))
+    check("...a version that isn't one is left out (the release instead, never the guest's words)",
+          b.get("os_version") == mv and "os_reported" not in b and "os_build" not in b
+          and (bb["os_version"], bb["os_from"]) == (mv, "release"), (b, bb))
+    check("...and a guest whose status says none (the default guest's) gets its release",
+          (c.get("os"), c.get("os_version")) == ("ubuntu", manifests.manifest("ubuntu")["version"])
+          and cc["os_from"] == "release", (c, cc))
+
 
 
 # guests/macos/cli.sh sourced by /bin/bash with stand-ins: gssh records each call's words and standard input, and
@@ -680,6 +746,18 @@ def feature_gate_checks():
           "metacomputer-admin restart-desktop' 2>&1)\" \\\n    || die" in body and "|| true" not in body, body[-400:])
 
 
+def macos_status_rows_check():
+    print("\nmacOS: status's rows, only for values its guest gives")
+    gs = open(os.path.join(LAB, "guests", "macos", "provision", "rootfs", "opt", "metacomputer", "bin", "guest-status")).read()
+    st = open(os.path.join(LAB, "bin", "metacomputer")).read()
+    check("macOS's guest-status sends no resolution, window list or driver doctor it can't fill, and `status` shows a row "
+          "or part only for a value the guest gives (no 'resolution None', 'windows: 0', 'doctor rc=None')",
+          not re.search(r'out\["(resolution|windows|active_window_title|driver_doctor_rc)"\]', gs)
+          and '+ (f"  resolution {gs[\'resolution\']}" if gs.get("resolution") is not None else "")' in st
+          and 'if isinstance(gs.get("windows"), list):' in st
+          and '(f"   doctor rc={gs[\'driver_doctor_rc\']}" if gs.get("driver_doctor_rc") is not None else "")' in st)
+
+
 def main():
     packages()
     bash_hooks()
@@ -690,8 +768,10 @@ def main():
     feature_gate_checks()
     lint()
     macos_checks()
+    os_record_checks()
     macos_root_checks()
     macos_hold_checks()
+    macos_status_rows_check()
     print()
     if FAILS:
         print(f"FAILED: {len(FAILS)}: " + "; ".join(FAILS))

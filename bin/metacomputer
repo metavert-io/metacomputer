@@ -7,16 +7,26 @@
 #   --vm NAME                      act on the VM NAME (its settings: config/vms/NAME.env); MCOMP_VM=NAME does the
 #                                  same. Without it: your default computer (metacomputer default), else
 #                                  config/local.env's VM (MCOMP_CONFIG=FILE: that file's)
-#   --on PLACE                     act on the computer at PLACE: mac (this Mac; your default computer when it's
+#   --on PLACE                     act on the computer at PLACE: local (this Mac, or mac; your default computer when it's
 #                                  there), server (your own server), oci (Oracle Cloud), sprites (Fly Sprites),
 #                                  hetzner (Hetzner Cloud), digitalocean, vultr, vercel (Vercel Sandbox),
 #                                  cloudflare (Cloudflare Containers), or cloud (anywhere but this Mac).
 #                                  With --vm, both must agree
-#   list [--on PLACE] [--json]     every computer: where it is (WHERE), state, disk, ports, baseline; * marks the
-#                                  one these settings act on (without --vm: your default computer)
+#   --os OS                        act on the computer that runs the operating system OS (as list's OS column names
+#                                  it): your default for that OS (default --os OS NAME), else your default computer
+#                                  when it runs it, else the one computer that does; refused, listing each computer
+#                                  with its OS, when that isn't one. With --vm, both must agree
+#   list [--on PLACE] [--os OS] [--json]
+#                                  every computer: what it runs (OS), where it is (WHERE), state, disk, ports,
+#                                  baseline; * marks the one these settings act on (without --vm: your default
+#                                  computer); --os keeps the computers that run OS
 #   default [NAME] [--json]        your default computer, the one a command acts on when none is named, and its
 #                                  settings; with NAME, make NAME it (only config/default-vm changes; no VM does)
-#   vm list [--on PLACE] [--json]  the same as list: this checkout's VMs (settings files and the runner)
+#   default --os OS [NAME | --clear] [--json]
+#                                  your default computer of that OS, the one --os OS acts on (config/default-vm-OS);
+#                                  with NAME, make NAME it (it must run OS); --clear removes it
+#   vm list [--on PLACE] [--os OS] [--json]
+#                                  the same as list: this checkout's VMs (settings files and the runner)
 #   vm create NAME [--ssh-port P --vnc-port P] [--no-build] [--yes]
 #                                  a VM of its own: writes config/vms/NAME.env (ports, keys, folders, vault) and builds it
 #   vm create NAME --os macos [--setup-help type,paste|type|paste|none] [--after-setup off|keep] [--approve now|later]
@@ -193,13 +203,18 @@ unset mc_d
 # Whether WORD is a guest's own command (a guest that brings gs_WORD_cli_run).
 mc_guest_cmd() { case " $MC_GUESTS " in *" $1 "*) declare -F "gs_${1}_cli_run" >/dev/null ;; *) return 1 ;; esac; }
 # --vm NAME before the command picks the VM (scripts/lib.sh: config/vms/NAME.env; MCOMP_VM=NAME does the same);
-# --on PLACE picks it by where it is (lib/placement.py, below, once the settings are read).
-# Each is given once, and its value is a name or a place, never an option or a request for usage (no VM name or place
-# starts with '-'): `--vm --help --vm NAME reset --yes` is refused here, before anything else reads the command line.
-MCOMP_VM_ARG=""; MC_ON_ARG=""; MC_ON_GIVEN=0; mc_vm_given=0
+# --on PLACE picks it by where it is (lib/placement.py, below, once the settings are read); --os OS by what it runs
+# (scripts/lib.sh, as it reads the settings: MCOMP_OS_ARG).
+# Each is given once, and its value is a name, a place or an OS, never an option or a request for usage (no VM name,
+# place or OS starts with '-'): `--vm --help --vm NAME reset --yes` is refused here, before anything else reads the
+# command line.
+MCOMP_VM_ARG=""; MC_ON_ARG=""; MC_ON_GIVEN=0; mc_vm_given=0; MC_OS_ARG=""; MC_OS_GIVEN=0
 mc_global() { # OPTION VALUE GIVEN-BEFORE: the global option's value, refused (exit 2, nothing run) unless it's one
-  local what="a VM name (metacomputer vm list)" u="usage: metacomputer [--vm NAME] [--on mac|cloud] COMMAND ...; nothing was run"
-  [ "$1" = --vm ] || what="a place: mac (this Mac) or cloud"
+  local what="a VM name (metacomputer vm list)" u="usage: metacomputer [--vm NAME] [--on local|cloud] [--os OS] COMMAND ...; nothing was run"
+  case "$1" in
+    --on) what="a place: local (this Mac) or cloud" ;;
+    --os) what="an operating system: ${MC_GUESTS// / or }" ;;
+  esac
   [ "$3" = 0 ] || { printf 'metacomputer: %s given twice (%s)\n' "$1" "$u" >&2; exit 2; }
   case "$2" in
     "") printf 'metacomputer: %s needs %s (%s)\n' "$1" "$what" "$u" >&2; exit 2 ;;
@@ -213,10 +228,22 @@ while [ $# -gt 0 ]; do
     --vm=*) mc_global --vm "${1#--vm=}" "$mc_vm_given"; MCOMP_VM_ARG="${1#--vm=}"; mc_vm_given=1; shift ;;
     --on)   mc_global --on "${2:-}" "$MC_ON_GIVEN"; MC_ON_ARG="$2"; MC_ON_GIVEN=1; shift 2 ;;
     --on=*) mc_global --on "${1#--on=}" "$MC_ON_GIVEN"; MC_ON_ARG="${1#--on=}"; MC_ON_GIVEN=1; shift ;;
+    --os)   mc_global --os "${2:-}" "$MC_OS_GIVEN"; MC_OS_ARG="$2"; MC_OS_GIVEN=1; shift 2 ;;
+    --os=*) mc_global --os "${1#--os=}" "$MC_OS_GIVEN"; MC_OS_ARG="${1#--os=}"; MC_OS_GIVEN=1; shift ;;
     *) break ;;
   esac
 done
 unset mc_vm_given
+# --os OS: one of this checkout's operating systems (a guest's name, or its label, in any case).
+if [ "$MC_OS_GIVEN" = 1 ]; then
+  mc_os="$(printf '%s' "$MC_OS_ARG" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
+  case " $MC_GUESTS " in
+    *" $mc_os "*) MC_OS_ARG="$mc_os" ;;
+    *) printf "metacomputer: --os takes an operating system: %s, not '%s'; nothing was run\n" "${MC_GUESTS// / or }" \
+         "$(printf '%s' "$MC_OS_ARG" | LC_ALL=C tr -c '[:print:]' '?' | cut -c1-40)" >&2; exit 2 ;;
+  esac
+  unset mc_os
+fi
 # A guest's own command also takes --vm NAME after it (`metacomputer macos approve --vm NAME`): the same as --vm NAME
 # before the command, and given once in all.
 if [ $# -gt 0 ] && mc_guest_cmd "$1"; then
@@ -254,7 +281,8 @@ mc_value_options() { # CMD
     vm) echo "\
       --on --host --user --port --size --region --egress --idle-stop $MC_PROVIDER_CREATE_OPTIONS --ssh-port --vnc-port \
       --confirm --os --setup-help --after-setup --approve --from" ;;
-    list) echo "--on" ;;
+    list) echo "--on --os" ;;
+    default) echo "--os" ;;
     cloud) echo "$MC_PROVIDER_CLOUD_OPTIONS --forget" ;;
     handoff) echo "--why --say --timeout --note" ;;
     notify) echo "--why --action" ;;
@@ -570,6 +598,25 @@ for mc_f in $MC_AGENT_FLAGS; do
   if declare -F "ag_${mc_f}_cli_start" >/dev/null; then "ag_${mc_f}_cli_start" "$@"; fi
 done
 unset mc_f
+# --os OS: the computer that runs OS, picked by scripts/lib.sh as it reads the settings (MCOMP_OS_ARG). The listings
+# take it as their own --os (the computers that run it, nothing chosen); `default` takes it after its name (default
+# --os OS NAME); `vm create` after the new VM's name; setup, update and version, about this checkout and its main VM,
+# take none.
+MCOMP_OS_ARG=""
+if [ "$MC_OS_GIVEN" = 1 ]; then
+  case "${1:-help}" in
+    help|-h|--help) ;;
+    list) shift; set -- list --os "$MC_OS_ARG" "$@" ;;
+    vm) case "${2:-list}" in
+          list) shift; [ $# -eq 0 ] || shift; set -- vm list --os "$MC_OS_ARG" "$@" ;;
+          help|-h|--help) ;;
+          *) printf '%s\n' "metacomputer: vm $2 takes no --os before it (vm create NAME --os OS makes a computer of that OS); nothing was run" >&2; exit 2 ;;
+        esac ;;
+    default) printf '%s\n' "metacomputer: default takes --os after it: metacomputer default --os $MC_OS_ARG [NAME]; nothing was run" >&2; exit 2 ;;
+    setup|update|version) printf '%s\n' "metacomputer: $1 is about this checkout and its main VM, so it takes no --os; nothing was run" >&2; exit 2 ;;
+    *) MCOMP_OS_ARG="$MC_OS_ARG" ;;
+  esac
+fi
 MC_VM_SAID="$MCOMP_VM_ARG"; MC_ENV_VM="${MCOMP_VM:-}"; MC_ENV_CONFIG="${MCOMP_CONFIG:-}"; MC_ENV_NODEF="${MCOMP_NO_DEFAULT_VM:-}"
 MC_ENV_SAID="$MC_ENV_VM$MC_ENV_CONFIG"
 # The default computer (config/default-vm) is read by scripts/lib.sh as the VM a command acts on when none is named.
@@ -619,11 +666,11 @@ cmd="${1:-help}"; [ $# -gt 0 ] && shift
 on_resolve() {
   local args=(--on "$MC_ON_ARG") n r main
   main="$(mc_main_identity | head -1)"
-  [ -z "$main" ] || args+=(--computer "$main=mac")
+  [ -z "$main" ] || args+=(--computer "$main=local")
   for n in $(mc_vm_files); do args+=(--computer "$n=$(mc_file_place "$MC_VMS_DIR/$n.env")"); done
-  args+=(--computer "$VM_NAME=${PLACE:-mac}")
-  if [ -n "$MC_VM_SAID$MC_ENV_SAID" ]; then
-    args+=(--vm "$VM_NAME")
+  args+=(--computer "$VM_NAME=${PLACE:-local}")
+  if [ -n "$MC_VM_SAID$MC_ENV_SAID" ] || [ "${MC_FROM_OS:-0}" = 1 ]; then
+    args+=(--vm "$VM_NAME")         # named, or picked by --os (which counted --on already): it must be at PLACE
   elif [ "${MC_IMPLICIT:-0}" != 1 ] && [ -z "${MC_DEFAULT_PROBLEM:-}" ]; then
     args+=(--default "$VM_NAME")
   fi
@@ -649,14 +696,24 @@ case "$cmd" in help|-h|--help|where|setup|vm|list|default|events|notify|learn|ac
 session_guard() {
   [ -z "$MC_VM_SAID$MC_ENV_SAID${MCOMP_EXPECT_VM:-}" ] || return 0
   [ "${MCOMP_GUARD_VM:-}" != "$VM_NAME:$SSH_PORT" ] || return 0
-  local rc=0 chosen=main
+  local rc=0 chosen=main said="${MC_SETTINGS_LABEL:-}" label
   [ "${MC_FROM_DEFAULT:-0}" != 1 ] || chosen=default
+  # --os OS names no computer: the guard holds the session to its own computer as it does for the default, saying how
+  # --os chose this one.
+  if [ "${MC_FROM_OS:-0}" = 1 ]; then
+    chosen=os; label="$(mc_guest label)"
+    case "${MC_OS_HOW:-}" in
+      os-default) said="your default $label computer, config/default-vm-$MC_GUEST, as --os $MC_GUEST chose it" ;;
+      default) said="your default computer, which runs $label, as --os $MC_GUEST chose it" ;;
+      *) said="the one $label computer here, as --os $MC_GUEST chose it" ;;
+    esac
+  fi
   # Its 2 ("couldn't tell") is also what Python says when it can't open the program: a check that isn't there, or
   # can't be read, refuses before it's run.
   [ -f "$LAB_ROOT/lib/sessionvm.py" ] && [ ! -L "$LAB_ROOT/lib/sessionvm.py" ] && [ -r "$LAB_ROOT/lib/sessionvm.py" ] \
     || die "the session check (lib/sessionvm.py) is missing or can't be read, so which computer this agent session holds can't be checked; nothing was done"
   "$PY" "$LAB_ROOT/lib/sessionvm.py" guard --vm "$VM_NAME" --ssh-port "$SSH_PORT" --chosen "$chosen" \
-    --settings "${MC_SETTINGS_LABEL:-}" -- "$cmd" "$@" || rc=$?
+    --settings "$said" -- "$cmd" "$@" || rc=$?
   case "$rc" in
     0|2) ;;                     # 2: it couldn't tell, and said so
     3) exit 1 ;;                # refused: it said why
@@ -1435,6 +1492,11 @@ out = {"vm": vm, "baseline": base, "gateway": gw == "true", "forwards_on": fwd.s
 if remote:
     out["gateway"] = None                 # a computer elsewhere: its own firewall, no gateway on this Mac
 sys.path.insert(0, lib)
+try:                                      # which operating system it runs: its build's record (lib/guestkit/about.py)
+    from guestkit import about as _about, registry as _guests
+    out["os"] = _about.of(_guests.of_env(), os.environ.get("MCOMP_RUN_DIR"), os.environ.get("MCOMP_PLACE"))
+except Exception:
+    out["os"] = None
 try:
     import learn_store
     out["lessons"] = learn_store.summary()
@@ -1459,6 +1521,9 @@ def esc_all(o, depth=0):
 gs, mcp, lease, fwd = esc_all(gs), esc_all(mcp), _esc(lease), _esc(fwd)
 def m(b): return "\033[32m✓\033[0m" if b else "\033[31m✗\033[0m"
 print(f"VM            {vm}    baseline: {base}")
+if out["os"]:
+    print(f"system        {_about.words(out['os'])}" + (f" ({out['os']['os_build']})" if out["os"]["os_build"] else "")
+          + (f", {out['os']['arch']}" if out["os"]["arch"] else ""))
 if remote:
     r = esc_all(remote)
     print(f"where         {r.get('where')}   {r.get('host') or '-'}   {r.get('state') or ''}"
@@ -1485,10 +1550,14 @@ if gs:
     gman = gm.manifest(guests.of_env())
     rows = gman["health"]
     def row(name): return "  ".join(f"{m(gs.get(k))} {label}" for k, label in rows[name])
-    print(f"desktop       {row('desktop')}  resolution {gs.get('resolution')}")
+    # Rows the guest's own status gives values for (a guest that reports no resolution, window list or driver doctor
+    # gets no row or part for it, never a placeholder).
+    print(f"desktop       {row('desktop')}" + (f"  resolution {gs['resolution']}" if gs.get("resolution") is not None else ""))
     print(f"accessibility {row('accessibility')}")
-    print(f"active window {gs.get('active_window_title')!r}   windows: {len(gs.get('windows', []))}")
-    print(f"driver        {gs.get('driver_version')}   doctor rc={gs.get('driver_doctor_rc')}"
+    if isinstance(gs.get("windows"), list):
+        print(f"active window {gs.get('active_window_title')!r}   windows: {len(gs['windows'])}")
+    print(f"driver        {gs.get('driver_version')}"
+          + (f"   doctor rc={gs['driver_doctor_rc']}" if gs.get("driver_doctor_rc") is not None else "")
           + (f"   uinput {m(gs.get('uinput_writable'))}" if "uinput_writable" in gs else "")
           + (os.environ.get("MC_PV_STATUS_UINPUT", "") if remote else ""))
     if rows["live_view"]:
@@ -2080,22 +2149,52 @@ browser_set() { # KEY VALUE: written to this machine's config (config/local.env)
     echo "$1=$2"; } > "$tmp"
   mv "$tmp" "$LOCAL_CONFIG"
 }
+browser_guest() { # defaults|page: the browsers this computer's OS has (lib/browserkit: their manifests' guest entries)
+  # that `browser default` takes here (the first is its default), or that have page mode; space-separated
+  "$PY" -c 'import sys; sys.path.insert(0, sys.argv[1]); from browserkit import manifests as m
+print(" ".join(m.agent_defaults(sys.argv[3]) if sys.argv[2] == "defaults" else m.with_mode("page", sys.argv[3])))' \
+    "$LAB_ROOT/lib" "$1" "$MC_GUEST"
+}
 do_browser() { # [default BROWSER | mode human|page|hybrid | pacing human|fast | profiles [--new NAME | --delete NAME [--KEPT] [--yes]] | --json]
   local kept_root="/home/$GUEST_USER/.local/state/metacomputer/firefox-profiles"   # the guest's inspect has the same
+  # Per computer: its OS's browsers (BROWSER and MODE are its settings file's, so each computer has its own).
+  local here page label; here="$(browser_guest defaults)" || die "couldn't read the browsers' manifests (lib/browserkit)"
+  page="$(browser_guest page)" || die "couldn't read the browsers' manifests (lib/browserkit)"
+  label="$(mc_guest label)"
   case "${1:-}" in
     ""|--json)
-      local b m p; b="$(browser_get BROWSER firefox)"; m="$(browser_get MODE human)"; p="$(browser_get BROWSER_PACING human)"
-      if [ "${1:-}" = --json ]; then printf '{"browser":"%s","mode":"%s","pacing":"%s"}\n' "$b" "$m" "$p"
+      local b m p said=""; b="$(browser_get BROWSER firefox)"; m="$(browser_get MODE human)"; p="$(browser_get BROWSER_PACING human)"
+      # A value this computer's OS can't take (the defaults' or the Mac's, meant for another OS's computers) means its
+      # OS's own; said when its own settings file set that value (each setting on its own: a file that sets MODE alone
+      # isn't blamed for BROWSER).
+      local mine_b=0 mine_m=0
+      grep -Eq '^(export )?BROWSER=' "$LOCAL_CONFIG" 2>/dev/null && mine_b=1
+      grep -Eq '^(export )?MODE=' "$LOCAL_CONFIG" 2>/dev/null && mine_m=1
+      if ! mc_in_words "$b" $here; then [ "$mine_b" = 0 ] || said="$b isn't on $label computers"; b="${here%% *}"; fi
+      if [ -z "$page" ] && [ "$m" != human ]; then
+        [ "$mine_m" = 0 ] || said="${said:+$said; }$m mode needs a browser with page tools, which $label computers don't have"; m=human
+      fi
+      if [ "${1:-}" = --json ]; then
+        printf '{"browser":"%s","mode":"%s","pacing":"%s","os":"%s","browsers":[%s]}\n' "$b" "$m" "$p" "$MC_GUEST" \
+          "$(for a in $here; do printf '"%s",' "$a"; done | sed 's/,$//')"
       else
-        echo "default browser: $b   ($MC_BROWSER_DEFAULTS_LISTED)"
-        echo "default mode:    $m   (human | page | hybrid; page and hybrid need $MC_BROWSER_PAGE; sign-ins and other account pages: human)"
+        echo "default browser: $b   (on $label computers: ${here// / | })"
+        if [ -n "$page" ]; then
+          echo "default mode:    $m   (human | page | hybrid; page and hybrid need ${page// / or }; sign-ins and other account pages: human)"
+        else
+          echo "default mode:    $m   (human: $label computers have no browser with page tools)"
+        fi
         echo "pacing:          $p   (human: typing, steps and pixel clicks in browser windows at a person's pace | fast)"
-        echo "Words in a request override the browser and mode. Change with: metacomputer browser default chrome | mode page | pacing fast"
+        [ -z "$said" ] || echo "($said, so this computer's own is shown)"
+        local other=""; for a in $here; do [ "$a" = "$b" ] || { other="$a"; break; }; done
+        echo "Words in a request override the browser and mode. Change with: metacomputer browser default ${other:-$b} | mode $([ -n "$page" ] && echo page || echo human) | pacing fast"
       fi ;;
     default) mc_in_words "${2:-}" $MC_BROWSER_DEFAULTS || die "usage: metacomputer browser default $MC_BROWSER_DEFAULTS_OR"
+             mc_in_words "$2" $here || die "$2 isn't on $label computers, and $VM_NAME runs $label: its browsers are ${here// / and } (metacomputer browser default ${here%% *}); nothing was changed"
              browser_set BROWSER "$2"; echo "default browser: $2" ;;
-    mode)    case "${2:-}" in human|page|hybrid) browser_set MODE "$2"; echo "default mode: $2" ;;
-                              *) die "usage: metacomputer browser mode human|page|hybrid" ;; esac ;;
+    mode)    case "${2:-}" in human|page|hybrid) ;; *) die "usage: metacomputer browser mode human|page|hybrid" ;; esac
+             [ "$2" = human ] || [ -n "$page" ] || die "$2 mode needs a browser with page tools ($MC_BROWSER_PAGE), which $label computers don't have ($VM_NAME runs $label): human mode only there; nothing was changed"
+             browser_set MODE "$2"; echo "default mode: $2" ;;
     pacing)  case "${2:-}" in human|fast) browser_set BROWSER_PACING "$2"
                                           echo "pacing: $2 (the hub picks it up when no session is using it; metacomputer hub stop restarts it)" ;;
                               *) die "usage: metacomputer browser pacing human|fast" ;; esac ;;

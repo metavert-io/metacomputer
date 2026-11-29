@@ -43,7 +43,7 @@ CHECK_EVERY_S = 24 * 3600
 # install.sh's agent steps, as installed.json's "incomplete" names them (each agent's flag), and how messages say them
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from agentkit import manifests as _manifests, registry as _registry  # noqa: E402  (the agents' words)
-from guestkit import manifests as _guest_manifests, registry as _guests  # noqa: E402  (the guest of this Mac's VMs)
+from guestkit import about as _guest_about, manifests as _guest_manifests, registry as _guests  # noqa: E402  (the guest of this Mac's VMs)
 AGENT_STEPS = {_manifests.manifest(n)["flag"]: _manifests.label(n) for n in _registry.AGENTS}
 TAG_RE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
 # The settings and pins a build puts in the guest: every guest's, its own (its manifest's settings) after the driver's.
@@ -215,17 +215,24 @@ def sha_file(path):
 
 
 def guest_digest(values):
-    """What a VM's guest is built from: its payload (guests/<os>/provision) and the build scripts that make its seed
-    (names and contents), and the settings and pins the build puts in it. Two VMs with the same digest got the same
-    guest."""
+    """What a VM's guest is built from: its payload (guests/<os>/provision), the sources its build compiles into it
+    (the manifest's "compiled" part) and the build scripts that make its seed (names and contents), and the settings
+    and pins the build puts in it. Two VMs with the same digest got the same guest."""
     h = hashlib.sha256()
-    root = _guest_manifests.part(_GUEST, "provision")
-    for d, dirs, files in os.walk(root):
-        dirs.sort()
-        for f in sorted(files):
-            p = os.path.join(d, f)
-            h.update(os.path.relpath(p, root).encode() + b"\0")
-            h.update((sha_file(p) or "").encode() + b"\0")
+    # The payload, then the sources the build compiles into it (the manifest's "compiled" part, when it has one: a
+    # change to them is a change to what lands in the guest too).
+    for key in ("provision", "compiled"):
+        root = _guest_manifests.part(_GUEST, key)
+        if not root:
+            continue
+        if key != "provision":
+            h.update(f"[{key}]\0".encode())
+        for d, dirs, files in os.walk(root):
+            dirs.sort()
+            for f in sorted(files):
+                p = os.path.join(d, f)
+                h.update(os.path.relpath(p, root).encode() + b"\0")
+                h.update((sha_file(p) or "").encode() + b"\0")
     for rel in GUEST_FILES:
         h.update(rel.encode() + b"\0" + (sha_file(os.path.join(LAB, rel)) or "").encode() + b"\0")
     for k in GUEST_KEYS:
@@ -608,13 +615,26 @@ def runinfo_json(argv):
                       "exists": os.environ.get("MCOMP_G_EXISTS", "1") == "1"}))
 
 
-def record_build(run_dir, digest=None):
-    """build-vm.sh, once a build succeeded: which version and guest files made this VM. The digest is the one taken when
-    the build copied the guest files (so a later edit isn't recorded as built)."""
+def record_build(run_dir, digest=None, status=None):
+    """build-vm.sh, once a build succeeded: which version and guest files made this VM, and which operating system it
+    runs (lib/guestkit/about.py reads it for the listings: no VM is asked). The digest is the one taken when the build
+    copied the guest files (so a later edit isn't recorded as built). status: the build's guest-status JSON file, for
+    the version the guest itself reported (os_version, os_build: a guest whose status says them); else its release
+    (the manifest's version). Only values shaped like a version or a build are kept."""
     st = checkout()
     values = {k: os.environ.get("MCOMP_G_" + k, "") for k in GUEST_KEYS}
-    write_json(os.path.join(run_dir, "vm-build.json"), {"version": st["version"], "commit": st["commit"],
-                                                        "guest": digest or guest_digest(values), "built_at": time.time()})
+    m = _guest_manifests.manifest(_GUEST)
+    rec = {"version": st["version"], "commit": st["commit"], "guest": digest or guest_digest(values),
+           "built_at": time.time(), "os": _GUEST, "os_version": m["version"], "arch": m["arch"][0]}
+    gs = _guest_about.read_json(status, 262144) if status else None
+    if gs:
+        v, b = gs.get("os_version"), gs.get("os_build")
+        if isinstance(v, str) and _guest_about.VERSION.fullmatch(v):
+            rec["os_version"] = v
+            rec["os_reported"] = True
+            if isinstance(b, str) and _guest_about.BUILD.fullmatch(b):
+                rec["os_build"] = b
+    write_json(os.path.join(run_dir, "vm-build.json"), rec)
 
 
 CHECK_CLAIM = CHECK_CACHE + ".running"
@@ -675,7 +695,8 @@ def refresh_check():
 # Its internal modes' command lines (bin/metacomputer _runinfo, build-vm.sh, install.sh, its own background check),
 # declared once (lib/strictargs.py expect(); tests/test_help.py makes its rows from them): each is checked before it
 # runs (`_record-build DIR --help` once wrote DIR/vm-build.json with --help for its digest).
-INTERNAL_FORMS = ["_runinfo-json VM STATE RUN_DIR NETGW GW HUB_FILE WATCHER VAULT_DIR KIND", "_record-build RUN_DIR [DIGEST]",
+INTERNAL_FORMS = ["_runinfo-json VM STATE RUN_DIR NETGW GW HUB_FILE WATCHER VAULT_DIR KIND",
+                  "_record-build RUN_DIR [DIGEST] [STATUS]",
                   "_guest-digest", "_status-line", "_refresh-check", "_after-install"]
 
 
@@ -686,7 +707,7 @@ def main(argv):
         runinfo_json(argv[1:])
         return 0
     if argv and argv[0] == "_record-build":
-        record_build(argv[1], argv[2] if len(argv) > 2 else None)
+        record_build(argv[1], argv[2] if len(argv) > 2 else None, argv[3] if len(argv) > 3 else None)
         return 0
     if argv and argv[0] == "_guest-digest":
         print(guest_digest({k: os.environ.get("MCOMP_G_" + k, "") for k in GUEST_KEYS}))

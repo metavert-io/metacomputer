@@ -7,7 +7,7 @@ from .adapter import Adapter, HandledByCLI, check_name
 
 MANIFEST = {
     "name": "local-lume",
-    "place": "mac",
+    "place": "local",           # this Mac (lib/placement.py LOCAL; `mac`, its former name, still means it)
     "label": "this Mac",
     "beta": False,
     "root_disk": "persistent",

@@ -47,7 +47,9 @@ def adapter(name, **kw):
 
 
 def by_place(place):
-    """The adapter class whose computers are at `place` (mac, server, a provider's place); KeyError for none."""
+    """The adapter class whose computers are at `place` (local, server, a provider's place; mac, this Mac's former
+    name, is local); KeyError for none."""
+    place = "local" if place == "mac" else place
     for cls in ADAPTERS.values():
         if cls.manifest["place"] == place and not cls.test_only:
             return cls
@@ -57,4 +59,4 @@ def by_place(place):
 def providers():
     """{place: label} for the providers' places (the group `cloud`): adapters that aren't this Mac's or a stand-in."""
     return {cls.manifest["place"]: cls.manifest["label"] for cls in ADAPTERS.values()
-            if cls.manifest["place"] != "mac" and not cls.test_only}
+            if cls.manifest["place"] != "local" and not cls.test_only}

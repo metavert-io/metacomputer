@@ -71,6 +71,34 @@ mc_read_default() {
   [ -z "$out" ] || mc_valid_vm_name "$out" || { MC_REFUSAL="config/default-vm (your default computer) couldn't be read"; return 1; }
   MC_DEFAULT_PTR="$out"
 }
+# config/default-vm-OS (your default computer of that OS: `metacomputer default --os OS NAME`), read the same way by
+# the same reader. MC_OS_DEFAULT_PTR: the name, or "" when there's no file; status 1 with the reason in MC_REFUSAL.
+mc_read_default_os() { # OS (a guest's name)
+  local out rc=0
+  MC_OS_DEFAULT_PTR=""
+  case " $MC_GUESTS " in *" $1 "*) ;; *) MC_REFUSAL="'$1' isn't an operating system this checkout has ($MC_GUESTS)"; return 1 ;; esac
+  out="$("${MC_PY:-python3}" -I -B "$LAB_ROOT/lib/defaultvm.py" read "$MC_DEFAULT_FILE-$1" 2>/dev/null)" || rc=$?
+  if [ "$rc" != 0 ]; then
+    case "$out" in "config/default-vm-$1 "*) MC_REFUSAL="$out" ;; *) MC_REFUSAL="config/default-vm-$1 (your default $1 computer) couldn't be read" ;; esac
+    return 1
+  fi
+  [ -z "$out" ] || mc_valid_vm_name "$out" || { MC_REFUSAL="config/default-vm-$1 (your default $1 computer) couldn't be read"; return 1; }
+  MC_OS_DEFAULT_PTR="$out"
+}
+# GUEST KIND PLACE LABEL: the rules a computer's guest is held to wherever its settings are loaded (below, for every
+# command; `default` and `default --os` for the computer they'd point at): one this checkout has; another than the
+# default only in a VM of its own (config/vms/NAME.env) on this Mac. Status 1 with the reason in MC_REFUSAL.
+mc_guest_ok() {
+  case " $MC_GUESTS " in *" $1 "*) ;; *) MC_REFUSAL="GUEST=$1 in $4 isn't a guest this checkout has ($MC_GUESTS)"; return 1 ;; esac
+  if [ "$1" != "$MC_GUEST_DEFAULT" ] && [ "$2" != vm ]; then
+    MC_REFUSAL="GUEST=$1 in $4: only a VM of its own (config/vms/NAME.env, made by metacomputer vm create NAME --os $1) runs another guest than the default"
+    return 1
+  fi
+  if [ "$1" != "$MC_GUEST_DEFAULT" ] && [ "${3:-local}" != local ]; then
+    MC_REFUSAL="GUEST=$1 in $4: a computer elsewhere runs the default guest ($MC_GUEST_DEFAULT) for now"
+    return 1
+  fi
+}
 mc_realpath() { # PATH -> absolute, with its folder's links resolved (the file itself as named)
   local d; d="$(cd "$(dirname "$1")" 2>/dev/null && pwd -P)" || return 1
   printf '%s/%s' "$d" "$(basename "$1")"
@@ -79,9 +107,15 @@ mc_tilde() { case "$1" in "$MC_SYS_HOME"/*) printf '~/%s' "${1#"$MC_SYS_HOME"/}"
 mc_file_vm_name() { # FILE -> the VM_NAME it ends with, after the defaults (sourced in a subshell)
   ( . "$LAB_ROOT/config/defaults.env"; . "$1" >/dev/null 2>&1; printf '%s' "$VM_NAME" ) 2>/dev/null
 }
-mc_file_place() { # FILE -> the PLACE it ends with, after the defaults (mac: this Mac); "?" when that isn't a place's name
-  local p; p="$( { . "$LAB_ROOT/config/defaults.env"; . "$1" >/dev/null 2>&1; printf '%s' "${PLACE:-mac}"; } 2>/dev/null )"
-  case "$p" in ''|*[!a-z0-9-]*) printf '?' ;; *) printf '%s' "$p" ;; esac
+mc_file_place() { # FILE -> the PLACE it ends with, after the defaults (local: this Mac, also when it says mac, the
+  # place's former name); "?" when that isn't a place's name
+  local p; p="$( { . "$LAB_ROOT/config/defaults.env"; . "$1" >/dev/null 2>&1; printf '%s' "${PLACE:-local}"; } 2>/dev/null )"
+  case "$p" in mac) printf 'local' ;; ''|*[!a-z0-9-]*) printf '?' ;; *) printf '%s' "$p" ;; esac
+}
+mc_file_guest() { # FILE -> the GUEST it sets (its own line: never the environment's), else the default guest; "?" when
+  # that isn't a guest this checkout has
+  local g; g="$( { unset GUEST; . "$LAB_ROOT/config/defaults.env"; . "$1" >/dev/null 2>&1; printf '%s' "${GUEST:-$MC_GUEST_DEFAULT}"; } 2>/dev/null )"
+  case " $MC_GUESTS " in *" $g "*) printf '%s' "$g" ;; *) printf '?' ;; esac
 }
 mc_main_identity() { # the main VM's VM_NAME BASELINE_NAME SSH_DIR SSH_PORT VNC_PORT RUN_DIR LOG_DIR, one per line
   ( . "$LAB_ROOT/config/defaults.env"; [ ! -f "$MC_MAIN_CONFIG" ] || . "$MC_MAIN_CONFIG" >/dev/null 2>&1
@@ -381,10 +415,10 @@ mc_load_settings() {
     if [ "$main_vm" = "$VM_NAME" ] && [ -f "$MC_MAIN_CONFIG" ]; then
       MC_REFUSAL="config/local.env and config/vms/$name.env are both settings for the VM $name; keep one"; return 1
     fi
-    # A computer elsewhere (PLACE other than mac: a VM reached over SSH) says which provider's it is; the
+    # A computer elsewhere (PLACE other than local: a VM reached over SSH) says which provider's it is; the
     # names are checked against the registered adapters where they're used (lib/remote.py).
-    case "${PLACE:-mac}" in
-      mac) ;;
+    case "${PLACE:-local}" in
+      local|mac) PLACE=local ;;
       *) [[ "$PLACE" =~ ^[a-z][a-z0-9-]{0,31}$ ]] && [[ "${PROVIDER:-}" =~ ^[a-z][a-z0-9-]{0,31}$ ]] && [ "$PROVIDER" != local-lume ] \
            || { MC_REFUSAL="config/vms/$name.env: PLACE=$PLACE needs the PROVIDER whose computer it is (docs/remote.md)"; return 1; }
          [ "${SSH_AUTH:-key}" = key ] \
@@ -399,7 +433,9 @@ mc_load_settings() {
     # shellcheck source=/dev/null
     mc_source_strict "$file" || return 1
   fi
-  if [ "$kind" != vm ] && [ "${PLACE:-mac}" != mac ]; then
+  # This Mac's place is `local`; `mac`, its former name, in a settings file still means it.
+  case "${PLACE:-}" in ""|mac) PLACE=local ;; esac
+  if [ "$kind" != vm ] && [ "$PLACE" != local ]; then
     MC_REFUSAL="PLACE=$PLACE in $( [ -n "$file" ] && mc_tilde "$file" || echo the defaults): only a computer of its own (config/vms/NAME.env, made by metacomputer vm create NAME --on PLACE) can be elsewhere; this checkout's main VM is on this Mac"
     return 1
   fi
@@ -448,6 +484,44 @@ mc_vault_dir() { printf '%s' "${VAULT_DIR:-$MC_SYS_HOME/Library/Application Supp
 [ -z "${MC_LIB_DEFS_ONLY:-}" ] || return 0
 
 mc_sel_name="${MCOMP_VM_ARG:-${MCOMP_VM:-}}"
+# --os OS (bin/metacomputer's global option, MCOMP_OS_ARG: a guest's name), with no VM named (--vm, MCOMP_VM,
+# MCOMP_CONFIG): the computer of that operating system, as lib/placement.py resolve-os picks it from this checkout's
+# computers (each one's GUEST and PLACE, read from its settings file; the main VM runs the default guest): that OS's own
+# default (config/default-vm-OS), else your default computer when it runs that OS, else the one computer that does;
+# anything else is refused, listing every computer with what it runs. A VM named as well must run that OS (checked
+# below, once its settings are loaded). The pick then loads exactly as --vm NAME would, and is passed on the same way.
+MC_FROM_OS=0; MC_OS_HOW=""; mc_os_said="${MCOMP_OS_ARG:-}"
+mc_os_pick() { # OS [NODEF] -> MC_OS_PICK, MC_OS_HOW (os-default, default or only); status 1 with the reason in
+  # MC_REFUSAL. NODEF (MCOMP_NO_DEFAULT_VM as the command was given it): your default computer doesn't count.
+  local os="$1" nodef="${2:-}" args=(--os "$1") n f ident main rd out rc=0
+  mc_read_default_os "$os" || return 1
+  [ -z "$MC_OS_DEFAULT_PTR" ] || args+=(--os-default "$MC_OS_DEFAULT_PTR")
+  if [ -z "$MC_OS_DEFAULT_PTR" ] && [ -z "$nodef" ]; then
+    mc_read_default || return 1
+    if [ -n "$MC_DEFAULT_PTR" ]; then args+=(--default "$MC_DEFAULT_PTR")
+    elif [ -f "$MC_MAIN_CONFIG" ]; then args+=(--default "$(mc_main_identity | head -1)"); fi
+  fi
+  # The main VM always counts, as every listing has it (vm_all_settings, lib/labconfig.py computers): config/local.env's,
+  # else the defaults' (the VM `--vm NAME` and `default NAME` take by that name with no config/local.env).
+  ident="$(mc_main_identity)"; main="$(printf '%s\n' "$ident" | sed -n 1p)"; rd="$(printf '%s\n' "$ident" | sed -n 6p)"
+  [ -z "$main" ] || args+=(--computer "$main=local" --run-dir "$main=$rd")
+  for n in $(mc_vm_files); do
+    f="$MC_VMS_DIR/$n.env"
+    args+=(--computer "$n=$(mc_file_place "$f")" --guest "$n=$(mc_file_guest "$f")" --run-dir "$n=$(mc_vm_default RUN_DIR "$n")")
+  done
+  [ -z "${MC_ON_ARG:-}" ] || args+=(--on "$MC_ON_ARG")
+  out="$("${MC_PY:-python3}" -I -B "$LAB_ROOT/lib/placement.py" resolve-os "${args[@]}" 2>/dev/null)" || rc=$?
+  if [ "$rc" != 0 ]; then
+    MC_REFUSAL="$out"; [ -n "$MC_REFUSAL" ] || MC_REFUSAL="couldn't tell which computer runs $os (lib/placement.py: exit $rc)"
+    return 1
+  fi
+  MC_OS_PICK="$(printf '%s\n' "$out" | sed -n 1p)"; MC_OS_HOW="$(printf '%s\n' "$out" | sed -n 2p)"
+  mc_valid_vm_name "$MC_OS_PICK" || { MC_REFUSAL="couldn't tell which computer runs $os"; return 1; }
+}
+if [ -n "$mc_os_said" ] && [ -z "$mc_sel_name" ] && [ -z "${MCOMP_CONFIG:-}" ]; then
+  mc_os_pick "$mc_os_said" "${MCOMP_NO_DEFAULT_VM:-}" || { printf '%s\n' "metacomputer: --os $mc_os_said: $MC_REFUSAL; nothing was done" >&2; exit 1; }
+  mc_sel_name="$MC_OS_PICK"; MC_FROM_OS=1
+fi
 # The default computer (config/default-vm, written by `metacomputer default NAME`): with no VM named (--vm, MCOMP_VM,
 # MCOMP_CONFIG), the VM it names is chosen exactly as --vm NAME would choose it, so every --vm refusal applies, and a
 # pointer that doesn't resolve refuses: it never falls back to another VM. MCOMP_NO_DEFAULT_VM=1 leaves it out
@@ -478,6 +552,11 @@ if [ -n "$MC_DEFAULT_PROBLEM" ]; then
   export MCOMP_NO_DEFAULT_VM=1
   mc_load_settings "" "${MCOMP_CONFIG:-}" || { printf '%s\n' "metacomputer: $MC_REFUSAL" >&2; exit 1; }
 fi
+# A computer --os picked from no settings at all (the defaults' main VM, as the one computer of that OS it found; no
+# config/local.env, no pointer) is as unasked-for as the defaults themselves: it stays implicit, so vm_target_check still
+# refuses it where a bare command would be (config/vms/ has files, or the runner has other VMs). --os never makes a
+# command act on a computer that couldn't have been chosen without that check.
+if [ "$MC_FROM_OS" = 1 ] && [ "$MC_OS_HOW" = only ] && [ "${MC_SETTINGS_KIND:-}" = defaults ]; then MC_IMPLICIT=1; fi
 # Everything this command starts (scripts, the hub, the Python helpers, metacomputer itself) gets the same settings:
 # a VM chosen by name (or as the default computer) is passed on as its settings file; the main VM, chosen because
 # no VM was named and there's no default computer, as MCOMP_NO_DEFAULT_VM, so a config/default-vm written meanwhile
@@ -491,7 +570,7 @@ if [ -n "$mc_sel_name" ]; then
 elif [ -z "${MCOMP_CONFIG:-}" ]; then
   export MCOMP_NO_DEFAULT_VM=1
 fi
-unset MCOMP_VM_ARG mc_sel_name
+unset MCOMP_VM_ARG MCOMP_OS_ARG mc_sel_name
 GUEST_RUN_DIR="/home/$GUEST_USER/metacomputer-runs"   # (the guest's homes folder, below, once its guest is known)
 # The computer's guest operating system (guests/<os>/, lib/guestkit/registry.py): its settings' GUEST (written by
 # `vm create NAME --os OS` into config/vms/NAME.env), else the default guest. One this checkout doesn't have is refused,
@@ -499,20 +578,20 @@ GUEST_RUN_DIR="/home/$GUEST_USER/metacomputer-runs"   # (the guest's homes folde
 # elsewhere (its provider's image is the default guest's until a provider says which guests it offers). MC_GUEST_DIR
 # is its folder; the programs a command starts read it as MCOMP_GUEST (lib/guestkit/registry.py of_env).
 MC_GUEST="${GUEST:-$MC_GUEST_DEFAULT}"
-case " $MC_GUESTS " in *" $MC_GUEST "*) ;; *)
-  printf '%s\n' "metacomputer: GUEST=$MC_GUEST in $MC_SETTINGS_LABEL isn't a guest this checkout has ($MC_GUESTS); nothing was done" >&2; exit 1 ;; esac
-if [ "$MC_GUEST" != "$MC_GUEST_DEFAULT" ] && [ "${MC_SETTINGS_KIND:-}" != vm ]; then
-  printf '%s\n' "metacomputer: GUEST=$MC_GUEST in $MC_SETTINGS_LABEL: only a VM of its own (config/vms/NAME.env, made by metacomputer vm create NAME --os $MC_GUEST) runs another guest than the default; nothing was done" >&2; exit 1
+mc_guest_ok "$MC_GUEST" "${MC_SETTINGS_KIND:-}" "${PLACE:-local}" "$MC_SETTINGS_LABEL" \
+  || { printf '%s\n' "metacomputer: $MC_REFUSAL; nothing was done" >&2; exit 1; }
+# --os OS with a VM named too (or its pick, whose settings could have changed since): it must run that OS.
+if [ -n "$mc_os_said" ] && [ "$MC_GUEST" != "$mc_os_said" ]; then
+  printf '%s\n' "metacomputer: --os $mc_os_said: $VM_NAME runs $(mc_gs "$MC_GUEST" label), not $(mc_gs "$mc_os_said" label 2>/dev/null || printf '%s' "$mc_os_said") ($MC_SETTINGS_LABEL); name $(mc_gs "$mc_os_said" vm_words 2>/dev/null | sed 's/ VM$/ computer/' || printf 'a computer') (metacomputer list --os $mc_os_said), or leave out one of the two; nothing was done" >&2
+  exit 1
 fi
-if [ "$MC_GUEST" != "$MC_GUEST_DEFAULT" ] && [ "${PLACE:-mac}" != mac ]; then
-  printf '%s\n' "metacomputer: GUEST=$MC_GUEST in $MC_SETTINGS_LABEL: a computer elsewhere runs the default guest ($MC_GUEST_DEFAULT) for now; nothing was done" >&2; exit 1
-fi
+unset mc_os_said
 MC_GUEST_DIR="$LAB_ROOT/$(mc_gs "$MC_GUEST" dir)"
 export MCOMP_GUEST="$MC_GUEST"
 GUEST_RUN_DIR="$(mc_gs "$MC_GUEST" homes)/$GUEST_USER/metacomputer-runs"
-# A computer elsewhere: a VM reached over SSH (PLACE other than mac; docs/remote.md). Its SSH goes to its own
+# A computer elsewhere: a VM reached over SSH (PLACE other than local; docs/remote.md). Its SSH goes to its own
 # address (or through its provider's tunnel), not to a port on this Mac; its lifecycle is its provider's.
-MC_REMOTE=0; [ "${PLACE:-mac}" = mac ] || MC_REMOTE=1
+MC_REMOTE=0; [ "${PLACE:-local}" = local ] || MC_REMOTE=1
 
 RUN_DIR="${RUN_DIR:-$LAB_ROOT/.run}"   # RUN_DIR / LOG_DIR: config/defaults.env
 # Unix socket paths are limited to ~104 bytes, so the gateway's sockets live
@@ -1273,7 +1352,7 @@ export_options() {
   # The handoff's "Hand back" panel on this Mac's screen (lib/handoff.py run_panel): on unless the user turned it off
   # (MCOMP_HANDBACK_PANEL=off in the environment wins: the tests' switch, which only ever turns it off).
   [ "${MCOMP_HANDBACK_PANEL:-}" = off ] || export MCOMP_HANDBACK_PANEL="${HANDBACK_PANEL:-on}"
-  export MCOMP_PLACE="${PLACE:-mac}"   # where this VM is, in the panel's words (lib/placement.py on_place)
+  export MCOMP_PLACE="${PLACE:-local}"   # where this VM is, in the panel's words (lib/placement.py on_place)
   # The hub (lib/mcp_hub.py), its coordinate guard, its hidden-text marks and its human pacing (lib/pacing.py).
   # MCOMP_MCP_HUB / MCOMP_COORD_GUARD / MCOMP_HIDDEN_TEXT / MCOMP_BROWSER_PACING already in the environment win
   # over the config (the benchmark's switches).

@@ -4,9 +4,11 @@ bin/metacomputer (scripts/vm-commands.sh) gathers this checkout's settings files
 command resolves them (scripts/lib.sh), and the runner's list (`lume ls --format json`); this merges the two.
 
     vms.py list --settings ROWS.jsonl (--runner LIST.json | --runner-failed) [--selected NAME] [--default NAME]
-               [--default-problem TEXT] [--overridden-by TEXT] [--on PLACE] [--json]
-                                               `metacomputer list` / `vm list`: every computer, where it is (all on
-                                               this Mac: lib/placement.py), the one these settings act on, the default
+               [--default-problem TEXT] [--overridden-by TEXT] [--on PLACE] [--os OS] [--os-default OS=NAME ...]
+               [--os-default-problem OS=TEXT ...] [--json]
+                                               `metacomputer list` / `vm list`: every computer, what it runs
+                                               (lib/guestkit/about.py), where it is (lib/placement.py), the one these
+                                               settings act on, the default and each OS's default
     vms.py facts NAME BASELINE < LIST.json      KEY=VALUE lines: the VM, its baseline, its previous one, checkpoints
     vms.py identity --home HOME [--no-ports] < RECORDS
                                                the identity rule: one VM's names, ports and folders against every
@@ -323,7 +325,8 @@ def runner_index(runner):
         disk = v.get("diskSize") if isinstance(v.get("diskSize"), dict) else {}
         alloc = disk.get("allocated")
         out[v["name"]] = {"state": str(v.get("status") or "unknown"),
-                          "bytes": alloc if isinstance(alloc, int) and not isinstance(alloc, bool) else None}
+                          "bytes": alloc if isinstance(alloc, int) and not isinstance(alloc, bool) else None,
+                          "os": v["os"] if isinstance(v.get("os"), str) and SAFE.fullmatch(v["os"]) else None}
     return out
 
 
@@ -339,24 +342,51 @@ def facts(runner, name, baseline):
     return f
 
 
-def build(rows, runner, selected=None, default=None, on=None, default_problem=None, overridden_by=None):
+def _os_of(guest, run_dir, place):
+    """A VM's operating system (lib/guestkit/about.py), or None for a guest this checkout doesn't have."""
+    from guestkit import about, registry as guests
+    if guest not in guests.GUESTS:
+        return None
+    return about.of(guest, run_dir or None, place)
+
+
+def build(rows, runner, selected=None, default=None, on=None, default_problem=None, overridden_by=None, os_=None,
+          os_defaults=None, os_default_problems=None, os_pick=None):
     """The listing: this checkout's VMs (one per settings file), the runner's other VMs, and problems. Each VM has a
-    place (every one here is on this Mac) and says whether it's the default computer (`default`, a name); `on`
-    keeps only the computers at that place (lib/placement.py), and one with none there says so in `note`."""
+    place and an operating system (os, os_label, os_version, arch: lib/guestkit/about.py, from its build's record; no
+    VM is asked) and says whether it's the default computer (`default`, a name) and its OS's default (`os_default`:
+    os_defaults, {OS: NAME}, config/default-vm-OS); `on` keeps only the computers at that place (lib/placement.py),
+    `os_` those that run that OS, and a listing with none left says so in `note`; os_pick says which one --os OS acts
+    on ({"name", "how"}, or {"name": None, "problem"}: scripts/lib.sh's choice, as it would make it)."""
     # Imported here, not above: lib/safedelete.py imports this module for the identity rule, under any python3.
     import placement
+    from guestkit import about, manifests as gm, registry as guests
+    os_defaults = dict(os_defaults or {})
     idx = runner_index(runner)
     claimed = set()
     vms, problems = [], []
     seen = {}
     for r in rows:
         name = r.get("vm") or ""
-        place = r.get("place") or placement.MAC
+        place = placement.normal(r.get("place") or placement.LOCAL)
         item = {"name": name or None, "settings": r.get("file"), "kind": r.get("kind"), "error": r.get("error"),
                 "selected": bool(r.get("ok") and selected and name == selected),
                 "place": place, "where": placement.label(place),
                 "default": bool(r.get("ok") and default and name == default)}
         if r.get("ok"):
+            guest = r.get("guest") or guests.DEFAULT
+            info = _os_of(guest, r.get("run_dir"), place)
+            if info is None:
+                problems.append(f"{r.get('file')}: GUEST={guest} isn't an operating system this checkout has "
+                                f"({', '.join(guests.GUESTS)})")
+            item.update(os=info["os"] if info else None, os_label=info["os_label"] if info else None,
+                        os_version=info["os_version"] if info else None, os_build=info["os_build"] if info else None,
+                        arch=info["arch"] if info else None, os_from=info["os_from"] if info else None,
+                        os_default=bool(info and os_defaults.get(info["os"]) == name))
+            lume_os = gm.manifest(info["os"])["lume_os"] if info else None
+            if info and name in idx and idx[name].get("os") and idx[name]["os"].lower() != lume_os.lower():
+                problems.append(f"{name}'s settings say it runs {info['os_label']} (GUEST), but the runner lists it as "
+                                f"{idx[name]['os']}")
             base = r.get("baseline") or ""
             prev = base + "-prev"
             pre = name + "-ckpt-"
@@ -405,7 +435,8 @@ def build(rows, runner, selected=None, default=None, on=None, default_problem=No
             if n in copies:
                 continue
             o = {"name": n, "state": idx[n]["state"], "disk_bytes": idx[n]["bytes"], "copies": [],
-                 "place": placement.MAC, "where": placement.label(placement.MAC)}
+                 "place": placement.LOCAL, "where": placement.label(placement.LOCAL),
+                 "runner_os": idx[n]["os"]}
             for c in sorted(owners.get(n, [])):
                 o["copies"].append({"name": c, "disk_bytes": idx[c]["bytes"]})
             other.append(o)
@@ -413,7 +444,8 @@ def build(rows, runner, selected=None, default=None, on=None, default_problem=No
     for v in vms:
         if v.get("name") and placement.place_name(v["name"]):
             problems.append(f"the VM {v['name']} has a place's name: --on {v['name'].lower()} means the place, never "
-                            f"this VM; name it with --vm {v['name']}")
+                            f"this VM; name it with --vm {v['name']}, or move to a VM with another name (vm create "
+                            "NEWNAME; a VM can't be renamed in place)")
     # The default computer (config/default-vm's, or the main VM's) must be one of these, with settings that load.
     broken = bool(default_problem)
     if default and not any(v["default"] for v in vms):
@@ -429,6 +461,20 @@ def build(rows, runner, selected=None, default=None, on=None, default_problem=No
                             "chooses another")
     if default_problem:
         problems.append(default_problem)
+    # Each OS's own default must be one of these, with settings that load, and run that OS.
+    for g, n in sorted(os_defaults.items()):
+        mine = [v for v in vms if v.get("name") == n and not v.get("error")]
+        lab = gm.label(g) if g in guests.GUESTS else g
+        if not mine:
+            problems.append(f"config/default-vm-{g} makes {n} your default {lab} computer, but this checkout has no "
+                            f"settings for it that load, so --os {g} refuses: metacomputer default --os {g} NAME "
+                            "chooses another")
+        elif mine[0].get("os") != g:
+            problems.append(f"config/default-vm-{g} makes {n} your default {lab} computer, but it runs "
+                            f"{mine[0].get('os_label') or 'another system'}, so --os {g} refuses: metacomputer default "
+                            f"--os {g} NAME chooses another")
+    for g, why in sorted((os_default_problems or {}).items()):
+        problems.append(f"{why}; metacomputer default --os {g} NAME chooses another")
     note = None
     if on:
         where = on.strip().lower()
@@ -436,26 +482,41 @@ def build(rows, runner, selected=None, default=None, on=None, default_problem=No
         other = [o for o in other if placement.is_place(where) and placement.at(o["place"], where)]
         if not vms and not other:
             note = placement.nothing_at(on)
+    if os_:
+        g = about.os_word(os_)
+        if g is None:
+            note = f"there's no operating system called {os_!r} here (the systems: {', '.join(guests.GUESTS)})"
+            vms, other = [], []
+        else:
+            lume_os = gm.manifest(g)["lume_os"].lower()
+            vms = [v for v in vms if v.get("os") == g]
+            other = [o for o in other if (o.get("runner_os") or "").lower() == lume_os]
+            if not vms and not other and note is None:
+                note = (f"there's no {gm.label(g)} computer here" + (f" {placement.on_place(on)}" if on else "")
+                        + f" (metacomputer vm create NAME --os {g} makes one)")
     return {"vms": vms, "other": other, "selected": selected or None, "default": default or None,
-            "default_broken": broken, "overridden_by": overridden_by or None, "on": on or None, "note": note,
+            "default_broken": broken, "overridden_by": overridden_by or None, "on": on or None,
+            "os": (about.os_word(os_) or os_) if os_ else None, "os_pick": os_pick if os_ else None,
+            "os_defaults": {g: os_defaults.get(g) for g in guests.GUESTS}, "note": note,
             "runner_ok": runner is not None, "problems": problems}
 
 
 def render(listing):
     lines = []
-    head = ("", "VM", "WHERE", "STATE", "DISK", "BASELINE", "SSH", "VNC", "SETTINGS")
+    head = ("", "VM", "OS", "WHERE", "STATE", "DISK", "BASELINE", "SSH", "VNC", "SETTINGS")
     rows = []
     for v in listing["vms"]:
         if v.get("error"):
-            rows.append(("", esc(v.get("name") or "?"), esc(v["where"]), "settings refused", "", "", "", "",
+            rows.append(("", esc(v.get("name") or "?"), "", esc(v["where"]), "settings refused", "", "", "", "",
                          esc(v.get("settings") or "")))
             continue
         b = v["baseline"]
         base = human(b["disk_bytes"]) if b["present"] else "none"
         if v["checkpoints"]:
             base += f" +{len(v['checkpoints'])} ckpt"
-        here = v.get("place", "mac") == "mac"    # a computer elsewhere: SSH goes to its own address, not a port here
-        rows.append(("*" if v["selected"] else "", esc(v["name"]), esc(v["where"]), esc(v["state"]),
+        here = v.get("place", "local") == "local"    # a computer elsewhere: SSH goes to its own address, not a port here
+        system = f"{v['os_label']} {v['os_version']}" if v.get("os_label") else "?"
+        rows.append(("*" if v["selected"] else "", esc(v["name"]), esc(system), esc(v["where"]), esc(v["state"]),
                      human(v["disk_bytes"]), base, esc(str(v["ssh_port"])) if here else "-", esc(str(v["vnc_port"])),
                      esc(v["settings"] or "")))
     if listing.get("note"):
@@ -466,6 +527,14 @@ def render(listing):
     widths = [max(len(r[i]) for r in [head, *rows]) for i in range(len(head))]
     for r in [head, *rows]:
         lines.append("  ".join(c.ljust(widths[i]) for i, c in enumerate(r)).rstrip())
+    pick = listing.get("os_pick")
+    if pick and listing.get("os"):
+        from guestkit import manifests as gm
+        o = listing["os"]
+        how = {"os-default": f"your default {gm.label(o)} computer", "default": "your default computer",
+               "only": f"the one {gm.label(o)} computer"}.get(pick.get("how") or "", "")
+        lines.append(f"--os {esc(o)} acts on {esc(pick['name'])}" + (f" ({how})" if how else "") if pick.get("name")
+                     else f"--os {esc(o)} can't choose one: {esc(pick.get('problem') or '')}")
     sel, dflt = listing["selected"], listing.get("default")
     if sel and sel == dflt:
         lines.append(f"* your default computer ({esc(sel)}): what a command acts on when no VM is named; another: "
@@ -483,6 +552,11 @@ def render(listing):
     else:
         lines.append("no VM is chosen here without --vm NAME (this checkout has no config/local.env, and there's more "
                      "than one to choose from)")
+    ods = [(g, n) for g, n in (listing.get("os_defaults") or {}).items() if n]
+    if ods:
+        from guestkit import manifests as gm
+        lines.append("your default for each system (--os OS): " + ", ".join(
+            f"{esc(gm.label(g))}: {esc(n)}" for g, n in ods) + "; metacomputer default --os OS NAME changes one")
     if not listing["runner_ok"]:
         lines.append("! couldn't list the VMs with the runner: states and disk use are unknown")
     if listing["other"]:
@@ -492,9 +566,9 @@ def render(listing):
         for o in listing["other"]:
             base = next((c for c in o["copies"] if c["name"] == o["name"] + "-baseline"), None)
             more = len(o["copies"]) - (1 if base else 0)
-            orows.append(("", esc(o["name"]), esc(o["state"]), human(o["disk_bytes"]),
+            orows.append(("", esc(o["name"]), esc(o.get("runner_os") or "?"), esc(o["state"]), human(o["disk_bytes"]),
                           (human(base["disk_bytes"]) if base else "none") + (f" +{more} more" if more else "")))
-        ohead = ("", "VM", "STATE", "DISK", "BASELINE")
+        ohead = ("", "VM", "OS (the runner's)", "STATE", "DISK", "BASELINE")
         ow = [max(len(r[i]) for r in [ohead, *orows]) for i in range(len(ohead))]
         for r in [ohead, *orows]:
             lines.append("  ".join(c.ljust(ow[i]) for i, c in enumerate(r)).rstrip())
@@ -516,6 +590,12 @@ def main(argv=None):
     p.add_argument("--default-problem", default="")
     p.add_argument("--overridden-by", default="", action="text")     # what chose the VM: "--vm NAME", "MCOMP_VM=NAME"
     p.add_argument("--on", default="")
+    p.add_argument("--os", default="")
+    p.add_argument("--os-default", action="append", default=[])          # OS=NAME: config/default-vm-OS
+    p.add_argument("--os-default-problem", action="append", default=[])  # OS=why it can't be read
+    p.add_argument("--os-pick", default="")                  # with --os: the computer --os OS acts on (scripts/lib.sh)
+    p.add_argument("--os-pick-how", default="")              # ...and how it was chosen (os-default, default, only)
+    p.add_argument("--os-pick-problem", default="", action="text")   # ...or why --os OS can't choose one (may start with -)
     p.add_argument("--json", action="store_true")
     p = sub.add_parser("facts")
     p.add_argument("name")
@@ -583,7 +663,11 @@ def main(argv=None):
         except (OSError, ValueError):
             runner = None
     listing = build(rows, runner, a.selected or None, a.default or None, a.on or None, a.default_problem or None,
-                    a.overridden_by or None)
+                    a.overridden_by or None, a.os or None,
+                    dict(x.split("=", 1) for x in a.os_default if "=" in x),
+                    dict(x.split("=", 1) for x in a.os_default_problem if "=" in x),
+                    ({"name": a.os_pick, "how": a.os_pick_how or None} if a.os_pick else
+                     {"name": None, "problem": a.os_pick_problem} if a.os_pick_problem else None))
     print(json.dumps(listing, indent=2) if a.json else render(listing))
     return 0 if listing["runner_ok"] else 1
 

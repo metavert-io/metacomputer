@@ -243,7 +243,7 @@ def local_lume():
     a = cloud.adapter("local-lume")
     m = a.manifest
     check("local-lume: its computers are on this Mac, with a disk that keeps everything",
-          m["place"] == "mac" and m["root_disk"] == "persistent" and caps.choose_persist(m) == "disk", m["place"])
+          m["place"] == "local" and m["root_disk"] == "persistent" and caps.choose_persist(m) == "disk", m["place"])
     check("...PERSIST=disk is the one mode it offers", caps.persist_modes(m) == ("disk",), caps.persist_modes(m))
     check("...SSH needs no proxy (each VM's port is on the loopback)", a.ssh_proxy_command("demo") is None)
     check("...and nothing costs money", a.estimate(100, 100) == 0)

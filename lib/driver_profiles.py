@@ -17,13 +17,24 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import labconfig  # noqa: E402
 from browserkit import manifests as browsers  # noqa: E402  (browsers/<name>/manifest.json: their bounded-mode entries)
+from guestkit import manifests as guest_manifests, registry as guests  # noqa: E402  (the computer's guest OS)
 
 LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PROFILES = os.path.join(LAB, "config", "driver-profiles")
 
+
+def _guest():
+    """The guest OS of the computer this runs for: MCOMP_GUEST (scripts/lib.sh), else its settings' GUEST."""
+    if os.environ.get(guests.ENV):
+        return guests.of_env()
+    return guests.of_computer(labconfig.CONFIG)
+
+
+GUEST = _guest()
 # (names people use, launch path, process executables whose windows it opens, needs): the browsers' first, from their
-# manifests (guest.<os>.bounded; needs: the browser's name when the VM may be built without it), then the other apps
-APPS = browsers.bounded_apps() + [
+# manifests' entries for this computer's guest OS (guest.<os>.bounded; needs: the browser's name when the VM may be
+# built without it), then the other apps
+APPS = browsers.bounded_apps(GUEST) + [
     (("mousepad", "text editor"), "/usr/bin/mousepad", ["/usr/bin/mousepad"], None),
     (("gnome-calculator", "calculator", "org.gnome.calculator"), "/usr/bin/gnome-calculator",
      ["/usr/bin/gnome-calculator"], None),
@@ -114,7 +125,11 @@ def render():
         text = open(path).read()
     origins = env("DRIVER_ORIGINS").split()
     if "@ORIGINS@" in text:
-        page = browsers.with_mode("page")       # the browsers the page tools drive
+        page = browsers.with_mode("page", GUEST)    # the browsers the page tools drive, on this computer's OS
+        if not page and not manifest:
+            raise ProfileError(f"DRIVER_PROFILE=browser drives a browser's page tools, and "
+                               f"{guest_manifests.label(GUEST)} computers have no browser with them: use "
+                               "DRIVER_PROFILE=desktop or readonly (or your own DRIVER_MANIFEST)")
         if not any(installed(n if browsers.manifest(n)["optional"] else None) for n in page) and not manifest:
             raise ProfileError(f"DRIVER_PROFILE=browser drives {browsers.labels(page)}'s page tools; the VM needs "
                                f"{browsers.labels(page)} "
@@ -125,7 +140,7 @@ def render():
         bad = [o for o in origins if not ORIGIN_RE.match(o)]
         if bad:
             raise ProfileError(f"DRIVER_ORIGINS: {' '.join(bad)} isn't an origin like https://example.com")
-    home = "/home/" + (env("GUEST_USER", "cua") or "cua")
+    home = guest_manifests.manifest(GUEST)["homes"] + "/" + (env("GUEST_USER", "cua") or "cua")
     for key, val in (("@EXPIRES@", env("DRIVER_EXPIRES", "8h") or "8h"), ("@IDLE@", env("DRIVER_IDLE", "30m") or "30m"),
                      ("@HOME@", home), ("@APPS_LAUNCH@", _apps_block(True)), ("@APPS_WINDOWS@", _apps_block(False)),
                      ("@ORIGINS@", "\n".join(f"      - {o}" for o in origins))):
