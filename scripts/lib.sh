@@ -1160,6 +1160,9 @@ host_sharing_args() {
     [ "${SHARE_CLIPBOARD:-off}" = on ] || a="$a --no-share-clipboard"
     [ "${SHARE_AUDIO:-off}" = on ] || a="$a --no-share-audio"
     [ "${SHARE_ROSETTA:-off}" = on ] || a="$a --no-share-rosetta"
+    # Folders you pick in the VM's window while it runs (mcomp-vm 0.7.2-mcomp.3: its own flag; a macOS VM otherwise
+    # gets the live-share device for them): never shared.
+    if printf '%s' "$help" | grep -q -- "--no-share-folders"; then a="$a --no-share-folders"; fi
     printf '%s' "$a"
   elif [ "${SHARE_CLIPBOARD:-off}${SHARE_AUDIO:-off}${SHARE_ROSETTA:-off}" != ononon ]; then
     warn "$LUME always shares your clipboard, audio and Rosetta with the VM; mcomp-vm can turn them off (README: Isolation)"

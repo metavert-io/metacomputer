@@ -1409,16 +1409,16 @@ CLAIMS = [
      and '-check-rules "$LAB_ROOT/config/netgw-rules.json"' in raw("scripts/lib.sh")
      and "return base\n" in raw("lib/netpolicy.py")),                       # (lib/netpolicy.py compose: as is, no list)
     # mcomp-vm leaves out host sharing: the flags the docs name are the ones scripts/lib.sh passes
-    ("architecture.md", r"`lume run (--no-share-clipboard / --no-share-audio / --no-share-rosetta / --no-host-sharing)`",
+    ("architecture.md", r"`lume run (--no-share-clipboard / --no-share-audio / --no-share-rosetta / --no-share-folders / --no-host-sharing)`",
      lambda m: share_flags_match(re.findall(r"--[a-z-]+", m[1]))),
-    ("docs/guide.md", r"plus (`--no-share-clipboard`, `--no-share-audio`, `--no-share-rosetta` and `--no-host-sharing`), and "
+    ("docs/guide.md", r"plus (`--no-share-clipboard`, `--no-share-audio`, `--no-share-rosetta`, `--no-share-folders` and `--no-host-sharing`), and "
                       r"metacomputer starts the VM without all three unless you turn one on",
      lambda m: share_flags_match(re.findall(r"--[a-z-]+", m[1]))
      and all(D[k] == "off" for k in ("SHARE_CLIPBOARD", "SHARE_AUDIO", "SHARE_ROSETTA"))),
     # Pinned versions and digests quoted in the docs (config/defaults.env)
     ("architecture.md", r"\| Lume \(alternative\) \| ([\d.]+) \(Developer ID, notarized; sha256 `([0-9a-f]+)…`\)",
      lambda m: m[1] == D["LUME_VERSION"] and D["LUME_TARBALL_SHA256"].startswith(m[2])),
-    ("architecture.md", r"Lume ([\d.]+) \(`lume-v([\d.]+)`, `[0-9a-f]+`\) \+ one patch",
+    ("architecture.md", r"Lume ([\d.]+) \(`lume-v([\d.]+)`, `[0-9a-f]+`\) \+ its patches \(revision 3\)",
      lambda m: m[1] == m[2] == D["LUME_VERSION"]),
     ("architecture.md", r"\| mcomp-netgw \| cua-netgw, built from trycua/cua `([0-9a-f]+)`", lambda m: D["CUA_SRC_COMMIT"].startswith(m[1])),
     ("architecture.md", r"The patch \(`patches/netgw/`, applied by `scripts/build-tools.sh` to a clean export of the pinned\s+source",
