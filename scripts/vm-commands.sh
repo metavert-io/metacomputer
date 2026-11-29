@@ -233,7 +233,7 @@ vm_default_os() { # OS NAME CLEAR(0|1) JSON(0|1)
   case " $MC_GUESTS " in *" $os "*) ;; *) die "--os takes an operating system: ${MC_GUESTS// / or }, not '$1'" ;; esac
   file="$MC_DEFAULT_FILE-$os"; label="$(mc_gs "$os" label)"
   if [ "$clear" = 1 ]; then
-    [ -z "$name" ] || die "--clear takes no computer's name: metacomputer default --os $os --clear"
+    [ -z "$name" ] || die "--clear takes no computer's name ($usage)"
     if [ -e "$file" ] || [ -L "$file" ]; then
       [ ! -d "$file" ] || [ -L "$file" ] || die "config/default-vm-$os is a folder, not the file metacomputer writes; nothing was changed (look at it, then remove it yourself)"
       rm -f "$file" || die "couldn't remove config/default-vm-$os; nothing was changed"

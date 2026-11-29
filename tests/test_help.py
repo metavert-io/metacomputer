@@ -647,6 +647,7 @@ def real_value_options():
               | ({o[0] for o in provider_manifests().create_options()}
                  if 'printf -v "${ov//-/_}" \'%s\' "$2"' in bash_fn("scripts/vm-commands.sh", "vm_create") else set()),
         "list": set(re.findall(r'^\s*(--[a-z-]+)\)[^\n]*"\$2"', bash_fn("scripts/vm-commands.sh", "vm_list"), re.M)),
+        "default": set(re.findall(r'^\s*(--[a-z-]+)\)[^\n]*"\$2"', bash_fn("scripts/vm-commands.sh", "vm_default"), re.M)),
         "inspect": {o for g in re.findall(r'^\s*((?:--[a-z-]+\|?)+)\)[^\n]*"\$\{?2', bash_fn("bin/metacomputer", "do_inspect"),
                                           re.M) for o in g.split("|")},
         "get": set(re.findall(r'(--[a-z-]+)\) \w+="\$\{2:-\}"; shift 2', bash_fn("bin/metacomputer", "do_get"))),
