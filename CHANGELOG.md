@@ -48,7 +48,9 @@ All notable changes to metacomputer are recorded here. The format follows
     VM's own gateway port. A VM it makes gets none of the host's own settings but its runner (keys only, nothing
     shared, defaults for the rest), and nothing it runs there has a default computer (MCOMP_NO_DEFAULT_VM). A create
     checks everything before it writes anything, and each VM takes one change at a time (its lock, shared by create,
-    delete, start, stop and checkpoints; another meanwhile is refused).
+    delete, start, stop and checkpoints; another meanwhile is refused). Before every request the VM must still be
+    the one made for that controller (its settings' line with its id, its build's host key), or it's dropped from the
+    controller's list untouched; the host's own `vm delete` of one removes its entry and keys too.
   - Hosts are places: `vm create NAME --on HOST [--os macos|ubuntu] [--from APPROVED]`, `list --on HOST`, `--os macos
     --on HOST`; `list` says where (WHERE: the host NAME). The VMs are made by the host's own metacomputer and run
     behind its gateway (no host LAN, tailnet or host services); every key for them is made here and only the public

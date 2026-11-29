@@ -190,15 +190,61 @@ def change_registry(controller, fn):
 
 
 def entry(controller, name, ready=True):
-    """This controller's VM `name`, from its list (never another's, never the host owner's): Refused when it has none,
-    or (ready) when it isn't made yet."""
+    """This controller's VM `name`, from its list (never another's, never the host owner's), and still the VM made
+    for it (verified): Refused when it has none, when the VM by that name here isn't that one any more, or (ready)
+    when it isn't made yet."""
     e = read_registry(controller).get(name)
     if e is None:
         raise Refused(f"there's no VM {name} of this controller's on this host")
+    verified(controller, name, e)
     if ready and e.get("state") != "ready":
         raise Refused(f"{name} isn't ready on this host ({W.shown(e.get('state') or '?', 20)}): its create didn't "
                       "finish; delete it and create it again")
     return e
+
+
+def marker(controller, vid):
+    """The line this Mac's vm create writes in the settings of a VM kept for CONTROLLER, with the id this agent gave
+    it (scripts/vm-commands.sh, MCOMP_HOSTED_VM): whose it is, as this Mac's own commands read it too."""
+    return (f"# Kept for a controlling Mac (lib/hostkit/agent.py): controller {controller}, VM id {vid} "
+            f"(.hosted/{controller}/vms.json).")
+
+
+def verified(controller, name, e):
+    """E (this controller's list entry for NAME), when the VM by its name here is still the one this agent made for
+    it: its settings carry the line vm create wrote with its id, and (once made) its pinned host key is the one its
+    build pinned, recorded at create. Anything else (the VM deleted here and another made under the name, its
+    settings replaced, it rebuilt) isn't the controller's any more: its entry is dropped, nothing is done to the VM,
+    and Refused."""
+    hname = e["vm"]
+    why = None
+    try:
+        fd = os.open(os.path.join(LAB, "config", "vms", hname + ".env"), os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd) as f:
+            lines = f.read(1 << 20).splitlines()
+    except FileNotFoundError:
+        lines = None
+    except OSError:
+        raise Refused(f"couldn't read {hname}'s settings on this host: nothing was done") from None
+    if lines is None:
+        if e.get("state") == "ready":
+            why = "its settings are gone: it was deleted on this host"
+    elif marker(controller, e["id"]) not in lines:
+        why = "its settings aren't the ones made for this controller (made again, or replaced, on this host)"
+    if why is None and e.get("state") == "ready" and e.get("host_key"):
+        try:
+            hk = host_key(hname)
+        except Refused:
+            hk = None
+        if hk != e["host_key"]:
+            why = "its host key isn't the one its build pinned (rebuilt, or replaced, on this host)"
+    if why is None:
+        return e
+    change_registry(controller, lambda vms: vms.pop(name, None) if vms.get(name, {}).get("id") == e["id"] else None)
+    log({"t": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "controller": controller, "from": peer(),
+         "op": "forget", "words": {"vm": name}, "rc": 0, "why": why})
+    raise Refused(f"there's no VM {name} of this controller's on this host any more: the VM named {hname} here isn't "
+                  f"the one made for it ({why}), so it was taken off this controller's list; nothing was done to it")
 
 
 # --- this Mac's own metacomputer ---------------------------------------------------------------------------------------
@@ -417,8 +463,14 @@ def host_facts():
 
 
 def op_list(controller, w):
-    vms = lume_list()
-    return {"vms": [row(n, e, vms) for n, e in sorted(read_registry(controller).items())], "limits": limits(vms)}
+    vms, out = lume_list(), []
+    for n, e in sorted(read_registry(controller).items()):
+        try:
+            verified(controller, n, e)
+        except Refused:
+            continue                    # not the controller's any more: dropped from its list
+        out.append(row(n, e, vms))
+    return {"vms": out, "limits": limits(vms)}
 
 
 def op_status(controller, w):
@@ -484,6 +536,7 @@ def op_create(controller, w):
             if se is None or se.get("state") != "ready" or se.get("os") != guest:
                 raise Refused(f"from={src}: no {manifests.label(guest)} VM {src} of this controller's is ready on this "
                               "host")
+            verified(controller, src, se)
         here = lume_list()
         if hname in here or f"{hname}-baseline" in here:
             raise Refused(f"this host's runner has a VM named {hname} already, which this controller's list doesn't "
@@ -582,16 +635,28 @@ def _delete(controller, w):
             raise Refused(f"{w['vm']} wasn't deleted on this host (exit {rc}): {' | '.join(tail[-3:])}")
     elif hname in lume_list():
         raise Refused(f"this host's runner has {hname} but no settings for it: the host's owner deletes it")
-    change_registry(controller, lambda vms: vms.pop(w["vm"], None))
-    # Its keys here (this Mac's own for it, and the controller's public ones): nothing uses them any more.
     gone = ["its VM, baseline and checkpoints", "its settings"]
+    if forget_vm(controller, hname, e["id"]):
+        gone.append("its keys on the host")
+    return {"deleted": True, "gone": gone}
+
+
+def forget_vm(controller, hname, vid):
+    """What's left of controller CONTROLLER's VM HNAME (id VID) once it's deleted here, by this agent or by this Mac's
+    own vm delete (lib/hostkit/hosted.py): its entry in the controller's list (only that VM's: that name and that id)
+    and its keys folder (this Mac's own keys for it and the controller's public ones), which nothing uses any more.
+    True when the keys folder was removed."""
+    name = hname[len(controller) + 1:] if hname.startswith(controller + "-") else None
+    if name is None or not W.vm_name_ok(name) or not W.VM_ID.fullmatch(vid):
+        raise Refused(f"{W.shown(hname, 30)} isn't a VM of the controller {W.shown(controller, 10)}'s")
+    change_registry(controller, lambda vms: vms.pop(name, None)
+                    if vms.get(name, {}).get("vm") == hname and vms.get(name, {}).get("id") == vid else None)
     d = os.path.join(home(), ".ssh", f"metacomputer-{hname}")
     if os.path.isdir(d) and not os.path.islink(d):
         r = subprocess.run([os.path.join(LAB, "scripts", "safe-rmtree.sh"), d], capture_output=True, timeout=60,
                            env=child_env(), stdin=subprocess.DEVNULL)
-        if r.returncode == 0:
-            gone.append("its keys on the host")
-    return {"deleted": True, "gone": gone}
+        return r.returncode == 0
+    return False
 
 
 def op_checkpoint(controller, w):

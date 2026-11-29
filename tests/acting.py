@@ -150,6 +150,7 @@ PROGRAMS = {
     "lib/hostkit/agent.py": THROUGH,
     "lib/hostkit/hosts.py": NONE,
     "lib/hostkit/computer.py": {"build": ACTS, "view-relay": NONE},
+    "lib/hostkit/hosted.py": NONE,                          # vm delete's bookkeeping for a VM it just deleted
     "lib/hostkit/vault-tunnel": THROUGH,                    # ssh to a host's agent, as the vault's binding pinned it
     "lib/procinfo.py": NONE,                               # reads the Mac's process table
     "lib/proxywrap.py": THROUGH,                            # the caller's command (a provider's tunnel)

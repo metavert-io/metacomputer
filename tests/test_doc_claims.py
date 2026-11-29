@@ -2114,6 +2114,17 @@ CLAIMS = [
      and 'os.path.exists(os.path.join(LAB, "config", "vms", hname + ".env"))' in py_top_fn("lib/hostkit/agent.py", "op_create")
      and 'if hname in here or f"{hname}-baseline" in here:' in py_top_fn("lib/hostkit/agent.py", "op_create")
      and "if os.path.lexists(ssh_dir):" in py_top_fn("lib/hostkit/agent.py", "op_create")),
+    ("SECURITY.md", r"the VM by its name must still be the one made for that controller \(the line its vm create wrote with the agent's id for it, and the host key its build pinned\)",
+     lambda m: "verified(controller, name, e)" in py_top_fn("lib/hostkit/agent.py", "entry")
+     and "elif marker(controller, e[\"id\"]) not in lines:" in py_top_fn("lib/hostkit/agent.py", "verified")
+     and 'if hk != e["host_key"]:' in py_top_fn("lib/hostkit/agent.py", "verified")
+     and 'vms[name].update(state="ready", host_key=hk)' in py_top_fn("lib/hostkit/agent.py", "op_create")
+     and 'return (f"# Kept for a controlling Mac (lib/hostkit/agent.py): controller {controller}, VM id {vid} "' in raw("lib/hostkit/agent.py")
+     and '"# Kept for a controlling Mac (lib/hostkit/agent.py): controller $hosted_for, VM id $hosted_id (.hosted/$hosted_for/vms.json)."' in raw("scripts/vm-commands.sh")),
+    ("SECURITY.md", r"The host's own `vm delete` of one removes its entry and keys folder too",
+     lambda m: 'hosted_mark="$(vm_hosted_mark "$settings_file")"' in raw("scripts/vm-commands.sh")
+     and '"$PY" -I -B "$LAB_ROOT/lib/hostkit/hosted.py" forget --vm "$VM_NAME"' in raw("scripts/vm-commands.sh")
+     and "agent.forget_vm(a.controller, a.vm, a.id)" in raw("lib/hostkit/hosted.py")),
     ("SECURITY.md", r"A create checks everything before it writes anything, and each VM takes one change at a time",
      lambda m: (lambda f: f.find("with vm_lock(controller, name):") < f.find("change_registry(controller, add)")
                 < f.find("private_file(ssh_dir, \"controller.pub\"") and f.find("if vnc and not password:") < f.find("with vm_lock"))

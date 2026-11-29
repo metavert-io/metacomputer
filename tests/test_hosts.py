@@ -562,6 +562,36 @@ def _agent_requests(h):
           and not os.path.exists(os.path.join(h.home, ".ssh", "metacomputer-ctrla1-web")), (rc, ans, err, h.calls()[-1:]))
     rc, ans, err = h.ask("ctrla1", "mchost/1 id web")
     check("a deleted VM's id: none (a VM made again under the name has another)", rc == 1, (rc, err))
+    # The VM by its name here must still be the one made for this controller: its settings' line with its id, and its
+    # build's host key. Otherwise it's taken off the list, and nothing is done to it.
+    reg_of = lambda: json.load(open(os.path.join(h.co, ".hosted", "ctrla1", "vms.json")))["vms"]  # noqa: E731
+    for tag, seed, why, change in (
+            ("id1", "GHIJK", "its settings aren't the ones made for this controller",
+             lambda vid: write(os.path.join(h.co, "config", "vms", "ctrla1-id1.env"), open(os.path.join(
+                 h.co, "config", "vms", "ctrla1-id1.env")).read().replace(f"VM id {vid}", "VM id " + "0" * 32))),
+            ("id2", "LMNOP", "its host key isn't the one its build pinned",
+             lambda vid: write(os.path.join(h.home, ".ssh", "metacomputer-ctrla1-id2", "known_hosts"),
+                               "[127.0.0.1]:1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI" + "J" * 43 + "\n")),
+            ("id3", "QRSTU", "its settings are gone",
+             lambda vid: os.remove(os.path.join(h.co, "config", "vms", "ctrla1-id3.env")))):
+        rc, ans, err = h.ask("ctrla1", f"mchost/1 create {tag} ubuntu", keys_doc(seed))
+        change((ans or {}).get("id", "?"))
+        n = len(h.calls())
+        rc, ans, err = h.ask("ctrla1", f"mchost/1 start {tag}")
+        check(f"a VM that isn't the one made for this controller any more ({why}): refused, nothing run, taken off its "
+              "list (nothing done to the VM)", rc == 1 and f"there's no VM {tag} of this controller's on this host any "
+              "more" in err and why in err and len(h.calls()) == n and tag not in reg_of(), (rc, err))
+        rc, ans, err = h.ask("ctrla1", f"mchost/1 delete {tag}")
+        check(f"...and then it's no VM of the controller's ({tag}: delete finds none)", rc == 1 and f"there's no VM {tag}"
+              in err and len(h.calls()) == n, (rc, err))
+    check("...each one logged as forgotten", sum(1 for e in h.log() if e.get("op") == "forget") == 3)
+    for tag in ("id1", "id2", "id3"):
+        for p in (os.path.join(h.co, "config", "vms", f"ctrla1-{tag}.env"),):
+            if os.path.exists(p):
+                os.remove(p)
+        shutil.rmtree(os.path.join(h.home, ".ssh", f"metacomputer-ctrla1-{tag}"), ignore_errors=True)
+    json.dump([v for v in json.load(open(os.path.join(h.co, "runner.json"))) if not v["name"].startswith("ctrla1-id")],
+              open(os.path.join(h.co, "runner.json"), "w"))
     # a create the host's build fails
     write(os.path.join(h.co, "stub-fail"), "ctrla1-bad build")
     rc, ans, err = h.ask("ctrla1", "mchost/1 create bad ubuntu", keys_doc("PQRST"))
@@ -1052,6 +1082,24 @@ def _hosted_settings(h):
     check("the agent's delete, with the host's default computer gone: the host's own vm delete, done",
           rc == 0 and not os.path.exists(vf) and "vm delete ctrla5-web --confirm ctrla5-web --delete-vault" in h.calls(),
           (rc, err[-400:]))
+    # The host's owner deletes one of them with their own vm delete: its entry and keys go with it, as when the agent
+    # deletes it.
+    rc, ans, err = h.ask("ctrla5", "mchost/1 create web2 ubuntu", keys_doc("FGHIJ"))
+    kd = os.path.join(h.home, ".ssh", "metacomputer-ctrla5-web2")
+    had = os.path.exists(os.path.join(kd, "controller.pub"))
+    r = subprocess.run([mc, "vm", "delete", "ctrla5-web2", "--confirm", "ctrla5-web2"], capture_output=True,
+                       timeout=120, env=dict(own, MCOMP_NO_DEFAULT_VM="1"))
+    reg = json.load(open(os.path.join(h.co, ".hosted", "ctrla5", "vms.json")))["vms"]
+    check("the host owner's own vm delete of a VM kept for a controller: its entry in that controller's list and its "
+          "keys folder (the controller's public keys) go with it, and its plan says so", r.returncode == 0 and had
+          and "web2" not in reg and not os.path.exists(kd) and b"its entry in that Mac's list here (.hosted/ctrla5/vms.json)"
+          in r.stdout and b"its keys and its entry in the controlling Mac's list" in r.stdout, (r, reg))
+    rc, ans, err = h.ask("ctrla5", "mchost/1 id web2")
+    check("...so the controller's next request for it finds none", rc == 1 and "there's no VM web2" in err, (rc, err))
+    r = subprocess.run([mc, "vm", "delete", "own1", "--confirm", "own1"], capture_output=True, timeout=120,
+                       env=dict(own, MCOMP_NO_DEFAULT_VM="1"))
+    check("(...while a VM of the host's own still keeps its SSH keys, as before)", r.returncode == 0
+          and b"SSH keys" in r.stdout.split(b"It keeps:")[-1], r)
     r = subprocess.run(["/usr/bin/env", "-i", f"MCOMP_HOSTED_VM=ctrla5 {'a' * 32}", *[f"{k}={v}" for k, v in own.items()],
                         "MCOMP_NO_DEFAULT_VM=1", mc, "vm", "create", "ctrlb6-x", "--no-build", "--yes"],
                        capture_output=True, timeout=120)

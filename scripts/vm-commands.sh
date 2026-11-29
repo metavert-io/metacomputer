@@ -788,6 +788,15 @@ print(" ".join(out))') "
   fi
   return "$rc"
 }
+# SETTINGS_FILE: "ID VMID" when it's a VM this Mac keeps for a controlling Mac (the line its vm create wrote:
+# MCOMP_HOSTED_VM, lib/hostkit/agent.py marker) and its name is ID-NAME; nothing otherwise.
+vm_hosted_mark() {
+  local m
+  [ -n "$1" ] && [ -f "$1" ] || return 0
+  m="$(sed -n 's/^# Kept for a controlling Mac (lib\/hostkit\/agent\.py): controller \([a-z][a-z0-9]\{5\}\), VM id \([0-9a-f]\{32\}\) (\.hosted\/\1\/vms\.json)\.$/\1 \2/p' "$1" | head -1)"
+  [ -n "$m" ] && [ "${VM_NAME#"${m%% *}"-}" != "$VM_NAME" ] && printf '%s\n' "$m"
+  return 0
+}
 vm_q() { # KEY VALUE: KEY='VALUE' for a settings file (quoted for bash, each ' as '\''; through a variable, as macOS's
   local q="'\\''" v      # bash 3.2 keeps the backslashes of a quoted replacement and wrote 'it\'\\'\'s')
   v="${2//\'/$q}"
@@ -841,9 +850,12 @@ vm_delete() { # NAME [--confirm NAME] [--force] [--delete-vault] [--delete-volum
   if [ "${MC_REMOTE:-0}" = 1 ]; then vm_delete_remote; return $?; fi
   [ "$remove_from_server" = 0 ] || die "--remove-from-server is for your own server (a computer reached over SSH); nothing was deleted"
   command -v "$LUME" >/dev/null 2>&1 || die "the VM runner $LUME isn't installed; nothing was deleted"
-  local settings_file="" own_vault="$MC_VMS_APP_DIR/$VM_NAME" lab_p first v
+  local settings_file="" own_vault="$MC_VMS_APP_DIR/$VM_NAME" lab_p first v hosted_mark=""
   [ "$MC_SETTINGS_KIND" = vm ] && settings_file="$LOCAL_CONFIG"
   lab_p="$(cd "$LAB_ROOT" && pwd -P)" || die "can't read the checkout's folder; nothing was deleted"
+  # A VM this Mac keeps for a controlling Mac (docs/hosts.md): its keys and its entry in that Mac's list go with it,
+  # as when the host agent deletes it.
+  hosted_mark="$(vm_hosted_mark "$settings_file")"
   vm_delete_plan
   # The plan, then the name typed: never --yes.
   printf '%s\n' "This deletes:"
@@ -853,10 +865,12 @@ vm_delete() { # NAME [--confirm NAME] [--force] [--delete-vault] [--delete-volum
   [ -z "$settings_file" ] || printf '%s\n' "  its settings, config/vms/$VM_NAME.env, and its runtime folder"
   [ "$del_vault" = 0 ] || printf '%s\n' "  its vault folder $(mc_tilde "$own_vault"), with every secret in it"
   [ -z "$DP_VOLS" ] || printf '%s\n' "  its volumes: $DP_VOLS(each asks again)"
+  [ -z "$hosted_mark" ] || printf '%s\n' "  its SSH keys ($(mc_tilde "$SSH_DIR"), the controlling Mac's public keys with them) and its entry in that Mac's list here (.hosted/${hosted_mark%% *}/vms.json): it's a VM kept for the controlling Mac ${hosted_mark%% *}"
   printf '%s\n' "It keeps:"
   [ "$del_vault" = 1 ] || printf '%s\n' "  the vault folder $(mc_tilde "$(mc_vault_dir)") (--delete-vault deletes a VM's own)"
   [ "$del_vols" = 1 ] || [ -z "${VOLUMES:-}" ] || printf '%s\n' "  its volumes, $VOLUMES (--delete-volumes)"
-  printf '%s\n' "  its logs ($(vm_path "$LOG_DIR")) and SSH keys ($(mc_tilde "$SSH_DIR"))"
+  if [ -n "$hosted_mark" ]; then printf '%s\n' "  its logs ($(vm_path "$LOG_DIR"))"
+  else printf '%s\n' "  its logs ($(vm_path "$LOG_DIR")) and SSH keys ($(mc_tilde "$SSH_DIR"))"; fi
   ! declare -F "gs_${MC_GUEST}_cli_delete_keeps" >/dev/null || "gs_${MC_GUEST}_cli_delete_keeps"   # a guest's own
   [ -n "$settings_file" ] || printf '%s\n' "  its settings file, $MC_SETTINGS_LABEL"
   # The typed name guards against a slip, not against a program: anything with a terminal can type it (docs).
@@ -898,6 +912,13 @@ vm_delete() { # NAME [--confirm NAME] [--force] [--delete-vault] [--delete-volum
     rm -f "$settings_file" && gone+=("config/vms/$VM_NAME.env")
     if [ "$DP_RUN" = 1 ]; then
       a="$(vm_rmtree "$lab_p" ".run-vms/$VM_NAME")" || warn "kept its runtime folder: $a"
+    fi
+  fi
+  if [ -n "$hosted_mark" ]; then
+    if a="$("$PY" -I -B "$LAB_ROOT/lib/hostkit/hosted.py" forget --vm "$VM_NAME" --controller "${hosted_mark%% *}" --id "${hosted_mark#* }" 2>&1)"; then
+      gone+=("its keys and its entry in the controlling Mac's list")
+    else
+      warn "kept its keys or its entry in .hosted/${hosted_mark%% *}/vms.json: ${a#metacomputer: }"
     fi
   fi
   if [ "$del_vault" = 1 ]; then

@@ -119,6 +119,10 @@ The agent takes a request of the form `mchost/1 OPERATION WORDS...`, single spac
   owner's VMs and another controller's are never seen, started, relayed to or deleted through it, whatever they're
   called. A VM it didn't make is never adopted: a name the host already has settings, a runner VM or keys for is
   refused.
+- A VM is acted on only while it's still the one the agent made for this controller: its settings carry the line
+  the host's `vm create` wrote with the agent's id for it, and its pinned host key is the one its build pinned
+  (recorded at create). One that isn't (deleted on the host and another made under its name, its settings replaced,
+  it rebuilt) is taken off this controller's list, with nothing done to it, and the request is refused.
 - A create checks everything before it writes anything (the keys, the live view's password, the name free in the
   list, the host's settings, its runner and its keys folders), and one change at a time goes to each VM: create,
   delete, start, stop and checkpoints share its lock (`.hosted/ID/NAME.lock`), and another meanwhile is refused.
@@ -209,7 +213,8 @@ metacomputer vm create NAME --on HOST [--os macos] [--from NAME] [--no-build] [-
   can see and do everything in it (they own its disk and its hypervisor): **a host is trusted with what runs in its
   VMs**, the vault's fills into them included.
 - `.hosted/ID/vms.json` lists what the agent keeps for each controller; `logs/host-agent.log` says everything it was
-  asked.
+  asked. Their own `metacomputer vm delete ID-NAME` of one also removes its entry there and its keys folder
+  (`~/.ssh/metacomputer-ID-NAME`, the controller's public keys with it), as the agent's delete does; its plan says so.
 - The host keeps its own keys for each VM (it builds and stops it), and the controller's public keys beside them.
 
 ## Removing a controller

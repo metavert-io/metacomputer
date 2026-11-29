@@ -1935,7 +1935,10 @@ boundaries:
   (`.hosted/ID/vms.json`, 0700), which is all the agent acts on: the host owner's VMs and another controller's are
   never listed, started, relayed to or deleted through it, whatever they're called, and a name the host already has
   settings, a runner VM or keys for is refused, never adopted. A create checks everything before it writes anything,
-  and each VM takes one change at a time (its lock, shared by create, delete, start, stop and checkpoints). The 2-macOS-VM limit counts every VM on the host.
+  and each VM takes one change at a time (its lock, shared by create, delete, start, stop and checkpoints). Before
+  every request, the VM by its name must still be the one made for that controller (the line its vm create wrote
+  with the agent's id for it, and the host key its build pinned): otherwise its entry is dropped and nothing is done
+  to it. The host's own `vm delete` of one removes its entry and keys folder too. The 2-macOS-VM limit counts every VM on the host.
 - **A relay reaches the VM, nothing of the host's.** `ssh NAME` and `view NAME` connect only to the port of that VM's
   own gateway on the host's 127.0.0.1, while the VM runs, once its gateway is checked to be the process listening there
   (its pid file, its command line, its socket), and never while the host's owner holds that VM (their approval
