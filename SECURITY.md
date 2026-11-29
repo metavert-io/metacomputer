@@ -1903,17 +1903,24 @@ new way into that Mac, so the key this Mac gets there can do one thing, and the 
 boundaries:
 
 - **One forced command, nothing else.** The line the host's owner adds to that account's authorized_keys is
-  `command="... host-agent --controller ID",restrict KEY`: sshd runs only the host agent (lib/hostkit/agent.py), and
+  `command="/usr/bin/env -i PATH=... \"SSH_ORIGINAL_COMMAND=${SSH_ORIGINAL_COMMAND-}\" ... PYTHON -I -E -B
+  CHECKOUT/lib/hostkit/agent.py --controller ID",restrict KEY`: sshd runs only the host agent (lib/hostkit/agent.py), and
   `restrict` takes away the terminal, every kind of forwarding (local, remote, `-W`, agent, X11) and `~/.ssh/rc`. The
   host's sshd settings don't change.
+- **A clean environment, no bash, before the agent.** The account's login shell reads the line and expands only its
+  three variables (the request, its peer's address, host add's probe); `/usr/bin/env -i` then starts the agent with
+  those and a fixed PATH, and nothing else of sshd's or the connecting Mac's (BASH_ENV, PYTHON*, DYLD_*: none reach it
+  or what it runs), in an isolated Python (`-I -E -B`: no PYTHON* variable, no user site-packages, not the script's
+  folder on its path), every path absolute. The agent refuses to do anything when it sees a variable its line doesn't
+  give it (a line that isn't that one).
 - **A fixed, versioned set of operations, each word checked.** The agent reads `SSH_ORIGINAL_COMMAND` (`mchost/1 ...`:
   lowercase letters, digits, `-`, `/`, `=` and single spaces, 160 characters at most) and does only what
   lib/hostkit/words.py lists: list, status, id, create, start, stop, delete and checkpoints of the VMs it keeps for that
   controller, and a relay of one of them's SSH or live view. Names are matched to patterns (a VM's: 17 characters at
   most, never a copy's name); no path, option or shell word gets through; anything else is refused (exit 2) before
-  anything runs. Its own command line must be exactly `--controller ID`, and it's only ever bin/metacomputer's first
-  word (it reads no settings and no default computer there). What it does, it does with the host's own metacomputer, as
-  argument lists, in the account's own environment (nothing sshd or the controller passed on).
+  anything runs. Its own command line must be exactly `--controller ID`, and it's never a command of bin/metacomputer's
+  (no bash program between sshd and it). What it does, it does with the host's own metacomputer, as argument lists, in
+  the account's own environment (nothing sshd or the controller passed on).
 - **Each controller's VMs are its own.** They're named `ID-NAME` on the host and listed in that controller's own folder
   (`.hosted/ID/vms.json`, 0700), which is all the agent acts on: the host owner's VMs and another controller's are
   never listed, started, relayed to or deleted through it, whatever they're called, and a name the host already has

@@ -117,20 +117,29 @@ def grammar():
     check("command() makes the request parse() takes", W.command("checkpoint", "w", "save", "x") ==
           "mchost/1 checkpoint w save x")
     k = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI" + "A" * 43
-    line = W.key_line("~/.local/bin/metacomputer", "abc123", k)
-    check("the key line: restrict and the forced command with this controller's id, then the key",
-          line == f'command="~/.local/bin/metacomputer host-agent --controller abc123",restrict {k} '
-                  "metacomputer-controller-abc123", line)
-    for agent in ("metacomputer", "/x/y/metacomputer;id", "/x y/metacomputer", "/x/$(id)/metacomputer",
-                  '/x/"/metacomputer', "/x/meta", "~user/metacomputer", "/x/../metacomputer\n"):
+    line = W.key_line("/opt/homebrew/bin/python3", "/Users/you/metacomputer", "abc123", k)
+    want = ('command="/usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin \\"SSH_ORIGINAL_COMMAND=${SSH_ORIGINAL_COMMAND-}\\" '
+            '\\"SSH_CONNECTION=${SSH_CONNECTION-}\\" \\"MCOMP_ENV_PROBE=${MCOMP_ENV_PROBE-}\\" /opt/homebrew/bin/python3 -I -E -B '
+            f'/Users/you/metacomputer/lib/hostkit/agent.py --controller abc123",restrict {k} metacomputer-controller-abc123')
+    check("the key line: env -i first (the request, its peer and host add's probe, nothing else), then the host's Python "
+          "isolated (-I -E -B) and the agent by its absolute path, with this controller's id; restrict; the key",
+          line == want, line)
+    check("...and no bash, no ~, nothing of the account's PATH: the agent is never bin/metacomputer",
+          "metacomputer host-agent" not in line and "~" not in line and "bash" not in line)
+    for py, co in (("python3", "/x"), ("/x/y/python3;id", "/x"), ("/x y/python3", "/x"), ("/x/$(id)/python3", "/x"),
+                   ('/x/"/python3', "/x"), ("/x/python", "/x"), ("~/python3", "/x"), ("/x/../python3", "/x"),
+                   ("/usr/bin/python3", "~/metacomputer"), ("/usr/bin/python3", "metacomputer"),
+                   ("/usr/bin/python3", "/Users/a b/mc"), ("/usr/bin/python3", "/Users/a/../b"),
+                   ("/usr/bin/python3", "/Users/a/$HOME"), ("/usr/bin/python3", "/Users/a/mc\n"),
+                   ("/usr/bin/python3", "/Users/a/.hidden"), ("/usr/bin/python3 -c x", "/x")):
         try:
-            W.key_line(agent, "abc123", k)
-            check(f"the key line refuses the agent path {agent!r}", False)
+            W.key_line(py, co, "abc123", k)
+            check(f"the key line refuses the Python {py!r} or the checkout {co!r}", False)
         except W.Refused:
-            check(f"the key line refuses the agent path {agent!r}", True)
+            check(f"the key line refuses the Python {py!r} or the checkout {co!r}", True)
     for cid in ("ABC123", "1bc123", "abc12", "abc1234", "abc-12"):
         try:
-            W.key_line("~/.local/bin/metacomputer", cid, k)
+            W.key_line("/opt/homebrew/bin/python3", "/Users/you/metacomputer", cid, k)
             check(f"the key line refuses the controller id {cid!r}", False)
         except W.Refused:
             check(f"the key line refuses the controller id {cid!r}", True)
@@ -153,10 +162,9 @@ def grammar():
 
 # --- a checkout copy for the host, with its own metacomputer stand-in -----------------------------------------------
 STUB = r'''#!/bin/bash
-# The host's own metacomputer, stood in for (tests/test_hosts.py): host-agent goes to the real one; the rest is
-# recorded and does what a build, a start or a delete would leave (files, the runner's list, a gateway stand-in).
+# The host's own metacomputer, stood in for (tests/test_hosts.py): what the agent asks is recorded and does what a
+# build, a start or a delete would leave (files, the runner's list, a gateway stand-in).
 LAB="$(cd "$(dirname "$0")/.." && pwd)"
-if [ "${1:-}" = host-agent ]; then exec "$LAB/bin/metacomputer.real" "$@"; fi
 printf '%s\n' "$*" >> "$LAB/stub-calls.log"
 exec "@PY@" "$LAB/stub.py" "$@"
 '''
@@ -255,29 +263,32 @@ class Host:
         os.makedirs(os.path.join(self.co, "logs"))
         shutil.copy(os.path.join(LAB, "config", "defaults.env"), os.path.join(self.co, "config"))
         os.makedirs(os.path.join(self.home, ".ssh"), mode=0o700)
-        os.rename(os.path.join(self.co, "bin", "metacomputer"), os.path.join(self.co, "bin", "metacomputer.real"))
+        os.remove(os.path.join(self.co, "bin", "metacomputer"))
         write(os.path.join(self.co, "bin", "metacomputer"), STUB.replace("@PY@", PY), 0o755)
         write(os.path.join(self.co, "stub.py"), STUB_PY)
         write(os.path.join(self.co, "echo.py"), ECHO)
         write(os.path.join(self.co, "runner.json"), "[]")
         write(os.path.join(self.home, ".local", "bin", "mcomp-vm"), RUNNER, 0o755)
         write(os.path.join(self.co, "config", "local.env"), f'LUME="{self.home}/.local/bin/mcomp-vm"\n')
-        self.agent = os.path.join(self.co, "bin", "metacomputer")
         self.gws = []
 
+    def argv(self, controller, *extra):
+        """The program the key line runs after its env -i (words.agent_argv): this suite's Python, isolated, and the
+        agent in the host's checkout."""
+        return [*W.agent_argv(PY, self.co, controller), *extra]
+
     def env(self, extra=None):
-        e = {"HOME": self.home, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "STUB_PY": PY, "USER": os.environ.get("USER", ""),
-             "LANG": "en_US.UTF-8"}
+        """What the key line's env -i leaves the agent (and HOME: the test line sets the host's own, as a test's
+        line may): exactly these, nothing else."""
+        e = {"PATH": W.LINE_PATH, "HOME": self.home, "SSH_ORIGINAL_COMMAND": "", "SSH_CONNECTION": "",
+             "MCOMP_ENV_PROBE": ""}
         e.update(extra or {})
         return e
 
-    def ask(self, controller, line, stdin=b"", peer="192.0.2.7 50000 192.0.2.1 22", timeout=60):
+    def ask(self, controller, line, stdin=b"", peer="192.0.2.7 50000 192.0.2.1 22", timeout=60, extra_env=None):
         """The agent, as sshd runs it: its forced command, with the request in SSH_ORIGINAL_COMMAND."""
-        env = self.env({"SSH_CONNECTION": peer})
-        if line is not None:
-            env["SSH_ORIGINAL_COMMAND"] = line
-        r = subprocess.run([self.agent, "host-agent", "--controller", controller], input=stdin, capture_output=True,
-                           env=env, timeout=timeout)
+        env = self.env({"SSH_CONNECTION": peer, "SSH_ORIGINAL_COMMAND": line or "", **(extra_env or {})})
+        r = subprocess.run(self.argv(controller), input=stdin, capture_output=True, env=env, timeout=timeout)
         out = r.stdout.decode(errors="replace").strip()
         try:
             ans = json.loads(out.splitlines()[-1]) if out else None
@@ -328,21 +339,31 @@ def _agent_requests(h):
     rc, ans, err = h.ask("ctrla1", None)
     check("no request (ssh with no command, or sftp): refused, exit 2", rc == 2 and "no request" in err, (rc, err))
     n = len(h.log())
-    r = subprocess.run([h.agent, "host-agent", "--controller", "ctrla1"], capture_output=True,
+    r = subprocess.run(h.argv("ctrla1"), capture_output=True,
                        env=h.env({"SSH_ORIGINAL_COMMAND": "mchost/1 hello", "MCOMP_PARSE_ONLY": "1"}))
     check("under MCOMP_PARSE_ONLY the agent takes its command line and ends there (exit 99), nothing done or logged",
           r.returncode == 99 and len(h.log()) == n and not r.stdout.strip().startswith(b"{"), r)
     rc, ans, err = h.ask("ctrla1", "mchost/1 status a;id")
     check("a request that isn't one: refused (exit 2), nothing run", rc == 2 and not h.calls(), (rc, err, h.calls()))
-    for argv in (["host-agent"], ["host-agent", "--controller"], ["host-agent", "--controller", "A"],
-                 ["host-agent", "--controller", "ctrla1", "x"], ["host-agent", "--vm", "x"]):
-        r = subprocess.run([h.agent, *argv], capture_output=True, env=h.env({"SSH_ORIGINAL_COMMAND": "mchost/1 hello"}))
-        check(f"the agent's own command line must be --controller ID: {' '.join(argv[1:]) or '(none)'} refused",
+    agent_py = h.argv("ctrla1")[4]
+    for argv in ([], ["--controller"], ["--controller", "A"], ["--controller", "ctrla1", "x"], ["--vm", "x"]):
+        r = subprocess.run([PY, "-I", "-E", "-B", agent_py, *argv], capture_output=True,
+                           env=h.env({"SSH_ORIGINAL_COMMAND": "mchost/1 hello"}))
+        check(f"the agent's own command line must be --controller ID: {' '.join(argv) or '(none)'} refused",
               r.returncode == 2 and b"usage" in r.stderr, r)
-    r = subprocess.run([h.agent, "--vm", "x", "host-agent", "--controller", "ctrla1"], capture_output=True,
-                       env=h.env({"SSH_ORIGINAL_COMMAND": "mchost/1 hello"}))
-    check("host-agent is only ever the first word (never after --vm)", r.returncode != 0 and b"protocol" not in r.stdout, r)
-    os.remove(os.path.join(h.co, "stub-calls.log"))     # (the stand-in recorded that one: it isn't the agent's)
+    check("bin/metacomputer has no host-agent: no line runs the agent through bash (BASH_ENV) any more",
+          "host-agent" not in open(os.path.join(LAB, "bin", "metacomputer")).read())
+    # The environment: only what the line's env -i gives (and what macOS's Python adds for itself), else nothing done.
+    n = len(h.log())
+    for extra, why in (({"BASH_ENV": "/dev/stdin"}, "BASH_ENV"), ({"USER": "x", "SHELL": "/bin/zsh", "MAIL": "/x"},
+                                                                 "sshd's own variables (a line without env -i)"),
+                       ({"PYTHONSTARTUP": "/tmp/x"}, "a PYTHON variable"), ({"ZDOTDIR": "/tmp"}, "a shell's variable"),
+                       ({"PATH": "/tmp:/usr/bin"}, "another PATH"), ({"LC_CTYPE": "en_US.ISO8859-1"}, "another LC_CTYPE")):
+        rc, ans, err = h.ask("ctrla1", "mchost/1 hello", extra_env=extra)
+        check(f"the agent refuses to run with an environment its line doesn't give it: {why}",
+              rc == 1 and ans is None and ("its key line doesn't give it" in err or "isn't its key line's" in err
+                                           or "LC_CTYPE" in err), (rc, err))
+    check("...each refusal logged, and nothing run", len(h.log()) == n + 6 and not h.calls(), h.log()[-1:])
     # create, with the controller's keys
     rc, ans, err = h.ask("ctrla1", "mchost/1 create web ubuntu", keys_doc("ABCDE"))
     check("create: made through this Mac's own vm create and build, its id and host key answered", rc == 0 and ans and
@@ -410,12 +431,12 @@ def _agent_requests(h):
     check("start: this Mac's own `--vm ctrla1-web start`", rc == 0 and ans == {"state": "running"}
           and h.calls()[-1] == "--vm ctrla1-web start", (rc, ans, h.calls()[-1:]))
     env = h.env({"SSH_ORIGINAL_COMMAND": "mchost/1 ssh web", "SSH_CONNECTION": "192.0.2.7 1 192.0.2.1 22"})
-    r = subprocess.run([h.agent, "host-agent", "--controller", "ctrla1"], input=b"ping", capture_output=True, env=env, timeout=30)
+    r = subprocess.run(h.argv("ctrla1"), input=b"ping", capture_output=True, env=env, timeout=30)
     check("ssh relay: the agent's stdin to the VM's gateway, and back (the gateway's answer, byte for byte)",
           r.returncode == 0 and r.stdout == b"SSH-2.0-gateway-stand-in\r\nPING", r)
     gwpid = int(open(os.path.join(h.co, ".run-vms", "ctrla1-web", "netgw.pid")).read())
     write(os.path.join(h.co, ".run-vms", "ctrla1-web", "netgw.pid"), str(os.getpid()))
-    r = subprocess.run([h.agent, "host-agent", "--controller", "ctrla1"], input=b"ping", capture_output=True, env=env, timeout=30)
+    r = subprocess.run(h.argv("ctrla1"), input=b"ping", capture_output=True, env=env, timeout=30)
     check("ssh relay when the pid on record isn't that VM's gateway (another process of the host's): refused, nothing relayed",
           r.returncode == 1 and r.stdout == b"" and b"isn't ctrla1-web's gateway" in r.stderr, r)
     other = subprocess.Popen([PY, os.path.join(h.co, "echo.py"), str(free_port()), "-config",
@@ -423,7 +444,7 @@ def _agent_requests(h):
     try:
         time.sleep(0.5)
         write(os.path.join(h.co, ".run-vms", "ctrla1-web", "netgw.pid"), str(other.pid))
-        r = subprocess.run([h.agent, "host-agent", "--controller", "ctrla1"], input=b"ping", capture_output=True, env=env,
+        r = subprocess.run(h.argv("ctrla1"), input=b"ping", capture_output=True, env=env,
                            timeout=30)
         check("ssh relay when that VM's gateway isn't the one listening on its port: refused, nothing relayed",
               r.returncode == 1 and r.stdout == b"" and b"isn't ctrla1-web's gateway" in r.stderr, r)
@@ -435,11 +456,11 @@ def _agent_requests(h):
                                      text=True).stdout.split())
     sit = os.path.join(h.co, ".run-vms", "ctrla1-web", "owners", "sitting")
     write(sit, json.dumps({"pid": os.getpid(), "start": lstart, "what": "macos approve"}))
-    r = subprocess.run([h.agent, "host-agent", "--controller", "ctrla1"], input=b"ping", capture_output=True, env=env, timeout=30)
+    r = subprocess.run(h.argv("ctrla1"), input=b"ping", capture_output=True, env=env, timeout=30)
     check("ssh relay while the host's owner is approving that VM (their sitting): refused, nothing relayed",
           r.returncode == 1 and r.stdout == b"" and b"approving" in r.stderr, r)
     os.remove(sit)
-    r = subprocess.run([h.agent, "host-agent", "--controller", "ctrla1"], input=b"ping", capture_output=True, env=env, timeout=30)
+    r = subprocess.run(h.argv("ctrla1"), input=b"ping", capture_output=True, env=env, timeout=30)
     check("...and relayed again once it's over", r.returncode == 0 and r.stdout.endswith(b"PING"), r)
     rc, ans, err = h.ask("ctrla1", "mchost/1 view web", b"")
     check("view relay: the same, to the VM's live view port (an Ubuntu VM's VNC through its gateway)",
@@ -532,10 +553,10 @@ class Controller:
         return r.returncode, r.stdout.decode(errors="replace"), r.stderr.decode(errors="replace")
 
 
-def sshd_probe(td):
-    """A user-level sshd on 127.0.0.1 for this suite only, as permissive as macOS's own defaults; None when this Mac
-    won't run one that way (then the stand-in transport above is what's checked)."""
-    d = os.path.join(td, "sshd")
+def sshd_probe(td, tag="sshd", accept_env="LANG LC_*", extra=()):
+    """A user-level sshd on 127.0.0.1 for this suite only, as permissive as macOS's own defaults (or more: AcceptEnv,
+    EXTRA lines); None when this Mac won't run one that way (then the stand-in transport above is what's checked)."""
+    d = os.path.join(td, tag)
     os.makedirs(d, mode=0o700)
     subprocess.run(["/usr/bin/ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", os.path.join(d, "hostkey")], check=True)
     port = free_port()
@@ -545,8 +566,8 @@ def sshd_probe(td):
         f"PidFile {d}/sshd.pid", "UsePAM no", "PasswordAuthentication no", "KbdInteractiveAuthentication no",
         "StrictModes no", f"AllowUsers {os.environ.get('USER') or subprocess.run(['id', '-un'], capture_output=True, text=True).stdout.strip()}",
         "AllowTcpForwarding yes", "AllowStreamLocalForwarding yes", "AllowAgentForwarding yes", "PermitTTY yes",
-        "PermitTunnel yes", "X11Forwarding yes", "Subsystem sftp /usr/libexec/sftp-server", "AcceptEnv LANG LC_*",
-        "LogLevel VERBOSE", ""]))
+        "PermitTunnel yes", "X11Forwarding yes", "Subsystem sftp /usr/libexec/sftp-server", f"AcceptEnv {accept_env}",
+        "LogLevel VERBOSE", *extra, ""]))
     p = subprocess.Popen(["/usr/sbin/sshd", "-D", "-e", "-f", os.path.join(d, "sshd_config")],
                          stdout=open(os.path.join(d, "sshd.log"), "w"), stderr=subprocess.STDOUT, start_new_session=True)
     for _ in range(50):
@@ -571,11 +592,7 @@ def controller_and_sshd(td):
     try:
         _controller_and_sshd(td, host, sd)
     finally:
-        sd["proc"].terminate()
-        try:
-            sd["proc"].wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            sd["proc"].kill()
+        stop_sshd(sd)
         host.close()
 
 
@@ -593,41 +610,48 @@ def _controller_and_sshd(td, host, sd):
                      (["host", "add", "h1", "--ssh", "a;b@127.0.0.1"], "ACCOUNT@ADDRESS"),
                      (["host", "add", "h1", "--ssh", f"{user}@-oProxyCommand=x"], "IP address or a DNS name"),
                      (["host", "add", "h1", "--ssh", target, "--port", "x"], "port"),
-                     (["host", "add", "h1", "--ssh", target, "--agent", "/x y/metacomputer"], "--agent"),
+                     (["host", "add", "h1", "--ssh", target, "--checkout", "/x y"], "--checkout"),
+                     (["host", "add", "h1", "--ssh", target, "--checkout", "~/metacomputer"], "--checkout"),
+                     (["host", "add", "h1", "--ssh", target, "--python", "python3"], "--python"),
+                     (["host", "add", "h1", "--ssh", target, "--python", "/x/python3 -c"], "--python"),
                      (["host", "add", "h1", "--ssh", target, "--fingerprint", "MD5:x"], "--fingerprint")):
         rc, out, err = c.run(*bad)
         check(f"host add refuses: {' '.join(bad[2:])[:60]} ({why})", rc != 0 and why in (out + err)
               and not os.path.exists(os.path.join(c.co, "config", "hosts", "h1.env")), (rc, out, err))
-    rc, out, err = c.run("host", "add", "h1", "--ssh", target, "--port", str(sd["port"]), "--agent",
-                         os.path.join(host.co, "bin", "metacomputer"), stdin=b"")
+    rc, out, err = c.run("host", "add", "h1", "--ssh", target, "--port", str(sd["port"]), "--checkout", host.co,
+                         "--python", PY, stdin=b"")
     check("host add without --fingerprint, not at your own terminal: the line printed, nothing pinned (exit 1)",
           rc == 1 and "restrict ssh-ed25519" in out and "yours to confirm" in err
           and not os.path.exists(os.path.join(host.home, ".ssh", "metacomputer@hosts", "h1", "known_hosts")), (rc, out, err))
-    rc, out, err = c.run("host", "add", "h1", "--ssh", target, "--port", str(sd["port"]), "--agent",
-                         os.path.join(host.co, "bin", "metacomputer"), "--fingerprint", "SHA256:" + "A" * 43)
+    rc, out, err = c.run("host", "add", "h1", "--ssh", target, "--port", str(sd["port"]), "--checkout", host.co,
+                         "--python", PY, "--fingerprint", "SHA256:" + "A" * 43)
     check("host add with a fingerprint that isn't the host's: refused, nothing pinned", rc == 1 and "isn't the fingerprint"
           in err and not os.path.exists(os.path.join(host.home, ".ssh", "metacomputer@hosts", "h1", "known_hosts")), err)
-    rc, out, err = c.run("host", "add", "h1", "--ssh", target, "--port", str(sd["port"]), "--agent",
-                         os.path.join(host.co, "bin", "metacomputer"), "--fingerprint", fp)
+    rc, out, err = c.run("host", "add", "h1", "--ssh", target, "--port", str(sd["port"]), "--checkout", host.co,
+                         "--python", PY, "--fingerprint", fp)
     check("host add with the host's own fingerprint: pinned as mchost-h1; not working yet (exit 3) until the line is added",
           rc == 3 and "Pinned as mchost-h1" in out and "doesn't take this Mac's key yet" in out, (rc, out, err))
     line = [ln for ln in out.splitlines() if ln.startswith("command=")][0]
     cid = re.search(r"--controller ([a-z0-9]{6})", line).group(1)
-    check("the line: the agent as its forced command, restrict, this Mac's ed25519 key", re.fullmatch(
-        r'command="' + re.escape(os.path.join(host.co, "bin", "metacomputer")) + r' host-agent --controller [a-z][a-z0-9]{5}"'
-        r",restrict ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43} metacomputer-controller-[a-z0-9]{6}", line), line)
+    check("the line: env -i, the host's Python isolated, the agent in the host's checkout (--checkout, --python), "
+          "restrict, this Mac's ed25519 key", re.fullmatch(
+              r'command="/usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin (\\"[A-Z_]+=\$\{[A-Z_]+-\}\\" ){3}'
+              + re.escape(f"{PY} -I -E -B {host.co}/lib/hostkit/agent.py --controller ") + r'[a-z][a-z0-9]{5}"'
+              r",restrict ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43} metacomputer-controller-[a-z0-9]{6}", line), line)
     hostfile = os.path.join(c.co, "config", "hosts", "h1.env")
     check("the host's settings: config/hosts/h1.env, 0600; its key and pinned host key in ~/.ssh/metacomputer@hosts/h1 (0700)",
           oct(os.stat(hostfile).st_mode & 0o777) == "0o600"
           and oct(os.stat(os.path.join(host.home, ".ssh", "metacomputer@hosts", "h1")).st_mode & 0o777) == "0o700"
           and open(os.path.join(host.home, ".ssh", "metacomputer@hosts", "h1", "known_hosts")).read().startswith("mchost-h1 ssh-ed25519 "))
-    # The host's owner adds the line (here: HOME set to the host's own for the stand-in; the agent and sshd are real).
-    write(os.path.join(sd["dir"], "authorized_keys"), line.replace('command="', f'command="HOME={host.home} ', 1) + "\n", 0o600)
+    # The host's owner adds the line (here: HOME set to the host's own for the stand-in, after env -i; the agent and
+    # sshd are real, and so is the account's login shell, which reads the line).
+    test_line = line.replace(f"PATH={W.LINE_PATH} ", f"PATH={W.LINE_PATH} HOME={host.home} ", 1)
+    write(os.path.join(sd["dir"], "authorized_keys"), test_line + "\n", 0o600)
     rc, out, err = c.run("host", "status", "h1")
     check("host status: the agent answers through sshd (the forced command)", rc == 0 and f"controller id {cid}" in out
           and "0 of 2 macOS VMs running" in out, (rc, out, err))
-    rc, out, err = c.run("host", "add", "h1", "--ssh", target, "--port", str(sd["port"]), "--agent",
-                         os.path.join(host.co, "bin", "metacomputer"))
+    rc, out, err = c.run("host", "add", "h1", "--ssh", target, "--port", str(sd["port"]), "--checkout", host.co,
+                         "--python", PY)
     check("host add again: goes on from where it is (the same key and id, the pin kept), and now works", rc == 0
           and f"controller id {cid}" in out and "pinned already" in out and "The host's agent answers" in out, (rc, out, err))
     rc, out, err = c.run("host", "add", "h1", "--ssh", f"{user}@127.0.0.2", "--port", str(sd["port"]))
@@ -800,12 +824,77 @@ def _controller_and_sshd(td, host, sd):
     check("...then it's no host here any more", rc == 1 and "no host called h1" in err, err)
 
 
+def stop_sshd(sd):
+    sd["proc"].terminate()
+    try:
+        sd["proc"].wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        sd["proc"].kill()
+
+
+def env_through_sshd(td):
+    """An sshd that takes every variable a client sends (AcceptEnv *): what reaches the line's command, and what can't."""
+    host = Host(td, "h3")
+    sd = sshd_probe(td, "sshd-env", accept_env="*")
+    check("a second user-level sshd, taking every variable a client sends (AcceptEnv *)", sd is not None)
+    if sd is None:
+        host.close()
+        return
+    try:
+        _env_through_sshd(td, host, sd)
+    finally:
+        stop_sshd(sd)
+        host.close()
+
+
+def _env_through_sshd(td, host, sd):
+    import pwd
+    user = pwd.getpwuid(os.getuid()).pw_name
+    shell = os.path.basename(pwd.getpwuid(os.getuid()).pw_shell or "")
+    kd = os.path.join(td, "envkey")
+    os.makedirs(kd, mode=0o700)
+    subprocess.run(["/usr/bin/ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", os.path.join(kd, "k")], check=True)
+    key = " ".join(open(os.path.join(kd, "k.pub")).read().split()[:2])
+    marker = os.path.join(td, "bash-env-ran")
+    evil = os.path.join(td, "bash-env.sh")
+    write(evil, f"echo ran > {marker}\n")
+    ssh = ["/usr/bin/ssh", "-F", "/dev/null", "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-i", os.path.join(kd, "k"),
+           "-o", "StrictHostKeyChecking=no", "-o", f"UserKnownHostsFile={kd}/known_hosts", "-o", f"SetEnv=BASH_ENV={evil}",
+           "-p", str(sd["port"]), f"{user}@127.0.0.1", "mchost/1 hello"]
+    # Before: a forced command that's a bash program (as bin/metacomputer host-agent was) runs BASH_ENV first.
+    old = os.path.join(td, "old-agent")
+    write(old, "#!/bin/bash\necho '{}'\n", 0o755)
+    write(os.path.join(sd["dir"], "authorized_keys"), f'command="{old} host-agent --controller abc123",restrict {key}\n', 0o600)
+    r = subprocess.run(ssh, capture_output=True, timeout=30, stdin=subprocess.DEVNULL)
+    check("reproduced: with AcceptEnv *, BASH_ENV from the connecting Mac runs before a forced command that's a bash "
+          "program (the old line's bin/metacomputer host-agent)", os.path.exists(marker), (r, shell))
+    if os.path.exists(marker):
+        os.remove(marker)
+    # Now: the line's env -i and an isolated Python. (HOME after env -i: the stand-in host's, as in the line above.)
+    line = W.key_line(PY, host.co, "abc123", key).replace(f"PATH={W.LINE_PATH} ", f"PATH={W.LINE_PATH} HOME={host.home} ", 1)
+    write(os.path.join(sd["dir"], "authorized_keys"), line + "\n", 0o600)
+    r = subprocess.run(ssh, capture_output=True, timeout=30, stdin=subprocess.DEVNULL)
+    ans = json.loads(r.stdout.decode().strip().splitlines()[-1]) if r.returncode == 0 and r.stdout.strip() else {}
+    if shell == "bash":
+        check("(this account's login shell is bash, which reads BASH_ENV itself before any line: the line can't help "
+              "there, and host add refuses an sshd that takes this Mac's variables)", True)
+    else:
+        check(f"...and inert with the line: the same BASH_ENV, sent through the same sshd, runs nothing ({shell} as the "
+              "account's login shell, then env -i, then python3 -I -E), and the agent answers its hello",
+              not os.path.exists(marker) and ans.get("protocol") == "mchost/1" and ans.get("controller") == "abc123",
+              (r, shell))
+    log = host.log()
+    check("...the agent saw none of it: its hello logged with no refusal for its environment",
+          log and log[-1].get("op") == "hello" and log[-1].get("rc") == 0, log[-1:])
+
+
 def main():
     grammar()
     td = tempfile.mkdtemp(prefix="mcho-", dir="/tmp")      # short: Unix socket paths on macOS
     try:
         agent_requests(td)
         controller_and_sshd(td)
+        env_through_sshd(td)
     finally:
         shutil.rmtree(td, ignore_errors=True)
     print(f"\n{COUNT[0]} checks; {'all passed' if not FAILS else str(len(FAILS)) + ' failed: ' + ', '.join(FAILS)}")

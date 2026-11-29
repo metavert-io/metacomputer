@@ -17,8 +17,8 @@ metacomputer list --on mini                                     # the computers 
 
 ```
 this Mac (the controller)                         the host (its account's sshd, key only)
-  hub, vault, CLI, recordings                      authorized_keys: command="... host-agent --controller ID",restrict
-  ssh -> the VM (its own keys, its pinned key)       metacomputer host-agent (its forced command)
+  hub, vault, CLI, recordings                      authorized_keys: command="/usr/bin/env -i ... agent.py ...",restrict
+  ssh -> the VM (its own keys, its pinned key)       lib/hostkit/agent.py (its forced command, clean environment)
     ProxyCommand: ssh -> the host  ===========>       relays bytes to 127.0.0.1:PORT, the VM's own gateway
       (this Mac's key for the host,                     -> the VM's sshd (no host LAN, tailnet or host services)
        the host's pinned key)                         runs the host's own metacomputer for create, start, stop...
@@ -52,33 +52,45 @@ On the host (in person, or over your own remote access to it):
 On this Mac:
 
 ```bash
-metacomputer host add mini --ssh you@mini.example.com [--port 22] [--agent PATH] [--fingerprint SHA256:...]
+metacomputer host add mini --ssh you@mini.example.com [--port 22] [--checkout DIR] [--python PATH] [--fingerprint SHA256:...]
 ```
 
 It makes this Mac's key for the host and prints **the line** the host's owner adds to that account's
-`~/.ssh/authorized_keys` on the host:
+`~/.ssh/authorized_keys` on the host (one line; wrapped here):
 
 ```
-command="~/.local/bin/metacomputer host-agent --controller k3x9q2",restrict ssh-ed25519 AAAA... metacomputer-controller-k3x9q2
+command="/usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin \"SSH_ORIGINAL_COMMAND=${SSH_ORIGINAL_COMMAND-}\"
+\"SSH_CONNECTION=${SSH_CONNECTION-}\" \"MCOMP_ENV_PROBE=${MCOMP_ENV_PROBE-}\" /opt/homebrew/bin/python3 -I -E -B
+/Users/you/metacomputer/lib/hostkit/agent.py --controller k3x9q2",restrict ssh-ed25519 AAAA... metacomputer-controller-k3x9q2
 ```
+
+`--checkout` is the host's metacomputer checkout (`/Users/ACCOUNT/metacomputer` unless given) and `--python` its
+Python 3.9 or later (Homebrew's, `/opt/homebrew/bin/python3`, unless given): absolute paths, as the line names them.
 
 Then it reads the host's SSH host key and shows its fingerprint for you to check on the host itself (there:
 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`); you type `yes` at your own terminal, or give the fingerprint you
 read there with `--fingerprint`. Nothing is ever pinned on trust, and an agent can't confirm it for you. The key is
 pinned as `mchost-NAME` in this Mac's folder for the host; a host that answers with another key later gets nothing.
 Then it checks the line works (the agent's `hello`). Run it again once the line is there: it goes on from where it is
-(the same key, the same id). `--agent` is where metacomputer is on the host if it isn't `~/.local/bin/metacomputer`
-(install.sh's link).
+(the same key, the same id).
 
 `metacomputer host list` shows the hosts; `metacomputer host status NAME` asks the host's agent (its system, the VMs it
 keeps for this Mac, and how many macOS VMs run there of the 2 macOS allows).
 
 ## The line, and what it allows
 
-`command="... host-agent --controller ID"` is the line's forced command: whatever this Mac asks, sshd runs only
-`metacomputer host-agent --controller ID` on the host, with the request in `SSH_ORIGINAL_COMMAND`. `restrict` takes
-away everything else that key could do: no terminal, no port forwarding (local, remote or `-W`), no agent or X11
-forwarding, no `~/.ssh/rc`. The id is this Mac's on that host: it's in the line, never in a request.
+`command="..."` is the line's forced command: whatever this Mac asks, sshd runs only the host agent
+(`lib/hostkit/agent.py --controller ID` in the host's checkout), with the request in `SSH_ORIGINAL_COMMAND`.
+`restrict` takes away everything else that key could do: no terminal, no port forwarding (local, remote or `-W`), no
+agent or X11 forwarding, no `~/.ssh/rc`. The id is this Mac's on that host: it's in the line, never in a request.
+
+The agent starts with a clean environment, and never through bash. sshd hands the line to the account's login shell,
+which expands its three variables (the request, its peer's address for the log, and host add's probe: below) and
+nothing else; `/usr/bin/env -i` then starts the host's Python with only those and a fixed PATH, isolated (`-I -E -B`:
+no `PYTHON*` variable, no user site-packages, not the script's folder on its path), and the agent by its absolute path.
+So nothing sshd passes on from the connecting Mac (its `AcceptEnv`: `BASH_ENV` and the like, if it takes them) reaches
+the agent or anything it runs. The agent does nothing when it sees a variable its line doesn't give it: a line that
+isn't the one `host add` printed.
 
 The agent takes a request of the form `mchost/1 OPERATION WORDS...`, single spaces between lowercase letters, digits,
 `-`, `/` and `=`, 160 characters at most, and nothing else: no quotes, no shell, no paths, no options. The operations

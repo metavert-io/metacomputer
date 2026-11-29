@@ -2,7 +2,7 @@
 """The Mac hosts this Mac controls (docs/hosts.md): `metacomputer host add|list|status|remove`, and the one way this
 Mac reaches a host's agent.
 
-    hosts.py add NAME --ssh ACCOUNT@ADDRESS [--port N] [--fingerprint SHA256:...] [--agent PATH]
+    hosts.py add NAME --ssh ACCOUNT@ADDRESS [--port N] [--checkout DIR] [--python PATH] [--fingerprint SHA256:...]
     hosts.py list [--json] | status NAME [--json] | remove NAME
 
 A host is a place (`vm create NAME --on HOST`): its settings are config/hosts/NAME.env (0600; this Mac's, never
@@ -10,8 +10,10 @@ committed), its keys ~/.ssh/metacomputer@hosts/NAME/ (0700): this Mac's own key 
 private half never leaves this Mac) and the host's pinned host key (known_hosts, under the name mchost-NAME).
 
 `add` makes the key and prints the one line the host's owner adds to that account's authorized_keys there:
-`command="... host-agent --controller ID",restrict KEY`: the key may run only the host agent (lib/hostkit/agent.py),
-with no terminal and no forwarding of any kind. Then it pins the host's key on first contact: its fingerprint is shown
+`command="/usr/bin/env -i ... PYTHON -I -E -B CHECKOUT/lib/hostkit/agent.py --controller ID",restrict KEY`
+(words.key_line): the key may run only the host agent, started with a clean environment, with no terminal and no
+forwarding of any kind. CHECKOUT is the host's metacomputer checkout (--checkout; /Users/ACCOUNT/metacomputer unless
+given), PYTHON its Python 3.9+ (--python; Homebrew's unless given), both absolute paths. Then it pins the host's key on first contact: its fingerprint is shown
 for you to confirm at your own terminal (or given with --fingerprint, read on the host itself: `ssh-keygen -lf
 /etc/ssh/ssh_host_ed25519_key.pub` there), never taken on trust. Then it checks the line works (the agent's hello).
 Run it again after the host's owner has added the line: it goes on from where it is.
@@ -37,7 +39,7 @@ from hostkit import words as W  # noqa: E402
 
 HOSTS_DIR = os.path.join(LAB, "config", "hosts")
 SSH = "/usr/bin/ssh"
-KEYS = ("HOST_SSH", "HOST_PORT", "HOST_CONTROLLER", "HOST_AGENT")
+KEYS = ("HOST_SSH", "HOST_PORT", "HOST_CONTROLLER", "HOST_PYTHON", "HOST_CHECKOUT")
 FINGERPRINT = re.compile(r"SHA256:[A-Za-z0-9+/]{43}")
 ALIAS_PREFIX = "mchost-"
 
@@ -93,7 +95,8 @@ def host_file(name):
 
 
 def read_host(name):
-    """{HOST_SSH, HOST_PORT, HOST_CONTROLLER, HOST_AGENT, account, address, port} of host NAME, from its settings file,
+    """{HOST_SSH, HOST_PORT, HOST_CONTROLLER, HOST_PYTHON, HOST_CHECKOUT, account, address, port} of host NAME, from
+    its settings file,
     every line checked (a comment, or KEY=VALUE of a key it has); Refused when it isn't there or isn't that."""
     p = host_file(name)
     try:
@@ -120,8 +123,10 @@ def read_host(name):
     if not out["HOST_PORT"].isdigit() or not 1 <= int(out["HOST_PORT"]) <= 65535:
         raise Refused(f"config/hosts/{name}.env: HOST_PORT is a port")
     out["port"] = int(out["HOST_PORT"])
-    if not W.CONTROLLER_ID.fullmatch(out["HOST_CONTROLLER"]) or not W.AGENT_PATH.fullmatch(out["HOST_AGENT"]):
-        raise Refused(f"config/hosts/{name}.env: HOST_CONTROLLER or HOST_AGENT isn't one")
+    try:
+        W.agent_argv(out["HOST_PYTHON"], out["HOST_CHECKOUT"], out["HOST_CONTROLLER"])
+    except W.Refused as e:
+        raise Refused(f"config/hosts/{name}.env: HOST_CONTROLLER, HOST_PYTHON or HOST_CHECKOUT isn't one ({e})") from None
     return out
 
 
@@ -305,18 +310,22 @@ def cmd_add(a):
         raise Refused("--port: the host's SSH port")
     if a.fingerprint is not None and not FINGERPRINT.fullmatch(a.fingerprint):
         raise Refused("--fingerprint: the host key's SHA256 fingerprint (SHA256:..., as ssh-keygen -lf prints it)")
-    agent = a.agent or W.DEFAULT_AGENT
-    if not W.AGENT_PATH.fullmatch(agent):
-        raise Refused("--agent: where metacomputer is on the host (an absolute path, or ~/..., ending in /metacomputer)")
+    python = a.python or W.DEFAULT_PYTHON
+    if not W.PYTHON_PATH.fullmatch(python):
+        raise Refused("--python: the host's Python 3.9 or later, an absolute path of plain characters ending in /python3 "
+                      f"(Homebrew's, {W.DEFAULT_PYTHON}, unless given)")
+    checkout = (a.checkout or f"/Users/{acct}/metacomputer").rstrip("/")
+    if not W.ABS_PATH.fullmatch(checkout):
+        raise Refused("--checkout: the host's metacomputer checkout, an absolute path of plain characters (no ~, no spaces)")
     import placement
     if placement.place_name(name, providers=placement.PROVIDERS, hosts={}):
         raise Refused(f"{name} is a place's name already (local, mac, cloud, server or a provider's): choose another")
     target = f"{acct}@{addr}"
     if os.path.exists(host_file(name)):
         h = read_host(name)
-        if (h["HOST_SSH"], h["HOST_PORT"], h["HOST_AGENT"]) != (target, str(port), agent):
-            raise Refused(f"the host {name} is {h['HOST_SSH']} port {h['HOST_PORT']} (agent {h['HOST_AGENT']}) "
-                          f"already: metacomputer host remove {name} first to change it")
+        if (h["HOST_SSH"], h["HOST_PORT"], h["HOST_PYTHON"], h["HOST_CHECKOUT"]) != (target, str(port), python, checkout):
+            raise Refused(f"the host {name} is {h['HOST_SSH']} port {h['HOST_PORT']} (checkout {h['HOST_CHECKOUT']}, "
+                          f"Python {h['HOST_PYTHON']}) already: metacomputer host remove {name} first to change it")
         cid = h["HOST_CONTROLLER"]
     else:
         if name in computers_any():
@@ -328,14 +337,17 @@ def cmd_add(a):
     own_dir(key_dir(name))
     key = os.path.join(key_dir(name), "controller")
     make_key(key, f"metacomputer-controller-{cid}")
-    write_host(name, {"HOST_SSH": target, "HOST_PORT": str(port), "HOST_CONTROLLER": cid, "HOST_AGENT": agent})
+    write_host(name, {"HOST_SSH": target, "HOST_PORT": str(port), "HOST_CONTROLLER": cid, "HOST_PYTHON": python,
+                      "HOST_CHECKOUT": checkout})
     h = read_host(name)
-    line = W.key_line(agent, cid, public_key(key + ".pub"))
+    line = W.key_line(python, checkout, cid, public_key(key + ".pub"))
     say(f"metacomputer: the host {name} ({target}, port {port}), controller id {cid} there.",
         "On the host, its owner adds this one line to that account's ~/.ssh/authorized_keys:", "", line, "",
-        "What it allows: this Mac's key may run only metacomputer's host agent there (its forced command), which does",
-        "only its fixed operations on the VMs it keeps for this Mac (docs/hosts.md): no shell, no terminal, no port,",
-        "agent or X11 forwarding. Nothing else of that account's is reachable with it.")
+        "What it allows: this Mac's key may run only metacomputer's host agent there (its forced command, started with",
+        "a clean environment: env -i, then an isolated Python), which does only its fixed operations on the VMs it",
+        "keeps for this Mac (docs/hosts.md): no shell, no terminal, no port, agent or X11 forwarding. Nothing else of",
+        f"that account's is reachable with it. It runs {checkout}/{W.AGENT_IN_CHECKOUT} with {python} there",
+        "(--checkout, --python if they're elsewhere).")
     hk = pinned(name)
     if hk is None:
         hk = first_contact(h, a.fingerprint)
@@ -511,7 +523,8 @@ def main(argv=None):
     p.add_argument("--ssh", required=True)
     p.add_argument("--port")
     p.add_argument("--fingerprint")
-    p.add_argument("--agent")
+    p.add_argument("--checkout")
+    p.add_argument("--python")
     p = sub.add_parser("list")
     p.add_argument("--json", action="store_true")
     p = sub.add_parser("status")

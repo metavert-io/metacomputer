@@ -122,7 +122,7 @@ VMS = {
                            "SPRITE_ORG=my-org\nSPRITE_NAME=sp1\nEGRESS=internet\n"),
     # a Mac host this checkout controls (docs/hosts.md), and a computer on it
     "config/hosts/hh.env": ("HOST_SSH=u@192.0.2.11\nHOST_PORT=22\nHOST_CONTROLLER=abc123\n"
-                            "HOST_AGENT=~/.local/bin/metacomputer\n"),
+                            "HOST_PYTHON=/opt/homebrew/bin/python3\nHOST_CHECKOUT=/Users/u/metacomputer\n"),
     "config/vms/hv.env": ("SSH_PORT=2405\nVNC_PORT=6105\nPLACE=hh\nPROVIDER=mac-host\nTRANSPORT=host\nSSH_HOST=hh\n"
                           "SSH_HOST_PORT=22\nIDLE_STOP=off\nEGRESS=internet\nVNC_PASSWORD_STORE=file\n"),
 }
@@ -154,10 +154,10 @@ FORMS = [
     ([], "vm", ["create", "newvm", "--on", "hh", "--os", "macos", "--from", "hv", H]),
     ([], "host", [H]), ([], "host", ["add", "h2", "--ssh", "u@192.0.2.12", H]),
     ([], "host", ["add", "h2", "--ssh", "u@192.0.2.12", "--port", "2222", "--fingerprint", "SHA256:" + "A" * 43,
-                  "--agent", "/opt/m/bin/metacomputer", H]),
+                  "--checkout", "/opt/m", "--python", "/usr/bin/python3", H]),
     ([], "host", ["list", H]), ([], "host", ["list", "--json", H]), ([], "host", ["status", "hh", H]),
     ([], "host", ["status", "hh", "--json", H]), ([], "host", ["remove", "hh", H]),
-    # (`host-agent`, a host's forced command, is bin/metacomputer's first word before its dispatch: entrypoints'
+    # (a host's agent is its key line's own program, not a command of bin/metacomputer's: entrypoints'
     # lib/hostkit/agent.py row and tests/test_hosts.py run it)
     *[(["--vm", "hv"], c, a) for c, a in (
         ("start", [H]), ("stop", ["--force", H]), ("build", [H]), ("checkpoint", ["ck", H]),

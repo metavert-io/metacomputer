@@ -2061,8 +2061,17 @@ CLAIMS = [
      and 'if chosen == "os":' in py_top_fn("lib/sessionvm.py", "chosen_as")),
     # Mac hosts you control (docs/hosts.md; lib/hostkit)
     ("SECURITY.md", r"sshd runs only the host agent \(lib/hostkit/agent\.py\), and `restrict` takes away the terminal, every kind of forwarding \(local, remote, `-W`, agent, X11\) and `~/\.ssh/rc`",
-     lambda m: "return f'command=\"{agent} host-agent --controller {controller}\",restrict {public_key} " in raw("lib/hostkit/words.py")
-     and "W.key_line(agent, cid, public_key(key + \".pub\"))" in py_top_fn("lib/hostkit/hosts.py", "cmd_add")),
+     lambda m: "return f'command=\"{cmd}\",restrict {public_key} metacomputer-controller-{controller}'" in raw("lib/hostkit/words.py")
+     and "W.key_line(python, checkout, cid, public_key(key + \".pub\"))" in py_top_fn("lib/hostkit/hosts.py", "cmd_add")),
+    ("SECURITY.md", r"`/usr/bin/env -i` then starts the agent with\s+those and a fixed PATH, and nothing else of sshd's or the connecting Mac's",
+     lambda m: 'return f"/usr/bin/env -i PATH={LINE_PATH} {env} " + " ".join(agent_argv(python, checkout, controller))' in raw("lib/hostkit/words.py")
+     and 'return [python, "-I", "-E", "-B", f"{checkout.rstrip(\'/\')}/{AGENT_IN_CHECKOUT}", "--controller", controller]' in raw("lib/hostkit/words.py")
+     and 'LINE_ENV = ("SSH_ORIGINAL_COMMAND", "SSH_CONNECTION", "MCOMP_ENV_PROBE")' in raw("lib/hostkit/words.py")
+     and "host-agent" not in raw("bin/metacomputer")),
+    ("SECURITY.md", r"The agent refuses to do anything when it sees a variable its line doesn't\s+give it",
+     lambda m: py_top_fn("lib/hostkit/agent.py", "main").find("bad = env_problem()")
+     < py_top_fn("lib/hostkit/agent.py", "main").find("op, w = W.parse(raw)")
+     and "extra = sorted(k for k in env if k not in ENV_OK)" in py_top_fn("lib/hostkit/agent.py", "env_problem")),
     ("SECURITY.md", r"lowercase letters, digits, `-`, `/`, `=` and single spaces, (\d+) characters at most",
      lambda m: f"MAX_COMMAND = {m.group(1)}" in raw("lib/hostkit/words.py")
      and 'c in "=/-" for c in command' in py_top_fn("lib/hostkit/words.py", "parse")
@@ -2070,10 +2079,8 @@ CLAIMS = [
     ("SECURITY.md", r"anything else is refused \(exit 2\) before anything runs",
      lambda m: "op, w = W.parse(raw)" in py_top_fn("lib/hostkit/agent.py", "main")
      and py_top_fn("lib/hostkit/agent.py", "main").find("return 2") < py_top_fn("lib/hostkit/agent.py", "main").find("OPS[op](controller, w)")),
-    ("SECURITY.md", r"it's only ever bin/metacomputer's first word \(it reads no settings and no default computer there\)",
-     lambda m: 'if [ "${1:-}" = host-agent ]; then' in raw("bin/metacomputer")
-     and raw("bin/metacomputer").index('if [ "${1:-}" = host-agent ]; then') < raw("bin/metacomputer").index("MCOMP_VM_ARG=\"\"; MC_ON_ARG=\"\"")
-     and raw("bin/metacomputer").index('if [ "${1:-}" = host-agent ]; then') < raw("bin/metacomputer").index('. "$LIB"')),
+    ("SECURITY.md", r"it's never a command of bin/metacomputer's\s+\(no bash program between sshd and it\)",
+     lambda m: "host-agent" not in raw("bin/metacomputer") and raw("lib/hostkit/agent.py").startswith("#!/usr/bin/env python3")),
     ("SECURITY.md", r"in the account's own environment \(nothing sshd or the controller passed on\)",
      lambda m: 'env = {"HOME": home(), "USER": pw.pw_name' in py_top_fn("lib/hostkit/agent.py", "child_env")
      and "os.environ" not in py_top_fn("lib/hostkit/agent.py", "child_env").replace('os.environ.get("TMPDIR")', "")

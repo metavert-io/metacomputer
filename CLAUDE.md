@@ -371,7 +371,8 @@ metacomputer learn report | review | approve ID | list   # lessons from your own
   A Mac host you control (docs/hosts.md; `lib/hostkit/`): `config/hosts/NAME.env`, this Mac's key in
   `~/.ssh/metacomputer@hosts/NAME/`, the host's key pinned as `mchost-NAME`; its VMs are `PROVIDER=mac-host`
   `TRANSPORT=host` computers whose SSH the host agent relays, end to end (every VM key made here). The agent
-  (`metacomputer host-agent --controller ID`, the key line's forced command, `restrict`) takes only `mchost/1` requests
+  (`lib/hostkit/agent.py --controller ID`, the key line's forced command after `env -i`, in `python3 -I -E -B`, never
+  through bash; `restrict`) refuses any variable its line doesn't give it, takes only `mchost/1` requests
   (lib/hostkit/words.py), acts only on its controller's own list (`.hosted/ID/vms.json`), relays only to a VM's own
   gateway port, logs everything (`logs/host-agent.log`): never widen its grammar, never act on a VM it didn't make, never
   pass the controller anything of the host's but what an operation answers.

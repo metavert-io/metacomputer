@@ -1,8 +1,14 @@
 #!/usr/bin/env python3
-"""metacomputer host-agent --controller ID: the one command a controlling Mac's key may run on this Mac (docs/hosts.md).
-sshd runs it as that key's forced command (its authorized_keys line: `command="... host-agent --controller ID",restrict`),
-with what the controller asked for in SSH_ORIGINAL_COMMAND. Nothing else that key can do: no shell, no terminal, no
-forwarding of any kind.
+"""lib/hostkit/agent.py --controller ID: the one command a controlling Mac's key may run on this Mac (docs/hosts.md).
+sshd runs it as that key's forced command, its authorized_keys line (lib/hostkit/words.py key_line):
+
+    command="/usr/bin/env -i PATH=... \"SSH_ORIGINAL_COMMAND=${SSH_ORIGINAL_COMMAND-}\" ... PYTHON -I -E -B
+             CHECKOUT/lib/hostkit/agent.py --controller ID",restrict KEY
+
+so it starts with a clean environment (env -i: only the request, where it came from and host add's probe; nothing
+else of sshd's or the connecting Mac's), in an isolated Python (-I -E -B), never through bash. It refuses to run with
+any other variable (a line that isn't that one). Nothing else that key can do: no shell, no terminal, no forwarding
+of any kind.
 
 It reads SSH_ORIGINAL_COMMAND and does only what lib/hostkit/words.py lists (the protocol mchost/1): VMs it keeps for
 that controller (list, status, create, start, stop, delete, checkpoints), and a relay of one of them's SSH or live view
@@ -173,8 +179,8 @@ def entry(controller, name, ready=True):
 
 # --- this Mac's own metacomputer ---------------------------------------------------------------------------------------
 def home():
-    """The account's home, as sshd set HOME for it (the controller can't set the environment: sshd takes none of its
-    variables but LANG and LC_*, and the key line allows no environment), else its password entry's."""
+    """The account's home: its password entry's, unless the key line itself sets HOME (its env -i clears sshd's and
+    the connecting Mac's variables, so only the host's owner can: a test's line does), to a folder of this account's."""
     h = os.environ.get("HOME") or ""
     if h.startswith("/") and os.path.isdir(h) and os.stat(h).st_uid == os.getuid():
         return h
@@ -633,24 +639,54 @@ OPS = {"hello": op_hello, "list": op_list, "status": op_status, "id": op_id, "cr
 RELAYS = ("ssh", "view")
 
 
-USAGE = ("usage: metacomputer host-agent --controller ID   (the forced command of a controlling Mac's key in "
-         "authorized_keys; what it does comes from SSH_ORIGINAL_COMMAND: docs/hosts.md)")
+USAGE = ("usage: lib/hostkit/agent.py --controller ID   (the forced command of a controlling Mac's key in "
+         "authorized_keys, started by it with env -i; what it does comes from SSH_ORIGINAL_COMMAND: docs/hosts.md)")
+PROG = "lib/hostkit/agent.py"
+# The variables it may start with: its key line's (words.LINE_ENV and PATH; HOME when the host's owner put one in the
+# line), and what macOS's Python sets for itself under env -i (CoreFoundation's text encoding; PEP 538's LC_CTYPE;
+# the Command Line Tools' python3 their SDK's folders). Anything else means it wasn't started by that line.
+ENV_OK = {"PATH", "HOME", *W.LINE_ENV, "__CF_USER_TEXT_ENCODING", "LC_CTYPE", "SDKROOT", "CPATH", "LIBRARY_PATH",
+          "MANPATH"}
+
+
+def env_problem(env=None):
+    """Why this process's environment isn't the one its key line gives it, or None."""
+    env = os.environ if env is None else env
+    extra = sorted(k for k in env if k not in ENV_OK)
+    if extra:
+        return ("it was started with variables its key line doesn't give it (" + ", ".join(W.shown(k, 30) for k in extra[:8])
+                + (", ..." if len(extra) > 8 else "") + "): it runs only from the line `metacomputer host add` prints "
+                "(/usr/bin/env -i ... python3 -I -E -B .../lib/hostkit/agent.py), so it does nothing. That account's "
+                "authorized_keys line for this controller is another one: its owner replaces it with the printed line")
+    if env.get("PATH", W.LINE_PATH) != W.LINE_PATH:
+        return f"its PATH isn't its key line's ({W.LINE_PATH}): it does nothing"
+    if env.get("LC_CTYPE", "C.UTF-8") not in ("C.UTF-8", "C.utf8", "UTF-8"):
+        return "its LC_CTYPE isn't the one Python sets for itself: it does nothing"
+    return None
 
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
+    if sys.version_info < (3, 9):
+        print("metacomputer host: this host's agent needs Python 3.9 or later (its key line's python3)", file=sys.stderr)
+        return 1
     import strictargs
     # (strictargs: -h/--help, an option it doesn't have, a word too many; MCOMP_PARSE_ONLY ends the run here, exit 99)
-    a = strictargs.expect(argv, ["--controller ID"], prog="metacomputer host-agent", usage=USAGE, defer=True)
+    a = strictargs.expect(argv, ["--controller ID"], prog=PROG, usage=USAGE, defer=True)
     controller = a.opts.get("--controller") or ""
     if not W.CONTROLLER_ID.fullmatch(controller):
         print(USAGE, file=sys.stderr)
         return 2
-    strictargs.parsed("metacomputer host-agent", a.info)
+    strictargs.parsed(PROG, a.info)
     signal.signal(signal.SIGHUP, signal.SIG_IGN)      # a controller that goes away doesn't cut a build in half
     raw = os.environ.get("SSH_ORIGINAL_COMMAND")
     t0 = time.time()
     base = {"t": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "controller": controller, "from": peer()}
+    bad = env_problem()
+    if bad:
+        log(dict(base, op=None, request=W.shown(raw or "", 120), rc=1, why=bad))
+        print(f"metacomputer host: {bad}", file=sys.stderr)
+        return 1
     try:
         op, w = W.parse(raw)
     except W.Refused as e:

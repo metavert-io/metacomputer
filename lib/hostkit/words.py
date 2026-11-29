@@ -47,10 +47,18 @@ KEY = re.compile(r"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}")   # 
 VNC_PASSWORD = re.compile(r"[A-Za-z0-9]{8,32}")
 MAX_STDIN = 16384                                        # bytes of a create's stdin, at most
 ACCOUNT = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]{0,31}")   # the host's account (a macOS short name)
-# Where the host's metacomputer is, as the key line's forced command names it: an absolute path, or one in the
-# account's home (~/...), of plain characters only (sshd hands the line to the account's shell).
-AGENT_PATH = re.compile(r"(?:~|/[A-Za-z0-9._-]+)(?:/[A-Za-z0-9._-]+)*/metacomputer")
-DEFAULT_AGENT = "~/.local/bin/metacomputer"              # install.sh's link
+# Where the host's Python and its metacomputer checkout are, as the key line names them: absolute paths of plain
+# characters only (sshd hands the line to the account's login shell: no ~, no spaces, quotes, $ or . and .. parts).
+ABS_PATH = re.compile(r"(?:/[A-Za-z0-9_-][A-Za-z0-9._-]*)+")
+PYTHON_PATH = re.compile(r"(?:/[A-Za-z0-9_-][A-Za-z0-9._-]*)*/python3(?:\.[0-9]{1,2})?")
+DEFAULT_PYTHON = "/opt/homebrew/bin/python3"              # Homebrew's (install.sh's Python on Apple silicon)
+AGENT_IN_CHECKOUT = "lib/hostkit/agent.py"
+LINE_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"               # the PATH the line gives the agent
+# The variables the line hands the agent, and nothing else of sshd's or the connecting Mac's: the request, where it
+# came from (for the log), and whether this Mac's probe variable got through sshd (host add sends one: an sshd that
+# takes it takes BASH_ENV and the like too, which reach the account's login shell before the line's command).
+LINE_ENV = ("SSH_ORIGINAL_COMMAND", "SSH_CONNECTION", "MCOMP_ENV_PROBE")
+ENV_PROBE = "MCOMP_ENV_PROBE"
 RESERVED = re.compile(r"(?:-baseline|-baseline-prev|-prev)$|-ckpt-")   # a VM's copies' names (the host's runner)
 
 # operation -> the words after it: "vm" (a VM's name), "os", "from" (from=NAME, optional), "force" (optional),
@@ -159,17 +167,37 @@ def command(op, *words):
     return line
 
 
-def key_line(agent, controller, public_key):
-    """The line the host's owner adds to that account's authorized_keys: the controller's key, which may run only the
-    host agent (its forced command, with this controller's id), with `restrict` (no terminal, no forwarding of any
-    kind: ports, agent, X11; no ~/.ssh/rc)."""
-    if not (isinstance(agent, str) and AGENT_PATH.fullmatch(agent)):
-        raise Refused("the host's metacomputer: an absolute path (or ~/...) ending in /metacomputer, of plain characters")
+def agent_argv(python, checkout, controller):
+    """The program the key line runs on the host, after its env -i (agent_command): the host's Python, isolated (-I:
+    no PYTHON* variable, no user site-packages, not the script's folder on its path; -E again, explicitly; -B: no
+    .pyc written), and the agent by its absolute path, with this controller's id. Refused for paths that aren't
+    plain absolute ones."""
+    if not (isinstance(python, str) and PYTHON_PATH.fullmatch(python)):
+        raise Refused("the host's Python: an absolute path of plain characters, ending in /python3 (or /python3.N)")
+    if not (isinstance(checkout, str) and ABS_PATH.fullmatch(checkout)):
+        raise Refused("the host's metacomputer checkout: an absolute path of plain characters (no ~, no spaces)")
     if not (isinstance(controller, str) and CONTROLLER_ID.fullmatch(controller)):
         raise Refused("not a controller's id")
+    return [python, "-I", "-E", "-B", f"{checkout.rstrip('/')}/{AGENT_IN_CHECKOUT}", "--controller", controller]
+
+
+def agent_command(python, checkout, controller):
+    """The key line's forced command. sshd hands it to the account's login shell, which expands the three variables in
+    double quotes (as one word each: no splitting, no globbing) and nothing else; then /usr/bin/env -i starts the agent
+    with only those and PATH: nothing else of sshd's, the shell's or the connecting Mac's (sshd's AcceptEnv: LANG,
+    LC_*) reaches it or anything it runs. No bash in between (BASH_ENV), no interpreter option from anyone else."""
+    env = " ".join(f'"{k}=${{{k}-}}"' for k in LINE_ENV)
+    return f"/usr/bin/env -i PATH={LINE_PATH} {env} " + " ".join(agent_argv(python, checkout, controller))
+
+
+def key_line(python, checkout, controller, public_key):
+    """The line the host's owner adds to that account's authorized_keys: the controller's key, which may run only the
+    host agent (its forced command, agent_command), with `restrict` (no terminal, no forwarding of any kind: ports,
+    agent, X11; no ~/.ssh/rc). In the line, the command's double quotes are \\" (sshd's own quoting)."""
     if not (isinstance(public_key, str) and KEY.fullmatch(public_key)):
         raise Refused("not an ed25519 public key")
-    return f'command="{agent} host-agent --controller {controller}",restrict {public_key} metacomputer-controller-{controller}'
+    cmd = agent_command(python, checkout, controller).replace('"', '\\"')
+    return f'command="{cmd}",restrict {public_key} metacomputer-controller-{controller}'
 
 
 def keys_document(doc):

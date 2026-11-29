@@ -52,11 +52,10 @@
 #   vm create NAME --on HOST [--os OS] [--from APPROVED]
 #                                  a VM on a Mac host you control (host add, below), made there by its own
 #                                  metacomputer, behind its gateway, reached through its host agent (docs/hosts.md)
-#   host add NAME --ssh ACCOUNT@ADDRESS [--port N] [--fingerprint SHA256:...] [--agent PATH]
+#   host add NAME --ssh ACCOUNT@ADDRESS [--port N] [--checkout DIR] [--python PATH] [--fingerprint SHA256:...]
 #           | host list [--json] | host status NAME [--json] | host remove NAME
 #                                  the Mac hosts this Mac controls: the line for the host's authorized_keys, its
 #                                  pinned key, what its agent keeps for this Mac (docs/hosts.md)
-#   host-agent --controller ID     on a host: the forced command of a controlling Mac's key (docs/hosts.md)
 #   cloud status|doctor|setup|teardown PROVIDER [--json] [--org ORG] [--forget OP]
 #                                  what metacomputer made at a provider (oci, sprites, hetzner, digitalocean, vultr,
 #                                  vercel, cloudflare),
@@ -194,21 +193,6 @@ SELF="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || echo "${
 LIB="$(dirname "$SELF")/../scripts/lib.sh"
 # The command-line rules of every metacomputer bash program (sa_check, sa_is_help_shaped): functions only.
 . "$(dirname "$SELF")/../scripts/strictargs.sh"
-# host-agent --controller ID: the forced command of a controlling Mac's key in this account's authorized_keys
-# (docs/hosts.md; lib/hostkit/agent.py). It's the first word or nothing (no --vm, --on or --os before it), and it reads
-# no settings here and no default computer: its request is SSH_ORIGINAL_COMMAND, checked word by word there. Its
-# Python: Homebrew's, else python3 on PATH (3.9 will do), never Apple's stand-in without the Command Line Tools.
-if [ "${1:-}" = host-agent ]; then
-  shift
-  for mc_p in "${MCOMP_BREW_PYTHON:-/opt/homebrew/bin/python3}" /usr/local/bin/python3 python3; do
-    mc_p="$(command -v "$mc_p" 2>/dev/null)" || continue
-    case "$mc_p" in /usr/bin/python3) xcode-select -p >/dev/null 2>&1 || continue ;; esac
-    "$mc_p" -c 'import sys; sys.exit(sys.version_info < (3, 9))' 2>/dev/null || continue
-    exec "$mc_p" -I -B "$(dirname "$SELF")/../lib/hostkit/agent.py" "$@"
-  done
-  echo "metacomputer host: this host has no Python 3.9 or later (brew install python), so its agent can't run" >&2
-  exit 1
-fi
 # The providers' data (their manifests', made into bash by scripts/gen-providers.py): their own options, below.
 . "$(dirname "$SELF")/../lib/cloud/providers.sh" || exit 1
 # The browsers' words (lib/browserkit/browsers.sh, made by scripts/gen-browsers.py): `metacomputer browser`'s, below.

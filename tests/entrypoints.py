@@ -142,7 +142,7 @@ PROGRAMS = {
                               ["internal-caller", "--user"]], synth=True),
     "lib/page_guest.py": P("py", [["read", "{}"], ["page-close", "{}"]]),
     "lib/placement.py": P("py", [["resolve", "--vm", "v"], ["name-ok", "n"], ["places"]], synth=True),
-    # Mac hosts (docs/hosts.md): the host's agent (its key line's forced command, bin/metacomputer host-agent), this
+    # Mac hosts (docs/hosts.md): the host's agent (its key line's forced command: env -i, then python3 -I -E -B), this
     # Mac's host commands (bin/metacomputer host), a hosted computer's build (scripts/remote-build.sh) and live view
     # (bin/metacomputer view), and the vault's tunnel to one (lib/hostkit/computer.py tunnel)
     "lib/hostkit/agent.py": P("py", [["--controller", "abc123"]]),

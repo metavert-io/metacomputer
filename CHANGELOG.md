@@ -30,11 +30,13 @@ All notable changes to metacomputer are recorded here. The format follows
   (tests/test_tasks.py compares every check of both task sets with the old runner).
 - **Mac hosts you control** ([docs/hosts.md](docs/hosts.md)): another Mac of yours that runs metacomputer keeps VMs
   for this one. `metacomputer host add NAME --ssh ACCOUNT@HOST [--port N]` makes this Mac's key for it and prints the
-  one line its owner adds to that account's authorized_keys there (`command="... host-agent --controller ID",restrict`:
-  no shell, no terminal, no forwarding of any kind), pins the host's key once you confirm its fingerprint at your own
+  one line its owner adds to that account's authorized_keys there (`command="/usr/bin/env -i ... python3 -I -E -B
+  CHECKOUT/lib/hostkit/agent.py --controller ID",restrict`: a clean environment and no bash before the agent, no shell,
+  no terminal, no forwarding of any kind; `--checkout`, `--python` where they are on the host), pins the host's key once you confirm its fingerprint at your own
   terminal (or give the one read on the host, `--fingerprint`), and checks the line works; `host list`, `host status
   NAME` and `host remove NAME` (which says how to remove the line there).
-  - `metacomputer host-agent`, the line's forced command on the host, reads `SSH_ORIGINAL_COMMAND` and does only its
+  - The host agent (`lib/hostkit/agent.py`), the line's forced command on the host, refuses to run with any variable
+    its line doesn't give it, reads `SSH_ORIGINAL_COMMAND` and does only its
     fixed operations (protocol `mchost/1`: hello, list, status, id, create, start, stop, delete, checkpoints, and a
     relay of a VM's SSH or live view on its stdin and stdout), every word matched to a pattern, nothing else, all of it
     logged on the host (`logs/host-agent.log`). Each controller's VMs are `ID-NAME` there and listed in its own folder

@@ -266,8 +266,8 @@ BIN = {
     "view": lambda a: RESET if "--open" in a or not [w for w in a if w not in ("--remember", "--no-remember")]
                       else NONE,
     "sh": PER_CALL, "claude": PER_CALL,
-    # the Mac hosts this Mac controls (settings and keys here; reads of the host's agent). (On a host, `host-agent` is
-    # bin/metacomputer's first word, before its dispatch: lib/hostkit/agent.py's row.)
+    # the Mac hosts this Mac controls (settings and keys here; reads of the host's agent). (On a host, the agent is its
+    # key line's own program, never bin/metacomputer: lib/hostkit/agent.py's row.)
     "host": NONE,
     # mcp: per call through the relay; its start, with DRIVER_MODE=bounded and no manifest in the guest yet, writes one
     # under handoff_hold_unless_user first (tests/test_acting.py mcp_manifest_checks)
