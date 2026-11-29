@@ -36,7 +36,6 @@ Nothing is changed."""
 import os
 import pwd
 import re
-import shutil
 import stat
 import subprocess
 import tempfile
@@ -197,7 +196,15 @@ def dump(program, args, user, conn=None):
         except (OSError, subprocess.SubprocessError) as e:
             raise Unknown(f"sshd -T couldn't run as this account ({type(e).__name__})") from None
     finally:
-        shutil.rmtree(td, ignore_errors=True)
+        for f in ("hk", "hk.pub"):              # what ssh-keygen made there, then the folder (nothing else is in it)
+            try:
+                os.remove(os.path.join(td, f))
+            except OSError:
+                pass
+        try:
+            os.rmdir(td)
+        except OSError:
+            pass
     errs = [ln for ln in r.stderr.splitlines() if not ln.startswith("debug")]
     if r.returncode != 0:
         raise Unknown("sshd -T, as this account, didn't give this sshd's settings ("
