@@ -996,6 +996,28 @@ def _controller_and_sshd(td, host, sd):
     rows = {v["name"]: v for v in json.loads(out).get("vms", [])} if rc == 0 else {}
     check("list: a hosted computer's state from its host's agent, within a few seconds (stopped there)",
           rows.get("hv", {}).get("state") == "stopped", rows.get("hv"))
+    # Its live view twice within its 20 s: the second uses the relay the first opened (its own: pid file, command
+    # line, socket); stop closes it.
+    host.ask(cid, "mchost/1 start hv")
+    rc1, out1, err1 = c.run("--vm", "hv", "view", "--tunnel")
+    rp = os.path.join(c.co, ".run-vms", "hv", "view-relay.pid")
+    pid = int(open(rp).read()) if os.path.exists(rp) else 0
+    vnc = int([ln.split("=")[1] for ln in open(vf) if ln.startswith("VNC_PORT=")][0])
+    rc2, out2, err2 = c.run("--vm", "hv", "view", "--tunnel")
+    lsn = subprocess.run(["/usr/sbin/lsof", "-nP", f"-iTCP@127.0.0.1:{vnc}", "-sTCP:LISTEN", "-t"], capture_output=True,
+                         text=True).stdout.split()
+    check("view --tunnel twice within its 20 s: the second uses the relay the first opened (one listener, the same "
+          "process)", rc1 == 0 and rc2 == 0 and "the one open already" in (out2 + err2) and pid and lsn == [str(pid)]
+          and int(open(rp).read()) == pid, (rc1, out1[-300:], err1[-300:], rc2, out2[-300:], err2[-300:], lsn, pid))
+    rc, out, err = c.run("--vm", "hv", "stop")
+    time.sleep(0.5)
+    try:
+        os.kill(pid, 0)
+        alive = True
+    except (ProcessLookupError, ValueError, OSError):
+        alive = False
+    check("...and stop closes it (the relay ends, its pid file goes)", rc == 0 and not alive and not os.path.exists(rp),
+          (rc, out[-300:], err[-300:], alive))
     rp = subprocess.run([PY, os.path.join(c.co, "lib", "remote.py"), "egress", "--vm", "hv", "--set", "off"],
                         capture_output=True, env=env, cwd=c.co, timeout=60)
     check("remote.py egress --set for a hosted computer: refused (the host's gateway, set there)", rp.returncode == 1

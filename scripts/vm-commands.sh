@@ -1008,6 +1008,7 @@ vm_delete_remote() {
   [ "$RDP_SIG" = "$first" ] || die "$VM_NAME changed while you were confirming ($first, now $RDP_SIG); nothing was deleted. Run this again"
   events_watcher_stop
   hub_stop
+  [ "${PROVIDER:-}" != mac-host ] || view_tunnel_close     # its live view's relay, if one is open
   if [ "$remove_from_server" = 1 ]; then
     say "taking metacomputer's setup off $SSH_HOST (as ${SETUP_USER:-?}, with your sudo)"
     # Never through a shared connection (your ssh config's ControlMaster): the check after the removal is a new

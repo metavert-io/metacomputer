@@ -1006,6 +1006,7 @@ do_stop_remote() {
     fi
   fi
   hub_stop
+  [ "${PROVIDER:-}" != mac-host ] || view_tunnel_close     # its live view's relay, if one is open
   if [ -s "$RUN_DIR/manual-recording" ]; then
     say "finishing the desktop recording first"
     ( do_record stop ) || warn "could not finish the recording (metacomputer record stop)"
@@ -1087,20 +1088,42 @@ vault_disconnect() { # the vault's connections to this computer (its API proxy's
 # A VM on a Mac host you control (docs/hosts.md): its live view through the host's agent (lib/hostkit/computer.py
 # view-relay: this Mac's 127.0.0.1:VNC_PORT, each connection its own ssh to the host asking for `view NAME`, which the
 # agent relays to the VM's gateway there). Up within 5 s; it ends 20 s after its last connection, or when none comes.
+# The live view relay of this VM on a Mac host (lib/hostkit/computer.py view-relay) when it's this VM's own and listens
+# on its VNC_PORT now: its pid (RUN_DIR/view-relay.pid, its command line and its socket checked); nothing otherwise.
+hosted_view_relay_pid() {
+  local p c
+  p="$(head -c 12 "$RUN_DIR/view-relay.pid" 2>/dev/null | tr -cd 0-9)"
+  [ -n "$p" ] || return 0
+  c="$(proc_field command "$p")"
+  case "$c" in *"/lib/hostkit/computer.py view-relay --vm $VM_NAME --port $VNC_PORT --wait "*) ;; *) return 0 ;; esac
+  lsof -nP -a -p "$p" -iTCP@127.0.0.1:"$VNC_PORT" -sTCP:LISTEN -t 2>/dev/null | grep -qx "$p" && printf '%s\n' "$p"
+  return 0
+}
 hosted_view_relay() {
   mc_guest_has guest_vnc || die "$VM_NAME's live view is its window on $(remote_where)'s own screen ($(mc_guest label): no VNC to relay to this Mac yet)"
+  # Its own relay, open already (a view a moment ago): used again, its 20 s counted afresh (SIGUSR1).
+  local p; p="$(hosted_view_relay_pid)"
+  if [ -n "$p" ] && kill -USR1 "$p" 2>/dev/null; then
+    ok "live view relay: 127.0.0.1:$VNC_PORT -> $VM_NAME, through $(remote_where)'s agent, the one open already (connect within 20 s; it closes 20 s after the viewer does)"
+    return 0
+  fi
   ! lsof -nP -iTCP:"$VNC_PORT" -sTCP:LISTEN >/dev/null 2>&1 || die "something on this Mac listens on 127.0.0.1:$VNC_PORT already (VNC_PORT); nothing was opened"
   mkdir -p "$LOG_DIR/tunnel" && chmod 700 "$LOG_DIR/tunnel"
   daemonize "$LOG_DIR/tunnel/view-relay.log" "$PY" "$LAB_ROOT/lib/hostkit/computer.py" view-relay --vm "$VM_NAME" --port "$VNC_PORT" --wait 20
+  printf '%s\n' "$!" > "$RUN_DIR/view-relay.pid"
   local i=0; while ! lsof -nP -iTCP:"$VNC_PORT" -sTCP:LISTEN >/dev/null 2>&1 && [ $i -lt 20 ]; do sleep 0.25; i=$((i + 1)); done
   lsof -nP -iTCP:"$VNC_PORT" -sTCP:LISTEN >/dev/null 2>&1 || die "the live view's relay to $(remote_where) didn't start (its log: $(mc_tilde "$LOG_DIR/tunnel/view-relay.log"))"
   ok "live view relay: 127.0.0.1:$VNC_PORT -> $VM_NAME, through $(remote_where)'s agent (connect within 20 s; it closes 20 s after the viewer does)"
 }
-view_tunnel_close() { # the live view's tunnel to a computer elsewhere, if this Mac's ssh holds it open
+view_tunnel_close() { # the live view's tunnel to a computer elsewhere, if this Mac's ssh holds it open (or its relay,
+  # for a VM on a Mac host)
   local p
   for p in $(lsof -nP -iTCP:"$VNC_PORT" -sTCP:LISTEN -t 2>/dev/null); do
     [ "$(proc_field comm "$p")" = ssh ] && kill "$p" 2>/dev/null || true
   done
+  p="$(hosted_view_relay_pid)"
+  if [ -n "$p" ]; then kill "$p" 2>/dev/null || true; fi
+  rm -f "$RUN_DIR/view-relay.pid"
 }
 view_tunnel() { # a computer elsewhere: an SSH tunnel from 127.0.0.1:VNC_PORT here to its live view (x11vnc on its own
   # 127.0.0.1:5900), opened with its view key (which may open that one forward and nothing else). It stays up while

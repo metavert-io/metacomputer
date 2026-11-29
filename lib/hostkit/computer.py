@@ -305,21 +305,26 @@ def command(R, s, a):
 def view_relay(s, port, wait):
     """The live view's relay (module docstring): a listener on this Mac's 127.0.0.1:PORT only, each connection handed to
     an ssh of its own (its stdin and stdout are the connection) that asks the host's agent for `view NAME`."""
+    import signal
     import socket
     import subprocess
     vm, h = vm_name(s), host_of(s)
     argv = hosts.ssh_argv(h, W.command("view", vm))
     env = {k: v for k, v in os.environ.items() if k in ("HOME", "USER", "LOGNAME", "PATH", "TMPDIR", "LANG")}
+    kids, last = [], [time.time()]
+    # Another view of the same computer while this one is open uses it again (bin/metacomputer hosted_view_relay):
+    # SIGUSR1 counts its WAIT seconds afresh. (Set before it listens: until then the signal would end it.)
+    signal.signal(signal.SIGUSR1, lambda *_: last.__setitem__(0, time.time()))
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)    # the port again at once after the last one closed
     srv.bind(("127.0.0.1", port))
     srv.listen(4)
     srv.settimeout(1.0)
-    kids, last = [], time.time()
     while True:
         kids = [k for k in kids if k.poll() is None]
         if kids:
-            last = time.time()
-        elif time.time() - last > wait:
+            last[0] = time.time()
+        elif time.time() - last[0] > wait:
             return 0
         try:
             conn, _ = srv.accept()
@@ -328,7 +333,7 @@ def view_relay(s, port, wait):
         with conn:
             kids.append(subprocess.Popen(argv, stdin=conn.fileno(), stdout=conn.fileno(), stderr=subprocess.DEVNULL,
                                          env=env, close_fds=True))
-        last = time.time()
+        last[0] = time.time()
 
 
 def main(argv=None):

@@ -185,7 +185,8 @@ metacomputer vm create NAME --on HOST [--os macos] [--from NAME] [--no-build] [-
   `checkpoint --delete NAME` are the host's.
 - **The live view** of an Ubuntu VM: `view --open` or `view --tunnel` listens on this Mac's `127.0.0.1:VNC_PORT` and
   carries each connection through the host's agent to the VM's VNC (its own password, made here and given to the host
-  at create). A macOS VM's live view is its window on the host's screen.
+  at create). A second view while that relay is open uses it again (its 20 s counted afresh); `stop` and `vm delete`
+  close it. A macOS VM's live view is its window on the host's screen.
 - **The vault** binds it by the host and the VM: the tunnel is this Mac's ssh to the host (`lib/hostkit/vault-tunnel`,
   pinned by its contents, with its words pinned too: this Mac's key, the host's pinned key, `ssh NAME`), the VM's host
   key, and the host's id for the VM, which the vault asks for (`id NAME`) before every connection. A VM made again
