@@ -1970,7 +1970,7 @@ def rules_note_checks():
         # A quiet connection: an app can serve a chat that starts later on the same connection, so after
         # RULES_QUIET_S with no call asked or answered the next result carries the rules again (the bridge's own clock,
         # injected here: no sleeps)
-        gap = mcp_lazy.RULES_QUIET_S
+        gap, held_max = mcp_lazy.RULES_QUIET_S, mcp_lazy.RULES_UNANSWERED_S
         for host in ("no-shell", "shell"):
             now = [1000.0]
             out = io.StringIO()
@@ -1980,31 +1980,52 @@ def rules_note_checks():
             def at(t, mid):
                 now[0] = t
                 return ask(f, out, mid, "list_computers")
+
+            def held(mid):                       # a tools/call the hub hasn't answered, recorded as handle records one
+                if host == "no-shell":
+                    f.expect_result(mid)
             seq = [at(1000, 70), at(1000 + gap / 2, 71), at(1000 + gap / 2 + gap - 1, 72),
                    at(1000 + gap / 2 + gap * 2, 73), at(1000 + gap / 2 + gap * 2 + 5, 74)]
-            # a call still unanswered keeps the connection in use, however long it runs; its answer counts as use
+            # a call still unanswered keeps the connection in use, for up to RULES_UNANSWERED_S; its answer counts as use
             now[0] += 10
-            if host == "no-shell":               # (as handle records a no-shell tools/call the hub hasn't answered yet)
-                f.expect_result("held")
-            now[0] += gap * 2
-            mid_call = at(now[0], 75)
-            now[0] += gap * 2
+            held("held")
+            mid_call = at(now[0] + gap + 100, 75)
+            now[0] += gap + 100
             f.send({"jsonrpc": "2.0", "id": "held", "result": {"content": [{"type": "text", "text": "done"}]}})
-            held = [m for m in answers(out) if m.get("id") == "held"]
+            answered = [m for m in answers(out) if m.get("id") == "held"]
             after_answer = at(now[0] + gap - 1, 76)
+            # ...but one unanswered for longer than that (an answer the VM withholds) no longer counts
+            now[0] += 10
+            held("stuck")
+            withheld = [at(now[0] + held_max + 1, 77), at(now[0] + 5, 78)]
+            # and one the agent cancels stops counting at once
+            now[0] += 10
+            held("gone")
+            now[0] += 10
+            f.handle({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": "gone"}})
+            cancelled = [at(now[0] + gap + 1, 79), at(now[0] + 5, 80)]
             rules = f.rules
             if host == "shell":
                 check("shell: a quiet connection never brings the rules note either",
-                      all(none_(m) for m in seq + [mid_call, after_answer] + held), json.dumps(seq)[:300])
+                      all(none_(m) for m in seq + [mid_call, after_answer] + answered + withheld + cancelled),
+                      json.dumps(seq)[:300])
                 continue
             check(f"no-shell: calls within the quiet gap ({gap // 60:.0f} minutes, RULES_QUIET_S, from the last call asked "
                   "or answered) don't carry the rules again; the first call after it does, once; the next doesn't",
                   gap == 600 and once(seq[0], rules) and none_(seq[1]) and none_(seq[2]) and once(seq[3], rules)
                   and none_(seq[4]), [bool(once(m, rules)) for m in seq])
-            check("...a call still unanswered keeps the connection in use (no rules for a call made while it runs, "
-                  "however long), and its answer counts as use (none within the gap after it)",
-                  none_(mid_call) and held and none_(held[0]) and none_(after_answer),
+            check(f"...a call still unanswered keeps the connection in use for up to {held_max // 60:.0f} minutes "
+                  "(RULES_UNANSWERED_S) after it was asked (none for a call made past the gap while it runs), and its "
+                  "answer counts as use (none within the gap after it)",
+                  held_max == 900 and none_(mid_call) and answered and none_(answered[0]) and none_(after_answer),
                   (json.dumps(mid_call)[:200], json.dumps(after_answer)[:200]))
+            check("...a call unanswered for longer than that (an answer the VM withholds) no longer counts: the first "
+                  "call after it and the gap carries the rules, once; the next doesn't",
+                  once(withheld[0], rules) and none_(withheld[1]) and '"stuck"' not in f.calls,
+                  [bool(once(m, rules)) for m in withheld])
+            check("...and a call the agent cancels (notifications/cancelled) stops counting at once: the first call a "
+                  "gap after the cancel carries the rules, once", once(cancelled[0], rules) and none_(cancelled[1])
+                  and '"gone"' not in f.calls, [bool(once(m, rules)) for m in cancelled])
     finally:
         mcp_hub.MCOMP_CLI = real_cli
         clear_claims()

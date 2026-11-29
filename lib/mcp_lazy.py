@@ -75,6 +75,11 @@ START_KILL_S = 5                    # ...after SIGTERM, this long before SIGKILL
 # starting: its next tool result carries the rules again. Repeating them costs a chat that pauses about 1,500
 # characters; missing them costs a new chat the rules.
 RULES_QUIET_S = 600
+# A call left unanswered counts as use for at most this long after it was asked: the longest a call runs here
+# (start_computer's own limit; the hub ends a driver call past its activity window, 10 minutes by default). So an
+# answer the VM withholds, or one that never comes, can't keep the rules from coming back for the rest of the
+# connection; a call the agent cancels (notifications/cancelled) stops counting at once.
+RULES_UNANSWERED_S = START_TIMEOUT_S
 # What picks a computer, in the environment: never carried from one computer to another (select_computer).
 CHOICE_KEYS = ("MCOMP_VM", "MCOMP_CONFIG", "MCOMP_NO_DEFAULT_VM")
 COMPUTER_TOOLS = [
@@ -152,11 +157,11 @@ class Front:
         # (hub pid, its start time). Switching away from that computer is refused while that same hub runs.
         self.legacy_hubs = {}
         self.host = mcp_hub.host_of(self.env)     # this session's host (only the words differ: mcp_hub.words_for)
-        # The rules note (no-shell only; add_rules): the tools/call requests asked and not answered yet (their ids), and
-        # whether the next tool result carries the rules of the computer the tools act on. Under rules_lock, which is
-        # taken alone or inside out_lock, never around another lock.
+        # The rules note (no-shell only; add_rules): the tools/call requests asked and not answered yet (their ids, and
+        # when each was asked), and whether the next tool result carries the rules of the computer the tools act on.
+        # Under rules_lock, which is taken alone or inside out_lock, never around another lock.
         self.rules_lock = threading.Lock()
-        self.calls = set()
+        self.calls = {}
         self.rules_due = True
         self.rules = self.rules_text()
         self.clock = clock or time.monotonic     # (the tests' own clock: no sleeps)
@@ -199,15 +204,24 @@ class Front:
 
     def expect_result(self, mid):
         """A tools/call request of a no-shell client: its answer may be the result that carries the rules note. After
-        a quiet connection (no call asked or answered for RULES_QUIET_S, and none unanswered) the rules fall due again,
-        so a chat that starts later on the same connection gets them with its first result: measured from this bridge's
-        own record of the calls, never from what a result says."""
+        a quiet connection (no call asked or answered for RULES_QUIET_S, and none unanswered, where a call unanswered
+        for longer than RULES_UNANSWERED_S no longer counts) the rules fall due again, so a chat that starts later on
+        the same connection gets them with its first result: measured from this bridge's own record of the calls,
+        never from what a result says."""
         with self.rules_lock:
             now = self.clock()
+            self.calls = {k: t for k, t in self.calls.items() if now - t <= RULES_UNANSWERED_S}
             if not self.calls and self.last_call is not None and now - self.last_call > RULES_QUIET_S:
                 self.rules_due = True
             self.last_call = now
-            self.calls.add(json.dumps(mid))
+            self.calls[json.dumps(mid)] = now
+
+    def forget_call(self, rid):
+        """notifications/cancelled from a no-shell client: the call it names no longer counts as unanswered (an answer
+        that still comes is passed on as it is). The cancel counts as use."""
+        with self.rules_lock:
+            if self.calls.pop(json.dumps(rid), None) is not None:
+                self.last_call = self.clock()
 
     def rules_fall_due(self):
         """select_computer moved this session's tools to another computer: its rules go with the next tool result."""
@@ -229,9 +243,8 @@ class Front:
             return False
         key = json.dumps(msg.get("id"))
         with self.rules_lock:
-            if key not in self.calls:
+            if self.calls.pop(key, None) is None:
                 return False
-            self.calls.discard(key)
             self.last_call = self.clock()        # answered: the connection was in use until now
             res = msg.get("result")
             if not self.rules_due or not isinstance(res, dict):
@@ -316,6 +329,9 @@ class Front:
             return
         if method == "tools/call" and mid is not None and self.host == "no-shell":
             self.expect_result(mid)              # (the rules note: add_rules)
+        elif method == "notifications/cancelled" and self.host == "no-shell":
+            p = msg.get("params")
+            self.forget_call(p.get("requestId") if isinstance(p, dict) else None)
         if method == "initialize":
             want = (msg.get("params") or {}).get("protocolVersion")
             if not self.cache.get("initialize") and self.connect() is None:

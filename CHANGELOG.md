@@ -95,7 +95,8 @@ All notable changes to metacomputer are recorded here. The format follows
   `mcp_hub.rules_note`) in the first tool result of each connection as a hub note, first in its text and under
   `metacomputer_note`, and again in the first result after `select_computer` moves the session to another computer,
   in that computer's words (its name, its OS, its command), and again after 10 quiet minutes (no call asked or
-  answered: `RULES_QUIET_S`), since an app can keep one connection for all its chats (the Claude desktop app kept one
+  answered, and none unanswered: `RULES_QUIET_S`; a call left unanswered counts for at most 15 minutes, a cancelled one
+  not at all), since an app can keep one connection for all its chats (the Claude desktop app kept one
   from the morning for a chat in the evening) and nothing says a new chat began. A result from the hub or from the bridge's own tools
   carries it, an error result too; a JSON-RPC error has no result to carry it, so the next result does. The bridge
   decides from its own record of the calls it was asked, never from what a result says, so the VM's text can't stand

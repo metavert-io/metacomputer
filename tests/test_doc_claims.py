@@ -705,6 +705,20 @@ def quiet_gap_holds(minutes):
             and "calls within the quiet gap" in raw("tests/test_hub.py"))
 
 
+def unanswered_bound_holds(minutes):
+    """A call left unanswered counts as use for the rules note's quiet gap for that many minutes at most
+    (RULES_UNANSWERED_S, start_computer's own limit), and a cancelled one not at all (Front.forget_call, from handle)."""
+    src = raw("lib/mcp_lazy.py")
+    m = re.search(r"^START_TIMEOUT_S = (\d+)", src, re.M)
+    exp, hdl = function_src("lib/mcp_lazy.py", "Front.expect_result"), function_src("lib/mcp_lazy.py", "Front.handle")
+    return (bool(m) and int(m[1]) == minutes * 60 and re.search(r"^RULES_UNANSWERED_S = START_TIMEOUT_S$", src, re.M)
+            and "if now - t <= RULES_UNANSWERED_S}" in exp
+            and 'elif method == "notifications/cancelled" and self.host == "no-shell":' in hdl
+            and "self.calls.pop(json.dumps(rid), None)" in function_src("lib/mcp_lazy.py", "Front.forget_call")
+            and "an answer the VM withholds) no longer counts" in raw("tests/test_hub.py")
+            and "a call the agent cancels (notifications/cancelled) stops counting" in raw("tests/test_hub.py"))
+
+
 def refuses_over_limit():
     b = normaliser()
     try:
@@ -942,7 +956,7 @@ CLAIMS = [
     ("SECURITY.md", r"It's decided by the bridge's own record of the calls it was asked, never by what a result says, and "
                     r"added after the hub has reserved its names in the VM's answer, so the VM's text can't stand in for "
                     r"the note or hold it back\. It's words for the model only: shell clients get nothing new",
-     lambda m: (lambda f: "if key not in self.calls:" in f and "content" not in f.split('"""')[2]
+     lambda m: (lambda f: "if self.calls.pop(key, None) is None:" in f and "content" not in f.split('"""')[2]
                 and "looks_like_hub" not in f)(function_src("lib/mcp_lazy.py", "Front.add_rules"))
      and "added = self.reserve_names(msg)      # first: nothing from the VM may speak in the hub's name"
      in raw("lib/mcp_hub.py")
@@ -954,6 +968,10 @@ CLAIMS = [
     ("SECURITY.md", r"after (\d+) minutes with no call asked or answered \(and none unanswered\), the next result carries "
                     r"the note again",
      lambda m: quiet_gap_holds(int(m[1]))),
+    ("SECURITY.md", r"A call left unanswered counts for at most (\d+) minutes after it was asked \(the longest a call runs "
+                    r"here\), so an answer the VM withholds can't keep the note from coming back, and one the agent "
+                    r"cancels stops counting at once",
+     lambda m: unanswered_bound_holds(int(m[1]))),
     ("TESTING.md", r"`handoff.py guard --hold-fd N` and `owners.py check` end a parse-only run with 99, never 0, and\s+"
                    r"bin/metacomputer runs no command with it set",
      lambda m: "PARSE_ONLY_EXIT = 99" in raw("lib/strictargs.py") and "sys.exit(PARSE_ONLY_EXIT)" in raw("lib/strictargs.py")
