@@ -93,9 +93,11 @@ notices, and a manifest (`.codex-plugin/plugin.json`: its listing's website, sup
 service URLs) with the release's version and `"requires_local_executor": true`,
 which makes it "Desktop only": installed from the ChatGPT desktop app and used in threads that run on your Mac. It
 carries no MCP server, launcher or script: its skills run the metacomputer installed on your Mac, and say how to
-install it when it isn't. `--check` builds it in memory and checks it against the directory's documented rules (regular
-files only, each skill a folder of its own with its name and a description of at most 1,024 characters, every link
-in a skill leading to a file in the package, the icon); `tests/test_plugin.py` runs that. Its sources are regular
+install it when it isn't. `--check` builds it in memory and checks it against the directory's documented rules (the
+archive's paths and limits, regular files only, the manifest's and the listing's fields and their lengths, the icons, no
+apps or hooks, each skill a folder of its own with its name and a description of at most 1,024 characters, every link
+in a skill leading to a file in the package), prints the warnings the portal would show, and says what it can't check
+(the portal's own records and scans); `tests/test_plugin.py` runs that. Its sources are regular
 files only: a skill folder, the icon, the license or the notices that is a link, or sits in a linked folder, stops the
 build (it would bring in what the link points to), and `scripts/sync-plugin.py --check` refuses any link in `plugin/`,
 `agent-plugin/` or `.agents/`. Nothing is uploaded or
@@ -105,6 +107,25 @@ local threads use the MCP server install.sh gives Codex.
 ```bash
 python3 scripts/build-openai-plugin.py            # results/openai-plugin/metacomputer-VERSION.zip
 python3 scripts/build-openai-plugin.py --check
+```
+
+**With the MCP server** (`--mcp`, `metacomputer-VERSION-mcp.zip`), for a publisher OpenAI has approved for local MCP
+servers (without that approval the portal leaves the MCP configuration out): the same package with two more files.
+`.mcp.json` declares metacomputer's MCP server as a local stdio server, `./bin/metacomputer mcp-lazy` started in the
+plugin's folder, and the manifest names it (`"mcpServers": "./.mcp.json"`); `bin/metacomputer` is the package's
+launcher, agent-plugin's byte for byte, which runs the metacomputer installed on your Mac (`~/.local/bin/metacomputer`)
+or says how to set it up, and runs nothing else. Its listing's long description says what it brings; the skills-only
+package stays as it was, byte for byte. `--check --mcp` adds the server's rules: one server, a stdio entry whose command
+is the package's executable launcher, no placeholders, URL, headers or environment, and all four listing URLs. Checked
+with Codex CLI 0.167.0 in a throwaway `CODEX_HOME`: installed from a local marketplace, it starts the plugin's server
+from its plugin folder (the launcher handed over to a stand-in checkout's `mcp-lazy`), with the three skills; when
+Codex's own configuration already has a server named `metacomputer` (install.sh's), Codex uses that one and doesn't
+start the plugin's. Publishing steps:
+[coding-agents/codex/README.md](../coding-agents/codex/README.md#the-openai-package-with-the-mcp-server).
+
+```bash
+python3 scripts/build-openai-plugin.py --mcp      # results/openai-plugin/metacomputer-VERSION-mcp.zip
+python3 scripts/build-openai-plugin.py --check --mcp
 ```
 
 ## When Codex changes

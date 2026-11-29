@@ -47,6 +47,14 @@ All notable changes to metacomputer are recorded here. The format follows
   still keeps an agent session on its own computer. `vm delete` refuses an OS's default without `--force`. The
   skill's "Which computer?" routes macOS, Safari, Xcode and TextEdit to the macOS default, Linux and Ubuntu to the
   Ubuntu default, "my Mac" and "my screen" to the real computer (never a VM), and asks when it's unclear.
+- **OpenAI's plugin package with the MCP server** ([docs/codex.md](docs/codex.md#openais-plugin-directory)):
+  `scripts/build-openai-plugin.py --mcp` builds `metacomputer-VERSION-mcp.zip`, for a publisher OpenAI has approved for
+  local MCP servers: the skills-only package plus `.mcp.json`, metacomputer's MCP server as a local stdio server
+  (`./bin/metacomputer mcp-lazy` in the plugin's folder, which the manifest names), and that launcher, agent-plugin's,
+  at 0755. The skills-only ZIP is unchanged, byte for byte. `--check` now covers more of the directory's documented
+  rules (the archive's paths and limits, the manifest's and the listing's fields and lengths, the icons' formats and
+  sizes, apps and hooks, duplicate skill names), prints the portal's warnings apart and says what it can't check;
+  `--check --mcp` adds the server's. It builds the file only: nothing is uploaded or submitted.
 
 ### Changed
 

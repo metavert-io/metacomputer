@@ -3179,6 +3179,26 @@ CLAIMS = [
      and 'LINK_TOPS = ("agent-plugin",)' in raw("coding-agents/hermes/channel.py")
      and 'LINK_TOPS = (".agents",)' in raw("coding-agents/codex/channel.py") and 'LINK_TOPS = ("plugin",)' in raw("coding-agents/claude-code/channel.py")
      and "if os.path.islink(path):\n        return [path]" in function_src("scripts/sync-plugin.py", "links_in")),
+    ("docs/codex.md", r"`\.mcp\.json` declares metacomputer's MCP server as a local stdio server, `\./bin/metacomputer mcp-lazy` "
+                      r"started in the plugin's folder, and the manifest names it \(`\"mcpServers\": \"\./\.mcp\.json\"`\); "
+                      r"`bin/metacomputer` is the package's launcher, agent-plugin's byte for byte",
+     lambda m: '{"type": "stdio", "command": "./" + MCP["launcher"][1], "args": list(MCP["args"])' in function_src(
+         "scripts/build-openai-plugin.py", "mcp_config") and '"cwd": "."}}}' in function_src("scripts/build-openai-plugin.py", "mcp_config")
+     and 'd["mcpServers"] = "./" + MCP["config"]' in function_src("scripts/build-openai-plugin.py", "manifest")
+     and "out.append((dst_rel, regular_file(src_rel), 0o755))" in function_src("scripts/build-openai-plugin.py", "contents")
+     and '"mcp": {"config": ".mcp.json", "server": "metacomputer", "args": ["mcp-lazy"],' in raw("coding-agents/codex/channel.py")
+     and '"launcher": ("agent-plugin/bin/metacomputer", "bin/metacomputer"),' in raw("coding-agents/codex/channel.py")),
+    ("docs/codex.md", r"the skills-only\s+package stays as it was, byte for byte",
+     lambda m: re.search(r'^PLAIN_BASE = "[0-9a-f]{40}"$', raw("tests/test_plugin.py"), re.M)
+     and 'base.build("9.8.7") == pdata == bo.build("9.8.7")' in function_src("tests/test_plugin.py", "test_openai_mcp")),
+    ("docs/codex.md", r"`--check --mcp` adds the server's rules: one server, a stdio entry whose command\s+is the package's "
+                      r"executable launcher, no placeholders, URL, headers or environment, and all four listing URLs",
+     lambda m: "if len(servers) != 1:" in function_src("scripts/build-openai-plugin.py", "mcp_problems")
+     and 'extra = sorted(set(entry) - {"type", "command", "args", "cwd"})' in function_src("scripts/build-openai-plugin.py", "mcp_problems")
+     and 'if "${" in json.dumps(entry):' in function_src("scripts/build-openai-plugin.py", "mcp_problems")
+     and 'if not files[rel].startswith(b"#!"):' in function_src("scripts/build-openai-plugin.py", "mcp_problems")
+     and "mode != (0o755 if n in launchers else 0o644)" in function_src("scripts/build-openai-plugin.py", "findings")
+     and "        elif mcp:\n            out.append(f\"interface.{k} is missing" in function_src("scripts/build-openai-plugin.py", "findings")),
     ("docs/codex.md", r"Nothing is uploaded or\s+submitted from here",
      lambda m: not re.search(r"urllib|http\.client|socket|subprocess|requests", raw("scripts/build-openai-plugin.py").split('"""', 2)[2])),
     # Antigravity CLI (docs/antigravity.md; coding-agents/antigravity/setup.py, lib/owners.py, vault/Util.swift)
