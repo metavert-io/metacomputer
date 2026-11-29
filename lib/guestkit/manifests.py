@@ -47,7 +47,8 @@ A manifest is a JSON object, checked by check():
     features       what its computers take part in beyond the desktop ("storage": volumes and Mac folders, "secrets":
                    the vault's fill and proxy accounts, "guest_vnc": a live view in the guest, given the live-view
                    password, "desktop_record": `metacomputer record`, "agent_terminal": a coding agent's terminal in the
-                   computer, `metacomputer claude`)
+                   computer, `metacomputer claude`, "desktop_restart": `metacomputer desktop-restart`, its desktop
+                   session logged out and in again)
     not_copied     optional: settings a new computer of it doesn't take from this checkout's own (`vm create` copies
                    the Mac's choices into its file): the ones it can't run, or that its own setup decides. Each is left
                    out, saying so; its computers have the default.
@@ -70,7 +71,7 @@ KEYS = {"label", "version", "codename", "family", "article", "arch", "lume_os", 
 REQUIRED = ("label", "version", "family", "article", "arch", "lume_os", "desktop", "display", "accessibility",
             "first_boot", "package_tool", "package_name", "setup_time", "arch_command", "shell", "accounts", "health",
             "parts", "settings", "provides", "words", "owners", "homes", "boot_id", "session_ready", "features")
-FEATURES = ("storage", "secrets", "guest_vnc", "desktop_record", "agent_terminal")
+FEATURES = ("storage", "secrets", "guest_vnc", "desktop_record", "agent_terminal", "desktop_restart")
 ACCOUNT_KEYS = ("desktop", "admin", "after_setup", "ssh")
 HEALTH_KEYS = {"program", "build", "watch", "desktop", "accessibility", "live_view", "not_ready"}
 PART_KEYS = {"provision", "entry", "finalize", "remote", "bootstrap", "firewall", "inspect"}

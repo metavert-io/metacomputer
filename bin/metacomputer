@@ -2184,7 +2184,10 @@ do_desktop_restart() { # [--override]: log the desktop session out and back in (
   if mc_pv_has desktop_restart; then
     mc_pv_run desktop_restart          # a desktop its provider's own channel restarts
   else
-  gssh admin 'sudo /usr/local/sbin/metacomputer-admin restart-desktop' >/dev/null 2>&1 || true
+  # The guest's own helper: its refusal or failure is said, never taken for a restart.
+  local out=""
+  out="$(gssh admin 'sudo /usr/local/sbin/metacomputer-admin restart-desktop' 2>&1)" \
+    || die "the VM didn't restart its desktop session: $(printf '%s' "$out" | tail -n 3 | term_safe)"
   fi
   sleep 5
   wait_session 120 || die "the desktop session did not come back (metacomputer status)"
@@ -3207,7 +3210,7 @@ fi
 # What a computer's guest takes part in (its manifest's features): a command it has no part for says so, before it does
 # anything (a macOS computer has no desktop recorder of metacomputer's, no fill account, no coding agent's terminal yet).
 # (Functions, not command substitutions in the case below: macOS's bash 3.2 misparses some inside a case.)
-mc_no_feature() { die "metacomputer $1 isn't available for $(mc_guest label) computers yet ($VM_NAME is one; docs/$MC_GUEST.md, What isn't supported yet)"; }
+mc_no_feature() { die "metacomputer $1 isn't available for $(mc_guest label) computers yet ($VM_NAME is one; docs/$MC_GUEST.md, What isn't supported yet)${2:+. $2}"; }   # FEATURE [WHAT TO USE]
 mc_no_input_reset() {
   [ "$(mc_guest input_reset)" = none ] || return 0
   echo "metacomputer: $VM_NAME needs no input reset ($(mc_guest label): the driver's input leaves nothing behind)"; exit 0
@@ -3221,6 +3224,7 @@ mc_guest_run() { # OS ARGS...
 case "$cmd" in
   record)  [ "${1:-status}" != start ] || mc_guest_has desktop_record || mc_no_feature "record start" ;;
   claude)  case "${1:-}" in -h|--help|help) ;; *) mc_guest_has agent_terminal || mc_no_feature claude ;; esac ;;
+  desktop-restart) case "${1:-}" in -h|--help|help) ;; *) mc_guest_has desktop_restart || mc_no_feature desktop-restart "metacomputer restart restarts the whole computer" ;; esac ;;
   secrets) case "${1:-}" in fill|login|token|session|code|relay|pay|shop-card|shop-complete) mc_guest_has secrets || mc_no_feature "secrets ${1}" ;; esac ;;
   input-reset) mc_no_input_reset ;;
 esac

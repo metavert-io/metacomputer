@@ -664,6 +664,22 @@ def runs_listing_check():
           'then find . -type f -printf "%s\\t%P\\0"; else python3 -c' in cmd, cmd[:200])
 
 
+def feature_gate_checks():
+    """Commands a guest has no part for (its manifest's features) are refused before they do anything."""
+    print("\ncommands a guest has no part for, refused up front (its manifest's features)")
+    src = open(os.path.join(LAB, "bin", "metacomputer")).read()
+    gates = {"desktop_restart": "desktop-restart)"}
+    for feat, arm in gates.items():
+        line = next((ln for ln in src.splitlines() if ln.strip().startswith(arm) and "mc_guest_has" in ln), "")
+        check(f"{arm[:-1]}: refused for a guest without '{feat}' (macOS), before anything runs; Ubuntu has it",
+              f"mc_guest_has {feat} || mc_no_feature" in line and feat in manifests.manifest("ubuntu")["features"]
+              and feat not in manifests.manifest("macos")["features"], line)
+    body = src[src.index("do_desktop_restart() {"):]
+    body = body[:body.index("\n}\n")]
+    check("desktop-restart says the guest helper's failure (no `|| true` after it)",
+          "metacomputer-admin restart-desktop' 2>&1)\" \\\n    || die" in body and "|| true" not in body, body[-400:])
+
+
 def main():
     packages()
     bash_hooks()
@@ -671,6 +687,7 @@ def main():
     build_seed_check()
     build_check_gate()
     runs_listing_check()
+    feature_gate_checks()
     lint()
     macos_checks()
     macos_root_checks()
