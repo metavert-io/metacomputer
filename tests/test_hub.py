@@ -1975,7 +1975,7 @@ def rules_note_checks():
             now = [1000.0]
             out = io.StringIO()
             f = mcp_lazy.Front(env=dict(env(), MCOMP_VM_NAME="hubtest", MCOMP_SSH_PORT=str(SSH_PORT), MCOMP_HOST=host),
-                               out=out, clock=lambda: now[0])
+                               out=out, clock=lambda: now[0], wall=lambda: now[0] + 1.7e9)
 
             def at(t, mid):
                 now[0] = t
@@ -2026,6 +2026,27 @@ def rules_note_checks():
             check("...and a call the agent cancels (notifications/cancelled) stops counting at once: the first call a "
                   "gap after the cancel carries the rules, once", once(cancelled[0], rules) and none_(cancelled[1])
                   and '"gone"' not in f.calls, [bool(once(m, rules)) for m in cancelled])
+        # The Mac asleep (its monotonic clock stops while the wall clock goes on) and a wall clock set back: either
+        # clock past the gap brings the rules again; neither doesn't
+        for host in ("no-shell", "shell"):
+            mono, wall = [5000.0], [1.7e9]
+            out = io.StringIO()
+            f = mcp_lazy.Front(env=dict(env(), MCOMP_VM_NAME="hubtest", MCOMP_SSH_PORT=str(SSH_PORT), MCOMP_HOST=host),
+                               out=out, clock=lambda: mono[0], wall=lambda: wall[0])
+
+            def step(dm, dw, mid):
+                mono[0] += dm
+                wall[0] += dw
+                return ask(f, out, mid, "list_computers")
+            got = [step(0, 0, 90), step(1, gap - 1, 91), step(1, gap + 1, 92), step(gap + 1, -3600, 93), step(5, 5, 94)]
+            if host == "shell":
+                check("shell: neither clock brings the rules note", all(none_(m) for m in got), json.dumps(got)[:300])
+                continue
+            check("no-shell: the gap is the longer of the two clocks: a Mac asleep (the monotonic clock 1 s on, the wall "
+                  "clock past the gap) brings the rules again, once, and so does a wall clock set back an hour while "
+                  "the monotonic one passes the gap; within the gap on both, none",
+                  once(got[0], f.rules) and none_(got[1]) and once(got[2], f.rules) and once(got[3], f.rules)
+                  and none_(got[4]), [bool(once(m, f.rules)) for m in got])
     finally:
         mcp_hub.MCOMP_CLI = real_cli
         clear_claims()

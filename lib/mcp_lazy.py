@@ -73,7 +73,9 @@ START_KILL_S = 5                    # ...after SIGTERM, this long before SIGKILL
 # evening), and nothing in MCP says a new chat began. A chat's own calls come within minutes of
 # each other, so a connection with no call asked or answered for this long is taken as one where a new chat may be
 # starting: its next tool result carries the rules again. Repeating them costs a chat that pauses about 1,500
-# characters; missing them costs a new chat the rules.
+# characters; missing them costs a new chat the rules. It's the longer of what the monotonic clock and the wall clock
+# say (Front.since): on macOS the monotonic clock stops while the Mac sleeps, so a chat started after a night's sleep
+# would otherwise look like the same minute, and the wall clock can be set back.
 RULES_QUIET_S = 600
 # A call left unanswered counts as use for at most this long after it was asked: the longest a call runs here
 # (start_computer's own limit; the hub ends a driver call past its activity window, 10 minutes by default). So an
@@ -129,7 +131,7 @@ def with_computer_tools(tools, host="shell"):
 
 
 class Front:
-    def __init__(self, env=None, out=None, clock=None):
+    def __init__(self, env=None, out=None, clock=None, wall=None):
         self.env = dict(os.environ if env is None else env)
         self.out = out or sys.stdout
         self.out_lock = threading.Lock()
@@ -164,8 +166,9 @@ class Front:
         self.calls = {}
         self.rules_due = True
         self.rules = self.rules_text()
-        self.clock = clock or time.monotonic     # (the tests' own clock: no sleeps)
-        self.last_call = None          # when a tools/call was last asked or answered (expect_result, add_rules)
+        self.clock = clock or time.monotonic     # (the tests' own clocks: no sleeps)
+        self.wall = wall or time.time
+        self.last_call = None          # when a tools/call was last asked or answered (expect_result, add_rules): stamp()
 
     # --- output ------------------------------------------------------------------------
     def send(self, msg):
@@ -209,19 +212,29 @@ class Front:
         the same connection gets them with its first result: measured from this bridge's own record of the calls,
         never from what a result says."""
         with self.rules_lock:
-            now = self.clock()
-            self.calls = {k: t for k, t in self.calls.items() if now - t <= RULES_UNANSWERED_S}
-            if not self.calls and self.last_call is not None and now - self.last_call > RULES_QUIET_S:
+            now = self.stamp()
+            self.calls = {k: t for k, t in self.calls.items() if self.since(t, now) <= RULES_UNANSWERED_S}
+            if not self.calls and self.last_call is not None and self.since(self.last_call, now) > RULES_QUIET_S:
                 self.rules_due = True
             self.last_call = now
             self.calls[json.dumps(mid)] = now
+
+    def stamp(self):
+        """Now, on both clocks: (monotonic, wall)."""
+        return (self.clock(), self.wall())
+
+    @staticmethod
+    def since(then, now):
+        """How long before NOW (a stamp) THEN was: the longer of what the two clocks say (the monotonic one stops while
+        the Mac sleeps; the wall clock can be set back)."""
+        return max(now[0] - then[0], now[1] - then[1])
 
     def forget_call(self, rid):
         """notifications/cancelled from a no-shell client: the call it names no longer counts as unanswered (an answer
         that still comes is passed on as it is). The cancel counts as use."""
         with self.rules_lock:
             if self.calls.pop(json.dumps(rid), None) is not None:
-                self.last_call = self.clock()
+                self.last_call = self.stamp()
 
     def rules_fall_due(self):
         """select_computer moved this session's tools to another computer: its rules go with the next tool result."""
@@ -245,7 +258,7 @@ class Front:
         with self.rules_lock:
             if self.calls.pop(key, None) is None:
                 return False
-            self.last_call = self.clock()        # answered: the connection was in use until now
+            self.last_call = self.stamp()        # answered: the connection was in use until now
             res = msg.get("result")
             if not self.rules_due or not isinstance(res, dict):
                 return False

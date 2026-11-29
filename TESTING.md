@@ -2128,8 +2128,9 @@ insides can be checked) or as their own process, in a temporary RUN_DIR. It chec
   injected (no sleeps): calls within the quiet gap (`RULES_QUIET_S`, 10 minutes from the last call asked or answered)
   don't bring it again and the first after it does, once; a call still unanswered keeps the connection in use for up
   to `RULES_UNANSWERED_S` (15 minutes), and its answer counts as use; one unanswered for longer (an answer the VM
-  withholds) no longer counts, and one the agent cancels (`notifications/cancelled`) stops counting at once. A shell
-  mcp-lazy never gets it,
+  withholds) no longer counts, and one the agent cancels (`notifications/cancelled`) stops counting at once; the gap
+  is the longer of the two clocks (a Mac asleep: the monotonic clock 1 s on, the wall clock past the gap; a wall clock
+  set back while the monotonic one passes it), and within it on both, none. A shell mcp-lazy never gets it,
   and its results are the hub's answer as they were. The bridge's own three tools' descriptions end with the pointer
   for no-shell only, from the cache and through the hub; the driver's tools are as they came;
 - the socket is 0600 in a 0700 folder; the peer's uid and pid come from the

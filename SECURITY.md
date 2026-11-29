@@ -407,7 +407,9 @@ began, so after 10 minutes with no call asked or answered (and none unanswered),
 next result carries the note again; a chat that starts sooner than that on a connection
 another chat used doesn't get it. A call left unanswered counts for at most 15 minutes
 after it was asked (the longest a call runs here), so an answer the VM withholds can't
-keep the note from coming back, and one the agent cancels stops counting at once.
+keep the note from coming back, and one the agent cancels stops counting at once. The
+minutes are the longer of what this Mac's monotonic clock and its wall clock say (the
+monotonic one stops while the Mac sleeps; the wall clock can be set back).
 
 **The call as the driver reads it.** Cua Driver accepts more than its schemas show: a `run_steps` step may be
 `{tool, args}`, flat fields beside `tool`, or the shorthand `{<tool>: args}`; step tool names have aliases (`type`,

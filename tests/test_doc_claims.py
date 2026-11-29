@@ -699,9 +699,9 @@ def quiet_gap_holds(minutes):
     m = re.search(r"^RULES_QUIET_S = (\d+)$", src, re.M)
     exp, add = function_src("lib/mcp_lazy.py", "Front.expect_result"), function_src("lib/mcp_lazy.py", "Front.add_rules")
     return (bool(m) and int(m[1]) == minutes * 60
-            and "if not self.calls and self.last_call is not None and now - self.last_call > RULES_QUIET_S:" in exp
-            and "self.rules_due = True" in exp and "self.last_call = now" in exp
-            and "self.last_call = self.clock()" in add
+            and "if not self.calls and self.last_call is not None and self.since(self.last_call, now) > RULES_QUIET_S:"
+            in exp and "self.rules_due = True" in exp and "self.last_call = now" in exp and "now = self.stamp()" in exp
+            and "self.last_call = self.stamp()" in add
             and "calls within the quiet gap" in raw("tests/test_hub.py"))
 
 
@@ -712,7 +712,7 @@ def unanswered_bound_holds(minutes):
     m = re.search(r"^START_TIMEOUT_S = (\d+)", src, re.M)
     exp, hdl = function_src("lib/mcp_lazy.py", "Front.expect_result"), function_src("lib/mcp_lazy.py", "Front.handle")
     return (bool(m) and int(m[1]) == minutes * 60 and re.search(r"^RULES_UNANSWERED_S = START_TIMEOUT_S$", src, re.M)
-            and "if now - t <= RULES_UNANSWERED_S}" in exp
+            and "if self.since(t, now) <= RULES_UNANSWERED_S}" in exp
             and 'elif method == "notifications/cancelled" and self.host == "no-shell":' in hdl
             and "self.calls.pop(json.dumps(rid), None)" in function_src("lib/mcp_lazy.py", "Front.forget_call")
             and "an answer the VM withholds) no longer counts" in raw("tests/test_hub.py")
@@ -968,6 +968,13 @@ CLAIMS = [
     ("SECURITY.md", r"after (\d+) minutes with no call asked or answered \(and none unanswered\), the next result carries "
                     r"the note again",
      lambda m: quiet_gap_holds(int(m[1]))),
+    ("SECURITY.md", r"The minutes are the longer of what this Mac's monotonic clock and its wall clock say \(the "
+                    r"monotonic one stops while the Mac sleeps; the wall clock can be set back\)",
+     lambda m: "return max(now[0] - then[0], now[1] - then[1])" in function_src("lib/mcp_lazy.py", "Front.since")
+     and "return (self.clock(), self.wall())" in function_src("lib/mcp_lazy.py", "Front.stamp")
+     and "self.wall = wall or time.time" in raw("lib/mcp_lazy.py")
+     and "self.clock = clock or time.monotonic" in raw("lib/mcp_lazy.py")
+     and "the gap is the longer of the two clocks" in raw("tests/test_hub.py")),
     ("SECURITY.md", r"A call left unanswered counts for at most (\d+) minutes after it was asked \(the longest a call runs "
                     r"here\), so an answer the VM withholds can't keep the note from coming back, and one the agent "
                     r"cancels stops counting at once",
