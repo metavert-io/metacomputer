@@ -258,13 +258,18 @@ NOT_CONNECTED_TAIL = (f"). Check `{CLI} status`.", f"). Ask the user to run `{CL
 HABITS_NO_SHELL = HABITS.replace(_HANDOFF_HABIT, _HANDOFF_HABIT_NO_SHELL)
 
 # --- what a guest's driver says before its owner has approved it (a macOS guest: guests/macos/) -----------------------
-# Cua Driver on macOS answers with these codes. permissions_pending: its permission gate is still starting (just after
-# its daemon started), and nothing was done: the hub calls again once, PERM_RETRY_S later, through every guard as a new
-# call, and passes that answer on. direct_capture_consent_required: macOS hasn't had the owner's one-time screen-capture
-# Allow yet (or asks again), so the driver refused the screenshot; the hub's note says the owner's step, which is the
+# Cua Driver on macOS refuses with these codes, read only from its own structured fields, never from any text (a
+# window's or a page's words can say anything): an error result (isError) whose structuredContent carries
+# refusal.code (its refusal: {"refusal": {"code", "message"}, "status": "refused"}) or code (its error shape), or a
+# JSON-RPC error whose data carries them; for the screen-capture consent also get_window_state's screenshot_error (a
+# read that returns its tree without the image): its code, or a string that starts with the code and a colon. Only on
+# a computer whose guest brings its own approval command.
+# permissions_pending: its permission gate is still starting (just after its daemon started), or its owner hasn't
+# approved it. A read (READ_ONLY) is called once more, PERM_RETRY_S later, through every guard as a new call, and that
+# answer is passed on; an action is never sent again by the hub. direct_capture_consent_required: the driver refused
+# the screenshot until the owner's screen-capture step. Either way the hub's note says the owner's step, which is the
 # guest's own approval command run as a handoff (its folder brings it: guests/OS/cli.sh), never a command in the VM.
 DRIVER_CODES = ("permissions_pending", "direct_capture_consent_required")
-DRIVER_CODE_RE = re.compile(r"\b(permissions_pending|direct_capture_consent_required)\b")
 PERM_RETRY_S = 8.0                  # (tests/test_hub.py shortens it on the module)
 _VM = os.environ.get("MCOMP_VM_NAME", "") if re.fullmatch(r"[A-Za-z0-9._-]{1,64}", os.environ.get("MCOMP_VM_NAME", "")) else ""
 _APPROVE = (f"{CLI} --vm {_VM} {_GUEST} approve" if _VM else f"{CLI} {_GUEST} approve")
@@ -274,13 +279,15 @@ CONSENT_NOTE = (
     f"without a screenshot work. It's the owner's step: run `{_APPROVE}`, which hands the computer to them (a handoff), "
     "and wait for it to return. Don't ask them to run cua-driver in the VM.")
 PENDING_NOTE = (
-    "metacomputer hub: Cua Driver's permission gate still says permissions_pending after the hub's retry: on a macOS "
-    "computer that means its owner hasn't approved Accessibility and Screen Recording for it yet. It's the owner's step: "
+    "metacomputer hub: Cua Driver's permission gate says permissions_pending (for a read, still after the hub's one "
+    "retry; an action isn't sent again): on a macOS computer that means its owner hasn't approved Accessibility and "
+    "Screen Recording for it yet. It's the owner's step: "
     f"run `{_APPROVE}`, which hands the computer to them (a handoff), and wait for it to return. Never click macOS's "
     "privacy prompts yourself.")
 PENDING_NOTE_NO_SHELL = (
-    "metacomputer hub: Cua Driver's permission gate still says permissions_pending after the hub's retry: on a macOS "
-    "computer that means its owner hasn't approved Accessibility and Screen Recording for it yet. It's the owner's step: "
+    "metacomputer hub: Cua Driver's permission gate says permissions_pending (for a read, still after the hub's one "
+    "retry; an action isn't sent again): on a macOS computer that means its owner hasn't approved Accessibility and "
+    "Screen Recording for it yet. It's the owner's step: "
     f"ask the user to run `{_APPROVE}` in Terminal on the Mac, then to tell you to go on.")
 CONSENT_NOTE_NO_SHELL = (
     "metacomputer hub: the computer's owner hasn't yet given macOS's one-time Allow for Cua Driver to capture the screen "
@@ -2304,31 +2311,44 @@ class Hub:
                     "code": -32603, "message": self.words(client, DROPPED_MSG)}})
         return key
 
-    def driver_code(self, msg):
-        """The first of DRIVER_CODES an answer carries (its text, its structured part's top-level strings, its
-        error's message), or None. Bounded: only the first 8000 characters of each are looked at."""
-        res = msg.get("result") if isinstance(msg.get("result"), dict) else {}
-        texts = []
-        for b in (res.get("content") if isinstance(res.get("content"), list) else [])[:16]:
-            if isinstance(b, dict) and isinstance(b.get("text"), str):
-                texts.append(b["text"][:8000])
-        sc = res.get("structuredContent") if isinstance(res.get("structuredContent"), dict) else {}
-        texts += [v[:8000] for v in list(sc.values())[:64] if isinstance(v, str)]
-        err = msg.get("error") if isinstance(msg.get("error"), dict) else {}
-        if isinstance(err.get("message"), str):
-            texts.append(err["message"][:8000])
-        for t in texts:
-            m = DRIVER_CODE_RE.search(t)
-            if m:
-                return m.group(1)
+    def driver_refusal(self, msg):
+        """The driver's own refusal code in an answer (one of DRIVER_CODES), or None. Only its structured fields are
+        read (DRIVER_CODES' comment), never any text, and only on a computer whose guest brings its own approval
+        command (_GUEST_APPROVES): elsewhere these codes mean nothing to the hub."""
+        if not _GUEST_APPROVES:
+            return None
+
+        def code_of(d):
+            if not isinstance(d, dict):
+                return None
+            ref = d.get("refusal")
+            c = ref.get("code") if isinstance(ref, dict) else d.get("code")
+            return c if isinstance(c, str) and c in DRIVER_CODES else None
+        res = msg.get("result") if isinstance(msg.get("result"), dict) else None
+        if res is not None and res.get("isError") is True:
+            c = code_of(res.get("structuredContent"))
+            if c:
+                return c
+        err = msg.get("error")
+        if isinstance(err, dict):
+            c = code_of(err.get("data"))
+            if c:
+                return c
+        sc = res.get("structuredContent") if res is not None else None
+        se = sc.get("screenshot_error") if isinstance(sc, dict) else None
+        if (isinstance(se, dict) and se.get("code") == "direct_capture_consent_required") \
+                or (isinstance(se, str) and se.startswith("direct_capture_consent_required:")):
+            return "direct_capture_consent_required"     # (the driver's field, its code first; never a search)
         return None
 
     def retry_later(self, pend, msg):
-        """A call the driver answered permissions_pending (its permission gate still starting; nothing was done): the
-        hub calls again once, PERM_RETRY_S later, through every guard as a new call from that client, and that answer
-        is the one passed on. True when it will (this answer isn't passed on)."""
+        """A read the driver refused with permissions_pending (its permission gate still starting; the read wasn't
+        made): the hub calls again once, PERM_RETRY_S later, through every guard as a new call from that client, and
+        that answer is the one passed on. Never an action (anything outside READ_ONLY): that one's refusal goes back
+        with the owner's note (observe). True when it will (this answer isn't passed on)."""
         again = pend.get("retry_msg")
-        if again is None or pend.get("orphan") or self.driver_code(msg) != "permissions_pending":
+        if again is None or pend.get("orphan") or pend.get("tool") not in READ_ONLY \
+                or self.driver_refusal(msg) != "permissions_pending":
             return False
         client = pend["client"]
         if getattr(client, "closed", False):
@@ -3503,11 +3523,11 @@ class Hub:
         note = pend.get("note")
         if note:
             hub_notes.add(res, note, front=True)
-        code = None if pend.get("orphan") else self.driver_code(msg)
-        if code == "direct_capture_consent_required" and _GUEST_APPROVES:
+        code = None if pend.get("orphan") else self.driver_refusal(msg)
+        if code == "direct_capture_consent_required":
             hub_notes.add(res, self.words(client, CONSENT_NOTE), front=True)
             self.note("macOS's screen-capture Allow is the owner's step (the hub's note says how)", kind="owner consent")
-        elif code == "permissions_pending" and pend.get("retried") and _GUEST_APPROVES:
+        elif code == "permissions_pending" and (pend.get("retried") or tool not in READ_ONLY):
             hub_notes.add(res, self.words(client, PENDING_NOTE), front=True)
             self.note("the driver's permission gate is still pending after the retry (the owner's approvals)",
                       kind="owner consent")

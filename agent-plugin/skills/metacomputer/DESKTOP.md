@@ -198,8 +198,9 @@ accessibility's element tokens. What differs:
   `type_text` into TextEdit's text area by its token. Safari has no page tools (they're Chromium's): human mode only.
 - **Cua Driver ends only the apps it launched:** `kill_app` refuses others (an app the user opened); close those with
   their own Quit.
-- **`permissions_pending`** just after the driver starts: the hub calls once more by itself; a second one means wait a
-  few seconds and call again.
+- **`permissions_pending`** just after the driver starts: the hub calls a read once more by itself, never an action.
+  A refused action, or a second refusal, means wait a few seconds and call again; if it stays, it's the owner's step
+  (the hub's note says how).
 - **Screenshots refused with `direct_capture_consent_required`:** macOS wants its owner's one-time screen-capture Allow
   (again). It's the owner's step: run the command the hub's note gives (`metacomputer --vm NAME macos approve`, a
   handoff) and wait. Never ask them to run `cua-driver` in the VM, and never try to click macOS's privacy prompts.

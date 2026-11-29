@@ -115,7 +115,8 @@ The hub, its guards and the MCP tools are the same. What differs on macOS (skill
 - an app's menus are disabled while it's in the background: `bring_to_front` first, then `invoke_menu`;
 - Safari and TextEdit are driven by element tokens (`set_value` on Safari's address field, then Return);
 - Cua Driver ends only the apps it launched (`kill_app` refuses others);
-- just after Cua Driver starts, its permission gate answers `permissions_pending`: the hub calls once more 8 s later.
+- just after Cua Driver starts, its permission gate refuses with `permissions_pending`: the hub calls a read once
+  more 8 s later; an action isn't sent again (its refusal comes back with the hub's note: call it again yourself).
 
 Recordings: Cua Driver's own (`start_recording`, ScreenCaptureKit under its consent), copied to this Mac with
 `metacomputer recordings --sync` or `get`. `metacomputer record start` (the desktop recorder) isn't on macOS yet.

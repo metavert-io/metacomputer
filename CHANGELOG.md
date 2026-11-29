@@ -27,9 +27,10 @@ All notable changes to metacomputer are recorded here. The format follows
     for other devices is a later item.
   - `vm create NAME --os macos --from APPROVED`: a copy of an approved VM's baseline (an APFS clone) with SSH keys and a
     host key of its own, its consents checked by Cua Driver's own check: approve once per Mac.
-  - The hub calls once more, 8 s later, when Cua Driver answers `permissions_pending`, and turns its
-    `direct_capture_consent_required` into a note that names the owner's approval handoff; `health_report` carries the
-    guest's note.
+  - When Cua Driver refuses a read with `permissions_pending` the hub calls it once more, 8 s later (an action is
+    never sent again: its refusal comes back with the note), and it turns `direct_capture_consent_required` into a
+    note that names the owner's approval handoff. It reads these only from the driver's structured refusal, never
+    from text a window or page could show. `health_report` carries the guest's note.
   - Safari is a browser package (`browsers/safari/`): human mode, human pacing, no Chrome guard, no page tools; its
     floor entry is new (lib/browserkit/floor.py).
 
