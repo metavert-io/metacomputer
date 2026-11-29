@@ -1709,6 +1709,38 @@ def cursor_cases():
         shutil.rmtree(t, ignore_errors=True)
 
 
+def cursor_record_cases():
+    """The note of what Cursor's install added (cursor-rules.json) is written to a new file put in its place: one whose
+    write or replace fails leaves nothing behind, so the next run's note isn't stopped by it."""
+    print("Cursor: its note of what it added, when writing it fails")
+    t = tempfile.mkdtemp(prefix="mcomp-cursor-rec-")
+    try:
+        env = {"HOME": os.path.join(t, "home")}
+        ag = agent_setup.AGENTS["cursor"]
+        rec = ag.record(env)
+        real = os.replace
+
+        def failing(*a, **k):
+            raise OSError(28, "No space left on device")
+        os.replace = failing
+        try:
+            first = ag._remember(env, "cli", {"rule": ag.allow, "file": ag.cli_config(env)})
+        finally:
+            os.replace = real
+        left = [n for n in os.listdir(os.path.dirname(rec))] if os.path.isdir(os.path.dirname(rec)) else []
+        second = ag._remember(env, "cli", {"rule": ag.allow, "file": ag.cli_config(env)})
+        check("Cursor: a note whose replace fails says so (False) and leaves no file beside it; the next one is written",
+              first is False and not left and second is True and json.load(open(rec)).get("cli", {}).get("rule") == ag.allow
+              and os.listdir(os.path.dirname(rec)) == ["cursor-rules.json"], (first, left, second, os.listdir(os.path.dirname(rec))))
+        write(rec + ".metacomputer-new", "{}")          # what an earlier version left after a failed note
+        third = ag._remember(env, "allowlist", {"entry": ag.listed, "file": ag.permissions(env)})
+        check("...and one an earlier run left behind doesn't stop the next note (it's taken away first)",
+              third is True and set(json.load(open(rec))) == {"cli", "allowlist"}
+              and os.listdir(os.path.dirname(rec)) == ["cursor-rules.json"], (third, os.listdir(os.path.dirname(rec))))
+    finally:
+        shutil.rmtree(t, ignore_errors=True)
+
+
 def cursor_check_cases():
     """`metacomputer agents check` for Cursor: what metacomputer relies on in its CLI, in a throwaway home with a stand-in
     server, each run with the credentials in memory and no browser; a CLI that behaves otherwise fails it."""
@@ -1763,6 +1795,7 @@ def main():
         agent_cases(name)
     antigravity_cases()
     cursor_cases()
+    cursor_record_cases()
     cursor_check_cases()
     skill_budget_cases()
     link_cases()
