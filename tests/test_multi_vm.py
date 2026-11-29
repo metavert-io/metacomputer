@@ -565,6 +565,33 @@ def os_aware(td):
         b.close()
 
 
+def os_aware_no_local(td):
+    """--os in a checkout with no config/local.env but config/vms/ files: the main VM (the defaults') still counts, as
+    every listing and `default NAME` have it, so a default --os accepts it and --os then picks it."""
+    print("\n--os with no config/local.env: the main VM counts")
+    b = Box(td, "osnolocal")
+    try:
+        main = re.search(r"(?m)^VM_NAME=(\S+)", open(os.path.join(b.co, "config", "defaults.env")).read()).group(1)
+        b.settings("config/vms/ubu.env", "SSH_PORT=2511\nVNC_PORT=6211\n")
+        b.settings("config/vms/mac1.env", "GUEST=macos\nSSH_PORT=2512\nVNC_PORT=6212\n")
+        b.set_vms([dict(vm("ubu"), os="linux"), dict(vm("mac1"), os="macOS")])
+        rc, got, err = b.resolve("", MCOMP_OS_ARG="ubuntu")
+        check(f"--os ubuntu: the main VM ({main}, the defaults') and ubu both run Ubuntu, so it's refused, listing both",
+              rc == 1 and not got and f"{main} (Ubuntu 24.04)" in err and "ubu (Ubuntu 24.04)" in err, (rc, err))
+        rc, got, err = b.resolve("", MCOMP_OS_ARG="macos")
+        check("--os macos: mac1, the one macOS computer", rc == 0 and got.get("VM_NAME") == "mac1", (rc, err))
+        r = b.run("default", "--os", "ubuntu", main)
+        rc, got, err = b.resolve("", MCOMP_OS_ARG="ubuntu")
+        check(f"default --os ubuntu {main} is accepted, and --os ubuntu then picks it (it was left out before)",
+              r.returncode == 0 and "now your default Ubuntu computer" in r.stdout and rc == 0
+              and got.get("VM_NAME") == main, (r.stdout + r.stderr, rc, err))
+        d = json_of(b.run("list", "--os", "ubuntu", "--json"))
+        check("...and list --os ubuntu says --os acts on it", (d.get("os_pick") or {}).get("name") == main
+              and (d.get("os_pick") or {}).get("how") == "os-default", d.get("os_pick"))
+    finally:
+        b.close()
+
+
 # lib/labconfig.py as a standalone helper loads it: "OK FILE VM_NAME", or "REFUSED why".
 PY_CHOICE = r"""
 import os, sys
@@ -3694,6 +3721,7 @@ def main():
         default_computer(td)
         default_computer_audit(td)
         os_aware(td)
+        os_aware_no_local(td)
         default_computer_recheck(td)
         default_computer_recheck2(td)
         default_computer_recheck3(td)

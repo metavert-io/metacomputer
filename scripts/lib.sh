@@ -487,10 +487,10 @@ mc_os_pick() { # OS [NODEF] -> MC_OS_PICK, MC_OS_HOW (os-default, default or onl
     if [ -n "$MC_DEFAULT_PTR" ]; then args+=(--default "$MC_DEFAULT_PTR")
     elif [ -f "$MC_MAIN_CONFIG" ]; then args+=(--default "$(mc_main_identity | head -1)"); fi
   fi
-  if [ -f "$MC_MAIN_CONFIG" ] || [ -z "$(mc_vm_files)" ]; then
-    ident="$(mc_main_identity)"; main="$(printf '%s\n' "$ident" | sed -n 1p)"; rd="$(printf '%s\n' "$ident" | sed -n 6p)"
-    [ -z "$main" ] || args+=(--computer "$main=local" --run-dir "$main=$rd")
-  fi
+  # The main VM always counts, as every listing has it (vm_all_settings, lib/labconfig.py computers): config/local.env's,
+  # else the defaults' (the VM `--vm NAME` and `default NAME` take by that name with no config/local.env).
+  ident="$(mc_main_identity)"; main="$(printf '%s\n' "$ident" | sed -n 1p)"; rd="$(printf '%s\n' "$ident" | sed -n 6p)"
+  [ -z "$main" ] || args+=(--computer "$main=local" --run-dir "$main=$rd")
   for n in $(mc_vm_files); do
     f="$MC_VMS_DIR/$n.env"
     args+=(--computer "$n=$(mc_file_place "$f")" --guest "$n=$(mc_file_guest "$f")" --run-dir "$n=$(mc_vm_default RUN_DIR "$n")")
