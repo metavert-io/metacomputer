@@ -445,10 +445,11 @@ def op_hello(controller, w):
     through sshd (env_from_client: then BASH_ENV and the like would too, into the login shell before the line)."""
     from hostkit import doctor
     vms = lume_list()
+    config = doctor.sshd_config_in_use()
     return {"protocol": W.PROTOCOL, "controller": controller, "host": host_facts(), "limits": limits(vms),
             "vms": len(read_registry(controller)), "env_from_client": bool(os.environ.get(W.ENV_PROBE)),
-            "shell": doctor.shell_name(), "checks": [{"level": f["level"], "what": W.shown(f["what"], 300)}
-                                                     for f in doctor.findings()][:20]}
+            "shell": doctor.shell_name(), "sshd_config": W.shown(config, 120),
+            "checks": [{"level": f["level"], "what": W.shown(f["what"], 400)} for f in doctor.findings(config)][:20]}
 
 
 def host_facts():

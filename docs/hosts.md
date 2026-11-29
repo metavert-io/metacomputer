@@ -46,11 +46,13 @@ On the host (in person, or over your own remote access to it):
    sshd that answers this Mac's connection: an SSH server that doesn't read `authorized_keys` (Tailscale SSH, say)
    would ignore the line's forced command and its `restrict`, so reach the host's sshd (its tailnet address with
    Tailscale SSH off, or its LAN address).
-3. Nothing in that sshd's settings may stand in the line's way: no `ForceCommand` and no `Match` block that applies to
-   that account, and `AcceptEnv` no wider than `LANG LC_*` (macOS's own). `metacomputer host doctor`, run there, checks
-   what it can ([below](#what-could-get-in-the-lines-way)).
-4. The account's login shell is zsh, bash or sh, and nothing it reads for every command (`~/.zshenv` for zsh) prints
-   anything: sshd runs the forced command through that shell, and its output would land in the relayed SSH.
+3. Nothing in that sshd's settings may stand in the line's way: no `ForceCommand` or `ChrootDirectory`, `AcceptEnv`
+   no wider than `LANG LC_*` (macOS's own) and `PermitUserEnvironment no` (the default), globally and in every `Match`
+   block that could apply to that account, and every settings file readable by it. `metacomputer host doctor`, run
+   there, checks it ([below](#what-could-get-in-the-lines-way)); `host add` refuses a host that doesn't pass.
+4. The account's login shell is `/bin/zsh`, `/bin/bash` or `/bin/sh`, and nothing it reads for every command
+   (`~/.zshenv` for zsh) prints anything: sshd runs the forced command through that shell, and its output would land in
+   the relayed SSH.
 
 On this Mac:
 
@@ -155,21 +157,30 @@ the account's login shell, after its own settings, so these on the host can pre-
   own command, the line's too. The agent never runs, and whatever that is gets this Mac's key. A `Match` block that
   applies to the account can set any of what follows, and wins.
 - **`ChrootDirectory`**: the line's absolute paths aren't there.
-- **`AcceptEnv` wider than `LANG LC_*`, or `PermitUserEnvironment`**: the connecting Mac's variables (or
-  `~/.ssh/environment`) reach the login shell before the line's command: `BASH_ENV` runs code in bash, `ZDOTDIR` or
-  `HOME` in zsh. `host add` sends a probe variable and refuses a host whose sshd lets it through.
+- **`AcceptEnv` wider than `LANG LC_*`, or `PermitUserEnvironment` that isn't `no`**: the connecting Mac's variables
+  (or `~/.ssh/environment`) reach the login shell before the line's command, and any one that shell reads is a way in:
+  `BASH_ENV=$(command)` runs in bash (its value is expanded: no file is needed), `ZDOTDIR` or `HOME` in zsh. Even one
+  taken by name counts (`AcceptEnv BASH_ENV SHLVL`, which a probe variable can't show), so `host add` doesn't rely on
+  its probe alone: the host's agent reads the settings of the sshd that runs it, and `host add` refuses a host where
+  they're wider than macOS's own.
 - **Another source of keys**: an `AuthorizedKeysCommand`, an `AuthorizedKeysFile` elsewhere, or another line for the
   same key earlier in the file (sshd uses the first that matches, with its options).
-- **The login shell**: it must be zsh, bash or sh (fish and csh don't read the line); `/etc/ssh/sshrc`, which sshd runs
-  before every command (`restrict` keeps only `~/.ssh/rc` from running), and the shell's own startup file must print
-  nothing.
+- **The login shell**: it must be `/bin/zsh`, `/bin/bash` or `/bin/sh` (others are refused). Before the line, zsh
+  reads `ZDOTDIR` and `HOME` (its `.zshenv`) and `/etc/zshenv`; bash reads `BASH_ENV`, `SHELLOPTS` and `BASHOPTS` (with
+  `PS4`, code), `ENV` as sh, and `HOME` (`~/.bashrc`, when it sees sshd started it); `/bin/sh` runs the shell
+  `/private/var/select/sh` names (bash in sh mode unless changed). `/etc/ssh/sshrc`, which sshd runs before every
+  command (`restrict` keeps only `~/.ssh/rc` from running), and the shell's own startup files must print nothing.
 - **Tailscale SSH** (or any SSH server that doesn't read `authorized_keys`): it ignores the line altogether.
 
-`metacomputer host doctor [--json]`, run on the host, reads its sshd's settings files and what they include (no root:
-not `sshd -T`) and the account's login shell, and says what it finds: **stop** (in the way), **check** (may be: inside a
-`Match` block, another key source, a file it can't read) or **note**. It can't see a `Match` block's conditions, Tailscale
-SSH, or what the shell's startup files print. The agent's `hello` carries the same findings, so `host add` and `host
-status` show them here.
+`metacomputer host doctor [--json]`, run on the host, reads the settings of the sshd that serves the line
+(`/etc/ssh/sshd_config`, Remote Login's, or the `-f` file its listener was started with) and every file they include
+(no root: not `sshd -T`), and the account's login shell, and says what it finds: **stop** (in the way: any of the
+above, globally or in a `Match` block that could apply to the account, or a settings file it can't read), **check**
+(another key source) or **note** (what the login shell reads). A `Match` block's `User` and `Group` criteria are
+checked against the account; any other criterion (an address, a host) could hold for some connection, so its block
+counts. The agent's `hello` carries the same findings, and `host add` and `host status` refuse a host with any stop:
+REMOVE THE LINE NOW. It can't see Tailscale SSH, what the shell's startup files print, or the settings file of an sshd
+whose command line the account can't read.
 
 ## Making and using VMs there
 

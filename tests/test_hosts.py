@@ -906,6 +906,11 @@ def _controller_and_sshd(td, host, sd):
           rc == 1 and "problem    REMOVE THE LINE NOW from" in out and f"metacomputer-controller-{cid}" in out
           and "isn't the host agent the line names" in out, (rc, out, err))
     write(os.path.join(sd["dir"], "authorized_keys"), test_line + "\n", 0o600)
+    rc, out, err = c.run("host", "status", "h1", "--json")
+    st = json.loads(out) if out.strip().startswith("{") else {}
+    check("the agent reads the settings of the sshd that runs it (here the test's, its listener's -f): none in the way",
+          rc == 0 and st.get("agent", {}).get("sshd_config") == os.path.join(sd["dir"], "sshd_config")
+          and not [x for x in st["agent"]["checks"] if x["level"] == "stop"], (rc, out[-500:]))
     rc, out, err = c.run("host", "doctor", "--json")
     doc = json.loads(out) if out.strip().startswith("{") else {}
     check("host doctor --json (run on a host): its checks, its login shell and its checkout",
@@ -1204,6 +1209,58 @@ def forget_checks(td, c, host, sd, cid):
             os.remove(zf)
 
 
+def selective_env(td):
+    """An sshd that takes only BASH_ENV and SHLVL from a client: the probe variable isn't among them, so the probe can't
+    see it. The agent reads that sshd's own settings (its listener's -f), and host add refuses the host."""
+    host = Host(td, "h6")
+    sd = sshd_probe(td, "sshd-sel", accept_env="BASH_ENV SHLVL")
+    check("a user-level sshd taking BASH_ENV and SHLVL only from a client (AcceptEnv BASH_ENV SHLVL)", sd is not None)
+    if sd is None:
+        host.close()
+        return
+    try:
+        _selective_env(td, host, sd)
+    finally:
+        stop_sshd(sd)
+        host.close()
+
+
+def _selective_env(td, host, sd):
+    import pwd
+    user = pwd.getpwuid(os.getuid()).pw_name
+    kd = os.path.join(td, "selkey")
+    os.makedirs(kd, mode=0o700)
+    subprocess.run(["/usr/bin/ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", os.path.join(kd, "k")], check=True)
+    key = " ".join(open(os.path.join(kd, "k.pub")).read().split()[:2])
+    marker, evil = os.path.join(td, "sel-ran"), os.path.join(td, "sel-evil")
+    write(evil, f"#!/bin/sh\necho ran > {marker}\n", 0o755)
+    # What bash, as an account's login shell, does with it: BASH_ENV's value is expanded ($(...) runs) before the line's
+    # command. (This account's login shell is zsh; a forced command run by /bin/bash stands in for a bash one.)
+    write(os.path.join(sd["dir"], "authorized_keys"), f'command="/bin/bash -c true",restrict {key}\n', 0o600)
+    r = subprocess.run(["/usr/bin/ssh", "-F", "/dev/null", "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-i",
+                        os.path.join(kd, "k"), "-o", "StrictHostKeyChecking=no", "-o", f"UserKnownHostsFile={kd}/known_hosts",
+                        "-o", f"SetEnv=BASH_ENV=$({evil}) SHLVL=1", "-p", str(sd["port"]), f"{user}@127.0.0.1", "x"],
+                       capture_output=True, timeout=30, stdin=subprocess.DEVNULL)
+    check("reproduced: through an sshd taking only BASH_ENV and SHLVL, BASH_ENV=$(command) runs in bash before the "
+          "command it was given, with no file of the attacker's", os.path.exists(marker), r)
+    c = Controller(td, "ctl-sel", host.home)
+    fp = re.search(r"SHA256:\S+", subprocess.run(["/usr/bin/ssh-keygen", "-lf", os.path.join(sd["dir"], "hostkey.pub")],
+                                                capture_output=True, text=True).stdout).group()
+    args = ("add", "hs", "--ssh", f"{user}@127.0.0.1", "--port", str(sd["port"]), "--checkout", host.co, "--python", PY,
+            "--fingerprint", fp)
+    rc, out, err = c.at_terminal(*args)
+    hl = [ln for ln in out.splitlines() if ln.startswith("command=")]
+    write(os.path.join(sd["dir"], "authorized_keys"), (hl[0] if hl else "").replace(
+        f"PATH={W.LINE_PATH} ", f"PATH={W.LINE_PATH} HOME={host.home} ", 1) + "\n", 0o600)
+    rc, out, err = c.run("host", *args[:-2])
+    check("host add through that sshd: REMOVE THE LINE NOW, first, from the host's own reading of its sshd's settings "
+          "(AcceptEnv BASH_ENV SHLVL, its file and line), though the probe didn't get through (exit 1)", rc == 1
+          and err.startswith("metacomputer: REMOVE THE LINE NOW") and "AcceptEnv" in err and "BASH_ENV" in err
+          and os.path.join(sd["dir"], "sshd_config") in err, (rc, err[-700:]))
+    check("...and the host isn't saved", not os.path.exists(os.path.join(c.co, "config", "hosts", "hs.env"))
+          and not os.path.exists(os.path.join(host.home, ".ssh", "metacomputer@hosts", "hs")), err[-300:])
+
+
 def stop_sshd(sd):
     sd["proc"].terminate()
     try:
@@ -1427,37 +1484,65 @@ def ask_deadlines(td):
 
 
 def doctor_checks(td):
-    """lib/hostkit/doctor.py on settings files of its own: what it says stands in the line's way, and what may."""
+    """lib/hostkit/doctor.py on settings files of its own, for an account "me" in the groups staff and admin: what it
+    says stands in the line's way (stop: host add refuses), and what may (check)."""
     from hostkit import doctor
     d = os.path.join(td, "doctor")
     os.makedirs(os.path.join(d, "sshd_config.d"))
+    me = ("me", {"staff", "admin"})
+    inc = os.path.join(d, "inc.conf")
     cases = (
         ("Include sshd_config.d/*\nUsePAM yes\nAcceptEnv LANG LC_*\nSubsystem sftp /usr/libexec/sftp-server\n", [], "macOS's own"),
+        ("AcceptEnv LANG\nAcceptEnv LC_ALL LC_?\n", [], "AcceptEnv within LANG LC_*"),
         ("AcceptEnv *\n", ["stop"], "AcceptEnv *"), ("AcceptEnv LANG BASH_ENV\n", ["stop"], "AcceptEnv BASH_ENV"),
-        ("AcceptEnv=LC_* Z*\n", ["stop"], "AcceptEnv=... Z*"),
+        ("AcceptEnv BASH_ENV SHLVL\n", ["stop"], "AcceptEnv BASH_ENV SHLVL (only those: the probe can't see it)"),
+        ("AcceptEnv LANGUAGE\n", ["stop"], "AcceptEnv LANGUAGE (not macOS's own)"),
+        ("AcceptEnv=LC_* Z*\n", ["stop"], "AcceptEnv=... Z*"), ("AcceptEnv L*\n", ["stop"], "AcceptEnv L*"),
         ("ForceCommand /usr/bin/logger x\n", ["stop"], "ForceCommand"),
-        ("Match User someone\n  ForceCommand internal-sftp\n", ["check"], "ForceCommand in a Match block"),
-        ("Match User x\n  AcceptEnv *\nMatch all\nForceCommand /x\n", ["check", "stop"], "Match all ends a block"),
-        ("PermitUserEnvironment yes\n", ["stop"], "PermitUserEnvironment"), ("ChrootDirectory /var/empty\n", ["stop"], "ChrootDirectory"),
+        ("PermitUserEnvironment yes\n", ["stop"], "PermitUserEnvironment yes"),
+        ("PermitUserEnvironment PATH,LANG\n", ["stop"], "PermitUserEnvironment with names"),
+        ("PermitUserEnvironment no\n", [], "PermitUserEnvironment no"),
+        ("ChrootDirectory /var/empty\n", ["stop"], "ChrootDirectory"),
+        ("Match User someone\n  ForceCommand internal-sftp\n  AcceptEnv *\n", [], "a Match block for another user"),
+        ("Match User me\n  AcceptEnv BASH_ENV\n", ["stop"], "a Match block for this user"),
+        ("Match User other,m?\n  AcceptEnv *\n", ["stop"], "a Match block whose user list takes this one"),
+        ("Match User *,!me\n  AcceptEnv *\n", [], "a Match block that negates this user"),
+        ("Match Group admin\n  PermitUserEnvironment yes\n", ["stop"], "a Match block for one of this user's groups"),
+        ("Match Group wheel\n  ForceCommand /x\n", [], "a Match block for a group this user isn't in"),
+        ("Match Address 10.0.0.0/8\n  AcceptEnv *\n", ["stop"], "a Match block by address (it could apply)"),
+        ("Match User me Address 10.0.0.0/8\n  ChrootDirectory /x\n", ["stop"], "user and address (it could apply)"),
+        ("Match User other Address 10.0.0.0/8\n  AcceptEnv *\n", [], "another user and an address (it can't)"),
+        ("Match User x\n  AcceptEnv *\nMatch all\nForceCommand /x\n", ["stop"], "Match all ends a block"),
+        (f"Include {inc}\nAcceptEnv *\n", ["stop"], "a Match block in an included file ends with it"),
+        ("Match User other\n  Include " + inc + "\n", [], "an Include inside a Match block that can't apply"),
         ("AuthorizedKeysCommand /usr/local/bin/keys %u\n", ["check"], "AuthorizedKeysCommand"),
         ("AuthorizedKeysFile /etc/keys/%u\n", ["check"], "AuthorizedKeysFile elsewhere"),
-        ("Include /nonexistent/x.conf\nInclude " + os.path.join(d, "unreadable") + "\n", ["check"], "an Include it can't read"))
+        ("Include /nonexistent/x.conf\nInclude " + os.path.join(d, "unreadable") + "\n", ["stop"],
+         "an Include it can't read (refused)"))
+    write(inc, "Match User other\n  AcceptEnv BASH_ENV\n")
     for text, want, why in cases:
         write(os.path.join(d, "sshd_config"), text)
         os.chmod(os.path.join(d, "sshd_config"), 0o644)
         if "unreadable" in text:
             write(os.path.join(d, "unreadable"), "ForceCommand /x\n", 0o000)
-        got = [f["level"] for f in doctor.sshd_findings(os.path.join(d, "sshd_config")) if f["level"] != "note"]
+        got = [f["level"] for f in doctor.sshd_findings(os.path.join(d, "sshd_config"), me) if f["level"] != "note"]
         check(f"host doctor on sshd settings: {why} -> {want or 'nothing'}", got == want,
-              doctor.sshd_findings(os.path.join(d, "sshd_config")))
+              doctor.sshd_findings(os.path.join(d, "sshd_config"), me))
+    got = [f["level"] for f in doctor.sshd_findings(os.path.join(d, "missing_config"), me)]
+    check("host doctor on sshd settings that aren't there: refused (stop)", got == ["stop"] or got[:1] == ["stop"], got)
     write(os.path.join(d, "sshd_config.d", "100-x.conf"), "AcceptEnv *\n")
     write(os.path.join(d, "sshd_config"), f"Include {d}/sshd_config.d/*\n")
     check("...an included file's settings count (its file and line said)", [f["what"].endswith("100-x.conf line 1)")
-          for f in doctor.sshd_findings(os.path.join(d, "sshd_config"))] == [True])
-    for sh, want in (("/bin/zsh", []), ("/bin/bash", ["note"]), ("/bin/sh", []), ("/opt/homebrew/bin/fish", ["stop"]),
+          for f in doctor.sshd_findings(os.path.join(d, "sshd_config"), me) if f["level"] != "note"] == [True])
+    for sh, want in (("/bin/zsh", ["note"]), ("/bin/bash", ["note"]), ("/bin/sh", ["note"]),
+                     ("/opt/homebrew/bin/fish", ["stop"]), ("/usr/local/bin/bash", ["stop"]), ("/opt/homebrew/bin/zsh", ["stop"]),
                      ("/usr/bin/false", ["stop"]), ("", ["stop"])):
-        check(f"host doctor on the login shell {sh or '(none)'}: {want or 'nothing'}",
-              [f["level"] for f in doctor.shell_findings(sh)] == want)
+        check(f"host doctor on the login shell {sh or '(none)'}: {want[0]}",
+              [f["level"] for f in doctor.shell_findings(sh)] == want, doctor.shell_findings(sh))
+    check("...saying what each one reads before the line (bash: BASH_ENV, SHELLOPTS; zsh: ZDOTDIR, HOME)",
+          "BASH_ENV" in doctor.shell_findings("/bin/bash")[0]["what"] and "SHELLOPTS" in doctor.shell_findings("/bin/bash")[0]["what"]
+          and "ZDOTDIR" in doctor.shell_findings("/bin/zsh")[0]["what"])
+    check("...and, run from here (no sshd above it), the system's sshd settings", doctor.sshd_config_in_use() == "/etc/ssh/sshd_config")
 
 
 def pre_empted(td):
@@ -1505,6 +1590,7 @@ def main():
         hosted_settings(td)
         controller_and_sshd(td)
         env_through_sshd(td)
+        selective_env(td)
         pre_empted(td)
     finally:
         shutil.rmtree(td, ignore_errors=True)

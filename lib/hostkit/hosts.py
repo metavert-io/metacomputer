@@ -402,6 +402,13 @@ def check_agent(h):
     lines = [ln for ln in err.splitlines() if ln.strip() and not ln.startswith(("Authenticated to ", "Transferred: ",
                                                                                   "Bytes per second"))]
     if rc == 0 and ans is not None and ans.get("protocol") == W.PROTOCOL and ans.get("controller") == h["HOST_CONTROLLER"]:
+        import termsafe
+        stops = [str(c.get("what"))[:400] for c in ans.get("checks") or [] if isinstance(c, dict) and c.get("level") == "stop"]
+        if stops or not isinstance(ans.get("checks"), list):
+            return {"verdict": "remove", "answer": ans, "why": (
+                "the host's own check (host doctor, in its agent's answer) finds what lets code run in that account's "
+                "login shell before the line's command, or runs instead of it: "
+                + termsafe.escape_for_terminal("; ".join(stops[:4]) or "no checks in its answer"))}
         if ans.get("env_from_client"):
             return {"verdict": "remove", "answer": ans, "why": (
                 "the host's sshd takes variables from the connecting computer (its AcceptEnv: this Mac's probe "
@@ -697,16 +704,17 @@ def cmd_doctor(a):
     from hostkit import doctor
     found = doctor.findings()
     if a.json:
-        print(json.dumps({"checks": found, "shell": doctor.shell_name(), "checkout": LAB}, sort_keys=True))
+        print(json.dumps({"checks": found, "shell": doctor.shell_name(), "checkout": LAB,
+                          "sshd_config": doctor.sshd_config_in_use()}, sort_keys=True))
         return 1 if any(f["level"] == "stop" for f in found) else 0
     say("metacomputer host doctor: what could stand between a controlling Mac's key line and this Mac's host agent.",
         f"  this checkout   {LAB}   (host add --checkout {LAB})",
+        f"  sshd settings   {doctor.sshd_config_in_use()} and what it includes",
         f"  login shell     {doctor.shell_name() or '?'}")
     for f in found:
         say(f"  {f['level']:<6}          {f['what']}")
-    if not found:
-        say("  nothing in the way that its settings files show (sshd -T, Match blocks' conditions and Tailscale SSH "
-            "aren't seen here: docs/hosts.md)")
+    if not any(f["level"] in ("stop", "check") for f in found):
+        say("  nothing in the way that its settings files show (Tailscale SSH isn't seen here: docs/hosts.md)")
     return 1 if any(f["level"] == "stop" for f in found) else 0
 
 

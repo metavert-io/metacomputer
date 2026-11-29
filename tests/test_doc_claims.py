@@ -2087,9 +2087,17 @@ CLAIMS = [
      and "forget_host(name)" in py_top_fn("lib/hostkit/hosts.py", "cmd_add")
      and '"env_from_client": bool(os.environ.get(W.ENV_PROBE))' in py_top_fn("lib/hostkit/agent.py", "op_hello")),
     ("SECURITY.md", r"`host doctor` on the host reads its sshd's settings files and the login shell for the same \(no root\)",
-     lambda m: all(f'elif kw == "{k}"' in py_top_fn("lib/hostkit/doctor.py", "sshd_findings") for k in
-                   ("acceptenv", "match")) and 'kw == "forcecommand"' in py_top_fn("lib/hostkit/doctor.py", "sshd_findings")
+     lambda m: all(x in py_top_fn("lib/hostkit/doctor.py", "sshd_findings") for x in
+                   ('if kw == "acceptenv":', 'elif kw == "match":', 'kw == "forcecommand"', 'kw == "permituserenvironment"'))
      and 'SSHD_CONFIG = "/etc/ssh/sshd_config"' in raw("lib/hostkit/doctor.py")),
+    ("SECURITY.md", r"is\s+a stop, and `host add` and `host status` refuse a host with one, whether the probe got through or not",
+     lambda m: 'if stops or not isinstance(ans.get("checks"), list):' in py_top_fn("lib/hostkit/hosts.py", "check_agent")
+     and py_top_fn("lib/hostkit/hosts.py", "check_agent").find("if stops or") < py_top_fn("lib/hostkit/hosts.py", "check_agent").find('if ans.get("env_from_client"):')
+     and 'return pattern == "LANG" or pattern.startswith("LC_")' in raw("lib/hostkit/doctor.py")
+     and "could_apply(val, user, groups)" in py_top_fn("lib/hostkit/doctor.py", "sshd_findings")
+     and 'out.append({"level": "stop", "what": f"couldn\'t read {path}' in py_top_fn("lib/hostkit/doctor.py", "sshd_findings")
+     and 'if shell not in SHELLS:' in py_top_fn("lib/hostkit/doctor.py", "shell_findings")
+     and 'config = doctor.sshd_config_in_use()' in py_top_fn("lib/hostkit/agent.py", "op_hello")),
     ("SECURITY.md", r"it's never a command of bin/metacomputer's\s+\(no bash program between sshd and it\)",
      lambda m: "host-agent" not in raw("bin/metacomputer") and raw("lib/hostkit/agent.py").startswith("#!/usr/bin/env python3")),
     ("SECURITY.md", r"in the account's own environment \(nothing sshd or the controller passed on\)",

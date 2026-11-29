@@ -36,10 +36,12 @@ All notable changes to metacomputer are recorded here. The format follows
   your own terminal only (you confirm its fingerprint, or give the one read on the host, `--fingerprint`; from an agent
   or a script, neither pins), and checks the line works; `host list`, `host status
   NAME` and `host remove NAME` (which says how to remove the line there).
-  - `host add` takes the host as set up only when the agent itself answers and the host's sshd doesn't pass this
-    Mac's variables on (a probe): otherwise, once this Mac's key got in, REMOVE THE LINE NOW, its key deleted and the
-    host not saved. `host doctor` on the host reads sshd's settings and the login shell for what could pre-empt the
-    line (ForceCommand, Match, ChrootDirectory, AcceptEnv, PermitUserEnvironment, other key sources).
+  - `host add` takes the host as set up only when the agent itself answers, the host's sshd doesn't pass this Mac's
+    variables on (a probe), and the agent's reading of that sshd's settings finds nothing in the way: otherwise, once
+    this Mac's key got in, REMOVE THE LINE NOW, its key deleted and the host not saved. `host doctor` on the host reads
+    the serving sshd's settings and every file they include (ForceCommand, ChrootDirectory, AcceptEnv wider than
+    `LANG LC_*`, PermitUserEnvironment, globally or in a Match block that could apply to the account; a file it can't
+    read) and the login shell (only `/bin/zsh`, `/bin/bash` or `/bin/sh`, with what each reads before the line).
   - The host agent (`lib/hostkit/agent.py`), the line's forced command on the host, refuses to run with any variable
     its line doesn't give it, reads `SSH_ORIGINAL_COMMAND` and does only its
     fixed operations (protocol `mchost/1`: hello, list, status, id, create, start, stop, delete, checkpoints, and a
