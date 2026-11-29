@@ -37,6 +37,12 @@ FLOOR = {
                             "/opt/google/chrome/google-chrome", ("/opt/google/chrome/chrome",)),)},
     "webkit": {"guards": (), "pacing": False, "apps": ("epiphany",), "label": "GNOME Web", "page": False,
                "optional": True, "bounded": ()},
+    # Safari (a macOS computer's own browser; plan item 16, proposed for review): human pacing as Firefox's (its
+    # sign-ins are a person's), no Chrome guard (macOS's input is no virtual device it could ignore, and set_value on
+    # its fields worked in the spike), no page mode (the driver's page tools are Chromium's), no bounded entry
+    # (bounded mode isn't offered on macOS computers); the driver names its windows' app "Safari".
+    "safari": {"guards": (), "pacing": True, "apps": ("safari",), "label": "Safari", "page": False, "optional": True,
+               "bounded": ()},
 }
 
 

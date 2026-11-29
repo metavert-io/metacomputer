@@ -520,7 +520,7 @@ def lint_checks():
               ("a minimised Chrome", ["chrome"]), ("chromium-browser", ["chrome"]), ("Mozilla Firefox", ["firefox"]),
               ("firefox-profiles", ["firefox"]), ("GNOME Web (WebKitGTK)", ["webkit"]),
               ('"epiphany"', ["webkit"]), ("--browser webkit", ["webkit"]), ("Firefox windows and Chromes", ["firefox", "chrome"]),
-              ("AppleWebKit/605.1.15 Safari", []), ("chromed chromeless xfirefox webkits2 xepiphany", []),
+              ("AppleWebKit/605.1.15 Safari", ["safari"]), ("chromed chromeless xfirefox webkits2 xepiphany xsafari", []),
               ("mozilla_x", ["firefox"]),
               ("guarded_verdict(args) PACED_RE GUARDED_RE", [])]
     wrong = [(t, want, [n for n, p in words.items() if p.search(t)]) for t, want in probes

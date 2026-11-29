@@ -14,6 +14,7 @@ The browsers metacomputer drives in the VM. Each is a folder of its own, `browse
 | `firefox` | Firefox | Mozilla's Firefox, the VM's own browser: human mode through its accessibility tree, with kept profiles for sign-ins; metacomputer web page drives a Firefox of its own through WebDriver BiDi | human | every window's | yes | default, kept | no | compare, responsive, devices, a11y, gpu, debug, read, page (default) | [skills/metacomputer/DESKTOP.md](../skills/metacomputer/DESKTOP.md#firefox) | [browsers/firefox/](../browsers/firefox/) |
 | `chrome` | Chrome | Google Chrome, optional (BROWSERS; ./install.sh --no-chrome): human mode from launch_app, and page and hybrid modes through Cua Driver's browser tools on a profile the driver owns | human, page, hybrid | the Chrome guard | yes | default, isolated_new, isolated_named | yes | compare, responsive (default), devices, a11y (default), open-untrusted, gpu (default), debug (default), read (default), page | [docs/chrome-investigation.md](chrome-investigation.md) | [browsers/chrome/](../browsers/chrome/) |
 | `webkit` | GNOME Web | GNOME Web (WebKitGTK, Safari's engine family), optional (add webkit to BROWSERS): screenshots at window widths for metacomputer web responsive --browser webkit | none (only \`metacomputer web\`) | every window's | no | default | yes | responsive | [skills/metacomputer/BROWSER.md](../skills/metacomputer/BROWSER.md#choose-a-browser-and-a-mode) | [browsers/webkit/](../browsers/webkit/) |
+| `safari` | Safari | Apple's Safari, a macOS computer's own browser: human mode through macOS accessibility (element tokens), with the Mac's own profile; no page tools | human | every window's | yes | default | yes | - | [skills/metacomputer/DESKTOP.md](../skills/metacomputer/DESKTOP.md#macos) | [browsers/safari/](../browsers/safari/) |
 
 ## Quirks
 
@@ -27,3 +28,6 @@ The browsers metacomputer drives in the VM. Each is a folder of its own, `browse
 - **GNOME Web:** its page content isn't in the accessibility tree the driver reads (WebKitGTK 6 on GTK 4: only its own buttons are), so web a11y doesn't take it, and an agent works there from screenshots and pixel clicks
 - **GNOME Web:** it's WebKit, not Safari
 - **GNOME Web:** its windows open and close the way Firefox's do, and web's messages call them Firefox windows, as they did before it had a folder
+- **Safari:** its menus are disabled while it's in the background: bring_to_front first, then invoke_menu
+- **Safari:** driven by element tokens: set_value on the address field, then Return (the spike's route); typing with a token works
+- **Safari:** the driver's page tools are Chromium's only (browser_prepare refuses it): human mode only, and no metacomputer web command yet

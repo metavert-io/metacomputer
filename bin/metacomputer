@@ -54,7 +54,7 @@
 #   hub [status [--json] | start | stop]   the hub: one connection per VM shared by every client
 #   inspect [system|windows|processes|ports|files|browser] [--minutes N] [--json]
 #                                  read-only snapshot of the VM (no GUI, changes nothing)
-#   browser [default firefox|chrome | mode human|page|hybrid | pacing human|fast |
+#   browser [default firefox|chrome|safari | mode human|page|hybrid | pacing human|fast |
 #            profiles [--new NAME | --delete NAME [--firefox]]]
 #   input-reset [--check]          remove the driver's leftover virtual input devices
 #                                  (while one exists, Chrome ignores the keyboard); prints the count

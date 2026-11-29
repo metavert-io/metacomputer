@@ -1,0 +1,44 @@
+{
+  "label": "Safari",
+  "about": "Apple's Safari, a macOS computer's own browser: human mode through macOS accessibility (element tokens), with the Mac's own profile; no page tools",
+  "docs": "skills/metacomputer/DESKTOP.md#macos",
+  "owners": [
+    "@jonradoff"
+  ],
+  "words": [],
+  "optional": true,
+  "modes": [
+    "human"
+  ],
+  "agent_default": true,
+  "guards": [],
+  "pacing": true,
+  "profiles": {
+    "kinds": [
+      "default"
+    ]
+  },
+  "guest": {
+    "macos": {
+      "apps": "safari",
+      "launch": "safari",
+      "titles": []
+    }
+  },
+  "learn": {
+    "notes": "DESKTOP.md",
+    "fragments": [
+      "safari"
+    ],
+    "titles": []
+  },
+  "web": {
+    "commands": [],
+    "default_for": []
+  },
+  "quirks": [
+    "its menus are disabled while it's in the background: bring_to_front first, then invoke_menu",
+    "driven by element tokens: set_value on the address field, then Return (the spike's route); typing with a token works",
+    "the driver's page tools are Chromium's only (browser_prepare refuses it): human mode only, and no metacomputer web command yet"
+  ]
+}
