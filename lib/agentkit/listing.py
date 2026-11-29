@@ -83,9 +83,13 @@ def check(d):
 
 
 def load(read=None):
-    """The source's words, checked: ValueError naming every problem. read(rel) -> bytes reads the file (a builder's
-    own reader, which refuses a link); the default opens it in this checkout."""
-    raw = read(SOURCE) if read else open(os.path.join(LAB, SOURCE), "rb").read()
+    """The source's words, checked: ValueError naming the source and every problem, a file that can't be read
+    included. read(rel) -> bytes reads the file (a builder's own reader, which refuses a link); the default opens it
+    in this checkout."""
+    try:
+        raw = read(SOURCE) if read else open(os.path.join(LAB, SOURCE), "rb").read()
+    except OSError as e:
+        raise ValueError(f"{SOURCE} can't be read ({e.strerror or e})") from None
     try:
         d = json.loads(raw.decode("utf-8") if isinstance(raw, bytes) else raw)
     except ValueError as e:

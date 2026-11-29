@@ -72,10 +72,15 @@ def channels():
 
 
 def words():
-    """The listing's words (coding-agents/listing.json), checked (lib/agentkit/listing.py)."""
+    """The listing's words (coding-agents/listing.json), checked (lib/agentkit/listing.py); a source that's missing,
+    unreadable or wrong ends the run (exit 1) naming it, never with a traceback: a program that calls the writers
+    (scripts/build-openai-plugin.py) stops cleanly too."""
     sys.path.insert(0, os.path.join(LAB, "lib"))
     from agentkit import listing as words_source
-    return words_source.words()
+    try:
+        return words_source.words()
+    except ValueError as e:
+        raise SystemExit(f"sync-plugin: {e}") from None
 
 
 def kept(rel):

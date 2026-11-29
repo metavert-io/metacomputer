@@ -854,7 +854,9 @@ a folder there, both files populated, a byte-order mark), with a temporary `HOME
   the MCP Bundle's tagline and long description with its own lines); changing the words leaves exactly the eight
   channel files that carry them stale for `sync-plugin.py --check`; the hand-written listing texts (the skills'
   descriptions, each channel's README or context file) name the computers as the source does, and one that names only
-  the old systems, or is missing, is named by the check; `scripts/release-channels.py` lists every channel's steps in
+  the old systems, or is missing, is named by the check; in a copy of what they read, a `coding-agents/listing.json` that's
+  missing or unreadable makes `sync-plugin.py` (both modes) and `build-openai-plugin.py --check` exit 1 naming it,
+  with no traceback and nothing written; `scripts/release-channels.py` lists every channel's steps in
   the registry's order (exit 1 when a versioned file says another version) and refuses a commit that isn't 40 hex
   digits.
 - Codex and OpenAI: Codex's marketplace (`.agents/plugins/marketplace.json`, a local source `./plugin`) and manifest

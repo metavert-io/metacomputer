@@ -2756,9 +2756,68 @@ def test_listing_words():
     check("...and refuses a commit that isn't 40 hex digits (exit 2), printing nothing else",
           p.returncode == 2 and "COMMIT" in p.stderr and not p.stdout, (p.returncode, p.stderr))
 
+def listing_lab(td):
+    """A copy of the files scripts/sync-plugin.py and scripts/build-openai-plugin.py read (links kept as links), for
+    breaking one of them without touching this checkout."""
+    lab = os.path.join(td, "lab")
+    for rel in ("scripts/sync-plugin.py", "scripts/build-openai-plugin.py", "lib/strictargs.py", "lib/gensafe.py",
+                "get.sh", "LICENSE", "THIRD_PARTY_NOTICES.md", "gemini-extension.json", "server.json"):
+        os.makedirs(os.path.dirname(os.path.join(lab, rel)), exist_ok=True)
+        shutil.copy2(os.path.join(LAB, rel), os.path.join(lab, rel))
+    for rel in ("plugin", "agent-plugin", ".agents", "cursor-plugin", ".cursor-plugin", ".claude-plugin",
+                "skills/metacomputer", ".claude/skills/cua-driver", "coding-agents", "lib/agentkit"):
+        shutil.copytree(os.path.join(LAB, rel), os.path.join(lab, rel), symlinks=True,
+                        ignore=shutil.ignore_patterns("__pycache__"))
+    return lab
+
+
+def lab_files(lab):
+    """{relative path: its bytes, or "-> target" for a link} of every file under lab (links not followed)."""
+    out = {}
+    for d, dirs, names in os.walk(lab):
+        dirs[:] = [x for x in dirs if x != "__pycache__"]
+        for n in dirs + names:
+            p = os.path.join(d, n)
+            if os.path.islink(p):
+                out[os.path.relpath(p, lab)] = "-> " + os.readlink(p)
+            elif n in names:
+                out[os.path.relpath(p, lab)] = open(p, "rb").read()
+    return out
+
+
+def lab_run(lab, script, *args):
+    p = subprocess.run([sys.executable, "-B", os.path.join(lab, "scripts", script), *args], capture_output=True,
+                       text=True, timeout=120, cwd=lab, stdin=subprocess.DEVNULL)
+    return p.returncode, p.stdout + p.stderr
+
+
+def test_listing_inputs():
+    """The listing's inputs, broken in a copy: each refused with a message naming it, exit 1 in both of sync-plugin's
+    modes and in build-openai-plugin's check, never a traceback, and nothing written."""
+    print("\nthe listing's inputs, broken")
+    with tempfile.TemporaryDirectory() as td:
+        lab = listing_lab(td)
+        rc, out = lab_run(lab, "sync-plugin.py", "--check")
+        check("a copy of what sync-plugin reads checks clean (exit 0)", rc == 0, out[-400:])
+        src = os.path.join(lab, "coding-agents", "listing.json")
+        saved = open(src, "rb").read()
+        for what, make in (("missing", lambda: os.remove(src)), ("a folder (unreadable)", lambda: os.mkdir(src))):
+            make()
+            before = lab_files(lab)
+            got = [lab_run(lab, "sync-plugin.py", "--check"), lab_run(lab, "sync-plugin.py"),
+                   lab_run(lab, "build-openai-plugin.py", "--check")]
+            check(f"coding-agents/listing.json {what}: sync-plugin --check, sync-plugin and build-openai-plugin --check "
+                  "each exit 1 naming it (\"can't be read\"), with no traceback, and nothing is written",
+                  all(rc == 1 and "coding-agents/listing.json can't be read" in o and "Traceback" not in o for rc, o in got)
+                  and lab_files(lab) == before, [(rc, o[-300:]) for rc, o in got])
+            if os.path.isdir(src):
+                os.rmdir(src)
+        open(src, "wb").write(saved)
+
 
 test_layout()
 test_listing_words()
+test_listing_inputs()
 test_cursor_channel()
 test_codex_openai()
 test_openai_mcp()
