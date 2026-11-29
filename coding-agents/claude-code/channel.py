@@ -56,6 +56,7 @@ def server_json(S):
 
 WRITTEN = [("plugin/.claude-plugin/plugin.json", plugin_json), (".claude-plugin/marketplace.json", marketplace_json),
            ("server.json", server_json)]
+VERSIONED = ("server.json",)            # read from the release's tag by the MCP Registry's workflow
 
 
 # The MCP Bundle (a .mcpb, scripts/build-mcpb.py; https://github.com/modelcontextprotocol/mcpb, manifest 0.3): what the
@@ -111,3 +112,11 @@ def mcpb_manifest(S, version):
 
 
 MCPB["manifest"] = mcpb_manifest
+# After a release's tag (scripts/release.sh --tag prints these: scripts/release-channels.py).
+RELEASE = [
+    {"channel": "The official MCP Registry (server.json, the MCP Bundle its package)",
+     "when": "once the GitHub Release {TAG} is published with metacomputer-{VERSION}.mcpb attached",
+     "steps": ["gh workflow run mcp-registry.yml -R {REPO} -f version={VERSION}"],
+     "check": ["curl -s 'https://registry.modelcontextprotocol.io/v0.1/servers?search=metacomputer' "
+               "(lists io.github.{REPO} {VERSION}, active)"]},
+]

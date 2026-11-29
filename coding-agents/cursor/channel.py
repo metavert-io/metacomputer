@@ -66,3 +66,11 @@ def mcp_json(S):
 WRITTEN = [(".cursor-plugin/marketplace.json", marketplace_json),
            ("cursor-plugin/.cursor-plugin/plugin.json", plugin_json),
            ("cursor-plugin/mcp.json", mcp_json)]
+# After a release's tag (scripts/release.sh --tag prints these: scripts/release-channels.py).
+RELEASE = [
+    {"channel": "The Cursor directory (cursor.directory, read from this repository's .cursor-plugin/marketplace.json)",
+     "when": "once it's listed; until then, skip it",
+     "steps": ["Open metacomputer's page on cursor.directory. It should show {TAG}'s words, the listing's summary: "
+               "{SUMMARY}",
+               "If it doesn't, submit the repository again through cursor.directory's submit-a-plugin form."]},
+]

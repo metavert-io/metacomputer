@@ -10,6 +10,7 @@ LINK_TOPS = ()
 EXTENSION = "gemini-extension.json"
 SERVER = "metacomputer"
 KEPT_TEXTS = [("agent-plugin/GEMINI.md", "opening")]     # its context file: lib/agentkit/listing.py checks its opening
+VERSIONED = (EXTENSION,)                                 # read from the repository by Gemini CLI's gallery
 
 
 def extension_json(S):
@@ -24,3 +25,9 @@ def extension_json(S):
 
 
 WRITTEN = [(EXTENSION, extension_json)]
+# After a release's tag (scripts/release.sh --tag prints these: scripts/release-channels.py).
+RELEASE = [
+    {"channel": "Gemini CLI's extensions gallery (geminicli.com, read from this repository's gemini-extension.json)",
+     "check": ["curl -s https://geminicli.com/extensions.json | grep -c {REPO} (1 once the gallery lists it; it shows "
+               "gemini-extension.json's version)"]},
+]

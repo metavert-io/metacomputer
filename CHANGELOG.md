@@ -86,6 +86,11 @@ All notable changes to metacomputer are recorded here. The format follows
   hand-written listing text (the skills' descriptions, each channel's README or context file) that doesn't name the
   computers as the listing does. The words for this release: Ubuntu or macOS computers on your Mac, or Ubuntu in a
   cloud.
+- **The release's channel checklist:** `scripts/release.sh --tag` (and its dry run) ends with every channel to refresh
+  for the release, from the channels themselves (`scripts/release-channels.py`: each channel's files that carry the
+  version, checked against it, then its steps and checks: the MCP Registry workflow, OpenAI's ZIP built at the tag
+  and uploaded in the portal, ClawHub's re-publish, Hermes Agent's catalog entry, the Gemini CLI gallery, the Cursor
+  directory once it's listed). A new channel adds its own lines in its folder.
 
 ### Changed
 
@@ -106,6 +111,8 @@ All notable changes to metacomputer are recorded here. The format follows
 - **The listings' words:** every channel now describes Ubuntu or macOS computers (macOS on your Mac only), in words
   for any agent: the Claude Code plugin's and marketplace's say "your agent" where they said Claude, and the MCP
   Bundle's description is the tagline and "Install metacomputer first".
+- **`scripts/release.sh`** runs every generator's `--check` (`GENERATOR_CHECKS`) before the suites, and refuses a
+  release while one fails; `--tag` runs them again on the tagged commit's files, as a report.
 - **Docs:** docs/macos.md reworked for a new reader (its parts linked at the top, driving it summed up, the licence
   line linking the Terms of Service); the README, the plugins' pages and Gemini CLI's context file name macOS
   computers.

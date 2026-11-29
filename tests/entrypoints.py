@@ -74,6 +74,7 @@ PROGRAMS = {
     "scripts/remote-build.sh": P("bash", [[], ["--keep-on-failure"]]),
     "scripts/safe-rmtree.sh": P("bash", [[BOX + "/victim"], ["--quiet", BOX + "/victim", BOX + "/victim2"]]),
     "scripts/sync-plugin.py": P("py", [[], ["--check"]], synth=True),
+    "scripts/release-channels.py": P("py", [["1.2.3", "0" * 40, "metavert-io/metacomputer"]]),
     "scripts/gen-providers.py": P("py", [[], ["--check"]], synth=True, by="person"),
     "scripts/gen-agents.py": P("py", [[], ["--check"]], synth=True, by="person"),
     "scripts/gen-sinks.py": P("py", [[], ["--check"]], synth=True, by="person"),

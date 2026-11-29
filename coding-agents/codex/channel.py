@@ -89,3 +89,21 @@ OPENAI = {"manifest": ".codex-plugin/plugin.json", "from": "plugin/.codex-plugin
           # long description say what it brings ("words": mcp_words, called with the writers' S).
           "mcp": {"config": ".mcp.json", "server": "metacomputer", "args": ["mcp-lazy"],
                   "launcher": ("agent-plugin/bin/metacomputer", "bin/metacomputer"), "words": mcp_words}}
+# After a release's tag (scripts/release.sh --tag prints these: scripts/release-channels.py).
+CODEX_ENV = 'env -i HOME="$T" CODEX_HOME="$T/.codex" PATH=/opt/homebrew/bin:/usr/bin:/bin codex'
+RELEASE = [
+    {"channel": "OpenAI's plugin directory (ChatGPT and Codex): the ZIP",
+     "steps": ["d=$(mktemp -d) && git archive {TAG} | tar -x -C \"$d\" && "
+               "python3 \"$d/scripts/build-openai-plugin.py\" --out results/openai-plugin/metacomputer-{VERSION}.zip",
+               "Upload results/openai-plugin/metacomputer-{VERSION}.zip in OpenAI's plugin portal as version {VERSION} "
+               "and submit it (the portal refuses a version it has).",
+               "Once OpenAI approves the organization for local MCP servers, the package with the server instead: the "
+               "same build with --mcp (results/openai-plugin/metacomputer-{VERSION}-mcp.zip)."]},
+    {"channel": "Codex's marketplace (this repository's .agents/plugins/marketplace.json, read from GitHub)",
+     "check": ["In a throwaway Codex home, no model involved:",
+               'T=$(mktemp -d) && mkdir -p "$T/.codex" && cd "$T"',
+               CODEX_ENV + " plugin marketplace add {REPO}",
+               CODEX_ENV + " plugin add metacomputer@metacomputer",
+               CODEX_ENV + " debug prompt-input hi | grep -o 'metacomputer:[a-z-]*' | sort -u",
+               "It lists metacomputer:cua-driver, metacomputer:learn and metacomputer:metacomputer."]},
+]

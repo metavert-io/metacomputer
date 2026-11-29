@@ -31,8 +31,10 @@ coding-agents/<name>/
   bench.py             optional: its bench launcher (bench/bench.py; see the launchers there)
   channel.py           optional: its distribution files (scripts/sync-plugin.py: COPIES, WRITTEN, LINK_TOPS; and
                        OPENAI for scripts/build-openai-plugin.py, MCPB for scripts/build-mcpb.py), with the listing's
-                       words (S.words(): listing.json, below) and only its own channel's lines; and KEPT_TEXTS
-                       (its hand-written listing pages, which must name the computers as the listing does)
+                       words (S.words(): listing.json, below) and only its own channel's lines; KEPT_TEXTS (its
+                       hand-written listing pages, which must name the computers as the listing does); VERSIONED (its
+                       files carrying the release's version) and RELEASE (what to refresh in its channel after a
+                       release's tag: scripts/release.sh --tag prints them, through scripts/release-channels.py)
   README.md            its page for contributors: what's where, its tests (people's docs stay in docs/)
   claims.tsv           its doc-claims rows (tests/test_doc_claims.py reads every registered agent's)
   tests/recognition_cases.json   optional: its recognition cases (lib/owners.py and the vault are both checked

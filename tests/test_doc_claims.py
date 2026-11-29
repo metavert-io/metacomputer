@@ -3548,6 +3548,11 @@ CLAIMS = [
      lambda m: "texts = listing_problems()" in raw("scripts/sync-plugin.py")
      and "return 1 if diffs or texts else 0" in raw("scripts/sync-plugin.py")
      and "if not got or d[\"oses\"] not in got:" in raw("lib/agentkit/listing.py")),
+    ("CLAUDE.md", r"every generator's `--check` passes\s+\(`GENERATOR_CHECKS`\)",
+     lambda m: "gen_checks \"$ROOT\" die" in raw("scripts/release.sh")
+     and all(g in re.search(r"GENERATOR_CHECKS=\((.*?)\)", raw("scripts/release.sh"), re.S).group(1)
+             for g in ("scripts/sync-plugin.py", "scripts/gen-providers.py", "scripts/gen-agents.py", "scripts/gen-sinks.py",
+                       "scripts/gen-guests.py", "scripts/gen-browsers.py", "scripts/build-openai-plugin.py"))),
 ]
 
 

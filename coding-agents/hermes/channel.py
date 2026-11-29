@@ -45,3 +45,19 @@ def mcp_json(S):
 
 
 WRITTEN = [("agent-plugin/plugin.json", plugin_json), ("agent-plugin/mcp.json", mcp_json)]
+# After a release's tag (scripts/release.sh --tag prints these: scripts/release-channels.py): the catalog's entry is a
+# file in Hermes Agent's own repository, so each release is a pull request there, with the listing's words and what the
+# catalog wants said about the package.
+CATALOG_WORDS = ("The Agent Plugins v1 package (plugin.json, mcp.json and skills/): the metacomputer and cua-driver "
+                 "skills and an MCP server whose launcher runs the metacomputer installed on the Mac (nothing else; it "
+                 "says how to install when there's none).")
+RELEASE = [
+    {"channel": "Hermes Agent's plugin catalog (plugin-catalog/metacomputer.yaml in NousResearch/hermes-agent)",
+     "steps": ["Check the package at the tag, as the catalog's CI does: d=$(mktemp -d) && git archive {TAG} | "
+               "tar -x -C \"$d\" && hermes plugins validate \"$d/agent-plugin\" --install-deps --json (ok: true)",
+               "In a pull request to NousResearch/hermes-agent (the entry's open one, or a new one once it's merged), "
+               "set these lines of plugin-catalog/metacomputer.yaml:",
+               "  sha: {COMMIT}",
+               '  version: "{VERSION}"',
+               '  description: "{DESCRIPTION} ' + CATALOG_WORDS + '"']},
+]

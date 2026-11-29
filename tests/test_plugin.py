@@ -2743,6 +2743,18 @@ def test_listing_words():
         os.remove(os.path.join(td, "skills", "metacomputer", "SKILL.md"))
         got = listing.problems(td)
         check("...and one that's missing", any(g.startswith("skills/metacomputer/SKILL.md: missing") for g in got), got)
+    p = subprocess.run([sys.executable, os.path.join(LAB, "scripts", "release-channels.py"), "1.2.3", "a" * 40,
+                        "metavert-io/metacomputer"], capture_output=True, text=True, timeout=60)
+    names = [r["channel"] for n in registry.AGENTS if registry.has(n, "channel.py")
+             for r in getattr(registry.module(n, "channel"), "RELEASE", ())]
+    check("release-channels.py lists every channel's steps, in the registry's order, and says which files don't carry "
+          "the version asked for (exit 1)", p.returncode == 1 and all(n in p.stdout for n in names) and len(names) >= 6
+          and "✗ server.json says" in p.stdout and "not 1.2.3" in p.stdout and not re.search(r"\{[A-Z]+\}", p.stdout),
+          p.stdout[-600:] + p.stderr[-300:])
+    p = subprocess.run([sys.executable, os.path.join(LAB, "scripts", "release-channels.py"), "1.2.3", "nothex",
+                        "metavert-io/metacomputer"], capture_output=True, text=True, timeout=60)
+    check("...and refuses a commit that isn't 40 hex digits (exit 2), printing nothing else",
+          p.returncode == 2 and "COMMIT" in p.stderr and not p.stdout, (p.returncode, p.stderr))
 
 
 test_layout()
