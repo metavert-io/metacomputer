@@ -7,6 +7,7 @@ The operating systems metacomputer sets its computers up with. Each is a folder 
 | Guest | Version | Architectures | Desktop | Display | Accessibility | First boot | Packages | Code |
 |---|---|---|---|---|---|---|---|---|
 | Ubuntu (default) | 24.04 (noble) | `arm64`, `x86_64` | XFCE | Xorg | AT-SPI | cloud-init | apt | [guests/ubuntu/](../guests/ubuntu/) |
+| macOS | 27.2 | `arm64` | Aqua | WindowServer | AX API | first-login script | no packages | [guests/macos/](../guests/macos/) |
 
 ## What each provides
 
@@ -18,6 +19,12 @@ The operating systems metacomputer sets its computers up with. Each is a folder 
 | Ubuntu | live view | `x11vnc` |  | x11vnc on the guest's 127.0.0.1:5900, reached through the Mac's gateway or an SSH tunnel |
 | Ubuntu | guest firewall | `nftables` | `/opt/metacomputer/bin/guest-firewall` | one nftables table on a computer elsewhere; on this Mac the gateway is the boundary |
 | Ubuntu | marking | `wallpaper` |  | the desktop picture says VIRTUAL COMPUTER, so a screenshot is never taken for a real one |
+| macOS | recorder | `screencapturekit` |  | Cua Driver's own recorder (start_recording) under its Screen Recording consent; recordings --sync copies it out over SSH |
+| macOS | input reset | `none` |  | none needed: the driver's background input leaves no devices behind on macOS |
+| macOS | fill reader | `none` |  | not supported yet: secrets fill --human needs a reader through macOS accessibility (a later item) |
+| macOS | live view | `native-window` |  | the VM's own window on this Mac's screen (mcomp-vm's, no network listener): metacomputer view --open |
+| macOS | guest firewall | `pf` | `/opt/metacomputer/bin/guest-firewall` | a pf anchor in the guest: private ranges, link-local and every inbound port but SSH refused, a second layer behind this Mac's gateway |
+| macOS | marking | `menu-and-desktop` |  | VIRTUAL COMPUTER in the menu bar and a generated desktop picture, from a LaunchAgent in cua's session |
 
 ## Accounts
 
@@ -27,3 +34,10 @@ Ubuntu:
 - **admin**: cuaadmin (ADMIN_USER): the setup's account, with full sudo until the setup ends
 - **after setup**: kept for maintenance, key only; its sudo narrowed to metacomputer-admin (finalize.sh)
 - **ssh**: key only: root-owned key lists in /etc/ssh/metacomputer-keys/, the host key made on the Mac and pinned
+
+macOS:
+
+- **desktop**: cua (GUEST_USER): a standard user with autologin, the desktop and Cua Driver, no sudo
+- **admin**: lume (ADMIN_USER): mcomp-vm's setup admin, the SecureToken holder and Volume Owner, with full sudo until the setup ends
+- **after setup**: kept for maintenance (D9), key only over SSH; its sudo narrowed to metacomputer-admin; its typeable password in your login Keychain
+- **ssh**: key only: root-owned key lists in /etc/ssh/metacomputer-keys/, the host key made on the Mac and placed offline, pinned; both users in com.apple.access_ssh

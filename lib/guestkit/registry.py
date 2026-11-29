@@ -20,6 +20,7 @@ import types
 
 GUESTS = (
     "ubuntu",
+    "macos",
 )
 # The guest a computer runs when its settings don't name one (GUEST): this checkout's main VM, your own server and
 # every provider's computers are this one's. Named here, never by its place in GUESTS, whose order only orders listings.

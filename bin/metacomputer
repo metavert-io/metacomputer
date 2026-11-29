@@ -19,6 +19,14 @@
 #   vm list [--on PLACE] [--json]  the same as list: this checkout's VMs (settings files and the runner)
 #   vm create NAME [--ssh-port P --vnc-port P] [--no-build] [--yes]
 #                                  a VM of its own: writes config/vms/NAME.env (ports, keys, folders, vault) and builds it
+#   vm create NAME --os macos [--setup-help type,paste|type|paste|none] [--after-setup off|keep] [--approve now|later]
+#                                  a macOS VM on this Mac (Apple silicon; at most 2 running): installed from Apple's
+#                                  restore image, then its owner approves Cua Driver once (docs/macos.md)
+#   vm create NAME --os macos --from APPROVED
+#                                  a copy of an approved macOS VM's baseline, with keys of its own: approved, no clicks
+#   macos approve | consents [--json]
+#                                  a macOS computer's three approvals, by its owner in the VM's window (from an agent: a
+#                                  handoff), then its baseline; consents: what Cua Driver's own check says
 #   vm create NAME --on server --host ADDRESS --user ACCOUNT [--port P] | --on oci [--size SIZE] [--egress internet|off]
 #             | --on hetzner|digitalocean|vultr [--size SIZE] [--region REGION] [--egress internet|off]
 #                                  a computer elsewhere, an Ubuntu 24.04 VM reached over SSH (docs/remote.md): your

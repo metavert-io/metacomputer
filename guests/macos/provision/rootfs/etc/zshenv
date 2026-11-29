@@ -1,0 +1,4 @@
+# metacomputer: its own helpers' Python (/usr/local/bin/python3 -> /opt/metacomputer/python) before macOS's stand-in,
+# for every zsh, SSH commands included. Installed by provision.sh.
+case "$PATH" in /usr/local/bin:*) ;; *) PATH="/usr/local/bin:$PATH" ;; esac
+export PATH

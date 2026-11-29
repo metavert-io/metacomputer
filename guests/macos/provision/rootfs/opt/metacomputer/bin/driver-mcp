@@ -1,0 +1,27 @@
+#!/bin/sh
+# driver-mcp: the forced command behind the host's MCP SSH key. Runs Cua Driver's MCP server over stdio; it starts
+# CuaDriver.app in the desktop user's session through LaunchServices, so the privacy consents are CuaDriver.app's
+# (com.trycua.driver). stdout carries JSON-RPC only; diagnostics go to stderr.
+# The host asks for a permission mode in the SSH command line: nothing or "standard" (Cua Driver's default mode).
+# Bounded mode isn't offered on macOS computers yet: "bounded SHA256" is refused, saying so.
+# metacomputer's command-line rules (scripts/strictargs.sh; this runs in the VM on its own, so they're here):
+# exactly -h or --help shows the usage; an option, anything shaped like one, or a form it doesn't take is
+# refused (exit 2), and nothing is done.
+mc_usage="driver-mcp (no arguments: the forced command of the MCP key)"
+case "$*" in -h|--help) echo "usage: $mc_usage"; exit 0 ;; esac
+for mc_a in "$@"; do case "$mc_a" in -*) echo "driver-mcp: usage: $mc_usage (nothing was run)" >&2; exit 2 ;; esac; done
+case "$#:${1:-}" in 0:) ;; *) echo "driver-mcp: usage: $mc_usage (nothing was run)" >&2; exit 2 ;; esac
+# end of the command-line rules
+PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+REQ="${SSH_ORIGINAL_COMMAND:-}"
+fail() { echo "metacomputer: $*" >&2; exit 1; }
+case "$REQ" in
+  ""|standard) ;;
+  "bounded "*) fail "bounded driver sessions (DRIVER_MODE=bounded) aren't available on macOS computers yet" ;;
+  *) fail "unknown driver request (expected 'standard')" ;;
+esac
+i=0
+while ! /opt/metacomputer/bin/session-ready && [ "$i" -lt 90 ]; do sleep 1; i=$((i + 1)); done
+/opt/metacomputer/bin/session-ready || fail "the desktop session is not up (cua isn't at the VM's screen yet)"
+export CUA_DRIVER_RS_TELEMETRY_ENABLED=0 CUA_TELEMETRY_ENABLED=0 CUA_DRIVER_RS_UPDATE_CHECK=0
+exec /usr/local/bin/cua-driver mcp

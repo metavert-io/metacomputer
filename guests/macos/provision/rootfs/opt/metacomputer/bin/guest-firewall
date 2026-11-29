@@ -1,0 +1,56 @@
+#!/bin/sh
+# guest-firewall: the macOS guest's own firewall, a second layer behind this Mac's gateway (which is the boundary:
+# no LAN, tailnet or Mac services; SECURITY.md). One pf anchor, com.apple/metacomputer (macOS's /etc/pf.conf
+# evaluates com.apple/*), loaded at every boot by /Library/LaunchDaemons/io.metavert.metacomputer.firewall.plist:
+#   in:  SSH (the gateway's forward) and DHCP replies; nothing else
+#   out: DNS to the gateway, DHCP, then the internet; never private ranges, link-local (cloud metadata), CGNAT
+#        (tailnets), multicast or IPv6
+# apply (root): load it and turn pf on; status: what's loaded (root) or what the last apply recorded; check: parse it
+# metacomputer's command-line rules (scripts/strictargs.sh; this runs in the VM on its own, so they're here):
+# exactly -h or --help shows the usage; an option, anything shaped like one, or a form it doesn't take is
+# refused (exit 2), and nothing is done.
+mc_usage="guest-firewall apply|status|check"
+case "$*" in -h|--help) echo "usage: $mc_usage"; exit 0 ;; esac
+for mc_a in "$@"; do case "$mc_a" in -*) echo "guest-firewall: usage: $mc_usage (nothing was run)" >&2; exit 2 ;; esac; done
+case "$#:${1:-}" in 1:apply|1:status|1:check) ;; *) echo "guest-firewall: usage: $mc_usage (nothing was run)" >&2; exit 2 ;; esac
+# end of the command-line rules
+set -eu
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+ANCHOR=com.apple/metacomputer
+RULES=/etc/metacomputer/pf.rules
+MARK=/var/run/metacomputer-firewall
+GW="$(head -n 1 /etc/metacomputer/gateway 2>/dev/null || true)"
+case "$GW" in ''|*[!0-9.]*) echo "guest-firewall: no gateway address in /etc/metacomputer/gateway" >&2; exit 1 ;; esac
+rules() {
+  cat <<R
+gw = "$GW"
+private = "{ 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/4, 240.0.0.0/4 }"
+pass in quick on lo0 all
+pass out quick on lo0 all
+block drop in quick inet6 all
+block drop out quick inet6 all
+pass in quick inet proto tcp from any to any port 22 flags any keep state
+pass in quick inet proto udp from any port 67 to any port 68
+block drop in quick all
+pass out quick inet proto udp from any port 68 to any port 67 keep state
+pass out quick inet proto { udp, tcp } from any to \$gw port 53 flags any keep state
+block drop out quick inet from any to \$private
+pass out quick inet all flags any keep state
+R
+}
+case "$1" in
+  check)  rules | pfctl -nf - >/dev/null && echo "guest-firewall: rules parse" ;;
+  apply)
+    umask 022; rules > "$RULES.new"; mv "$RULES.new" "$RULES"
+    pfctl -nf "$RULES" >/dev/null
+    pfctl -a "$ANCHOR" -f "$RULES" 2>/dev/null
+    pfctl -E >/dev/null 2>&1 || true
+    pfctl -s info 2>/dev/null | grep -q 'Status: Enabled' || { echo "guest-firewall: pf didn't turn on" >&2; exit 1; }
+    n="$(pfctl -a "$ANCHOR" -sr 2>/dev/null | wc -l | tr -d ' ')"
+    [ "$n" -gt 0 ] || { echo "guest-firewall: the anchor is empty after loading" >&2; exit 1; }
+    printf 'applied %s rules=%s gateway=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$n" "$GW" > "$MARK"; chmod 644 "$MARK"
+    cat "$MARK" ;;
+  status)
+    if [ "$(id -u)" = 0 ]; then pfctl -s info 2>/dev/null | head -1; pfctl -a "$ANCHOR" -sr 2>/dev/null
+    else cat "$MARK" 2>/dev/null || echo "not applied"; fi ;;
+esac

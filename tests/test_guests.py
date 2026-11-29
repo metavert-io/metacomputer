@@ -290,6 +290,9 @@ LINT_ALLOW = [
     ("lib/browser_tools.py", 'ATSPI_ROLE = {"push button": "button", "toggle button": "button", "link": "link", "entry": "textbox",',
      "browser code (plan item 15b's): its table of the accessibility tree's roles, unchanged by the guest packages (Firefox's "
      "reading of it is in browsers/firefox/browser.py now)"),
+    ("lib/liveview.py", 'if manager != "Aqua":',
+     "the Mac's own screen session (launchctl managername), not the guest: Aqua is also the name of the session macOS "
+     "gives the person at a Mac's screen"),
     ("lib/learn_mine.py", '("Terminal", None, ("xfce4-term",)),',
      "learn's one table of apps by the names the driver reports, for sessions on any computer: the default guest's "
      "terminal among them (apps as packages are a later item)"),

@@ -1,0 +1,37 @@
+#!/bin/sh
+# metacomputer-admin: the only command the setup admin (lume) may run with sudo without its password once the setup
+# has ended (/etc/sudoers.d/90-metacomputer). Each verb is fixed; no argument reaches a shell. The admin itself is
+# kept, reachable by SSH key only (docs/macos.md, "The admin account").
+# metacomputer's command-line rules (scripts/strictargs.sh; this runs in the VM on its own, so they're here):
+# exactly -h or --help shows the usage; an option, anything shaped like one, or a form it doesn't take is
+# refused (exit 2), and nothing is done.
+mc_usage="metacomputer-admin poweroff|reboot|status|logs [N]|provision-log|firewall|updates|restart-desktop|ssh-auth status|cert|key|driver-policy status|bounded|standard|storage version|attach|status|egress status|internet|off|idle [status|off|MINUTES]"
+case "$*" in -h|--help) echo "usage: $mc_usage"; exit 0 ;; esac
+for mc_a in "$@"; do case "$mc_a" in -*) echo "metacomputer-admin: usage: $mc_usage (nothing was run)" >&2; exit 2 ;; esac; done
+case "$#:${1:-}" in 1:poweroff|1:reboot|1:status|1:logs|2:logs|1:provision-log|1:firewall|1:updates|1:restart-desktop|2:ssh-auth|2:driver-policy|2:storage|2:egress|1:idle|2:idle) ;; *) echo "metacomputer-admin: usage: $mc_usage (nothing was run)" >&2; exit 2 ;; esac
+# end of the command-line rules
+set -eu
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+case "$1" in
+  poweroff) sync; exec /sbin/shutdown -h now ;;
+  reboot) sync; exec /sbin/shutdown -r now ;;
+  status)
+    sw_vers | tr '\n' ' '; echo
+    echo "console: $(stat -f %Su /dev/console 2>/dev/null)"
+    /opt/metacomputer/bin/guest-firewall status 2>/dev/null | head -1 || true
+    uptime ;;
+  logs)
+    N="${2:-200}"; case "$N" in ''|*[!0-9]*) echo "logs: N must be a number" >&2; exit 2 ;; esac
+    log show --last 10m --style compact 2>/dev/null | tail -n "$N" ;;
+  provision-log) cat /var/log/metacomputer-provision.log 2>/dev/null ;;
+  firewall) /opt/metacomputer/bin/guest-firewall status ;;
+  updates)
+    echo "Software Update makes no checks, downloads or installs of its own on this computer (docs/macos.md)."
+    softwareupdate --schedule 2>&1 | tail -1 || true ;;
+  restart-desktop)
+    echo "restart-desktop: on a macOS computer, restart it from the Mac (metacomputer restart)" >&2; exit 2 ;;
+  ssh-auth|driver-policy|storage|egress|idle)
+    [ "${2:-}" = status ] && { echo "unsupported"; exit 0; }
+    [ "$1" = storage ] && [ "${2:-}" = version ] && { echo "0"; exit 0; }
+    echo "$1: not on macOS computers yet (docs/macos.md, What isn't supported yet)" >&2; exit 2 ;;
+esac

@@ -34,6 +34,7 @@ TESTS = os.path.dirname(os.path.abspath(__file__))
 LAB = os.path.dirname(TESTS)
 G, R, S = ("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/", "guests/ubuntu/remote/rootfs/opt/metacomputer/bin/",
            "providers/sprites/guest/rootfs/opt/metacomputer/sprite/")
+M = "guests/macos/provision/rootfs/opt/metacomputer/bin/"
 BOX = "{BOX}"
 CO = "{CO}"
 
@@ -191,6 +192,18 @@ PROGRAMS = {
                             "--default-problem", "", "--overridden-by", "--vm demo", "--json"]], synth=True),
     "tools/qcow2raw": P("go", [["in.qcow2", "out.raw"], ["in.qcow2", "out.raw", "1000"]]),
     "guests/ubuntu/provision/finalize.sh": P("guard", [["cuaadmin", "cua"], ["cuaadmin"]]),
+    "guests/macos/guest_inspect.py": P("py", [["system"], ["browser"], ["--render"], ["--json-out"],
+                                              ["all", "--minutes", "5", "--top", "3"]]),
+    "guests/macos/provision/finalize.sh": P("guard", [["lume", "cua"], ["lume"]]),
+    "guests/macos/provision/provision.sh": P("guard", [["/opt/metacomputer-payload"]]),
+    M + "driver-mcp": P("guard", [[]]),
+    M + "guest-firewall": P("guard", [["apply"], ["status"], ["check"]]),
+    M + "guest-status": P("py", [[]]),
+    M + "session-ready": P("guard", [[]]),
+    "guests/macos/provision/rootfs/usr/local/sbin/metacomputer-admin": P("guard", [
+        ["poweroff"], ["reboot"], ["status"], ["logs", "400"], ["provision-log"], ["firewall"], ["updates"],
+        ["restart-desktop"], ["ssh-auth", "status"], ["driver-policy", "status"], ["storage", "version"],
+        ["egress", "status"], ["idle"], ["idle", "15"]]),
     "guests/ubuntu/provision/provision.sh": P("guard", [["/opt/metacomputer-payload"]]),
     "guests/ubuntu/remote/bootstrap.sh": P("guard", [["/run/metacomputer-bootstrap", "", "22"], ["/tmp/d", "owner", "2222"]]),
     "providers/sprites/guest/bootstrap.sh": P("guard", [["/tmp/d"]]),

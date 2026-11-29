@@ -1,0 +1,117 @@
+#!/opt/metacomputer/python/bin/python3 -I
+"""guest-status: the macOS guest's state as one JSON object (the Mac's `metacomputer status`, the build's checks and
+the event watcher read it over SSH, as the desktop user). Reads only; changes nothing. "ready" says whether the
+desktop is: the desktop user at the VM's screen, its Finder running, Cua Driver installed. The privacy consents come
+from Cua Driver's own check (`cua-driver permissions status --json`), only once the desktop is up."""
+import json
+import os
+import pwd
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+# metacomputer's command-line rules (lib/strictargs.py; this runs in the VM on its own): no arguments; -h or --help
+# shows the usage; anything else is refused (exit 2) before anything is read.
+if sys.argv[1:]:
+    print("usage: guest-status (no arguments)", file=sys.stdout if sys.argv[1:] in (["-h"], ["--help"]) else sys.stderr)
+    sys.exit(0 if sys.argv[1:] in (["-h"], ["--help"]) else 2)
+if os.environ.get("MCOMP_PARSE_ONLY") == "1":   # tests/test_help.py's valid forms: taken, nothing done
+    print("parse-only: guest-status: taken " + json.dumps({"flags": [], "values": [], "words": 0, "max_words": 0}))
+    sys.exit(99)        # parse only: nothing was done (never 0: a check run this way refuses)
+# end of the command-line rules
+os.environ["PATH"] = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+
+
+def run(args, timeout=10):
+    try:
+        r = subprocess.run(args, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+        return r.returncode, r.stdout
+    except (OSError, subprocess.SubprocessError):
+        return -1, ""
+
+
+me = pwd.getpwuid(os.getuid()).pw_name
+try:
+    console = pwd.getpwuid(os.stat("/dev/console").st_uid).pw_name
+except (OSError, KeyError):
+    console = ""
+
+
+def running(name, user=me):
+    return run(["pgrep", "-qx", "-u", user, name])[0] == 0
+
+
+out = {"os": "macos", "user": me, "console_user": console}
+out["os_version"] = run(["sw_vers", "-productVersion"])[1].strip()
+out["os_build"] = run(["sw_vers", "-buildVersion"])[1].strip()
+out["aqua_session"] = console == me
+out["finder_running"] = running("Finder")
+out["dock_running"] = running("Dock")
+out["mark_running"] = run(["pgrep", "-qf", "-u", me, "/opt/metacomputer/libexec/mcomp-mark"])[0] == 0
+out["setup_assistant_running"] = run(["pgrep", "-qf", "Setup Assistant"])[0] == 0
+out["driver_installed"] = os.path.isdir("/Applications/CuaDriver.app") and os.path.exists("/usr/local/bin/cua-driver")
+rc, v = run(["/usr/local/bin/cua-driver", "--version"]) if out["driver_installed"] else (-1, "")
+m = re.search(r"([0-9]+\.[0-9]+\.[0-9]+)", v or "")
+out["driver_version"] = m.group(1) if m else None
+out["driver_doctor_rc"] = None
+try:
+    with open("/var/run/metacomputer-firewall") as f:
+        fw = f.read(400).strip()
+except OSError:
+    fw = ""
+out["guest_firewall"] = fw.startswith("applied ")
+out["guest_firewall_note"] = fw[:200] or None
+perms = {}
+if out["aqua_session"] and out["driver_installed"]:
+    rc, text = run(["/usr/local/bin/cua-driver", "permissions", "status", "--json"], timeout=20)
+    try:
+        perms = json.loads(text) if rc == 0 else {}
+    except ValueError:
+        perms = {}
+    if not isinstance(perms, dict):
+        perms = {}
+
+
+def flag(*keys):
+    for k in keys:
+        v = perms.get(k)
+        if isinstance(v, bool):
+            return v
+        if isinstance(v, dict) and isinstance(v.get("granted"), bool):
+            return v["granted"]
+    return None
+
+
+out["accessibility"] = flag("accessibility")
+out["screen_recording"] = flag("screen_recording", "screen_capture")
+dcv = perms.get("direct_capture_verification")
+out["direct_capture"] = (bool(isinstance(dcv, dict) and dcv.get("verified_at"))
+                         or perms.get("direct_capture_status") in ("verified", "ok", "granted")) if perms else None
+out["direct_capture_verified_at"] = dcv.get("verified_at") if isinstance(dcv, dict) else None
+out["ready"] = bool(out["aqua_session"] and out["finder_running"] and out["driver_installed"])
+try:
+    keys = os.stat("/etc/ssh/metacomputer-keys/" + me)
+    out["ssh_keys"] = {"outside_home": keys.st_uid == 0 and not (keys.st_mode & 0o022)}
+except OSError:
+    out["ssh_keys"] = {"outside_home": False}
+rc, b = run(["sysctl", "-n", "kern.boottime"])
+m = re.search(r"sec = ([0-9]+)", b)
+out["uptime_s"] = int(time.time()) - int(m.group(1)) if m else None
+out["loadavg"] = [round(x, 2) for x in os.getloadavg()]
+rc, vs = run(["vm_stat"])
+pg = re.search(r"page size of ([0-9]+)", vs)
+free = sum(int(x) for x in re.findall(r"Pages (?:free|inactive|speculative):\s+([0-9]+)", vs))
+out["mem_available_mb"] = (free * int(pg.group(1))) >> 20 if pg else None
+du = shutil.disk_usage("/")
+out["disk_free_gb"] = round(du.free / (1 << 30), 1)
+dev = {}
+for cls, key in (("AppleVirtIOConsole", "clipboard"), ("AppleVirtIOSound", "audio"), ("AppleVirtIOFS", "folders")):
+    rc, t = run(["ioreg", "-rc", cls])
+    dev[key] = bool(rc == 0 and t.strip())
+out["host_sharing"] = dev
+out["resolution"] = None
+out["windows"] = []
+out["active_window_title"] = None
+print(json.dumps(out))

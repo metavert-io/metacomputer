@@ -121,6 +121,7 @@ PROGRAMS = {
     "lib/events.py": NONE,
     "lib/guest_import.py": THROUGH,                         # the caller's command after `--` (a read of the guest)
     "guests/ubuntu/guest_inspect.py": GUEST,                # (--render only formats the guest's answer on the Mac)
+    "guests/macos/guest_inspect.py": GUEST,                 # (as Ubuntu's)
     "lib/guest_profiles.py": GUEST,
     "lib/guest_put.py": ACTS,
     # the handoff's own commands (open, done, cancel, wait, status, the guard, the dialog, the panel): the pause itself
@@ -196,7 +197,13 @@ for _p in ("guests/ubuntu/provision/finalize.sh", "guests/ubuntu/provision/provi
            S + "svc-session", S + "svc-sshd", S + "svc-xvfb", S + "xvfb-inner", "providers/vercel/guest/bootstrap.sh",
            "providers/vercel/guest/rootfs/opt/metacomputer/vercel/boot",
            "providers/vercel/guest/rootfs/opt/metacomputer/vercel/relay", "providers/cloudflare/guest/bootstrap.sh",
-           "providers/cloudflare/guest/rootfs/opt/metacomputer/cloudflare/boot"):
+           "providers/cloudflare/guest/rootfs/opt/metacomputer/cloudflare/boot",
+           "guests/macos/provision/finalize.sh", "guests/macos/provision/provision.sh",
+           "guests/macos/provision/rootfs/opt/metacomputer/bin/driver-mcp",
+           "guests/macos/provision/rootfs/opt/metacomputer/bin/guest-firewall",
+           "guests/macos/provision/rootfs/opt/metacomputer/bin/guest-status",
+           "guests/macos/provision/rootfs/opt/metacomputer/bin/session-ready",
+           "guests/macos/provision/rootfs/usr/local/sbin/metacomputer-admin"):
     PROGRAMS[_p] = GUEST
 # Programs whose first words are a group's: the subcommand is the first two (`volume sync`).
 GROUPS = {"lib/storage.py": ("volume", "refdisk")}
@@ -249,6 +256,10 @@ BIN = {
     "hub": lambda a: PER_CALL if _first(a) in ("start", "serve") else NONE,
     "call": THROUGH, "web": THROUGH, "mcp-lazy": THROUGH, "each": THROUGH, "update": THROUGH, "setup": THROUGH,
     "handoff": NONE,
+    # A guest's own commands (guests/OS/cli.sh): `macos approve` is the owner's sitting, which changes the computer only
+    # at their own terminal (from an agent it opens a handoff asking them to run it, and changes nothing itself);
+    # `macos _clone-from` is vm create --from's copy of an approved computer, held as a build is; the rest read.
+    "macos": lambda a: USER if _first(a) == "approve" else ACTS if _first(a) == "_clone-from" else NONE,
 }
 for _c in ("status", "who", "where", "inspect", "logs", "get", "shot", "contact-sheet", "checkpoints", "recordings",
            "list", "default", "events", "notify", "learn", "actions", "agents", "version", "help", "-h", "--help",

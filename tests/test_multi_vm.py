@@ -2875,6 +2875,7 @@ DELETE_EXCEPTIONS = [
     # command it runs; the payload's folder in the computer, before a new one is unpacked.
     ("scripts/remote-build.sh", "rc=\\$?; rm -rf ~/$rdir; exit \\$rc", "guest"),
     ("scripts/remote-build.sh", "gssh admin 'sudo rm -rf /opt/metacomputer-payload && sudo install -d", "guest"),
+    ("guests/macos/build.sh", "gssh admin 'sudo -n /bin/sh -c \"rm -rf /opt/metacomputer-payload && mkdir -p", "guest"),
     # ...and a Fly Sprite's bootstrap folder, a temporary one in the Sprite, removed there by the command Fly's exec runs
     ("providers/sprites/build.sh", 'bash "$d/bootstrap.sh" "$d"; rc=$?; rm -rf "$d"; exit $rc', "guest"),
     # ...and a Vercel sandbox's, removed there by the command Vercel's API runs

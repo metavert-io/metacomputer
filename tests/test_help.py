@@ -142,6 +142,11 @@ FORMS = [
     ([], "vm", ["create", "newvm", "--on", "oci", "--yes", H]),
     ([], "vm", ["create", "newvm", "--on", "server", "--host", "192.0.2.9", "--user", "u", H]),
     ([], "vm", ["create", "newvm", "--on", "sprites", "--org", "o", H]),
+    ([], "vm", ["create", "newvm", "--os", "macos", H]),
+    ([], "vm", ["create", "newvm", "--os", "macos", "--setup-help", "none", "--after-setup", "keep", "--approve", "later", H]),
+    # a guest's own command (guests/macos/cli.sh)
+    ([], "macos", [H]), ([], "macos", ["approve", H]), ([], "macos", ["consents", "--json", H]),
+    (["--vm", "other"], "macos", ["approve", H]), ([], "macos", ["approve", "--vm", "other", H]),
     ([], "vm", ["delete", H]), ([], "vm", ["delete", "other", H]), ([], "vm", ["delete", "other", "--confirm", "other", H]),
     ([], "vm", ["delete", "other", "--confirm", "other", "--force", "--delete-vault", "--delete-volumes", H]),
     ([], "vm", ["delete", H, "other", "--confirm", "other"]), ([], "vm", ["list", H]),
