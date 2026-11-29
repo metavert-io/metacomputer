@@ -260,11 +260,13 @@ The bundle is a small launcher, not metacomputer itself:
   computer (that computer's); the extension's own tools' descriptions say so.
   The app can serve several chats on one connection (it kept one from the
   morning for a chat in the evening), and nothing tells metacomputer that a new
-  chat began, so after 10 minutes with no call asked or answered the next
-  result carries the rules again: a chat started later gets them with its first
-  result, and a chat that paused that long gets them once more. Nothing else
-  about the results changes, and the guards don't depend on the model reading
-  them.
+  chat began, so after 10 minutes with no call asked or answered, and none
+  unanswered (a call left unanswered counts for at most 15 minutes, and a
+  cancelled one not at all), the next result carries the rules again: a chat
+  started later gets them with its first result, and a chat that paused that
+  long gets them once more. A Mac's sleep counts toward the 10 minutes.
+  Nothing else about the results changes, and the guards don't depend on the
+  model reading them.
 - **No 60-second limit on a call.** In a test the app waited for a 70-second
   `run_script` and got its result.
 - **Not in Cowork.** Cowork runs in a Linux VM of its own that can't reach your

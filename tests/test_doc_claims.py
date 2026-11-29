@@ -963,8 +963,11 @@ CLAIMS = [
      and function_src("lib/mcp_lazy.py", "Front.handle").count("self.expect_result(") == 1
      and "the VM's text shaped like it is the VM's" in raw("tests/test_hub.py")
      and "shell: never the rules note" in raw("tests/test_hub.py")),
-    ("docs/install.md", r"after (\d+) minutes with no call asked or answered the next result carries the rules again",
-     lambda m: quiet_gap_holds(int(m[1]))),
+    ("docs/install.md", r"after (\d+) minutes with no call asked or answered, and none unanswered \(a call left unanswered "
+                        r"counts for at most (\d+) minutes, and a cancelled one not at all\), the next result carries the "
+                        r"rules again: .{0,200}? A Mac's sleep counts toward the \1 minutes",
+     lambda m: quiet_gap_holds(int(m[1])) and unanswered_bound_holds(int(m[2]))
+     and "return max(now[0] - then[0], now[1] - then[1])" in function_src("lib/mcp_lazy.py", "Front.since")),
     ("SECURITY.md", r"after (\d+) minutes with no call asked or answered \(and none unanswered\), the next result carries "
                     r"the note again",
      lambda m: quiet_gap_holds(int(m[1]))),
