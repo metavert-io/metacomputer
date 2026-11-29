@@ -2106,7 +2106,7 @@ CLAIMS = [
      lambda m: "host-agent" not in raw("bin/metacomputer") and raw("lib/hostkit/agent.py").startswith("#!/usr/bin/env python3")),
     ("SECURITY.md", r"in the account's own environment \(nothing sshd or the controller passed on\)",
      lambda m: 'env = {"HOME": home(), "USER": pw.pw_name' in py_top_fn("lib/hostkit/agent.py", "child_env")
-     and "os.environ" not in py_top_fn("lib/hostkit/agent.py", "child_env").replace('os.environ.get("TMPDIR")', "")
+     and "os.environ" not in py_top_fn("lib/hostkit/agent.py", "child_env").replace('os.environ.get("TMPDIR")', "").replace('os.environ.get("MCOMP_LOCK_DIR")', "")
      and "env=dict(child_env(), **(extra or {}))" in py_top_fn("lib/hostkit/agent.py", "run_cli") and "shell=True" not in raw("lib/hostkit/agent.py")),
     ("SECURITY.md", r"its runner and nothing else of the host's `config/local.env` \(no `SSH_AUTH=cert` and its CA, no `DRIVER_MODE`, no shared clipboard, audio or Rosetta\), keys only, sharing off",
      lambda m: '[ -z "$hosted_for" ] || [ "$k" = LUME ] || continue' in raw("scripts/vm-commands.sh")
@@ -2134,6 +2134,15 @@ CLAIMS = [
      and 'vms[name].update(state="ready", host_key=hk)' in py_top_fn("lib/hostkit/agent.py", "op_create")
      and 'return (f"# Kept for a controlling Mac (lib/hostkit/agent.py): controller {controller}, VM id {vid} "' in raw("lib/hostkit/agent.py")
      and '"# Kept for a controlling Mac (lib/hostkit/agent.py): controller $hosted_for, VM id $hosted_id (.hosted/$hosted_for/vms.json)."' in raw("scripts/vm-commands.sh")),
+    ("SECURITY.md", r"A request that changes the VM makes that check, and runs every step, under the host's own lock on that VM",
+     lambda m: all(f'with held(controller, w, "{o}"):' in py_top_fn("lib/hostkit/agent.py", f"op_{o}") for o in ("start", "stop", "delete"))
+     and 'with held(controller, w, f"checkpoint {w[\'action\']}"):' in py_top_fn("lib/hostkit/agent.py", "op_checkpoint")
+     and "host_lock(W.host_vm(controller, w[\"vm\"]), 7," in py_top_fn("lib/hostkit/agent.py", "held")
+     and (lambda f: f.find("host_lock(hname, 7,") < f.find("host_lock(W.host_vm(controller, src), 8,") < f.find("reg = read_registry(controller)"))
+     (py_top_fn("lib/hostkit/agent.py", "op_create"))
+     and "pass_fds=tuple(HELD)" in py_top_fn("lib/hostkit/agent.py", "run_cli")
+     and 'path = os.path.join(d, f"vm-{self.hname}.lock")' in raw("lib/hostkit/agent.py")
+     and "lock_fd_held \"$fd\" \"$file\" && return 0" in fn_src("scripts/lib.sh", "lock_hold")),
     ("SECURITY.md", r"The host's own `vm delete` of one removes its entry and keys folder too",
      lambda m: 'hosted_mark="$(vm_hosted_mark "$settings_file")"' in raw("scripts/vm-commands.sh")
      and '"$PY" -I -B "$LAB_ROOT/lib/hostkit/hosted.py" forget --vm "$VM_NAME"' in raw("scripts/vm-commands.sh")
@@ -2159,10 +2168,11 @@ CLAIMS = [
      and 'if "$PY" "$LAB_ROOT/lib/hostkit/hosts.py" status "${SSH_HOST:-}" --json >/dev/null 2>&1; then' in fn_src("scripts/vm-commands.sh", "vm_delete_remote")
      and '[ "${PROVIDER:-}" = mac-host ] || die "--forget is for a VM on a Mac host' in fn_src("scripts/vm-commands.sh", "vm_delete_remote")),
     ("SECURITY.md", r"A create checks everything before it writes anything, and each VM takes one change at a time",
-     lambda m: (lambda f: f.find("with vm_lock(controller, name):") < f.find("change_registry(controller, add)")
-                < f.find("private_file(ssh_dir, \"controller.pub\"") and f.find("if vnc and not password:") < f.find("with vm_lock"))
+     lambda m: (lambda f: 0 < f.find("locks.enter_context(vm_lock(controller, name))") < f.find("change_registry(controller, add)")
+                < f.find("private_file(ssh_dir, \"controller.pub\"") and f.find("if vnc and not password:") < f.find("locks.enter_context(vm_lock"))
      (py_top_fn("lib/hostkit/agent.py", "op_create"))
-     and all("with vm_lock(controller, w[\"vm\"]):" in py_top_fn("lib/hostkit/agent.py", o)
+     and "stack.enter_context(vm_lock(controller, w[\"vm\"]))" in py_top_fn("lib/hostkit/agent.py", "held")
+     and all("with held(controller, w," in py_top_fn("lib/hostkit/agent.py", o)
              for o in ("op_start", "op_stop", "op_delete", "op_checkpoint"))
      and "fcntl.LOCK_EX | fcntl.LOCK_NB" in raw("lib/hostkit/agent.py")),
     ("SECURITY.md", r"once its gateway is checked to be the process listening there \(its pid file, its command line, its socket\)",

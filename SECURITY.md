@@ -1948,7 +1948,10 @@ boundaries:
   and each VM takes one change at a time (its lock, shared by create, delete, start, stop and checkpoints). Before
   every request, the VM by its name must still be the one made for that controller (the line its vm create wrote
   with the agent's id for it, and the host key its build pinned): otherwise its entry is dropped and nothing is done
-  to it. The host's own `vm delete` of one removes its entry and keys folder too. The 2-macOS-VM limit counts every VM on the host.
+  to it. A request that changes the VM makes that check, and runs every step, under the host's own lock on that VM
+  (the one its build, start, `vm delete`, restore and checkpoints take; a copy's source's too), passed on to each step
+  (lib.sh takes an inherited lock as held): the host's own commands can't delete or replace the VM between the check
+  and a step. The host's own `vm delete` of one removes its entry and keys folder too. The 2-macOS-VM limit counts every VM on the host.
 - **A relay reaches the VM, nothing of the host's.** `ssh NAME` and `view NAME` connect only to the port of that VM's
   own gateway on the host's 127.0.0.1, while the VM runs, once its gateway is checked to be the process listening there
   (its pid file, its command line, its socket) and, once connected, to be the process that accepted the connection

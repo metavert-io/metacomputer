@@ -54,7 +54,8 @@ All notable changes to metacomputer are recorded here. The format follows
     checks everything before it writes anything, and each VM takes one change at a time (its lock, shared by create,
     delete, start, stop and checkpoints; another meanwhile is refused). Before every request the VM must still be
     the one made for that controller (its settings' line with its id, its build's host key), or it's dropped from the
-    controller's list untouched; the host's own `vm delete` of one removes its entry and keys too. A relay that runs
+    controller's list untouched; the check and every step of a request that changes it run under the host's own lock
+    on that VM, passed on to each step; the host's own `vm delete` of one removes its entry and keys too. A relay that runs
     when the host's owner takes its VM (a handoff, an approval sitting there) is closed within seconds (nothing in it
     blocks: a side that stops reading can't keep it open, and what it holds is bounded and dropped), and none
     relays a byte until the gateway is checked to be the process that accepted its connection. Every request to a

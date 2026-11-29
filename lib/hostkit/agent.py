@@ -169,6 +169,82 @@ class vm_lock:
         os.close(self.fd)
 
 
+HELD = []                      # the descriptors of this Mac's own VM locks this request holds (host_lock): 7, then 8
+
+
+def cli_lock_dir():
+    """The folder this Mac's own metacomputer keeps its locks in (scripts/lib.sh mc_lock_dir): MCOMP_LOCK_DIR when the
+    key line sets it (a test's line does; env -i lets nothing else set it), else the per-user temporary folder's
+    metacomputer-locks. Made 0700 when it's missing; never a link or another account's."""
+    d = os.environ.get("MCOMP_LOCK_DIR") or ""
+    if not d:
+        try:
+            t = subprocess.run(["/usr/bin/getconf", "DARWIN_USER_TEMP_DIR"], capture_output=True, text=True, timeout=10,
+                               env=child_env(), stdin=subprocess.DEVNULL).stdout.strip().rstrip("/")
+        except (OSError, subprocess.SubprocessError):
+            t = ""
+        d = os.path.join(t or f"/tmp/mcomp-{os.getuid()}", "metacomputer-locks")
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    st = os.lstat(d)
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
+        raise Refused("this Mac's lock folder isn't this account's own: nothing was done")
+    return d
+
+
+class host_lock:
+    """This Mac's own lock for its VM HNAME (scripts/lib.sh lock_hold: an flock on LOCKDIR/vm-HNAME.lock, the one its
+    build, start, vm delete, restore and checkpoints take), held by this request on descriptor FD (7; a copy's source
+    8, after it, the order guests/macos/cli.sh takes them in) from before the VM is verified until the request's last
+    step ends, and given to every step it runs on the same descriptor, which lib.sh's lock_fd_held takes as held
+    already. So none of this Mac's own commands can delete, rebuild or replace the VM between the check and a step,
+    and no step waits on the request (no deadlock: nothing the request runs takes a lock it holds in another way).
+    Waited for 10 s (MCOMP_LOCK_WAIT's default), else Refused, naming who holds it."""
+
+    def __init__(self, hname, fd, what):
+        if not (0 < len(hname) <= 24 and all(c in "abcdefghijklmnopqrstuvwxyz0123456789-" for c in hname)):
+            raise Refused("not a VM's name on this host")
+        self.hname, self.fd, self.what = hname, fd, what
+
+    def __enter__(self):
+        try:
+            os.fstat(self.fd)
+            raise Refused(f"descriptor {self.fd} is in use in this agent: nothing was done")
+        except OSError:
+            pass
+        d = cli_lock_dir()
+        path = os.path.join(d, f"vm-{self.hname}.lock")
+        f = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    os.close(f)
+                    try:
+                        with open(os.path.join(d, f"vm-{self.hname}.owner")) as o:
+                            who = W.shown(" ".join(ln.strip() for ln in o.read(400).splitlines()), 120)
+                    except OSError:
+                        who = "?"
+                    raise Refused(f"this host's own metacomputer is changing {self.hname} now ({who}): nothing was "
+                                  "done; try again when that's over") from None
+                time.sleep(0.2)
+        os.dup2(f, self.fd)                       # inheritable, as lib.sh's exec N>> is
+        os.close(f)
+        HELD.append(self.fd)
+        try:
+            private_file(d, f"vm-{self.hname}.owner",
+                         f"pid={os.getpid()}\nsince={time.strftime('%H:%M:%S')}\nwhat={self.what}\n")
+        except OSError:
+            pass
+        return self
+
+    def __exit__(self, *exc):
+        HELD.remove(self.fd)
+        os.close(self.fd)
+
+
 def write_registry(controller, vms):
     d = controller_dir(controller)
     tmp = os.path.join(d, f".vms.{os.getpid()}")
@@ -269,6 +345,9 @@ def child_env():
     t = os.environ.get("TMPDIR") or ""
     if t.startswith("/") and all(c.isalnum() or c in "/._-" for c in t):
         env["TMPDIR"] = t
+    ld = os.environ.get("MCOMP_LOCK_DIR") or ""
+    if ld.startswith("/") and all(c.isalnum() or c in "/._-" for c in ld):
+        env["MCOMP_LOCK_DIR"] = ld          # (the line's: its steps lock where this agent does)
     return env
 
 
@@ -279,7 +358,7 @@ def run_cli(args, timeout, forward=True, stdin=None, extra=None):
     list updated. Returns (exit status, the last lines)."""
     p = subprocess.Popen([CLI, *args], stdin=subprocess.DEVNULL if stdin is None else subprocess.PIPE,
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=dict(child_env(), **(extra or {})),
-                         cwd=LAB, start_new_session=True)
+                         cwd=LAB, start_new_session=True, pass_fds=tuple(HELD))
     if stdin is not None:
         try:
             p.stdin.write(stdin)
@@ -524,7 +603,13 @@ def op_create(controller, w):
     if src is not None and not registry.has(guest, "cli.sh"):
         raise Refused(f"from={src}: a {manifests.label(guest)} VM isn't made as a copy (its guest has no copies of an "
                       "approved VM)")
-    with vm_lock(controller, name):
+    import contextlib
+    with contextlib.ExitStack() as locks:
+        locks.enter_context(vm_lock(controller, name))
+        locks.enter_context(host_lock(hname, 7, f"lib/hostkit/agent.py for the controller {controller}: create {name}"))
+        if src is not None:
+            locks.enter_context(host_lock(W.host_vm(controller, src), 8, f"lib/hostkit/agent.py for the controller "
+                                          f"{controller}: create {name} from {src}"))
         reg = read_registry(controller)
         if name in reg:
             raise Refused(f"this controller has a VM {name} on this host already "
@@ -590,8 +675,19 @@ def op_create(controller, w):
     return out
 
 
+def held(controller, w, op):
+    """This controller's lock on its VM (vm_lock), then this Mac's own lock on it (host_lock), for a request that
+    changes it: the VM is verified, and every step run, under both."""
+    import contextlib
+    stack = contextlib.ExitStack()
+    stack.enter_context(vm_lock(controller, w["vm"]))
+    stack.enter_context(host_lock(W.host_vm(controller, w["vm"]), 7,
+                                  f"lib/hostkit/agent.py for the controller {controller}: {op} {w['vm']}"))
+    return stack
+
+
 def op_start(controller, w):
-    with vm_lock(controller, w["vm"]):
+    with held(controller, w, "start"):
         return _start(controller, w)
 
 
@@ -604,7 +700,7 @@ def _start(controller, w):
 
 
 def op_stop(controller, w):
-    with vm_lock(controller, w["vm"]):
+    with held(controller, w, "stop"):
         return _stop(controller, w)
 
 
@@ -617,7 +713,7 @@ def _stop(controller, w):
 
 
 def op_delete(controller, w):
-    with vm_lock(controller, w["vm"]):
+    with held(controller, w, "delete"):
         return _delete(controller, w)
 
 
@@ -675,7 +771,7 @@ def forget_vm(controller, hname, vid):
 def op_checkpoint(controller, w):
     if w["action"] == "list":
         return _checkpoint(controller, w)
-    with vm_lock(controller, w["vm"]):
+    with held(controller, w, f"checkpoint {w['action']}"):
         return _checkpoint(controller, w)
 
 
@@ -880,11 +976,11 @@ RELAYS = ("ssh", "view")
 USAGE = ("usage: lib/hostkit/agent.py --controller ID   (the forced command of a controlling Mac's key in "
          "authorized_keys, started by it with env -i; what it does comes from SSH_ORIGINAL_COMMAND: docs/hosts.md)")
 PROG = "lib/hostkit/agent.py"
-# The variables it may start with: its key line's (words.LINE_ENV and PATH; HOME when the host's owner put one in the
-# line), and what macOS's Python sets for itself under env -i (CoreFoundation's text encoding; PEP 538's LC_CTYPE;
+# The variables it may start with: its key line's (words.LINE_ENV and PATH; HOME and MCOMP_LOCK_DIR when the host's
+# owner put them in the line, as a test's does: env -i lets nothing else set them), and what macOS's Python sets for itself under env -i (CoreFoundation's text encoding; PEP 538's LC_CTYPE;
 # the Command Line Tools' python3 their SDK's folders). Anything else means it wasn't started by that line.
-ENV_OK = {"PATH", "HOME", *W.LINE_ENV, "__CF_USER_TEXT_ENCODING", "LC_CTYPE", "SDKROOT", "CPATH", "LIBRARY_PATH",
-          "MANPATH"}
+ENV_OK = {"PATH", "HOME", "MCOMP_LOCK_DIR", *W.LINE_ENV, "__CF_USER_TEXT_ENCODING", "LC_CTYPE", "SDKROOT", "CPATH",
+          "LIBRARY_PATH", "MANPATH"}
 
 
 def env_problem(env=None):

@@ -175,6 +175,13 @@ st_path = os.path.join(LAB, "runner.json")
 def load(): return json.load(open(st_path))
 def save(d): json.dump(d, open(st_path, "w"))
 a = sys.argv[1:]
+held = {}
+for fd in (7, 8):
+    try: held[fd] = os.fstat(fd).st_ino
+    except OSError: pass
+open(os.path.join(LAB, "stub-fds.log"), "a").write(json.dumps({"call": " ".join(a), "held": held}) + "\n")
+if os.path.exists(os.path.join(LAB, "stub-wait")) and open(os.path.join(LAB, "stub-wait")).read().strip() in " ".join(a):
+    import time; time.sleep(5)
 if os.path.exists(os.path.join(LAB, "stub-fail")) and open(os.path.join(LAB, "stub-fail")).read().strip() in " ".join(a):
     print("the stand-in fails as told"); sys.exit(3)
 def vmfile(n): return os.path.join(LAB, "config", "vms", n + ".env")
@@ -233,6 +240,8 @@ if a[:1] == ["--vm"] and a[2:3] in (["start"], ["stop"]):
 if a[:2] == ["vm", "delete"]:
     n = a[2]; os.remove(vmfile(n)); save([v for v in load() if v["name"] != n]); print("deleted"); sys.exit(0)
 if a[:1] == ["--vm"] and a[2:3] in (["checkpoint"], ["restore"]):
+    if a[3:4] == ["--delete"]:
+        save([v for v in load() if v["name"] != a[1] + "-ckpt-" + a[4]])
     print("checkpoint " + " ".join(a[3:])); sys.exit(0)
 print("the stand-in doesn't know " + " ".join(a)); sys.exit(9)
 '''
@@ -274,7 +283,7 @@ REAL = r'''#!/bin/bash
 # in for (stub.py), each call recorded.
 LAB="$(cd "$(dirname "$0")/.." && pwd)"
 printf '%s\n' "$*" >> "$LAB/stub-calls.log"
-case "${1:-} ${2:-}" in "vm create"|"vm delete") export MCOMP_LOCK_DIR="$LAB/locks"; exec "$LAB/bin/metacomputer.real" "$@" ;; esac
+case "${1:-} ${2:-}" in "vm create"|"vm delete") export MCOMP_LOCK_DIR="${MCOMP_LOCK_DIR:-$LAB/locks}"; exec "$LAB/bin/metacomputer.real" "$@" ;; esac
 exec "@PY@" "$LAB/stub.py" "$@"
 '''
 
@@ -311,10 +320,10 @@ class Host:
         return [*W.agent_argv(PY, self.co, controller), *extra]
 
     def env(self, extra=None):
-        """What the key line's env -i leaves the agent (and HOME: the test line sets the host's own, as a test's
-        line may): exactly these, nothing else."""
-        e = {"PATH": W.LINE_PATH, "HOME": self.home, "SSH_ORIGINAL_COMMAND": "", "SSH_CONNECTION": "",
-             "MCOMP_ENV_PROBE": ""}
+        """What the key line's env -i leaves the agent (and HOME and MCOMP_LOCK_DIR: the test line sets the host's own,
+        as a test's line may): exactly these, nothing else."""
+        e = {"PATH": W.LINE_PATH, "HOME": self.home, "MCOMP_LOCK_DIR": os.path.join(self.co, "locks"),
+             "SSH_ORIGINAL_COMMAND": "", "SSH_CONNECTION": "", "MCOMP_ENV_PROBE": ""}
         e.update(extra or {})
         return e
 
@@ -663,10 +672,10 @@ def _agent_requests(h):
     os.remove(os.path.join(h.co, "stub-fail"))
     n = len(h.calls())
     rc, ans, err = h.ask("ctrla1", "mchost/1 delete ck")
-    check("...and once they go: each checkpoint by this Mac's own checkpoint --delete, then its vm delete",
-          rc == 0 and h.calls()[n:] == ["--vm ctrla1-ck checkpoint --delete before --yes",
-                                        "--vm ctrla1-ck checkpoint --delete x --yes",
-                                        "vm delete ctrla1-ck --confirm ctrla1-ck --delete-vault"], (rc, err, h.calls()[n:]))
+    check("...and once they go: each checkpoint left by this Mac's own checkpoint --delete (before went on the first "
+          "try), then its vm delete", rc == 0 and h.calls()[n:] == ["--vm ctrla1-ck checkpoint --delete x --yes",
+                                                                    "vm delete ctrla1-ck --confirm ctrla1-ck --delete-vault"],
+          (rc, err, h.calls()[n:]))
     json.dump([v for v in json.load(open(os.path.join(h.co, "runner.json"))) if not v["name"].startswith("ctrla1-ck")],
               open(os.path.join(h.co, "runner.json"), "w"))
     # The VM by its name here must still be the one made for this controller: its settings' line with its id, and its
@@ -721,6 +730,15 @@ def _agent_requests(h):
           (rc, ans, h.calls()[-2:]))
     rc, ans, err = h.ask("ctrlb2", "mchost/1 create m2 macos from=m0", keys_doc("fghij", pw=None))
     check("another controller's copy of it: refused (not its own)", rc == 1 and "from=m0" in err, (rc, err))
+    # Every step a request runs is given this Mac's own lock on its VM, held by the request (descriptor 7), and a copy
+    # its source's too (8): this Mac's commands take them as held already.
+    fds = [json.loads(ln) for ln in open(os.path.join(h.co, "stub-fds.log"))]
+    ino = lambda n: os.stat(os.path.join(h.co, "locks", f"vm-{n}.lock")).st_ino  # noqa: E731
+    copy = [x["held"] for x in fds if x["call"] == "vm create ctrla1-m1 --os macos --from ctrla1-m0 --yes"]
+    check("...the copy's step was given this Mac's lock on the copy (7) and on its source (8), both held by the agent",
+          copy == [{"7": ino("ctrla1-m1"), "8": ino("ctrla1-m0")}], (copy, fds[-3:]))
+    starts = [x["held"] for x in fds if x["call"] == "--vm ctrla1-web start"]
+    check("...and a start its VM's (7) only", starts and all(x == {"7": ino("ctrla1-web")} for x in starts), starts)
     # the log
     log = h.log()
     check("every request is logged on the host, refused ones too (controller, peer, op, words, rc)",
@@ -961,7 +979,7 @@ def _controller_and_sshd(td, host, sd):
           and open(os.path.join(host.home, ".ssh", "metacomputer@hosts", "h1", "known_hosts")).read().startswith("mchost-h1 ssh-ed25519 "))
     # The host's owner adds the line (here: HOME set to the host's own for the stand-in, after env -i; the agent and
     # sshd are real, and so is the account's login shell, which reads the line).
-    test_line = line.replace(f"PATH={W.LINE_PATH} ", f"PATH={W.LINE_PATH} HOME={host.home} ", 1)
+    test_line = line.replace(f"PATH={W.LINE_PATH} ", f"PATH={W.LINE_PATH} HOME={host.home} MCOMP_LOCK_DIR={host.co}/locks ", 1)
     write(os.path.join(sd["dir"], "authorized_keys"), test_line + "\n", 0o600)
     rc, out, err = c.run("host", "status", "h1")
     check("host status: the agent answers through sshd (the forced command)", rc == 0 and f"controller id {cid}" in out
@@ -995,7 +1013,7 @@ def _controller_and_sshd(td, host, sd):
     check("host add again: a new key and line, the same controller id (the pin kept)", rc == 3 and newline
           and f"--controller {cid}" in newline[0] and newline[0] != line and os.path.exists(keyf), (rc, out[-400:], err))
     line = newline[0] if newline else line
-    test_line = line.replace(f"PATH={W.LINE_PATH} ", f"PATH={W.LINE_PATH} HOME={host.home} ", 1)
+    test_line = line.replace(f"PATH={W.LINE_PATH} ", f"PATH={W.LINE_PATH} HOME={host.home} MCOMP_LOCK_DIR={host.co}/locks ", 1)
     write(os.path.join(sd["dir"], "authorized_keys"), test_line + "\n", 0o600)
     rc, out, err = c.run("host", "status", "h1", "--json")
     st = json.loads(out) if out.strip().startswith("{") else {}
@@ -1069,7 +1087,7 @@ def _controller_and_sshd(td, host, sd):
                          "--python", PY)
     newline = [ln for ln in out.splitlines() if ln.startswith("command=")]
     line = newline[0] if newline else line
-    test_line = line.replace(f"PATH={W.LINE_PATH} ", f"PATH={W.LINE_PATH} HOME={host.home} ", 1)
+    test_line = line.replace(f"PATH={W.LINE_PATH} ", f"PATH={W.LINE_PATH} HOME={host.home} MCOMP_LOCK_DIR={host.co}/locks ", 1)
     write(os.path.join(sd["dir"], "authorized_keys"), test_line + "\n", 0o600)
     rc, out, err = c.run("host", "status", "h1")
     check("...and with the new line its owner adds, the host works again (the same controller id)", rc == 0
@@ -1362,7 +1380,7 @@ def _selective_env(td, host, sd):
     rc, out, err = c.at_terminal(*args)
     hl = [ln for ln in out.splitlines() if ln.startswith("command=")]
     write(os.path.join(sd["dir"], "authorized_keys"), (hl[0] if hl else "").replace(
-        f"PATH={W.LINE_PATH} ", f"PATH={W.LINE_PATH} HOME={host.home} ", 1) + "\n", 0o600)
+        f"PATH={W.LINE_PATH} ", f"PATH={W.LINE_PATH} HOME={host.home} MCOMP_LOCK_DIR={host.co}/locks ", 1) + "\n", 0o600)
     rc, out, err = c.run("host", *args[:-2])
     check("host add through that sshd: REMOVE THE LINE NOW, first, from the host's own reading of its sshd's settings "
           "(AcceptEnv BASH_ENV SHLVL, its file and line), though the probe didn't get through (exit 1)", rc == 1
@@ -1419,7 +1437,7 @@ def _env_through_sshd(td, host, sd):
     if os.path.exists(marker):
         os.remove(marker)
     # Now: the line's env -i and an isolated Python. (HOME after env -i: the stand-in host's, as in the line above.)
-    line = W.key_line(PY, host.co, "abc123", key).replace(f"PATH={W.LINE_PATH} ", f"PATH={W.LINE_PATH} HOME={host.home} ", 1)
+    line = W.key_line(PY, host.co, "abc123", key).replace(f"PATH={W.LINE_PATH} ", f"PATH={W.LINE_PATH} HOME={host.home} MCOMP_LOCK_DIR={host.co}/locks ", 1)
     write(os.path.join(sd["dir"], "authorized_keys"), line + "\n", 0o600)
     r = subprocess.run(ssh, capture_output=True, timeout=30, stdin=subprocess.DEVNULL)
     ans = json.loads(r.stdout.decode().strip().splitlines()[-1]) if r.returncode == 0 and r.stdout.strip() else {}
@@ -1452,7 +1470,7 @@ def _env_through_sshd(td, host, sd):
     rc, out, err = c.at_terminal(*args[1:])
     hl = [ln for ln in out.splitlines() if ln.startswith("command=")]
     write(os.path.join(sd["dir"], "authorized_keys"), (hl[0] if hl else "").replace(
-        f"PATH={W.LINE_PATH} ", f"PATH={W.LINE_PATH} HOME={host.home} ", 1) + "\n", 0o600)
+        f"PATH={W.LINE_PATH} ", f"PATH={W.LINE_PATH} HOME={host.home} MCOMP_LOCK_DIR={host.co}/locks ", 1) + "\n", 0o600)
     rc, out, err = c.run(*args)
     check("host add through an sshd that takes this Mac's variables (its probe got through): REMOVE THE LINE NOW, "
           "first, saying AcceptEnv and the login shell (exit 1)", rc == 1 and err.startswith("metacomputer: REMOVE THE LINE NOW")
@@ -1533,6 +1551,42 @@ def _hosted_settings(h):
                        env=dict(own, MCOMP_NO_DEFAULT_VM="1"))
     check("(...while a VM of the host's own still keeps its SSH keys, as before)", r.returncode == 0
           and b"SSH keys" in r.stdout.split(b"It keeps:")[-1], r)
+    # The agent holds this Mac's own lock on the VM (the one its vm delete, build, start and checkpoints take) from its
+    # check to its last step: the owner's commands can't delete or replace the VM in between, and the agent's own steps
+    # (given it) don't wait on it.
+    rc, ans, err = h.ask("ctrla5", "mchost/1 create web3 ubuntu", keys_doc("FGHIJ"))
+    json.dump(json.load(open(os.path.join(h.co, "runner.json"))) + [{"name": "ctrla5-web3-ckpt-a", "status": "stopped",
+                                                                     "os": "linux"}], open(os.path.join(h.co, "runner.json"), "w"))
+    write(os.path.join(h.co, "stub-wait"), "ctrla5-web3 checkpoint --delete a")
+    env3 = h.env({"SSH_ORIGINAL_COMMAND": "mchost/1 delete web3", "SSH_CONNECTION": "192.0.2.7 1 192.0.2.1 22"})
+    p = subprocess.Popen(h.argv("ctrla5"), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         env=env3)
+    time.sleep(2)
+    r1 = subprocess.run([mc, "vm", "delete", "ctrla5-web3", "--confirm", "ctrla5-web3"], capture_output=True, timeout=120,
+                        env=dict(own, MCOMP_NO_DEFAULT_VM="1", MCOMP_LOCK_WAIT="1"))
+    out, err3 = p.communicate(timeout=120)
+    os.remove(os.path.join(h.co, "stub-wait"))
+    check("the host owner's own vm delete while the agent's delete is between its steps: refused (this Mac's lock on "
+          "it is the agent's, it says so)", r1.returncode != 0 and b"another build or change of the VM ctrla5-web3" in r1.stderr
+          and b"lib/hostkit/agent.py for the controller ctrla5: delete web3" in r1.stderr, r1)
+    check("...and the agent's own steps, given the lock, go ahead: its checkpoint, then this Mac's real vm delete",
+          p.returncode == 0 and not os.path.exists(os.path.join(h.co, "config", "vms", "ctrla5-web3.env"))
+          and "ctrla5-web3" not in open(os.path.join(h.co, "runner.json")).read(), (p.returncode, err3[-400:]))
+    rc, ans, err = h.ask("ctrla5", "mchost/1 create web4 ubuntu", keys_doc("KLMNO"))
+    lk = os.open(os.path.join(h.co, "locks", "vm-ctrla5-web4.lock"), os.O_WRONLY | os.O_CREAT, 0o600)
+    import fcntl
+    fcntl.flock(lk, fcntl.LOCK_EX)
+    write(os.path.join(h.co, "locks", "vm-ctrla5-web4.owner"), "pid=1\nsince=00:00:00\nwhat=metacomputer --vm ctrla5-web4 build\n")
+    try:
+        n = len(h.calls())
+        t0 = time.time()
+        rc, ans, err = h.ask("ctrla5", "mchost/1 start web4")
+        check("while the host's own metacomputer holds a VM's lock (a build of its owner's): the agent's start waits, "
+              "then is refused, naming it, nothing run", rc == 1 and "this host's own metacomputer is changing ctrla5-web4"
+              in err and "build" in err and len(h.calls()) == n and time.time() - t0 >= 9, (rc, err, round(time.time() - t0)))
+    finally:
+        os.close(lk)
+    h.ask("ctrla5", "mchost/1 delete web4")
     # A copy (macos _clone-from SRC) holds its source's lock from before it reads the source until its own keys are in
     # place: one that can't have it (the source being deleted or replaced) copies nothing.
     import fcntl
