@@ -594,7 +594,7 @@ def main(argv=None):
     p.add_argument("--os-default-problem", action="append", default=[])  # OS=why it can't be read
     p.add_argument("--os-pick", default="")                  # with --os: the computer --os OS acts on (scripts/lib.sh)
     p.add_argument("--os-pick-how", default="")              # ...and how it was chosen (os-default, default, only)
-    p.add_argument("--os-pick-problem", default="")          # ...or why --os OS can't choose one
+    p.add_argument("--os-pick-problem", default="", action="text")   # ...or why --os OS can't choose one (may start with -)
     p.add_argument("--json", action="store_true")
     p = sub.add_parser("facts")
     p.add_argument("name")

@@ -542,6 +542,15 @@ def os_aware(td):
               (rc, err, rc2, err2, d.get("problems")))
         rc, got, err = b.resolve("oddball")
         check("...and loading it by name is refused, as before", rc == 1 and "GUEST=windows" in err, (rc, err))
+        rows = os.path.join(b.root, "rows.jsonl")
+        write(rows, json.dumps({"file": "config/local.env", "kind": "local", "vm": "mainvm", "baseline": "mainvm-baseline",
+                                "ssh_port": "2277", "vnc_port": "5977", "ok": True, "guest": "ubuntu"}) + "\n")
+        r = subprocess.run([PY, os.path.join(b.co, "lib", "vms.py"), "list", "--settings", rows, "--runner-failed",
+                            "--os", "ubuntu", "--os-pick-problem", "--os ubuntu: a refusal that starts with a dash",
+                            "--json"], capture_output=True, text=True, timeout=60)
+        check("vms.py takes --os-pick-problem as text: a refusal that starts with '-' is reported, never a usage error "
+              "(it would abort list)", r.returncode == 1 and (json_of(r).get("os_pick") or {}).get("problem")
+              == "--os ubuntu: a refusal that starts with a dash", (r.returncode, r.stdout[-300:], r.stderr[-300:]))
         os.unlink(bad)
         # browser per OS: a setting its OS can't take shows as the OS's own, and the note names only what its own file set
         base1 = "GUEST=macos\nSSH_PORT=2502\nVNC_PORT=6202\n"
