@@ -18,7 +18,7 @@
   "homes": "/home",
   "boot_id": "cat /proc/sys/kernel/random/boot_id",
   "session_ready": "test -s /run/user/$(id -u)/metacomputer/session-ready",
-  "features": ["storage", "secrets", "guest_vnc", "desktop_record", "agent_terminal", "desktop_restart", "browser_profiles"],
+  "features": ["storage", "secrets", "guest_vnc", "desktop_record", "agent_terminal", "desktop_restart", "browser_profiles", "desktop_shot"],
   "accounts": {
     "desktop": "cua (GUEST_USER): the desktop and Cua Driver, no sudo",
     "admin": "cuaadmin (ADMIN_USER): the setup's account, with full sudo until the setup ends",
