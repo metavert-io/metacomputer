@@ -315,6 +315,9 @@ LINT_ALLOW = [
     ("bin/metacomputer", "vm:help|claude:help|secrets:help) return 0 ;; esac",
      "`metacomputer claude help` is that command's own word for its usage, as above"),
     ("bin/metacomputer", "claude)          mod=vm_claude; margs=(--help) ;;", "`metacomputer claude --help`, as above"),
+    ("bin/metacomputer", "mc_guest_has agent_terminal || mc_no_feature claude ;;",
+     "`metacomputer claude`'s check of the computer's guest (its manifest's agent_terminal), naming the command in its "
+     "refusal, as above"),
     ("bin/metacomputer", 'claude) case "${1:-}" in read|wait|status|_probe|_keeper', "`metacomputer claude`'s session-"
      "guard notice (its token is the vault's), as above"),
     ("bin/metacomputer", "# Claude Code inside the VM (lib/vm_claude.py): each step goes through",

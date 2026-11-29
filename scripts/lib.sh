@@ -491,10 +491,24 @@ elif [ -z "${MCOMP_CONFIG:-}" ]; then
   export MCOMP_NO_DEFAULT_VM=1
 fi
 unset MCOMP_VM_ARG mc_sel_name
-GUEST_RUN_DIR="/home/$GUEST_USER/metacomputer-runs"
-# The computer's guest operating system (guests/<os>/, lib/guestkit/registry.py): every computer runs the default one
-# until its settings can say otherwise (no setting names one yet). MC_GUEST_DIR is its folder.
-MC_GUEST="$MC_GUEST_DEFAULT"; MC_GUEST_DIR="$LAB_ROOT/$(mc_gs "$MC_GUEST" dir)"
+GUEST_RUN_DIR="/home/$GUEST_USER/metacomputer-runs"   # (the guest's homes folder, below, once its guest is known)
+# The computer's guest operating system (guests/<os>/, lib/guestkit/registry.py): its settings' GUEST (written by
+# `vm create NAME --os OS` into config/vms/NAME.env), else the default guest. One this checkout doesn't have is refused,
+# never taken for another; so is one in config/local.env (the main VM runs the default guest) or on a computer
+# elsewhere (its provider's image is the default guest's until a provider says which guests it offers). MC_GUEST_DIR
+# is its folder; the programs a command starts read it as MCOMP_GUEST (lib/guestkit/registry.py of_env).
+MC_GUEST="${GUEST:-$MC_GUEST_DEFAULT}"
+case " $MC_GUESTS " in *" $MC_GUEST "*) ;; *)
+  printf '%s\n' "metacomputer: GUEST=$MC_GUEST in $MC_SETTINGS_LABEL isn't a guest this checkout has ($MC_GUESTS); nothing was done" >&2; exit 1 ;; esac
+if [ "$MC_GUEST" != "$MC_GUEST_DEFAULT" ] && [ "${MC_SETTINGS_KIND:-}" != vm ]; then
+  printf '%s\n' "metacomputer: GUEST=$MC_GUEST in $MC_SETTINGS_LABEL: only a VM of its own (config/vms/NAME.env, made by metacomputer vm create NAME --os $MC_GUEST) runs another guest than the default; nothing was done" >&2; exit 1
+fi
+if [ "$MC_GUEST" != "$MC_GUEST_DEFAULT" ] && [ "${PLACE:-mac}" != mac ]; then
+  printf '%s\n' "metacomputer: GUEST=$MC_GUEST in $MC_SETTINGS_LABEL: a computer elsewhere runs the default guest ($MC_GUEST_DEFAULT) for now; nothing was done" >&2; exit 1
+fi
+MC_GUEST_DIR="$LAB_ROOT/$(mc_gs "$MC_GUEST" dir)"
+export MCOMP_GUEST="$MC_GUEST"
+GUEST_RUN_DIR="$(mc_gs "$MC_GUEST" homes)/$GUEST_USER/metacomputer-runs"
 # A computer elsewhere: a VM reached over SSH (PLACE other than mac; docs/remote.md). Its SSH goes to its own
 # address (or through its provider's tunnel), not to a port on this Mac; its lifecycle is its provider's.
 MC_REMOTE=0; [ "${PLACE:-mac}" = mac ] || MC_REMOTE=1
@@ -800,6 +814,9 @@ mc_guest() { mc_gs "$MC_GUEST" "$1"; }
 mc_gs_load() { [ ! -f "$MC_GUEST_DIR/build.sh" ] || . "$MC_GUEST_DIR/build.sh"; }
 mc_gs_has() { declare -F "gs_${MC_GUEST}_$1" >/dev/null; }    # HOOK: whether the guest brings gs_OS_HOOK
 mc_gs_run() { local h="$1"; shift; "gs_${MC_GUEST}_$h" "$@"; }   # HOOK ARGS...: the guest's gs_OS_HOOK
+# HOOK ARGS...: the guest's gs_OS_HOOK when it brings one (an optional step: one a guest may leave out), else nothing.
+mc_gs_opt() { mc_gs_has "$1" || return 0; mc_gs_run "$@"; }
+mc_guest_has() { case " $(mc_guest features) " in *" $1 "*) return 0 ;; esac; return 1; }   # FEATURE: the guest's features
 mc_gs_settings_env() { # MC_GS_ENV: the guest's own settings (its manifest's), as MCOMP_G_NAME=VALUE words for env
   local k; MC_GS_ENV=(); for k in $(mc_guest settings); do MC_GS_ENV+=("MCOMP_G_$k=${!k}"); done
 }
@@ -1020,7 +1037,7 @@ os._exit(0)' "$1" "$$" 2>/dev/null)" || return 1
 # ps that fails). Safe under set -e / pipefail.
 proc_field() { # FIELD PID
   local out rc=0
-  out="$(ps -ww -o "$1=" -p "$2" 2>/dev/null)" || rc=$?
+  out="$(trap - ERR; ps -ww -o "$1=" -p "$2" 2>/dev/null)" || rc=$?   # (a caller's ERR trap isn't this ps's to run)
   if [ "$rc" -eq 126 ] || [ "$rc" -eq 127 ]; then
     out="$("$PY" -I -B "$LAB_ROOT/lib/procinfo.py" "$1" "$2" 2>/dev/null)" || out=""
   fi
@@ -1031,7 +1048,7 @@ proc_field() { # FIELD PID
 # give exactly (this account's).
 proc_commands() {
   local out rc=0
-  out="$(ps -axww -o command= 2>/dev/null)" || rc=$?
+  out="$(trap - ERR; ps -axww -o command= 2>/dev/null)" || rc=$?
   if [ "$rc" -eq 126 ] || [ "$rc" -eq 127 ]; then
     out="$("$PY" -I -B "$LAB_ROOT/lib/procinfo.py" commands 2>/dev/null)" || out=""
   fi
@@ -1137,7 +1154,8 @@ EOF
 # the opt-out flags (mcomp-vm, or a Lume that adopted them) leaves out each
 # one whose SHARE_* setting isn't "on"; any other Lume always shares them.
 host_sharing_args() {
-  if "$LUME" run --help 2>&1 | grep -q -- "--no-host-sharing"; then
+  local help; help="$("$LUME" run --help 2>&1)"
+  if printf '%s' "$help" | grep -q -- "--no-host-sharing"; then
     local a=""
     [ "${SHARE_CLIPBOARD:-off}" = on ] || a="$a --no-share-clipboard"
     [ "${SHARE_AUDIO:-off}" = on ] || a="$a --no-share-audio"
@@ -1148,19 +1166,46 @@ host_sharing_args() {
   fi
 }
 
+# The guest's own limit of VMs running at once on a Mac (its manifest's max_running: macOS allows two macOS VMs),
+# checked before a start tries one more. Every VM of that system on this Mac counts, whoever's (Lume's list: its os).
+# Status 1 with MC_REFUSAL saying which run; a list that can't be read refuses too.
+vm_running_limit_ok() { # NAME
+  local max out
+  max="$(mc_guest max_running)"; [ -n "$max" ] || return 0
+  out="$("$LUME" ls --format json 2>/dev/null)" || { MC_REFUSAL="couldn't list the VMs with $LUME, so it can't tell how many $(mc_guest label) VMs run"; return 1; }
+  out="$(printf '%s' "$out" | "$PY" -c 'import json, sys
+try:
+    vms = json.load(sys.stdin)
+except ValueError:
+    sys.exit(2)
+print(" ".join(sorted(v.get("name", "?") for v in vms if isinstance(v, dict) and v.get("status") == "running"
+                      and str(v.get("os", "")).lower() == sys.argv[1].lower() and v.get("name") != sys.argv[2])))' \
+    "$(mc_guest lume_os)" "$1")" || { MC_REFUSAL="couldn't read the runner's list of VMs"; return 1; }
+  # shellcheck disable=SC2086
+  set -- $out
+  [ "$#" -lt "$max" ] && return 0
+  MC_REFUSAL="$(mc_guest label) allows at most $max $(mc_guest label) VMs running on a Mac at once, and $# run now ($(mc_join ", " " and " "$@")): stop one first (metacomputer --vm NAME stop)"
+  return 1
+}
 STORAGE_RUN_ARGS=()   # extra `lume run` arguments for this VM's storage (bin/metacomputer storage_prepare)
+# How a run shows the VM, and what more it's given (a macOS setup run, guests/macos/: its window on this Mac's screen,
+# with its setup help): MC_RUN_DISPLAY (none: headless, the default) and MC_RUN_ARGS, set only by the caller that wants
+# them, for that one start. The network is always the gateway's, whatever they say.
+MC_RUN_DISPLAY=none; MC_RUN_ARGS=()   # never from the environment
 vm_start() { # NAME [seed.iso]
   local name="$1" seed="${2:-}" mac st
   st="$(vm_settled_status "$name")"     # a run process that is finishing (a stop just now) gets 10 s to go
   [ "$st" = running ] && { ok "$name already running"; return 0; }
   [ "$st" != unknown ] || die "$(vm_unknown_says "$name"); not starting it again"
+  vm_running_limit_ok "$name" || die "not starting $name: $MC_REFUSAL"
   mac="$(vm_mac "$name")"; [ -n "$mac" ] || die "cannot read $name's MAC address from lume"
+  case "$MC_RUN_DISPLAY" in none|native) ;; *) die "MC_RUN_DISPLAY: none or native" ;; esac
   netgw_start "$mac"
-  local args="run $name --display none --vnc disabled --network gateway:$SOCK_DIR/net.sock"
+  local args="run $name --display $MC_RUN_DISPLAY --vnc disabled --network gateway:$SOCK_DIR/net.sock"
   [ -n "$seed" ] && args="$args --mount $seed"
   args="$args$(host_sharing_args)"
   # shellcheck disable=SC2086
-  daemonize "$LOG_DIR/lume-$name.log" "$LUME" $args ${STORAGE_RUN_ARGS[@]+"${STORAGE_RUN_ARGS[@]}"}
+  daemonize "$LOG_DIR/lume-$name.log" "$LUME" $args ${MC_RUN_ARGS[@]+"${MC_RUN_ARGS[@]}"} ${STORAGE_RUN_ARGS[@]+"${STORAGE_RUN_ARGS[@]}"}
   # The run process is the VM (Virtualization.framework runs in it): storage locks name it as their holder.
   echo "$!" > "$RUN_DIR/lume.pid"
   local i=0; while ! vm_running "$name" && [ $i -lt 60 ]; do sleep 0.5; i=$((i+1)); done
@@ -1374,7 +1419,7 @@ wait_ssh() { # ROLE TIMEOUT_S
 wait_session() { # TIMEOUT_S
   local t="${1:-240}" start; start=$(date +%s)
   while :; do
-    gssh ops 'test -s /run/user/$(id -u)/metacomputer/session-ready' 2>/dev/null && return 0
+    gssh ops "$(mc_guest session_ready)" 2>/dev/null && return 0      # the guest's own check (its manifest's)
     [ $(( $(date +%s) - start )) -ge "$t" ] && return 1
     sleep 3
   done

@@ -37,6 +37,19 @@ A manifest is a JSON object, checked by check():
     quirks         words for what the desktop does differently (each a lowercase word), for the skills and docs
     words          more words that name it (its desktop's programs, its tools), besides the ones above: shared code may
                    use none of them (the lint)
+    host_words     optional: those of its words that also name this Mac's own system (its folder's name and label, in
+                   any case), which shared code says about the Mac itself: the lint leaves them out of the guest's words
+    homes          the folder its accounts' homes are in ("/home"): where the desktop user's run folder is
+    boot_id        the command, in the guest, that prints what changes at every boot (the build waits for a reboot by it)
+    session_ready  the command, run as the desktop user over SSH, that succeeds once its desktop session is up
+    max_running    optional: how many VMs of this guest may run on one Mac at once (the system's own limit; the start
+                   says so before it tries one more)
+    features       what its computers take part in beyond the desktop ("storage": volumes and Mac folders, "secrets":
+                   the vault's fill and proxy accounts, "guest_vnc": a live view in the guest, given the live-view
+                   password, "desktop_record": `metacomputer record`, "agent_terminal": a coding agent's terminal in the
+                   computer, `metacomputer claude`)
+    health_note    optional: one line the hub adds to health_report's answer on its computers (what an agent should
+                   know there)
     owners         who reviews its folder (.github/CODEOWNERS)
 Only lib/guestkit and scripts/gen-guests.py read it; bash reads it through lib/guestkit/guests.sh (generated). A
 manifest is a contributor's input (a pull request may touch its folder only), and its values reach generated shell,
@@ -49,10 +62,12 @@ from . import registry
 
 KEYS = {"label", "version", "codename", "family", "article", "arch", "lume_os", "desktop", "display", "accessibility",
         "first_boot", "package_tool", "package_name", "setup_time", "arch_command", "shell", "accounts", "health",
-        "parts", "settings", "provides", "quirks", "words", "owners"}
+        "parts", "settings", "provides", "quirks", "words", "owners", "host_words", "homes", "boot_id",
+        "session_ready", "max_running", "features", "health_note"}
 REQUIRED = ("label", "version", "family", "article", "arch", "lume_os", "desktop", "display", "accessibility",
             "first_boot", "package_tool", "package_name", "setup_time", "arch_command", "shell", "accounts", "health",
-            "parts", "settings", "provides", "words", "owners")
+            "parts", "settings", "provides", "words", "owners", "homes", "boot_id", "session_ready", "features")
+FEATURES = ("storage", "secrets", "guest_vnc", "desktop_record", "agent_terminal")
 ACCOUNT_KEYS = ("desktop", "admin", "after_setup", "ssh")
 HEALTH_KEYS = {"program", "build", "watch", "desktop", "accessibility", "live_view", "not_ready"}
 PART_KEYS = {"provision", "entry", "finalize", "remote", "bootstrap", "firewall", "inspect"}
@@ -63,13 +78,22 @@ ARCHES = ("arm64", "x86_64")
 # Each field's whitelist: (pattern, what it is, its longest), or an int: one line of text at most that long.
 WORD = (r"[a-z][a-z0-9_-]*", "a lowercase word (letters, digits, _ and -)", 40)
 NAME_WORD = (r"[A-Za-z][A-Za-z0-9.+-]*", "a word (letters, then letters, digits and . + -)", 40)
+# A name in messages that may be two or three words ("Setup Assistant"): each word as NAME_WORD, one space between.
+NAME_WORDS = (r"[A-Za-z][A-Za-z0-9.+-]*(?: [A-Za-z0-9][A-Za-z0-9.+-]*){0,2}",
+              "a name of one to three words (each letters, then letters, digits and . + -; one space between)", 40)
+# A command the guest runs as it is (boot_id, session_ready): letters, digits, spaces and . / _ - $ ( ), no quote,
+# no ; | & < > or backtick, so it's one simple command (with at most a $(...) of its own) wherever it's sent.
+GUEST_COMMAND = (r"[A-Za-z0-9 ./_$()-]+", "a command (letters, digits, spaces and . / _ - $ ( ); no quotes, ; | & < > "
+                 "or backticks)", 120)
 FIELDS = {
     "label": (r"[A-Za-z][A-Za-z0-9 .-]*", "a name (letters, digits, spaces and . -)", 40),
     "version": (r"[0-9][0-9.]*", "a version (digits and .)", 20),
     "codename": WORD,
     "lume_os": WORD,
-    "desktop": NAME_WORD, "display": NAME_WORD, "accessibility": NAME_WORD, "first_boot": NAME_WORD,
-    "package_tool": NAME_WORD,
+    "desktop": NAME_WORDS, "display": NAME_WORDS, "accessibility": NAME_WORDS, "first_boot": NAME_WORDS,
+    "package_tool": NAME_WORDS,
+    "homes": (r"/[A-Za-z][A-Za-z0-9._-]*", "a folder at the top of the guest's disk (/home)", 32),
+    "boot_id": GUEST_COMMAND, "session_ready": GUEST_COMMAND,
     "setup_time": 80,
     "arch_command": (r"[a-z][a-z0-9 ./_-]*", "a command (lowercase letters, digits, spaces and . / _ -)", 80),
     "shell": (r"/[a-z0-9/._-]+", "an absolute path", 64),
@@ -91,8 +115,16 @@ def manifest(name):
     out["settings"] = tuple(raw.get("settings") or ())
     out["quirks"] = tuple(raw.get("quirks") or ())
     out["words"] = tuple(raw.get("words") or ())
+    out["host_words"] = tuple(raw.get("host_words") or ())
+    out["features"] = tuple(raw.get("features") or ())
     out["codename"] = raw.get("codename") or ""
+    out["max_running"] = raw.get("max_running") or 0     # 0: no limit of the system's own
     return out
+
+
+def has(name, feature):
+    """Whether the guest's computers take part in FEATURE (its manifest's features)."""
+    return feature in manifest(name)["features"]
 
 
 def label(name):
@@ -123,9 +155,10 @@ def words(name):
     m = manifest(name)
     out = [name, m["label"], m["desktop"], m["display"], m["accessibility"], m["first_boot"], m["package_tool"]]
     out += ([m["codename"]] if m["codename"] else []) + list(m["words"])
+    host = {w.lower() for w in m["host_words"]}
     seen, uniq = set(), []
     for w in out:
-        if w.lower() not in seen:
+        if w.lower() not in seen and w.lower() not in host:
             seen.add(w.lower())
             uniq.append(w)
     return uniq
@@ -137,9 +170,9 @@ def _field(v, rule):
     return gensafe.text(v, rule) if isinstance(rule, int) else gensafe.matches(v, rule[0], rule[1], rule[2])
 
 
-def _rows(v):
-    """[KEY, LABEL] rows: None when v is a list of them, else what it should be."""
-    if (isinstance(v, list) and 0 < len(v) <= 8 and all(isinstance(r, list) and len(r) == 2 for r in v)
+def _rows(v, empty=False):
+    """[KEY, LABEL] rows: None when v is a list of them (empty only where `empty` allows), else what it should be."""
+    if (isinstance(v, list) and (0 if empty else 1) <= len(v) <= 8 and all(isinstance(r, list) and len(r) == 2 for r in v)
             and not any(_field(k, STATUS_KEY) or _field(lab, 40) for k, lab in v)):
         return None
     return f"a list of [KEY, LABEL] rows ({STATUS_KEY[1]}; one line of text)"
@@ -194,8 +227,8 @@ def check(name):
                 if not (isinstance(h[k], list) and h[k] and not any(_field(x, STATUS_KEY) or x == "ready" for x in h[k])):
                     bad.append(f"health.{k} isn't a list, each {STATUS_KEY[1]} (not ready)")
             for k in ("desktop", "accessibility", "live_view"):
-                if _rows(h[k]):
-                    bad.append(f"health.{k} isn't {_rows(h[k])}")
+                if _rows(h[k], empty=(k == "live_view")):
+                    bad.append(f"health.{k} isn't {_rows(h[k], empty=(k == 'live_view'))}")
             if gensafe.text(h["not_ready"], 80) or "{" in h["not_ready"] or "}" in h["not_ready"]:
                 bad.append(f"health.not_ready isn't {gensafe.text(h['not_ready'], 80) or 'text without { or }'}")
     parts = raw.get("parts")
@@ -221,10 +254,22 @@ def check(name):
                         or ("program" in p and _field(p["program"], GUEST_PATH))):
                     bad.append(f"provides.{k} isn't {{\"kind\": {WORD[1]}, \"program\": {GUEST_PATH[1]} (optional), "
                                "\"about\": one line of text}")
-    for k, rule in (("quirks", WORD), ("words", NAME_WORD)):
+    for k, rule in (("quirks", WORD), ("words", NAME_WORDS), ("host_words", NAME_WORD)):
         v = raw.get(k, [])
         if not isinstance(v, list) or any(_field(w, rule) for w in v):
             bad.append(f"{k!r} isn't a list, each {rule[1]}")
+    hw = raw.get("host_words", [])
+    if isinstance(hw, list) and any(isinstance(w, str) and w.lower() not in (name, str(raw.get("label", "")).lower())
+                                    for w in hw):
+        bad.append("'host_words' may hold only its folder's name and its label (the words that also name this Mac's "
+                   "own system): any other word stays one the lint looks for")
+    if "health_note" in raw and (gensafe.text(raw["health_note"], 300) or "`" in raw["health_note"]):
+        bad.append(f"'health_note' isn't {gensafe.text(raw['health_note'], 300) or 'text without backticks'}")
+    if "max_running" in raw and gensafe.number(raw["max_running"], 1, 64):
+        bad.append(f"'max_running' isn't {gensafe.number(raw['max_running'], 1, 64)}")
+    ft = raw.get("features")
+    if "features" in raw and not (isinstance(ft, list) and len(set(ft)) == len(ft) and all(f in FEATURES for f in ft)):
+        bad.append(f"'features' isn't a list of {', '.join(FEATURES)} (each once)")
     if not isinstance(raw.get("owners"), list) or gensafe.owners(raw["owners"]):
         bad.append(f"'owners' isn't {gensafe.owners(None)}")
     return bad

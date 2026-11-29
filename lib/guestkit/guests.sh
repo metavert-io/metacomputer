@@ -7,8 +7,10 @@ mc_gs() { # GUEST KEY: that guest's dir (its folder), label, version, article, v
   # accessibility, first_boot, package_tool, package_name, setup_time, arch_command, lume_os, payload (its
   # folder), payload_entry (its setup, in the payload), finalize, remote, bootstrap, firewall, inspect (paths from
   # the repository's root; empty: none), build_checks (the status keys a build prints), health_watch (the ones
-  # the event watcher reports) or settings (its own, in what a VM's guest is built from); status 1: no such guest
-  # or key
+  # the event watcher reports), settings (its own, in what a VM's guest is built from), family, homes (its
+  # accounts' homes folder), boot_id and session_ready (commands run in the guest), max_running (the system's
+  # limit of running VMs per Mac; empty: none), features, or live_view, recorder, fill_reader and input_reset (what kind each
+  # is); status 1: no such guest or key
   case "$1:$2" in
     ubuntu:dir) printf '%s' 'guests/ubuntu' ;;
     ubuntu:label) printf '%s' 'Ubuntu' ;;
@@ -34,6 +36,16 @@ mc_gs() { # GUEST KEY: that guest's dir (its folder), label, version, article, v
     ubuntu:build_checks) printf '%s' 'xorg_running xfce_session_running session_env_published atspi_bus toolkit_accessibility' ;;
     ubuntu:health_watch) printf '%s' 'xorg_running xfce_session_running atspi_bus' ;;
     ubuntu:settings) printf '%s' 'UBUNTU_IMAGE UBUNTU_RELEASE' ;;
+    ubuntu:family) printf '%s' 'linux' ;;
+    ubuntu:homes) printf '%s' '/home' ;;
+    ubuntu:boot_id) printf '%s' 'cat /proc/sys/kernel/random/boot_id' ;;
+    ubuntu:session_ready) printf '%s' 'test -s /run/user/$(id -u)/metacomputer/session-ready' ;;
+    ubuntu:max_running) printf '%s' '' ;;
+    ubuntu:features) printf '%s' 'storage secrets guest_vnc desktop_record agent_terminal' ;;
+    ubuntu:live_view) printf '%s' 'x11vnc' ;;
+    ubuntu:recorder) printf '%s' 'ffmpeg-x11grab' ;;
+    ubuntu:fill_reader) printf '%s' 'at-spi' ;;
+    ubuntu:input_reset) printf '%s' 'xinput' ;;
     *) return 1 ;;
   esac
 }

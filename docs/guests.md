@@ -2,7 +2,7 @@
 
 <!-- Made from guests/<name>/manifest.json by scripts/gen-guests.py: don't edit by hand (its --check, run by tests/test_guests.py, fails a copy that isn't current). -->
 
-The operating systems metacomputer sets its computers up with. Each is a folder of its own, `guests/<name>/` ([guests/README.md](../guests/README.md)), listed in `lib/guestkit/registry.py`: what goes into a computer (its payload, `provision/`, and what a computer elsewhere gets besides, `remote/`), its own build steps and the programs that read it. Every computer runs the default guest today.
+The operating systems metacomputer sets its computers up with. Each is a folder of its own, `guests/<name>/` ([guests/README.md](../guests/README.md)), listed in `lib/guestkit/registry.py`: what goes into a computer (its payload, `provision/`, and what a computer elsewhere gets besides, `remote/`), its own build steps and the programs that read it. A computer runs the guest its settings name (`GUEST`, written by `metacomputer vm create NAME --os OS`), else the default guest.
 
 | Guest | Version | Architectures | Desktop | Display | Accessibility | First boot | Packages | Code |
 |---|---|---|---|---|---|---|---|---|

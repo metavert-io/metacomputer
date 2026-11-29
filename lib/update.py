@@ -47,11 +47,12 @@ from guestkit import manifests as _guest_manifests, registry as _guests  # noqa:
 AGENT_STEPS = {_manifests.manifest(n)["flag"]: _manifests.label(n) for n in _registry.AGENTS}
 TAG_RE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
 # The settings and pins a build puts in the guest: every guest's, its own (its manifest's settings) after the driver's.
-GUEST_KEYS = (("CUA_DRIVER_VERSION", "CUA_DRIVER_SHA256") + _guest_manifests.manifest(_guests.DEFAULT)["settings"]
+_GUEST = _guests.of_env()       # the guest of the computer this runs for (MCOMP_GUEST: scripts/lib.sh), else the default
+GUEST_KEYS = (("CUA_DRIVER_VERSION", "CUA_DRIVER_SHA256") + _guest_manifests.manifest(_GUEST)["settings"]
               + ("BROWSERS", "EXTRA_PACKAGES", "BROWSER_EXTENSIONS", "VIRTUAL_AUDIO", "GUEST_USER", "ADMIN_USER",
                  "SECRETS_PROXY_PORT", "NET_GATEWAY_IP"))
 # Besides the guest's payload: what builds the seed and runs in the guest (the build, and the guest's own steps in it).
-GUEST_FILES = ("scripts/build-vm.sh", f"guests/{_guests.DEFAULT}/build.sh")
+GUEST_FILES = ("scripts/build-vm.sh", f"guests/{_GUEST}/build.sh")
 PUBLIC_REPO = "https://github.com/metavert-io/metacomputer.git"
 PROJECT_SLUG = "metavert-io/metacomputer"
 SELECTION = ("MCOMP_VM", "MCOMP_CONFIG")  # a VM picked by the caller: every child here names its own
@@ -218,7 +219,7 @@ def guest_digest(values):
     (names and contents), and the settings and pins the build puts in it. Two VMs with the same digest got the same
     guest."""
     h = hashlib.sha256()
-    root = _guest_manifests.part(_guests.DEFAULT, "provision")
+    root = _guest_manifests.part(_GUEST, "provision")
     for d, dirs, files in os.walk(root):
         dirs.sort()
         for f in sorted(files):

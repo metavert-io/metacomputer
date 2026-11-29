@@ -41,7 +41,9 @@ USAGE = (
 # What a manifest gives bash, by mc_gs GUEST KEY.
 SHELL_KEYS = ("dir", "label", "version", "article", "vm_words", "desktop", "display", "accessibility", "first_boot",
               "package_tool", "package_name", "setup_time", "arch_command", "lume_os", "payload", "payload_entry",
-              "finalize", "remote", "bootstrap", "firewall", "inspect", "build_checks", "health_watch", "settings")
+              "finalize", "remote", "bootstrap", "firewall", "inspect", "build_checks", "health_watch", "settings",
+              "family", "homes", "boot_id", "session_ready", "max_running", "features", "live_view", "recorder",
+              "fill_reader", "input_reset")
 
 sh_quote = gensafe.sh_quote     # one shell word, in single quotes
 
@@ -66,6 +68,12 @@ def shell_value(name, key):
         return " ".join(m["health"]["watch"])
     if key == "settings":
         return " ".join(m["settings"])
+    if key == "features":
+        return " ".join(m["features"])
+    if key == "max_running":
+        return str(m["max_running"] or "")
+    if key in ("live_view", "recorder", "fill_reader", "input_reset"):
+        return m["provides"][key]["kind"]
     return m[key]
 
 
@@ -79,8 +87,10 @@ def guests_sh():
            "  # accessibility, first_boot, package_tool, package_name, setup_time, arch_command, lume_os, payload (its",
            "  # folder), payload_entry (its setup, in the payload), finalize, remote, bootstrap, firewall, inspect (paths from",
            "  # the repository's root; empty: none), build_checks (the status keys a build prints), health_watch (the ones",
-           "  # the event watcher reports) or settings (its own, in what a VM's guest is built from); status 1: no such guest",
-           "  # or key",
+           "  # the event watcher reports), settings (its own, in what a VM's guest is built from), family, homes (its",
+           "  # accounts' homes folder), boot_id and session_ready (commands run in the guest), max_running (the system's",
+           "  # limit of running VMs per Mac; empty: none), features, or live_view, recorder, fill_reader and input_reset (what kind each",
+           "  # is); status 1: no such guest or key",
            "  case \"$1:$2\" in"]
     for n in registry.GUESTS:
         if not registry.NAME.fullmatch(n):        # a case pattern: checked again where it's written
@@ -116,7 +126,8 @@ def docs_index():
            "The operating systems metacomputer sets its computers up with. Each is a folder of its own, "
            "`guests/<name>/` ([guests/README.md](../guests/README.md)), listed in `lib/guestkit/registry.py`: what "
            "goes into a computer (its payload, `provision/`, and what a computer elsewhere gets besides, `remote/`), its "
-           "own build steps and the programs that read it. Every computer runs the default guest today.",
+           "own build steps and the programs that read it. A computer runs the guest its settings name (`GUEST`, written by "
+           "`metacomputer vm create NAME --os OS`), else the default guest.",
            "",
            "| " + " | ".join(head) + " |",
            "|" + "---|" * len(head)]

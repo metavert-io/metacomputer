@@ -276,8 +276,11 @@ print(json.dumps({"default": n or None, "place": place if n and not err else Non
 
 vm_port_in_use() { lsof -nP -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1; }
 
-vm_create() { # NAME [--ssh-port P] [--vnc-port P] [--no-build] [--yes] | NAME --on PLACE [--host H --user U --port P] [--size S] [--region R] [--egress E]
-  local name="" ssh="" vnc="" build=1 a a2 used p f vault rows k v def tmp rc o ov only=""
+vm_create() { # NAME [--os OS] [--ssh-port P] [--vnc-port P] [--no-build] [--yes] | NAME --on PLACE [--host H --user U --port P] [--size S] [--region R] [--egress E]
+  local name="" ssh="" vnc="" build=1 a a2 used p f vault rows k v def tmp rc o ov only="" os=""
+  # A guest's own options (--os macos: its setup help and when its approvals are asked: guests/OS/cli.sh's
+  # gs_OS_cli_create_check reads them).
+  local opt_setup_help="" opt_after_setup="" opt_approve="" opt_from="" GS_CREATE_LINES=() GS_CREATE_INSTEAD=()
   local on="${MC_ON_ARG:-}" host="" huser="" hport="" size="" egress="" idle="" region="" rlabel=""
   # A provider's own options (its manifest's create_options): each in opt_NAME (--org: opt_org), from its default's
   # variable when it has one.
@@ -287,7 +290,7 @@ vm_create() { # NAME [--ssh-port P] [--vnc-port P] [--no-build] [--yes] | NAME -
   done
   # Every option once, a value that's never an option (`--org --help` took the request for usage as the organization).
   sa_check metacomputer "vm create NAME [--on PLACE] [OPTIONS]   (metacomputer help: vm create)" 1 1 "--no-build --yes -y" \
-    "--on= --host --user --port --size --region --egress --idle-stop $MC_PROVIDER_CREATE_OPTIONS --ssh-port= --vnc-port=" "$@" || return 0
+    "--on= --host --user --port --size --region --egress --idle-stop $MC_PROVIDER_CREATE_OPTIONS --ssh-port= --vnc-port= --os= --setup-help= --after-setup= --approve= --from=" "$@" || return 0
   while [ $# -gt 0 ]; do
     if [ "${1#--}" != "$1" ] && case " $MC_PROVIDER_CREATE_OPTIONS " in *" $1 "*) true ;; *) false ;; esac; then
       vc_once "$1"; [ $# -ge 2 ] || die "$1 needs $(mc_pv_option "$1" needs)"
@@ -307,6 +310,16 @@ vm_create() { # NAME [--ssh-port P] [--vnc-port P] [--no-build] [--yes] | NAME -
       --vnc-port) vc_once --vnc-port; [ $# -ge 2 ] || die "--vnc-port needs a port"; vnc="$2"; shift ;;
       --ssh-port=*) vc_once --ssh-port; ssh="${1#*=}" ;;
       --vnc-port=*) vc_once --vnc-port; vnc="${1#*=}" ;;
+      --os) vc_once --os; [ $# -ge 2 ] || die "--os needs a guest: ${MC_GUESTS// /, }"; os="$2"; shift ;;
+      --os=*) vc_once --os; os="${1#*=}" ;;
+      --setup-help) vc_once --setup-help; [ $# -ge 2 ] || die "--setup-help needs type,paste, type, paste or none"; opt_setup_help="$2"; shift ;;
+      --setup-help=*) vc_once --setup-help; opt_setup_help="${1#*=}" ;;
+      --after-setup) vc_once --after-setup; [ $# -ge 2 ] || die "--after-setup needs off or keep"; opt_after_setup="$2"; shift ;;
+      --after-setup=*) vc_once --after-setup; opt_after_setup="${1#*=}" ;;
+      --approve) vc_once --approve; [ $# -ge 2 ] || die "--approve needs now or later"; opt_approve="$2"; shift ;;
+      --approve=*) vc_once --approve; opt_approve="${1#*=}" ;;
+      --from) vc_once --from; [ $# -ge 2 ] || die "--from needs an approved VM's name"; opt_from="$2"; shift ;;
+      --from=*) vc_once --from; opt_from="${1#*=}" ;;
       --no-build) build=0 ;;
       --yes|-y) ASSUME_YES=1 ;;
       -*) die "unknown option $1 (metacomputer vm create NAME [--ssh-port P --vnc-port P] [--no-build] [--yes]; elsewhere: --on server --host ADDRESS --user ACCOUNT [--port P], --on oci [--size SIZE], --on hetzner|digitalocean|vultr [--size SIZE] [--region REGION], or --on sprites --org ORG [--sprite SPRITE]; all: [--egress internet|off])" ;;
@@ -319,6 +332,15 @@ vm_create() { # NAME [--ssh-port P] [--vnc-port P] [--no-build] [--yes] | NAME -
     || die "a new VM's name: up to 24 lowercase letters, digits and dashes, starting with a letter or digit, not ending in -baseline, -prev or a dash, and without -ckpt-"
   # Not a place's name (mac, cloud): --on PLACE and a request for that place must never mean a VM (lib/placement.py).
   a="$("$PY" "$LAB_ROOT/lib/placement.py" name-ok "$name")" || die "${a:-$name is the name of a place}; choose another name for the new VM"
+  # Its guest (--os): the default guest, or one whose folder says what a computer of it needs (guests/OS/cli.sh).
+  if [ -n "$os" ] && [ "$os" != "$MC_GUEST_DEFAULT" ]; then
+    case " $MC_GUESTS " in *" $os "*) ;; *) die "--os $os: a guest this checkout has (${MC_GUESTS// /, })" ;; esac
+    declare -F "gs_${os}_cli_create_check" >/dev/null || die "--os $os: its folder (guests/$os/) doesn't say how to make one of its computers"
+    "gs_${os}_cli_create_check"
+  else
+    [ -z "$opt_setup_help$opt_after_setup$opt_approve$opt_from" ] || die "--setup-help, --after-setup, --approve and --from are for a guest that takes them (--os macos)"
+    os=""
+  fi
   # Where: this Mac (a Lume VM, as before), or a VM elsewhere (docs/remote.md): your own server, or a provider's.
   local rprov="" rlines=()
   for o in $MC_PROVIDER_CREATE_ONLY; do ov="opt_${o#--}"; ov="${ov//-/_}"; only="$only${!ov}"; done
@@ -435,6 +457,8 @@ print(" ".join(out))') "
       ${rprov:+"# Where it is: a computer reached over SSH ($(mc_pv_docs)). SSH_PORT is kept only so no two"} \
       ${rprov:+"# computers here share a port; VNC_PORT is where its live view's SSH tunnel listens on this Mac."} \
       ${rlines[@]+"${rlines[@]}"} \
+      ${GS_CREATE_LINES[@]+"# Its guest ($os: guests/$os/) and what a computer of it is given:"} \
+      ${GS_CREATE_LINES[@]+"${GS_CREATE_LINES[@]}"} \
       "# Its folders are fixed by its name and can't be set here (SSH_DIR, RUN_DIR, LOG_DIR, VAULT_DIR, EVENTS_SPOOL):" \
       "#   keys $(mc_tilde "$(mc_vm_default SSH_DIR "$name")"), runtime .run-vms/$name and logs logs-vms/$name in this checkout," \
       "#   vault $(mc_tilde "$vault") (its event spool in it)."
@@ -484,7 +508,8 @@ print(" ".join(out))') "
     if [ -n "$rprov" ]; then
       printf 'Set up %s now? %s [y/N] ' "$name" "$(if [ "$rprov" = ubuntu-vm ]; then echo "This takes your server over for metacomputer: its firewall, accounts and desktop (about 10 minutes)."; else mc_pv "$rprov" vm_create_confirm || echo "This makes the server on $rlabel, then installs the desktop (about 10 minutes)."; fi)"
     else
-    printf 'Build the VM %s now? About 1.5 GB of downloads the first time (kept for later builds), then a few minutes. [y/N] ' "$name"
+    if [ -n "$os" ]; then printf 'Build the %s VM %s now? (Above: what it downloads and takes.) [y/N] ' "$(mc_gs "$os" label)" "$name"
+    else printf 'Build the VM %s now? About 1.5 GB of downloads the first time (kept for later builds), then a few minutes. [y/N] ' "$name"; fi
     fi
     read -r a
     case "$a" in y|Y) ;; *) ok "not built. Its settings are in config/vms/$name.env: metacomputer --vm $name build builds it, metacomputer vm delete $name removes them"; return 0 ;; esac
@@ -492,8 +517,17 @@ print(" ".join(out))') "
   rc=0
   # The build may make a provider's instance: the credentials go to it (metacomputer takes them off its environment
   # first thing), and the selection it was given doesn't (bash builtins only: no other program sees them).
+  if [ "${#GS_CREATE_INSTEAD[@]}" -gt 0 ]; then
+    # The guest makes this one another way (a copy of an approved VM: guests/OS/cli.sh), not a build.
+    ( unset MCOMP_CONFIG MCOMP_VM MCOMP_VM_NOTICE; exec "$SELF" --vm "$name" "${GS_CREATE_INSTEAD[@]}" ) || rc=$?
+    [ "$rc" != 0 ] || { say "the VM $name is ready (metacomputer --vm $name start)"; return 0; }
+  else
   ( unset MCOMP_CONFIG MCOMP_VM MCOMP_VM_NOTICE; mc_export_provider_env; exec "$SELF" --vm "$name" build ) || rc=$?
-  if [ "$rc" = 0 ]; then
+  fi
+  if [ "$rc" = 0 ] && [ -n "$os" ] && declare -F "gs_${os}_cli_after_build" >/dev/null; then
+    say "the VM $name is built."
+    "gs_${os}_cli_after_build" "$name" || rc=$?
+  elif [ "$rc" = 0 ]; then
     say "the VM $name is built. Next:"
     printf '%s\n' "  metacomputer --vm $name start" \
       "  metacomputer --vm $name secrets init        (its own vault, in your own terminal; then secrets bind)" \
@@ -576,6 +610,7 @@ vm_delete() { # NAME [--confirm NAME] [--force] [--delete-vault] [--delete-volum
   [ "$del_vault" = 1 ] || printf '%s\n' "  the vault folder $(mc_tilde "$(mc_vault_dir)") (--delete-vault deletes a VM's own)"
   [ "$del_vols" = 1 ] || [ -z "${VOLUMES:-}" ] || printf '%s\n' "  its volumes, $VOLUMES (--delete-volumes)"
   printf '%s\n' "  its logs ($(vm_path "$LOG_DIR")) and SSH keys ($(mc_tilde "$SSH_DIR"))"
+  ! declare -F "gs_${MC_GUEST}_cli_delete_keeps" >/dev/null || "gs_${MC_GUEST}_cli_delete_keeps"   # a guest's own
   [ -n "$settings_file" ] || printf '%s\n' "  its settings file, $MC_SETTINGS_LABEL"
   # The typed name guards against a slip, not against a program: anything with a terminal can type it (docs).
   if [ -n "$confirm_name" ]; then

@@ -166,6 +166,10 @@ def _secrets(a):        # do_secrets: the vault's subcommand first, status when 
     return "act"
 
 
+def _guest(a):          # a guest's own command (guests/OS/cli.sh, e.g. `macos approve`): consents only reads
+    return "read" if _first(a) == "consents" else "act"
+
+
 FORMS = {"security": _security, "recordings": _recordings, "input-reset": _input_reset, "view": _view, "record": _record,
          "browser": _browser, "hub": _hub, "claude": _claude, "handoff": _handoff, "net": _net, "trace": _trace,
          "secrets": _secrets, "shop": _shop, "vm": _vm, "cloud": _cloud}
@@ -182,6 +186,9 @@ def classify(cmd, args=()):
         return FORMS[cmd](args)
     if cmd in ACTS:
         return "act"
+    from guestkit import registry as _guests     # a guest's own command: its name is the guest's (lib/guestkit)
+    if cmd in _guests.GUESTS and os.path.isfile(_guests.path(cmd, "cli.sh")):
+        return _guest(args)
     return "exempt"
 
 

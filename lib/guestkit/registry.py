@@ -21,10 +21,11 @@ import types
 GUESTS = (
     "ubuntu",
 )
-# The guest every computer runs until a computer can say which it runs (the macOS computer type, plan item 16, adds
-# that): the Mac's VMs, your own server and every provider's computers are this one's. Named here, never by its place
-# in GUESTS, whose order only orders listings.
+# The guest a computer runs when its settings don't name one (GUEST): this checkout's main VM, your own server and
+# every provider's computers are this one's. Named here, never by its place in GUESTS, whose order only orders listings.
 DEFAULT = "ubuntu"
+SETTING = "GUEST"           # the setting that names a computer's guest (config/vms/NAME.env, written by vm create --os)
+ENV = "MCOMP_GUEST"         # the same, in the environment of the programs a command starts (scripts/lib.sh export_options)
 
 ROOT = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "guests")
 PACKAGE = "mcomp_guests"
@@ -60,9 +61,21 @@ def data(name):
 
 
 def of_computer(settings=None):
-    """The guest a computer runs. Every computer is DEFAULT's today (its settings don't say otherwise yet: no setting
-    names a guest), so this is DEFAULT whatever `settings` holds; the one place that changes when a computer can."""
-    return DEFAULT
+    """The guest a computer runs: its settings' GUEST (a dict of them), else DEFAULT. A GUEST that isn't a registered
+    guest raises ValueError: it's never taken for another guest (scripts/lib.sh refuses it the same way)."""
+    g = (settings or {}).get(SETTING) or ""
+    if not g:
+        return DEFAULT
+    if g not in GUESTS:
+        raise ValueError(f"GUEST={g!r} isn't a guest this checkout has ({', '.join(GUESTS)})")
+    return g
+
+
+def of_env(environ=None):
+    """The guest of the computer a command was started for: MCOMP_GUEST in its environment (scripts/lib.sh
+    export_options), else DEFAULT; ValueError for one that isn't registered."""
+    env = os.environ if environ is None else environ
+    return of_computer({SETTING: env.get(ENV, "")})
 
 
 def _package(name):

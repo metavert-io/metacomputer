@@ -60,8 +60,19 @@ def packages():
                      if os.path.isdir(os.path.join(LAB, "guests", d)) and d != "__pycache__")
     check("...and every folder in guests/ is registered (a folder isn't used by being there)",
           folders == sorted(registry.GUESTS), folders)
-    check("every computer runs the default guest (no setting names one yet: registry.of_computer)",
-          registry.of_computer({"VM_NAME": "x", "PLACE": "server"}) == registry.DEFAULT == registry.of_computer())
+    check("a computer runs the guest its settings name (GUEST), else the default (registry.of_computer, of_env)",
+          registry.of_computer({"VM_NAME": "x", "PLACE": "server"}) == registry.DEFAULT == registry.of_computer()
+          and all(registry.of_computer({"GUEST": n}) == n for n in registry.GUESTS)
+          and registry.of_env({"MCOMP_GUEST": registry.GUESTS[-1]}) == registry.GUESTS[-1]
+          and registry.of_env({}) == registry.DEFAULT)
+    refused = []
+    for bad in ("plan9", "Ubuntu", "../ubuntu", "ubuntu "):
+        try:
+            registry.of_computer({"GUEST": bad})
+        except ValueError:
+            refused.append(bad)
+    check("...and a GUEST this checkout doesn't have is refused, never taken for another guest", len(refused) == 4,
+          refused)
     need = ("manifest.json", "README.md")
     missing = [f"{n}/{f}" for n in registry.GUESTS for f in need if not os.path.isfile(os.path.join(LAB, "guests", n, f))]
     check("each guest's folder has its manifest and its page", not missing, missing)
@@ -90,7 +101,15 @@ def packages():
         "a provided part without its kind": {"provides": dict(manifests.manifest(registry.DEFAULT)["provides"],
                                                               recorder={"about": "x"})},
         "a setting that isn't a name": {"settings": ["UBUNTU IMAGE"]},
-        "a word with a space": {"words": ["x y"]},
+        "a word with a line break": {"words": ["x\ny"]},
+        "a word of four words": {"words": ["a b c d"]},
+        "a host word that isn't its name or label": {"host_words": ["linux"]},
+        "a running limit that isn't a number": {"max_running": "2"},
+        "a feature it doesn't know": {"features": ["teleport"]},
+        "a boot command with a quote": {"boot_id": "cat '/proc/x'"},
+        "a session command with a semicolon": {"session_ready": "true; touch x"},
+        "a health note with a backtick": {"health_note": "run `x`"},
+        "homes that aren't a folder": {"homes": "home"},
         "a command with a quote": {"arch_command": "dpkg '--print-architecture'"},
     }
     got = {k: problems_with(v) for k, v in hostile.items()}
@@ -165,8 +184,8 @@ def shared_parts():
           and f"guests/{d}/build.sh" in update.GUEST_FILES and "scripts/build-vm.sh" in update.GUEST_FILES,
           (update.GUEST_KEYS, update.GUEST_FILES))
     src = open(os.path.join(LAB, "lib", "update.py")).read()
-    check("...the digest walks the guest's payload folder", 'root = _guest_manifests.part(_guests.DEFAULT, "provision")'
-          in src)
+    check("...the digest walks the guest's payload folder (the computer's guest: MCOMP_GUEST)",
+          'root = _guest_manifests.part(_GUEST, "provision")' in src and "_GUEST = _guests.of_env()" in src)
     from cloud import guest as cloud_guest
     keys = {k: "ssh-ed25519 " + "A" * 68 + f" {k}" for k in ("ops", "mcp", "view", "admin")}
     host = "-----BEGIN OPENSSH PRIVATE KEY-----\nx\n-----END OPENSSH PRIVATE KEY-----"
@@ -188,7 +207,7 @@ def shared_parts():
     check("...and a guest without one is refused, never given another's", refused)
     mc = open(os.path.join(LAB, "bin", "metacomputer")).read()
     check("metacomputer status's desktop, accessibility and live-view rows are the guest's (health)",
-          'rows = gm.manifest(guests.DEFAULT)["health"]' in mc and "row('desktop')" in mc
+          'gman = gm.manifest(guests.of_env())' in mc and 'rows = gman["health"]' in mc and "row('desktop')" in mc
           and "row('accessibility')" in mc and "row('live_view')" in mc)
     for script in ("scripts/build-vm.sh", "scripts/remote-build.sh"):
         s = open(os.path.join(LAB, script)).read()

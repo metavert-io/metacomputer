@@ -2011,7 +2011,7 @@ HEALTH_TEXT = {
     "gateway": ("error", "The VM's network gateway (mcomp-netgw) is down.", "metacomputer restart"),
     "ssh": ("error", "The VM is running but doesn't answer SSH.", "metacomputer status; metacomputer restart if it stays down"),
     "not_ready": ("warn", "The VM's desktop session isn't ready ("
-                  + _guest_manifests.manifest(_guests.DEFAULT)["health"]["not_ready"] + ").", "metacomputer status"),
+                  + _guest_manifests.manifest(_guests.of_env())["health"]["not_ready"] + ").", "metacomputer status"),
     "doctor": ("warn", "Cua Driver's doctor check is failing, or didn't report a result.", "metacomputer status"),
     "disk_low": ("warn", "Less than 3 GB free on the VM's disk.", "free space in the VM (metacomputer inspect files), or reset it if you agree"),
     "recording_failed": ("error", "The desktop recording '{rec}' stopped on its own.", "metacomputer record stop, to save what it captured"),

@@ -51,6 +51,7 @@ import threading
 import time
 
 ACCESS_ENV = "/etc/X11/Xsession.d/90metacomputer-env"
+MACOS_SESSION_READY = "/opt/metacomputer/bin/session-ready"     # a macOS guest's (guests/macos/)
 DESKTOP_KEYS = ("DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "WAYLAND_DISPLAY")
 CHUNK = 1 << 16
 KILL_AFTER = 3.0   # SIGTERM grace for the script's process group
@@ -80,6 +81,13 @@ def build_env(desktop):
         env.pop(k, None)
     if not desktop:
         return env, False
+    if sys.platform == "darwin" and os.path.exists(MACOS_SESSION_READY):
+        # A macOS guest (its session check is there): apps open in the desktop user's session through LaunchServices
+        # (`open`), with no display variables; the session is up when this account is the one at the VM's screen.
+        try:
+            return env, os.stat("/dev/console").st_uid == os.getuid()
+        except OSError:
+            return env, False
     try:
         with open(os.path.join(run, "metacomputer", "session.env")) as f:
             lines = f.read(65536).splitlines()

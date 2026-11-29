@@ -135,7 +135,7 @@ KINDS = ("claude-code", "call", "sdk", "status", "test", "web")
 
 CLI = owners.cli()
 from guestkit import manifests as _guest_manifests, registry as _guests  # noqa: E402  (the guest's words)
-_GUEST = _guests.DEFAULT                # the guest this hub's VM runs (every computer runs the default one today)
+_GUEST = _guests.of_env()               # the guest this hub's VM runs (its settings' GUEST: MCOMP_GUEST), else the default
 IDENTITY = (
     "THIS SERVER IS THE VIRTUAL COMPUTER (the metacomputer project): an isolated "
     + _guest_manifests.described(_GUEST) + " desktop VM on the "
