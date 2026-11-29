@@ -818,10 +818,11 @@ def backpressure(h, env, port, rd, listening, sit, lstart):
                     f.close()
                 except OSError:
                     pass
+            m = re.search(r"; (\d+) it held dropped\)", err)
             check(f"a relay where {who}: still running, and closed within seconds once the host's owner takes the VM "
-                  "(exit 1), what it held dropped", stuck and p.returncode == 1 and took < 6
-                  and "the relay was closed" in err and "it held dropped" in err, (mode, stuck, p.returncode,
-                                                                                    round(took, 1), err[-300:], banner))
+                  "(exit 1), what it held dropped: exactly its cap, 262144 bytes (it reads no more than fits)",
+                  stuck and p.returncode == 1 and took < 6 and "the relay was closed" in err and m
+                  and int(m.group(1)) == 262144, (mode, stuck, p.returncode, round(took, 1), err[-300:], banner))
             os.remove(sit)
         finally:
             g.kill()

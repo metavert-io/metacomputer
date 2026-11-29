@@ -2194,6 +2194,8 @@ CLAIMS = [
     ("SECURITY.md", r"what it holds, (\d+) KB at most each way, is dropped, not delivered",
      lambda m: f"RELAY_BUFFER = {m.group(1)} << 10" in raw("lib/hostkit/agent.py")
      and "len(to_vm) < RELAY_BUFFER" in py_top_fn("lib/hostkit/agent.py", "relay")
+     and "os.read(0, min(RELAY_CHUNK, RELAY_BUFFER - len(to_vm)))" in py_top_fn("lib/hostkit/agent.py", "relay")
+     and "c.recv(min(RELAY_CHUNK, RELAY_BUFFER - len(to_ctl)))" in py_top_fn("lib/hostkit/agent.py", "relay")
      and (lambda f: f.find("to_vm.clear()") > f.find("finally:"))(py_top_fn("lib/hostkit/agent.py", "relay"))),
     ("SECURITY.md", r"only their public halves go to the host \(on the agent's stdin, checked to be ed25519 keys, one per role\)",
      lambda m: 'hosts.public_key(os.path.join(ssh_dir, r + ".pub"))' in py_top_fn("lib/hostkit/computer.py", "build")

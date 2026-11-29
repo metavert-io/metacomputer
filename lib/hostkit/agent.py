@@ -909,7 +909,7 @@ def relay(where, hname):
             r, w, _ = select.select(rl, wl, [], max(0.0, HOLD_CHECK_S - (time.monotonic() - looked)))
             if 0 in r:
                 try:
-                    data = os.read(0, RELAY_CHUNK)
+                    data = os.read(0, min(RELAY_CHUNK, RELAY_BUFFER - len(to_vm)))   # never past the cap
                 except BlockingIOError:
                     data = None
                 if data == b"":
@@ -919,7 +919,7 @@ def relay(where, hname):
                     up += len(data)
             if c in r:
                 try:
-                    data = c.recv(RELAY_CHUNK)
+                    data = c.recv(min(RELAY_CHUNK, RELAY_BUFFER - len(to_ctl)))
                 except BlockingIOError:
                     data = None
                 if data == b"":
