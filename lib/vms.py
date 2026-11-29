@@ -444,7 +444,8 @@ def build(rows, runner, selected=None, default=None, on=None, default_problem=No
     for v in vms:
         if v.get("name") and placement.place_name(v["name"]):
             problems.append(f"the VM {v['name']} has a place's name: --on {v['name'].lower()} means the place, never "
-                            f"this VM; name it with --vm {v['name']}")
+                            f"this VM; name it with --vm {v['name']}, or move to a VM with another name (vm create "
+                            "NEWNAME; a VM can't be renamed in place)")
     # The default computer (config/default-vm's, or the main VM's) must be one of these, with settings that load.
     broken = bool(default_problem)
     if default and not any(v["default"] for v in vms):

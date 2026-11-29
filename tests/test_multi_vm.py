@@ -1048,8 +1048,9 @@ def default_computer_audit(td):
         r = b.run("--vm", "cloud", "--on", "cloud", "hub", "env")
         check("--vm cloud --on cloud: refused, they disagree", r.returncode == 1 and "disagree" in r.stderr, r.stderr)
         d = json_of(b.run("list", "--json"))
-        check("list says both VMs have a place's name", sum("has a place's name" in p for p in d.get("problems", [])) == 2,
-              d.get("problems"))
+        check("list says both VMs have a place's name, how to name them, and that another name avoids it",
+              sum("has a place's name" in p and "--vm " in p and "vm create NEWNAME" in p
+                  for p in d.get("problems", [])) == 2, d.get("problems"))
         put_pointer(ptr, None)
         check("with the main VM the default, a VM named mac doesn't take over --on mac",
               json_of(b.run("--on", "mac", "hub", "env")).get("MCOMP_VM_NAME") == "mainvm")

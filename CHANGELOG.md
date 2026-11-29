@@ -52,7 +52,9 @@ All notable changes to metacomputer are recorded here. The format follows
 
 - **This Mac's place is `local`** (`--on local`, `list --on local`, `PLACE=local`; `list --json` says `"place":
   "local"`): `mac`, its former name, still means it everywhere, settings files included, and `vm create` refuses both
-  as a computer's name. The words no longer collide with macOS computers.
+  as a computer's name. The words no longer collide with macOS computers. A VM you named `local` by hand is named
+  with `--vm local` now, as one named `mac` was (`--on local` means this Mac); `list` warns about it and suggests
+  another name.
 - **Browser defaults per computer's OS:** `browser default` takes only the browsers that computer's OS has (`safari` is
   refused for an Ubuntu computer, `firefox` for a macOS one), `browser mode page|hybrid` only where a browser has page
   tools, and a value its OS can't take shows as its OS's own browser; `browser --json` adds `os` and `browsers`.
