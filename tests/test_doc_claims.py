@@ -2080,6 +2080,13 @@ CLAIMS = [
      and '_record-build "$RUN_DIR" "$GUEST_DIGEST" "$LOG_DIR/guest-status-$TS.json"' in raw("scripts/build-vm.sh")
      and 'rec["os_reported"] = True' in py_top_fn("lib/update.py", "record_build")
      and 'cp "$s_run/vm-build.json"' in raw("guests/macos/cli.sh")),
+    ("docs/macos.md", r"A handoff on a macOS computer \(an agent's `metacomputer handoff`, or `macos approve` from an agent\) says this: the VM's own window on this Mac's screen, `view --open` in Terminal there\. It makes no input reset",
+     lambda m: 'out("  1. " + live_view_words())' in py_top_fn("lib/handoff.py", "instructions")
+     and "if elsewhere_words():" in py_top_fn("lib/handoff.py", "instructions")
+     and 'reset = (("skipped", None, False) if no_input_reset() else' in raw("lib/handoff.py")
+     and 'return _guest_manifests.manifest(_guest())["provides"]["input_reset"]["kind"] == "none"' in raw("lib/handoff.py")
+     and '"input_reset": {"kind": "none",' in raw("guests/macos/manifest.json")
+     and '"handoff": {"live_view": "Its live view is the VM\'s own window on this Mac\'s screen' in raw("guests/macos/manifest.json")),
     ("docs/macos.md", r"`metacomputer record` \(the desktop recorder: `start`, `stop`, `status`\) isn't on macOS yet",
      lambda m: 'record)  case "${1:-status}" in start|stop|status) mc_guest_has desktop_record || mc_no_feature "record ${1:-status}"'
      in raw("bin/metacomputer") and "desktop_record" not in raw("guests/macos/manifest.json")),

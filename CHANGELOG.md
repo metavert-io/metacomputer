@@ -25,6 +25,8 @@ All notable changes to metacomputer are recorded here. The format follows
     the hub's instructions and the event watcher read.
   - `view --open` on a macOS computer opens its own window on this Mac's screen (no listener); a loopback live view
     for other devices is a later item.
+  - A handoff on a macOS computer says its live view is the VM's own window on this Mac's screen, and makes no input
+    reset (a guest's manifest may give its own handoff words: `handoff`).
   - `record start`, `stop` and `status` are refused on a macOS computer before the guest is asked: Cua Driver's
     `start_recording` is its recorder.
   - `vm create NAME --os macos --from APPROVED`: a copy of an approved VM's baseline (an APFS clone) with SSH keys and a

@@ -582,6 +582,10 @@ or Keychain is read or touched.
   and `gs_macos_clone_from` checks it before any key is made.
 - `record start`, `stop` and `status` (and plain `record`) on a macOS computer: refused before the guest is asked,
   naming Cua Driver's recorder; `record moments` isn't.
+- A handoff's words follow the computer's guest (lib/handoff.py, a manifest's `handoff`): on a macOS computer, for
+  `macos approve` from an agent and an agent's plain `handoff`, the VM's own window on this Mac's screen, no line for
+  another device, nothing of a guest VNC live view, and no input reset tried in the guest; the default guest keeps its
+  words and its reset.
 
 ## An agent session's computer: `tests/test_session_guard.py`
 

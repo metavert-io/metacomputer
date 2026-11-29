@@ -68,6 +68,7 @@ import input_reset  # noqa: E402
 import owners  # noqa: E402
 import termsafe  # noqa: E402
 from agentkit import manifests as _manifests, registry as _registry  # noqa: E402  (the agents' words)
+from guestkit import manifests as _guest_manifests, registry as _guests  # noqa: E402  (the computer's guest)
 
 DEFAULT_TIMEOUT_S = 900
 MIN_TIMEOUT_S = 30
@@ -85,9 +86,38 @@ TRANSPORT_PROBLEM = []   # --transport 0: bin/metacomputer couldn't set SSH up (
 LIVE_VIEW = ("Open the live view: run `metacomputer view --open` on your Mac. Screen Sharing connects with the "
              "live-view password it remembers, or the password is on your clipboard (paste it with Cmd+V when it "
              "asks; it isn't your Mac's password).")
+ELSEWHERE = "From another device: `metacomputer view` shows the SSH tunnel (`metacomputer view --tailnet`: your own tailnet)."
 # The needs_you event's action (at most 300 characters after cleaning).
 ACTION = ("Run `metacomputer view --open` (Screen Sharing; paste the live-view password with Cmd+V if it asks), "
           "do it in the live view, then run `metacomputer handoff done` (or `metacomputer handoff cancel`)")
+
+
+# These are the words of a guest whose live view is a VNC server in the guest. A guest whose live view is another (its
+# manifest's handoff: macOS's is the VM's own window on this Mac's screen) says its own, with no line for another
+# device; and a guest whose input leaves nothing behind (provides.input_reset "none") gets no input reset.
+def _guest():
+    try:
+        return _guests.of_env()          # MCOMP_GUEST, which scripts/lib.sh exports for the computer
+    except ValueError:
+        return _guests.DEFAULT
+
+
+def live_view_words():
+    w = _guest_manifests.handoff_words(_guest())
+    return w["live_view"] if w else LIVE_VIEW
+
+
+def elsewhere_words():
+    return None if _guest_manifests.handoff_words(_guest()) else ELSEWHERE
+
+
+def action_words():
+    w = _guest_manifests.handoff_words(_guest())
+    return w["action"] if w else ACTION
+
+
+def no_input_reset():
+    return _guest_manifests.manifest(_guest())["provides"]["input_reset"]["kind"] == "none"
 SPACES = re.compile(r"\s+")
 # Each agent session's short name (its manifest's "short"), by the name records give it (every kind its recognition
 # lists), and the default's for a record that names none.
@@ -380,9 +410,9 @@ def instructions(rec, interactive, reset=("skipped", None, False)):
     line = reset_line(reset, agent_word(rec))
     if line:
         out("  " + line)
-    out("  1. " + LIVE_VIEW)
-    out("     From another device: `metacomputer view` shows the SSH tunnel (`metacomputer view --tailnet`: your "
-        "own tailnet).")
+    out("  1. " + live_view_words())
+    if elsewhere_words():
+        out("     " + elsewhere_words())
     out(f"  2. When you're done: metacomputer handoff done   (add --note \"...\" for anything {agent_word(rec)} should know)")
     out("     To call it off:   metacomputer handoff cancel")
     if interactive:
@@ -397,7 +427,7 @@ def pending_reset(hid, rec, state):
     handoff is open). state carries when to look next and whether to give up; one line for the user when it's made
     or fails. Needs bin/metacomputer's transport (`handoff` and `handoff wait` get it)."""
     if rec.get("input_reset") != "pending" or not TRANSPORT or TRANSPORT_PROBLEM or state.get("stop") \
-            or time.monotonic() < state.get("next", 0.0):
+            or no_input_reset() or time.monotonic() < state.get("next", 0.0):
         return
     state["next"] = time.monotonic() + RESET_RETRY_S
     status, detail = input_reset.at_open_handoff(TRANSPORT, hid)
@@ -480,10 +510,10 @@ def announce(rec, interactive):
         import events
         line = None
         if not interactive:                      # someone at this terminal handed it to themselves: no ping
-            ev = events.emit("needs_you", rec["why"], rec["say"], "warn", ACTION,
+            ev = events.emit("needs_you", rec["why"], rec["say"], "warn", action_words(),
                              {"why": rec["why"], "declared_by": "claude", "handoff_id": rec["id"],
                               "timeout_s": rec["timeout_s"]},
-                             project=rec.get("cwd"), debounce=events.content_key(rec["why"], rec["say"], ACTION),
+                             project=rec.get("cwd"), debounce=events.content_key(rec["why"], rec["say"], action_words()),
                              debounce_s=events.NOTIFY_DUP_S, origin="claude")
             if ev is None:
                 line = (f"Not sent again: the same message went out within {events.NOTIFY_DUP_S // 60} minutes. "
@@ -944,7 +974,9 @@ def open_and_wait(a, say, timeout, interactive, opened):
         # The driver's leftover virtual input devices go before the user takes the mouse (lib/input_reset.py): still
         # under the dispatch lock held exclusively, so no agent call is sent meanwhile, and after the record, so every
         # one after it finds the handoff. The handoff is open whatever this does.
-        reset = (("failed", TRANSPORT_PROBLEM[0], False) if TRANSPORT_PROBLEM else input_reset.at_handoff(TRANSPORT))
+        # (None at all for a guest whose input leaves nothing behind.)
+        reset = (("skipped", None, False) if no_input_reset() else ("failed", TRANSPORT_PROBLEM[0], False)
+                 if TRANSPORT_PROBLEM else input_reset.at_handoff(TRANSPORT))
     except (OSError, TimeoutError) as e:
         err(f"couldn't record the handoff ({e}); nothing was handed over")
         return EXIT_ERROR

@@ -57,6 +57,10 @@ A manifest is a JSON object, checked by check():
                    out, saying so; its computers have the default.
     health_note    optional: one line the hub adds to health_report's answer on its computers (what an agent should
                    know there)
+    handoff        optional: {"live_view": a line, "action": a line}: what a handoff on its computers tells the user
+                   (lib/handoff.py): how to reach its live view (instead of the shared words, which are a guest VNC
+                   live view's: Screen Sharing with its password, the SSH tunnel from another device), and the
+                   needs_you event's action (at most 300 characters). Without it, the shared words.
     owners         who reviews its folder (.github/CODEOWNERS)
 Only lib/guestkit and scripts/gen-guests.py read it; bash reads it through lib/guestkit/guests.sh (generated). A
 manifest is a contributor's input (a pull request may touch its folder only), and its values reach generated shell,
@@ -70,7 +74,7 @@ from . import registry
 KEYS = {"label", "version", "codename", "family", "article", "arch", "lume_os", "desktop", "display", "accessibility",
         "first_boot", "package_tool", "package_name", "setup_time", "arch_command", "shell", "accounts", "health",
         "parts", "settings", "provides", "quirks", "words", "owners", "host_words", "homes", "boot_id",
-        "session_ready", "max_running", "features", "health_note", "not_copied"}
+        "session_ready", "max_running", "features", "health_note", "not_copied", "handoff"}
 REQUIRED = ("label", "version", "family", "article", "arch", "lume_os", "desktop", "display", "accessibility",
             "first_boot", "package_tool", "package_name", "setup_time", "arch_command", "shell", "accounts", "health",
             "parts", "settings", "provides", "words", "owners", "homes", "boot_id", "session_ready", "features")
@@ -129,6 +133,13 @@ def manifest(name):
     out["codename"] = raw.get("codename") or ""
     out["max_running"] = raw.get("max_running") or 0     # 0: no limit of the system's own
     return out
+
+
+def handoff_words(name):
+    """What a handoff on the guest's computers says of its live view and in its event ({"live_view", "action"}), or
+    None: the shared words."""
+    ho = registry.data(name).get("handoff")
+    return dict(ho) if isinstance(ho, dict) else None
 
 
 def has(name, feature):
@@ -274,6 +285,11 @@ def check(name):
                    "own system): any other word stays one the lint looks for")
     if "health_note" in raw and (gensafe.text(raw["health_note"], 300) or "`" in raw["health_note"]):
         bad.append(f"'health_note' isn't {gensafe.text(raw['health_note'], 300) or 'text without backticks'}")
+    ho = raw.get("handoff")
+    if "handoff" in raw and not (isinstance(ho, dict) and set(ho) == {"live_view", "action"}
+                                 and not any(gensafe.text(v, 300) or "{" in v or "}" in v for v in ho.values())):
+        bad.append("'handoff' isn't {\"live_view\": one line, \"action\": one line} (each at most 300 characters, "
+                   "without { or })")
     if "max_running" in raw and gensafe.number(raw["max_running"], 1, 64):
         bad.append(f"'max_running' isn't {gensafe.number(raw['max_running'], 1, 64)}")
     nc = raw.get("not_copied")

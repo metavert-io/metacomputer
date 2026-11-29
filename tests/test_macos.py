@@ -15,6 +15,8 @@
   asked again while it can't tell yet, and no baseline for a copy whose consents it never says are on.
 - macOS's limit before a copy: with two macOS VMs running, `vm create --from` is refused before anything is copied.
 - `record start`, `stop` and `status`: refused on a macOS computer before the guest is asked.
+- A handoff on a macOS computer (`macos approve` from an agent, an agent's `handoff`): its own live-view words, and no
+  input reset (there's nothing to reset).
 
 A copy of the checkout with its own HOME and tests/test_multi_vm.py's fake runner (with `set`, and a list it can be
 told to garble), a stand-in `ssh` first on PATH that answers as a macOS guest would (Cua Driver's permissions check
@@ -263,6 +265,12 @@ def approve_checks():
         rc, out, err = finish(p)
         check("...the owner calls it off: approve ends with the handoff's exit 4, and still nothing changed",
               rc == 4 and "handoff cancelled" in out and not b.acted() and not os.path.exists(mark), (rc, out[-400:], err))
+        words = out
+        check("...and the handoff says macOS's own live view (the VM's window on this Mac's screen), none of the "
+              "default guest's (Screen Sharing and its password, the SSH tunnel) and no input reset",
+              "window on this Mac's screen" in words and not any(w in words for w in NOT_MACOS), words[-1500:])
+        check("...and no input reset was tried in the guest", not any("input-reset" in c["cmd"] for c in b.ssh_calls()),
+              b.ssh_calls())
 
         p = as_agent(b, "--vm", "mac1", "macos", "approve")
         handoff_open(b, "mac1")
@@ -567,8 +575,54 @@ def misc_checks():
         check("...while record moments (it reads a recording's file on this Mac) isn't refused for it",
               "isn't available" not in r.stderr, r.stderr[-300:])
 
+        # A plain handoff on a macOS computer (an agent's, for a step that's the user's): macOS's words, no input reset.
+        n = len(b.ssh_calls())
+        p = as_agent(b, "--vm", "mac2", "handoff", "--why", "captcha", "--say", "Solve the check in Safari",
+                     "--timeout", "2m")
+        rec = handoff_open(b, "mac2")
+        as_user(b, "--vm", "mac2", "handoff", "cancel")
+        rc, out, err = finish(p)
+        check("an agent's handoff on a macOS computer opens and waits (cancelled: exit 4)", rec.get("why") == "captcha"
+              and rc == 4, (rec, rc, err[-300:]))
+        check("...its words are macOS's (the VM's window on this Mac's screen), none of the default guest's live view "
+              "and no input-reset note", "window on this Mac's screen" in out and not any(w in out for w in NOT_MACOS),
+              out[-1500:])
+        check("...and it tried no input reset in the guest (macOS's input leaves nothing to remove)",
+              not any("input-reset" in c["cmd"] for c in b.ssh_calls()[n:]), b.ssh_calls()[n:])
     finally:
         b.close()
+
+
+def handoff_words_checks():
+    print("\na handoff's words, from the computer's guest")
+    code = ("import json, sys; sys.path.insert(0, sys.argv[1]); import handoff\n"
+            "print(json.dumps({'view': handoff.live_view_words(), 'action': handoff.action_words(), "
+            "'elsewhere': handoff.elsewhere_words(), 'reset': handoff.no_input_reset()}))")
+    got = {}
+    for g in ("ubuntu", "macos", None):
+        env = {k: v for k, v in os.environ.items() if k != "MCOMP_GUEST"}
+        if g:
+            env["MCOMP_GUEST"] = g
+        r = subprocess.run([sys.executable, "-c", code, os.path.join(LAB, "lib")], env=env, capture_output=True,
+                           text=True, timeout=60)
+        try:
+            got[g] = json.loads(r.stdout)
+        except ValueError:
+            got[g] = {"error": r.stderr[-300:]}
+    sys.path.insert(0, os.path.join(LAB, "lib"))
+    from guestkit import manifests
+    mac = manifests.manifest("macos").get("handoff") or {}
+    check("the default guest's handoff keeps its words (Screen Sharing and the live-view password, the SSH tunnel from "
+          "another device), and its input reset", got.get("ubuntu") == got.get(None) and "Screen Sharing"
+          in got["ubuntu"].get("view", "") and "view --tailnet" in (got["ubuntu"].get("elsewhere") or "")
+          and "live-view password" in got["ubuntu"].get("action", "") and got["ubuntu"].get("reset") is False, got)
+    check("a macOS computer's handoff takes its manifest's words (handoff.live_view, handoff.action), has no line for "
+          "another device, and no input reset (provides.input_reset none)", got.get("macos", {}).get("view")
+          == mac.get("live_view") and got["macos"].get("action") == mac.get("action") and got["macos"].get("elsewhere")
+          is None and got["macos"].get("reset") is True and not any(w in json.dumps(got["macos"]) for w in NOT_MACOS[:4]),
+          got.get("macos"))
+    check("...and its needs_you action fits an event (at most 300 characters)", 0 < len(mac.get("action", "")) <= 300,
+          len(mac.get("action", "")))
 
 
 def main():
@@ -578,6 +632,7 @@ def main():
         check("a C compiler to build the stand-in agent session (cc)", False, "no /usr/bin/cc")
         return 1
     try:
+        handoff_words_checks()
         limit_checks()
         approve_checks()
         consents_checks()

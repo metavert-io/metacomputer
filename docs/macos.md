@@ -132,6 +132,10 @@ pointer, the sharing flags honoured). `metacomputer --vm NAME view --open` opens
 with it (its apps close; at your terminal it asks first). A live view for your other devices, served on this Mac's
 loopback only from the VM's display, is a later item: until then, reach the Mac's screen with your remote desktop.
 
+A handoff on a macOS computer (an agent's `metacomputer handoff`, or `macos approve` from an agent) says this: the VM's
+own window on this Mac's screen, `view --open` in Terminal there. It makes no input reset: the driver's input leaves
+nothing behind on macOS.
+
 ## The admin account (D9) and macOS updates
 
 The setup admin stays, key-only, because it's the VM's SecureToken holder and Volume Owner: without it a VM couldn't be

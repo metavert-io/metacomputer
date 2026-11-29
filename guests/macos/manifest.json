@@ -62,6 +62,8 @@
   },
   "quirks": ["menus-need-foreground", "kills-only-own-processes", "consent-may-ask-again"],
   "health_note": "On macOS, an app's menus are disabled while it's in the background (bring_to_front first); Cua Driver ends only apps it launched; macOS may ask its owner again for the screen-capture Allow.",
+  "handoff": {"live_view": "Its live view is the VM's own window on this Mac's screen, titled with its name: in Terminal on the Mac's screen, `metacomputer view --open` brings it forward (a VM running without its window restarts with it, and its apps close). It can't be reached from another device yet.",
+              "action": "In Terminal on the Mac's screen, run `metacomputer view --open` (the VM's own window), do it there, then run `metacomputer handoff done` (or `metacomputer handoff cancel`)"},
   "host_words": ["macos"],
   "words": ["sysadminctl", "dseditgroup", "kcpassword", "loginwindow", "softwareupdate", "SetupAssistant",
             "Setup Assistant", "MiniBuddy", "CuaDriver.app", "ScreenCaptureKit", "pfctl", "IPSW", "TextEdit",
