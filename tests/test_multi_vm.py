@@ -522,6 +522,12 @@ def os_aware(td):
         check("...and list reports it as a problem", any("config/default-vm-macos makes ubu" in p for p in d.get("problems", [])),
               d.get("problems"))
         os.unlink(ptr)
+        r = b.run("default", "mac2")
+        r2 = b.run("default")
+        b.run("default", "mainvm")
+        check("default mac2 (its file says PLACE=mac, this Mac's former name): shown on this Mac, never 'not this Mac'",
+              r.returncode == 0 and "mac2 (this Mac, config/vms/mac2.env) is your default computer" in r2.stdout
+              and "not this Mac" not in r2.stdout, (r.stdout + r.stderr, r2.stdout))
         os.unlink(os.path.join(b.co, "config", "vms", "mac2.env"))
         rc, got, err = b.resolve("", MCOMP_OS_ARG="macos")
         check("--os macos with one macOS computer: it", rc == 0 and got.get("VM_NAME") == "mac1", (rc, err))
@@ -703,6 +709,10 @@ def default_computer(td):
         d = json_of(b.run("default", "--json"))
         check("default --json: demo, config/vms/demo.env, config/default-vm", d.get("default") == "demo"
               and d.get("settings") == "config/vms/demo.env" and d.get("pointer") == "config/default-vm", d)
+        r = b.run("default")
+        check("default: demo is on this Mac (place local), so nothing says it's on other hardware",
+              r.returncode == 0 and "demo (this Mac, config/vms/demo.env) is your default computer (config/default-vm): "
+              "commands that name no VM act on it." in r.stdout and "not this Mac" not in r.stdout, r.stdout)
         before = os.stat(ptr).st_mtime_ns
         r = b.run("default", "demo")
         check("default demo again: already, and nothing written", r.returncode == 0 and "already" in r.stdout

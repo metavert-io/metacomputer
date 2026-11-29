@@ -426,7 +426,10 @@ print(json.dumps({"default": n or None, "place": place if n and not err else Non
   fi
   local where; where="$("$PY" -c 'import sys; sys.path.insert(0, sys.argv[1]); import placement; print(placement.label(sys.argv[2]))' "$LAB_ROOT/lib" "$place")"
   if [ -n "$pointer" ]; then
-    printf '%s\n' "$name ($where, $label) is your default computer (config/default-vm): commands that name no VM act on it$([ "$place" = mac ] || echo ", on $where's hardware, not this Mac")."
+    # This Mac's place is local (mac, its former name, too): only a computer elsewhere gets "not this Mac".
+    local away=""
+    case "$place" in local|mac|"") ;; *) away=", on $where's hardware, not this Mac" ;; esac
+    printf '%s\n' "$name ($where, $label) is your default computer (config/default-vm): commands that name no VM act on it$away."
   else
     printf '%s\n' "$name ($where, $label) is your default computer: the main VM, as there's no config/default-vm."
   fi
