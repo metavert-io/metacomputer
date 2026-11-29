@@ -221,6 +221,20 @@ for line in sys.stdin:
         out.write('{"jsonrpc":"2.0","id":' + json.dumps(mid) + ',"pad":"'); out.flush()
         while True:
             out.write("z" * 65536); out.flush()
+    elif name == "pending":              # a macOS driver's gate still starting: permissions_pending N times, then done
+        pf = os.path.join(STATE, "pending_left")
+        n = int(open(pf).read()) if os.path.exists(pf) else 0
+        if n > 0:
+            open(pf, "w").write(str(n - 1))
+            ok(mid, "permissions_pending: macOS Accessibility or Screen Recording permission is still pending; no "
+               "action started, retry after the permission gate completes",
+               {"refusal": {"code": "permissions_pending"}, "status": "refused"}, err=True)
+        else:
+            ok(mid, "pending done", {"ok": True})
+    elif name == "consent":              # a macOS read whose screenshot needs the owner's screen-capture Allow
+        ok(mid, "window state, no screenshot", {"screenshot_error": "direct_capture_consent_required: macOS has not "
+           "yet asked whether CuaDriver.app may capture the screen directly. Ask the user to run `cua-driver "
+           "permissions grant`"})
     elif name == "die":
         sys.exit(0)
     elif name == "deaf":
@@ -315,7 +329,8 @@ def setup_driver():
     extra = {"type": "object", "properties": {"session": {"type": "string"}, "s": {"type": "number"},
                                               "size": {"type": "integer"}, "tag": {"type": "string"}}}
     for n in ("whoami", "echo", "slow", "big", "huge", "nonl", "die", "deaf", "expire", "listchange", "flood",
-              "stderrflood", "deep", "badflood", "commas", "toomany", "hold", "nestedid", "nestedonly", "manyids"):
+              "stderrflood", "deep", "badflood", "commas", "toomany", "hold", "nestedid", "nestedonly", "manyids",
+              "pending", "consent"):
         tools.append({"name": n, "description": "test tool", "inputSchema": extra})
     json.dump(tools, open(os.path.join(STATE, "tools.json"), "w"))
     open(FAKE, "w").write(FAKE_DRIVER)
@@ -1309,6 +1324,53 @@ def lessons_checks():
           not any("lesson" in k for k in mcp_hub.settings_of(os.environ)))
 
 
+def guest_code_checks():
+    print("a macOS guest's driver codes: one retry for permissions_pending, the owner's step for the consent")
+    saved = (mcp_hub._GUEST_APPROVES, mcp_hub.PERM_RETRY_S, mcp_hub.HEALTH_NOTE)
+    mcp_hub._GUEST_APPROVES, mcp_hub.PERM_RETRY_S = True, 0.4
+    mcp_hub.HEALTH_NOTE = "metacomputer hub: this virtual computer runs a test guest."
+    try:
+        r = Running()
+        h = client(r, "sdk")
+        open(os.path.join(STATE, "pending_left"), "w").write("1")
+        n0 = len(tool_calls("pending"))
+        t0 = time.time()
+        res = h.call("pending", {})
+        took = time.time() - t0
+        check("permissions_pending once: the hub calls again by itself after PERM_RETRY_S, and passes on the second "
+              "answer (the driver saw two calls)", len(tool_calls("pending")) - n0 == 2 and not res.is_error
+              and "pending done" in res.text and took >= 0.4, (res.text[:200], took))
+        open(os.path.join(STATE, "pending_left"), "w").write("5")
+        n0 = len(tool_calls("pending"))
+        res = h.call("pending", {})
+        check("...still pending after its one retry: no third call, and the hub's note names the owner's approval "
+              "command (a handoff), the driver's refusal kept", len(tool_calls("pending")) - n0 == 2 and res.is_error
+              and "permissions_pending" in res.text and mcp_hub._APPROVE in res.text
+              and (res.structured or {}).get(mcp_hub.hub_notes.NOTE_KEY, "").startswith("metacomputer hub: Cua Driver's"),
+              res.text[:300])
+        open(os.path.join(STATE, "pending_left"), "w").write("0")
+        res = h.call("consent", {})
+        check("direct_capture_consent_required: the hub's note first, naming the owner's approval (a handoff, never "
+              "cua-driver in the VM); the driver's words kept after it",
+              res.text.startswith("metacomputer hub: the computer's owner hasn't yet given macOS's one-time Allow")
+              and mcp_hub._APPROVE in res.text and "Don't ask them to run cua-driver" in res.text
+              and "direct_capture_consent_required" in json.dumps(res.structured), res.text[:300])
+        res = h.call("health_report", {})
+        check("health_report carries the guest's note (its manifest's health_note)",
+              "this virtual computer runs a test guest" in res.text, res.text[:200])
+        h.close()
+        ns = mcomp_sdk.Hub(env=dict(r.env, MCOMP_HOST="no-shell"), kind="sdk", timeout=20).connect()
+        res = ns.call("consent", {})
+        check("...a client with no shell gets the no-shell words: ask the user to run it in Terminal",
+              "in Terminal on the Mac" in res.text and "which hands the computer to them" not in res.text, res.text[:300])
+        ns.close()
+        r.stop()
+    finally:
+        mcp_hub._GUEST_APPROVES, mcp_hub.PERM_RETRY_S, mcp_hub.HEALTH_NOTE = saved
+    check("a guest without its own approval command (the default guest) gets neither note",
+          mcp_hub._GUEST_APPROVES is False and mcp_hub.HEALTH_NOTE == "")
+
+
 def host_checks():
     """MCOMP_HOST=no-shell (an app whose agent has no shell on the Mac: the MCP Bundle's hosts): the hub and mcp-lazy
     change their words, and nothing else: the same tools, guards, refusals and codes, the same settings."""
@@ -1368,9 +1430,10 @@ def host_checks():
     callers = {f.name for f in ast.walk(tree) if isinstance(f, ast.FunctionDef)
                for n in ast.walk(f) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
                and n.func.attr in ("words", "host_of") and isinstance(n.func.value, ast.Name) and n.func.value.id == "self"}
+    # observe adds the owner-consent and permission notes to the reply it is about to send.
     check(f"lib/mcp_hub.py: the hub's words for a host are used only where it replies ({', '.join(sorted(callers))})",
           callers and callers <= {"handle", "tool_error", "_answer_refused", "_upstream_closed", "_forward", "words",
-                                  "on_tools_call", "mark_bot_check"},
+                                  "on_tools_call", "mark_bot_check", "observe"},
           sorted(callers))
     # A live hub: two clients, one of each host
     clear_claims()
@@ -4459,6 +4522,7 @@ def main():
         answer_id_checks()
         transport_cleanup_checks()
         partial_checks()
+        guest_code_checks()
         host_checks()          # (last: its own hub's driver calls count in no earlier check)
     finally:
         mcp_hub.stop_hub(env())
