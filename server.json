@@ -3,11 +3,21 @@
   "name": "io.github.metavert-io/metacomputer",
   "title": "metacomputer",
   "description": "Give your agents a computer with a web browser: a disposable Ubuntu desktop on your Mac or a cloud.",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "websiteUrl": "https://github.com/metavert-io/metacomputer#the-5-minute-install",
   "repository": {
     "url": "https://github.com/metavert-io/metacomputer",
     "source": "github",
     "id": "1459979555"
-  }
+  },
+  "packages": [
+    {
+      "registryType": "mcpb",
+      "identifier": "https://github.com/metavert-io/metacomputer/releases/download/v0.6.1/metacomputer-0.6.1.mcpb",
+      "fileSha256": "4e3c67d3181c1b138bf85d7d3a367b233fa0290f8779d4a5365793da061226f8",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
 }
