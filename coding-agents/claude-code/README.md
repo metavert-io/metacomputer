@@ -15,10 +15,12 @@ holds. `metacomputer claude` (Claude Code inside the VM: lib/vm_claude.py) is a 
 | `setup.py` | its part of `metacomputer agents` (status, its line) |
 | `sessions.py` | where its session files are for learn (`$CLAUDE_CONFIG_DIR/projects`): lib/transcripts.py reads their format itself, which is also the stream-json bench writes |
 | `bench.py` | its bench launcher: `claude -p ... --output-format stream-json`, the session's own MCP config, a budget per task |
-| `channel.py` | its distribution files: plugin/'s copies of the repository's skills, get.sh, the license and the notices |
+| `channel.py` | its distribution files: plugin/'s copies of the repository's skills, get.sh, the license and the notices; and `MCPB`, the MCP Bundle (`.mcpb`) that scripts/build-mcpb.py packs for the Claude desktop app and other hosts that install bundles: its words (for any agent and host), its files and the environment its server gets (`MCOMP_HOST=no-shell`) |
+| `mcpb/index.cjs` | the bundle's Node entry (`server/index.cjs` in it): runs the installed metacomputer's `mcp-lazy` and relays its stdin and stdout (the desktop app's own Node gives a server message streams, not descriptors), or, with nothing set up, in Claude's Cowork VM or on another system than macOS, answers as a small MCP server whose one read-only tool, `metacomputer_setup`, says why and what to do |
 | `claims.tsv` | its doc-claims rows (tests/test_doc_claims.py reads every agent's) |
 
 Its tests: `tests/test_plugin.py` (the plugin, the MCP server and its rule against a stand-in `claude`),
+`tests/test_mcpb.py` (the bundle and its Node entry),
 `tests/test_install.py` and `tests/test_agents.py` (its step and `metacomputer agents`), `tests/test_owners.py` and
 `tests/test_vault_ops.py` and `tests/test_session_guard.py` (its recognition), `tests/test_learn.py` (its session files), `tests/test_bench_workdir.py`
 (its launcher).

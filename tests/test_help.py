@@ -33,6 +33,9 @@ from test_multi_vm import Box, PY, write  # noqa: E402
 
 FAILS = []
 COUNT = [0]
+# Node, for the Node programs (the MCP Bundle's entry): the one on this PATH before the stand-ins go first; none, and
+# their rows are left out, said (tests/test_mcpb.py does the same).
+NODE = shutil.which("node")
 FLAGS = ("--help", "-h")
 H = "{H}"
 
@@ -859,13 +862,15 @@ def run_entry(lab, key, args, parse_only, timeout=60):
         argv = [lab.qcow2raw, *args]
     elif sp["run"] == "uninstalled":
         argv = ["/bin/bash", path, *args]
+    elif sp["run"] in ("node", "node-uninstalled"):
+        argv = [NODE, path, *args]
     else:
         argv = {"py": [PY, "-B", path], "bash": ["/bin/bash", path], "sh": ["/bin/sh", path]}[sp["run"]] + args
     calls = os.path.join(lab.calls_dir, f"entry-{lab.n}.log")
     lab.n += 1
     env = lab.env(calls)
     env.update({k: fill(v) for k, v in sp["env"].items()})
-    if sp["run"] == "uninstalled":                 # no metacomputer set up: an empty home, no MCOMP_HOME
+    if sp["run"] in ("uninstalled", "node-uninstalled"):     # no metacomputer set up: an empty home, no MCOMP_HOME
         env["HOME"] = os.path.join(lab.box.root, "empty-home")
         os.makedirs(env["HOME"], exist_ok=True)
         env.pop("MCOMP_HOME", None)
@@ -930,6 +935,9 @@ def entry_items(td):
     for key, sp in sorted(entrypoints.PROGRAMS.items()):
         if sp == "FORMS":
             continue
+        if sp["run"] in ("node", "node-uninstalled") and not NODE:
+            print(f"SKIP {key}: no node on this Mac to run it with")
+            continue
         rows = [list(r) for r in sp["rows"]]
         if sp["synth"]:
             rel = key.split("#")[0]
@@ -956,7 +964,7 @@ def entry_results(results):
         rc, out, err, called, changed = res
         sp = entrypoints.PROGRAMS[ekey]
         words = f"{ekey} {' '.join(row)}"
-        if sp["run"] == "uninstalled":
+        if sp["run"] in ("uninstalled", "node-uninstalled"):
             check(f"{words} (nothing set up): the usage, exit 0, nothing run", rc == 0 and "usage" in out and not called
                   and not changed, (rc, out[-200:], err[-200:], called[:3]))
             misuse += [("misuse", ekey, (w,), "not-run", f"{w} with nothing set up") for w in ("status", "--bogus", "-hx")]

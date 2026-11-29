@@ -908,6 +908,41 @@ a folder there, both files populated, a byte-order mark), with a temporary `HOME
 - The skill and the driver pack name both prefixes; bench's metrics and allowed
   tools and the skill-test analyzer count both.
 
+## The MCP Bundle: `tests/test_mcpb.py`
+
+`python3 tests/test_mcpb.py` needs no VM and no network; the Node entry's checks run under this Mac's `node` (with
+none, they're left out, and it says so). What `scripts/build-mcpb.py` packs (the bundle the claude-code channel's
+`MCPB` describes, for the Claude desktop app and other hosts that install `.mcpb` files) and its Node entry,
+`coding-agents/claude-code/mcpb/index.cjs`:
+- Two builds give the same bytes: in one process, the command run as its own process, and macOS's `/usr/bin/python3`
+  when that's another Python. Exactly `LICENSE`, `icon.png`, `manifest.json` and `server/index.cjs`, sorted, stored,
+  dated 1980-01-01, regular files with Unix modes (the entry 0755); the files byte for byte their sources. `--check`
+  passes at the release's version and writes nothing; with `--out`, or a `--version` that isn't X.Y.Z, it's refused. A
+  source that is a link, or under a folder that is one, is refused.
+- `--check` refuses an unknown key (anywhere: the format's strict 0.3 schema, which a custom client key in
+  `compatibility` fails too, though the spec's text shows one), a missing required key, a type or enum value the schema
+  doesn't take (0.4's `uv`, another `manifest_version`), an environment without `MCOMP_HOST=no-shell`, another platform
+  than macOS, an http URL, an optional setting with no default (a host passes an unset one's placeholder through as
+  text), the entry run otherwise than `node ${__dirname}/server/index.cjs`, a long description without the install
+  line, a description over 100 characters or of two lines, another version, the entry at 0644, a compressed or
+  otherwise dated entry, a link or folder entry, a path that climbs out, a file more, a file that isn't its source's,
+  a non-square icon, and what isn't a ZIP.
+- Its words name no agent or host (display name, description, long description); they give the install line and say
+  what needs Terminal (`start`, `handoff`, the vault, the shell) and that it isn't signed.
+- The entry: with a stand-in checkout at `~/.local/bin/metacomputer` (or `$MCOMP_HOME`'s, which comes first), it runs
+  `mcp-lazy` with no terminal on stdin, `MCOMP_HOST` passed on, and relays the messages both ways byte for byte (a
+  3 MB answer to a 2 MB request too), ending with the command's exit status. In a stand-in for the Claude desktop
+  app's own Node (its `mcp-runtime/nodeHost.js` gives a server `process.stdin` and `process.stdout` as message streams,
+  so a child that inherited the descriptors would never reach the app) the answers reach the host through those
+  streams and nothing goes to the descriptors. With nothing set up it answers as a small MCP server: instructions that
+  say so with the install line, one read-only tool (`metacomputer_setup`) that gives the same words, ping; an unknown
+  tool or method refused, a notification or a line that isn't JSON unanswered, a line over 1 MiB dropped and the next
+  answered. A `~/.local/bin/metacomputer` leading to another package's launcher (no `install.sh` beside its `bin/`) or
+  to the entry itself is never run, and it says so. In Claude's Cowork VM (`CLAUDE_MCP_HOSTED_IN=cowork-vm`) and on
+  another system than macOS (a preload sets `process.platform`) it says so and runs nothing, set up or not. An argument
+  is refused (exit 2); `-h` and `--help` print its usage (exit 0); `MCOMP_PARSE_ONLY=1` ends the run with 99. The built
+  bundle's own `server/index.cjs` runs as its source does and reports the bundle's version.
+
 ## The installers: `tests/test_install.py`
 
 `python3 tests/test_install.py` (278 checks) needs no VM, no network and no

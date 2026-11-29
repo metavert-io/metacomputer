@@ -66,6 +66,9 @@ PROGRAMS = {
     "plugin/scripts/metacomputer": THROUGH,
     "plugin/scripts/metacomputer#setup": THROUGH,              # get.sh -> install.sh -> metacomputer build
     "plugin/scripts/metacomputer#uninstalled": NONE,
+    # the MCP Bundle's Node entry: the installed checkout's mcp-lazy (every call through the hub), or its own small server
+    "coding-agents/claude-code/mcpb/index.cjs": THROUGH,
+    "coding-agents/claude-code/mcpb/index.cjs#uninstalled": NONE,
     "get.sh": THROUGH,                                      # install.sh
     "plugin/get.sh": THROUGH,
     "install.sh": THROUGH,                                  # metacomputer build (scripts/build-vm.sh holds it)
@@ -87,6 +90,7 @@ PROGRAMS = {
     "scripts/gen-guests.py": NONE,                         # files of this checkout, made from the guests' manifests
     "scripts/gen-browsers.py": NONE,                       # files of this checkout, made from the browsers' manifests
     "scripts/build-openai-plugin.py": NONE,
+    "scripts/build-mcpb.py": NONE,                         # a file of this checkout's (results/mcpb/), uploaded by no one here
     "scripts/vendor-driver-skill.py": NONE,
     "scripts/verify-audit.py": NONE,
     "tests/agentic_claude.sh": THROUGH,                     # a headless session: its tools through the hub

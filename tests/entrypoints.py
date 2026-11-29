@@ -40,7 +40,7 @@ CO = "{CO}"
 
 def P(run, rows, env=None, stdin="", synth=False, by="callers"):
     """RUN: py, bash, sh, guard (the VM's: its guard alone), go (built from tools/), uninstalled (a launcher with no
-    metacomputer set up). ROWS: valid argv lists. SYNTH: also a valid line per declared form/subcommand. BY: who runs it
+    metacomputer set up), node and node-uninstalled (a Node program, run by the node found before the stand-ins). ROWS: valid argv lists. SYNTH: also a valid line per declared form/subcommand. BY: who runs it
     (callers: some file in the repository does; person: a person, by hand, as its usage says)."""
     return {"run": run, "rows": rows, "env": env or {}, "stdin": stdin, "synth": synth, "by": by}
 
@@ -53,6 +53,8 @@ PROGRAMS = {
     "plugin/scripts/metacomputer#setup": P("bash", [["setup", "--no-build"], ["setup", "--dir", "x", "--yes"]],
                                        {"CLAUDE_CODE_PLUGIN_CACHE_DIR": CO}),
     "plugin/scripts/metacomputer#uninstalled": P("uninstalled", [["--help"], ["-h"]]),
+    "coding-agents/claude-code/mcpb/index.cjs": P("node", [[]], {"MCOMP_HOME": CO}),
+    "coding-agents/claude-code/mcpb/index.cjs#uninstalled": P("node-uninstalled", [["--help"], ["-h"]]),
     "get.sh": P("bash", [["--confirm", "--no-build"], ["--dir", "x", "--ref", "v1.0.0", "--yes"]]),
     "plugin/get.sh": P("bash", [["--confirm", "--no-build"]]),
     "install.sh": P("bash", [["--yes"], ["--no-build"], ["--lume=standard", "--no-claude"], ["--uninstall"]]),
@@ -75,6 +77,7 @@ PROGRAMS = {
     "scripts/gen-guests.py": P("py", [[], ["--check"]], synth=True, by="person"),
     "scripts/gen-browsers.py": P("py", [[], ["--check"]], synth=True, by="person"),
     "scripts/build-openai-plugin.py": P("py", [["--check"], ["--version", "1.2.3", "--out", "x.zip"]], synth=True),
+    "scripts/build-mcpb.py": P("py", [["--check"], ["--version", "1.2.3", "--out", "x.mcpb"]], synth=True),
     "scripts/vendor-driver-skill.py": P("py", [["src"]], synth=True, by="person"),
     "scripts/verify-audit.py": P("py", [["f.jsonl"], ["--key", "k", "--expect-start", "1", "f.jsonl"]], synth=True),
     "tests/agentic_claude.sh": P("bash", [[], ["task.md"]], by="person"),
