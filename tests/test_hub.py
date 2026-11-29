@@ -1420,6 +1420,9 @@ def guest_code_checks():
         mcp_hub.READ_ONLY.update(saved[3])
     check("a guest without its own approval command (the default guest) gets neither note",
           mcp_hub._GUEST_APPROVES is False and mcp_hub.HEALTH_NOTE == "")
+    m = mcp_hub._guest_manifests.manifest(mcp_hub._GUEST)
+    check("health_report's note names the guest without its own article (the manifest's, \"a\" or \"an\")",
+          mcp_hub._VM_WORDS == f"{m['label']} {m['version']} VM", mcp_hub._VM_WORDS)
     src = open(os.path.join(LAB, "lib", "mcp_hub.py")).read()
     check("the hub never looks for these codes in text: no pattern over them is left (lib/mcp_hub.py)",
           "DRIVER_CODE_RE" not in src and "driver_code(" not in src)

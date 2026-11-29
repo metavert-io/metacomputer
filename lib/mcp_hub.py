@@ -298,7 +298,9 @@ CONSENT_NOTE_NO_SHELL = (
 _GUEST_APPROVES = os.path.isfile(_guests.path(_GUEST, "cli.sh"))
 # A guest's line for health_report (its manifest's health_note), as the hub's note there.
 _HEALTH_NOTE = _guest_manifests.manifest(_GUEST).get("health_note") or ""
-HEALTH_NOTE = (f"metacomputer hub: this virtual computer runs {_guest_manifests.vm_words(_GUEST, version=True)[2:]}. "
+_VM_WORDS = _guest_manifests.vm_words(_GUEST, version=True)        # "a macOS 27.2 VM": without its own article
+_VM_WORDS = _VM_WORDS[len(_guest_manifests.manifest(_GUEST)["article"]) + 1:]
+HEALTH_NOTE = (f"metacomputer hub: this virtual computer runs {_VM_WORDS}. "
                + _HEALTH_NOTE + (f" Its owner's approvals: `{_APPROVE.replace(' approve', ' consents')}` shows them."
                                  if _HEALTH_NOTE else "")) if _HEALTH_NOTE else ""
 
