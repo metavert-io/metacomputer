@@ -843,6 +843,22 @@ def hooks_cases(t, env):
           and json.loads(r.stdout or "null") == {"codex": None}, r.stdout)
 
 
+def install_help_cases(t):
+    """`install.sh --help` (its header, printed as it is) names every agent's install options and its page."""
+    print("install.sh --help: every agent's options")
+    home = os.path.join(t, "help-home")
+    os.makedirs(home, exist_ok=True)
+    r = subprocess.run([os.path.join(LAB, "install.sh"), "--help"], capture_output=True, text=True, timeout=60,
+                       stdin=subprocess.DEVNULL, env={"HOME": home, "PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8"})
+    words = set(re.findall(r"--[a-z][a-z0-9-]*|docs/[a-z0-9-]+\.md", r.stdout))
+    missing = {n: sorted(w for w in (f"--{m['flag']}", f"--no-{m['flag']}", f"--only-{m['flag']}", m["docs"],
+                                     *m["install"]["options"]) if w not in words)
+               for n, m in ((n, manifests.manifest(n)) for n in registry.AGENTS)}
+    missing = {n: w for n, w in missing.items() if w}
+    check("install.sh --help names each agent's --FLAG, --no-FLAG, --only-FLAG, its own options and its docs page",
+          r.returncode == 0 and not missing, (r.returncode, missing))
+
+
 def sandbox_stop_cases(t):
     """Inside Cursor's sandbox (CURSOR_SANDBOX set), bin/metacomputer stops before anything runs, exit 77, and says how to
     run outside it (coding-agents/cursor/cli.sh, as Codex's cli.sh does for CODEX_SANDBOX); its help still prints;
@@ -985,6 +1001,7 @@ def main():
               r.returncode == 0 and check_doc(r).get("codex") is None, r.stdout)
         hooks_cases(t, dict(base, PATH="/usr/bin:/bin"))
         check_filter_cases(t, base)
+        install_help_cases(t)
         sandbox_stop_cases(t)
         print("session files (for learn)")
         sessions_cases(t, base)

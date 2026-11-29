@@ -27,13 +27,13 @@
 #   ./install.sh --codex       set Codex up even if an earlier run had --no-codex
 #   ./install.sh --only-codex  only the Codex step: its MCP server, the skills in ~/.agents/skills and metacomputer's
 #                              rules for its sandbox (no tools, Lume, settings, vault or VM)
-#   ./install.sh --no-openclaw, --no-hermes, --no-gemini, --no-antigravity   leave OpenClaw, Hermes Agent, Gemini CLI
-#                              or Antigravity CLI alone, this time and in later runs (docs/openclaw.md, docs/hermes.md,
-#                              docs/gemini.md, docs/antigravity.md)
-#   ./install.sh --openclaw, --hermes, --gemini, --antigravity   set it up even if an earlier run said --no-...
-#   ./install.sh --only-openclaw, --only-hermes, --only-gemini, --only-antigravity   only that agent's step: its MCP
-#                              server (registered with its own CLI) and the skills where it reads them (no tools, Lume,
-#                              settings, vault or VM)
+#   ./install.sh --no-openclaw, --no-hermes, --no-gemini, --no-antigravity, --no-cursor   leave OpenClaw, Hermes
+#                              Agent, Gemini CLI, Antigravity CLI or Cursor alone, this time and in later runs
+#                              (docs/openclaw.md, docs/hermes.md, docs/gemini.md, docs/antigravity.md, docs/cursor.md)
+#   ./install.sh --openclaw, --hermes, --gemini, --antigravity, --cursor   set it up even if an earlier run said --no-...
+#   ./install.sh --only-openclaw, --only-hermes, --only-gemini, --only-antigravity, --only-cursor   only that agent's
+#                              step: its MCP server (registered with its own CLI; Cursor's written by the step) and the
+#                              skills where it reads them (no tools, Lume, settings, vault or VM)
 #   ./install.sh --only-agents only the agents' steps, for whichever agents are installed (after installing one)
 #   ./install.sh --uninstall   remove what this installed for the agents, and the command (the VM stays)
 #   ./install.sh --switch      the metacomputer command runs another checkout: move it (and Claude Code's plugin
