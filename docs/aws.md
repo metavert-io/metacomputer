@@ -50,11 +50,14 @@ points at. The subnet must carry the `metacomputer` tag; the ACL is the VPC's de
 that side can't be narrowed. It takes two statements, because a condition applies to every resource in its statement.
 An AWS account with nothing else in that region (or one of its own, in an AWS organization) is the strongest separation.
 
-For macOS on an EC2 Mac host, five more things (marked in the policy below): `DescribeHosts` among the reads;
+For macOS on an EC2 Mac host, five more things in the policy below: `DescribeHosts` among the reads;
 `AllocateHosts` only of a `mac-m4.metal` host tagged `metacomputer=dedicated-host` as it's allocated
 (**AllocateTaggedMacHostsOnly**, and `AllocateHosts` among the creates that may tag); `ReleaseHosts` only on what carries
 the tag (**ChangeAndDeleteOnlyWhatItMade**); and Amazon's own images (**LaunchAmazonImages**: `ec2:Owner` `amazon`, the
-owner alias AWS documents for that condition key, which is how its macOS images are published). IAM can't narrow an
+owner alias AWS documents for that condition key, which is how its macOS images are published: the Service
+Authorization Reference for Amazon EC2 gives `ec2:Owner` as "amazon, aws-marketplace, or an AWS account ID", and AWS's
+example policies test `"ec2:Owner": "amazon"`, https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ExamplePolicies_EC2.html;
+AWS publishes no numeric owner id for its macOS images, read 2026-11-30). IAM can't narrow an
 image by its name, so that statement allows any public image Amazon owns; the code launches only macOS ones
 (`amzn-ec2-macos-*-arm64`, architecture `arm64_mac`, read by owner `amazon` and checked again in the answer). Placing an
 instance on a dedicated host needs no statement of its own: RunInstances isn't authorized on the host resource. Leave

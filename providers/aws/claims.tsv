@@ -12,7 +12,7 @@ docs/aws.md	rules 100 to 112 deny each private, shared, link-local and reserved 
 docs/aws.md	rules 100 to 112 deny each private, shared, link-local and reserved range	adapter.py	out += [(DENY_FROM + i, egress, "deny", cidr) for i, cidr in enumerate(PRIVATE_V4)]
 docs/aws.md	rules 100 to 112 deny each private, shared, link-local and reserved range	adapter.py	for egress in (True, False):
 docs/aws.md	The launch carries the build's operation as its ClientToken	adapter.py	"ClientToken": op,
-docs/aws.md	The launch carries the build's operation as its ClientToken	adapter.py	"ReplaceRoute", "RunInstances")
+docs/aws.md	The launch carries the build's operation as its ClientToken	adapter.py	"ReplaceRoute", "RunInstances", "AllocateHosts")
 docs/aws.md	Canonical's newest Ubuntu 24\.04 image for the size's architecture \(owner 099720109477\)	adapter.py	CANONICAL = "099720109477"
 docs/aws.md	Canonical's newest Ubuntu 24\.04 image for the size's architecture \(owner 099720109477\)	adapter.py	{"Owner.1": CANONICAL,
 docs/aws.md	a 30 GB\s+encrypted gp3 disk deleted with it	adapter.py	"BlockDeviceMapping.1.Ebs.Encrypted": "true"
@@ -36,4 +36,25 @@ docs/aws.md	every security group attached to it \(its own,\s+and only its own	ad
 docs/aws.md	every security group attached to it \(its own,\s+and only its own	adapter.py	!sg = api.nsg(i["name"])
 docs/aws.md	the network ACL associated with its subnet in its own VPC	adapter.py	            acl_id = api.acl_of_subnet(i["subnet"], i["vpc"]) if i["subnet"] and i["vpc"] else None
 docs/aws.md	so a computer can't be called `network` there: `vm create` refuses the name	cli.sh	[ "$name" != network ] || die
-docs/aws.md	so a computer can't be called `network` there: `vm create` refuses the name	adapter.py	    if name == NETWORK_TAG:
+docs/aws.md	so a computer can't be called `network` there: `vm create` refuses the name	adapter.py	    if name in RESERVED:
+docs/aws.md	allocates one only with\s+`--allocate-host`	machost.py	if reuse is None and not a.allocate_host:
+docs/aws.md	`--allocate-host` \(never implied by `--yes`\), at your own terminal	machost.py	if not owners.at_user_terminal((0,)):
+docs/aws.md	`--allocate-host` \(never implied by `--yes`\), at your own terminal	cli.sh	[ -z "${opt_allocate_host:-}" ] || args+=(--allocate-host)
+docs/aws.md	A host is released only with no instance on it and once its 24 hours are over, by its id after reading it again	adapter.py	        h = self.dedicated_host(hid)
+docs/aws.md	A host is released only with no instance on it and once its 24 hours are over, by its id after reading it again	adapter.py	        if h["instances"]:
+docs/aws.md	A host is released only with no instance on it and once its 24 hours are over, by its id after reading it again	adapter.py	        if not self.releasable(h):
+docs/aws.md	tagged `metacomputer=dedicated-host` and the operation as it's allocated	adapter.py	HOST_TAG = "dedicated-host"
+docs/aws.md	tagged `metacomputer=dedicated-host` and the operation as it's allocated	adapter.py	"ClientToken": op,\n
+docs/aws.md	\*\*no key pair\*\* \(ec2-macos-init doesn't need one	machost.py	!KeyName
+docs/aws.md	\*\*no key pair\*\* \(ec2-macos-init doesn't need one	adapter.py	!KeyName
+docs/aws.md	\*\*The metadata service turned off\*\* at the instance	machost.py	        api.metadata_off(iid)
+docs/aws.md	`ec2-user`'s sudo made to ask for that password\*\*	mac-host-setup.zsh	"$acct ALL=(ALL) ALL"
+docs/aws.md	`ec2-user`'s sudo made to ask for that password\*\*	mac-host-setup.zsh	visudo -cf "$f.new"
+docs/aws.md	`ec2-user`'s sudo made to ask for that password\*\*	mac-host-setup.zsh	!NOPASSWD
+docs/aws.md	FileVault must be off \(AWS: an EC2 Mac with FileVault on doesn't boot\) and SIP on	machost.py	    if f.get("filevault") != "off":
+docs/aws.md	FileVault must be off \(AWS: an EC2 Mac with FileVault on doesn't boot\) and SIP on	machost.py	    if f.get("sip") != "enabled":
+docs/aws.md	sent on stdin; values never on a command line	machost.py	rc, out, err = self.ssh("/bin/zsh -s", (head + script).encode(), timeout)
+docs/aws.md	\*\*Up to 2 VMs a host\*\*	manifest.py	VMS_PER_HOST = 2
+SECURITY.md	`sudo -n` checked refused after the restart	machost.py	        if f.get("sudo") != "no":
+SECURITY.md	`sudo -n` checked refused after the restart	mac-host-setup.zsh	if sudo -n true >/dev/null 2>&1; then print "sudo=yes"; else print "sudo=no"; fi
+SECURITY.md	Its SSH host key is made on your Mac and pinned before anything connects	machost.py	"-oStrictHostKeyChecking=yes", f"-oHostKeyAlias=mchost-{name}"
