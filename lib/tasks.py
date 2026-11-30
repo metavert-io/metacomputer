@@ -651,7 +651,7 @@ def task_files(tdir):
         for f in sorted(fs):
             p = os.path.join(d, f)
             rel = os.path.relpath(p, tdir)
-            if "/turn-" in "/" + rel:
+            if rel.startswith("guest/recording/turn-"):       # the driver's per-action folders, not outputs
                 continue
             if f.endswith(".mp4") and len(videos) < 50:
                 h = _hashed(p, rel)

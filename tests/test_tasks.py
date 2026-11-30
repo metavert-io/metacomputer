@@ -1329,8 +1329,22 @@ def f15_checks():
           words)
 
 
+def f16_checks():
+    print("\nF16: an output file whose name starts with turn- is still the task's file")
+    sys.path.insert(0, os.path.join(LAB, "lib"))
+    import tasks as tasksmod
+    tdir = os.path.join(TD, "f16-task")
+    write(os.path.join(tdir, "guest", "files", "turn-summary.pdf"), "pdf")
+    write(os.path.join(tdir, "files", "turn-out", "a.txt"), "a")
+    write(os.path.join(tdir, "guest", "recording", "turn-00001", "action.json"), "{}")
+    videos, files = tasksmod.task_files(tdir)
+    paths = sorted(f["path"] for f in files)
+    check("guest/files/turn-summary.pdf and files/turn-out/a.txt are listed with their sha256; a recording turn isn't",
+          paths == ["files/turn-out/a.txt", "guest/files/turn-summary.pdf"], paths)
+
+
 SECTIONS = [runner_checks, bench_checks, freeze_checks, author_checks, verify_checks, evidence_checks, finish_checks,
-            scope_checks, f1_checks, f2_f3_checks, f4_checks, f5_checks, f6_checks, f7_checks, f8_checks, f9_checks, f10_checks, f11_checks, f12_checks, f13_checks, f14_checks, f15_checks]
+            scope_checks, f1_checks, f2_f3_checks, f4_checks, f5_checks, f6_checks, f7_checks, f8_checks, f9_checks, f10_checks, f11_checks, f12_checks, f13_checks, f14_checks, f15_checks, f16_checks]
 
 
 def main(argv):
