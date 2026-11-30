@@ -1237,8 +1237,33 @@ def f11_checks():
         b.close()
 
 
+def f12_checks():
+    print("\nF12: task show and task list read only results/: no computer to choose, no sitting to wait for")
+    b = TaskBox("f12")
+    try:
+        os.remove(os.path.join(b.co, "config", "local.env"))          # no settings of its own, and other VMs'
+        b.settings("config/vms/demo.env", f"SSH_PORT={runports.port()}\nVNC_PORT={runports.port()}\n")
+        rc, out, err = b.cli("task", "list")
+        check("a checkout whose computer is unclear (no config/local.env, a VM in config/vms/): task list still lists",
+              rc == 0 and "no tasks" in out, (rc, err[-300:]))
+        rc, out, err = b.cli("task", "show", "mcomp-20200101-000000-none")
+        check("...and task show reads (no such task: refused by its own check, exit 6, not by the computer's)",
+              rc == 6 and "no task" in err, (rc, err[-300:]))
+        rc, out, err = b.cli("task", "verify", "mcomp-20200101-000000-none")
+        check("...while task verify, which acts on a computer, still asks which", rc != 0 and "Say which VM" in err,
+              (rc, err[-300:]))
+        b.settings("config/local.env", f"VM_NAME=tvm\nSSH_PORT={runports.port()}\nVNC_PORT={runports.port()}\n")
+        write(os.path.join(b.co, ".run", "owners", "sitting"), "an owner's sitting\n")
+        rc, out, err = as_agent(b, "task", "list")
+        check("an agent during the owner's sitting: task list still lists (it reads only this Mac)", rc == 0, (rc, err[-300:]))
+        rc, out, err = as_agent(b, "task", "verify", "mcomp-20200101-000000-none")
+        check("...while task verify waits (exit 4)", rc == 4, (rc, err[-300:]))
+    finally:
+        b.close()
+
+
 SECTIONS = [runner_checks, bench_checks, freeze_checks, author_checks, verify_checks, evidence_checks, finish_checks,
-            scope_checks, f1_checks, f2_f3_checks, f4_checks, f5_checks, f6_checks, f7_checks, f8_checks, f9_checks, f10_checks, f11_checks]
+            scope_checks, f1_checks, f2_f3_checks, f4_checks, f5_checks, f6_checks, f7_checks, f8_checks, f9_checks, f10_checks, f11_checks, f12_checks]
 
 
 def main(argv):

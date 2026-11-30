@@ -699,7 +699,11 @@ if [ "$MC_ON_GIVEN" = 1 ]; then
 fi
 # Which VM: a checkout with no settings of its own refuses rather than guess (scripts/lib.sh vm_target_check), except
 # for commands that act on no VM. Commands that change a VM, and the vault's, say which VM (and vault) first.
-case "$cmd" in help|-h|--help|where|setup|vm|list|default|events|notify|learn|actions|version|agents|cloud) ;; *) vm_target_check ;; esac
+case "$cmd" in
+  help|-h|--help|where|setup|vm|list|default|events|notify|learn|actions|version|agents|cloud) ;;
+  task) case "${1:-}" in show|list) ;; *) vm_target_check ;; esac ;;   # show and list read only results/
+  *) vm_target_check ;;
+esac
 # The session guard (lib/sessionvm.py): run from an agent session that holds a computer, through
 # its MCP tools or a claim, a command that names no computer and would act on another one refuses, saying which and how
 # to go on; one that only reads goes ahead with a note. A computer named with --vm, MCOMP_VM or MCOMP_CONFIG, or pinned
@@ -751,6 +755,7 @@ mc_sitting_gate() {
   local f="${RUN_DIR:-}/owners/sitting" why rc
   [ -n "${RUN_DIR:-}" ] && { [ -e "$f" ] || [ -L "$f" ]; } || return 0
   case "$cmd" in help|-h|--help|where|version|list|default|who|status|handoff|events|actions|agents|learn|mcp-lazy) return 0 ;; esac
+  [ "$cmd" != task ] || case "${1:-}" in show|list) return 0 ;; esac    # they read only results/ on this Mac
   if [ "$cmd" = mcp ] && [ "${MCOMP_DIRECT_BRIDGE:-}" != 1 ] && [ "${MCOMP_MCP_HUB:-${MCP_HUB:-on}}" = on ]; then return 0; fi
   user_tty && return 0
   if why="$(export_options; "$PY" "$LAB_ROOT/lib/owners.py" sitting 2>/dev/null)"; then rc=0; else rc=$?; fi
@@ -759,7 +764,7 @@ mc_sitting_gate() {
   printf 'metacomputer: %s\n' "$why" >&2
   exit 4
 }
-mc_sitting_gate
+mc_sitting_gate "$@"
 case "$cmd" in
   start|stop|restart|reset|restore|baseline|checkpoint|build|desktop-restart|test) vm_notice ;;
   security) [ "${1:-}" != apply ] || vm_notice ;;
