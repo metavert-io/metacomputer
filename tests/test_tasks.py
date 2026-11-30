@@ -1225,8 +1225,20 @@ def f10_checks():
         b.close()
 
 
+def f11_checks():
+    print("\nF11: task start --expect with an empty value is refused, never a task without its contract")
+    b = TaskBox("f11")
+    try:
+        rc, out, err = b.cli("task", "start", "empty", "--expect", "")
+        check("--expect \"\": a usage error (exit 2), nothing made, nothing asked of the guest", rc == 2
+              and "--expect" in err and not [n for n in listed(b.results) if n.startswith("mcomp-")]
+              and not b.ssh_cmds(), (rc, err[-200:], listed(b.results)))
+    finally:
+        b.close()
+
+
 SECTIONS = [runner_checks, bench_checks, freeze_checks, author_checks, verify_checks, evidence_checks, finish_checks,
-            scope_checks, f1_checks, f2_f3_checks, f4_checks, f5_checks, f6_checks, f7_checks, f8_checks, f9_checks, f10_checks]
+            scope_checks, f1_checks, f2_f3_checks, f4_checks, f5_checks, f6_checks, f7_checks, f8_checks, f9_checks, f10_checks, f11_checks]
 
 
 def main(argv):

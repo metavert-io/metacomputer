@@ -539,7 +539,12 @@ mc_strict() { # CMD ARGS...
     task)
       sub="${1:-}"; [ $# -gt 0 ] && shift
       case "$sub" in
-        start)  mc_take "task start SLUG [--no-sync] [--expect FILE]" 0 1 "--no-sync" "--expect" "$@" ;;
+        start)  mc_take "task start SLUG [--no-sync] [--expect FILE]" 0 1 "--no-sync" "--expect" "$@"
+                # an empty --expect (an unset variable) would start a task without the contract it asked for
+                local w prev=""; for w in "$@"; do
+                  [ "$prev" = --expect ] && [ -z "$w" ] && mc_usage_error "--expect needs a contract file, not an empty value; usage: metacomputer task start SLUG [--no-sync] [--expect FILE]"
+                  prev="$w"
+                done ;;
         finish) mc_take "task finish NAME" 1 1 "" "" "$@" ;;
         verify) mc_take "task verify NAME [--json]" 1 1 "--json" "" "$@" ;;
         show)   mc_take "task show NAME [--json]" 1 1 "--json" "" "$@" ;;
