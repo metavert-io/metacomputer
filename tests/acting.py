@@ -177,6 +177,10 @@ PROGRAMS = {
         "volume sync": ACTS, "prepare": ACTS, "started": ACTS, "attach": ACTS, "release": ACTS, "kill-vm": ACTS,
         "checkpoint": when(has("save", "restore", "delete"), ACTS, NONE),
         "watch": ACTS},                 # long-running: it looks once when it starts and holds nothing (look_once)
+    # a task's record on the Mac; verify runs the contract's checks in the guest through the ssh command after `--`,
+    # gated itself (lib/handoff_gate.py) as well as under bin/metacomputer's hold
+    "lib/tasks.py": {"check-contract": NONE, "start": NONE, "verify": ACTS, "not-run": NONE, "finishing": NONE,
+                     "show": NONE, "list": NONE},
     "lib/termsafe.py": NONE,
     "lib/traces.py": NONE,                                  # the hub records; the traces are files on the Mac
     "lib/tunnellog.py": THROUGH,                            # the caller's command (a tunnel)
@@ -235,7 +239,9 @@ BIN = {
     "stop": LIFECYCLE, "restart": LIFECYCLE, "reset": LIFECYCLE, "restore": LIFECYCLE, "baseline": LIFECYCLE,
     "checkpoint": LIFECYCLE, "desktop-restart": LIFECYCLE, "test": LIFECYCLE,
     "build": ACTS,                                          # scripts/build-vm.sh, scripts/remote-build.sh
-    "task": lambda a: ACTS if _first(a) == "start" else NONE,
+    # task verify runs the contract's checks in the guest (under its hold); finish copies, and runs `task verify`
+    # (which waits on its own) when no verdict is there yet; show and list read results/ on the Mac
+    "task": lambda a: ACTS if _first(a) in ("start", "verify") else THROUGH if _first(a) == "finish" else NONE,
     "browser": lambda a: ACTS if _first(a) == "profiles" and (a[1:2] in (["--new"], ["--delete"])) else NONE,
     "security": lambda a: ACTS if "apply" in a else NONE,
     "record": lambda a: ACTS if _first(a) in ("start", "stop") else NONE,

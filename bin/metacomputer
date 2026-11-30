@@ -76,8 +76,11 @@
 #   trace start NAME | stop | list | show NAME | export NAME [--out F]   record browser steps; export a Playwright test
 #   each VM,VM,... -- COMMAND [ARGS]    the same metacomputer command on several VMs at once ("main" = this VM)
 #   test [A B C D E F ...]         run the GUI smoke suite (records each test)
-#   task start SLUG [--no-sync] | finish NAME   one folder per task (guest + host), artifacts listed; finished recording
-#                                  turns copied to the Mac while it's open (TASK_SYNC_INTERVAL)
+#   task start SLUG [--no-sync] [--expect FILE] | finish NAME   one folder per task (guest + host), artifacts listed;
+#                                  finished recording turns copied to the Mac while it's open (TASK_SYNC_INTERVAL);
+#                                  --expect freezes a contract (what should be true, as checks run in the guest)
+#   task verify NAME [--json] | show NAME [--json] | list [--json]   run the contract's checks (a new verdict each
+#                                  time); read a task's record and verdicts (this project's tasks)
 #   put HOST_PATH... [--to GUEST_DIR] [--overwrite]
 #                                  copy files into the VM (default ~/Inbox), each checked by SHA-256; a
 #                                  name that's taken lands as "name (1).ext" unless --overwrite
@@ -275,6 +278,7 @@ mc_value_options() { # CMD
     each) echo "--timeout" ;;
     put) echo "--to" ;;
     get|shot) echo "--task" ;;
+    task) echo "--expect" ;;
     inspect) echo "--minutes --top" ;;
     browser) echo "--new --delete" ;;
     checkpoint) echo "--delete" ;;
@@ -535,9 +539,12 @@ mc_strict() { # CMD ARGS...
     task)
       sub="${1:-}"; [ $# -gt 0 ] && shift
       case "$sub" in
-        start)  mc_take "task start SLUG [--no-sync]" 0 1 "--no-sync" "" "$@" ;;
+        start)  mc_take "task start SLUG [--no-sync] [--expect FILE]" 0 1 "--no-sync" "--expect" "$@" ;;
         finish) mc_take "task finish NAME" 1 1 "" "" "$@" ;;
-        *)      mc_usage_error "usage: metacomputer task start SLUG [--no-sync] | finish NAME" ;;
+        verify) mc_take "task verify NAME [--json]" 1 1 "--json" "" "$@" ;;
+        show)   mc_take "task show NAME [--json]" 1 1 "--json" "" "$@" ;;
+        list)   mc_take "task list [--json]" 0 0 "--json" "" "$@" ;;
+        *)      mc_usage_error "usage: metacomputer task start SLUG [--no-sync] [--expect FILE] | verify NAME [--json] | finish NAME | show NAME [--json] | list [--json]" ;;
       esac ;;
     events)
       [ "${1:-}" != watcher ] || { shift; mc_take "events watcher [start|stop|status]" 0 1 "" "" "$@"; } ;;
@@ -2341,7 +2348,7 @@ do_get() { # GUEST_PATH [HOST_DIR] [--task NAME]
   if [ -z "$dest" ]; then
     if [ -n "$task" ]; then dest="$LAB_ROOT/results/$task/files"; else dest="$LAB_ROOT/results/files/$(date +%Y%m%d-%H%M%S)"; fi
   fi
-  dest="$(abs_host_path "$dest")"; mkdir -p "$dest"
+  dest="$(abs_host_path "$dest")"; ( umask 077; mkdir -p "$dest" )
   # Plain files and folders only: links and special files from the VM are left out, and
   # nothing is written through a link (lib/guest_import.py).
   gssh ops "tar -C $(printf %q "$(dirname "$src")") -cf - -- $(printf %q "$(basename "$src")")" \
@@ -2359,7 +2366,7 @@ do_shot() { # [HOST_PATH] [--task NAME]
     dir="$LAB_ROOT/screenshots/manual"; [ -n "$task" ] && dir="$LAB_ROOT/results/$task/screenshots"
     out="$dir/shot-$(date +%Y%m%d-%H%M%S).png"
   fi
-  out="$(abs_host_path "$out")"; mkdir -p "$(dirname "$out")"
+  out="$(abs_host_path "$out")"; ( umask 077; mkdir -p "$(dirname "$out")" )
   gssh ops '/opt/metacomputer/bin/session-run import -window root png:-' > "$out" 2>/dev/null
   [ -s "$out" ] || { rm -f "$out"; die "screenshot failed (is the desktop session up? metacomputer status)"; }
   echo "$out"
@@ -2421,7 +2428,7 @@ do_task_sync() { # NAME (internal; task start runs it detached, task finish ends
   guest="$GUEST_RUN_DIR/$name/recording"; host="$LAB_ROOT/results/$name/guest/recording"
   deadline=$(( $(date +%s) + 86400 ))        # a task left open ends its copier after a day...
   changed=$(date +%s)                         # ...or after an hour without a new turn (a task never finished)
-  mkdir -p "$host"
+  ( umask 077; mkdir -p "$host" )             # (results/ and a task's folders are private: 0700)
   while [ "$(date +%s)" -lt "$deadline" ] && [ $(( $(date +%s) - changed )) -lt "${MCOMP_TASK_SYNC_IDLE:-3600}" ]; do
     n=0; while [ $n -lt "$every" ]; do [ -f "$pidf" ] || return 0; sleep 1; n=$((n + 1)); done
     # What the VM lists is only a list of names, read with a byte limit and a deadline (vm_answer); each name is
@@ -2458,37 +2465,58 @@ do_task_sync() { # NAME (internal; task start runs it detached, task finish ends
   rm -f "$pidf" "$donef" "$wantf"
 }
 
-do_task() { # start SLUG [--no-sync] | finish NAME
+# A task's record on the Mac (lib/tasks.py): task.json, the contract `--expect` freezes, the verdicts `verify` writes.
+# Its folders are 0700 (results/ too), and only results/ is read by show and list (this project's tasks, every task
+# at the person's own terminal).
+tasks_py() { ( export_options; MCOMP_RESULTS_DIR="$LAB_ROOT/results" MCOMP_RECORD_DIR="${RECORD_DIR:-$LAB_ROOT/recordings/manual}" \
+  "$PY" "$LAB_ROOT/lib/tasks.py" "$@" ); }
+do_task() { # start SLUG [--no-sync] [--expect FILE] | verify NAME [--json] | finish NAME | show NAME [--json] | list [--json]
   local sub="${1:-}"; shift || true
   case "$sub" in
     start)
       need_running
       handoff_hold_unless_user        # it makes the task's folders in the guest
-      local slug="" name guest host sync=1 a
-      for a in "$@"; do   # --no-sync: nothing will be recorded (web checks without --record), so no copier
-        case "$a" in --no-sync) sync=0 ;; *) [ -n "$slug" ] || slug="$a" ;; esac
+      local slug="" name guest host sync=1 a expect="" said
+      while [ $# -gt 0 ]; do   # --no-sync: nothing will be recorded (web checks without --record), so no copier
+        case "$1" in --no-sync) sync=0 ;; --expect) expect="${2:-}"; shift ;; *) [ -n "$slug" ] || slug="$1" ;; esac
+        shift
       done
       slug="$(printf '%s' "${slug:-task}" | tr 'A-Z' 'a-z' | tr -cs 'a-z0-9' '-' | sed 's/^-*//; s/-*$//' | cut -c1-40)"
       name="mcomp-$(date +%Y%m%d-%H%M%S)-${slug:-task}"
       guest="$GUEST_RUN_DIR/$name"; host="$LAB_ROOT/results/$name"
+      # A contract is read and checked whole before anything is made (lib/tasks.py: no host checks, no credentials).
+      [ -z "$expect" ] || tasks_py check-contract "$expect" || exit $?
       gssh ops "mkdir -p '$guest/recording' '$guest/files'" >/dev/null || die "cannot create $guest in the guest"
-      mkdir -p "$host"
-      "$PY" - "$host/task.json" "$name" "$guest" "$host" "$PWD" <<'EOF'
-import json, sys, time
-p, name, guest, host, cwd = sys.argv[1:]
-json.dump({"name": name, "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "requested_from": cwd,
-           "guest_dir": guest, "host_dir": host}, open(p, "w"), indent=2)
-EOF
+      said="$(tasks_py start "$name" --guest-dir "$guest" ${expect:+--expect "$expect"})" || exit $?
       [ $sync = 0 ] || task_sync_start "$name"
       echo "NAME=$name"
       echo "GUEST_DIR=$guest"
       echo "RECORDING_DIR=$guest/recording    # start_recording output_dir"
       echo "FILES_DIR=$guest/files            # save outputs here in the VM"
-      echo "HOST_DIR=$host" ;;
+      echo "HOST_DIR=$host"
+      [ -z "$said" ] || printf '%s\n' "$said" ;;
+    verify)
+      # The contract's checks run in the guest only (the ops SSH role), each in a fresh private folder there
+      # (lib/check.py). Every run writes a new verdict; with the computer off, a not-run one. It doesn't wait for the
+      # agent's claim: the agent that asks holds it.
+      local name="" json="" a
+      for a in "$@"; do case "$a" in --json) json=--json ;; *) name="$a" ;; esac; done
+      case "$(vm_state_word)" in
+        running) ;;
+        unknown) tasks_py not-run "$name" --why unknown $json; exit $? ;;
+        *) tasks_py not-run "$name" --why off $json; exit $? ;;
+      esac
+      handoff_hold_unless_user        # the checks run code in the guest as the desktop user
+      ssh_base ops
+      tasks_py verify "$name" $json -- ssh -T "${SSH_ARGS[@]}"; exit $? ;;
+    show|list) tasks_py "$sub" "$@"; exit $? ;;
     finish)
-      local name="${1:-}" host guest copied=yes
+      local name="${1:-}" host guest copied=yes contract=none rc
       [[ "$name" =~ ^mcomp-[0-9]{8}-[0-9]{6}-[a-z0-9-]+$ ]] || die "usage: metacomputer task finish mcomp-YYYYMMDD-HHMMSS-slug"
-      host="$LAB_ROOT/results/$name"; guest="$GUEST_RUN_DIR/$name"; mkdir -p "$host/guest"
+      host="$LAB_ROOT/results/$name"; guest="$GUEST_RUN_DIR/$name"
+      # A task with a contract is finished from its own project (or at the person's terminal), as it's verified.
+      if [ -f "$host/task.json" ]; then contract="$(tasks_py finishing "$name")" || exit $?; fi
+      ( umask 077; mkdir -p "$host/guest" )
       task_sync_stop "$name"
       local keeprep="$RUN_DIR/task-keep.$name.json"; rm -f "$keeprep"
       if vm_running "$VM_NAME"; then
@@ -2503,25 +2531,35 @@ EOF
       else
         warn "the virtual computer is off; listing what is already on the Mac"; copied=off
       fi
-      # Action-log files written while the task ran (ACTION_LOG=on).
-      if [ -d "$LOG_DIR/actions" ]; then
-        local a
-        while IFS= read -r a; do
-          mkdir -p "$host/actions" && cp "$a" "$host/actions/$(basename "$(dirname "$a")")-$(basename "$a")"
-        done < <(find "$LOG_DIR/actions" -name '*.jsonl' -newer "$host/task.json" 2>/dev/null)
+      # The contract's checks, once, if none has run yet (`task verify` itself: its gates apply); not-run when they
+      # can't. The action log isn't copied: artifacts.json references this task's records in it (lib/tasks.py).
+      if [ "$contract" = verify ]; then
+        case "$(vm_state_word)" in
+          running)
+            rc=0; "$SELF" task verify "$name" || rc=$?
+            case "$rc" in
+              0|1|3|5) ;;
+              4) tasks_py not-run "$name" --why handoff || true ;;
+              *) warn "task verify ended with exit $rc"; tasks_py not-run "$name" --why error || true ;;
+            esac ;;
+          unknown) tasks_py not-run "$name" --why unknown || true ;;
+          *) tasks_py not-run "$name" --why off || true ;;
+        esac
       fi
       local v
       while IFS= read -r -d '' v; do
         [ -n "$v" ] && ( do_contact_sheet "$v" ) >/dev/null 2>&1 || true
       done < <(find "$host" -type f -name '*.mp4' -size +0 -print0 2>/dev/null)
       export_options
-      "$PY" - "$host" "$LAB_ROOT/lib" "$copied" "$keeprep" <<'EOF'
+      MCOMP_RESULTS_DIR="$LAB_ROOT/results" "$PY" - "$host" "$LAB_ROOT/lib" "$copied" "$keeprep" <<'EOF'
 import json, os, subprocess, sys, time
 host, lib, copied, keeprep = sys.argv[1:5]
 sys.path.insert(0, lib)
 from termsafe import escape_for_terminal as esc
 items = {"videos": [], "contact_sheets": [], "screenshots": [], "files": []}
-for d, _, fs in os.walk(host):
+for d, dirs, fs in os.walk(host):
+    if d == host:
+        dirs[:] = [x for x in dirs if x not in ("contract", "verdicts")]    # the task's own record, not its artifacts
     for f in sorted(fs):
         p = os.path.join(d, f); rel = os.path.relpath(p, host)
         if os.path.islink(p) or not os.path.isfile(p):
@@ -2551,7 +2589,19 @@ if changed:
                                                                    if isinstance(t, str) and t[5:].isdigit()][:20]}
 items["host_dir"] = host
 items["finished"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
-json.dump(items, open(os.path.join(host, "artifacts.json"), "w"), indent=2)
+try:   # this task's action-log records by reference (file, first and last seq, the last one's hash), never copies
+    import tasks
+    _task = json.load(open(os.path.join(host, "task.json")))
+    items["action_log"] = tasks.action_log_refs(_task)
+    _vs = tasks.verdicts_of(host)
+    if _vs:
+        items["verdict"] = {k: _vs[-1].get(k) for k in ("run", "result", "checked_at")}
+        items["verdict"]["path"] = os.path.join(host, "verdicts", "%03d.json" % int(_vs[-1].get("run") or 0))
+except Exception as e:     # noqa: BLE001  (an old task.json, an unreadable log: the rest of the index still stands)
+    items["action_log"] = {"error": str(e)[:200]}
+fd = os.open(os.path.join(host, "artifacts.json"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w") as f:
+    json.dump(items, f, indent=2)
 print(f"HOST_DIR={host}")
 for v in items["videos"]:
     print(f"video        {esc(v['path'])}  ({v['seconds']} s)")
@@ -2560,6 +2610,10 @@ for k, label in (("contact_sheets", "contact sheet"), ("screenshots", "screensho
         print(f"{label:<12} {esc(p)}")
 if items["recording_turns"]:
     print(f"turns        {items['recording_turns']} recording turn folder(s) in {esc(rec)}")
+if items.get("verdict"):
+    print(f"verdict      {items['verdict']['result']} ({esc(items['verdict']['path'])})")
+if (items.get("action_log") or {}).get("files"):
+    print(f"action log   {len(items['action_log']['files'])} file(s) referenced in artifacts.json (not copied)")
 print(f"index        {os.path.join(host, 'artifacts.json')}")
 try:   # the optional event stream (docs/events.md); never fails the command
     from datetime import datetime
@@ -2594,7 +2648,7 @@ except Exception:
     pass
 EOF
       ;;
-    *) die "usage: metacomputer task start SLUG [--no-sync] | finish NAME" ;;
+    *) die "usage: metacomputer task start SLUG [--no-sync] [--expect FILE] | verify NAME [--json] | finish NAME | show NAME [--json] | list [--json]" ;;
   esac
 }
 

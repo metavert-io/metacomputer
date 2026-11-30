@@ -1083,7 +1083,7 @@ def task_sync_checks():
         json.dump({"name": tname, "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "requested_from": td},
                   open(os.path.join(thost, "task.json"), "w"))
         logs = os.path.join(td, "evlogs")
-        r = run_bash(cli_script(td, ("task_sync_pidfile", "task_sync_stop", "do_task"),
+        r = run_bash(cli_script(td, ("task_sync_pidfile", "task_sync_stop", "tasks_py", "do_task"),
                                 'vm_running() { return 1; }\ndo_contact_sheet() { :; }\n'
                                 f'do_task finish {tname}'),
                      {"MCOMP_LOG_DIR": logs, "MCOMP_EVENTS_DIR": os.path.join(td, "evcfg"), "MCOMP_VM_NAME": "t"})
@@ -1107,11 +1107,13 @@ def task_sync_checks():
         check("copier: no new turn for its idle limit ends it, pid file and all", "EXIT 0" in r.stdout
               and "PIDFILE GONE" in r.stdout and time.time() - t0 < 15, (r.stdout, r.stderr))
         # task start: a copier per task, none with --no-sync (what web checks without --record pass)
-        tfuncs = ("task_sync_pidfile", "task_sync_on", "task_sync_start", "do_task")
+        tfuncs = ("task_sync_pidfile", "task_sync_on", "task_sync_start", "tasks_py", "do_task")
         for args, want in (("probe", True), ("probe --no-sync", False), ("--no-sync probe", False)):
             calls = os.path.join(td, "calls")
             if os.path.exists(calls):
                 os.remove(calls)
+            # (a second start in the same second is refused, never given the first one's folder: a fresh results/)
+            shutil.rmtree(os.path.join(td, "lab", "results"), ignore_errors=True)
             r = run_bash(cli_script(td, tfuncs, f'do_task start {args}; cat "$TD/calls" 2>/dev/null'))
             started = "DAEMONIZE" in r.stdout and re.search(r"_task-sync mcomp-\d{8}-\d{6}-probe\b", r.stdout)
             check(f"task start {args}: {'a copier' if want else 'no copier'}", r.returncode == 0
