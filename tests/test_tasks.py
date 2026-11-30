@@ -1470,8 +1470,41 @@ def f21_checks():
         check(f"script {('checks/' + name)!r}: refused", got.startswith("refused: check a: script is a path"), got)
 
 
+def f22_f23_checks():
+    print("\nF22, F23: task list reads any verdict file it finds, and prints a verdict's words escaped")
+    b = TaskBox("f2223")
+    try:
+        b.contract(NOTES, scripts={"checks/present.sh": PRESENT})
+        names = []
+        for slug, verdict in (("norun", {"result": "passed"}), ("badrun", {"run": "x", "result": "failed"}),
+                              ("escape", {"run": 1, "result": "passed\x1b]52;c;ZXZpbA==\x07\x1b[2J"})):
+            rc, out, err = b.cli("task", "start", slug, "--expect", "contract.toml")
+            name = name_of(out)
+            names.append(name)
+            vdir = os.path.join(b.results, name, "verdicts")
+            os.makedirs(vdir, mode=0o700)
+            write(os.path.join(vdir, "001.json"), json.dumps(verdict), 0o600)
+        rc, out, err = b.cli("task", "list")
+        check("F22: verdicts with no run, or one that isn't a number: task list still lists every task",
+              rc == 0 and all(n in out for n in names), (rc, out[-400:], err[-300:]))
+        rc2, out2, err2 = b.cli("task", "show", names[1])
+        check("F22: ...and task show shows it (by its file's number)", rc2 == 0 and "verdict 001  failed" in out2,
+              (rc2, out2[-300:], err2[-300:]))
+        check("F23: a verdict's result with escape sequences never reaches the terminal raw in task list",
+              rc == 0 and "\x1b" not in out and "\x07" not in out, repr(out[-300:]))
+        vdir = os.path.join(b.results, names[2], "verdicts")       # a real verdict before it, so finish runs nothing
+        write(os.path.join(vdir, "001.json"), json.dumps({"run": 1, "result": "passed"}), 0o600)
+        write(os.path.join(vdir, "002.json"), json.dumps({"run": 2, "result": "failed\x1b]52;c;ZXZpbA==\x07\x1b[2J"}),
+              0o600)
+        rc, out, err = b.cli("task", "finish", names[2])
+        check("F23: ...nor in task finish's verdict line", "\x1b" not in out and "\x07" not in out and "verdict" in out,
+              (rc, repr(out[-300:]), err[-200:]))
+    finally:
+        b.close()
+
+
 SECTIONS = [runner_checks, bench_checks, freeze_checks, author_checks, verify_checks, evidence_checks, finish_checks,
-            scope_checks, f1_checks, f2_f3_checks, f4_checks, f5_checks, f6_checks, f7_checks, f8_checks, f9_checks, f10_checks, f11_checks, f12_checks, f13_checks, f14_checks, f15_checks, f16_checks, f17_f18_checks, f19_checks, f20_checks, f21_checks]
+            scope_checks, f1_checks, f2_f3_checks, f4_checks, f5_checks, f6_checks, f7_checks, f8_checks, f9_checks, f10_checks, f11_checks, f12_checks, f13_checks, f14_checks, f15_checks, f16_checks, f17_f18_checks, f19_checks, f20_checks, f21_checks, f22_f23_checks]
 
 
 def main(argv):

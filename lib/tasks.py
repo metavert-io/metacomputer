@@ -1018,9 +1018,11 @@ def verdicts_of(tdir):
 def summary(name, task, tdir):
     vs = verdicts_of(tdir)
     last = vs[-1] if vs else None
+    nums = verdict_numbers(os.path.join(tdir, "verdicts"))
     return {"name": name, "started": task.get("started"), "requested_from": task.get("requested_from"),
             "contract": (task.get("contract") or {}).get("sha256") if isinstance(task.get("contract"), dict) else None,
-            "verdicts": len(vs), "latest": ({"run": last.get("run"), "result": last.get("result"),
+            # the latest by its file's own number (what's inside a verdict file is only read, never trusted to format)
+            "verdicts": len(vs), "latest": ({"run": nums[-1], "result": last.get("result"),
                                              "checked_at": last.get("checked_at")} if last else None),
             "finished": os.path.isfile(os.path.join(tdir, "artifacts.json"))}
 
@@ -1049,7 +1051,7 @@ def cmd_list(a):
     for r in rows:
         lat = r["latest"]
         what = ("no contract" if not r["contract"] else
-                f"contract, latest verdict {lat['run']:03d} {lat['result']}" if lat else "contract, not verified yet")
+                f"contract, latest verdict {lat['run']:03d} {esc(lat['result'])}" if lat else "contract, not verified yet")
         print(f"{r['name']}  {what}" + ("" if r["finished"] else "  (open)"))
     return 0
 
@@ -1073,8 +1075,8 @@ def cmd_show(a):
         print(f"goal      (the author's words, data) \"{esc(str(c.get('goal'))[:GOAL_MAX])}\"")
     else:
         print("contract  none")
-    for v in reversed(vs):
-        print(f"verdict {int(v.get('run') or 0):03d}  {esc(v.get('result'))}  checked {esc(v.get('checked_at'))}"
+    for n, v in reversed(list(zip(verdict_numbers(os.path.join(tdir, "verdicts")), vs))):
+        print(f"verdict {n:03d}  {esc(v.get('result'))}  checked {esc(v.get('checked_at'))}"
               + (f"  ({esc(v.get('reason'))})" if v.get("reason") else ""))
         for ch in v.get("checks") or []:
             if not isinstance(ch, dict):

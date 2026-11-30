@@ -2637,7 +2637,7 @@ for k, label in (("contact_sheets", "contact sheet"), ("screenshots", "screensho
 if items["recording_turns"]:
     print(f"turns        {items['recording_turns']} recording turn folder(s) in {esc(rec)}")
 if items.get("verdict") and "path" in items["verdict"]:
-    print(f"verdict      {items['verdict'].get('result')} ({esc(items['verdict']['path'])})")
+    print(f"verdict      {esc(items['verdict'].get('result'))} ({esc(items['verdict']['path'])})")
 if (items.get("action_log") or {}).get("files"):
     print(f"action log   {len(items['action_log']['files'])} file(s) referenced in artifacts.json (not copied)")
 print(f"index        {os.path.join(host, 'artifacts.json')}")
