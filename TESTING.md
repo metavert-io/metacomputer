@@ -586,7 +586,8 @@ or Keychain is read or touched.
   agent's plain `handoff`, the VM's own window on this Mac's screen, no line for another device, nothing of a guest VNC
   live view, and no input reset tried in the guest; for `macos approve` from an agent its own steps (run it in Terminal
   on the Mac's screen; it ends the handoff itself), never `handoff done`, and `--for approval` where the guest has none
-  is refused; the default guest keeps its words and its reset.
+  is refused; the default guest keeps its words and its reset. What the guest needs is worked out before anything is
+  recorded.
 - A handoff's commands name the computer (lib/handoff.py `cli_words`) when a command that names none wouldn't reach it:
   a macOS VM's and a non-default Ubuntu VM's (`view --open`, `handoff done` and `cancel`, the input-reset note, the
   needs_you action), `MCOMP_CONFIG=FILE` for a settings file elsewhere; the default computer's stay bare, and with

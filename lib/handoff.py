@@ -972,6 +972,13 @@ def settle_vault(budget):
 
 
 def open_and_wait(a, say, timeout, interactive, opened, steps=None):
+    # What the computer's guest needs (its manifest), worked out before anything is recorded: nothing about the guest
+    # can fail between the record and the reset.
+    try:
+        skip_reset = no_input_reset()
+    except (KeyError, TypeError, ValueError) as e:
+        err(f"couldn't read what this computer's guest needs (its manifest: {e!r}); nothing was handed over")
+        return EXIT_ERROR
     settle()
     table = owners.ps_table()
     agent_pid = owners.claude_of(os.getpid(), table)
@@ -1034,7 +1041,7 @@ def open_and_wait(a, say, timeout, interactive, opened, steps=None):
         # under the dispatch lock held exclusively, so no agent call is sent meanwhile, and after the record, so every
         # one after it finds the handoff. The handoff is open whatever this does.
         # (None at all for a guest whose input leaves nothing behind.)
-        reset = (("skipped", None, False) if no_input_reset() else ("failed", TRANSPORT_PROBLEM[0], False)
+        reset = (("skipped", None, False) if skip_reset else ("failed", TRANSPORT_PROBLEM[0], False)
                  if TRANSPORT_PROBLEM else input_reset.at_handoff(TRANSPORT))
     except (OSError, TimeoutError) as e:
         err(f"couldn't record the handoff ({e}); nothing was handed over")
