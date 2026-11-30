@@ -334,6 +334,8 @@ def parse_contract(data, base=None):
                 compile(c["snippet"], cid, "exec")
             except SyntaxError as e:
                 raise Refused(f"check {cid}: the snippet isn't valid Python (line {e.lineno}: {e.msg})")
+            except ValueError as e:     # Python 3.11 refuses a NUL byte this way (3.12 and later: SyntaxError)
+                raise Refused(f"check {cid}: the snippet isn't valid Python ({str(e)[:100]})")
             checks.append({"id": cid, "kind": "snippet", "code": c["snippet"], "timeout_s": t})
             continue
         rel = c["script"]

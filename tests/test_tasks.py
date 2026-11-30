@@ -1431,8 +1431,31 @@ def f19_checks():
         b.close()
 
 
+def f20_checks():
+    print("\nF20: a snippet compile() refuses with ValueError (a NUL byte, on Python 3.11) is a refusal, not a crash")
+    sys.path.insert(0, os.path.join(LAB, "lib"))
+    import tasks as tasksmod
+
+    def py311_compile(src, name, mode):
+        if "\x00" in src:
+            raise ValueError("source code string cannot contain null bytes")      # Python 3.11's words
+        return compile(src, name, mode)
+    tasksmod.compile = py311_compile
+    try:
+        tasksmod.parse_contract(b'goal = "g"\n[[check]]\nid = "a"\nsnippet = "x = 1\\u0000"\n', None)
+        got = "accepted"
+    except tasksmod.Refused as e:
+        got = f"refused: {e}"
+    except Exception as e:     # noqa: BLE001
+        got = f"raised {type(e).__name__}"
+    finally:
+        del tasksmod.compile
+    check("a NUL in a snippet, as Python 3.11 refuses it (ValueError): the contract is refused, saying why",
+          got.startswith("refused: check a: the snippet isn't valid Python"), got)
+
+
 SECTIONS = [runner_checks, bench_checks, freeze_checks, author_checks, verify_checks, evidence_checks, finish_checks,
-            scope_checks, f1_checks, f2_f3_checks, f4_checks, f5_checks, f6_checks, f7_checks, f8_checks, f9_checks, f10_checks, f11_checks, f12_checks, f13_checks, f14_checks, f15_checks, f16_checks, f17_f18_checks, f19_checks]
+            scope_checks, f1_checks, f2_f3_checks, f4_checks, f5_checks, f6_checks, f7_checks, f8_checks, f9_checks, f10_checks, f11_checks, f12_checks, f13_checks, f14_checks, f15_checks, f16_checks, f17_f18_checks, f19_checks, f20_checks]
 
 
 def main(argv):
