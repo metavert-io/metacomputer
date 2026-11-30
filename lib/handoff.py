@@ -55,6 +55,7 @@ import os
 import re
 import secrets
 import select
+import shlex
 import signal
 import stat
 import subprocess
@@ -63,11 +64,13 @@ import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import defaultvm  # noqa: E402
 import flockwait  # noqa: E402
 import input_reset  # noqa: E402
 import owners  # noqa: E402
 import termsafe  # noqa: E402
 from agentkit import manifests as _manifests, registry as _registry  # noqa: E402  (the agents' words)
+from guestkit import manifests as _guest_manifests, registry as _guests  # noqa: E402  (the computer's guest)
 
 DEFAULT_TIMEOUT_S = 900
 MIN_TIMEOUT_S = 30
@@ -85,9 +88,81 @@ TRANSPORT_PROBLEM = []   # --transport 0: bin/metacomputer couldn't set SSH up (
 LIVE_VIEW = ("Open the live view: run `metacomputer view --open` on your Mac. Screen Sharing connects with the "
              "live-view password it remembers, or the password is on your clipboard (paste it with Cmd+V when it "
              "asks; it isn't your Mac's password).")
+ELSEWHERE = "From another device: `metacomputer view` shows the SSH tunnel (`metacomputer view --tailnet`: your own tailnet)."
 # The needs_you event's action (at most 300 characters after cleaning).
 ACTION = ("Run `metacomputer view --open` (Screen Sharing; paste the live-view password with Cmd+V if it asks), "
           "do it in the live view, then run `metacomputer handoff done` (or `metacomputer handoff cancel`)")
+
+
+# How the user's commands for this computer start, in every line a handoff prints: `metacomputer --vm NAME` unless a
+# command that names no computer reaches it (it's the default computer: config/default-vm's, else the main VM), and
+# `MCOMP_CONFIG=FILE metacomputer` for a settings file outside this checkout (as scripts/lib.sh mc_cmd names a config/vms/
+# VM in its hints). A bare `metacomputer handoff done` would act on the default computer, never this one.
+_CLI = []
+
+
+def cli_words():
+    if _CLI:
+        return _CLI[0]
+    name = os.environ.get("MCOMP_VM_NAME") or ""
+    words = "metacomputer"
+    if re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,63}", name):
+        lab = os.path.realpath(owners.LAB)
+        cfg = os.path.realpath(os.environ["MCOMP_CONFIG"]) if os.environ.get("MCOMP_CONFIG") else ""
+        try:
+            default = defaultvm.read(os.path.join(lab, "config", "default-vm"))
+        except (defaultvm.Refused, OSError):
+            default = ""                 # it can't be told which computer a bare command reaches: name this one
+        if cfg and os.path.dirname(cfg) == os.path.join(lab, "config", "vms"):
+            words = "metacomputer" if default == name else f"metacomputer --vm {name}"
+        elif cfg and cfg != os.path.join(lab, "config", "local.env"):
+            words = f"MCOMP_CONFIG={shlex.quote(cfg)} metacomputer"
+        elif default not in (None, name):          # the main VM, while config/default-vm names another computer
+            words = f"metacomputer --vm {name}"
+    _CLI.append(words)
+    return words
+
+
+def named(text):
+    """text with each command it gives (`metacomputer ...` in backticks) naming this computer (cli_words)."""
+    return text.replace("`metacomputer ", "`" + cli_words() + " ") if cli_words() != "metacomputer" else text
+
+
+# These are the words of a guest whose live view is a VNC server in the guest. A guest whose live view is another (its
+# manifest's handoff: macOS's is the VM's own window on this Mac's screen) says its own, with no line for another
+# device; and a guest whose input leaves nothing behind (provides.input_reset "none") gets no input reset.
+def _guest():
+    try:
+        return _guests.of_env()          # MCOMP_GUEST, which scripts/lib.sh exports for the computer
+    except ValueError:
+        return _guests.DEFAULT
+
+
+def live_view_words():
+    w = _guest_manifests.handoff_words(_guest())
+    return w["live_view"] if w else LIVE_VIEW
+
+
+def elsewhere_words():
+    return None if _guest_manifests.handoff_words(_guest()) else ELSEWHERE
+
+
+def action_words(purpose=None):
+    w = _guest_manifests.handoff_words(_guest())
+    if purpose:
+        return named(w[purpose]["action"])
+    return named(w["action"] if w else ACTION)
+
+
+def purpose_steps(purpose):
+    """A guest's own steps for a handoff its own command opens (--for PURPOSE: its manifest's handoff.PURPOSE), or
+    None when the computer's guest has none."""
+    w = _guest_manifests.handoff_words(_guest()) or {}
+    return list(w[purpose]["steps"]) if isinstance(w.get(purpose), dict) else None
+
+
+def no_input_reset():
+    return _guest_manifests.manifest(_guest())["provides"]["input_reset"]["kind"] == "none"
 SPACES = re.compile(r"\s+")
 # Each agent session's short name (its manifest's "short"), by the name records give it (every kind its recognition
 # lists), and the default's for a record that names none.
@@ -173,11 +248,16 @@ def stopped(hid, as_json):
 
 
 def out(text=""):
+    print(named(text), flush=True)
+
+
+def out_raw(text):
+    """A line that holds someone else's words (the agent's --say, the user's note): printed as given, never named."""
     print(text, flush=True)
 
 
 def err(text):
-    print(f"metacomputer handoff: {text}", file=sys.stderr, flush=True)
+    print(f"metacomputer handoff: {named(text)}", file=sys.stderr, flush=True)
 
 
 def clean_text(s):
@@ -340,7 +420,7 @@ def report(rec, as_json, hid=None):
         out("handoff gone: its record was removed or replaced, so the computer isn't paused for it any more. Ask "
             "the user how to go on.")
     if note:
-        out("Their note: " + termsafe.escape_for_terminal(note))
+        out_raw("Their note: " + termsafe.escape_for_terminal(note))
     return CODES[s]
 
 
@@ -373,18 +453,23 @@ def reset_line(reset, who):
     return said
 
 
-def instructions(rec, interactive, reset=("skipped", None, False)):
+def instructions(rec, interactive, reset=("skipped", None, False), steps=None):
     out(f"metacomputer: handed the virtual computer to you ({rec['why']}). {agent_word(rec)}'s desktop actions are "
         "paused until you hand it back.")
-    out("  What to do: " + termsafe.escape_for_terminal(rec["say"]))
+    out_raw("  What to do: " + termsafe.escape_for_terminal(rec["say"]))
     line = reset_line(reset, agent_word(rec))
     if line:
         out("  " + line)
-    out("  1. " + LIVE_VIEW)
-    out("     From another device: `metacomputer view` shows the SSH tunnel (`metacomputer view --tailnet`: your "
-        "own tailnet).")
-    out(f"  2. When you're done: metacomputer handoff done   (add --note \"...\" for anything {agent_word(rec)} should know)")
-    out("     To call it off:   metacomputer handoff cancel")
+    if steps:
+        for i, step in enumerate(steps, 1):
+            out(f"  {i}. {step}")
+    else:
+        out("  1. " + live_view_words())
+        if elsewhere_words():
+            out("     " + elsewhere_words())
+        out(f"  2. When you're done: {cli_words()} handoff done   (add --note \"...\" for anything {agent_word(rec)} "
+            "should know)")
+        out(f"     To call it off:   {cli_words()} handoff cancel")
     if interactive:
         out("     Or here: press Enter when you're done; c and Enter, or Ctrl-C, calls it off.")
     out(f"  Waiting up to {owners.fmt_s(rec['deadline'] - rec['opened'])} (until {until(rec['deadline'])}).")
@@ -397,7 +482,7 @@ def pending_reset(hid, rec, state):
     handoff is open). state carries when to look next and whether to give up; one line for the user when it's made
     or fails. Needs bin/metacomputer's transport (`handoff` and `handoff wait` get it)."""
     if rec.get("input_reset") != "pending" or not TRANSPORT or TRANSPORT_PROBLEM or state.get("stop") \
-            or time.monotonic() < state.get("next", 0.0):
+            or no_input_reset() or time.monotonic() < state.get("next", 0.0):
         return
     state["next"] = time.monotonic() + RESET_RETRY_S
     status, detail = input_reset.at_open_handoff(TRANSPORT, hid)
@@ -473,17 +558,17 @@ def wait_for(hid, interactive, as_json):
 
 
 # --- commands -------------------------------------------------------------------------------------
-def announce(rec, interactive):
+def announce(rec, interactive, purpose=None):
     """The needs_you notice (as `metacomputer notify` sends it: the agent's words, cleaned, the same limits and
     5-minute repeat rule) and lifecycle.handoff_opened. Best effort. Returns a line on who was told, or None."""
     try:
         import events
         line = None
         if not interactive:                      # someone at this terminal handed it to themselves: no ping
-            ev = events.emit("needs_you", rec["why"], rec["say"], "warn", ACTION,
+            ev = events.emit("needs_you", rec["why"], rec["say"], "warn", action_words(purpose),
                              {"why": rec["why"], "declared_by": "claude", "handoff_id": rec["id"],
                               "timeout_s": rec["timeout_s"]},
-                             project=rec.get("cwd"), debounce=events.content_key(rec["why"], rec["say"], ACTION),
+                             project=rec.get("cwd"), debounce=events.content_key(rec["why"], rec["say"], action_words(purpose)),
                              debounce_s=events.NOTIFY_DUP_S, origin="claude")
             if ev is None:
                 line = (f"Not sent again: the same message went out within {events.NOTIFY_DUP_S // 60} minutes. "
@@ -817,6 +902,10 @@ def cmd_open(a):
     if timeout is None or not MIN_TIMEOUT_S <= timeout <= owners.HANDOFF_MAX_S:
         err(f"--timeout takes {MIN_TIMEOUT_S} s to {owners.HANDOFF_MAX_S // 3600} h (15m, 900, 1h)")
         return EXIT_USAGE
+    steps = purpose_steps(a.purpose) if a.purpose else None
+    if a.purpose and not steps:
+        err(f"--for {a.purpose}: this computer's guest has no {a.purpose} step of its own; nothing was handed over")
+        return EXIT_USAGE
     if os.environ.get("MCOMP_VM_STATE", "running") == "unknown":       # bin/metacomputer vm_state_word
         err("can't tell whether the virtual computer is running (the VM runner says it is stopped, but its run process "
             "is still there), so nothing is handed over: check `metacomputer status`")
@@ -828,7 +917,7 @@ def cmd_open(a):
     opened = {}
     with stoppable(interactive):
         try:
-            return open_and_wait(a, say, timeout, interactive, opened)
+            return open_and_wait(a, say, timeout, interactive, opened, steps)
         except Stop:
             h = owners.open_handoff()
             if opened.get("id") and h and h.get("id") == opened["id"]:
@@ -882,7 +971,14 @@ def settle_vault(budget):
     return r.returncode == 0
 
 
-def open_and_wait(a, say, timeout, interactive, opened):
+def open_and_wait(a, say, timeout, interactive, opened, steps=None):
+    # What the computer's guest needs (its manifest), worked out before anything is recorded: nothing about the guest
+    # can fail between the record and the reset.
+    try:
+        skip_reset = no_input_reset()
+    except (KeyError, TypeError, ValueError) as e:
+        err(f"couldn't read what this computer's guest needs (its manifest: {e!r}); nothing was handed over")
+        return EXIT_ERROR
     settle()
     table = owners.ps_table()
     agent_pid = owners.claude_of(os.getpid(), table)
@@ -944,7 +1040,9 @@ def open_and_wait(a, say, timeout, interactive, opened):
         # The driver's leftover virtual input devices go before the user takes the mouse (lib/input_reset.py): still
         # under the dispatch lock held exclusively, so no agent call is sent meanwhile, and after the record, so every
         # one after it finds the handoff. The handoff is open whatever this does.
-        reset = (("failed", TRANSPORT_PROBLEM[0], False) if TRANSPORT_PROBLEM else input_reset.at_handoff(TRANSPORT))
+        # (None at all for a guest whose input leaves nothing behind.)
+        reset = (("skipped", None, False) if skip_reset else ("failed", TRANSPORT_PROBLEM[0], False)
+                 if TRANSPORT_PROBLEM else input_reset.at_handoff(TRANSPORT))
     except (OSError, TimeoutError) as e:
         err(f"couldn't record the handoff ({e}); nothing was handed over")
         return EXIT_ERROR
@@ -953,11 +1051,11 @@ def open_and_wait(a, say, timeout, interactive, opened):
     if reset[0] == "pending" and reset[1] == input_reset.PENDING_RUNNING:
         # The command that waits for it (this one, or `handoff wait`) makes the reset once that call has ended.
         mark_reset(rec["id"], "pending")
-    told = announce(rec, interactive)
+    told = announce(rec, interactive, a.purpose)
     off = dialog_off_reason(interactive)
     shown = off is None and start_dialog(rec["id"])
     panel = panel_off_reason() is None and start_panel(rec["id"])
-    instructions(rec, interactive, reset)
+    instructions(rec, interactive, reset, steps)
     if older:
         out("  This VM's hub runs older code than this checkout (it started before the code changed), so the handoff "
             "is recorded in the form every version reads. `metacomputer hub stop --if-idle` restarts it on the current "
@@ -1205,10 +1303,14 @@ def open_parser():
     ap.add_argument("--json", action="store_true", help="the outcome as one JSON line at the end")
     ap.add_argument("--override", action="store_true", help="open it while another session is using the computer "
                                                             "(only after the user agreed)")
+    # A guest's own command that opens a handoff for its own step (its approval command, from an agent): its
+    # manifest's steps and action for it (handoff.approval), instead of the live view's and `handoff done`'s.
+    ap.add_argument("--for", dest="purpose", default=None, choices=("approval",),
+                    help="the step it's for, in the computer's guest's own words (a guest's own command passes it)")
     return ap
 
 
-VALUE_OPTIONS = ("--why", "--say", "--timeout", "--note")     # what open_parser and sub_parser take a value for
+VALUE_OPTIONS = ("--why", "--say", "--timeout", "--note", "--for")     # what open_parser and sub_parser take a value for
 
 
 def asks_help(words):

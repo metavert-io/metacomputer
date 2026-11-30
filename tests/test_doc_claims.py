@@ -2080,6 +2080,26 @@ CLAIMS = [
      and '_record-build "$RUN_DIR" "$GUEST_DIGEST" "$LOG_DIR/guest-status-$TS.json"' in raw("scripts/build-vm.sh")
      and 'rec["os_reported"] = True' in py_top_fn("lib/update.py", "record_build")
      and 'cp "$s_run/vm-build.json"' in raw("guests/macos/cli.sh")),
+    ("docs/macos.md", r"An agent's handoff on a macOS computer \(`metacomputer handoff`\) says this: the VM's own window on this Mac's screen, `view --open` in Terminal there\. `macos approve` from an agent hands over with its own steps instead: run it in Terminal on the Mac's screen, and it ends the handoff itself once the three are on\. Neither makes an input reset",
+     lambda m: 'out("  1. " + live_view_words())' in py_top_fn("lib/handoff.py", "instructions")
+     and "if elsewhere_words():" in py_top_fn("lib/handoff.py", "instructions")
+     and "for i, step in enumerate(steps, 1):" in py_top_fn("lib/handoff.py", "instructions")
+     and 'reset = (("skipped", None, False) if skip_reset else' in raw("lib/handoff.py")
+     and "skip_reset = no_input_reset()" in py_top_fn("lib/handoff.py", "open_and_wait")
+     and 'return _guest_manifests.manifest(_guest())["provides"]["input_reset"]["kind"] == "none"' in raw("lib/handoff.py")
+     and '"input_reset": {"kind": "none",' in raw("guests/macos/manifest.json")
+     and '"handoff": {"live_view": "Its live view is the VM\'s own window on this Mac\'s screen' in raw("guests/macos/manifest.json")
+     and '"approval": {"steps": ["In Terminal on this Mac\'s screen, run `metacomputer macos approve`' in raw("guests/macos/manifest.json")
+     and "--timeout 45m --for approval" in raw("guests/macos/cli.sh")),
+    ("docs/guide.md", r"For a computer other than your default one, the handoff's own lines name it \(`metacomputer --vm NAME handoff done`, `view --open`, `input-reset`\): a command that names no computer acts on your default computer",
+     lambda m: "print(named(text), flush=True)" in py_top_fn("lib/handoff.py", "out")
+     and 'print(f"metacomputer handoff: {named(text)}"' in py_top_fn("lib/handoff.py", "err")
+     and 'words = "metacomputer" if default == name else f"metacomputer --vm {name}"' in py_top_fn("lib/handoff.py", "cli_words")
+     and "elif default not in (None, name):" in py_top_fn("lib/handoff.py", "cli_words")
+     and "f\"  2. When you're done: {cli_words()} handoff done" in py_top_fn("lib/handoff.py", "instructions")),
+    ("docs/macos.md", r"`metacomputer record` \(the desktop recorder: `start`, `stop`, `status`\) isn't on macOS yet",
+     lambda m: 'record)  case "${1:-status}" in start|stop|status) mc_guest_has desktop_record || mc_no_feature "record ${1:-status}"'
+     in raw("bin/metacomputer") and "desktop_record" not in raw("guests/macos/manifest.json")),
     ("docs/commands.md", r"`vm delete` refuses an OS's default without `--force`, as it does your default computer",
      lambda m: "vm_delete_os_default" in fn_src("scripts/vm-commands.sh", "vm_delete_plan")
      and "vm_delete_os_default" in fn_src("scripts/vm-commands.sh", "remote_delete_plan")

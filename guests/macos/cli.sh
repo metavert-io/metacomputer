@@ -35,9 +35,10 @@ gs_macos_cli_strict() { # SUB ARGS...
   esac
 }
 
-# The three consents as Cua Driver's own check sees them, as cua: "ACC REC CAP" (each yes, no or ?).
-gs_macos_consents_now() {
-  gssh ops '/usr/local/bin/cua-driver permissions status --json' 2>/dev/null </dev/null | "$PY" -c 'import json, sys
+# The three consents as Cua Driver's own check sees them, as cua: "ACC REC CAP" (each yes, no or ?). The check gets
+# SECONDS (default 20) to answer, SSH included (bin/metacomputer run_until): one that doesn't is "? ? ?".
+gs_macos_consents_now() { # [SECONDS]
+  run_until $(( SECONDS + ${1:-20} )) gssh ops '/usr/local/bin/cua-driver permissions status --json' 2>/dev/null </dev/null | "$PY" -c 'import json, sys
 try:
     d = json.loads(sys.stdin.read(1 << 20) or "{}")
 except ValueError:
@@ -137,7 +138,7 @@ gs_macos_cli_approve() {
       ok "$VM_NAME's three consents are on already"; return 0
     fi
     say "the three macOS approvals are the owner's: handing $VM_NAME to them"
-    "$PY" "$LAB_ROOT/lib/handoff.py" --transport 0 --why other --timeout 45m \
+    "$PY" "$LAB_ROOT/lib/handoff.py" --transport 0 --why other --timeout 45m --for approval \
       --say "Approve Cua Driver's three macOS prompts for $VM_NAME: in Terminal on this Mac's screen, run: metacomputer --vm $VM_NAME macos approve" || return $?
     read -r a r s c <<<"$(gs_macos_consents_now) x"
     [ "$a$r$s" = yesyesyes ] || die "the handoff ended, but $VM_NAME's consents aren't all on (metacomputer --vm $VM_NAME macos consents)"
@@ -382,6 +383,9 @@ gs_macos_clone_from() { # APPROVED
   [ "$(vm_lookup "$src-baseline")" = present ] || die "--from $src: it has no baseline"
   [ "$(vm_status "$src-baseline")" = stopped ] || die "--from $src: its baseline isn't stopped"
   [ "$(vm_lookup "$VM_NAME")" = absent ] || die "the runner has a VM named $VM_NAME already"
+  # The copy starts once it's made: macOS's own limit of running VMs is checked before anything is copied, not at that
+  # start (which would leave a clone that can't run).
+  vm_running_limit_ok "$VM_NAME" || die "not copying $src to $VM_NAME: $MC_REFUSAL; nothing was copied"
   for k in admin ops mcp hostkey; do
     [ -f "$SSH_DIR/$k" ] || { mkdir -p -m 700 "$SSH_DIR"; rm -f "${SSH_DIR:?}/${k:?}.pub"; ssh-keygen -q -t ed25519 -N '' -C "mcomp-$k" -f "$SSH_DIR/$k"; }
   done
@@ -415,7 +419,16 @@ gs_macos_clone_from() { # APPROVED
   sleep 10
   wait_ssh ops 300 || die "$VM_NAME didn't come back as itself (its own keys)"
   wait_session 240 || die "$GUEST_USER's desktop didn't come up in $VM_NAME"
-  read -r a r c k <<<"$(gs_macos_consents_now) x"
+  # Cua Driver's own check, asked again for up to a minute (each ask at most 15 s, SSH included): just after cua's
+  # session comes up its daemon isn't there yet, and the check can't say ("?"). The consents are on the copy's disk;
+  # waiting changes only whether it can tell. A definite no for all three is its answer: it isn't asked again.
+  k=$(( SECONDS + 60 ))
+  while :; do
+    read -r a r c _ <<<"$(gs_macos_consents_now 15) x"
+    case "$a$r$c" in yesyesyes|nonono) break ;; esac
+    [ "$SECONDS" -lt "$k" ] || break
+    sleep 3
+  done
   ok "the copy's consents, as Cua Driver sees them: Accessibility $a, Screen Recording $r, direct screen capture $c"
   # The admin's password (the source's), kept for this VM too: its Keychain item (lume_done).
   ( VM_NAME="$src"; SSH_DIR="$s_ssh"; gs_macos_admin_password ) > "${SSH_DIR:?}/admin-password.tmp" 2>/dev/null \
@@ -464,7 +477,7 @@ gs_macos_cli_view() {
 gs_macos_cli_create_check() { # uses name, opt_setup_help, opt_after_setup, opt_approve, opt_from, on, ASSUME_YES
   local a
   [ "$(uname -m)" = arm64 ] || die "macOS computers need an Apple-silicon Mac"
-  case "${on:-mac}" in mac|local) ;; *) die "macOS computers are on this Mac for now (--on mac): Mac hosts and clouds come later" ;; esac
+  case "${on:-local}" in local|mac) ;; *) die "macOS computers are on this Mac for now (--on local): Mac hosts and clouds come later" ;; esac
   # (a copy, --from, has no setup of its own: nothing to ask)
   if [ -z "${opt_from:-}" ] && [ -z "$opt_setup_help" ] && [ "${ASSUME_YES:-0}" != 1 ] && [ -t 0 ] && user_tty; then
     printf '%s\n' "Setup help for its three approvals (you click them once, in the VM's window):" \

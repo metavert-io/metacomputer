@@ -114,6 +114,17 @@ def packages():
         "a health note with a backtick": {"health_note": "run `x`"},
         "homes that aren't a folder": {"homes": "home"},
         "a command with a quote": {"arch_command": "dpkg '--print-architecture'"},
+        "handoff words without the event's action": {"handoff": {"live_view": "its window"}},
+        "handoff words with a brace": {"handoff": {"live_view": "{vm}'s window", "action": "open it"}},
+        "handoff words on two lines": {"handoff": {"live_view": "its\nwindow", "action": "open it"}},
+        "approval steps, four of them": {"handoff": {"live_view": "w", "action": "a",
+                                                     "approval": {"steps": ["1", "2", "3", "4"], "action": "x"}}},
+        "approval steps without their action": {"handoff": {"live_view": "w", "action": "a",
+                                                            "approval": {"steps": ["1"]}}},
+        "approval steps that aren't a list": {"handoff": {"live_view": "w", "action": "a",
+                                                          "approval": {"steps": "1", "action": "x"}}},
+        "approval words with a brace": {"handoff": {"live_view": "w", "action": "a",
+                                                    "approval": {"steps": ["{cmd}"], "action": "x"}}},
     }
     got = {k: problems_with(v) for k, v in hostile.items()}
     check("...and a hostile or broken manifest is refused, each problem naming its field",

@@ -16,7 +16,7 @@ Terms, §9.5.
 ## What you need
 
 - An Apple-silicon Mac. macOS allows **at most 2 macOS VMs running on a Mac at once** (whoever's they are);
-  `metacomputer start` says so before it tries a third.
+  `metacomputer start` says so before it tries a third, and `vm create --from` before it copies anything.
 - mcomp-vm 0.7.2-mcomp.3 or later (`./install.sh` installs it): it installs macOS with no network device and can set it
   up without ever booting it on NAT.
 - About 26 GB for Apple's restore image the first time (kept in `~/.local/share/metacomputer/ipsw`, `MACOS_IPSW_DIR`,
@@ -122,7 +122,8 @@ The hub, its guards and the MCP tools are the same. What differs on macOS (skill
   more 8 s later; an action isn't sent again (its refusal comes back with the hub's note: call it again yourself).
 
 Recordings: Cua Driver's own (`start_recording`, ScreenCaptureKit under its consent), copied to this Mac with
-`metacomputer recordings --sync` or `get`. `metacomputer record start` (the desktop recorder) isn't on macOS yet.
+`metacomputer recordings --sync` or `get`. `metacomputer record` (the desktop recorder: `start`, `stop`, `status`) isn't
+on macOS yet.
 
 ## The live view
 
@@ -130,6 +131,11 @@ The VM's own window on this Mac's screen (mcomp-vm's native display: no network 
 pointer, the sharing flags honoured). `metacomputer --vm NAME view --open` opens it: a VM running without it restarts
 with it (its apps close; at your terminal it asks first). A live view for your other devices, served on this Mac's
 loopback only from the VM's display, is a later item: until then, reach the Mac's screen with your remote desktop.
+
+An agent's handoff on a macOS computer (`metacomputer handoff`) says this: the VM's own window on this Mac's screen,
+`view --open` in Terminal there. `macos approve` from an agent hands over with its own steps instead: run it in Terminal
+on the Mac's screen, and it ends the handoff itself once the three are on. Neither makes an input reset: the driver's
+input leaves nothing behind on macOS.
 
 ## The admin account (D9) and macOS updates
 
@@ -149,8 +155,10 @@ metacomputer vm create mymac2 --os macos --from mymac      # no build, no clicks
 
 It's an APFS clone of `mymac`'s baseline (nearly no disk until they differ), made itself: new SSH keys and host key put
 in place by the source's admin, its marking renamed, then restarted and its three consents checked with Cua Driver's own
-check before its own baseline is taken. Its setup admin's password is the source's (in its own Keychain item too). The
-source must have been approved here (`macos approve` leaves a mark). macOS's limit of two running counts the copy.
+check (asked again for up to a minute while the driver starts in the copy, each ask at most 15 s; a no for all three is
+its answer) before its own baseline is taken. Its setup admin's password is the source's (in its own Keychain item
+too). The source must have been approved here (`macos approve` leaves a mark). macOS's limit of two running counts the
+copy.
 
 A Cua Driver update is a new app with the same signature (Developer ID team YCK386LBJ7, `com.trycua.driver`): macOS
 keys the consents to that signature, so a signed update keeps them; an unsigned or differently signed build would need
@@ -160,8 +168,8 @@ them again.
 
 - The vault's fills and API tokens (`secrets fill`, `token`): they need a macOS fill reader and its accounts.
 - Volumes and Mac folders, reference disks (`VOLUMES`, `REFDISKS`).
-- `metacomputer claude`, `record start`, `web` with Safari, `input-reset` (none is needed), bounded driver mode
-  (`DRIVER_MODE=bounded`), SSH certificates (`SSH_AUTH=cert`).
+- `metacomputer claude`, `record` (`start`, `stop`, `status`), `web` with Safari, `input-reset` (none is needed),
+  bounded driver mode (`DRIVER_MODE=bounded`), SSH certificates (`SSH_AUTH=cert`).
 - `desktop-restart`: `metacomputer restart` restarts the whole computer instead.
 - `browser profiles --new` and `--delete`: Safari's own profile is the one there is (`browser profiles` lists it).
 - `metacomputer shot`: `metacomputer call get_desktop_state` saves Cua Driver's screenshot instead (in screenshots/).

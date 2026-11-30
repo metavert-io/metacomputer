@@ -25,8 +25,16 @@ All notable changes to metacomputer are recorded here. The format follows
     the hub's instructions and the event watcher read.
   - `view --open` on a macOS computer opens its own window on this Mac's screen (no listener); a loopback live view
     for other devices is a later item.
+  - A handoff on a macOS computer says its live view is the VM's own window on this Mac's screen, and makes no input
+    reset (a guest's manifest may give its own handoff words: `handoff`); `macos approve` from an agent hands over with
+    its own steps (run it in Terminal on the Mac's screen: it ends the handoff itself).
+  - `record start`, `stop` and `status` are refused on a macOS computer before the guest is asked: Cua Driver's
+    `start_recording` is its recorder.
   - `vm create NAME --os macos --from APPROVED`: a copy of an approved VM's baseline (an APFS clone) with SSH keys and a
     host key of its own, its consents checked by Cua Driver's own check: approve once per Mac.
+  - The copy asks Cua Driver's check again for up to a minute while the driver starts in it (each ask at most 15 s),
+    and stops at a definite no for all three.
+  - The copy checks macOS's limit of two running before anything is copied.
   - When Cua Driver refuses a read with `permissions_pending` the hub calls it once more, 8 s later (an action is
     never sent again: its refusal comes back with the note), and it turns `direct_capture_consent_required` into a
     note that names the owner's approval handoff. It reads these only from the driver's structured refusal, never
@@ -55,6 +63,9 @@ All notable changes to metacomputer are recorded here. The format follows
   rules (the archive's paths and limits, the manifest's and the listing's fields and lengths, the icons' formats and
   sizes, apps and hooks, duplicate skill names), prints the portal's warnings apart and says what it can't check;
   `--check --mcp` adds the server's. It builds the file only: nothing is uploaded or submitted.
+- **Tests for macOS computers** ([TESTING.md](TESTING.md)): `tests/test_macos.py` (no VM),
+  `tests/test_macos_vm.py --from APPROVED` (a VM suite on a copy of an approved macOS test baseline; TESTING.md says
+  how to make one), and two agent sessions at once, on an Ubuntu and a macOS computer, in `tests/test_session_guard.py`.
 
 ### Changed
 
@@ -82,6 +93,12 @@ All notable changes to metacomputer are recorded here. The format follows
   guest's homes folder, its running-VM limit (`max_running`), multi-word names, words that also name the Mac's own
   system (`host_words`, which the lint leaves out) and a `health_note`. `metacomputer status` reads the guest's own
   rows, devices and live view. The guest digest changes, so existing VMs show as not current in `version`.
+
+### Fixed
+
+- **A handoff's commands name the computer** when a command that names none wouldn't reach it: `metacomputer --vm NAME
+  handoff done`, `view --open` and `input-reset` (`MCOMP_CONFIG=FILE metacomputer ...` for a settings file outside the
+  checkout), in its instructions and its needs_you event. Before, they acted on your default computer.
 
 ### Security
 

@@ -1297,6 +1297,103 @@ def end_to_end(fake):
         b.close()
 
 
+def two_os_sessions(fake):
+    """Two agent sessions at once, one whose MCP tools act on an Ubuntu computer (demo) and one on a macOS computer
+    (mosx), with an Ubuntu default (config/default-vm-ubuntu) beside the plain default (mainvm): the computer guard keeps
+    each session on its own computer, and an --os choice is the same whoever asks, so it never lands one session on
+    the other's computer."""
+    print("\ntwo sessions, two systems: one on an Ubuntu computer, one on a macOS computer")
+    b = Box(TD, "twoos")
+    sessions = []
+    try:
+        b.settings("config/local.env", "VM_NAME=mainvm\nBASELINE_NAME=mainvm-baseline\n")
+        cfg = {"demo": b.settings("config/vms/demo.env", f"SSH_PORT={runports.port()}\nVNC_PORT={runports.port()}\n"),
+               "mosx": b.settings("config/vms/mosx.env",
+                                  f"GUEST=macos\nSSH_PORT={runports.port()}\nVNC_PORT={runports.port()}\n")}
+        r = b.run("default", "--os", "ubuntu", "demo")
+        check("(an Ubuntu default: demo)", r.returncode == 0, r.stderr)
+        env = b.env(MCOMP_SESSIONS_DIR=SESSIONS, MCOMP_HANDBACK_PANEL="off")
+        wrap = {}
+        for vm_name, path in cfg.items():
+            wrap[vm_name] = os.path.join(b.root, "wrap-" + vm_name, "metacomputer")
+            write(wrap[vm_name], f'#!/bin/bash\nexport MCOMP_CONFIG="{path}"\nexec "{b.mc}" "$@"\n', 0o755)
+        su, sm = Session(fake, env), Session(fake, env)
+        sessions += [su, sm]
+        bu = su.start_bridge("b", [wrap["demo"], "mcp-lazy"])
+        bm = sm.start_bridge("b", [wrap["mosx"], "mcp-lazy"])
+        ru = wait_for(lambda: records_of(su.pid, "mcp"))
+        rm = wait_for(lambda: records_of(sm.pid, "mcp"))
+        check("two sessions at once: one's MCP tools act on demo (Ubuntu), the other's on mosx (macOS), each a Codex "
+              "session's own record", ru and rm and ru[0]["computer"]["vm"] == "demo" and rm[0]["computer"]["vm"] == "mosx"
+              and ru[0]["holder_pid"] == bu.get("pid") and rm[0]["holder_pid"] == bm.get("pid")
+              and ru[0]["agent"] == rm[0]["agent"] == "Codex", (ru, rm))
+        lu, lm = structured(su.tool("b", "list_computers")), structured(sm.tool("b", "list_computers"))
+        rows = {c["name"]: c for c in lm.get("computers") or []}
+        check("...list_computers in each names its own computer as this session's, with what each computer runs and "
+              "the Ubuntu default", lu.get("this_session") == "demo" and lm.get("this_session") == "mosx"
+              and rows.get("mosx", {}).get("os") == "macos" and rows.get("demo", {}).get("os") == "ubuntu"
+              and lu.get("os_defaults") == lm.get("os_defaults") == {"ubuntu": "demo", "macos": None}, (lu, lm))
+
+        # The driver: each session's call reaches its own computer's hub, which speaks for that computer's system.
+        cu, cm = su.tool("b", "get_screen_size", wait=90), sm.tool("b", "get_screen_size", wait=90)
+        hubs = {n: json.loads(b.run("--vm", n, "hub", "status", "--json").stdout or "{}") for n in ("demo", "mosx")}
+        pids = {n: [c.get("pid") for c in (h.get("hub") or {}).get("clients") or []] for n, h in hubs.items()}
+        check("...each session's driver call goes to its own computer's hub, never the other's (one hub per computer)",
+              bu.get("pid") in pids["demo"] and bm.get("pid") not in pids["demo"]
+              and bm.get("pid") in pids["mosx"] and bu.get("pid") not in pids["mosx"], pids)
+        check("...and each hub answers in its own computer's words (both off: an Ubuntu VM, a macOS VM)",
+              "an Ubuntu VM" in text_of(cu) and "macOS" not in text_of(cu) and "a macOS VM" in text_of(cm)
+              and "Ubuntu" not in text_of(cm), (text_of(cu)[:300], text_of(cm)[:300]))
+
+        def guard(s, *args):
+            r = s.run([b.mc, *args])
+            return r.get("rc"), r.get("err", "")
+
+        # Commands that name no computer: --os picks the same computer whoever asks, and the guard holds each session.
+        rc, err = guard(su, "--os", "ubuntu", "stop")
+        check("Ubuntu session: --os ubuntu stop picks demo (the Ubuntu default), its own computer: it goes on",
+              REFUSED_WORDS not in err and "no VM 'demo'" in err, (rc, err))
+        rc, err = guard(su, "--os", "macos", "stop")
+        check("...--os macos stop picks mosx (the other session's): refused before it acts, naming both and how --os chose",
+              rc == 1 and REFUSED_WORDS in err and "MCP tools act on demo" in err
+              and "would act on mosx (the one macOS computer here, as --os macos chose it)" in err, (rc, err))
+        rc, err = guard(sm, "--os", "macos", "stop")
+        check("macOS session: --os macos stop picks mosx, its own computer: it goes on",
+              REFUSED_WORDS not in err and "no VM 'mosx'" in err, (rc, err))
+        rc, err = guard(sm, "--os", "ubuntu", "stop")
+        check("...--os ubuntu stop picks demo (the other session's), never mosx: refused, naming both",
+              rc == 1 and REFUSED_WORDS in err and "MCP tools act on mosx" in err and "would act on demo" in err
+              and "as --os ubuntu chose it" in err, (rc, err))
+        for s, own in ((su, "demo"), (sm, "mosx")):
+            rc, err = guard(s, "stop")
+            check(f"...a command that names nothing (your default computer, mainvm) from the session on {own}: refused",
+                  rc == 1 and REFUSED_WORDS in err and f"MCP tools act on {own}" in err and "would act on mainvm" in err,
+                  (rc, err))
+        rc, err = guard(sm, "--os", "macos", "who")
+        rc2, err2 = guard(su, "--os", "macos", "who")
+        check("reads: --os macos who from the macOS session has no note (its own computer); from the Ubuntu session it "
+              "goes on with a note naming mosx", rc == 0 and "note:" not in err and rc2 == 0 and "this reads mosx" in err2,
+              (err, err2))
+        rc, err = guard(sm, "--vm", "mosx", "--os", "ubuntu", "stop")
+        rc2, err2 = guard(su, "--vm", "demo", "--os", "macos", "stop")
+        check("--vm and --os that disagree are refused in either session, never resolved to the other's computer",
+              rc == 1 and "mosx runs macOS, not Ubuntu" in err and rc2 == 1 and "demo runs Ubuntu, not macOS" in err2,
+              (err, err2))
+        rec_u, rec_m = records_of(su.pid, "mcp"), records_of(sm.pid, "mcp")
+        check("...and after all of it each session's tools still act on their own computer",
+              rec_u and rec_m and rec_u[0]["computer"]["vm"] == "demo" and rec_m[0]["computer"]["vm"] == "mosx",
+              (rec_u, rec_m))
+        for s in (su, sm):
+            s.ask(op="stop", name="b")
+            s.close()
+    finally:
+        for s in sessions:
+            s.close()
+        for v in ("mainvm", "demo", "mosx"):
+            b.run("--vm", v, "hub", "stop")
+        b.close()
+
+
 # --- the other agents: OpenClaw, Hermes Agent, Gemini CLI -------------------------------------------------------
 OTHER_DRIVER = r'''
 import json, os, subprocess, sys, time
@@ -1554,6 +1651,7 @@ def main():
         fake = userterm.fake_agent("codex")
         if fake:
             end_to_end(fake)
+            two_os_sessions(fake)
         else:
             check("a C compiler to build the stand-in agent session (cc)", False, "no /usr/bin/cc")
     finally:

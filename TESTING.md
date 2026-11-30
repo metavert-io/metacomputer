@@ -546,9 +546,92 @@ of client), the guard on a VM in `tests/test_chrome_guard.py`; `metacomputer web
 `tests/test_reset_sync.py`, `tests/test_handoff.py` (a run's windows stay open while the user has the computer) and
 `tests/test_termsafe.py`.
 
+## macOS computers: `tests/test_macos.py`, `tests/test_macos_vm.py`
+
+`python3 tests/test_macos.py` (under a minute) needs no VM: a copy of the checkout with its own HOME and
+`test_multi_vm.py`'s fake runner (here with `set`, and a list it can be told to garble), a stand-in `ssh` first on
+PATH that answers as a macOS guest would (Cua Driver's `permissions status --json` from a file the test writes, no
+`input-reset` program), and a stand-in Codex session (`tests/userterm.py`). Nothing of this Mac's VMs, settings, keys
+or Keychain is read or touched.
+- The 2-running-macOS-VM limit (`vm_running_limit_ok`), from a runner list that holds VMs this checkout has no settings
+  for: two running (one of them another checkout's or the owner's) refuse a third, naming both; the Linux VMs and the
+  stopped macOS one don't count, nor does the VM itself; the runner's system word counts in any case; a list that
+  can't be had or read refuses; the default guest has no limit and the runner isn't asked. `--vm mac3 start` with two
+  running is refused with those words before anything runs (no `run`, no gateway).
+- `macos approve` from an agent (the stand-in Codex): a handoff that asks the owner to run it in Terminal on the Mac's
+  screen (45 minutes), with nothing changed meanwhile (no owner's sitting, no approved mark, the runner only read);
+  the owner's cancel ends it with exit 4; their done with the consents still off is refused, and once Cua Driver's own
+  check says all three it's approved (exit 0) with no mark of its own (the owner's run writes it, after its baseline);
+  with the three on already it says so and opens nothing, having asked only the driver's check as `cua`; with the VM
+  off it's refused naming `start`. On an Ubuntu computer it's refused (and `macos consents`) from an agent and from the
+  owner's terminal, as it is with no VM or no settings; a word after it, or an unknown `macos` command, is a usage
+  error.
+- `macos consents --json` reads Cua Driver's own check as it says it (granted objects or booleans, Screen Recording as
+  `screen_capture` too, the capture verified by a time or a status; a word for `granted`, a list or no JSON: `?`), exit
+  0 only when all three are on; the text form names each and the owner's step; with the VM off it's refused.
+- `vm create --os macos --from` (Apple silicon only): an unapproved source, a non-macOS one (even with a mark) and one
+  whose baseline runs or is missing are each refused before anything is copied, saying how to try again; a running
+  source isn't (its stopped baseline is what's cloned).
+- What else a macOS computer says: `view --open` from an agent refused, naming the command for the user; `vm create
+  --os macos`'s options and places refused, the 2-running limit said up front, its options refused for an Ubuntu
+  computer; `vm delete` naming the setup admin's Keychain item it keeps.
+- The copy itself (`gs_macos_clone_from` under /bin/bash, its runner, start, SSH and Cua Driver's check stood in for):
+  the consents asked again while the driver can't tell yet (its daemon starting), each ask bounded (15 s), then its
+  baseline and its mark; a check that never says all three (a minute by the clock) gives no baseline and no mark, nor
+  does a definite no for all three (asked once). An ask the guest never answers ends at its bound as `? ? ?`.
+- macOS's limit before a copy: with two macOS VMs running, `vm create --from` is refused before anything is copied,
+  and `gs_macos_clone_from` checks it before any key is made.
+- `record start`, `stop` and `status` (and plain `record`) on a macOS computer: refused before the guest is asked,
+  naming Cua Driver's recorder; `record moments` isn't.
+- A handoff's words follow the computer's guest (lib/handoff.py, a manifest's `handoff`): on a macOS computer, for an
+  agent's plain `handoff`, the VM's own window on this Mac's screen, no line for another device, nothing of a guest VNC
+  live view, and no input reset tried in the guest; for `macos approve` from an agent its own steps (run it in Terminal
+  on the Mac's screen; it ends the handoff itself), never `handoff done`, and `--for approval` where the guest has none
+  is refused; the default guest keeps its words and its reset. What the guest needs is worked out before anything is
+  recorded.
+- A handoff's commands name the computer (lib/handoff.py `cli_words`) when a command that names none wouldn't reach it:
+  a macOS VM's and a non-default Ubuntu VM's (`view --open`, `handoff done` and `cancel`, the input-reset note, the
+  needs_you action), `MCOMP_CONFIG=FILE` for a settings file elsewhere; the default computer's stay bare, and with
+  config/default-vm naming the Ubuntu VM its commands are bare and the main VM's name it. The agent's `--say` is shown
+  as given.
+- The VM suite's own safety (`tests/test_macos_vm.py`, without a VM): its gate refuses a `--copy` name with anything of
+  an earlier VM of that name here (SSH keys, logs, vault, runtime folder, a VM in the runner) before anything is made,
+  leaving it as it was; its cleanup keeps the copy's SSH keys and Keychain item while the runner still lists the copy
+  or a baseline of it (a delete that failed; rows without a name in the listing; a baseline the listing names as not
+  there doesn't count), removes the logs and keys it made once none is listed, and deletes the Keychain item only when
+  its own `vm create` said it stored it. A command of the suite's that runs past its time is ended with its whole
+  process group (exit 124), so nothing it started keeps the copy's lock or VM.
+
+`python3 tests/test_macos_vm.py --from APPROVED [--copy NAME]` (47 checks, about 5 minutes) runs on a copy of an
+approved macOS test baseline: `vm create COPY --os macos --from APPROVED` (default `mctest-macrun`), so a run needs no
+clicks. The baseline itself is never started or changed. It refuses (exit 2) a source that isn't an approved macOS VM
+of this checkout with a baseline, a copy name with anything of an earlier VM of that name here (the runner's VMs, its
+settings, runtime folder, logs, SSH keys or vault: the cleanup would destroy them), or two macOS VMs running already.
+At the end it removes only what it made: the copy and its baselines through `vm delete` (its result checked), then,
+once the runner lists none of them, the logs and SSH keys it made and the Keychain item its `vm create` stored (it
+can't look for an earlier Keychain item of that name: this account's agents may not query the Keychain). It checks the copy (no clicks,
+its own baseline, approved mark, build record, host key and SSH keys, its source's key refused, its marking renamed,
+the three consents on), `start` and `status` (ready, the guest firewall applied, nothing shared), health_report's note,
+the hub driving TextEdit (type by element token, read back from the accessibility tree, saved through File > Save…
+and read from the guest's disk with `textutil`) and Safari (a page served in the guest, reached through the address
+field: title, heading and the server's log), Cua Driver's recorder (`start_recording` with video, copied out with
+`get`, H.264 by `ffprobe` when it's there), `sh` (cua, zsh, the macOS version, the standalone Python, no sudo),
+`put`/`get` (a second put as "name (1)", SHA-256 equal, a missing file's exit 1), the refusals (`record start`,
+`status`, `stop`, `secrets fill`, `shot`, `desktop-restart`, `browser profiles --new/--delete`), `macos approve` from an
+agent with nothing to do, an agent's handoff in macOS's words (cancelled by the user), the isolation probes from inside
+the guest as `cua` (no TCP to any of this Mac's own addresses, its router, the gateway, private, CGNAT and link-local
+ranges or outbound mail; no answer from a private resolver; HTTPS to the internet; the gateway's log naming the mail
+port's refusal, since the guest's pf drops private ranges before the gateway sees them), `stop` and a cold `start`
+(consents and capture after it), `reset --yes` (the baseline again, consents and capture kept) and `vm delete`.
+
+**The approved test baseline.** Once per Mac, at the owner's terminal: `metacomputer vm create mctest-maca --os macos`
+(setup help on: `--setup-help type,paste`; names are lowercase), then `metacomputer --vm mctest-maca macos approve` in
+Terminal on the Mac's screen (docs/macos.md, "The three approvals"). Keep it: every run copies its baseline, and a
+rebuild means approving again. Run with `--from mctest-maca`.
+
 ## An agent session's computer: `tests/test_session_guard.py`
 
-`python3 tests/test_session_guard.py` (151 checks, under ten seconds) needs no VM. A copy of the checkout with two VMs'
+`python3 tests/test_session_guard.py` (208 checks, about 40 seconds) needs no VM. A copy of the checkout with two VMs'
 settings (`mainvm` in `config/local.env`, `demo` in `config/vms/`) and `test_multi_vm.py`'s fake runner; a small program
 named `codex`, built with `cc` (`tests/userterm.py`), stands in for the agent session, so everything it starts has a
 real agent session above it; session records in a private folder (`MCOMP_SESSIONS_DIR`); the hubs it starts serve the
@@ -611,6 +694,14 @@ copy's VMs (off) and are stopped at the end.
   shell and the bare command refuses again; an unknown name or a non-name is refused with the tools left where they
   were. A default changed after the session started (`metacomputer default demo`) refuses the command that now means
   `demo`. Without a bridge, a claim on `demo` (as `metacomputer sh` leaves) decides until it's gone.
+- Two systems at once (`two_os_sessions`): two stand-in Codex sessions, one whose bridge acts on `demo` (Ubuntu) and one
+  on `mosx` (macOS), with an Ubuntu default (`default --os ubuntu demo`) beside the plain default (`mainvm`). Each
+  session's record and `list_computers` name its own computer (with what each runs and `os_defaults`); each driver call
+  reaches its own computer's hub, never the other's, and each hub answers in its own system's words. `--os ubuntu stop`
+  goes on from the Ubuntu session and is refused from the macOS one (it picks demo there too, never mosx), `--os macos
+  stop` the other way round, a command that names nothing (mainvm) is refused from both, `--os macos who` reads with no
+  note from the macOS session and with one from the Ubuntu session, `--vm` and `--os` that disagree are refused in
+  either, and after all of it each session's tools still act on their own computer.
 
 ## `--help` and `-h` everywhere: `tests/test_help.py`
 

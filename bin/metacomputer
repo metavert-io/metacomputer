@@ -284,7 +284,7 @@ mc_value_options() { # CMD
     list) echo "--on --os" ;;
     default) echo "--os" ;;
     cloud) echo "$MC_PROVIDER_CLOUD_OPTIONS --forget" ;;
-    handoff) echo "--why --say --timeout --note" ;;
+    handoff) echo "--why --say --timeout --note --for" ;;
     notify) echo "--why --action" ;;
     events) echo "\
       --action --data --debounce --field --message --severity --ca --families --header --header-env --kind \
@@ -3323,7 +3323,7 @@ mc_guest_run() { # OS ARGS...
   "gs_${g}_cli_run" "$@"
 }
 case "$cmd" in
-  record)  [ "${1:-status}" != start ] || mc_guest_has desktop_record || mc_no_feature "record start" ;;
+  record)  case "${1:-status}" in start|stop|status) mc_guest_has desktop_record || mc_no_feature "record ${1:-status}" "Cua Driver's own recorder is the start_recording tool, copied out with metacomputer recordings --sync or get" ;; esac ;;
   claude)  case "${1:-}" in -h|--help|help) ;; *) mc_guest_has agent_terminal || mc_no_feature claude ;; esac ;;
   desktop-restart) case "${1:-}" in -h|--help|help) ;; *) mc_guest_has desktop_restart || mc_no_feature desktop-restart "metacomputer restart restarts the whole computer" ;; esac ;;
   browser) case "${1:-}:${2:-}" in profiles:--new|profiles:--delete) mc_guest_has browser_profiles || mc_no_feature "browser profiles $2" ;; esac ;;
