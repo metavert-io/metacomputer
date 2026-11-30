@@ -597,8 +597,10 @@ or Keychain is read or touched.
 - The VM suite's own safety (`tests/test_macos_vm.py`, without a VM): its gate refuses a `--copy` name with anything of
   an earlier VM of that name here (SSH keys, logs, vault, runtime folder, a VM in the runner) before anything is made,
   leaving it as it was; its cleanup keeps the copy's SSH keys and Keychain item while the runner still lists the copy
-  or a baseline of it (a delete that failed; rows without a name in the listing), removes the logs and keys it made
-  once none is listed, and deletes the Keychain item only when its own `vm create` said it stored it.
+  or a baseline of it (a delete that failed; rows without a name in the listing; a baseline the listing names as not
+  there doesn't count), removes the logs and keys it made once none is listed, and deletes the Keychain item only when
+  its own `vm create` said it stored it. A command of the suite's that runs past its time is ended with its whole
+  process group (exit 124), so nothing it started keeps the copy's lock or VM.
 
 `python3 tests/test_macos_vm.py --from APPROVED [--copy NAME]` (47 checks, about 5 minutes) runs on a copy of an
 approved macOS test baseline: `vm create COPY --os macos --from APPROVED` (default `mctest-macrun`), so a run needs no

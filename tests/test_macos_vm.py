@@ -42,6 +42,7 @@ import pwd
 import re
 import secrets
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -78,9 +79,29 @@ class Run:
         self.copy, self.env = copy, env
 
     def mc(self, *args, stdin=None, timeout=300, vm=True):
+        """One metacomputer command in a process group of its own: one that runs past its time is ended with
+        everything it started (no orphan keeps the VM's lock, or the VM, past the run), as exit 124 with what it said
+        so far."""
         argv = [MC] + (["--vm", self.copy] if vm else []) + list(args)
-        return subprocess.run(argv, env=self.env, input=stdin, stdin=None if stdin is not None else subprocess.DEVNULL,
-                              capture_output=True, text=True, timeout=timeout)
+        p = subprocess.Popen(argv, env=self.env, stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+        try:
+            out, err = p.communicate(stdin, timeout=timeout)
+            rc = p.returncode
+        except subprocess.TimeoutExpired:
+            for sig in (signal.SIGTERM, signal.SIGKILL):
+                try:
+                    os.killpg(p.pid, sig)
+                except OSError:
+                    pass
+                try:
+                    out, err = p.communicate(timeout=20)
+                    break
+                except subprocess.TimeoutExpired:
+                    out, err = "", ""
+            rc = 124
+            err = (err or "") + f"\n(test_macos_vm: ended after {timeout} s, with its process group)"
+        return subprocess.CompletedProcess(argv, rc, out or "", err or "")
 
     def call(self, tool, args, timeout=180):
         r = self.mc("call", "--session", SESSION, "--timeout", str(timeout - 30), "--json", tool, "-",
@@ -232,7 +253,9 @@ def runner_names(d):
     names = set()
     for v in d.get("vms") or []:
         if isinstance(v, dict):
-            names |= {v.get("name"), (v.get("baseline") or {}).get("name"), (v.get("previous_baseline") or {}).get("name")}
+            base = v.get("baseline") if isinstance(v.get("baseline"), dict) else {}
+            names |= {v.get("name"), base.get("name") if base.get("present") else None,
+                      (v.get("previous_baseline") or {}).get("name")}       # (a previous baseline is listed only when there)
             names |= {c.get("name") for c in v.get("checkpoints") or [] if isinstance(c, dict)}
     for v in d.get("other") or []:
         if isinstance(v, dict):

@@ -780,6 +780,11 @@ def vm_suite_checks():
     check("...and when, after a delete that said yes, the runner still lists its baseline (rows without a name in the "
           "listing): listed again, the baseline found, nothing crashes, the credentials kept",
           not crashed and not forgot and not removed and exists["SSH keys"] and fails, (removed, forgot, fails, crashed))
+    settings_only = {"vms": [{"name": "mainvm", "baseline": {"name": "mainvm-baseline", "present": True}},
+                             {"name": "other", "baseline": {"name": "mt-copy-baseline", "present": False}}], "other": []}
+    calls, removed, forgot, fails, crashed, exists = scene([there, settings_only])
+    check("...a baseline the listing names but says isn't there (present: false) isn't taken for one that is",
+          not crashed and forgot == ["mt-copy"] and not fails, (removed, forgot, fails, crashed))
     calls, removed, forgot, fails, crashed, exists = scene([there, {"vms": [], "other": []}])
     check("...and once the runner lists none of them: the logs and SSH keys this run made go, then its Keychain item",
           not crashed and sorted(os.path.basename(p) for p in removed) == ["logs", "ssh"] and forgot == ["mt-copy"]
@@ -787,6 +792,18 @@ def vm_suite_checks():
     calls, removed, forgot, fails, crashed, exists = scene([{"vms": [], "other": []}], keychain=False)
     check("...and a Keychain item this run's vm create didn't say it stored is never deleted",
           not crashed and not forgot and not fails, (forgot, fails, crashed))
+    mvm_mc, mvm.MC = mvm.MC, "/bin/sh"
+    try:
+        marker = f"sleep 7{os.getpid() % 10}1"
+        t0 = time.time()
+        res = mvm.Run("mt-copy", dict(os.environ)).mc("-c", f"{marker} & {marker} & wait", vm=False, timeout=2)
+        took = time.time() - t0
+        left = subprocess.run(["pgrep", "-f", marker], capture_output=True, text=True).stdout.strip()
+    finally:
+        mvm.MC = mvm_mc
+    check("a command of the suite's that runs past its time is ended with everything it started (its process group), "
+          "as exit 124: no orphan keeps the copy's lock or VM", res.returncode == 124 and took < 30 and not left,
+          (res.returncode, round(took, 1), left))
     said = ("  ✓ the setup admin's password is in your login Keychain (metacomputer-macos-admin, account mt-copy), "
             "never shown here")
     r = SimpleNamespace(copy="mt-copy", env={"HOME": "/nonexistent-home", "MCOMP_VMS_APP_DIR": "/nonexistent-app"})
