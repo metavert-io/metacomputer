@@ -1097,8 +1097,21 @@ def f6_checks():
     check("...(the answer read as before)", r.get("pass") is True, r)
 
 
+def f7_checks():
+    print("\nF7: a snippet's report counts only when the snippet then ends cleanly")
+    got = outcome_of("snippet", "C.add('a', 1, True)\nC.report()\nraise RuntimeError('after the report')")
+    check("a report, then an error (exit 1): inconclusive, never passed", isinstance(got, tuple)
+          and got[0] == "inconclusive" and got[1] == 1, got)
+    got = outcome_of("snippet", "import sys\nprint('{\"pass\": true, \"score\": 1, \"checks\": [{\"name\": \"x\", "
+                                "\"ok\": true}]}')\nsys.exit(3)")
+    check("...a report-shaped line, then exit 3: inconclusive", isinstance(got, tuple) and got[0] == "inconclusive", got)
+    got = outcome_of("snippet", "C.add('a', 1, False)")
+    check("...a clean end still gives its result (failed, exit 0)", isinstance(got, tuple) and got[:2] == ("failed", 0),
+          got)
+
+
 SECTIONS = [runner_checks, bench_checks, freeze_checks, author_checks, verify_checks, evidence_checks, finish_checks,
-            scope_checks, f1_checks, f2_f3_checks, f4_checks, f5_checks, f6_checks]
+            scope_checks, f1_checks, f2_f3_checks, f4_checks, f5_checks, f6_checks, f7_checks]
 
 
 def main(argv):

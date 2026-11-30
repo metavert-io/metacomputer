@@ -207,9 +207,9 @@ def clean_detail(text, limit=DETAIL_MAX):
 
 def outcome(raw, kind):
     """(result, exit, detail) of one check: passed, failed or inconclusive (exit: the check's status, or None).
-    A script: exit 0 passed, 1 failed, anything else inconclusive. A snippet: its report passed or failed; no report
-    (an error) or one with no items inconclusive. A deadline passed, an error or no answer from the guest:
-    inconclusive."""
+    A script: exit 0 passed, 1 failed, anything else inconclusive. A snippet: its report passed or failed, when it then
+    ended with exit 0; no report (an error), one with no items, or an exit other than 0 inconclusive. A deadline
+    passed, an error or no answer from the guest: inconclusive."""
     if not raw.get("ran"):
         return "inconclusive", None, clean_detail(raw.get("error") or "no answer from the guest")
     rc = raw.get("rc")
@@ -221,6 +221,10 @@ def outcome(raw, kind):
         if r is None:
             tail = (raw.get("err") or raw.get("out") or "").strip().splitlines()
             return "inconclusive", rc, clean_detail("no report: " + (tail[-1] if tail else f"exit {rc}"))
+        if rc != 0:                     # a report, then an error (or a report-shaped line the snippet printed): unsure
+            tail = (raw.get("err") or "").strip().splitlines()
+            return "inconclusive", rc, clean_detail(f"the snippet ended with exit {rc} after its report"
+                                                    + (": " + tail[-1] if tail else ""))
         listed = r.get("checks")
         if not isinstance(listed, list) or not all(isinstance(i, dict) for i in listed) \
                 or not isinstance(r.get("pass"), bool):     # the guest's own text: never trusted to be a report

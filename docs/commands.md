@@ -172,7 +172,8 @@ timeout_s = 30                   # 1 to 300; 60 when left out
 
 - A **snippet** is Python with the benchmark's helpers (`bench/guest/checklib.py`: `read`, `num`, `docx_text`,
   `ods_rows`, `csv_rows`, `xlsx_rows`, ...; bench/README.md lists them) and a `Checks` object `C`: it passes when every
-  `C.add` item is met (one that adds none is inconclusive). A **script** runs by its `#!` line (`/bin/sh` without one): exit 0 passed, 1 failed.
+  `C.add` item is met and it ends cleanly (one that adds none, or ends with an error after its report, is
+  inconclusive). A **script** runs by its `#!` line (`/bin/sh` without one): exit 0 passed, 1 failed.
 - **Checks run in the guest only**, as the desktop user over SSH: one at a time, each in a fresh private folder
   (`mktemp -d`, removed afterwards) under `python3 -I`. A contract that names a check on the Mac (`where = "host"`,
   `host = ...`) is refused: a check there would turn an agent's allowance to run `metacomputer` commands into running
