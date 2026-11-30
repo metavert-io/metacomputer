@@ -6,6 +6,8 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-11-30
+
 ### Added
 
 - **Verified task outcomes** ([docs/commands.md](docs/commands.md#verified-task-outcomes),
