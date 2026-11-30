@@ -989,8 +989,60 @@ def f1_checks():
         b.close()
 
 
+def listed(d):
+    return sorted(os.listdir(d)) if os.path.isdir(d) else []
+
+
+def f2_f3_checks():
+    print("\nF2, F3: an error in verify is exit 7 with no verdict, never 1 (failed); finish then records not-run; an "
+          "unreadable action-log file doesn't stop the verdict")
+    b = TaskBox("f23")
+    try:
+        b.contract(NOTES, scripts={"checks/present.sh": PRESENT})
+        write(os.path.join(b.ghome, "out", "notes.txt"), "hello\n")
+        rc, out, err = b.cli("task", "start", "logs", "--expect", "contract.toml")
+        name = name_of(out)
+        vdir = os.path.join(b.results, name, "verdicts")
+        # F3: an action-log file written during the task that isn't UTF-8 (and one that's gone is skipped the same way)
+        day = time.strftime("%Y-%m-%d")
+        bad = os.path.join(b.actions, day, "000003-77777.jsonl")
+        os.makedirs(os.path.dirname(bad), exist_ok=True)
+        with open(bad, "wb") as f:
+            f.write(b'{"seq": 0, "type": "start", "session": {}}\n{"seq": 1, "type": "call", "tool": "x\xff"}\n')
+        rc, out, err = b.cli("task", "verify", name)
+        v = b.verdict(name, 1) if os.path.exists(os.path.join(vdir, "001.json")) else {}
+        check("F3: an action-log file that isn't UTF-8: the checks' verdict is still written (passed), the file named "
+              "as unreadable in its evidence", rc == 0 and v.get("result") == "passed"
+              and f"{day}/000003-77777.jsonl" in (v.get("evidence", {}).get("action_log", {}).get("unreadable") or []),
+              (rc, err[-400:], v.get("evidence", {}).get("action_log")))
+        # F2: verify can't run its checks (lib/check.py missing: a crash): exit 7, an error, no verdict
+        os.rename(os.path.join(b.co, "lib", "check.py"), os.path.join(b.co, "lib", "check.py.away"))
+        before = listed(vdir)
+        rc, out, err = b.cli("task", "verify", name)
+        check("F2: a crash inside verify: exit 7 (an error), saying so; never 1 (failed); no new verdict", rc == 7
+              and "error" in err and listed(vdir) == before, (rc, err[-400:]))
+        rc, out, err = b.cli("task", "start", "fin", "--expect", "contract.toml")
+        fname = name_of(out)
+        rc, out, err = b.cli("task", "finish", fname)
+        fv = os.path.join(b.results, fname, "verdicts", "001.json")
+        v = json.load(open(fv)) if os.path.exists(fv) else {}
+        check("...task finish then, its verify having written nothing: a not-run verdict (error) and the task finished",
+              v.get("result") == "not-run" and "couldn't be started" in (v.get("reason") or "")
+              and os.path.exists(os.path.join(b.results, fname, "artifacts.json")), (rc, v.get("result"), err[-400:]))
+        os.rename(os.path.join(b.co, "lib", "check.py.away"), os.path.join(b.co, "lib", "check.py"))
+        # F2: a stop in bin/metacomputer's own part of verify (its SSH certificate can't be made): exit 7 too
+        with open(os.path.join(b.co, "config", "local.env"), "a") as f:
+            f.write("SSH_AUTH=cert\nSSH_CA_KEY=/nonexistent/metacomputer-test-ca.pub\n")
+        before = listed(vdir)
+        rc, out, err = b.cli("task", "verify", name)
+        check("F2: bin/metacomputer stopping inside verify (no SSH certificate): exit 7, no verdict, never 1", rc == 7
+              and listed(vdir) == before, (rc, err[-300:]))
+    finally:
+        b.close()
+
+
 SECTIONS = [runner_checks, bench_checks, freeze_checks, author_checks, verify_checks, evidence_checks, finish_checks,
-            scope_checks, f1_checks]
+            scope_checks, f1_checks, f2_f3_checks]
 
 
 def main(argv):

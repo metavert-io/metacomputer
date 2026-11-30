@@ -2506,6 +2506,8 @@ do_task() { # start SLUG [--no-sync] [--expect FILE] | verify NAME [--json] | fi
         unknown) tasks_py not-run "$name" --why unknown $json; exit $? ;;
         *) tasks_py not-run "$name" --why off $json; exit $? ;;
       esac
+      # A stop from here on is an error, exit 7 with no verdict: never 1, which is a verdict that failed.
+      die() { printf '%s\n' "${c_red}metacomputer: $*${c_off}" >&2; exit 7; }
       handoff_hold_unless_user        # the checks run code in the guest as the desktop user
       ssh_base ops
       tasks_py verify "$name" $json -- ssh -T "${SSH_ARGS[@]}"; exit $? ;;
@@ -2536,12 +2538,15 @@ do_task() { # start SLUG [--no-sync] [--expect FILE] | verify NAME [--json] | fi
       if [ "$contract" = verify ]; then
         case "$(vm_state_word)" in
           running)
+            # Written means a new verdict file is there, whatever the exit status said (1 is also how a crash ends).
+            local nv; nv="$(ls "$host/verdicts" 2>/dev/null | grep -cE '^[0-9]{3,6}\.json$')"
             rc=0; "$SELF" task verify "$name" || rc=$?
-            case "$rc" in
-              0|1|3|5) ;;
-              4) tasks_py not-run "$name" --why handoff || true ;;
-              *) warn "task verify ended with exit $rc"; tasks_py not-run "$name" --why error || true ;;
-            esac ;;
+            if [ "$(ls "$host/verdicts" 2>/dev/null | grep -cE '^[0-9]{3,6}\.json$')" -le "$nv" ]; then
+              case "$rc" in
+                4) tasks_py not-run "$name" --why handoff || true ;;
+                *) warn "task verify ended with exit $rc and wrote no verdict"; tasks_py not-run "$name" --why error || true ;;
+              esac
+            fi ;;
           unknown) tasks_py not-run "$name" --why unknown || true ;;
           *) tasks_py not-run "$name" --why off || true ;;
         esac

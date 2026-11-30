@@ -3592,6 +3592,9 @@ CLAIMS = [
                          r"(\d) not-run\)",
      lambda m: [int(x) for x in m.groups()] == [0, 1, 3, 5]
      and 'EXIT = {"passed": 0, "failed": 1, "inconclusive": 3, "not-run": 5}' in raw("lib/tasks.py")),
+    ("docs/commands.md", r"\(exit 0 passed, 1 failed, 3 inconclusive, 5 not-run\); (\d) is an error that recorded nothing",
+     lambda m: int(m[1]) == 7 and "EXIT_ERROR = 7" in raw("lib/tasks.py") and "return EXIT_ERROR" in raw("lib/tasks.py")
+     and "exit 7; }" in fn_src("bin/metacomputer", "do_task")),
     ("docs/commands.md", r"\*\*Independently specified\*\* verdicts are those whose contract a person froze at their own "
                          r"terminal",
      lambda m: '"independently_specified": a_kind == "person"' in function_src("lib/tasks.py", "build_verdict")),

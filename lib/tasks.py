@@ -22,7 +22,8 @@ in the guest, who froze the contract and who ran the checks, where, the task's e
 positions, recordings and output files by path and sha256, task.json), and what it doesn't prove (not_claimed).
 
 Exit status of verify and not-run: 0 passed, 1 failed, 3 inconclusive, 5 not-run (a verdict was written for each);
-2 usage, 4 the user has the computer (nothing ran), 6 refused (no verdict: no such task here, no contract).
+2 usage, 4 the user has the computer (nothing ran), 6 refused (no verdict: no such task here, no contract, another
+computer selected), 7 an error (no verdict).
 """
 import base64
 import hashlib
@@ -55,6 +56,7 @@ EVIDENCE_FILES_MAX = 500
 LOG_FILES_MAX = 2000
 EXIT = {"passed": 0, "failed": 1, "inconclusive": 3, "not-run": 5}
 EXIT_REFUSED = 6
+EXIT_ERROR = 7                     # an error: nothing was recorded (never 1, which is a verdict that failed)
 CONTRACT_KEYS = {"goal", "check"}
 CHECK_KEYS = {"id", "snippet", "script", "timeout_s", "where"}
 # What a contract would write to ask for a check on this Mac: refused, saying why (never an unknown key's words).
@@ -536,7 +538,7 @@ def action_log_refs(task, cfg=None):
     cpid = ctrl.get("pid") if ctrl and isinstance(ctrl.get("pid"), int) else None
     out = {"dir": base, "on": bool(cfg.get("on")),
            "controller": ({k: ctrl.get(k) for k in ("agent", "pid", "start", "from")} if cpid else None),
-           "filtered": cpid is not None, "files": [], "unattributed_records": 0}
+           "filtered": cpid is not None, "files": [], "unattributed_records": 0, "unreadable": []}
     if t0 is None:
         out["error"] = "task.json has no readable start time"
         return out
@@ -548,7 +550,11 @@ def action_log_refs(task, cfg=None):
         except OSError:
             continue
         rel = os.path.relpath(p, base)
-        recs, _bad = actionlog.load(p)
+        try:
+            recs, _bad = actionlog.load(p)
+        except (OSError, UnicodeDecodeError, ValueError):   # gone since it was listed, or not text: named, not read
+            out["unreadable"].append(rel)
+            continue
         recs = [r for r in recs if isinstance(r, dict) and isinstance(r.get("seq"), int)]
         if not recs:
             continue
@@ -678,8 +684,12 @@ def evidence(tdir, task):
         tsha = sha256_file(tj)[0]
     except OSError:
         tsha = None
+    try:
+        log = action_log_refs(task)
+    except Exception as e:     # noqa: BLE001  (the log's references are evidence, never a reason to lose the verdict)
+        log = {"error": f"{type(e).__name__}: {str(e)[:200]}"}
     return {"task_json": {"path": "task.json", "sha256": tsha},
-            "action_log": action_log_refs(task),
+            "action_log": log,
             "recordings": videos + desktop_recordings(task),
             "files": files,
             "paths": "relative to the task's folder unless absolute; nothing here is a copy"}
@@ -1052,6 +1062,12 @@ def main(argv):
     except Refused as e:
         err(str(e))
         return EXIT_REFUSED
+    except Exception as e:     # noqa: BLE001  (an error is exit 7 and says so: never taken for a verdict that failed)
+        import traceback
+        where = traceback.extract_tb(e.__traceback__)[-1] if e.__traceback__ else None
+        err(f"task {a.cmd}: an error, nothing was recorded ({type(e).__name__}: {str(e)[:300]}"
+            + (f"; {os.path.basename(where.filename)}:{where.lineno}" if where else "") + ")")
+        return EXIT_ERROR
 
 
 if __name__ == "__main__":
