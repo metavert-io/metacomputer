@@ -692,8 +692,15 @@ metacomputer task start invoice-form    # prints NAME, RECORDING_DIR, FILES_DIR 
 metacomputer task finish NAME           # copies everything to HOST_DIR, makes contact sheets, writes artifacts.json
 ```
 
-With `ACTION_LOG=on`, `task finish` also copies the action logs written
-during the task; the copies verify like the originals.
+With `ACTION_LOG=on`, `task finish` references the task's records in the
+action log in `artifacts.json` (each file with its first and last record and the
+last one's hash, only the task's own agent's calls), without copying any log.
+
+To have the outcome checked rather than reported, give the task a contract
+first: `metacomputer task start invoice-form --expect contract.toml`, then
+`metacomputer task verify NAME` (or `task finish`, which verifies once). The
+checks run in the VM; every run is kept as a verdict
+([Verified task outcomes](commands.md#verified-task-outcomes)).
 
 ### Keep files across resets: volumes and reference disks
 

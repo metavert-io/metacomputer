@@ -172,6 +172,18 @@ PROGRAMS = {
                                ["volume", "sync", "v", "--force"], ["kill-vm", "--grace", "10"], ["release", "--quiet"],
                                ["checkpoint", "save", "ck"], ["checkpoint", "restore", "ck"], ["checkpoint", "delete", "ck"],
                                ["prepare", "--pid", "1", "--no-volumes"]], synth=True),
+    # bin/metacomputer do_task: its forms as it passes them (verify with the ops SSH command, which names the
+    # computer's SSH folder: its known-hosts file)
+    "lib/tasks.py": P("py", [["check-contract", "c.toml"], ["start", "mcomp-20260101-000000-slug", "--guest-dir", "g"],
+                             ["start", "mcomp-20260101-000000-slug", "--guest-dir", "g", "--expect", "c.toml"],
+                             ["verify", "mcomp-20260101-000000-slug", "--", "ssh", "-T", "-o",
+                              "UserKnownHostsFile={BOX}/home/.ssh/metacomputer/known_hosts", "h"],
+                             ["verify", "mcomp-20260101-000000-slug", "--json", "--", "ssh", "-T", "-o",
+                              "UserKnownHostsFile={BOX}/home/.ssh/metacomputer/known_hosts", "h"],
+                             ["not-run", "mcomp-20260101-000000-slug", "--why", "off"],
+                             ["not-run", "mcomp-20260101-000000-slug", "--why", "handoff", "--json"],
+                             ["finishing", "mcomp-20260101-000000-slug"], ["show", "mcomp-20260101-000000-slug", "--json"],
+                             ["list"], ["list", "--json"]], synth=True),
     "lib/termsafe.py": P("py", [[], ["--max", "65536"]], synth=True),
     "lib/traces.py": P("py", [["list"], ["show", "t", "--json"]], synth=True),
     "lib/tunnellog.py": P("py", [["--log", BOX + "/t.log", "--fork", "--", "ssh", "-f", "-N", "h"],

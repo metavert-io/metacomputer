@@ -6,6 +6,42 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Verified task outcomes** ([docs/commands.md](docs/commands.md#verified-task-outcomes),
+  [SECURITY.md](SECURITY.md#verified-task-outcomes-task-start---expect-task-verify)): `metacomputer task start SLUG
+  --expect FILE` freezes a contract before anything is done (a goal line and up to 20 checks, each a guest script or a
+  snippet with the benchmark's helpers), copied into `results/NAME/contract/` and fixed by its sha256 over the files'
+  own; a changed contract is a new task. Who froze it is recorded: the person at their own terminal, an agent session
+  (its kind and session), or a program. `task verify NAME` runs the checks in the guest only (no host checks: a
+  contract that names one is refused, saying why), each in a fresh private folder under `python3 -I`, and writes a new
+  `verdicts/NNN.json` every time (`metacomputer.verdict/1`, never rewritten): passed, failed, inconclusive (an error
+  or a timeout among them) or not-run, each check's result and at most 200 characters of its output marked untrusted,
+  the contract's sha256 and author, who ran it and where (the VM, its build, its pinned host key), the task's evidence
+  by reference (action-log positions, recordings and output files by path and sha256, task.json), the facts a later
+  reader needs to judge independence, and what it doesn't prove (`not_claimed`). Exit 0, 1, 3 or 5 (7: an error,
+  nothing recorded). `task finish` verifies once when there's a contract and its checks haven't run (no verdict, or
+  only not-run ones; not-run when it can't). `task show NAME [--json]` and `task list [--json]` read only `results/`:
+  an agent sees its own project's tasks, the person at their own terminal every task. The hub's instructions and the
+  skill say to run `task verify` before calling such a task done. Nothing learns from verdicts yet.
+- **One runner for guest checks** (`lib/check.py`): the benchmark's checks go through it too, over `metacomputer ssh
+  ops` as before, now in a fresh private folder in the guest under `python3 -I` instead of `cd /tmp/bench-check &&
+  python3 -`, with checklib sent along rather than put into that fixed folder first. Their results are unchanged
+  (tests/test_tasks.py compares every check of both task sets with the old runner).
+
+### Security
+
+- **`task finish` no longer copies other clients' action-log calls into a task's folder.** It copied every action-log
+  file newer than task.json: the hub's connection is one long file holding every client's calls, so a task's folder
+  got other agents' calls (and the hub's records from before the task). Now `task start` records where each open
+  file stood (`seq` and hash) and `task finish` lists in `artifacts.json` only this task's records by reference
+  (file, first and last `seq`, the last record's hash), filtered to the task's controller where the log says whose a
+  call is; nothing is copied. A task's folder no longer has an `actions/` folder: run `metacomputer actions verify`
+  on the files it names.
+- **`results/` and each task's folder are 0700, a task's own records 0600** (they were made with the default umask, so other
+  accounts on the Mac could read them); `task start` tightens an existing `results/` that others could read. Two
+  task starts in the same second no longer share a folder: the second is refused.
+
 ## [0.7.0] - 2026-11-29
 
 ### Added

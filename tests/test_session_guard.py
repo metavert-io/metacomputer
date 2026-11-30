@@ -100,7 +100,9 @@ FORMS = [
     ("desktop-restart", [], "act"), ("test", ["A", "B"], "act"), ("call", ["--session", "s", "click", "{}"], "act"),
     ("call", ["list_windows"], "act"), ("web", ["read", "https://example.com"], "act"), ("put", ["f", "--to", "d"], "act"),
     ("rename", ["a", "b"], "act"), ("sh", ["-c", "true", "--read-only"], "act"), ("ssh", ["ops", "true"], "act"),
-    ("task", ["start", "x"], "act"), ("task", ["finish", "x"], "act"), ("release", [], "act"),
+    ("task", ["start", "x"], "act"), ("task", ["finish", "x"], "act"), ("task", ["verify", "x"], "act"),
+    ("task", ["start", "x", "--expect", "c.toml"], "act"), ("task", ["show", "x"], "exempt"),
+    ("task", ["show", "x", "--json"], "exempt"), ("task", ["list"], "exempt"), ("task", ["list", "--json"], "exempt"), ("release", [], "act"),
     # whole commands that only read the VM or who controls it, whatever their arguments
     ("who", [], "read"), ("who", ["--json"], "read"), ("status", ["--json"], "read"),
     ("inspect", ["windows", "--json", "--top", "5"], "read"), ("logs", ["40"], "read"), ("get", ["x", "d", "--task", "t"], "read"),

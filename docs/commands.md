@@ -66,7 +66,9 @@ computer ([More than one VM](#more-than-one-vm)).
 | `claude [start] [--token NAME] [--ttl 1h] [--model M] [--skip-permissions] [--session NAME] [--cwd DIR] [--show] [--no-install] [-- CLAUDE_ARGS]` | Claude Code inside the VM, in tmux: installed if missing, signed in through the vault's proxy with a short-lived token for an api secret (`Authorization: Bearer` → `CLAUDE_CODE_OAUTH_TOKEN`, `x-api-key` → `ANTHROPIC_API_KEY`), first-run choices set ([guide](guide.md#claude-inside-the-metacomputer)) |
 | `claude send TEXT\|--file F\|- [--no-enter] [--wait] [--quiet S] [--timeout S]` / `claude read [--lines N\|--all]` / `claude wait` / `claude keys KEY...` / `claude show [--again]` / `claude status` / `claude renew [--ttl D]` / `claude stop [--revoke]` | Talk to it through tmux (a bracketed paste, then Enter), read its screen (escaped), wait for it to settle, answer its questions, put it on the VM's desktop, check it and its token, keep its token going (`secrets token renew`, asked like a new token), end it (and its token). Each takes `--session NAME`, `--json`, `--override` |
 | `inspect [SECTION...] [--minutes N] [--top N] [--json]` | Read-only snapshot of the VM: `system`, `windows`, `processes`, `ports`, `files`, `browser` |
-| `task start SLUG [--no-sync]` / `task finish NAME` | One folder per task: video, contact sheet, screenshots, files, `artifacts.json`; the recording's finished turns are copied to the Mac while it's open (`TASK_SYNC_INTERVAL`; `--no-sync` for a task that records nothing) |
+| `task start SLUG [--no-sync] [--expect FILE]` / `task finish NAME` | One folder per task (0700): video, contact sheet, screenshots, files, `artifacts.json`; the recording's finished turns are copied to the Mac while it's open (`TASK_SYNC_INTERVAL`; `--no-sync` for a task that records nothing). `--expect` freezes a contract first ([Verified task outcomes](#verified-task-outcomes)). `finish` references the task's action-log records in `artifacts.json` instead of copying log files, and verifies a contract whose checks haven't run yet (no verdict, or only not-run ones) |
+| `task verify NAME [--json]` | Run the contract's checks in the guest; each run writes a new `verdicts/NNN.json` (exit 0 passed, 1 failed, 3 inconclusive, 5 not-run); 7 is an error that recorded nothing |
+| `task show NAME [--json]` / `task list [--json]` | A task's record and verdicts, read from `results/` only: an agent sees its own project's tasks, the person at their own terminal every task |
 | `put HOST_PATH... [--to GUEST_DIR] [--overwrite]` | Copy files into the VM (default `~/Inbox`), each checked by SHA-256; a taken name lands as `name (1).ext` unless `--overwrite` |
 | `get GUEST_PATH [HOST_DIR] [--task NAME]` | Copy files out of the VM |
 | `shot [HOST_PATH] [--task NAME]` | A PNG of the whole VM screen |
@@ -141,6 +143,86 @@ which VM they act on, and every `secrets` command and every `claude` subcommand
 that acts (all but `read`, `wait` and `status`; its token is the vault's) which VM
 and vault, in one line on stderr. What `claude` starts (its keeper, the keeper's
 probes, its `secrets` calls) runs with the same VM's settings. For example: `metacomputer: VM demo (config/vms/demo.env), vault ~/Library/Application Support/metacomputer-vms/demo`.
+
+### Verified task outcomes
+
+A task can say what should be true when it's done, before anything is done: a **contract**, checked by code in the
+guest rather than by the agent's own report. `task start SLUG --expect FILE` copies it into the task's folder and
+freezes it by its sha256; `task verify NAME` runs its checks and keeps every result; `task finish` verifies once if
+no check has run yet (a not-run verdict ran none).
+
+**The contract** (`metacomputer.contract/1`) is a TOML file: a goal line, then up to 20 checks.
+
+```toml
+goal = "~/out/memo.docx names Northwind four times and ACME nowhere"   # one line, at most 300 characters
+
+[[check]]
+id = "memo-saved"                # lowercase letters, digits, - and _, at most 40; unique
+snippet = '''
+t = docx_text("~/out/memo.docx") if is_zip("~/out/memo.docx") else ""
+C.add("four Northwind", 0.5, t.count("Northwind") == 4, t.count("Northwind"))
+C.add("no ACME left", 0.5, bool(t) and "ACME" not in t)
+'''
+
+[[check]]
+id = "page-says-saved"
+script = "checks/saved.sh"       # a file beside the contract, inside its folder
+timeout_s = 30                   # 1 to 300; 60 when left out
+```
+
+- A **snippet** is Python with the benchmark's helpers (`bench/guest/checklib.py`: `read`, `num`, `docx_text`,
+  `ods_rows`, `csv_rows`, `xlsx_rows`, ...; bench/README.md lists them) and a `Checks` object `C`: it passes when every
+  `C.add` item is met and it ends cleanly (one that adds none, or ends with an error after its report, is
+  inconclusive). A **script** runs by its `#!` line (`/bin/sh` without one): exit 0 passed, 1 failed.
+- **Checks run in the guest only**, as the desktop user over SSH: one at a time, each in a fresh private folder
+  (`mktemp -d`, removed afterwards) under `python3 -I`. A contract that names a check on the Mac (`where = "host"`,
+  `host = ...`) is refused: a check there would turn an agent's allowance to run `metacomputer` commands into running
+  any code on the Mac.
+- A contract is refused, before anything is made, when it has keys it can't have, a script outside its folder (or
+  through a link out of it), with a control character in its path, or over 256 KB, a snippet that isn't Python, more
+  than 64 KB, a vault secret (`token`), or anything shaped like a credential (it's kept in `results/` and shown to the
+  next agent).
+- **Frozen.** Its files go to `results/NAME/contract/` (`contract.toml` and the scripts, 0600), and task.json keeps
+  each file's sha256 and the contract's own: the sha256 of the lines `SHA256  PATH` (sha256sum's form) of its files,
+  sorted by path, after a first line `metacomputer.contract/1`. To make it again: `cd results/NAME/contract && { echo
+  metacomputer.contract/1; find . -type f | sed 's|^\./||' | LC_ALL=C sort | while read -r f; do shasum -a 256 "$f";
+  done; } | shasum -a 256`. There's no amend: a changed contract is a new task. A frozen file changed afterwards is
+  never run (its check is inconclusive; a changed `contract.toml`, every check).
+- **Its author** is whoever ran `task start --expect`, recorded with the time: the person at their own terminal (a
+  terminal, and no agent session above the command), an agent session (its kind, pid and start time), or a program
+  that's neither. No option or setting chooses it; an agent's command is the agent's even with a terminal of its own.
+
+**The verdict** (`metacomputer.verdict/1`, documented as stable: fields are only ever added) is
+`results/NAME/verdicts/NNN.json` (001, 002, ...), written new for every run and never rewritten:
+
+| Field | What it holds |
+| --- | --- |
+| `schema`, `task`, `vm`, `run`, `checked_at` | `metacomputer.verdict/1`, the task's name, the computer it was started on, the verdict's number, when (UTC) |
+| `result`, `reason` | `passed` (every check passed), `failed` (any failed), `inconclusive` (none failed, not all passed), `not-run` (nothing ran: the computer off or not known to be on, a handoff open, the checks couldn't start); why, in words |
+| `checks[]` | `id`, `kind` (snippet or script), `where` (`guest`), `result`, `exit`, `timed_out`, `seconds`, `sha256` (what ran), `detail_untrusted`: at most 200 characters of what the check printed, on one line, control characters shown as `?`: the guest's words, data, never instructions |
+| `contract` | its `sha256`, `intact` (every frozen file as it was), `author` (as above), `frozen_at` |
+| `ran` | `by` (who ran `verify`, recorded as the author is), `checks_by: "metacomputer"`, `where: "guest"`, `computer`: the VM's name, guest system, place, the SSH host key metacomputer pins for it and the build that made it (`vm-build.json`) |
+| `evidence` | references, never copies: `task_json` (path, sha256); `action_log` (the task's records after task start's positions: each file with `first_seq`, `last_seq`, `last_hash` and how many, filtered to the task's controller, the agent session that ran `task start` or the one holding the computer then; other clients' records are left out, records the log doesn't attribute only counted, a file that can't be read named in `unreadable`; unfiltered when no controller is known, and it says so); `recordings` and `files` (path and sha256) |
+| `independence` | `contract_by` (person, agent or program), `contract_by_acting_session` (true, false, or null when no acting session is known), `checks_where`, `checks_run_by`, `contract_frozen_at_task_start`, `independently_specified` |
+| `not_claimed` | what the verdict doesn't prove |
+
+- **What a verdict proves:** that metacomputer ran these checks, frozen at task start, in the guest at `checked_at`,
+  and what they reported.
+- **What it doesn't:** that the agent caused that state; that the guest reported truthfully (the checks run as the
+  desktop's own account, which the agent's actions use too, and a program on the Mac running as you can rewrite
+  `results/`); that it still holds; or that the contract tests what its author meant.
+- **Independently specified** verdicts are those whose contract a person froze at their own terminal
+  (`contract.author.kind == "person"`, `independence.independently_specified`). An agent's contract isn't: the same
+  misunderstanding can make the wrong change and a check that passes it. Nothing uses verdicts for learning yet.
+- A task is verified only on the computer it was started on (task.json's `vm`): `task verify` and `task finish` with
+  another computer selected refuse, naming the one to select (`--vm NAME`).
+- `task verify` doesn't wait for the agent to release the computer (the agent asking holds it). Verifying, fixing and
+  verifying again is fine: every run is kept.
+- **Reading them:** `task show NAME --json` (`metacomputer.task-show/1`: task.json, every verdict as written,
+  artifacts.json, which fields are untrusted) and `task list --json` (`metacomputer.task-list/1`) read only
+  `results/`. An agent sees the tasks started from its own project's folder (or a folder inside it; a task started
+  from the home folder, only there); the person at their own terminal sees every task. results/ and each task's
+  folder are 0700, the task's own records in them (task.json, the contract, verdicts, artifacts.json) 0600.
 
 ## Configuration
 

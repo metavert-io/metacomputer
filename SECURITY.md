@@ -100,8 +100,12 @@ metacomputer actions show latest     # one session, readable
 metacomputer actions verify --all    # check every file; exit 1 if anything was changed
 ```
 
-`metacomputer task finish` also copies the logs written during a task into
-its results folder; copies verify like the originals.
+`metacomputer task finish` doesn't copy the logs into a task's folder (the hub's
+connection is one file holding every client's calls): its `artifacts.json`
+references the task's records instead, each file with its first and last `seq`
+and the last record's hash, only the task's controller's records where the log
+says whose a call is (other clients' are left out). `task start` records where
+each open file stood; check the files themselves with `actions verify`.
 
 **Where it ends:**
 - The signing key is `$SSH_DIR/action-log`, created on first use. Anyone who
@@ -1592,6 +1596,44 @@ say which mode is.
 - On your Mac, recordings are your own files: anything running as you can change
   them. The SHA-256 in the description file lets you check a copy you keep
   elsewhere; it isn't signed.
+
+## Verified task outcomes (`task start --expect`, `task verify`)
+
+A task's contract says what should be true, as checks frozen before anything is
+done; `task verify` runs them and keeps each verdict
+([docs/commands.md](docs/commands.md#verified-task-outcomes)).
+
+- **Checks run in the guest only**, as the desktop user over the `ops` SSH role,
+  each in a fresh private folder there (`mktemp -d`, removed afterwards) under
+  `python3 -I`, so files planted in a fixed folder or on Python's path aren't
+  used. A contract that names a check on the Mac is refused: run from an agent
+  allowed to run `metacomputer` commands, it would be any code on the Mac.
+- **Frozen at task start.** The contract's files are copied into the task's
+  folder and hashed; a frozen file changed afterwards is never run, and the
+  verdict says the contract isn't intact. A contract holding anything shaped like
+  a credential, or naming a vault secret, is refused.
+- **Who wrote it is recorded, not proven.** `person` only at your own terminal
+  with no agent session above the command (the same test as `learn approve`'s);
+  an agent's command is the agent's even when it gives itself a terminal. A
+  program set on it can still start a command outside an agent's process tree.
+- **What a verdict proves:** which frozen checks metacomputer ran in the guest, and
+  what they reported, at that time. Not that the agent caused that state, that it
+  still holds, or that the guest told the truth: the checks run as the account the
+  agent's desktop uses, so what's in the VM can make them pass. Each verdict says
+  so (`not_claimed`). Only a contract you froze at your own terminal counts as
+  independently specified; an agent's contract can share the misunderstanding
+  behind the work it checks.
+- **Check details are untrusted.** At most 200 characters per check, on one line,
+  control characters shown as `?`; `task show` labels them as the guest's words,
+  and escapes them on a terminal.
+- **Kept, never rewritten, not sealed.** Each run writes a new verdict file
+  (created, never opened over one). `results/` and every task folder are 0700 and
+  the task's own records in them (task.json, the contract, verdicts,
+  artifacts.json) 0600, but a program running as you can rewrite them: nothing
+  here resists that. They're kept until you delete them.
+- **Scoped.** `task show`, `list` and `verify` give an agent only the tasks
+  started from its own project's folder; you see every task at your own terminal.
+  `task finish` of another project's task with a contract is refused the same way.
 
 ## Storage
 
