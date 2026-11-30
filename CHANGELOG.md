@@ -6,6 +6,33 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Amazon EC2 as a place for a computer, not yet tested live** (`metacomputer vm create NAME --on aws`,
+  [docs/aws.md](docs/aws.md); `providers/aws/`): an Ubuntu 24.04 instance, Graviton (`t4g.medium` by default,
+  `t4g.large`, `m7g.large`) or x86 (`t3.medium`, `t3.large`, `m7i.large`), in us-east-2 or another of 14 regions
+  (`--region`, else `AWS_REGION`), reached over SSH only. EC2's Query API is signed (Signature Version 4) with Python's
+  standard library: no SDK, no `aws` command; `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` come only from the
+  command's environment (never `~/.aws`) and reach only `lib/remote.py`, and the requests go only to the region's own
+  API address. Outside the guest: one VPC of metacomputer's per region, and for each computer its own security group
+  (SSH in only; out everything, or nothing with `EGRESS=off`), its own network ACL on its own /28 subnet (every
+  private, shared, link-local and reserved range denied both ways: security groups can only allow), and its instance
+  metadata service turned off at the instance (`HttpEndpoint=disabled`) once its first boot answers over SSH (on for
+  that boot only, IMDSv2 with a hop limit of 1, no instance profile). The launch carries its build's operation as its
+  ClientToken, so a lost answer is sent again without making a second instance; everything is tagged with the computer
+  and the operation, journaled, and deleted by `vm delete`, a failed build's clean-up and `cloud teardown aws` (subnet,
+  network ACL, security group, any tagged Elastic IP or key pair, the network), each safe to run again. Stopped, or
+  powered off by its idle stop (EC2 counts that as a stop), only its 30 GB disk bills. docs/aws.md has a least-privilege
+  IAM policy. It's tested against a stand-in of EC2's API (`tests/test_aws.py`, a new no-VM suite) until a live run
+  passes.
+- **Which operating systems each place offers:** every provider's manifest says which guests its computers can run
+  (`os`), each with what differs for it (its sizes, billing, a minimum rental, input, egress), and `vm create --on PLACE
+  --os OS` refuses one the place doesn't offer before anything is written, naming the places that do (this Mac, a Mac
+  host, ...): the macOS guest's own "clouds come later" refusal is now this. `metacomputer cloud status` with no
+  provider lists every place and what it offers (`--json` too); docs/providers.md has an OS column. A provider's step
+  once its computer's first boot answers (`lib/remote.py after-first-boot`, run by every build) is new too: nothing for
+  the others.
+
 ### Changed
 
 - **The README, rewritten around what has shipped:** the listings' tagline ("Give your agents a computer with a web

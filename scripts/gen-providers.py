@@ -104,6 +104,36 @@ def providers_sh():
     return "\n".join(out) + "\n"
 
 
+def os_words(m):
+    """The guest operating systems a manifest offers, as the docs' table says them (their labels: lib/guestkit)."""
+    from guestkit import manifests as guest_manifests
+    from cloud import capabilities
+    return ", ".join(gensafe.md_text(guest_manifests.label(g)) for g in capabilities.oses(m))
+
+
+def os_lines(m):
+    """A provider's section's lines for what differs by guest operating system (its manifest's `os` overrides)."""
+    from guestkit import manifests as guest_manifests
+    from cloud import capabilities
+    out = []
+    for g in capabilities.oses(m):
+        over, mg = m["os"][g], capabilities.for_os(m, g)
+        what = []
+        if "sizes" in over:
+            what.append("sizes " + (", ".join(gensafe.md_code(s) for s in mg["sizes"]) or "the provider's"))
+        if mg["minimum_rental"]:
+            what.append(f"billed for {mg['minimum_rental']['hours']:g} hours at least: "
+                        f"{gensafe.md_text(mg['minimum_rental']['note'])}")
+        if "billing" in over:
+            what.append(f"billing: {gensafe.md_text(mg['billing']['note'])}")
+        if "input" in over:
+            what.append(f"input: {gensafe.md_text(mg['input']['note'])}")
+        if "egress" in over or "outside_egress" in over:
+            what.append(f"egress: {gensafe.md_code(mg['egress']['model'])}")
+        out.append(f"- {gensafe.md_text(guest_manifests.label(g))}: " + ("; ".join(what) if what else "as above") + ".")
+    return out
+
+
 def docs_index():
     from cloud import capabilities
     rows = []
@@ -114,14 +144,14 @@ def docs_index():
             w for k, w in (("private_ranges", "private ranges refused"), ("metadata", "metadata refused"),
                            ("off", "can be turned off")) if oe[k]) or "enforced")
         code = (lambda v: gensafe.md_code(v, table=True))
-        rows.append((gensafe.md_text(m["label"]), code(m["place"]), code(m["sleep_wake"]["kind"]),
+        rows.append((gensafe.md_text(m["label"]), code(m["place"]), os_words(m), code(m["sleep_wake"]["kind"]),
                      ", ".join(capabilities.persist_modes(m)) or "none",
                      "yes" if m["snapshots"] else "no", code(m["egress"]["model"]), outside,
                      code(m["billing"]["stopped"]), "yes" if m["input"]["background"] else "no (foreground)",
                      ", ".join(code(c) for c in cli["credentials"]) or gensafe.md_text(cli["credential_words"]),
                      gensafe.md_link(cli["docs"], os.path.relpath(cli["docs"], "docs")),
                      gensafe.md_link(f"providers/{name}/", f"../providers/{name}/")))
-    head = ("Provider", "`--on`", "Sleep", "PERSIST", "Snapshots", "Egress", "Outside the computer",
+    head = ("Provider", "`--on`", "OS", "Sleep", "PERSIST", "Snapshots", "Egress", "Outside the computer",
             "Stopped bills", "Background input", "Credentials", "Docs", "Code")
     out = ["# Providers",
            "",
@@ -138,7 +168,9 @@ def docs_index():
     out += ["| " + " | ".join(r) + " |" for r in rows]
     out += ["", "What each bills while stopped (`Stopped bills`): `storage` its disk only, `full` everything, as if it "
                 "ran. `Sleep`: `stop-start` (metacomputer stops and starts it through the provider), `auto-sleep` (it "
-                "sleeps by itself when nothing is connected).", ""]
+                "sleeps by itself when nothing is connected). `OS`: the guest operating systems its computers can run "
+                "(its manifest's `os`); `vm create --on PLACE --os OS` refuses one a place doesn't offer, naming the "
+                "places that do, and `metacomputer cloud status` lists every place's.", ""]
     for name in cloud.registry.PROVIDERS:
         m = manifests.manifest(name)
         out += [f"## {gensafe.md_text(m['label'])}", "", f"- Billing: {gensafe.md_text(m['billing']['note'])}.",
@@ -147,7 +179,9 @@ def docs_index():
                 f"- Sizes: {', '.join(gensafe.md_code(s) for s in m['sizes'])}." if m["sizes"] else
                 "- Sizes: the provider chooses.",
                 f"- Regions: {', '.join(gensafe.md_code(r) for r in m['regions'])}." if m["regions"] else
-                "- Regions: not chosen per computer.", ""]
+                "- Regions: not chosen per computer.",
+                *(["- By operating system:"] + ["  " + ln for ln in os_lines(m)] if len(m["os"]) > 1
+                  or any(m["os"].values()) else [f"- Operating system: {os_words(m)}."]), ""]
     return "\n".join(out)
 
 

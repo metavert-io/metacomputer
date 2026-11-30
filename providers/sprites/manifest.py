@@ -24,7 +24,9 @@ MANIFEST = dict(
     # the foreground (XTEST); clicks and actions on an element go through accessibility, as anywhere.
     input={"background": False, "note": "no /dev/uinput on a Sprite: keys, typing and pixel clicks go in the "
                                         "foreground; actions on an element through accessibility"},
-    sizes=(), regions=(), fresh_start=False)
+    sizes=(), regions=(), fresh_start=False,
+    # The guest operating systems a Sprite runs: Ubuntu (Fly's own image, set up as metacomputer's Ubuntu).
+    os={"ubuntu": {}})
 
 # What the command line needs from it (lib/cloud/manifests.py says what each is). Fly's sprite command keeps its own
 # sign-in: there are no credentials in the environment (providers/sprites/cli.sh pv_sprites_can_ask says whether the

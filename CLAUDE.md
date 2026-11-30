@@ -296,7 +296,10 @@ metacomputer learn report | review | approve ID | list   # lessons from your own
   `MCOMP_NO_DEFAULT_VM=1` leaves it out, and what means the main VM (`setup`, `update`, `version`, `each`'s main,
   install.sh's build) leaves it out too. Places and providers: `lib/placement.py` (`--on`, `list`) and `lib/cloud/` (the framework: the adapter interface,
   manifests, `PERSIST`, the feature map, the transport, the shared VPS base, the stand-ins, and the registry, an explicit
-  list; `local-lume` hands actions to the existing commands, never reroutes them); every registered adapter passes
+  list; `local-lume` hands actions to the existing commands, never reroutes them; each manifest's `os` says which guest
+  operating systems a place offers, with what differs for each: `capabilities.for_os`, and `lib/placement.py os-ok`,
+  which `vm create --on PLACE --os OS` asks before anything else, and `oses`, `cloud status` with no provider); every
+  registered adapter passes
   `tests/test_cloud_adapters.py`, which uses no VM and no network. Each provider's code, manifest, settings, page,
   doc-claims rows and hooks live in its own folder, `providers/<name>/` (providers/README.md): shared code (bin/,
   scripts/, lib/) never names a provider, branching instead on its manifest (`lib/cloud/manifests.py`; bash reads
@@ -430,6 +433,23 @@ metacomputer learn report | review | approve ID | list   # lessons from your own
   ends every non-root process holding a capability. The allowlist is TLS interception through the Worker's `Allow`
   handler (Host checked, no redirect followed). Tests: `python3 tests/test_cloudflare.py` (stand-ins; runs
   `tests/cloudflare_worker_test.mjs` with node when it's there; no VM, no network).
+  Amazon EC2 (docs/aws.md, not yet tested live; `PLACE=aws`, `providers/aws/`) is an hourly provider on
+  `lib/cloud/vps.py` with its own facade: EC2's Query API signed with Signature Version 4 by `providers/aws/ec2.py`
+  (the standard library: never an SDK or the `aws` command; an answer with a document type or entities is refused by
+  expat's own handlers, whatever its encoding),
+  sent to the region's own host (manifest `api_host`, one per region). Per computer, under the network lock: its own
+  security group first (journaled by id; SSH in only), its own network ACL (`PRIVATE_V4` denied both ways before the one
+  allow: security groups can't deny) and /28 subnet, each read back, then RunInstances with the build's operation as its
+  ClientToken (the one create sent again after a lost answer), IMDSv2 with a hop limit of 1, no key pair, no instance
+  profile. `after_first_boot` (`lib/remote.py after-first-boot`, run by scripts/remote-build.sh right after the first
+  boot answers) turns the metadata service off (`HttpEndpoint=disabled`) and reads it back; `wake` turns it off again
+  (sent before a stopped instance starts) and reads it back disabled and applied once it runs. Deletes go by the record
+  and the operations' tags (`groups_by_record`; what's tagged for the computer listed once), each step safe to repeat; an
+  unresolved launch's entry keeps its region (the adapter's `REGIONAL_API`), where teardown and `--forget` look. A security
+  group is read strictly (one that isn't listed never reads as off); doctor checks what's on each instance, never what's
+  found by name. A computer can't be called `network` there (the shared network's tag). Never claim more
+  than its `outside_egress`: AWS's resolver, time service and DHCP aren't filtered outside. Tests: `python3
+  tests/test_aws.py` (a stand-in EC2; no VM, no network).
   `scripts/lib.sh` (`mc_load_settings`) reads ONE settings file after the defaults (every
   settings file, anywhere, is read through `mc_source_strict`: readable, parses, silent on stderr) and
   refuses anything unclear (no settings for a name, two files for one VM, a per-VM file
@@ -595,7 +615,7 @@ metacomputer learn report | review | approve ID | list   # lessons from your own
   `python3 tests/test_vault_ops.py`, `python3 tests/test_vault_tokens.py`, `python3 tests/test_vault_approvals.py`, `python3 tests/test_vault_import.py`, `python3 tests/test_secret_fill.py`, `python3 tests/test_vault_payments.py`, and the boundary checks
   `test_guest_import`, `test_termsafe`, `test_key_pinning`, `test_build_refusals`, `test_owners`,
   `test_bench_workdir`, `test_bench_checks`, `test_vm_runner`, `test_vm_stop`, `test_reset_sync`, `test_plugin`, `test_mcpb`, `test_learn`, `test_storage`,
-  `test_install`, `test_events`, `test_doc_claims`, `test_release`, `test_handoff`, `test_tasks`, `test_hidden_text`, `test_multi_vm`, `test_vault_codes`, `test_guest_profiles`, `test_guests`, `test_macos`, `test_netpolicy`, `test_botcheck`, `test_browsers`, `test_traces`, `test_page_guest`, `test_update`, `test_agents`, `test_cloud_adapters`, `test_session_guard`, `test_remote`, `test_sprites`, `test_agent_setup`, `test_vault_payments`, `test_help`, `test_acting`, `test_vercel`, `test_cloudflare`, `test_hosts` (no VM;
+  `test_install`, `test_events`, `test_doc_claims`, `test_release`, `test_handoff`, `test_tasks`, `test_hidden_text`, `test_multi_vm`, `test_vault_codes`, `test_guest_profiles`, `test_guests`, `test_macos`, `test_netpolicy`, `test_botcheck`, `test_browsers`, `test_traces`, `test_page_guest`, `test_update`, `test_agents`, `test_cloud_adapters`, `test_session_guard`, `test_remote`, `test_sprites`, `test_agent_setup`, `test_vault_payments`, `test_help`, `test_acting`, `test_vercel`, `test_cloudflare`, `test_hosts`, `test_aws` (no VM;
   `scripts/release.sh` runs exactly these; the multi-VM one uses a fake runner, never this Mac's VMs),
   `tests/test_options.py` (test VM only; it switches the VM's SSH and driver settings),
   `tests/test_storage_vm.py` (test VM only; it stops, starts and resets it), and

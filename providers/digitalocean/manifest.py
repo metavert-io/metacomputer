@@ -17,7 +17,9 @@ MANIFEST = manifest(
     # nothing at all. The metadata service answers through it (tested live): only the guest refuses it.
     {"enforced": True, "private_ranges": True, "metadata": False, "off": True},
     "billed by the hour up to the monthly price; a powered-off Droplet is billed in full: only deleting it "
-    "(metacomputer vm delete) stops the charges, and the idle stop saves nothing")
+    "(metacomputer vm delete) stops the charges, and the idle stop saves nothing",
+    # The guest operating systems its Droplets run: Ubuntu (DigitalOcean's ubuntu-24-04-x64 image).
+    {"ubuntu": {}})
 
 # What the command line needs from it (lib/cloud/manifests.py says what each is).
 CLI = {

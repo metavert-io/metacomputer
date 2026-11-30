@@ -2139,6 +2139,46 @@ provider's rules outside it where the provider enforces them, and no more than t
   `reset`, volumes and Mac folders, and the event watcher's health checks. Your own server's other software and
   accounts are yours to keep apart; give metacomputer a server of its own.
 
+## Amazon EC2 (`--on aws`)
+
+**Not yet tested live:** built and checked against a stand-in of EC2's API (`tests/test_aws.py`), but no run against
+a real account has passed yet ([docs/aws.md](docs/aws.md)). An EC2 computer is a computer elsewhere as above (the Mac
+stays the controller; its own keys; a host key pinned before the first connection; its own firewall inside; nothing
+billed left by a failed build), reached over SSH only. What's its own:
+
+- **Outside the guest, three layers root in it can't change.** Its own network ACL, on a subnet of its own, denies
+  every private, shared, link-local and reserved range (`ubuntu_vm.PRIVATE_V4`) both ways before its one allow: a
+  security group can only allow, so this is what refuses them (other computers in metacomputer's VPC included). Its
+  own security group lets in SSH (TCP 22) only and lets out everything or, with `EGRESS=off`, nothing. And its
+  instance metadata service is **turned off at the instance** (`HttpEndpoint=disabled`) once its first boot has
+  answered over SSH, read back before anything else runs in it: from then on it doesn't answer at all, a stronger
+  claim than Oracle Cloud's, whose metadata service only the guest's firewall refuses. `start` turns it off again if
+  it was turned back on, and reads it back disabled and applied once the instance runs, or fails saying so.
+- **What it can't do:** cloud-init reads the first-boot data (with the host key's private half) from the metadata
+  service, so it's on for the first boot: IMDSv2 tokens required, a hop limit of 1, no instance profile (no AWS
+  credentials in the instance at all), and refused by the guest's firewall to every account once the bootstrap has
+  loaded it. AWS's DNS resolver, time service and DHCP aren't filtered by network ACLs or security groups: only the
+  guest's firewall limits them, by account and port, so with `EGRESS=off` DNS queries through AWS's resolver are a
+  way out that only the guest's firewall closes.
+- **The access key reaches one program and is never sent.** `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and
+  `AWS_SESSION_TOKEN` come only from the command's environment (never `~/.aws` or a profile), are taken off it as the
+  other providers' are, and reach only `lib/remote.py`; each request is signed with the secret (Signature Version 4)
+  and goes only to the region's own API address (`ec2.REGION.amazonaws.com`, on `lib/provider_http.py`'s allowlist),
+  over HTTPS, never following a redirect. EC2's errors are printed only with the key's ID, the secret, the session
+  token and anything credential-shaped removed; an answer with a document type or entity declaration is refused by the
+  XML parser itself (expat's handlers), whatever its encoding and wherever in the answer, so no entity is ever expanded.
+- **Idempotent launches.** The launch carries its build's operation as its ClientToken, so it's the one create sent
+  again after a lost answer: EC2 answers with the instance the first sending made. Every other create is sent once
+  (throttling, which does nothing, is waited out), tagged in the call that makes it, and found by its operation's tags
+  if its answer was lost. The security group is made first and journaled by its id; the subnet and network ACL are
+  made after it and deleted with it, by the computer's and the operation's tags, each read first. A failed build,
+  `vm delete` and `cloud teardown` delete only what carries the computer's tags and a recorded operation, and each step
+  treats what's already gone as done.
+- **A least-privilege key.** docs/aws.md gives an IAM policy that makes only resources tagged `metacomputer` (tags it
+  may set only while making them), launches only Canonical's images into metacomputer's own subnets and groups, and
+  changes or deletes only what carries the tag, in one region; one action (giving a new subnet its own network ACL)
+  is narrowed by tag only on the subnet, since the VPC's default ACL it replaces is one AWS leaves untagged.
+
 ## Fly Sprites
 
 A computer can be a Fly.io Sprite ([docs/sprites.md](docs/sprites.md)): a persistent VM that pauses by itself when

@@ -26,7 +26,9 @@ MANIFEST = dict(BASE, name="oci", place="oci", label="Oracle Cloud",
                 # off (the idle stop) still counts as running, and bills, until it's stopped through the API.
                 billing={"stopped": "storage", "guest_poweroff": "nothing",
                          "note": "stopped through the API: only the boot volume is billed (standard shapes); a guest "
-                                 "that powered itself off is still billed until metacomputer stop"})
+                                 "that powered itself off is still billed until metacomputer stop"},
+                # The guest operating systems its instances run: Ubuntu (Canonical's image, as OCI lists it).
+                os={"ubuntu": {}})
 
 # What the command line needs from it (lib/cloud/manifests.py says what each is).
 CLI = {

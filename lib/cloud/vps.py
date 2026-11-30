@@ -655,9 +655,10 @@ class VPS(RemoteVM):
 scrub_errors(VPS, VPS.scrubber)
 
 
-def manifest(name, label, sizes, regions, outside_egress, billing_note):
-    """The manifest every driver here has, with its own name, sizes, regions, outside layer and billing words."""
-    return dict(BASE, name=name, place=name, label=label,
+def manifest(name, label, sizes, regions, outside_egress, billing_note, oses):
+    """The manifest every driver here has, with its own name, sizes, regions, outside layer, billing words and the guest
+    operating systems it offers (`oses`: capabilities' `os`, each guest with what differs for it)."""
+    return dict(BASE, name=name, place=name, label=label, os=dict(oses),
                 # Stop and start through the API: the disk keeps everything; running programs don't survive a stop.
                 sleep_wake={"kind": "stop-start", "keeps_processes": False},
                 sizes=tuple(sizes), regions=tuple(regions), outside_egress=outside_egress,

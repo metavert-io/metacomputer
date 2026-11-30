@@ -367,7 +367,14 @@ def providers(check):
                           ({"place": "x y"}, "place"), ({"place": "x;y"}, "place"), ({"name": "x$(y)"}, "name"),
                           ({"sizes": ("a b",)}, "sizes"), ({"regions": ("`r`",)}, "regions"),
                           (nested("billing", "note", "billed\n## Injected"), "billing"),
-                          (nested("input", "note", "keys\x1b]52;c;x\x07"), "input")):
+                          (nested("input", "note", "keys\x1b]52;c;x\x07"), "input"),
+                          # its guests (`os`): only registered guests' names, and every override held to the same rules
+                          ({"os": {"x`$(y)`": {}}}, "os"), ({"os": {"ubuntu\n## x": {}}}, "os"),
+                          ({"os": {"ubuntu": {"sizes": ("a b",)}}}, "os.ubuntu"),
+                          ({"os": {"ubuntu": {"billing": dict(real_manifest["billing"], note="billed\n## Injected")}}},
+                           "os.ubuntu"),
+                          ({"minimum_rental": {"hours": 24, "note": "a day\n## Injected"}}, "minimum_rental"),
+                          ({"os": {"ubuntu": {"minimum_rental": {"hours": 24, "note": "x\x1b[2J"}}}}, "os.ubuntu")):
         bad = caps.check_manifest(dict(real_manifest, **change))
         check(f"a provider's MANIFEST {field} of {str(list(change.values())[0])[:30]!r} is refused, naming {field}",
               named(bad, field), bad)

@@ -16,7 +16,9 @@ MANIFEST = manifest(
     # Vultr's firewall groups filter only what comes in (SSH, here): nothing outside the computer holds its egress.
     {"enforced": False, "private_ranges": False, "metadata": False, "off": False},
     "billed by the hour up to the monthly price; a stopped instance is billed in full: only deleting it "
-    "(metacomputer vm delete) stops the charges, and the idle stop saves nothing")
+    "(metacomputer vm delete) stops the charges, and the idle stop saves nothing",
+    # The guest operating systems its instances run: Ubuntu (Vultr's Ubuntu 24.04 image).
+    {"ubuntu": {}})
 
 # What the command line needs from it (lib/cloud/manifests.py says what each is). Its idle stop is off unless asked:
 # it saves nothing there, and Vultr doesn't see a guest power itself off (it still counts it as running, and its start

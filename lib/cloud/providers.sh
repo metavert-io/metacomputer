@@ -1,8 +1,8 @@
 # metacomputer's providers, as bash reads them: made from providers/<name>/manifest.py by
 # scripts/gen-providers.py (don't edit by hand: its --check fails a copy that isn't current). Sourced by
 # scripts/lib.sh; data and one lookup only, nothing runs.
-MC_PROVIDERS='oci sprites hetzner digitalocean vultr vercel cloudflare'
-MC_PROVIDER_ENV='OCI_USER OCI_TENANCY OCI_FINGERPRINT OCI_REGION OCI_API_KEY_PEM OCI_COMPARTMENT HCLOUD_TOKEN DIGITALOCEAN_TOKEN VULTR_API_KEY VERCEL_TOKEN VERCEL_TEAM_ID VERCEL_PROJECT_ID CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID'
+MC_PROVIDERS='oci sprites hetzner digitalocean vultr vercel cloudflare aws'
+MC_PROVIDER_ENV='OCI_USER OCI_TENANCY OCI_FINGERPRINT OCI_REGION OCI_API_KEY_PEM OCI_COMPARTMENT HCLOUD_TOKEN DIGITALOCEAN_TOKEN VULTR_API_KEY VERCEL_TOKEN VERCEL_TEAM_ID VERCEL_PROJECT_ID CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_REGION'
 MC_PROVIDER_COPY_KEYS='OCI_PYTHON'
 MC_PROVIDER_CREATE_OPTIONS='--org --sprite --sandbox --worker'
 MC_PROVIDER_CREATE_ONLY='--sprite --sandbox --worker'
@@ -96,6 +96,16 @@ mc_pv() { # PROVIDER KEY: that provider's word for KEY (lib/cloud/manifests.py s
     cloudflare:status_baseline) printf '%s' 'a snapshot at Cloudflare (metacomputer checkpoints)' ;;
     cloudflare:status_network) printf '%s' 'Cloudflare'\''s outbound rules: EGRESS={egress} (net status reads what'\''s in force), SSH only through its control Worker   stop: IDLE_STOP after the last connection, or metacomputer stop' ;;
     cloudflare:status_uinput) printf '%s' '  (none in a Cloudflare container: foreground input)' ;;
+    aws:label) printf '%s' 'Amazon EC2' ;;
+    aws:place) printf '%s' 'aws' ;;
+    aws:place_words) printf '%s' 'aws (Amazon EC2)' ;;
+    aws:label_place) printf '%s' 'Amazon EC2 (aws)' ;;
+    aws:docs) printf '%s' 'docs/aws.md' ;;
+    aws:credential_words) printf '%s' 'AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY' ;;
+    aws:ask_needs) printf '%s' 'AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY' ;;
+    aws:background_input) printf '%s' 'on' ;;
+    aws:teardown) printf '%s' 'yes' ;;
+    aws:vm_create_confirm) printf '%s' 'This makes the instance on Amazon EC2 (its own subnet, network ACL and security group first), then installs the desktop (about 10 minutes).' ;;
     *) return 1 ;;
   esac
 }
