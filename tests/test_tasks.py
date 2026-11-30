@@ -1454,8 +1454,24 @@ def f20_checks():
           got.startswith("refused: check a: the snippet isn't valid Python"), got)
 
 
+def f21_checks():
+    print("\nF21: a script path with a control character (a newline) is refused: the hash's lines are one per file")
+    sys.path.insert(0, os.path.join(LAB, "lib"))
+    import tasks as tasksmod
+    base = os.path.join(TD, "f21-proj")
+    for name in ("a\nb.sh", "tab\there.sh", "esc\x1b.sh"):
+        write(os.path.join(base, "checks", name), "exit 0\n")
+        text = 'goal = "g"\n[[check]]\nid = "a"\nscript = %s\n' % json.dumps("checks/" + name)
+        try:
+            tasksmod.parse_contract(text.encode(), base)
+            got = "accepted"
+        except tasksmod.Refused as e:
+            got = f"refused: {e}"
+        check(f"script {('checks/' + name)!r}: refused", got.startswith("refused: check a: script is a path"), got)
+
+
 SECTIONS = [runner_checks, bench_checks, freeze_checks, author_checks, verify_checks, evidence_checks, finish_checks,
-            scope_checks, f1_checks, f2_f3_checks, f4_checks, f5_checks, f6_checks, f7_checks, f8_checks, f9_checks, f10_checks, f11_checks, f12_checks, f13_checks, f14_checks, f15_checks, f16_checks, f17_f18_checks, f19_checks, f20_checks]
+            scope_checks, f1_checks, f2_f3_checks, f4_checks, f5_checks, f6_checks, f7_checks, f8_checks, f9_checks, f10_checks, f11_checks, f12_checks, f13_checks, f14_checks, f15_checks, f16_checks, f17_f18_checks, f19_checks, f20_checks, f21_checks]
 
 
 def main(argv):

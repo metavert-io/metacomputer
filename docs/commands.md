@@ -179,8 +179,9 @@ timeout_s = 30                   # 1 to 300; 60 when left out
   `host = ...`) is refused: a check there would turn an agent's allowance to run `metacomputer` commands into running
   any code on the Mac.
 - A contract is refused, before anything is made, when it has keys it can't have, a script outside its folder (or
-  through a link out of it) or over 256 KB, a snippet that isn't Python, more than 64 KB, a vault secret (`token`),
-  or anything shaped like a credential (it's kept in `results/` and shown to the next agent).
+  through a link out of it), with a control character in its path, or over 256 KB, a snippet that isn't Python, more
+  than 64 KB, a vault secret (`token`), or anything shaped like a credential (it's kept in `results/` and shown to the
+  next agent).
 - **Frozen.** Its files go to `results/NAME/contract/` (`contract.toml` and the scripts, 0600), and task.json keeps
   each file's sha256 and the contract's own: the sha256 of the lines `SHA256  PATH` (sha256sum's form) of its files,
   sorted by path, after a first line `metacomputer.contract/1`. To make it again: `cd results/NAME/contract && { echo

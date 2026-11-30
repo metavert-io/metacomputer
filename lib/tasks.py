@@ -270,7 +270,10 @@ def load_task(name, me, need_scope=True):
 
 # --- the contract -------------------------------------------------------------------------------------------------
 def _rel_ok(rel):
-    if not isinstance(rel, str) or not rel or rel.startswith("/") or "\\" in rel or "\0" in rel:
+    """A script's path: relative, inside the contract's folder, and printable (the contract's hash is one line per
+    file, `SHA256  PATH`: no control character may split or disguise one)."""
+    if not isinstance(rel, str) or not rel or rel.startswith("/") or "\\" in rel \
+            or any(ord(ch) < 32 or 0x7f <= ord(ch) <= 0x9f for ch in rel):
         return False
     parts = rel.split("/")
     return all(p not in ("", ".", "..") for p in parts) and os.path.normpath(rel) == rel and rel != "contract.toml"
@@ -340,7 +343,8 @@ def parse_contract(data, base=None):
             continue
         rel = c["script"]
         if not _rel_ok(rel):
-            raise Refused(f"check {cid}: script is a path relative to the contract's folder, inside it (no .., no /)")
+            raise Refused(f"check {cid}: script is a path relative to the contract's folder, inside it (no .., no /, "
+                          "no control characters)")
         if base is not None and rel not in files:
             files[rel] = read_script(base, rel, cid)
         checks.append({"id": cid, "kind": "script", "path": rel, "timeout_s": t})
