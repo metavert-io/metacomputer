@@ -228,8 +228,8 @@ def _connection(conn):
 
 def dump(program, args, user, conn=None):
     """sshd's own effective settings for a connection to USER (sshd -T -ddd, with ARGS, a throwaway host key and -C):
-    ({keyword: [values]}, [Include patterns it matched nothing for], [(line, criteria) of every Match block]). Unknown
-    when it can't run or its answer can't be read."""
+    ({keyword: [values]}, [Include patterns it matched nothing for], [(line, criteria) of every Match block], [every
+    Include pattern, as sshd resolved it]). Unknown when it can't run or its answer can't be read."""
     addr, laddr, lport = _connection(conn)
     td = tempfile.mkdtemp(prefix="mcomp-sshd-T-")
     try:
@@ -267,11 +267,12 @@ def dump(program, args, user, conn=None):
             or "load_server_config: filename" not in r.stderr:
         raise Unknown("sshd -T's answer isn't the one this check reads")
     missed = [m.group(3) for m in re.finditer(r"^debug2: (.*) line (\d+): no match for (.+)$", r.stderr, re.M)]
+    included = [m.group(3) for m in re.finditer(r"^debug2: (.*) line (\d+): new include (.+)$", r.stderr, re.M)]
     syntax = re.findall(r"^debug3: checking syntax for 'Match (.*)' on line (\d+)$", r.stderr, re.M)
     checked = re.findall(r"^debug3: checking match for '(.*)' user .* on line (\d+)$", r.stderr, re.M)
     if len(checked) != len(syntax):
         raise Unknown("sshd -T didn't say how each Match block applies")
-    return settings, missed, [(line, crit) for crit, line in syntax]
+    return settings, missed, [(line, crit) for crit, line in syntax], included
 
 
 def _keywords(criteria):
@@ -299,7 +300,7 @@ def sshd_findings(program=None, args=None, user=None, conn=None, under_sshd=True
             program, args, which = serving_sshd(under_sshd)
         else:
             which = f"{program} {' '.join(args or [])}"[:200]
-        settings, missed, blocks = dump(program, args or [], user, conn)
+        settings, missed, blocks, included = dump(program, args or [], user, conn)
     except Unknown as e:
         return [{"level": "stop", "what": f"{e}: the host isn't taken"}]
     out.append({"level": "note", "what": f"the sshd serving the line: {which}; its settings as sshd -T gives them"})
@@ -323,6 +324,12 @@ def sshd_findings(program=None, args=None, user=None, conn=None, under_sshd=True
         stop(f"UseDNS {' '.join(settings['usedns'])[:20]}: sshd may match the controller by the name its address resolves "
              "to, not by the address this check used, so what it gives that connection can't be told from here. It "
              "must be no (sshd's default)")
+    for pattern in included:
+        # A wildcard in a folder's name: this account sees the folders it can list, root's sshd every one, and sshd
+        # says nothing when some matched (only when none did), so what root reads there can't be told.
+        if any(set("*?[") & set(part) for part in pattern.split("/")[:-1]):
+            stop(f"Include {pattern[:120]} has a wildcard in a folder's name: folders this account can't list may hold "
+                 "files root's sshd reads, which can't be checked")
     for pattern in missed:
         if not _listable(pattern):
             stop(f"Include {pattern[:120]} matches nothing this account can see, but may match what root sees: "

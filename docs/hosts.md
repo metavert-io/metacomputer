@@ -194,7 +194,9 @@ its own), but only when it's the one launchd job (the system's, the GUI session'
 sshd. It says **stop** for any of the above, and whenever it can't tell: parents it can't read, a command line it can't
 read exactly (a value with a space in it, a relative `-f`), another sshd job in launchd (which one served this
 connection can't be told), a launchd job it can't read, an `sshd -T` that fails, an `Include` whose folder the
-account can't list (root's sshd may see files there it can't), or any `Match` block with a criterion other than
+account can't list (root's sshd may see files there it can't), an `Include` with a wildcard in a folder's name (as
+in `/etc/ssh/sites/*/*.conf`: folders the account can't list may hold files root's sshd reads, and sshd says nothing
+when some others matched), or any `Match` block with a criterion other than
 `User` and `Group`, whether it holds for this connection or not (one evaluation speaks only for this connection: a
 block that holds can hide what another connection gets). Then **check** (another key source) and
 **note** (which sshd, what the login shell reads). The agent's `hello` carries the same findings, and `host add` and

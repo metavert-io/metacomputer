@@ -2108,6 +2108,9 @@ CLAIMS = [
      and "return settings, missed, [(line, crit) for crit, line in syntax]" in py_top_fn("lib/hostkit/doctor.py", "dump")),
     ("SECURITY.md", r"`UseDNS yes` \(sshd may match by the controller's resolved name,\s+not the address checked\)",
      lambda m: 'if settings.get("usedns", ["no"]) != ["no"]:' in py_top_fn("lib/hostkit/doctor.py", "sshd_findings")),
+    ("SECURITY.md", r"an `Include` whose folder the\s+account can't list or with a wildcard in a folder's name",
+     lambda m: 'if any(set("*?[") & set(part) for part in pattern.split("/")[:-1]):' in py_top_fn("lib/hostkit/doctor.py", "sshd_findings")
+     and "if not _listable(pattern):" in py_top_fn("lib/hostkit/doctor.py", "sshd_findings")),
     ("SECURITY.md", r"any launchd job that runs an sshd besides Remote\s+Login's own",
      lambda m: 'if jobs != [("system/com.openssh.sshd", "/usr/libexec/sshd-keygen-wrapper", ["sshd-keygen-wrapper"])]:' in py_top_fn("lib/hostkit/doctor.py", "remote_login")
      and 'for domain in ("system", f"gui/{uid}", f"user/{uid}"):' in py_top_fn("lib/hostkit/doctor.py", "sshd_jobs")

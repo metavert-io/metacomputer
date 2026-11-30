@@ -1776,6 +1776,8 @@ def doctor_checks(td):
     write(unsafe, "AcceptEnv BASH_ENV SHLVL\n")
     closed = os.path.join(d, "closed")
     write(os.path.join(closed, "x.conf"), "AcceptEnv BASH_ENV SHLVL\n")
+    write(os.path.join(d, "sites", "open", "a.conf"), "PermitTTY yes\n")
+    write(os.path.join(d, "sites", "shut", "b.conf"), "AcceptEnv BASH_ENV SHLVL\n")
 
     def levels(text=None, args=None):
         if text is not None:
@@ -1796,6 +1798,9 @@ def doctor_checks(td):
          "the audit's AcceptEnv after more than 1 MiB of comments"),
         (f"Include {closed}/*.conf\n", None, ["stop"], "the audit's Include of a folder this account can't list"),
         (f'Include "{unsafe}"\n', None, ["stop"], "a quoted Include"),
+        (f"Include {d}/sites/*/*.conf\n", None, ["stop"],
+         "re-check 4's: an Include with a wildcard folder (one readable, one root's: sshd says no 'no match')"),
+        (f"Include {d}/sites/open/*.conf\n", None, [], "the readable folder by name (a wildcard in the file's name only)"),
         ("AcceptEnv LANG LANGUAGE\n", None, ["stop"], "AcceptEnv LANGUAGE (not macOS's own)"),
         ("AcceptEnv LC_ALL\n", None, [], "AcceptEnv within LANG LC_*"),
         ("PermitUserEnvironment yes\n", None, ["stop"], "PermitUserEnvironment yes"),
@@ -1819,12 +1824,14 @@ def doctor_checks(td):
         ("AuthorizedKeysFile /etc/keys/%u\n", None, ["check"], "AuthorizedKeysFile elsewhere"),
         (None, ["-f", os.path.join(d, "missing.conf")], ["stop"], "a settings file that isn't there (sshd -T fails)"))
     os.chmod(closed, 0)
+    os.chmod(os.path.join(d, "sites", "shut"), 0)
     try:
         for text, args, want, why in cases:
             got, found = levels(text, args)
             check(f"host doctor, by sshd -T: {why} -> {want or 'nothing'}", got == want, found)
     finally:
         os.chmod(closed, 0o700)
+        os.chmod(os.path.join(d, "sites", "shut"), 0o700)
     got = [f["level"] for f in doctor.sshd_findings("/nonexistent/sshd", [], user=me)]
     check("...and an sshd -T that can't run is a stop (never a guess)", got == ["stop"], got)
     for title, ok in (("/usr/sbin/sshd -D -e -f /a -f /b -oAcceptEnv=X -p 2222", ("/usr/sbin/sshd", ["-f", "/a", "-f", "/b", "-o", "AcceptEnv=X"])),
