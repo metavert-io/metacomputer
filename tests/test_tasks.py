@@ -1197,8 +1197,36 @@ def f9_checks():
         b.close()
 
 
+def f10_checks():
+    print("\nF10: an open action-log file from days before the task is still read for its records")
+    b = TaskBox("f10")
+    try:
+        day3 = time.strftime("%Y-%m-%d", time.localtime(time.time() - 3 * 86400))
+        old = f"{day3}/000004-88888.jsonl"
+        early = time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(time.time() - 3 * 86400))
+        log_file(b.actions, old, [{"type": "start", "ts": early, "session": {"bridge_pid": 88888, "via": "hub"}}])
+        b.contract(NOTES, scripts={"checks/present.sh": PRESENT})
+        write(os.path.join(b.ghome, "out", "notes.txt"), "hello\n")
+        rc, out, err = as_agent(b, "task", "start", "longlog", "--expect", "contract.toml")
+        name = name_of(out)
+        t = b.task(name)
+        cpid = t["controller"]["pid"]
+        check("(task start recorded the 3-day-old hub file, still open, among its positions)",
+              old in {x["file"] for x in t["action_log"]["at_start"]}, t["action_log"])
+        mine = {"client": 1, "kind": "codex", "pid": 1, "claude_pid": cpid, "agent": "Codex", "cwd": b.proj}
+        log_file(b.actions, old, [{"type": "call", "id": "c1.1", "tool": "click", "args": {}, "client": mine},
+                                  {"type": "result", "id": "c1.1", "tool": "click", "ms": 1}])
+        rc, out, err = as_agent(b, "task", "verify", name)
+        files = {f["file"]: f for f in b.verdict(name, 1)["evidence"]["action_log"]["files"]} \
+            if os.path.exists(os.path.join(b.results, name, "verdicts", "001.json")) else {}
+        check("the task's records in it (a session's hub file started 3 days ago) are referenced: seq 1 to 2",
+              files.get(old, {}).get("first_seq") == 1 and files[old]["last_seq"] == 2, (sorted(files), err[-300:]))
+    finally:
+        b.close()
+
+
 SECTIONS = [runner_checks, bench_checks, freeze_checks, author_checks, verify_checks, evidence_checks, finish_checks,
-            scope_checks, f1_checks, f2_f3_checks, f4_checks, f5_checks, f6_checks, f7_checks, f8_checks, f9_checks]
+            scope_checks, f1_checks, f2_f3_checks, f4_checks, f5_checks, f6_checks, f7_checks, f8_checks, f9_checks, f10_checks]
 
 
 def main(argv):

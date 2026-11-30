@@ -550,7 +550,16 @@ def action_log_refs(task, cfg=None):
         out["error"] = "task.json has no readable start time"
         return out
     days = max(1, int((time.time() - t0) // 86400) + 2)
-    for p in actionlog.files(base, days)[-LOG_FILES_MAX:]:
+    # The folders since the task began, and every file task start saw open, whatever day its folder is (a session's
+    # file is one per connection and never rotates, so it can be days older than the task).
+    paths = actionlog.files(base, days)[-LOG_FILES_MAX:]
+    listed_now = set(paths)
+    for rel in sorted(k for k in snap if isinstance(k, str)):
+        p = os.path.join(base, rel)
+        if p not in listed_now and os.path.isfile(p) \
+                and os.path.realpath(p).startswith(os.path.realpath(base).rstrip("/") + "/"):
+            paths.append(p)
+    for p in paths:
         try:
             if os.path.getmtime(p) < t0 - 2:
                 continue
