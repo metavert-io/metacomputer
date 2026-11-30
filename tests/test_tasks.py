@@ -1545,8 +1545,37 @@ def r2_checks():
           mode(os.path.join(lab, "shared")) == "0o755", mode(os.path.join(lab, "shared")))
 
 
+R3_PROBE = r"""
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import tasks
+checks, intact, problems = tasks.frozen_checks(sys.argv[2], json.load(open(sys.argv[3])))
+print(json.dumps({"changed": sorted(c["id"] for c in checks if c.get("changed")), "intact": intact}))
+"""
+
+
+def r3_checks():
+    print("\nR3: a frozen file replaced by a FIFO doesn't hang verify: that check (or the contract) counts as changed")
+    for tag, rel, want in (("r3a", os.path.join("checks", "present.sh"), ["present"]),
+                           ("r3b", "contract.toml", ["present", "says-hello"])):
+        tasksmod, tdir, task = frozen_task(tag)
+        p = os.path.join(tdir, "contract", rel)
+        os.remove(p)
+        os.mkfifo(p, 0o600)
+        tj = os.path.join(TD, tag + "-task.json")
+        write(tj, json.dumps(task))
+        try:
+            r = subprocess.run([PY, "-c", R3_PROBE, os.path.join(LAB, "lib"), tdir, tj], capture_output=True, text=True,
+                               timeout=20, stdin=subprocess.DEVNULL)
+            got = json.loads(r.stdout.strip().splitlines()[-1]) if r.stdout.strip() else r.stderr[-300:]
+        except subprocess.TimeoutExpired:
+            got = "hung (killed after 20 s)"
+        check(f"{rel} made a FIFO: read without waiting, {', '.join(want)} changed, the contract not intact",
+              isinstance(got, dict) and got.get("changed") == want and got.get("intact") is False, got)
+
+
 SECTIONS = [runner_checks, bench_checks, freeze_checks, author_checks, verify_checks, evidence_checks, finish_checks,
-            scope_checks, f1_checks, f2_f3_checks, f4_checks, f5_checks, f6_checks, f7_checks, f8_checks, f9_checks, f10_checks, f11_checks, f12_checks, f13_checks, f14_checks, f15_checks, f16_checks, f17_f18_checks, f19_checks, f20_checks, f21_checks, f22_f23_checks, r1_checks, r2_checks]
+            scope_checks, f1_checks, f2_f3_checks, f4_checks, f5_checks, f6_checks, f7_checks, f8_checks, f9_checks, f10_checks, f11_checks, f12_checks, f13_checks, f14_checks, f15_checks, f16_checks, f17_f18_checks, f19_checks, f20_checks, f21_checks, f22_f23_checks, r1_checks, r2_checks, r3_checks]
 
 
 def main(argv):
