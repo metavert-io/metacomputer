@@ -1061,6 +1061,8 @@ def _controller_and_sshd(td, host, sd):
                          "--python", PY)
     check("host add again: goes on from where it is (the same key and id, the pin kept), and now works", rc == 0
           and f"controller id {cid}" in out and "pinned already" in out and "The host's agent answers" in out, (rc, out, err))
+    check("...and says to restart Remote Login after changing sshd's settings", "restart Remote Login after changing "
+          "sshd's settings" in out, out[-600:])
     rc, out, err = c.run("host", "add", "h1", "--ssh", f"{user}@127.0.0.2", "--port", str(sd["port"]))
     check("host add of the same name to another address: refused (remove it first)", rc == 1 and "remove h1 first" in err, err)
     rc, out, err = c.run("host", "list", "--json")
@@ -1096,6 +1098,9 @@ def _controller_and_sshd(td, host, sd):
           and not [x for x in st["agent"]["checks"] if x["level"] == "stop"], (rc, out[-500:]))
     rc, out, err = c.run("host", "doctor", "--json")
     doc = json.loads(out) if out.strip().startswith("{") else {}
+    check("host doctor says to restart Remote Login after changing sshd's settings (sshd -T reads the files as they "
+          "are now)", any("restart Remote Login after changing sshd's settings" in x["what"] for x in doc.get("checks", [])),
+          doc.get("checks"))
     check("host doctor --json (run on a host): its checks, its login shell and its checkout",
           rc in (0, 1) and isinstance(doc.get("checks"), list) and doc.get("checkout") == os.path.realpath(c.co)
           and doc.get("shell"), (rc, out, err))
@@ -1968,7 +1973,8 @@ def pre_empted(td):
         check("host add once the line is there, and sshd's ForceCommand answers instead of the agent: REMOVE THE LINE "
               "NOW, first and plainly, with why (exit 1)", rc == 1 and err.startswith("metacomputer: REMOVE THE LINE NOW from ")
               and "metacomputer-controller-" in err and "isn't the host agent the line names" in err
-              and "pre-empted" in err and "ForceCommand" in err, (rc, err))
+              and "pre-empted" in err and "ForceCommand" in err
+              and "restart Remote Login after changing sshd's settings" in err, (rc, err))
         check("...and the host isn't saved: its settings and this Mac's key for it are gone (the line is useless now)",
               not os.path.exists(os.path.join(c.co, "config", "hosts", "hf.env")) and not os.path.exists(kd)
               and "the host wasn't saved" in err, (os.listdir(os.path.join(c.co, "config", "hosts")), err))

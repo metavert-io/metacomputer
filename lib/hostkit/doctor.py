@@ -57,6 +57,12 @@ SHELLS = {
 WITH_VALUE, FLAGS = set("CEbcfghkopu"), set("46DGQRTdeiqrtV")
 
 
+# sshd -T reads the settings files as they are now; a running sshd keeps what it loaded when it started.
+RESTART = ("sshd -T reads sshd's settings files as they are now, not what a running sshd loaded when it started: "
+           "restart Remote Login after changing sshd's settings (System Settings > General > Sharing > Remote Login, "
+           "off and on; or restart the listener), then run host add again")
+
+
 class Unknown(Exception):
     """What can't be told about the sshd that serves the line: the host isn't taken (a stop)."""
 
@@ -304,6 +310,7 @@ def sshd_findings(program=None, args=None, user=None, conn=None, under_sshd=True
     except Unknown as e:
         return [{"level": "stop", "what": f"{e}: the host isn't taken"}]
     out.append({"level": "note", "what": f"the sshd serving the line: {which}; its settings as sshd -T gives them"})
+    out.append({"level": "note", "what": RESTART})
 
     def stop(what):
         out.append({"level": "stop", "what": what})

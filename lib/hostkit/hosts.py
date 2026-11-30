@@ -438,7 +438,8 @@ def remove_now(h, reason):
     """REMOVE THE LINE NOW, first and plainly: which line, why, and what this Mac did about it."""
     return (f"REMOVE THE LINE NOW from {h['HOST_SSH']}'s ~/.ssh/authorized_keys (the one ending in "
             f"metacomputer-controller-{h['HOST_CONTROLLER']}). Why: {reason}. On the host, `metacomputer host doctor` "
-            "says what in its SSH settings may be in the way (docs/hosts.md, What could get in the line's way)")
+            "says what in its SSH settings may be in the way (docs/hosts.md, What could get in the line's way); "
+            "restart Remote Login after changing sshd's settings, then host add again")
 
 
 def drop_key(name):

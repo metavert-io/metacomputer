@@ -1990,7 +1990,8 @@ What doesn't hold:
 - **What runs before the line is the host's sshd's and its login shell's.** The line's env -i protects the agent and
   what it runs, not the shell that reads the line: an sshd setting added after `host add` (a `ForceCommand`, a wider
   `AcceptEnv`) isn't seen until the next `host status`, and `sshd -T` reads the settings files as they are now, not
-  what a listener loaded when it started. Remote Login's own sshd is taken to have no settings file or option of its
+  what a listener loaded when it started (`host doctor` and `host add` say to restart Remote Login after changing
+  sshd's settings). Remote Login's own sshd is taken to have no settings file or option of its
   own (launchd's job runs `/usr/sbin/sshd -i` through Apple's keygen wrapper, whose own options are for macOS's base
   system). Tailscale SSH ignores the line altogether.
 - **The host is trusted with its VMs.** Its owner has the VMs' disks and their hypervisor, and its own keys for them

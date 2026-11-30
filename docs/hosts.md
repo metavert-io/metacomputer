@@ -206,7 +206,14 @@ not through sshd, it checks Remote Login's own.
 `sshd -T` as the account (no root) needs a host key it can read: the system's are root's only, so it stops with "no
 hostkeys available"; the check makes a throwaway one for each run (`-h`, which changes nothing checked). Every
 settings file has to be readable by the account (macOS's are). It can't see Tailscale SSH, what the shell's startup
-files print, or settings edited since the listener started (it reads the files as they are now).
+files print, or settings edited since the listener started (it reads the files as they are now): **restart Remote
+Login after changing sshd's settings** (System Settings > General > Sharing > Remote Login, off and on; or restart the
+listener), then run `host add` again. `host doctor` and `host add` say so too.
+
+What it takes, then, is a stock-like sshd: Remote Login's own (or one listener whose `-f` and `-o` it can read), with
+`AcceptEnv` no wider than `LANG LC_*`, `PermitUserEnvironment no`, no `ForceCommand` or `ChrootDirectory`, `UseDNS no`,
+`Match` blocks by `User` or `Group` only, and `Include`s whose folders it can list, named without wildcards (a
+wildcard in the file's name, as macOS's own `sshd_config.d/*`, is fine). Anything else is refused, saying which.
 
 ## Making and using VMs there
 
