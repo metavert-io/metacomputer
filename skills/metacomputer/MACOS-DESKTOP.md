@@ -88,7 +88,7 @@ marked *(Cua's guide)* come from Cua Driver's own macOS guide and haven't been c
   An "Operation not permitted" there is macOS's protection: don't try to get around it.
 - **A screenshot to hand over:** `metacomputer call get_desktop_state` saves the driver's screenshot in screenshots/
   (`metacomputer shot` isn't on macOS). Recordings: the driver's own (`start_recording` with `record_video: true`),
-  copied to this Mac with `metacomputer recordings --sync` or `get` (`metacomputer record start` isn't on macOS yet).
+  copied to this Mac with `metacomputer recordings --sync` or `get` (`metacomputer record`, the desktop recorder: `start`, `stop`, `status`, isn't on macOS yet).
 
 ## Its owner's approvals
 
@@ -125,12 +125,16 @@ These keep the computer what its owner set up. A task that needs one is the owne
   `metacomputer --vm NAME view --open` opens it. A computer running without its window restarts with it (its apps
   close: at the owner's terminal it asks first). From another device the user reaches the Mac's screen with their
   remote desktop.
-- **A handoff** (`metacomputer handoff`, SKILL.md) works as on Ubuntu; in your reply, give `view --open` with `--vm NAME`
-  and say the VM's window opens on the Mac's screen.
+- **A handoff** (`metacomputer handoff`, SKILL.md) works as on Ubuntu, with this computer's own words: its steps say the
+  VM's own window on the Mac's screen (`view --open` in Terminal there) and name the computer (`--vm NAME`) when it
+  isn't the default, and it makes no input reset (the driver leaves no input devices behind on macOS). Pass on its
+  lines as they are.
+- **`macos approve` from an agent** hands over with its own steps (run it in Terminal on the Mac's screen) and ends the
+  handoff itself once the three approvals are on: wait for it to return.
 
 ## Not on macOS computers yet
 
-The vault's fills and tokens; volumes and reference disks; `metacomputer claude`; `record start`; `shot` (use
+The vault's fills and tokens; volumes and reference disks; `metacomputer claude`; `record` (`start`, `stop`, `status`); `shot` (use
 `call get_desktop_state`); `web` with Safari; `input-reset` (none is needed: the driver leaves no input devices
 behind); `desktop-restart` (`metacomputer restart` restarts the whole computer: ask first); bounded driver mode. Each
 refuses up front, saying it isn't available for macOS computers yet: don't look for another way.
