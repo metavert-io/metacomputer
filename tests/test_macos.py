@@ -449,6 +449,8 @@ die() { echo "DIE: $*" >&2; exit 3; }
 say() { :; }; ok() { :; }; warn() { :; }
 step() { echo "$*" >> "$LOG"; }
 vm_lock_or_die() { :; }; handoff_hold_unless_user() { :; }; hub_stop() { :; }; mc_gs_load() { :; }
+vm_lock_name() { echo "vm-$1.lock"; }; lock_hold() { step "lock $1 $4"; }     # its source's lock (scripts/lib.sh)
+eval "$(sed -n '/^mc_key_lines() {/,/^}/p' scripts/lib.sh)"                    # the copy's key lines, as lib.sh makes them
 mc_load_settings() { GUEST=macos; SSH_DIR="$TD/src-ssh"; RUN_DIR="$TD/src-run"; SSH_PORT=2999; }
 vm_lookup() { case "$1" in src-baseline) echo present ;; *) echo absent ;; esac; }
 vm_status() { echo stopped; }
@@ -502,9 +504,10 @@ def in_order(steps, *items):
 def clone_flow_checks():
     print("\nvm create --from's copy (gs_macos_clone_from), its runner and guest stood in for")
     r, steps, marked, keys = clone_run(LIMIT="refused")
-    check("two macOS VMs running: refused at the limit's check, before any key is made or anything cloned or started",
+    check("two macOS VMs running: refused at the limit's check, before any key is made or anything cloned or started "
+          "(its source's lock taken first, on descriptor 8)",
           r.returncode == 3 and "not copying src to copy: macOS allows at most 2 (a and b); nothing was copied" in r.stderr
-          and steps == ["limit copy"] and not keys and not marked, (r.returncode, steps, r.stderr[-300:]))
+          and steps == ["lock vm-src.lock 8", "limit copy"] and not keys and not marked, (r.returncode, steps, r.stderr[-300:]))
     r, steps, marked, keys = clone_run(YES_AT=3)
     cons = [x for x in steps if x.startswith("consents")]
     check("the copy's consents asked again while Cua Driver can't tell yet (its daemon not up): the third answer has all "
@@ -559,7 +562,7 @@ def misc_checks():
               "mac1 view --open in Terminal on the Mac's screen" in r.stderr and not b.acted(), r.stderr[-300:])
         if ARM:
             for args, words in (
-                    (["--on", "hetzner"], "macOS computers are on this Mac for now (--on local)"),
+                    (["--on", "hetzner"], "macOS computers are on this Mac (--on local) or on a Mac host you control"),
                     (["--setup-help", "typo"], "--setup-help: type,paste (the default), type, paste or none"),
                     (["--after-setup", "always"], "--after-setup: off (the default) or keep"),
                     (["--approve", "maybe"], "--approve: now (the default: at your terminal right after the build) or later"),
