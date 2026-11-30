@@ -390,11 +390,18 @@ def bundle_sha256(file_shas):
     return sha256_bytes(lines.encode())
 
 
-def freeze(tdir, path, author):
-    """Copy the contract at PATH (and its scripts) into TDIR/contract/, never over anything; returns task.json's
-    record of it."""
+def read_contract(path):
+    """The contract at PATH and its scripts, read once and checked: (real path, contract bytes, goal, checks, files).
+    What's frozen is exactly what was checked: nothing is read again afterwards."""
     real, data = read_contract_file(path)
     goal, checks, files = parse_contract(data, os.path.dirname(real))
+    return real, data, goal, checks, files
+
+
+def freeze(tdir, contract, author):
+    """Copy a contract read by read_contract (its bytes, never the files again) into TDIR/contract/, never over
+    anything; returns task.json's record of it."""
+    real, data, goal, checks, files = contract
     cdir = os.path.join(tdir, "contract")
     os.mkdir(cdir, 0o700)
     shas = {"contract.toml": sha256_bytes(data)}
@@ -914,9 +921,7 @@ def cmd_start(a):
     if not NAME_RE.fullmatch(a.name):
         raise Refused("a task's name is mcomp-YYYYMMDD-HHMMSS-slug")
     me = who()
-    if a.expect:                     # all of it read and checked before anything is made
-        real, data = read_contract_file(a.expect)
-        parse_contract(data, os.path.dirname(real))
+    contract = read_contract(a.expect) if a.expect else None    # read and checked once, before anything is made
     root = results_dir()
     private_dir(root)
     tdir = os.path.join(root, a.name)
@@ -932,9 +937,15 @@ def cmd_start(a):
         task["action_log"] = log_positions()
     except Exception as e:     # noqa: BLE001  (positions that can't be read: finish falls back to record times)
         task["action_log"] = {"error": str(e)[:200]}
-    if a.expect:
-        task["contract"] = freeze(tdir, a.expect, dict(me, at=now_utc()))
-    create_private(os.path.join(tdir, "task.json"), (json.dumps(task, indent=2) + "\n").encode())
+    try:
+        if contract:
+            task["contract"] = freeze(tdir, contract, dict(me, at=now_utc()))
+        create_private(os.path.join(tdir, "task.json"), (json.dumps(task, indent=2) + "\n").encode())
+    except BaseException:
+        # The task was never started: its half-made folder goes (this run made it, just now), through safedelete.
+        import safedelete
+        safedelete.rmtree(tdir, quiet=True)
+        raise
     if a.expect:
         c = task["contract"]
         print(f"CONTRACT={c['sha256']}    # {len(c['checks'])} check(s), frozen by {describe_who(me)}")

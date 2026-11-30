@@ -2476,7 +2476,7 @@ do_task() { # start SLUG [--no-sync] [--expect FILE] | verify NAME [--json] | fi
     start)
       need_running
       handoff_hold_unless_user        # it makes the task's folders in the guest
-      local slug="" name guest host sync=1 a expect="" said
+      local slug="" name guest host sync=1 a expect="" said rc
       while [ $# -gt 0 ]; do   # --no-sync: nothing will be recorded (web checks without --record), so no copier
         case "$1" in --no-sync) sync=0 ;; --expect) expect="${2:-}"; shift ;; *) [ -n "$slug" ] || slug="$1" ;; esac
         shift
@@ -2487,7 +2487,10 @@ do_task() { # start SLUG [--no-sync] [--expect FILE] | verify NAME [--json] | fi
       # A contract is read and checked whole before anything is made (lib/tasks.py: no host checks, no credentials).
       [ -z "$expect" ] || tasks_py check-contract "$expect" || exit $?
       gssh ops "mkdir -p '$guest/recording' '$guest/files'" >/dev/null || die "cannot create $guest in the guest"
-      said="$(tasks_py start "$name" --guest-dir "$guest" ${expect:+--expect "$expect"})" || exit $?
+      said="$(tasks_py start "$name" --guest-dir "$guest" ${expect:+--expect "$expect"})" || {
+        rc=$?   # no task: the guest's folders made a moment ago go again (rmdir: only while they're empty)
+        gssh ops "rmdir '$guest/recording' '$guest/files' '$guest'" >/dev/null 2>&1 || true
+        exit $rc; }
       [ $sync = 0 ] || task_sync_start "$name"
       echo "NAME=$name"
       echo "GUEST_DIR=$guest"

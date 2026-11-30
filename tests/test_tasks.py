@@ -1134,8 +1134,71 @@ def f8_checks():
         b.close()
 
 
+def f9_checks():
+    print("\nF9: task start --expect reads the contract once, and a start that fails leaves no half-made task")
+    import argparse
+    sys.path.insert(0, os.path.join(LAB, "lib"))
+    import tasks as tasksmod
+    root = os.path.join(TD, "f9-results")
+    proj = os.path.join(TD, "f9-proj")
+    write(os.path.join(proj, "contract.toml"), NOTES)
+    write(os.path.join(proj, "checks", "present.sh"), PRESENT, 0o755)
+    old_env = dict(os.environ)
+    os.environ.update(MCOMP_RESULTS_DIR=root, MCOMP_ACTION_LOG_DIR=os.path.join(TD, "f9-actions"))
+    real_read, real_create = tasksmod.read_contract_file, tasksmod.create_private
+    calls = []
+
+    def changing(path):          # the file as checked, then (on any later read) changed into one that's refused
+        calls.append(path)
+        if len(calls) > 1:
+            raise tasksmod.Refused("the contract changed since it was checked")
+        return real_read(path)
+    try:
+        tasksmod.read_contract_file = changing
+        name = "mcomp-20260101-000001-once"
+        try:
+            rc = tasksmod.cmd_start(argparse.Namespace(name=name, guest_dir="g", expect=os.path.join(proj, "contract.toml")))
+        except tasksmod.Refused as e:
+            rc = f"refused: {e}"
+        tdir = os.path.join(root, name)
+        check("the contract is read once and frozen from what was checked: a change after the check can't refuse a "
+              "start halfway", rc == 0 and len(calls) == 1 and os.path.isfile(os.path.join(tdir, "task.json"))
+              and os.path.isfile(os.path.join(tdir, "contract", "checks", "present.sh")), (rc, len(calls), listed(tdir)))
+        tasksmod.read_contract_file = real_read
+
+        def failing(path, data, mode=0o600):
+            if path.endswith("task.json"):
+                raise OSError(28, "No space left on device")
+            return real_create(path, data, mode)
+        tasksmod.create_private = failing
+        name = "mcomp-20260101-000002-full"
+        try:
+            tasksmod.cmd_start(argparse.Namespace(name=name, guest_dir="g", expect=os.path.join(proj, "contract.toml")))
+            raised = None
+        except OSError as e:
+            raised = e
+        check("...a start that fails after its folder is made (no room for task.json): the half-made folder is removed",
+              raised is not None and not os.path.exists(os.path.join(root, name)), (raised, listed(root)))
+    finally:
+        tasksmod.read_contract_file, tasksmod.create_private = real_read, real_create
+        os.environ.clear()
+        os.environ.update(old_env)
+    b = TaskBox("f9")
+    try:
+        b.contract(NOTES, scripts={"checks/present.sh": PRESENT})
+        if os.path.isdir(b.results):
+            shutil.rmtree(b.results)
+        write(b.results, "not a folder\n")         # tasks.py start refuses after the guest's folders were made
+        rc, out, err = b.cli("task", "start", "nofolder", "--expect", "contract.toml")
+        runs = os.path.join(b.ghome, "metacomputer-runs")
+        check("...task start refused after it made the guest's folders: those (empty) folders are removed again",
+              rc == 6 and not [n for n in listed(runs) if n.startswith("mcomp-")], (rc, listed(runs), err[-200:]))
+    finally:
+        b.close()
+
+
 SECTIONS = [runner_checks, bench_checks, freeze_checks, author_checks, verify_checks, evidence_checks, finish_checks,
-            scope_checks, f1_checks, f2_f3_checks, f4_checks, f5_checks, f6_checks, f7_checks, f8_checks]
+            scope_checks, f1_checks, f2_f3_checks, f4_checks, f5_checks, f6_checks, f7_checks, f8_checks, f9_checks]
 
 
 def main(argv):
