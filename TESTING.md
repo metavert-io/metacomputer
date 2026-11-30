@@ -629,7 +629,7 @@ rebuild means approving again. Run with `--from mctest-maca`.
 
 ## An agent session's computer: `tests/test_session_guard.py`
 
-`python3 tests/test_session_guard.py` (151 checks, under ten seconds) needs no VM. A copy of the checkout with two VMs'
+`python3 tests/test_session_guard.py` (208 checks, about 40 seconds) needs no VM. A copy of the checkout with two VMs'
 settings (`mainvm` in `config/local.env`, `demo` in `config/vms/`) and `test_multi_vm.py`'s fake runner; a small program
 named `codex`, built with `cc` (`tests/userterm.py`), stands in for the agent session, so everything it starts has a
 real agent session above it; session records in a private folder (`MCOMP_SESSIONS_DIR`); the hubs it starts serve the

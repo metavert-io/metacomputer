@@ -304,9 +304,10 @@ def make_copy(run, base, t0):
 
 
 def identity(run, base):
-    r = run.sh(f"cat /etc/metacomputer/vm-name; grep -c '{run.copy} · a metacomputer VM' "
+    r = run.sh(f"cat /etc/metacomputer/vm-name; grep -c '<string>{run.copy} · a metacomputer VM' "
                f"/Library/LaunchAgents/io.metavert.metacomputer.mark.plist; "
-               f"grep -c '{base} · a metacomputer VM' /Library/LaunchAgents/io.metavert.metacomputer.mark.plist; true\n")
+               f"grep -c '<string>{base} · a metacomputer VM' /Library/LaunchAgents/io.metavert.metacomputer.mark.plist; "
+               "true\n")
     lines = r.stdout.split()
     check("the copy is itself in the guest: /etc/metacomputer/vm-name and the marking's label name it, not its source",
           lines[:3] == [run.copy, "1", "0"], (r.stdout, r.stderr[-300:]))
