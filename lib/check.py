@@ -79,8 +79,8 @@ except OSError as e:
     err = str(e).encode()
 rep = None                          # a snippet's report: its last line that is a JSON object with a score, whole
 for ln in reversed(out.splitlines() if p.get("kind") == "snippet" else []):
-    if len(ln) > 262144:
-        continue
+    if len(ln) > 262144:            # past what's kept whole: it may be the last report, so no earlier one stands in
+        break
     try:
         j = json.loads(ln.decode("utf-8", "replace"))
     except ValueError:
@@ -157,7 +157,8 @@ def run(transport, kind, code, timeout=TIMEOUT_DEFAULT):
                        timed_out=got.get("timed_out") is True,
                        seconds=got.get("seconds") if isinstance(got.get("seconds"), (int, float)) else None,
                        out=str(got.get("out") or ""), err=str(got.get("err") or ""),
-                       report=got.get("report") if isinstance(got.get("report"), str) else None)
+                       report=got.get("report") if isinstance(got.get("report"), str) else None,
+                       report_sent="report" in got)
             return raw
     raw["error"] = (f"the guest gave no result (exit {rc}): " + (err or out).strip()[-300:]) if (err or out).strip() \
         else f"the guest gave no result (exit {rc})"
@@ -177,9 +178,12 @@ def report_of(text):
 
 
 def report_in(raw):
-    """A snippet's report: the line the guest kept whole (a report can be longer than the output's kept end), else the
-    last one in that end."""
-    return report_of(raw.get("report")) if raw.get("report") else report_of(raw.get("out"))
+    """A snippet's report: the line the guest's bootstrap picked (its last report-like line, kept whole up to 256 KB;
+    none when that last line is longer), never one from the output's kept end instead, which could be an earlier one
+    or a piece of a longer line. An answer without that field (not this bootstrap's) is read from the kept end."""
+    if raw.get("report_sent"):
+        return report_of(raw.get("report")) if raw.get("report") else None
+    return report_of(raw.get("out"))
 
 
 def bench_result(raw):

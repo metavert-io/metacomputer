@@ -1503,8 +1503,28 @@ def f22_f23_checks():
         b.close()
 
 
+def r1_checks():
+    print("\nR1: a check's report is its last report-like line, never an earlier one")
+    home = os.path.join(TD, "r1-home")
+    os.makedirs(home, exist_ok=True)
+    # A passing report first, then 1,500 failing items: the last report (C.report() at the end) is about 375 KB, past
+    # the 256 KB kept whole.
+    code = ("C.add('a', 1, True)\nC.report()\nfor i in range(1500):\n    C.add(f'item {i}', 1, False, 'x' * 190)")
+    raw = checkmod.run(local_transport(home), "snippet", code, 30)
+    got = checkmod.outcome(raw, "snippet")
+    check("a small passing report, then a final failing one over 256 KB: inconclusive, never the earlier pass",
+          got[0] == "inconclusive", got[:2])
+    br = checkmod.bench_result(raw)
+    check("...and bench doesn't score it passed either", br.get("pass") is False, {k: br.get(k) for k in ("pass", "score")})
+    code = "import sys\nC.add('a', 1, True)\nC.report()\nprint('x' * 300000)\nsys.exit(0)"   # (no closing report)
+    got = checkmod.outcome(checkmod.run(local_transport(home), "snippet", code, 30), "snippet")
+    check("...a line over 256 KB after a report: the scan stops there (inconclusive)", got[0] == "inconclusive", got[:2])
+    got = checkmod.outcome(checkmod.run(local_transport(home), "snippet", "C.add('a', 1, True)", 30), "snippet")
+    check("...while a report that is the last line still counts (passed)", got[0] == "passed", got[:2])
+
+
 SECTIONS = [runner_checks, bench_checks, freeze_checks, author_checks, verify_checks, evidence_checks, finish_checks,
-            scope_checks, f1_checks, f2_f3_checks, f4_checks, f5_checks, f6_checks, f7_checks, f8_checks, f9_checks, f10_checks, f11_checks, f12_checks, f13_checks, f14_checks, f15_checks, f16_checks, f17_f18_checks, f19_checks, f20_checks, f21_checks, f22_f23_checks]
+            scope_checks, f1_checks, f2_f3_checks, f4_checks, f5_checks, f6_checks, f7_checks, f8_checks, f9_checks, f10_checks, f11_checks, f12_checks, f13_checks, f14_checks, f15_checks, f16_checks, f17_f18_checks, f19_checks, f20_checks, f21_checks, f22_f23_checks, r1_checks]
 
 
 def main(argv):
