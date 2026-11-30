@@ -52,6 +52,14 @@ def free_port():
     return p
 
 
+def stop_pid(pid):
+    """SIGTERM a stand-in (a gateway, say); one that's already gone is fine."""
+    try:
+        os.kill(pid, 15)
+    except ProcessLookupError:
+        pass
+
+
 # --- the grammar ------------------------------------------------------------------------------------------------------
 GOOD = {
     "mchost/1 hello": ("hello", {}), "mchost/1 list": ("list", {}),
@@ -190,19 +198,25 @@ if os.path.exists(os.path.join(LAB, "stub-fail")) and open(os.path.join(LAB, "st
     print("the stand-in fails as told"); sys.exit(3)
 def vmfile(n): return os.path.join(LAB, "config", "vms", n + ".env")
 def ports():
+    # (SSH port, live view port) free on this Mac now: the system's (bind port 0, read it back), never a fixed number,
+    # which a real VM's gateway or another run may hold.
+    import socket
     used = set()
     for f in os.listdir(os.path.join(LAB, "config", "vms")):
         for ln in open(os.path.join(LAB, "config", "vms", f)):
             if ln.startswith(("SSH_PORT=", "VNC_PORT=")): used.add(int(ln.split("=")[1]))
-    p = 2300
-    while p in used or p + 3700 in used: p += 1
-    return p
+    got = []
+    while len(got) < 2:
+        with socket.socket() as t:
+            t.bind(("127.0.0.1", 0)); q = t.getsockname()[1]
+        if q not in used and q not in got: got.append(q)
+    return got
 if a[:2] == ["vm", "create"]:
     n = a[2]; os.makedirs(os.path.join(LAB, "config", "vms"), exist_ok=True)
     if os.path.exists(vmfile(n)): print("exists"); sys.exit(1)
-    p = ports(); g = a[a.index("--os") + 1] if "--os" in a else "ubuntu"
+    p, vp = ports(); g = a[a.index("--os") + 1] if "--os" in a else "ubuntu"
     hv = os.environ.get("MCOMP_HOSTED_VM", "").split(" ")
-    open(vmfile(n), "w").write(f"VM_NAME={n}\nSSH_PORT={p}\nVNC_PORT={p + 3700}\n" + (f"GUEST={g}\n" if g != "ubuntu" else "")
+    open(vmfile(n), "w").write(f"VM_NAME={n}\nSSH_PORT={p}\nVNC_PORT={vp}\n" + (f"GUEST={g}\n" if g != "ubuntu" else "")
                                + (f"# Kept for a controlling Mac (lib/hostkit/agent.py): controller {hv[0]}, VM id {hv[1]} "
                                   f"(.hosted/{hv[0]}/vms.json).\nSSH_AUTH=key\nVNC_PASSWORD_STORE=file\n" if len(hv) == 2 else ""))
     print(f"metacomputer: new VM {n}")
@@ -238,8 +252,11 @@ if a[:1] == ["--vm"] and a[2:3] in (["start"], ["stop"]):
         open(os.path.join(rd, "netgw.pid"), "w").write(str(gw.pid))
         import time, socket
         for _ in range(50):
+            if gw.poll() is not None: break
             try: socket.create_connection(("127.0.0.1", port), timeout=0.2).close(); break
             except OSError: time.sleep(0.1)
+        if gw.poll() is not None:       # (what answered, if anything, isn't the stand-in's gateway: its port was taken)
+            print(f"the stand-in gateway didn't start on 127.0.0.1:{port}"); sys.exit(4)
     print(a[2] + "ed"); sys.exit(0)
 if a[:2] == ["vm", "delete"]:
     n = a[2]; os.remove(vmfile(n)); save([v for v in load() if v["name"] != n]); print("deleted"); sys.exit(0)
@@ -359,7 +376,7 @@ class Host:
             p = os.path.join(self.co, ".run-vms", f, "netgw.pid")
             if os.path.exists(p):
                 try:
-                    os.kill(int(open(p).read()), 15)
+                    stop_pid(int(open(p).read()))
                 except (OSError, ValueError):
                     pass
 
@@ -588,7 +605,7 @@ def _agent_requests(h):
     port = int([ln.split("=")[1] for ln in open(os.path.join(h.co, "config", "vms", "ctrla1-web.env"))
                 if ln.startswith("SSH_PORT=")][0])
     rd = os.path.join(h.co, ".run-vms", "ctrla1-web")
-    os.kill(int(open(os.path.join(rd, "netgw.pid")).read()), 15)
+    stop_pid(int(open(os.path.join(rd, "netgw.pid")).read()))
     twin = os.path.join(h.root, "twin.py")
     write(twin, "import socket, sys\nport, word = int(sys.argv[1]), sys.argv[2].encode()\ns = socket.socket()\n"
           "s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)\ns.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)\n"
@@ -1145,7 +1162,13 @@ def _controller_and_sshd(td, host, sd):
         p.terminate()
         p.communicate(timeout=10)
     # a hosted computer here: its settings, transport and vault words
-    rc, out, err = c.run("vm", "create", "hv", "--on", "h1", "--no-build")
+    # (its ports this run's own: vm create's first free pair from 2300 is the same for every run at once, and its live
+    # view relay listens on the VNC one here)
+    hv_ports = [free_port()]
+    while len(hv_ports) < 2:
+        hv_ports += [q for q in [free_port()] if q not in hv_ports]
+    rc, out, err = c.run("vm", "create", "hv", "--on", "h1", "--no-build", "--ssh-port", str(hv_ports[0]),
+                         "--vnc-port", str(hv_ports[1]))
     vf = os.path.join(c.co, "config", "vms", "hv.env")
     text = open(vf).read() if os.path.exists(vf) else ""
     check("vm create NAME --on HOST: a hosted computer's settings (PLACE, PROVIDER=mac-host, TRANSPORT=host, SSH_HOST)",
@@ -1289,8 +1312,8 @@ def _controller_and_sshd(td, host, sd):
     rc, out, err = c.run("--vm", "hv", "stop")
     time.sleep(0.5)
     try:
-        os.kill(pid, 0)
-        alive = True
+        os.kill(pid, 0) if pid > 0 else None       # (no relay pid on record: nothing to look for; 0 is this group)
+        alive = pid > 0
     except (ProcessLookupError, ValueError, OSError):
         alive = False
     check("...and stop closes it (the relay ends, its pid file goes)", rc == 0 and not alive and not os.path.exists(rp),
