@@ -766,6 +766,7 @@ def build_verdict(name, task, results, reason=None, intact=True):
     return {
         "schema": SCHEMA_VERDICT,
         "task": name,
+        "vm": task.get("vm"),
         "run": None,
         "checked_at": now_utc(),
         "result": result,
@@ -831,10 +832,20 @@ def finish_verdict(name, tdir, task, verdict, as_json):
     return EXIT[verdict["result"]]
 
 
-def contract_task(name, me):
+def own_computer(task, name, sub):
+    """A task's checks run on the computer it was started on (task.json's vm), never the one selected now:
+    results/ is every computer's, so another would be read, its power state and handoff checked, its log searched."""
+    want, have = task.get("vm"), os.environ.get("MCOMP_VM_NAME") or None
+    if isinstance(want, str) and want and have and want != have:
+        raise Refused(f"task {name} was started on the computer {esc(want)}, and this command selected {esc(have)}: "
+                      f"its checks would read the wrong computer. Run `metacomputer --vm {esc(want)} task {sub} {name}`")
+
+
+def contract_task(name, me, sub="verify"):
     tdir, task = load_task(name, me)
     if not isinstance(task.get("contract"), dict):
         raise Refused(f"task {name} has no contract: `metacomputer task start SLUG --expect FILE` freezes one")
+    own_computer(task, name, sub)
     return tdir, task
 
 
@@ -868,7 +879,7 @@ def cmd_not_run(a):
 
 def cmd_finishing(a):
     """For task finish: prints verify (a contract and no verdict yet), done (a verdict exists) or none (no contract);
-    a contract task of another project is refused."""
+    a contract task of another project, or of another computer than the one selected, is refused."""
     me = who()
     tdir, task = load_task(a.name, me, need_scope=False)
     if not isinstance(task.get("contract"), dict):
@@ -876,6 +887,7 @@ def cmd_finishing(a):
         return 0
     if not in_scope(task, me):
         raise Refused(OUT_OF_SCOPE.format(name=a.name))
+    own_computer(task, a.name, "finish")
     print("done" if verdict_numbers(os.path.join(tdir, "verdicts")) else "verify")
     return 0
 

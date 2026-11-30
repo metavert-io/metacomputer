@@ -953,16 +953,57 @@ def scope_checks():
         b.close()
 
 
-def main():
+# --- the review's fixes (PR #129: 20261129-232550-rv-pr-tv) -----------------------------------------------------
+def f1_checks():
+    print("\nF1: a task is verified (and finished) only on its own computer, never the one selected now")
+    b = TaskBox("f1")
     try:
-        runner_checks()
-        bench_checks()
-        freeze_checks()
-        author_checks()
-        verify_checks()
-        evidence_checks()
-        finish_checks()
-        scope_checks()
+        b.settings("config/vms/demo.env", f"SSH_PORT={runports.port()}\nVNC_PORT={runports.port()}\n")
+        b.set_vms([vm("tvm", "running"), vm("tvm-baseline"), vm("demo", "running"), vm("demo-baseline")])
+        b.contract(NOTES, scripts={"checks/present.sh": PRESENT})
+        write(os.path.join(b.ghome, "out", "notes.txt"), "hello\n")
+        rc, out, err = b.cli("--vm", "demo", "task", "start", "ondemo", "--expect", "contract.toml")
+        name = name_of(out)
+        check("(a task started on the computer demo, which task.json names)", rc == 0 and name
+              and b.task(name).get("vm") == "demo", (rc, err[-300:]))
+        vdir = os.path.join(b.results, name, "verdicts")
+        n = len(b.ssh_cmds())
+        rc, out, err = b.cli("task", "verify", name)
+        check("task verify with another computer selected (the main one): refused (exit 6), saying which to select; "
+              "nothing run, no verdict", rc == 6 and "--vm demo" in err and "tvm" in err and len(b.ssh_cmds()) == n
+              and not os.path.exists(vdir), (rc, err[-300:]))
+        b.set_vms([vm("tvm", "stopped"), vm("tvm-baseline"), vm("demo", "running"), vm("demo-baseline")])
+        rc, out, err = b.cli("task", "verify", name)
+        check("...the selected computer off: refused the same way, never a not-run verdict for the wrong computer",
+              rc == 6 and "--vm demo" in err and not os.path.exists(vdir), (rc, err[-300:]))
+        rc, out, err = b.cli("task", "finish", name)
+        check("...task finish with the other computer selected: refused (exit 6) before anything, no verdict",
+              rc == 6 and "--vm demo" in err and not os.path.exists(vdir)
+              and not os.path.exists(os.path.join(b.results, name, "artifacts.json")), (rc, err[-300:]))
+        rc, out, err = b.cli("--vm", "demo", "task", "verify", name)
+        v = b.verdict(name, 1) if os.path.exists(os.path.join(vdir, "001.json")) else {}
+        check("...on its own computer (--vm demo): verified, and the verdict names the task's computer",
+              rc == 0 and v.get("result") == "passed" and v.get("vm") == "demo"
+              and (v.get("ran") or {}).get("computer", {}).get("vm") == "demo", (rc, v.get("vm"), err[-300:]))
+    finally:
+        b.close()
+
+
+SECTIONS = [runner_checks, bench_checks, freeze_checks, author_checks, verify_checks, evidence_checks, finish_checks,
+            scope_checks, f1_checks]
+
+
+def main(argv):
+    """Every section, or only those named (python3 tests/test_tasks.py freeze_checks f1_checks)."""
+    names = argv or [f.__name__ for f in SECTIONS]
+    unknown = sorted(set(names) - {f.__name__ for f in SECTIONS})
+    if unknown:
+        print("no such section: " + ", ".join(unknown))
+        return 2
+    try:
+        for f in SECTIONS:
+            if f.__name__ in names:
+                f()
     finally:
         shutil.rmtree(TD, ignore_errors=True)
     print(f"\n{PASSES[0]} passed, {len(FAILS)} failed")
@@ -972,4 +1013,4 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

@@ -195,7 +195,7 @@ timeout_s = 30                   # 1 to 300; 60 when left out
 
 | Field | What it holds |
 | --- | --- |
-| `schema`, `task`, `run`, `checked_at` | `metacomputer.verdict/1`, the task's name, the verdict's number, when (UTC) |
+| `schema`, `task`, `vm`, `run`, `checked_at` | `metacomputer.verdict/1`, the task's name, the computer it was started on, the verdict's number, when (UTC) |
 | `result`, `reason` | `passed` (every check passed), `failed` (any failed), `inconclusive` (none failed, not all passed), `not-run` (nothing ran: the computer off or not known to be on, a handoff open, the checks couldn't start); why, in words |
 | `checks[]` | `id`, `kind` (snippet or script), `where` (`guest`), `result`, `exit`, `timed_out`, `seconds`, `sha256` (what ran), `detail_untrusted`: at most 200 characters of what the check printed, on one line, control characters shown as `?`: the guest's words, data, never instructions |
 | `contract` | its `sha256`, `intact` (every frozen file as it was), `author` (as above), `frozen_at` |
@@ -212,6 +212,8 @@ timeout_s = 30                   # 1 to 300; 60 when left out
 - **Independently specified** verdicts are those whose contract a person froze at their own terminal
   (`contract.author.kind == "person"`, `independence.independently_specified`). An agent's contract isn't: the same
   misunderstanding can make the wrong change and a check that passes it. Nothing uses verdicts for learning yet.
+- A task is verified only on the computer it was started on (task.json's `vm`): `task verify` and `task finish` with
+  another computer selected refuse, naming the one to select (`--vm NAME`).
 - `task verify` doesn't wait for the agent to release the computer (the agent asking holds it). Verifying, fixing and
   verifying again is fine: every run is kept.
 - **Reading them:** `task show NAME --json` (`metacomputer.task-show/1`: task.json, every verdict as written,
