@@ -266,11 +266,17 @@ def approve_checks():
         check("...the owner calls it off: approve ends with the handoff's exit 4, and still nothing changed",
               rc == 4 and "handoff cancelled" in out and not b.acted() and not os.path.exists(mark), (rc, out[-400:], err))
         words = out
-        check("...and the handoff says macOS's own live view (the VM's window on this Mac's screen), none of the "
-              "default guest's (Screen Sharing and its password, the SSH tunnel) and no input reset",
-              "window on this Mac's screen" in words and not any(w in words for w in NOT_MACOS), words[-1500:])
+        check("...and the handoff says nothing of the default guest's live view (Screen Sharing and its password, the "
+              "SSH tunnel) and no input reset", "the VM's window" in words and not any(w in words for w in NOT_MACOS),
+              words[-1500:])
         check("...and no input reset was tried in the guest", not any("input-reset" in c["cmd"] for c in b.ssh_calls()),
               b.ssh_calls())
+        check("...its steps are the approval's own (run macos approve in Terminal on the Mac's screen; it ends this "
+              "handoff itself), never the live view's and `handoff done`'s, each command naming the computer",
+              "1. In Terminal on this Mac's screen, run `metacomputer --vm mac1 macos approve`" in words
+              and "2. It ends this handoff itself once the three are on" in words
+              and "`metacomputer --vm mac1 handoff cancel`" in words and "When you're done" not in words
+              and "handoff done" not in words, words[-1500:])
 
         p = as_agent(b, "--vm", "mac1", "macos", "approve")
         handoff_open(b, "mac1")
@@ -631,7 +637,8 @@ def handoff_naming_checks():
               rec and rc == 4 and "`metacomputer view --open`" in out and "metacomputer handoff done" in out
               and "--vm mainvm" not in out, out[-1500:])
         code = ("import json, sys; sys.path.insert(0, sys.argv[1]); import handoff\n"
-                "print(json.dumps({'cli': handoff.cli_words(), 'action': handoff.action_words()}))")
+                "print(json.dumps({'cli': handoff.cli_words(), 'action': handoff.action_words(), "
+                "'approval': handoff.action_words('approval') if handoff.purpose_steps('approval') else None}))")
 
         def words(**env):
             r = subprocess.run([PY, "-c", code, os.path.join(b.co, "lib")], capture_output=True, text=True, timeout=60,
@@ -642,8 +649,9 @@ def handoff_naming_checks():
                 return {"error": r.stderr[-300:]}
         mac_cfg = os.path.join(b.co, "config", "vms", "mac2.env")
         w = words(MCOMP_VM_NAME="mac2", MCOMP_CONFIG=mac_cfg, MCOMP_GUEST="macos")
-        check("...and the needs_you event's action names it too (macOS's)",
-              w.get("cli") == "metacomputer --vm mac2" and "`metacomputer --vm mac2 view --open`" in w.get("action", ""), w)
+        check("...and the needs_you event's action names it too (macOS's, and its approval's)",
+              w.get("cli") == "metacomputer --vm mac2" and "`metacomputer --vm mac2 view --open`" in w.get("action", "")
+              and "`metacomputer --vm mac2 macos approve`" in (w.get("approval") or ""), w)
         other = os.path.join(b.root, "elsewhere.env")
         write(other, "VM_NAME=far\n")
         w = words(MCOMP_VM_NAME="far", MCOMP_CONFIG=other)
@@ -657,6 +665,10 @@ def handoff_naming_checks():
               "VM's name it", r.returncode == 0 and rc == 4 and "`metacomputer view --open`" in out
               and "--vm ubu" not in out.split("What to do")[1] and rc2 == 4 and "metacomputer --vm mainvm handoff done"
               in out2, (out[-800:], out2[-800:]))
+        r = subprocess.run([PY, os.path.join(b.co, "lib", "handoff.py"), "--for", "approval", "--say", "x"],
+                           env=b.env(MCOMP_GUEST="ubuntu"), capture_output=True, text=True, timeout=60)
+        check("--for approval where the computer's guest has no approval step of its own: refused (exit 2), nothing "
+              "handed over", r.returncode == 2 and "has no approval step of its own" in r.stderr, r.stderr[-300:])
     finally:
         b.close()
 

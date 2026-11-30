@@ -137,7 +137,7 @@ gs_macos_cli_approve() {
       ok "$VM_NAME's three consents are on already"; return 0
     fi
     say "the three macOS approvals are the owner's: handing $VM_NAME to them"
-    "$PY" "$LAB_ROOT/lib/handoff.py" --transport 0 --why other --timeout 45m \
+    "$PY" "$LAB_ROOT/lib/handoff.py" --transport 0 --why other --timeout 45m --for approval \
       --say "Approve Cua Driver's three macOS prompts for $VM_NAME: in Terminal on this Mac's screen, run: metacomputer --vm $VM_NAME macos approve" || return $?
     read -r a r s c <<<"$(gs_macos_consents_now) x"
     [ "$a$r$s" = yesyesyes ] || die "the handoff ended, but $VM_NAME's consents aren't all on (metacomputer --vm $VM_NAME macos consents)"

@@ -147,9 +147,18 @@ def elsewhere_words():
     return None if _guest_manifests.handoff_words(_guest()) else ELSEWHERE
 
 
-def action_words():
+def action_words(purpose=None):
     w = _guest_manifests.handoff_words(_guest())
+    if purpose:
+        return named(w[purpose]["action"])
     return named(w["action"] if w else ACTION)
+
+
+def purpose_steps(purpose):
+    """A guest's own steps for a handoff its own command opens (--for PURPOSE: its manifest's handoff.PURPOSE), or
+    None when the computer's guest has none."""
+    w = _guest_manifests.handoff_words(_guest()) or {}
+    return list(w[purpose]["steps"]) if isinstance(w.get(purpose), dict) else None
 
 
 def no_input_reset():
@@ -444,19 +453,23 @@ def reset_line(reset, who):
     return said
 
 
-def instructions(rec, interactive, reset=("skipped", None, False)):
+def instructions(rec, interactive, reset=("skipped", None, False), steps=None):
     out(f"metacomputer: handed the virtual computer to you ({rec['why']}). {agent_word(rec)}'s desktop actions are "
         "paused until you hand it back.")
     out_raw("  What to do: " + termsafe.escape_for_terminal(rec["say"]))
     line = reset_line(reset, agent_word(rec))
     if line:
         out("  " + line)
-    out("  1. " + live_view_words())
-    if elsewhere_words():
-        out("     " + elsewhere_words())
-    out(f"  2. When you're done: {cli_words()} handoff done   (add --note \"...\" for anything {agent_word(rec)} "
-        "should know)")
-    out(f"     To call it off:   {cli_words()} handoff cancel")
+    if steps:
+        for i, step in enumerate(steps, 1):
+            out(f"  {i}. {step}")
+    else:
+        out("  1. " + live_view_words())
+        if elsewhere_words():
+            out("     " + elsewhere_words())
+        out(f"  2. When you're done: {cli_words()} handoff done   (add --note \"...\" for anything {agent_word(rec)} "
+            "should know)")
+        out(f"     To call it off:   {cli_words()} handoff cancel")
     if interactive:
         out("     Or here: press Enter when you're done; c and Enter, or Ctrl-C, calls it off.")
     out(f"  Waiting up to {owners.fmt_s(rec['deadline'] - rec['opened'])} (until {until(rec['deadline'])}).")
@@ -545,17 +558,17 @@ def wait_for(hid, interactive, as_json):
 
 
 # --- commands -------------------------------------------------------------------------------------
-def announce(rec, interactive):
+def announce(rec, interactive, purpose=None):
     """The needs_you notice (as `metacomputer notify` sends it: the agent's words, cleaned, the same limits and
     5-minute repeat rule) and lifecycle.handoff_opened. Best effort. Returns a line on who was told, or None."""
     try:
         import events
         line = None
         if not interactive:                      # someone at this terminal handed it to themselves: no ping
-            ev = events.emit("needs_you", rec["why"], rec["say"], "warn", action_words(),
+            ev = events.emit("needs_you", rec["why"], rec["say"], "warn", action_words(purpose),
                              {"why": rec["why"], "declared_by": "claude", "handoff_id": rec["id"],
                               "timeout_s": rec["timeout_s"]},
-                             project=rec.get("cwd"), debounce=events.content_key(rec["why"], rec["say"], action_words()),
+                             project=rec.get("cwd"), debounce=events.content_key(rec["why"], rec["say"], action_words(purpose)),
                              debounce_s=events.NOTIFY_DUP_S, origin="claude")
             if ev is None:
                 line = (f"Not sent again: the same message went out within {events.NOTIFY_DUP_S // 60} minutes. "
@@ -889,6 +902,10 @@ def cmd_open(a):
     if timeout is None or not MIN_TIMEOUT_S <= timeout <= owners.HANDOFF_MAX_S:
         err(f"--timeout takes {MIN_TIMEOUT_S} s to {owners.HANDOFF_MAX_S // 3600} h (15m, 900, 1h)")
         return EXIT_USAGE
+    steps = purpose_steps(a.purpose) if a.purpose else None
+    if a.purpose and not steps:
+        err(f"--for {a.purpose}: this computer's guest has no {a.purpose} step of its own; nothing was handed over")
+        return EXIT_USAGE
     if os.environ.get("MCOMP_VM_STATE", "running") == "unknown":       # bin/metacomputer vm_state_word
         err("can't tell whether the virtual computer is running (the VM runner says it is stopped, but its run process "
             "is still there), so nothing is handed over: check `metacomputer status`")
@@ -900,7 +917,7 @@ def cmd_open(a):
     opened = {}
     with stoppable(interactive):
         try:
-            return open_and_wait(a, say, timeout, interactive, opened)
+            return open_and_wait(a, say, timeout, interactive, opened, steps)
         except Stop:
             h = owners.open_handoff()
             if opened.get("id") and h and h.get("id") == opened["id"]:
@@ -954,7 +971,7 @@ def settle_vault(budget):
     return r.returncode == 0
 
 
-def open_and_wait(a, say, timeout, interactive, opened):
+def open_and_wait(a, say, timeout, interactive, opened, steps=None):
     settle()
     table = owners.ps_table()
     agent_pid = owners.claude_of(os.getpid(), table)
@@ -1027,11 +1044,11 @@ def open_and_wait(a, say, timeout, interactive, opened):
     if reset[0] == "pending" and reset[1] == input_reset.PENDING_RUNNING:
         # The command that waits for it (this one, or `handoff wait`) makes the reset once that call has ended.
         mark_reset(rec["id"], "pending")
-    told = announce(rec, interactive)
+    told = announce(rec, interactive, a.purpose)
     off = dialog_off_reason(interactive)
     shown = off is None and start_dialog(rec["id"])
     panel = panel_off_reason() is None and start_panel(rec["id"])
-    instructions(rec, interactive, reset)
+    instructions(rec, interactive, reset, steps)
     if older:
         out("  This VM's hub runs older code than this checkout (it started before the code changed), so the handoff "
             "is recorded in the form every version reads. `metacomputer hub stop --if-idle` restarts it on the current "
@@ -1279,10 +1296,14 @@ def open_parser():
     ap.add_argument("--json", action="store_true", help="the outcome as one JSON line at the end")
     ap.add_argument("--override", action="store_true", help="open it while another session is using the computer "
                                                             "(only after the user agreed)")
+    # A guest's own command that opens a handoff for its own step (its approval command, from an agent): its
+    # manifest's steps and action for it (handoff.approval), instead of the live view's and `handoff done`'s.
+    ap.add_argument("--for", dest="purpose", default=None, choices=("approval",),
+                    help="the step it's for, in the computer's guest's own words (a guest's own command passes it)")
     return ap
 
 
-VALUE_OPTIONS = ("--why", "--say", "--timeout", "--note")     # what open_parser and sub_parser take a value for
+VALUE_OPTIONS = ("--why", "--say", "--timeout", "--note", "--for")     # what open_parser and sub_parser take a value for
 
 
 def asks_help(words):

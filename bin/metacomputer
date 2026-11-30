@@ -284,7 +284,7 @@ mc_value_options() { # CMD
     list) echo "--on --os" ;;
     default) echo "--os" ;;
     cloud) echo "$MC_PROVIDER_CLOUD_OPTIONS --forget" ;;
-    handoff) echo "--why --say --timeout --note" ;;
+    handoff) echo "--why --say --timeout --note --for" ;;
     notify) echo "--why --action" ;;
     events) echo "\
       --action --data --debounce --field --message --severity --ca --families --header --header-env --kind \
