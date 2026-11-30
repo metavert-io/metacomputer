@@ -1,6 +1,6 @@
 # Secrets: `metacomputer secrets`
 
-The user keeps passwords, one-time-code seeds, saved browser logins, API keys and payment cards in a vault on the Mac. You use them in the VM without the values passing through the conversation. Background: SECURITY.md, "Secrets and logins", in the project folder (`metacomputer where`).
+The user keeps passwords, one-time-code seeds, saved browser logins, API keys and payment cards in a vault on the Mac. You use them in the VM without the values passing through the conversation. The fills and tokens below are an Ubuntu computer's: they aren't on macOS computers yet (they refuse there, saying so), so a sign-in on a macOS computer is the user's (`metacomputer handoff --why login`). Background: SECURITY.md, "Secrets and logins", in the project folder (`metacomputer where`).
 
 ## Who runs what
 

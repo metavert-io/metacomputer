@@ -2,6 +2,8 @@
 
 These rules were verified on Cua Driver 0.52.1 (rechecked on 0.53.0), Ubuntu 24.04 XFCE on Xorg, from 2026-11-15 to 2026-11-18. Where they differ from Cua Driver's general skill pack, these win: that pack is written for a user's own machine. Browser choice, Chrome and page-level mode: [BROWSER.md](BROWSER.md). Inkscape, Audacity, Kdenlive, games and other added apps: [EXTRA-APPS.md](EXTRA-APPS.md).
 
+**Which notes:** `health_report` says which system the computer runs. On an **Ubuntu** computer, this file. On a **macOS** computer, [MACOS-DESKTOP.md](MACOS-DESKTOP.md) first: Reading, Acting, Pixels, the error table and Verifying below hold there too (the driver and the hub are the same), and the rest of this file (the desktop, the apps) is Ubuntu's.
+
 ## The desktop
 
 - **Screen and layout.** One display, 1920×1080. The XFCE panel runs across the top (27 px) and a launcher dock sits at the bottom.
@@ -189,23 +191,8 @@ End each task, and each checkpoint that matters, with the cheapest check that pr
 
 ### macOS
 
-A macOS computer (`metacomputer list` says macOS; docs/macos.md) is driven through the same tools, by macOS
-accessibility's element tokens. What differs:
-
-- **Menus are disabled while an app is in the background.** `bring_to_front` the app first, then `invoke_menu`
-  (TextEdit's File > Save… is greyed out, and named "Save" without the dots, until it's in front).
-- **Safari and TextEdit work by element tokens:** `set_value` on Safari's address field, then `press_key` Return;
-  `type_text` into TextEdit's text area by its token. Safari has no page tools (they're Chromium's): human mode only.
-- **Cua Driver ends only the apps it launched:** `kill_app` refuses others (an app the user opened); close those with
-  their own Quit.
-- **`permissions_pending`** just after the driver starts: the hub calls a read once more by itself, never an action.
-  A refused action, or a second refusal, means wait a few seconds and call again; if it stays, it's the owner's step
-  (the hub's note says how).
-- **Screenshots refused with `direct_capture_consent_required`:** macOS wants its owner's one-time screen-capture Allow
-  (again). It's the owner's step: run the command the hub's note gives (`metacomputer --vm NAME macos approve`, a
-  handoff) and wait. Never ask them to run `cua-driver` in the VM, and never try to click macOS's privacy prompts.
-- **The shell** (`metacomputer sh`) runs zsh's environment for `cua`, a standard user (no sudo); `python3` there is
-  metacomputer's own. Some folders are closed to it by macOS's privacy protections (other apps' data).
+A macOS computer's notes are their own file: [MACOS-DESKTOP.md](MACOS-DESKTOP.md) (Safari, TextEdit, Finder, Cmd
+shortcuts, menus with the app in front, which apps the driver can end, its owner's approvals, what's off-limits).
 
 ## Recording and evidence
 

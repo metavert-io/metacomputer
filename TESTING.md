@@ -846,6 +846,21 @@ install and update checks with the real `claude` CLI, and checks that Claude Cod
 `coding-agents/claude-code/claude_mcp.py` read the same configuration file (an empty legacy `.config.json`,
 a folder there, both files populated, a byte-order mark), with a temporary `HOME` and
 `CLAUDE_CONFIG_DIR`; it needs no network.
+- One listing for every channel (`coding-agents/listing.json`, `lib/agentkit/listing.py`): its words pass their checks
+  (one line each, the lengths the channels take, no agent's name, the computers named as `oses` says) and say, for
+  v0.7.0, Ubuntu and macOS on your Mac and only Ubuntu in a cloud; a source naming an agent, or a summary that doesn't
+  name the computers, is refused; every channel file's words are the source's (the plugins' and marketplaces'
+  descriptions, server.json's, gemini-extension.json's, Codex's and OpenAI's interface with their one skills-only line,
+  the MCP Bundle's tagline and long description with its own lines); changing the words leaves exactly the eight
+  channel files that carry them stale for `sync-plugin.py --check`; the hand-written listing texts (the skills'
+  descriptions, each channel's README or context file) name the computers as the source does, and one that names only
+  the old systems, or is missing, is named by the check (words handed to it are checked first, as the file's are); in a copy of what they read, a `coding-agents/listing.json` that's
+  missing or unreadable, or a link in place of it or of `plugin/.claude-plugin/plugin.json` (the listing fields every
+  manifest takes), makes `sync-plugin.py` (both modes) and `build-openai-plugin.py --check` exit 1 naming it, with no
+  traceback, nothing written and nothing of the outside file in a manifest (`lib/agentkit/listing.py`'s
+  `read_regular`, the one no-link reader the three programs share, refuses a link itself); `scripts/release-channels.py` lists every channel's steps in
+  the registry's order (exit 1 when a versioned file says another version) and refuses a commit that isn't 40 hex
+  digits.
 - Codex and OpenAI: Codex's marketplace (`.agents/plugins/marketplace.json`, a local source `./plugin`) and manifest
   (`plugin/.codex-plugin/plugin.json`: both skill folders, paths inside the plugin, no MCP server, hooks or version,
   words for any agent); the `learn` skill in place of the old command (its name, a quoted description, only `learn
@@ -2606,9 +2621,10 @@ get.sh, every suite release.sh runs and `gh` (each logs what it was asked). It c
 - each refusal changes nothing (no branch, commit, push, tag or PR): a VERSION with a `v` or
   not MAJOR.MINOR.PATCH, one that isn't newer than every tag (origin's included) or whose
   tag exists (here, or only on origin), not on
-  main, an untracked file, main behind origin, check-public failing (and then no suite
-  runs), a suite failing (named, after all ran), an [Unreleased] with no entries,
-  `--skip-tests` without `--dry-run`;
+  main, an untracked file, main behind origin, check-public failing (and then no generator check or suite
+  runs), a generator's `--check` failing (named, after all ran on the checkout's files, and then no suite runs:
+  stand-ins for every one in release.sh's `GENERATOR_CHECKS`), a suite failing (named, after all ran), an
+  [Unreleased] with no entries, `--skip-tests` without `--dry-run`;
 - the dry run runs every check, shows the CHANGELOG change and server.json's (its version, and
   `packages[0]`: the MCP Bundle, `mcpb`, the release asset's URL, its SHA-256, stdio) and changes
   nothing;
@@ -2624,7 +2640,12 @@ get.sh, every suite release.sh runs and `gh` (each logs what it was asked). It c
   drafted); its dry run changes nothing and shows the bundle's check and what get.sh picks today; then an
   annotated tag on the merge commit, pushed, get.sh's dry run (origin/main's, in a
   temporary HOME) picking it, a GitHub Release only as a draft (`--draft --verify-tag`,
-  never published) from the CHANGELOG section, with the bundle attached; a second `--tag` is refused.
+  never published) from the CHANGELOG section, with the bundle attached; a second `--tag` is refused;
+- `--tag`'s channel list, in its dry run and after the tag is pushed: the generator checks again, on the merge
+  commit's own files (the run's temporary folder), then `scripts/release-channels.py` (the real one, with the real
+  `coding-agents/`): server.json and gemini-extension.json saying the new version, and every channel's steps in the
+  registry's order, filled in with the version, the tag, the merge commit, the repository (the canonical one when
+  origin isn't GitHub's) and the listing's words, no placeholder left, the Cursor directory's "once it's listed".
 - The registry workflow (`.github/workflows/mcp-registry.yml`) isn't run here: actionlint checks it.
 
 ## SSH options: `tests/test_ssh_options.py`

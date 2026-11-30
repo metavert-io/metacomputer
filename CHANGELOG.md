@@ -66,6 +66,31 @@ All notable changes to metacomputer are recorded here. The format follows
 - **Tests for macOS computers** ([TESTING.md](TESTING.md)): `tests/test_macos.py` (no VM),
   `tests/test_macos_vm.py --from APPROVED` (a VM suite on a copy of an approved macOS test baseline; TESTING.md says
   how to make one), and two agent sessions at once, on an Ubuntu and a macOS computer, in `tests/test_session_guard.py`.
+- **The skill on a macOS computer:** `health_report` says which system a computer runs, and the skill follows that
+  system's notes: an Ubuntu computer's in DESKTOP.md, a macOS computer's in the new
+  [MACOS-DESKTOP.md](skills/metacomputer/MACOS-DESKTOP.md) (Safari, TextEdit, Finder, Cmd shortcuts, menus with the app
+  in front, which apps the driver can end, macOS's BSD tools in the shell, its owner's approvals and their re-asks,
+  what's off-limits there). One skill for every agent's loader, with a notes file per system beside it; a macOS report
+  without the hub's note naming the virtual computer stops the agent (it could be the Mac itself). Cua Driver's
+  vendored skill covers both systems (its description and lab note, its macOS permission rule: never an agent's here).
+- **MDM, bring your own** ([docs/macos.md](docs/macos.md#if-your-organisation-runs-mdm)): for an organisation that
+  already runs MDM, how to enrol the macOS VMs as any Mac, and a sample configuration profile for Cua Driver
+  (`guests/macos/mdm/cua-driver.mobileconfig`: Accessibility pre-approved and Screen Recording settable by a standard
+  user, for `com.trycua.driver` of team YCK386LBJ7, `forceBypassScreenCaptureAlert`, Setup Assistant's panes skipped
+  with Safety Settings, Software Update off). It's untested (no MDM to try it with), and some payloads may need a
+  supervised Mac.
+- **One listing for every channel** (`coding-agents/listing.json`, for any agent): the MCP Bundle's manifest and
+  server.json, gemini-extension.json, the Agent Plugins package, the Claude Code plugin and its marketplace, Codex's
+  manifest and the OpenAI packages (skills only, and `--mcp`'s with its own two lines), and Cursor's plugin and
+  marketplace all take their words from it, each channel adding only its own lines; `scripts/sync-plugin.py --check` fails on a channel file that isn't current, and on a
+  hand-written listing text (the skills' descriptions, each channel's README or context file) that doesn't name the
+  computers as the listing does. The words for this release: Ubuntu or macOS computers on your Mac, or Ubuntu in a
+  cloud.
+- **The release's channel checklist:** `scripts/release.sh --tag` (and its dry run) ends with every channel to refresh
+  for the release, from the channels themselves (`scripts/release-channels.py`: each channel's files that carry the
+  version, checked against it, then its steps and checks: the MCP Registry workflow, OpenAI's ZIP built at the tag
+  and uploaded in the portal, ClawHub's re-publish, Hermes Agent's catalog entry, the Gemini CLI gallery, the Cursor
+  directory once it's listed). A new channel adds its own lines in its folder.
 
 ### Changed
 
@@ -83,7 +108,14 @@ All notable changes to metacomputer are recorded here. The format follows
   value for isn't shown (the macOS guest-status no longer sends placeholders: next build).
 - **The guest digest covers a guest's compiled sources** (its manifest's new `compiled` part; macOS: `mark/`), so a
   change to mcomp-mark tells macOS VMs that a rebuild would add it.
-
+- **The listings' words:** every channel now describes Ubuntu or macOS computers (macOS on your Mac only), in words
+  for any agent: the Claude Code plugin's and marketplace's say "your agent" where they said Claude, and the MCP
+  Bundle's description is the tagline and "Install metacomputer first".
+- **`scripts/release.sh`** runs every generator's `--check` (`GENERATOR_CHECKS`) before the suites, and refuses a
+  release while one fails; `--tag` runs them again on the tagged commit's files, as a report.
+- **Docs:** docs/macos.md reworked for a new reader (its parts linked at the top, driving it summed up, the licence
+  line linking the Terms of Service); the README, the plugins' pages and Gemini CLI's context file name macOS
+  computers.
 - **mcomp-vm revision 3** (`MCOMP_VM_TAG=v0.7.2-mcomp.3`): the installer builds it, and every run passes
   `--no-share-folders` too where the runner has it (a macOS VM otherwise gets Lume's live-share device).
 - **Guest packages:** a guest's hooks may be optional (`mc_gs_opt`: `fetch_dir`, `fetch_keys`, `fetch_more`,

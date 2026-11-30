@@ -1,29 +1,35 @@
 # macOS computers
 
-A macOS computer is a macOS virtual machine on this Mac that your agent drives the way it drives the Ubuntu one: through
-Cua Driver inside the VM, with every hub guard, on the same isolated network. It's for developing and testing on macOS:
-apps, installers, Safari, TextEdit, scripts.
+A macOS computer is a macOS virtual machine on this Mac that your agent drives the way it drives an Ubuntu one:
+through Cua Driver inside the VM, with every hub guard, on the same isolated network. It's for developing and testing
+on macOS: your apps and installers, sites in Safari, documents in TextEdit, scripts.
 
 ```bash
-metacomputer vm create mymac --os macos       # build it (asks two questions at a terminal), then approve it
-metacomputer --vm mymac macos approve          # the owner's three approvals, if you skipped them
+metacomputer vm create mymac --os macos        # build it (at a terminal it asks two questions), then approve it
+metacomputer --vm mymac macos approve           # the owner's three approvals, if you left them for later
 metacomputer --vm mymac start | stop | status | view --open | sh -c 'sw_vers' | put FILE | get PATH
 ```
 
 You're responsible for having the right to run each operating system you use, macOS included: see the metavert.io
-Terms, §9.5.
+[Terms of Service](https://www.metavert.io/terms-of-service), §9.5.
+
+On this page: [what you need](#what-you-need), [what a build sets up](#what-a-build-sets-up),
+[the three approvals](#the-three-approvals), [setup help](#setup-help-and-what-it-trades),
+[driving it](#driving-it), [the live view](#the-live-view), [a second macOS VM](#a-second-macos-vm),
+[the admin account and updates](#the-admin-account-d9-and-macos-updates),
+[if your organisation runs MDM](#if-your-organisation-runs-mdm), [what isn't supported yet](#what-isnt-supported-yet).
 
 ## What you need
 
-- An Apple-silicon Mac. macOS allows **at most 2 macOS VMs running on a Mac at once** (whoever's they are);
+- **An Apple-silicon Mac.** macOS allows **at most 2 macOS VMs running on a Mac at once** (whoever's they are);
   `metacomputer start` says so before it tries a third, and `vm create --from` before it copies anything.
-- mcomp-vm 0.7.2-mcomp.3 or later (`./install.sh` installs it): it installs macOS with no network device and can set it
-  up without ever booting it on NAT.
-- About 26 GB for Apple's restore image the first time (kept in `~/.local/share/metacomputer/ipsw`, `MACOS_IPSW_DIR`,
-  for later builds): about 20 minutes at 20 MB/s. Then about 10 minutes to build.
-- Running, a VM with 8 GB of memory takes about 10.4 GB of this Mac's memory; it uses about 31 GB of disk (80 GB
-  sparse). Its baseline and its clones are APFS clones, nearly free until they differ.
-- Your screen, once: the approvals happen in the VM's own window on this Mac's screen (in person, or through your
+- **mcomp-vm 0.7.2-mcomp.3 or later** (`./install.sh` installs it): it installs macOS with no network device and can
+  set it up without ever booting it on NAT.
+- **Disk, the first time:** about 26 GB for Apple's restore image, kept in `~/.local/share/metacomputer/ipsw`
+  (`MACOS_IPSW_DIR`) for later builds: about 20 minutes at 20 MB/s. Then about 10 minutes to build.
+- **Running:** a VM with 8 GB of memory takes about 10.4 GB of this Mac's memory; it uses about 31 GB of disk (80 GB
+  sparse). Its baseline and its copies are APFS clones, nearly free until they differ.
+- **Your screen, once:** the approvals happen in the VM's own window on this Mac's screen (in person, or through your
   remote desktop to it, such as Screen Sharing or Jump Desktop).
 
 ## What a build sets up
@@ -59,7 +65,7 @@ Terms, §9.5.
 ## The three approvals
 
 macOS lets only a person grant an app the right to control the screen. Cua Driver needs three, once per VM (or once per
-Mac: see "A second macOS VM"):
+Mac: see [a second macOS VM](#a-second-macos-vm)):
 
 1. **Accessibility** (System Settings > Privacy & Security > Accessibility): turn on CuaDriver.
 2. **Screen & System Audio Recording** (the same pane): turn on CuaDriver.
@@ -77,7 +83,7 @@ help, below). `metacomputer --vm NAME macos approve` walks you through them at y
 - it restarts the VM with its window on this Mac's screen, with the setup help on;
 - it opens System Settings in the VM at the right pane (navigation only: you turn each switch on);
 - when macOS's password box is open (your click opened it), press Return at your terminal: it types the password;
-- it ticks each approval as Cua Driver's own check reports it, starts Cua Driver's own guide for the third;
+- it ticks each approval as Cua Driver's own check reports it, and starts Cua Driver's own guide for the third;
 - once all three are on, it says so in the VM's window (a notice you only close) and at your terminal, and waits: press
   Return at your terminal when you're done in the window. Then it closes the window, takes the baseline (so a reset
   never asks again), turns the setup help off and starts the VM the usual way. (`q` and Return there stops before the
@@ -113,13 +119,18 @@ At a terminal `vm create --os macos` asks once; agents and scripts pass `--setup
 
 ## Driving it
 
-The hub, its guards and the MCP tools are the same. What differs on macOS (skills/metacomputer/DESKTOP.md, "macOS"):
+The hub, its guards and the MCP tools are the same as on an Ubuntu computer. The agent's notes for macOS are the
+skill's [MACOS-DESKTOP.md](../skills/metacomputer/MACOS-DESKTOP.md); in short:
 
+- `health_report` says the computer runs macOS (the hub's note), and the skill follows macOS's notes;
 - an app's menus are disabled while it's in the background: `bring_to_front` first, then `invoke_menu`;
-- Safari and TextEdit are driven by element tokens (`set_value` on Safari's address field, then Return);
-- Cua Driver ends only the apps it launched (`kill_app` refuses others);
+- Safari and TextEdit are driven by element tokens (`set_value` on Safari's address field, then Return); Safari is
+  human mode only (the driver's page tools are Chromium's), and the hub paces it as it does Firefox;
+- keys are Cmd's (`hotkey ["cmd","s"]`), and macOS's command-line tools are BSD's (`ls -lT`, `textutil`);
+- Cua Driver ends only the apps it launched (`kill_app` refuses others, Finder among them);
 - just after Cua Driver starts, its permission gate refuses with `permissions_pending`: the hub calls a read once
-  more 8 s later; an action isn't sent again (its refusal comes back with the hub's note: call it again yourself).
+  more 8 s later; an action isn't sent again (its refusal comes back with the hub's note: call it again yourself);
+- sign-ins are yours to do (a handoff): the vault's fills aren't on macOS computers yet.
 
 Recordings: Cua Driver's own (`start_recording`, ScreenCaptureKit under its consent), copied to this Mac with
 `metacomputer recordings --sync` or `get`. `metacomputer record` (the desktop recorder: `start`, `stop`, `status`) isn't
@@ -130,20 +141,12 @@ on macOS yet.
 The VM's own window on this Mac's screen (mcomp-vm's native display: no network listener, the VM's own keyboard and
 pointer, the sharing flags honoured). `metacomputer --vm NAME view --open` opens it: a VM running without it restarts
 with it (its apps close; at your terminal it asks first). A live view for your other devices, served on this Mac's
-loopback only from the VM's display, is a later item: until then, reach the Mac's screen with your remote desktop.
+loopback only from the VM's display, isn't built yet: until then, reach the Mac's screen with your remote desktop.
 
 An agent's handoff on a macOS computer (`metacomputer handoff`) says this: the VM's own window on this Mac's screen,
 `view --open` in Terminal there. `macos approve` from an agent hands over with its own steps instead: run it in Terminal
 on the Mac's screen, and it ends the handoff itself once the three are on. Neither makes an input reset: the driver's
 input leaves nothing behind on macOS.
-
-## The admin account (D9) and macOS updates
-
-The setup admin stays, key-only, because it's the VM's SecureToken holder and Volume Owner: without it a VM couldn't be
-administered at all (no FileVault, no new token users, no macOS updates on Apple silicon). Automatic updates stay off.
-New macOS versions are a rebuild from a newer restore image (`MACOS_IPSW_*`), with the approvals once more. An in-place
-update through the admin (`softwareupdate` with its password from your Keychain, after a checkpoint) is possible and
-proposed for a later item; Cua Driver's approvals are keyed to its code signature, so they should survive it.
 
 ## A second macOS VM
 
@@ -164,6 +167,50 @@ A Cua Driver update is a new app with the same signature (Developer ID team YCK3
 keys the consents to that signature, so a signed update keeps them; an unsigned or differently signed build would need
 them again.
 
+## The admin account (D9) and macOS updates
+
+The setup admin stays, key-only, because it's the VM's SecureToken holder and Volume Owner: without it a VM couldn't be
+administered at all (no FileVault, no new token users, no macOS updates on Apple silicon). Automatic updates stay off.
+New macOS versions are a rebuild from a newer restore image (`MACOS_IPSW_*`), with the approvals once more. An in-place
+update through the admin (`softwareupdate` with its password from your Keychain, after a checkpoint) is possible and
+may come later; Cua Driver's approvals are keyed to its code signature, so they should survive it.
+
+## If your organisation runs MDM
+
+metacomputer has no managed mode of its own: an MDM needs your own Apple push certificate and server, which an
+organisation that manages Macs already has. If yours does, enrol the macOS VMs as you enrol any Mac:
+
+1. **Enrol** each VM the way your MDM takes a Mac by hand, with user-approved enrolment (Automated Device Enrollment
+   doesn't apply to virtual machines): put your enrolment profile in the VM (`metacomputer --vm NAME put FILE`), open
+   the VM's window (`view --open`), open the profile there and approve it in System Settings (General > Device
+   Management), with the setup admin's name, `lume`, and its password (in your login Keychain as
+   `metacomputer-macos-admin`; typeable by design). The VM reaches your MDM through this Mac's gateway, so it has to be
+   one the internet reaches: the gateway refuses private ranges, so an MDM on your own network isn't reachable from it.
+2. **Push a profile** for Cua Driver. The sample, [guests/macos/mdm/cua-driver.mobileconfig](../guests/macos/mdm/cua-driver.mobileconfig),
+   sets:
+   - **Accessibility** for Cua Driver, pre-approved (a privacy preferences, PPPC, payload: `com.trycua.driver`, its code
+     requirement naming the Developer ID team YCK386LBJ7), so nobody clicks that switch;
+   - **Screen & System Audio Recording** as `AllowStandardUserToSetSystemService`: macOS lets no profile turn screen
+     recording on, so a person still turns it on once, but `cua` (a standard user) may, with no administrator password;
+   - **`forceBypassScreenCaptureAlert`** (a restriction, macOS 15.1 and later): macOS's recurring screen-capture
+     notice skipped;
+   - **Setup Assistant's panes** after a login skipped (`com.apple.SetupAssistant.managed`), Safety Settings among them;
+   - **Software Update** off: no automatic checks, downloads or installs (new macOS versions stay a rebuild). That
+     also stops Apple's security data updates (XProtect, Gatekeeper, MRT: `ConfigDataInstall` and
+     `CriticalUpdateInstall` false), as the guest's own settings do; an organisation that wants them sets those two
+     keys true.
+3. **Take a new baseline** once the profile is in (`metacomputer --vm NAME baseline`), so a reset comes back enrolled,
+   with the profile. Enrol each VM itself: a copy made `--from` an enrolled VM would carry that VM's enrolment (we
+   haven't checked what an MDM makes of two), so copy from an approved VM that isn't enrolled.
+
+**It's an untested sample.** We have no MDM to try it with, so none of it has been run on a metacomputer VM. macOS
+honours the privacy payload only from a profile an MDM installs (never one opened by hand), some payloads may need a
+supervised Mac (`forceBypassScreenCaptureAlert`, and possibly the Setup Assistant skips), which a VM enrolled by hand
+isn't, and we haven't checked which skip key macOS 27 takes for Safety Settings. Before you use it: replace
+`com.example` with your organisation's identifier, give every `PayloadUUID` a new value (`uuidgen`), check the code
+requirement on a reference VM (`codesign -dr - /Applications/CuaDriver.app`), and try it on one VM first. The profile
+passes `plutil -lint`.
+
 ## What isn't supported yet
 
 - The vault's fills and API tokens (`secrets fill`, `token`): they need a macOS fill reader and its accounts.
@@ -173,5 +220,5 @@ them again.
 - `desktop-restart`: `metacomputer restart` restarts the whole computer instead.
 - `browser profiles --new` and `--delete`: Safari's own profile is the one there is (`browser profiles` lists it).
 - `metacomputer shot`: `metacomputer call get_desktop_state` saves Cua Driver's screenshot instead (in screenshots/).
-- macOS computers elsewhere (Mac hosts, AWS): Phase 3 and 4 of the plan.
+- macOS computers anywhere but this Mac: on another Mac, or in a cloud.
 - The live view for other devices (above).

@@ -3,9 +3,9 @@
 **Agentic coding plus a real desktop, with the controls you'd want around it.**
 
 metacomputer gives your coding agent (Claude Code, Codex, OpenClaw, Hermes Agent, Gemini CLI, Antigravity CLI or Cursor) a disposable Ubuntu
-computer of its own: a virtual machine on your Mac. The agent operates it the way a person would: it
+or macOS computer of its own: a virtual machine on your Mac (an Ubuntu one can be in a cloud too). The agent operates it the way a person would: it
 reads the screen through the accessibility tree, clicks and types, uses
-Firefox and Chrome, and records video of what it did. It also works in it the
+Firefox and Chrome (Safari on macOS), and records video of what it did. It also works in it the
 way a programmer would, with a shell, Python, LibreOffice, ImageMagick and
 ffmpeg. The VM is kept away from your files, your accounts, your Mac and your
 network, and what the agent does there can be logged, limited and approved.
@@ -685,7 +685,8 @@ detail.
 
 - A Mac with Apple silicon and macOS 14 or later; the secrets vault needs macOS 15.
 - About 15 GB of free disk. The VM gets 4 vCPUs and 8 GB of memory (4 GB on a Mac
-  with less than 16 GB).
+  with less than 16 GB). A macOS computer takes more: about 26 GB for Apple's restore image the first time, then
+  about 31 GB of disk and 10.4 GB of memory for each ([docs/macos.md](docs/macos.md#what-you-need)).
 - Homebrew and Apple's Command Line Tools; the install offers both when they're missing.
 - Python 3.11 or later on the Mac. Apple's own `python3` is 3.9, so where that's the only one, the install
   adds Homebrew's.
@@ -810,6 +811,17 @@ only to make and delete it, and Cloudflare keeps each snapshot 30 days ([docs/cl
 metacomputer vm create cloudbox --on cloudflare                            # with CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID
 ```
 
+Or a macOS computer, a macOS VM on this Mac, for developing and testing on macOS: Safari, TextEdit, your own apps and
+installers. Same hub, guards and network isolation; Apple allows two running on a Mac at once, and its three privacy
+approvals are its owner's, given once in its own window on this Mac's screen ([docs/macos.md](docs/macos.md)). You're
+responsible for having the right to run each operating system you use: see the metavert.io
+[Terms of Service](https://www.metavert.io/terms-of-service), §9.5.
+
+```bash
+metacomputer vm create mymac --os macos                                     # the build, then `macos approve` at your terminal
+metacomputer vm create mymac2 --os macos --from mymac                       # a copy of an approved one: no build, no clicks
+```
+
 ## Troubleshooting
 
 | Symptom | What to do |
@@ -870,6 +882,8 @@ sinks and volumes stay until you delete them
 - [SECURITY.md](SECURITY.md): every control, what it protects against, where it ends, the vault in full, and how to report a vulnerability.
 - [PRIVACY.md](PRIVACY.md): what stays on your Mac, what your agent sends its provider, and every connection metacomputer makes. [Metavert's privacy policy](https://www.metavert.io/privacy-policy) applies.
 - [architecture.md](architecture.md): the design, pinned versions, the hub, the network, recording and the event spool.
+- [docs/macos.md](docs/macos.md): macOS computers: what a build sets up, the owner's three approvals, driving one, and
+  enrolling them in your organisation's MDM.
 - [docs/storage.md](docs/storage.md): volumes, folders, S3 and reference disks.
 - [docs/shell.md](docs/shell.md): `metacomputer sh` and how it treats the VM.
 - [docs/payments.md](docs/payments.md): paying for things: cards in the vault, approvals, caps, Shopify through your Shop account, AP2, Web Bot Auth.
@@ -883,7 +897,7 @@ sinks and volumes stay until you delete them
 - [docs/moving-from-spaces.md](docs/moving-from-spaces.md): coming from Cua Spaces' Keyvault.
 - [bench/README.md](bench/README.md): the benchmark, with each cited run's records in [bench/runs/](bench/runs/).
 - [TESTING.md](TESTING.md): every test and how to run it.
-- [skills/metacomputer/](skills/metacomputer/): the skill itself, with the desktop and browser rules verified on this VM in [DESKTOP.md](skills/metacomputer/DESKTOP.md) and [BROWSER.md](skills/metacomputer/BROWSER.md).
+- [skills/metacomputer/](skills/metacomputer/): the skill itself, with the desktop and browser rules verified on this VM in [DESKTOP.md](skills/metacomputer/DESKTOP.md) and [BROWSER.md](skills/metacomputer/BROWSER.md), and a macOS computer's in [MACOS-DESKTOP.md](skills/metacomputer/MACOS-DESKTOP.md).
 - [docs/chrome-investigation.md](docs/chrome-investigation.md): how Chrome was added and why the input guard exists.
 - [CHANGELOG.md](CHANGELOG.md): what changed.
 

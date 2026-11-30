@@ -1,9 +1,9 @@
 # metacomputer (Cursor plugin)
 
-metacomputer gives your agent a disposable computer of its own: an Ubuntu 24.04 desktop in a virtual machine on your
-Mac. The agent operates it the way a person would, reading the screen through the accessibility tree, clicking and
-typing in Firefox, Chrome and other desktop apps, and recording video of what it did. The VM is kept away from your
-files, your accounts, your Mac and your network.
+metacomputer gives your agent a disposable computer of its own: an Ubuntu or macOS desktop in a virtual machine on
+your Mac, or an Ubuntu one in a cloud. The agent operates it the way a person would, reading the screen through the
+accessibility tree, clicking and typing in Firefox, Chrome, Safari and other desktop apps, and recording video of what
+it did. The VM is kept away from your files, your accounts, your Mac and your network.
 
 This folder is metacomputer as a [Cursor plugin](https://cursor.com/docs/plugins), listed by the repository's Cursor
 marketplace (`.cursor-plugin/marketplace.json` at its root).
@@ -11,7 +11,8 @@ marketplace (`.cursor-plugin/marketplace.json` at its root).
 ## What it contains
 
 - **Skills:** `metacomputer`, which tells the agent when a task belongs on the VM and how to drive its desktop;
-  `cua-driver`, the guide to Cua Driver's tools on Linux (from Cua, MIT-licensed; its license is in the skill's folder);
+  `cua-driver`, the guide to Cua Driver's tools (from Cua, MIT-licensed, its Linux guide; metacomputer's own notes
+  cover macOS; its license is in the skill's folder);
   and `learn`, which reviews what went wrong in your past sessions with metacomputer and proposes lessons.
 - **An MCP server,** `metacomputer`: `bin/metacomputer mcp-lazy` for the installed plugin (its manifest), and
   `~/.local/bin/metacomputer mcp-lazy` in `mcp.json`, the form for your own `~/.cursor/mcp.json`. Its tools are Cua

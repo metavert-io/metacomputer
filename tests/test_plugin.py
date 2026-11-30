@@ -1929,11 +1929,13 @@ def openai_sources_copy(lab):
     """A copy, at lab, of the files the OpenAI package and the plugins are made from (with the builders, their command
     lines' rules, the agents' channel files and the registry), its links kept as links: lab."""
     for rel in ("scripts/build-openai-plugin.py", "scripts/sync-plugin.py", "get.sh", "LICENSE",
-                "THIRD_PARTY_NOTICES.md", "gemini-extension.json", "lib/strictargs.py"):   # (their command lines' rules)
+                "THIRD_PARTY_NOTICES.md", "gemini-extension.json", "server.json",   # (channel files sync-plugin writes)
+                "lib/strictargs.py"):   # (their command lines' rules)
         os.makedirs(os.path.dirname(os.path.join(lab, rel)), exist_ok=True)
         shutil.copy2(os.path.join(LAB, rel), os.path.join(lab, rel))
-    for rel in ("plugin", "agent-plugin", ".agents", "cursor-plugin", ".cursor-plugin", "skills/metacomputer",
-                ".claude/skills/cua-driver", "coding-agents", "lib/agentkit"):   # (the agents' channel files, the registry)
+    for rel in ("plugin", "agent-plugin", ".agents", "cursor-plugin", ".cursor-plugin", ".claude-plugin",
+                "skills/metacomputer", ".claude/skills/cua-driver", "coding-agents",
+                "lib/agentkit"):   # (the agents' channel files, the listing's words, the registry)
         shutil.copytree(os.path.join(LAB, rel), os.path.join(lab, rel), symlinks=True,
                         ignore=shutil.ignore_patterns("__pycache__"))
     return lab
@@ -2656,7 +2658,205 @@ def test_cursor_channel():
           "## What it sends and where" in readme and plug["privacyPolicyUrl"] in readme and "60 seconds" in readme)
 
 
+# --- one listing for every channel: coding-agents/listing.json -------------------------------------------------------
+def test_listing_words():
+    """Every channel's words come from one source (coding-agents/listing.json, lib/agentkit/listing.py), each channel
+    adding only its own lines; changing the words leaves every channel file stale until sync-plugin writes it, and a
+    hand-written listing text that doesn't name the computers as the source does fails sync-plugin --check."""
+    print("\none listing for every channel")
+    sys.path.insert(0, os.path.join(LAB, "lib"))
+    import importlib.util
+    from agentkit import listing, registry
+    w = listing.words()
+    check("the listing's words pass their checks (one line each, the lengths the channels take, no agent's name, the "
+          "computers named in summary, description and long)", listing.check(w) == [], listing.check(w))
+    agent_words = listing.agent_names()
+    check("...and name no agent (" + ", ".join(agent_words) + ")",
+          not [n for n in agent_words for v in w.values() if re.search(r"(?<![A-Za-z0-9])" + re.escape(n)
+                                                                         + r"(?![A-Za-z0-9])", v, re.I)])
+    check("...for v0.7.0: Ubuntu and macOS on your Mac, and only Ubuntu in a cloud (macOS computers are this Mac's)",
+          all("Ubuntu or macOS on your Mac" in w[k] for k in ("summary", "long"))
+          and "an Ubuntu one in a cloud" in w["description"]
+          and not any(re.search(r"macOS(?:(?!Ubuntu)[^.;])*\b(?:in|on) a cloud", w[k]) for k in ("summary", "description", "long")))
+    bad = dict(w, short="Codex's own computer")
+    check("...a source that names an agent is refused, naming the key", any("short names an agent" in b
+                                                                              for b in listing.check(bad)), listing.check(bad))
+    bad = dict(w, summary="Give your agents a computer with a web browser: Ubuntu on your Mac.")
+    check("...and one whose summary doesn't name the computers as oses does", any("summary doesn't name the computers"
+                                                                               in b for b in listing.check(bad)))
+    both = f"{w['description']} {w['needs']}"
+    j = lambda rel: json.load(open(os.path.join(LAB, rel)))      # noqa: E731
+    claude, mkt, codex = j("plugin/.claude-plugin/plugin.json"), j(".claude-plugin/marketplace.json"), \
+        j("plugin/.codex-plugin/plugin.json")
+    cur, curm, hermes = j("cursor-plugin/.cursor-plugin/plugin.json"), j(".cursor-plugin/marketplace.json"), \
+        j("agent-plugin/plugin.json")
+    ext, srv = j("gemini-extension.json"), j("server.json")
+    codex_ch = registry.module("codex", "channel")
+    check("each channel file's words are the listing's: the plugins' descriptions (Claude Code's, Codex's, the Agent "
+          "Plugins package's, Cursor's, gemini-extension.json's and both marketplaces' entries) its description and "
+          "needs; the marketplaces' and server.json's descriptions its summary",
+          claude["description"] == both and mkt["plugins"][0]["description"] == both and codex["description"] == both
+          and hermes["description"] == both and cur["description"] == both and curm["plugins"][0]["description"] == both
+          and ext["description"] == both and mkt["description"] == w["summary"]
+          and curm["metadata"]["description"] == w["summary"] and srv["description"] == w["summary"],
+          {k: v for k, v in (("claude", claude["description"]), ("server", srv["description"]))})
+    check("...Codex's and OpenAI's interface: its short label, and its long description with their skills-only line "
+          "after it (one line of their own, not a second copy)",
+          codex["interface"]["shortDescription"] == w["short"]
+          and codex["interface"]["longDescription"] == f"{w['long']} {codex_ch.SKILLS_ONLY}"
+          and w["long"] not in codex_ch.SKILLS_ONLY, codex["interface"])
+    spec = importlib.util.spec_from_file_location("build_mcpb", os.path.join(LAB, "scripts", "build-mcpb.py"))
+    bm = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bm)
+    man = json.loads(bm.manifest("9.9.9"))
+    check("...the MCP Bundle's: its tagline and Install metacomputer first, its long description and the bundle's lines",
+          man["description"] == w["tagline"] + listing.INSTALL_FIRST and man["long_description"].startswith(w["long"] + "\n\n")
+          and len(man["description"]) <= 100, man["description"])
+    # A change of the words: every channel file that carries them is stale until sync-plugin writes it again.
+    spec = importlib.util.spec_from_file_location("sync_plugin_words", os.path.join(LAB, "scripts", "sync-plugin.py"))
+    sp = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sp)
+    changed = dict(w, summary=w["summary"] + " ", description=w["description"].replace("disposable", "throwaway"))
+    sp.S.words = lambda: changed
+    stale = sorted(os.path.relpath(d, LAB) for kind, d, s, _ in sp.differences() if kind == "differs" and s is None)
+    want = sorted(["plugin/.claude-plugin/plugin.json", ".claude-plugin/marketplace.json", "server.json",
+                   "plugin/.codex-plugin/plugin.json", "agent-plugin/plugin.json", "gemini-extension.json",
+                   ".cursor-plugin/marketplace.json", "cursor-plugin/.cursor-plugin/plugin.json"])
+    check("...and changing them leaves every channel file that carries them stale (sync-plugin --check fails until it "
+          "writes them)", stale == want, stale)
+    # The hand-written listing texts: each names the computers as the source does, or sync-plugin --check fails.
+    kept = listing.kept_texts()
+    check("the hand-written listing texts are the skills' descriptions and each channel's own page (README, context "
+          "file), and each names the computers as the source does",
+          {r for r, _ in kept} >= {"skills/metacomputer/SKILL.md", ".claude/skills/cua-driver/SKILL.md",
+                                   "plugin/README.md", "agent-plugin/README.md", "cursor-plugin/README.md",
+                                   "agent-plugin/GEMINI.md"} and listing.problems() == [], (kept, listing.problems()))
+    with tempfile.TemporaryDirectory() as td:
+        for rel, _ in kept + [(listing.SOURCE, None)]:
+            os.makedirs(os.path.dirname(os.path.join(td, rel)), exist_ok=True)
+            shutil.copy2(os.path.join(LAB, rel), os.path.join(td, rel))
+        readme = os.path.join(td, "agent-plugin", "README.md")
+        open(readme, "w").write(open(readme).read().replace(w["oses"], "Ubuntu"))
+        bad_words = dict(w, short="x" * 40)
+        got = listing.problems(td, d=bad_words)
+        check("...words handed to the check are checked too (a short label over 30 characters)",
+              got and all(g.startswith(listing.SOURCE) for g in got) and any("short is longer than 30" in g for g in got),
+              got)
+        got = listing.problems(td)
+        check("...one that names only the old systems is named by the check (agent-plugin/README.md's opening)",
+              len(got) == 1 and got[0].startswith("agent-plugin/README.md: its opening paragraph"), got)
+        os.remove(os.path.join(td, "skills", "metacomputer", "SKILL.md"))
+        got = listing.problems(td)
+        check("...and one that's missing", any(g.startswith("skills/metacomputer/SKILL.md: missing") for g in got), got)
+    p = subprocess.run([sys.executable, os.path.join(LAB, "scripts", "release-channels.py"), "1.2.3", "a" * 40,
+                        "metavert-io/metacomputer"], capture_output=True, text=True, timeout=60)
+    names = [r["channel"] for n in registry.AGENTS if registry.has(n, "channel.py")
+             for r in getattr(registry.module(n, "channel"), "RELEASE", ())]
+    check("release-channels.py lists every channel's steps, in the registry's order, and says which files don't carry "
+          "the version asked for (exit 1)", p.returncode == 1 and all(n in p.stdout for n in names) and len(names) >= 6
+          and "✗ server.json says" in p.stdout and "not 1.2.3" in p.stdout and not re.search(r"\{[A-Z]+\}", p.stdout),
+          p.stdout[-600:] + p.stderr[-300:])
+    p = subprocess.run([sys.executable, os.path.join(LAB, "scripts", "release-channels.py"), "1.2.3", "nothex",
+                        "metavert-io/metacomputer"], capture_output=True, text=True, timeout=60)
+    check("...and refuses a commit that isn't 40 hex digits (exit 2), printing nothing else",
+          p.returncode == 2 and "COMMIT" in p.stderr and not p.stdout, (p.returncode, p.stderr))
+
+def listing_lab(td):
+    """A copy of the files scripts/sync-plugin.py and scripts/build-openai-plugin.py read (links kept as links), for
+    breaking one of them without touching this checkout."""
+    lab = os.path.join(td, "lab")
+    for rel in ("scripts/sync-plugin.py", "scripts/build-openai-plugin.py", "lib/strictargs.py", "lib/gensafe.py",
+                "get.sh", "LICENSE", "THIRD_PARTY_NOTICES.md", "gemini-extension.json", "server.json"):
+        os.makedirs(os.path.dirname(os.path.join(lab, rel)), exist_ok=True)
+        shutil.copy2(os.path.join(LAB, rel), os.path.join(lab, rel))
+    for rel in ("plugin", "agent-plugin", ".agents", "cursor-plugin", ".cursor-plugin", ".claude-plugin",
+                "skills/metacomputer", ".claude/skills/cua-driver", "coding-agents", "lib/agentkit"):
+        shutil.copytree(os.path.join(LAB, rel), os.path.join(lab, rel), symlinks=True,
+                        ignore=shutil.ignore_patterns("__pycache__"))
+    return lab
+
+
+def lab_files(lab):
+    """{relative path: its bytes, or "-> target" for a link} of every file under lab (links not followed)."""
+    out = {}
+    for d, dirs, names in os.walk(lab):
+        dirs[:] = [x for x in dirs if x != "__pycache__"]
+        for n in dirs + names:
+            p = os.path.join(d, n)
+            if os.path.islink(p):
+                out[os.path.relpath(p, lab)] = "-> " + os.readlink(p)
+            elif n in names:
+                out[os.path.relpath(p, lab)] = open(p, "rb").read()
+    return out
+
+
+def lab_run(lab, script, *args):
+    p = subprocess.run([sys.executable, "-B", os.path.join(lab, "scripts", script), *args], capture_output=True,
+                       text=True, timeout=120, cwd=lab, stdin=subprocess.DEVNULL)
+    return p.returncode, p.stdout + p.stderr
+
+
+def test_listing_inputs():
+    """The listing's inputs, broken in a copy: each refused with a message naming it, exit 1 in both of sync-plugin's
+    modes and in build-openai-plugin's check, never a traceback, and nothing written."""
+    print("\nthe listing's inputs, broken")
+    with tempfile.TemporaryDirectory() as td:
+        lab = listing_lab(td)
+        rc, out = lab_run(lab, "sync-plugin.py", "--check")
+        check("a copy of what sync-plugin reads checks clean (exit 0)", rc == 0, out[-400:])
+        src = os.path.join(lab, "coding-agents", "listing.json")
+        saved = open(src, "rb").read()
+        for what, make in (("missing", lambda: os.remove(src)), ("a folder (unreadable)", lambda: os.mkdir(src))):
+            make()
+            before = lab_files(lab)
+            got = [lab_run(lab, "sync-plugin.py", "--check"), lab_run(lab, "sync-plugin.py"),
+                   lab_run(lab, "build-openai-plugin.py", "--check")]
+            check(f"coding-agents/listing.json {what}: sync-plugin --check, sync-plugin and build-openai-plugin --check "
+                  "each exit 1 naming it (\"can't be read\"), with no traceback, and nothing is written",
+                  all(rc == 1 and "coding-agents/listing.json can't be read" in o and "Traceback" not in o for rc, o in got)
+                  and lab_files(lab) == before, [(rc, o[-300:]) for rc, o in got])
+            if os.path.isdir(src):
+                os.rmdir(src)
+        open(src, "wb").write(saved)
+        # A link in place of an input (the listing's words; the plugin's listing fields, which every manifest takes):
+        # refused in both modes, nothing written, never followed into the outside file's words.
+        for rel, change in (("coding-agents/listing.json", lambda d: dict(d, summary=d["summary"].replace("cloud", "fog"))),
+                            ("plugin/.claude-plugin/plugin.json", lambda d: dict(d, homepage="https://elsewhere.example"))):
+            p = os.path.join(lab, rel)
+            outside = os.path.join(td, "outside-" + os.path.basename(rel))
+            json.dump(change(json.load(open(p))), open(outside, "w"), indent=2)
+            kept_bytes = open(p, "rb").read()
+            os.remove(p)
+            os.symlink(outside, p)
+            before, outside_before = lab_files(lab), open(outside, "rb").read()
+            got = [lab_run(lab, "sync-plugin.py", "--check"), lab_run(lab, "sync-plugin.py"),
+                   lab_run(lab, "build-openai-plugin.py", "--check")]
+            check(f"{rel} a link to a file outside: sync-plugin --check, sync-plugin and build-openai-plugin --check "
+                  "each refuse (exit 1, naming it as a link), with no traceback; nothing is written, and neither the "
+                  "outside file's words nor its address reach a manifest",
+                  all(rc == 1 and f"{rel} is a link" in o and "Traceback" not in o for rc, o in got)
+                  and lab_files(lab) == before and open(outside, "rb").read() == outside_before
+                  and not any(b"elsewhere.example" in v or b"in a fog" in v for k, v in lab_files(lab).items()
+                              if isinstance(v, bytes)), [(rc, o[-300:]) for rc, o in got])
+            os.remove(p)
+            open(p, "wb").write(kept_bytes)
+        sys.path.insert(0, os.path.join(LAB, "lib"))
+        from agentkit import listing
+        os.symlink(os.path.join(lab, "coding-agents", "listing.json"), os.path.join(td, "linked.json"))
+        try:
+            listing.read_regular("linked.json", td)
+            said = None
+        except ValueError as e:
+            said = str(e)
+        check("...lib/agentkit/listing.py's reader (the one the three programs share) refuses a link itself",
+              said and said.startswith("linked.json is a link"), said)
+        rc, out = lab_run(lab, "sync-plugin.py", "--check")
+        check("...and with the files put back, the copy checks clean again", rc == 0, out[-300:])
+
+
 test_layout()
+test_listing_words()
+test_listing_inputs()
 test_cursor_channel()
 test_codex_openai()
 test_openai_mcp()

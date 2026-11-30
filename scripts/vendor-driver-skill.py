@@ -6,9 +6,12 @@
 - verifies the tarball against the release SHA256SUMS saved next to it;
 - keeps the Linux guide only (what `cua-driver skills install` does on a Linux
   host) and copies the other guides unchanged;
-- edits SKILL.md for the lab: the description and a note point Claude at the
-  VM (mcp__metacomputer tools) and at the lab's desktop notes, rows that are wrong
-  in this VM are replaced, links to the removed platform guides are dropped;
+- edits SKILL.md for the lab: the description and a note point the agent at the
+  computers (mcp__metacomputer tools) and at the lab's desktop notes, Linux's and
+  macOS's, rows that are wrong there are replaced, links to the removed platform
+  guides are dropped (Cua's macOS guide is written for a person's own Mac, with
+  install and permission steps that are never an agent's here: metacomputer's
+  macOS notes stand in for it);
 - edits README.md and RUNTIME.md: their host-install, permission and update
   instructions become notes that the driver runs only inside the VM and is set
   up by metacomputer, and their links to the removed guides go;
@@ -35,27 +38,35 @@ DEST = os.path.join(LAB, ".claude", "skills", "cua-driver")
 sys.path.insert(0, os.path.join(LAB, "lib"))
 import safedelete  # noqa: E402  (every recursive delete: never a folder a VM uses)
 DROP = {"MACOS.md", "WINDOWS.md", "EMBEDDING.md"}
-NOTES = "../../../skills/metacomputer/DESKTOP.md"   # relative to DEST
+NOTES = "../../../skills/metacomputer/DESKTOP.md"   # relative to DEST: the Linux computers' desktop notes
+MAC_NOTES = "../../../skills/metacomputer/MACOS-DESKTOP.md"   # ...and the macOS computers'
+BROWSER_NOTES = "../../../skills/metacomputer/BROWSER.md"     # the browsers and their modes (Chrome's page mode)
+APPROVE = "`metacomputer macos approve`"           # a macOS computer's privacy approvals: its owner's, at their terminal
 
 DESCRIPTION = (   # one YAML double-quoted string: strict YAML readers (some agents') refuse a plain one with ": " in it
-    "description: \"Detailed Cua Driver {ver} guidance for operating the virtual computer (the metacomputer project, an Ubuntu "
-    "24.04 XFCE VM) through the metacomputer MCP tools (mcp__metacomputer__*, or mcp__plugin_metacomputer_metacomputer__* "
+    "description: \"Detailed Cua Driver {ver} guidance for operating metacomputer's virtual computers (Ubuntu or macOS "
+    "desktop VMs) through the metacomputer MCP tools (mcp__metacomputer__*, or mcp__plugin_metacomputer_metacomputer__* "
     "from an older copy of the plugin), i.e. Cua Driver running inside the "
     "VM: snapshot accessibility trees, act through element tokens, menu paths or pixel coordinates, batch "
-    "known steps with run_steps, record, and verify from fresh state. Use for GUI work in that VM; the "
-    "metacomputer skill decides when the VM is the right tool. Never install or run cua-driver on the "
-    "Mac, and never use these tools for the user's own computer.\""
+    "known steps with run_steps, record, and verify from fresh state. Use for GUI work in those VMs; the "
+    "metacomputer skill decides when a VM is the right tool. Never install or run cua-driver on the "
+    "Mac, never approve its macOS permissions, and never use these tools for the user's own computer.\""
 )
-LAB_NOTE = """> **metacomputer's copy of the official Cua Driver {ver} skill pack** (Linux guide only; this
-> file, README.md and RUNTIME.md are edited, the other guides are unchanged; Cua's license is
-> in [LICENSE](LICENSE)). Here the driver runs **inside the lab
-> VM** and is reached only through the `metacomputer` MCP tools (`mcp__metacomputer__*`, or
+LAB_NOTE = """> **metacomputer's copy of the official Cua Driver {ver} skill pack** (its Linux guide; Cua's
+> macOS guide is written for a person's own Mac, so metacomputer's macOS notes stand in for it;
+> this file, README.md and RUNTIME.md are edited, the other guides are unchanged; Cua's license
+> is in [LICENSE](LICENSE)). Here the driver runs **inside the lab's
+> VMs** and is reached only through the `metacomputer` MCP tools (`mcp__metacomputer__*`, or
 > `mcp__plugin_metacomputer_metacomputer__*` from an older copy of the plugin);
 > `cua-driver` CLI examples apply inside the guest only. Read the lab's desktop
-> notes first: [DESKTOP.md]({notes}) (`skills/metacomputer/DESKTOP.md` in the project folder).
-> They take precedence over this pack where the VM differs: Firefox page fields
-> need foreground keys, Ctrl+L is fine in this disposable desktop, Firefox has no
-> typed browser route, and several app quirks.
+> notes first, for the computer's system (`health_report` says it): Linux,
+> [DESKTOP.md]({notes}); macOS, [MACOS-DESKTOP.md]({mac_notes}) (both in
+> `skills/metacomputer/` in the project folder). They take precedence over this pack
+> where the VMs differ: Firefox page fields need foreground keys, Ctrl+L is fine in a
+> disposable desktop, Firefox (a Linux computer's) and Safari (a macOS computer's) have no
+> typed browser route while Chrome on a Linux computer has page mode
+> ([BROWSER.md]({browser_notes})), a macOS app's menus need it in front, and several app
+> quirks.
 
 """
 SETUP_URL = "https://github.com/metavert-io/metacomputer#the-5-minute-install"
@@ -68,20 +79,24 @@ EDITS = [
      "`check_for_update`, `install_extension` or `update` from a task: an upgrade is a lab rebuild | "
      f"[Lab notes]({NOTES}) |"),
     (r"(^\| Browser tools refuse in the background +\| Not blocked:[^|]*)\|",
-     r"\1**Firefox in this VM ignores `set_value` and background typing in page fields: use the foreground "
-     r"route in the lab notes.** |"),
+     r"\1**Firefox on a Linux computer ignores `set_value` and background typing in page fields: use the "
+     r"foreground route in the lab notes.** |"),
     (r", by the steps and guardrails in \[MACOS\.md\]\(MACOS\.md#install-and-approve-permissions\)\.",
-     " (macOS only; it does not arise in this VM)."),
+     " (on a person's own Mac). Never on metacomputer's computers: a macOS computer's owner gives them, with "
+     f"{APPROVE} at their own terminal, and you never click those prompts, even when asked."),
     (r"^\| Web page in a browser +\|.*$",
-     "| Web page in a browser | Firefox (this VM's browser) has no typed browser route: `get_browser_state` "
-     "refuses `browser_route_unavailable`. Use the native tree, token clicks and foreground keys; see the "
-     f"[lab notes]({NOTES}) |"),
+     "| Web page in a browser | Firefox (a Linux computer's browser) and Safari (a macOS computer's) have no typed "
+     "browser route: `get_browser_state` refuses `browser_route_unavailable`. Use the native tree, token clicks and "
+     f"foreground keys in Firefox ([lab notes]({NOTES})), element tokens in Safari ([macOS notes]({MAC_NOTES})). "
+     "Chrome on a Linux computer has the typed route, page mode (`browser_prepare`, then the typed browser tools: "
+     f"[BROWSER.md]({BROWSER_NOTES})) |"),
     (r"^\| LibreOffice, Preview and other macOS editors +\|.*$",
-     f"| LibreOffice, Thunar, GTK dialogs in this VM | [Lab notes]({NOTES}): menus by `invoke_menu`, Save As, "
-     "Thunar List View |"),
+     f"| LibreOffice, Thunar, GTK dialogs; macOS apps | [Lab notes]({NOTES}): menus by `invoke_menu`, Save As, "
+     f"Thunar List View; [macOS notes]({MAC_NOTES}): menus with the app in front, element tokens, Cmd shortcuts |"),
     (r"^- Current host only: \[MACOS\.md\].*$",
-     "- Current host: [LINUX.md](LINUX.md). The macOS, Windows and embedding guides are not included in this "
-     "Linux-only copy."),
+     f"- Current host: [LINUX.md](LINUX.md) on a Linux computer; on a macOS computer, metacomputer's [macOS notes]"
+     f"({MAC_NOTES}). Cua's macOS guide (written for a person's own Mac, with install and permission steps that are "
+     "never an agent's here), and its Windows and embedding guides, are left out of this copy."),
     (r"^- \[EMBEDDING\.md\]\(EMBEDDING\.md\):.*\n", ""),
     # The frontmatter's OpenClaw block: it asks for a cua-driver command on the host's PATH (and the variables of an
     # embedding host app), and here the driver runs only in the VM, so OpenClaw would never offer the skill on the Mac.
@@ -94,20 +109,21 @@ EDITS = [
 # so those parts point to metacomputer's setup instead. (regex, replacement); README_NOTE is
 # inserted after its match instead of replacing it.
 README_NOTE = (
-    "> **metacomputer's copy** of Cua Driver {ver}'s skill pack, Linux guide only. Here Cua\n"
-    "> Driver runs only inside metacomputer's VM, which metacomputer's installer builds:\n"
-    f"> see [the 5-minute install]({SETUP_URL}).\n"
+    "> **metacomputer's copy** of Cua Driver {ver}'s skill pack, with its Linux guide (metacomputer's\n"
+    "> own notes cover its macOS computers). Here Cua Driver runs only inside metacomputer's VMs,\n"
+    f"> which metacomputer builds: see [the 5-minute install]({SETUP_URL}).\n"
     "> Don't install Cua Driver on your Mac or give it permissions there. The install and\n"
     "> update sections below are adapted for this; the rest is Cua's text. Cua's license:\n"
     "> [LICENSE](LICENSE).\n\n"
 )
 README_INSTALL = (
     "## Install Cua Driver\n\n"
-    "In metacomputer, Cua Driver runs only inside the VM. metacomputer's installer\n"
-    "downloads the pinned release (`CUA_DRIVER_VERSION` in `config/defaults.env`),\n"
-    "checks its SHA-256 and installs it in the VM when it builds the VM. Don't run\n"
-    "Cua's installer on your Mac, and don't grant Cua Driver Accessibility or Screen\n"
-    "Recording permission there. To set up metacomputer, see\n"
+    "In metacomputer, Cua Driver runs only inside the VMs. metacomputer downloads the\n"
+    "pinned release (`CUA_DRIVER_VERSION` in `config/defaults.env`), checks its SHA-256\n"
+    "and installs it in a VM when it builds the VM: its Linux build, or its macOS build\n"
+    "in a macOS VM, whose owner approves it there once (`metacomputer macos approve`).\n"
+    "Don't run Cua's installer on your Mac, and don't grant Cua Driver Accessibility or\n"
+    "Screen Recording permission there. To set up metacomputer, see\n"
     f"[the 5-minute install]({SETUP_URL}).\n\n"
     "## Install the skill\n\n"
     "This pack comes with metacomputer's Claude Code plugin, as `metacomputer:cua-driver`.\n"
@@ -134,8 +150,8 @@ FILE_EDITS = {
         (r"^- `MACOS\.md`, `WINDOWS\.md`, or `LINUX\.md`: host-specific launch, capture,\n"
          r"  accessibility, input delivery, permissions, and refusal boundaries\.\n",
          "- `LINUX.md`: host-specific launch, capture, accessibility, input delivery,\n"
-         "  permissions, and refusal boundaries (the macOS and Windows guides aren't in\n"
-         "  this Linux-only copy).\n"),
+         "  permissions, and refusal boundaries on Linux (Cua's macOS and Windows guides\n"
+         "  aren't in this copy: metacomputer's macOS notes cover its macOS computers).\n"),
         (r"^- `EMBEDDING\.md`: embedding the driver into another host application\.\n", ""),
         (r"^## Updates and source builds\n.*?(?=^## License\n)", README_UPDATES),
         (r"^## License\n.*\Z", README_LICENSE),
@@ -143,18 +159,18 @@ FILE_EDITS = {
     "RUNTIME.md": [
         (r"^For missing software, use the installation instructions in \[README\.md\]\(README\.md\) "
          r"with user approval\.[^\n]*$",
-         "In metacomputer, Cua Driver is installed only inside the VM, at the version metacomputer pins "
+         "In metacomputer, Cua Driver is installed only inside the VMs, at the version metacomputer pins "
          "([README.md](README.md#install-cua-driver)). Missing or mismatched driver software there is "
          "fixed by rebuilding the VM, never by installing or updating from a task: don't run "
-         "`update --apply` (`check-update` is read-only). Never install Cua Driver on the Mac or approve "
-         "its macOS permissions."),
+         "`update --apply` (`check-update` is read-only). Never install Cua Driver on the Mac, and never "
+         f"approve its macOS permissions yourself: on a macOS computer they're its owner's ({APPROVE})."),
         (r"^`skills update` replaces the installed pack\.[^\n]*$",
          "This pack is metacomputer's copy: `scripts/vendor-driver-skill.py` replaces it when the pinned "
          "driver version changes. Don't run `skills install` or `skills update` from a task."),
         (r" It is separate from the macOS privacy approvals \(TCC\) that the app itself needs; "
          r"see \[MACOS\.md\]\(MACOS\.md#install-and-approve-permissions\)\.",
-         " It is separate from the macOS privacy approvals (TCC) that the app itself needs on a Mac, "
-         "which don't arise in this VM."),
+         " It is separate from the macOS privacy approvals (TCC) that the app itself needs on macOS: on a "
+         f"metacomputer macOS computer its owner gives those once ({APPROVE}), never an agent."),
         (r" See \[EMBEDDING\.md\]\(EMBEDDING\.md\)\.",
          " (The embedding guide isn't in this Linux-only copy.)"),
     ],
@@ -219,7 +235,9 @@ def main(tarball):
         if pattern.startswith("^description"):
             text = rx.sub(lambda _: DESCRIPTION.format(ver=ver), text, count=1)
         elif pattern.startswith("^# cua-driver"):
-            text = rx.sub(lambda mo: mo.group(0) + LAB_NOTE.format(ver=ver, notes=NOTES), text, count=1)
+            text = rx.sub(lambda mo: mo.group(0) + LAB_NOTE.format(ver=ver, notes=NOTES, mac_notes=MAC_NOTES,
+                                                                       browser_notes=BROWSER_NOTES), text,
+                          count=1)
         else:
             text = rx.sub(repl, text, count=1)
     edited = {"SKILL.md": text}

@@ -110,9 +110,10 @@ question still waiting is withdrawn, and no further step starts.
 
 ## Not supported
 
-- **`teleport_app`.** Spaces copies a Mac app's session into a macOS sandbox, but
-  metacomputer's VM runs Ubuntu Linux, so a Mac app and its data can't run there. The
-  equivalent for the web is `secrets session load` (a sealed browser session). For a Linux
+- **`teleport_app`.** Spaces copies a Mac app's session into a macOS sandbox. metacomputer
+  doesn't copy an app's session from your Mac: its Ubuntu VM can't run a Mac app, and a macOS
+  computer ([docs/macos.md](macos.md)) starts with none of your apps or their data. The
+  equivalent for the web is `secrets session load` (a sealed browser session, Ubuntu computers). For a Linux
   app, install it in the VM (README, "Add apps") and sign in there.
 - **Firefox sessions and Firefox passwords.** Sessions load into Chrome only. For Firefox
   logins, export a CSV from a password manager and use `--csv`.

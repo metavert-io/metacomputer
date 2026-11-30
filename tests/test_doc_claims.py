@@ -3535,6 +3535,24 @@ CLAIMS = [
     ("SECURITY.md", r"`stop` \(your own server's too: it ends this Mac's hub, which keeps your browser alive\)",
      lambda m: (lambda f: f.index("handoff_hold_unless_override") < f.index("if ! remote_made; then"))(
          fn_src("bin/metacomputer", "do_stop_remote"))),
+    # A macOS computer's desktop notes (skills/metacomputer/MACOS-DESKTOP.md), where they say what the hub does
+    ("skills/metacomputer/MACOS-DESKTOP.md", r"In a `run_steps` batch the coordinate guard counts any key with Cmd as one "
+                                             r"that can open or close windows: it refuses a pixel step after it "
+                                             r"\(`pixels_after_window_change`\)",
+     lambda m: '"cmd", "command"' in raw("lib/mcp_hub.py") and 'BATCH_CODE = "pixels_after_window_change"' in raw("lib/mcp_hub.py")),
+    ("skills/metacomputer/MACOS-DESKTOP.md", r"the hub calls a read once more by itself, 8 s later, never an action",
+     lambda m: "PERM_RETRY_S = 8.0" in raw("lib/mcp_hub.py")),
+    # One listing for every channel (coding-agents/listing.json): drift fails sync-plugin --check
+    ("CLAUDE.md", r"`--check` also fails on a hand-written listing text \(the skills' descriptions, each channel's README "
+                  r"or context file: `listing.kept_texts\(\)`\) that doesn't name the computers as its `oses` does",
+     lambda m: "texts = listing_problems()" in raw("scripts/sync-plugin.py")
+     and "return 1 if diffs or texts else 0" in raw("scripts/sync-plugin.py")
+     and "if not got or d[\"oses\"] not in got:" in raw("lib/agentkit/listing.py")),
+    ("CLAUDE.md", r"every generator's `--check` passes\s+\(`GENERATOR_CHECKS`\)",
+     lambda m: "gen_checks \"$ROOT\" die" in raw("scripts/release.sh")
+     and all(g in re.search(r"GENERATOR_CHECKS=\((.*?)\)", raw("scripts/release.sh"), re.S).group(1)
+             for g in ("scripts/sync-plugin.py", "scripts/gen-providers.py", "scripts/gen-agents.py", "scripts/gen-sinks.py",
+                       "scripts/gen-guests.py", "scripts/gen-browsers.py", "scripts/build-openai-plugin.py"))),
 ]
 
 

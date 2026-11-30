@@ -1,12 +1,14 @@
 {
   "name": "metacomputer",
   "version": "0.6.1",
-  "description": "Gives your agent a disposable computer of its own: an isolated Ubuntu 24.04 desktop VM on your Mac that it operates like a person, through Cua Driver's MCP tools. Needs macOS on Apple silicon and metacomputer installed.",
+  "description": "Gives your agent a disposable computer of its own: an isolated Ubuntu or macOS desktop VM on your Mac, or an Ubuntu one in a cloud, that it operates like a person through Cua Driver's MCP tools, with skills for when and how to use it. Needs macOS on Apple silicon and metacomputer installed (its install script builds the first computer and adds the MCP tools to your agent).",
   "contextFileName": "agent-plugin/GEMINI.md",
   "mcpServers": {
     "metacomputer": {
       "command": "${extensionPath}${/}agent-plugin${/}bin${/}metacomputer",
-      "args": ["mcp-lazy"]
+      "args": [
+        "mcp-lazy"
+      ]
     }
   }
 }

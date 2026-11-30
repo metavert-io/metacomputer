@@ -312,8 +312,8 @@ LINT_FILES = {
     "get.sh": "plugin/get.sh is its byte copy (plugin/ stays byte for byte), and it runs before a checkout exists, so it "
               "can't read the manifests (its --no-chrome, as install.sh's)",
     "bench/README.md": "the benchmark's page for people: its tasks are written for the browser each tests",
-    "coding-agents/codex/channel.py": "the OpenAI plugin's description for people (what's on the VM's desktop), kept "
-                                      "word for word in the ZIP it builds",
+    "coding-agents/listing.json": "the listing's words for people, one source for every channel (lib/agentkit/listing.py): "
+                                  "what's on the computers' desktops, word for word in every channel's listing",
     "lib/hidden_text.py": "hidden-text scanning, which this refactor leaves as it is (the brief's rule: it must not "
                           "change): its docstring says what each browser's reads carry, and its notes name its checks",
     "lib/cardmask.py": "card masking, which this refactor leaves as it is (as above): its docstring says which reads "

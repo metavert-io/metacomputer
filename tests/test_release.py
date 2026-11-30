@@ -17,6 +17,11 @@ arguments and answers `pr create`, `pr list` (from a file the test writes) and `
 - --tag: refused before the PR is merged, or when the merge commit isn't on origin/main; its dry run changes
   nothing; then an annotated tag on the merge commit, pushed, get.sh's dry run (from origin/main, in a temporary
   HOME) picking it, and with --draft-release a GitHub Release made only as a draft; a second --tag is refused.
+- Every generator's --check (release.sh's GENERATOR_CHECKS, stand-ins that log): run before the suites, a failing one
+  refusing the release (no suite runs); and on --tag, again on the merge commit's own files, then the channel checklist
+  (scripts/release-channels.py, the real one, from the channels of coding-agents/): the channel files carrying the version
+  checked against it, and every channel's steps in the registry's order, filled in with the version, the tag, the merge
+  commit and the repository, in the dry run and after the tag.
 - The MCP Bundle (scripts/build-mcpb.py, the real one, with the files it's made from): the dry run shows server.json's
   change (its version, and packages[0]: mcpb, the release asset's URL, the bundle's SHA-256, stdio); the release
   commit holds it, and the SHA is the bundle's built from that commit's files; --tag builds it again from the merge
@@ -51,6 +56,8 @@ def write(path, text, mode=0o644):
 
 SUITES = re.findall(r"\b(test_[a-z0-9_]+)", re.search(r"NO_VM_SUITES=\((.*?)\)",
                                                        open(os.path.join(LAB, "scripts", "release.sh")).read(), re.S)[1])
+GENERATORS = re.findall(r"\b(scripts/[a-z0-9-]+\.py)", re.search(r"GENERATOR_CHECKS=\((.*?)\)",
+                                                                open(os.path.join(LAB, "scripts", "release.sh")).read(), re.S)[1])
 EXTENSION = """{
   "name": "metacomputer",
   "version": "0.2.0",
@@ -114,6 +121,12 @@ with open(os.environ["STUB_SUITE_LOG"], "a") as f:
     f.write(name + "\\n")
 sys.exit(1 if name in os.environ.get("STUB_FAIL_SUITES", "").split() else 0)
 """
+GENERATOR = """import os, sys
+name = os.path.basename(__file__)[:-3]
+with open(os.environ["STUB_GEN_LOG"], "a") as f:
+    f.write(name + " " + " ".join(sys.argv[1:]) + " " + os.path.dirname(os.path.dirname(os.path.abspath(__file__))) + "\\n")
+sys.exit(1 if name in os.environ.get("STUB_FAIL_GENS", "").split() else 0)
+"""
 CHECK_PUBLIC = """#!/bin/bash
 echo "check-public $*" >> "$STUB_CHECK_LOG"
 [ -z "${STUB_CHECK_FAIL:-}" ] || { echo "leak: something private"; exit 1; }
@@ -126,12 +139,13 @@ class World:
         self.td = td
         self.origin = os.path.join(td, "origin.git")
         self.work = os.path.join(td, "work")
-        self.logs = {k: os.path.join(td, f"{k}.log") for k in ("gh", "suite", "check", "getsh")}
+        self.logs = {k: os.path.join(td, f"{k}.log") for k in ("gh", "suite", "check", "getsh", "gen")}
         self.prs = os.path.join(td, "prs.json")
         fakebin = os.path.join(td, "bin")
         write(os.path.join(fakebin, "gh"), GH, 0o755)
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "MCOMP_"))}
         self.env.update(PATH=fakebin + ":" + os.environ.get("PATH", "/usr/bin:/bin"), HOME=os.path.join(td, "home"),
+                        STUB_GEN_LOG=self.logs["gen"],
                         GIT_CONFIG_NOSYSTEM="1", GIT_AUTHOR_NAME="Test", GIT_AUTHOR_EMAIL="test@example.invalid",
                         GIT_COMMITTER_NAME="Test", GIT_COMMITTER_EMAIL="test@example.invalid",
                         STUB_GH_LOG=self.logs["gh"], STUB_SUITE_LOG=self.logs["suite"],
@@ -154,8 +168,9 @@ class World:
             write(os.path.join(self.work, f), open(os.path.join(LAB, f)).read(), 0o755 if f.endswith(".sh") else 0o644)
         write(os.path.join(self.work, "get.sh"), GET_SH, 0o755)
         # what the MCP Bundle is made from (scripts/build-mcpb.py, the real one), and the registry's entry it's pinned in
-        for f in ("scripts/build-mcpb.py", "scripts/sync-plugin.py", "lib/gensafe.py", "plugin/.claude-plugin/plugin.json",
-                  "plugin/icon.png", "LICENSE", "server.json"):
+        for f in ("scripts/build-mcpb.py", "lib/gensafe.py", "plugin/.claude-plugin/plugin.json",
+                  "plugin/icon.png", "LICENSE", "server.json",
+                  "scripts/release-channels.py"):              # the channel checklist --tag prints (the real one)
             os.makedirs(os.path.dirname(os.path.join(self.work, f)), exist_ok=True)
             shutil.copy2(os.path.join(LAB, f), os.path.join(self.work, f))
         for d in ("lib/agentkit", "lib/guestkit", "coding-agents", "guests"):
@@ -163,6 +178,8 @@ class World:
                             dirs_exist_ok=True)
         for s in SUITES:
             write(os.path.join(self.work, "tests", s + ".py"), SUITE)
+        for g in GENERATORS:                                    # stand-ins: sync-plugin.py among them
+            write(os.path.join(self.work, g), GENERATOR, 0o755)
         self.git("-C", self.work, "add", "-A")
         self.git("-C", self.work, "commit", "-q", "-m", "start")
         self.git("-C", self.work, "tag", "v0.2.0")
@@ -236,6 +253,13 @@ def refusals(w):
     refused("check-public failing: refused, and no suite runs", ["0.3.0"], "check-public.sh -a found something",
             STUB_CHECK_FAIL="1")
     check("…check-public ran with -a", w.log("check") == ["check-public -a"] and not w.log("suite"), w.log("check"))
+    check("…and no generator check ran either", not w.log("gen"), w.log("gen"))
+    r = refused("a generator's check failing: refused, naming it, and no suite runs", ["0.3.0", "--dry-run", "--skip-tests"],
+                "generator check(s) failed: scripts/gen-agents.py", STUB_FAIL_GENS="gen-agents")
+    check("…after running every generator's --check on this checkout's files",
+          [x.split()[:2] for x in w.log("gen")] == [[os.path.basename(g)[:-3], "--check"] for g in GENERATORS]
+          and all(x.split()[2] == w.work or os.path.realpath(x.split()[2]) == os.path.realpath(w.work) for x in w.log("gen"))
+          and not w.log("suite"), w.log("gen"))
     refused("a suite failing: refused, naming it", ["0.3.0"], "suite(s) failed: test_hub", STUB_FAIL_SUITES="test_hub")
     check("…after running every suite", sorted(w.log("suite")) == sorted(SUITES), w.log("suite"))
     # an [Unreleased] with no entries
@@ -279,8 +303,9 @@ def prepare(w):
           and '+      "identifier": "https://github.com/metavert-io/metacomputer/releases/download/v0.3.0/metacomputer-0.3.0.mcpb",'
           in r.stdout and f'+      "fileSha256": "{sha}",' in r.stdout and f"the bundle, sha256 {sha}" in r.stdout,
           r.stdout[-1500:])
-    check("…ran check-public and every suite", w.log("check") == ["check-public -a"]
-          and sorted(w.log("suite")) == sorted(SUITES), (w.log("check"), len(w.log("suite"))))
+    check("…ran check-public, every generator's --check and every suite", w.log("check") == ["check-public -a"]
+          and [x.split()[:2] for x in w.log("gen")] == [[os.path.basename(g)[:-3], "--check"] for g in GENERATORS]
+          and sorted(w.log("suite")) == sorted(SUITES), (w.log("check"), w.log("gen"), len(w.log("suite"))))
     check("…and changed nothing (no branch, commit, push or PR)", w.state() == before and not w.log("gh"), w.log("gh"))
     r = w.release("0.3.0", "--dry-run", "--skip-tests")
     check("--dry-run --skip-tests leaves out the suites", r.returncode == 0 and not w.log("suite"), r.stderr[-200:])
@@ -367,9 +392,13 @@ def tag(w):
     check("…after building the bundle again from the merge commit's files: the one its server.json pins",
           f"the bundle built from {sha[:12]}'s files is the one its server.json pins" in r.stdout
           and "metacomputer-0.3.0.mcpb" in r.stdout, r.stdout[-800:])
+    checklist(w, r.stdout, sha, "the dry run")
     r = w.release("0.3.0", "--tag", "--draft-release")
     out = r.stdout + r.stderr
     check("--tag tags, pushes and checks get.sh", r.returncode == 0 and "Released v0.3.0" in out, out[-600:])
+    checklist(w, r.stdout, sha, "after the tag")
+    check("…printed after the tag is pushed", r.stdout.index("pushed v0.3.0") < r.stdout.index("Every channel to refresh"),
+          r.stdout[-400:])
     kind = w.git("--git-dir", w.origin, "cat-file", "-t", "refs/tags/v0.3.0")
     peeled = w.git("--git-dir", w.origin, "rev-parse", "refs/tags/v0.3.0^{commit}")
     check("…an annotated tag v0.3.0 on origin, on the merge commit", kind == "tag" and peeled == sha, (kind, peeled, sha))
@@ -389,6 +418,31 @@ def tag(w):
           (rel, out[-300:]))
     r = w.release("0.3.0", "--tag")
     check("a second --tag is refused (the tag exists)", r.returncode != 0 and "already exists" in r.stderr, r.stderr[-200:])
+
+
+def checklist(w, out, sha, when):
+    """--tag's channel list (scripts/release-channels.py), from the channels of this checkout's coding-agents/ (the
+    fixture's copy): the generator checks on the merge commit's files, the versioned files, every channel's lines."""
+    sys.path.insert(0, os.path.join(LAB, "lib"))
+    from agentkit import registry
+    names = [r["channel"] for n in registry.AGENTS if registry.has(n, "channel.py")
+             for r in getattr(registry.module(n, "channel"), "RELEASE", ())]
+    tail = out[out.find("Every channel to refresh for v0.3.0"):] if "Every channel to refresh for v0.3.0" in out else ""
+    gens = [x.split() for x in w.log("gen")]
+    check(f"{when}: the generator checks ran on the merge commit's own files (a temporary folder of the run's)",
+          [g[:2] for g in gens[-len(GENERATORS):]] == [[os.path.basename(g)[:-3], "--check"] for g in GENERATORS]
+          and all("mcomp-release." in g[2] and g[2].endswith("/tree") for g in gens[-len(GENERATORS):]), gens)
+    check(f"{when}: every channel to refresh, from the channels, in the registry's order",
+          tail and names and all(n in tail for n in names)
+          and [tail.index(n) for n in names] == sorted(tail.index(n) for n in names), (names, tail[:1500]))
+    check(f"{when}: the files that carry the version say v0.3.0's (server.json, gemini-extension.json)",
+          "✓ server.json says 0.3.0" in tail and "✓ gemini-extension.json says 0.3.0" in tail, tail[:600])
+    check(f"{when}: each line filled in: the version, the tag, the merge commit, the canonical repository (origin "
+          "isn't GitHub here), the listing's words; no placeholder left",
+          "gh workflow run mcp-registry.yml -R metavert-io/metacomputer -f version=0.3.0" in tail
+          and f"sha: {sha}" in tail and "--source-ref v0.3.0" in tail and "metacomputer-0.3.0.zip" in tail
+          and "Ubuntu or macOS" in tail and not re.search(r"\{[A-Z]+\}", tail), tail[-1500:])
+    check(f"{when}: a channel not listed yet says so (when: once it's listed)", "when: once it's listed" in tail, tail[-600:])
 
 
 def bundle_sha(tree, version):

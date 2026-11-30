@@ -86,6 +86,7 @@ PROGRAMS = {
     "scripts/remote-build.sh": ACTS,                        # script_handoff_hold, for the whole build
     "scripts/safe-rmtree.sh": NONE,                         # this Mac's folders (never a VM's)
     "scripts/sync-plugin.py": NONE,
+    "scripts/release-channels.py": NONE,                   # prints what to refresh in each channel; runs nothing
     "scripts/gen-providers.py": NONE,                      # files of this checkout, made from the manifests
     "scripts/gen-agents.py": NONE,                         # files of this checkout, made from the agents' manifests
     "scripts/gen-sinks.py": NONE,                          # files of this checkout, made from the sinks' manifests

@@ -4,8 +4,9 @@
 #
 #   scripts/release.sh VERSION [--dry-run] [--skip-tests]
 #       1. Prepare. Refuses unless: you're on main, up to date with origin/main, with a clean tree; the CHANGELOG
-#          has an [Unreleased] section with entries; scripts/check-public.sh -a passes; and every no-VM test suite
-#          passes (NO_VM_SUITES below, the list in CLAUDE.md). Then it moves [Unreleased] to [VERSION] - DATE
+#          has an [Unreleased] section with entries; scripts/check-public.sh -a passes; every generator's --check
+#          passes (GENERATOR_CHECKS below: the files made from the manifests and the listing's words are current);
+#          and every no-VM test suite passes (NO_VM_SUITES below, the list in CLAUDE.md). Then it moves [Unreleased] to [VERSION] - DATE
 #          (a new, empty [Unreleased] above it), sets gemini-extension.json's version to VERSION, builds the MCP Bundle
 #          (scripts/build-mcpb.py, at VERSION, from the files this commit holds) and pins it in server.json (its
 #          version, and packages[0]: the release asset's URL, its SHA-256, stdio), commits that on a branch
@@ -20,7 +21,10 @@
 #          confirm it now installs vVERSION. --draft-release also drafts a GitHub Release from the CHANGELOG
 #          section, with the bundle attached (metacomputer-VERSION.mcpb): a draft only, never published (publishing
 #          it is the owner's decision; the registry workflow, mcp-registry.yml, runs after that). Nothing is uploaded
-#          from CI.
+#          from CI. Last, it prints every channel to refresh for the release, from the channels themselves
+#          (scripts/release-channels.py, run from the tagged commit's files after their generator checks): the
+#          channel files that carry the version checked against VERSION, then each channel's steps and checks (the
+#          MCP Registry, OpenAI's ZIP, ClawHub, Hermes Agent's catalog, ...), all of them the owner's to do.
 #
 #   --dry-run      run every check and show what it would do (the CHANGELOG and server.json changes as diffs, each
 #                  command);
@@ -39,6 +43,10 @@ NO_VM_SUITES=(test_actionlog test_recording test_vm_shell test_vm_claude test_ss
   test_hidden_text test_multi_vm test_vault_codes test_guest_profiles test_guests test_macos test_netpolicy test_botcheck test_browsers
   test_traces test_page_guest test_update test_agents test_cloud_adapters test_session_guard test_remote test_sprites
   test_agent_setup test_vault_payments test_help test_acting test_vercel test_cloudflare)
+# Every generator's check (each SCRIPT --check changes nothing and fails when what it makes isn't current), run before
+# the release PR is opened and again, as a report, on the tagged commit's files.
+GENERATOR_CHECKS=(scripts/sync-plugin.py scripts/gen-providers.py scripts/gen-agents.py scripts/gen-sinks.py
+  scripts/gen-guests.py scripts/gen-browsers.py scripts/build-openai-plugin.py)
 REMOTE=origin
 MAIN=main
 CANONICAL_SLUG="metavert-io/metacomputer"   # get.sh's own repository: its dry run needs no --repo for it
@@ -112,6 +120,21 @@ check_public() { # standalone, gated on its exit code (never piped)
       "Fix it, commit through a PR, and run this again."
   fi
 }
+gen_checks() { # DIR die|warn: each of GENERATOR_CHECKS on DIR's files, standalone, each gated on its own exit status
+  local gen bad=()       # (not g: that's ok()'s colour)
+  for gen in ${GENERATOR_CHECKS[@]+"${GENERATOR_CHECKS[@]}"}; do
+    if python3 -B "$1/$gen" --check > "$TMP/generator.log" 2>&1 < /dev/null; then
+      ok "$gen --check"
+    else
+      printf '  %s %s --check: failed\n' "${r}✗${o}" "$gen"; sed 's/^/      /' "$TMP/generator.log"; bad+=("$gen")
+    fi
+  done
+  [ "${#bad[@]}" -eq 0 ] && return 0
+  [ "$2" = die ] && die "${#bad[@]} generator check(s) failed: ${bad[*]}" \
+    "Run each without --check, commit what it writes through a PR, and run this again."
+  warn "${#bad[@]} generator check(s) failed on these files: ${bad[*]}"
+  return 1
+}
 section_of() { # FILE VERSION: the body of CHANGELOG's ## [VERSION] section
   python3 - "$1" "$2" <<'PY'
 import re, sys
@@ -176,6 +199,18 @@ PY
   url_origin="$(git remote get-url "$REMOTE")" || die "no remote $REMOTE"
   slug="$(printf '%s' "$url_origin" | sed -E 's#^(https://|ssh://git@|git@)github\.com[:/]##; s#\.git$##; s#/$##')"
   repo_arg=(); [ "$slug" = "$CANONICAL_SLUG" ] || repo_arg=(--repo "$url_origin")   # empty for the real repository (bash 3.2: guard it)
+  gh_repo="$slug"; [[ "$gh_repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || gh_repo="$CANONICAL_SLUG"   # the channels' GitHub repository
+  channels() { # after the tag: the tagged commit's generator checks, then every channel to refresh (its own files' list)
+    step "Every channel to refresh for $TAG$([ "$DRY" = 1 ] && echo "  (once it's tagged)")"
+    say "  The generator checks on ${sha:0:12}'s files (what the channels read from the repository):"
+    gen_checks "$TMP/tree" warn
+    if python3 -B "$TMP/tree/scripts/release-channels.py" "$VERSION" "$sha" "$gh_repo" > "$TMP/channels.txt" 2>&1 < /dev/null; then
+      say ""; sed 's/^./  &/' "$TMP/channels.txt"
+    else
+      say ""; sed 's/^./  &/' "$TMP/channels.txt"
+      warn "scripts/release-channels.py found something to fix (above): a channel file doesn't say $VERSION, or a channel's list is malformed"
+    fi
+  }
   git show "$REMOTE/$MAIN:get.sh" > "$TMP/get.sh" 2>/dev/null || die "no get.sh on $REMOTE/$MAIN"
   getsh_check() { # the release get.sh's dry run picks, from a temporary HOME
     mkdir -p "$TMP/home"
@@ -193,6 +228,7 @@ PY
     fi
     [ "$DRAFT" = 0 ] || would gh release create "$TAG" --draft --verify-tag --title "\"metacomputer $VERSION\"" --notes-file NOTES \
                                 "metacomputer-$VERSION.mcpb"
+    channels
     say ""; say "Dry run: nothing was changed. The release notes would be:"; cat "$TMP/notes.md"
     exit 0
   fi
@@ -225,7 +261,8 @@ PY
         "  python3 scripts/build-mcpb.py --version $VERSION --out metacomputer-$VERSION.mcpb (sha256 ${built:0:16}...)," \
         "  then gh release upload $TAG metacomputer-$VERSION.mcpb, before the registry workflow runs."
   fi
-  say ""; say "${g}Released $TAG.${o}"
+  channels
+  say ""; say "${g}Released $TAG.${o} Refresh the channels above (each is yours to do)."
   exit 0
 fi
 
@@ -263,6 +300,8 @@ case "$entries" in
 esac
 ok "the CHANGELOG's [Unreleased] has $entries entries"
 check_public
+step "Generator checks (${#GENERATOR_CHECKS[@]})"
+gen_checks "$ROOT" die
 
 if [ "$SKIP_TESTS" = 1 ]; then
   warn "test suites left out (--skip-tests, dry run only)"
@@ -344,10 +383,10 @@ FILES+=(server.json)
 section_of "$TMP/CHANGELOG.new" "$VERSION" > "$TMP/notes.md"
 {
   printf 'Release %s: moves the CHANGELOG'"'"'s [Unreleased] entries to [%s] - %s.\n\n' "$VERSION" "$VERSION" "$DATE"
-  printf 'Checked before this PR was opened: main at %s, a clean tree, `scripts/check-public.sh -a`, and the %s no-VM suites%s.\n\n' \
-    "$(git rev-parse --short=12 HEAD)" "${#NO_VM_SUITES[@]}" "$([ "$SKIP_TESTS" = 1 ] && echo " (left out: dry run)")"
+  printf 'Checked before this PR was opened: main at %s, a clean tree, `scripts/check-public.sh -a`, the %s generator checks, and the %s no-VM suites%s.\n\n' \
+    "$(git rev-parse --short=12 HEAD)" "${#GENERATOR_CHECKS[@]}" "${#NO_VM_SUITES[@]}" "$([ "$SKIP_TESTS" = 1 ] && echo " (left out: dry run)")"
   printf 'The MCP Bundle, metacomputer-%s.mcpb, is pinned in server.json: sha256 %s.\n\n' "$VERSION" "$BUNDLE_SHA"
-  printf 'After merging: `scripts/release.sh %s --tag` builds the bundle again from the merge commit (it must match), tags it %s, pushes the tag and checks that get.sh installs it.\n\n' "$VERSION" "$TAG"
+  printf 'After merging: `scripts/release.sh %s --tag` builds the bundle again from the merge commit (it must match), tags it %s, pushes the tag, checks that get.sh installs it, and prints every channel to refresh.\n\n' "$VERSION" "$TAG"
   printf '## %s\n\n' "$VERSION"; cat "$TMP/notes.md"
 } > "$TMP/pr.md"
 

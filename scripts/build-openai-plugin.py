@@ -24,7 +24,8 @@ The MCP variant (--mcp, metacomputer-VERSION-mcp.zip; the channel's OPENAI "mcp"
 .mcp.json, the server as a local stdio entry ({"type": "stdio", "command": "./bin/metacomputer", "args": ["mcp-lazy"],
 "cwd": "."}), which the manifest names ("mcpServers": "./.mcp.json"); and bin/metacomputer, the package's own launcher,
 agent-plugin's byte for byte, which runs the metacomputer installed on the Mac or says how to set it up. Its
-description and long description say what it brings. The skills-only ZIP stays what it was, byte for byte.
+description and long description say what it brings: the listing's words (coding-agents/listing.json) with the
+variant's own lines (the channel's "words"). The skills-only ZIP stays what it was, byte for byte.
 
 Its sources are regular files only: a skill folder, a file it takes, or a folder on their way that is a link is
 refused (it would bring in what it points to). Entries are in a fixed order, dated 1980-01-01, with fixed modes (0644;
@@ -111,8 +112,8 @@ import strictargs  # noqa: E402  (argparse that refuses what a command wouldn't 
 def _package():
     """The package's description, an agent's channel's OPENAI (coding-agents/<name>/channel.py): its manifest's path in
     the package and the channel file it's made from, its skills and its other files, (source, path in the package),
-    and its MCP variant's ("mcp": the server's name, its arguments, its launcher (source, path), its description and
-    long description)."""
+    and its MCP variant's ("mcp": the server's name, its arguments, its launcher (source, path), and "words", which
+    makes its description and long description from the listing's words: called with sync-plugin's S)."""
     from agentkit import registry
     for n in registry.AGENTS:
         if registry.has(n, "channel.py") and getattr(registry.module(n, "channel"), "OPENAI", None):
@@ -200,8 +201,8 @@ def manifest(version, mcp=False):
              "requires_local_executor", "interface"]
     if mcp:
         d["mcpServers"] = "./" + MCP["config"]
-        d["description"] = MCP["description"]
-        d["interface"]["longDescription"] = MCP["longDescription"]
+        sync = sync_plugin()
+        d["description"], d["interface"]["longDescription"] = MCP["words"](sync.S)
         order.insert(order.index("skills") + 1, "mcpServers")
     return (json.dumps({k: d[k] for k in order}, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
 

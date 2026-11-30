@@ -1,9 +1,9 @@
 # metacomputer (Agent Plugins package)
 
-metacomputer gives your agent a disposable computer of its own: an Ubuntu 24.04 desktop in a virtual machine on your
-Mac. The agent operates it the way a person would, reading the screen through the accessibility tree, clicking and
-typing in Firefox, Chrome and other desktop apps, and recording video of what it did. The VM is kept away from your
-files, your accounts, your Mac and your network.
+metacomputer gives your agent a disposable computer of its own: an Ubuntu or macOS desktop in a virtual machine on
+your Mac, or an Ubuntu one in a cloud. The agent operates it the way a person would, reading the screen through the
+accessibility tree, clicking and typing in Firefox, Chrome, Safari and other desktop apps, and recording video of what
+it did. The VM is kept away from your files, your accounts, your Mac and your network.
 
 This folder is metacomputer packaged in the portable [Agent Plugins](https://agent-plugins.org/specification) format
 (1.0.0), the one Hermes Agent installs:
@@ -18,7 +18,8 @@ safety notes; it lists them first.)
 ## What it contains
 
 - **Skills:** `metacomputer`, which tells the agent when a task belongs on the VM and how to drive its desktop, and
-  `cua-driver`, the guide to Cua Driver's tools on Linux (from Cua, MIT-licensed; its license is in the skill's folder).
+  `cua-driver`, the guide to Cua Driver's tools (from Cua, MIT-licensed, its Linux guide; metacomputer's own notes cover
+  macOS; its license is in the skill's folder).
 - **An MCP server,** `metacomputer` (`mcp.json`): `./bin/metacomputer mcp-lazy`. Its tools are Cua Driver's, which run
   inside the VM, with every call going through metacomputer's hub on your Mac and its guards (one session at a time,
   real input for Chrome, the limits of bounded mode).
