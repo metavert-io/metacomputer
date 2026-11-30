@@ -1073,8 +1073,32 @@ def f5_checks():
           br.get("pass") is True and len(br.get("checks") or []) == 150, {k: br.get(k) for k in ("pass", "error")})
 
 
+def f6_checks():
+    print("\nF6: a benchmark check keeps the whole 120 s it always had, in the guest")
+    import bench
+    seen = {}
+
+    def fake_mc(*args, input=None, timeout=300):
+        seen["mc_timeout"] = timeout
+        payload = json.loads(input)
+        seen["guest_timeout"] = payload.get("timeout")
+        return 0, 'MCOMP-CHECK {"rc": 0, "timed_out": false, "seconds": 1, "out": "", "err": "", ' \
+                  '"report": "{\\"pass\\": true, \\"score\\": 1, \\"checks\\": []}"}\n', ""
+    real = bench.mc
+    bench.mc = fake_mc
+    try:
+        r = bench.check_task({"check": "C.add('x', 1, True)"})
+    finally:
+        bench.mc = real
+    check("the guest's deadline for a bench check is 120 s (it was the whole ssh call's)",
+          seen.get("guest_timeout") == 120, seen)
+    check("...and the Mac's is that plus the grace for connecting (150 s)", seen.get("mc_timeout") == 120 + checkmod.GRACE_S,
+          seen)
+    check("...(the answer read as before)", r.get("pass") is True, r)
+
+
 SECTIONS = [runner_checks, bench_checks, freeze_checks, author_checks, verify_checks, evidence_checks, finish_checks,
-            scope_checks, f1_checks, f2_f3_checks, f4_checks, f5_checks]
+            scope_checks, f1_checks, f2_f3_checks, f4_checks, f5_checks, f6_checks]
 
 
 def main(argv):

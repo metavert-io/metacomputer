@@ -291,7 +291,9 @@ def setup_task(t):
 # in a fresh private folder in the guest under python3 -I, with checklib copied into that folder only. Its result is
 # what this always returned: the check's report, or not passed with the end of what went wrong.
 CHECK_HEAD = check.CHECK_HEAD
-CHECK_TIMEOUT_S = 90            # the guest's deadline for one check; the Mac's is check.GRACE_S more (120 s, as before)
+# The guest gives a check the whole 120 s the ssh call used to have, as before; the Mac waits check.GRACE_S longer (150 s)
+# for connecting and starting Python, so the check's own time is never cut short.
+CHECK_TIMEOUT_S = 120
 
 
 def mc_transport(cmd, data, timeout):
