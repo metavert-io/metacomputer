@@ -1,7 +1,7 @@
 # Desktop notes: a macOS computer
 
 For a computer that runs macOS: `health_report` says so, in the hub's note `metacomputer hub: this virtual computer …
-runs macOS …, in a VM: not the user's Mac`, and `metacomputer list` shows it. It's a macOS virtual machine on this Mac, driven through the same
+runs macOS …, in a VM: not the user's Mac`, and `metacomputer list` shows it. It's a macOS virtual machine on this Mac or on another Mac of the user's (a Mac host), driven through the same
 metacomputer tools and hub as an Ubuntu one, by macOS accessibility's element tokens. Use it to develop and test on
 macOS: apps, installers, scripts, sites in Safari.
 

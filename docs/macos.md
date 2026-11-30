@@ -1,6 +1,7 @@
 # macOS computers
 
-A macOS computer is a macOS virtual machine on this Mac that your agent drives the way it drives an Ubuntu one:
+A macOS computer is a macOS virtual machine on this Mac (or on another Mac of yours that keeps VMs for this one:
+[hosts.md](hosts.md)) that your agent drives the way it drives an Ubuntu one:
 through Cua Driver inside the VM, with every hub guard, on the same isolated network. It's for developing and testing
 on macOS: your apps and installers, sites in Safari, documents in TextEdit, scripts.
 

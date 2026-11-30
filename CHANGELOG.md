@@ -19,7 +19,9 @@ All notable changes to metacomputer are recorded here. The format follows
   answer word for word); nothing needs Code Mode, and the skill never suggests turning it on. The README says Code Mode
   works with metacomputer too. And a rule: a key a site makes while the agent sets it up (an API key on a dashboard)
   is the user's to store; the agent never copies it into code, a file, a command or its reply (SECRETS.md, "Never").
-- **docs/macos.md** no longer lists macOS computers on another Mac as unsupported: a Mac host keeps them (since 0.7.1).
+- **macOS computers on another Mac:** docs/macos.md no longer lists them as unsupported (a Mac host keeps them since
+  0.7.1), and the lines that said a macOS computer is on this Mac (docs/macos.md, the skill's "What it is" and
+  MACOS-DESKTOP.md, guests/macos/README.md, the README, TESTING.md) now say this Mac or a Mac host.
 
 ## [0.7.1] - 2026-11-30
 
