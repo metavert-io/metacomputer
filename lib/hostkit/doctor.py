@@ -11,10 +11,11 @@ from ~/.ssh/environment (PermitUserEnvironment no), and run nothing else instead
 ChrootDirectory none).
 
 Which sshd, with which settings (serving_sshd): the listener among this process's parents, with every -f and -o of
-its own command line, in order (sshd takes the last -f); or, with none (an sshd launchd starts for each connection),
-Remote Login's own job, launchd's com.openssh.sshd, which runs /usr/sbin/sshd -i with no settings file or option of
-its own. Anything else (parents that can't be read, a listener's command line that can't be read exactly, another
-launchd job) can't be told: a stop.
+its own command line, in order (sshd takes the last -f), or an sshd among them whose own command line is readable
+(an `sshd -i -f ...` started by launchd): its arguments; or, with neither (an sshd launchd starts for each connection
+and whose command line has gone), Remote Login's own job, launchd's com.openssh.sshd, which runs /usr/sbin/sshd -i
+with no settings file or option of its own, but only when it's the one launchd job that runs an sshd. Anything else
+(parents that can't be read, a command line that can't be read exactly, another sshd job) can't be told: a stop.
 
 What `sshd -T` needs, run as this account (no root): a host key it can read, since the system's are root's only (it
 stops with "no hostkeys available" otherwise): a throwaway one, made for the run (-h; it changes nothing checked
@@ -105,26 +106,70 @@ def listener_args(argv):
     return argv[0], out
 
 
-def remote_login():
-    """Remote Login's own sshd: launchd's com.openssh.sshd job runs /usr/libexec/sshd-keygen-wrapper, which runs
-    /usr/sbin/sshd -i with no settings file or option of its own (macOS's base system, in Recovery, adds
-    -oPamServiceName and -oAppleBaseSystem, which change nothing checked here). Unknown when launchd's job isn't that."""
+def launchctl(*args):
+    """launchctl ARGS: (exit status, what it printed)."""
     try:
-        out = subprocess.run(["/bin/launchctl", "print", "system/com.openssh.sshd"], capture_output=True, text=True,
-                             timeout=10, env=ENV, stdin=subprocess.DEVNULL).stdout
+        r = subprocess.run(["/bin/launchctl", *args], capture_output=True, text=True, timeout=10, env=ENV,
+                           stdin=subprocess.DEVNULL)
+        return r.returncode, r.stdout
     except (OSError, subprocess.SubprocessError):
-        out = ""
-    m = re.search(r"\n\s*arguments = \{\n((?:[^\n}]*\n)*?)\s*\}", out)
-    if "\n\tprogram = /usr/libexec/sshd-keygen-wrapper\n" not in out or not m \
-            or [ln.strip() for ln in m.group(1).splitlines() if ln.strip()] != ["sshd-keygen-wrapper"]:
-        raise Unknown("the sshd launchd started for this connection isn't Remote Login's own (com.openssh.sshd, "
-                      "/usr/libexec/sshd-keygen-wrapper), as far as launchctl says, so its settings can't be told")
+        return 1, ""
+
+
+def _job(text):
+    """(program, [arguments]) of a launchd job as launchctl print shows it."""
+    prog = (re.search(r"^\tprogram = (.*)$", text, re.M) or [None, ""])[1].strip()
+    m = re.search(r"^\targuments = \{\n((?:[^\n]*\n)*?)\t\}", text, re.M)
+    return prog, [ln.strip() for ln in (m.group(1) if m else "").splitlines() if ln.strip()]
+
+
+def sshd_jobs():
+    """Every launchd job this account can see (the system's, its GUI session's, its own) that runs an sshd: its
+    program or one of its arguments names one (sshd, sshd-keygen-wrapper, sshd-session...). [(domain/label, program,
+    arguments)]. Unknown when a domain or a job in it can't be read."""
+    uid, out = os.getuid(), []
+    for domain in ("system", f"gui/{uid}", f"user/{uid}"):
+        rc, text = launchctl("print", domain)
+        if rc != 0:
+            if domain == "system":
+                raise Unknown("launchd's system jobs can't be listed (launchctl print system)")
+            continue                                 # (no GUI session, say: no jobs there)
+        m = re.search(r"^\tservices = \{\n((?:[^\n]*\n)*?)\t\}", text, re.M)
+        if not m:
+            raise Unknown(f"launchd's {domain} jobs can't be read (launchctl print {domain})")
+        for ln in m.group(1).splitlines():
+            label = ln.split()[-1] if ln.split() else ""
+            if not label:
+                continue
+            rc, job = launchctl("print", f"{domain}/{label}")
+            if rc != 0:
+                raise Unknown(f"launchd's job {domain}/{label} can't be read, so whether it runs an sshd can't be told")
+            prog, args = _job(job)
+            if any("sshd" in w.lower() for w in [prog, *args]):
+                out.append((f"{domain}/{label}", prog, args))
+    return out
+
+
+def remote_login():
+    """Remote Login's own sshd, for a connection no listener among this process's parents serves: launchd's
+    com.openssh.sshd runs /usr/libexec/sshd-keygen-wrapper, which runs /usr/sbin/sshd -i with no settings file or option
+    of its own (macOS's base system, in Recovery, adds -oPamServiceName and -oAppleBaseSystem, which change nothing
+    checked here). Taken only when it's the one launchd job that runs an sshd (sshd_jobs): with any other (a custom
+    `sshd -i -f ...` job, say), which one served this connection can't be told, and Unknown."""
+    jobs = sshd_jobs()
+    if jobs != [("system/com.openssh.sshd", "/usr/libexec/sshd-keygen-wrapper", ["sshd-keygen-wrapper"])]:
+        raise Unknown("launchd's jobs that run an sshd aren't Remote Login's own alone ("
+                      + (", ".join(f"{j[0]}: {' '.join([j[1], *j[2]])[:80]}" for j in jobs[:4]) or "none") + "), so which "
+                      "one served this connection, and with which settings, can't be told")
     return SSHD, [], "Remote Login's own sshd (launchd's com.openssh.sshd: /usr/sbin/sshd -i)"
 
 
 def serving_sshd(under_sshd=True):
-    """(program, settings arguments, which one it is) of the sshd that serves this process (module docstring).
-    UNDER_SSHD false (host doctor, run at a terminal): with no sshd among its parents, Remote Login's."""
+    """(program, settings arguments, which one it is) of the sshd that serves this process (module docstring): the
+    listener among its parents (its title shows its command line), or an sshd among them whose own command line is
+    readable (an `sshd -i -f ...` a launchd job started): those arguments, never another's; with neither, Remote
+    Login's own job, when it's launchd's only sshd. UNDER_SSHD false (host doctor, run at a terminal): with no sshd
+    among its parents, Remote Login's the same way."""
     pid, seen, sshd_seen = os.getppid(), 0, False
     while pid > 1 and seen < 64:
         seen += 1
@@ -136,6 +181,9 @@ def serving_sshd(under_sshd=True):
         if words[:1] == ["sshd:"] and "[listener]" in words:
             prog, args = listener_args(words[1:words.index("[listener]")])
             return prog, args, "its listener: " + " ".join(words[1:words.index("[listener]")])[:200]
+        if words and os.path.basename(words[0]) == "sshd":
+            prog, args = listener_args(words)            # its own command line, as it is (an inetd-style -i one)
+            return prog, args, "its sshd: " + " ".join(words)[:200]
         if words and os.path.basename(words[0].rstrip(":")).startswith("sshd"):
             sshd_seen = True
         pid = ppid

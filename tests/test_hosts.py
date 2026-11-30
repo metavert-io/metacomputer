@@ -1838,6 +1838,61 @@ def doctor_checks(td):
             got = None
         check(f"the listener's command line, as its title shows it: {title!r} -> "
               + (f"its -f and -o, in order" if ok else "can't be read exactly: a stop"), got == ok, got)
+    # Which sshd, without a listener among the parents: an sshd whose own command line is there (an `sshd -i -f ...` a
+    # launchd job started) is taken as it is; else Remote Login's own job, only when it's launchd's only sshd job.
+    uid = os.getuid()
+    std = ("\tprogram = /usr/libexec/sshd-keygen-wrapper\n\targuments = {\n\t\tsshd-keygen-wrapper\n\t}\n")
+    custom = ("\tprogram = /usr/sbin/sshd\n\targuments = {\n\t\t/usr/sbin/sshd\n\t\t-i\n\t\t-f\n"
+              "\t\t/etc/ssh/custom.conf\n\t}\n")
+    other = "\tprogram = /usr/libexec/somethingd\n\targuments = {\n\t\tsomethingd\n\t}\n"
+
+    def fake_launchd(jobs, broken=()):
+        def run(*args):
+            if args == ("print", "system"):
+                return 0, "system = {\n\tservices = {\n" + "".join(f"\t\t       0      - \t{k}\n" for k in jobs) + "\t}\n}\n"
+            if args == ("print", f"gui/{uid}"):
+                return 113, ""
+            if args == ("print", f"user/{uid}"):
+                return 0, "user = {\n\tservices = {\n\t}\n}\n"
+            label = args[1].split("/", 1)[1]
+            return (1, "") if label in broken else (0, jobs[label])
+        return run
+    real_launchctl, real_parent = doctor.launchctl, doctor._parent
+    try:
+        for jobs, broken, ok, why in (({"com.openssh.sshd": std, "com.apple.x": other}, (), True, "Remote Login's own, alone"),
+                                      ({"com.openssh.sshd": std, "com.example.sshd": custom}, (), False,
+                                       "Remote Login's and a custom sshd -i -f job (which served this connection?)"),
+                                      ({"com.example.sshd": custom}, (), False, "a custom sshd job only"),
+                                      ({"com.openssh.sshd": std, "com.apple.y": other}, ("com.apple.y",), False,
+                                       "a job launchctl can't print")):
+            doctor.launchctl = fake_launchd(jobs, broken)
+            try:
+                got = doctor.remote_login()[1]
+            except doctor.Unknown:
+                got = None
+            check(f"no listener among the parents: {why} -> " + ("Remote Login's (no settings arguments)" if ok else "a stop"),
+                  (got == []) if ok else got is None, got)
+        doctor.launchctl = fake_launchd({"com.openssh.sshd": std})
+        for chain, want, why in (
+                ({1001: (1002, "sshd-session: me@notty"), 1002: (1003, "/usr/sbin/sshd -i -f /etc/ssh/custom.conf"),
+                  1003: (1, "/sbin/launchd")}, ["-f", "/etc/ssh/custom.conf"], "an sshd -i -f ... among them: its arguments"),
+                ({1001: (1002, "sshd-session: me@notty"), 1002: (1003, "/usr/sbin/sshd -i -f custom.conf"),
+                  1003: (1, "/sbin/launchd")}, None, "...a relative -f: a stop, never Remote Login's instead"),
+                ({1001: (1002, "sshd-session: me@notty"), 1002: (1, "sshd-session: me [priv]")}, [],
+                 "titled sshd-session processes up to launchd: Remote Login's own"),
+                ({1001: (1002, "-zsh"), 1002: (1, "/sbin/launchd")}, None, "no sshd among them at all: a stop")):
+            doctor._parent = lambda pid, c=chain: c.get(pid)
+            real_getppid = os.getppid
+            os.getppid = lambda: 1001
+            try:
+                got = doctor.serving_sshd()[1]
+            except doctor.Unknown:
+                got = None
+            finally:
+                os.getppid = real_getppid
+            check(f"which sshd serves the line: {why}", got == want, got)
+    finally:
+        doctor.launchctl, doctor._parent = real_launchctl, real_parent
     found = doctor.findings(under_sshd=False)
     check("host doctor here (no sshd above it): Remote Login's own sshd, its settings by sshd -T",
           any("Remote Login's own sshd" in f["what"] for f in found), found)

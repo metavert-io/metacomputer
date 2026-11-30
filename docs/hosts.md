@@ -187,10 +187,13 @@ the account's login shell, after its own settings, so these on the host can pre-
 `metacomputer host doctor [--json]`, run on the host, doesn't read sshd's settings itself: it asks sshd for them
 (`sshd -T`, sshd's own configuration dump, for this connection), so quoting, `Include`, `Match` and its patterns are
 sshd's own. Which sshd: the listener among the agent's parents, with every `-f` and `-o` of its own command line, in
-order (sshd takes the last `-f`); with none (sshd started by launchd for each connection), Remote Login's own
-(launchd's `com.openssh.sshd`, which runs `/usr/sbin/sshd -i` with no settings file or option of its own). It says
-**stop** for any of the above, and whenever it can't tell: parents it can't read, a listener command line it can't
-read exactly (a value with a space in it), another launchd job, an `sshd -T` that fails, an `Include` whose folder the
+order (sshd takes the last `-f`), or an sshd among them whose own command line is there (an `sshd -i -f ...` a
+launchd job started): its arguments, never another's; with neither (sshd started by launchd for each connection),
+Remote Login's own (launchd's `com.openssh.sshd`, which runs `/usr/sbin/sshd -i` with no settings file or option of
+its own), but only when it's the one launchd job (the system's, the GUI session's or the account's) that runs an
+sshd. It says **stop** for any of the above, and whenever it can't tell: parents it can't read, a command line it can't
+read exactly (a value with a space in it, a relative `-f`), another sshd job in launchd (which one served this
+connection can't be told), a launchd job it can't read, an `sshd -T` that fails, an `Include` whose folder the
 account can't list (root's sshd may see files there it can't), or any `Match` block with a criterion other than
 `User` and `Group`, whether it holds for this connection or not (one evaluation speaks only for this connection: a
 block that holds can hide what another connection gets). Then **check** (another key source) and

@@ -2108,10 +2108,14 @@ CLAIMS = [
      and "return settings, missed, [(line, crit) for crit, line in syntax]" in py_top_fn("lib/hostkit/doctor.py", "dump")),
     ("SECURITY.md", r"`UseDNS yes` \(sshd may match by the controller's resolved name,\s+not the address checked\)",
      lambda m: 'if settings.get("usedns", ["no"]) != ["no"]:' in py_top_fn("lib/hostkit/doctor.py", "sshd_findings")),
+    ("SECURITY.md", r"any launchd job that runs an sshd besides Remote\s+Login's own",
+     lambda m: 'if jobs != [("system/com.openssh.sshd", "/usr/libexec/sshd-keygen-wrapper", ["sshd-keygen-wrapper"])]:' in py_top_fn("lib/hostkit/doctor.py", "remote_login")
+     and 'for domain in ("system", f"gui/{uid}", f"user/{uid}"):' in py_top_fn("lib/hostkit/doctor.py", "sshd_jobs")
+     and 'if words and os.path.basename(words[0]) == "sshd":' in py_top_fn("lib/hostkit/doctor.py", "serving_sshd")),
     ("SECURITY.md", r"with the\s+listener's own `-f` and `-o` arguments in order, or Remote Login's job's none",
      lambda m: 'if ch in "fo":' in py_top_fn("lib/hostkit/doctor.py", "listener_args")
      and 'raise Unknown(f"the listener\'s command line can\'t be read exactly' in py_top_fn("lib/hostkit/doctor.py", "listener_args")
-     and '"\\n\\tprogram = /usr/libexec/sshd-keygen-wrapper\\n"' in py_top_fn("lib/hostkit/doctor.py", "remote_login")
+     and "jobs = sshd_jobs()" in py_top_fn("lib/hostkit/doctor.py", "remote_login")
      and 'raise Unknown("this process\'s parents can\'t be read (ps)' in py_top_fn("lib/hostkit/doctor.py", "serving_sshd")),
     ("SECURITY.md", r"it's never a command of bin/metacomputer's\s+\(no bash program between sshd and it\)",
      lambda m: "host-agent" not in raw("bin/metacomputer") and raw("lib/hostkit/agent.py").startswith("#!/usr/bin/env python3")),
