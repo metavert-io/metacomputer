@@ -1311,8 +1311,26 @@ def f14_checks():
     check("...while a task's folder under results/ stays private (0700)", mode(shots) == "0o700", mode(shots))
 
 
+def f15_checks():
+    print("\nF15: the printed `actions verify` command quotes its paths")
+    import shlex
+    sys.path.insert(0, os.path.join(LAB, "lib"))
+    import tasks as tasksmod
+    base = os.path.join(TD, "f15 Application Support", "actions")
+    day = time.strftime("%Y-%m-%d")
+    log_file(base, f"{day}/000005-1.jsonl", [{"type": "start", "session": {"via": "shell"}},
+                                              {"type": "call", "id": 1, "tool": "vm_shell", "args": {}}])
+    task = {"name": "mcomp-20260101-000000-q", "started": time.strftime("%Y-%m-%dT%H:%M:%S%z",
+                                                                       time.localtime(time.time() - 60))}
+    refs = tasksmod.action_log_refs(task, {"dir": base, "on": True})
+    words = shlex.split(refs.get("verify") or "")
+    check("a log folder with a space in its path: the command splits back into the files it names",
+          words[:3] == ["metacomputer", "actions", "verify"] and words[3:] == [os.path.join(base, day, "000005-1.jsonl")],
+          words)
+
+
 SECTIONS = [runner_checks, bench_checks, freeze_checks, author_checks, verify_checks, evidence_checks, finish_checks,
-            scope_checks, f1_checks, f2_f3_checks, f4_checks, f5_checks, f6_checks, f7_checks, f8_checks, f9_checks, f10_checks, f11_checks, f12_checks, f13_checks, f14_checks]
+            scope_checks, f1_checks, f2_f3_checks, f4_checks, f5_checks, f6_checks, f7_checks, f8_checks, f9_checks, f10_checks, f11_checks, f12_checks, f13_checks, f14_checks, f15_checks]
 
 
 def main(argv):

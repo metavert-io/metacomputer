@@ -625,7 +625,9 @@ def action_log_refs(task, cfg=None):
                              "window": [window[0]["seq"], window[-1]["seq"]], "found_by": how,
                              **({"continues_from_start": continues} if continues is not None else {})})
     if out["files"]:
-        out["verify"] = "metacomputer actions verify " + " ".join(os.path.join(base, f["file"]) for f in out["files"])
+        import shlex
+        out["verify"] = "metacomputer actions verify " + " ".join(shlex.quote(os.path.join(base, f["file"]))
+                                                                  for f in out["files"])
     return out
 
 
