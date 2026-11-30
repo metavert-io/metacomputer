@@ -6,6 +6,21 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **The README, rewritten around what has shipped:** the listings' tagline ("Give your agents a computer with a web
+  browser."); "What makes metacomputer awesome?" now holds three things, any agent, any cloud or your own Macs, and
+  paying for you, and the rest moved where it fits ("What it can do", "How it works", which now covers macOS, Mac hosts,
+  computers elsewhere and `task verify`). New: a worked example, "Wire a SaaS into your app"; each agent's package
+  under the install; `task`, `host`, `agents` and `update` in the commands; and "Acknowledgements" (was "Credits"),
+  crediting Cua Driver, Lume and cua-netgw explicitly.
+- **The skill:** an optional note for Claude Code's experimental Code Mode, after "Batch shape" (only for a session
+  already in it: `run_steps` and `run_script` stay the way to drive, and the hub's notes and refusals must reach the
+  answer word for word); nothing needs Code Mode, and the skill never suggests turning it on. The README says Code Mode
+  works with metacomputer too. And a rule: a key a site makes while the agent sets it up (an API key on a dashboard)
+  is the user's to store; the agent never copies it into code, a file, a command or its reply (SECRETS.md, "Never").
+- **docs/macos.md** no longer lists macOS computers on another Mac as unsupported: a Mac host keeps them (since 0.7.1).
+
 ## [0.7.1] - 2026-11-30
 
 ### Added
