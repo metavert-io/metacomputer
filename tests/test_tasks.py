@@ -1110,8 +1110,32 @@ def f7_checks():
           got)
 
 
+def f8_checks():
+    print("\nF8: a not-run verdict doesn't stop task finish from verifying")
+    b = TaskBox("f8")
+    try:
+        b.contract(NOTES, scripts={"checks/present.sh": PRESENT})
+        write(os.path.join(b.ghome, "out", "notes.txt"), "hello\n")
+        rc, out, err = b.cli("task", "start", "later", "--expect", "contract.toml")
+        name = name_of(out)
+        b.set_vms([vm("tvm", "stopped"), vm("tvm-baseline")])
+        rc, out, err = b.cli("task", "verify", name)
+        b.set_vms([vm("tvm", "running"), vm("tvm-baseline")])
+        rc, out, err = b.cli("task", "finish", name)
+        vdir = os.path.join(b.results, name, "verdicts")
+        got = [b.verdict(name, n)["result"] for n in (1, 2) if os.path.exists(os.path.join(vdir, f"{n:03d}.json"))]
+        check("verified with the computer off (not-run), then finished with it on: finish runs the checks (passed)",
+              got == ["not-run", "passed"], (got, err[-300:]))
+        rc, out, err = b.cli("task", "finish", name)
+        check("...and a second finish, with a real verdict there, doesn't run them again", listed(vdir) == ["001.json",
+                                                                                                        "002.json"],
+              listed(vdir))
+    finally:
+        b.close()
+
+
 SECTIONS = [runner_checks, bench_checks, freeze_checks, author_checks, verify_checks, evidence_checks, finish_checks,
-            scope_checks, f1_checks, f2_f3_checks, f4_checks, f5_checks, f6_checks, f7_checks]
+            scope_checks, f1_checks, f2_f3_checks, f4_checks, f5_checks, f6_checks, f7_checks, f8_checks]
 
 
 def main(argv):

@@ -14,16 +14,16 @@ All notable changes to metacomputer are recorded here. The format follows
   snippet with the benchmark's helpers), copied into `results/NAME/contract/` and fixed by its sha256 over the files'
   own; a changed contract is a new task. Who froze it is recorded: the person at their own terminal, an agent session
   (its kind and session), or a program. `task verify NAME` runs the checks in the guest only (no host checks: a
-  contract that names one is refused, saying why), each in a fresh private folder under `python3 -I`, and writes a
-  new `verdicts/NNN.json` every time (`metacomputer.verdict/1`, never rewritten): passed, failed, inconclusive (an
-  error or a timeout among them) or not-run, each check's result and at most 200 characters of its output marked
-  untrusted, the contract's sha256 and author, who ran it and where (the VM, its build, its pinned host key), the
-  task's evidence by reference (action-log positions, recordings and output files by path and sha256, task.json),
-  the facts a later reader needs to judge independence, and what it doesn't prove (`not_claimed`). Exit 0, 1, 3 or 5.
-  `task finish` verifies once when there's a contract and no verdict (not-run when it can't). `task show NAME
-  [--json]` and `task list [--json]` read only `results/`: an agent sees its own project's tasks, the person at their
-  own terminal every task. The hub's instructions and the skill say to run `task verify` before calling such a task
-  done. Nothing learns from verdicts yet.
+  contract that names one is refused, saying why), each in a fresh private folder under `python3 -I`, and writes a new
+  `verdicts/NNN.json` every time (`metacomputer.verdict/1`, never rewritten): passed, failed, inconclusive (an error
+  or a timeout among them) or not-run, each check's result and at most 200 characters of its output marked untrusted,
+  the contract's sha256 and author, who ran it and where (the VM, its build, its pinned host key), the task's evidence
+  by reference (action-log positions, recordings and output files by path and sha256, task.json), the facts a later
+  reader needs to judge independence, and what it doesn't prove (`not_claimed`). Exit 0, 1, 3 or 5 (7: an error,
+  nothing recorded). `task finish` verifies once when there's a contract and its checks haven't run (no verdict, or
+  only not-run ones; not-run when it can't). `task show NAME [--json]` and `task list [--json]` read only `results/`:
+  an agent sees its own project's tasks, the person at their own terminal every task. The hub's instructions and the
+  skill say to run `task verify` before calling such a task done. Nothing learns from verdicts yet.
 - **One runner for guest checks** (`lib/check.py`): the benchmark's checks go through it too, over `metacomputer ssh
   ops` as before, now in a fresh private folder in the guest under `python3 -I` instead of `cd /tmp/bench-check &&
   python3 -`, with checklib sent along rather than put into that fixed folder first. Their results are unchanged

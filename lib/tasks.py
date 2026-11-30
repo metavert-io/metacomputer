@@ -888,8 +888,9 @@ def cmd_not_run(a):
 
 
 def cmd_finishing(a):
-    """For task finish: prints verify (a contract and no verdict yet), done (a verdict exists) or none (no contract);
-    a contract task of another project, or of another computer than the one selected, is refused."""
+    """For task finish: prints verify (a contract, and no verdict yet that ran anything: a not-run one verified
+    nothing), done (a verdict of the checks exists) or none (no contract); a contract task of another project, or of
+    another computer than the one selected, is refused."""
     me = who()
     tdir, task = load_task(a.name, me, need_scope=False)
     if not isinstance(task.get("contract"), dict):
@@ -898,7 +899,8 @@ def cmd_finishing(a):
     if not in_scope(task, me):
         raise Refused(OUT_OF_SCOPE.format(name=a.name))
     own_computer(task, a.name, "finish")
-    print("done" if verdict_numbers(os.path.join(tdir, "verdicts")) else "verify")
+    ran = [v for v in verdicts_of(tdir) if v.get("result") in ("passed", "failed", "inconclusive")]
+    print("done" if ran else "verify")
     return 0
 
 

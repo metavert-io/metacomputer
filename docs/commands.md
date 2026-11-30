@@ -66,7 +66,7 @@ computer ([More than one VM](#more-than-one-vm)).
 | `claude [start] [--token NAME] [--ttl 1h] [--model M] [--skip-permissions] [--session NAME] [--cwd DIR] [--show] [--no-install] [-- CLAUDE_ARGS]` | Claude Code inside the VM, in tmux: installed if missing, signed in through the vault's proxy with a short-lived token for an api secret (`Authorization: Bearer` → `CLAUDE_CODE_OAUTH_TOKEN`, `x-api-key` → `ANTHROPIC_API_KEY`), first-run choices set ([guide](guide.md#claude-inside-the-metacomputer)) |
 | `claude send TEXT\|--file F\|- [--no-enter] [--wait] [--quiet S] [--timeout S]` / `claude read [--lines N\|--all]` / `claude wait` / `claude keys KEY...` / `claude show [--again]` / `claude status` / `claude renew [--ttl D]` / `claude stop [--revoke]` | Talk to it through tmux (a bracketed paste, then Enter), read its screen (escaped), wait for it to settle, answer its questions, put it on the VM's desktop, check it and its token, keep its token going (`secrets token renew`, asked like a new token), end it (and its token). Each takes `--session NAME`, `--json`, `--override` |
 | `inspect [SECTION...] [--minutes N] [--top N] [--json]` | Read-only snapshot of the VM: `system`, `windows`, `processes`, `ports`, `files`, `browser` |
-| `task start SLUG [--no-sync] [--expect FILE]` / `task finish NAME` | One folder per task (0700): video, contact sheet, screenshots, files, `artifacts.json`; the recording's finished turns are copied to the Mac while it's open (`TASK_SYNC_INTERVAL`; `--no-sync` for a task that records nothing). `--expect` freezes a contract first ([Verified task outcomes](#verified-task-outcomes)). `finish` references the task's action-log records in `artifacts.json` instead of copying log files, and verifies a contract that has no verdict yet |
+| `task start SLUG [--no-sync] [--expect FILE]` / `task finish NAME` | One folder per task (0700): video, contact sheet, screenshots, files, `artifacts.json`; the recording's finished turns are copied to the Mac while it's open (`TASK_SYNC_INTERVAL`; `--no-sync` for a task that records nothing). `--expect` freezes a contract first ([Verified task outcomes](#verified-task-outcomes)). `finish` references the task's action-log records in `artifacts.json` instead of copying log files, and verifies a contract whose checks haven't run yet (no verdict, or only not-run ones) |
 | `task verify NAME [--json]` | Run the contract's checks in the guest; each run writes a new `verdicts/NNN.json` (exit 0 passed, 1 failed, 3 inconclusive, 5 not-run); 7 is an error that recorded nothing |
 | `task show NAME [--json]` / `task list [--json]` | A task's record and verdicts, read from `results/` only: an agent sees its own project's tasks, the person at their own terminal every task |
 | `put HOST_PATH... [--to GUEST_DIR] [--overwrite]` | Copy files into the VM (default `~/Inbox`), each checked by SHA-256; a taken name lands as `name (1).ext` unless `--overwrite` |
@@ -149,7 +149,7 @@ probes, its `secrets` calls) runs with the same VM's settings. For example: `met
 A task can say what should be true when it's done, before anything is done: a **contract**, checked by code in the
 guest rather than by the agent's own report. `task start SLUG --expect FILE` copies it into the task's folder and
 freezes it by its sha256; `task verify NAME` runs its checks and keeps every result; `task finish` verifies once if
-nothing has.
+no check has run yet (a not-run verdict ran none).
 
 **The contract** (`metacomputer.contract/1`) is a TOML file: a goal line, then up to 20 checks.
 
