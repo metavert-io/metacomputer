@@ -1261,7 +1261,8 @@ for watching, but nudge it in the editor if a sound has to land on an exact fram
 
 ## Verified task outcomes: `tests/test_tasks.py`
 
-`python3 tests/test_tasks.py` (118 checks, about a minute) needs no VM. It runs a copy of the checkout with its
+`python3 tests/test_tasks.py` (171 checks, about two minutes; `python3 tests/test_tasks.py f1_checks ...` runs only
+the sections named) needs no VM. It runs a copy of the checkout with its
 own HOME and tests/test_multi_vm.py's fake runner, a stand-in `ssh` first on PATH that runs the guest's commands in a
 folder of its own, and small programs named `codex` (tests/userterm.py) standing in for an agent session:
 
@@ -1308,6 +1309,18 @@ folder of its own, and small programs named `codex` (tests/userterm.py) standing
   project's (no word of it in the refusal), sees a task started from the home folder only from there; the person sees
   every task; `show` frames the goal and the guest's details and never prints an escape raw; `show --json` is the
   stable reader. An existing `results/` readable by others is tightened to 0700.
+
+- **The review's fixes (PR #129),** a section each (`f1_checks` to `f22_f23_checks`): a task verified or finished
+  only on its own computer (F1); an error in verify is exit 7 with no verdict, and finish then writes not-run, and an
+  unreadable action-log file doesn't stop the verdict (F2, F3); a malformed report, a report longer than the kept
+  output, and a report followed by an error (F4, F5, F7); bench's 120 s in the guest (F6); a not-run verdict doesn't
+  stop finish from verifying (F8); a contract read once and a failed start leaving nothing half-made (F9); an open
+  log file from days before the task (F10); an empty `--expect` (F11); `show` and `list` with no computer chosen or
+  during a sitting (F12); a recording made after the task finished (F13); get and shot to a folder you name (F14);
+  the verify command's quoting (F15); an output file named `turn-...` (F16); frozen bytes read once without links,
+  and a record missing a script (F17, F18); finish's two index entries apart (F19); Python 3.11's ValueError for a
+  NUL (F20); control characters in a script's path (F21); verdict files without a usable run, and escape sequences in
+  a result (F22, F23).
 
 ## Event stream: `tests/test_events.py`, `tests/test_options.py E`
 
