@@ -929,8 +929,9 @@ class AWSAPI(API):
 
     def metadata_read_off(self, iid, timeout=120):
         """Reads the instance's metadata service back until it's disabled and applied (a change EC2 is still applying
-        reads pending), for up to `timeout` s: AdapterError, saying what it read, when it's on, or isn't applied by
-        then, or the instance is gone."""
+        reads pending, and its reads can show the old setting for a while after the change was accepted), for up to
+        `timeout` s: AdapterError, saying what it last read, when it isn't disabled and applied by then, or the instance
+        is gone."""
         seen = {}
 
         def applied():
@@ -938,8 +939,6 @@ class AWSAPI(API):
             if i is None:
                 raise AdapterError("the instance is gone from Amazon EC2")
             seen["md"] = f"{i['metadata'] or 'unknown'}, {'applied' if i['metadata_applied'] else 'not applied yet'}"
-            if i["metadata"] != "disabled":
-                raise AdapterError(f"its metadata service reads {seen['md']}, not disabled")
             return i["metadata"] == "disabled" and i["metadata_applied"]
         try:
             self.wait(applied, timeout, "the metadata service going off", step=2)
@@ -1027,9 +1026,8 @@ class AWS(VPS):
 
     def region_stated(self):
         """Whether the command named the region this adapter works in (a computer's REGION, or AWS_REGION in its
-        environment) rather than taking the default."""
-        if self._api is not None:
-            return True
+        environment) rather than taking the default. Read from those settings only, never from whether an API was
+        already made (an earlier lookup makes one in the default region)."""
         env = self._env if self._env is not None else os.environ
         return bool(any(s.get("PROVIDER") == self.name and s.get("REGION") for s in self.computers.values())
                     or (env.get("AWS_REGION") or "").strip())

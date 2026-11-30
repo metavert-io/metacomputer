@@ -125,6 +125,7 @@ class StandIn:
         self.lag = False
         self.sg_lag = False         # a new security group unknown to its first read by id
         self.md_stuck = False       # a metadata change that never reaches applied
+        self.md_stale = 0           # reads after a metadata change that still show the old setting
         self.busy = {}              # resource id -> how many more deletes say DependencyViolation
         self.offers = {"t4g.medium": ZONES[1:], "t4g.large": ZONES, "m7g.large": ZONES, "t3.medium": ZONES,
                        "t3.large": ZONES, "m7i.large": ZONES}
@@ -580,6 +581,9 @@ class StandIn:
              "vpcId": cur.get("vpc"), "groupSet": [{"groupId": cur["sg"]}],
              "networkInterfaceSet": [{"networkInterfaceId": "eni-1", "groupSet": [{"groupId": g} for g in self.groups_of(cur)]}],
              "metadataOptions": dict(cur["md"]), "tagSet": tagset(cur["tags"])}
+        if i.get("stale_reads"):
+            i["stale_reads"] -= 1
+            d["metadataOptions"] = dict(i["md_old"])
         if cur["state"] == "running":
             d["ipAddress"] = cur["ip"]
         if cur["profile"]:
@@ -630,6 +634,7 @@ class StandIn:
         i = self._one(p)
         if i["state"] not in ("running", "stopped"):
             raise Err("IncorrectInstanceState", f"the instance is {i['state']}")
+        i["md_old"], i["stale_reads"] = dict(i["md"]), self.md_stale
         i["md"]["httpEndpoint"] = p["HttpEndpoint"]
         i["md"]["state"] = "pending"
         return {"instanceId": i["id"], "instanceMetadataOptions": dict(i["md"])}
@@ -1305,6 +1310,14 @@ def wake_metadata():
     why = raises(a.wake, "box", guest_up=True)
     check("...running, metadata turned back on: turned off and read back, nothing started", why is None
           and i["md"]["httpEndpoint"] == "disabled" and "StartInstances" not in h.actions()[-6:], why)
+    i["md"]["httpEndpoint"], i["md"]["state"] = "enabled", "applied"
+    h.md_stale = 2
+    h.calls.clear()
+    why = raises(a.wake, "box", guest_up=True)
+    h.md_stale = 0
+    check("...EC2's reads still showing it on for a moment after the change was accepted: read again until it's off "
+          "and applied, not failed", why is None and i["md"] == dict(i["md"], httpEndpoint="disabled", state="applied")
+          and h.actions().count("DescribeInstances") >= 3, (why, h.actions()))
 
 
 def policy():
@@ -1444,9 +1457,11 @@ def remote_fixes(td):
               west.ins["i-far"]["state"] == "terminated" and sub["subnet"] not in west.subnets
               and sub["nacl"] not in west.acls and not any(x["op"] == OP1 for x in R.unresolved_launches()),
               (west.ins["i-far"]["state"], list(west.subnets), R.unresolved_launches()))
-        # An entry from before regions were recorded
-        R.update_unresolved(lambda entries: entries + [{"provider": "aws", "computer": "old", "op": OP2, "since": "x",
-                                                        "look": "the EC2 console"}])
+        # An entry from before regions were recorded, after one looked for in the command's own region (which makes
+        # the API there first)
+        R.update_unresolved(lambda entries: [{"provider": "aws", "computer": "near", "op": OP3, "since": "x",
+                                              "look": "the EC2 console", "region": aws.DEFAULT_REGION}] + entries
+                            + [{"provider": "aws", "computer": "old", "op": OP2, "since": "x", "look": "the EC2 console"}])
         why = raises(R.cmd_cloud, A(provider="aws", action="teardown", json=True, forget=OP2), kind=R.Refused)
         check("--forget of an older entry with no region, the command naming none: refused, saying how to name it "
               "(AWS_REGION=REGION), nothing forgotten", why and "names no region" in why and "AWS_REGION=REGION" in why
