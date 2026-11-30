@@ -1,21 +1,17 @@
 # metacomputer
 
-**Agentic coding plus a real desktop, with the controls you'd want around it.**
+**Give your agents a computer with a web browser.**
 
-metacomputer gives your coding agent (Claude Code, Codex, OpenClaw, Hermes Agent, Gemini CLI, Antigravity CLI or Cursor) a disposable Ubuntu
-or macOS computer of its own: a virtual machine on your Mac (an Ubuntu one can be in a cloud too). The agent operates it the way a person would: it
-reads the screen through the accessibility tree, clicks and types, uses
-Firefox and Chrome (Safari on macOS), and records video of what it did. It also works in it the
-way a programmer would, with a shell, Python, LibreOffice, ImageMagick and
-ffmpeg. The VM is kept away from your files, your accounts, your Mac and your
+metacomputer gives your coding agent a disposable computer of its own, with a web browser and desktop apps it uses the
+way a person would: it reads the screen through the accessibility tree, clicks and types in Firefox and Chrome (Safari
+on macOS), and records video of what it did. It also works there the way a programmer would, with a shell, Python,
+LibreOffice, ImageMagick and ffmpeg. The computer is kept away from your files, your accounts, your Mac and your
 network, and what the agent does there can be logged, limited and approved.
 
-Every agent gets the same tools, skill and protections: Claude Code through its plugin and MCP server, the others
-through their MCP servers and skills ([Codex](docs/codex.md), with rules for its sandbox and the plugin from this
-repository's own Codex marketplace; [OpenClaw](docs/openclaw.md);
-[Hermes Agent](docs/hermes.md); [Gemini CLI](docs/gemini.md); [Antigravity CLI](docs/antigravity.md); [Cursor](docs/cursor.md),
-its app and its CLI). Install once and
-whichever you have is set up.
+Any agent: Claude Code, Codex, OpenClaw, Hermes Agent, Gemini CLI, Antigravity CLI or Cursor. Your own Mac, or a
+cloud: the computer can be Ubuntu or macOS on your Mac or another Mac you own, with no cloud needed, or Ubuntu on your
+own server or in your account at Oracle Cloud, Hetzner Cloud, DigitalOcean, Vultr, Fly Sprites, Vercel Sandbox or
+Cloudflare Containers. It's open source, with no account or subscription of ours, so nothing locks you in.
 
 https://github.com/user-attachments/assets/9465c66c-88fd-4e58-845e-a430c61ddf1a
 
@@ -115,70 +111,90 @@ since Homebrew asks for your password.
 
 Or by hand: `git clone https://github.com/metavert-io/metacomputer.git ~/metacomputer && cd ~/metacomputer && ./install.sh`.
 
+**Other ways in.** The install registers metacomputer's MCP server with each agent it sets up, so there's nothing
+else to add. Each agent can also take metacomputer from its own kind of package: the plugin from this repository's
+Codex marketplace (`codex plugin marketplace add metavert-io/metacomputer`), the Gemini CLI extension, the Agent
+Plugins package for Hermes Agent and OpenClaw, the Cursor plugin, and, for the Claude desktop app, each release's MCP
+Bundle (`.mcpb`, listed in the official MCP Registry). Each brings what its agent takes (the skills, the MCP server or
+both) and reaches the metacomputer installed on your Mac; the computer itself comes from the install above
+([docs/agents.md](docs/agents.md), [docs/install.md](docs/install.md#claude-desktop-extension)).
+
 [docs/install.md](docs/install.md) has every option, the stage-by-stage timings,
 what goes where, updating, uninstalling and troubleshooting.
 
 ## What makes metacomputer awesome?
 
-**Security: walled off from your Mac.** Out of the box the VM shares no
-clipboard, audio or files with your Mac, and its only network is a gateway that
-reaches the public internet and nothing of yours: not your Mac, your LAN or your
-tailnet. For a task that needs only a few sites, `metacomputer net allow
-example.com --for 2h` narrows it to those: the gateway on your Mac enforces it,
-and only you can widen it. Page text that's likely hidden from you, or that addresses AI agents, is
-marked in what the agent reads, so it can point it out to you; and at a CAPTCHA or a
-sign-in that's yours, the agent hands you the computer and waits. A signed log of
-every action, a restricted mode that holds Cua Driver to the apps and sites you
-list, and recordings saved on your Mac as they're made are there when you want
-them ([Security in brief](#security-in-brief)).
+**Any agent.** Claude Code, Codex, OpenClaw, Hermes Agent, Gemini CLI, Antigravity CLI and Cursor (its app and its
+CLI) all get the same computers, tools, skill and protections: Claude Code through its plugin and MCP server, the
+others through their MCP servers and skills ([Codex](docs/codex.md), with rules for its sandbox;
+[OpenClaw](docs/openclaw.md); [Hermes Agent](docs/hermes.md); [Gemini CLI](docs/gemini.md);
+[Antigravity CLI](docs/antigravity.md); [Cursor](docs/cursor.md)). Install once and whichever you have is set up, and
+`metacomputer update` sets up one you add later. Use several: one session has a computer at a time, whichever agent
+it is, and the vault, the handoffs and the guards treat every agent's sessions alike.
 
-**Key management: your agent signs in without seeing your passwords.** The vault on
-your Mac types a password or the current 2FA code into the page and tells the agent
-only the outcome, and API keys go through a proxy on your Mac, so they never enter
-the VM, not even for Claude Code running inside it. Uses can wait for your
-approval, by Touch ID where the Mac has it, and each one lands in an audit trail
-you can send off the Mac. Bring your logins from Chrome, the Passwords app,
-1Password or Bitwarden
-([the vault, step by step](docs/guide.md#use-saved-passwords-and-2fa-codes)).
+**Any cloud, or your own Macs.** No cloud is needed: the computer can be a VM on your Mac, Ubuntu or macOS (macOS for
+developing and testing your apps, installers and sites in Safari), or on another Mac you own that keeps VMs for this
+one. When you'd rather it ran elsewhere, an Ubuntu computer can be your own server, or one metacomputer makes in your
+own account at Oracle Cloud, Hetzner Cloud, DigitalOcean, Vultr, Fly Sprites, Vercel Sandbox or Cloudflare Containers
+([More than one computer](#more-than-one-computer)). Wherever it runs, your Mac stays the controller (the hub with its
+guards, the vault, the recordings), the same tools and commands reach it, and `--on PLACE` says where. Nothing locks
+you in: beyond your agent's own service there's no account or subscription of ours, and providers bill you directly.
+It's the self-hosted way to run Cua's open-source stack (Lume, Cua Driver, the cua-netgw gateway), at pinned versions
+you can fork; your keys stay on your Mac, in the vault and your own Keychain, logs and events go only where you send
+them, and moving from Cua Spaces' Keyvault is [documented](docs/moving-from-spaces.md).
 
-**Shared storage: files that outlive the VM.** Disk volumes survive resets and
-rebuilds, Mac folders are shared read-only unless you say otherwise (and show in
-Finder), folders can stay in step with an S3 bucket, and reference disks give any
-number of VMs the same read-only files. Nothing is attached until you list it
-([docs/storage.md](docs/storage.md)).
+**Paying for you, on your terms.** Your cards live in the vault on your Mac, and on an Ubuntu computer the vault
+types a card into the checkout itself: your agent never gets it from the vault. By default each purchase asks you
+first, showing every site that will get the card, the page's total and the card, and you answer with Touch ID or by
+typing the card's name at the vault's terminal. A card you mark as an agent card pays without asking, within the caps
+you set. At Shopify stores your agent checks out through your own Shop account with Shop Pay, with metacomputer's
+approval on top of Shop's own. After you approve a purchase, the vault can also sign AP2 mandates on your Mac, though
+almost no merchants accept AP2 yet. Stores' rules for agents are honoured, and there's no payment service of ours in
+between ([Paying for things](#paying-for-things)).
 
-**Self-sovereign: no cloud services that you need.** Beyond your coding agent itself,
-(Anthropic's or OpenAI's service), and the install's downloads from GitHub, Ubuntu and
-the projects it builds on, it needs nothing else in the cloud: no account, no
-subscription. It's the self-hosted way to run Cua's open-source stack (Lume, Cua
-Driver, the cua-netgw gateway), at pinned versions you can fork. Your keys stay on your Mac,
-in the vault and your own Keychain; logs and events go only where you send them;
-and moving from Cua Spaces' Keyvault is [documented](docs/moving-from-spaces.md).
+**Security: walled off from your Mac.** Out of the box a computer on your Mac shares no clipboard, audio or files
+with it, and its only network is a gateway that reaches the public internet and nothing of yours: not your Mac, your
+LAN or your tailnet. (A Mac host's computers sit behind that Mac's own gateway; one in a cloud, behind its own
+firewall, the provider's rules or both.) For a task that needs only a few sites, `metacomputer net allow example.com --for
+2h` narrows it to those: the gateway on your Mac enforces it, and only you can widen it. Page text that's likely
+hidden from you, or that addresses AI agents, is marked in what the agent reads, so it can point it out to you; and at
+a CAPTCHA or a sign-in that's yours, the agent hands you the computer and waits. A signed log of every action and, on
+Ubuntu computers, a restricted mode that holds Cua Driver to the apps and sites you list and recordings saved on your
+Mac as they're made are there when you want them ([Security in brief](#security-in-brief)).
 
-**Built on Microsoft Research's Hybrid Computer Use (HCU) study.** HCU found that
-an agent with a shell beside the screen is more accurate and much cheaper than one
-that drives everything through the GUI. So the skill routes work by where the
-state lives: files and data to the shell, which is what `metacomputer sh` is for,
-and GUI apps and signed-in sites to the screen ([docs/shell.md](docs/shell.md)).
-The hub and the benchmark follow the same study.
+**Key management: your agent signs in without seeing your passwords.** On an Ubuntu computer, wherever it runs, the
+vault on your Mac types a password or the current 2FA code into the page and tells the agent only the outcome, and API
+keys go through a proxy on your Mac, so they never enter the computer, not even for Claude Code running inside it.
+Uses can wait for your approval, by Touch ID where the Mac has it, and each one lands in an audit trail you can send
+off the Mac. Bring your logins from Chrome, the Passwords app, 1Password or Bitwarden
+([the vault, step by step](docs/guide.md#use-saved-passwords-and-2fa-codes)). On a macOS computer the vault doesn't
+fill yet, so the agent hands you the sign-in.
 
-**`metacomputer learn`: it learns your apps without being told.** It reads
-your agent's own past sessions (Claude Code's, Codex's, Gemini CLI's, Antigravity CLI's, OpenClaw's and Hermes
-Agent's), finds where it stumbled (refused calls, pixel clicks
-without a fresh screenshot, repeated mistakes, the apps where the time went) and
-proposes short lessons with the evidence. You approve the ones you want, and every
-new session starts with them, as part of the instructions sent to the model: you
-don't write the instructions, but you decide what's kept
-([docs/learn.md](docs/learn.md)). The skill's own habits came from mining sessions
-the same way: on the 20-task benchmark, invalid-argument calls fell from 14 to 1
-in a full run, and to 0 once the three tasks a final change to the notes touched
-were run again ([records](bench/runs/)).
+**Shared storage: files that outlive the computer.** For an Ubuntu computer on your Mac, disk volumes survive resets
+and rebuilds, Mac folders are shared read-only unless you say otherwise (and show in Finder), folders can stay in step
+with an S3 bucket, and reference disks give any number of VMs the same read-only files. Nothing is attached until you
+list it ([docs/storage.md](docs/storage.md)).
+
+**Built on Microsoft Research's Hybrid Computer Use (HCU) study.** HCU found that an agent with a shell beside the
+screen is more accurate and much cheaper than one that drives everything through the GUI. So the skill routes work by
+where the state lives: files and data to the shell (`metacomputer sh`), GUI apps and signed-in sites to the screen
+([docs/shell.md](docs/shell.md)). The hub and the benchmark follow the same study.
+
+**`metacomputer learn`: it learns your apps without being told.** It reads your agent's own past sessions (Claude
+Code's, Codex's, Gemini CLI's, Antigravity CLI's, OpenClaw's and Hermes Agent's), finds where it stumbled (refused
+calls, pixel clicks without a fresh screenshot, repeated mistakes, the apps where the time went) and proposes short
+lessons with the evidence. You approve the ones you want, and every new session starts with them, as part of the
+instructions sent to the model: you don't write the instructions, but you decide what's kept
+([docs/learn.md](docs/learn.md)). The skill's own habits came from mining sessions the same way: on the 20-task
+benchmark, invalid-argument calls fell from 14 to 1 in a full run, and to 0 once the three tasks a final change to the
+notes touched were run again ([records](bench/runs/)).
 
 **Contents:**
 [What it can do](#what-it-can-do) ·
 [Worked examples](#worked-examples) ·
 [Prompts](#prompt-a-computer-into-existence) ·
 [How it works](#how-it-works) ·
+[Paying for things](#paying-for-things) ·
 [Security in brief](#security-in-brief) ·
 [Requirements](#requirements) ·
 [Everyday commands](#everyday-commands) ·
@@ -187,7 +203,7 @@ were run again ([records](bench/runs/)).
 [Updating and uninstalling](#updating-and-uninstalling) ·
 [Documentation](#documentation) ·
 [Contributing](#contributing) ·
-[Credits](#credits)
+[Acknowledgements](#acknowledgements)
 
 ## What it can do
 
@@ -204,6 +220,8 @@ with your agent's normal tools.
   for Inkscape, Audacity, Kdenlive and pygame
   ([EXTRA-APPS.md](skills/metacomputer/EXTRA-APPS.md)); `VIRTUAL_AUDIO=on` adds a
   sound card that plays into nothing.
+- **macOS computers:** Safari, TextEdit, Finder, and your own apps and installers, for developing and testing on
+  macOS, with the same hub and guards ([docs/macos.md](docs/macos.md), which also says what isn't there yet).
 - **Firefox and Chrome:** *human* mode (clicks and typing like a person, at a
   person's pace: the default, and the one for sign-ins, checkout and posting),
   *page* mode (Chrome's page elements: bulk forms, uploads, downloads, dialogs),
@@ -254,6 +272,11 @@ with your agent's normal tools.
   contact sheet, or the whole desktop, with sound and key moments, streamed to
   your Mac as it records so a run that wipes the VM can't take it back.
 - **The signed action log** (opt-in), checked by `metacomputer actions verify`.
+- **Verified task outcomes:** `metacomputer task start NAME --expect FILE` freezes a
+  contract (a goal and its checks) before the agent does anything, and `task verify`
+  runs the checks in the guest and keeps every verdict, so "done" is checked by code,
+  not by the agent's own report
+  ([docs/commands.md](docs/commands.md#verified-task-outcomes)).
 - **Untrusted links and files:** `web open-untrusted` follows a link in a
   throwaway profile without clicking anything; suspicious files are read inside
   the VM.
@@ -276,10 +299,13 @@ with your agent's normal tools.
   `/metacomputer:learn` in a chat).
 - **The benchmark:** 20 desktop tasks scored from the VM's real state, to measure
   one change at a time ([bench/README.md](bench/README.md)).
-- **More than one computer:** `metacomputer vm create NAME` makes another VM
-  beside the first, with its own settings, keys, ports and vault; `--vm NAME`
-  picks it, and `metacomputer each a,b -- COMMAND` runs one command on several at
-  once ([More than one computer](#more-than-one-computer)).
+- **More than one computer, wherever it runs:** `metacomputer vm create NAME` makes
+  another beside the first, with its own settings, keys, ports and vault; `--os macos`
+  makes a macOS one, and `--on PLACE` puts one on another Mac of yours, your own
+  server or a cloud. `list` shows them all, `default` picks the one a command means
+  when it names none, `--vm NAME` picks one for a command, and
+  `metacomputer each a,b -- COMMAND` runs one command on several at once
+  ([More than one computer](#more-than-one-computer)).
 
 The [guide](docs/guide.md) covers each one with what to ask and the commands
 behind it.
@@ -289,6 +315,50 @@ behind it.
 Each one shows what you ask, what the agent does, and what you get back.
 
 <details open>
+<summary><b>Wire a SaaS into your app</b></summary>
+
+Your agent writes the integration on your Mac and sets the service up in its own browser, in the same task.
+
+**Once, if the agent should sign in for you** (in your own terminal; otherwise it hands you the sign-in):
+
+```bash
+metacomputer secrets set helpdesk --kind password --origin https://app.helpdesk.example --username you@example.com
+```
+
+**You ask:** "Wire a customer help desk into our website. In our helpdesk.example account, set up a support inbox, a
+help centre with the questions from our FAQ page, and a chat widget in our colours with our logo. Then add the widget
+to the site and connect the contact form to the inbox."
+
+**The agent:**
+1. Says which computer it's using, copies the logo in (`metacomputer put logo.svg`) and opens the help desk in
+   Firefox there, the browser it uses for account pages.
+2. Signs in from your vault (`metacomputer secrets fill helpdesk --field password --human`, and the same for the
+   username): the vault types the values and the agent gets only the outcome. At a CAPTCHA, a 2FA prompt the vault
+   can't fill, or a sign-in with no saved login, it hands that step to you (`metacomputer handoff`) and waits.
+3. In the dashboard, creates the support inbox and the help centre, adds the FAQ's questions as articles, and brands
+   the widget with your colours and the logo, checking each page after each change.
+4. Copies the widget's embed snippet, which is meant to be public, and on your Mac, with its normal tools, adds it to
+   the site's layout and connects the contact form to the inbox.
+5. When the dashboard makes an API key (for the form, say), stops and asks you to store it yourself: in your own
+   secret store, for your app to read from its environment, and in the vault (`metacomputer secrets set NAME --kind
+   api`) if the agent needs it on the computer. The code reads it from the environment; the agent never copies the
+   key into the code, the chat or a command.
+6. Once the change is on your staging site, opens it in Firefox and Chrome on the computer, sends a test message
+   through the contact form and one through the widget, and checks that both arrived in the support inbox.
+
+**You get:** the change to your site, the help desk set up and branded, the test messages in its inbox, and a list of
+what the agent set up, with where it checked each one. The key went from the dashboard to your secret store, not
+through the chat.
+
+**The same way:** "Add sign-in with Google to our app": the agent writes the sign-in flow, and in Google's console
+sets up the consent screen and an OAuth client with your redirect URLs, leaving the client secret for you to store.
+"Set up analytics for our site and add the snippet": it creates the property in your analytics service, adds its
+snippet to every page, and checks in the service's real-time report that a visit from the computer's browser shows
+up.
+
+</details>
+
+<details>
 <summary><b>A spreadsheet with a chart</b></summary>
 
 **You ask:** "Here's sales.csv. Build a Calc workbook with totals by region and a
@@ -541,6 +611,10 @@ A few more to try:
 - "Use my OpenAI key from the VM without the VM seeing it: run this script against the API there."
 - "Give me Claude inside the metacomputer, signed in with my subscription, and show it on the desktop."
 - "Build the site, serve it inside the VM, and click through sign-up and checkout in both browsers. Tell me what breaks."
+- "On a macOS computer, install this build of our app from its .dmg, go through its first run, and tell me what breaks."
+- "Order a replacement filter from shop.example with my agent card, and show me the order confirmation."
+- "Run this on my computer in the cloud instead of the one on my Mac."
+- "Turn these invoices into one spreadsheet. Write the checks for it before you start, and run them (`task verify`) before you tell me it's done."
 - "Work through these 20 forms. Ping my phone if you hit a CAPTCHA or a sign-in, and when you're done."
 - "Draw a flat two-colour logo for a coffee shop in Inkscape and give me the SVG and a 512 px PNG." (needs `inkscape`)
 - "What do you keep getting wrong on the virtual computer? Show me the evidence."
@@ -551,27 +625,36 @@ fifty, from office work and games to research and teaching it a new app.
 ## How it works
 
 ```text
-Your Mac                                                         The VM: Ubuntu 24.04, XFCE
-Your coding agent: Claude Code, Codex, OpenClaw, Hermes Agent, Gemini CLI, Antigravity CLI or Cursor
- └─ metacomputer's skill + MCP tools (Claude Code: the plugin and an MCP server; the others: their config)
-     └─ the hub: one per VM, every guard ───────────── SSH ──▶ Cua Driver ──▶ the desktop's apps
- metacomputer sh ───────────────────────────────────── SSH ──▶ bash, as the desktop user
- the secrets vault, unlocked in your terminal ──────── SSH ──▶ locked fill and proxy accounts
- volumes and folders you attach ─────────────────────────────▶ mounted at start
- mcomp-netgw: the VM's only network, to the public internet
- mcomp-vm: runs the VM on Apple's Virtualization framework
+Your Mac, the controller
+ Your coding agent: Claude Code, Codex, OpenClaw, Hermes Agent, Gemini CLI, Antigravity CLI or Cursor
+  └─ metacomputer's skill + MCP tools (Claude Code: the plugin and an MCP server; the others: their config)
+      └─ the hub: one per computer, every guard ────── SSH ──▶ Cua Driver ──▶ the desktop's apps
+  metacomputer sh, put, get ────────────────────────── SSH ──▶ the shell, as the desktop user
+  task verify: a contract's checks ─────────────────── SSH ──▶ run in the guest; every verdict kept on your Mac
+  the secrets vault, unlocked in your terminal ─────── SSH ──▶ locked fill and proxy accounts (Ubuntu)
+  volumes and folders you attach ───────────────────────────▶ mounted at start (Ubuntu, on your Mac)
+
+The computer: Ubuntu 24.04 (XFCE) or macOS
+  on your Mac      a VM run by mcomp-vm on Apple's Virtualization framework; its only network is mcomp-netgw,
+                   a gateway on your Mac to the public internet
+  on another Mac   the same, kept by that Mac's metacomputer behind its own gateway, reached through its host agent
+  elsewhere        Ubuntu on your own server, or in your account at Oracle Cloud, Hetzner Cloud, DigitalOcean, Vultr,
+                   Fly Sprites, Vercel Sandbox or Cloudflare Containers: SSH through the provider's tunnel where it
+                   has one, with the computer's own firewall, the provider's rules or both in place of the gateway
 ```
 
-Install gives your agent the `metacomputer` skill (Claude Code's plugin; the others' skills folders), which says when a task
-belongs on the VM and how to drive this desktop, and an MCP server (in Claude Code, at user scope, beside the plugin)
-whose tools are Cua Driver's, running inside the VM. Every call goes through the hub, which
-holds the only connection to the driver and applies the same guards to every
-agent, `metacomputer call` and scripts. Files go over the shell channel, and
-sign-ins and API keys through the vault. Each part exists on its own, mostly from
-Cua; metacomputer builds them from pinned, verified sources with one command and
-teaches the agent this particular desktop. [architecture.md](architecture.md) has
-the design, and [docs/commands.md](docs/commands.md#the-claude-code-plugin) the
-tool names and the plugin's updates.
+Install gives your agent the `metacomputer` skill, with Cua Driver's own guide beside it (Claude Code's plugin; the
+others' skills folders), and an MCP server (in Claude Code, at user scope, beside the plugin) whose tools are Cua
+Driver's, running inside the computer. The skill says when a task belongs on a computer of its own and how to drive
+it: Ubuntu's desktop or macOS's, the browsers, sign-ins and payments through the vault, handing a step to you, and
+running a task's checks (`task verify`) before calling it done. Every call goes through the hub, which holds the only
+connection to the driver and applies the same guards to every agent, `metacomputer call` and scripts. Files go over
+the shell channel, and sign-ins and API keys through the vault. If you use Claude Code's experimental Code Mode (it
+writes JavaScript that calls the tools), metacomputer works with it too; nothing in metacomputer needs it.
+
+Each part exists on its own, mostly from Cua; metacomputer builds them from pinned, verified sources with one command
+and teaches the agent each desktop. [architecture.md](architecture.md) has the design, and
+[docs/commands.md](docs/commands.md#the-claude-code-plugin) the tool names and the plugin's updates.
 
 ## Paying for things
 
@@ -699,6 +782,9 @@ detail.
   [Cursor](https://cursor.com/), its app or its CLI ([docs/cursor.md](docs/cursor.md)), or several.
 - Optional: Google Chrome in the VM, which means accepting
   [Google's terms](https://www.google.com/chrome/terms/).
+- Optional, for a computer somewhere else: your own Ubuntu 24.04 server, an account with one of the providers in
+  [docs/providers.md](docs/providers.md) (it bills you directly), or another Mac of yours that runs metacomputer
+  ([docs/hosts.md](docs/hosts.md)).
 
 ## Everyday commands
 
@@ -711,6 +797,7 @@ they're here for when you want to yourself.
 | `who`, `release` | Which session is using the VM; hand it over |
 | `view [--open]` | Watch or take over the live desktop (`--open`: Screen Sharing, with the password it remembers, or on the clipboard) |
 | `handoff done`, `handoff cancel` | Hand the computer back to the agent after a step it handed you, or call it off |
+| `task start NAME [--expect FILE]`, `task verify NAME`, `task finish NAME` | A task's folder; a contract frozen before it starts, checked in the guest |
 | `sh -c 'CMD'`, `put FILE`, `get PATH` | Bash in the VM; copy files in and out |
 | `web compare\|responsive\|a11y\|open-untrusted\|debug\|read\|gpu URL` | Browser checks that need no model |
 | `web page open URL \| read \| fill REF VALUE \| click REF \| close` | Precise page tools in a Firefox of their own |
@@ -720,12 +807,15 @@ they're here for when you want to yourself.
 | `checkpoint NAME`, `restore NAME`, `reset` | Save the stopped VM, go back to a save or to the clean baseline |
 | `list`, `vm create NAME`, `vm delete NAME`, `--vm NAME` | Your VMs (where each is, and which is the default); another one beside the first; delete one; act on one |
 | `default [NAME]` | The VM a command acts on when it names none; make another one it |
+| `vm create NAME --os macos`, `vm create NAME --on PLACE` | A macOS computer; a computer on another Mac of yours, your server or a cloud |
+| `host add NAME --ssh ACCOUNT@HOST`, `host list`, `host status NAME` | Another Mac of yours that keeps VMs for this one |
 | `volume create\|list`, `refdisk create\|list` | Storage that outlives the VM |
 | `secrets unlock`, `secrets list` | Unlock the vault, in your own terminal; what it holds, never values |
 | `claude --token NAME`, `claude send\|read\|stop` | Claude Code inside the VM, signed in through the vault's proxy |
 | `security`, `actions verify` | The optional hardening; check the signed action log |
 | `events status`, `notify "TEXT"` | The event stream; tell your sinks the agent is blocked |
 | `learn report\|review\|list` | Lessons from your own sessions |
+| `agents`, `update [--check]` | Which coding agents are set up; move to the latest release |
 | `test`, `help` | Six recorded GUI checks; every command |
 
 `reset`, `restore`, `baseline` and deleting a checkpoint ask first, `vm delete`
@@ -811,7 +901,7 @@ only to make and delete it, and Cloudflare keeps each snapshot 30 days ([docs/cl
 metacomputer vm create cloudbox --on cloudflare                            # with CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID
 ```
 
-Or a macOS computer, a macOS VM on this Mac, for developing and testing on macOS: Safari, TextEdit, your own apps and
+Or a macOS computer, a macOS VM on this Mac (or on another Mac of yours, below), for developing and testing on macOS: Safari, TextEdit, your own apps and
 installers. Same hub, guards and network isolation; Apple allows two running on a Mac at once, and its three privacy
 approvals are its owner's, given once in its own window on this Mac's screen ([docs/macos.md](docs/macos.md)). You're
 responsible for having the right to run each operating system you use: see the metavert.io
@@ -893,11 +983,17 @@ sinks and volumes stay until you delete them
 - [architecture.md](architecture.md): the design, pinned versions, the hub, the network, recording and the event spool.
 - [docs/macos.md](docs/macos.md): macOS computers: what a build sets up, the owner's three approvals, driving one, and
   enrolling them in your organisation's MDM.
+- [docs/hosts.md](docs/hosts.md): Mac hosts, another Mac of yours that keeps VMs for this one.
+- [docs/remote.md](docs/remote.md), [docs/sprites.md](docs/sprites.md), [docs/vercel.md](docs/vercel.md),
+  [docs/cloudflare.md](docs/cloudflare.md): a computer elsewhere: your own server, Oracle Cloud, Hetzner Cloud,
+  DigitalOcean, Vultr, Fly Sprites, Vercel Sandbox and Cloudflare Containers; [docs/providers.md](docs/providers.md)
+  compares the providers.
 - [docs/storage.md](docs/storage.md): volumes, folders, S3 and reference disks.
 - [docs/shell.md](docs/shell.md): `metacomputer sh` and how it treats the VM.
 - [docs/payments.md](docs/payments.md): paying for things: cards in the vault, approvals, caps, Shopify through your Shop account, AP2, Web Bot Auth.
 - [docs/events.md](docs/events.md): the event stream, every event, wire formats and receivers.
 - [docs/learn.md](docs/learn.md): lessons from your own sessions.
+- [docs/agents.md](docs/agents.md): every coding agent it sets up, with its tools and options.
 - [docs/codex.md](docs/codex.md): using it from Codex: setup, its sandbox and the rules, and where it differs.
 - [docs/openclaw.md](docs/openclaw.md), [docs/hermes.md](docs/hermes.md), [docs/gemini.md](docs/gemini.md),
   [docs/antigravity.md](docs/antigravity.md), [docs/cursor.md](docs/cursor.md): using it from OpenClaw, Hermes Agent,
@@ -906,7 +1002,10 @@ sinks and volumes stay until you delete them
 - [docs/moving-from-spaces.md](docs/moving-from-spaces.md): coming from Cua Spaces' Keyvault.
 - [bench/README.md](bench/README.md): the benchmark, with each cited run's records in [bench/runs/](bench/runs/).
 - [TESTING.md](TESTING.md): every test and how to run it.
-- [skills/metacomputer/](skills/metacomputer/): the skill itself, with the desktop and browser rules verified on this VM in [DESKTOP.md](skills/metacomputer/DESKTOP.md) and [BROWSER.md](skills/metacomputer/BROWSER.md), and a macOS computer's in [MACOS-DESKTOP.md](skills/metacomputer/MACOS-DESKTOP.md).
+- [skills/metacomputer/](skills/metacomputer/): the skill itself, with the desktop and browser rules verified on an
+  Ubuntu computer in [DESKTOP.md](skills/metacomputer/DESKTOP.md) and [BROWSER.md](skills/metacomputer/BROWSER.md), a
+  macOS computer's in [MACOS-DESKTOP.md](skills/metacomputer/MACOS-DESKTOP.md), and sign-ins, API keys and paying in
+  [SECRETS.md](skills/metacomputer/SECRETS.md); the plugin adds Cua Driver's own guide and `learn`, the lessons skill.
 - [docs/chrome-investigation.md](docs/chrome-investigation.md): how Chrome was added and why the input guard exists.
 - [CHANGELOG.md](CHANGELOG.md): what changed.
 
@@ -922,22 +1021,28 @@ Report security problems privately, as [SECURITY.md](SECURITY.md#reporting-a-vul
 describes. Bugs in Cua Driver or Lume themselves belong upstream at
 [trycua/cua](https://github.com/trycua/cua).
 
-## Credits
+## Acknowledgements
 
-metacomputer is built on [Cua](https://github.com/trycua/cua) by Cua AI, Inc.
-(MIT): Cua Driver runs the desktop, Lume runs the VM, and the network gateway is
-Cua's `cua-netgw`, built from Cua's source with a small patch that makes its name
-rules hold (so it runs as mcomp-netgw; it uses gvisor-tap-vsock, Apache-2.0).
-[mcomp-vm](https://github.com/metavert-io/metacomputer-vm), metacomputer's build
-of Lume, adds the host-sharing flags; like metacomputer, it's made by Metavert,
-not by Cua, and isn't endorsed by them. The shell channel's routing, the hub and
-the benchmark's method come from Microsoft Research's
-[Hybrid Computer Use](https://github.com/microsoft/Hybrid-Computer-Use) work.
-`tools/qcow2raw` uses Lima's
-[go-qcow2reader](https://github.com/lima-vm/go-qcow2reader) (Apache-2.0). The VM
-runs Ubuntu, Firefox, LibreOffice and, optionally, Google Chrome.
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) lists them with their licenses;
-the Claude Code plugin carries the same notices and license.
+metacomputer stands on [Cua](https://github.com/trycua/cua), the open-source project by Cua AI, Inc. (MIT), and
+couldn't exist without it. Our thanks to the Cua team for building these in the open:
+
+- **Cua Driver** runs every desktop metacomputer gives an agent, Ubuntu and macOS, on your Mac, on your other Macs and
+  in the clouds. Your agent's tools are Cua Driver's tools: reading the accessibility tree, clicking and typing,
+  windows, browsers and recordings.
+- **Lume** runs the VMs on Apple's Virtualization framework. [mcomp-vm](https://github.com/metavert-io/metacomputer-vm)
+  is metacomputer's build of Lume, adding the flags that turn off its host sharing.
+- **cua-netgw**, Cua's network gateway, is the only network a VM on your Mac has: the public internet, and nothing of
+  yours. metacomputer builds it from Cua's source with a small patch that makes its name rules hold, so it runs as
+  mcomp-netgw (it uses gvisor-tap-vsock, Apache-2.0).
+
+metacomputer is a way to run Cua's open-source stack yourself. Like mcomp-vm, it's made by Metavert, not by Cua, and
+isn't endorsed by them.
+
+The shell channel's routing, the hub and the benchmark's method come from Microsoft Research's
+[Hybrid Computer Use](https://github.com/microsoft/Hybrid-Computer-Use) work. `tools/qcow2raw` uses Lima's
+[go-qcow2reader](https://github.com/lima-vm/go-qcow2reader) (Apache-2.0). An Ubuntu computer runs Ubuntu, Firefox,
+LibreOffice and, optionally, Google Chrome. [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) lists them with their
+licenses; the Claude Code plugin carries the same notices and license.
 
 ## License
 

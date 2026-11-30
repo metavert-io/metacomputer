@@ -1,7 +1,8 @@
 # macOS
 
-macOS on this Mac: a VM installed from Apple's restore image with no network device, set up offline by mcomp-vm
-(revision 3), then over SSH on this Mac's gateway; the owner approves Cua Driver once in the VM's own window. Its
+macOS on this Mac, or on a Mac host (made there by the host's own metacomputer: docs/hosts.md): a VM installed from
+Apple's restore image with no network device, set up offline by mcomp-vm (revision 3), then over SSH on that Mac's
+gateway; the owner approves Cua Driver once in the VM's own window. Its
 words, accounts, checks and parts are its [manifest](manifest.json); people's docs are [docs/macos.md](../../docs/macos.md)
 and the desktop skill's macOS notes (skills/metacomputer/MACOS-DESKTOP.md).
 

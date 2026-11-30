@@ -867,7 +867,7 @@ a folder there, both files populated, a byte-order mark), with a temporary `HOME
 `CLAUDE_CONFIG_DIR`; it needs no network.
 - One listing for every channel (`coding-agents/listing.json`, `lib/agentkit/listing.py`): its words pass their checks
   (one line each, the lengths the channels take, no agent's name, the computers named as `oses` says) and say, for
-  v0.7.0, Ubuntu and macOS on your Mac and only Ubuntu in a cloud; a source naming an agent, or a summary that doesn't
+  Ubuntu and macOS on your Mac or another Mac you own and only Ubuntu in a cloud (since v0.7.1); a source naming an agent, or a summary that doesn't
   name the computers, is refused; every channel file's words are the source's (the plugins' and marketplaces'
   descriptions, server.json's, gemini-extension.json's, Codex's and OpenAI's interface with their one skills-only line,
   the MCP Bundle's tagline and long description with its own lines); changing the words leaves exactly the eight

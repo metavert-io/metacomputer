@@ -6,6 +6,25 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **The README, rewritten around what has shipped:** the listings' tagline ("Give your agents a computer with a web
+  browser."); "What makes metacomputer awesome?" leads with three new paragraphs, any agent, any cloud or your own
+  Macs, and paying for you, then its earlier ones brought up to date (security, key management and shared storage say
+  where they differ for macOS computers, Mac hosts and clouds; HCU; `learn`; self-sovereign folded into the cloud
+  paragraph). "How it works" now covers macOS, Mac hosts, computers elsewhere and `task verify`. New: a worked example,
+  "Wire a SaaS into your app"; each agent's package under the install; macOS computers and verified task outcomes in
+  "What it can do"; `task`, `host`, `agents` and `update` in the commands; and "Acknowledgements" (was "Credits"),
+  crediting Cua Driver, Lume and cua-netgw explicitly.
+- **The skill:** an optional note for Claude Code's experimental Code Mode, after "Batch shape" (only for a session
+  already in it: `run_steps` and `run_script` stay the way to drive, and the hub's notes and refusals must reach the
+  answer word for word); nothing needs Code Mode, and the skill never suggests turning it on. The README says Code Mode
+  works with metacomputer too. And a rule: a key a site makes while the agent sets it up (an API key on a dashboard)
+  is the user's to store; the agent never copies it into code, a file, a command or its reply (SECRETS.md, "Never").
+- **macOS computers on another Mac:** docs/macos.md no longer lists them as unsupported (a Mac host keeps them since
+  0.7.1), and the lines that said a macOS computer is on this Mac (docs/macos.md, the skill's "What it is" and
+  MACOS-DESKTOP.md, guests/macos/README.md, the README, TESTING.md) now say this Mac or a Mac host.
+
 ## [0.7.1] - 2026-11-30
 
 ### Added
