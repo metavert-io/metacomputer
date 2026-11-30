@@ -2103,6 +2103,9 @@ CLAIMS = [
      and "if not _listable(pattern):" in py_top_fn("lib/hostkit/doctor.py", "sshd_findings")
      and 'if shell not in SHELLS:' in py_top_fn("lib/hostkit/doctor.py", "shell_findings")
      and "doctor.findings()" in py_top_fn("lib/hostkit/agent.py", "op_hello")),
+    ("SECURITY.md", r"any `Match` block by something other than `User` or `Group` \(matched for this connection or\s+not",
+     lambda m: "for line, crit in blocks:" in py_top_fn("lib/hostkit/doctor.py", "sshd_findings")
+     and "return settings, missed, [(line, crit) for crit, line in syntax]" in py_top_fn("lib/hostkit/doctor.py", "dump")),
     ("SECURITY.md", r"with the\s+listener's own `-f` and `-o` arguments in order, or Remote Login's job's none",
      lambda m: 'if ch in "fo":' in py_top_fn("lib/hostkit/doctor.py", "listener_args")
      and 'raise Unknown(f"the listener\'s command line can\'t be read exactly' in py_top_fn("lib/hostkit/doctor.py", "listener_args")

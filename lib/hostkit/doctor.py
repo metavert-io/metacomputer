@@ -22,8 +22,8 @@ here). Every settings file it reads must be readable by this account (macOS's ar
 stop. An Include whose folder this account can't list matches nothing for it but may for root: a stop (from its own
 -ddd account of what it included). Its Match blocks are evaluated by it, for this connection (-C: this account, the
 controller's address and the address and port it reached, from SSH_CONNECTION; 127.0.0.1 and 22 where they aren't
-known); one that doesn't hold for this connection but could for another (any criterion but User and Group, which
-are fixed for this account) is a stop too.
+known). One evaluation speaks only for this connection, so any Match block with a criterion other than User and
+Group (which are fixed for this account) is a stop, whether it held for this one or not.
 
 Each finding is {"level", "what"}:
     stop   in the way, unsafe, or not known: as above, and a login shell other than /bin/zsh, /bin/bash or /bin/sh
@@ -180,8 +180,8 @@ def _connection(conn):
 
 def dump(program, args, user, conn=None):
     """sshd's own effective settings for a connection to USER (sshd -T -ddd, with ARGS, a throwaway host key and -C):
-    ({keyword: [values]}, [Include patterns it matched nothing for], [(line, criteria) of Match blocks that don't hold
-    for this connection]). Unknown when it can't run or its answer can't be read."""
+    ({keyword: [values]}, [Include patterns it matched nothing for], [(line, criteria) of every Match block]). Unknown
+    when it can't run or its answer can't be read."""
     addr, laddr, lport = _connection(conn)
     td = tempfile.mkdtemp(prefix="mcomp-sshd-T-")
     try:
@@ -220,20 +220,10 @@ def dump(program, args, user, conn=None):
         raise Unknown("sshd -T's answer isn't the one this check reads")
     missed = [m.group(3) for m in re.finditer(r"^debug2: (.*) line (\d+): no match for (.+)$", r.stderr, re.M)]
     syntax = re.findall(r"^debug3: checking syntax for 'Match (.*)' on line (\d+)$", r.stderr, re.M)
-    unmatched, checking, checked = [], None, 0
-    for ln in r.stderr.splitlines():        # each "checking match" is followed by its own "match (not) found"
-        m = re.match(r"debug3: checking match for '(.*)' user .* on line (\d+)$", ln)
-        if m:
-            checking, checked = (m.group(2), m.group(1)), checked + 1
-            continue
-        m = re.match(r"debug3: match (found|not found) on line (\d+)$", ln)
-        if m and checking and m.group(2) == checking[0]:
-            if m.group(1) == "not found":
-                unmatched.append(checking)
-            checking = None
-    if checked != len(syntax) or checking is not None:
+    checked = re.findall(r"^debug3: checking match for '(.*)' user .* on line (\d+)$", r.stderr, re.M)
+    if len(checked) != len(syntax):
         raise Unknown("sshd -T didn't say how each Match block applies")
-    return settings, missed, unmatched
+    return settings, missed, [(line, crit) for crit, line in syntax]
 
 
 def _keywords(criteria):
@@ -261,7 +251,7 @@ def sshd_findings(program=None, args=None, user=None, conn=None, under_sshd=True
             program, args, which = serving_sshd(under_sshd)
         else:
             which = f"{program} {' '.join(args or [])}"[:200]
-        settings, missed, unmatched = dump(program, args or [], user, conn)
+        settings, missed, blocks = dump(program, args or [], user, conn)
     except Unknown as e:
         return [{"level": "stop", "what": f"{e}: the host isn't taken"}]
     out.append({"level": "note", "what": f"the sshd serving the line: {which}; its settings as sshd -T gives them"})
@@ -285,10 +275,14 @@ def sshd_findings(program=None, args=None, user=None, conn=None, under_sshd=True
         if not _listable(pattern):
             stop(f"Include {pattern[:120]} matches nothing this account can see, but may match what root sees: "
                  "what it says can't be checked")
-    for line, crit in unmatched:
+    for line, crit in blocks:
+        # One -C evaluation speaks only for this connection: a block by address, host, port or anything else but User
+        # and Group (fixed for this account, so sshd evaluated them exactly) makes the answer depend on the connection,
+        # whether it held for this one (it may hide what another gets) or not (another may get what it sets).
         if set(_keywords(crit)) - {"user", "group", "all"}:
-            stop(f"a Match block (line {line}: Match {crit[:80]}) doesn't hold for this connection but could for "
-                 "another to this account (it has criteria other than User and Group): what it sets can't be checked")
+            stop(f"a Match block (line {line}: Match {crit[:80]}) depends on the connection (criteria other than User "
+                 "and Group): what another connection to this account gets can't be told from this one, so a host "
+                 "with one isn't taken (docs/hosts.md)")
     if settings.get("authorizedkeyscommand", ["none"]) != ["none"]:
         out.append({"level": "check", "what": f"AuthorizedKeysCommand {settings['authorizedkeyscommand'][0][:60]}: "
                     "sshd also takes keys from it, and a line it gives for this key could carry other options"})

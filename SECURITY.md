@@ -1929,7 +1929,8 @@ boundaries:
   `Include` and `Match` patterns are sshd's own. `AcceptEnv` wider than `LANG LC_*`, a `PermitUserEnvironment` that
   isn't `no`, a `ForceCommand` or a `ChrootDirectory` is a stop; so is everything it can't tell: an `sshd -T` that
   fails, parents or a listener command line it can't read exactly, another launchd job, an `Include` whose folder the
-  account can't list, a `Match` block that could hold for another connection, and a login shell other than `/bin/zsh`,
+  account can't list, any `Match` block by something other than `User` or `Group` (matched for this connection or
+  not: the answer would depend on the connection), and a login shell other than `/bin/zsh`,
   `/bin/bash` or `/bin/sh`. `host add` and `host status` refuse a host with one (or with no findings at all), whether
   the probe got through or not.
 - **A fixed, versioned set of operations, each word checked.** The agent reads `SSH_ORIGINAL_COMMAND` (`mchost/1 ...`:

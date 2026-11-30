@@ -48,7 +48,8 @@ On the host (in person, or over your own remote access to it):
    Tailscale SSH off, or its LAN address).
 3. Nothing in that sshd's settings may stand in the line's way: no `ForceCommand` or `ChrootDirectory`, `AcceptEnv`
    no wider than `LANG LC_*` (macOS's own) and `PermitUserEnvironment no` (the default), as sshd itself gives them for
-   that account (`sshd -T`), no `Match` block that could hold for another connection to it, and every settings file
+   that account (`sshd -T`), no `Match` block but by `User` or `Group` (one by address, host or port makes the
+   answer depend on the connection, so it's refused whether it holds for this one or not), and every settings file
    readable by it. `metacomputer host doctor`, run
    there, checks it ([below](#what-could-get-in-the-lines-way)); `host add` refuses a host that doesn't pass.
 4. The account's login shell is `/bin/zsh`, `/bin/bash` or `/bin/sh`, and nothing it reads for every command
@@ -189,8 +190,9 @@ order (sshd takes the last `-f`); with none (sshd started by launchd for each co
 (launchd's `com.openssh.sshd`, which runs `/usr/sbin/sshd -i` with no settings file or option of its own). It says
 **stop** for any of the above, and whenever it can't tell: parents it can't read, a listener command line it can't
 read exactly (a value with a space in it), another launchd job, an `sshd -T` that fails, an `Include` whose folder the
-account can't list (root's sshd may see files there it can't), or a `Match` block that doesn't hold for this
-connection but could for another (any criterion but `User` and `Group`). Then **check** (another key source) and
+account can't list (root's sshd may see files there it can't), or any `Match` block with a criterion other than
+`User` and `Group`, whether it holds for this connection or not (one evaluation speaks only for this connection: a
+block that holds can hide what another connection gets). Then **check** (another key source) and
 **note** (which sshd, what the login shell reads). The agent's `hello` carries the same findings, and `host add` and
 `host status` refuse a host with any stop, or with no findings at all: REMOVE THE LINE NOW. Run at a terminal there,
 not through sshd, it checks Remote Login's own.
