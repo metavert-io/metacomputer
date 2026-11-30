@@ -6,6 +6,8 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-11-29
+
 ### Added
 
 - **macOS computers** ([docs/macos.md](docs/macos.md)): `metacomputer vm create NAME --os macos` makes a macOS VM on
