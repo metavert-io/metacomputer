@@ -3553,6 +3553,48 @@ CLAIMS = [
      and all(g in re.search(r"GENERATOR_CHECKS=\((.*?)\)", raw("scripts/release.sh"), re.S).group(1)
              for g in ("scripts/sync-plugin.py", "scripts/gen-providers.py", "scripts/gen-agents.py", "scripts/gen-sinks.py",
                        "scripts/gen-guests.py", "scripts/gen-browsers.py", "scripts/build-openai-plugin.py"))),
+] + [
+    # Verified task outcomes (lib/tasks.py, lib/check.py, bin/metacomputer do_task)
+    ("SECURITY.md", r"\*\*Checks run in the guest only\*\*, as the desktop user over the `ops` SSH role, each in a fresh "
+                    r"private folder there \(`mktemp -d`, removed afterwards\) under `python3 -I`",
+     lambda m: "d=$(mktemp -d) || exit 97; trap 'rm -rf \\\"$d\\\"' EXIT; " in raw("lib/check.py")
+     and 'f"python3 -I -c {shlex.quote(BOOT)} \\"$d\\""' in raw("lib/check.py")
+     and 'ssh_base ops\n      tasks_py verify "$name" $json -- ssh -T "${SSH_ARGS[@]}"' in fn_src("bin/metacomputer", "do_task")
+     and "host" not in raw("lib/tasks.py").split("CHECK_KEYS = ")[1].split("\n")[0]),
+    ("SECURITY.md", r"A contract that names a check on the Mac is refused: run from an agent allowed to run `metacomputer` "
+                    r"commands, it would be any code on the Mac",
+     lambda m: "if keys & HOST_WORDS or (c.get(\"where\") not in (None, \"guest\")):\n            raise Refused(HOST_REFUSAL)"
+     in function_src("lib/tasks.py", "parse_contract") and "into running any code on the Mac" in raw("lib/tasks.py")),
+    ("SECURITY.md", r"a frozen file changed afterwards is\s+never run, and the verdict says the contract isn't intact",
+     lambda m: 'c["changed"] = True' in function_src("lib/tasks.py", "frozen_checks")
+     and 'if c.get("changed") or c.get("kind") is None:' in function_src("lib/tasks.py", "run_checks")),
+    ("SECURITY.md", r"`person` only at your own terminal with no agent session above the command",
+     lambda m: function_src("lib/tasks.py", "who").count("owners.at_user_terminal((0,))") == 1
+     and '"kind": "person"' in function_src("lib/tasks.py", "who")
+     and "--author" not in raw("lib/tasks.py")),
+    ("SECURITY.md", r"At most (\d+) characters per check, on one line,\s+control characters shown as `\?`",
+     lambda m: int(m[1]) == 200 and "DETAIL_MAX = 200" in raw("lib/check.py")),
+    ("SECURITY.md", r"Each run writes a new verdict file\s+\(created, never opened over one\)\. `results/` and every task "
+                    r"folder are 0700 and\s+the task's own records in them \(task.json, the contract, verdicts,\s+"
+                    r"artifacts.json\) 0600",
+     lambda m: "os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)" in function_src("lib/tasks.py", "create_private")
+     and "def create_private(path, data, mode=0o600):" in raw("lib/tasks.py")
+     and "os.mkdir(path, 0o700)" in function_src("lib/tasks.py", "private_dir")
+     and "os.mkdir(tdir, 0o700)" in function_src("lib/tasks.py", "cmd_start")),
+    ("SECURITY.md", r"`task show`, `list` and `verify` give an agent only the tasks\s+started from its own project's folder",
+     lambda m: "if need_scope and not in_scope(task, me):" in function_src("lib/tasks.py", "load_task")
+     and "task is None or not in_scope(task, me)" in function_src("lib/tasks.py", "cmd_list")
+     and 'if me.get("kind") == "person":\n        return True' in function_src("lib/tasks.py", "in_scope")),
+    ("SECURITY.md", r"`metacomputer task finish` doesn't copy the logs into a task's folder",
+     lambda m: 'mkdir -p "$host/actions"' not in fn_src("bin/metacomputer", "do_task")
+     and "tasks.action_log_refs(_task)" in fn_src("bin/metacomputer", "do_task")),
+    ("docs/commands.md", r"each run writes a new `verdicts/NNN.json` \(exit (\d) passed, (\d) failed, (\d) inconclusive, "
+                         r"(\d) not-run\)",
+     lambda m: [int(x) for x in m.groups()] == [0, 1, 3, 5]
+     and 'EXIT = {"passed": 0, "failed": 1, "inconclusive": 3, "not-run": 5}' in raw("lib/tasks.py")),
+    ("docs/commands.md", r"\*\*Independently specified\*\* verdicts are those whose contract a person froze at their own "
+                         r"terminal",
+     lambda m: '"independently_specified": a_kind == "person"' in function_src("lib/tasks.py", "build_verdict")),
 ]
 
 

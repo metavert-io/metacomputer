@@ -154,11 +154,15 @@ DROPPED_MSG = (
     "Check `~/.local/bin/metacomputer status`; after a restart, element tokens from earlier reads are stale."
 )
 IDENTITY, OFF_MSG, DROPPED_MSG = (m.replace("~/.local/bin/metacomputer", CLI) for m in (IDENTITY, OFF_MSG, DROPPED_MSG))
+# A task started with a contract (`task start --expect`): its verdict, not the agent's own word, says whether it's done.
+_VERIFY_HABIT = ("- A task with a contract (`metacomputer task start --expect`): run `metacomputer task verify NAME` "
+                 "before you say it's done, and report its result as it is.\n")
 # The skill's core habits, repeated for sessions that don't open its files (skills/metacomputer/SKILL.md).
 HABITS = (
     "How to work on it (the metacomputer skill has the rest):\n"
     "- Input reported as sent (ok, effect unverifiable, did not settle, any invoke_menu) isn't proof: check the "
     "outcome (a query read, the title, the saved file) before you report it. Never resend to make sure.\n"
+    + _VERIFY_HABIT +
     "- Two failures, or two routes with no effect: stop, look once and check the premise (window, focus, mode, "
     "an open dialog, a frozen app), then change mechanism. Never a third identical call.\n"
     "- Pixel input needs a screenshot as that window's last read; any read without one cancels it.\n"
@@ -255,7 +259,7 @@ HANDOFF_HINT_NO_SHELL = ("wait until the user says they're done with the compute
 BOT_CHECK_HINT_NO_SHELL = ("ask the user to do that step in the live view (`" + CLI + " view --open` in Terminal on "
                            "the Mac); when they're done, read the window again")
 NOT_CONNECTED_TAIL = (f"). Check `{CLI} status`.", f"). Ask the user to run `{CLI} status` in Terminal on the Mac.")
-HABITS_NO_SHELL = HABITS.replace(_HANDOFF_HABIT, _HANDOFF_HABIT_NO_SHELL)
+HABITS_NO_SHELL = HABITS.replace(_HANDOFF_HABIT, _HANDOFF_HABIT_NO_SHELL).replace(_VERIFY_HABIT, "")  # no shell, no tasks
 
 # --- the core rules in a result, for an app that drops the server's instructions --------------------------------------
 # Some apps' chats never pass an MCP server's instructions (initialize's) on to their model, while the tools, their

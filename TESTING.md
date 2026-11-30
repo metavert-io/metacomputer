@@ -1259,6 +1259,56 @@ steady within a recording but different between recordings. `desktop-record`
 delays the sound by 90 ms, so expect it within about 50 ms of the picture: fine
 for watching, but nudge it in the editor if a sound has to land on an exact frame.
 
+## Verified task outcomes: `tests/test_tasks.py`
+
+`python3 tests/test_tasks.py` (118 checks, about a minute) needs no VM. It runs a copy of the checkout with its
+own HOME and tests/test_multi_vm.py's fake runner, a stand-in `ssh` first on PATH that runs the guest's commands in a
+folder of its own, and small programs named `codex` (tests/userterm.py) standing in for an agent session:
+
+- **The runner** (`lib/check.py`): a script's exit 0, 1 and 7; a snippet's report passed or failed, one that raises
+  and one that adds no items; a check past its time, ended in the guest at its own deadline; no answer from the guest,
+  or past the Mac's deadline; a marker line that isn't the bootstrap's: each the result docs/commands.md says, and
+  only passed and failed ever mean that. A detail is one line of at most 200 characters with escapes shown as `?`. In
+  the guest: a fresh 0700 folder from `mktemp -d` holding only checklib and the check, isolated Python, a checklib
+  planted on `PYTHONPATH` never used, and the folder gone afterwards.
+- **Bench's results:** every check of both task sets, on an empty home and on one with the fixtures and a made-up
+  outcome that passes, gives the same pass, score and items through `bench.check_task` (its `metacomputer ssh ops`
+  stood in for) as through bench's old runner (`cd FOLDER && python3 -`); bench reaches the guest only through `ssh
+  ops`; an erroring check is still scored not passed.
+- **Freezing:** the contract's files copied byte for byte into `contract/`, its sha256 the documented bundle's (and
+  the shell recipe's), its record in task.json, the original edited afterwards leaving the copy as it was; refused,
+  saying so, with no task folder made and nothing asked of the guest: a host check (three ways, with the reason), a
+  vault token, no goal or a two-line one, no checks, an unknown key, a repeated id, a snippet and a script at once, a
+  snippet that isn't Python, a script outside the folder (`..`, absolute, a link out of it) or missing, a timeout past
+  300 s, an id with capitals, something shaped like a key in a snippet or a script, a file that isn't TOML or is over
+  64 KB or isn't there. Without `--expect`, task start's lines are as they were; no option names the author; a name
+  taken in the same second is refused, its folder left alone.
+- **The author:** the person at their own terminal (a pty, no agent above it), the stand-in agent with its kind and
+  session (and as the task's controller), the agent again when it gives the command a terminal of its own, and a
+  program (no agent, no terminal).
+- **Verdicts:** failed then passed as the guest's file appears, 001 then 002, 001 unchanged byte for byte, 0600 files
+  in a 0700 folder; three verifies at once get three numbers; the writer never opens an existing file; a timeout
+  inconclusive (exit 3) within its time; inconclusive, failed and passed checks making a failed verdict; the guest not
+  answering; the computer off (not-run, exit 5, nothing asked of the guest); a frozen script and then contract.toml
+  changed afterwards (what changed isn't run); no contract, no such task (exit 6); every check sent as the desktop
+  user with the ops key. The verdict's fields: schema, checks, contract and author, who ran it and where, the
+  independence facts, not_claimed.
+- **The evidence:** task start's positions of the open action-log files (not a closed one); the verdict's references:
+  the hub's file from the start position, only the controller's calls and their results (seq, last hash, count),
+  the controller's own shell run, not another agent's run nor a closed file, the hub's own call and a vault fill only
+  counted, nothing of the other client anywhere in the verdict; task.json, the task's files and video, and this VM's
+  desktop recording by path and sha256 (not another VM's); no `actions/` folder. `task finish` then copies no action
+  log, lists the references and the latest verdict in a 0600 `artifacts.json`, and leaves the contract and verdicts
+  out of its files; with no controller known the window is referenced unfiltered and says so, and a person's contract
+  counts as independently specified.
+- **Finish, show, list:** finish verifies once when there's no verdict (passed), writes not-run with the computer off
+  and while the user has the computer (where `task verify` itself waits, exit 4, nothing run), refuses another
+  project's contract task from an agent (nothing verified or written), and finishes a task without a contract from
+  anywhere as before. An agent lists only its project's tasks (from a subfolder too), can't show or verify another
+  project's (no word of it in the refusal), sees a task started from the home folder only from there; the person sees
+  every task; `show` frames the goal and the guest's details and never prints an escape raw; `show --json` is the
+  stable reader. An existing `results/` readable by others is tightened to 0700.
+
 ## Event stream: `tests/test_events.py`, `tests/test_options.py E`
 
 `python3 tests/test_events.py` needs no VM (250 checks, about two minutes). It keeps
