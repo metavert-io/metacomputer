@@ -1262,8 +1262,37 @@ def f12_checks():
         b.close()
 
 
+def f13_checks():
+    print("\nF13: a desktop recording made after the task finished isn't its evidence")
+    b = TaskBox("f13")
+    try:
+        b.contract(NOTES, scripts={"checks/present.sh": PRESENT})
+        write(os.path.join(b.ghome, "out", "notes.txt"), "hello\n")
+        rc, out, err = b.cli("task", "start", "rec", "--expect", "contract.toml")
+        name = name_of(out)
+        rec_dir = os.path.join(b.co, "recordings", "manual")
+        os.makedirs(rec_dir, exist_ok=True)
+        now = time.time()
+        during = {"kind": "desktop recording (metacomputer record)", "file": "during.mp4", "vm": "tvm",
+                  "started_at": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(now)),
+                  "ended_at": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(now + 1)), "sha256": "a" * 64}
+        write(os.path.join(rec_dir, "during.json"), json.dumps(during))
+        rc, out, err = b.cli("task", "finish", name)
+        later = dict(during, file="later.mp4", started_at=time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(now + 7200)),
+                     ended_at=time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(now + 7300)))
+        write(os.path.join(rec_dir, "later.json"), json.dumps(later))
+        rc, out, err = b.cli("task", "verify", name)
+        vs = sorted(listed(os.path.join(b.results, name, "verdicts")))
+        v = json.load(open(os.path.join(b.results, name, "verdicts", vs[-1]))) if vs else {}
+        paths = [os.path.basename(r["path"]) for r in v.get("evidence", {}).get("recordings", [])]
+        check("verified again after finish: the recording made while it was open is listed, one started after it "
+              "finished isn't", "during.mp4" in paths and "later.mp4" not in paths, (paths, err[-200:]))
+    finally:
+        b.close()
+
+
 SECTIONS = [runner_checks, bench_checks, freeze_checks, author_checks, verify_checks, evidence_checks, finish_checks,
-            scope_checks, f1_checks, f2_f3_checks, f4_checks, f5_checks, f6_checks, f7_checks, f8_checks, f9_checks, f10_checks, f11_checks, f12_checks]
+            scope_checks, f1_checks, f2_f3_checks, f4_checks, f5_checks, f6_checks, f7_checks, f8_checks, f9_checks, f10_checks, f11_checks, f12_checks, f13_checks]
 
 
 def main(argv):

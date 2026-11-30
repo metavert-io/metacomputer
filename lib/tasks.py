@@ -662,11 +662,23 @@ def task_files(tdir):
     return videos, files
 
 
+def finished_epoch(task):
+    """When task finish ended the task (artifacts.json's finished), or None while it's open."""
+    from datetime import datetime
+    arts = read_json(os.path.join(task_dir(task.get("name") or ""), "artifacts.json")) if task.get("name") else None
+    try:
+        return datetime.strptime((arts or {}).get("finished", ""), "%Y-%m-%dT%H:%M:%S%z").timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
 def desktop_recordings(task):
-    """Desktop recordings (metacomputer record) of this task's VM made while it was open: their videos by path, with
-    the sha256 their description file recorded when each was saved."""
+    """Desktop recordings (metacomputer record) of this task's VM made while it was open (ended after it began and,
+    once it's finished, started before that): their videos by path, with the sha256 their description file recorded
+    when each was saved."""
     rd = os.environ.get("MCOMP_RECORD_DIR") or ""
     t0, vm = started_epoch(task), task.get("vm")
+    t1 = finished_epoch(task)
     out = []
     if not rd or t0 is None or not os.path.isdir(rd):
         return out
@@ -683,9 +695,10 @@ def desktop_recordings(task):
             continue
         try:
             end = datetime.strptime(side.get("ended_at", ""), "%Y-%m-%dT%H:%M:%S%z").timestamp()
+            begin = datetime.strptime(side.get("started_at", ""), "%Y-%m-%dT%H:%M:%S%z").timestamp()
         except (TypeError, ValueError):
             continue
-        if end < t0:
+        if end < t0 or (t1 is not None and begin > t1):
             continue
         mp4 = os.path.join(rd, str(side.get("file") or ""))
         out.append({"path": mp4, "sha256": side.get("sha256"), "bytes": side.get("bytes"),
