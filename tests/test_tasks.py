@@ -1291,8 +1291,28 @@ def f13_checks():
         b.close()
 
 
+def f14_checks():
+    print("\nF14: get and shot make a folder you name with your own umask; only results/ is kept private")
+    import re as _re
+    import test_recording as tr
+    td = tempfile.mkdtemp(prefix="mcf14-", dir=TD)
+    src = open(os.path.join(LAB, "bin", "metacomputer")).read()
+    funcs = ["abs_host_path", "do_shot", "do_get"] + (["dest_mkdir"] if _re.search(r"^dest_mkdir\(\) \{", src, _re.M) else [])
+    body = ('guest_path() { printf "%s" "$1"; }\numask 022\n( do_shot "$TD/mine/new/s.png" ) >/dev/null 2>&1\n'
+            '( do_shot "" --task mcomp-20260101-000000-t ) >/dev/null 2>&1\n'
+            '( do_get /home/u/x "$TD/mine2/sub" ) >/dev/null 2>&1\n')
+    r = tr.run_bash(tr.cli_script(td, funcs, body))
+    mode = lambda p: oct(os.stat(p).st_mode & 0o777) if os.path.isdir(p) else None  # noqa: E731
+    shots = os.path.join(td, "lab", "results", "mcomp-20260101-000000-t", "screenshots")
+    check("shot to a folder you name: made as your umask says (0755), not 0700",
+          mode(os.path.join(td, "mine", "new")) == "0o755" and mode(os.path.join(td, "mine")) == "0o755",
+          (mode(os.path.join(td, "mine", "new")), r.stderr[-300:]))
+    check("...get likewise", mode(os.path.join(td, "mine2", "sub")) == "0o755", mode(os.path.join(td, "mine2", "sub")))
+    check("...while a task's folder under results/ stays private (0700)", mode(shots) == "0o700", mode(shots))
+
+
 SECTIONS = [runner_checks, bench_checks, freeze_checks, author_checks, verify_checks, evidence_checks, finish_checks,
-            scope_checks, f1_checks, f2_f3_checks, f4_checks, f5_checks, f6_checks, f7_checks, f8_checks, f9_checks, f10_checks, f11_checks, f12_checks, f13_checks]
+            scope_checks, f1_checks, f2_f3_checks, f4_checks, f5_checks, f6_checks, f7_checks, f8_checks, f9_checks, f10_checks, f11_checks, f12_checks, f13_checks, f14_checks]
 
 
 def main(argv):

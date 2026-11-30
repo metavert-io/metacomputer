@@ -2347,6 +2347,11 @@ do_put() { # HOST_PATH... [--to GUEST_DIR] [--overwrite]   (lib/guest_put.py: SH
   MCOMP_GUEST_USER="$GUEST_USER" exec "$PY" "$LAB_ROOT/lib/guest_put.py" --transport $(( ${#SSH_ARGS[@]} + 2 )) ssh -T "${SSH_ARGS[@]}" "$@"
 }
 
+# A folder get or shot writes into, made with mkdir -p: under results/ (a task's folders) private (0700), anywhere else
+# as your umask says (a folder you name may be meant for others to read).
+dest_mkdir() { # FOLDER
+  case "$1" in "$LAB_ROOT/results"|"$LAB_ROOT/results/"*) ( umask 077; mkdir -p "$1" ) ;; *) mkdir -p "$1" ;; esac
+}
 do_get() { # GUEST_PATH [HOST_DIR] [--task NAME]
   local src="" dest="" task=""
   while [ $# -gt 0 ]; do
@@ -2358,7 +2363,7 @@ do_get() { # GUEST_PATH [HOST_DIR] [--task NAME]
   if [ -z "$dest" ]; then
     if [ -n "$task" ]; then dest="$LAB_ROOT/results/$task/files"; else dest="$LAB_ROOT/results/files/$(date +%Y%m%d-%H%M%S)"; fi
   fi
-  dest="$(abs_host_path "$dest")"; ( umask 077; mkdir -p "$dest" )
+  dest="$(abs_host_path "$dest")"; dest_mkdir "$dest"
   # Plain files and folders only: links and special files from the VM are left out, and
   # nothing is written through a link (lib/guest_import.py).
   gssh ops "tar -C $(printf %q "$(dirname "$src")") -cf - -- $(printf %q "$(basename "$src")")" \
@@ -2376,7 +2381,7 @@ do_shot() { # [HOST_PATH] [--task NAME]
     dir="$LAB_ROOT/screenshots/manual"; [ -n "$task" ] && dir="$LAB_ROOT/results/$task/screenshots"
     out="$dir/shot-$(date +%Y%m%d-%H%M%S).png"
   fi
-  out="$(abs_host_path "$out")"; ( umask 077; mkdir -p "$(dirname "$out")" )
+  out="$(abs_host_path "$out")"; dest_mkdir "$(dirname "$out")"
   gssh ops '/opt/metacomputer/bin/session-run import -window root png:-' > "$out" 2>/dev/null
   [ -s "$out" ] || { rm -f "$out"; die "screenshot failed (is the desktop session up? metacomputer status)"; }
   echo "$out"
