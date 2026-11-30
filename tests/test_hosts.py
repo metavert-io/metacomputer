@@ -1883,16 +1883,17 @@ def doctor_checks(td):
               "\t\t/etc/ssh/custom.conf\n\t}\n")
     other = "\tprogram = /usr/libexec/somethingd\n\targuments = {\n\t\tsomethingd\n\t}\n"
 
-    def fake_launchd(jobs, broken=()):
+    def fake_launchd(jobs, broken=(), gui=(112, "", "Bad request.\nCould not find domain for user gui: 501\n"),
+                     user=(0, "user = {\n\tservices = {\n\t}\n}\n", "")):
         def run(*args):
             if args == ("print", "system"):
-                return 0, "system = {\n\tservices = {\n" + "".join(f"\t\t       0      - \t{k}\n" for k in jobs) + "\t}\n}\n"
+                return 0, "system = {\n\tservices = {\n" + "".join(f"\t\t       0      - \t{k}\n" for k in jobs) + "\t}\n}\n", ""
             if args == ("print", f"gui/{uid}"):
-                return 113, ""
+                return gui
             if args == ("print", f"user/{uid}"):
-                return 0, "user = {\n\tservices = {\n\t}\n}\n"
+                return user
             label = args[1].split("/", 1)[1]
-            return (1, "") if label in broken else (0, jobs[label])
+            return (1, "", "") if label in broken else (0, jobs[label], "")
         return run
     real_launchctl, real_parent = doctor.launchctl, doctor._parent
     try:
@@ -1908,6 +1909,24 @@ def doctor_checks(td):
             except doctor.Unknown:
                 got = None
             check(f"no listener among the parents: {why} -> " + ("Remote Login's (no settings arguments)" if ok else "a stop"),
+                  (got == []) if ok else got is None, got)
+        # Only launchctl's own "no such domain" counts as a domain with no jobs; any other failure is a stop.
+        for gui, user, ok, why in (((112, "", "Bad request.\nCould not find domain for user gui: 501\n"), None, True,
+                                    "no GUI session (launchctl: Could not find domain): no jobs there"),
+                                   ((1, "", "Could not print domain: 1: Operation not permitted\n"), None, False,
+                                    "the GUI domain can't be listed (Operation not permitted)"),
+                                   ((1, "", "TimeoutExpired"), None, False, "the GUI domain's listing timed out"),
+                                   (None, (1, "", "Could not print domain: 1: Operation not permitted\n"), False,
+                                    "the account's own domain can't be listed"),
+                                   (None, (112, "", "Bad request.\nCould not find domain for user: 501\n"), True,
+                                    "the account's own domain isn't there")):
+            kw = {k: v for k, v in (("gui", gui), ("user", user)) if v is not None}
+            doctor.launchctl = fake_launchd({"com.openssh.sshd": std}, **kw)
+            try:
+                got = doctor.remote_login()[1]
+            except doctor.Unknown:
+                got = None
+            check(f"launchd's domains: {why} -> " + ("taken" if ok else "a stop (it can't say no sshd runs there)"),
                   (got == []) if ok else got is None, got)
         doctor.launchctl = fake_launchd({"com.openssh.sshd": std})
         for chain, want, why in (

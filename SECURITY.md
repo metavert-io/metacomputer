@@ -1929,7 +1929,8 @@ boundaries:
   `Include` and `Match` patterns are sshd's own. `AcceptEnv` wider than `LANG LC_*`, a `PermitUserEnvironment` that
   isn't `no`, a `ForceCommand` or a `ChrootDirectory` is a stop; so is everything it can't tell: an `sshd -T` that
   fails, parents or a listener command line it can't read exactly, any launchd job that runs an sshd besides Remote
-  Login's own (when no listener or readable `sshd -i` command line among the parents says which), an `Include` whose folder the
+  Login's own (when no listener or readable `sshd -i` command line among the parents says which), a launchd domain it
+  can't list (only launchctl's own "no such domain" counts as one with no jobs), an `Include` whose folder the
   account can't list or with a wildcard in a folder's name, any `Match` block by something other than `User` or `Group` (matched for this connection or
   not: the answer would depend on the connection), `UseDNS yes` (sshd may match by the controller's resolved name,
   not the address checked), and a login shell other than `/bin/zsh`,

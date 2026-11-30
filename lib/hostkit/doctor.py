@@ -113,13 +113,19 @@ def listener_args(argv):
 
 
 def launchctl(*args):
-    """launchctl ARGS: (exit status, what it printed)."""
+    """launchctl ARGS: (exit status, what it printed, what it said on stderr); (1, "", why) when it can't run or
+    doesn't end in time."""
     try:
         r = subprocess.run(["/bin/launchctl", *args], capture_output=True, text=True, timeout=10, env=ENV,
                            stdin=subprocess.DEVNULL)
-        return r.returncode, r.stdout
-    except (OSError, subprocess.SubprocessError):
-        return 1, ""
+        return r.returncode, r.stdout, r.stderr
+    except (OSError, subprocess.SubprocessError) as e:
+        return 1, "", type(e).__name__
+
+
+# launchctl's own answer for a domain that isn't there (no GUI session for the account, say): the only failure that
+# counts as a domain with no jobs. Any other (a time-out, "Operation not permitted") can't say there are none.
+NO_DOMAIN = re.compile(r"^Could not find domain for ", re.M)
 
 
 def _job(text):
@@ -135,11 +141,13 @@ def sshd_jobs():
     arguments)]. Unknown when a domain or a job in it can't be read."""
     uid, out = os.getuid(), []
     for domain in ("system", f"gui/{uid}", f"user/{uid}"):
-        rc, text = launchctl("print", domain)
+        rc, text, err = launchctl("print", domain)
         if rc != 0:
-            if domain == "system":
-                raise Unknown("launchd's system jobs can't be listed (launchctl print system)")
-            continue                                 # (no GUI session, say: no jobs there)
+            if domain != "system" and rc == 112 and NO_DOMAIN.search(err):
+                continue                             # launchctl: no such domain (no GUI session, say): no jobs there
+            raise Unknown(f"launchd's {domain} jobs can't be listed (launchctl print {domain}: "
+                          + (err.strip().splitlines() or [f"exit {rc}"])[-1][:120] + "), so whether one runs an sshd "
+                          "can't be told")
         m = re.search(r"^\tservices = \{\n((?:[^\n]*\n)*?)\t\}", text, re.M)
         if not m:
             raise Unknown(f"launchd's {domain} jobs can't be read (launchctl print {domain})")
@@ -147,7 +155,7 @@ def sshd_jobs():
             label = ln.split()[-1] if ln.split() else ""
             if not label:
                 continue
-            rc, job = launchctl("print", f"{domain}/{label}")
+            rc, job, _ = launchctl("print", f"{domain}/{label}")
             if rc != 0:
                 raise Unknown(f"launchd's job {domain}/{label} can't be read, so whether it runs an sshd can't be told")
             prog, args = _job(job)
