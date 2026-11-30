@@ -35,9 +35,10 @@ gs_macos_cli_strict() { # SUB ARGS...
   esac
 }
 
-# The three consents as Cua Driver's own check sees them, as cua: "ACC REC CAP" (each yes, no or ?).
-gs_macos_consents_now() {
-  gssh ops '/usr/local/bin/cua-driver permissions status --json' 2>/dev/null </dev/null | "$PY" -c 'import json, sys
+# The three consents as Cua Driver's own check sees them, as cua: "ACC REC CAP" (each yes, no or ?). The check gets
+# SECONDS (default 20) to answer, SSH included (bin/metacomputer run_until): one that doesn't is "? ? ?".
+gs_macos_consents_now() { # [SECONDS]
+  run_until $(( SECONDS + ${1:-20} )) gssh ops '/usr/local/bin/cua-driver permissions status --json' 2>/dev/null </dev/null | "$PY" -c 'import json, sys
 try:
     d = json.loads(sys.stdin.read(1 << 20) or "{}")
 except ValueError:
@@ -418,11 +419,14 @@ gs_macos_clone_from() { # APPROVED
   sleep 10
   wait_ssh ops 300 || die "$VM_NAME didn't come back as itself (its own keys)"
   wait_session 240 || die "$GUEST_USER's desktop didn't come up in $VM_NAME"
-  # Cua Driver's own check, asked again for up to a minute: just after cua's session comes up its daemon isn't there
-  # yet, and the check can't say ("?"). The consents are on the copy's disk; waiting changes only whether it can tell.
-  for k in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
-    read -r a r c _ <<<"$(gs_macos_consents_now) x"
-    [ "$a$r$c" != yesyesyes ] || break
+  # Cua Driver's own check, asked again for up to a minute (each ask at most 15 s, SSH included): just after cua's
+  # session comes up its daemon isn't there yet, and the check can't say ("?"). The consents are on the copy's disk;
+  # waiting changes only whether it can tell. A definite no for all three is its answer: it isn't asked again.
+  k=$(( SECONDS + 60 ))
+  while :; do
+    read -r a r c _ <<<"$(gs_macos_consents_now 15) x"
+    case "$a$r$c" in yesyesyes|nonono) break ;; esac
+    [ "$SECONDS" -lt "$k" ] || break
     sleep 3
   done
   ok "the copy's consents, as Cua Driver sees them: Accessibility $a, Screen Recording $r, direct screen capture $c"

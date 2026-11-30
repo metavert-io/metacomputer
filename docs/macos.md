@@ -155,9 +155,10 @@ metacomputer vm create mymac2 --os macos --from mymac      # no build, no clicks
 
 It's an APFS clone of `mymac`'s baseline (nearly no disk until they differ), made itself: new SSH keys and host key put
 in place by the source's admin, its marking renamed, then restarted and its three consents checked with Cua Driver's own
-check (asked again for up to a minute while the driver starts in the copy) before its own baseline is taken. Its setup
-admin's password is the source's (in its own Keychain item too). The source must have been approved here (`macos
-approve` leaves a mark). macOS's limit of two running counts the copy.
+check (asked again for up to a minute while the driver starts in the copy, each ask at most 15 s; a no for all three is
+its answer) before its own baseline is taken. Its setup admin's password is the source's (in its own Keychain item
+too). The source must have been approved here (`macos approve` leaves a mark). macOS's limit of two running counts the
+copy.
 
 A Cua Driver update is a new app with the same signature (Developer ID team YCK386LBJ7, `com.trycua.driver`): macOS
 keys the consents to that signature, so a signed update keeps them; an unsigned or differently signed build would need

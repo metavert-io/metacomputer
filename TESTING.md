@@ -576,8 +576,9 @@ or Keychain is read or touched.
   --os macos`'s options and places refused, the 2-running limit said up front, its options refused for an Ubuntu
   computer; `vm delete` naming the setup admin's Keychain item it keeps.
 - The copy itself (`gs_macos_clone_from` under /bin/bash, its runner, start, SSH and Cua Driver's check stood in for):
-  the consents asked again while the driver can't tell yet (its daemon starting), then its baseline and its mark; a
-  check that never says all three (a minute of asking) gives no baseline and no mark.
+  the consents asked again while the driver can't tell yet (its daemon starting), each ask bounded (15 s), then its
+  baseline and its mark; a check that never says all three (a minute by the clock) gives no baseline and no mark, nor
+  does a definite no for all three (asked once). An ask the guest never answers ends at its bound as `? ? ?`.
 - macOS's limit before a copy: with two macOS VMs running, `vm create --from` is refused before anything is copied,
   and `gs_macos_clone_from` checks it before any key is made.
 - `record start`, `stop` and `status` (and plain `record`) on a macOS computer: refused before the guest is asked,

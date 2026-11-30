@@ -456,11 +456,13 @@ vm_running_limit_ok() { step "limit $1"; [ "${LIMIT:-ok}" = ok ] && return 0; MC
 lume_field() { echo none; }
 vm_start() { step "start $1"; }; vm_stop() { step "stop $1"; }
 wait_ssh() { return 0; }; wait_session() { return 0; }
-sleep() { step "sleep $1"; }
+sleep() { step "sleep $1"; SECONDS=$(( SECONDS + ${1%.*} )); }      # the harness's clock moves with its sleeps
 gs_macos_admin_password() { echo ADMIN-PW; }
 gs_macos_consents_now() {
   local n; n=$(( $(cat "$LOG.n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$LOG.n"; step "consents $n"
-  if [ "$n" -ge "${YES_AT:-1}" ]; then echo "yes yes yes"; else echo "? ? no"; fi
+  step "asked for at most ${1:-?} s"
+  if [ -n "${ALL_NO:-}" ]; then echo "no no no"
+  elif [ "$n" -ge "${YES_AT:-1}" ]; then echo "yes yes yes"; else echo "? ? no"; fi
 }
 mc_gs_opt() { step "opt $1"; }
 LUME="$TD/lume"
@@ -480,7 +482,7 @@ def clone_run(**env):
         write(os.path.join(td, "src-ssh", "known_hosts"), "[127.0.0.1]:2999 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIx\n")
         write(os.path.join(td, "lume"), f'#!/bin/sh\necho "lume $*" >> "{log}"\n', 0o755)
         write(os.path.join(td, "fakebin", "ssh"), FAKE_SSH.replace("/usr/bin/env python3", PY), 0o755)
-        e = {k: v for k, v in os.environ.items() if k not in ("LIMIT", "YES_AT")}
+        e = {k: v for k, v in os.environ.items() if k not in ("LIMIT", "YES_AT", "ALL_NO")}
         e.update(PATH=os.path.join(td, "fakebin") + ":" + e.get("PATH", "/usr/bin:/bin"),
                  FAKE_SSH_LOG=os.path.join(td, "ssh.log"), **{k: str(v) for k, v in env.items()})
         r = subprocess.run(["/bin/bash", "-c", CLONE_HARNESS, "harness", log, td], cwd=LAB, env=e, capture_output=True,
@@ -512,12 +514,34 @@ def clone_flow_checks():
           (r.returncode, steps, r.stderr[-300:]))
     check("...the limit checked before the clone, and the clone made from the source's baseline, then started",
           in_order(steps, "limit copy", "lume clone src-baseline copy", "start copy"), steps)
-    r, steps, marked, keys = clone_run(YES_AT=99)
+    check("...each ask bounded (at most 15 s, SSH included)", set(x for x in steps if x.startswith("asked for"))
+          == {"asked for at most 15 s"}, steps)
+    r, steps, marked, keys = clone_run(YES_AT=999)
     cons = [x for x in steps if x.startswith("consents")]
-    check("...and when the check never says all three (a minute of asking): no baseline, no mark, saying how to go on",
-          r.returncode == 3 and len(cons) == 20 and "lume clone copy copy-baseline" not in steps and not marked
+    waited = 3 * sum(1 for x in steps[steps.index("consents 1"):] if x == "sleep 3") if "consents 1" in steps else 0
+    check("...and when the check never says all three: asked for a minute by the clock, then given up (no baseline, no "
+          "mark, saying how to go on)", r.returncode == 3 and 57 <= waited <= 63 and len(cons) == waited // 3 + 1
+          and "lume clone copy copy-baseline" not in steps and not marked
           and "doesn't have all three consents" in r.stderr and "macos approve" in r.stderr,
-          (r.returncode, len(cons), r.stderr[-300:]))
+          (r.returncode, len(cons), waited, r.stderr[-300:]))
+    r, steps, marked, keys = clone_run(ALL_NO=1)
+    check("...and a definite no for all three is its answer: asked once, not again, and no baseline",
+          r.returncode == 3 and [x for x in steps if x.startswith("consents")] == ["consents 1"]
+          and "lume clone copy copy-baseline" not in steps and not marked
+          and "Accessibility no, Screen Recording no, direct screen capture no" in r.stderr, (steps, r.stderr[-300:]))
+    # The ask itself (gs_macos_consents_now): bin/metacomputer's run_until around the guest's check, which never
+    # answers here, is ended at its bound and read as "can't tell".
+    src = open(os.path.join(LAB, "bin", "metacomputer")).read()
+    fns = "\n".join(src[src.index(f"\n{f}() {{") + 1:src.index("\n}\n", src.index(f"\n{f}() {{")) + 2]
+                    if f == "run_until" else src[src.index(f"\n{f}() {{") + 1:src.index("\n", src.index(f"\n{f}() {{") + 1)]
+                    for f in ("proc_tree", "run_until"))
+    t0 = time.time()
+    r = subprocess.run(["/bin/bash", "-c", fns + '\n. guests/macos/cli.sh\ngssh() { cat >/dev/null; sleep 30; }\n'
+                        'gs_macos_consents_now 2'], cwd=LAB, env=dict(os.environ, PY=PY), capture_output=True, text=True,
+                       timeout=60, stdin=subprocess.DEVNULL)
+    took = time.time() - t0
+    check("an ask the guest doesn't answer ends at its bound (2 s here) and says it can't tell: ? ? ?",
+          r.stdout.split() == ["?", "?", "?"] and took < 10, (r.stdout, r.stderr[-200:], round(took, 1)))
 
 
 # --- what else a macOS computer says or refuses -----------------------------------------------------------------------
