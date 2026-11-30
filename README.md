@@ -135,12 +135,13 @@ it is, and the vault, the handoffs and the guards treat every agent's sessions a
 **Any cloud, or your own Macs.** No cloud is needed: the computer can be a VM on your Mac, Ubuntu or macOS (macOS for
 developing and testing your apps, installers and sites in Safari), or on another Mac you own that keeps VMs for this
 one. When you'd rather it ran elsewhere, an Ubuntu computer can be your own server, or one metacomputer makes in your
-own account at Oracle Cloud, Hetzner Cloud, DigitalOcean, Vultr, Fly Sprites, Vercel Sandbox or Cloudflare
-Containers. Wherever it runs, your Mac stays the controller (the hub with its guards, the vault, the recordings), the
-same tools and commands reach it, and `--on PLACE` says where. Nothing locks you in: there's no account or
-subscription of ours, the providers bill you directly, and metacomputer is the self-hosted way to run Cua's
-open-source stack (Lume, Cua Driver, the cua-netgw gateway), at pinned versions you can fork
-([More than one computer](#more-than-one-computer)).
+own account at Oracle Cloud, Hetzner Cloud, DigitalOcean, Vultr, Fly Sprites, Vercel Sandbox or Cloudflare Containers
+([More than one computer](#more-than-one-computer)). Wherever it runs, your Mac stays the controller (the hub with its
+guards, the vault, the recordings), the same tools and commands reach it, and `--on PLACE` says where. Nothing locks
+you in: beyond your agent's own service there's no account or subscription of ours, and providers bill you directly.
+It's the self-hosted way to run Cua's open-source stack (Lume, Cua Driver, the cua-netgw gateway), at pinned versions
+you can fork; your keys stay on your Mac, in the vault and your own Keychain, logs and events go only where you send
+them, and moving from Cua Spaces' Keyvault is [documented](docs/moving-from-spaces.md).
 
 **Paying for you, on your terms.** Your cards live in the vault on your Mac, and on an Ubuntu computer the vault
 types a card into the checkout itself: your agent never gets it from the vault. By default each purchase asks you
@@ -151,9 +152,42 @@ approval on top of Shop's own. After you approve a purchase, the vault can also 
 almost no merchants accept AP2 yet. Stores' rules for agents are honoured, and there's no payment service of ours in
 between ([Paying for things](#paying-for-things)).
 
-Everything else, from sign-ins without your agent seeing the passwords to verified task outcomes, is in
-[What it can do](#what-it-can-do); what keeps the computer apart from your Mac, and where that ends, is in
-[Security in brief](#security-in-brief).
+**Security: walled off from your Mac.** Out of the box a computer on your Mac shares no clipboard, audio or files
+with it, and its only network is a gateway that reaches the public internet and nothing of yours: not your Mac, your
+LAN or your tailnet. (A Mac host's computers sit behind that Mac's own gateway; one in a cloud, behind its own
+firewall, the provider's rules or both.) For a task that needs only a few sites, `metacomputer net allow example.com --for
+2h` narrows it to those: the gateway on your Mac enforces it, and only you can widen it. Page text that's likely
+hidden from you, or that addresses AI agents, is marked in what the agent reads, so it can point it out to you; and at
+a CAPTCHA or a sign-in that's yours, the agent hands you the computer and waits. A signed log of every action and, on
+Ubuntu computers, a restricted mode that holds Cua Driver to the apps and sites you list and recordings saved on your
+Mac as they're made are there when you want them ([Security in brief](#security-in-brief)).
+
+**Key management: your agent signs in without seeing your passwords.** On an Ubuntu computer, wherever it runs, the
+vault on your Mac types a password or the current 2FA code into the page and tells the agent only the outcome, and API
+keys go through a proxy on your Mac, so they never enter the computer, not even for Claude Code running inside it.
+Uses can wait for your approval, by Touch ID where the Mac has it, and each one lands in an audit trail you can send
+off the Mac. Bring your logins from Chrome, the Passwords app, 1Password or Bitwarden
+([the vault, step by step](docs/guide.md#use-saved-passwords-and-2fa-codes)). On a macOS computer the vault doesn't
+fill yet, so the agent hands you the sign-in.
+
+**Shared storage: files that outlive the computer.** For an Ubuntu computer on your Mac, disk volumes survive resets
+and rebuilds, Mac folders are shared read-only unless you say otherwise (and show in Finder), folders can stay in step
+with an S3 bucket, and reference disks give any number of VMs the same read-only files. Nothing is attached until you
+list it ([docs/storage.md](docs/storage.md)).
+
+**Built on Microsoft Research's Hybrid Computer Use (HCU) study.** HCU found that an agent with a shell beside the
+screen is more accurate and much cheaper than one that drives everything through the GUI. So the skill routes work by
+where the state lives: files and data to the shell (`metacomputer sh`), GUI apps and signed-in sites to the screen
+([docs/shell.md](docs/shell.md)). The hub and the benchmark follow the same study.
+
+**`metacomputer learn`: it learns your apps without being told.** It reads your agent's own past sessions (Claude
+Code's, Codex's, Gemini CLI's, Antigravity CLI's, OpenClaw's and Hermes Agent's), finds where it stumbled (refused
+calls, pixel clicks without a fresh screenshot, repeated mistakes, the apps where the time went) and proposes short
+lessons with the evidence. You approve the ones you want, and every new session starts with them, as part of the
+instructions sent to the model: you don't write the instructions, but you decide what's kept
+([docs/learn.md](docs/learn.md)). The skill's own habits came from mining sessions the same way: on the 20-task
+benchmark, invalid-argument calls fell from 14 to 1 in a full run, and to 0 once the three tasks a final change to the
+notes touched were run again ([records](bench/runs/)).
 
 **Contents:**
 [What it can do](#what-it-can-do) ·
@@ -217,12 +251,8 @@ with your agent's normal tools.
 - **Sign-ins:** saved passwords and 2FA codes typed by the vault into page-mode
   Chrome (or the VM's own Firefox, `--human`), emailed or texted one-time codes and
   sign-in links filled by the vault too, bound to their site (`secrets ask`, `code`,
-  `relay`), signed-in profiles sealed and restored (on Ubuntu computers), or you sign
-  in yourself through the live view, in a handoff. Your agent gets the outcome, never
-  the values; uses can wait for your approval, by Touch ID where the Mac has it, and
-  each lands in an audit trail you can send off the Mac. Bring your logins from Chrome,
-  the Passwords app, 1Password or Bitwarden
-  ([the vault, step by step](docs/guide.md#use-saved-passwords-and-2fa-codes)).
+  `relay`), signed-in profiles sealed and restored, or you sign in yourself through
+  the live view, in a handoff.
 - **Paying for things:** cards in the vault, typed into a checkout by the vault after
   you approve each purchase (the site, the page's total and the card, shown with Touch
   ID or at the vault's terminal), or within the caps of a card you mark as an agent
@@ -234,10 +264,8 @@ with your agent's normal tools.
   Claude Code in the VM, signed in through that proxy (your subscription token or
   API key stays on the Mac), and your agent drives it with `send` and `read`; `--show`
   puts it on the VM's desktop for the live view and recordings.
-- **Storage:** disk volumes that survive resets and rebuilds, Mac folders shared
-  read-only unless you say otherwise, folders kept in step with an S3 bucket, and
-  reference disks that give any number of VMs the same files. Nothing is attached
-  until you list it ([docs/storage.md](docs/storage.md)).
+- **Storage:** disk volumes, shared Mac folders, S3-backed folders and reference
+  disks.
 
 **Evidence and safety**
 - **Recordings:** per task, with screenshots before and after each action and a
@@ -267,19 +295,10 @@ with your agent's normal tools.
   reaches them within seconds.
 
 **Getting better**
-- **`metacomputer learn`: it learns your apps without being told.** It reads
-  your agent's own past sessions (Claude Code's, Codex's, Gemini CLI's, Antigravity CLI's, OpenClaw's and Hermes
-  Agent's), finds where it stumbled (refused calls, pixel clicks
-  without a fresh screenshot, repeated mistakes, the apps where the time went) and
-  proposes short lessons with the evidence. You approve the ones you want, and every
-  new session starts with them, as part of the instructions sent to the model: you
-  don't write the instructions, but you decide what's kept (`/metacomputer:learn` in
-  a chat; [docs/learn.md](docs/learn.md)).
+- **Lessons** from your own sessions (`metacomputer learn`, or
+  `/metacomputer:learn` in a chat).
 - **The benchmark:** 20 desktop tasks scored from the VM's real state, to measure
-  one change at a time ([bench/README.md](bench/README.md)). The skill's own habits
-  came from mining sessions the same way: invalid-argument calls fell from 14 to 1
-  in a full run, and to 0 once the three tasks a final change to the notes touched
-  were run again ([records](bench/runs/)).
+  one change at a time ([bench/README.md](bench/README.md)).
 - **More than one computer, wherever it runs:** `metacomputer vm create NAME` makes
   another beside the first, with its own settings, keys, ports and vault; `--os macos`
   makes a macOS one, and `--on PLACE` puts one on another Mac of yours, your own
@@ -632,12 +651,6 @@ running a task's checks (`task verify`) before calling it done. Every call goes 
 connection to the driver and applies the same guards to every agent, `metacomputer call` and scripts. Files go over
 the shell channel, and sign-ins and API keys through the vault. If you use Claude Code's experimental Code Mode (it
 writes JavaScript that calls the tools), metacomputer works with it too; nothing in metacomputer needs it.
-
-The split between the shell and the screen comes from Microsoft Research's Hybrid Computer Use (HCU) study, which
-found that an agent with a shell beside the screen is more accurate and much cheaper than one that drives everything
-through the GUI. So the skill routes work by where the state lives: files and data to the shell, which is what
-`metacomputer sh` is for, and GUI apps and signed-in sites to the screen ([docs/shell.md](docs/shell.md)). The hub
-and the benchmark follow the same study.
 
 Each part exists on its own, mostly from Cua; metacomputer builds them from pinned, verified sources with one command
 and teaches the agent each desktop. [architecture.md](architecture.md) has the design, and

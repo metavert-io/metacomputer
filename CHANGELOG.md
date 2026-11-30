@@ -9,10 +9,12 @@ All notable changes to metacomputer are recorded here. The format follows
 ### Changed
 
 - **The README, rewritten around what has shipped:** the listings' tagline ("Give your agents a computer with a web
-  browser."); "What makes metacomputer awesome?" now holds three things, any agent, any cloud or your own Macs, and
-  paying for you, and the rest moved where it fits ("What it can do", "How it works", which now covers macOS, Mac hosts,
-  computers elsewhere and `task verify`). New: a worked example, "Wire a SaaS into your app"; each agent's package
-  under the install; `task`, `host`, `agents` and `update` in the commands; and "Acknowledgements" (was "Credits"),
+  browser."); "What makes metacomputer awesome?" leads with three new paragraphs, any agent, any cloud or your own
+  Macs, and paying for you, then its earlier ones brought up to date (security, key management and shared storage say
+  where they differ for macOS computers, Mac hosts and clouds; HCU; `learn`; self-sovereign folded into the cloud
+  paragraph). "How it works" now covers macOS, Mac hosts, computers elsewhere and `task verify`. New: a worked example,
+  "Wire a SaaS into your app"; each agent's package under the install; macOS computers and verified task outcomes in
+  "What it can do"; `task`, `host`, `agents` and `update` in the commands; and "Acknowledgements" (was "Credits"),
   crediting Cua Driver, Lume and cua-netgw explicitly.
 - **The skill:** an optional note for Claude Code's experimental Code Mode, after "Batch shape" (only for a session
   already in it: `run_steps` and `run_script` stay the way to drive, and the hub's notes and refusals must reach the
