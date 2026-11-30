@@ -2122,6 +2122,11 @@ CLAIMS = [
     ("SECURITY.md", r"a launchd domain it\s+can't list \(only launchctl's own \"no such domain\" counts as one with no jobs\)",
      lambda m: 'if domain != "system" and rc == 112 and NO_DOMAIN.search(err):' in py_top_fn("lib/hostkit/doctor.py", "sshd_jobs")
      and 'NO_DOMAIN = re.compile(r"^Could not find domain for ", re.M)' in raw("lib/hostkit/doctor.py")),
+    ("docs/hosts.md", r"a launchd job it can't read \(one launchctl says is gone since it was listed, as\s+Spotlight's "
+                      r"short-lived workers, isn't a job\)",
+     lambda m: """if rc == 113 and re.search(r'^Could not find service "' + re.escape(label) + '" in domain for ', err, re.M):"""
+     in py_top_fn("lib/hostkit/doctor.py", "sshd_jobs")
+     and "a job gone between the listing and its print" in raw("tests/test_hosts.py")),
     ("docs/hosts.md", r"a launchd domain it can't list \(only launchctl's own answer\s+that the domain isn't there",
      lambda m: 'if domain != "system" and rc == 112 and NO_DOMAIN.search(err):' in py_top_fn("lib/hostkit/doctor.py", "sshd_jobs")
      and "launchd's domains: the GUI domain can't be listed (Operation not permitted)" not in raw("lib/hostkit/doctor.py")

@@ -1907,7 +1907,7 @@ def doctor_checks(td):
     other = "\tprogram = /usr/libexec/somethingd\n\targuments = {\n\t\tsomethingd\n\t}\n"
 
     def fake_launchd(jobs, broken=(), gui=(112, "", "Bad request.\nCould not find domain for user gui: 501\n"),
-                     user=(0, "user = {\n\tservices = {\n\t}\n}\n", "")):
+                     user=(0, "user = {\n\tservices = {\n\t}\n}\n", ""), gone=None):
         def run(*args):
             if args == ("print", "system"):
                 return 0, "system = {\n\tservices = {\n" + "".join(f"\t\t       0      - \t{k}\n" for k in jobs) + "\t}\n}\n", ""
@@ -1916,6 +1916,8 @@ def doctor_checks(td):
             if args == ("print", f"user/{uid}"):
                 return user
             label = args[1].split("/", 1)[1]
+            if label in (gone or {}):          # (listed, then gone when printed: launchctl's own answer, exit 113)
+                return 113, "", "Bad request.\nCould not find service \"" + gone[label] + "\" in domain for system\n"
             return (1, "", "") if label in broken else (0, jobs[label], "")
         return run
     real_launchctl, real_parent = doctor.launchctl, doctor._parent
@@ -1927,6 +1929,21 @@ def doctor_checks(td):
                                       ({"com.openssh.sshd": std, "com.apple.y": other}, ("com.apple.y",), False,
                                        "a job launchctl can't print")):
             doctor.launchctl = fake_launchd(jobs, broken)
+            try:
+                got = doctor.remote_login()[1]
+            except doctor.Unknown:
+                got = None
+            check(f"no listener among the parents: {why} -> " + ("Remote Login's (no settings arguments)" if ok else "a stop"),
+                  (got == []) if ok else got is None, got)
+        # A job listed, then gone when printed (Spotlight's mdworker.shared.* come and go): launchctl's own "Could not
+        # find service" for that very job counts as no job; that answer naming another job, or any other failure, is a stop.
+        mdw = "com.apple.mdworker.shared.1B000000-0500-0000-0000-000000000000"
+        for gone, ok, why in (({mdw: mdw}, True, "a job gone between the listing and its print (launchctl: Could not find "
+                                                 "service, that job): no job there"),
+                              ({mdw: "com.apple.other"}, False, "a job whose print fails with another job's \"not found\""),
+                              ({"com.openssh.sshd": "com.openssh.sshd"}, False,
+                               "Remote Login's own job gone when printed (then no job says what serves it)")):
+            doctor.launchctl = fake_launchd({"com.openssh.sshd": std, mdw: other}, gone=gone)
             try:
                 got = doctor.remote_login()[1]
             except doctor.Unknown:

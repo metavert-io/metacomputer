@@ -138,7 +138,8 @@ def _job(text):
 def sshd_jobs():
     """Every launchd job this account can see (the system's, its GUI session's, its own) that runs an sshd: its
     program or one of its arguments names one (sshd, sshd-keygen-wrapper, sshd-session...). [(domain/label, program,
-    arguments)]. Unknown when a domain or a job in it can't be read."""
+    arguments)]. Unknown when a domain or a job in it can't be read; only launchctl's own "not found" answers count as
+    none: a domain that isn't there (no GUI session, say), or a job gone between the listing and its print."""
     uid, out = os.getuid(), []
     for domain in ("system", f"gui/{uid}", f"user/{uid}"):
         rc, text, err = launchctl("print", domain)
@@ -155,8 +156,10 @@ def sshd_jobs():
             label = ln.split()[-1] if ln.split() else ""
             if not label:
                 continue
-            rc, job, _ = launchctl("print", f"{domain}/{label}")
+            rc, job, err = launchctl("print", f"{domain}/{label}")
             if rc != 0:
+                if rc == 113 and re.search(r'^Could not find service "' + re.escape(label) + '" in domain for ', err, re.M):
+                    continue        # launchctl: gone since it was listed (short-lived jobs, as Spotlight's mdworker.shared.*)
                 raise Unknown(f"launchd's job {domain}/{label} can't be read, so whether it runs an sshd can't be told")
             prog, args = _job(job)
             if any("sshd" in w.lower() for w in [prog, *args]):

@@ -193,7 +193,8 @@ Remote Login's own (launchd's `com.openssh.sshd`, which runs `/usr/sbin/sshd -i`
 its own), but only when it's the one launchd job (the system's, the GUI session's or the account's) that runs an
 sshd. It says **stop** for any of the above, and whenever it can't tell: parents it can't read, a command line it can't
 read exactly (a value with a space in it, a relative `-f`), another sshd job in launchd (which one served this
-connection can't be told), a launchd job it can't read, a launchd domain it can't list (only launchctl's own answer
+connection can't be told), a launchd job it can't read (one launchctl says is gone since it was listed, as
+Spotlight's short-lived workers, isn't a job), a launchd domain it can't list (only launchctl's own answer
 that the domain isn't there, as for an account with no GUI session, counts as one with no jobs), an `sshd -T` that fails, an `Include` whose folder the
 account can't list (root's sshd may see files there it can't), an `Include` with a wildcard in a folder's name (as
 in `/etc/ssh/sites/*/*.conf`: folders the account can't list may hold files root's sshd reads, and sshd says nothing
