@@ -271,6 +271,10 @@ def sshd_findings(program=None, args=None, user=None, conn=None, under_sshd=True
         vals = settings.get(kw, [])
         if vals != [safe]:
             stop(f"{kw} {' '.join(vals)[:60]}: {why}")
+    if settings.get("usedns", ["no"]) != ["no"]:
+        stop(f"UseDNS {' '.join(settings['usedns'])[:20]}: sshd may match the controller by the name its address resolves "
+             "to, not by the address this check used, so what it gives that connection can't be told from here. It "
+             "must be no (sshd's default)")
     for pattern in missed:
         if not _listable(pattern):
             stop(f"Include {pattern[:120]} matches nothing this account can see, but may match what root sees: "

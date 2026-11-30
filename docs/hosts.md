@@ -49,7 +49,8 @@ On the host (in person, or over your own remote access to it):
 3. Nothing in that sshd's settings may stand in the line's way: no `ForceCommand` or `ChrootDirectory`, `AcceptEnv`
    no wider than `LANG LC_*` (macOS's own) and `PermitUserEnvironment no` (the default), as sshd itself gives them for
    that account (`sshd -T`), no `Match` block but by `User` or `Group` (one by address, host or port makes the
-   answer depend on the connection, so it's refused whether it holds for this one or not), and every settings file
+   answer depend on the connection, so it's refused whether it holds for this one or not), `UseDNS no` (the default:
+   with yes, sshd may match the controller by its resolved name rather than its address), and every settings file
    readable by it. `metacomputer host doctor`, run
    there, checks it ([below](#what-could-get-in-the-lines-way)); `host add` refuses a host that doesn't pass.
 4. The account's login shell is `/bin/zsh`, `/bin/bash` or `/bin/sh`, and nothing it reads for every command
