@@ -2348,9 +2348,15 @@ do_put() { # HOST_PATH... [--to GUEST_DIR] [--overwrite]   (lib/guest_put.py: SH
 }
 
 # A folder get or shot writes into, made with mkdir -p: under results/ (a task's folders) private (0700), anywhere else
-# as your umask says (a folder you name may be meant for others to read).
+# as your umask says (a folder you name may be meant for others to read). Under results/ is decided on the resolved
+# folder (links followed, `..` and `./` taken out; it may not exist yet), however its path was written; a check that
+# can't be made keeps the folder private.
 dest_mkdir() { # FOLDER
-  case "$1" in "$LAB_ROOT/results"|"$LAB_ROOT/results/"*) ( umask 077; mkdir -p "$1" ) ;; *) mkdir -p "$1" ;; esac
+  local where
+  where="$("$PY" -c 'import os, sys
+d, r = os.path.realpath(sys.argv[1]), os.path.realpath(sys.argv[2])
+print("results" if d == r or d.startswith(r.rstrip("/") + "/") else "elsewhere")' "$1" "$LAB_ROOT/results" 2>/dev/null)"
+  if [ "$where" = elsewhere ]; then mkdir -p "$1"; else ( umask 077; mkdir -p "$1" ); fi
 }
 do_get() { # GUEST_PATH [HOST_DIR] [--task NAME]
   local src="" dest="" task=""

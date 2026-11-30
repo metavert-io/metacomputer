@@ -1523,8 +1523,30 @@ def r1_checks():
     check("...while a report that is the last line still counts (passed)", got[0] == "passed", got[:2])
 
 
+def r2_checks():
+    print("\nR2: a folder under results/ is private however its path is written; one outside it isn't")
+    import test_recording as tr
+    td = tempfile.mkdtemp(prefix="mcr2-", dir=TD)
+    lab = os.path.join(td, "lab")
+    os.makedirs(os.path.join(lab, "results"), exist_ok=True)
+    os.symlink(os.path.join(lab, "results"), os.path.join(td, "to-results"))
+    body = ('umask 022\n'
+            '( cd "$TD/lab" && do_shot "./results/rel/s.png" ) >/dev/null 2>&1\n'
+            '( do_shot "$TD/lab/sub/../results/dots/s.png" ) >/dev/null 2>&1\n'
+            '( do_shot "$TD/to-results/linked/s.png" ) >/dev/null 2>&1\n'
+            '( do_shot "$TD/lab/results/../shared/s.png" ) >/dev/null 2>&1\n')
+    r = tr.run_bash(tr.cli_script(td, ["abs_host_path", "do_shot", "dest_mkdir"], body))
+    mode = lambda p: oct(os.stat(p).st_mode & 0o777) if os.path.isdir(p) else None  # noqa: E731
+    res = os.path.join(lab, "results")
+    got = {k: mode(os.path.join(res, k)) for k in ("rel", "dots", "linked")}
+    check("results/ written relatively (./results/...), with .. on the way, or through a link: each new folder 0700",
+          got == {"rel": "0o700", "dots": "0o700", "linked": "0o700"}, (got, r.stderr[-300:]))
+    check("...while results/../shared (outside results/) is made as your umask says (0755)",
+          mode(os.path.join(lab, "shared")) == "0o755", mode(os.path.join(lab, "shared")))
+
+
 SECTIONS = [runner_checks, bench_checks, freeze_checks, author_checks, verify_checks, evidence_checks, finish_checks,
-            scope_checks, f1_checks, f2_f3_checks, f4_checks, f5_checks, f6_checks, f7_checks, f8_checks, f9_checks, f10_checks, f11_checks, f12_checks, f13_checks, f14_checks, f15_checks, f16_checks, f17_f18_checks, f19_checks, f20_checks, f21_checks, f22_f23_checks, r1_checks]
+            scope_checks, f1_checks, f2_f3_checks, f4_checks, f5_checks, f6_checks, f7_checks, f8_checks, f9_checks, f10_checks, f11_checks, f12_checks, f13_checks, f14_checks, f15_checks, f16_checks, f17_f18_checks, f19_checks, f20_checks, f21_checks, f22_f23_checks, r1_checks, r2_checks]
 
 
 def main(argv):
