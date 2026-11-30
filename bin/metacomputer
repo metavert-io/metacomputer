@@ -2612,16 +2612,19 @@ if changed:
                                                                    if isinstance(t, str) and t[5:].isdigit()][:20]}
 items["host_dir"] = host
 items["finished"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+import tasks
 try:   # this task's action-log records by reference (file, first and last seq, the last one's hash), never copies
-    import tasks
-    _task = json.load(open(os.path.join(host, "task.json")))
-    items["action_log"] = tasks.action_log_refs(_task)
-    _vs = tasks.verdicts_of(host)
-    if _vs:
-        items["verdict"] = {k: _vs[-1].get(k) for k in ("run", "result", "checked_at")}
-        items["verdict"]["path"] = os.path.join(host, "verdicts", "%03d.json" % int(_vs[-1].get("run") or 0))
+    items["action_log"] = tasks.action_log_refs(json.load(open(os.path.join(host, "task.json"))))
 except Exception as e:     # noqa: BLE001  (an old task.json, an unreadable log: the rest of the index still stands)
     items["action_log"] = {"error": str(e)[:200]}
+try:   # the latest verdict, apart: an error in one never drops or overwrites the other
+    _vs = tasks.verdicts_of(host)
+    if _vs:
+        _n = tasks.verdict_numbers(os.path.join(host, "verdicts"))[-1]
+        items["verdict"] = {k: _vs[-1].get(k) for k in ("run", "result", "checked_at")}
+        items["verdict"]["path"] = os.path.join(host, "verdicts", "%03d.json" % _n)
+except Exception as e:     # noqa: BLE001
+    items["verdict"] = {"error": str(e)[:200]}
 fd = os.open(os.path.join(host, "artifacts.json"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
 with os.fdopen(fd, "w") as f:
     json.dump(items, f, indent=2)
@@ -2633,8 +2636,8 @@ for k, label in (("contact_sheets", "contact sheet"), ("screenshots", "screensho
         print(f"{label:<12} {esc(p)}")
 if items["recording_turns"]:
     print(f"turns        {items['recording_turns']} recording turn folder(s) in {esc(rec)}")
-if items.get("verdict"):
-    print(f"verdict      {items['verdict']['result']} ({esc(items['verdict']['path'])})")
+if items.get("verdict") and "path" in items["verdict"]:
+    print(f"verdict      {items['verdict'].get('result')} ({esc(items['verdict']['path'])})")
 if (items.get("action_log") or {}).get("files"):
     print(f"action log   {len(items['action_log']['files'])} file(s) referenced in artifacts.json (not copied)")
 print(f"index        {os.path.join(host, 'artifacts.json')}")

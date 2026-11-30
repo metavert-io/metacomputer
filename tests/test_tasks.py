@@ -1411,8 +1411,28 @@ def f17_f18_checks():
           got == (True, False), got)
 
 
+def f19_checks():
+    print("\nF19: in artifacts.json, the action log's references and the verdict's entry stand or fall apart")
+    b = TaskBox("f19")
+    try:
+        b.contract(NOTES, scripts={"checks/present.sh": PRESENT})
+        rc, out, err = b.cli("task", "start", "apart", "--expect", "contract.toml")
+        name = name_of(out)
+        vdir = os.path.join(b.results, name, "verdicts")
+        os.makedirs(vdir, mode=0o700)
+        write(os.path.join(vdir, "001.json"), json.dumps({"schema": "metacomputer.verdict/1", "run": "x",
+                                                          "result": "passed"}), 0o600)
+        rc, out, err = b.cli("task", "finish", name)
+        arts = json.load(open(os.path.join(b.results, name, "artifacts.json")))
+        check("a verdict whose run isn't a number: its entry says so, and the action log's references are still there",
+              "files" in (arts.get("action_log") or {}) and "error" not in (arts.get("action_log") or {})
+              and "verdict" in arts, (arts.get("action_log"), arts.get("verdict"), err[-300:]))
+    finally:
+        b.close()
+
+
 SECTIONS = [runner_checks, bench_checks, freeze_checks, author_checks, verify_checks, evidence_checks, finish_checks,
-            scope_checks, f1_checks, f2_f3_checks, f4_checks, f5_checks, f6_checks, f7_checks, f8_checks, f9_checks, f10_checks, f11_checks, f12_checks, f13_checks, f14_checks, f15_checks, f16_checks, f17_f18_checks]
+            scope_checks, f1_checks, f2_f3_checks, f4_checks, f5_checks, f6_checks, f7_checks, f8_checks, f9_checks, f10_checks, f11_checks, f12_checks, f13_checks, f14_checks, f15_checks, f16_checks, f17_f18_checks, f19_checks]
 
 
 def main(argv):

@@ -3587,7 +3587,7 @@ CLAIMS = [
      and 'if me.get("kind") == "person":\n        return True' in function_src("lib/tasks.py", "in_scope")),
     ("SECURITY.md", r"`metacomputer task finish` doesn't copy the logs into a task's folder",
      lambda m: 'mkdir -p "$host/actions"' not in fn_src("bin/metacomputer", "do_task")
-     and "tasks.action_log_refs(_task)" in fn_src("bin/metacomputer", "do_task")),
+     and 'items["action_log"] = tasks.action_log_refs(' in fn_src("bin/metacomputer", "do_task")),
     ("docs/commands.md", r"each run writes a new `verdicts/NNN.json` \(exit (\d) passed, (\d) failed, (\d) inconclusive, "
                          r"(\d) not-run\)",
      lambda m: [int(x) for x in m.groups()] == [0, 1, 3, 5]
