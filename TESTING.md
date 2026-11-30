@@ -1261,7 +1261,7 @@ for watching, but nudge it in the editor if a sound has to land on an exact fram
 
 ## Verified task outcomes: `tests/test_tasks.py`
 
-`python3 tests/test_tasks.py` (171 checks, about two minutes; `python3 tests/test_tasks.py f1_checks ...` runs only
+`python3 tests/test_tasks.py` (179 checks, about two minutes; `python3 tests/test_tasks.py f1_checks ...` runs only
 the sections named) needs no VM. It runs a copy of the checkout with its
 own HOME and tests/test_multi_vm.py's fake runner, a stand-in `ssh` first on PATH that runs the guest's commands in a
 folder of its own, and small programs named `codex` (tests/userterm.py) standing in for an agent session:
@@ -1321,6 +1321,9 @@ folder of its own, and small programs named `codex` (tests/userterm.py) standing
   and a record missing a script (F17, F18); finish's two index entries apart (F19); Python 3.11's ValueError for a
   NUL (F20); control characters in a script's path (F21); verdict files without a usable run, and escape sequences in
   a result (F22, F23).
+- **The re-check's three (`r1_checks` to `r3_checks`):** a passing report followed by a final one too long to keep
+  whole is inconclusive, never the earlier pass (R1); a folder under results/ is private however its path is written,
+  and results/../shared isn't (R2); a frozen file replaced by a FIFO doesn't hang verify (R3).
 
 ## Event stream: `tests/test_events.py`, `tests/test_options.py E`
 
