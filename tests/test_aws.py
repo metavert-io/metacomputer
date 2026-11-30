@@ -769,6 +769,20 @@ def os_layer(td):
               r.stdout[-300:])
         r = b.run("cloud", "status", "--org", "x")
         check("...a provider's own option with no provider: refused", r.returncode != 0, r.stdout + r.stderr)
+        for opt in ("--org=x", "--forget=" + OP1):
+            r = b.run("cloud", "status", opt)
+            check(f"...and in its = form ({opt.split('=')[0]}=VALUE): refused, not ignored",
+                  r.returncode != 0 and "usage" in r.stderr and "places" not in r.stdout, r.stdout + r.stderr)
+        r = b.run("vm", "create", "network", "--on", "aws", "--no-build", "--yes")
+        check("vm create network --on aws: refused (the network's own tag) before anything is written",
+              r.returncode != 0 and "can't be called network" in r.stderr
+              and not os.path.exists(os.path.join(b.co, "config", "vms", "network.env")), r.stderr[-300:])
+        for place in ("cloud", "nowhere"):
+            r = b.run("vm", "create", "x6", "--on", place, "--os", other[0], "--no-build", "--yes")
+            check(f"vm create --on {place} --os {other[0]}: --on refused before the guest's own checks say or ask "
+                  "anything", r.returncode != 0 and f"--on {place}: vm create makes" in r.stderr
+                  and "restore image" not in r.stderr and "Apple-silicon" not in r.stderr
+                  and not os.path.exists(os.path.join(b.co, "config", "vms", "x6.env")), r.stderr[-400:])
         r = b.run("cloud", "doctor")
         check("cloud doctor with no provider: still a usage error", r.returncode != 0 and "PROVIDER" in r.stderr, r.stderr)
     finally:

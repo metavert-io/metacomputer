@@ -3648,7 +3648,8 @@ case "$cmd" in
               if [ "${#cw[@]}" = 1 ] && [ "${cw[0]}" = status ]; then
                 # `cloud status` with no provider: each place and the operating systems its computers can run, with what
                 # differs for each, read from the manifests (lib/placement.py oses): no provider is asked anything.
-                [ $# -le 2 ] || die "usage: metacomputer cloud status [--json] (with no provider: the places and the operating systems each offers; a provider's own options go with its name)"
+                # Nothing else, in either form (--org X, --org=X, --forget=OP): a provider's own options go with its name.
+                for cwa in "$@"; do case "$cwa" in status|--json) ;; *) die "usage: metacomputer cloud status [--json] (with no provider: the places and the operating systems each offers; ${cwa%%=*} goes with a provider's name)" ;; esac; done
                 case " $* " in *" --json "*) exec "$PY" "$LAB_ROOT/lib/placement.py" oses --json ;; esac
                 exec "$PY" "$LAB_ROOT/lib/placement.py" oses
               fi

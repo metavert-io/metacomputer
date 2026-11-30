@@ -6,6 +6,9 @@
 # region's default from AWS_REGION (a shell variable here: metacomputer takes it off every program's environment).
 pv_aws_vm_create() {
   [ -z "$host$huser$hport" ] || die "--host, --user and --port are for your own server; Amazon EC2 gives the computer its address"
+  # `network` is the tag value metacomputer's own network there carries: a computer of that name would have its subnet,
+  # network ACL and security group taken for the network's (adapter.py computer_name refuses it too).
+  [ "$name" != network ] || die "a computer at Amazon EC2 can't be called network: that's the tag metacomputer's own network there carries. Choose another name; nothing was written"
   a="$("$PY" -c 'import sys; sys.path.insert(0, sys.argv[1]); import cloud
 c = cloud.ADAPTERS["aws"]
 try: print(c.size_of(sys.argv[2] or None), c.region_of(sys.argv[3] or None), sep="\t")

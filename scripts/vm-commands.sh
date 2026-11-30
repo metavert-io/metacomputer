@@ -516,6 +516,10 @@ vm_create() { # NAME [--os OS] [--ssh-port P] [--vnc-port P] [--no-build] [--yes
   # refused, naming the places that do. (Exit 3: no such place, said below with what vm create makes.)
   rc=0; a="$("$PY" "$LAB_ROOT/lib/placement.py" os-ok --on "${on:-local}" --os "${os:-$MC_GUEST_DEFAULT}")" || rc=$?
   [ "$rc" = 0 ] || [ "$rc" = 3 ] || die "${a:-the check of which operating systems ${on:-local} offers failed}; nothing was written"
+  # A word that's no place and no Mac host of yours (cloud, a typo): refused here, before the guest's own checks ask
+  # anything or say what they'd download.
+  [ "$rc" != 3 ] || [ -f "$LAB_ROOT/config/hosts/$on.env" ] \
+    || die "--on $on: vm create makes a VM on this Mac (local), sets up your own server (server), makes one on $(mc_pv_list ", " " or " label_place), or on a Mac host you control (metacomputer host add)"
   # A VM this Mac keeps for a controlling Mac (its host agent, lib/hostkit/agent.py, asks with MCOMP_HOSTED_VM="ID
   # VMID", docs/hosts.md): on this Mac, named ID-NAME; none of this Mac's own choices are copied into it but its runner
   # (LUME), and its file says whose it is (the agent checks that line before every request) and what it's given: keys
