@@ -14,7 +14,8 @@ A provider's CLI is a dict, checked by check_cli():
                        whose providers/<name>/cli.sh has pv_<name>_can_ask decides that itself
     python             the setting naming a Python that has its SDK, which lib/remote.py runs with (or None)
     copy_settings      settings a new computer's file copies from this checkout's (default: python's)
-    api_host           the one host its REST API is reached at (lib/provider_http.py; or None)
+    api_host           the host its REST API is reached at (lib/provider_http.py; or None), or a tuple of them (an API
+                       reached at one host per region)
     transport          the SSH transport it registers (lib/cloud/transport.py), when it isn't plain ssh
     transport_settings the settings that transport reads, passed to lib/remote.py target, tunnel and probe
     create_options     (OPTION, WHAT ITS VALUE IS, ITS DEFAULT'S ENVIRONMENT VARIABLE or "", ONLY FOR IT) for `vm
@@ -108,8 +109,11 @@ def check_cli(name):
         bad.append("CLI idle_stop_default: minutes (1-999), or off")
     if not isinstance(c["teardown"], bool):
         bad.append("CLI teardown: True or False")
-    if c["api_host"] is not None and not re.fullmatch(r"[a-z0-9.-]{3,253}", str(c["api_host"])):
-        bad.append("CLI api_host: a host name")
+    hosts = c["api_host"] if isinstance(c["api_host"], tuple) else (c["api_host"],)
+    if c["api_host"] is not None and not (hosts and len(hosts) <= 64 and all(
+            isinstance(h, str) and re.fullmatch(r"[a-z0-9](?:[a-z0-9.-]{1,251}[a-z0-9])", h) and ".." not in h
+            for h in hosts)):
+        bad.append("CLI api_host: a host name, or a tuple of them")
     bad += [f"CLI words: unknown key {k}" for k in c["words"] if k not in SHELL_WORDS]
     bad += [f"CLI words: {k} isn't {gensafe.text(v, 400)}" for k, v in c["words"].items() if gensafe.text(v, 400)]
     for k in ("place_words", "credential_words"):
@@ -187,7 +191,11 @@ def option_conflicts():
 
 def api_hosts():
     """The hosts the providers' REST APIs are reached at (lib/provider_http.py's allowlist)."""
-    return tuple(h for h in (cli(n)["api_host"] for n in registry.PROVIDERS) if h)
+    out = []
+    for n in registry.PROVIDERS:
+        h = cli(n)["api_host"]
+        out += list(h) if isinstance(h, tuple) else ([h] if h else [])
+    return tuple(out)
 
 
 def by_transport(transport):

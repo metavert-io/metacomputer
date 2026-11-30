@@ -171,6 +171,7 @@ PROGRAMS = {
         "target": NONE, "tunnel": NONE, "probe": NONE, "missing": NONE, "status": NONE, "state": NONE, "rates": NONE,
         "user-data": NONE, "plan": NONE, "key-lists": NONE, "setup-done": NONE, "identity": NONE,   # this Mac's records
         "exec": ACTS, "create": ACTS, "wake": ACTS, "sleep": ACTS, "delete": ACTS, "abort": ACTS, "resolvers": ACTS,
+        "after-first-boot": ACTS,                           # turns off what only the first boot needed, from outside
         "checkpoint": when(has("create", "restore", "delete"), ACTS, NONE),
         "allow": when(has("--show"), NONE, ACTS),
         "egress": when(has("--set"), ACTS, NONE),

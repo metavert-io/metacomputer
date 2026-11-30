@@ -33,6 +33,17 @@ does; else refused, listing every computer with its OS (with --on too, only the 
         the places, and the providers that make up cloud
     placement.py name-ok NAME
         exit 1, saying why, when NAME is a place's name (local, mac, cloud, a provider's): `vm create` refuses those
+    placement.py os-ok --on PLACE --os OS [--size SIZE]
+        exit 1, saying why on stdout, when PLACE doesn't offer computers of OS (naming the places that do), or SIZE
+        isn't one of that OS's sizes there: `vm create --on PLACE --os OS` asks it before anything is written
+    placement.py oses [--json]
+        each place and the operating systems its computers can run, with what differs for each (its manifest's `os`:
+        sizes, billing, a minimum rental, input, egress): `metacomputer cloud status` with no provider. Read from the
+        manifests only: no provider is asked anything
+
+Which operating systems a place offers is its adapter's manifest's `os` (lib/cloud/capabilities.py): this Mac's, your
+own server's, each provider's. A Mac host you control runs its computers as this Mac does (Lume VMs on a Mac), so it
+offers what this Mac does.
 """
 import argparse
 import json
@@ -42,6 +53,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import cloud  # noqa: E402
+from cloud import capabilities  # noqa: E402
 
 LOCAL = "local"
 MAC = LOCAL                 # (the constant's old name: this Mac's place, now called local)
@@ -281,6 +293,108 @@ def resolve_os(names_and_places, os_, os_default=None, default=None, guests=None
                    f"NAME --os {os_} makes one")
 
 
+# --- which operating systems each place offers (its manifest's `os`) -----------------------------------------------
+def _manifest_of(place):
+    """The manifest of the adapter whose computers are at `place` (this Mac's for a Mac host: it runs them as this Mac
+    does), or None for a word that's no place."""
+    place = normal(place)
+    if place in HOSTS:
+        place = LOCAL
+    try:
+        return cloud.by_place(place).manifest
+    except KeyError:
+        return None
+
+
+def offered(place):
+    """The guest operating systems a place's computers can run, in its manifest's order (() for no place)."""
+    m = _manifest_of(place)
+    return capabilities.oses(m) if m else ()
+
+
+def _os_label(guest):
+    from guestkit import manifests as _gm      # the guests' words
+    return _gm.label(guest)
+
+
+def _cap(text):
+    return text[:1].upper() + text[1:]
+
+
+def _place_words(place):
+    """How a list of places says one: "this Mac (--on local)", "your own server (--on server)"."""
+    return f"{label(place)} (--on {place})"
+
+
+def places_offering(guest):
+    """Where computers of `guest` can be, as a list of words: this Mac, your own server, each provider (in the
+    registry's order), then the Mac hosts (each by name; none yet: how to add one)."""
+    out = [_place_words(p) for p in (LOCAL, *PROVIDERS) if guest in offered(p)]
+    if guest in offered(LOCAL):
+        out.append(f"a Mac host you control ({', '.join('--on ' + h for h in sorted(HOSTS))})" if HOSTS
+                   else "a Mac host you control (--on HOST, once metacomputer host add has added one)")
+    return out
+
+
+def os_refusal(place, guest, size=None):
+    """None when `place` offers computers of `guest` (and `size`, when given, is one of that guest's sizes there); else
+    why not, naming where computers of that guest can be or the sizes there are. NotFound for a word that's no place."""
+    from guestkit import registry as _guests
+    if guest not in _guests.GUESTS:
+        return f"--os takes an operating system: {', '.join(_guests.GUESTS)}; not {str(guest)[:40]!r}"
+    m = _manifest_of(place)
+    if m is None:
+        raise NotFound(nothing_at(place))
+    if guest not in capabilities.oses(m):
+        where = places_offering(guest)
+        has = ", ".join(_os_label(g) for g in capabilities.oses(m)) or "none"
+        return (f"{_cap(label(normal(place)))} doesn't offer {_os_label(guest)} computers (it offers: {has}). "
+                + (f"{_os_label(guest)} computers can be on: {'; '.join(where)}" if where else
+                   f"no place here offers {_os_label(guest)} computers"))
+    sizes = capabilities.for_os(m, guest)["sizes"]
+    if size and sizes and size not in sizes:
+        return (f"--size {str(size)[:64]}: {_cap(label(normal(place)))}'s {_os_label(guest)} computers come in "
+                f"{', '.join(sizes)}")
+    return None
+
+
+def os_table():
+    """Each place and what its computers can run: [{place, label, group, os: [{os, label, sizes, minimum_rental,
+    billing_stopped, background_input, egress, outside}]}], this Mac first, then each provider, then the Mac hosts
+    (which offer what this Mac does)."""
+    rows = []
+    for place, group in ([(LOCAL, None)] + [(p, CLOUD) for p in PROVIDERS] + [(h, None) for h in sorted(HOSTS)]):
+        m = _manifest_of(place)
+        oses = []
+        for g in capabilities.oses(m):
+            mg = capabilities.for_os(m, g)
+            oe = mg["outside_egress"]
+            oses.append({"os": g, "label": _os_label(g), "sizes": list(mg["sizes"]),
+                         "minimum_rental": mg["minimum_rental"], "billing_stopped": mg["billing"]["stopped"],
+                         "background_input": mg["input"]["background"], "egress": mg["egress"]["model"],
+                         "outside": [k for k in ("private_ranges", "metadata", "off") if oe[k]]})
+        rows.append({"place": place, "label": label(place), "group": group, "os": oses})
+    return rows
+
+
+def _main_oses(a):
+    rows = os_table()
+    if a.json:
+        print(json.dumps({"places": rows}, sort_keys=True))
+        return 0
+    for r in rows:
+        parts = []
+        for o in r["os"]:
+            extra = [f"sizes {', '.join(o['sizes'])}"] if o["sizes"] and len(r["os"]) > 1 else []
+            if o["minimum_rental"]:
+                extra.append(f"billed for at least {o['minimum_rental']['hours']:g} h")
+            parts.append(o["label"] + (f" ({'; '.join(extra)})" if extra else ""))
+        print(f"{r['place']:<13} {r['label']}: {', '.join(parts) or 'none'}")
+    if not HOSTS:
+        print(f"{'(a Mac host)':<13} what this Mac offers, once metacomputer host add has added one")
+    return 0
+
+
 def _pairs(specs, what="PLACE"):
     out = []
     for s in specs or []:
@@ -311,7 +425,26 @@ def main(argv=None):
     p.add_argument("--json", action="store_true")
     p = sub.add_parser("name-ok")
     p.add_argument("name")
+    p = sub.add_parser("os-ok")
+    p.add_argument("--on", required=True)
+    p.add_argument("--os", required=True)
+    p.add_argument("--size")
+    p = sub.add_parser("oses")
+    p.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
+    if a.cmd == "oses":
+        return _main_oses(a)
+    if a.cmd == "os-ok":
+        from guestkit import about as _about
+        try:
+            why = os_refusal(a.on.strip().lower(), _about.os_word(a.os) or a.os, a.size or None)
+        except NotFound as e:
+            print(e)
+            return 3
+        if why:
+            print(why)
+            return 1
+        return 0
     if a.cmd == "resolve-os":
         return _main_os(a)
     if a.cmd == "name-ok":

@@ -52,7 +52,8 @@ Shared code finds a provider's own behaviour by what it brings, never by its nam
 
 - **lib/remote.py** (`hooks_for`): `provider_kw`, `create`, `abort`, `wake`, `delete`, `plan`, `cloud`, `egress_check`;
   for its transport `connect_wrapper`, `tunnel`, `probe`; and `COMMANDS` it alone has (`exec`, `checkpoint`,
-  `allow`). Adapter attributes say the rest (`SOFT_STOP`, `SEES_GUEST_POWEROFF`, `RESOLVER_EXCEPTION`,
+  `allow`). Adapter attributes say the rest (`after_first_boot`: what's turned off from outside once the first boot
+  answers, lib/remote.py after-first-boot; `SOFT_STOP`, `SEES_GUEST_POWEROFF`, `RESOLVER_EXCEPTION`,
   `CONSOLE_POWEROFF`, `GROUPS_IN_CONSOLE`, `REST_API`, `groups_by_record`, `SHARED_NETWORK_CHANGES`).
 - **bash** (`scripts/lib.sh` `mc_pv_has` / `mc_pv_run`, from `cli.sh`): `can_ask`, `vm_create`, `vm_said`,
   `vm_billing`, `vm_delete_what`, `stop`, `stop_needs_credentials`, `stop_saying`, `net_status`, `net_egress`,

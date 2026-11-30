@@ -504,7 +504,7 @@ gs_macos_cli_create_check() { # uses name, opt_setup_help, opt_after_setup, opt_
   # and its setup the host's own; here, only the lines its computers are given)
   local a
   [ "${hosted:-0}" = 1 ] || [ "$(uname -m)" = arm64 ] || die "macOS computers need an Apple-silicon Mac"
-  case "${on:-local}" in local|mac) ;; *) [ "${hosted:-0}" = 1 ] || die "macOS computers are on this Mac (--on local) or on a Mac host you control (metacomputer host add; --on HOST) for now: clouds come later" ;; esac
+  # (where a macOS computer can be is each place's own manifest's word: vm create asked lib/placement.py os-ok first)
   # (a copy, --from, has no setup of its own: nothing to ask; a hosted one's setup is its host's)
   if [ "${hosted:-0}" != 1 ] && [ -z "${opt_from:-}" ] && [ -z "$opt_setup_help" ] && [ "${ASSUME_YES:-0}" != 1 ] && [ -t 0 ] && user_tty; then
     printf '%s\n' "Setup help for its three approvals (you click them once, in the VM's window):" \

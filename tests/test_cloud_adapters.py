@@ -72,7 +72,7 @@ KEEPER = dict(copy.deepcopy(FAKE_MANIFEST), label="a keeping stand-in", root_dis
 def subjects():
     """(label, adapter) for every registered adapter, and the stand-in with the other manifests."""
     # A provider's adapter is made with no credentials (env={}): the contract never reaches a provider.
-    takes_env = ("oci", "hetzner", "digitalocean", "vultr")
+    takes_env = ("oci", "hetzner", "digitalocean", "vultr", "aws")
     out = [(n, cloud.adapter(n, env={}) if n in takes_env else cloud.adapter(n)) for n in cloud.registered()]
     out += [("fake (bare)", Fake(BARE)), ("fake (keeper)", Fake(KEEPER))]
     return out
@@ -204,14 +204,14 @@ def registry():
     check("every registered adapter is an Adapter, under its own name",
           all(issubclass(c, cloud.Adapter) and c.name == n for n, c in cloud.ADAPTERS.items()))
     check("the providers are your own server, Oracle Cloud, Fly Sprites, Hetzner Cloud, DigitalOcean, Vultr, Vercel "
-          "Sandbox and Cloudflare Containers (the stand-in and this Mac don't count)",
+          "Sandbox, Cloudflare Containers and Amazon EC2 (the stand-in and this Mac don't count)",
           cloud.providers() == {"server": "your own server", "oci": "Oracle Cloud", "sprites": "Fly Sprites",
                                 "hetzner": "Hetzner Cloud", "digitalocean": "DigitalOcean", "vultr": "Vultr",
-                                "vercel": "Vercel Sandbox", "cloudflare": "Cloudflare Containers"}
+                                "vercel": "Vercel Sandbox", "cloudflare": "Cloudflare Containers", "aws": "Amazon EC2"}
           == placement.PROVIDERS, cloud.providers())
     check("...each provider's place is its own name", all(cloud.by_place(p).name == p for p in
                                                            ("oci", "sprites", "hetzner", "digitalocean", "vultr",
-                                                            "vercel", "cloudflare")))
+                                                            "vercel", "cloudflare", "aws")))
     check("by_place finds each place's adapter, and none for a place there isn't",
           cloud.by_place("mac").name == "local-lume" and cloud.by_place("oci").name == "oci"
           and cloud.by_place("server").name == "ubuntu-vm" and cloud.by_place("sprites").name == "sprites"
@@ -481,7 +481,7 @@ LINT_ALLOW = [
      "usage text (`metacomputer help` prints these comment lines as they are): which places get a label isn't data"),
     ("bin/metacomputer", "#                                  hetzner (Hetzner Cloud), digitalocean, vultr, vercel (Vercel Sandbox),",
      "usage text, as above"),
-    ("bin/metacomputer", "#                                  cloudflare (Cloudflare Containers), or cloud (anywhere but this Mac and your",
+    ("bin/metacomputer", "#                                  cloudflare (Cloudflare Containers), aws (Amazon EC2), or cloud (anywhere but this",
      "usage text, as above"),
     ("bin/metacomputer", "#   vm create NAME --on server --host ADDRESS --user ACCOUNT [--port P] | --on oci [--size SIZE] [--egress internet|off]",
      "usage text: its grouping of providers (Oracle Cloud alone, the hourly three together, Sprites apart) isn't "
@@ -493,12 +493,17 @@ LINT_ALLOW = [
      "usage text, as above"),
     ("bin/metacomputer", "#                                  what metacomputer made at a provider (oci, sprites, hetzner, digitalocean, vultr,",
      "usage text, as above"),
-    ("bin/metacomputer", "#                                  vercel, cloudflare),", "usage text, as above"),
+    ("bin/metacomputer", "#                                  vercel, cloudflare, aws),", "usage text, as above"),
     ("bin/metacomputer", "#   vm create NAME --on cloudflare [--worker NAME] [--size SIZE] [--egress internet|off] [--idle-stop MIN]",
      "usage text, as above"),
     ("bin/metacomputer", "#                                  a Cloudflare container, run by a control Worker metacomputer puts into your",
      "usage text, as above"),
     ("bin/metacomputer", "#                                  Cloudflare account (docs/cloudflare.md)", "usage text, as above"),
+    ("bin/metacomputer", "#   vm create NAME --on aws [--size SIZE] [--region REGION] [--egress internet|off] [--idle-stop MIN|off]",
+     "usage text, as above"),
+    ("bin/metacomputer", "#                                  an Amazon EC2 instance in your AWS account, Graviton or x86, reached over SSH",
+     "usage text, as above"),
+    ("bin/metacomputer", "#                                  (docs/aws.md; not yet tested live)", "usage text, as above"),
     ("bin/metacomputer", "#   vm create NAME --on vercel [--sandbox NAME] [--size SIZE] [--region REGION] [--egress internet|off] [--idle-stop MIN|off]",
      "usage text, as above"),
     ("bin/metacomputer", "#                                  a Vercel sandbox, reached through Vercel's API (docs/vercel.md)",
@@ -510,7 +515,7 @@ LINT_ALLOW = [
      "a usage message whose grouping (Oracle Cloud, the hourly three, then Sprites) isn't the registry's order, as above"),
     ("scripts/release.sh", "test_traces test_page_guest test_update test_agents test_cloud_adapters test_session_guard test_remote test_sprites",
      "a test suite's name in the no-VM suites a release runs (the list CLAUDE.md and the release's tests check)"),
-    ("scripts/release.sh", "test_agent_setup test_vault_payments test_help test_acting test_vercel test_cloudflare test_hosts)",
+    ("scripts/release.sh", "test_agent_setup test_vault_payments test_help test_acting test_vercel test_cloudflare test_hosts test_aws)",
      "a test suite's name in the no-VM suites a release runs, as above"),
     # Cloudflare the company named where it isn't the provider (a website's bot check, R2 as an S3 store): those lines
     # were there before Cloudflare Containers and don't branch on it.
@@ -534,6 +539,14 @@ LINT_ALLOW = [
      "the hub's note about a website's bot check, left unchanged by the provider packages"),
     ('lib/storage.py', 'return "Cloudflare"',
      'Cloudflare R2 named as an S3-compatible store for a storage folder, not the provider'),
+    # Amazon named where it isn't the EC2 provider (S3 as a storage folder's store, a credentials file the hub's hidden
+    # text marks): those lines were there before the AWS provider and don't branch on it.
+    ('lib/storage.py', 'S3 volumes      a folder volume whose folder is a local copy of an S3 bucket (AWS S3, R2,',
+     "Amazon S3 named as a storage folder's store (lib/storage.py's docstring), not the EC2 provider"),
+    ('lib/storage.py', 'return "AWS"',
+     "Amazon S3 named as an S3 store for a storage folder, as R2 is above, not the EC2 provider"),
+    ('lib/hidden_text.py', r'\.aws/credentials',
+     "a credentials file's path among those the hub's hidden-text guard marks in page text, not the EC2 provider"),
     ("scripts/check-public.sh", "domain), phone numbers, home-directory paths, Fly.io machine ids, and every deny-list term;",
      "the publish check looks for any Fly.io app's machine ids in any repository: not the Sprites provider"),
     ("scripts/check-public.sh", "# A Fly.io machine id has letters; fourteen digits alone are a number",

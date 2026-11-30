@@ -18,6 +18,10 @@ scripts/lib.sh's ssh_base, whose remote half asks `target` here (lib/cloud/trans
                                                server, and its host key), beside its keys: the vault's binding must
                                                match it
     remote.py user-data --vm NAME              print the first-boot data (user-data) a new instance gets
+    remote.py after-first-boot --vm NAME       the provider's step once the computer's first boot has reported in
+                                               (its adapter's after_first_boot: what the first boot needed and the
+                                               rest of its life mustn't have, turned off from outside), recorded;
+                                               "nothing" where the provider has none
     remote.py wake | sleep | delete --vm NAME  through the provider (your own server: refused, with why); delete
                                                refuses a launch that got no answer and shows nowhere, unless
                                                --checked-provider (it stays listed by cloud status)
@@ -1038,6 +1042,27 @@ def cmd_user_data(s, args):
     return 0
 
 
+def cmd_after_first_boot(s, args):
+    """The provider's own step once the computer's first boot has reported in (scripts/remote-build.sh runs it as soon
+    as the computer's SSH answers, on every build of it): its adapter's after_first_boot, which turns off from outside
+    what only the first boot needed (a provider whose first-boot data is served by its metadata service: that service),
+    reads it back and says what it did ({WHAT: "off"}). Recorded in the computer's record (after_first_boot), checked
+    against the recorded instance first (owned). Prints each WHAT: STATE, or "nothing" where the provider has no such
+    step. Doing it again changes nothing."""
+    rd = run_dir(s)
+    st = read_state(rd)
+    a = adapter_for(s, st)
+    step = getattr(a, "after_first_boot", None)
+    if step is None or not st.get("instance"):
+        print("nothing")
+        return 0
+    check_recorded(s, st, a)
+    out = step(s["VM_NAME"])
+    write_state(rd, dict(read_state(rd), after_first_boot=dict(out, at=now())))
+    print("\n".join(f"{k}: {v}" for k, v in sorted(out.items())) or "nothing")
+    return 0
+
+
 def cmd_cloud(args):
     if args.provider not in cloud.ADAPTERS or args.provider in ("local-lume", "fake"):
         raise Refused(f"no provider called {args.provider} ({', '.join(sorted(cloud.providers().values()))})")
@@ -1332,7 +1357,7 @@ def cmd_missing(args):
 VM_NAME_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,63}")     # a computer's name (scripts/lib.sh mc_valid_vm_name)
 # The subcommands that change a computer (its power, disks, checkpoints, network rules, what runs in it, or whether it
 # exists), and the forms of the others that do: tests/acting.py's table names the same.
-CHANGES = ("exec", "create", "wake", "sleep", "delete", "abort", "resolvers")
+CHANGES = ("exec", "create", "wake", "sleep", "delete", "abort", "resolvers", "after-first-boot")
 
 
 def changes_computer(a):
@@ -1439,7 +1464,8 @@ def run(argv=None):
     p = sub.add_parser("key-lists")
     p.add_argument("--vm", required=True)
     p.add_argument("--dir", required=True)
-    for name in ("create", "wake", "sleep", "delete", "status", "state", "rates", "user-data", "plan", "abort"):
+    for name in ("create", "wake", "sleep", "delete", "status", "state", "rates", "user-data", "plan", "abort",
+                 "after-first-boot"):
         p = sub.add_parser(name)
         p.add_argument("--vm", required=True)
         p.add_argument("--json", action="store_true")
@@ -1511,7 +1537,8 @@ def run(argv=None):
                 "status": cmd_status, "state": cmd_state, "rates": cmd_rates, "user-data": cmd_user_data,
                 "plan": cmd_plan, "key-lists": cmd_key_lists, "egress": cmd_egress, "resolvers": cmd_resolvers,
                 "identity": cmd_identity, "exec": provider_command, "checkpoint": provider_command,
-                "allow": provider_command, "setup-done": cmd_setup_done}[a.cmd](s, a)
+                "allow": provider_command, "setup-done": cmd_setup_done,
+                "after-first-boot": cmd_after_first_boot}[a.cmd](s, a)
     except (Refused, AdapterError) as e:
         print(f"metacomputer: {no_creds(e)}", file=sys.stderr)
         return 1

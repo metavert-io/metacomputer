@@ -5,6 +5,8 @@ interface end to end, and with other manifests (Fake(manifest=...)) check that w
 its reason. Its rates are made up. It's test_only: it never counts as a provider (lib/cloud providers())."""
 import copy
 
+from guestkit import registry as guests  # lib/guestkit: the guest operating systems (their names are its)
+
 from . import capabilities
 from .adapter import Adapter, AdapterError, NotSupported, check_name
 
@@ -28,6 +30,8 @@ MANIFEST = {
     "sizes": ("2x4", "4x8"),
     "regions": ("here", "there"),
     "fresh_start": True,
+    "minimum_rental": None,
+    "os": {g: {} for g in guests.GUESTS},
 }
 
 

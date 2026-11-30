@@ -511,6 +511,11 @@ vm_create() { # NAME [--os OS] [--ssh-port P] [--vnc-port P] [--no-build] [--yes
   a="$("$PY" "$LAB_ROOT/lib/placement.py" name-ok "$name")" || die "${a:-$name is the name of a place}; choose another name for the new VM"
   # --os in any case, as the global --os and default --os take it: macOS is macos.
   os="$(printf '%s' "$os" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
+  # Where computers of its operating system can be: each place's manifest says which it offers (lib/placement.py os-ok,
+  # lib/cloud/capabilities.py `os`). Asked before the guest's own checks ask anything: a place that doesn't offer it is
+  # refused, naming the places that do. (Exit 3: no such place, said below with what vm create makes.)
+  rc=0; a="$("$PY" "$LAB_ROOT/lib/placement.py" os-ok --on "${on:-local}" --os "${os:-$MC_GUEST_DEFAULT}")" || rc=$?
+  [ "$rc" = 0 ] || [ "$rc" = 3 ] || die "${a:-the check of which operating systems ${on:-local} offers failed}; nothing was written"
   # A VM this Mac keeps for a controlling Mac (its host agent, lib/hostkit/agent.py, asks with MCOMP_HOSTED_VM="ID
   # VMID", docs/hosts.md): on this Mac, named ID-NAME; none of this Mac's own choices are copied into it but its runner
   # (LUME), and its file says whose it is (the agent checks that line before every request) and what it's given: keys
@@ -620,6 +625,11 @@ except Exception as e: print(e); sys.exit(1)' "$LAB_ROOT/lib" "$on" "$size" "$re
     [ "$rprov" = "$a" ] || [ -z "${!ov}" ] || die "$o is for --on $a"
   done
   case "${egress:-internet}" in internet|off) ;; *) die "--egress: internet or off" ;; esac
+  # A size the provider has may still not be one for its operating system (its manifest's os entry: sizes).
+  if [ -n "$rprov" ] && [ "$rprov" != mac-host ] && [ -n "$size" ]; then
+    a="$("$PY" "$LAB_ROOT/lib/placement.py" os-ok --on "$on" --os "${os:-$MC_GUEST_DEFAULT}" --size "$size")" \
+      || die "${a:-the check of --size $size for ${os:-$MC_GUEST_DEFAULT} on $on failed}; nothing was written"
+  fi
   if [ "$rprov" = mac-host ]; then rlines=("PLACE=$on" "PROVIDER=$rprov" "TRANSPORT=host" "EGRESS=internet" "${rlines[@]}")
   elif [ -n "$rprov" ]; then rlines=("PLACE=$on" "PROVIDER=$rprov" "TRANSPORT=$(mc_pv "$rprov" transport || echo ssh)" "EGRESS=${egress:-internet}" "${rlines[@]}"); fi
   # The new VM's lock, from the first look until the build ends (the build inherits it): one change per VM at a time.

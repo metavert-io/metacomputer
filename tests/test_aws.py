@@ -1,0 +1,1246 @@
+#!/usr/bin/env python3
+"""Amazon EC2 (docs/aws.md), against a stand-in for EC2's Query API, and the OS-aware layer (which guests each place
+offers). No VM, no network, no AWS account.
+
+    python3 tests/test_aws.py
+
+- Signature Version 4 (providers/aws/ec2.py): AWS's own published example (the day's signing key and the signature),
+  a session token signed in; the Query API's encoding; its XML answers read into plain values, refused with a
+  document type or entities; errors read.
+- The OS-aware layer: every manifest's `os` (registered guests only, only the overrides it may have, each guest's
+  manifest sound), for_os(); lib/placement.py os-ok (a place that doesn't offer a guest is refused, naming the places
+  that do; a size that isn't the guest's there) and oses (each place's guests); `vm create --on aws|hetzner|server --os
+  macos` refused in a copy of the checkout with nothing written; `cloud status` with no provider lists them.
+- The adapter on the stand-in: the region's network once; each computer's security group first (SSH in only; out
+  everything or nothing), its network ACL (every private range denied both ways, before the one allow), its subnet
+  associated with both before the launch; RunInstances with the operation as its ClientToken, IMDSv2 required with a
+  hop limit of 1, no key pair, no instance profile, an encrypted disk; a lost answer sent again with the same token (one
+  instance), a mismatch refused, throttling waited out, a failed create never sent twice; the metadata service turned
+  off after the first boot, read back, and again at start if it came back; egress set and read back; delete and
+  teardown (subnet, network ACL, security group, a tagged Elastic IP and key pair, the network), each safe to run
+  again; doctor's checks; rates.
+- Refusals: no credentials (named, never shown), a region or size it doesn't have, an instance without metacomputer's
+  tag, one tagged for another operation (lib/remote.py's owned()), errors scrubbed of the keys, the API hosts on
+  lib/provider_http.py's allowlist.
+- lib/remote.py with it: the journal before the launch, a failed build's abort deleting exactly its operation's parts,
+  a lost launch found by its tag, vm delete, after-first-boot recorded, cloud teardown refusing while a computer's
+  group is there, then deleting the network.
+"""
+import base64
+import contextlib
+import datetime
+import gzip
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import urllib.parse
+
+TESTS = os.path.dirname(os.path.abspath(__file__))
+LAB = os.path.dirname(TESTS)
+sys.path.insert(0, os.path.join(LAB, "lib"))
+sys.path.insert(0, TESTS)
+import cloud  # noqa: E402
+import placement  # noqa: E402
+from cloud import capabilities as caps  # noqa: E402
+from cloud import guest as cloud_guest  # noqa: E402
+from cloud.adapter import AdapterError, NotSupported  # noqa: E402
+from cloud.ubuntu_vm import PRIVATE_V4  # noqa: E402
+from cloud.vps import Capacity, LaunchUnknown, ProviderError  # noqa: E402
+
+aws = cloud.registry.module("aws")
+ec2 = cloud.registry.module("aws", "ec2")
+FAILS = []
+COUNT = [0]
+PY = os.environ.get("MCOMP_TEST_PY") or shutil.which("python3") or sys.executable
+# Stand-in credentials, built from a description (no key-like literal in this file).
+AKID = "AKIA" + "Q" * 16
+SECRET = "s" * 20 + "/" + "S" * 19
+TOKEN = "F" * 40 + "session"
+REGION = "us-east-2"
+ZONES = ("us-east-2a", "us-east-2b", "us-east-2c")
+NS = "http://ec2.amazonaws.com/doc/2016-11-15/"
+OP1, OP2, OP3 = "a1" * 16, "b2" * 16, "c3" * 16
+
+
+def check(name, cond, detail=""):
+    COUNT[0] += 1
+    print(("PASS " if cond else "FAIL ") + name + (f"  ({detail})" if detail and not cond else ""))
+    if not cond:
+        FAILS.append(name)
+
+
+def raises(fn, *a, kind=Exception, **k):
+    try:
+        fn(*a, **k)
+    except kind as e:
+        return str(e) or type(e).__name__
+    except Exception as e:      # noqa: BLE001
+        return f"WRONG {type(e).__name__}: {e}"
+    return None
+
+
+# --- the stand-in -------------------------------------------------------------------------------------------------
+def to_xml(tag, v):
+    if isinstance(v, list):
+        return f"<{tag}>" + "".join(to_xml("item", x) for x in v) + f"</{tag}>"
+    if isinstance(v, dict):
+        return f"<{tag}>" + "".join(to_xml(k, x) for k, x in v.items()) + f"</{tag}>"
+    if isinstance(v, bool):
+        v = "true" if v else "false"
+    return f"<{tag}>{'' if v is None else str(v).replace('&', '&amp;').replace('<', '&lt;')}</{tag}>"
+
+
+def tagset(t):
+    return [{"key": k, "value": v} for k, v in t.items()]
+
+
+class Err(Exception):
+    def __init__(self, code, message="", status=400):
+        super().__init__(code)
+        self.code, self.message, self.status = code, message, status
+
+
+class StandIn:
+    """EC2's Query API in memory, one region: each request's host, signature and form checked; VPCs, gateways, route
+    tables, subnets, network ACLs, security groups, instances, Elastic IPs, key pairs and disks kept, each with its
+    tags. `lose[action]`: answers lost after the work is done (a connection reset); `fail[action]`: (status, code,
+    count) answered instead of doing it; `lag`: a new instance unknown to its first read by id."""
+
+    def __init__(self, region=REGION):
+        self.region = region
+        self.vpcs, self.igws, self.rts, self.subnets, self.acls, self.sgs = {}, {}, {}, {}, {}, {}
+        self.ins, self.eips, self.keys, self.vols = {}, {}, {}, {}
+        self.tokens = {}
+        self.calls = []
+        self.n = 0
+        self.lose, self.fail = {}, {}
+        self.lag = False
+        self.busy = {}              # resource id -> how many more deletes say DependencyViolation
+        self.offers = {"t4g.medium": ZONES[1:], "t4g.large": ZONES, "m7g.large": ZONES, "t3.medium": ZONES,
+                       "t3.large": ZONES, "m7i.large": ZONES}
+        self.signed = []
+
+    def nid(self, prefix):
+        self.n += 1
+        return f"{prefix}-{self.n:017x}"
+
+    def actions(self):
+        return [a for a, _p in self.calls]
+
+    def params(self, action):
+        return [p for a, p in self.calls if a == action]
+
+    # the wire
+    def __call__(self, method, url, headers, body, timeout):
+        host = f"ec2.{self.region}.amazonaws.com"
+        assert method == "POST" and url == f"https://{host}/", (method, url)
+        h = {k.lower(): v for k, v in headers.items()}
+        when = datetime.datetime.strptime(h["x-amz-date"], "%Y%m%dT%H%M%SZ").replace(tzinfo=datetime.timezone.utc)
+        want = ec2.sign("POST", host, "/", "", {"content-type": h["content-type"]}, body, AKID, SECRET, self.region,
+                        when=when, session_token=h.get("x-amz-security-token"))
+        self.signed.append(h["authorization"] == want["authorization"] and h["host"] == host)
+        params = dict(urllib.parse.parse_qsl(body.decode(), keep_blank_values=True))
+        action = params.pop("Action")
+        assert params.pop("Version") == ec2.VERSION
+        self.calls.append((action, params))
+        f = self.fail.get(action)
+        if f and f[2] > 0:
+            self.fail[action] = (f[0], f[1], f[2] - 1)
+            return f[0], {}, self.error(f[1], "made up")
+        try:
+            out = getattr(self, "a_" + action)(params)
+        except Err as e:
+            return e.status, {}, self.error(e.code, e.message)
+        if self.lose.get(action):
+            self.lose[action] -= 1
+            raise OSError("connection reset by peer")
+        xml = f'<?xml version="1.0" encoding="UTF-8"?><{action}Response xmlns="{NS}"><requestId>r-1</requestId>' + \
+              "".join(to_xml(k, v) for k, v in (out or {"return": True}).items()) + f"</{action}Response>"
+        return 200, {}, xml.encode()
+
+    @staticmethod
+    def error(code, message):
+        return (f'<?xml version="1.0" encoding="UTF-8"?><Response><Errors><Error><Code>{code}</Code><Message>'
+                f"{message}</Message></Error></Errors><RequestID>e-1</RequestID></Response>").encode()
+
+    # helpers
+    @staticmethod
+    def filters(p):
+        out = {}
+        for k, v in p.items():
+            if k.startswith("Filter.") and k.endswith(".Name"):
+                n = k.split(".")[1]
+                out[v] = [p[x] for x in sorted(p) if x.startswith(f"Filter.{n}.Value.")]
+        return out
+
+    @staticmethod
+    def match(fv, filt):
+        for name, values in filt.items():
+            have = fv(name)
+            if not any(x in values for x in have):
+                return False
+        return True
+
+    @staticmethod
+    def tag_fv(tags, name):
+        if name == "tag-key":
+            return list(tags)
+        if name.startswith("tag:"):
+            return [tags[name[4:]]] if name[4:] in tags else []
+        return None
+
+    @staticmethod
+    def specs(p, kind):
+        out = {}
+        for k, v in p.items():
+            if k.startswith("TagSpecification.") and k.endswith(".ResourceType") and v == kind:
+                n = k.split(".")[1]
+                for i in range(1, 50):
+                    key = p.get(f"TagSpecification.{n}.Tag.{i}.Key")
+                    if key is None:
+                        break
+                    out[key] = p[f"TagSpecification.{n}.Tag.{i}.Value"]
+        return out
+
+    def ids(self, p, prefix):
+        return [v for k, v in sorted(p.items()) if k.startswith(prefix + ".")]
+
+    def busy_check(self, rid):
+        if self.busy.get(rid):
+            self.busy[rid] -= 1
+            raise Err("DependencyViolation", f"{rid} has a dependent object")
+
+    # zones, offerings, images
+    def a_DescribeAvailabilityZones(self, p):
+        return {"availabilityZoneInfo": [{"zoneName": z, "zoneState": "available", "zoneType": "availability-zone"}
+                                         for z in ZONES]}
+
+    def a_DescribeInstanceTypeOfferings(self, p):
+        size = self.filters(p)["instance-type"][0]
+        assert p["LocationType"] == "availability-zone"
+        return {"instanceTypeOfferingSet": [{"instanceType": size, "locationType": "availability-zone", "location": z}
+                                            for z in self.offers.get(size, ())]}
+
+    def a_DescribeImages(self, p):
+        assert p.get("Owner.1") == aws.CANONICAL, p
+        f = self.filters(p)
+        arch = f["architecture"][0]
+        word = {"arm64": "arm64", "x86_64": "amd64"}[arch]
+        assert f["name"] == [f"ubuntu/images/hvm-ssd-gp3/ubuntu-noble-24.04-{word}-server-*"], f
+        return {"imagesSet": [
+            {"imageId": f"ami-old{word}", "name": f"ubuntu-noble-24.04-{word}-server-20260101", "creationDate":
+             "2026-01-01T00:00:00.000Z", "architecture": arch, "rootDeviceName": "/dev/sda1", "imageOwnerId": aws.CANONICAL},
+            {"imageId": f"ami-new{word}", "name": f"ubuntu-noble-24.04-{word}-server-20261101", "creationDate":
+             "2026-11-01T00:00:00.000Z", "architecture": arch, "rootDeviceName": "/dev/sda1", "imageOwnerId": aws.CANONICAL}]}
+
+    # the network
+    def a_CreateVpc(self, p):
+        vid = self.nid("vpc")
+        self.vpcs[vid] = {"vpcId": vid, "state": "available", "cidrBlock": p["CidrBlock"], "tags": self.specs(p, "vpc")}
+        dacl = self.nid("acl")
+        self.acls[dacl] = {"networkAclId": dacl, "vpcId": vid, "default": True, "tags": {}, "assoc": {},
+                           "entries": [(100, True, "allow", "0.0.0.0/0"), (100, False, "allow", "0.0.0.0/0")]}
+        sg = self.nid("sg")
+        self.sgs[sg] = {"groupId": sg, "groupName": "default", "vpcId": vid, "tags": {}, "in": [], "out": [("-1", None, "0.0.0.0/0")]}
+        return {"vpc": {"vpcId": vid, "state": "pending", "cidrBlock": p["CidrBlock"]}}
+
+    def a_DescribeVpcs(self, p):
+        f = self.filters(p)
+        return {"vpcSet": [{"vpcId": v["vpcId"], "state": v["state"], "cidrBlock": v["cidrBlock"],
+                            "tagSet": tagset(v["tags"])} for v in self.vpcs.values()
+                           if self.match(lambda n, v=v: self.tag_fv(v["tags"], n) or [], f)]}
+
+    def a_DeleteVpc(self, p):
+        vid = p["VpcId"]
+        if vid not in self.vpcs:
+            raise Err("InvalidVpcID.NotFound")
+        if any(s["vpcId"] == vid for s in self.subnets.values()) or any(
+                g["vpcId"] == vid and g["groupName"] != "default" for g in self.sgs.values()) or any(
+                g.get("vpc") == vid for g in self.igws.values()) or any(r["vpcId"] == vid for r in self.rts.values()):
+            raise Err("DependencyViolation", "the vpc has dependencies")
+        del self.vpcs[vid]
+        for d in (self.acls, self.sgs):
+            for k in [k for k, x in d.items() if x["vpcId"] == vid]:
+                del d[k]
+
+    def a_CreateInternetGateway(self, p):
+        gid = self.nid("igw")
+        self.igws[gid] = {"id": gid, "vpc": None, "tags": self.specs(p, "internet-gateway")}
+        return {"internetGateway": {"internetGatewayId": gid}}
+
+    def a_AttachInternetGateway(self, p):
+        self.igws[p["InternetGatewayId"]]["vpc"] = p["VpcId"]
+
+    def a_DetachInternetGateway(self, p):
+        g = self.igws.get(p["InternetGatewayId"])
+        if not g or g["vpc"] != p["VpcId"]:
+            raise Err("Gateway.NotAttached")
+        g["vpc"] = None
+
+    def a_DeleteInternetGateway(self, p):
+        if p["InternetGatewayId"] not in self.igws:
+            raise Err("InvalidInternetGatewayID.NotFound")
+        del self.igws[p["InternetGatewayId"]]
+
+    def a_DescribeInternetGateways(self, p):
+        f = self.filters(p)
+        out = []
+        for g in self.igws.values():
+            def fv(n, g=g):
+                if n == "attachment.vpc-id":
+                    return [g["vpc"]] if g["vpc"] else []
+                return self.tag_fv(g["tags"], n) or []
+            if self.match(fv, f):
+                out.append({"internetGatewayId": g["id"], "attachmentSet": [{"vpcId": g["vpc"], "state": "available"}]
+                            if g["vpc"] else [], "tagSet": tagset(g["tags"])})
+        return {"internetGatewaySet": out}
+
+    def a_CreateRouteTable(self, p):
+        rid = self.nid("rtb")
+        self.rts[rid] = {"id": rid, "vpcId": p["VpcId"], "routes": [], "assoc": {}, "tags": self.specs(p, "route-table")}
+        return {"routeTable": {"routeTableId": rid}}
+
+    def a_CreateRoute(self, p):
+        self.rts[p["RouteTableId"]]["routes"].append((p["DestinationCidrBlock"], p["GatewayId"]))
+
+    def a_AssociateRouteTable(self, p):
+        aid = self.nid("rtbassoc")
+        self.rts[p["RouteTableId"]]["assoc"][aid] = p["SubnetId"]
+        return {"associationId": aid}
+
+    def a_DeleteRouteTable(self, p):
+        r = self.rts.get(p["RouteTableId"])
+        if not r:
+            raise Err("InvalidRouteTableID.NotFound")
+        if r["assoc"]:
+            raise Err("DependencyViolation", "the route table has associations")
+        del self.rts[p["RouteTableId"]]
+
+    def a_DescribeRouteTables(self, p):
+        f = self.filters(p)
+        out = []
+        for r in self.rts.values():
+            def fv(n, r=r):
+                return [r["vpcId"]] if n == "vpc-id" else self.tag_fv(r["tags"], n) or []
+            if self.match(fv, f):
+                out.append({"routeTableId": r["id"], "vpcId": r["vpcId"],
+                            "routeSet": [{"destinationCidrBlock": d, "gatewayId": g, "state": "active"} for d, g in r["routes"]],
+                            "associationSet": [{"routeTableAssociationId": a, "subnetId": s, "main": False}
+                                               for a, s in r["assoc"].items()], "tagSet": tagset(r["tags"])})
+        return {"routeTableSet": out}
+
+    # security groups
+    def a_CreateSecurityGroup(self, p):
+        if any(g["vpcId"] == p["VpcId"] and g["groupName"] == p["GroupName"] for g in self.sgs.values()):
+            raise Err("InvalidGroup.Duplicate")
+        gid = self.nid("sg")
+        self.sgs[gid] = {"groupId": gid, "groupName": p["GroupName"], "vpcId": p["VpcId"],
+                         "tags": self.specs(p, "security-group"), "in": [], "out": [("-1", None, "0.0.0.0/0")]}
+        return {"groupId": gid}
+
+    def _perm(self, p):
+        proto = p["IpPermissions.1.IpProtocol"]
+        ports = (p.get("IpPermissions.1.FromPort"), p.get("IpPermissions.1.ToPort")) if "IpPermissions.1.FromPort" in p else None
+        return (proto, ports, p.get("IpPermissions.1.IpRanges.1.CidrIp"))
+
+    def _sg(self, gid):
+        g = self.sgs.get(gid)
+        if not g:
+            raise Err("InvalidGroup.NotFound")
+        return g
+
+    def a_AuthorizeSecurityGroupIngress(self, p):
+        self._sg(p["GroupId"])["in"].append(self._perm(p))
+
+    def a_AuthorizeSecurityGroupEgress(self, p):
+        g = self._sg(p["GroupId"])
+        r = self._perm(p)
+        if r in g["out"]:
+            raise Err("InvalidPermission.Duplicate")
+        g["out"].append(r)
+
+    def a_RevokeSecurityGroupEgress(self, p):
+        g = self._sg(p["GroupId"])
+        r = self._perm(p)
+        if r not in g["out"]:
+            raise Err("InvalidPermission.NotFound")
+        g["out"].remove(r)
+
+    def a_DeleteSecurityGroup(self, p):
+        self._sg(p["GroupId"])
+        self.busy_check(p["GroupId"])
+        if any(i["sg"] == p["GroupId"] and i["state"] != "terminated" for i in self.ins.values()):
+            raise Err("DependencyViolation", "in use")
+        del self.sgs[p["GroupId"]]
+
+    @staticmethod
+    def _perms(rules):
+        out = []
+        for proto, ports, cidr in rules:
+            d = {"ipProtocol": proto}
+            if ports:
+                d.update(fromPort=ports[0], toPort=ports[1])
+            d["ipRanges"] = [{"cidrIp": cidr}]
+            out.append(d)
+        return out
+
+    def a_DescribeSecurityGroups(self, p):
+        ids, f = self.ids(p, "GroupId"), self.filters(p)
+        if ids and not all(i in self.sgs for i in ids):
+            raise Err("InvalidGroup.NotFound")
+        out = []
+        for g in self.sgs.values():
+            def fv(n, g=g):
+                return [g["vpcId"]] if n == "vpc-id" else self.tag_fv(g["tags"], n) or []
+            if (not ids or g["groupId"] in ids) and self.match(fv, f):
+                out.append({"groupId": g["groupId"], "groupName": g["groupName"], "vpcId": g["vpcId"],
+                            "ipPermissions": self._perms(g["in"]), "ipPermissionsEgress": self._perms(g["out"]),
+                            "tagSet": tagset(g["tags"])})
+        return {"securityGroupInfo": out}
+
+    # network ACLs and subnets
+    def a_CreateNetworkAcl(self, p):
+        aid = self.nid("acl")
+        self.acls[aid] = {"networkAclId": aid, "vpcId": p["VpcId"], "default": False, "tags": self.specs(p, "network-acl"),
+                          "assoc": {}, "entries": []}
+        return {"networkAcl": {"networkAclId": aid, "vpcId": p["VpcId"]}}
+
+    def a_CreateNetworkAclEntry(self, p):
+        a = self.acls.get(p["NetworkAclId"])
+        if not a:
+            raise Err("InvalidNetworkAclID.NotFound")
+        e = (int(p["RuleNumber"]), p["Egress"] == "true", p["RuleAction"], p["CidrBlock"])
+        if any(x[0] == e[0] and x[1] == e[1] for x in a["entries"]):
+            raise Err("NetworkAclEntryAlreadyExists")
+        assert p["Protocol"] == "-1"
+        a["entries"].append(e)
+
+    def a_ReplaceNetworkAclAssociation(self, p):
+        for a in self.acls.values():
+            if p["AssociationId"] in a["assoc"]:
+                sub = a["assoc"].pop(p["AssociationId"])
+                new = self.nid("aclassoc")
+                self.acls[p["NetworkAclId"]]["assoc"][new] = sub
+                return {"newAssociationId": new}
+        raise Err("InvalidAssociationID.NotFound")
+
+    def a_DeleteNetworkAcl(self, p):
+        a = self.acls.get(p["NetworkAclId"])
+        if not a:
+            raise Err("InvalidNetworkAclID.NotFound")
+        if a["assoc"]:
+            raise Err("DependencyViolation", "associated")
+        self.busy_check(p["NetworkAclId"])
+        del self.acls[p["NetworkAclId"]]
+
+    def a_DescribeNetworkAcls(self, p):
+        ids, f = self.ids(p, "NetworkAclId"), self.filters(p)
+        if ids and not all(i in self.acls for i in ids):
+            raise Err("InvalidNetworkAclID.NotFound")
+        out = []
+        for a in self.acls.values():
+            def fv(n, a=a):
+                return [a["vpcId"]] if n == "vpc-id" else self.tag_fv(a["tags"], n) or []
+            if (not ids or a["networkAclId"] in ids) and self.match(fv, f):
+                out.append({"networkAclId": a["networkAclId"], "vpcId": a["vpcId"], "default": a["default"],
+                            "entrySet": [{"ruleNumber": n, "protocol": "-1", "ruleAction": act, "egress": eg,
+                                          "cidrBlock": c} for n, eg, act, c in a["entries"]]
+                            + [{"ruleNumber": 32767, "protocol": "-1", "ruleAction": "deny", "egress": eg,
+                                "cidrBlock": "0.0.0.0/0"} for eg in (True, False)],
+                            "associationSet": [{"networkAclAssociationId": k, "networkAclId": a["networkAclId"],
+                                                "subnetId": s} for k, s in a["assoc"].items()],
+                            "tagSet": tagset(a["tags"])})
+        return {"networkAclSet": out}
+
+    def a_CreateSubnet(self, p):
+        import ipaddress
+        net = ipaddress.ip_network(p["CidrBlock"])
+        if not net.subnet_of(ipaddress.ip_network(self.vpcs[p["VpcId"]]["cidrBlock"])):
+            raise Err("InvalidSubnet.Range")
+        if any(ipaddress.ip_network(s["cidrBlock"]).overlaps(net) for s in self.subnets.values() if s["vpcId"] == p["VpcId"]):
+            raise Err("InvalidSubnet.Conflict")
+        sid = self.nid("subnet")
+        self.subnets[sid] = {"subnetId": sid, "vpcId": p["VpcId"], "cidrBlock": p["CidrBlock"], "state": "available",
+                             "availabilityZone": p["AvailabilityZone"], "tags": self.specs(p, "subnet")}
+        dacl = next(a for a in self.acls.values() if a["vpcId"] == p["VpcId"] and a["default"])
+        dacl["assoc"][self.nid("aclassoc")] = sid
+        return {"subnet": {"subnetId": sid, "cidrBlock": p["CidrBlock"]}}
+
+    def a_DescribeSubnets(self, p):
+        f = self.filters(p)
+        out = []
+        for s in self.subnets.values():
+            def fv(n, s=s):
+                return [s["vpcId"]] if n == "vpc-id" else self.tag_fv(s["tags"], n) or []
+            if self.match(fv, f):
+                out.append({k: v for k, v in s.items() if k != "tags"} | {"tagSet": tagset(s["tags"])})
+        return {"subnetSet": out}
+
+    def a_DeleteSubnet(self, p):
+        if p["SubnetId"] not in self.subnets:
+            raise Err("InvalidSubnetID.NotFound")
+        self.busy_check(p["SubnetId"])
+        if any(i["subnet"] == p["SubnetId"] and i["state"] != "terminated" for i in self.ins.values()):
+            raise Err("DependencyViolation", "in use")
+        del self.subnets[p["SubnetId"]]
+        for a in self.acls.values():
+            for k in [k for k, s in a["assoc"].items() if s == p["SubnetId"]]:
+                del a["assoc"][k]
+        for r in self.rts.values():
+            for k in [k for k, s in r["assoc"].items() if s == p["SubnetId"]]:
+                del r["assoc"][k]
+
+    # instances
+    def a_RunInstances(self, p):
+        tok = p.get("ClientToken")
+        same = {k: v for k, v in p.items() if k != "ClientToken"}
+        if tok in self.tokens:
+            iid, was = self.tokens[tok]
+            if was != same:
+                raise Err("IdempotentParameterMismatch", "the parameters differ")
+            return {"instancesSet": [{"instanceId": iid}]}
+        sub = self.subnets[p["NetworkInterface.1.SubnetId"]]
+        iid = self.nid("i")
+        tags = self.specs(p, "instance")
+        self.ins[iid] = {"id": iid, "state": "pending", "type": p["InstanceType"], "zone": sub["availabilityZone"],
+                         "subnet": sub["subnetId"], "sg": p["NetworkInterface.1.SecurityGroupId.1"], "tags": tags,
+                         "md": {"httpEndpoint": p["MetadataOptions.HttpEndpoint"], "state": "applied",
+                                "httpTokens": p["MetadataOptions.HttpTokens"],
+                                "httpPutResponseHopLimit": p["MetadataOptions.HttpPutResponseHopLimit"]},
+                         "ip": f"3.0.0.{len(self.ins) + 1}", "profile": None, "fresh": self.lag, "params": p}
+        vid = self.nid("vol")
+        self.vols[vid] = {"id": vid, "status": "in-use", "tags": self.specs(p, "volume"), "of": iid}
+        self.tokens[tok] = (iid, same)
+        return {"instancesSet": [{"instanceId": iid}]}
+
+    def _describe(self, i):
+        step = {"pending": "running", "stopping": "stopped", "shutting-down": "terminated"}
+        cur = dict(i)
+        if i["state"] in step:
+            i["state"] = step[i["state"]]
+        if i["md"]["state"] == "pending":
+            i["md"]["state"] = "applied"
+        d = {"instanceId": cur["id"], "instanceState": {"name": cur["state"]}, "instanceType": cur["type"],
+             "placement": {"availabilityZone": cur["zone"]}, "subnetId": cur["subnet"], "launchTime": "2026-11-30T00:00:00Z",
+             "metadataOptions": dict(cur["md"]), "tagSet": tagset(cur["tags"])}
+        if cur["state"] == "running":
+            d["ipAddress"] = cur["ip"]
+        if cur["profile"]:
+            d["iamInstanceProfile"] = {"arn": cur["profile"]}
+        return d
+
+    def a_DescribeInstances(self, p):
+        ids, f = self.ids(p, "InstanceId"), self.filters(p)
+        if ids:
+            i = self.ins.get(ids[0])
+            if i is None or i.get("fresh"):
+                if i is not None:
+                    i["fresh"] = False
+                raise Err("InvalidInstanceID.NotFound")
+            return {"reservationSet": [{"reservationId": "r-1", "instancesSet": [self._describe(i)]}]}
+        out = []
+        for i in self.ins.values():
+            def fv(n, i=i):
+                if n == "instance-state-name":
+                    return [i["state"]]
+                return self.tag_fv(i["tags"], n) or []
+            if self.match(fv, f):
+                out.append({"reservationId": "r-1", "instancesSet": [self._describe(i)]})
+        return {"reservationSet": out}
+
+    def _one(self, p):
+        i = self.ins.get(p.get("InstanceId.1") or p.get("InstanceId"))
+        if i is None:
+            raise Err("InvalidInstanceID.NotFound")
+        return i
+
+    def a_StopInstances(self, p):
+        i = self._one(p)
+        i["state"] = "stopping"
+        i["forced"] = p.get("Force") == "true"
+
+    def a_StartInstances(self, p):
+        self._one(p)["state"] = "pending"
+
+    def a_TerminateInstances(self, p):
+        i = self._one(p)
+        if i["state"] != "terminated":
+            i["state"] = "shutting-down"
+            for v in [k for k, v in self.vols.items() if v["of"] == i["id"]]:
+                del self.vols[v]
+
+    def a_ModifyInstanceMetadataOptions(self, p):
+        i = self._one(p)
+        i["md"]["httpEndpoint"] = p["HttpEndpoint"]
+        i["md"]["state"] = "pending"
+        return {"instanceId": i["id"], "instanceMetadataOptions": dict(i["md"])}
+
+    # what metacomputer never makes
+    def a_DescribeAddresses(self, p):
+        f = self.filters(p)
+        return {"addressesSet": [{"allocationId": a["id"], "publicIp": a["ip"], "tagSet": tagset(a["tags"])}
+                                 for a in self.eips.values() if self.match(lambda n, a=a: self.tag_fv(a["tags"], n) or [], f)]}
+
+    def a_ReleaseAddress(self, p):
+        if p["AllocationId"] not in self.eips:
+            raise Err("InvalidAllocationID.NotFound")
+        del self.eips[p["AllocationId"]]
+
+    def a_DescribeKeyPairs(self, p):
+        f = self.filters(p)
+        return {"keySet": [{"keyPairId": k["id"], "keyName": k["name"], "tagSet": tagset(k["tags"])}
+                           for k in self.keys.values() if self.match(lambda n, k=k: self.tag_fv(k["tags"], n) or [], f)]}
+
+    def a_DeleteKeyPair(self, p):
+        self.keys.pop(p["KeyPairId"], None)
+
+    def a_DescribeVolumes(self, p):
+        f = self.filters(p)
+        return {"volumeSet": [{"volumeId": v["id"], "status": v["status"], "tagSet": tagset(v["tags"])}
+                              for v in self.vols.values()
+                              if self.match(lambda n, v=v: [v["status"]] if n == "status" else self.tag_fv(v["tags"], n) or [], f)]}
+
+
+class Clock:
+    def __init__(self):
+        self.t = 0.0
+        self.slept = []
+
+    def sleep(self, s):
+        self.slept.append(s)
+        self.t += s
+
+    def now(self):
+        return self.t
+
+
+def api_on(h, region=REGION, token=None, env=None):
+    c = Clock()
+    e = dict(env if env is not None else {"AWS_ACCESS_KEY_ID": AKID, "AWS_SECRET_ACCESS_KEY": SECRET})
+    if token:
+        e["AWS_SESSION_TOKEN"] = token
+    return aws.AWSAPI(e, h, sleep=c.sleep, clock=c.now, region=region), c
+
+
+def settings(name="box", rd=None):
+    return {"VM_NAME": name, "PLACE": "aws", "PROVIDER": "aws", "EGRESS": "internet", "REGION": REGION,
+            "SIZE": "t4g.medium", "RUN_DIR": rd or "", "SSH_DIR": rd or ""}
+
+
+def adapter_on(h, name="box", state=None, api=None):
+    a = aws.AWS(computers={name: settings(name)}, states={name: state or {}}, api=api or api_on(h)[0])
+    return a
+
+
+# --- the checks -----------------------------------------------------------------------------------------------------
+def sigv4():
+    print("Signature Version 4 and the Query API (providers/aws/ec2.py)")
+    # AWS's documentation example's key (its "Signature Version 4" pages), written in two parts so no scanner takes it
+    # for a real one.
+    published = "wJalrXUtnFEMI/K7MDENG+bPxRfiCY" + "EXAMPLEKEY"
+    check("the day's signing key is AWS's published one (20150830, us-east-1, iam)",
+          ec2.signing_key(published, "20150830", "us-east-1", "iam").hex()
+          == "c4afb1cc5771d871763a393e44b703571b55cc28424d1a5e86da6ed3c154a4b9")
+    h = ec2.sign("GET", "iam.amazonaws.com", "/", "Action=ListUsers&Version=2010-05-08",
+                 {"Content-Type": "application/x-www-form-urlencoded; charset=utf-8"}, b"", "AKIDEXAMPLE", published,
+                 "us-east-1", "iam", when=datetime.datetime(2015, 8, 30, 12, 36, tzinfo=datetime.timezone.utc))
+    check("...and the request's signature is AWS's published one (IAM ListUsers)", h["authorization"] ==
+          "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/iam/aws4_request, "
+          "SignedHeaders=content-type;host;x-amz-date, Signature=5d672d79c15b13162d9279b0855cfba6789a8edb4c82c400e06b5924a6f2b5d7",
+          h["authorization"])
+    t = ec2.sign("POST", "ec2.us-east-2.amazonaws.com", "/", "", {}, b"Action=X", "AK", "SK", "us-east-2")
+    t2 = ec2.sign("POST", "ec2.us-east-2.amazonaws.com", "/", "", {}, b"Action=X", "AK", "SK", "us-east-2",
+                  session_token="TOK")
+    check("a session token is sent and signed (x-amz-security-token among the signed headers); without one it isn't",
+          t2["x-amz-security-token"] == "TOK" and "x-amz-security-token" in t2["authorization"]
+          and "x-amz-security-token" not in t and "/us-east-2/ec2/aws4_request" in t["authorization"], (t, t2))
+    check("the form encoding: sorted, RFC 3986 (space %20, ~ kept, / and + encoded)",
+          ec2.form({"b": "a b~/+", "a": "1"}) == "a=1&b=a%20b~%2F%2B")
+    root, v = ec2.parse(f'<X xmlns="{NS}"><a>1</a><s><item><k>x</k></item><item><k>y</k></item></s><e/><tagSet/></X>'.encode())
+    check("XML answers: a list of <item>s, a dict of elements, a leaf's text, an empty set as []",
+          root == "X" and v == {"a": "1", "s": [{"k": "x"}, {"k": "y"}], "e": "", "tagSet": []}, v)
+    for bad in (b'<!DOCTYPE x [<!ENTITY a "b">]><x>&a;</x>', b'<x><!ENTITY a "b"></x>', b"not xml", b"x" * (ec2.MAX_XML + 1)):
+        check(f"...refused before it's read: {bad[:24]!r}", raises(ec2.parse, bad, kind=ec2.BadAnswer) is not None)
+    check("an error answer's code and message", ec2.error_of(StandIn.error("InvalidGroup.NotFound", "gone"))
+          == ("InvalidGroup.NotFound", "gone"))
+
+
+def os_layer(td):
+    print("\nthe OS-aware layer (each manifest's os; lib/placement.py)")
+    from guestkit import registry as guests
+    bad = {n: caps.check_manifest(c.manifest) for n, c in cloud.ADAPTERS.items() if caps.check_manifest(c.manifest)}
+    check("every manifest's os is sound: registered guests, each with only the overrides it may have", not bad, bad)
+    m = aws.MANIFEST
+    check("Amazon EC2 offers the default guest only, for now (EC2 Mac is plan item 24)", caps.oses(m) == (guests.DEFAULT,),
+          caps.oses(m))
+    other = [g for g in guests.GUESTS if g != guests.DEFAULT]
+    why = raises(caps.for_os, m, other[0], kind=caps.Unavailable)
+    check("for_os of a guest it doesn't offer: refused, saying what it offers", why and guests.DEFAULT in why, why)
+    check("this Mac offers every guest; your own server and every provider the default one",
+          caps.oses(cloud.ADAPTERS["local-lume"].manifest) == guests.GUESTS
+          and all(caps.oses(cloud.ADAPTERS[n].manifest) == (guests.DEFAULT,) for n in ("ubuntu-vm", *cloud.registry.PROVIDERS)))
+    over = dict(m, os={guests.DEFAULT: {}, other[0]: {"sizes": ("mac-m4",), "minimum_rental": {"hours": 24, "note": "x"},
+                                                      "billing": {"stopped": "full", "guest_poweroff": "nothing",
+                                                                  "note": "a dedicated host"}}})
+    mo = caps.for_os(over, other[0])
+    check("a guest's overrides (sizes, a minimum rental, billing) are its manifest's for that guest, the rest the place's",
+          caps.check_manifest(over) == [] and mo["sizes"] == ("mac-m4",) and mo["minimum_rental"]["hours"] == 24
+          and mo["billing"]["stopped"] == "full" and caps.for_os(over, guests.DEFAULT)["sizes"] == m["sizes"]
+          and mo["outside_egress"] == m["outside_egress"], caps.check_manifest(over))
+    for label, o, word in (("a guest this checkout doesn't have", {"beos": {}}, "isn't a guest"),
+                           ("no guest at all", {}, "at least one"),
+                           ("an override that may not differ by guest (its place)", {guests.DEFAULT: {"place": "x"}}, "only"),
+                           ("an override that isn't sound (sizes not a tuple)", {guests.DEFAULT: {"sizes": "big"}}, "sizes"),
+                           ("a minimum rental without hours", {guests.DEFAULT: {"minimum_rental": {"note": "x"}}},
+                            "minimum_rental"),
+                           ("a guest's overrides that aren't a dict", {guests.DEFAULT: ["sizes"]}, "a dict")):
+        probs = caps.check_manifest(dict(m, os=o))
+        check(f"a manifest whose os has {label}: refused", any(word in p for p in probs), probs)
+    check("...and a manifest without os: refused (every place says what it offers)",
+          "missing os" in caps.check_manifest({k: v for k, v in m.items() if k != "os"}))
+    # lib/placement.py
+    why = placement.os_refusal("aws", other[0])
+    check("os-ok --on aws --os <another guest>: refused, naming this Mac and a Mac host as where it can be",
+          why and "Amazon EC2 doesn't offer" in why and "this Mac (--on local)" in why and "Mac host" in why, why)
+    check("...and the default guest there: fine", placement.os_refusal("aws", guests.DEFAULT) is None)
+    check("...this Mac offers both", placement.os_refusal("local", other[0]) is None
+          and placement.os_refusal("mac", other[0]) is None)
+    why = placement.os_refusal("server", other[0])
+    check("...your own server offers only the default guest: refused, saying so", why and why.startswith("Your own server"), why)
+    check("...a word that's no place: NotFound (vm create says what it makes, as before)",
+          raises(placement.os_refusal, "mars", guests.DEFAULT, kind=placement.NotFound) is not None)
+    check("...an operating system that isn't one: refused", "--os takes" in (placement.os_refusal("aws", "beos") or ""))
+    real = aws.MANIFEST["os"]
+    try:
+        aws.MANIFEST["os"] = {guests.DEFAULT: {"sizes": ("t4g.large",)}}
+        why = placement.os_refusal("aws", guests.DEFAULT, "t4g.medium")
+        check("a size the provider has but its guest's sizes there don't: refused, naming that guest's sizes",
+              why and "t4g.large" in why and "--size t4g.medium" in why, why)
+        check("...one of them: fine", placement.os_refusal("aws", guests.DEFAULT, "t4g.large") is None)
+    finally:
+        aws.MANIFEST["os"] = real
+    rows = {r["place"]: r for r in placement.os_table()}
+    check("oses: every place with what its computers can run (this Mac both; Amazon EC2 the default guest)",
+          [o["os"] for o in rows["aws"]["os"]] == [guests.DEFAULT] and [o["os"] for o in rows["local"]["os"]]
+          == list(guests.GUESTS) and rows["aws"]["group"] == "cloud" and rows["local"]["group"] is None, rows.get("aws"))
+    check("...with what differs for each: sizes, the minimum rental, billing while stopped, input, egress and what's "
+          "enforced outside", rows["aws"]["os"][0]["sizes"] == list(aws.SIZES)
+          and rows["aws"]["os"][0]["minimum_rental"] is None and rows["aws"]["os"][0]["billing_stopped"] == "storage"
+          and rows["aws"]["os"][0]["outside"] == ["private_ranges", "metadata", "off"], rows["aws"]["os"][0])
+    # In a copy of the checkout: vm create refuses before anything is written; cloud status lists the places.
+    import test_multi_vm as tmv
+    b = tmv.Box(td, "aws-os")
+    try:
+        label = __import__("guestkit.manifests", fromlist=["label"]).label(other[0])
+        for place in ("aws", "hetzner", "server"):
+            extra = ["--host", "192.0.2.9", "--user", "o"] if place == "server" else []
+            r = b.run("vm", "create", "x1", "--on", place, "--os", other[0], *extra, "--no-build", "--yes")
+            check(f"vm create --on {place} --os {other[0]}: refused before anything is written, naming the places that "
+                  f"offer {label} computers", r.returncode != 0 and f"doesn't offer {label} computers" in r.stderr
+                  and "--on local" in r.stderr and "nothing was written" in r.stderr
+                  and not os.path.exists(os.path.join(b.co, "config", "vms", "x1.env")), r.stderr[-400:])
+        r = b.run("vm", "create", "x2", "--on", "aws", "--size", "t3.large", "--region", "eu-west-1", "--no-build", "--yes")
+        f = os.path.join(b.co, "config", "vms", "x2.env")
+        text = open(f).read() if os.path.exists(f) else ""
+        check("vm create --on aws: its place, provider, size, region and idle stop written",
+              r.returncode == 0 and all(x in text.splitlines() for x in ("PLACE=aws", "PROVIDER=aws", "SIZE=t3.large",
+                                                                         "REGION=eu-west-1", "IDLE_STOP=15")), (r.stderr[-300:], text))
+        r = b.run("vm", "create", "x3", "--on", "aws", "--no-build", "--yes", env=b.env(AWS_REGION="eu-central-1"))
+        text = open(os.path.join(b.co, "config", "vms", "x3.env")).read() if r.returncode == 0 else ""
+        check("...its region's default is AWS_REGION, else us-east-2; its size's t4g.medium",
+              "REGION=eu-central-1" in text.splitlines() and "SIZE=t4g.medium" in text.splitlines(), (r.stderr[-300:], text))
+        for args, want in ((["--region", "mars-1"], "isn't a region"), (["--size", "huge"], "no size"),
+                           (["--host", "192.0.2.3"], "your own server")):
+            r = b.run("vm", "create", "x4", "--on", "aws", *args, "--no-build", "--yes")
+            check(f"vm create --on aws {' '.join(args)}: refused ({want})", r.returncode != 0 and want in r.stderr
+                  and not os.path.exists(os.path.join(b.co, "config", "vms", "x4.env")), r.stderr[-300:])
+        r = b.run("cloud", "status")
+        check("cloud status (no provider): each place and the operating systems it offers, asking no provider",
+              r.returncode == 0 and "aws           Amazon EC2:" in r.stdout and "this Mac:" in r.stdout, r.stdout + r.stderr)
+        r = b.run("cloud", "status", "--json")
+        try:
+            rows = {x["place"]: x for x in json.loads(r.stdout)["places"]}
+        except (ValueError, KeyError):
+            rows = {}
+        check("...--json: the same, as data", [o["os"] for o in rows.get("aws", {}).get("os", [])] == [guests.DEFAULT],
+              r.stdout[-300:])
+        r = b.run("cloud", "status", "--org", "x")
+        check("...a provider's own option with no provider: refused", r.returncode != 0, r.stdout + r.stderr)
+        r = b.run("cloud", "doctor")
+        check("cloud doctor with no provider: still a usage error", r.returncode != 0 and "PROVIDER" in r.stderr, r.stderr)
+    finally:
+        b.close()
+
+
+def network_and_launch():
+    print("\nthe adapter on the stand-in: what it makes, and in what order")
+    h = StandIn()
+    a = adapter_on(h)
+    journal = []
+    made = a.create("box", REGION, "t4g.medium", user_data="#cloud-config\n", op=OP1,
+                    made=lambda what, rid: journal.append((what, rid)))
+    acts = h.actions()
+    check("every request was signed for the region's own host", h.signed and all(h.signed), h.signed[-3:])
+    vpc = next(iter(h.vpcs.values()))
+    check("the region's network: one VPC (10.79.0.0/16, tagged metacomputer=network), its gateway attached, a route "
+          "table of its own with the route out", len(h.vpcs) == 1 and vpc["cidrBlock"] == aws.VPC_CIDR
+          and vpc["tags"].get("metacomputer") == "network" and len(h.igws) == 1
+          and next(iter(h.igws.values()))["vpc"] == vpc["vpcId"]
+          and any(r["routes"] == [("0.0.0.0/0", next(iter(h.igws)))] for r in h.rts.values()), (h.vpcs, h.igws, h.rts))
+    sg = h.sgs[made["nsg"]]
+    check("its own security group: tagged for it and the operation, SSH in from anywhere only, out everything",
+          sg["tags"] == {"metacomputer": "box", "metacomputer-op": OP1} and sg["in"] == [("tcp", ("22", "22"), "0.0.0.0/0")]
+          and sg["out"] == [("-1", None, "0.0.0.0/0")], sg)
+    acl = h.acls[made["nacl"]]
+    denies = {(e, c) for n, e, act, c in acl["entries"] if act == "deny"}
+    allow = [(n, e) for n, e, act, c in acl["entries"] if act == "allow"]
+    check("its own network ACL denies every private, shared, link-local and reserved range, both ways",
+          denies == {(e, c) for e in (True, False) for c in PRIVATE_V4} and len(PRIVATE_V4) == 13, sorted(denies))
+    check("...each deny before the one allow (rule numbers: lowest wins), the allow 0.0.0.0/0 both ways",
+          all(n < aws.ALLOW_RULE for n, e, act, c in acl["entries"] if act == "deny")
+          and sorted(allow) == [(aws.ALLOW_RULE, False), (aws.ALLOW_RULE, True)], acl["entries"])
+    check("...169.254.0.0/16 (the metadata service's range) among the denies", (True, "169.254.0.0/16") in denies)
+    sub = h.subnets[made["subnet"]]
+    check("its own subnet: a /28 of the network, in a zone that offers the size (the first: us-east-2b), tagged for it",
+          sub["cidrBlock"] == "10.79.0.0/28" and sub["availabilityZone"] == "us-east-2b" and made["ad"] == "us-east-2b"
+          and sub["tags"]["metacomputer-op"] == OP1, sub)
+    check("...associated with its own network ACL and the network's route table",
+          made["subnet"] in acl["assoc"].values() and any(made["subnet"] in r["assoc"].values() for r in h.rts.values()))
+    order = [acts.index(x) for x in ("CreateSecurityGroup", "CreateNetworkAcl", "CreateSubnet",
+                                     "ReplaceNetworkAclAssociation", "AssociateRouteTable", "RunInstances")]
+    check("...in that order: the group, the network ACL, the subnet, its ACL and route table, then the launch",
+          order == sorted(order), [acts[i] for i in sorted(order)])
+    check("the journal: the network and the group by id as they're made, then the launch sent, its instance, made",
+          [w for w, _r in journal] == ["made_network", "made_nsg", "launch_state", "made_instance", "launch_state"]
+          and journal[1][1] == made["nsg"] and journal[3][1] == made["instance"]
+          and [r for w, r in journal if w == "launch_state"] == ["sent", "made"], journal)
+    p = h.params("RunInstances")[0]
+    check("RunInstances: the operation as its ClientToken", p["ClientToken"] == OP1)
+    check("...IMDSv2 tokens required, a hop limit of 1, on for the first boot, no tags or IPv6 endpoint in it",
+          p["MetadataOptions.HttpTokens"] == "required" and p["MetadataOptions.HttpPutResponseHopLimit"] == "1"
+          and p["MetadataOptions.HttpEndpoint"] == "enabled" and p["MetadataOptions.InstanceMetadataTags"] == "disabled"
+          and p["MetadataOptions.HttpProtocolIpv6"] == "disabled", p)
+    check("...no key pair and no instance profile (no AWS credentials in it)",
+          not any(k.startswith(("KeyName", "IamInstanceProfile")) for k in p), sorted(p))
+    check("...Canonical's newest Ubuntu image for the size's architecture (arm64)", p["ImageId"] == "ami-newarm64")
+    check("...its own subnet and group, a public address, the network card deleted with it",
+          p["NetworkInterface.1.SubnetId"] == made["subnet"] and p["NetworkInterface.1.SecurityGroupId.1"] == made["nsg"]
+          and p["NetworkInterface.1.AssociatePublicIpAddress"] == "true" and p["NetworkInterface.1.DeleteOnTermination"] == "true")
+    check("...a 30 GB encrypted gp3 disk deleted with it, on the image's root device",
+          p["BlockDeviceMapping.1.DeviceName"] == "/dev/sda1" and p["BlockDeviceMapping.1.Ebs.VolumeSize"] == "30"
+          and p["BlockDeviceMapping.1.Ebs.VolumeType"] == "gp3" and p["BlockDeviceMapping.1.Ebs.Encrypted"] == "true"
+          and p["BlockDeviceMapping.1.Ebs.DeleteOnTermination"] == "true")
+    check("...standard CPU credits on a t size (no surprise bill), a guest's power-off is a stop",
+          p.get("CreditSpecification.CpuCredits") == "standard" and p["InstanceInitiatedShutdownBehavior"] == "stop")
+    check("...the instance, its disk and its network card tagged for it and the operation",
+          all(StandIn.specs(p, k).get("metacomputer-op") == OP1
+              for k in ("instance", "volume", "network-interface")))
+    check("...the user-data base64, as given", base64.b64decode(p["UserData"]) == b"#cloud-config\n")
+    # A second computer in the same region: the network is reused, its parts are its own.
+    h.calls.clear()
+    a2 = adapter_on(h, "two")
+    made2 = a2.create("two", REGION, "t3.medium", user_data="#cloud-config\n", op=OP2, made=lambda w, r: None)
+    check("a second computer: the network reused (no new VPC, gateway or route table), its own /28, group and network ACL",
+          "CreateVpc" not in h.actions() and "CreateInternetGateway" not in h.actions() and len(h.vpcs) == 1
+          and h.subnets[made2["subnet"]]["cidrBlock"] == "10.79.0.16/28" and made2["nsg"] != made["nsg"]
+          and made2["nacl"] != made["nacl"], made2)
+    check("...x86 (t3.medium): the amd64 image, and every zone offers it (us-east-2a)",
+          h.params("RunInstances")[0]["ImageId"] == "ami-newamd64" and made2["ad"] == "us-east-2a")
+    # Refused before anything is made.
+    h3 = StandIn()
+    a3 = adapter_on(h3, "box")
+    h3.ins["i-x"] = {"id": "i-x", "state": "running", "type": "t4g.medium", "zone": "us-east-2a", "subnet": "s",
+                     "sg": "g", "tags": {"metacomputer": "box"}, "md": {"httpEndpoint": "enabled", "state": "applied"},
+                     "ip": "3.9.9.9", "profile": None}
+    why = raises(a3.create, "box", REGION, "t4g.medium", user_data="#cloud-config\n", op=OP1)
+    check("a computer that has an instance there already: refused, nothing made", why and "already" in why
+          and not h3.vpcs and "RunInstances" not in h3.actions(), why)
+    h3.offers["t4g.medium"] = ()
+    why = raises(adapter_on(h3, "new1").create, "new1", REGION, "t4g.medium", user_data="#cloud-config\n", op=OP1,
+                 kind=NotSupported)
+    check("a size no zone of the region offers: refused, nothing made", why and "no availability zone" in why
+          and not h3.vpcs, why)
+    why = raises(a3.create, "box", "eu-west-1", "t4g.medium", user_data="#cloud-config\n", op=OP1)
+    check("a region other than the command's: refused", why and "eu-west-1" in why, why)
+    for args, want in ((("box", "mars-1", "t4g.medium"), "isn't a region"), (("box", REGION, "huge"), "no size")):
+        why = raises(a3.create, *args, user_data="#cloud-config\n", op=OP1, kind=NotSupported)
+        check(f"create with {args[1]}/{args[2]}: refused ({want})", why and want in why, why)
+    # User-data: EC2 takes 16 KB; a larger one goes gzipped, cloud-init reads either.
+    big = "#cloud-config\n" + "x" * 20000 + "\n"
+    check("user-data over 16 KB is gzipped (cloud-init reads it), and one still too large is refused",
+          gzip.decompress(aws.user_data_bytes(big)) == big.encode()
+          and raises(aws.user_data_bytes, os.urandom(20000).hex(), kind=AdapterError) is not None)
+    keys = {k: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI" + k[0].upper() * 43 for k in ("ops", "mcp", "view", "admin")}
+    hk = "-----BEGIN OPENSSH PRIVATE KEY-----\n" + "\n".join(["A" * 70] * 6) + "\n-----END OPENSSH PRIVATE KEY-----\n"
+    with open(os.path.join(LAB, "guests", "ubuntu", "remote", "bootstrap.sh")) as f1, \
+            open(os.path.join(LAB, "guests", "ubuntu", "remote", "rootfs", "opt", "metacomputer", "bin", "guest-firewall")) as f2:
+        ud = cloud_guest.user_data("box", hk, "ssh-ed25519 " + "H" * 68, keys, f1.read(), f2.read())
+    check("the real first-boot data fits EC2's limit as it's sent", len(aws.user_data_bytes(ud)) <= aws.MAX_USER_DATA,
+          len(ud))
+
+
+def token_retries():
+    print("\nidempotent launches (ClientToken), retries and refusals")
+    h = StandIn()
+    h.lose["RunInstances"] = 1
+    a = adapter_on(h)
+    made = a.create("box", REGION, "t4g.medium", user_data="#cloud-config\n", op=OP1, made=lambda w, r: None)
+    runs = h.params("RunInstances")
+    check("a launch whose answer was lost is sent again with the same ClientToken: one instance, the one EC2 made",
+          len(runs) == 2 and runs[0] == runs[1] and runs[0]["ClientToken"] == OP1 and len(h.ins) == 1
+          and made["instance"] in h.ins, (len(runs), list(h.ins)))
+    h = StandIn()
+    a = adapter_on(h)
+    net = a.api.make_network()
+    sg = a.api.make_nsg("box", "internet", OP1, vpc=net["vpc"])
+    sub = a.api.make_subnet("box", OP1, net, "us-east-2a")
+    img = a.api.image("arm64")
+    a.api.launch("box", "t4g.medium", sub["subnet"], sg, img, "#cloud-config\n", OP1)
+    why = raises(a.api.launch, "box", "t4g.large", sub["subnet"], sg, img, "#cloud-config\n", OP1, kind=ProviderError)
+    check("the same ClientToken with other parameters: EC2's IdempotentParameterMismatch, refused, nothing more made",
+          why and "IdempotentParameterMismatch" in why and len(h.ins) == 1, why)
+    h = StandIn()
+    h.lose["RunInstances"] = 99
+    a = adapter_on(h)
+    journal = []
+    why = raises(a.create, "box", REGION, "t4g.medium", user_data="#cloud-config\n", op=OP1,
+                 made=lambda w, r: journal.append((w, r)), kind=LaunchUnknown)
+    check("every answer lost: LaunchUnknown, the journal left at 'sent' (the next step looks for it by its tag)",
+          why and journal[-1] == ("launch_state", "sent") and len(h.ins) == 1, (why, journal[-2:]))
+    h = StandIn()
+    h.fail["CreateSecurityGroup"] = (503, "RequestLimitExceeded", 2)
+    a, clock = (lambda api_c: (adapter_on(h, api=api_c[0]), api_c[1]))(api_on(h))
+    a.create("box", REGION, "t4g.medium", user_data="#cloud-config\n", op=OP1, made=lambda w, r: None)
+    check("throttling (nothing was done) is waited out and sent again, whatever the call",
+          h.actions().count("CreateSecurityGroup") == 3 and len(h.sgs) == 2 and clock.slept, h.actions().count("CreateSecurityGroup"))
+    h = StandIn()
+    h.fail["CreateSecurityGroup"] = (500, "InternalError", 1)
+    why = raises(adapter_on(h).create, "box", REGION, "t4g.medium", user_data="#cloud-config\n", op=OP1, kind=ProviderError)
+    check("a create that failed with EC2's own error is never sent twice (it may have been made: found by its tags)",
+          why and h.actions().count("CreateSecurityGroup") == 1, (why, h.actions()))
+    h = StandIn()
+    h.fail["RunInstances"] = (500, "InsufficientInstanceCapacity", 1)
+    journal = []
+    why = raises(adapter_on(h).create, "box", REGION, "t4g.medium", user_data="#cloud-config\n", op=OP1,
+                 made=lambda w, r: journal.append((w, r)), kind=Capacity)
+    check("no room for the size now: Capacity, said with what to try, journaled as refused, not retried",
+          why and "try again later" in why and journal[-1] == ("launch_state", "refused")
+          and h.actions().count("RunInstances") == 1, (why, journal[-1:]))
+    h = StandIn()
+    h.lag = True
+    a = adapter_on(h)
+    made = a.create("box", REGION, "t4g.medium", user_data="#cloud-config\n", op=OP1, made=lambda w, r: None)
+    check("an instance EC2's reads don't know yet (eventual consistency) isn't taken for gone",
+          a.api.wait_state(made["instance"], "RUNNING") == "RUNNING")
+
+
+def metadata_and_egress(td):
+    print("\nthe metadata service, egress, status and doctor")
+    import remote as R
+    h = StandIn()
+    api, _c = api_on(h)
+    a = adapter_on(h, api=api)
+    made = a.create("box", REGION, "t4g.medium", user_data="#cloud-config\n", op=OP1, made=lambda w, r: None)
+    st = dict(made, op=OP1)
+    a = adapter_on(h, state=st, api=api)
+    i = h.ins[made["instance"]]
+    check("after the launch the metadata service is on (cloud-init reads its user-data there)", i["md"]["httpEndpoint"] == "enabled")
+    out = a.after_first_boot("box")
+    mods = h.params("ModifyInstanceMetadataOptions")
+    check("after its first boot: turned off from outside (HttpEndpoint=disabled), read back applied",
+          out == {"metadata": "off"} and mods == [{"InstanceId": made["instance"], "HttpEndpoint": "disabled"}]
+          and i["md"] == dict(i["md"], httpEndpoint="disabled", state="applied"), (out, mods, i["md"]))
+    a.after_first_boot("box")
+    check("...done again it changes nothing (no second request)", len(h.params("ModifyInstanceMetadataOptions")) == 1)
+    i["profile"] = "arn:aws:iam::0:instance-profile/x"
+    why = raises(a.after_first_boot, "box", kind=AdapterError)
+    check("...an instance with an instance profile (AWS credentials in it): refused, saying so", why and "profile" in why, why)
+    i["profile"] = None
+    # through lib/remote.py: recorded; start turns it off again
+    rd = os.path.join(td, "md")
+    os.makedirs(rd)
+    s = settings("box", rd)
+    R.write_state(rd, st)
+    R.API_FACTORY = lambda: api
+    try:
+        i["md"]["httpEndpoint"] = "enabled"
+        R.cmd_after_first_boot(s, type("A", (), {})())
+        rec = R.read_state(rd).get("after_first_boot") or {}
+        check("lib/remote.py after-first-boot: done, and recorded in the computer's record",
+              rec.get("metadata") == "off" and rec.get("at") and i["md"]["httpEndpoint"] == "disabled", rec)
+        i["md"]["httpEndpoint"] = "enabled"          # someone with the account's keys turned it back on
+        i["state"] = "stopped"
+        h.calls.clear()
+        R.cmd_wake(s, type("A", (), {})())
+        acts = h.actions()
+        check("start: a metadata service turned back on since is turned off again, before the instance starts",
+              i["md"]["httpEndpoint"] == "disabled" and acts.index("ModifyInstanceMetadataOptions") < acts.index("StartInstances"),
+              acts)
+        R.write_state(rd, dict(R.read_state(rd), op=OP2))
+        why = raises(R.cmd_after_first_boot, s, type("A", (), {})(), kind=R.NotOwned)
+        check("...after-first-boot on an instance tagged for another operation than its record's: refused (NotOwned), "
+              "nothing changed", why and "nothing was deleted or stopped" in why, why)
+        R.write_state(rd, dict(R.read_state(rd), op=OP1))
+        # egress, through lib/remote.py
+        R.cmd_egress(s, type("A", (), {"set": "off"})())
+        sg = h.sgs[made["nsg"]]
+        check("net egress off: its security group lets nothing out (outside the guest), read back as off",
+              sg["out"] == [] and a.egress("box")["outside"] == "off", sg["out"])
+        R.cmd_egress(s, type("A", (), {"set": "internet"})())
+        check("...internet again: one rule, everything out (its network ACL still refuses the private ranges)",
+              sg["out"] == [("-1", None, "0.0.0.0/0")] and a.egress("box")["outside"] == "internet", sg["out"])
+        sg["tags"]["metacomputer-op"] = OP2
+        why = raises(R.cmd_egress, s, type("A", (), {"set": "off"})(), kind=R.NotOwned)
+        check("...a group now tagged for another operation: no rule changed (NotOwned)", why and sg["out"], why)
+        sg["tags"]["metacomputer-op"] = OP1
+    finally:
+        R.API_FACTORY = None
+    stt = a.status("box")
+    check("status: the region, and its metadata service off", stt.get("metadata") == "off" and stt.get("region") == REGION, stt)
+    checks = {c["check"].split(": ", 1)[-1]: c["ok"] for c in a.doctor()}
+    check("doctor: SSH only in, egress as set, the network ACL refusing the private ranges on its subnet, metadata off, "
+          "no instance profile", all(checks.values()) and len(checks) >= 8, checks)
+    acl = h.acls[made["nacl"]]
+    acl["entries"] = [e for e in acl["entries"] if e[3] != "169.254.0.0/16"]
+    bad = [c["check"] for c in a.doctor() if not c["ok"]]
+    check("...a network ACL that lost a deny (169.254.0.0/16): doctor says so", any("network ACL" in c for c in bad), bad)
+    r = a.rates("t4g.medium")
+    check("rates: running, the size's price with its IPv4 address and disk; stopped, the disk only",
+          r["asleep_per_hour"] > 0 and r["awake_per_hour"] > 0.0336 + r["asleep_per_hour"] and r["currency"] == "USD"
+          and "us-east-2" in r["note"], r)
+
+
+def teardown(td):
+    print("\ndelete, abort and teardown: everything it made, safe to run again")
+    import remote as R
+    old_ud, gap = R.user_data, R.LOST_LAUNCH_GAP_S
+    R.user_data = lambda s: "#cloud-config\n"
+    R.LOST_LAUNCH_GAP_S = 0
+    os.environ["MCOMP_LOCK_DIR"] = os.path.join(td, "locks")
+    try:
+        h = StandIn()
+        api, _c = api_on(h)
+        R.API_FACTORY = lambda: api
+        rd = os.path.join(td, "box")
+        os.makedirs(rd)
+        s = settings("box", rd)
+        seen = []
+        real = h.a_RunInstances
+
+        def watch(p):
+            seen.append(R.read_state(rd).get("launching"))
+            return real(p)
+        h.a_RunInstances = watch
+        R.cmd_create(s, type("A", (), {"op": OP1})())
+        st = R.read_state(rd)
+        check("lib/remote.py create: the journal names the operation before the launch; the record has the instance, "
+              "its group (journaled by id), subnet, network ACL, network and region",
+              seen == [OP1] and st.get("instance") in h.ins and st.get("made_nsg") == st.get("nsg") and st.get("subnet")
+              and st.get("nacl") and st.get("vpc") and st.get("region") == REGION and st.get("host"), st)
+        # A failed build: abort with another operation's id deletes nothing; with its own, exactly what it made.
+        R.cmd_abort(s, type("A", (), {"op": OP2, "keep": False})())
+        check("abort with another operation's id: nothing deleted", h.ins[st["instance"]]["state"] != "terminated"
+              and st["nsg"] in h.sgs)
+        h.busy[st["subnet"]] = 2                    # its network card still being deleted with the instance
+        h.eips["eipalloc-1"] = {"id": "eipalloc-1", "ip": "3.3.3.3", "tags": {"metacomputer": "box", "metacomputer-op": OP1}}
+        R.cmd_abort(s, type("A", (), {"op": OP1, "keep": False})())
+        check("abort of its own operation: its instance terminated; its subnet (once its card is gone), network ACL and "
+              "group deleted; an Elastic IP tagged for it released", h.ins[st["instance"]]["state"] == "terminated"
+              and st["subnet"] not in h.subnets and st["nacl"] not in h.acls and st["nsg"] not in h.sgs and not h.eips,
+              (list(h.subnets), list(h.acls), list(h.sgs)))
+        check("...and the network it made, once nothing uses it", not h.vpcs and not h.igws and not h.rts, (h.vpcs, h.igws))
+        R.cmd_abort(s, type("A", (), {"op": OP1, "keep": False})())
+        check("...abort again: nothing left to delete, no error", not h.sgs or all(g["groupName"] == "default" for g in h.sgs.values()))
+        # A launch whose answers were all lost: found by its tag, and deleted with its parts.
+        R.write_state(rd, {})
+        h.lose["RunInstances"] = 99
+        why = raises(R.cmd_create, s, type("A", (), {"op": OP2})(), kind=LaunchUnknown)
+        st = R.read_state(rd)
+        check("a launch with no answer at all: the journal says sent", why and st.get("launch_state") == "sent"
+              and st.get("launching") == OP2, st)
+        h.lose.clear()
+        R.cmd_abort(s, type("A", (), {"op": OP2, "keep": False})())
+        check("...the failed build's clean-up finds it by its operation's tag and deletes it, with its parts",
+              all(i["state"] == "terminated" for i in h.ins.values()) and not h.subnets
+              and not [g for g in h.sgs.values() if g["groupName"] != "default"], [i["state"] for i in h.ins.values()])
+        # vm delete of a set-up computer, with a key pair tagged for it; then again.
+        R.write_state(rd, {})
+        R.cmd_create(s, type("A", (), {"op": OP3})())
+        st = R.read_state(rd)
+        h.keys["key-1"] = {"id": "key-1", "name": "someone", "tags": {"metacomputer": "box"}}
+        h.busy[st["nsg"]] = 1
+        R.cmd_delete(s, type("A", (), {"network_too": True, "checked_provider": False})())
+        check("vm delete: its instance, subnet, network ACL, group, a key pair tagged for it and the network, all gone",
+              h.ins[st["instance"]]["state"] == "terminated" and not h.subnets and not h.keys and not h.vpcs
+              and not [a for a in h.acls.values() if not a["default"]], (list(h.subnets), h.keys, h.vpcs))
+        R.write_state(rd, dict(R.read_state(rd), instance=st["instance"], op=OP3, nsg=st["nsg"]))
+        rc = R.cmd_delete(s, type("A", (), {"network_too": True, "checked_provider": False})())
+        check("...vm delete again (everything gone already): no error", rc == 0)
+        # An instance named for it that this Mac's record didn't make: vm delete refuses, nothing deleted. (Each build
+        # has an operation of its own: its ClientToken is never reused.)
+        R.write_state(rd, {})
+        R.cmd_create(s, type("A", (), {"op": "e5" * 16})())
+        st = R.read_state(rd)
+        other = h.nid("i")
+        h.ins[other] = dict(h.ins[st["instance"]], id=other, tags={"metacomputer": "box", "metacomputer-op": "d4" * 16},
+                            state="running", fresh=False)
+        why = raises(R.cmd_delete, s, type("A", (), {"network_too": False, "checked_provider": False})(), kind=R.NotOwned)
+        check("vm delete with an instance of its name that another operation made: refused, nothing deleted",
+              why and h.ins[st["instance"]]["state"] == "running" and h.ins[other]["state"] == "running", why)
+        h.ins[other]["state"] = "terminated"
+        # cloud teardown: refused while a computer's group is there; then everything goes; then again.
+        why = raises(R.cmd_cloud, type("A", (), {"provider": "aws", "action": "teardown", "json": True, "forget": None})(),
+                     kind=R.Refused)
+        check("cloud teardown while a computer of metacomputer's is there: refused", why and "vm delete" in why, why)
+        R.cmd_delete(s, type("A", (), {"network_too": False, "checked_provider": False})())
+        check("...after vm delete without --network-too, the network is still there", len(h.vpcs) == 1)
+        R.cmd_cloud(type("A", (), {"provider": "aws", "action": "teardown", "json": True, "forget": None})())
+        check("cloud teardown: the network (VPC, gateway, route table) deleted once nothing uses it",
+              not h.vpcs and not h.igws and not h.rts, (h.vpcs, h.igws, h.rts))
+        rc = R.cmd_cloud(type("A", (), {"provider": "aws", "action": "teardown", "json": True, "forget": None})())
+        check("...cloud teardown again: nothing to delete, no error", rc == 0)
+        # A subnet of a computer's with no group left: teardown refuses, nothing deleted.
+        n = api.make_network()
+        api.make_subnet("orphan", OP1, n, "us-east-2a")
+        why = raises(api.delete_network, kind=AdapterError)
+        check("deleting the network while a computer's subnet is still in it: refused, nothing deleted",
+              why and "subnet" in why and h.vpcs, why)
+        out = json.loads(json.dumps(api.inventory()))
+        check("cloud status's inventory: the region, the network, each computer's subnet and network ACL (whether it "
+              "refuses the private ranges), groups, key pairs, Elastic IPs and disks left",
+              out["region"] == REGION and out["network"]["vpc"] in h.vpcs and out["subnets"][0]["computer"] == "orphan"
+              and out["network_acls"][0]["denies_private"] is True and set(out) >= {"security_groups", "key_pairs",
+                                                                                     "elastic_ips", "disks_left"}, out)
+    finally:
+        R.API_FACTORY = None
+        R.user_data, R.LOST_LAUNCH_GAP_S = old_ud, gap
+        os.environ.pop("MCOMP_LOCK_DIR", None)
+
+
+def refusals():
+    print("\nrefusals and what's never shown")
+    import provider_http
+    why = raises(aws.AWSAPI, {}, lambda *a: None, kind=AdapterError)
+    check("no credentials: refused, naming the variables", why and "AWS_ACCESS_KEY_ID" in why
+          and "AWS_SECRET_ACCESS_KEY" in why, why)
+    why = raises(aws.AWSAPI, {"AWS_ACCESS_KEY_ID": AKID, "AWS_SECRET_ACCESS_KEY": SECRET, "AWS_REGION": "mars-1"},
+                 lambda *a: None, kind=AdapterError)
+    check("a region metacomputer doesn't reach EC2 in: refused", why and "mars-1" in why and SECRET not in why, why)
+    check("the region: the command's AWS_REGION, else us-east-2",
+          aws.AWSAPI({"AWS_ACCESS_KEY_ID": AKID, "AWS_SECRET_ACCESS_KEY": SECRET, "AWS_REGION": "eu-west-1"},
+                     lambda *a: None).region == "eu-west-1"
+          and aws.AWSAPI({"AWS_ACCESS_KEY_ID": AKID, "AWS_SECRET_ACCESS_KEY": SECRET}, lambda *a: None).region == REGION)
+    check("...and a computer's own REGION wins over AWS_REGION",
+          aws.AWS(computers={"b": dict(settings("b"), REGION="eu-north-1")}, env={"AWS_ACCESS_KEY_ID": AKID,
+                  "AWS_SECRET_ACCESS_KEY": SECRET, "AWS_REGION": "eu-west-1"}, http=lambda *a: None).api.region == "eu-north-1")
+    h = StandIn()
+    api, _c = api_on(h, token=TOKEN)
+    h.fail["DescribeVpcs"] = (403, "UnauthorizedOperation", 1)
+    real_error = StandIn.error
+    StandIn.error = staticmethod(lambda code, message: real_error(code, f"key {AKID} secret {SECRET} token {TOKEN} said"))
+    try:
+        why = raises(api.network, kind=ProviderError)
+    finally:
+        StandIn.error = staticmethod(real_error)
+    check("EC2's error that echoes the access key, the secret and the session token: all three scrubbed",
+          why and "UnauthorizedOperation" in why and AKID not in why and SECRET not in why and TOKEN not in why, why)
+    check("a session token is signed into every request", h.signed and all(h.signed))
+    h.ins["i-untagged"] = {"id": "i-untagged", "state": "running", "type": "t3.medium", "zone": "us-east-2a", "subnet": "s",
+                           "sg": "g", "tags": {}, "md": {"httpEndpoint": "enabled", "state": "applied"}, "ip": "3.1.1.1",
+                           "profile": None}
+    why = raises(api.instance, "i-untagged", kind=AdapterError)
+    check("an instance without metacomputer's tag: left alone (refused)", why and "leaves it alone" in why, why)
+    check("...and never listed", not api.instances())
+    bad = StandIn()
+    api_b, _c = api_on(bad)
+    bad.a_DescribeVpcs = lambda p: (_ for _ in ()).throw(AssertionError("unreached"))
+
+    def doctype(method, url, headers, body, timeout):
+        return 200, {}, b'<!DOCTYPE x [<!ENTITY e "boom">]><DescribeVpcsResponse>&e;</DescribeVpcsResponse>'
+    api_b._http = doctype
+    why = raises(api_b.network, kind=AdapterError)
+    check("an answer with a document type or entities: refused, never expanded", why and "document type" in why, why)
+    hosts = set(provider_http.HOSTS)
+    check("lib/provider_http.py's allowlist: each region's EC2 host, nothing else of Amazon's",
+          {f"ec2.{r}.amazonaws.com" for r in aws.REGIONS} <= hosts
+          and not {h for h in hosts if h.endswith("amazonaws.com")} - {f"ec2.{r}.amazonaws.com" for r in aws.REGIONS}, hosts)
+    why = raises(provider_http.send, "POST", "https://sts.amazonaws.com/", {}, b"", kind=OSError)
+    check("...another of Amazon's hosts is refused before anything is sent", why and "not a provider's API" in why, why)
+    import remote as R
+    check("lib/remote.py takes every AWS credential off its own environment (and its children's)",
+          {"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_REGION"} <= set(R.PROVIDER_ENV)
+          and "AWS_REGION" in R.NOT_SECRET)
+    env = {"AWS_ACCESS_KEY_ID": AKID, "AWS_SECRET_ACCESS_KEY": SECRET, "AWS_SESSION_TOKEN": TOKEN, "PATH": "/bin"}
+    saved = {k: os.environ.get(k) for k in env}
+    try:
+        os.environ.update(env)
+        R.CREDS.clear()
+        R.take_credentials()
+        child = R.child_env()
+        check("...and its credentials never reach a program it starts; a message never shows them",
+              not any(k.startswith("AWS_") for k in child) and AKID not in R.no_creds(f"x {AKID} {SECRET} {TOKEN}")
+              and SECRET not in R.no_creds(SECRET) and TOKEN not in R.no_creds(TOKEN), [k for k in child if "AWS" in k])
+    finally:
+        R.CREDS.clear()
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+    for line_file in ("bin/metacomputer", "scripts/lib.sh", "scripts/remote-build.sh"):
+        text = open(os.path.join(LAB, line_file)).read()
+        check(f"{line_file} takes the AWS credentials off the environment first thing (the generated line)",
+              any(ln.startswith("for mc_k in ") and "AWS_SECRET_ACCESS_KEY" in ln and "AWS_SESSION_TOKEN" in ln
+                  for ln in text.splitlines()))
+
+
+def build_step():
+    print("\nthe build's step after the first boot")
+    rb = open(os.path.join(LAB, "scripts", "remote-build.sh")).read()
+    i_wait = rb.index('wait_ssh admin "${MCOMP_REMOTE_SSH_WAIT:-900}"')
+    i_afb = rb.index("remote_py after-first-boot --vm")
+    i_fin = rb.index("test -f /var/lib/metacomputer/finalized")
+    check("scripts/remote-build.sh: after-first-boot right after the first boot answers over SSH, before anything else "
+          "runs in it, on every build (a new instance and one set up again)", i_wait < i_afb < i_fin
+          and "|| die" in rb[i_afb:i_afb + 200])
+    import remote as R
+    check("lib/remote.py after-first-boot changes a computer: a handoff holds it", "after-first-boot" in R.CHANGES)
+    td = tempfile.mkdtemp(prefix="mcaws-")
+    try:
+        s = {"VM_NAME": "own", "PLACE": "server", "PROVIDER": "ubuntu-vm", "RUN_DIR": td, "SSH_DIR": td, "SSH_HOST": "192.0.2.1"}
+        R.write_state(td, {"setup_id": "x"})
+        import io
+        out, real = io.StringIO(), sys.stdout
+        sys.stdout = out
+        try:
+            rc = R.cmd_after_first_boot(s, type("A", (), {})())
+        finally:
+            sys.stdout = real
+        check("...a provider with no such step (your own server): 'nothing', nothing recorded",
+              rc == 0 and out.getvalue().strip() == "nothing" and "after_first_boot" not in R.read_state(td))
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
+
+
+def main():
+    td = tempfile.mkdtemp(prefix="mcaws-")
+    try:
+        sigv4()
+        os_layer(td)
+        network_and_launch()
+        token_retries()
+        metadata_and_egress(td)
+        teardown(td)
+        refusals()
+        build_step()
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
+    print(f"\n{COUNT[0]} checks: " + ("all passed" if not FAILS else f"{len(FAILS)} failed: " + ", ".join(FAILS)))
+    return 1 if FAILS else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

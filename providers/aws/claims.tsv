@@ -1,0 +1,27 @@
+# This provider's promises in the docs, pinned to its own files (tests/test_doc_claims.py reads every registered
+# provider's). One condition a line, tab-separated: the document, a phrase it must contain (a regular expression,
+# matched with the document's whitespace folded), a file in this folder, and text that file contains (a leading !:
+# must not contain; \n and \t as escapes). Lines with the same document and phrase are one promise: all must hold.
+# Promises whose check reads shared code too stay in tests/test_doc_claims.py.
+docs/aws.md	build turns it off at the instance \(`HttpEndpoint=disabled`\) and reads that back	adapter.py	"ModifyInstanceMetadataOptions", {"InstanceId": iid, "HttpEndpoint": "disabled"}
+docs/aws.md	build turns it off at the instance \(`HttpEndpoint=disabled`\) and reads that back	adapter.py	return i["metadata"] == "disabled" and i["metadata_applied"]
+docs/aws.md	IMDSv2 tokens required and a hop limit of 1	adapter.py	"MetadataOptions.HttpTokens": "required", "MetadataOptions.HttpPutResponseHopLimit": "1"
+docs/aws.md	\*\*no key pair, no instance profile\*\* \(no AWS credentials\s+in it\)	adapter.py	!KeyName
+docs/aws.md	\*\*no key pair, no instance profile\*\* \(no AWS credentials\s+in it\)	adapter.py	!IamInstanceProfile
+docs/aws.md	rules 100 to 112 deny each private, shared, link-local and reserved range	adapter.py	DENY_FROM, ALLOW_RULE = 100, 200
+docs/aws.md	rules 100 to 112 deny each private, shared, link-local and reserved range	adapter.py	out += [(DENY_FROM + i, egress, "deny", cidr) for i, cidr in enumerate(PRIVATE_V4)]
+docs/aws.md	rules 100 to 112 deny each private, shared, link-local and reserved range	adapter.py	for egress in (True, False):
+docs/aws.md	The launch carries the build's operation as its ClientToken	adapter.py	"ClientToken": op,
+docs/aws.md	The launch carries the build's operation as its ClientToken	adapter.py	         "RunInstances")
+docs/aws.md	Canonical's newest Ubuntu 24\.04 image for the size's architecture \(owner 099720109477\)	adapter.py	CANONICAL = "099720109477"
+docs/aws.md	Canonical's newest Ubuntu 24\.04 image for the size's architecture \(owner 099720109477\)	adapter.py	{"Owner.1": CANONICAL,
+docs/aws.md	a 30 GB\s+encrypted gp3 disk deleted with it	adapter.py	"BlockDeviceMapping.1.Ebs.Encrypted": "true"
+docs/aws.md	a 30 GB\s+encrypted gp3 disk deleted with it	adapter.py	"BlockDeviceMapping.1.Ebs.DeleteOnTermination": "true"
+docs/aws.md	standard CPU credits on the t sizes	adapter.py	p["CreditSpecification.CpuCredits"] = "standard"
+SECURITY.md	an answer with a document type or entity declaration is refused\s+before it's read	ec2.py	if b"<!DOCTYPE" in head or b"<!ENTITY" in data.upper():
+SECURITY.md	come only from the command's environment \(never `~/\.aws` or a profile\)	adapter.py	!expanduser
+SECURITY.md	come only from the command's environment \(never `~/\.aws` or a profile\)	adapter.py	!configparser
+SECURITY.md	come only from the command's environment \(never `~/\.aws` or a profile\)	adapter.py	key, secret = (env.get("AWS_ACCESS_KEY_ID") or "").strip(), (env.get("AWS_SECRET_ACCESS_KEY") or "").strip()
+SECURITY.md	EC2's errors are printed only with the key's ID, the secret, the session\s+token and anything credential-shaped removed	adapter.py	for v in (self.__secret, self.__token, self.__key):
+SECURITY.md	Its\s+own security group lets in SSH \(TCP 22\) only	adapter.py	"IpPermissions.1.FromPort": "22", "IpPermissions.1.ToPort": "22",
+SECURITY.md	Its\s+own security group lets in SSH \(TCP 22\) only	adapter.py	!AuthorizeSecurityGroupIngress", {"GroupId": sg, "IpPermissions.1.IpProtocol": "-1"

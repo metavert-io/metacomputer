@@ -36,7 +36,9 @@ MANIFEST = dict(
     input={"background": False, "note": "no /dev/uinput in a Cloudflare container: keys, typing and pixel clicks go "
                                         "in the foreground; actions on an element through accessibility"},
     port_forward=True,
-    sizes=tuple(SIZES), regions=(), fresh_start=False)
+    sizes=tuple(SIZES), regions=(), fresh_start=False,
+    # The guest operating systems a container runs: Ubuntu (its image, IMAGE_SOURCE).
+    os={"ubuntu": {}})
 
 # What the command line needs from it (lib/cloud/manifests.py says what each is). The account's API token is for vm
 # create and vm delete only; using, starting and stopping a computer needs its control Worker's own key, which only

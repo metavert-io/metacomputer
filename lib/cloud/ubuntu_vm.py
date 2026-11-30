@@ -14,6 +14,8 @@ Providers that make the VM (providers/<name>/adapter.py) add a thin driver for c
 of RemoteVM; your own server has none: you make it, keep it on, and delete it."""
 import ipaddress
 
+from guestkit import registry as guests  # lib/guestkit: the guest operating systems (their names are its)
+
 from .adapter import Adapter, AdapterError, HandledByCLI, NotSupported, check_name
 from . import transport
 
@@ -58,6 +60,7 @@ BASE = {
     "input": {"background": True, "note": "the driver's virtual pointer and keyboard (/dev/uinput)"},
     "regions": (),
     "fresh_start": False,
+    "minimum_rental": None,      # billed by the hour or less: deleting it stops the charges at once
 }
 
 MANIFEST = dict(BASE, name="ubuntu-vm", place="server", label="your own server",
@@ -66,7 +69,9 @@ MANIFEST = dict(BASE, name="ubuntu-vm", place="server", label="your own server",
                 # server can undo it. Your host's firewall is yours to add.
                 outside_egress={"enforced": False, "private_ranges": False, "metadata": False, "off": False},
                 billing={"stopped": "unknown", "guest_poweroff": "n/a",
-                         "note": "your own server: metacomputer never stops it; what it costs is your host's terms"})
+                         "note": "your own server: metacomputer never stops it; what it costs is your host's terms"},
+                # The guest whose bootstrap sets up a server over your own SSH (its remote/ part): the default one.
+                os={guests.DEFAULT: {}})
 
 
 def check_egress(v):

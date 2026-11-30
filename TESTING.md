@@ -339,6 +339,34 @@ request's signature with its secret, written again in the test, not imported).
   /proc: a process of an account but root's holding one ends them all, sshd first), bootstrap, sshd on port 2222,
   provision.sh's cloudflare target.
 
+## Amazon EC2: `tests/test_aws.py`
+
+`python3 tests/test_aws.py` needs no VM, no network and no AWS account: a stand-in answers for EC2's Query API (one
+region, in memory), checking every request's host, Signature Version 4 and form, and keeping VPCs, gateways, route
+tables, subnets, network ACLs, security groups, instances, Elastic IPs, key pairs and disks with their tags. It can
+lose an answer after doing the work, answer an error instead, keep a resource busy (DependencyViolation) for a few
+deletes, and not know a new instance for its first read. Until a live run passes (docs/aws.md, "The live test"), this
+is all the AWS provider is tested with.
+- Signature Version 4 against AWS's own published example (the signing key and the signature), the session token, the
+  Query API's encoding, XML answers read and refused with a document type or entities, errors.
+- The OS-aware layer: every manifest's `os` checked (a guest this checkout doesn't have, none, an override that may not
+  differ by guest or isn't sound, all refused), `for_os`, `lib/placement.py` os-ok and oses, and in a copy of the
+  checkout (test_multi_vm's Box) `vm create --on aws|hetzner|server --os macos` refused with nothing written, `vm create
+  --on aws` (size, region from `--region` or `AWS_REGION`, refusals), `cloud status` with no provider.
+- What a create makes and in what order (the network once; the security group, network ACL and subnet; RunInstances'
+  ClientToken, IMDSv2 with a hop limit of 1, no key pair or instance profile, the encrypted disk, the tags, the real
+  first-boot data under EC2's 16 KB); a second computer reusing the network; refusals before anything is made.
+- ClientToken: a lost answer sent again makes one instance; a mismatch refused; every answer lost leaves the journal at
+  "sent"; throttling waited out; a failed create never sent twice; Capacity journaled as refused.
+- The metadata service turned off after the first boot (read back; again at start; an instance profile refused), egress
+  set and read back through `lib/remote.py`, a group tagged for another operation left alone, status, doctor, rates.
+- `lib/remote.py` create, abort (another operation's id: nothing; its own: exactly its parts and the network it made),
+  a lost launch found by its tag, vm delete (twice), an instance of its name another operation made (refused), cloud
+  teardown (refused while a computer is there, then the network, then again), the inventory.
+- Refusals: credentials missing (named, never shown), a region it doesn't reach, a computer's REGION over AWS_REGION,
+  EC2's errors scrubbed of the key's ID, the secret and the session token, an untagged instance left alone, the API
+  hosts on lib/provider_http.py's allowlist, the credentials off every child's environment.
+
 ## Mac hosts you control: `tests/test_hosts.py`
 
 `python3 tests/test_hosts.py` needs no VM and touches nothing of this Mac's sshd or ~/.ssh: the host's own

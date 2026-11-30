@@ -35,7 +35,9 @@ MANIFEST = dict(
     # actions on an element go through accessibility, as anywhere.
     input={"background": False, "note": "no /dev/uinput in a Vercel sandbox: keys, typing and pixel clicks go in the "
                                         "foreground; actions on an element through accessibility"},
-    sizes=tuple(SIZES), regions=REGIONS, fresh_start=False)
+    sizes=tuple(SIZES), regions=REGIONS, fresh_start=False,
+    # The guest operating systems a sandbox runs: Ubuntu (set up on Vercel's image as metacomputer's Ubuntu).
+    os={"ubuntu": {}})
 
 # What the command line needs from it (lib/cloud/manifests.py says what each is). Its credentials reach lib/remote.py
 # and the transport's broker only (providers/vercel/broker.py): never ssh, the hub or any other program.

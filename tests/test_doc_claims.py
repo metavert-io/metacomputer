@@ -2609,10 +2609,31 @@ CLAIMS = [
     ("SECURITY.md", r"The REST calls to those three go only to their API\s+addresses, over HTTPS, and never follow a redirect",
      lambda m: "HOSTS = manifests.api_hosts()" in raw("lib/provider_http.py")
      and set(__import__("provider_http").HOSTS) == {"api.hetzner.cloud", "api.digitalocean.com", "api.vultr.com",
-                                                    "api.vercel.com", "api.cloudflare.com"}
+                                                    "api.vercel.com", "api.cloudflare.com",
+                                                    *(f"ec2.{r}.amazonaws.com" for r in __import__("cloud").registry.module(
+                                                        "aws", "manifest").REGIONS)}
      and 'if not url.startswith("https://") or host not in HOSTS:' in raw("lib/provider_http.py")
      and "return None             # the 3xx comes back as an HTTPError" in raw("lib/provider_http.py")
      and "_OPENER = urllib.request.build_opener(_NoRedirect)" in raw("lib/provider_http.py")),
+    # Amazon EC2 (docs/aws.md): what the shared build and the OS-aware layer promise for it
+    ("docs/aws.md", r"As soon as the first boot answers over SSH, the\s+build turns it off at the instance",
+     lambda m: (lambda rb: rb.index('wait_ssh admin "${MCOMP_REMOTE_SSH_WAIT:-900}"') < rb.index(
+         'afb="$(remote_py after-first-boot --vm "$VM_NAME")" || die') < rb.index("test -f /var/lib/metacomputer/finalized"))(
+         raw("scripts/remote-build.sh"))
+     and '"after-first-boot": cmd_after_first_boot}[a.cmd](s, a)' in raw("lib/remote.py")
+     and '"after-first-boot")' in raw("lib/remote.py").split("CHANGES = (", 1)[1].split("\n", 1)[0]),
+    ("SECURITY.md", r"and goes only to the region's own API address \(`ec2\.REGION\.amazonaws\.com`, on `lib/provider_http\.py`'s allowlist\)",
+     lambda m: '"api_host": tuple(f"ec2.{r}.amazonaws.com" for r in REGIONS),' in raw("providers/aws/manifest.py")
+     and "host = f\"ec2.{region}.amazonaws.com\"" in raw("providers/aws/adapter.py").replace("self.host", "host")
+     and 'if not url.startswith("https://") or host not in HOSTS:' in raw("lib/provider_http.py")),
+    ("docs/commands.md", r"`vm create --on\s+PLACE --os OS` refuses an operating system the place doesn't offer before anything is written, naming the places\s+that do",
+     lambda m: (lambda vc: vc.index('os-ok --on "${on:-local}" --os "${os:-$MC_GUEST_DEFAULT}"') < vc.index(
+         '"gs_${os}_cli_create_check"') < vc.index('f="$MC_VMS_DIR/$name.env"'))(raw("scripts/vm-commands.sh"))
+     and "def os_refusal(place, guest, size=None):" in raw("lib/placement.py")
+     and "def places_offering(guest):" in raw("lib/placement.py")),
+    ("docs/commands.md", r"from the manifests \(`os`\): no provider is asked anything",
+     lambda m: 'exec "$PY" "$LAB_ROOT/lib/placement.py" oses' in raw("bin/metacomputer")
+     and "remote_py" not in raw("bin/metacomputer").split('if [ "${#cw[@]}" = 1 ] && [ "${cw[0]}" = status ]; then', 1)[1].split("fi\n", 1)[0]),
     ("SECURITY.md", r"Its REST calls go only to Vercel's API address, over HTTPS, and never follow a redirect, the\s+broker's kept-alive and streamed ones too",
      lambda m: '"api_host": "api.vercel.com"' in raw("providers/vercel/manifest.py")
      and "api.vercel.com" in __import__("provider_http").HOSTS

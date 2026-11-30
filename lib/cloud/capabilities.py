@@ -32,6 +32,13 @@ A manifest is plain data (a dict), checked by check_manifest():
     port_forward           bool: one of the computer's ports can be reached on this Mac's loopback
     sizes, regions         tuples of what create() takes (empty: not chosen per computer)
     fresh_start            bool: the computer can start from its image every time (PERSIST=none)
+    minimum_rental         None, or what's billed however soon a computer is deleted: {"hours": number, "note": text}
+    os                     the guest operating systems its computers can run (lib/guestkit/registry.py's names, in the
+                           order they're listed), each with what differs for that guest: {GUEST: {KEY: value}}, where
+                           KEY is one of OS_OVERRIDES (sizes, billing, minimum_rental, input, egress, outside_egress) and
+                           its value is what this manifest's KEY would be for a computer of that guest ({}: the same).
+                           for_os() is the manifest for one guest; a guest it doesn't list is refused, naming those it
+                           does (lib/placement.py says which places offer it)
 
 A provider's manifest is a contributor's input (a pull request may touch its folder only), and its words reach the
 generated docs/providers.md and lib/cloud/providers.sh: check_manifest() holds each to a whitelist (names and places:
@@ -54,7 +61,10 @@ PERSIST_WORDS = {
     "none": "it starts fresh every time: nothing is kept",
 }
 KEYS = ("name", "place", "label", "beta", "root_disk", "volumes", "snapshots", "backup", "bucket_mount", "sleep_wake",
-        "egress", "outside_egress", "billing", "input", "port_forward", "sizes", "regions", "fresh_start")
+        "egress", "outside_egress", "billing", "input", "port_forward", "sizes", "regions", "fresh_start",
+        "minimum_rental", "os")
+# What a guest operating system may change of a place's manifest (its `os` entry): everything else is the place's.
+OS_OVERRIDES = ("sizes", "billing", "minimum_rental", "input", "egress", "outside_egress")
 BILLING_STOPPED = ("none", "storage", "full", "unknown")
 BILLING_POWEROFF = ("stops-billing", "nothing", "n/a")
 # The words a manifest gives: (pattern, what it is, its longest) for a name, a place, a size or a region; the longest of
@@ -68,8 +78,9 @@ class Unavailable(ValueError):
     """A persistence mode or feature this provider doesn't offer; str() says why and what it does offer."""
 
 
-def check_manifest(m):
-    """The problems with a manifest, as a list of strings (empty: it's sound)."""
+def check_manifest(m, _os=True):
+    """The problems with a manifest, as a list of strings (empty: it's sound). (_os=False: the manifest as it is for one
+    guest, checked by _check_os itself.)"""
     if not isinstance(m, dict):
         return ["a manifest is a dict"]
     bad = [f"missing {k}" for k in KEYS if k not in m]
@@ -138,7 +149,51 @@ def check_manifest(m):
     for k in ("sizes", "regions"):
         kind(k, isinstance(m[k], tuple) and all(is_text(x) and not gensafe.matches(x, *PLAIN_WORD) for x in m[k]),
              f"a tuple of names, each {PLAIN_WORD[1]}")
+    mr = m["minimum_rental"]
+    if mr is not None and (not isinstance(mr, dict) or set(mr) != {"hours", "note"} or not num_or_none(mr["hours"])
+                           or mr["hours"] is None or not is_text(mr["note"])):
+        bad.append("minimum_rental: None or {'hours': a number of hours, 'note': text}")
+    if _os:
+        bad += _check_os(m)
     return bad
+
+
+def _check_os(m):
+    """The problems with a manifest's `os`: at least one guest, each a registered guest operating system (never a word
+    of the manifest's own: the guests' names are lib/guestkit's), each with only OS_OVERRIDES, and the manifest as it is
+    for each guest (for_os) sound too."""
+    from guestkit import registry as guests     # lib/guestkit: the guests' names (only checks need them)
+    v = m["os"]
+    if not isinstance(v, dict) or not v:
+        return ["os: {GUEST: {...}, ...}: the guest operating systems it offers, at least one"]
+    bad = []
+    for g, over in v.items():
+        if g not in guests.GUESTS:
+            bad.append(f"os: {str(g)[:40]!r} isn't a guest operating system this checkout has "
+                       f"({', '.join(guests.GUESTS)})")
+            continue
+        if not isinstance(over, dict):
+            bad.append(f"os.{g}: a dict of what differs for it ({{}}: nothing)")
+            continue
+        extra = [k for k in over if k not in OS_OVERRIDES]
+        if extra:
+            bad.append(f"os.{g}: only {', '.join(OS_OVERRIDES)} can differ by guest, not {', '.join(repr(str(k)[:40]) for k in extra)}")
+            continue
+        bad += [f"os.{g}: {b}" for b in check_manifest(dict(m, **over, os={g: {}}), _os=False)]
+    return bad
+
+
+def oses(m):
+    """The guest operating systems the manifest's computers can run, in its order."""
+    return tuple(m["os"])
+
+
+def for_os(m, guest):
+    """The manifest as it is for a computer of guest `guest`: its `os` entry's overrides over the rest (its `os` then
+    names that guest alone). Unavailable when it doesn't offer that guest, saying which it does."""
+    if guest not in m["os"]:
+        raise Unavailable(f"{m['label']} doesn't offer {guest} computers; it offers: {', '.join(oses(m)) or 'none'}")
+    return dict(m, **m["os"][guest], os={guest: {}})
 
 
 def offers(m, mode):

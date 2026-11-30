@@ -562,7 +562,9 @@ def misc_checks():
               "mac1 view --open in Terminal on the Mac's screen" in r.stderr and not b.acted(), r.stderr[-300:])
         if ARM:
             for args, words in (
-                    (["--on", "hetzner"], "macOS computers are on this Mac (--on local) or on a Mac host you control"),
+                    # where a macOS computer can be is each place's manifest's word now (lib/placement.py os-ok)
+                    (["--on", "hetzner"], "Hetzner Cloud doesn't offer macOS computers (it offers: Ubuntu). macOS "
+                                          "computers can be on: this Mac (--on local); a Mac host you control"),
                     (["--setup-help", "typo"], "--setup-help: type,paste (the default), type, paste or none"),
                     (["--after-setup", "always"], "--after-setup: off (the default) or keep"),
                     (["--approve", "maybe"], "--approve: now (the default: at your terminal right after the build) or later"),

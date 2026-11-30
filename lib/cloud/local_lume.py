@@ -3,6 +3,8 @@
 It describes what this Mac offers, and hands every action to the metacomputer command that already does it
 (HandledByCLI): the lifecycle, checkpoints, the network allowlist and the checks stay in bin/metacomputer and
 scripts/, unchanged. SSH needs no proxy (each VM's SSH port is on this Mac's loopback), and nothing costs money."""
+from guestkit import registry as guests  # lib/guestkit: the guest operating systems (their names are its)
+
 from .adapter import Adapter, HandledByCLI, check_name
 
 MANIFEST = {
@@ -31,6 +33,10 @@ MANIFEST = {
     "sizes": (),      # VM_CPU and VM_MEMORY in the VM's settings
     "regions": (),
     "fresh_start": False,
+    "minimum_rental": None,
+    # Every guest this checkout has: each is a Lume VM here (a guest's own folder says what its computers need: a
+    # macOS one, Apple silicon).
+    "os": {g: {} for g in guests.GUESTS},
 }
 
 

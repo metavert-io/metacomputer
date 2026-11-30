@@ -141,7 +141,8 @@ PROGRAMS = {
                               ["internal-caller", "--user", "script:build-vm.sh", "script:remote-build.sh"],
                               ["internal-caller", "--user"]], synth=True),
     "lib/page_guest.py": P("py", [["read", "{}"], ["page-close", "{}"]]),
-    "lib/placement.py": P("py", [["resolve", "--vm", "v"], ["name-ok", "n"], ["places"]], synth=True),
+    "lib/placement.py": P("py", [["resolve", "--vm", "v"], ["name-ok", "n"], ["places"], ["oses", "--json"],
+                                 ["os-ok", "--on", "local", "--os", "ubuntu"]], synth=True),
     # Mac hosts (docs/hosts.md): the host's agent (its key line's forced command: env -i, then python3 -I -E -B), this
     # Mac's host commands (bin/metacomputer host), a hosted computer's build (scripts/remote-build.sh) and live view
     # (bin/metacomputer view), and the vault's tunnel to one (lib/hostkit/computer.py tunnel)
@@ -166,6 +167,7 @@ PROGRAMS = {
                               ["checkpoint", "--vm", "demo", "restore", "keep"], ["checkpoint", "--vm", "demo", "delete", "keep"],
                               ["egress", "--vm", "demo", "--set", "off"], ["egress", "--vm", "demo", "--set", "internet", "--setup"],
                               ["sleep", "--vm", "demo", "--force"], ["delete", "--vm", "demo", "--network-too"],
+                              ["after-first-boot", "--vm", "demo"],
                               ["abort", "--vm", "demo", "--op", "op1"], ["allow", "--vm", "demo", "--clear"],
                               ["cloud", "teardown", "hetzner"], ["cloud", "teardown", "hetzner", "--forget", "0" * 32],
                               ["cloud", "setup", "oci"]],

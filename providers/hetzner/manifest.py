@@ -21,7 +21,9 @@ MANIFEST = manifest(
     # don't filter its metadata service (answered locally), DHCP or its DNS resolvers: only the guest refuses those.
     {"enforced": True, "private_ranges": True, "metadata": False, "off": True},
     "billed by the hour up to the monthly price; a stopped server is billed in full (and its IPv4 address): only "
-    "deleting it (metacomputer vm delete) stops the charges, and the idle stop saves nothing")
+    "deleting it (metacomputer vm delete) stops the charges, and the idle stop saves nothing",
+    # The guest operating systems its servers run: Ubuntu (Hetzner's ubuntu-24.04 image), nothing different for it.
+    {"ubuntu": {}})
 
 # What the command line needs from it (lib/cloud/manifests.py says what each is).
 CLI = {
