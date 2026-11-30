@@ -2165,8 +2165,8 @@ billed left by a failed build), reached over SSH only. What's its own:
   other providers' are, and reach only `lib/remote.py`; each request is signed with the secret (Signature Version 4)
   and goes only to the region's own API address (`ec2.REGION.amazonaws.com`, on `lib/provider_http.py`'s allowlist),
   over HTTPS, never following a redirect. EC2's errors are printed only with the key's ID, the secret, the session
-  token and anything credential-shaped removed; an answer with a document type or entity declaration is refused
-  before it's read.
+  token and anything credential-shaped removed; an answer with a document type or entity declaration is refused by the
+  XML parser itself (expat's handlers), whatever its encoding and wherever in the answer, so no entity is ever expanded.
 - **Idempotent launches.** The launch carries its build's operation as its ClientToken, so it's the one create sent
   again after a lost answer: EC2 answers with the instance the first sending made. Every other create is sent once
   (throttling, which does nothing, is waited out), tagged in the call that makes it, and found by its operation's tags

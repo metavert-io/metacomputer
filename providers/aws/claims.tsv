@@ -18,7 +18,9 @@ docs/aws.md	Canonical's newest Ubuntu 24\.04 image for the size's architecture \
 docs/aws.md	a 30 GB\s+encrypted gp3 disk deleted with it	adapter.py	"BlockDeviceMapping.1.Ebs.Encrypted": "true"
 docs/aws.md	a 30 GB\s+encrypted gp3 disk deleted with it	adapter.py	"BlockDeviceMapping.1.Ebs.DeleteOnTermination": "true"
 docs/aws.md	standard CPU credits on the t sizes	adapter.py	p["CreditSpecification.CpuCredits"] = "standard"
-SECURITY.md	an answer with a document type or entity declaration is refused\s+before it's read	ec2.py	if b"<!DOCTYPE" in head or b"<!ENTITY" in data.upper():
+SECURITY.md	an answer with a document type or entity declaration is refused by the\s+XML parser itself \(expat's handlers\), whatever its encoding and wherever in the answer	ec2.py	p.StartDoctypeDeclHandler = p.EntityDeclHandler = p.UnparsedEntityDeclHandler = _refuse
+SECURITY.md	an answer with a document type or entity declaration is refused by the\s+XML parser itself \(expat's handlers\), whatever its encoding and wherever in the answer	ec2.py	p.Parse(data, True)
+SECURITY.md	an answer with a document type or entity declaration is refused by the\s+XML parser itself \(expat's handlers\), whatever its encoding and wherever in the answer	ec2.py	!fromstring(
 SECURITY.md	come only from the command's environment \(never `~/\.aws` or a profile\)	adapter.py	!expanduser
 SECURITY.md	come only from the command's environment \(never `~/\.aws` or a profile\)	adapter.py	!configparser
 SECURITY.md	come only from the command's environment \(never `~/\.aws` or a profile\)	adapter.py	key, secret = (env.get("AWS_ACCESS_KEY_ID") or "").strip(), (env.get("AWS_SECRET_ACCESS_KEY") or "").strip()

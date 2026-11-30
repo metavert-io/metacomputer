@@ -664,6 +664,21 @@ def sigv4():
           root == "X" and v == {"a": "1", "s": [{"k": "x"}, {"k": "y"}], "e": "", "tagSet": []}, v)
     for bad in (b'<!DOCTYPE x [<!ENTITY a "b">]><x>&a;</x>', b'<x><!ENTITY a "b"></x>', b"not xml", b"x" * (ec2.MAX_XML + 1)):
         check(f"...refused before it's read: {bad[:24]!r}", raises(ec2.parse, bad, kind=ec2.BadAnswer) is not None)
+    # The parser itself refuses a document type or an entity, whatever the encoding and wherever it is (a scan of
+    # the raw bytes for ASCII markers missed both of these).
+    import xml.etree.ElementTree as ET
+    u16 = '<?xml version="1.0" encoding="UTF-16"?><!DOCTYPE x [<!ENTITY a "boom">]><x>&a;</x>'.encode("utf-16")
+    check("(a UTF-16 answer with an entity: no ASCII marker in its bytes, and a plain parser expands it)",
+          b"<!DOCTYPE" not in u16.upper() and b"<!ENTITY" not in u16.upper() and ET.fromstring(u16).text == "boom")
+    why = raises(ec2.parse, u16, kind=ec2.BadAnswer)
+    check("a UTF-16 answer declaring an entity: refused by the parser, never expanded",
+          why and "document type or entities" in why, why)
+    late = b"<!--" + b" " * 4096 + b'--><!DOCTYPE x SYSTEM "x.dtd"><DescribeVpcsResponse/>'
+    why = raises(ec2.parse, late, kind=ec2.BadAnswer)
+    check("a DOCTYPE after 4096 bytes of comment: refused by the parser", why and "document type" in why, why)
+    why = raises(ec2.parse, '<?xml version="1.0" encoding="UTF-16"?><x>ok</x>'.encode("utf-16"))
+    check("...a UTF-16 answer without either: read as any other", why is None and ec2.parse(
+        '<?xml version="1.0" encoding="UTF-16"?><x><a>ok</a></x>'.encode("utf-16")) == ("x", {"a": "ok"}), why)
     check("an error answer's code and message", ec2.error_of(StandIn.error("InvalidGroup.NotFound", "gone"))
           == ("InvalidGroup.NotFound", "gone"))
 

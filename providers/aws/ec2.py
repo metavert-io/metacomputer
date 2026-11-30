@@ -5,6 +5,7 @@ import datetime
 import hashlib
 import hmac
 import xml.etree.ElementTree as ET
+from xml.parsers import expat
 
 VERSION = "2016-11-15"          # the EC2 Query API's version
 SERVICE = "ec2"
@@ -78,20 +79,35 @@ def _value(el):
     return {_tag(k): _value(k) for k in kids}
 
 
+def _refuse(*_args):
+    raise BadAnswer("an answer with a document type or entities")
+
+
 def parse(data):
     """An answer's XML as plain values: an element of <item>s is a list, one of other elements a dict, a leaf its
-    text. (root tag, value). An answer with a document type or entity declaration is refused before it's parsed (no
-    entity is ever expanded), as is one past MAX_XML or one that doesn't parse."""
+    text. (root tag, value). Read by expat itself, with a handler that refuses the answer at a document type
+    declaration and at any entity, notation or external entity it meets, wherever it is and whatever the answer's
+    encoding (expat decodes UTF-16 and the rest before it looks), so no entity is ever declared, let alone expanded; one
+    past MAX_XML, or one that doesn't parse, is refused too."""
     data = data or b""
     if len(data) > MAX_XML:
         raise BadAnswer("an answer larger than any EC2 sends")
-    head = data[:4096].upper()
-    if b"<!DOCTYPE" in head or b"<!ENTITY" in data.upper():
-        raise BadAnswer("an answer with a document type or entities")
+    tree = ET.TreeBuilder()
+    p = expat.ParserCreate(namespace_separator="}")
+    p.SetParamEntityParsing(expat.XML_PARAM_ENTITY_PARSING_NEVER)
+    p.StartDoctypeDeclHandler = p.EntityDeclHandler = p.UnparsedEntityDeclHandler = _refuse
+    p.NotationDeclHandler = p.ExternalEntityRefHandler = p.SkippedEntityHandler = _refuse
+    p.StartElementHandler = tree.start
+    p.EndElementHandler = tree.end
+    p.CharacterDataHandler = tree.data
+    p.buffer_text = True
     try:
-        root = ET.fromstring(data)
-    except ET.ParseError:
-        raise BadAnswer("an answer that isn't XML") from None
+        p.Parse(data, True)
+        root = tree.close()
+    except (expat.ExpatError, AssertionError):
+        root = None
+    if root is None:
+        raise BadAnswer("an answer that isn't XML")
     return _tag(root), _value(root)
 
 
