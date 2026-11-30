@@ -117,6 +117,7 @@ FORMS = [
     ("update", ["--check"], "exempt"), ("setup", ["--yes"], "exempt"), ("events", ["status"], "exempt"),
     ("notify", ["x", "--why", "login"], "exempt"), ("learn", ["report"], "exempt"), ("actions", ["list"], "exempt"),
     ("agents", ["check"], "exempt"), ("volume", ["list"], "exempt"), ("refdisk", ["list"], "exempt"),
+    ("host", ["add", "h", "--ssh", "u@h"], "exempt"), ("host", ["status", "h"], "exempt"),
     ("contact-sheet", ["a.mp4"], "exempt"), ("checkpoints", [], "exempt"), ("_health", [], "exempt"),
     ("_runinfo", [], "exempt"), ("_task-sync", ["n"], "exempt"),
     ("_vnc-install", [], "exempt"), ("_vnc-push", [], "exempt"), ("frobnicate", ["stop"], "exempt"),

@@ -252,7 +252,7 @@ def handoff_on(run_dir):
 def where(lab, key, row):
     """(extra environment, RUN_DIR) of the computer a line of KEY acts on, in the copy."""
     co = lab.box.co
-    if key == "lib/remote.py" and "--vm" in row:
+    if key in ("lib/remote.py", "lib/hostkit/computer.py") and "--vm" in row:     # a computer of config/vms/
         return {}, os.path.join(co, ".run-vms", row[row.index("--vm") + 1])
     if key == "scripts/remote-build.sh":
         return {"MCOMP_VM": "far"}, os.path.join(co, ".run-vms", "far")
@@ -415,7 +415,7 @@ def bin_checks(td):
     seen = set()
     for vm, cmd, args in FORMS:
         a = [x for x in args if x != H]
-        label = acting.classify_bin(cmd, a, remote=vm[1:2] in (["far"], ["spr"]))
+        label = acting.classify_bin(cmd, a, remote=vm[1:2] in (["far"], ["spr"], ["hv"]))   # (hv: on a Mac host)
         if label not in (acting.ACTS, acting.LIFECYCLE, acting.USER) or (tuple(vm), cmd, tuple(a)) in seen:
             continue
         seen.add((tuple(vm), cmd, tuple(a)))

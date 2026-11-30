@@ -373,6 +373,17 @@ gs_macos_clone_from() { # APPROVED
   local src="$1" s_ssh s_run s_port tmpk a r c k
   [[ "$src" =~ ^[a-z0-9][a-z0-9-]{0,23}$ ]] || die "--from: a VM's name"
   vm_lock_or_die "metacomputer vm create $VM_NAME --from $src"
+  # Its source's lock too, from here to the end: the clone of its baseline, the copy's first boot on the source's keys
+  # and the source admin's sudo, its own credentials put in place. Nothing deletes, rebuilds or replaces the source
+  # meanwhile (which would take the keys the copy still uses). Descriptor 8, after this VM's own (7): a host agent's
+  # create holds both and passes them on (lib/hostkit/agent.py), in the same order.
+  local lrc=0
+  lock_hold "$(vm_lock_name "$src")" "${MCOMP_LOCK_WAIT:-10}" "metacomputer vm create $VM_NAME --from $src (its source)" 8 || lrc=$?
+  case "$lrc" in
+    0) ;;
+    1) die "--from $src: it's being built, deleted or changed ($LOCK_OWNER), so nothing was copied. Run this again when it's done" ;;
+    *) die "couldn't make the private lock folder (MCOMP_LOCK_DIR, or the per-user temporary folder)" ;;
+  esac
   handoff_hold_unless_user     # as a build holds it (scripts/build-vm.sh): nothing of $VM_NAME's while the user has it
   # The source's own settings, read as every command reads them (in a subshell: these stay this VM's).
   a="$(mc_load_settings "$src" "" >/dev/null 2>&1 && printf '%s\t%s\t%s\t%s\n' "${GUEST:-}" "$SSH_DIR" "$RUN_DIR" "$SSH_PORT")" \
@@ -401,12 +412,16 @@ gs_macos_clone_from() { # APPROVED
       -o UserKnownHostsFile="$tmpk" -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o ClearAllForwardings=yes \
       -o ControlPath=none -o ProxyCommand=none -o ConnectTimeout=5 -o LogLevel=ERROR -p "$SSH_PORT" "$ADMIN_USER@127.0.0.1" "$@"; }
   k=0; until src_ssh true 2>/dev/null; do k=$((k + 1)); [ $k -lt 80 ] || { rm -f "${tmpk:?}"; die "the copy's SSH didn't come up"; }; sleep 3; done
+  # The copy's key lists, a line per key, each quoted (scripts/lib.sh mc_key_lines: its own keys, and a controlling Mac's
+  # for a copy this Mac keeps for one: docs/hosts.md), made before anything is sent: one that can't be made stops here.
+  local kls
+  kls="$(gs_macos_key_list "$ADMIN_USER" "admin:restrict,pty" \
+         && gs_macos_key_list "$GUEST_USER" "ops:restrict,pty" 'mcp:restrict,command="/opt/metacomputer/bin/driver-mcp"')" \
+    || { rm -f "${tmpk:?}"; die "couldn't make the copy $VM_NAME's key lists (above)"; }
   # As root, through the source admin's sudo (its password, from the source's Keychain item, on ssh's standard input).
   { ( VM_NAME="$src"; SSH_DIR="$s_ssh"; gs_macos_admin_password ) | head -n 1; echo
     printf '%s\n' 'set -e; umask 022; K=/etc/ssh/metacomputer-keys'
-    printf "printf '%%s\\\\n' %q > \$K/%s.new && mv \$K/%s.new \$K/%s\n" "restrict,pty $(head -n 1 "$SSH_DIR/admin.pub")" "$ADMIN_USER" "$ADMIN_USER" "$ADMIN_USER"
-    printf "printf '%%s\\\\n%%s\\\\n' %q %q > \$K/%s.new && mv \$K/%s.new \$K/%s\n" "restrict,pty $(head -n 1 "$SSH_DIR/ops.pub")" \
-      "restrict,command=\"/opt/metacomputer/bin/driver-mcp\" $(head -n 1 "$SSH_DIR/mcp.pub")" "$GUEST_USER" "$GUEST_USER" "$GUEST_USER"
+    printf '%s\n' "$kls"
     printf "printf '%%s\\\\n' %q > /etc/ssh/ssh_host_ed25519_key.pub\n" "$(cat "$SSH_DIR/hostkey.pub")"
     printf '%s\n' "umask 077; cat > /etc/ssh/ssh_host_ed25519_key <<'MCOMPKEY'"; cat "$SSH_DIR/hostkey"; echo MCOMPKEY
     printf '%s\n' "chown root:wheel /etc/ssh/ssh_host_ed25519_key /etc/ssh/ssh_host_ed25519_key.pub \$K/*; chmod 600 /etc/ssh/ssh_host_ed25519_key; chmod 644 \$K/*"
@@ -474,12 +489,24 @@ gs_macos_cli_view() {
 }
 
 # vm create NAME --os macos: its options checked (asked once at a terminal), and its settings' lines.
-gs_macos_cli_create_check() { # uses name, opt_setup_help, opt_after_setup, opt_approve, opt_from, on, ASSUME_YES
+# ACCOUNT ROLE:OPTIONS...: the root shell line that writes that account's key list in a copy (macos _clone-from), a line
+# per key (scripts/lib.sh mc_key_lines), each quoted; status 1 when a key can't be listed.
+gs_macos_key_list() {
+  local u="$1" r l q="" out; shift
+  for r in "$@"; do
+    out="$(mc_key_lines "${r%%:*}" "${r#*:}")" || return 1
+    while IFS= read -r l; do q="$q $(printf '%q' "$l")"; done <<< "$out"
+  done
+  printf "printf '%%s\\\\n'%s > \$K/%s.new && mv \$K/%s.new \$K/%s\n" "$q" "$u" "$u" "$u"
+}
+gs_macos_cli_create_check() { # uses name, opt_setup_help, opt_after_setup, opt_approve, opt_from, on, hosted, ASSUME_YES
+  # (hosted=1: a computer on a Mac host you control, made there by the host's own metacomputer: its Mac is the host,
+  # and its setup the host's own; here, only the lines its computers are given)
   local a
-  [ "$(uname -m)" = arm64 ] || die "macOS computers need an Apple-silicon Mac"
-  case "${on:-local}" in local|mac) ;; *) die "macOS computers are on this Mac for now (--on local): Mac hosts and clouds come later" ;; esac
-  # (a copy, --from, has no setup of its own: nothing to ask)
-  if [ -z "${opt_from:-}" ] && [ -z "$opt_setup_help" ] && [ "${ASSUME_YES:-0}" != 1 ] && [ -t 0 ] && user_tty; then
+  [ "${hosted:-0}" = 1 ] || [ "$(uname -m)" = arm64 ] || die "macOS computers need an Apple-silicon Mac"
+  case "${on:-local}" in local|mac) ;; *) [ "${hosted:-0}" = 1 ] || die "macOS computers are on this Mac (--on local) or on a Mac host you control (metacomputer host add; --on HOST) for now: clouds come later" ;; esac
+  # (a copy, --from, has no setup of its own: nothing to ask; a hosted one's setup is its host's)
+  if [ "${hosted:-0}" != 1 ] && [ -z "${opt_from:-}" ] && [ -z "$opt_setup_help" ] && [ "${ASSUME_YES:-0}" != 1 ] && [ -t 0 ] && user_tty; then
     printf '%s\n' "Setup help for its three approvals (you click them once, in the VM's window):" \
       "  - metacomputer types the setup admin's password into the VM when you say the password box is open" \
       "  - paste into the VM's window works during the setup" \
@@ -508,7 +535,7 @@ gs_macos_cli_create_check() { # uses name, opt_setup_help, opt_after_setup, opt_
   fi
   printf '%s\n' "metacomputer: a macOS VM: Apple silicon; macOS allows at most 2 macOS VMs running on a Mac at once." \
     "  The build installs from Apple's restore image (about ${MACOS_IPSW_GB:-26} GB the first time, kept for later builds: about $(( ${MACOS_IPSW_GB:-26} * 1000 / 20 / 60 )) minutes at 20 MB/s), then takes about 10 minutes." \
-    "  Then the owner approves Cua Driver once, in the VM's window (metacomputer --vm NAME macos approve)." >&2
+    "  Then $(if [ "${hosted:-0}" = 1 ]; then echo "the host's owner approves Cua Driver once, in the VM's window on the host's screen (its build says the command there)"; else echo "the owner approves Cua Driver once, in the VM's window (metacomputer --vm NAME macos approve)"; fi)." >&2
 }
 # What `vm delete` keeps besides its logs and SSH keys: the setup admin's password (useless once the VM and its baselines
 # are gone; it goes with the command it names).

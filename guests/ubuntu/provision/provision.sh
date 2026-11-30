@@ -529,7 +529,13 @@ passwd -l mcfill >/dev/null
 install -d -o root -g root -m 0755 "$FILL_HOME"
 install -d -o root -g root -m 0755 /etc/ssh/metacomputer-fill
 [ -s "$PAYLOAD/fill.pub" ] || { echo "the payload has no fill.pub (scripts/build-vm.sh makes it)"; false; }
-printf 'restrict %s\n' "$(head -n 1 "$PAYLOAD/fill.pub")" > /etc/ssh/metacomputer-fill/authorized_keys
+# A line per key (a VM kept for a controlling Mac has that Mac's fill key too: docs/hosts.md), each an SSH public key.
+KEY_RE='^(ssh-ed25519|ecdsa-sha2-nistp256) [A-Za-z0-9+/=]{20,}( [^[:space:]]{1,100})?$'
+while IFS= read -r k; do
+  [ -n "$k" ] || continue
+  [[ "$k" =~ $KEY_RE ]] && [ ${#k} -le 2200 ] || { echo "fill.pub: not an SSH public key"; false; }
+  printf 'restrict %s\n' "$k"
+done < "$PAYLOAD/fill.pub" > /etc/ssh/metacomputer-fill/authorized_keys
 chmod 0644 /etc/ssh/metacomputer-fill/authorized_keys
 install -d -m 0755 /etc/metacomputer
 printf 'desktop_user=%s\n' "$GUSER" > /etc/metacomputer/fill.conf
@@ -548,8 +554,11 @@ passwd -l mcproxy >/dev/null
 install -d -o root -g root -m 0755 "$PROXY_HOME"
 install -d -o root -g root -m 0755 /etc/ssh/metacomputer-proxy
 [ -s "$PAYLOAD/proxy.pub" ] || { echo "the payload has no proxy.pub (scripts/build-vm.sh makes it)"; false; }
-printf 'restrict,port-forwarding,permitlisten="127.0.0.1:%s" %s\n' "$PROXY_PORT" "$(head -n 1 "$PAYLOAD/proxy.pub")" \
-  > /etc/ssh/metacomputer-proxy/authorized_keys
+while IFS= read -r k; do
+  [ -n "$k" ] || continue
+  [[ "$k" =~ $KEY_RE ]] && [ ${#k} -le 2200 ] || { echo "proxy.pub: not an SSH public key"; false; }
+  printf 'restrict,port-forwarding,permitlisten="127.0.0.1:%s" %s\n' "$PROXY_PORT" "$k"
+done < "$PAYLOAD/proxy.pub" > /etc/ssh/metacomputer-proxy/authorized_keys
 chmod 0644 /etc/ssh/metacomputer-proxy/authorized_keys
 sed -i "s/^\([[:space:]]*PermitListen 127\.0\.0\.1:\)[0-9][0-9]*[[:space:]]*$/\1$PROXY_PORT/" /etc/ssh/sshd_config.d/16-metacomputer-proxy.conf
 grep -q "PermitListen 127\.0\.0\.1:$PROXY_PORT\$" /etc/ssh/sshd_config.d/16-metacomputer-proxy.conf \

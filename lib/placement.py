@@ -3,9 +3,10 @@
 listings and anything else that has to turn "the one on my Mac" into a computer.
 
 Every computer has a name, a place and an operating system. The places: `local`, this Mac (`mac`, its former name,
-still means it everywhere a place is taken, and in settings), and the providers' places, which `cloud` stands for as a
+still means it everywhere a place is taken, and in settings), the providers' places, which `cloud` stands for as a
 group: `server` (your own server) and each provider's place, from the adapters lib/cloud/ registers (docs/providers.md
-lists them). A computer's place is its settings' PLACE (config/vms/NAME.env; local unless it says otherwise); its
+lists them), and the Mac hosts this Mac controls, each by its own name (config/hosts/NAME.env, `metacomputer host add`;
+docs/hosts.md): not part of `cloud`. A computer's place is its settings' PLACE (config/vms/NAME.env; local unless it says otherwise); its
 operating system is its settings' GUEST (lib/guestkit; the default guest unless it says otherwise).
 
 resolve(names_and_places, said, default) picks a computer from (name, place) pairs, in this order:
@@ -50,6 +51,9 @@ PLACES = {LOCAL: "this Mac"}
 # The providers' places, which `cloud` is the group of: place -> how it's shown, from the registered adapters
 # (lib/cloud providers(): neither this Mac's nor the tests' stand-in).
 PROVIDERS = cloud.providers()
+# The Mac hosts this checkout controls: place (the host's name) -> how it's shown. Never one of the words above.
+from hostkit import hosts as _hosts  # noqa: E402
+HOSTS = {n: f"the host {n}" for n in _hosts.names() if n not in (LOCAL, CLOUD, *ALIASES) and n not in PROVIDERS}
 NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,63}")
 NO_CLOUD = "this metacomputer has no cloud computers set up; every computer it has is on this Mac (metacomputer list)"
 WORDS = (LOCAL, *ALIASES)   # the words for this Mac's place, as messages list them
@@ -79,14 +83,14 @@ def normal(place):
 
 
 def label(place, providers=None):
-    """How a place is shown: "this Mac", a provider's own name, or "the cloud"."""
+    """How a place is shown: "this Mac", a provider's own name, "the cloud" or "the host NAME"."""
     providers = PROVIDERS if providers is None else providers
     place = normal(place) if isinstance(place, str) and place.strip().lower() in (LOCAL, *ALIASES) else place
     if place in PLACES:
         return PLACES[place]
     if place == CLOUD:
         return "the cloud"
-    return providers.get(place, place)
+    return providers.get(place) or HOSTS.get(place) or place
 
 
 def on_place(place, providers=None):
@@ -94,16 +98,17 @@ def on_place(place, providers=None):
     return "in the cloud" if place == CLOUD else "on " + label(place, providers)
 
 
-def is_place(word, providers=None):
+def is_place(word, providers=None, hosts=None):
     providers = PROVIDERS if providers is None else providers
-    return word in (LOCAL, CLOUD, *ALIASES) or word in providers
+    hosts = HOSTS if hosts is None else hosts
+    return word in (LOCAL, CLOUD, *ALIASES) or word in providers or word in hosts
 
 
 def at(place, where):
-    """Is a computer whose place is `place` at `where` (local, cloud or a provider's name)? cloud is any place but
-    this Mac's."""
+    """Is a computer whose place is `place` at `where` (local, cloud, a provider's name or a host's)? cloud is any
+    place but this Mac's and the hosts'."""
     place = normal(place)
-    return place != LOCAL if where == CLOUD else place == normal(where)
+    return (place != LOCAL and place not in HOSTS) if where == CLOUD else place == normal(where)
 
 
 def computers(names_and_places):
@@ -130,10 +135,13 @@ def nothing_at(word, providers=None):
         return NO_CLOUD
     if w in providers:
         return f"there's no computer {on_place(w, providers)} yet"
-    if not providers:
+    if w in HOSTS:
+        return f"there's no computer on the host {w} yet (metacomputer vm create NAME --on {w})"
+    if not providers and not HOSTS:
         return (f"this metacomputer has no cloud computers set up, so nothing is on {word!r}; every computer it has "
                 "is on this Mac (metacomputer list)")
-    return f"there's no place called {word!r} here (the places: {', '.join([LOCAL, CLOUD, *sorted(providers)])})"
+    return (f"there's no place called {word!r} here (the places: "
+            f"{', '.join([LOCAL, CLOUD, *sorted(providers), *sorted(HOSTS)])})")
 
 
 def _pick(there, default, where, providers):
@@ -149,12 +157,13 @@ def _pick(there, default, where, providers):
     raise NotFound(nothing_at(where, providers))
 
 
-def place_name(name, providers=None):
-    """The reason a computer can't be called `name` (it's a place's: mac, cloud or a provider's), else None."""
+def place_name(name, providers=None, hosts=None):
+    """The reason a computer can't be called `name` (it's a place's: mac, cloud, a provider's or a host's), else None."""
     providers = PROVIDERS if providers is None else providers
-    if isinstance(name, str) and is_place(name.strip().lower(), providers):
-        return (f"{name!r} is a place's name ({', '.join([*WORDS, CLOUD, *sorted(providers)])}), so it can't be a "
-                "computer's: --on would mean the place, and a request could mean either")
+    hosts = HOSTS if hosts is None else hosts
+    if isinstance(name, str) and is_place(name.strip().lower(), providers, hosts):
+        return (f"{name!r} is a place's name ({', '.join([*WORDS, CLOUD, *sorted(providers), *sorted(hosts)])}), so "
+                "it can't be a computer's: --on would mean the place, and a request could mean either")
     return None
 
 
@@ -210,7 +219,7 @@ def resolve_flags(names_and_places, vm=None, on=None, default=None, providers=No
             raise Refused("--on needs a place: local (this Mac) or cloud")
         if not is_place(where, providers):
             if on in comps:
-                raise Refused(f"--on takes a place (local or cloud), not a computer's name: for the computer {on}, "
+                raise Refused(f"--on takes a place (local, cloud or a host's name), not a computer's name: for the computer {on}, "
                               f"use --vm {on}")
             raise NotFound(nothing_at(on, providers))
         where = ALIASES.get(where, where)
@@ -314,8 +323,9 @@ def main(argv=None):
     if a.cmd == "places":
         places = [{"place": LOCAL, "label": PLACES[LOCAL], "group": None, "aliases": sorted(ALIASES)}]
         places += [{"place": k, "label": v, "group": CLOUD, "aliases": []} for k, v in sorted(PROVIDERS.items())]
+        places += [{"place": k, "label": v, "group": None, "aliases": []} for k, v in sorted(HOSTS.items())]
         if a.json:
-            print(json.dumps({"places": places, "cloud": sorted(PROVIDERS)}))
+            print(json.dumps({"places": places, "cloud": sorted(PROVIDERS), "hosts": sorted(HOSTS)}))
         else:
             for pl in places:
                 print(f"{pl['place']:<12} {pl['label']}" + (f" (also: {', '.join(pl['aliases'])})" if pl["aliases"] else ""))
@@ -358,7 +368,7 @@ def _main_os(a):
         on = None
         if a.on is not None:
             on = a.on.strip().lower()
-            if on not in (LOCAL, CLOUD, *ALIASES) and on not in PROVIDERS:
+            if not is_place(on):
                 raise NotFound(nothing_at(a.on))
             on = ALIASES.get(on, on)
         name, how = resolve_os(pairs, os_, a.os_default or None, a.default or None, guests, about, on,

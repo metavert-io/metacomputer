@@ -1896,6 +1896,116 @@ What doesn't hold:
 - **The live view is the VM's window on this Mac's screen:** whoever is at that screen (or your remote desktop to it)
   can type into the VM, as at any window of yours.
 
+## Mac hosts you control (`metacomputer host add`, `vm create NAME --on HOST`)
+
+A Mac host ([docs/hosts.md](docs/hosts.md); lib/hostkit) is another Mac of yours that keeps VMs for this one. It's a
+new way into that Mac, so the key this Mac gets there can do one thing, and the VMs it makes there keep the host's own
+boundaries:
+
+- **One forced command, nothing else.** The line the host's owner adds to that account's authorized_keys is
+  `command="/usr/bin/env -i PATH=... \"SSH_ORIGINAL_COMMAND=${SSH_ORIGINAL_COMMAND-}\" ... PYTHON -I -E -B
+  CHECKOUT/lib/hostkit/agent.py --controller ID",restrict KEY`: sshd runs only the host agent (lib/hostkit/agent.py), and
+  `restrict` takes away the terminal, every kind of forwarding (local, remote, `-W`, agent, X11) and `~/.ssh/rc`. The
+  host's sshd settings don't change.
+- **A clean environment, no bash, before the agent.** The account's login shell reads the line and expands only its
+  three variables (the request, its peer's address, host add's probe); `/usr/bin/env -i` then starts the agent with
+  those and a fixed PATH, and nothing else of sshd's or the connecting Mac's (BASH_ENV, PYTHON*, DYLD_*: none reach it
+  or what it runs), in an isolated Python (`-I -E -B`: no PYTHON* variable, no user site-packages, not the script's
+  folder on its path), every path absolute. The agent refuses to do anything when it sees a variable its line doesn't
+  give it (a line that isn't that one).
+- **The line checked, and removed when it's pre-empted.** `host add` takes the host as set up only when its `hello`
+  comes from the agent (its protocol and this controller's id), a probe variable this Mac sends doesn't get through
+  the host's sshd, and the agent's own reading of that sshd's settings finds nothing in the way. When this Mac's key
+  got in and any of these fails (a `ForceCommand` or `Match` block answering instead, a `ChrootDirectory`, another key
+  source, or an sshd whose `AcceptEnv` passes the controller's variables to the login shell before the line), it says
+  REMOVE THE LINE NOW first, deletes this Mac's key for the host and doesn't save it; `host status` deletes the key
+  too. The key goes even when this checkout has computers on the host: they can't be reached until the host is safe
+  and `host add` makes a new key and line.
+  `host doctor` on the host asks its sshd for the same (`sshd -T`, no root) and checks the login shell.
+- **Nothing the login shell reads may come from the controller.** The login shell runs before the line's `env -i`,
+  so a variable it reads is a way in (`BASH_ENV=$(command)` runs in bash with no file of the controller's). The agent
+  doesn't parse sshd's settings: it asks the sshd that serves it (`sshd -T`, its own configuration dump, with the
+  listener's own `-f` and `-o` arguments in order, or Remote Login's job's none, for this connection), so quoting,
+  `Include` and `Match` patterns are sshd's own. `AcceptEnv` wider than `LANG LC_*`, a `PermitUserEnvironment` that
+  isn't `no`, a `ForceCommand` or a `ChrootDirectory` is a stop; so is everything it can't tell: an `sshd -T` that
+  fails, parents or a listener command line it can't read exactly, any launchd job that runs an sshd besides Remote
+  Login's own (when no listener or readable `sshd -i` command line among the parents says which), a launchd domain it
+  can't list (only launchctl's own "no such domain" counts as one with no jobs), an `Include` whose folder the
+  account can't list or with a wildcard in a folder's name, any `Match` block by something other than `User` or `Group` (matched for this connection or
+  not: the answer would depend on the connection), `UseDNS yes` (sshd may match by the controller's resolved name,
+  not the address checked), and a login shell other than `/bin/zsh`,
+  `/bin/bash` or `/bin/sh`. `host add` and `host status` refuse a host with one (or with no findings at all), whether
+  the probe got through or not.
+- **A fixed, versioned set of operations, each word checked.** The agent reads `SSH_ORIGINAL_COMMAND` (`mchost/1 ...`:
+  lowercase letters, digits, `-`, `/`, `=` and single spaces, 160 characters at most) and does only what
+  lib/hostkit/words.py lists: list, status, id, create, start, stop, delete and checkpoints of the VMs it keeps for that
+  controller, and a relay of one of them's SSH or live view. Names are matched to patterns (a VM's: 17 characters at
+  most, never a copy's name); no path, option or shell word gets through; anything else is refused (exit 2) before
+  anything runs. Its own command line must be exactly `--controller ID`, and it's never a command of bin/metacomputer's
+  (no bash program between sshd and it). What it does, it does with the host's own metacomputer, as argument lists, in
+  the account's own environment (nothing sshd or the controller passed on), with no default computer.
+- **None of the host's own settings in the controller's VMs.** The host's `vm create` writes a hosted VM's file as one
+  kept for that controller: its runner and nothing else of the host's `config/local.env` (no `SSH_AUTH=cert` and its
+  CA, no `DRIVER_MODE`, no shared clipboard, audio or Rosetta), keys only, sharing off, and metacomputer's defaults for
+  the rest.
+- **Each controller's VMs are its own.** They're named `ID-NAME` on the host and listed in that controller's own folder
+  (`.hosted/ID/vms.json`, 0700), which is all the agent acts on: the host owner's VMs and another controller's are
+  never listed, started, relayed to or deleted through it, whatever they're called, and a name the host already has
+  settings, a runner VM or keys for is refused, never adopted. A create checks everything before it writes anything,
+  and each VM takes one change at a time (its lock, shared by create, delete, start, stop and checkpoints). Before
+  every request, the VM by its name must still be the one made for that controller (the line its vm create wrote
+  with the agent's id for it, and the host key its build pinned): otherwise its entry is dropped and nothing is done
+  to it. A request that changes the VM makes that check, and runs every step, under the host's own lock on that VM
+  (the one its build, start, `vm delete`, restore and checkpoints take; a copy's source's too), passed on to each step
+  (lib.sh takes an inherited lock as held): the host's own commands can't delete or replace the VM between the check
+  and a step. Nothing the agent does while it holds that lock waits on the controller: a step's output is passed on
+  only as the controller takes it (what it doesn't take is dropped past 256 KB), and every step has a deadline past
+  which its whole process group is stopped (SIGTERM, then SIGKILL to all of it, whatever its first process did, until
+  none is left), so neither a controller that stops reading nor a step's straggler keeps the host's lock. (A process
+  a step moved to a session of its own, keeping the lock's descriptor, isn't reached: the host's own metacomputer
+  closes them before it starts its daemons.) The host's own `vm delete` of one removes its entry and keys folder too. The 2-macOS-VM limit counts every VM on the host.
+- **A relay reaches the VM, nothing of the host's.** `ssh NAME` and `view NAME` connect only to the port of that VM's
+  own gateway on the host's 127.0.0.1, while the VM runs, once its gateway is checked to be the process listening there
+  (its pid file, its command line, its socket) and, once connected, to be the process that accepted the connection
+  (nothing is relayed before: a program that took its port meanwhile gets nothing), and never while the host's owner
+  holds that VM (their approval
+  sitting or a handoff there: nothing of the controller's reaches it meanwhile; a relay already running is closed
+  within seconds, looked at again every 2 s while it lasts, whatever either side does: nothing in it blocks, so a side
+  that stops reading can't hold it open, and what it holds, 256 KB at most each way, is dropped, not delivered). The VMs are behind the host's own
+  gateway, with its rules: no host LAN, tailnet or host services.
+- **End to end to the VM.** Every key for a hosted VM is made on the controller; only their public halves go to the
+  host (on the agent's stdin, checked to be ed25519 keys, one per role), into the VM's root-owned key lists beside the
+  host's own. The VM's host key is pinned on the controller from its build. The host relays bytes and can't sign in as
+  the controller; the hub, the vault, recordings and the CLI stay on the controller.
+- **Pinned both ways.** The host's SSH key is pinned on the controller (`mchost-NAME`) only by the person at their own
+  terminal, who confirms its fingerprint or gives the one they read on the host (`--fingerprint`): never on trust, and
+  never from an agent or a script, `--fingerprint` included (a fingerprint on the command line could come from the
+  same unauthenticated read of the key).
+  The vault binds a hosted VM by host and VM: its tunnel (`lib/hostkit/vault-tunnel`, pinned by contents, with its
+  words: the controller's key, the host's pinned key, the request), the VM's host key, and the host's id for the VM,
+  asked before every connection. A VM made again under the name, or one on another host, has another id and host key.
+- **Everything logged on the host** (`logs/host-agent.log`, 0600): each request, refused ones too, with its
+  controller, address and outcome; never a key, password or stdin.
+
+What doesn't hold:
+- **What runs before the line is the host's sshd's and its login shell's.** The line's env -i protects the agent and
+  what it runs, not the shell that reads the line: an sshd setting added after `host add` (a `ForceCommand`, a wider
+  `AcceptEnv`) isn't seen until the next `host status`, and `sshd -T` reads the settings files as they are now, not
+  what a listener loaded when it started (`host doctor` and `host add` say to restart Remote Login after changing
+  sshd's settings). Remote Login's own sshd is taken to have no settings file or option of its
+  own (launchd's job runs `/usr/sbin/sshd -i` through Apple's keygen wrapper, whose own options are for macOS's base
+  system). Custom launchd wrappers that start sshd under another name aren't detected (such an sshd is taken for
+  Remote Login's): use stock Remote Login, or a listener whose command line shows its `-f`. Tailscale SSH ignores the
+  line altogether.
+- **The host is trusted with its VMs.** Its owner has the VMs' disks and their hypervisor, and its own keys for them
+  (it builds and stops them): they can see and do anything in a VM it keeps, the vault's fills into it included, and
+  read the live view's password it was given. Use hosts you control.
+- **A host's own account isn't sandboxed from its VMs' requests beyond the agent:** the agent runs as the host account
+  and runs that account's metacomputer. Its checks (the grammar, the controller's list, the gateway check) are what
+  stand between the key and the rest of the account.
+- **The approvals of a macOS VM on a host are its owner's, on the host's screen** (until a live view that reaches the
+  controller exists): whoever is at that screen can type into the VM, as at any window there.
+
 ## A computer elsewhere (`--on server`, `--on oci`, `--on hetzner|digitalocean|vultr`)
 
 A computer can be an Ubuntu 24.04 VM reached over SSH instead of a Lume VM on your Mac: your own server, or one Oracle

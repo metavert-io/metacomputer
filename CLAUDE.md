@@ -368,6 +368,14 @@ metacomputer learn report | review | approve ID | list   # lessons from your own
   never a guard, a refusal's code, a tool or a setting, and no host or app is named in them (test_hub `host_checks`,
   `rules_note_checks`). A hub's claims carry
   the client connection that wrote them, and a connection that goes drops only its own (`owners.drop_claim(pid, conn)`).
+  A Mac host you control (docs/hosts.md; `lib/hostkit/`): `config/hosts/NAME.env`, this Mac's key in
+  `~/.ssh/metacomputer@hosts/NAME/`, the host's key pinned as `mchost-NAME`; its VMs are `PROVIDER=mac-host`
+  `TRANSPORT=host` computers whose SSH the host agent relays, end to end (every VM key made here). The agent
+  (`lib/hostkit/agent.py --controller ID`, the key line's forced command after `env -i`, in `python3 -I -E -B`, never
+  through bash; `restrict`) refuses any variable its line doesn't give it, takes only `mchost/1` requests
+  (lib/hostkit/words.py), acts only on its controller's own list (`.hosted/ID/vms.json`), relays only to a VM's own
+  gateway port, logs everything (`logs/host-agent.log`): never widen its grammar, never act on a VM it didn't make, never
+  pass the controller anything of the host's but what an operation answers.
   A computer elsewhere (docs/remote.md: `PLACE=server|<provider>` in a `config/vms/` file only; `lib/cloud/ubuntu_vm.py`,
   `providers/<name>/`, `lib/remote.py`, `scripts/remote-build.sh`, `guests/ubuntu/remote/`) is reached only through
   `lib/cloud/transport.py` (scripts/lib.sh `ssh_base`'s remote half and the vault's binding): its host key pinned as
@@ -587,7 +595,7 @@ metacomputer learn report | review | approve ID | list   # lessons from your own
   `python3 tests/test_vault_ops.py`, `python3 tests/test_vault_tokens.py`, `python3 tests/test_vault_approvals.py`, `python3 tests/test_vault_import.py`, `python3 tests/test_secret_fill.py`, `python3 tests/test_vault_payments.py`, and the boundary checks
   `test_guest_import`, `test_termsafe`, `test_key_pinning`, `test_build_refusals`, `test_owners`,
   `test_bench_workdir`, `test_bench_checks`, `test_vm_runner`, `test_vm_stop`, `test_reset_sync`, `test_plugin`, `test_mcpb`, `test_learn`, `test_storage`,
-  `test_install`, `test_events`, `test_doc_claims`, `test_release`, `test_handoff`, `test_tasks`, `test_hidden_text`, `test_multi_vm`, `test_vault_codes`, `test_guest_profiles`, `test_guests`, `test_macos`, `test_netpolicy`, `test_botcheck`, `test_browsers`, `test_traces`, `test_page_guest`, `test_update`, `test_agents`, `test_cloud_adapters`, `test_session_guard`, `test_remote`, `test_sprites`, `test_agent_setup`, `test_vault_payments`, `test_help`, `test_acting`, `test_vercel`, `test_cloudflare` (no VM;
+  `test_install`, `test_events`, `test_doc_claims`, `test_release`, `test_handoff`, `test_tasks`, `test_hidden_text`, `test_multi_vm`, `test_vault_codes`, `test_guest_profiles`, `test_guests`, `test_macos`, `test_netpolicy`, `test_botcheck`, `test_browsers`, `test_traces`, `test_page_guest`, `test_update`, `test_agents`, `test_cloud_adapters`, `test_session_guard`, `test_remote`, `test_sprites`, `test_agent_setup`, `test_vault_payments`, `test_help`, `test_acting`, `test_vercel`, `test_cloudflare`, `test_hosts` (no VM;
   `scripts/release.sh` runs exactly these; the multi-VM one uses a fake runner, never this Mac's VMs),
   `tests/test_options.py` (test VM only; it switches the VM's SSH and driver settings),
   `tests/test_storage_vm.py` (test VM only; it stops, starts and resets it), and

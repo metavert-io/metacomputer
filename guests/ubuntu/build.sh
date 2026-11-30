@@ -94,16 +94,19 @@ mkdir -p "$SEED/payload"
 cp -R "$LAB_ROOT/$(mc_guest payload)/." "$SEED/payload/"
 cp "$CACHE_DIR/cua-driver-$CUA_DRIVER_VERSION/$CUA_DRIVER_TARBALL" "$SEED/payload/"
 cp "$CACHE_DIR/mozilla/pinned-key.asc" "$SEED/payload/mozilla-repo-signing-key.gpg"   # only the pinned key (fetch-artifacts.sh)
-cp "$SSH_DIR/fill.pub" "$SEED/payload/fill.pub"   # the fill account's key (provision.sh installs it under /etc)
-cp "$SSH_DIR/proxy.pub" "$SEED/payload/proxy.pub" # the proxy account's key (likewise)
+# The fill and proxy accounts' keys (provision.sh installs them under /etc, a line each).
+mc_key_lines fill "" > "$SEED/payload/fill.pub"
+mc_key_lines proxy "" > "$SEED/payload/proxy.pub"
 # The desktop user's and the maintenance account's key lists, with the options cloud-init's bootstrap copies
 # (user-data, below) carry: provision.sh installs them root-owned in /etc/ssh/metacomputer-keys/, the only
 # place sshd reads keys from once it's provisioned (10-metacomputer.conf), and finalize.sh removes the copies
-# in the homes. So nothing in the VM can add a key, or cut the Mac off by deleting ~/.ssh.
-{ printf 'restrict,pty %s\n' "$(head -n 1 "$SSH_DIR/ops.pub")"
-  printf 'restrict,command="/opt/metacomputer/bin/driver-mcp" %s\n' "$(head -n 1 "$SSH_DIR/mcp.pub")"
+# in the homes. So nothing in the VM can add a key, or cut the Mac off by deleting ~/.ssh. A VM this Mac keeps for a
+# controlling Mac (docs/hosts.md) lists that Mac's key for each role too, with the same options (scripts/lib.sh
+# mc_key_lines).
+{ mc_key_lines ops 'restrict,pty'
+  mc_key_lines mcp 'restrict,command="/opt/metacomputer/bin/driver-mcp"'
 } > "$SEED/payload/keys-guest"
-printf 'restrict,pty %s\n' "$(head -n 1 "$SSH_DIR/admin.pub")" > "$SEED/payload/keys-admin"
+mc_key_lines admin 'restrict,pty' > "$SEED/payload/keys-admin"
 case " $BROWSERS " in *" chrome "*) cp "$CACHE_DIR/google/pinned-key.asc" "$SEED/payload/google-linux-signing-key.pub" ;; esac
 {
   echo "GUEST_USER=$GUEST_USER"; echo "ADMIN_USER=$ADMIN_USER"

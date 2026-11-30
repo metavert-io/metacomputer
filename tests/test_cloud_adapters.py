@@ -481,7 +481,7 @@ LINT_ALLOW = [
      "usage text (`metacomputer help` prints these comment lines as they are): which places get a label isn't data"),
     ("bin/metacomputer", "#                                  hetzner (Hetzner Cloud), digitalocean, vultr, vercel (Vercel Sandbox),",
      "usage text, as above"),
-    ("bin/metacomputer", "#                                  cloudflare (Cloudflare Containers), or cloud (anywhere but this Mac).",
+    ("bin/metacomputer", "#                                  cloudflare (Cloudflare Containers), or cloud (anywhere but this Mac and your",
      "usage text, as above"),
     ("bin/metacomputer", "#   vm create NAME --on server --host ADDRESS --user ACCOUNT [--port P] | --on oci [--size SIZE] [--egress internet|off]",
      "usage text: its grouping of providers (Oracle Cloud alone, the hourly three together, Sprites apart) isn't "
@@ -503,14 +503,14 @@ LINT_ALLOW = [
      "usage text, as above"),
     ("bin/metacomputer", "#                                  a Vercel sandbox, reached through Vercel's API (docs/vercel.md)",
      "usage text, as above"),
-    ("scripts/vm-commands.sh", '*) die "usage: metacomputer vm list [--on PLACE] [--json] | create NAME [--ssh-port P --vnc-port P] [--no-build] [--yes] | create NAME --on server --host ADDRESS --user ACCOUNT [--port P] | create NAME --on oci|hetzner|digitalocean|vultr [--size SIZE] [--region REGION] [--egress internet|off] | create NAME --on sprites --org ORG [--sprite SPRITE] [--egress internet|off] | delete NAME [--confirm NAME] [--force] [--delete-vault] [--delete-volumes] [--checked-provider]" ;;',
+    ("scripts/vm-commands.sh", '*) die "usage: metacomputer vm list [--on PLACE] [--json] | create NAME [--ssh-port P --vnc-port P] [--no-build] [--yes] | create NAME --on server --host ADDRESS --user ACCOUNT [--port P] | create NAME --on oci|hetzner|digitalocean|vultr [--size SIZE] [--region REGION] [--egress internet|off] | create NAME --on sprites --org ORG [--sprite SPRITE] [--egress internet|off] | delete NAME [--confirm NAME] [--force] [--delete-vault] [--delete-volumes] [--checked-provider] [--forget]" ;;',
      "a usage message: it groups Oracle Cloud with the hourly three and lists Sprites last, which isn't the "
      "registry's order, so it can't be made from the manifests without changing it"),
     ("scripts/vm-commands.sh", '-*) die "unknown option $1 (metacomputer vm create NAME [--ssh-port P --vnc-port P] [--no-build] [--yes]; elsewhere: --on server --host ADDRESS --user ACCOUNT [--port P], --on oci [--size SIZE], --on hetzner|digitalocean|vultr [--size SIZE] [--region REGION], or --on sprites --org ORG [--sprite SPRITE]; all: [--egress internet|off])" ;;',
      "a usage message whose grouping (Oracle Cloud, the hourly three, then Sprites) isn't the registry's order, as above"),
     ("scripts/release.sh", "test_traces test_page_guest test_update test_agents test_cloud_adapters test_session_guard test_remote test_sprites",
      "a test suite's name in the no-VM suites a release runs (the list CLAUDE.md and the release's tests check)"),
-    ("scripts/release.sh", "test_agent_setup test_vault_payments test_help test_acting test_vercel test_cloudflare)",
+    ("scripts/release.sh", "test_agent_setup test_vault_payments test_help test_acting test_vercel test_cloudflare test_hosts)",
      "a test suite's name in the no-VM suites a release runs, as above"),
     # Cloudflare the company named where it isn't the provider (a website's bot check, R2 as an S3 store): those lines
     # were there before Cloudflare Containers and don't branch on it.

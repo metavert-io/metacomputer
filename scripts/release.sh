@@ -42,7 +42,7 @@ NO_VM_SUITES=(test_actionlog test_recording test_vm_shell test_vm_claude test_ss
   test_plugin test_mcpb test_learn test_storage test_install test_events test_doc_claims test_release test_handoff
   test_hidden_text test_multi_vm test_vault_codes test_guest_profiles test_guests test_macos test_netpolicy test_botcheck test_browsers
   test_traces test_page_guest test_update test_agents test_cloud_adapters test_session_guard test_remote test_sprites
-  test_agent_setup test_vault_payments test_help test_acting test_vercel test_cloudflare)
+  test_agent_setup test_vault_payments test_help test_acting test_vercel test_cloudflare test_hosts)
 # Every generator's check (each SCRIPT --check changes nothing and fails when what it makes isn't current), run before
 # the release PR is opened and again, as a report, on the tagged commit's files.
 GENERATOR_CHECKS=(scripts/sync-plugin.py scripts/gen-providers.py scripts/gen-agents.py scripts/gen-sinks.py

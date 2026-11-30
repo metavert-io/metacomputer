@@ -30,7 +30,7 @@ do_vm() { # list [--on PLACE] [--json] | create NAME ... | delete NAME ...
     create) vm_create "$@" ;;
     delete) vm_delete "$@" ;;
     help|-h|--help) sed -n '/^#   --vm NAME/,/^#   start /p' "$SELF" | sed '$d' | sed 's/^# \{0,1\}//' ;;
-    *) die "usage: metacomputer vm list [--on PLACE] [--json] | create NAME [--ssh-port P --vnc-port P] [--no-build] [--yes] | create NAME --on server --host ADDRESS --user ACCOUNT [--port P] | create NAME --on oci|hetzner|digitalocean|vultr [--size SIZE] [--region REGION] [--egress internet|off] | create NAME --on sprites --org ORG [--sprite SPRITE] [--egress internet|off] | delete NAME [--confirm NAME] [--force] [--delete-vault] [--delete-volumes] [--checked-provider]" ;;
+    *) die "usage: metacomputer vm list [--on PLACE] [--json] | create NAME [--ssh-port P --vnc-port P] [--no-build] [--yes] | create NAME --on server --host ADDRESS --user ACCOUNT [--port P] | create NAME --on oci|hetzner|digitalocean|vultr [--size SIZE] [--region REGION] [--egress internet|off] | create NAME --on sprites --org ORG [--sprite SPRITE] [--egress internet|off] | delete NAME [--confirm NAME] [--force] [--delete-vault] [--delete-volumes] [--checked-provider] [--forget]" ;;
   esac
 }
 
@@ -43,6 +43,7 @@ vm_settings_row() {
       local rstate=""
       if [ "${PLACE:-local}" != local ]; then
         mc_t_where
+        # (a VM on a Mac host you control: its host's agent says, within a few seconds: lib/hostkit/computer.py probe)
         rstate="$("$PY" "$LAB_ROOT/lib/remote.py" probe --vm "$VM_NAME" --run-dir "${RUN_DIR:-$LAB_ROOT/.run-vms/$VM_NAME}" \
                    "${MC_T_WHERE[@]}" --timeout 2 2>/dev/null || echo unknown)"
         grep -q "^mcomp-$VM_NAME " "$SSH_DIR/known_hosts" 2>/dev/null || rstate="not set up"
@@ -183,7 +184,7 @@ vm_default() { # [NAME] [--json] | --os OS [NAME | --clear] [--json]
   esac
   # The settings NAME resolves to, as every command would load them for --vm NAME (in a subshell: only a check).
   info="$(mc_load_settings "$name" "" >/dev/null 2>&1 || { printf '%s' "$MC_REFUSAL"; exit 1; }
-          mc_guest_ok "${GUEST:-$MC_GUEST_DEFAULT}" "$MC_SETTINGS_KIND" "${PLACE:-local}" "$MC_SETTINGS_LABEL" \
+          mc_guest_ok "${GUEST:-$MC_GUEST_DEFAULT}" "$MC_SETTINGS_KIND" "${PLACE:-local}" "$MC_SETTINGS_LABEL" "${PROVIDER:-}" \
             || { printf '%s' "$MC_REFUSAL"; exit 1; }
           printf '%s\n%s\n%s' "$MC_SETTINGS_KIND" "${PLACE:-local}" "$MC_SETTINGS_LABEL")" \
     || die "$name can't be your default computer: $info. config/default-vm was left as it was"
@@ -258,7 +259,7 @@ vm_default_os() { # OS NAME CLEAR(0|1) JSON(0|1)
     *) die "couldn't make the private lock folder (MCOMP_LOCK_DIR, or the per-user temporary folder); config/default-vm-$os was left as it was" ;;
   esac
   info="$(mc_load_settings "$name" "" >/dev/null 2>&1 || { printf '%s' "$MC_REFUSAL"; exit 1; }
-          mc_guest_ok "${GUEST:-$MC_GUEST_DEFAULT}" "$MC_SETTINGS_KIND" "${PLACE:-local}" "$MC_SETTINGS_LABEL" \
+          mc_guest_ok "${GUEST:-$MC_GUEST_DEFAULT}" "$MC_SETTINGS_KIND" "${PLACE:-local}" "$MC_SETTINGS_LABEL" "${PROVIDER:-}" \
             || { printf '%s' "$MC_REFUSAL"; exit 1; }
           printf '%s\n%s\n%s\n%s' "$MC_SETTINGS_KIND" "${PLACE:-local}" "${GUEST:-$MC_GUEST_DEFAULT}" "$MC_SETTINGS_LABEL")" \
     || die "$name can't be your default $label computer: $info. config/default-vm-$os was left as it was"
@@ -324,7 +325,7 @@ vm_default_os_show() { # OS JSON
   elif [ -n "$MC_OS_DEFAULT_PTR" ]; then
     name="$MC_OS_DEFAULT_PTR"; pointer="config/default-vm-$os"
     info="$(mc_load_settings "$name" "" >/dev/null 2>&1 || { printf '%s' "$MC_REFUSAL"; exit 1; }
-            mc_guest_ok "${GUEST:-$MC_GUEST_DEFAULT}" "$MC_SETTINGS_KIND" "${PLACE:-local}" "$MC_SETTINGS_LABEL" \
+            mc_guest_ok "${GUEST:-$MC_GUEST_DEFAULT}" "$MC_SETTINGS_KIND" "${PLACE:-local}" "$MC_SETTINGS_LABEL" "${PROVIDER:-}" \
               || { printf '%s' "$MC_REFUSAL"; exit 1; }
             printf '%s\n%s\n%s' "${PLACE:-local}" "${GUEST:-$MC_GUEST_DEFAULT}" "$MC_SETTINGS_LABEL")" \
       || err="config/default-vm-$os makes $name your default $label computer, but: $info"
@@ -508,10 +509,55 @@ vm_create() { # NAME [--os OS] [--ssh-port P] [--vnc-port P] [--no-build] [--yes
     || die "a new VM's name: up to 24 lowercase letters, digits and dashes, starting with a letter or digit, not ending in -baseline, -prev or a dash, and without -ckpt-"
   # Not a place's name (mac, cloud): --on PLACE and a request for that place must never mean a VM (lib/placement.py).
   a="$("$PY" "$LAB_ROOT/lib/placement.py" name-ok "$name")" || die "${a:-$name is the name of a place}; choose another name for the new VM"
-  # Its guest (--os, in any case, as the global --os and default --os take it: macOS is macos): the default guest, or
-  # one whose folder says what a computer of it needs (guests/OS/cli.sh).
+  # --os in any case, as the global --os and default --os take it: macOS is macos.
   os="$(printf '%s' "$os" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
-  if [ -n "$os" ] && [ "$os" != "$MC_GUEST_DEFAULT" ]; then
+  # A VM this Mac keeps for a controlling Mac (its host agent, lib/hostkit/agent.py, asks with MCOMP_HOSTED_VM="ID
+  # VMID", docs/hosts.md): on this Mac, named ID-NAME; none of this Mac's own choices are copied into it but its runner
+  # (LUME), and its file says whose it is (the agent checks that line before every request) and what it's given: keys
+  # only (SSH_AUTH=key), nothing of this Mac's shared, its live view's password in the file the agent wrote.
+  local hosted_for="" hosted_id="" hosted_lines=()
+  if [ -n "${MCOMP_HOSTED_VM:-}" ]; then
+    [[ "$MCOMP_HOSTED_VM" =~ ^([a-z][a-z0-9]{5})\ ([0-9a-f]{32})$ ]] || die "MCOMP_HOSTED_VM is a controller's id and a VM id (the host agent's); nothing was done"
+    hosted_for="${BASH_REMATCH[1]}"; hosted_id="${BASH_REMATCH[2]}"
+    [ "${name#"$hosted_for"-}" != "$name" ] || die "a VM kept for the controlling Mac $hosted_for is named $hosted_for-NAME; nothing was done"
+    case "${on:-local}" in local|mac) ;; *) die "a VM kept for a controlling Mac is on this Mac; nothing was done" ;; esac
+    hosted_lines=("# Kept for a controlling Mac (lib/hostkit/agent.py): controller $hosted_for, VM id $hosted_id (.hosted/$hosted_for/vms.json)."
+                  "# Nothing of this Mac's own settings is copied into it but its runner: keys only, nothing of this Mac's shared."
+                  "SSH_AUTH=key" "SHARE_CLIPBOARD=off" "SHARE_AUDIO=off" "SHARE_ROSETTA=off" "VNC_PASSWORD_STORE=file")
+  fi
+  # A Mac host you control (--on HOST: config/hosts/HOST.env, docs/hosts.md): the host's own runner makes the VM, so
+  # its guest's choices are the host's (its own setup help, its owner's approvals there); a copy (--from) is of a VM of
+  # this checkout's on the same host.
+  local hosted=0
+  case "${on:-local}" in local|mac|server) ;; *) [ ! -f "$LAB_ROOT/config/hosts/$on.env" ] || hosted=1 ;; esac
+  if [ "$hosted" = 1 ]; then
+    [ ${#name} -le 17 ] || die "a VM on a Mac host: a name of up to 17 characters (the host names it CONTROLLER-NAME)"
+    [ -z "$opt_setup_help$opt_after_setup$opt_approve" ] || die "--setup-help, --after-setup and --approve aren't for a VM on a Mac host: its setup is the host's own, and its approvals are its owner's, on the host's screen"
+    case " $MC_GUESTS " in *" ${os:-$MC_GUEST_DEFAULT} "*) ;; *) die "--os ${os:-}: a guest this checkout has (${MC_GUESTS// /, })" ;; esac
+    if [ -n "$opt_from" ]; then
+      # Only a guest whose VMs are copies of an approved one (its folder says how: guests/OS/cli.sh) is made that way.
+      declare -F "gs_${os:-$MC_GUEST_DEFAULT}_cli_create_check" >/dev/null \
+        || die "--from is for a guest whose VMs are made as copies of an approved one (--os macos); $(mc_gs "${os:-$MC_GUEST_DEFAULT}" label) VMs are built, so nothing was written"
+      [[ "$opt_from" =~ ^[a-z0-9][a-z0-9-]{0,16}$ ]] && [ -f "$MC_VMS_DIR/$opt_from.env" ] \
+        && [ "$(mc_file_place "$MC_VMS_DIR/$opt_from.env")" = "$on" ] \
+        || die "--from: a VM of this checkout's on the host $on (metacomputer list --on $on)"
+      [ "$(mc_file_guest "$MC_VMS_DIR/$opt_from.env")" = "${os:-$MC_GUEST_DEFAULT}" ] || die "--from $opt_from: it doesn't run ${os:-$MC_GUEST_DEFAULT}"
+      [ "$build" = 1 ] || die "--no-build doesn't go with a VM that's made as a copy (--from): it's made now, or not at all"
+    fi
+    GS_CREATE_LINES=()
+    if [ -n "$os" ] && [ "$os" != "$MC_GUEST_DEFAULT" ]; then
+      # The guest's own check and lines (GUEST, ADMIN_USER and the rest its computers are given here), as for one on
+      # this Mac (guests/OS/cli.sh, which knows a hosted one: hosted=1). What it would make another way (a copy) is
+      # the host's to make: this computer's build asks the host's agent (HOST_FROM).
+      declare -F "gs_${os}_cli_create_check" >/dev/null || die "--os $os: its folder (guests/$os/) doesn't say how to make one of its computers"
+      "gs_${os}_cli_create_check"
+      GS_CREATE_INSTEAD=(); GS_CREATE_AGAIN=""
+    else
+      os=""
+    fi
+    [ -z "$opt_from" ] || GS_CREATE_LINES+=("HOST_FROM=$opt_from")
+  # Its guest (--os): the default guest, or one whose folder says what a computer of it needs (guests/OS/cli.sh).
+  elif [ -n "$os" ] && [ "$os" != "$MC_GUEST_DEFAULT" ]; then
     case " $MC_GUESTS " in *" $os "*) ;; *) die "--os $os: a guest this checkout has (${MC_GUESTS// /, })" ;; esac
     declare -F "gs_${os}_cli_create_check" >/dev/null || die "--os $os: its folder (guests/$os/) doesn't say how to make one of its computers"
     "gs_${os}_cli_create_check"
@@ -538,7 +584,18 @@ except Exception as e: print(e); sys.exit(1)' "$LAB_ROOT/lib" "$host" "$hport")"
       [[ "$huser" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "--user: an account name"
       rlines=("SSH_HOST=$host" "SSH_HOST_PORT=${hport:-22}" "SETUP_USER=$huser" "IDLE_STOP=off") ;;
     *)
-      mc_pv_known "$on" || die "--on $on: vm create makes a VM on this Mac (local), sets up your own server (server), or makes one on $(mc_pv_list ", " " or " label_place)"
+      if [ "$hosted" = 1 ]; then
+      # A VM on a Mac host you control: its host's settings are config/hosts/HOST.env (lib/hostkit), its SSH goes through
+      # the host's agent (TRANSPORT=host), and nothing about it is a provider's (no size, region, idle stop or egress).
+      [ -z "$host$huser$hport$size$region$idle$only" ] || die "--host, --user, --port, --size, --region, --idle-stop and a provider's own options aren't for a VM on a Mac host (its host: config/hosts/$on.env)"
+      [ -z "$egress" ] || die "--egress isn't for a VM on a Mac host: its network is the host's gateway (no host LAN, tailnet or host services), set there by its owner"
+      a="$("$PY" -c 'import sys; sys.path.insert(0, sys.argv[1]); from hostkit import hosts
+try: hosts.read_host(sys.argv[2])
+except Exception as e: print(e); sys.exit(1)' "$LAB_ROOT/lib" "$on")" || die "$a"
+      rprov=mac-host; rlabel="the host $on"
+      rlines=("SSH_HOST=$on" "SSH_HOST_PORT=22" "IDLE_STOP=off" "VNC_PASSWORD_STORE=file")
+      else
+      mc_pv_known "$on" || die "--on $on: vm create makes a VM on this Mac (local), sets up your own server (server), makes one on $(mc_pv_list ", " " or " label_place), or on a Mac host you control (metacomputer host add)"
       rprov="$on"; rlabel="$(mc_pv "$on" label || true)"
       if mc_pv_has vm_create "$on"; then
         "pv_${on//-/_}_vm_create"          # the provider's own checks and settings (providers/NAME/cli.sh)
@@ -555,6 +612,7 @@ except Exception as e: print(e); sys.exit(1)' "$LAB_ROOT/lib" "$on" "$size" "$re
       a="$(mc_pv "$on" idle_stop_default || true)"; [ -z "$a" ] || idle="${idle:-$a}"
       case "${idle:-15}" in off|[1-9]|[1-9][0-9]|[1-9][0-9][0-9]) ;; *) die "--idle-stop: minutes (1-999), or off" ;; esac
       rlines=("SIZE=$size" "REGION=$region" "IDLE_STOP=${idle:-15}")
+      fi
       fi ;;
   esac
   for o in $MC_PROVIDER_CREATE_ONLY; do      # a provider's own option, for that provider only
@@ -562,7 +620,8 @@ except Exception as e: print(e); sys.exit(1)' "$LAB_ROOT/lib" "$on" "$size" "$re
     [ "$rprov" = "$a" ] || [ -z "${!ov}" ] || die "$o is for --on $a"
   done
   case "${egress:-internet}" in internet|off) ;; *) die "--egress: internet or off" ;; esac
-  [ -z "$rprov" ] || rlines=("PLACE=$on" "PROVIDER=$rprov" "TRANSPORT=$(mc_pv "$rprov" transport || echo ssh)" "EGRESS=${egress:-internet}" "${rlines[@]}")
+  if [ "$rprov" = mac-host ]; then rlines=("PLACE=$on" "PROVIDER=$rprov" "TRANSPORT=host" "EGRESS=internet" "${rlines[@]}")
+  elif [ -n "$rprov" ]; then rlines=("PLACE=$on" "PROVIDER=$rprov" "TRANSPORT=$(mc_pv "$rprov" transport || echo ssh)" "EGRESS=${egress:-internet}" "${rlines[@]}"); fi
   # The new VM's lock, from the first look until the build ends (the build inherits it): one change per VM at a time.
   rc=0; lock_hold "$(vm_lock_name "$name")" "${MCOMP_LOCK_WAIT:-10}" "metacomputer vm create $name" || rc=$?
   case "$rc" in
@@ -635,11 +694,12 @@ print(" ".join(out))') "
       "# Used by: metacomputer --vm $name COMMAND (or MCOMP_VM=$name). Read after config/defaults.env, on its own:" \
       "# config/local.env isn't read for this VM. Plain NAME=value lines only; anything else refuses. Its own names and ports:" \
       "VM_NAME=$name" "BASELINE_NAME=$name-baseline" "SSH_PORT=$ssh" "VNC_PORT=$vnc" \
-      ${rprov:+"# Where it is: a computer reached over SSH ($(mc_pv_docs)). SSH_PORT is kept only so no two"} \
-      ${rprov:+"# computers here share a port; VNC_PORT is where its live view's SSH tunnel listens on this Mac."} \
+      ${rprov:+"# Where it is: a computer reached over SSH ($( [ "$rprov" = mac-host ] && echo "on a Mac host you control: docs/hosts.md" || mc_pv_docs)). SSH_PORT is kept only so no two"} \
+      ${rprov:+"# computers here share a port; VNC_PORT is where its live view's $( [ "$rprov" = mac-host ] && echo relay || echo "SSH tunnel") listens on this Mac."} \
       ${rlines[@]+"${rlines[@]}"} \
       ${GS_CREATE_LINES[@]+"# Its guest ($os: guests/$os/) and what a computer of it is given:"} \
       ${GS_CREATE_LINES[@]+"${GS_CREATE_LINES[@]}"} \
+      ${hosted_lines[@]+"${hosted_lines[@]}"} \
       "# Its folders are fixed by its name and can't be set here (SSH_DIR, RUN_DIR, LOG_DIR, VAULT_DIR, EVENTS_SPOOL):" \
       "#   keys $(mc_tilde "$(mc_vm_default SSH_DIR "$name")"), runtime .run-vms/$name and logs logs-vms/$name in this checkout," \
       "#   vault $(mc_tilde "$vault") (its event spool in it)."
@@ -650,6 +710,7 @@ print(" ".join(out))') "
     nc=" $( [ -z "$os" ] || mc_gs "$os" not_copied || true ) "
     a=0
     for k in $VM_COPY_KEYS; do
+      [ -z "$hosted_for" ] || [ "$k" = LUME ] || continue    # kept for a controlling Mac: its runner only
       eval "v=\${$k:-}"
       [ "$k" != LUME ] || v="${LUME_CONFIGURED:-$LUME}"   # as configured, not the lume-secure fallback
       [ "$k=$v" != "$(printf '%s\n' "$def" | grep -m1 "^$k=" || true)" ] || continue
@@ -663,7 +724,7 @@ print(" ".join(out))') "
       vm_q "$k" "$v"
     done
     # A live-view password in the Keychain is per VM (its account is the VM's name); a password command isn't.
-    [ "${VNC_PASSWORD_STORE:-file}" != keychain ] || printf '%s\n' "VNC_PASSWORD_STORE=keychain"
+    [ -n "$hosted_for" ] || [ "${VNC_PASSWORD_STORE:-file}" != keychain ] || printf '%s\n' "VNC_PASSWORD_STORE=keychain"
   } > "$tmp" || { rm -f "$tmp"; die "couldn't write $f"; }
   chmod 600 "$tmp" && mv "$tmp" "$f" || { rm -f "$tmp"; die "couldn't write $f"; }
   # The new file must resolve like every other: its names, ports and folders against every VM's (scripts/lib.sh).
@@ -672,7 +733,7 @@ print(" ".join(out))') "
   exec 9>&-   # the settings are written: the next vm create sees them (the VM's own lock stays, through the build)
   MCOMP_VM_NOTICE=1
   if [ -n "$rprov" ]; then
-    printf '%s\n' "metacomputer: new computer $name ($(if [ "$rprov" = ubuntu-vm ]; then echo "your own server, $huser@$host"; elif mc_pv_has vm_said "$rprov"; then "pv_${rprov//-/_}_vm_said"; else echo "$rlabel, $size${region:+ in $region}"; fi)): config/vms/$name.env, live view through SSH on 127.0.0.1:$vnc, vault $(mc_tilde "$vault")" >&2
+    printf '%s\n' "metacomputer: new computer $name ($(if [ "$rprov" = ubuntu-vm ]; then echo "your own server, $huser@$host"; elif [ "$rprov" = mac-host ]; then echo "on $rlabel, a Mac you control${os:+, $(mc_gs "$os" label)}"; elif mc_pv_has vm_said "$rprov"; then "pv_${rprov//-/_}_vm_said"; else echo "$rlabel, $size${region:+ in $region}"; fi)): config/vms/$name.env, live view through SSH on 127.0.0.1:$vnc, vault $(mc_tilde "$vault")" >&2
   else
   printf '%s\n' "metacomputer: new VM $name: config/vms/$name.env, SSH 127.0.0.1:$ssh, live view 127.0.0.1:$vnc, vault $(mc_tilde "$vault")" >&2
   [ -z "$left" ] || printf '%s\n' "metacomputer: not copied from $MC_SETTINGS_LABEL: $left ($(mc_gs "$os" label) computers don't take them; $name has the defaults)" >&2
@@ -685,7 +746,7 @@ print(" ".join(out))') "
   if [ -n "$rprov" ] && mc_pv_has vm_billing "$rprov"; then
     # Something billed: the rate and what it keeps, before anything is made, in the provider's own words.
     "pv_${rprov//-/_}_vm_billing"
-  elif [ -n "$rprov" ] && [ "$rprov" != ubuntu-vm ]; then
+  elif [ -n "$rprov" ] && [ "$rprov" != ubuntu-vm ] && [ "$rprov" != mac-host ]; then
     # Billed by the hour, stopped or not (lib/cloud/vps.py): the rate, and that only deleting it stops the charges.
     a="$(MCOMP_VM="$name" remote_py rates --vm "$name" 2>/dev/null || true)"
     if [ "${idle:-15}" = off ]; then a2="Its idle stop is off (IDLE_STOP=off): it would save nothing there."
@@ -694,7 +755,7 @@ print(" ".join(out))') "
   fi
   if [ "${ASSUME_YES:-0}" != 1 ]; then
     if [ -n "$rprov" ]; then
-      printf 'Set up %s now? %s [y/N] ' "$name" "$(if [ "$rprov" = ubuntu-vm ]; then echo "This takes your server over for metacomputer: its firewall, accounts and desktop (about 10 minutes)."; else mc_pv "$rprov" vm_create_confirm || echo "This makes the server on $rlabel, then installs the desktop (about 10 minutes)."; fi)"
+      printf 'Set up %s now? %s [y/N] ' "$name" "$(if [ "$rprov" = ubuntu-vm ]; then echo "This takes your server over for metacomputer: its firewall, accounts and desktop (about 10 minutes)."; elif [ "$rprov" = mac-host ]; then echo "The host's own runner builds it there (minutes; a macOS VM's first build there downloads Apple's restore image)."; else mc_pv "$rprov" vm_create_confirm || echo "This makes the server on $rlabel, then installs the desktop (about 10 minutes)."; fi)"
     else
     if [ "${#GS_CREATE_INSTEAD[@]}" -gt 0 ]; then printf 'Make the %s VM %s now? (Above: what it is and takes.) [y/N] ' "$(mc_gs "$os" label)" "$name"
     elif [ -n "$os" ]; then printf 'Build the %s VM %s now? (Above: what it downloads and takes.) [y/N] ' "$(mc_gs "$os" label)" "$name"
@@ -717,7 +778,9 @@ print(" ".join(out))') "
   else
   ( unset MCOMP_CONFIG MCOMP_VM MCOMP_VM_NOTICE; mc_export_provider_env; exec "$SELF" --vm "$name" build ) || rc=$?
   fi
-  if [ "$rc" = 0 ] && [ -n "$os" ] && declare -F "gs_${os}_cli_after_build" >/dev/null; then
+  if [ "$rc" = 0 ] && [ "$hosted" = 1 ]; then
+    :     # its build said what's next (and, for a guest its owner approves, the host owner's step there)
+  elif [ "$rc" = 0 ] && [ -n "$os" ] && declare -F "gs_${os}_cli_after_build" >/dev/null; then
     say "the VM $name is built."
     "gs_${os}_cli_after_build" "$name" || rc=$?
   elif [ "$rc" = 0 ]; then
@@ -736,6 +799,15 @@ print(" ".join(out))') "
   fi
   return "$rc"
 }
+# SETTINGS_FILE: "ID VMID" when it's a VM this Mac keeps for a controlling Mac (the line its vm create wrote:
+# MCOMP_HOSTED_VM, lib/hostkit/agent.py marker) and its name is ID-NAME; nothing otherwise.
+vm_hosted_mark() {
+  local m
+  [ -n "$1" ] && [ -f "$1" ] || return 0
+  m="$(sed -n 's/^# Kept for a controlling Mac (lib\/hostkit\/agent\.py): controller \([a-z][a-z0-9]\{5\}\), VM id \([0-9a-f]\{32\}\) (\.hosted\/\1\/vms\.json)\.$/\1 \2/p' "$1" | head -1)"
+  [ -n "$m" ] && [ "${VM_NAME#"${m%% *}"-}" != "$VM_NAME" ] && printf '%s\n' "$m"
+  return 0
+}
 vm_q() { # KEY VALUE: KEY='VALUE' for a settings file (quoted for bash, each ' as '\''; through a variable, as macOS's
   local q="'\\''" v      # bash 3.2 keeps the backslashes of a quoted replacement and wrote 'it\'\\'\'s')
   v="${2//\'/$q}"
@@ -744,10 +816,10 @@ vm_q() { # KEY VALUE: KEY='VALUE' for a settings file (quoted for bash, each ' a
 
 # `vm delete NAME` runs with NAME's own settings (its baseline, lock, runtime folders): when this command's settings
 # are another VM's, it runs itself again with --vm NAME, and the checks below happen there.
-vm_delete() { # NAME [--confirm NAME] [--force] [--delete-vault] [--delete-volumes]
-  local name="" confirm_name="" force=0 del_vault=0 del_vols=0 yes_given=0 remove_from_server=0 checked_provider="" a args=("$@")
-  sa_check metacomputer "vm delete NAME [--confirm NAME] [--force] [--delete-vault] [--delete-volumes] [--remove-from-server] [--checked-provider] [--yes]" \
-    1 1 "--force --delete-vault --delete-volumes --remove-from-server --checked-provider --yes -y" "--confirm=" "$@" || return 0
+vm_delete() { # NAME [--confirm NAME] [--force] [--delete-vault] [--delete-volumes] [--forget]
+  local name="" confirm_name="" force=0 del_vault=0 del_vols=0 yes_given=0 remove_from_server=0 checked_provider="" forget=0 a args=("$@")
+  sa_check metacomputer "vm delete NAME [--confirm NAME] [--force] [--delete-vault] [--delete-volumes] [--remove-from-server] [--checked-provider] [--forget] [--yes]" \
+    1 1 "--force --delete-vault --delete-volumes --remove-from-server --checked-provider --forget --yes -y" "--confirm=" "$@" || return 0
   while [ $# -gt 0 ]; do
     case "$1" in
       --confirm) vc_once --confirm; [ $# -ge 2 ] || die "--confirm needs the VM's name"; confirm_name="$2"; shift ;;
@@ -757,8 +829,9 @@ vm_delete() { # NAME [--confirm NAME] [--force] [--delete-vault] [--delete-volum
       --delete-volumes) del_vols=1 ;;
       --remove-from-server) remove_from_server=1 ;;
       --checked-provider) checked_provider=--checked-provider ;;   # an unresolved launch: you've looked at the provider (your own terminal)
+      --forget) forget=1 ;;   # a VM on a Mac host that can't be reached: let go of it here only (your own terminal)
       --yes|-y) yes_given=1 ;;
-      -*) die "unknown option $1 (metacomputer vm delete NAME [--confirm NAME] [--force] [--delete-vault] [--delete-volumes] [--remove-from-server] [--checked-provider])" ;;
+      -*) die "unknown option $1 (metacomputer vm delete NAME [--confirm NAME] [--force] [--delete-vault] [--delete-volumes] [--remove-from-server] [--checked-provider] [--forget])" ;;
       *) [ -z "$name" ] || die "one VM at a time (got '$name' and '$1')"; name="$1" ;;
     esac
     shift
@@ -788,10 +861,14 @@ vm_delete() { # NAME [--confirm NAME] [--force] [--delete-vault] [--delete-volum
   script_handoff_hold || exit 4
   if [ "${MC_REMOTE:-0}" = 1 ]; then vm_delete_remote; return $?; fi
   [ "$remove_from_server" = 0 ] || die "--remove-from-server is for your own server (a computer reached over SSH); nothing was deleted"
+  [ "$forget" = 0 ] || die "--forget is for a VM on a Mac host you control whose host can't be reached; nothing was deleted"
   command -v "$LUME" >/dev/null 2>&1 || die "the VM runner $LUME isn't installed; nothing was deleted"
-  local settings_file="" own_vault="$MC_VMS_APP_DIR/$VM_NAME" lab_p first v
+  local settings_file="" own_vault="$MC_VMS_APP_DIR/$VM_NAME" lab_p first v hosted_mark=""
   [ "$MC_SETTINGS_KIND" = vm ] && settings_file="$LOCAL_CONFIG"
   lab_p="$(cd "$LAB_ROOT" && pwd -P)" || die "can't read the checkout's folder; nothing was deleted"
+  # A VM this Mac keeps for a controlling Mac (docs/hosts.md): its keys and its entry in that Mac's list go with it,
+  # as when the host agent deletes it.
+  hosted_mark="$(vm_hosted_mark "$settings_file")"
   vm_delete_plan
   # The plan, then the name typed: never --yes.
   printf '%s\n' "This deletes:"
@@ -801,10 +878,12 @@ vm_delete() { # NAME [--confirm NAME] [--force] [--delete-vault] [--delete-volum
   [ -z "$settings_file" ] || printf '%s\n' "  its settings, config/vms/$VM_NAME.env, and its runtime folder"
   [ "$del_vault" = 0 ] || printf '%s\n' "  its vault folder $(mc_tilde "$own_vault"), with every secret in it"
   [ -z "$DP_VOLS" ] || printf '%s\n' "  its volumes: $DP_VOLS(each asks again)"
+  [ -z "$hosted_mark" ] || printf '%s\n' "  its SSH keys ($(mc_tilde "$SSH_DIR"), the controlling Mac's public keys with them) and its entry in that Mac's list here (.hosted/${hosted_mark%% *}/vms.json): it's a VM kept for the controlling Mac ${hosted_mark%% *}"
   printf '%s\n' "It keeps:"
   [ "$del_vault" = 1 ] || printf '%s\n' "  the vault folder $(mc_tilde "$(mc_vault_dir)") (--delete-vault deletes a VM's own)"
   [ "$del_vols" = 1 ] || [ -z "${VOLUMES:-}" ] || printf '%s\n' "  its volumes, $VOLUMES (--delete-volumes)"
-  printf '%s\n' "  its logs ($(vm_path "$LOG_DIR")) and SSH keys ($(mc_tilde "$SSH_DIR"))"
+  if [ -n "$hosted_mark" ]; then printf '%s\n' "  its logs ($(vm_path "$LOG_DIR"))"
+  else printf '%s\n' "  its logs ($(vm_path "$LOG_DIR")) and SSH keys ($(mc_tilde "$SSH_DIR"))"; fi
   ! declare -F "gs_${MC_GUEST}_cli_delete_keeps" >/dev/null || "gs_${MC_GUEST}_cli_delete_keeps"   # a guest's own
   [ -n "$settings_file" ] || printf '%s\n' "  its settings file, $MC_SETTINGS_LABEL"
   # The typed name guards against a slip, not against a program: anything with a terminal can type it (docs).
@@ -846,6 +925,13 @@ vm_delete() { # NAME [--confirm NAME] [--force] [--delete-vault] [--delete-volum
     rm -f "$settings_file" && gone+=("config/vms/$VM_NAME.env")
     if [ "$DP_RUN" = 1 ]; then
       a="$(vm_rmtree "$lab_p" ".run-vms/$VM_NAME")" || warn "kept its runtime folder: $a"
+    fi
+  fi
+  if [ -n "$hosted_mark" ]; then
+    if a="$("$PY" -I -B "$LAB_ROOT/lib/hostkit/hosted.py" forget --vm "$VM_NAME" --controller "${hosted_mark%% *}" --id "${hosted_mark#* }" 2>&1)"; then
+      gone+=("its keys and its entry in the controlling Mac's list")
+    else
+      warn "kept its keys or its entry in .hosted/${hosted_mark%% *}/vms.json: ${a#metacomputer: }"
     fi
   fi
   if [ "$del_vault" = 1 ]; then
@@ -904,9 +990,21 @@ vm_delete_remote() {
   lab_p="$(cd "$LAB_ROOT" && pwd -P)" || die "can't read the checkout's folder; nothing was deleted"
   if remote_made; then remote_can_ask || die "deleting $VM_NAME's instance needs $(remote_where)'s credentials ($(remote_cred_names)) in this command's environment (docs/remote.md); nothing was deleted"; fi
   [ "$remove_from_server" = 0 ] || ! remote_made || die "--remove-from-server is for your own server: $(remote_where) deletes its computer whole; nothing was deleted"
+  if [ "$forget" = 1 ]; then
+    [ "${PROVIDER:-}" = mac-host ] || die "--forget is for a VM on a Mac host you control whose host can't be reached; nothing was deleted"
+    # It lets go of the VM here without its host (one that's gone, or can't be reached): what may be left there stays,
+    # so only the person decides that, at their own terminal. (After the handoff hold, as every change here.)
+    user_tty || die "vm delete $VM_NAME --forget lets go of it here and leaves whatever is left of it on its host, so it's yours to run: in your own terminal (not through Claude Code, Codex or another agent). Nothing was deleted"
+    # Only for a host that doesn't answer: one whose agent does deletes the VM itself (without --forget).
+    if "$PY" "$LAB_ROOT/lib/hostkit/hosts.py" status "${SSH_HOST:-}" --json >/dev/null 2>&1; then
+      die "$(remote_where) answers, so it deletes $VM_NAME itself: metacomputer vm delete $VM_NAME, without --forget. Nothing was deleted"
+    fi
+  fi
   remote_delete_plan
   printf '%s\n' "This deletes:"
   if remote_made && mc_pv_has vm_delete_what; then mc_pv_run vm_delete_what
+  elif [ "${PROVIDER:-}" = mac-host ] && [ "$forget" = 1 ]; then printf '%s\n' "  nothing on $(remote_where), which doesn't answer (--forget): what may be left there is said at the end"
+  elif [ "${PROVIDER:-}" = mac-host ]; then printf '%s\n' "  its VM on $(remote_where), through the host's agent: its disk, baseline and checkpoints there, and its settings and keys there"
   elif remote_made; then printf '%s\n' "  its server on $(remote_where) and the server's disk (everything on it), its firewall and its first-boot SSH key there"
   elif [ "$remove_from_server" = 1 ]; then printf '%s\n' "  metacomputer's setup on your server at ${SSH_HOST:-?}, through your own SSH and sudo: its SSH settings (yours put back), its firewall, its sudo rules and its accounts' access (their homes and the packages stay)"
   else printf '%s\n' "  nothing on your server: $VM_NAME is your own server at ${SSH_HOST:-?}, which stays as it is (--remove-from-server takes metacomputer's setup off it)"; fi
@@ -932,8 +1030,22 @@ vm_delete_remote() {
   first="$RDP_SIG"
   remote_delete_plan
   [ "$RDP_SIG" = "$first" ] || die "$VM_NAME changed while you were confirming ($first, now $RDP_SIG); nothing was deleted. Run this again"
+  # A VM on a Mac host you control: the host deletes it first (its checkpoints, baseline, settings and keys there:
+  # its agent's delete), and only then does this Mac let go of it (its identity, tokens, vault binding, settings). A
+  # host that refuses, or can't be reached, leaves everything here as it was (vm delete --forget, at your own
+  # terminal, is for a host that's gone).
+  local hosted_first=0
+  if [ "${PROVIDER:-}" = mac-host ] && [ "$forget" = 1 ]; then
+    hosted_first=1      # nothing asked of a host that doesn't answer
+  elif [ "${PROVIDER:-}" = mac-host ]; then
+    say "deleting $VM_NAME on $(remote_where) first (its agent's delete: its checkpoints and baseline there too)"
+    remote_py delete --vm "$VM_NAME" --network-too \
+      || die "it wasn't deleted on $(remote_where) (above), so nothing here was changed: its identity, tokens, vault binding and settings stay, and you can run this again"
+    gone+=("its VM on $(remote_where)"); hosted_first=1
+  fi
   events_watcher_stop
   hub_stop
+  [ "${PROVIDER:-}" != mac-host ] || view_tunnel_close     # its live view's relay, if one is open
   if [ "$remove_from_server" = 1 ]; then
     say "taking metacomputer's setup off $SSH_HOST (as ${SETUP_USER:-?}, with your sudo)"
     # Never through a shared connection (your ssh config's ControlMaster): the check after the removal is a new
@@ -957,12 +1069,12 @@ vm_delete_remote() {
   if [ "$(mc_vault_dir)" = "$own_vault" ] && [ -S "$own_vault/vault.sock" ] && [ -x "$VAULT_BIN" ]; then
     MCOMP_VAULT_DIR="$own_vault" "$VAULT_BIN" lock >/dev/null 2>&1 && gone+=("its vault's live tokens and tunnel (the vault is locked)")
   fi
-  if remote_made; then
+  if remote_made && [ "$hosted_first" = 0 ]; then
     local had=0
     "$PY" -c 'import json, sys; sys.exit(0 if json.load(open(sys.argv[1])).get("instance") else 1)' "$RUN_DIR/remote.json" 2>/dev/null && had=1
     say "deleting what $(remote_where) has for $VM_NAME"
     remote_py delete --vm "$VM_NAME" --network-too $checked_provider || die "it wasn't deleted at $(remote_where) (above); its settings stay, so you can try again"
-    [ "$had" = 0 ] || gone+=("its $(mc_pv "${PROVIDER:-}" instance_word || echo instance) on $(remote_where)")
+    [ "$had" = 0 ] || gone+=("its $( [ "${PROVIDER:-}" = mac-host ] && echo VM || mc_pv "${PROVIDER:-}" instance_word || echo instance) on $(remote_where)")
   fi
   rm -f "$settings_file" && gone+=("config/vms/$VM_NAME.env")
   if [ "$run" = 1 ]; then a="$(vm_rmtree "$lab_p" ".run-vms/$VM_NAME")" || warn "kept its runtime folder: $a"; fi
@@ -974,6 +1086,16 @@ vm_delete_remote() {
   emit_event lifecycle vm_deleted info "The computer $VM_NAME was deleted" "" "name=$VM_NAME"
   local list=""; for v in ${gone[@]+"${gone[@]}"}; do list="${list:+$list, }$v"; done
   ok "deleted: ${list:-nothing}"
+  if [ "$forget" = 1 ]; then
+    a="$("$PY" -c 'import sys; sys.path.insert(0, sys.argv[1]); from hostkit import hosts
+try: print(hosts.read_host(sys.argv[2])["HOST_CONTROLLER"])
+except Exception: print("ID")' "$LAB_ROOT/lib" "${SSH_HOST:-}" 2>/dev/null || echo ID)"
+    printf '%s\n' "Forgotten here only (--forget): $(remote_where) wasn't asked. If it's still there, it may keep $a-$VM_NAME: the" \
+      "VM (its disk, baseline and checkpoints), its settings and keys there, and its entry in .hosted/$a/vms.json." \
+      "Its owner removes them there: metacomputer --vm $a-$VM_NAME checkpoint --delete LABEL for each checkpoint" \
+      "(metacomputer --vm $a-$VM_NAME checkpoints lists them), then metacomputer vm delete $a-$VM_NAME (which removes" \
+      "its entry and keys too). This Mac's settings and key for the host stay: metacomputer host remove ${SSH_HOST:-HOST}."
+  fi
   if ! remote_made && [ "$remove_from_server" = 0 ]; then
     printf '%s\n' "Your server still has metacomputer's setup: its accounts (cua, cuaadmin, mcfill, mcproxy), its desktop, its" \
       "SSH settings and its firewall, and its keys here still sign in to it. To take it off: on the server, with sudo," \

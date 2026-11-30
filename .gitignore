@@ -29,6 +29,9 @@ CLAUDE.local.md
 
 # per-VM settings (metacomputer vm create) and the default computer (metacomputer default)
 config/vms/
+# the Mac hosts this Mac controls (metacomputer host add), and on a host the VMs it keeps for its controllers
+config/hosts/
+.hosted/
 config/default-vm
 config/default-vm-*
 config/.default-vm.*

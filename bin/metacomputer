@@ -10,7 +10,8 @@
 #   --on PLACE                     act on the computer at PLACE: local (this Mac, or mac; your default computer when it's
 #                                  there), server (your own server), oci (Oracle Cloud), sprites (Fly Sprites),
 #                                  hetzner (Hetzner Cloud), digitalocean, vultr, vercel (Vercel Sandbox),
-#                                  cloudflare (Cloudflare Containers), or cloud (anywhere but this Mac).
+#                                  cloudflare (Cloudflare Containers), or cloud (anywhere but this Mac and your
+#                                  hosts); or a Mac host's name (metacomputer host add).
 #                                  With --vm, both must agree
 #   --os OS                        act on the computer that runs the operating system OS (as list's OS column names
 #                                  it): your default for that OS (default --os OS NAME), else your default computer
@@ -48,13 +49,22 @@
 #   vm create NAME --on cloudflare [--worker NAME] [--size SIZE] [--egress internet|off] [--idle-stop MIN]
 #                                  a Cloudflare container, run by a control Worker metacomputer puts into your
 #                                  Cloudflare account (docs/cloudflare.md)
+#   vm create NAME --on HOST [--os OS] [--from APPROVED]
+#                                  a VM on a Mac host you control (host add, below), made there by its own
+#                                  metacomputer, behind its gateway, reached through its host agent (docs/hosts.md)
+#   host add NAME --ssh ACCOUNT@ADDRESS [--port N] [--checkout DIR] [--python PATH] [--fingerprint SHA256:...]
+#           | host list [--json] | host status NAME [--json] | host remove NAME
+#                                  the Mac hosts this Mac controls: the line for the host's authorized_keys, its
+#                                  pinned key, what its agent keeps for this Mac (docs/hosts.md)
+#   host doctor [--json]           on a host: what could stand in a controlling Mac's key line's way there
 #   cloud status|doctor|setup|teardown PROVIDER [--json] [--org ORG] [--forget OP]
 #                                  what metacomputer made at a provider (oci, sprites, hetzner, digitalocean, vultr,
 #                                  vercel, cloudflare),
 #                                  checks, its network, removing it
-#   vm delete NAME [--confirm NAME] [--force] [--delete-vault] [--delete-volumes]
+#   vm delete NAME [--confirm NAME] [--force] [--delete-vault] [--delete-volumes] [--forget]
 #                                  delete a VM, its baseline and config/vms/NAME.env, after you type its name
-#                                  (--yes doesn't count); volumes and the vault folder stay unless their flag asks
+#                                  (--yes doesn't count); volumes and the vault folder stay unless their flag asks;
+#                                  --forget (your own terminal): a VM on a Mac host that doesn't answer, here only
 #   start [--no-volumes] | stop [--force] | restart | status [--json] | reset [--yes] [--discard-unsynced]
 #   who | release                  who is using the virtual computer / hand it over
 #   where                          project, config, skill and results folders
@@ -636,7 +646,7 @@ MC_ENV_SAID="$MC_ENV_VM$MC_ENV_CONFIG"
 # this checkout and its main VM (config/local.env); the listings report a default that doesn't resolve.
 MC_DEFAULT_MODE=""
 case "${1:-help}" in
-  default|help|-h|--help|setup|update|version) MC_DEFAULT_MODE=off ;;
+  default|help|-h|--help|setup|update|version|host) MC_DEFAULT_MODE=off ;;
   list) MC_DEFAULT_MODE=soft ;;
   vm) case "${2:-list}" in list|help|-h|--help) MC_DEFAULT_MODE=soft ;; esac ;;
   mcp|mcp-lazy)
@@ -700,7 +710,7 @@ fi
 # Which VM: a checkout with no settings of its own refuses rather than guess (scripts/lib.sh vm_target_check), except
 # for commands that act on no VM. Commands that change a VM, and the vault's, say which VM (and vault) first.
 case "$cmd" in
-  help|-h|--help|where|setup|vm|list|default|events|notify|learn|actions|version|agents|cloud) ;;
+  help|-h|--help|where|setup|vm|list|default|events|notify|learn|actions|version|agents|cloud|host) ;;
   task) case "${1:-}" in show|list) ;; *) vm_target_check ;; esac ;;   # show and list read only results/
   *) vm_target_check ;;
 esac
@@ -741,7 +751,7 @@ session_guard() {
   export MCOMP_GUARD_VM="$VM_NAME:$SSH_PORT"
 }
 case "$cmd" in
-  help|-h|--help|where|setup|update|version|list|default|events|notify|learn|actions|agents|each|mcp|mcp-lazy) ;;
+  help|-h|--help|where|setup|update|version|list|default|events|notify|learn|actions|agents|each|mcp|mcp-lazy|host) ;;
   volume|refdisk|contact-sheet|checkpoints|_*) ;;
   *) session_guard "$@" ;;
 esac
@@ -754,7 +764,7 @@ esac
 mc_sitting_gate() {
   local f="${RUN_DIR:-}/owners/sitting" why rc
   [ -n "${RUN_DIR:-}" ] && { [ -e "$f" ] || [ -L "$f" ]; } || return 0
-  case "$cmd" in help|-h|--help|where|version|list|default|who|status|handoff|events|actions|agents|learn|mcp-lazy) return 0 ;; esac
+  case "$cmd" in help|-h|--help|where|version|list|default|who|status|handoff|events|actions|agents|learn|mcp-lazy|host) return 0 ;; esac
   [ "$cmd" != task ] || case "${1:-}" in show|list) return 0 ;; esac    # they read only results/ on this Mac
   if [ "$cmd" = mcp ] && [ "${MCOMP_DIRECT_BRIDGE:-}" != 1 ] && [ "${MCOMP_MCP_HUB:-${MCP_HUB:-on}}" = on ]; then return 0; fi
   user_tty && return 0
@@ -873,7 +883,10 @@ vm_state_word() { # running, unknown (vm_status) or off: for the Python commands
 
 # --- a computer reached over SSH (scripts/lib.sh MC_REMOTE; lib/remote.py; docs/remote.md) -------------------
 remote_made() { [ "${PROVIDER:-ubuntu-vm}" != ubuntu-vm ]; }    # a provider makes (and starts, stops) it
-remote_where() { mc_pv "${PROVIDER:-}" label || printf '%s' "your own server at ${SSH_HOST:-?}"; }   # its manifest's label
+remote_where() { # its manifest's label; a VM on a Mac host you control: that host
+  if [ "${PROVIDER:-}" = mac-host ]; then printf 'the host %s' "${SSH_HOST:-?}"; return 0; fi
+  mc_pv "${PROVIDER:-}" label || printf '%s' "your own server at ${SSH_HOST:-?}"
+}
 # What lib/remote.py plan says of this computer's provider (its outside layer, what a stopped computer bills, how a
 # stop asks the guest): read once, in this shell, by remote_plan_load, which fails (saying why) when it can't be read
 # or a word isn't one it knows. A plan that can't be read is never taken for "no": the commands that need it refuse.
@@ -892,6 +905,12 @@ remote_plan() { # KEY: one word of the plan remote_plan_load read in this shell 
   local v; v="$(printf '%s\n' "${MC_REMOTE_PLAN:-}" | sed -n "s/^$1=//p" | head -1)"
   [ -n "$v" ] && printf '%s\n' "$v"
 }
+hosted_name() { # the host's own name for this VM (its record: the agent's answer at create), else CONTROLLER-NAME
+  "$PY" -c 'import json, re, sys
+try: v = json.load(open(sys.argv[1])).get("host_vm") or ""
+except (OSError, ValueError): v = ""
+print(v if re.fullmatch(r"[a-z][a-z0-9]{5}-[a-z0-9-]{1,17}", v) else "ID-" + sys.argv[2])' "$RUN_DIR/remote.json" "$VM_NAME"
+}
 remote_billing_words() { # what a stopped computer still bills there, in words (remote_plan_load first)
   case "$(remote_plan billing_stopped)" in
     full) echo "$(remote_where) bills it in full while it's stopped: only deleting it (metacomputer vm delete $VM_NAME) stops the charges" ;;
@@ -903,6 +922,37 @@ remote_billing_words() { # what a stopped computer still bills there, in words (
 remote_only_mac() { # WHAT WHY: refused for a computer elsewhere, saying why (lib/cloud/capabilities.py's feature map)
   [ "${MC_REMOTE:-0}" = 1 ] || return 0
   die "$1 isn't available for $VM_NAME, a computer reached over SSH ($(remote_where)): $2"
+}
+# A VM on a Mac host you control (docs/hosts.md; lib/hostkit): its checkpoints are the host's (its agent's checkpoint
+# list|save|restore|delete), taken with the computer stopped; its baseline stays the host's own (no reset or baseline
+# from here).
+hosted_snapshot() { # reset|baseline|restore|checkpoint|checkpoints ARGS...
+  local c="$1" a name="" del=0; shift
+  parse_flags "$@"
+  for a in ${REST[@]+"${REST[@]}"}; do case "$a" in --delete) del=1 ;; --replace|--with-volumes) die "checkpoint $a isn't available for $VM_NAME, a VM on $(remote_where): delete the checkpoint first (checkpoint --delete NAME); its volumes are this Mac's" ;; *) name="$a" ;; esac; done
+  case "$c" in
+    reset|baseline) die "$c isn't available for $VM_NAME, a VM on $(remote_where): its baseline is the host's own. Checkpoints work: metacomputer --vm $VM_NAME checkpoint NAME (stopped), restore NAME" ;;
+    checkpoints) remote_py checkpoint --vm "$VM_NAME" list; return $? ;;
+  esac
+  [[ "$name" =~ ^[a-z0-9][a-z0-9-]{0,39}$ ]] || die "checkpoint names: lowercase letters, digits and dashes (max 40)"
+  expect_guard
+  owners_check
+  handoff_hold_unless_override
+  case "$c:$del" in
+    restore:*) confirm "Replace $VM_NAME on $(remote_where) with its checkpoint '$name'? Its current state is discarded"
+               remote_py checkpoint --vm "$VM_NAME" restore "$name" ;;
+    checkpoint:1) confirm "Delete $VM_NAME's checkpoint '$name' on $(remote_where)?"
+                  remote_py checkpoint --vm "$VM_NAME" delete "$name" ;;
+    *) vm_running "$VM_NAME" && die "a checkpoint is taken from the stopped computer: run 'metacomputer --vm $VM_NAME stop' first"
+       remote_py checkpoint --vm "$VM_NAME" create "$name" ;;
+  esac
+}
+hosted_net() { # status [--json] | anything else
+  case "${1:-status}" in
+    status) printf '%s\n' "network of $VM_NAME: $(remote_where)'s own gateway (outside the VM, on the host): no host LAN, tailnet or" \
+              "  host services, whatever its settings; its egress and allowlist are the host owner's to set there" ;;
+    *) die "metacomputer net ${1:-} isn't available for $VM_NAME: its network is $(remote_where)'s gateway, set there by the host's owner (docs/hosts.md)" ;;
+  esac
 }
 do_start_remote() {
   parse_flags "$@"
@@ -957,6 +1007,7 @@ do_stop_remote() {
     fi
   fi
   hub_stop
+  [ "${PROVIDER:-}" != mac-host ] || view_tunnel_close     # its live view's relay, if one is open
   if [ -s "$RUN_DIR/manual-recording" ]; then
     say "finishing the desktop recording first"
     ( do_record stop ) || warn "could not finish the recording (metacomputer record stop)"
@@ -1035,17 +1086,52 @@ vault_disconnect() { # the vault's connections to this computer (its API proxy's
   MCOMP_VAULT_DIR="$d" "$VAULT_BIN" disconnect --vm "$VM_NAME" >/dev/null 2>&1 \
     || warn "the vault didn't say it closed its tunnel to $VM_NAME (metacomputer secrets status)"
 }
-view_tunnel_close() { # the live view's tunnel to a computer elsewhere, if this Mac's ssh holds it open
+# A VM on a Mac host you control (docs/hosts.md): its live view through the host's agent (lib/hostkit/computer.py
+# view-relay: this Mac's 127.0.0.1:VNC_PORT, each connection its own ssh to the host asking for `view NAME`, which the
+# agent relays to the VM's gateway there). Up within 5 s; it ends 20 s after its last connection, or when none comes.
+# The live view relay of this VM on a Mac host (lib/hostkit/computer.py view-relay) when it's this VM's own and listens
+# on its VNC_PORT now: its pid (RUN_DIR/view-relay.pid, its command line and its socket checked); nothing otherwise.
+hosted_view_relay_pid() {
+  local p c
+  p="$(head -c 12 "$RUN_DIR/view-relay.pid" 2>/dev/null | tr -cd 0-9)"
+  [ -n "$p" ] || return 0
+  c="$(proc_field command "$p")"
+  case "$c" in *"/lib/hostkit/computer.py view-relay --vm $VM_NAME --port $VNC_PORT --wait "*) ;; *) return 0 ;; esac
+  lsof -nP -a -p "$p" -iTCP@127.0.0.1:"$VNC_PORT" -sTCP:LISTEN -t 2>/dev/null | grep -qx "$p" && printf '%s\n' "$p"
+  return 0
+}
+hosted_view_relay() {
+  mc_guest_has guest_vnc || die "$VM_NAME's live view is its window on $(remote_where)'s own screen ($(mc_guest label): no VNC to relay to this Mac yet)"
+  # Its own relay, open already (a view a moment ago): used again, its 20 s counted afresh (SIGUSR1).
+  local p; p="$(hosted_view_relay_pid)"
+  if [ -n "$p" ] && kill -USR1 "$p" 2>/dev/null; then
+    ok "live view relay: 127.0.0.1:$VNC_PORT -> $VM_NAME, through $(remote_where)'s agent, the one open already (connect within 20 s; it closes 20 s after the viewer does)"
+    return 0
+  fi
+  ! lsof -nP -iTCP:"$VNC_PORT" -sTCP:LISTEN >/dev/null 2>&1 || die "something on this Mac listens on 127.0.0.1:$VNC_PORT already (VNC_PORT); nothing was opened"
+  mkdir -p "$LOG_DIR/tunnel" && chmod 700 "$LOG_DIR/tunnel"
+  daemonize "$LOG_DIR/tunnel/view-relay.log" "$PY" "$LAB_ROOT/lib/hostkit/computer.py" view-relay --vm "$VM_NAME" --port "$VNC_PORT" --wait 20
+  printf '%s\n' "$!" > "$RUN_DIR/view-relay.pid"
+  local i=0; while ! lsof -nP -iTCP:"$VNC_PORT" -sTCP:LISTEN >/dev/null 2>&1 && [ $i -lt 20 ]; do sleep 0.25; i=$((i + 1)); done
+  lsof -nP -iTCP:"$VNC_PORT" -sTCP:LISTEN >/dev/null 2>&1 || die "the live view's relay to $(remote_where) didn't start (its log: $(mc_tilde "$LOG_DIR/tunnel/view-relay.log"))"
+  ok "live view relay: 127.0.0.1:$VNC_PORT -> $VM_NAME, through $(remote_where)'s agent (connect within 20 s; it closes 20 s after the viewer does)"
+}
+view_tunnel_close() { # the live view's tunnel to a computer elsewhere, if this Mac's ssh holds it open (or its relay,
+  # for a VM on a Mac host)
   local p
   for p in $(lsof -nP -iTCP:"$VNC_PORT" -sTCP:LISTEN -t 2>/dev/null); do
     [ "$(proc_field comm "$p")" = ssh ] && kill "$p" 2>/dev/null || true
   done
+  p="$(hosted_view_relay_pid)"
+  if [ -n "$p" ]; then kill "$p" 2>/dev/null || true; fi
+  rm -f "$RUN_DIR/view-relay.pid"
 }
 view_tunnel() { # a computer elsewhere: an SSH tunnel from 127.0.0.1:VNC_PORT here to its live view (x11vnc on its own
   # 127.0.0.1:5900), opened with its view key (which may open that one forward and nothing else). It stays up while
   # a viewer that connects within 20 s is connected, then closes by itself.
   [ "${MC_REMOTE:-0}" = 1 ] || return 0
   vm_running "$VM_NAME" || die "$VM_NAME doesn't answer (metacomputer start)"
+  [ "${PROVIDER:-}" != mac-host ] || { hosted_view_relay; return $?; }
   if lsof -nP -iTCP:"$VNC_PORT" -sTCP:LISTEN 2>/dev/null | awk 'NR>1{print $1}' | grep -qx ssh; then return 0; fi
   ! lsof -nP -iTCP:"$VNC_PORT" -sTCP:LISTEN >/dev/null 2>&1 || die "something else on this Mac listens on 127.0.0.1:$VNC_PORT (VNC_PORT); nothing was opened"
   ssh_base view
@@ -1467,7 +1553,7 @@ do_status() {
   local hub; hub="$("$PY" "$LAB_ROOT/lib/mcp_hub.py" status --json 2>/dev/null || echo '{}')"
   local stg; stg="$(storage_py status --json 2>/dev/null || echo '{}')"
   record_env
-  MC_PV_STATUS_NETWORK="$(mc_pv "${PROVIDER:-}" status_network || true)" MC_PV_STATUS_UINPUT="$(mc_pv "${PROVIDER:-}" status_uinput || true)" \
+  MC_PV_STATUS_NETWORK="$(if [ "${PROVIDER:-}" = mac-host ]; then echo "the host's own gateway, outside the VM (no host LAN, tailnet or host services), set there by its owner   SSH only through the host's agent"; else mc_pv "${PROVIDER:-}" status_network || true; fi)" MC_PV_STATUS_UINPUT="$(mc_pv "${PROVIDER:-}" status_uinput || true)" \
   "$PY" - "$json" "$vm_state" "$base_state" "$gw" "$fwd" "$lease" "$ssh_ok" "$gs" "$mcp" "${hs:-}" "$LUME" "$layout" "$ev" "$LAB_ROOT/lib" "$hub" "$stg" "$remote" <<'EOF'
 import json, math, os, re, sys
 js, vm, base, gw, fwd, lease, sshok, gs, mcp, hs, lume, layout, ev, lib, hub, stg, remote = sys.argv[1:]
@@ -2802,7 +2888,12 @@ do_view() { # [--open | --print | --tailnet | --forget] [--remember | --no-remem
     esac
   done
   case "$mode:$flag" in tailnet:?*|print:?*|forget:?*) die "usage: --$flag goes with --open or plain view" ;; esac
-  # A guest whose live view is its window on this Mac's screen (guests/OS/cli.sh gs_OS_cli_view): no VNC, no tunnel.
+  # A guest whose live view is its window on this Mac's screen (guests/OS/cli.sh gs_OS_cli_view): no VNC, no tunnel. On a
+  # Mac host you control, that window is on the host's screen.
+  if [ "${PROVIDER:-}" = mac-host ] && ! mc_guest_has guest_vnc; then
+    echo "$VM_NAME's live view is its own window on $(remote_where)'s screen ($(mc_guest label): no VNC); there, its owner opens it with metacomputer --vm $(hosted_name) view --open. A live view that reaches this Mac is a later item."
+    return 0
+  fi
   if declare -F "gs_${MC_GUEST}_cli_view" >/dev/null; then
     case "$mode:$flag" in
       open:|:) vm_running "$VM_NAME" || [ "$mode" = open ] || { echo "$VM_NAME is off; its live view is its window on this Mac's screen: metacomputer --vm $VM_NAME view --open"; return 0; }
@@ -2826,6 +2917,14 @@ do_view() { # [--open | --print | --tailnet | --forget] [--remember | --no-remem
 }
 
 view_print() {
+  if [ "${PROVIDER:-}" = mac-host ]; then
+    printf '%s\n' "Live view of $VM_NAME's desktop ($(remote_where); VNC, view + take over), through the host's agent only:" \
+      "  on this Mac:          metacomputer --vm $VM_NAME view --open   (opens the relay, then Screen Sharing)" \
+      "  any VNC client here:  metacomputer --vm $VM_NAME view --tunnel, then connect to 127.0.0.1:$VNC_PORT within 20 s" \
+      "  password:             $(vnc_password_hint)" \
+      "The host's agent relays it to the VM's own gateway on the host, which listens on the host's 127.0.0.1 only."
+    return 0
+  fi
   if [ "${MC_REMOTE:-0}" = 1 ]; then
     cat <<EOF
 Live view of $VM_NAME's desktop ($(remote_where); VNC, view + take over), through SSH only:
@@ -3372,12 +3471,15 @@ if [ "${MC_REMOTE:-0}" = 1 ]; then
               # handoff check itself (scripts/lib.sh script_handoff_hold), as it does run on its own.
               mc_export_provider_env; exec "$LAB_ROOT/scripts/remote-build.sh" "$@" ;;
     reset|baseline|restore|checkpoint|checkpoints)
+              if [ "${PROVIDER:-}" = mac-host ]; then hosted_snapshot "$cmd" "$@"; exit $?; fi
               if mc_pv_has snapshot; then mc_pv_run snapshot "$cmd" "$@"; exit $?; fi
               remote_only_mac "$cmd" "$("$PY" "$LAB_ROOT/lib/remote.py" missing --provider "${PROVIDER:-}" --feature "$cmd" 2>/dev/null || echo "it has no snapshots")" ;;
     net)      # --override (owners_check's, as for start and stop) and nothing else is taken out; what's left is checked
               # again with net's own grammar (mc_strict), so no other flag is dropped here unread.
               mc_n=(); for mc_a in "$@"; do case "$mc_a" in --override) OVERRIDE=1 ;; *) mc_n+=("$mc_a") ;; esac; done
               set -- ${mc_n[@]+"${mc_n[@]}"}; mc_strict net "$@"
+              # A VM on a Mac host you control: its network is the host's gateway, set there by its owner.
+              [ "${PROVIDER:-}" != mac-host ] || { hosted_net "$@"; exit $?; }
               case "${1:-status}" in
                 status) [ $# -le 1 ] || { [ $# -eq 2 ] && [ "$2" = --json ]; } \
                           || mc_usage_error "usage: metacomputer net status [--json]   (nothing was run)"
@@ -3405,6 +3507,13 @@ mc_no_input_reset() {
 # A guest's own command (guests/OS/cli.sh), for a computer that runs that guest (its settings' GUEST).
 mc_guest_run() { # OS ARGS...
   local g="$1"; shift
+  # A VM on a Mac host you control: a guest's own commands (its owner's approvals) are the host owner's, on the host's
+  # own screen, until a live view that reaches this Mac exists.
+  if [ "${PROVIDER:-}" = mac-host ] && [ "$MC_GUEST" = "$g" ]; then
+    case "${1:-}" in -h|--help|help) ;; *)
+      die "metacomputer $g ${1:-} for $VM_NAME is the host's owner's to run, on $(remote_where)'s own screen (its window is there): there, metacomputer --vm $(hosted_name) $g ${1:-approve}. Then this computer is ready here (metacomputer --vm $VM_NAME start)" ;;
+    esac
+  fi
   [ "$MC_GUEST" = "$g" ] || die "metacomputer $g isn't available for $VM_NAME, which runs $(mc_guest label) ($MC_SETTINGS_LABEL): it's for $(mc_gs "$g" label) computers; name one: metacomputer --vm NAME $g ..."
   "gs_${g}_cli_run" "$@"
 }
@@ -3524,6 +3633,9 @@ case "$cmd" in
   shop)       export_options; MCOMP_VAULT_BIN="$VAULT_BIN" MCOMP_VM_NAME="$VM_NAME" MCOMP_SELF="$0" exec "$PY" "$LAB_ROOT/lib/shop.py" "$@" ;;
   learn)      export_options; exec "$PY" "$LAB_ROOT/lib/learn.py" "$@" ;;
   agents)     exec "$PY" "$LAB_ROOT/lib/agents.py" "$@" ;;
+  host)       # the Mac hosts this Mac controls (docs/hosts.md): its own parser (lib/hostkit/hosts.py) refuses what it
+              # wouldn't use before it does anything
+              exec "$PY" "$LAB_ROOT/lib/hostkit/hosts.py" "$@" ;;
   cloud)      [ $# -ge 2 ] || die "usage: metacomputer cloud status|doctor|setup|teardown PROVIDER [--json]$MC_PROVIDER_CLOUD_USAGE [--forget OP]   (PROVIDER: ${MC_PROVIDERS// /, })"
               # teardown deletes what metacomputer left at the provider, servers included, and --forget drops the
               # record of a launch that may have made one: the user's own call, at their own terminal (an agent says

@@ -1183,10 +1183,15 @@ def cmd_tunnel(args):
     ep = target_endpoint(args)
     if not ep["proxy"]:
         return 0
-    h = transport_hooks(ep["transport"], "tunnel")
-    if h is None:
-        raise Refused(f"the {ep['transport']} transport gives the vault no provider id to check: nothing to bind")
-    proxy, chk, tid = h.tunnel(sys.modules[__name__], args, ep)
+    if ep["transport"] == "host":
+        # A VM on a Mac host you control: the host agent's relay, and the host's own id for the VM (lib/hostkit).
+        from hostkit import computer
+        proxy, chk, tid = computer.tunnel(sys.modules[__name__], args, ep)
+    else:
+        h = transport_hooks(ep["transport"], "tunnel")
+        if h is None:
+            raise Refused(f"the {ep['transport']} transport gives the vault no provider id to check: nothing to bind")
+        proxy, chk, tid = h.tunnel(sys.modules[__name__], args, ep)
     word = re.compile(r"[A-Za-z0-9._:/@=+_-]{1,200}")       # vault/Store.swift validTunnelArg
     if not (proxy and proxy[0].startswith("/") and all(word.fullmatch(x) for x in proxy)
             and len(chk) > 1 and chk[0] == proxy[0] and all(word.fullmatch(x) for x in chk)
@@ -1206,6 +1211,11 @@ def cmd_probe(args):
         ep = target_endpoint(args)
     except (AdapterError, Refused):     # a refusal (its settings) can't be told either
         print("unknown")
+        return 0
+    if ep["proxy"] is not None and ep["transport"] == "host":
+        # A VM on a Mac host you control: its host's agent says (lib/hostkit), within the timeout or "unknown".
+        from hostkit import computer
+        print(computer.probe(args, ep))
         return 0
     if ep["proxy"] is not None:
         # A connection through a provider's tunnel would wake (and bill) a computer that sleeps: a provider's own API
@@ -1493,6 +1503,10 @@ def run(argv=None):
         if a.cmd == "cloud":
             return cmd_cloud(a)
         s = settings_for(a.vm)
+        if s.get("PROVIDER") == "mac-host":
+            # A VM on a Mac host you control (lib/hostkit): its lifecycle is the host agent's, asked over SSH.
+            from hostkit import computer
+            return computer.command(sys.modules[__name__], s, a)
         return {"create": cmd_create, "abort": cmd_abort, "wake": cmd_wake, "sleep": cmd_sleep, "delete": cmd_delete,
                 "status": cmd_status, "state": cmd_state, "rates": cmd_rates, "user-data": cmd_user_data,
                 "plan": cmd_plan, "key-lists": cmd_key_lists, "egress": cmd_egress, "resolvers": cmd_resolvers,

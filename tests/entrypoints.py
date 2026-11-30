@@ -142,6 +142,15 @@ PROGRAMS = {
                               ["internal-caller", "--user"]], synth=True),
     "lib/page_guest.py": P("py", [["read", "{}"], ["page-close", "{}"]]),
     "lib/placement.py": P("py", [["resolve", "--vm", "v"], ["name-ok", "n"], ["places"]], synth=True),
+    # Mac hosts (docs/hosts.md): the host's agent (its key line's forced command: env -i, then python3 -I -E -B), this
+    # Mac's host commands (bin/metacomputer host), a hosted computer's build (scripts/remote-build.sh) and live view
+    # (bin/metacomputer view), and the vault's tunnel to one (lib/hostkit/computer.py tunnel)
+    "lib/hostkit/agent.py": P("py", [["--controller", "abc123"]]),
+    "lib/hostkit/hosts.py": P("py", [["list"], ["list", "--json"], ["status", "h1"], ["add", "h1", "--ssh", "u@192.0.2.9"],
+                                     ["remove", "h1"], ["doctor"], ["doctor", "--json"]], synth=True),
+    "lib/hostkit/computer.py": P("py", [["build", "--vm", "v"], ["view-relay", "--vm", "v", "--port", "6000"]], synth=True),
+    "lib/hostkit/hosted.py": P("py", [["forget", "--vm", "abc123-v", "--controller", "abc123", "--id", "0" * 32]]),
+    "lib/hostkit/vault-tunnel": P("sh", [["-F/dev/null", "-oBatchMode=yes", "-oIdentitiesOnly=yes", "-oIdentityFile=/h/.ssh/metacomputer@hosts/h1/controller", "-oUserKnownHostsFile=/h/.ssh/metacomputer@hosts/h1/known_hosts", "-oGlobalKnownHostsFile=/dev/null", "-oStrictHostKeyChecking=yes", "-oHostKeyAlias=mchost-h1", "-oConnectTimeout=15", "-oServerAliveInterval=15", "-oClearAllForwardings=yes", "-p22", "u@192.0.2.9", "mchost/1", "id", "hv"]]),
     # scripts/lib.sh proc_field and proc_commands, where ps can't start
     "lib/procinfo.py": P("py", [["command", "1"], ["comm", "1"], ["pgid", "1"], ["lstart", "1"], ["commands"]], synth=True),
     "lib/proxywrap.py": P("py", [["--", "/usr/bin/true"], ["--id", "sprite-1", "--check", "1", "/usr/bin/true", "--", "/usr/bin/true", "-x"]]),

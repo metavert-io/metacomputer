@@ -2059,6 +2059,225 @@ CLAIMS = [
      and 'MCOMP_OS_ARG="$MC_OS_ARG"' in raw("bin/metacomputer") and "MC_VM_SAID=\"$MC_OS" not in raw("bin/metacomputer")
      and 'chosen=os' in fn_src("bin/metacomputer", "session_guard")
      and 'if chosen == "os":' in py_top_fn("lib/sessionvm.py", "chosen_as")),
+    # Mac hosts you control (docs/hosts.md; lib/hostkit)
+    ("SECURITY.md", r"sshd runs only the host agent \(lib/hostkit/agent\.py\), and `restrict` takes away the terminal, every kind of forwarding \(local, remote, `-W`, agent, X11\) and `~/\.ssh/rc`",
+     lambda m: "return f'command=\"{cmd}\",restrict {public_key} metacomputer-controller-{controller}'" in raw("lib/hostkit/words.py")
+     and "W.key_line(python, checkout, cid, public_key(key + \".pub\"))" in py_top_fn("lib/hostkit/hosts.py", "cmd_add")),
+    ("SECURITY.md", r"`/usr/bin/env -i` then starts the agent with\s+those and a fixed PATH, and nothing else of sshd's or the connecting Mac's",
+     lambda m: 'return f"/usr/bin/env -i PATH={LINE_PATH} {env} " + " ".join(agent_argv(python, checkout, controller))' in raw("lib/hostkit/words.py")
+     and 'return [python, "-I", "-E", "-B", f"{checkout.rstrip(\'/\')}/{AGENT_IN_CHECKOUT}", "--controller", controller]' in raw("lib/hostkit/words.py")
+     and 'LINE_ENV = ("SSH_ORIGINAL_COMMAND", "SSH_CONNECTION", "MCOMP_ENV_PROBE")' in raw("lib/hostkit/words.py")
+     and "host-agent" not in raw("bin/metacomputer")),
+    ("SECURITY.md", r"The agent refuses to do anything when it sees a variable its line doesn't\s+give it",
+     lambda m: py_top_fn("lib/hostkit/agent.py", "main").find("bad = env_problem()")
+     < py_top_fn("lib/hostkit/agent.py", "main").find("op, w = W.parse(raw)")
+     and "extra = sorted(k for k in env if k not in ENV_OK)" in py_top_fn("lib/hostkit/agent.py", "env_problem")),
+    ("SECURITY.md", r"lowercase letters, digits, `-`, `/`, `=` and single spaces, (\d+) characters at most",
+     lambda m: f"MAX_COMMAND = {m.group(1)}" in raw("lib/hostkit/words.py")
+     and 'c in "=/-" for c in command' in py_top_fn("lib/hostkit/words.py", "parse")
+     and 'if any(w == "" for w in words):' in py_top_fn("lib/hostkit/words.py", "parse")),
+    ("SECURITY.md", r"anything else is refused \(exit 2\) before anything runs",
+     lambda m: "op, w = W.parse(raw)" in py_top_fn("lib/hostkit/agent.py", "main")
+     and py_top_fn("lib/hostkit/agent.py", "main").find("return 2") < py_top_fn("lib/hostkit/agent.py", "main").find("OPS[op](controller, w)")),
+    ("SECURITY.md", r"it says REMOVE THE LINE NOW first, deletes this Mac's key for the host and doesn't save it",
+     lambda m: 'if ans.get("env_from_client"):' in py_top_fn("lib/hostkit/hosts.py", "check_agent")
+     and 'ans.get("controller") == h["HOST_CONTROLLER"]' in py_top_fn("lib/hostkit/hosts.py", "check_agent")
+     and 'f"-oSetEnv={W.ENV_PROBE}=1"' in raw("lib/hostkit/hosts.py")
+     and 'print(f"metacomputer: {remove_now(h, v[\'why\'])}.", file=sys.stderr)' in py_top_fn("lib/hostkit/hosts.py", "cmd_add")
+     and "forget_host(name)" in py_top_fn("lib/hostkit/hosts.py", "cmd_add")
+     and '"env_from_client": bool(os.environ.get(W.ENV_PROBE))' in py_top_fn("lib/hostkit/agent.py", "op_hello")),
+    ("SECURITY.md", r"`host doctor` on the host asks its sshd for the same \(`sshd -T`, no root\) and checks the login shell",
+     lambda m: all(x in py_top_fn("lib/hostkit/doctor.py", "dump") for x in ('[program, "-T", "-ddd", *args, "-h"', '"-C",'))
+     and "def could_apply" not in raw("lib/hostkit/doctor.py") and "glob" not in raw("lib/hostkit/doctor.py")
+     and 'SSHD = "/usr/sbin/sshd"' in raw("lib/hostkit/doctor.py")),
+    ("SECURITY.md", r"`host status` deletes the key\s+too\. The key goes even when this checkout has computers on the host",
+     lambda m: "drop_key(name)" in py_top_fn("lib/hostkit/hosts.py", "cmd_add")
+     and 'drop_key(h["name"])' in py_top_fn("lib/hostkit/hosts.py", "cmd_status")
+     and "kept" not in py_top_fn("lib/hostkit/hosts.py", "cmd_add")),
+    ("SECURITY.md", r"`host add` and `host status` refuse a host with one \(or with no findings at all\), whether\s+the probe got through or not",
+     lambda m: 'if stops or not isinstance(ans.get("checks"), list) or not ans["checks"]:' in py_top_fn("lib/hostkit/hosts.py", "check_agent")
+     and py_top_fn("lib/hostkit/hosts.py", "check_agent").find("if stops or") < py_top_fn("lib/hostkit/hosts.py", "check_agent").find('if ans.get("env_from_client"):')
+     and 'return pattern == "LANG" or pattern.startswith("LC_")' in raw("lib/hostkit/doctor.py")
+     and 'return [{"level": "stop", "what": f"{e}: the host isn\'t taken"}]' in py_top_fn("lib/hostkit/doctor.py", "sshd_findings")
+     and 'if set(_keywords(crit)) - {"user", "group", "all"}:' in py_top_fn("lib/hostkit/doctor.py", "sshd_findings")
+     and "if not _listable(pattern):" in py_top_fn("lib/hostkit/doctor.py", "sshd_findings")
+     and 'if shell not in SHELLS:' in py_top_fn("lib/hostkit/doctor.py", "shell_findings")
+     and "doctor.findings()" in py_top_fn("lib/hostkit/agent.py", "op_hello")),
+    ("SECURITY.md", r"any `Match` block by something other than `User` or `Group` \(matched for this connection or\s+not",
+     lambda m: "for line, crit in blocks:" in py_top_fn("lib/hostkit/doctor.py", "sshd_findings")
+     and "words = _words(criteria)" in py_top_fn("lib/hostkit/doctor.py", "_keywords")
+     and 'elif ch == "#" and not quoted and not have:' in py_top_fn("lib/hostkit/doctor.py", "_words")
+     and "return settings, missed, [(line, crit) for crit, line in syntax]" in py_top_fn("lib/hostkit/doctor.py", "dump")),
+    ("SECURITY.md", r"`UseDNS yes` \(sshd may match by the controller's resolved name,\s+not the address checked\)",
+     lambda m: 'if settings.get("usedns", ["no"]) != ["no"]:' in py_top_fn("lib/hostkit/doctor.py", "sshd_findings")),
+    ("SECURITY.md", r"an `Include` whose folder the\s+account can't list or with a wildcard in a folder's name",
+     lambda m: 'if any(set("*?[") & set(part) for part in pattern.split("/")[:-1]):' in py_top_fn("lib/hostkit/doctor.py", "sshd_findings")
+     and "if not _listable(pattern):" in py_top_fn("lib/hostkit/doctor.py", "sshd_findings")),
+    ("SECURITY.md", r"Custom launchd wrappers that start sshd under another name aren't detected \(such an sshd is taken for\s+"
+                    r"Remote Login's\): use stock Remote Login, or a listener whose command line shows its `-f`",
+     lambda m: 'if any("sshd" in w.lower() for w in [prog, *args]):' in py_top_fn("lib/hostkit/doctor.py", "sshd_jobs")),
+    ("docs/hosts.md", r"Custom launchd wrappers that start sshd under another name aren't detected \(its sshd is taken for Remote Login's\):\s+"
+                      r"use stock Remote Login, or a listener whose command line shows its `-f`",
+     lambda m: 'if any("sshd" in w.lower() for w in [prog, *args]):' in py_top_fn("lib/hostkit/doctor.py", "sshd_jobs")),
+    ("SECURITY.md", r"a launchd domain it\s+can't list \(only launchctl's own \"no such domain\" counts as one with no jobs\)",
+     lambda m: 'if domain != "system" and rc == 112 and NO_DOMAIN.search(err):' in py_top_fn("lib/hostkit/doctor.py", "sshd_jobs")
+     and 'NO_DOMAIN = re.compile(r"^Could not find domain for ", re.M)' in raw("lib/hostkit/doctor.py")),
+    ("docs/hosts.md", r"a launchd job it can't read \(one launchctl says is gone since it was listed, as\s+Spotlight's "
+                      r"short-lived workers, isn't a job\)",
+     lambda m: """if rc == 113 and re.search(r'^Could not find service "' + re.escape(label) + '" in domain for ', err, re.M):"""
+     in py_top_fn("lib/hostkit/doctor.py", "sshd_jobs")
+     and "a job gone between the listing and its print" in raw("tests/test_hosts.py")),
+    ("docs/hosts.md", r"a launchd domain it can't list \(only launchctl's own answer\s+that the domain isn't there",
+     lambda m: 'if domain != "system" and rc == 112 and NO_DOMAIN.search(err):' in py_top_fn("lib/hostkit/doctor.py", "sshd_jobs")
+     and "launchd's domains: the GUI domain can't be listed (Operation not permitted)" not in raw("lib/hostkit/doctor.py")
+     and "the GUI domain can't be listed (Operation not permitted)" in raw("tests/test_hosts.py")),
+    ("SECURITY.md", r"any launchd job that runs an sshd besides Remote\s+Login's own",
+     lambda m: 'if jobs != [("system/com.openssh.sshd", "/usr/libexec/sshd-keygen-wrapper", ["sshd-keygen-wrapper"])]:' in py_top_fn("lib/hostkit/doctor.py", "remote_login")
+     and 'for domain in ("system", f"gui/{uid}", f"user/{uid}"):' in py_top_fn("lib/hostkit/doctor.py", "sshd_jobs")
+     and 'if words and os.path.basename(words[0]) == "sshd":' in py_top_fn("lib/hostkit/doctor.py", "serving_sshd")),
+    ("SECURITY.md", r"with the\s+listener's own `-f` and `-o` arguments in order, or Remote Login's job's none",
+     lambda m: 'if ch in "fo":' in py_top_fn("lib/hostkit/doctor.py", "listener_args")
+     and 'raise Unknown(f"the listener\'s command line can\'t be read exactly' in py_top_fn("lib/hostkit/doctor.py", "listener_args")
+     and "jobs = sshd_jobs()" in py_top_fn("lib/hostkit/doctor.py", "remote_login")
+     and 'raise Unknown("this process\'s parents can\'t be read (ps)' in py_top_fn("lib/hostkit/doctor.py", "serving_sshd")),
+    ("SECURITY.md", r"it's never a command of bin/metacomputer's\s+\(no bash program between sshd and it\)",
+     lambda m: "host-agent" not in raw("bin/metacomputer") and raw("lib/hostkit/agent.py").startswith("#!/usr/bin/env python3")),
+    ("SECURITY.md", r"in the account's own environment \(nothing sshd or the controller passed on\)",
+     lambda m: 'env = {"HOME": home(), "USER": pw.pw_name' in py_top_fn("lib/hostkit/agent.py", "child_env")
+     and "os.environ" not in py_top_fn("lib/hostkit/agent.py", "child_env").replace('os.environ.get("TMPDIR")', "").replace('os.environ.get("MCOMP_LOCK_DIR")', "")
+     and "env=dict(child_env(), **(extra or {}))" in py_top_fn("lib/hostkit/agent.py", "run_cli") and "shell=True" not in raw("lib/hostkit/agent.py")),
+    ("SECURITY.md", r"its runner and nothing else of the host's `config/local.env` \(no `SSH_AUTH=cert` and its CA, no `DRIVER_MODE`, no shared clipboard, audio or Rosetta\), keys only, sharing off",
+     lambda m: '[ -z "$hosted_for" ] || [ "$k" = LUME ] || continue' in raw("scripts/vm-commands.sh")
+     and '"SSH_AUTH=key" "SHARE_CLIPBOARD=off" "SHARE_AUDIO=off" "SHARE_ROSETTA=off" "VNC_PASSWORD_STORE=file")' in raw("scripts/vm-commands.sh")
+     and 'hosted = {"MCOMP_HOSTED_VM": f"{controller} {vid}"}' in py_top_fn("lib/hostkit/agent.py", "op_create")),
+    ("SECURITY.md", r"in the account's own environment \(nothing sshd or the controller passed on\), with no default computer",
+     lambda m: '"MCOMP_NO_DEFAULT_VM": "1"}' in py_top_fn("lib/hostkit/agent.py", "child_env")
+     and 'os.environ["MCOMP_NO_DEFAULT_VM"] = "1"' in py_top_fn("lib/hostkit/agent.py", "main")),
+    ("SECURITY.md", r"listed in that controller's own folder \(`\.hosted/ID/vms\.json`, 0700\), which is all the agent acts on",
+     lambda m: 'e = read_registry(controller).get(name)' in py_top_fn("lib/hostkit/agent.py", "entry")
+     and all('entry(controller, w["vm"]' in py_top_fn("lib/hostkit/agent.py", f) for f in
+             ("op_status", "op_id", "_start", "_stop", "_delete", "_checkpoint", "op_view"))
+     and 'hname = entry(controller, w["vm"])["vm"]' in py_top_fn("lib/hostkit/agent.py", "op_ssh")
+     and 'gateway_port(hname, "SSH_PORT")' in py_top_fn("lib/hostkit/agent.py", "op_ssh")
+     and "os.chmod(path, 0o700)" in py_top_fn("lib/hostkit/agent.py", "own_dir")),
+    ("SECURITY.md", r"a name the host already has settings, a runner VM or keys for is refused, never adopted",
+     lambda m: "which this controller's list doesn't name: the" in py_top_fn("lib/hostkit/agent.py", "op_create")
+     and 'os.path.exists(os.path.join(LAB, "config", "vms", hname + ".env"))' in py_top_fn("lib/hostkit/agent.py", "op_create")
+     and 'if hname in here or f"{hname}-baseline" in here:' in py_top_fn("lib/hostkit/agent.py", "op_create")
+     and "if os.path.lexists(ssh_dir):" in py_top_fn("lib/hostkit/agent.py", "op_create")),
+    ("SECURITY.md", r"the VM by its name must still be the one made for that controller \(the line its vm create wrote with the agent's id for it, and the host key its build pinned\)",
+     lambda m: "verified(controller, name, e)" in py_top_fn("lib/hostkit/agent.py", "entry")
+     and "elif marker(controller, e[\"id\"]) not in lines:" in py_top_fn("lib/hostkit/agent.py", "verified")
+     and 'if hk != e["host_key"]:' in py_top_fn("lib/hostkit/agent.py", "verified")
+     and 'vms[name].update(state="ready", host_key=hk)' in py_top_fn("lib/hostkit/agent.py", "op_create")
+     and 'return (f"# Kept for a controlling Mac (lib/hostkit/agent.py): controller {controller}, VM id {vid} "' in raw("lib/hostkit/agent.py")
+     and '"# Kept for a controlling Mac (lib/hostkit/agent.py): controller $hosted_for, VM id $hosted_id (.hosted/$hosted_for/vms.json)."' in raw("scripts/vm-commands.sh")),
+    ("SECURITY.md", r"A request that changes the VM makes that check, and runs every step, under the host's own lock on that VM",
+     lambda m: all(f'with held(controller, w, "{o}"):' in py_top_fn("lib/hostkit/agent.py", f"op_{o}") for o in ("start", "stop", "delete"))
+     and 'with held(controller, w, f"checkpoint {w[\'action\']}"):' in py_top_fn("lib/hostkit/agent.py", "op_checkpoint")
+     and "host_lock(W.host_vm(controller, w[\"vm\"]), 7," in py_top_fn("lib/hostkit/agent.py", "held")
+     and (lambda f: f.find("host_lock(hname, 7,") < f.find("host_lock(W.host_vm(controller, src), 8,") < f.find("reg = read_registry(controller)"))
+     (py_top_fn("lib/hostkit/agent.py", "op_create"))
+     and "pass_fds=tuple(HELD)" in py_top_fn("lib/hostkit/agent.py", "run_cli")
+     and 'path = os.path.join(d, f"vm-{self.hname}.lock")' in raw("lib/hostkit/agent.py")
+     and "lock_fd_held \"$fd\" \"$file\" && return 0" in fn_src("scripts/lib.sh", "lock_hold")),
+    ("SECURITY.md", r"a step's output is passed on\s+only as the controller takes it \(what it doesn't take is dropped past (\d+) KB\)",
+     lambda m: f"OUT_PENDING = {m.group(1)} << 10" in raw("lib/hostkit/agent.py")
+     and "os.set_blocking(2, False)" in py_top_fn("lib/hostkit/agent.py", "run_cli")
+     and "sys.stderr" not in py_top_fn("lib/hostkit/agent.py", "run_cli")
+     and "room = max(0, min(FORWARD_CAP - sent, OUT_PENDING - len(pending)))" in py_top_fn("lib/hostkit/agent.py", "run_cli")
+     and "gone_all = stop_group(p)" in py_top_fn("lib/hostkit/agent.py", "run_cli")),
+    ("SECURITY.md", r"which its whole process group is stopped \(SIGTERM, then SIGKILL to all of it, whatever its first process did, until\s+none is left\)",
+     lambda m: "gone_all = stop_group(p)" in py_top_fn("lib/hostkit/agent.py", "run_cli")
+     and "for sig, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, 10.0)):" in py_top_fn("lib/hostkit/agent.py", "stop_group")
+     and "os.killpg(p.pid, 0)" in py_top_fn("lib/hostkit/agent.py", "stop_group")),
+    ("SECURITY.md", r"`host doctor` and `host add` say to restart Remote Login after changing\s+sshd's settings",
+     lambda m: 'out.append({"level": "note", "what": RESTART})' in py_top_fn("lib/hostkit/doctor.py", "sshd_findings")
+     and "restart Remote Login after changing sshd's settings" in raw("lib/hostkit/doctor.py")
+     and "restart Remote Login after changing sshd's settings" in py_top_fn("lib/hostkit/hosts.py", "remove_now")),
+    ("SECURITY.md", r"The host's own `vm delete` of one removes its entry and keys folder too",
+     lambda m: 'hosted_mark="$(vm_hosted_mark "$settings_file")"' in raw("scripts/vm-commands.sh")
+     and '"$PY" -I -B "$LAB_ROOT/lib/hostkit/hosted.py" forget --vm "$VM_NAME"' in raw("scripts/vm-commands.sh")
+     and "agent.forget_vm(a.controller, a.vm, a.id)" in raw("lib/hostkit/hosted.py")),
+    ("docs/hosts.md", r"`vm create --os macos` runs the guest's create check: `GUEST=macos`, `ADMIN_USER=lume` and the rest its computers are given",
+     lambda m: (lambda b: b.find('if [ "$hosted" = 1 ]; then') < b.find('"gs_${os}_cli_create_check"\n      GS_CREATE_INSTEAD=(); GS_CREATE_AGAIN=""'))
+     (raw("scripts/vm-commands.sh"))
+     and '"ADMIN_USER=lume"' in fn_src("guests/macos/cli.sh", "gs_macos_cli_create_check")
+     and '[ "${hosted:-0}" = 1 ] || [ "$(uname -m)" = arm64 ]' in fn_src("guests/macos/cli.sh", "gs_macos_cli_create_check")),
+    ("docs/hosts.md", r"A copy holds its source's lock from before it reads the source until its\s+own keys are in place",
+     lambda m: (lambda f: 0 < f.find('vm_lock_or_die "metacomputer vm create $VM_NAME --from $src"')
+                < f.find('lock_hold "$(vm_lock_name "$src")" "${MCOMP_LOCK_WAIT:-10}"') < f.find('mc_load_settings "$src"')
+                and '(its source)" 8 || lrc=$?' in f)(fn_src("guests/macos/cli.sh", "gs_macos_clone_from"))),
+    ("docs/hosts.md", r"Only once the host has deleted it does this Mac let go of it: its identity",
+     lambda m: (lambda f: 0 < f.find('remote_py delete --vm "$VM_NAME" --network-too \\') < f.find("remote_py identity --vm \"$VM_NAME\" --remove")
+                < f.find('"$VAULT_BIN" revoke --vm "$VM_NAME"') and f.find("hosted_first=1") > 0)
+     (fn_src("scripts/vm-commands.sh", "vm_delete_remote"))
+     and (lambda f: f.find('for label in sorted(n[len(pre):] for n in here if n.startswith(pre)):') < f.find('run_cli(["vm", "delete", hname'))
+     (py_top_fn("lib/hostkit/agent.py", "_delete"))),
+    ("docs/hosts.md", r"`metacomputer vm delete NAME --forget`, at your own terminal \(an agent gives you the command; it's refused while the host's agent answers\)",
+     lambda m: 'user_tty || die "vm delete $VM_NAME --forget' in fn_src("scripts/vm-commands.sh", "vm_delete_remote")
+     and fn_src("scripts/vm-commands.sh", "vm_delete").find("script_handoff_hold || exit 4") < fn_src("scripts/vm-commands.sh", "vm_delete").find("vm_delete_remote; return")
+     and 'if "$PY" "$LAB_ROOT/lib/hostkit/hosts.py" status "${SSH_HOST:-}" --json >/dev/null 2>&1; then' in fn_src("scripts/vm-commands.sh", "vm_delete_remote")
+     and '[ "${PROVIDER:-}" = mac-host ] || die "--forget is for a VM on a Mac host' in fn_src("scripts/vm-commands.sh", "vm_delete_remote")),
+    ("SECURITY.md", r"A create checks everything before it writes anything, and each VM takes one change at a time",
+     lambda m: (lambda f: 0 < f.find("locks.enter_context(vm_lock(controller, name))") < f.find("change_registry(controller, add)")
+                < f.find("private_file(ssh_dir, \"controller.pub\"") and f.find("if vnc and not password:") < f.find("locks.enter_context(vm_lock"))
+     (py_top_fn("lib/hostkit/agent.py", "op_create"))
+     and "stack.enter_context(vm_lock(controller, w[\"vm\"]))" in py_top_fn("lib/hostkit/agent.py", "held")
+     and all("with held(controller, w," in py_top_fn("lib/hostkit/agent.py", o)
+             for o in ("op_start", "op_stop", "op_delete", "op_checkpoint"))
+     and "fcntl.LOCK_EX | fcntl.LOCK_NB" in raw("lib/hostkit/agent.py")),
+    ("SECURITY.md", r"once its gateway is checked to be the process listening there \(its pid file, its command line, its socket\)",
+     lambda m: all(x in py_top_fn("lib/hostkit/agent.py", "gateway_port") for x in
+                   ('"netgw.pid"', 'f" -config {run_dir}/gw.json" not in cmd', '"-sTCP:LISTEN"', '!= "running"'))),
+    ("SECURITY.md", r"and never while the host's owner holds that VM \(their approval sitting or a handoff there",
+     lambda m: "sitting, handoff = owners.open_sitting(), owners.open_handoff()" in py_top_fn("lib/hostkit/agent.py", "owner_hold")
+     and py_top_fn("lib/hostkit/agent.py", "gateway_port").find("why = owner_hold(hname)") < py_top_fn("lib/hostkit/agent.py", "gateway_port").find("netgw.pid")),
+    ("SECURITY.md", r"once connected, to be the process that accepted the connection \(nothing is relayed before: a program that took its port meanwhile gets nothing\)",
+     lambda m: (lambda f: f.find("if not accepted_by(pid, port, c.getsockname()[1]):") > f.find("socket.create_connection")
+                and 0 < f.find("if not accepted_by(") < f.find("c.send(to_vm[:RELAY_CHUNK])") and f.find("if not accepted_by(") < f.find("os.write(1, to_ctl[:RELAY_CHUNK])"))
+     (py_top_fn("lib/hostkit/agent.py", "relay"))
+     and 'want = f"n127.0.0.1:{port}->127.0.0.1:{local_port}"' in py_top_fn("lib/hostkit/agent.py", "accepted_by")),
+    ("SECURITY.md", r"a relay already running is closed within seconds, looked at again every (\d+) s while it lasts",
+     lambda m: f"HOLD_CHECK_S = {m.group(1)}.0" in raw("lib/hostkit/agent.py")
+     and "why = owner_hold(hname)" in py_top_fn("lib/hostkit/agent.py", "relay")
+     and "r, w, _ = select.select(rl, wl, [], max(0.0, HOLD_CHECK_S - (time.monotonic() - looked)))" in py_top_fn("lib/hostkit/agent.py", "relay")
+     and "sendall" not in py_top_fn("lib/hostkit/agent.py", "relay") and "c.setblocking(False)" in py_top_fn("lib/hostkit/agent.py", "relay")),
+    ("SECURITY.md", r"what it holds, (\d+) KB at most each way, is dropped, not delivered",
+     lambda m: f"RELAY_BUFFER = {m.group(1)} << 10" in raw("lib/hostkit/agent.py")
+     and "len(to_vm) < RELAY_BUFFER" in py_top_fn("lib/hostkit/agent.py", "relay")
+     and "os.read(0, min(RELAY_CHUNK, RELAY_BUFFER - len(to_vm)))" in py_top_fn("lib/hostkit/agent.py", "relay")
+     and "c.recv(min(RELAY_CHUNK, RELAY_BUFFER - len(to_ctl)))" in py_top_fn("lib/hostkit/agent.py", "relay")
+     and (lambda f: f.find("to_vm.clear()") > f.find("finally:"))(py_top_fn("lib/hostkit/agent.py", "relay"))),
+    ("SECURITY.md", r"only their public halves go to the host \(on the agent's stdin, checked to be ed25519 keys, one per role\)",
+     lambda m: 'hosts.public_key(os.path.join(ssh_dir, r + ".pub"))' in py_top_fn("lib/hostkit/computer.py", "build")
+     and "W.keys_document(read_stdin_doc())" in py_top_fn("lib/hostkit/agent.py", "op_create")
+     and 'KEY = re.compile(r"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}")' in raw("lib/hostkit/words.py")
+     and "mc_key_lines ops 'restrict,pty'" in raw("guests/ubuntu/build.sh") and "mc_key_lines ops 'restrict,pty'" in raw("guests/macos/build.sh")),
+    ("SECURITY.md", r"only by the person at their own terminal, who confirms its fingerprint or gives the one they read on the host \(`--fingerprint`\): never on trust, and never from an agent or a script, `--fingerprint` included",
+     lambda m: "if want != fp:" in py_top_fn("lib/hostkit/hosts.py", "first_contact")
+     and (lambda f: 0 < f.find("if not owners.at_user_terminal((0, 1)):") < f.find('"/usr/bin/ssh-keyscan"') < f.find("if want is not None:"))
+     (py_top_fn("lib/hostkit/hosts.py", "first_contact"))
+     and "-oStrictHostKeyChecking=yes" in py_top_fn("lib/hostkit/hosts.py", "ssh_argv")),
+    ("SECURITY.md", r"the host's id for the VM, asked before every connection",
+     lambda m: 'hosts.ssh_argv(h, W.command("id", args.vm), program=prog)' in py_top_fn("lib/hostkit/computer.py", "tunnel")
+     and 'if ep["transport"] == "host":' in py_top_fn("lib/remote.py", "cmd_tunnel")
+     and "providerProblem" in raw("vault/Guest.swift")),
+    ("SECURITY.md", r"Everything logged on the host\*\* \(`logs/host-agent\.log`, 0600\): each request, refused ones too",
+     lambda m: 'LOG = os.path.join(LAB, "logs", "host-agent.log")' in raw("lib/hostkit/agent.py")
+     and "0o600" in py_top_fn("lib/hostkit/agent.py", "log")
+     and 'log(dict(base, op=None, request=W.shown(raw or "", 120), rc=2, why=str(e)))' in py_top_fn("lib/hostkit/agent.py", "main")),
+    ("docs/hosts.md", r"A host isn't part of `cloud`",
+     lambda m: "(place != LOCAL and place not in HOSTS) if where == CLOUD" in py_top_fn("lib/placement.py", "at")),
+    ("docs/hosts.md", r"every macOS VM running there counts, the host owner's own and other controllers' too",
+     lambda m: 'n = sum(1 for v in vms.values() if v["status"] == "running"' in py_top_fn("lib/hostkit/agent.py", "limits")
+     and "vm_running_limit_ok" in fn_src("scripts/lib.sh", "vm_start")),
+    ("docs/hosts.md", r"A VM's name in a request is up to (\d+) lowercase letters, digits and dashes",
+     lambda m: f"VM_NAME_MAX = {m.group(1)}" in raw("lib/hostkit/words.py")
+     and '[ ${#name} -le 17 ] || die "a VM on a Mac host' in fn_src("scripts/vm-commands.sh", "vm_create")),
+    ("docs/hosts.md", r"Not from here \(the host's own\): `reset` and `baseline`",
+     lambda m: "reset|baseline) die" in fn_src("bin/metacomputer", "hosted_snapshot")
+     and "[ \"${PROVIDER:-}\" != mac-host ] || { hosted_net" in raw("bin/metacomputer")),
     # Computers know their OS; choosing by OS (lib/guestkit/about.py, lib/placement.py resolve_os, scripts/lib.sh, vm-commands.sh)
     ("docs/commands.md", r"your default computer of that OS \(`default --os OS NAME`, `config/default-vm-OS`\), else your default computer when it runs it, else the one computer that does",
      lambda m: 0 < py_top_fn("lib/placement.py", "resolve_os").find('return os_default, "os-default"')

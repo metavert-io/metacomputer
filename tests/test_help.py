@@ -120,6 +120,11 @@ VMS = {
                            "SSH_HOST=192.0.2.10\nSSH_HOST_PORT=2222\nSETUP_USER=owner\nIDLE_STOP=off\nEGRESS=internet\n"),
     "config/vms/spr.env": ("SSH_PORT=2404\nVNC_PORT=6104\nPLACE=sprites\nPROVIDER=sprites\nTRANSPORT=sprite\n"
                            "SPRITE_ORG=my-org\nSPRITE_NAME=sp1\nEGRESS=internet\n"),
+    # a Mac host this checkout controls (docs/hosts.md), and a computer on it
+    "config/hosts/hh.env": ("HOST_SSH=u@192.0.2.11\nHOST_PORT=22\nHOST_CONTROLLER=abc123\n"
+                            "HOST_PYTHON=/opt/homebrew/bin/python3\nHOST_CHECKOUT=/Users/u/metacomputer\n"),
+    "config/vms/hv.env": ("SSH_PORT=2405\nVNC_PORT=6105\nPLACE=hh\nPROVIDER=mac-host\nTRANSPORT=host\nSSH_HOST=hh\n"
+                          "SSH_HOST_PORT=22\nIDLE_STOP=off\nEGRESS=internet\nVNC_PASSWORD_STORE=file\n"),
 }
 URL = "https://example.com"
 
@@ -144,6 +149,22 @@ FORMS = [
     ([], "vm", ["create", "newvm", "--on", "sprites", "--org", "o", H]),
     ([], "vm", ["create", "newvm", "--os", "macos", H]),
     ([], "vm", ["create", "newvm", "--os", "macos", "--setup-help", "none", "--after-setup", "keep", "--approve", "later", H]),
+    # Mac hosts you control (docs/hosts.md): this Mac's host commands, a computer on a host, and a host's agent
+    ([], "vm", ["create", "newvm", "--on", "hh", H]), ([], "vm", ["create", "newvm", "--on", "hh", "--os", "macos", H]),
+    ([], "vm", ["create", "newvm", "--on", "hh", "--os", "macos", "--from", "hv", H]),
+    ([], "host", [H]), ([], "host", ["add", "h2", "--ssh", "u@192.0.2.12", H]),
+    ([], "host", ["add", "h2", "--ssh", "u@192.0.2.12", "--port", "2222", "--fingerprint", "SHA256:" + "A" * 43,
+                  "--checkout", "/opt/m", "--python", "/usr/bin/python3", H]),
+    ([], "host", ["list", H]), ([], "host", ["list", "--json", H]), ([], "host", ["status", "hh", H]),
+    ([], "host", ["status", "hh", "--json", H]), ([], "host", ["remove", "hh", H]),
+    ([], "host", ["doctor", H]), ([], "host", ["doctor", "--json", H]),
+    # (a host's agent is its key line's own program, not a command of bin/metacomputer's: entrypoints'
+    # lib/hostkit/agent.py row and tests/test_hosts.py run it)
+    *[(["--vm", "hv"], c, a) for c, a in (
+        ("start", [H]), ("stop", ["--force", H]), ("build", [H]), ("checkpoint", ["ck", H]),
+        ("checkpoint", ["--delete", "ck", H]), ("checkpoints", [H]), ("restore", ["ck", H]), ("reset", ["--yes", H]),
+        ("net", ["status", H]), ("net", ["egress", "off", H]), ("view", ["--tunnel", H]), ("status", [H]),
+        ("macos", ["approve", H]), ("vm", ["delete", "hv", H]), ("vm", ["delete", "hv", "--forget", H]))],
     # a guest's own command (guests/macos/cli.sh)
     ([], "macos", [H]), ([], "macos", ["approve", H]), ([], "macos", ["consents", "--json", H]),
     (["--vm", "other"], "macos", ["approve", H]), ([], "macos", ["approve", "--vm", "other", H]),
@@ -298,7 +319,7 @@ def direct_targets():
                     if os.path.isdir(os.path.join(LAB, "coding-agents", n)))
     guests = sorted(f"guests/{n}" for n in os.listdir(os.path.join(LAB, "guests"))
                     if os.path.isdir(os.path.join(LAB, "guests", n)))
-    for d in ("scripts", "lib", "lib/cloud", "lib/agentkit", "lib/guestkit", *agents, *guests):
+    for d in ("scripts", "lib", "lib/cloud", "lib/agentkit", "lib/guestkit", "lib/hostkit", *agents, *guests):
         for f in sorted(os.listdir(os.path.join(LAB, d))):
             rel = f"{d}/{f}"
             if rel in SOURCED or not f.endswith((".sh", ".py")):
@@ -383,7 +404,7 @@ class Lab:
         vaults' folder and the socket folders of its computers."""
         dirs = [self.box.root, self.box.tmp]
         uid = os.getuid()
-        for vm in ("helpvm", "other", "far", "spr", "newvm", "main"):
+        for vm in ("helpvm", "other", "far", "spr", "hv", "newvm", "main"):
             for co in {self.box.co, os.path.realpath(self.box.co)}:
                 h = hashlib.sha1(f"{co}:{vm}".encode()).hexdigest()[:8]
                 dirs.append(f"/tmp/mcomp-{uid}-{h}")
@@ -431,7 +452,7 @@ class Lab:
 def warm(lab):
     """What every command does before it reads its arguments (scripts/lib.sh makes the computer's run, log and socket
     folders), once per computer, so the forms are compared with that."""
-    for vm in ([], ["--vm", "other"], ["--vm", "far"], ["--vm", "spr"]):
+    for vm in ([], ["--vm", "other"], ["--vm", "far"], ["--vm", "spr"], ["--vm", "hv"]):
         rc, out, err, called, _ = lab.run(vm, "where", [])
         if rc != 0 or [c for c in called if not c.startswith("standin mcomp-vm config get")]:
             return f"`metacomputer {' '.join(vm)} where` on the copy: exit {rc}, calls {called}: {err[-600:]}"

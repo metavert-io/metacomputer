@@ -7,6 +7,9 @@ Any other computer is reached by SSH to an endpoint, opened in the way its setti
 
     ssh       straight to SSH_HOST:SSH_HOST_PORT: a VM with an address of its own (your own server, one a
               provider made). No program runs on this Mac besides ssh.
+    host      a VM on a Mac host you control (SSH_HOST: the host's name here, config/hosts/NAME.env): ssh to the
+              host as its ProxyCommand, whose key may only ask the host's agent to relay that VM's SSH
+              (lib/hostkit). The VM's host key is pinned here as for any other.
 
 A provider whose computers have no address of their own (its own tunnel program, its manifest's transport) adds its
 opener with register(): it returns the program, as an argument list, that carries one SSH connection on its standard input and
@@ -73,8 +76,15 @@ def _ssh(settings, state):
     return {"host": check_host(host), "port": check_port(settings.get("SSH_HOST_PORT") or 22), "proxy": None}
 
 
+def _host(settings, state):
+    """A VM on a Mac host you control (lib/hostkit/computer.py endpoint): its SSH relayed by the host's agent, over this
+    Mac's SSH to the host (its own key, the host's pinned key), end to end to the VM's own sshd."""
+    from hostkit import computer
+    return computer.endpoint(settings, state)
+
+
 # TRANSPORT -> opener(settings, state) -> {"host", "port", "proxy"}. A provider's adapter registers its own here.
-OPENERS = {"ssh": _ssh}
+OPENERS = {"ssh": _ssh, "host": _host}
 
 
 def register(name, opener):
