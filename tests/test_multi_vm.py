@@ -3243,6 +3243,7 @@ DELETE_EXCEPTIONS = [
     ("lib/guest_put.py", "shutil.rmtree(tmp, ignore_errors=True)", "guest"),
     ("lib/guest_put.py", 'remote(ssh, f"rm -rf -- {shlex.quote(tmp)}"', "guest"),
     ("lib/harness.py", 'guest(f"rm -rf {self.guest_dir}', "guest"),
+    ("lib/check.py", "trap 'rm -rf \\\"$d\\\"' EXIT", "guest"),     # a check's fresh folder in the guest, removed there
     ("lib/vm_claude_guest.sh", 'rm -rf "$work"', "guest"),
     ("lib/vm_claude_guest.sh", 'rm -rf "$STATE"', "guest"),
     ("lib/vm_shell_guest.py", "shutil.rmtree(p, ignore_errors=True)", "guest"),

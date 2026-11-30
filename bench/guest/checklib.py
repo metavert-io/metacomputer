@@ -1,7 +1,7 @@
-"""Helpers for the benchmark's checks. Copied into the VM (/tmp/bench-check/)
-only AFTER the agent's session has ended, and run there with the VM's own
-python3 (3.12, standard library only). Checks read real state: files on disk,
-the fixture server's request log, app settings, the live display.
+"""Helpers for the benchmark's checks and for task contracts' snippets (`metacomputer task verify`). lib/check.py sends
+them to the VM with each check (for the benchmark only AFTER the agent's session has ended) into a fresh private folder
+made for that check, and runs them there with the VM's own python3 -I (standard library only). Checks read real
+state: files on disk, the fixture server's request log, app settings, the live display.
 
 A check script ends with `report([...])`, which prints one JSON line:
   {"pass": bool, "score": 0..1, "checks": [{"name", "weight", "ok", "detail"}]}

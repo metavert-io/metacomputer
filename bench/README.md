@@ -356,7 +356,8 @@ passes when every item is met; its partial score is the weighted share met.
 - other files: `docx_text`, `csv_rows`, `xlsx_rows`, `zip_names`;
 - the desktop: `gsetting`, `windows`, `copy_from_window`.
 
-It reaches the VM only after the session has ended.
+It reaches the VM only after the session has ended, through `lib/check.py` (the runner `metacomputer task verify`
+uses too): one `metacomputer ssh ops` call, in a fresh private folder made for the check under `python3 -I`.
 
 Try a new check without a model: `bench/bench.py check <id> --setup`, then make
 the expected change in the VM by hand (`metacomputer view`), then run

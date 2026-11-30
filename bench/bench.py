@@ -79,6 +79,7 @@ import metrics  # noqa: E402
 import report  # noqa: E402
 sys.path.insert(0, os.path.join(LAB, "lib"))
 import safedelete  # noqa: E402  (the throwaway HOME of a session goes through it)
+import check  # noqa: E402  (the checks' runner, shared with metacomputer task verify)
 import procinfo  # noqa: E402  (the processes an agent's session leaves: its launcher's end)
 from agentkit import manifests as _manifests, registry as _registry  # noqa: E402  (the agents' folders)
 
@@ -286,21 +287,23 @@ def setup_task(t):
     return info
 
 
-CHECK_HEAD = "import sys\nsys.path.insert(0, '/tmp/bench-check')\nfrom checklib import *\nC = Checks()\n"
+# A task's check runs through lib/check.py, the runner `metacomputer task verify` uses too: over `metacomputer ssh ops`,
+# in a fresh private folder in the guest under python3 -I, with checklib copied into that folder only. Its result is
+# what this always returned: the check's report, or not passed with the end of what went wrong.
+CHECK_HEAD = check.CHECK_HEAD
+CHECK_TIMEOUT_S = 90            # the guest's deadline for one check; the Mac's is check.GRACE_S more (120 s, as before)
+
+
+def mc_transport(cmd, data, timeout):
+    """lib/check.py's transport for bench: `metacomputer ssh ops CMD`, the payload on its standard input."""
+    rc, out, err = mc("ssh", "ops", cmd, input=data.decode(), timeout=timeout)
+    if rc == 124 and err.startswith("timed out after"):
+        raise check.TransportTimeout(err)
+    return rc, out.encode(), err.encode()
 
 
 def check_task(t):
-    mc("put", os.path.join(GUEST, "checklib.py"), "--to", "/tmp/bench-check", "--overwrite")
-    script = CHECK_HEAD + t["check"] + "\nC.report()\n"
-    rc, out, err = mc("ssh", "ops", "cd /tmp/bench-check && python3 -", input=script, timeout=120)
-    for line in reversed(out.strip().split("\n")):
-        try:
-            r = json.loads(line)
-            if isinstance(r, dict) and "score" in r:
-                return r
-        except ValueError:
-            continue
-    return {"pass": False, "score": 0.0, "checks": [], "error": (err or out)[-400:]}
+    return check.bench_result(check.run(mc_transport, "snippet", t["check"], CHECK_TIMEOUT_S))
 
 
 # --- the headless session ---------------------------------------------------------------------
