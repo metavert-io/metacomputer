@@ -92,6 +92,12 @@ All notable changes to metacomputer are recorded here. The format follows
   system (`host_words`, which the lint leaves out) and a `health_note`. `metacomputer status` reads the guest's own
   rows, devices and live view. The guest digest changes, so existing VMs show as not current in `version`.
 
+### Fixed
+
+- **A handoff's commands name the computer** when a command that names none wouldn't reach it: `metacomputer --vm NAME
+  handoff done`, `view --open` and `input-reset` (`MCOMP_CONFIG=FILE metacomputer ...` for a settings file outside the
+  checkout), in its instructions and its needs_you event. Before, they acted on your default computer.
+
 ### Security
 
 - **metacomputer's rules reach apps that drop the server's instructions**

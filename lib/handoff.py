@@ -55,6 +55,7 @@ import os
 import re
 import secrets
 import select
+import shlex
 import signal
 import stat
 import subprocess
@@ -63,6 +64,7 @@ import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import defaultvm  # noqa: E402
 import flockwait  # noqa: E402
 import input_reset  # noqa: E402
 import owners  # noqa: E402
@@ -92,6 +94,40 @@ ACTION = ("Run `metacomputer view --open` (Screen Sharing; paste the live-view p
           "do it in the live view, then run `metacomputer handoff done` (or `metacomputer handoff cancel`)")
 
 
+# How the user's commands for this computer start, in every line a handoff prints: `metacomputer --vm NAME` unless a
+# command that names no computer reaches it (it's the default computer: config/default-vm's, else the main VM), and
+# `MCOMP_CONFIG=FILE metacomputer` for a settings file outside this checkout (as scripts/lib.sh mc_cmd names a config/vms/
+# VM in its hints). A bare `metacomputer handoff done` would act on the default computer, never this one.
+_CLI = []
+
+
+def cli_words():
+    if _CLI:
+        return _CLI[0]
+    name = os.environ.get("MCOMP_VM_NAME") or ""
+    words = "metacomputer"
+    if re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,63}", name):
+        lab = os.path.realpath(owners.LAB)
+        cfg = os.path.realpath(os.environ["MCOMP_CONFIG"]) if os.environ.get("MCOMP_CONFIG") else ""
+        try:
+            default = defaultvm.read(os.path.join(lab, "config", "default-vm"))
+        except (defaultvm.Refused, OSError):
+            default = ""                 # it can't be told which computer a bare command reaches: name this one
+        if cfg and os.path.dirname(cfg) == os.path.join(lab, "config", "vms"):
+            words = "metacomputer" if default == name else f"metacomputer --vm {name}"
+        elif cfg and cfg != os.path.join(lab, "config", "local.env"):
+            words = f"MCOMP_CONFIG={shlex.quote(cfg)} metacomputer"
+        elif default not in (None, name):          # the main VM, while config/default-vm names another computer
+            words = f"metacomputer --vm {name}"
+    _CLI.append(words)
+    return words
+
+
+def named(text):
+    """text with each command it gives (`metacomputer ...` in backticks) naming this computer (cli_words)."""
+    return text.replace("`metacomputer ", "`" + cli_words() + " ") if cli_words() != "metacomputer" else text
+
+
 # These are the words of a guest whose live view is a VNC server in the guest. A guest whose live view is another (its
 # manifest's handoff: macOS's is the VM's own window on this Mac's screen) says its own, with no line for another
 # device; and a guest whose input leaves nothing behind (provides.input_reset "none") gets no input reset.
@@ -113,7 +149,7 @@ def elsewhere_words():
 
 def action_words():
     w = _guest_manifests.handoff_words(_guest())
-    return w["action"] if w else ACTION
+    return named(w["action"] if w else ACTION)
 
 
 def no_input_reset():
@@ -203,11 +239,16 @@ def stopped(hid, as_json):
 
 
 def out(text=""):
+    print(named(text), flush=True)
+
+
+def out_raw(text):
+    """A line that holds someone else's words (the agent's --say, the user's note): printed as given, never named."""
     print(text, flush=True)
 
 
 def err(text):
-    print(f"metacomputer handoff: {text}", file=sys.stderr, flush=True)
+    print(f"metacomputer handoff: {named(text)}", file=sys.stderr, flush=True)
 
 
 def clean_text(s):
@@ -370,7 +411,7 @@ def report(rec, as_json, hid=None):
         out("handoff gone: its record was removed or replaced, so the computer isn't paused for it any more. Ask "
             "the user how to go on.")
     if note:
-        out("Their note: " + termsafe.escape_for_terminal(note))
+        out_raw("Their note: " + termsafe.escape_for_terminal(note))
     return CODES[s]
 
 
@@ -406,15 +447,16 @@ def reset_line(reset, who):
 def instructions(rec, interactive, reset=("skipped", None, False)):
     out(f"metacomputer: handed the virtual computer to you ({rec['why']}). {agent_word(rec)}'s desktop actions are "
         "paused until you hand it back.")
-    out("  What to do: " + termsafe.escape_for_terminal(rec["say"]))
+    out_raw("  What to do: " + termsafe.escape_for_terminal(rec["say"]))
     line = reset_line(reset, agent_word(rec))
     if line:
         out("  " + line)
     out("  1. " + live_view_words())
     if elsewhere_words():
         out("     " + elsewhere_words())
-    out(f"  2. When you're done: metacomputer handoff done   (add --note \"...\" for anything {agent_word(rec)} should know)")
-    out("     To call it off:   metacomputer handoff cancel")
+    out(f"  2. When you're done: {cli_words()} handoff done   (add --note \"...\" for anything {agent_word(rec)} "
+        "should know)")
+    out(f"     To call it off:   {cli_words()} handoff cancel")
     if interactive:
         out("     Or here: press Enter when you're done; c and Enter, or Ctrl-C, calls it off.")
     out(f"  Waiting up to {owners.fmt_s(rec['deadline'] - rec['opened'])} (until {until(rec['deadline'])}).")

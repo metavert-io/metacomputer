@@ -586,6 +586,11 @@ or Keychain is read or touched.
   `macos approve` from an agent and an agent's plain `handoff`, the VM's own window on this Mac's screen, no line for
   another device, nothing of a guest VNC live view, and no input reset tried in the guest; the default guest keeps its
   words and its reset.
+- A handoff's commands name the computer (lib/handoff.py `cli_words`) when a command that names none wouldn't reach it:
+  a macOS VM's and a non-default Ubuntu VM's (`view --open`, `handoff done` and `cancel`, the input-reset note, the
+  needs_you action), `MCOMP_CONFIG=FILE` for a settings file elsewhere; the default computer's stay bare, and with
+  config/default-vm naming the Ubuntu VM its commands are bare and the main VM's name it. The agent's `--say` is shown
+  as given.
 
 `python3 tests/test_macos_vm.py --from APPROVED [--copy NAME]` (47 checks, about 5 minutes) runs on a copy of an
 approved macOS test baseline: `vm create COPY --os macos --from APPROVED` (default `mctest-macrun`), so a run needs no

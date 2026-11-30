@@ -593,6 +593,74 @@ def misc_checks():
         b.close()
 
 
+def handoff_naming_checks():
+    print("\na handoff's commands name the computer when a command that names none wouldn't reach it (every guest)")
+    b = MacBox(TD, "naming")
+    try:
+        b.settings("config/local.env", "VM_NAME=mainvm\n")
+        mac_settings(b, "mac2")
+        b.settings("config/vms/ubu.env", f"SSH_PORT={runports.port()}\nVNC_PORT={runports.port()}\n")
+        b.set_vms([dict(vm("mainvm", "running"), os="linux"), dict(vm("mac2", "running"), os="macOS"),
+                   dict(vm("ubu", "running"), os="linux")])
+        say = "run `metacomputer status` first"
+        bare = ("`metacomputer view", "metacomputer handoff done", "metacomputer handoff cancel", "`metacomputer input-reset")
+
+        def handed(*vm_args):
+            p = as_agent(b, *vm_args, "handoff", "--why", "other", "--say", say, "--timeout", "2m")
+            name = vm_args[1] if vm_args else "mainvm"
+            rec = handoff_open(b, name)
+            as_user(b, "--vm", name, "handoff", "cancel")
+            rc, out, err = finish(p)
+            return rec, rc, out
+
+        rec, rc, out = handed("--vm", "mac2")
+        check("a macOS computer (config/vms/mac2: never the main VM): every command the handoff gives names it "
+              "(view --open, handoff done and cancel), none is bare", rec and rc == 4
+              and "`metacomputer --vm mac2 view --open`" in out and "metacomputer --vm mac2 handoff done" in out
+              and "metacomputer --vm mac2 handoff cancel" in out and not any(w in out for w in bare), out[-1500:])
+        check("...while the agent's own words (--say) are shown as given, never rewritten",
+              f"What to do: {say}" in out, out[-1500:])
+        rec, rc, out = handed("--vm", "ubu")
+        check("an Ubuntu computer that isn't the default (config/vms/ubu): the same, the live view's, the other "
+              "device's and the input-reset note's commands included", rec and rc == 4
+              and "`metacomputer --vm ubu view --open`" in out and "`metacomputer --vm ubu view`" in out
+              and "metacomputer --vm ubu handoff done" in out and "`metacomputer --vm ubu input-reset`" in out
+              and not any(w in out for w in bare), out[-1500:])
+        rec, rc, out = handed()
+        check("the default computer (the main VM, no computer named): its commands stay bare",
+              rec and rc == 4 and "`metacomputer view --open`" in out and "metacomputer handoff done" in out
+              and "--vm mainvm" not in out, out[-1500:])
+        code = ("import json, sys; sys.path.insert(0, sys.argv[1]); import handoff\n"
+                "print(json.dumps({'cli': handoff.cli_words(), 'action': handoff.action_words()}))")
+
+        def words(**env):
+            r = subprocess.run([PY, "-c", code, os.path.join(b.co, "lib")], capture_output=True, text=True, timeout=60,
+                               env=b.env(**env))
+            try:
+                return json.loads(r.stdout)
+            except ValueError:
+                return {"error": r.stderr[-300:]}
+        mac_cfg = os.path.join(b.co, "config", "vms", "mac2.env")
+        w = words(MCOMP_VM_NAME="mac2", MCOMP_CONFIG=mac_cfg, MCOMP_GUEST="macos")
+        check("...and the needs_you event's action names it too (macOS's)",
+              w.get("cli") == "metacomputer --vm mac2" and "`metacomputer --vm mac2 view --open`" in w.get("action", ""), w)
+        other = os.path.join(b.root, "elsewhere.env")
+        write(other, "VM_NAME=far\n")
+        w = words(MCOMP_VM_NAME="far", MCOMP_CONFIG=other)
+        check("a computer whose settings file is outside this checkout: MCOMP_CONFIG=FILE metacomputer ...",
+              w.get("cli") == f"MCOMP_CONFIG={os.path.realpath(other)} metacomputer"
+              and f"`MCOMP_CONFIG={os.path.realpath(other)} metacomputer view --open`" in w.get("action", ""), w)
+        r = b.run("default", "ubu")
+        rec, rc, out = handed("--vm", "ubu")
+        rec2, rc2, out2 = handed("--vm", "mainvm")
+        check("with config/default-vm naming ubu: ubu's commands are bare (a bare command reaches it), and the main "
+              "VM's name it", r.returncode == 0 and rc == 4 and "`metacomputer view --open`" in out
+              and "--vm ubu" not in out.split("What to do")[1] and rc2 == 4 and "metacomputer --vm mainvm handoff done"
+              in out2, (out[-800:], out2[-800:]))
+    finally:
+        b.close()
+
+
 def handoff_words_checks():
     print("\na handoff's words, from the computer's guest")
     code = ("import json, sys; sys.path.insert(0, sys.argv[1]); import handoff\n"
@@ -600,7 +668,7 @@ def handoff_words_checks():
             "'elsewhere': handoff.elsewhere_words(), 'reset': handoff.no_input_reset()}))")
     got = {}
     for g in ("ubuntu", "macos", None):
-        env = {k: v for k, v in os.environ.items() if k != "MCOMP_GUEST"}
+        env = {k: v for k, v in os.environ.items() if k not in ("MCOMP_GUEST", "MCOMP_VM_NAME", "MCOMP_CONFIG")}
         if g:
             env["MCOMP_GUEST"] = g
         r = subprocess.run([sys.executable, "-c", code, os.path.join(LAB, "lib")], env=env, capture_output=True,
@@ -633,6 +701,7 @@ def main():
         return 1
     try:
         handoff_words_checks()
+        handoff_naming_checks()
         limit_checks()
         approve_checks()
         consents_checks()

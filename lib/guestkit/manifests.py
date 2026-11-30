@@ -60,7 +60,9 @@ A manifest is a JSON object, checked by check():
     handoff        optional: {"live_view": a line, "action": a line}: what a handoff on its computers tells the user
                    (lib/handoff.py): how to reach its live view (instead of the shared words, which are a guest VNC
                    live view's: Screen Sharing with its password, the SSH tunnel from another device), and the
-                   needs_you event's action (at most 300 characters). Without it, the shared words.
+                   needs_you event's action (at most 300 characters). A command in backticks that starts
+                   `metacomputer ` gets the computer's name when it isn't the default (handoff.py cli_words). Without
+                   it, the shared words.
     owners         who reviews its folder (.github/CODEOWNERS)
 Only lib/guestkit and scripts/gen-guests.py read it; bash reads it through lib/guestkit/guests.sh (generated). A
 manifest is a contributor's input (a pull request may touch its folder only), and its values reach generated shell,

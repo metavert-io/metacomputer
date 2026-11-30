@@ -886,6 +886,9 @@ metacomputer handoff cancel            # you: called off, Claude stops and asks
 metacomputer view --open               # Screen Sharing: the password it remembers, or on the clipboard
 ```
 
+For a computer other than your default one, the handoff's own lines name it (`metacomputer --vm NAME handoff done`,
+`view --open`, `input-reset`): a command that names no computer acts on your default computer.
+
 **A button that ignores your click.** With the driver's devices gone, your clicks and
 keys in the live view reach a page's dialogs, a cross-origin iframe and a cookie
 banner, in Firefox and in page-mode Chrome (`tests/test_input_vm.py` checks it on a

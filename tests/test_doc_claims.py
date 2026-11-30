@@ -2087,6 +2087,12 @@ CLAIMS = [
      and 'return _guest_manifests.manifest(_guest())["provides"]["input_reset"]["kind"] == "none"' in raw("lib/handoff.py")
      and '"input_reset": {"kind": "none",' in raw("guests/macos/manifest.json")
      and '"handoff": {"live_view": "Its live view is the VM\'s own window on this Mac\'s screen' in raw("guests/macos/manifest.json")),
+    ("docs/guide.md", r"For a computer other than your default one, the handoff's own lines name it \(`metacomputer --vm NAME handoff done`, `view --open`, `input-reset`\): a command that names no computer acts on your default computer",
+     lambda m: "print(named(text), flush=True)" in py_top_fn("lib/handoff.py", "out")
+     and 'print(f"metacomputer handoff: {named(text)}"' in py_top_fn("lib/handoff.py", "err")
+     and 'words = "metacomputer" if default == name else f"metacomputer --vm {name}"' in py_top_fn("lib/handoff.py", "cli_words")
+     and "elif default not in (None, name):" in py_top_fn("lib/handoff.py", "cli_words")
+     and "f\"  2. When you're done: {cli_words()} handoff done" in py_top_fn("lib/handoff.py", "instructions")),
     ("docs/macos.md", r"`metacomputer record` \(the desktop recorder: `start`, `stop`, `status`\) isn't on macOS yet",
      lambda m: 'record)  case "${1:-status}" in start|stop|status) mc_guest_has desktop_record || mc_no_feature "record ${1:-status}"'
      in raw("bin/metacomputer") and "desktop_record" not in raw("guests/macos/manifest.json")),
