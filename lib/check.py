@@ -202,7 +202,11 @@ def outcome(raw, kind):
         if r is None:
             tail = (raw.get("err") or raw.get("out") or "").strip().splitlines()
             return "inconclusive", rc, clean_detail("no report: " + (tail[-1] if tail else f"exit {rc}"))
-        items = [i for i in (r.get("checks") or []) if isinstance(i, dict)]
+        listed = r.get("checks")
+        if not isinstance(listed, list) or not all(isinstance(i, dict) for i in listed) \
+                or not isinstance(r.get("pass"), bool):     # the guest's own text: never trusted to be a report
+            return "inconclusive", rc, "the report isn't a Checks report (its items aren't a list of checks)"
+        items = listed
         if not items:                   # a snippet that checked nothing passes nothing
             return "inconclusive", rc, "the snippet added no items (C.add), so it checked nothing"
         detail = "; ".join(f"{i.get('name')}: {'ok' if i.get('ok') else 'no'}"

@@ -1041,8 +1041,27 @@ def f2_f3_checks():
         b.close()
 
 
+def outcome_of(kind, code, t=10):
+    """lib/check.py's outcome of CODE run here, or the exception it raised (as a string)."""
+    home = os.path.join(TD, "outcome-home")
+    os.makedirs(home, exist_ok=True)
+    try:
+        return checkmod.outcome(checkmod.run(local_transport(home), kind, code, t), kind)
+    except Exception as e:     # noqa: BLE001
+        return f"raised {type(e).__name__}: {e}"
+
+
+def f4_checks():
+    print("\nF4: a report whose items aren't a list is inconclusive, never a crash")
+    for label, rep in (("a number", 5), ("a string", "ok"), ("an object", {"a": 1}), ("a list of non-objects", [1, 2])):
+        code = ("import json, sys\nprint(json.dumps({'score': 1, 'pass': True, 'checks': %r}))\nsys.exit(0)" % (rep,))
+        got = outcome_of("snippet", code)
+        check(f"a report whose checks are {label}: inconclusive", isinstance(got, tuple) and got[0] == "inconclusive",
+              got)
+
+
 SECTIONS = [runner_checks, bench_checks, freeze_checks, author_checks, verify_checks, evidence_checks, finish_checks,
-            scope_checks, f1_checks, f2_f3_checks]
+            scope_checks, f1_checks, f2_f3_checks, f4_checks]
 
 
 def main(argv):
