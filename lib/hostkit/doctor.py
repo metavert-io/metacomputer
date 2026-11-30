@@ -281,12 +281,41 @@ def dump(program, args, user, conn=None):
     return settings, missed, [(line, crit) for crit, line in syntax], included
 
 
+def _words(text):
+    """TEXT's words as sshd splits a settings line (misc.c argv_split, which it parses Match lines with): spaces apart,
+    double quotes kept together and taken off, a backslash keeping the next character, and nothing from an unquoted
+    word that starts with # on (a comment)."""
+    words, cur, quoted, have, i = [], [], False, False, 0
+    while i < len(text):
+        ch = text[i]
+        if ch == "\\" and i + 1 < len(text):
+            cur.append(text[i + 1])
+            have, i = True, i + 2
+            continue
+        if ch == '"':
+            quoted, have = not quoted, True
+        elif ch in " \t" and not quoted:
+            if have:
+                words.append("".join(cur))
+            cur, have = [], False
+        elif ch == "#" and not quoted and not have:
+            break                                    # a comment, to the end of the line
+        else:
+            cur.append(ch)
+            have = True
+        i += 1
+    if have:
+        words.append("".join(cur))
+    return words
+
+
 def _keywords(criteria):
-    """The criteria's names in a Match line (as sshd printed it: names, then values; quotes as written)."""
-    words = criteria.split()
+    """The criteria's names in a Match line (as sshd printed it: names, then values), read as sshd reads them
+    (_words: an inline comment isn't criteria)."""
+    words = _words(criteria)
     names, i = [], 0
     while i < len(words):
-        k = words[i].strip('"').lower()
+        k = words[i].lower()
         names.append(k)
         i += 1 if k == "all" else 2
     return names

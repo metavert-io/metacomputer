@@ -2105,6 +2105,8 @@ CLAIMS = [
      and "doctor.findings()" in py_top_fn("lib/hostkit/agent.py", "op_hello")),
     ("SECURITY.md", r"any `Match` block by something other than `User` or `Group` \(matched for this connection or\s+not",
      lambda m: "for line, crit in blocks:" in py_top_fn("lib/hostkit/doctor.py", "sshd_findings")
+     and "words = _words(criteria)" in py_top_fn("lib/hostkit/doctor.py", "_keywords")
+     and 'elif ch == "#" and not quoted and not have:' in py_top_fn("lib/hostkit/doctor.py", "_words")
      and "return settings, missed, [(line, crit) for crit, line in syntax]" in py_top_fn("lib/hostkit/doctor.py", "dump")),
     ("SECURITY.md", r"`UseDNS yes` \(sshd may match by the controller's resolved name,\s+not the address checked\)",
      lambda m: 'if settings.get("usedns", ["no"]) != ["no"]:' in py_top_fn("lib/hostkit/doctor.py", "sshd_findings")),
