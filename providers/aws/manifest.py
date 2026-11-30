@@ -19,6 +19,19 @@ SIZES = {
     "m7i.large": ("x86_64", 2, 8, 30, 0.1008),
 }
 DEFAULT_SIZE = "t4g.medium"
+# macOS: VMs on an EC2 Mac dedicated host metacomputer allocates (or reuses) in your account, launches Amazon's macOS
+# image on and sets up as a Mac host you control (docs/hosts.md; providers/aws/machost.py). The host is the billing
+# unit: size -> (architecture, cores, memory GB, the host instance's disk GB, USD an hour for the host), the on-demand
+# price in us-east-2 and us-east-1 (the same there), as AWS published it, read 2026-11-30. EC2 bills a Mac dedicated
+# host for 24 hours at least from its allocation, running or not, and can't release it before.
+MAC_SIZES = {
+    "mac-m4.metal": ("arm64", 10, 24, 300, 1.23),
+}
+MAC_DEFAULT_SIZE = "mac-m4.metal"
+HOST_MINIMUM_HOURS = 24
+# How many VMs one Mac host keeps for this Mac (whatever their system): a macOS VM takes about 10.4 GB of a
+# mac-m4.metal's 24 GB, and macOS runs at most 2 macOS VMs at once on a Mac.
+VMS_PER_HOST = 2
 # The regions metacomputer reaches EC2 in: each one's API host is on lib/provider_http.py's allowlist (CLI api_host).
 REGIONS = ("us-east-2", "us-east-1", "us-west-2", "us-west-1", "ca-central-1", "eu-west-1", "eu-west-2",
            "eu-central-1", "eu-north-1", "ap-northeast-1", "ap-southeast-1", "ap-southeast-2", "ap-south-1",
@@ -41,10 +54,24 @@ MANIFEST = dict(
                      "(metacomputer stop, or the idle stop: EC2 counts a guest that powered itself off as stopped): "
                      "only its 30 GB disk"},
     sizes=tuple(SIZES), regions=REGIONS,
-    # The guest operating systems its instances run: Ubuntu (Canonical's 24.04 image for the size's architecture).
-    # (macOS on an EC2 Mac dedicated host is plan item 24: an entry of its own here, with its sizes, its 24-hour minimum
-    # rental and its billing, and the host's own steps in this folder.)
-    os={"ubuntu": {}})
+    # The guest operating systems its computers run: Ubuntu, on instances of their own (Canonical's 24.04 image for
+    # the size's architecture); and macOS, as VMs on an EC2 Mac dedicated host made a Mac host you control (CLI
+    # mac_host_os: `vm create --on aws --os macos`; an Ubuntu VM goes there too with --mac-host). Behind the host's own
+    # gateway, as on any Mac host; outside it, the host instance's network ACL and security group, and its metadata
+    # service off once its setup is done (the VMs can't reach it before either: IMDSv2 with one hop). EGRESS=off isn't
+    # set outside for one VM: the host's other VMs share its security group.
+    os={"ubuntu": {},
+        "macos": {"sizes": tuple(MAC_SIZES),
+                  "minimum_rental": {"hours": HOST_MINIMUM_HOURS, "note": (
+                      "the EC2 Mac dedicated host it runs on bills 24 hours at least from its allocation (about USD "
+                      "29.52 for mac-m4.metal), and isn't released before; vm create says so and allocates one only "
+                      "with --allocate-host")},
+                  "billing": {"stopped": "full", "guest_poweroff": "nothing", "note": (
+                      "the dedicated host bills by the second, after its first 24 hours, whatever its VMs do; deleting "
+                      "the host's last VM ends its instance, and the host is released once its 24 hours are over")},
+                  "egress": {"model": "mac-gateway", "allowlist": True, "private_ranges_blocked": True},
+                  "outside_egress": {"enforced": True, "private_ranges": True, "metadata": True, "off": False},
+                  "input": {"background": True, "note": "Cua Driver's own input inside the macOS VM, as on this Mac"}}})
 
 # What the command line needs from it (lib/cloud/manifests.py says what each is).
 CLI = {
@@ -56,6 +83,13 @@ CLI = {
     "credential_words": "AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY",
     "ask_needs": ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"),
     "api_host": tuple(f"ec2.{r}.amazonaws.com" for r in REGIONS),
+    # Computers of these systems there are VMs on an EC2 Mac host (lib/cloud/manifests.py mac_host_os), and its two
+    # flags: --mac-host puts an Ubuntu VM there too; --allocate-host lets vm create allocate a dedicated host (24 hours
+    # billed at least), never implied by --yes.
+    "mac_host_os": ("macos",),
+    "create_flags": (("--mac-host", "a VM on an EC2 Mac host of yours (Ubuntu too)", True),
+                     ("--allocate-host", "allocate an EC2 Mac dedicated host when none is free (billed 24 hours at least)",
+                      True)),
     "words": {
         "vm_create_confirm": "This makes the instance on Amazon EC2 (its own subnet, network ACL and security group "
                              "first), then installs the desktop (about 10 minutes).",

@@ -31,6 +31,11 @@ scripts/lib.sh's ssh_base, whose remote half asks `target` here (lib/cloud/trans
     remote.py cloud status|doctor|setup|teardown PROVIDER [--json] [--forget OP] [its own options]
         what metacomputer has made at a provider (tagged), checks, the provider's network, and removing it; a
         provider's own options are its manifest's cloud_options
+    remote.py mac-host pick|end --provider P [--region R] [--size S] [--allocate-host] [--yes] [--host NAME]
+                                               a Mac host the provider makes for this Mac (its manifest's
+                                               mac_host_os: providers/<name>/remote.py mac_host): pick one with room
+                                               for a new VM, or make one (what it bills is said first, and allocated
+                                               only with --allocate-host); end one this checkout's computers left
     remote.py exec --vm NAME [--stdin] -- ARGV...   a command in the computer through its provider's own
                                                authenticated channel (the setup's first step: before its own SSH
                                                exists), where the provider has one
@@ -1115,6 +1120,9 @@ def cmd_cloud(args):
                    "boot_volumes": a.api.boot_volumes()}
         if a.name != "ubuntu-vm":
             out["unresolved_launches"] = [e for e in unresolved_launches() if e.get("provider") == a.name]
+        h = hooks_for(a.name, "status_extra")
+        if h is not None:
+            out.update(h.status_extra(sys.modules[__name__], a))
     elif args.action == "doctor":
         out = {"provider": a.name, "checks": a.doctor()}
     elif args.action == "setup":
@@ -1124,6 +1132,8 @@ def cmd_cloud(args):
             raise Refused("nothing to tear down for your own servers")
         # Under the lock a build makes the network and its computer's group with: a group without an instance yet
         # is a computer being made (or one whose setup was cut off), and the network stays for it.
+        h = hooks_for(a.name, "teardown_extra")
+        extra = h.teardown_extra(sys.modules[__name__], a) if h is not None else {}
         with network_lock(a.name):
             # Launches a vm delete left unresolved, first. What shows now under their mark is only a candidate: each
             # is read by its own id and must carry the entry's computer and operation (owned), all of them checked
@@ -1163,7 +1173,8 @@ def cmd_cloud(args):
             left = a.list()
             if left:
                 raise Refused(f"{a.manifest['label']} still has metacomputer's instances: "
-                              f"{', '.join(i['name'] for i in left)} (metacomputer vm delete NAME first)")
+                              f"{', '.join(i['name'] for i in left)} (metacomputer vm delete NAME first; for a Mac host "
+                              "it made, metacomputer host remove NAME once no computer of yours is on it)")
             pending = a.api.nsg_names()
             if pending:
                 raise Refused(f"a computer is being made in metacomputer's network at {a.manifest['label']} (its "
@@ -1174,7 +1185,7 @@ def cmd_cloud(args):
                                  f"{a.manifest['label']}'s console ({a.GROUPS_IN_CONSOLE}) once you know it's no one's"
                                  if getattr(a, "groups_by_record", False) else ""))
             out = {"provider": a.name, "network_deleted": a.api.delete_network(), "unresolved_settled": settled,
-                   "unresolved_left": [e["op"] for e in kept]}
+                   "unresolved_left": [e["op"] for e in kept], **extra}
             if hasattr(a.api, "keys"):
                 # First-boot keys left by a clean-up that didn't finish (no computer is being made: no firewall is
                 # there without its server).
@@ -1414,7 +1425,7 @@ def changes_computer(a):
 def shared_network_computers(a):
     """For `cloud setup PROVIDER` and `create --vm NAME`: this checkout's computers at that provider (config/vms/, by
     their PROVIDER) when its adapter's setup and creates rewrite a network they share; [] otherwise."""
-    if not ((a.cmd == "cloud" and a.action == "setup") or a.cmd == "create"):
+    if not ((a.cmd == "cloud" and a.action == "setup") or a.cmd == "create" or (a.cmd == "mac-host" and a.action == "pick")):
         return []
     import labconfig
     try:
@@ -1423,11 +1434,44 @@ def shared_network_computers(a):
         import handoff_gate
         handoff_gate.refuse(f"couldn't read this checkout's computers' settings ({e}), so the handoffs of the computers "
                             "that share the provider's network can't be checked; nothing was done")
-    prov = a.provider if a.cmd == "cloud" else next((c["provider"] for c in comps if c["name"] == a.vm), "")
+    prov = a.provider if a.cmd in ("cloud", "mac-host") else next((c["provider"] for c in comps if c["name"] == a.vm), "")
     cls = cloud.ADAPTERS.get(prov)
     if not cls or not getattr(cls, "SHARED_NETWORK_CHANGES", False):
         return []
     return [c for c in comps if c["provider"] == prov]
+
+
+def cmd_mac_host(args):
+    """A Mac host the provider makes for this Mac (its manifest's mac_host_os; its own hook does it)."""
+    if args.provider not in cloud.registry.PROVIDERS or not manifests.cli(args.provider)["mac_host_os"]:
+        raise Refused(f"{args.provider[:40]} doesn't make Mac hosts")
+    h = hooks_for(args.provider, "mac_host")
+    if h is None:
+        raise Refused(f"{args.provider} has no Mac host step")
+    if args.action == "end" and not args.host:
+        raise Refused("mac-host end needs --host NAME")
+    return h.mac_host(sys.modules[__name__], args)
+
+
+# The commands that ask a provider anything, before which its own sweep runs (its hook: what it left billing for
+# nothing, past its minimum, released; best effort, never the command's failure): not those run for every connection.
+SWEEP_BEFORE = ("create", "wake", "sleep", "delete", "status", "cloud", "mac-host")
+
+
+def sweep_first(a):
+    if a.cmd not in SWEEP_BEFORE or (a.cmd == "mac-host" and a.action == "pick") or \
+            (a.cmd == "cloud" and a.action == "teardown") or getattr(a, "offline", False):
+        return      # (a pick sweeps after it has chosen: a free host is used, never released under it; teardown says its own)
+    try:
+        prov = a.provider if a.cmd in ("cloud", "mac-host") else settings_for(a.vm).get("PROVIDER")
+        h = hooks_for(prov, "sweep") if prov in cloud.registry.PROVIDERS else None
+        if h is None or (API_FACTORY is None and not any(CREDS.get(k) for k in manifests.cli(prov)["ask_needs"])):
+            return
+        done = h.sweep(sys.modules[__name__], cloud.adapter(prov, **provider_kw(prov)))
+    except Exception:      # noqa: BLE001  (best effort: the command itself goes on, and says its own errors)
+        return
+    for hid, ok, why in done or []:
+        print(no_creds(f"metacomputer: {'released' if ok else 'kept'} {hid} ({why})"), file=sys.stderr)
 
 
 def no_teardown(prov):
@@ -1521,6 +1565,17 @@ def run(argv=None):
         if name == "sleep":
             p.add_argument("--force", action="store_true")
             p.add_argument("--asked", action="store_true", help="the CLI asked the guest to power off over SSH")
+    p = sub.add_parser("mac-host")
+    p.add_argument("action", choices=("pick", "end"))
+    p.add_argument("--provider", required=True)
+    p.add_argument("--region", default="")
+    p.add_argument("--size", default="")
+    p.add_argument("--host", default="")
+    p.add_argument("--allocate-host", action="store_true", help="pick: allocate a dedicated host when none is free "
+                   "(the provider bills it its minimum: never implied by --yes)")
+    p.add_argument("--yes", action="store_true", help="pick: set a host up without asking (a new one still needs "
+                   "--allocate-host)")
+    p.add_argument("--json", action="store_true")
     p = sub.add_parser("cloud")
     p.add_argument("action", choices=("status", "doctor", "setup", "teardown"))
     p.add_argument("provider")
@@ -1556,6 +1611,7 @@ def run(argv=None):
     if shared:
         import handoff_gate
         handoff_gate.wait_or_hold_all([os.path.join(c["run_dir"], "owners") for c in shared])
+    sweep_first(a)
     try:
         if a.cmd == "target":
             return cmd_target(a)
@@ -1567,6 +1623,8 @@ def run(argv=None):
             return cmd_missing(a)
         if a.cmd == "cloud":
             return cmd_cloud(a)
+        if a.cmd == "mac-host":
+            return cmd_mac_host(a)
         s = settings_for(a.vm)
         if s.get("PROVIDER") == "mac-host":
             # A VM on a Mac host you control (lib/hostkit): its lifecycle is the host agent's, asked over SSH.

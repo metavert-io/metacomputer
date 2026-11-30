@@ -52,6 +52,9 @@
 #   vm create NAME --on aws [--size SIZE] [--region REGION] [--egress internet|off] [--idle-stop MIN|off]
 #                                  an Amazon EC2 instance in your AWS account, Graviton or x86, reached over SSH
 #                                  (docs/aws.md; not yet tested live)
+#   vm create NAME --on aws --os OS [--mac-host] [--allocate-host]
+#                                  a VM on an EC2 Mac host made a Mac host you control (docs/aws.md); a dedicated
+#                                  host bills 24 hours at least: allocated only with --allocate-host, at your own terminal
 #   vm create NAME --on HOST [--os OS] [--from APPROVED]
 #                                  a VM on a Mac host you control (host add, below), made there by its own
 #                                  metacomputer, behind its gateway, reached through its host agent (docs/hosts.md)
@@ -3640,7 +3643,15 @@ case "$cmd" in
   learn)      export_options; exec "$PY" "$LAB_ROOT/lib/learn.py" "$@" ;;
   agents)     exec "$PY" "$LAB_ROOT/lib/agents.py" "$@" ;;
   host)       # the Mac hosts this Mac controls (docs/hosts.md): its own parser (lib/hostkit/hosts.py) refuses what it
-              # wouldn't use before it does anything
+              # wouldn't use before it does anything. One a provider made for this Mac (its HOST_PROVIDER: lib/cloud
+              # manifests.py mac_host_os) is ended there by that provider's own step when it's removed, with its
+              # credentials (lib/remote.py mac-host end: refused while this checkout has computers on it).
+              if [ "${1:-}" = remove ] && [ $# = 2 ] && [[ "${2:-}" =~ ^[a-z][a-z0-9-]{0,23}$ ]]; then
+                cw="$("$PY" "$LAB_ROOT/lib/hostkit/hosts.py" made-by "$2" 2>/dev/null || true)"
+                if [ -n "$cw" ] && mc_pv_known "$cw"; then
+                  PROVIDER="$cw" remote_py mac-host end --provider "$cw" --host "$2" >/dev/null; exit $?
+                fi
+              fi
               exec "$PY" "$LAB_ROOT/lib/hostkit/hosts.py" "$@" ;;
   cloud)      # Its words, without the options and their values (mc_take checked them): ACTION [PROVIDER].
               cw=(); set_cw() { while [ $# -gt 0 ]; do case "$1" in --json|--*=*) ;; --*) shift ;; *) cw+=("$1") ;; esac; shift; done; }

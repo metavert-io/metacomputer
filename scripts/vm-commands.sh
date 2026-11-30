@@ -465,13 +465,18 @@ vm_create() { # NAME [--os OS] [--ssh-port P] [--vnc-port P] [--no-build] [--yes
     ov="opt_${o#--}"; ov="${ov//-/_}"; local "$ov="
     a="$(mc_pv_option "$o" default || true)"; [ -z "$a" ] || printf -v "$ov" '%s' "${!a:-}"
   done
+  # A provider's own flags (its manifest's create_flags): opt_NAME=1 when given.
+  for o in $MC_PROVIDER_CREATE_FLAGS; do ov="opt_${o#--}"; ov="${ov//-/_}"; local "$ov="; done
   # Every option once, a value that's never an option (`--org --help` took the request for usage as the organization).
-  sa_check metacomputer "vm create NAME [--on PLACE] [OPTIONS]   (metacomputer help: vm create)" 1 1 "--no-build --yes -y" \
+  sa_check metacomputer "vm create NAME [--on PLACE] [OPTIONS]   (metacomputer help: vm create)" 1 1 "--no-build --yes -y $MC_PROVIDER_CREATE_FLAGS" \
     "--on= --host --user --port --size --region --egress --idle-stop $MC_PROVIDER_CREATE_OPTIONS --ssh-port= --vnc-port= --os= --setup-help= --after-setup= --approve= --from=" "$@" || return 0
   while [ $# -gt 0 ]; do
     if [ "${1#--}" != "$1" ] && case " $MC_PROVIDER_CREATE_OPTIONS " in *" $1 "*) true ;; *) false ;; esac; then
       vc_once "$1"; [ $# -ge 2 ] || die "$1 needs $(mc_pv_option "$1" needs)"
       ov="opt_${1#--}"; printf -v "${ov//-/_}" '%s' "$2"; shift 2; continue
+    fi
+    if [ "${1#--}" != "$1" ] && case " $MC_PROVIDER_CREATE_FLAGS " in *" $1 "*) true ;; *) false ;; esac; then
+      vc_once "$1"; ov="opt_${1#--}"; printf -v "${ov//-/_}" '%s' 1; shift; continue
     fi
     case "$1" in
       --on) vc_once --on; [ $# -ge 2 ] || die "--on needs a place: $(mc_pv_list ", " " or " place_words "server (your own server)")"; on="$2"; shift ;;
@@ -520,6 +525,19 @@ vm_create() { # NAME [--os OS] [--ssh-port P] [--vnc-port P] [--no-build] [--yes
   # anything or say what they'd download.
   [ "$rc" != 3 ] || [ -f "$LAB_ROOT/config/hosts/$on.env" ] \
     || die "--on $on: vm create makes a VM on this Mac (local), sets up your own server (server), makes one on $(mc_pv_list ", " " or " label_place), or on a Mac host you control (metacomputer host add)"
+  # A place whose computers of this system are VMs on a Mac host it makes for this Mac (its manifest's mac_host_os), or
+  # one of any system with its --mac-host: its own step (providers/NAME/cli.sh pv_NAME_vm_mac_host) picks a host of
+  # this checkout's there with room, or makes one (what that bills said first, and only with its own flag), and names
+  # it in `on`: the VM is then made on that host as on any Mac host you control (--on HOST, docs/hosts.md).
+  if [ -n "$on" ] && mc_pv_known "$on" && mc_pv_has vm_mac_host "$on"; then
+    case " $(mc_pv "$on" mac_host_os || true) " in *" ${os:-$MC_GUEST_DEFAULT} "*) a=1 ;; *) a="${opt_mac_host:-}" ;; esac
+    if [ -n "$a" ]; then
+      [ ${#name} -le 17 ] || die "a VM on a Mac host: a name of up to 17 characters (the host names it CONTROLLER-NAME); nothing was done"
+      [ ! -e "$MC_VMS_DIR/$name.env" ] || die "config/vms/$name.env exists already: that VM's settings (metacomputer --vm $name ..., or vm delete $name)"
+      [ "$build" = 1 ] || die "--no-build doesn't go with a VM on a Mac host $(mc_pv "$on" label) makes: the host is set up for it now, or not at all"
+      "pv_${on//-/_}_vm_mac_host"      # sets on= the host's name; clears what it consumed (its flags, --size, --region)
+    fi
+  fi
   # A VM this Mac keeps for a controlling Mac (its host agent, lib/hostkit/agent.py, asks with MCOMP_HOSTED_VM="ID
   # VMID", docs/hosts.md): on this Mac, named ID-NAME; none of this Mac's own choices are copied into it but its runner
   # (LUME), and its file says whose it is (the agent checks that line before every request) and what it's given: keys
@@ -624,7 +642,7 @@ except Exception as e: print(e); sys.exit(1)' "$LAB_ROOT/lib" "$on" "$size" "$re
       fi
       fi ;;
   esac
-  for o in $MC_PROVIDER_CREATE_ONLY; do      # a provider's own option, for that provider only
+  for o in $MC_PROVIDER_CREATE_ONLY $MC_PROVIDER_CREATE_FLAGS_ONLY; do      # a provider's own option, for it only
     ov="opt_${o#--}"; ov="${ov//-/_}"; a="$(mc_pv_option "$o" provider || true)"
     [ "$rprov" = "$a" ] || [ -z "${!ov}" ] || die "$o is for --on $a"
   done
@@ -1100,6 +1118,12 @@ vm_delete_remote() {
   emit_event lifecycle vm_deleted info "The computer $VM_NAME was deleted" "" "name=$VM_NAME"
   local list=""; for v in ${gone[@]+"${gone[@]}"}; do list="${list:+$list, }$v"; done
   ok "deleted: ${list:-nothing}"
+  # The last of this checkout's VMs on a Mac host a provider made for it (the host's HOST_PROVIDER): that provider's own
+  # step ends the host there (providers/NAME/cli.sh pv_NAME_host_idle: it says what stays, and why).
+  if [ "${PROVIDER:-}" = mac-host ] && [ "$forget" = 0 ]; then
+    a="$("$PY" "$LAB_ROOT/lib/hostkit/hosts.py" made-by "${SSH_HOST:-}" 2>/dev/null || true)"
+    if [ -n "$a" ] && mc_pv_known "$a" && mc_pv_has host_idle "$a"; then "pv_${a//-/_}_host_idle" "${SSH_HOST:-}"; fi
+  fi
   if [ "$forget" = 1 ]; then
     a="$("$PY" -c 'import sys; sys.path.insert(0, sys.argv[1]); from hostkit import hosts
 try: print(hosts.read_host(sys.argv[2])["HOST_CONTROLLER"])

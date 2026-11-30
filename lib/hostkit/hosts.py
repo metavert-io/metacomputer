@@ -4,7 +4,13 @@ Mac reaches a host's agent.
 
     hosts.py add NAME --ssh ACCOUNT@ADDRESS [--port N] [--checkout DIR] [--python PATH] [--fingerprint SHA256:...]
     hosts.py list [--json] | status NAME [--json] | remove NAME
+    hosts.py made-by NAME             the provider that made host NAME for this Mac (its HOST_PROVIDER), or nothing
     hosts.py doctor [--json]          on a host: what could stand in a controller's key line's way there
+
+A host a provider made for this Mac (`vm create --on PLACE --os OS` where the place's manifest says its computers of
+that OS are VMs on a Mac host it makes: lib/cloud/manifests.py mac_host_os) is one like any other here, with one more
+setting, HOST_PROVIDER (that provider's name), written by its own code (providers/<name>/); its life there (ending it
+once this Mac's last VM on it is deleted) is that provider's, so `host remove` hands it on (bin/metacomputer).
 
 A host is a place (`vm create NAME --on HOST`): its settings are config/hosts/NAME.env (0600; this Mac's, never
 committed), its keys ~/.ssh/metacomputer@hosts/NAME/ (0700): this Mac's own key for it (`controller`, made here, its
@@ -42,6 +48,9 @@ from hostkit import words as W  # noqa: E402
 HOSTS_DIR = os.path.join(LAB, "config", "hosts")
 SSH = "/usr/bin/ssh"
 KEYS = ("HOST_SSH", "HOST_PORT", "HOST_CONTROLLER", "HOST_PYTHON", "HOST_CHECKOUT")
+# A setting only a host a provider made has: that provider's registered name (lib/cloud/registry.py), never another word.
+OPTIONAL = ("HOST_PROVIDER",)
+PROVIDER_WORD = re.compile(r"[a-z][a-z0-9_]{0,40}")
 FINGERPRINT = re.compile(r"SHA256:[A-Za-z0-9+/]{43}")
 ALIAS_PREFIX = "mchost-"
 
@@ -116,11 +125,15 @@ def read_host(name):
         if not ln.strip() or ln.startswith("#"):
             continue
         k, eq, v = ln.partition("=")
-        if not eq or k not in KEYS or k in out:
+        if not eq or k not in KEYS + OPTIONAL or k in out:
             raise Refused(f"config/hosts/{name}.env: {W.shown(ln, 60)!r} isn't one of its settings")
         out[k] = v
-    if set(out) != set(KEYS):
+    if set(out) - set(OPTIONAL) != set(KEYS):
         raise Refused(f"config/hosts/{name}.env doesn't have every setting ({', '.join(KEYS)})")
+    if "HOST_PROVIDER" in out:
+        from cloud import registry
+        if not PROVIDER_WORD.fullmatch(out["HOST_PROVIDER"]) or out["HOST_PROVIDER"] not in registry.PROVIDERS:
+            raise Refused(f"config/hosts/{name}.env: HOST_PROVIDER isn't a provider's name")
     acct, at, addr = out["HOST_SSH"].partition("@")
     if not at or not W.ACCOUNT.fullmatch(acct):
         raise Refused(f"config/hosts/{name}.env: HOST_SSH is ACCOUNT@ADDRESS")
@@ -138,7 +151,7 @@ def read_host(name):
 def write_host(name, values):
     os.makedirs(HOSTS_DIR, mode=0o700, exist_ok=True)
     body = ["# metacomputer: a Mac host this Mac controls (metacomputer host add; docs/hosts.md). Plain KEY=value lines.",
-            *(f"{k}={values[k]}" for k in KEYS)]
+            *(f"{k}={values[k]}" for k in KEYS + OPTIONAL if k in values)]
     fd, tmp = tempfile.mkstemp(prefix=f".{name}.", dir=HOSTS_DIR)
     with os.fdopen(fd, "w") as f:
         f.write("\n".join(body) + "\n")
@@ -646,7 +659,8 @@ def cmd_list(a):
             h = read_host(n)
             hk = pinned(n)
             rows.append({"name": n, "ssh": h["HOST_SSH"], "port": h["port"], "controller": h["HOST_CONTROLLER"],
-                         "pinned": fingerprint(hk) if hk else None, "computers": computers_on(n)})
+                         "pinned": fingerprint(hk) if hk else None, "computers": computers_on(n),
+                         "made_by": h.get("HOST_PROVIDER")})
         except Refused as e:
             rows.append({"name": n, "problem": str(e)})
     if a.json:
@@ -659,7 +673,8 @@ def cmd_list(a):
             say(f"{r['name']}: {r['problem']}")
             continue
         say(f"{r['name']:<16} {r['ssh']} port {r['port']}  controller {r['controller']}  host key "
-            f"{r['pinned'] or 'not pinned yet'}  computers here: {', '.join(r['computers']) or 'none'}")
+            f"{r['pinned'] or 'not pinned yet'}  computers here: {', '.join(r['computers']) or 'none'}"
+            + (f"  made by {made_label(r['made_by'])}" if r.get("made_by") else ""))
     return 0
 
 
@@ -704,10 +719,37 @@ def cmd_status(a):
     return 0 if ok else 1
 
 
+def made_label(provider):
+    from cloud import manifests
+    try:
+        return manifests.manifest(provider)["label"]
+    except Exception:  # noqa: BLE001
+        return provider
+
+
+def made_by(name):
+    """The provider that made host NAME for this Mac (its HOST_PROVIDER), or None (one added with host add)."""
+    return read_host(name).get("HOST_PROVIDER")
+
+
+def cmd_made_by(a):
+    try:
+        p = made_by(check_name(a.name))
+    except Refused:
+        return 1
+    if p:
+        print(p)
+    return 0
+
+
 def cmd_remove(a):
     name = check_name(a.name)
     if not os.path.exists(host_file(name)):
         raise Refused(f"there's no host called {name} (metacomputer host list)")
+    p = read_host(name).get("HOST_PROVIDER")
+    if p:
+        raise Refused(f"{name} was made by {made_label(p)} for this Mac: metacomputer host remove {name} ends it there "
+                      "(with that provider's credentials in its environment); this program alone doesn't")
     on = computers_on(name)
     if on:
         raise Refused(f"this checkout still has computers on {name} ({', '.join(on)}): metacomputer vm delete NAME "
@@ -766,12 +808,14 @@ def main(argv=None):
     p.add_argument("--json", action="store_true")
     p = sub.add_parser("remove")
     p.add_argument("name")
+    p = sub.add_parser("made-by")
+    p.add_argument("name")
     p = sub.add_parser("doctor")
     p.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
     try:
         return {"add": cmd_add, "list": cmd_list, "status": cmd_status, "remove": cmd_remove,
-                "doctor": cmd_doctor}[a.cmd](a)
+                "doctor": cmd_doctor, "made-by": cmd_made_by}[a.cmd](a)
     except (Refused, W.Refused) as e:
         print(f"metacomputer: {e}", file=sys.stderr)
         return 1
