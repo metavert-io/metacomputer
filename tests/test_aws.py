@@ -25,6 +25,11 @@ offers). No VM, no network, no AWS account.
 - lib/remote.py with it: the journal before the launch, a failed build's abort deleting exactly its operation's parts,
   a lost launch found by its tag, vm delete, after-first-boot recorded, cloud teardown refusing while a computer's
   group is there, then deleting the network.
+- And: an unresolved launch looked for in the region it was made in; gateways left attached to nothing; a route out
+  replaced; doctor on what's on each instance; two networks; egress read strictly and revoked whole; start and the
+  metadata service; the parser refusing a document type or entity in any encoding; the IAM policy against the code; a
+  computer called network; vm delete listing each kind once; an operation's leftovers without its group; `cloud status
+  --opt=VALUE` with no provider; `--on` checked before a guest's own questions.
 """
 import base64
 import contextlib
@@ -118,6 +123,8 @@ class StandIn:
         self.n = 0
         self.lose, self.fail = {}, {}
         self.lag = False
+        self.sg_lag = False         # a new security group unknown to its first read by id
+        self.md_stuck = False       # a metadata change that never reaches applied
         self.busy = {}              # resource id -> how many more deletes say DependencyViolation
         self.offers = {"t4g.medium": ZONES[1:], "t4g.large": ZONES, "m7g.large": ZONES, "t3.medium": ZONES,
                        "t3.large": ZONES, "m7i.large": ZONES}
@@ -259,7 +266,8 @@ class StandIn:
             raise Err("InvalidVpcID.NotFound")
         if any(s["vpcId"] == vid for s in self.subnets.values()) or any(
                 g["vpcId"] == vid and g["groupName"] != "default" for g in self.sgs.values()) or any(
-                g.get("vpc") == vid for g in self.igws.values()) or any(r["vpcId"] == vid for r in self.rts.values()):
+                g.get("vpc") == vid for g in self.igws.values()) or any(r["vpcId"] == vid for r in self.rts.values()) or any(
+                a["vpcId"] == vid and not a["default"] for a in self.acls.values()):
             raise Err("DependencyViolation", "the vpc has dependencies")
         del self.vpcs[vid]
         for d in (self.acls, self.sgs):
@@ -272,7 +280,12 @@ class StandIn:
         return {"internetGateway": {"internetGatewayId": gid}}
 
     def a_AttachInternetGateway(self, p):
-        self.igws[p["InternetGatewayId"]]["vpc"] = p["VpcId"]
+        g = self.igws.get(p["InternetGatewayId"])
+        if not g:
+            raise Err("InvalidInternetGatewayID.NotFound")
+        if g["vpc"]:
+            raise Err("Resource.AlreadyAssociated", "already attached")
+        g["vpc"] = p["VpcId"]
 
     def a_DetachInternetGateway(self, p):
         g = self.igws.get(p["InternetGatewayId"])
@@ -304,7 +317,16 @@ class StandIn:
         return {"routeTable": {"routeTableId": rid}}
 
     def a_CreateRoute(self, p):
-        self.rts[p["RouteTableId"]]["routes"].append((p["DestinationCidrBlock"], p["GatewayId"]))
+        r = self.rts[p["RouteTableId"]]
+        if any(d == p["DestinationCidrBlock"] for d, _g in r["routes"]):
+            raise Err("RouteAlreadyExists", "the route identified by 0.0.0.0/0 already exists")
+        r["routes"].append((p["DestinationCidrBlock"], p["GatewayId"]))
+
+    def a_ReplaceRoute(self, p):
+        r = self.rts[p["RouteTableId"]]
+        if not any(d == p["DestinationCidrBlock"] for d, _g in r["routes"]):
+            raise Err("InvalidRoute.NotFound")
+        r["routes"] = [(d, p["GatewayId"] if d == p["DestinationCidrBlock"] else g) for d, g in r["routes"]]
 
     def a_AssociateRouteTable(self, p):
         aid = self.nid("rtbassoc")
@@ -327,7 +349,8 @@ class StandIn:
                 return [r["vpcId"]] if n == "vpc-id" else self.tag_fv(r["tags"], n) or []
             if self.match(fv, f):
                 out.append({"routeTableId": r["id"], "vpcId": r["vpcId"],
-                            "routeSet": [{"destinationCidrBlock": d, "gatewayId": g, "state": "active"} for d, g in r["routes"]],
+                            "routeSet": [{"destinationCidrBlock": d, "gatewayId": g, "state": "active" if (
+                                self.igws.get(g) or {}).get("vpc") == r["vpcId"] else "blackhole"} for d, g in r["routes"]],
                             "associationSet": [{"routeTableAssociationId": a, "subnetId": s, "main": False}
                                                for a, s in r["assoc"].items()], "tagSet": tagset(r["tags"])})
         return {"routeTableSet": out}
@@ -338,13 +361,25 @@ class StandIn:
             raise Err("InvalidGroup.Duplicate")
         gid = self.nid("sg")
         self.sgs[gid] = {"groupId": gid, "groupName": p["GroupName"], "vpcId": p["VpcId"],
-                         "tags": self.specs(p, "security-group"), "in": [], "out": [("-1", None, "0.0.0.0/0")]}
+                         "tags": self.specs(p, "security-group"), "in": [], "out": [("-1", None, "0.0.0.0/0")],
+                         "fresh": self.sg_lag}
         return {"groupId": gid}
 
+    KINDS = (("IpRanges", "CidrIp", ""), ("Ipv6Ranges", "CidrIpv6", "v6:"), ("Groups", "GroupId", "sg:"),
+             ("PrefixListIds", "PrefixListId", "pl:"))
+
     def _perm(self, p):
+        """The rules a request's IpPermissions.1 names: one (protocol, ports, destination) for each destination."""
         proto = p["IpPermissions.1.IpProtocol"]
         ports = (p.get("IpPermissions.1.FromPort"), p.get("IpPermissions.1.ToPort")) if "IpPermissions.1.FromPort" in p else None
-        return (proto, ports, p.get("IpPermissions.1.IpRanges.1.CidrIp"))
+        out = []
+        for key, field, mark in self.KINDS:
+            for j in range(1, 50):
+                v = p.get(f"IpPermissions.1.{key}.{j}.{field}")
+                if v is None:
+                    break
+                out.append((proto, ports, mark + v))
+        return out
 
     def _sg(self, gid):
         g = self.sgs.get(gid)
@@ -353,43 +388,55 @@ class StandIn:
         return g
 
     def a_AuthorizeSecurityGroupIngress(self, p):
-        self._sg(p["GroupId"])["in"].append(self._perm(p))
+        self._sg(p["GroupId"])["in"].extend(self._perm(p))
 
     def a_AuthorizeSecurityGroupEgress(self, p):
         g = self._sg(p["GroupId"])
-        r = self._perm(p)
-        if r in g["out"]:
+        rs = self._perm(p)
+        if not rs or any(r in g["out"] for r in rs):
             raise Err("InvalidPermission.Duplicate")
-        g["out"].append(r)
+        g["out"].extend(rs)
 
     def a_RevokeSecurityGroupEgress(self, p):
         g = self._sg(p["GroupId"])
-        r = self._perm(p)
-        if r not in g["out"]:
+        rs = self._perm(p)
+        if not rs or any(r not in g["out"] for r in rs):
             raise Err("InvalidPermission.NotFound")
-        g["out"].remove(r)
+        for r in rs:
+            g["out"].remove(r)
 
     def a_DeleteSecurityGroup(self, p):
         self._sg(p["GroupId"])
         self.busy_check(p["GroupId"])
-        if any(i["sg"] == p["GroupId"] and i["state"] != "terminated" for i in self.ins.values()):
+        if any(p["GroupId"] in self.groups_of(i) and i["state"] != "terminated" for i in self.ins.values()):
             raise Err("DependencyViolation", "in use")
         del self.sgs[p["GroupId"]]
 
     @staticmethod
     def _perms(rules):
         out = []
-        for proto, ports, cidr in rules:
+        for proto, ports, dest in rules:
             d = {"ipProtocol": proto}
             if ports:
                 d.update(fromPort=ports[0], toPort=ports[1])
-            d["ipRanges"] = [{"cidrIp": cidr}]
+            if dest.startswith("v6:"):
+                d["ipv6Ranges"] = [{"cidrIpv6": dest[3:]}]
+            elif dest.startswith("sg:"):
+                d["groups"] = [{"groupId": dest[3:], "userId": "123456789012"}]
+            elif dest.startswith("pl:"):
+                d["prefixListIds"] = [{"prefixListId": dest[3:]}]
+            else:
+                d["ipRanges"] = [{"cidrIp": dest}]
             out.append(d)
         return out
 
     def a_DescribeSecurityGroups(self, p):
         ids, f = self.ids(p, "GroupId"), self.filters(p)
         if ids and not all(i in self.sgs for i in ids):
+            raise Err("InvalidGroup.NotFound")
+        if ids and any(self.sgs[i].get("fresh") for i in ids):      # EC2's reads lag behind a group just made
+            for i in ids:
+                self.sgs[i]["fresh"] = False
             raise Err("InvalidGroup.NotFound")
         out = []
         for g in self.sgs.values():
@@ -507,6 +554,7 @@ class StandIn:
         tags = self.specs(p, "instance")
         self.ins[iid] = {"id": iid, "state": "pending", "type": p["InstanceType"], "zone": sub["availabilityZone"],
                          "subnet": sub["subnetId"], "sg": p["NetworkInterface.1.SecurityGroupId.1"], "tags": tags,
+                         "vpc": sub["vpcId"], "extra_sgs": [],
                          "md": {"httpEndpoint": p["MetadataOptions.HttpEndpoint"], "state": "applied",
                                 "httpTokens": p["MetadataOptions.HttpTokens"],
                                 "httpPutResponseHopLimit": p["MetadataOptions.HttpPutResponseHopLimit"]},
@@ -516,15 +564,21 @@ class StandIn:
         self.tokens[tok] = (iid, same)
         return {"instancesSet": [{"instanceId": iid}]}
 
+    @staticmethod
+    def groups_of(i):
+        return [g for g in [i.get("sg"), *(i.get("extra_sgs") or [])] if g]
+
     def _describe(self, i):
         step = {"pending": "running", "stopping": "stopped", "shutting-down": "terminated"}
         cur = dict(i)
         if i["state"] in step:
             i["state"] = step[i["state"]]
-        if i["md"]["state"] == "pending":
-            i["md"]["state"] = "applied"
+        if i["md"]["state"] == "pending" and cur["state"] == "running" and not self.md_stuck:
+            i["md"]["state"] = "applied"            # EC2 applies a change to a stopped instance only once it runs
         d = {"instanceId": cur["id"], "instanceState": {"name": cur["state"]}, "instanceType": cur["type"],
              "placement": {"availabilityZone": cur["zone"]}, "subnetId": cur["subnet"], "launchTime": "2026-11-30T00:00:00Z",
+             "vpcId": cur.get("vpc"), "groupSet": [{"groupId": cur["sg"]}],
+             "networkInterfaceSet": [{"networkInterfaceId": "eni-1", "groupSet": [{"groupId": g} for g in self.groups_of(cur)]}],
              "metadataOptions": dict(cur["md"]), "tagSet": tagset(cur["tags"])}
         if cur["state"] == "running":
             d["ipAddress"] = cur["ip"]
@@ -574,6 +628,8 @@ class StandIn:
 
     def a_ModifyInstanceMetadataOptions(self, p):
         i = self._one(p)
+        if i["state"] not in ("running", "stopped"):
+            raise Err("IncorrectInstanceState", f"the instance is {i['state']}")
         i["md"]["httpEndpoint"] = p["HttpEndpoint"]
         i["md"]["state"] = "pending"
         return {"instanceId": i["id"], "instanceMetadataOptions": dict(i["md"])}
@@ -1041,13 +1097,386 @@ def metadata_and_egress(td):
           r["asleep_per_hour"] > 0 and r["awake_per_hour"] > 0.0336 + r["asleep_per_hour"] and r["currency"] == "USD"
           and "us-east-2" in r["note"], r)
 
+def made_box(h, name="box", op=OP1, egress="internet"):
+    """A computer made on the stand-in through the adapter: (adapter with its record, what create returned)."""
+    api, clock = api_on(h, region=h.region)
+    a = adapter_on(h, name, api=api)
+    made = a.create(name, h.region, "t4g.medium", user_data="#cloud-config\n", op=op, made=lambda w, r: None, egress=egress)
+    return adapter_on(h, name, state=dict(made, op=op), api=api), made, clock
+
+
+def network_repairs():
+    print("\nthe network: a gateway left attached to nothing, a route out through something else, two VPCs")
+    h = StandIn()
+    h.lose["CreateInternetGateway"] = 1
+    api, _c = api_on(h)
+    n = raises(api.make_network)
+    check("the internet gateway's create answer lost: the one it made is found by its tag and attached, nothing more "
+          "made", n is None and len(h.igws) == 1 and next(iter(h.igws.values()))["vpc"] in h.vpcs
+          and h.actions().count("CreateInternetGateway") == 1, (n, h.igws))
+    api.make_network()
+    check("...and made again, it's the same one", len(h.igws) == 1 and h.actions().count("CreateInternetGateway") == 1)
+    h = StandIn()
+    api, _c = api_on(h)
+    h.fail["AttachInternetGateway"] = (400, "InvalidParameterValue", 1)
+    raises(api.make_network, kind=ProviderError)
+    check("(an attach that failed leaves the gateway attached to nothing)", len(h.igws) == 1
+          and api.unattached_gateways() == list(h.igws), h.igws)
+    api.make_network()
+    check("the next make_network attaches that one: no second gateway", len(h.igws) == 1
+          and next(iter(h.igws.values()))["vpc"] in h.vpcs and h.actions().count("CreateInternetGateway") == 1, h.igws)
+    # The route out points at a gateway that's gone (a blackhole): replaced, never made again (RouteAlreadyExists).
+    old = next(iter(h.igws))
+    h.igws.pop(old)
+    rt = next(iter(h.rts.values()))
+    check("(the route table's route out now points at a gateway that's gone)", rt["routes"] == [("0.0.0.0/0", old)]
+          and api.network()["routed"] is False and api.network()["default_route"] is True, api.network())
+    n = raises(api.make_network)
+    new = [g for g in h.igws if g != old]
+    check("make_network: a new gateway, and the route out replaced to go through it (ReplaceRoute, no CreateRoute)",
+          n is None and len(new) == 1 and rt["routes"] == [("0.0.0.0/0", new[0])] and api.network()["routed"]
+          and h.actions().count("CreateRoute") == 1 and h.actions().count("ReplaceRoute") == 1, (n, rt["routes"]))
+    # Teardown deletes a gateway left attached to nothing (a delete after its detach that failed)
+    h.fail["DeleteInternetGateway"] = (500, "InternalError", 6)
+    raises(api.delete_network)
+    check("(a teardown whose gateway delete failed after its detach: the gateway is left attached to nothing)",
+          len(h.igws) == 1 and api.unattached_gateways() == list(h.igws), h.igws)
+    inv = json.loads(json.dumps(api.inventory()))
+    check("...cloud status lists it (gateways_unattached)", inv["gateways_unattached"] == list(h.igws), inv)
+    api.delete_network()
+    check("cloud teardown again: that gateway deleted, and the network with it", not h.igws and not h.vpcs
+          and not h.rts, (h.igws, h.vpcs))
+    # Two VPCs of metacomputer's (two Macs each made one): the lowest id, said so; teardown takes both.
+    h = StandIn()
+    api, _c = api_on(h)
+    for _ in range(2):
+        h.a_CreateVpc({"CidrBlock": aws.VPC_CIDR, "TagSpecification.1.ResourceType": "vpc",
+                       "TagSpecification.1.Tag.1.Key": "metacomputer", "TagSpecification.1.Tag.1.Value": "network"})
+    vpcs = sorted(h.vpcs)
+    check("two networks: the one with the lowest id is the one new computers go into",
+          api.network()["vpc"] == vpcs[0] and api.networks() == vpcs and "arbitrary" in aws.AWSAPI.network.__doc__)
+    api.make_network()
+    api.delete_network()
+    check("...cloud teardown deletes every one of them", not h.vpcs and not h.igws and not h.rts, h.vpcs)
+
+
+def egress_strict():
+    print("\na security group's egress: read strictly, revoked whole")
+    h = StandIn()
+    api, _c = api_on(h)
+    net = api.make_network()
+    h.sg_lag = True
+    sg = api.make_nsg("box", "off", OP1, vpc=net["vpc"])
+    check("a group EC2's reads don't know yet (just made) with EGRESS=off: waited for, then its allow-all removed",
+          h.sgs[sg]["out"] == [] and api.egress_of(api.nsg_rules(sg)) == "off", h.sgs[sg]["out"])
+    h.sg_lag = False
+    sg2 = api.make_nsg("two", "internet", OP2, vpc=net["vpc"])
+    gone = h.sgs.pop(sg2)
+    why = raises(api.nsg_egress, sg2, "off", kind=AdapterError)
+    check("nsg_egress on a group that isn't there: raises (never taken for one that lets nothing out)",
+          why and "InvalidGroup.NotFound" in why, why)
+    check("...and reading its rules raises too (never an empty list, which reads as off)",
+          raises(api.nsg_rules, sg2, kind=AdapterError) is not None)
+    h.sgs[sg2] = gone
+    real = h.a_RevokeSecurityGroupEgress
+
+    def revoke_and_vanish(p):
+        out = real(p)
+        h.sgs.pop(p["GroupId"], None)
+        return out
+    h.a_RevokeSecurityGroupEgress = revoke_and_vanish
+    why = raises(api.nsg_egress, sg2, "off", kind=AdapterError)
+    h.a_RevokeSecurityGroupEgress = real
+    check("a group gone by the read-back: raises, never read back as off", why and "NotFound" in why, why)
+    sg3 = api.make_nsg("three", "internet", OP3, vpc=net["vpc"])
+    h.sgs[sg3]["out"] += [("-1", None, "v6:::/0"), ("tcp", ("443", "443"), "sg:" + sg), ("-1", None, "pl:pl-0123"),
+                          ("udp", ("53", "53"), "10.0.0.2/32")]
+    check("(its outbound rules: IPv4, IPv6, another group and a prefix list read back as other)",
+          api.egress_of(api.nsg_rules(sg3)) == "other")
+    why = raises(api.nsg_egress, sg3, "off")
+    revokes = h.params("RevokeSecurityGroupEgress")
+    check("EGRESS=off clears every kind of destination (each revoke carries its IPv6 blocks, groups and prefix "
+          "lists): nothing left", why is None and h.sgs[sg3]["out"] == [] and any(
+              "IpPermissions.1.Groups.1.GroupId" in r for r in revokes) and any(
+              "IpPermissions.1.PrefixListIds.1.PrefixListId" in r for r in revokes) and any(
+              "IpPermissions.1.Ipv6Ranges.1.CidrIpv6" in r for r in revokes), (why, h.sgs[sg3]["out"]))
+    a = adapter_on(h, "two", state={"instance": "i-x", "nsg": sg2, "op": OP2}, api=api)
+    h.ins["i-x"] = {"id": "i-x", "state": "running", "type": "t4g.medium", "zone": "us-east-2a", "subnet": "s", "sg": sg2,
+                    "tags": {"metacomputer": "two", "metacomputer-op": OP2}, "md": {"httpEndpoint": "disabled",
+                    "state": "applied"}, "ip": "3.9.9.8", "profile": None}
+    h.sgs.pop(sg2, None)                # gone (the read-back's check above took it)
+    why = raises(a.egress, "two")
+    check("what a computer's egress reads as outside, its group gone: not off (an error saying so)",
+          why is not None and "NotFound" in why, why)
+
+
+def doctor_on_the_instance():
+    print("\ndoctor: what's on each instance, never what's found by its name")
+    h = StandIn()
+    a, made, _c = made_box(h)
+    a.after_first_boot("box")
+    ok = {c["check"]: c["ok"] for c in a.doctor()}
+    check("doctor on a computer as made (after its first boot): every check passes", all(ok.values()), ok)
+    # A leftover group named for the same computer (another operation's), listed first, letting everything in: not on
+    # the instance, so not what's checked.
+    left = h.nid("sg")
+    h.sgs = {left: {"groupId": left, "groupName": "metacomputer-box.old", "vpcId": made["vpc"], "in": [("-1", None,
+             "0.0.0.0/0")], "out": [("-1", None, "0.0.0.0/0")], "tags": {"metacomputer": "box", "metacomputer-op": OP2}},
+             **h.sgs}
+    # ...and a leftover network ACL named for it with no rules, listed last: not on its subnet either.
+    acl = h.nid("acl")
+    h.acls[acl] = {"networkAclId": acl, "vpcId": made["vpc"], "default": False, "assoc": {}, "entries": [],
+                   "tags": {"metacomputer": "box", "metacomputer-op": OP2}}
+    ok = {c["check"]: c["ok"] for c in a.doctor()}
+    check("a same-named leftover group and network ACL that aren't on it: doctor still checks the ones on it (all "
+          "pass)", all(ok.values()), ok)
+    # An extra permissive group attached to it: a failure.
+    extra = h.nid("sg")
+    h.sgs[extra] = {"groupId": extra, "groupName": "wide-open", "vpcId": made["vpc"], "in": [("-1", None, "0.0.0.0/0")],
+                    "out": [("-1", None, "0.0.0.0/0")], "tags": {}}
+    h.ins[made["instance"]]["extra_sgs"] = [extra]
+    bad = [c["check"].split(": ", 1)[-1] for c in a.doctor() if not c["ok"]]
+    check("an extra security group attached to it (on its network card) that lets everything in: doctor fails it",
+          "the only security group on it is its own" in bad and "its security groups let in SSH only" in bad, bad)
+    h.ins[made["instance"]]["extra_sgs"] = []
+    # Its subnet moved to the VPC's default ACL (allow-all), its own still tagged for it.
+    sub = made["subnet"]
+    own = h.acls[made["nacl"]]
+    k = next(k for k, s in own["assoc"].items() if s == sub)
+    own["assoc"].pop(k)
+    dacl = next(x for x in h.acls.values() if x["vpcId"] == made["vpc"] and x["default"])
+    dacl["assoc"][k] = sub
+    bad = [c["check"].split(": ", 1)[-1] for c in a.doctor() if not c["ok"]]
+    check("its subnet on the VPC's default network ACL (its own still tagged for it): doctor fails it",
+          bad == ["the network ACL on its subnet refuses the private ranges both ways"], bad)
+    dacl["assoc"].pop(k)
+    own["assoc"][k] = sub
+    # Another network of metacomputer's with a lower id than its own: its ACL is still read in its own VPC.
+    low = "vpc-00000000000000000"
+    h.vpcs[low] = {"vpcId": low, "state": "available", "cidrBlock": aws.VPC_CIDR, "tags": {"metacomputer": "network"}}
+    rows = a.doctor()
+    acl_row = next(c for c in rows if c["check"].endswith("refuses the private ranges both ways"))
+    nets = [c for c in rows if c["check"].startswith("network ")]
+    check("with two networks, the instance's network ACL is read in its own VPC (passes), and doctor checks each "
+          "network (the empty one has no gateway: said)", acl_row["ok"] and len(nets) == 2
+          and [c["ok"] for c in nets if low in c["check"]] == [False], (acl_row, nets))
+    h.vpcs.pop(low)
+    h.ins[made["instance"]]["md"]["state"] = "pending"
+    h.md_stuck = True
+    bad = [c["check"].split(": ", 1)[-1] for c in a.doctor() if not c["ok"]]
+    h.md_stuck = False
+    check("doctor: a metadata service disabled but not applied yet isn't off", bad == [
+        "its metadata service is off (after its first boot)"], bad)
+
+
+def wake_metadata():
+    print("\nstart and the metadata service")
+    for label, state, endpoint in (("stopped, metadata turned back on", "stopped", "enabled"),
+                                   ("still stopping, metadata turned back on", "stopping", "enabled"),
+                                   ("stopped, a disable still pending", "stopped", "disabled")):
+        h = StandIn()
+        a, made, clock = made_box(h)
+        st = dict(a.states["box"], after_first_boot={"metadata": "off"})
+        a = adapter_on(h, "box", state=st, api=a.api)
+        i = h.ins[made["instance"]]
+        i["state"], i["md"]["httpEndpoint"] = state, endpoint
+        i["md"]["state"] = "pending" if endpoint == "disabled" else "applied"
+        h.calls.clear()
+        t0 = clock.t
+        why = raises(a.wake, "box", guest_up=None)
+        acts = h.actions()
+        sent = "ModifyInstanceMetadataOptions" in acts
+        check(f"start, {label}: started, the metadata service read back disabled and applied once it runs"
+              + ("; the change sent before the start, without waiting for it" if sent else ""),
+              why is None and i["state"] == "running" and i["md"] == dict(i["md"], httpEndpoint="disabled", state="applied")
+              and (not sent or acts.index("ModifyInstanceMetadataOptions") < acts.index("StartInstances"))
+              and clock.t - t0 < 60, (why, acts, i["md"], clock.t - t0))
+    h = StandIn()
+    a, made, _clock = made_box(h)
+    a = adapter_on(h, "box", state=dict(a.states["box"], after_first_boot={"metadata": "off"}), api=a.api)
+    i = h.ins[made["instance"]]
+    i["state"], i["md"]["httpEndpoint"], i["md"]["state"] = "stopped", "disabled", "pending"
+    h.md_stuck = True
+    why = raises(a.wake, "box", guest_up=None, kind=AdapterError)
+    check("a disable that never reaches applied: start fails, saying so (never taken as off)",
+          why and "metadata service" in why and "not applied" in why, why)
+    h.md_stuck = False
+    i["state"], i["md"]["httpEndpoint"], i["md"]["state"] = "running", "enabled", "applied"
+    why = raises(a.wake, "box", guest_up=True)
+    check("...running, metadata turned back on: turned off and read back, nothing started", why is None
+          and i["md"]["httpEndpoint"] == "disabled" and "StartInstances" not in h.actions()[-6:], why)
+
+
+def policy():
+    print("\nthe IAM policy in docs/aws.md against the code")
+    import re
+    text = open(os.path.join(LAB, "docs", "aws.md")).read()
+    pol = json.loads(re.search(r"```json\n(.*?)\n```", text, re.S).group(1))
+    allowed = {}
+    for s in pol["Statement"]:
+        for act in ([s["Action"]] if isinstance(s["Action"], str) else s["Action"]):
+            allowed.setdefault(act, []).append(s)
+    code = open(os.path.join(LAB, "providers", "aws", "adapter.py")).read()
+    called = set(re.findall(r'(?:call|_pages)\(\s*"([A-Z][A-Za-z0-9]+)"', code))
+    check("every EC2 action the adapter calls is allowed by the policy", called and not {
+        c for c in called if "ec2:" + c not in allowed}, sorted(c for c in called if "ec2:" + c not in allowed))
+    rna = allowed.get("ec2:ReplaceNetworkAclAssociation", [])
+    on_acl = [s for s in rna if s["Resource"] == "arn:aws:ec2:us-east-2:*:network-acl/*"]
+    on_subnet = [s for s in rna if s["Resource"] == "arn:aws:ec2:us-east-2:*:subnet/*"]
+    check("ReplaceNetworkAclAssociation on both resources AWS requires: the network ACL (no condition: the VPC's "
+          "default ACL is untagged) and the subnet (only one tagged metacomputer's), in two statements",
+          len(on_acl) == 1 and "Condition" not in on_acl[0] and len(on_subnet) == 1
+          and on_subnet[0].get("Condition") == {"Null": {"aws:ResourceTag/metacomputer": "false"}}, rna)
+    rr = allowed.get("ec2:ReplaceRoute", [])
+    check("ReplaceRoute allowed as CreateRoute is: only on what carries the metacomputer tag",
+          rr and rr == allowed.get("ec2:CreateRoute") and rr[0]["Condition"] == {
+              "Null": {"aws:ResourceTag/metacomputer": "false"}}, rr)
+
+
+def name_network():
+    print("\na computer called network")
+    h = StandIn()
+    why = raises(adapter_on(h, "network").create, "network", REGION, "t4g.medium", user_data="#cloud-config\n", op=OP1,
+                 kind=NotSupported)
+    check("create of a computer called network: refused (the shared network's own tag), nothing made",
+          why and "can't be called" in why and not h.vpcs and not h.sgs, why)
+    api, _c = api_on(h)
+    check("...and its security group or subnet can't be made either",
+          raises(api.make_nsg, "network", "internet", OP1, vpc="vpc-1", kind=NotSupported) is not None
+          and raises(api.make_subnet, "network", OP1, {"vpc": "vpc-1"}, "us-east-2a", kind=NotSupported) is not None
+          and not h.sgs and not h.acls)
+
+def A(**kw):
+    """An argparse result as lib/remote.py's commands read it."""
+    return type("A", (), kw)()
+
+
+def remote_fixes(td):
+    print("\nlib/remote.py with it: one listing per kind at vm delete, an operation's leftovers, launches in other "
+          "regions")
+    import provider_http
+    import remote as R
+    saved = (R.user_data, R.LOST_LAUNCH_GAP_S, R.unresolved_dir, provider_http.send, dict(R.CREDS), aws.AWSAPI)
+    R.user_data = lambda s: "#cloud-config\n"
+    R.LOST_LAUNCH_GAP_S = 0
+    udir = os.path.join(td, "unresolved")
+    os.makedirs(udir)
+    R.unresolved_dir = lambda: udir
+    os.environ["MCOMP_LOCK_DIR"] = os.path.join(td, "locks-fixes")
+    try:
+        # Vm delete of a computer whose record names many operations
+        h = StandIn()
+        api, _c = api_on(h)
+        R.API_FACTORY = lambda: api
+        rd = os.path.join(td, "many")
+        os.makedirs(rd)
+        s = settings("many", rd)
+        R.cmd_create(s, A(op=OP1))
+        st = R.read_state(rd)
+        R.write_state(rd, dict(st, ops=[f"{i:032x}" for i in range(1, 13)] + [OP1]))
+        h.calls.clear()
+        R.cmd_delete(s, A(network_too=False, checked_provider=False))
+        acts = h.actions()
+        check("vm delete with 13 recorded operations: what's tagged for it listed once, each kind in one call "
+              "(never per operation, never twice), and everything of it gone",
+              [acts.count(x) for x in ("DescribeSubnets", "DescribeNetworkAcls", "DescribeAddresses")] == [1, 1, 1]
+              and acts.count("DeleteSecurityGroup") == 1 and not h.subnets and st["nsg"] not in h.sgs
+              and not [x for x in h.acls.values() if not x["default"]], [a for a in acts if a.startswith("Describe")])
+        # A failed build whose security group is gone already (deleted by hand): its abort still deletes its subnet
+        # and network ACL, and the network it made
+        h = StandIn()
+        api, _c = api_on(h)
+        R.API_FACTORY = lambda: api
+        rd = os.path.join(td, "lost-group")
+        os.makedirs(rd)
+        s = settings("lost-group", rd)
+        R.cmd_create(s, A(op=OP2))
+        st = R.read_state(rd)
+        h.ins[st["instance"]]["sg"] = None
+        h.sgs.pop(st["nsg"])
+        R.cmd_abort(s, A(op=OP2, keep=False))
+        check("abort of a build whose security group is gone already: its subnet and network ACL deleted all the "
+              "same, then the network it made", st["subnet"] not in h.subnets and st["nacl"] not in h.acls
+              and not h.vpcs and not h.igws, (list(h.subnets), list(h.acls), list(h.vpcs)))
+        # A network ACL of a computer's left in the network (no subnet or group with it): teardown refuses before
+        # it deletes anything (EC2 refuses DeleteVpc while one is there)
+        n = api.make_network()
+        h.a_CreateNetworkAcl({"VpcId": n["vpc"], **{k: v for k, v in aws.ec2.tag_spec(1, "network-acl", {
+            "metacomputer": "gone", "metacomputer-op": OP3}).items()}})
+        why = raises(R.cmd_cloud, A(provider="aws", action="teardown", json=True, forget=None), kind=AdapterError)
+        check("cloud teardown with a computer's network ACL left in the network: refused, naming it, with nothing "
+              "deleted (its gateway and route table still there)", why and "network ACL" in why and h.vpcs and h.igws
+              and h.rts, why)
+        check("...and the network isn't deleted by id either (a failed build's clean-up)",
+              api.delete_network_by_id(n["vpc"]) is False and h.vpcs)
+        # Launches in another region than the command's
+        R.API_FACTORY = None
+        east, west = StandIn(), StandIn("eu-west-1")
+        stands = {f"ec2.{x.region}.amazonaws.com": x for x in (east, west)}
+        clock = Clock()
+        provider_http.send = lambda m, url, hd, body, to: stands[urllib.parse.urlsplit(url).hostname](m, url, hd, body, to)
+        real_api = saved[5]
+        aws.AWSAPI = lambda env, http, region=None: real_api(env, http, sleep=clock.sleep, clock=clock.now, region=region)
+        R.CREDS.clear()
+        R.CREDS.update({"AWS_ACCESS_KEY_ID": AKID, "AWS_SECRET_ACCESS_KEY": SECRET})
+        rdf = os.path.join(td, "far")
+        os.makedirs(rdf)
+        sf = dict(settings("far", rdf), REGION="eu-west-1")
+        R.remember_unresolved(sf, R.adapter_for(sf, {}), OP1)
+        e = next((x for x in R.unresolved_launches() if x["op"] == OP1), {})
+        check("an unresolved launch's entry records the region it was made in, and where to look names it",
+              e.get("region") == "eu-west-1" and "--region eu-west-1" in e.get("look", "") and "in eu-west-1" in e.get(
+                  "look", ""), e)
+        wapi = real_api({"AWS_ACCESS_KEY_ID": AKID, "AWS_SECRET_ACCESS_KEY": SECRET}, provider_http.send,
+                        sleep=clock.sleep, clock=clock.now, region="eu-west-1")
+        sub = wapi.make_subnet("far", OP1, wapi.make_network(), "eu-west-1a")
+        west.ins["i-far"] = {"id": "i-far", "state": "running", "type": "t4g.medium", "zone": "eu-west-1a",
+                             "subnet": sub["subnet"], "sg": None, "vpc": next(iter(west.vpcs)),
+                             "tags": {"metacomputer": "far", "metacomputer-op": OP1},
+                             "md": {"httpEndpoint": "disabled", "state": "applied"}, "ip": "3.8.8.8", "profile": None}
+        why = raises(R.cmd_cloud, A(provider="aws", action="teardown", json=True, forget=OP1), kind=R.Refused)
+        check("cloud teardown aws --forget OP (the command in us-east-2), its instance showing in eu-west-1, where "
+              "it was made: refused, nothing forgotten", why and "isn't forgotten while one shows" in why
+              and any(x["op"] == OP1 for x in R.unresolved_launches()) and west.ins["i-far"]["state"] == "running", why)
+        R.cmd_cloud(A(provider="aws", action="teardown", json=True, forget=None))
+        check("cloud teardown aws (without --forget): it's found in eu-west-1 and deleted there, with its subnet and "
+              "network ACL (no security group left), and the entry settled",
+              west.ins["i-far"]["state"] == "terminated" and sub["subnet"] not in west.subnets
+              and sub["nacl"] not in west.acls and not any(x["op"] == OP1 for x in R.unresolved_launches()),
+              (west.ins["i-far"]["state"], list(west.subnets), R.unresolved_launches()))
+        # An entry from before regions were recorded
+        R.update_unresolved(lambda entries: entries + [{"provider": "aws", "computer": "old", "op": OP2, "since": "x",
+                                                        "look": "the EC2 console"}])
+        why = raises(R.cmd_cloud, A(provider="aws", action="teardown", json=True, forget=OP2), kind=R.Refused)
+        check("--forget of an older entry with no region, the command naming none: refused, saying how to name it "
+              "(AWS_REGION=REGION), nothing forgotten", why and "names no region" in why and "AWS_REGION=REGION" in why
+              and any(x["op"] == OP2 for x in R.unresolved_launches()), why)
+        R.CREDS["AWS_REGION"] = "eu-west-1"
+        west.ins["i-old"] = dict(west.ins["i-far"], id="i-old", state="running", tags={"metacomputer": "old",
+                                                                                       "metacomputer-op": OP2})
+        why = raises(R.cmd_cloud, A(provider="aws", action="teardown", json=True, forget=OP2), kind=R.Refused)
+        check("...naming the region (AWS_REGION=eu-west-1), where an instance of it shows: looked for there, refused",
+              why and "isn't forgotten while one shows" in why, why)
+        west.ins["i-old"]["state"] = "terminated"
+        why = raises(R.cmd_cloud, A(provider="aws", action="teardown", json=True, forget=OP2))
+        check("...and once nothing shows there: forgotten", why is None
+              and not any(x["op"] == OP2 for x in R.unresolved_launches()), why)
+    finally:
+        R.API_FACTORY = None
+        (R.user_data, R.LOST_LAUNCH_GAP_S, R.unresolved_dir, provider_http.send, creds, aws.AWSAPI) = saved
+        R.CREDS.clear()
+        R.CREDS.update(creds)
+        os.environ.pop("MCOMP_LOCK_DIR", None)
+
 
 def teardown(td):
     print("\ndelete, abort and teardown: everything it made, safe to run again")
     import remote as R
-    old_ud, gap = R.user_data, R.LOST_LAUNCH_GAP_S
+    old_ud, gap, old_dir = R.user_data, R.LOST_LAUNCH_GAP_S, R.unresolved_dir
     R.user_data = lambda s: "#cloud-config\n"
     R.LOST_LAUNCH_GAP_S = 0
+    os.makedirs(os.path.join(td, "unresolved-teardown"))
+    R.unresolved_dir = lambda: os.path.join(td, "unresolved-teardown")     # never the checkout's own registry
     os.environ["MCOMP_LOCK_DIR"] = os.path.join(td, "locks")
     try:
         h = StandIn()
@@ -1145,7 +1574,7 @@ def teardown(td):
                                                                                      "elastic_ips", "disks_left"}, out)
     finally:
         R.API_FACTORY = None
-        R.user_data, R.LOST_LAUNCH_GAP_S = old_ud, gap
+        R.user_data, R.LOST_LAUNCH_GAP_S, R.unresolved_dir = old_ud, gap, old_dir
         os.environ.pop("MCOMP_LOCK_DIR", None)
 
 
@@ -1262,6 +1691,13 @@ def main():
         network_and_launch()
         token_retries()
         metadata_and_egress(td)
+        network_repairs()
+        egress_strict()
+        doctor_on_the_instance()
+        wake_metadata()
+        policy()
+        name_network()
+        remote_fixes(td)
         teardown(td)
         refusals()
         build_step()

@@ -2153,7 +2153,7 @@ billed left by a failed build), reached over SSH only. What's its own:
   instance metadata service is **turned off at the instance** (`HttpEndpoint=disabled`) once its first boot has
   answered over SSH, read back before anything else runs in it: from then on it doesn't answer at all, a stronger
   claim than Oracle Cloud's, whose metadata service only the guest's firewall refuses. `start` turns it off again if
-  it was turned back on.
+  it was turned back on, and reads it back disabled and applied once the instance runs, or fails saying so.
 - **What it can't do:** cloud-init reads the first-boot data (with the host key's private half) from the metadata
   service, so it's on for the first boot: IMDSv2 tokens required, a hop limit of 1, no instance profile (no AWS
   credentials in the instance at all), and refused by the guest's firewall to every account once the bootstrap has
@@ -2176,8 +2176,8 @@ billed left by a failed build), reached over SSH only. What's its own:
   treats what's already gone as done.
 - **A least-privilege key.** docs/aws.md gives an IAM policy that makes only resources tagged `metacomputer` (tags it
   may set only while making them), launches only Canonical's images into metacomputer's own subnets and groups, and
-  changes or deletes only what carries the tag, in one region; one action (a new subnet's network ACL association,
-  whose default ACL AWS leaves untagged) can't be narrowed by tag.
+  changes or deletes only what carries the tag, in one region; one action (giving a new subnet its own network ACL)
+  is narrowed by tag only on the subnet, since the VPC's default ACL it replaces is one AWS leaves untagged.
 
 ## Fly Sprites
 

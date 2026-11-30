@@ -435,14 +435,19 @@ metacomputer learn report | review | approve ID | list   # lessons from your own
   `tests/cloudflare_worker_test.mjs` with node when it's there; no VM, no network).
   Amazon EC2 (docs/aws.md, not yet tested live; `PLACE=aws`, `providers/aws/`) is an hourly provider on
   `lib/cloud/vps.py` with its own facade: EC2's Query API signed with Signature Version 4 by `providers/aws/ec2.py`
-  (the standard library: never an SDK or the `aws` command; an answer with a document type or entities is refused),
+  (the standard library: never an SDK or the `aws` command; an answer with a document type or entities is refused by
+  expat's own handlers, whatever its encoding),
   sent to the region's own host (manifest `api_host`, one per region). Per computer, under the network lock: its own
   security group first (journaled by id; SSH in only), its own network ACL (`PRIVATE_V4` denied both ways before the one
   allow: security groups can't deny) and /28 subnet, each read back, then RunInstances with the build's operation as its
   ClientToken (the one create sent again after a lost answer), IMDSv2 with a hop limit of 1, no key pair, no instance
   profile. `after_first_boot` (`lib/remote.py after-first-boot`, run by scripts/remote-build.sh right after the first
-  boot answers) turns the metadata service off (`HttpEndpoint=disabled`) and reads it back; `wake` turns it off again.
-  Deletes go by the record and the operations' tags (`groups_by_record`), each step safe to repeat. Never claim more
+  boot answers) turns the metadata service off (`HttpEndpoint=disabled`) and reads it back; `wake` turns it off again
+  (sent before a stopped instance starts) and reads it back disabled and applied once it runs. Deletes go by the record
+  and the operations' tags (`groups_by_record`; what's tagged for the computer listed once), each step safe to repeat; an
+  unresolved launch's entry keeps its region (the adapter's `REGIONAL_API`), where teardown and `--forget` look. A security
+  group is read strictly (one that isn't listed never reads as off); doctor checks what's on each instance, never what's
+  found by name. A computer can't be called `network` there (the shared network's tag). Never claim more
   than its `outside_egress`: AWS's resolver, time service and DHCP aren't filtered outside. Tests: `python3
   tests/test_aws.py` (a stand-in EC2; no VM, no network).
   `scripts/lib.sh` (`mc_load_settings`) reads ONE settings file after the defaults (every

@@ -28,14 +28,18 @@ its own (out through the gateway). Each computer gets, in this order, all under 
     it), standard CPU credits on t sizes, the user-data of lib/cloud/guest.py, and the instance metadata service with
     IMDSv2 tokens required and a hop limit of 1: on for the first boot only, because cloud-init reads its user-data
     there. As soon as the first boot has reported in over SSH, lib/remote.py after-first-boot turns it off from outside
-    (HttpEndpoint=disabled) and reads that back; `start` turns it off again should it be on.
+    (HttpEndpoint=disabled) and reads that back; `start` turns it off again should it be on (a stopped instance is sent
+    the change before it starts: EC2 applies it then), and reads it back disabled and applied once it runs.
 RunInstances carries the build's operation as its ClientToken, so a launch whose answer was lost is sent again safely
-(EC2 answers with the instance it made the first time); the other creates are sent once and found by their tags.
+(EC2 answers with the instance it made the first time); the other creates are sent once and found by their tags (an
+internet gateway of metacomputer's attached to nothing is attached before another is made). A computer can't be called
+`network` here (computer_name): that's the shared network's tag value.
 
 Teardown (vm delete, a failed build's abort, cloud teardown) deletes what it made, each read by its id and tags first:
 the instance (and its disk and network card with it), its subnet, network ACL and security group, any Elastic IP or key
-pair tagged for it (metacomputer makes none), and the network once no computer is left in it. Each step treats what's
-gone already as done, so it's safe to run again."""
+pair tagged for it (metacomputer makes none), and every network of metacomputer's in the region once no computer is left
+in it, with any internet gateway of metacomputer's attached to nothing. Each step treats what's gone already as done, so
+it's safe to run again."""
 import base64
 import contextlib
 import gzip
@@ -77,7 +81,7 @@ CAPACITY = ("InsufficientInstanceCapacity", "InsufficientCapacity", "Insufficien
 # (a state asked for again, a delete of what's gone). RunInstances is one too: its ClientToken makes EC2 answer a second
 # sending with the instance the first one made.
 AGAIN = ("Describe", "Terminate", "Stop", "Start", "Delete", "Release", "Detach", "ModifyInstanceMetadataOptions",
-         "RunInstances")
+         "ReplaceRoute", "RunInstances")
 
 
 def egress_rules(egress):
@@ -122,6 +126,48 @@ def normal_permission(direction, p):
     if ec2.items(p.get("ipv6Ranges")) or ec2.items(p.get("groups")) or ec2.items(p.get("prefixListIds")):
         out.append({"direction": direction, "protocol": proto, "ports": ports, "addresses": ("(not an IPv4 block)",)})
     return out
+
+
+def computer_name(name):
+    """A computer's name as metacomputer takes it at Amazon EC2: check_name's, and never NETWORK_TAG (`network`), the
+    tag value metacomputer's shared network carries: a computer of that name would have its subnet, network ACL and
+    security group taken for the network's own parts (left out of every computer's listing, never deleted with it).
+    vm create refuses it first (providers/aws/cli.sh), before anything is written."""
+    check_name(name)
+    if name == NETWORK_TAG:
+        raise NotSupported("aws", "name", f"a computer at Amazon EC2 can't be called {NETWORK_TAG!r}: that's the tag "
+                           "metacomputer's own network there carries. Choose another name")
+    return name
+
+
+def revoke_params(sg, p):
+    """RevokeSecurityGroupEgress's parameters for one of a group's outbound permissions (an ipPermissionsEgress item),
+    with every kind of destination EC2 lists in it: IPv4 and IPv6 blocks, security groups (UserIdGroupPairs, the Query
+    API's Groups) and prefix lists. Revoked so, each of them goes; one left out would stay open."""
+    params = {"GroupId": sg, "IpPermissions.1.IpProtocol": str(p.get("ipProtocol"))}
+    if p.get("fromPort") not in (None, ""):
+        params.update({"IpPermissions.1.FromPort": str(p["fromPort"]), "IpPermissions.1.ToPort": str(p["toPort"])})
+    for j, r in enumerate((r for r in ec2.items(p.get("ipRanges")) if isinstance(r, dict)), 1):
+        params[f"IpPermissions.1.IpRanges.{j}.CidrIp"] = r.get("cidrIp")
+    for j, r in enumerate((r for r in ec2.items(p.get("ipv6Ranges")) if isinstance(r, dict)), 1):
+        params[f"IpPermissions.1.Ipv6Ranges.{j}.CidrIpv6"] = r.get("cidrIpv6")
+    for j, r in enumerate((r for r in ec2.items(p.get("groups")) if isinstance(r, dict)), 1):
+        params[f"IpPermissions.1.Groups.{j}.GroupId"] = r.get("groupId")
+        if r.get("userId"):
+            params[f"IpPermissions.1.Groups.{j}.UserId"] = r["userId"]
+    for j, r in enumerate((r for r in ec2.items(p.get("prefixListIds")) if isinstance(r, dict)), 1):
+        params[f"IpPermissions.1.PrefixListIds.{j}.PrefixListId"] = r.get("prefixListId")
+    return {k: v for k, v in params.items() if v is not None}
+
+
+def groups_on(i):
+    """Every security group attached to an instance, as DescribeInstances lists it: its own groupSet and each of its
+    network cards' (an extra card can carry groups of its own), sorted, each once."""
+    ids = [g.get("groupId") for g in ec2.items(i.get("groupSet")) if isinstance(g, dict)]
+    for n in ec2.items(i.get("networkInterfaceSet")):
+        if isinstance(n, dict):
+            ids += [g.get("groupId") for g in ec2.items(n.get("groupSet")) if isinstance(g, dict)]
+    return sorted({g for g in ids if g})
 
 
 def free_block(used, vpc_cidr=VPC_CIDR, prefix=SUBNET_PREFIX):
@@ -276,8 +322,9 @@ class AWSAPI(API):
                 "state": STATES.get((i.get("instanceState") or {}).get("name"), "UNKNOWN"),
                 "shape": i.get("instanceType"), "ad": (i.get("placement") or {}).get("availabilityZone"),
                 "created": i.get("launchTime"), "host": i.get("ipAddress") or None,
-                "subnet": i.get("subnetId"), "metadata": md.get("httpEndpoint"),
-                "metadata_applied": md.get("state") == "applied", "profile": bool(i.get("iamInstanceProfile"))}
+                "subnet": i.get("subnetId"), "vpc": i.get("vpcId"), "groups": groups_on(i),
+                "metadata": md.get("httpEndpoint"), "metadata_applied": md.get("state") == "applied",
+                "profile": bool(i.get("iamInstanceProfile"))}
 
     def _described(self, params):
         out = []
@@ -337,33 +384,57 @@ class AWSAPI(API):
     def _vpcs(self):
         vpcs = [v for v in ec2.items((self.call("DescribeVpcs", ec2.filters((f"tag:{TAG}", NETWORK_TAG))) or {})
                                      .get("vpcSet")) if isinstance(v, dict) and v.get("state") in ("available", "pending")]
+        # EC2 lists no creation time for a VPC: sorted by id, an arbitrary choice, but the same on every Mac and every run.
         return sorted(vpcs, key=lambda v: v.get("vpcId") or "")
 
     def networks(self):
         return [v["vpcId"] for v in self._vpcs()]
 
-    def _network_of(self, vpc):
-        igws = [g["internetGatewayId"] for g in ec2.items((self.call("DescribeInternetGateways", ec2.filters(
-            ("attachment.vpc-id", vpc), (f"tag:{TAG}", NETWORK_TAG))) or {}).get("internetGatewaySet"))
-            if isinstance(g, dict)]
+    def gateways(self):
+        """Every internet gateway tagged as metacomputer's network in this region: [{id, vpc}], vpc the VPC it's
+        attached to, None for one attached to nothing (a create whose answer was lost, an attach that failed, a delete
+        after its detach that failed): those are found here, used by make_network and deleted by delete_network."""
+        out = []
+        for g in ec2.items((self.call("DescribeInternetGateways", ec2.filters((f"tag:{TAG}", NETWORK_TAG))) or {})
+                           .get("internetGatewaySet")):
+            if not isinstance(g, dict) or not g.get("internetGatewayId") or ec2.tags(g).get(TAG) != NETWORK_TAG:
+                continue
+            on = [a.get("vpcId") for a in ec2.items(g.get("attachmentSet"))
+                  if isinstance(a, dict) and a.get("vpcId") and a.get("state") != "detached"]
+            out.append({"id": g["internetGatewayId"], "vpc": on[0] if on else None})
+        return out
+
+    def unattached_gateways(self, gws=None):
+        return [g["id"] for g in (self.gateways() if gws is None else gws) if not g["vpc"]]
+
+    def _network_of(self, vpc, gws=None):
+        """{vpc, igw, route_table, routed, default_route}: its gateway (one of metacomputer's attached to it), its route
+        table (metacomputer's, in it), whether that table's route to 0.0.0.0/0 goes through that gateway (routed), and
+        whether it has a route to 0.0.0.0/0 at all, whatever it points at (default_route: one through another gateway,
+        or one left blackholed by a gateway that's gone, is replaced, never made again)."""
+        igws = [g["id"] for g in (self.gateways() if gws is None else gws) if g["vpc"] == vpc]
         rts = [r for r in ec2.items((self.call("DescribeRouteTables", ec2.filters(
             ("vpc-id", vpc), (f"tag:{TAG}", NETWORK_TAG))) or {}).get("routeTableSet")) if isinstance(r, dict)]
         rt = rts[0] if rts else None
-        routed = bool(rt) and any(r.get("destinationCidrBlock") == "0.0.0.0/0" and r.get("gatewayId") in igws
-                                  for r in ec2.items(rt.get("routeSet")))
-        return {"vpc": vpc, "igw": igws[0] if igws else None, "route_table": rt["routeTableId"] if rt else None,
-                "routed": routed}
+        igw = igws[0] if igws else None
+        out = [r for r in ec2.items(rt.get("routeSet")) if isinstance(r, dict)
+               and r.get("destinationCidrBlock") == "0.0.0.0/0"] if rt else []
+        routed = bool(igw) and any(r.get("gatewayId") == igw and r.get("state") != "blackhole" for r in out)
+        return {"vpc": vpc, "igw": igw, "route_table": rt["routeTableId"] if rt else None, "routed": routed,
+                "default_route": bool(out)}
 
     def network(self):
-        """{vpc, igw, route_table, routed} of metacomputer's network in this region (the oldest, if two Macs each made
-        one), or None."""
+        """{vpc, igw, route_table, routed, default_route} of metacomputer's network in this region, or None. If two Macs
+        each made one, the one with the lowest VPC id: an arbitrary choice (EC2 lists no creation time for a VPC), but
+        the same on every Mac, so new computers all go into one; teardown and doctor look at every one."""
         vpcs = self.networks()
         return self._network_of(vpcs[0]) if vpcs else None
 
     def make_network(self):
-        """metacomputer's network in this region, made (or what's missing of it added): the VPC, its internet gateway,
-        and a route table of its own that sends everything out through the gateway. Nothing already there is
-        rewritten. Called under the lock creates take."""
+        """metacomputer's network in this region, made (or what's missing of it added): the VPC, its internet gateway
+        (one of metacomputer's attached to nothing is attached first: only when there's none is one made), and a route
+        table of its own that sends everything out through the gateway (a route to 0.0.0.0/0 through anything else is
+        replaced). Called under the lock creates take."""
         tagged = {TAG: NETWORK_TAG, "Name": "metacomputer"}
         n = self.network()
         if n is None:
@@ -373,57 +444,106 @@ class AWSAPI(API):
                       "the network becoming available", step=2)
             n = self._network_of(vpc)
         if not n["igw"]:
-            d = self.call("CreateInternetGateway", ec2.tag_spec(1, "internet-gateway", tagged), what="the internet gateway")
-            igw = d["internetGateway"]["internetGatewayId"]
-            self.call("AttachInternetGateway", {"InternetGatewayId": igw, "VpcId": n["vpc"]}, settle=True)
-            n["igw"] = igw
+            n["igw"] = self._gateway_for(n["vpc"], tagged)
+            n["routed"] = False
         if not n["route_table"]:
             d = self.call("CreateRouteTable", {"VpcId": n["vpc"], **ec2.tag_spec(1, "route-table", tagged)},
                           what="the route table")
             n["route_table"] = d["routeTable"]["routeTableId"]
+            n["default_route"] = False
         if not n["routed"]:
-            self.call("CreateRoute", {"RouteTableId": n["route_table"], "DestinationCidrBlock": "0.0.0.0/0",
-                                      "GatewayId": n["igw"]}, settle=True, what="the route out")
-            n["routed"] = True
+            route = {"RouteTableId": n["route_table"], "DestinationCidrBlock": "0.0.0.0/0", "GatewayId": n["igw"]}
+            if n["default_route"]:
+                # Its route out points somewhere else (another gateway, or one that's gone: a blackhole): replaced.
+                self.call("ReplaceRoute", route, settle=True, what="the route out")
+            else:
+                self.call("CreateRoute", route, settle=True, what="the route out")
+            n["routed"], n["default_route"] = True, True
         return n
+
+    def _gateway_for(self, vpc, tagged):
+        """The network's internet gateway, attached: one of metacomputer's attached to nothing, if there is one, else a
+        new one. A create whose answer was lost (or that failed with EC2's own error) may have made one, tagged as
+        metacomputer's: it's looked for by that tag before anything else is made, so it's never left unknown."""
+        free = self.unattached_gateways()
+        if not free:
+            try:
+                d = self.call("CreateInternetGateway", ec2.tag_spec(1, "internet-gateway", tagged),
+                              what="the internet gateway")
+                free = [d["internetGateway"]["internetGatewayId"]]
+            except (LaunchUnknown, ProviderError) as e:
+                if isinstance(e, ProviderError) and e.definitive:
+                    raise
+                seen = {}
+
+                def shows():
+                    seen["ids"] = self.unattached_gateways()
+                    return bool(seen["ids"])
+                try:
+                    self.wait(shows, 60, "the internet gateway its create may have made showing", step=5)
+                except AdapterError as w:
+                    if "didn't happen" not in str(w):
+                        raise
+                    raise AdapterError("Amazon EC2 didn't answer the internet gateway's create, and none of "
+                                       "metacomputer's shows unattached yet: nothing more was made. Run it again later "
+                                       "(one that shows then is attached, never a second made); cloud teardown aws "
+                                       "deletes one left over") from None
+                free = seen["ids"]
+        igw = free[0]
+        try:
+            self.call("AttachInternetGateway", {"InternetGatewayId": igw, "VpcId": vpc}, settle=True,
+                      what="the internet gateway")
+        except ProviderError:
+            # Another Mac may have attached it meanwhile (to this same network): taken as it is now, else refused.
+            if not any(g["id"] == igw and g["vpc"] == vpc for g in self.gateways()):
+                raise
+        return igw
 
     def network_by_id(self, vpc):
         return self._network_of(vpc) if vpc in self.networks() else None
 
     def _in_vpc(self, vpc):
-        """What's left in a network of metacomputer's besides its own parts: computers' subnets and security groups."""
+        """What's left in a network of metacomputer's besides its own parts: computers' subnets, security groups (but
+        the VPC's default one) and network ACLs (but its default one: EC2 refuses to delete a VPC while another is in
+        it)."""
         subs = [s["subnetId"] for s in ec2.items((self.call("DescribeSubnets", ec2.filters(("vpc-id", vpc))) or {})
                                                  .get("subnetSet")) if isinstance(s, dict)]
         sgs = [g["groupId"] for g in ec2.items((self.call("DescribeSecurityGroups", ec2.filters(("vpc-id", vpc))) or {})
                                                .get("securityGroupInfo")) if isinstance(g, dict) and g.get("groupName") != "default"]
-        return subs, sgs
+        acls = [a["networkAclId"] for a in self._vpc_acls(vpc) if str(a.get("default")).lower() != "true"]
+        return subs, sgs, acls
 
     def delete_network_by_id(self, vpc):
-        """Deletes the network whose VPC is exactly `vpc`, if it's metacomputer's and no computer's subnet or security
-        group is left in it; never another one."""
+        """Deletes the network whose VPC is exactly `vpc`, if it's metacomputer's and no computer's subnet, security
+        group or network ACL is left in it; never another one."""
         if vpc not in self.networks():
             return False
-        subs, sgs = self._in_vpc(vpc)
-        if subs or sgs:
+        if any(self._in_vpc(vpc)):
             return False
         self._delete_network_parts(self._network_of(vpc))
         return True
 
     def delete_network(self):
         """Deletes every network of metacomputer's in this region (cloud teardown, once no instance is left), with the
-        Elastic IPs tagged metacomputer's. A computer's subnet or security group still in one stops it, nothing deleted:
-        it's a computer's (another Mac's, one being made, or one whose delete didn't finish: vm delete NAME)."""
+        internet gateways of metacomputer's attached to nothing and the Elastic IPs tagged metacomputer's. A computer's
+        subnet, security group or network ACL still in any of them stops it, nothing deleted: it's a computer's (another
+        Mac's, one being made, or one whose delete didn't finish: vm delete NAME)."""
         done = False
         for vpc in self.networks():
-            subs, sgs = self._in_vpc(vpc)
-            if subs or sgs:
-                raise AdapterError(f"metacomputer's network at Amazon EC2 ({self.region}) still has {len(subs)} subnet(s) "
-                                   f"and {len(sgs)} security group(s) of a computer's: nothing was deleted (metacomputer "
-                                   "cloud status aws lists them; vm delete NAME deletes a computer's)")
+            subs, sgs, acls = self._in_vpc(vpc)
+            if subs or sgs or acls:
+                raise AdapterError(f"metacomputer's network at Amazon EC2 ({self.region}, {vpc}) still has {len(subs)} "
+                                   f"subnet(s), {len(sgs)} security group(s) and {len(acls)} network ACL(s) of a "
+                                   "computer's: nothing was deleted (metacomputer cloud status aws lists them; vm delete "
+                                   "NAME deletes a computer's)")
         for a in self.addresses():
             self.release_address(a["id"])
+        gws = self.gateways()
         for vpc in self.networks():
-            self._delete_network_parts(self._network_of(vpc))
+            self._delete_network_parts(self._network_of(vpc, gws))
+            done = True
+        for igw in self.unattached_gateways():
+            self.call("DeleteInternetGateway", {"InternetGatewayId": igw}, missing_ok=True)
             done = True
         return done
 
@@ -464,6 +584,7 @@ class AWSAPI(API):
     def make_nsg(self, name, egress, op, on_made=None, vpc=None):
         """A new security group of this operation's (never one found by name), in metacomputer's network: its id goes to
         on_made the moment the create returns, then its rules (SSH in; out as EGRESS)."""
+        computer_name(name)
         if not isinstance(op, str) or not OP.fullmatch(op):
             raise AdapterError("a security group is made for one operation: its id is 32 hex digits")
         vpc = vpc or (self.network() or self.make_network())["vpc"]
@@ -479,7 +600,7 @@ class AWSAPI(API):
                                                     "IpPermissions.1.IpRanges.1.CidrIp": "0.0.0.0/0",
                                                     "IpPermissions.1.IpRanges.1.Description": "metacomputer: SSH, key only"},
                   settle=True, what="the security group's SSH rule")
-        self.nsg_egress(sg, egress, settle=True)
+        self.nsg_egress(sg, egress)
         return sg
 
     def nsg_owner(self, sg):
@@ -506,16 +627,41 @@ class AWSAPI(API):
     def firewalls(self):
         return [{"id": g["id"], "name": g["name"], "computer": g["computer"], "op": g["op"]} for g in self._groups()]
 
-    def nsg_rules(self, sg):
-        d = self.call("DescribeSecurityGroups", {"GroupId.1": sg}, missing_ok=True)
-        gs = [g for g in ec2.items((d or {}).get("securityGroupInfo")) if isinstance(g, dict)]
+    def _group(self, sg, settle=True):
+        """The security group with this id, read by its id; settle: one just made, which EC2's reads can still call
+        unknown for a few seconds, is asked again. Raises when it isn't there (InvalidGroup.NotFound), never taken for a
+        group with no rules: a group that doesn't show must never read as one that lets nothing out."""
+        d = self.call("DescribeSecurityGroups", {"GroupId.1": sg}, settle=settle, what="the security group")
+        gs = [g for g in ec2.items((d or {}).get("securityGroupInfo")) if isinstance(g, dict) and g.get("groupId") == sg]
         if not gs:
-            return []
+            raise AdapterError(f"Amazon EC2 doesn't list the security group {sg}: no rule of it was read or changed")
+        return gs[0]
+
+    def groups_by_id(self, ids):
+        """The security groups with these ids, read by their ids in one call: {id: group}. Raises when one isn't there."""
+        ids = sorted(set(ids))
+        if not ids:
+            return {}
+        d = self.call("DescribeSecurityGroups", {f"GroupId.{i}": g for i, g in enumerate(ids, 1)}, what="security groups")
+        out = {g["groupId"]: g for g in ec2.items((d or {}).get("securityGroupInfo")) if isinstance(g, dict)
+               and g.get("groupId") in ids}
+        if set(out) != set(ids):
+            raise AdapterError(f"Amazon EC2 doesn't list the security group(s) {', '.join(sorted(set(ids) - set(out)))}")
+        return out
+
+    @staticmethod
+    def rules_of(g):
+        """A security group's permissions (as DescribeSecurityGroups lists it) as normalised rules."""
         out = []
         for direction, key in (("in", "ipPermissions"), ("out", "ipPermissionsEgress")):
-            for p in ec2.items(gs[0].get(key)):
-                out += normal_permission(direction, p)
+            for p in ec2.items(g.get(key)):
+                if isinstance(p, dict):
+                    out += normal_permission(direction, p)
         return out
+
+    def nsg_rules(self, sg):
+        """The group's rules, read by its id: raises when it isn't there (never an empty list, which reads as off)."""
+        return self.rules_of(self._group(sg, settle=False))
 
     @staticmethod
     def egress_of(rules):
@@ -527,32 +673,28 @@ class AWSAPI(API):
             return "internet"
         return "other"
 
-    def nsg_egress(self, sg, egress, settle=False):
+    def nsg_egress(self, sg, egress):
         """Make the group's outbound rules exactly EGRESS's: everything to 0.0.0.0/0 (internet: the network ACL refuses
-        the private ranges), or none (off)."""
+        the private ranges), or none (off). The group is read by its id first, waiting out EC2's lag for one just made
+        (settle) and raising when it isn't there: a group that doesn't show is never taken for one that lets nothing
+        out. Every outbound permission is revoked with all its destinations (revoke_params), and what's left is read
+        back the same way; anything but EGRESS raises."""
         egress = check_egress(egress)
-        have = [r for r in self.nsg_rules(sg) if r["direction"] == "out"]
+        g = self._group(sg, settle=True)
         want = egress_rules(egress)
-        if have == want:
+        if [r for r in self.rules_of(g) if r["direction"] == "out"] == want:
             return
-        d = self.call("DescribeSecurityGroups", {"GroupId.1": sg}, settle=settle)
-        gs = [g for g in ec2.items((d or {}).get("securityGroupInfo")) if isinstance(g, dict)]
-        for i, p in enumerate(ec2.items(gs[0].get("ipPermissionsEgress")) if gs else []):
-            params = {"GroupId": sg, "IpPermissions.1.IpProtocol": str(p.get("ipProtocol"))}
-            if p.get("fromPort") not in (None, ""):
-                params.update({"IpPermissions.1.FromPort": str(p["fromPort"]), "IpPermissions.1.ToPort": str(p["toPort"])})
-            for j, r in enumerate(ec2.items(p.get("ipRanges")), 1):
-                params[f"IpPermissions.1.IpRanges.{j}.CidrIp"] = r.get("cidrIp")
-            for j, r in enumerate(ec2.items(p.get("ipv6Ranges")), 1):
-                params[f"IpPermissions.1.Ipv6Ranges.{j}.CidrIpv6"] = r.get("cidrIpv6")
-            self.call("RevokeSecurityGroupEgress", params, missing_ok=True, what="the security group's old outbound rule")
+        for p in ec2.items(g.get("ipPermissionsEgress")):
+            if isinstance(p, dict):
+                self.call("RevokeSecurityGroupEgress", revoke_params(sg, p), missing_ok=True,
+                          what="the security group's old outbound rule")
         if egress == "internet":
             self.call("AuthorizeSecurityGroupEgress", {"GroupId": sg, "IpPermissions.1.IpProtocol": "-1",
                                                        "IpPermissions.1.IpRanges.1.CidrIp": "0.0.0.0/0",
                                                        "IpPermissions.1.IpRanges.1.Description":
                                                            "metacomputer: out (its network ACL refuses private ranges)"},
                       what="the security group's outbound rule")
-        got = self.egress_of(self.nsg_rules(sg))
+        got = self.egress_of(self.rules_of(self._group(sg, settle=True)))
         if got != egress:
             raise AdapterError(f"the security group's outbound rules read back as {got}, not {egress}")
 
@@ -571,6 +713,7 @@ class AWSAPI(API):
         """The computer's network ACL (its rules: acl_entries) and its subnet, a /28 of the network in `zone`, tagged
         for this computer and operation; the subnet is associated with that ACL and the network's route table, each read
         back, before anything can be launched in it. Returns {subnet, nacl, cidr}."""
+        computer_name(name)
         tagged = {TAG: name, OP_TAG: op, "Name": f"metacomputer-{name}"}
         d = self.call("CreateNetworkAcl", {"VpcId": net["vpc"], **ec2.tag_spec(1, "network-acl", tagged)},
                       what="the network ACL")
@@ -632,35 +775,48 @@ class AWSAPI(API):
                 return a.get("networkAclId")
         return None
 
-    def delete_nsg_by_id(self, sg, name, op=None):
+    def delete_nsg_by_id(self, sg, name, op=None, parts=None):
         """Deletes the security group `sg`, and the subnet(s) and network ACL(s) made with it (tagged for the same
         computer and operation), only if, read by its id now, it's tagged for computer `name` and operation `op`: never
         another one, and never without an operation to check. Its subnet first (its instance's network card goes with
-        the instance), then the network ACL, then the group itself."""
+        the instance), then the network ACL, then the group itself. `parts`: the computer's, listed once (parts_of)."""
         who = self.nsg_owner(sg)
         if who is None or not op or who != (name, op):
             return False
-        self.delete_parts(name, op)
+        self.delete_parts(name, op, parts)
         self._until_free(lambda: self.call("DeleteSecurityGroup", {"GroupId": sg}, missing_ok=True),
                          "the security group")
         return True
 
-    def delete_parts(self, name, op):
+    def parts_of(self, name):
+        """What's tagged for computer `name` besides its instances, one listing of each kind (by the computer's tag;
+        each operation's are picked out of them here, by its tags): {groups, subnets, acls, addresses}. What's deleted
+        through it is taken out of it, so it's never asked twice."""
+        return {"groups": self._groups(name), "subnets": self._subnets(name), "acls": self._acls(name),
+                "addresses": self.addresses(name)}
+
+    def delete_parts(self, name, op, parts=None):
         """The subnets and network ACLs tagged for this computer and operation, and any Elastic IP tagged for both
-        (metacomputer makes none; one tagged so is released with them)."""
-        for s in self._subnets(name, op):
+        (metacomputer makes none; one tagged so is released with them), whether or not the group they were made with is
+        still there. `parts`: parts_of(name), listed once by the caller; else listed here, for this operation."""
+        if parts is None:
+            parts = {"subnets": self._subnets(name, op), "acls": self._acls(name, op), "addresses": self.addresses(name)}
+        for s in list(parts["subnets"]):
             t = ec2.tags(s)
             if t.get(TAG) == name and t.get(OP_TAG) == op:
                 self._until_free(lambda sid=s["subnetId"]: self.call("DeleteSubnet", {"SubnetId": sid}, missing_ok=True),
                                  "the subnet")
-        for a in self._acls(name, op):
+                parts["subnets"].remove(s)
+        for a in list(parts["acls"]):
             t = ec2.tags(a)
             if t.get(TAG) == name and t.get(OP_TAG) == op and str(a.get("default")).lower() != "true":
                 self._until_free(lambda aid=a["networkAclId"]: self.call("DeleteNetworkAcl", {"NetworkAclId": aid},
                                                                          missing_ok=True), "the network ACL")
-        for a in self.addresses(name):
-            if a["op"] == op:
+                parts["acls"].remove(a)
+        for a in list(parts["addresses"]):
+            if a["computer"] == name and a["op"] == op:
                 self.release_address(a["id"])
+                parts["addresses"].remove(a)
 
     def subnets(self):
         return [{"id": s["subnetId"], "computer": ec2.tags(s).get(TAG), "op": ec2.tags(s).get(OP_TAG),
@@ -710,8 +866,13 @@ class AWSAPI(API):
                 for v in ec2.items((d or {}).get("volumeSet")) if isinstance(v, dict)]
 
     def inventory(self):
-        """What metacomputer has in this region besides instances (cloud status)."""
-        return {"region": self.region, "network": self.network(), "security_groups": self.firewalls(),
+        """What metacomputer has in this region besides instances (cloud status): the network new computers go into,
+        every network of metacomputer's there (two, if two Macs each made one), any internet gateway of metacomputer's
+        attached to nothing, and each computer's parts."""
+        gws = self.gateways()
+        nets = [self._network_of(v, gws) for v in self.networks()]
+        return {"region": self.region, "network": nets[0] if nets else None, "networks": nets,
+                "gateways_unattached": self.unattached_gateways(gws), "security_groups": self.firewalls(),
                 "subnets": self.subnets(), "network_acls": self.network_acls(), "key_pairs": self.keys(),
                 "elastic_ips": self.addresses(), "disks_left": self.boot_volumes()}
 
@@ -760,18 +921,41 @@ class AWSAPI(API):
     def terminate(self, iid):
         self.call("TerminateInstances", {"InstanceId.1": iid}, missing_ok=True)
 
-    def metadata_off(self, iid):
-        """The instance's metadata service turned off (HttpEndpoint=disabled), from outside, and read back applied."""
+    def metadata_disable(self, iid):
+        """Asks EC2 to turn the instance's metadata service off (HttpEndpoint=disabled); nothing is waited for. A stopped
+        instance takes it at its next start (its state reads pending until then)."""
         self.call("ModifyInstanceMetadataOptions", {"InstanceId": iid, "HttpEndpoint": "disabled"},
                   what="to turn the instance's metadata service off")
+
+    def metadata_read_off(self, iid, timeout=120):
+        """Reads the instance's metadata service back until it's disabled and applied (a change EC2 is still applying
+        reads pending), for up to `timeout` s: AdapterError, saying what it read, when it's on, or isn't applied by
+        then, or the instance is gone."""
+        seen = {}
 
         def applied():
             i = self.instance(iid)
             if i is None:
                 raise AdapterError("the instance is gone from Amazon EC2")
+            seen["md"] = f"{i['metadata'] or 'unknown'}, {'applied' if i['metadata_applied'] else 'not applied yet'}"
+            if i["metadata"] != "disabled":
+                raise AdapterError(f"its metadata service reads {seen['md']}, not disabled")
             return i["metadata"] == "disabled" and i["metadata_applied"]
-        self.wait(applied, 120, "the metadata service going off", step=2)
+        try:
+            self.wait(applied, timeout, "the metadata service going off", step=2)
+        except AdapterError as e:
+            if "didn't happen" in str(e):
+                raise AdapterError(f"its metadata service didn't read back off in {int(timeout)} s ({seen.get('md')})") \
+                    from None
+            raise
         return "off"
+
+    def metadata_off(self, iid):
+        """The instance's metadata service turned off (HttpEndpoint=disabled), from outside, and read back applied: for
+        a running instance (a stopped one applies it only at its start: metadata_disable, then start, then
+        metadata_read_off)."""
+        self.metadata_disable(iid)
+        return self.metadata_read_off(iid)
 
 
 class AWS(VPS):
@@ -796,6 +980,10 @@ class AWS(VPS):
     # `cloud setup` and a create may add what's missing of the region's shared network (its gateway, its route out),
     # which every computer there uses: every one of them waits during a handoff (lib/remote.py, lib/handoff_gate.py).
     SHARED_NETWORK_CHANGES = True
+    # Its API answers for one region at a time: what lib/remote.py records of a launch it couldn't settle carries the
+    # region it was made in (api_region), and is looked for there again (in_region), never only in the command's.
+    REGIONAL_API = True
+    REGION_FROM = "AWS_REGION"      # how a command names the region it works in (region_stated)
     PRICES_READ = "2026-11-30"
 
     @classmethod
@@ -806,10 +994,16 @@ class AWS(VPS):
                                f"in: {', '.join(REGIONS)}")
         return r
 
-    @staticmethod
-    def look_for(name, op):
-        return (f"the EC2 console in the computer's region (Instances, tag metacomputer-op = {op}), or: aws ec2 "
-                f"describe-instances --filters Name=tag:metacomputer-op,Values={op}")
+    def look_for(self, name, op):
+        """Where the person looks for what operation `op` may have made: the EC2 console and the aws command, in the
+        region this adapter works in (the computer's)."""
+        try:
+            r = self.api_region()
+        except (AdapterError, ValueError):
+            r = None
+        where, flag = (r, f" --region {r}") if r else ("the computer's region", "")
+        return (f"the EC2 console in {where} (Instances, tag metacomputer-op = {op}), or: aws ec2 describe-instances"
+                f"{flag} --filters Name=tag:metacomputer-op,Values={op}")
 
     def _region(self):
         """The region this adapter's API works in: its computer's REGION (the one computer lib/remote.py makes it
@@ -827,13 +1021,35 @@ class AWS(VPS):
             self._api = AWSAPI(self._env, self._http, region=self._region())
         return self._api
 
+    def api_region(self):
+        """The region this adapter's API works in (no request is sent)."""
+        return self._api.region if self._api is not None else self._region()
+
+    def region_stated(self):
+        """Whether the command named the region this adapter works in (a computer's REGION, or AWS_REGION in its
+        environment) rather than taking the default."""
+        if self._api is not None:
+            return True
+        env = self._env if self._env is not None else os.environ
+        return bool(any(s.get("PROVIDER") == self.name and s.get("REGION") for s in self.computers.values())
+                    or (env.get("AWS_REGION") or "").strip())
+
+    def in_region(self, region):
+        """This adapter, or one like it (the same credentials, way to the API and lock) working in `region`."""
+        region = self.region_of(region)
+        if region == self.api_region():
+            return self
+        env = dict(self._env if self._env is not None else os.environ)
+        env["AWS_REGION"] = region
+        return type(self)(env=env, http=self._http, network_lock=self._network_lock)
+
     # lifecycle
     def create(self, name, region=None, size=None, persist="auto", user_data=None, egress="internet", op=None,
                made=None, public_key=None):
         """Make the instance for `name`: the network (once), then the computer's own security group, network ACL and
         subnet (under the lock, the group journaled to `made` as it's made), then the instance, with the operation as
         its ClientToken. Returns {instance, ad (its zone), shape, size, image, arch, nsg, subnet, nacl, vpc, region}."""
-        check_name(name)
+        computer_name(name)
         from cloud import capabilities
         try:
             capabilities.choose_persist(self.manifest, persist)
@@ -903,14 +1119,32 @@ class AWS(VPS):
         return {"metadata": "off"}
 
     def wake(self, name, guest_up=None):
-        """Start it (lib/cloud/vps.py); a metadata service turned back on since (by someone with the account's keys) is
-        turned off again first, once its first boot is over."""
+        """Start it (lib/cloud/vps.py). Once its first boot has turned its metadata service off, that's kept so whoever
+        turned it back on since (someone with the account's keys): an instance still stopping or starting is let settle
+        first (EC2 takes no metadata change then); a stopped one is sent the change before it starts (EC2 applies it at
+        the start, so nothing waits for it before); a running one has it applied. Once it runs, the metadata service is
+        read back disabled and applied, a change that was still pending included; anything else fails, saying so."""
         st = self._state(name)
-        cur = self.api.instance(st["instance"])
-        if cur is not None and (st.get("after_first_boot") or {}).get("metadata") == "off" \
-                and cur["metadata"] != "disabled":
-            self.api.metadata_off(st["instance"])
-        return super().wake(name, guest_up=guest_up)
+        if (st.get("after_first_boot") or {}).get("metadata") != "off":
+            return super().wake(name, guest_up=guest_up)
+        api, iid = self.api, st["instance"]
+        cur = api.instance(iid)
+        if cur is not None and cur["state"] in ("STOPPING", "STARTING"):
+            api.wait_state(iid, "STOPPED" if cur["state"] == "STOPPING" else "RUNNING", timeout=self.STOP_WAIT_S)
+            cur = api.instance(iid) or cur
+        if cur is not None and cur["metadata"] != "disabled":
+            if cur["state"] == "RUNNING":
+                api.metadata_off(iid)
+            else:
+                api.metadata_disable(iid)
+        out = super().wake(name, guest_up=guest_up)
+        try:
+            api.metadata_read_off(iid)
+        except AdapterError as e:
+            raise AdapterError(f"{name} started, but {e}: its metadata service may answer inside it. Stop it "
+                               f"(metacomputer --vm {name} stop) and look at who changed its metadata options; start "
+                               "turns it off again") from None
+        return out
 
     def delete(self, name):
         st = self._state(name)
@@ -930,18 +1164,21 @@ class AWS(VPS):
         nothing found by name: the ids it recorded, each read by its id and deleted only while tagged for `name` and one
         of the operations this Mac recorded for it; then any tagged for `name` and one of those operations (one whose
         create answer, or whose clean-up, was lost), and the subnets and network ACLs of those operations whose group is
-        gone already. Returns the group ids deleted."""
+        gone already. What's tagged for `name` is listed once, each kind in one call (parts_of), and each operation's
+        is picked out of it by its tags: never a listing per operation. Returns the group ids deleted."""
         ops = self.recorded_ops(st)
+        api = self.api
+        parts = api.parts_of(name)
         gone = []
         for gid in dict.fromkeys(g for g in (st.get("nsg"), st.get("made_nsg")) if isinstance(g, str) and g):
-            who = self.api.nsg_owner(gid)
-            if who and who[0] == name and who[1] in ops and self.api.delete_nsg_by_id(gid, name, who[1]):
+            who = api.nsg_owner(gid)
+            if who and who[0] == name and who[1] in ops and api.delete_nsg_by_id(gid, name, who[1], parts):
                 gone.append(gid)
         for op in ops:
-            for gid in self.api.nsgs_of_op(name, op):
-                if gid not in gone and self.api.delete_nsg_by_id(gid, name, op):
-                    gone.append(gid)
-            self.api.delete_parts(name, op)
+            for g in [g for g in parts["groups"] if g["op"] == op and g["computer"] == name]:
+                if g["id"] not in gone and api.delete_nsg_by_id(g["id"], name, op, parts):
+                    gone.append(g["id"])
+            api.delete_parts(name, op, parts)
         return gone
 
     def status(self, name):
@@ -950,7 +1187,8 @@ class AWS(VPS):
         if st.get("instance") and out.get("state") != "absent":
             cur = self.api.instance(st["instance"])
             if cur:
-                out["metadata"] = "off" if cur["metadata"] == "disabled" else "on"
+                out["metadata"] = ("on" if cur["metadata"] != "disabled" else "off" if cur["metadata_applied"]
+                                   else "off, not applied yet")
                 out["region"] = self.api.region
         return out
 
@@ -966,6 +1204,10 @@ class AWS(VPS):
                         "group (SSH in only), made with it and deleted with it"}
 
     def doctor(self):
+        """The key, every network of metacomputer's in the region (its gateway and route out), any gateway of
+        metacomputer's attached to nothing, and for each instance what's on it now, never what's found by its name:
+        every security group attached to it (all of them: an extra one fails), the network ACL associated with its
+        subnet in its own VPC, its metadata service, and no instance profile."""
         out = []
         try:
             api = self.api
@@ -974,26 +1216,52 @@ class AWS(VPS):
         except AdapterError as e:
             return [{"check": "credentials", "ok": False, "detail": str(e)}]
         out.append({"check": "credentials", "ok": True, "detail": f"the API answered in {api.region}"})
-        n = api.network()
-        out.append({"check": "network", "ok": n is None or bool(n["igw"] and n["route_table"] and n["routed"]),
-                    "detail": "none yet (made with the first computer)" if n is None else n["vpc"]})
-        acls = {a["computer"]: a for a in api.network_acls()}
+        gws = api.gateways()
+        nets = api.networks()
+        for vpc in nets:
+            n = api._network_of(vpc, gws)
+            out.append({"check": f"network {vpc}: its internet gateway attached, its route out through it",
+                        "ok": bool(n["igw"] and n["route_table"] and n["routed"]),
+                        "detail": "ok" if n["routed"] else ("no gateway" if not n["igw"] else "no route table"
+                                                            if not n["route_table"] else "its route out isn't through it")})
+        if not nets:
+            out.append({"check": "network", "ok": True, "detail": "none yet (made with the first computer)"})
+        elif len(nets) > 1:
+            out.append({"check": "networks", "ok": True, "detail": f"{len(nets)} (two Macs each made one): new computers "
+                        f"go into {nets[0]}; cloud teardown aws deletes them once no computer is left"})
+        free = api.unattached_gateways(gws)
+        out.append({"check": "no internet gateway of metacomputer's left attached to nothing", "ok": not free,
+                    "detail": ", ".join(free) + " (cloud setup aws attaches one; cloud teardown aws deletes them)"
+                    if free else "none"})
         for i in servers:
-            sg = api.nsg(i["name"])
-            rules = api.nsg_rules(sg) if sg else []
+            try:
+                groups = api.groups_by_id(i["groups"])
+            except AdapterError as e:
+                groups, err = {}, str(e)
+            else:
+                err = None
+            rules = [r for g in groups.values() for r in api.rules_of(g)]
+            own = [g for g in groups.values() if ec2.tags(g).get(TAG) == i["name"] and ec2.tags(g).get(OP_TAG) == i["op"]]
+            out.append({"check": f"{i['name']}: the only security group on it is its own",
+                        "ok": bool(groups) and len(groups) == len(own) == 1,
+                        "detail": err or (", ".join(sorted(groups)) if groups else "none on it")})
             inbound = sorted((r["protocol"], r["ports"], r["addresses"]) for r in rules if r["direction"] == "in")
-            out.append({"check": f"{i['name']}: its own security group lets in SSH only",
-                        "ok": bool(sg) and inbound == [("tcp", "22", ("0.0.0.0/0",))],
-                        "detail": f"{len(rules)} rules" if sg else "no security group"})
-            out.append({"check": f"{i['name']}: its security group lets out everything or nothing (EGRESS)",
-                        "ok": bool(sg) and api.egress_of(rules) in ("internet", "off"),
-                        "detail": api.egress_of(rules) if sg else "no security group"})
-            acl = acls.get(i["name"])
-            on = bool(acl) and api.acl_of_subnet(i["subnet"], n["vpc"] if n else "") == acl["id"]
-            out.append({"check": f"{i['name']}: its subnet's network ACL refuses the private ranges both ways",
-                        "ok": on and acl["denies_private"], "detail": acl["id"] if acl else "no network ACL of its own"})
+            out.append({"check": f"{i['name']}: its security groups let in SSH only",
+                        "ok": bool(groups) and inbound == [("tcp", "22", ("0.0.0.0/0",))],
+                        "detail": f"{len(inbound)} inbound rule(s) in {len(groups)} group(s)"})
+            eg = api.egress_of(rules) if groups else None
+            out.append({"check": f"{i['name']}: its security groups let out everything or nothing (EGRESS)",
+                        "ok": eg in ("internet", "off"), "detail": eg or "no security group"})
+            acl_id = api.acl_of_subnet(i["subnet"], i["vpc"]) if i["subnet"] and i["vpc"] else None
+            acl = (api._acls(ids=[acl_id]) or [None])[0] if acl_id else None
+            out.append({"check": f"{i['name']}: the network ACL on its subnet refuses the private ranges both ways",
+                        "ok": bool(acl) and str(acl.get("default")).lower() != "true"
+                        and acl_ok(ec2.items(acl.get("entrySet"))),
+                        "detail": f"{acl_id} ({ec2.tags(acl).get(TAG) or 'untagged'})" if acl else
+                        "no network ACL associated with its subnet"})
             out.append({"check": f"{i['name']}: its metadata service is off (after its first boot)",
-                        "ok": i["metadata"] == "disabled", "detail": i["metadata"] or "unknown"})
+                        "ok": i["metadata"] == "disabled" and i["metadata_applied"],
+                        "detail": f"{i['metadata'] or 'unknown'}{'' if i['metadata_applied'] else ' (not applied yet)'}"})
             out.append({"check": f"{i['name']}: no instance profile (no AWS credentials in it)", "ok": not i["profile"],
                         "detail": "none" if not i["profile"] else "it has one"})
         out.append({"check": "instances", "ok": True, "detail": f"{len(servers)} in {api.region}"})

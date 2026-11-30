@@ -559,8 +559,9 @@ def unresolved_dir():
 
 def unresolved_launches():
     """Launches whose answer was lost and that showed nowhere when their computer was deleted anyway (vm delete
-    --checked-provider): [{provider, computer, op, since, look}]. Kept until a teardown finds and deletes what they
-    made, or the person forgets one by its operation (cloud teardown PROVIDER --forget OP)."""
+    --checked-provider): [{provider, computer, op, since, look, region (at a provider asked one region at a time)}].
+    Kept until a teardown finds and deletes what they made, or the person forgets one by its operation (cloud teardown
+    PROVIDER --forget OP)."""
     d = read_state(unresolved_dir(), UNRESOLVED_FILE)
     return [e for e in d.get("launches") or [] if isinstance(e, dict) and OP_RE.fullmatch(str(e.get("op") or ""))]
 
@@ -585,6 +586,7 @@ def forget_parts(a, computer, op):
     if hasattr(a.api, "nsgs_of_op"):
         for g in a.api.nsgs_of_op(computer, op):
             delete_group(a, g, computer, op)
+        delete_op_leftovers(a, computer, op)
         for k in (a.api.keys_of_op(computer, op) if hasattr(a.api, "keys_of_op") else ()):
             a.api.delete_key_by_id(k, computer)
     elif not a.api.instances(computer):
@@ -600,9 +602,39 @@ def delete_group(a, gid, name, op):
     return a.api.delete_nsg_by_id(gid, name)
 
 
+def delete_op_leftovers(a, name, op):
+    """What operation `op` made with its security group besides it, where the provider's API makes such parts (its
+    `delete_parts`: a subnet and a network ACL), by the operation's tags: deleted whether or not the group is still there
+    (one whose group went by hand, or whose create answer was lost, would be left otherwise)."""
+    if hasattr(a.api, "delete_parts"):
+        a.api.delete_parts(name, op)
+
+
 def remember_unresolved(s, a, op):
     entry = {"provider": a.name, "computer": s["VM_NAME"], "op": op, "since": now(), "look": look_for(a, s["VM_NAME"], op)}
+    if getattr(a, "REGIONAL_API", False):
+        # A provider whose API answers for one region at a time: where it was made, so it's looked for there again
+        # (cloud teardown), whatever region a later command works in.
+        entry["region"] = a.api_region()
     update_unresolved(lambda entries: [e for e in entries if e.get("op") != op] + [entry])
+
+
+def where_launched(a, e, forget):
+    """The adapter that looks where unresolved launch `e` was made. A provider whose API answers for one region at a
+    time (its adapter's REGIONAL_API) looks in the region the entry recorded (in_region), never only in the command's.
+    An older entry with no region is looked for in the command's region; forgetting one (`forget`) is refused unless the
+    command named that region itself (region_stated), so the region checked is the one the person chose."""
+    if not getattr(a, "REGIONAL_API", False):
+        return a
+    if e.get("region"):
+        return a.in_region(e["region"])
+    if forget and not a.region_stated():
+        raise Refused(f"the record of operation {e['op']} ({e['computer']}) names no region (an older one), so nothing "
+                      f"here can tell where its launch was made, and {a.manifest['label']} is asked one region at a "
+                      f"time: nothing was forgotten. Name the region its computer was in (its REGION setting) with "
+                      f"{a.REGION_FROM} and run this again: {a.REGION_FROM}=REGION metacomputer cloud teardown {a.name} "
+                      f"--forget {e['op']} (it's looked for there first)")
+    return a
 
 
 def delete_op_parts(s, st, a, op, others):
@@ -624,6 +656,8 @@ def delete_op_parts(s, st, a, op, others):
                 if not others and delete_group(a, g, name, op):
                     print(f"deleted the security group (firewall) this build made ({a.manifest['label']})",
                           file=sys.stderr)
+            if not others:
+                delete_op_leftovers(a, name, op)
             for k in keys:              # its first-boot key: needed only to make the server
                 if a.api.delete_key_by_id(k, name):
                     print(f"deleted the SSH key this build gave {a.manifest['label']}", file=sys.stderr)
@@ -859,21 +893,22 @@ def cmd_delete(s, args):
               f"Mac's settings and records go, and operation {unresolved_op} stays listed by metacomputer cloud "
               f"status {a.name}, with its firewall and key kept for it, until a teardown finds and deletes what it "
               f"made (or cloud teardown {a.name} --forget {unresolved_op}, in your own terminal).", file=sys.stderr)
+    for iid in targets:         # first, so the recorded one's delete finds nothing of theirs in use
+        print(f"deleting an instance an unfinished build of {name} launched", file=sys.stderr)
+        a.api.terminate(iid)
+        a.api.wait_state(iid, "TERMINATED", timeout=900)
     if st.get("instance"):
         a.delete(name)          # the recorded one, checked above (gone already: its firewall and key go)
         print(f"deleted the {thing} and its disk ({label})" if recorded is not None else
               f"its {thing} was gone already at {label}", file=sys.stderr)
-    for iid in targets:
-        print(f"deleting an instance an unfinished build of {name} launched", file=sys.stderr)
-        a.api.terminate(iid)
-        a.api.wait_state(iid, "TERMINATED", timeout=900)
     if unresolved_op is None:
         if getattr(a, "groups_by_record", False):
             # Groups acted on only by the record (groups_by_record): only the groups its record names (the ids it
             # recorded, and the marks of the operations this Mac started for it), each read by its id and tagged for it
             # and that operation: never one found by its name (another Mac's computer of the same name, or one being
-            # made, is left as it is)
-            a.delete_groups(name, st)
+            # made, is left as it is). Such an adapter's delete() does it with the recorded instance: never twice.
+            if not st.get("instance"):
+                a.delete_groups(name, st)
         else:
             a.api.delete_nsg(s["VM_NAME"])
         if hasattr(a.api, "delete_keys"):
@@ -1101,22 +1136,26 @@ def cmd_cloud(args):
             if forget and not [e for e in mine if e["op"] == forget]:
                 raise Refused(f"no unresolved launch of operation {forget} at {a.manifest['label']} "
                               f"(metacomputer cloud status {a.name} lists them): nothing was forgotten")
+            # Each is looked for where it was made (where_launched: its own region, at a provider asked one region at a
+            # time), for the guard and the delete alike.
             plan = []
             for e in mine:
-                rows = [i["id"] for i in a.api.instances(e["computer"], op=e["op"])]
-                shown = owned_all(a, rows, e["computer"], e["op"], "listed for")
+                ea = where_launched(a, e, forget == e["op"])
+                rows = [i["id"] for i in ea.api.instances(e["computer"], op=e["op"])]
+                shown = owned_all(ea, rows, e["computer"], e["op"], "listed for")
                 if forget == e["op"] and shown:
                     raise Refused(f"operation {e['op']} has {len(shown)} {getattr(a, 'thing', 'instance')}(s) at "
-                                  f"{a.manifest['label']} now ({', '.join(shown)}): it isn't forgotten while one shows. "
+                                  f"{a.manifest['label']}{' in ' + e['region'] if e.get('region') else ''} now "
+                                  f"({', '.join(shown)}): it isn't forgotten while one shows. "
                                   f"metacomputer cloud teardown {a.name} (without --forget) deletes it")
                 if shown or forget == e["op"]:
-                    plan.append((e, shown))
+                    plan.append((e, ea, shown))
             settled = []
-            for e, shown in plan:
+            for e, ea, shown in plan:
                 for iid in shown:
-                    a.api.terminate(iid)
-                    a.api.wait_state(iid, "TERMINATED", timeout=900)
-                forget_parts(a, e["computer"], e["op"])
+                    ea.api.terminate(iid)
+                    ea.api.wait_state(iid, "TERMINATED", timeout=900)
+                forget_parts(ea, e["computer"], e["op"])
                 settled.append(e["op"])
             if settled:
                 update_unresolved(lambda entries: [x for x in entries if x.get("op") not in settled])

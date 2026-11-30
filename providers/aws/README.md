@@ -12,10 +12,10 @@ to the region's own host.
 
 | File | What |
 |---|---|
-| `adapter.py` | the API facade (`AWSAPI`: instances, the network, each computer's security group, network ACL and subnet, the metadata service), the adapter (`AWS`: create, start, stop, delete, after the first boot, status, doctor, rates) |
-| `ec2.py` | Signature Version 4, the Query API's form encoding, its XML answers read into plain values (refused with a document type or entities) |
+| `adapter.py` | the API facade (`AWSAPI`: instances, the network and its gateways, each computer's security group, network ACL and subnet, the metadata service), the adapter (`AWS`: create, start, stop, delete, after the first boot, status, doctor, rates; its region for what lib/remote.py records: `REGIONAL_API`, `api_region`, `in_region`) |
+| `ec2.py` | Signature Version 4, the Query API's form encoding, its XML answers read into plain values by expat (refused by its handlers at a document type or an entity) |
 | `manifest.py` | its capabilities, sizes, regions, the guest operating systems it offers (`os`), credentials; `CLI`: one API host per region |
-| `cli.sh` | `vm create --on aws` (size, region from `--region`, else `AWS_REGION`, else us-east-2), the billing words, what `vm delete` deletes |
+| `cli.sh` | `vm create --on aws` (size, region from `--region`, else `AWS_REGION`, else us-east-2; never a computer called `network`), the billing words, what `vm delete` deletes |
 | `settings.env`, `claims.tsv` | its settings; its doc-claims rows |
 
 **Credentials**: `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (an IAM user's, scoped by docs/aws.md's policy;

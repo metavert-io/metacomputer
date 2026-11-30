@@ -2677,7 +2677,8 @@ CLAIMS = [
      and "remember_unresolved(s, a, unresolved_op)" in py_top_fn("lib/remote.py", "cmd_delete")
      and "if unresolved_op is None:" in py_top_fn("lib/remote.py", "cmd_delete")
      and 'out["unresolved_launches"]' in py_top_fn("lib/remote.py", "cmd_cloud")
-     and "forget_parts(a, e[\"computer\"], e[\"op\"])" in py_top_fn("lib/remote.py", "cmd_cloud")
+     and "forget_parts(ea, e[\"computer\"], e[\"op\"])" in py_top_fn("lib/remote.py", "cmd_cloud")
+     and "ea = where_launched(a, e, forget == e[\"op\"])" in py_top_fn("lib/remote.py", "cmd_cloud")
      and 'remote_py delete --vm "$VM_NAME" --network-too $checked_provider' in raw("scripts/vm-commands.sh")
      and all(hasattr(__import__("cloud").ADAPTERS[p], "look_for") for p in ("oci", "hetzner", "digitalocean", "vultr"))),
     ("SECURITY.md", r"That list is changed under one\s+lock, so two commands at once never lose each other's entries; `vm delete --checked-provider`, `cloud teardown` and\s+`--forget` run only at your own terminal",
@@ -2693,7 +2694,7 @@ CLAIMS = [
      lambda m: all(f in py_top_fn("lib/remote.py", fn) for fn, f in (
          ("reconcile", "owned_all("), ("cmd_delete", "owned(a, st[\"instance\"]"), ("cmd_delete", "raise NotOwned("),
          ("check_recorded", "owned(a, st[\"instance\"]"), ("cmd_wake", "check_recorded(s, st, a)"),
-         ("cmd_sleep", "check_recorded(s, st, a)"), ("cmd_cloud", "owned_all(a, rows, e[\"computer\"], e[\"op\"]")))),
+         ("cmd_sleep", "check_recorded(s, st, a)"), ("cmd_cloud", "owned_all(ea, rows, e[\"computer\"], e[\"op\"]")))),
     ("SECURITY.md", r"Every error from a provider's\s+facade or adapter is scrubbed in one place",
      lambda m: "scrub_errors(API, API.scrubber)" in raw("lib/cloud/vps.py") and "scrub_errors(VPS, VPS.scrubber)" in raw("lib/cloud/vps.py")
      and "scrub_errors(cls, API.scrubber)" in raw("lib/cloud/vps.py") and "scrub_errors(cls, VPS.scrubber)" in raw("lib/cloud/vps.py")),

@@ -39,9 +39,11 @@ secret, the session token and anything credential-shaped removed.
 Give metacomputer an IAM user of its own with only this policy (for us-east-2; for another region, change the region
 in it). It may read EC2 in that region, make only resources tagged `metacomputer` (tags it can set only while making
 them), launch only Canonical's images into its own subnets and groups, and change or delete only what carries the
-`metacomputer` tag. One action can't be narrowed by tag: a new subnet's network ACL association is replaced while it
-still points at the VPC's default ACL, which AWS makes untagged. An AWS account with nothing else in that region (or
-one of its own, in an AWS organization) is the strongest separation.
+`metacomputer` tag. One action is narrowed by tag on only one of the two resources AWS checks it against. Giving a new
+subnet its own network ACL (`ReplaceNetworkAclAssociation`) is authorized on the subnet and on the network ACL it still
+points at. The subnet must carry the `metacomputer` tag; the ACL is the VPC's default one, which AWS makes untagged, so
+that side can't be narrowed. It takes two statements, because a condition applies to every resource in its statement.
+An AWS account with nothing else in that region (or one of its own, in an AWS organization) is the strongest separation.
 
 ```json
 {
@@ -204,6 +206,7 @@ one of its own, in an AWS organization) is the strongest separation.
         "ec2:DetachInternetGateway",
         "ec2:DeleteInternetGateway",
         "ec2:CreateRoute",
+        "ec2:ReplaceRoute",
         "ec2:AssociateRouteTable",
         "ec2:DeleteRouteTable",
         "ec2:DeleteVpc",
@@ -223,6 +226,17 @@ one of its own, in an AWS organization) is the strongest separation.
       "Effect": "Allow",
       "Action": "ec2:ReplaceNetworkAclAssociation",
       "Resource": "arn:aws:ec2:us-east-2:*:network-acl/*"
+    },
+    {
+      "Sid": "OnlyOnItsOwnSubnet",
+      "Effect": "Allow",
+      "Action": "ec2:ReplaceNetworkAclAssociation",
+      "Resource": "arn:aws:ec2:us-east-2:*:subnet/*",
+      "Condition": {
+        "Null": {
+          "aws:ResourceTag/metacomputer": "false"
+        }
+      }
     }
   ]
 }
@@ -231,7 +245,11 @@ one of its own, in an AWS organization) is the strongest separation.
 ## What it makes, and what keeps it apart
 
 **In each region, once** (`cloud setup aws`, or the first computer): one VPC of metacomputer's (10.79.0.0/16, no IPv6),
-its internet gateway and a route table of its own that sends everything out through it, tagged `metacomputer=network`.
+its internet gateway and a route table of its own that sends everything out through it, tagged `metacomputer=network`
+(so a computer can't be called `network` there: `vm create` refuses the name). A gateway of metacomputer's left attached
+to nothing (a create whose answer was lost, an attach or a delete that failed) is attached before another is made, and a
+route out that points anywhere else (a gateway that's gone) is replaced. If two Macs each made a VPC at once, new
+computers go into the one with the lowest id (an arbitrary choice, the same on every Mac).
 
 **For each computer**, under the lock creates take, in this order, each tagged `metacomputer=NAME` and
 `metacomputer-op=OPERATION` (the build that made it) in the call that makes it:
@@ -257,8 +275,9 @@ service, so the instance starts with it on, IMDSv2 tokens required and a hop lim
 refuses it to every account as soon as the bootstrap has loaded it). As soon as the first boot answers over SSH, the
 build turns it off at the instance (`HttpEndpoint=disabled`) and reads that back before anything else runs in it; from
 then on it doesn't answer at all, and nothing in the guest can turn it back on (it has no AWS credentials). `start`
-turns it off again should someone with the account's keys have turned it back on. `metacomputer --vm NAME status
---json` and `cloud doctor aws` show it.
+turns it off again should someone with the account's keys have turned it back on (a stopped instance is sent the change
+before it starts, as EC2 applies it at the start), and reads it back disabled and applied once the instance runs, failing
+if it isn't. `metacomputer --vm NAME status --json` and `cloud doctor aws` show it.
 
 **What isn't filtered outside.** AWS's own DNS resolver, time service and DHCP aren't filtered by network ACLs or
 security groups (AWS documents it), so a computer can always reach them; its own firewall limits them to their system
@@ -273,7 +292,11 @@ answers with the instance the first sending made, never a second one. The journa
 launch is sent, so a launch that got no answer at all is found by its tag by the next step (the failed build's clean-up,
 `vm delete`, `cloud teardown`). A failed build deletes exactly what its own operation made (its instance, subnet,
 network ACL and security group, and the network if it made it and nothing else uses it), each read by its id and tags
-first; `--keep-on-failure` stops its instance instead.
+first (a subnet and network ACL of its operation's too when its security group is gone already);
+`--keep-on-failure` stops its instance instead. A launch with no answer that showed nowhere when its computer was deleted
+anyway (`vm delete --checked-provider`) stays listed by `cloud status aws` with the region it was made in, and `cloud
+teardown aws` looks for it there, whatever `AWS_REGION` says; `--forget OP` drops it only once nothing shows there. An
+entry from before regions were recorded is forgotten only when the command names its region (`AWS_REGION=REGION`).
 
 ## Sizes, regions and what it costs
 
@@ -300,11 +323,14 @@ the disk's charge.
   terminal: it says what it deletes first).
 - `metacomputer cloud status aws` lists what metacomputer has in `AWS_REGION`'s region (else us-east-2): instances,
   the network, each computer's subnet, network ACL (and whether it refuses the private ranges) and security group,
-  and any key pair, Elastic IP or disk left tagged `metacomputer`. `cloud doctor aws` checks the key, the network, and
-  for each instance: SSH only in, its egress, its network ACL on its subnet, its metadata service off, no instance
-  profile. `cloud setup aws` makes the network. `cloud teardown aws` (your own terminal) deletes the network once no
-  computer is left, with any Elastic IP tagged `metacomputer`; it refuses while a computer's security group or subnet
-  is there (`vm delete NAME` first). Each of these is safe to run again.
+  and any key pair, Elastic IP, disk or internet gateway left tagged `metacomputer`. `cloud doctor aws` checks the key,
+  every network of metacomputer's in the region (its gateway and route out), no gateway left attached to nothing, and
+  for each instance what's on it now, never what's found by its name: every security group attached to it (its own,
+  and only its own: SSH only in, its egress), the network ACL associated with its subnet in its own VPC, its metadata
+  service off, no instance profile. `cloud setup aws` makes the network. `cloud teardown aws` (your own terminal)
+  deletes every network of metacomputer's in the region once no computer is left, with any gateway of metacomputer's
+  attached to nothing and any Elastic IP tagged `metacomputer`; it refuses while a computer's security group, subnet or
+  network ACL is there (`vm delete NAME` first). Each of these is safe to run again.
 - `metacomputer cloud status` (no provider) lists every place and the operating systems it offers.
 
 ## macOS

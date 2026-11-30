@@ -345,10 +345,13 @@ request's signature with its secret, written again in the test, not imported).
 region, in memory), checking every request's host, Signature Version 4 and form, and keeping VPCs, gateways, route
 tables, subnets, network ACLs, security groups, instances, Elastic IPs, key pairs and disks with their tags. It can
 lose an answer after doing the work, answer an error instead, keep a resource busy (DependencyViolation) for a few
-deletes, and not know a new instance for its first read. Until a live run passes (docs/aws.md, "The live test"), this
-is all the AWS provider is tested with.
+deletes, and not know a new instance (or security group) for its first read. As EC2 does, it refuses a second route to
+0.0.0.0/0 (RouteAlreadyExists), DeleteVpc while a non-default network ACL is in it, and a metadata change on an instance
+that's stopping or starting, and applies one sent to a stopped instance only once it runs. Until a live run passes
+(docs/aws.md, "The live test"), this is all the AWS provider is tested with.
 - Signature Version 4 against AWS's own published example (the signing key and the signature), the session token, the
-  Query API's encoding, XML answers read and refused with a document type or entities, errors.
+  Query API's encoding, XML answers read and refused with a document type or entities (by the parser: a UTF-16 answer
+  with an entity, a document type after 4096 bytes of comment), errors.
 - The OS-aware layer: every manifest's `os` checked (a guest this checkout doesn't have, none, an override that may not
   differ by guest or isn't sound, all refused), `for_os`, `lib/placement.py` os-ok and oses, and in a copy of the
   checkout (test_multi_vm's Box) `vm create --on aws|hetzner|server --os macos` refused with nothing written, `vm create
@@ -363,6 +366,22 @@ is all the AWS provider is tested with.
 - `lib/remote.py` create, abort (another operation's id: nothing; its own: exactly its parts and the network it made),
   a lost launch found by its tag, vm delete (twice), an instance of its name another operation made (refused), cloud
   teardown (refused while a computer is there, then the network, then again), the inventory.
+- The network repaired: a gateway whose create answer was lost found by its tag, one whose attach failed attached by the
+  next create, a route out through a gateway that's gone replaced (ReplaceRoute), one left after a failed delete deleted
+  by teardown, two VPCs (the lowest id; teardown takes both).
+- Egress read strictly: a group EC2 doesn't list yet waited for, one that's gone raises (never read as off), a revoke
+  that carries IPv6 blocks, groups and prefix lists. Doctor on what's on each instance: a same-named leftover group or
+  network ACL ignored, an extra group on it or its subnet on the default ACL failed, its ACL read in its own VPC.
+- Start and the metadata service: stopped or still stopping with it turned back on (the change sent before the start,
+  read back applied after), a disable still pending, one that never applies (start fails). The IAM policy in
+  docs/aws.md allows every action the adapter calls (ReplaceNetworkAclAssociation on the ACL and on a tagged subnet). A
+  computer called `network` refused.
+- `lib/remote.py` with it: vm delete with 13 recorded operations listing each kind once; a build's abort, and a forgotten
+  launch, deleting its subnet and network ACL when its group is gone; teardown refused while a computer's network ACL is
+  in the network; an unresolved launch made in another region (eu-west-1, its own stand-in) recorded with its region,
+  looked for there by `cloud teardown aws` and `--forget`, an older entry without one forgotten only with `AWS_REGION`.
+- `vm create` in a copy of the checkout: `--on cloud|nowhere --os macos` refused before the guest's checks say anything,
+  `cloud status --org=VALUE` and `--forget=VALUE` with no provider refused.
 - Refusals: credentials missing (named, never shown), a region it doesn't reach, a computer's REGION over AWS_REGION,
   EC2's errors scrubbed of the key's ID, the secret and the session token, an untagged instance left alone, the API
   hosts on lib/provider_http.py's allowlist, the credentials off every child's environment.
