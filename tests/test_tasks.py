@@ -1343,8 +1343,76 @@ def f16_checks():
           paths == ["files/turn-out/a.txt", "guest/files/turn-summary.pdf"], paths)
 
 
+def frozen_task(tag, text=NOTES, scripts=None):
+    """A contract frozen by lib/tasks.py into a task folder of its own: (tasks module, folder, task.json's record)."""
+    sys.path.insert(0, os.path.join(LAB, "lib"))
+    import tasks as tasksmod
+    proj = os.path.join(TD, tag + "-proj")
+    write(os.path.join(proj, "contract.toml"), text)
+    for rel, body in (scripts if scripts is not None else {"checks/present.sh": PRESENT}).items():
+        write(os.path.join(proj, rel), body, 0o755)
+    tdir = os.path.join(TD, tag + "-task")
+    os.makedirs(tdir)
+    rec = tasksmod.freeze(tdir, tasksmod.read_contract(os.path.join(proj, "contract.toml")), {"kind": "person"})
+    return tasksmod, tdir, {"contract": rec}
+
+
+def f17_f18_checks():
+    print("\nF17, F18: what runs is the bytes that were hashed, never through a link, and a record that doesn't list a "
+          "script is a changed contract")
+    tasksmod, tdir, task = frozen_task("f17a")
+    checks, intact, _p = tasksmod.frozen_checks(tdir, task)
+    script = [c for c in checks if c["id"] == "present"][0]
+    check("(a frozen contract reads back intact, the script's code and sha256 its own)", intact
+          and script.get("code") == PRESENT and script.get("sha256") == hashlib.sha256(PRESENT.encode()).hexdigest(),
+          script)
+    # F17: a file changed between its hash and its read: the bytes that would run are the bytes that were hashed
+    real_hash = tasksmod.sha256_file
+    path = os.path.join(tdir, "contract", "checks", "present.sh")
+
+    def stale_hash(p):           # the hash as it was, then the file changes before it's read to run
+        got = real_hash(p)
+        if p == path:
+            with open(path, "w") as f:
+                f.write("#!/bin/sh\nexit 0\n")
+        return got
+    tasksmod.sha256_file = stale_hash
+    try:
+        checks, intact, _p = tasksmod.frozen_checks(tdir, task)
+    finally:
+        tasksmod.sha256_file = real_hash
+    script = [c for c in checks if c["id"] == "present"][0]
+    check("F17: a script swapped after it was hashed: never run as intact (changed, or the hashed bytes)",
+          script.get("changed") or script.get("code") == PRESENT, script)
+    # F17: a folder on the way that's a link (contract/checks -> elsewhere, holding the same file)
+    tasksmod, tdir, task = frozen_task("f17b")
+    elsewhere = os.path.join(TD, "f17b-elsewhere")
+    os.makedirs(elsewhere)
+    shutil.copy(os.path.join(tdir, "contract", "checks", "present.sh"), elsewhere)
+    os.rename(os.path.join(tdir, "contract", "checks"), os.path.join(tdir, "contract", "checks.away"))
+    os.symlink(elsewhere, os.path.join(tdir, "contract", "checks"))
+    checks, intact, _p = tasksmod.frozen_checks(tdir, task)
+    script = [c for c in checks if c["id"] == "present"][0]
+    check("F17: contract/checks made a link to another folder (same bytes there): that check isn't run, the contract "
+          "not intact", script.get("changed") is True and not intact, (script, intact))
+    # F18: task.json's record doesn't list a script contract.toml names (its bundle hash made to match)
+    tasksmod, tdir, task = frozen_task("f18")
+    files = dict(task["contract"]["files"])
+    files.pop("checks/present.sh")
+    task["contract"]["files"] = files
+    task["contract"]["sha256"] = tasksmod.bundle_sha256(files)
+    try:
+        checks, intact, _p = tasksmod.frozen_checks(tdir, task)
+        script = [c for c in checks if c["id"] == "present"][0]
+        got = (script.get("changed"), intact)
+    except Exception as e:     # noqa: BLE001
+        got = f"raised {type(e).__name__}: {e}"
+    check("F18: a script the record doesn't list: that check marked changed (not intact), never a KeyError",
+          got == (True, False), got)
+
+
 SECTIONS = [runner_checks, bench_checks, freeze_checks, author_checks, verify_checks, evidence_checks, finish_checks,
-            scope_checks, f1_checks, f2_f3_checks, f4_checks, f5_checks, f6_checks, f7_checks, f8_checks, f9_checks, f10_checks, f11_checks, f12_checks, f13_checks, f14_checks, f15_checks, f16_checks]
+            scope_checks, f1_checks, f2_f3_checks, f4_checks, f5_checks, f6_checks, f7_checks, f8_checks, f9_checks, f10_checks, f11_checks, f12_checks, f13_checks, f14_checks, f15_checks, f16_checks, f17_f18_checks]
 
 
 def main(argv):

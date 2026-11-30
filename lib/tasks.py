@@ -419,39 +419,61 @@ def freeze(tdir, contract, author):
             "checks": [c["id"] for c in checks], "source": real, "frozen_at": now_utc(), "author": author}
 
 
+def read_frozen(cdir, rel, cap):
+    """A frozen file's bytes, read once (what's hashed is what runs), or None: a path with a link anywhere on it below
+    contract/ (each part opened without following one), not a regular file, or past CAP."""
+    if not _rel_ok(rel) and rel != "contract.toml":
+        return None
+    fd = None
+    try:
+        fd = os.open(cdir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        for part in rel.split("/")[:-1]:
+            nxt = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = nxt
+        ffd = os.open(rel.split("/")[-1], os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
+        with os.fdopen(ffd, "rb") as f:
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                return None
+            data = f.read(cap + 1)
+        return data if len(data) <= cap else None
+    except OSError:
+        return None
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
 def frozen_checks(tdir, task):
-    """The frozen contract as verify runs it: (checks, intact, problems). Each file is hashed again: a contract.toml
-    that changed makes every check inconclusive (none is run); a script that changed, that one."""
+    """The frozen contract as verify runs it: (checks, intact, problems). Each file is read once, never through a link,
+    and its bytes hashed: those bytes are what runs. A contract.toml that changed makes every check inconclusive (none
+    is run); a script that changed, or that task.json's record doesn't list, that one."""
     rec = task.get("contract") or {}
     want = rec.get("files") if isinstance(rec.get("files"), dict) else {}
     cdir = os.path.join(tdir, "contract")
-    got = {}
+    read, got = {}, {}
     for rel in want:
-        p = os.path.join(cdir, rel)
-        try:
-            if os.path.islink(p) or not os.path.isfile(p):
-                continue
-            got[rel] = sha256_file(p)[0]
-        except OSError:
+        if not isinstance(rel, str):
             continue
-    ids = [i for i in (rec.get("checks") or []) if isinstance(i, str)]
+        data = read_frozen(cdir, rel, CONTRACT_MAX if rel == "contract.toml" else SCRIPT_MAX)
+        if data is not None:
+            read[rel], got[rel] = data, sha256_bytes(data)
+    ids = [i for i in (rec.get("checks") if isinstance(rec.get("checks"), list) else []) if isinstance(i, str)]
     problems = [rel for rel in want if got.get(rel) != want[rel]]
     if "contract.toml" in problems or "contract.toml" not in want or bundle_sha256(want) != rec.get("sha256"):
         return [{"id": i, "kind": None, "changed": True} for i in ids], False, problems or ["contract.toml"]
-    with open(os.path.join(cdir, "contract.toml"), "rb") as f:
-        data = f.read(CONTRACT_MAX + 1)
     try:
-        _goal, checks, _files = parse_contract(data, None)
+        _goal, checks, _files = parse_contract(read["contract.toml"], None)
     except Refused as e:
         return [{"id": i, "kind": None, "changed": True} for i in ids], False, [f"contract.toml: {e}"]
     for c in checks:
         if c["kind"] == "script":
-            p = os.path.join(cdir, c["path"])
-            if c["path"] in problems or not os.path.isfile(p) or os.path.islink(p):
+            if c["path"] in problems or c["path"] not in read:
                 c["changed"] = True
+                if c["path"] not in problems:
+                    problems.append(c["path"])     # named by contract.toml, not by task.json's record: not trusted
                 continue
-            with open(p, "rb") as f:
-                c["code"] = f.read(SCRIPT_MAX).decode("utf-8", "replace")
+            c["code"] = read[c["path"]].decode("utf-8", "replace")
             c["sha256"] = got[c["path"]]
         else:
             c["sha256"] = sha256_bytes(c["code"].encode())
