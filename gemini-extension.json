@@ -1,7 +1,7 @@
 {
   "name": "metacomputer",
   "version": "0.7.0",
-  "description": "Gives your agent a disposable computer of its own: an isolated Ubuntu or macOS desktop VM on your Mac, or an Ubuntu one in a cloud, that it operates like a person through Cua Driver's MCP tools, with skills for when and how to use it. Needs macOS on Apple silicon and metacomputer installed (its install script builds the first computer and adds the MCP tools to your agent).",
+  "description": "Gives your agent a disposable computer of its own: an isolated Ubuntu or macOS desktop VM on your Mac or another Mac you own, or an Ubuntu one in a cloud, that it operates like a person through Cua Driver's MCP tools, with skills for when and how to use it. Needs macOS on Apple silicon and metacomputer installed (its install script builds the first computer and adds the MCP tools to your agent).",
   "contextFileName": "agent-plugin/GEMINI.md",
   "mcpServers": {
     "metacomputer": {

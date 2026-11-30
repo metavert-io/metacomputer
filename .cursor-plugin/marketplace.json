@@ -4,13 +4,13 @@
     "name": "Metavert"
   },
   "metadata": {
-    "description": "Give your agents a computer with a web browser: Ubuntu or macOS on your Mac, or Ubuntu in a cloud."
+    "description": "Give your agents a computer with a web browser: Ubuntu or macOS on your Macs, or Ubuntu in a cloud."
   },
   "plugins": [
     {
       "name": "metacomputer",
       "source": "cursor-plugin",
-      "description": "Gives your agent a disposable computer of its own: an isolated Ubuntu or macOS desktop VM on your Mac, or an Ubuntu one in a cloud, that it operates like a person through Cua Driver's MCP tools, with skills for when and how to use it. Needs macOS on Apple silicon and metacomputer installed (its install script builds the first computer and adds the MCP tools to your agent)."
+      "description": "Gives your agent a disposable computer of its own: an isolated Ubuntu or macOS desktop VM on your Mac or another Mac you own, or an Ubuntu one in a cloud, that it operates like a person through Cua Driver's MCP tools, with skills for when and how to use it. Needs macOS on Apple silicon and metacomputer installed (its install script builds the first computer and adds the MCP tools to your agent)."
     }
   ]
 }

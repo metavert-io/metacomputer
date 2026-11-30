@@ -87,6 +87,8 @@ All notable changes to metacomputer are recorded here. The format follows
   key list with the VM's own key and, for a VM kept for a controlling Mac, that Mac's key for the same role, with the
   same options (scripts/lib.sh `mc_key_lines`); Ubuntu's provisioning installs every line of the fill and proxy
   accounts' key files. The guest digest changes, so existing VMs show as not current in `version`.
+- **The listings name Macs you own:** every channel's words (coding-agents/listing.json, and the skill's description)
+  now say Ubuntu or macOS on your Mac or another Mac you own, or Ubuntu in a cloud.
 
 ### Security
 
