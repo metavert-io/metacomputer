@@ -1060,8 +1060,21 @@ def f4_checks():
               got)
 
 
+def f5_checks():
+    print("\nF5: a report bigger than the output's kept end still counts, whole")
+    home = os.path.join(TD, "f5-home")
+    os.makedirs(home, exist_ok=True)
+    code = "for i in range(150):\n    C.add(f'item {i}', 1, True, 'x' * 190)"
+    raw = checkmod.run(local_transport(home), "snippet", code, 20)
+    got = checkmod.outcome(raw, "snippet")
+    check("a snippet with 150 items (a one-line report of about 37 KB): passed", got[0] == "passed", got)
+    br = checkmod.bench_result(raw)
+    check("...and bench gets the whole report (150 items, passed), as it did before the runner",
+          br.get("pass") is True and len(br.get("checks") or []) == 150, {k: br.get(k) for k in ("pass", "error")})
+
+
 SECTIONS = [runner_checks, bench_checks, freeze_checks, author_checks, verify_checks, evidence_checks, finish_checks,
-            scope_checks, f1_checks, f2_f3_checks, f4_checks]
+            scope_checks, f1_checks, f2_f3_checks, f4_checks, f5_checks]
 
 
 def main(argv):

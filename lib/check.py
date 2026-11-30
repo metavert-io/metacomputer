@@ -30,7 +30,7 @@ CHECKLIB = os.path.join(LAB, "bench", "guest", "checklib.py")
 DETAIL_MAX = 200                    # characters of a check's detail kept in a verdict (untrusted text)
 TIMEOUT_DEFAULT, TIMEOUT_MAX = 60, 300
 MARKER = "MCOMP-CHECK "
-MAX_OUT, MAX_ERR = 1 << 20, 64 << 10          # what the Mac reads of one check's answer
+MAX_OUT, MAX_ERR = 2 << 20, 64 << 10          # what the Mac reads of one check's answer (a report up to 256 KB, whole)
 GRACE_S = 30                        # the Mac's deadline is the guest's plus this (connecting, starting Python)
 # A snippet's program: bench's helpers from the fresh folder the check runs in (python3 -I puts no folder on the path,
 # so the program names its own), a Checks object, the snippet, its report.
@@ -40,8 +40,8 @@ CHECK_TAIL = "\nC.report()\n"
 
 # Runs in the guest (python3 -I -c BOOT FOLDER), its payload on standard input: writes the check's files into the
 # fresh FOLDER (never following a link, never over a file), runs the check there in a process group of its own,
-# ends that group at the deadline, and prints one marker line: the exit status, whether it timed out, and the ends of
-# what the check printed.
+# ends that group at the deadline, and prints one marker line: the exit status, whether it timed out, the ends of
+# what the check printed, and a snippet's report line whole (up to 256 KB: a report can be longer than the kept end).
 BOOT = r'''
 import json, os, signal, subprocess, sys, time
 d = sys.argv[1]
@@ -77,9 +77,20 @@ try:
             pass
 except OSError as e:
     err = str(e).encode()
+rep = None                          # a snippet's report: its last line that is a JSON object with a score, whole
+for ln in reversed(out.splitlines() if p.get("kind") == "snippet" else []):
+    if len(ln) > 262144:
+        continue
+    try:
+        j = json.loads(ln.decode("utf-8", "replace"))
+    except ValueError:
+        continue
+    if isinstance(j, dict) and "score" in j:
+        rep = ln.decode("utf-8", "replace")
+        break
 print("MCOMP-CHECK " + json.dumps({"rc": rc, "timed_out": timed, "seconds": round(time.time() - t0, 2),
                                    "out": out[-16384:].decode("utf-8", "replace"),
-                                   "err": err[-4096:].decode("utf-8", "replace")}))
+                                   "err": err[-4096:].decode("utf-8", "replace"), "report": rep}))
 '''
 
 
@@ -121,7 +132,8 @@ def run(transport, kind, code, timeout=TIMEOUT_DEFAULT):
                "program": snippet_program(code) if kind == "snippet" else code}
     if kind == "snippet":
         payload["checklib"] = checklib_source()
-    raw = {"ran": False, "rc": None, "timed_out": False, "seconds": None, "out": "", "err": "", "error": None}
+    raw = {"ran": False, "rc": None, "timed_out": False, "seconds": None, "out": "", "err": "", "error": None,
+           "report": None}
     try:
         rc, out, err = transport(remote_command(), json.dumps(payload).encode(), t + GRACE_S)
     except TransportTimeout as e:
@@ -144,7 +156,8 @@ def run(transport, kind, code, timeout=TIMEOUT_DEFAULT):
             raw.update(ran=True, rc=rc_ if isinstance(rc_, int) and not isinstance(rc_, bool) else None,
                        timed_out=got.get("timed_out") is True,
                        seconds=got.get("seconds") if isinstance(got.get("seconds"), (int, float)) else None,
-                       out=str(got.get("out") or ""), err=str(got.get("err") or ""))
+                       out=str(got.get("out") or ""), err=str(got.get("err") or ""),
+                       report=got.get("report") if isinstance(got.get("report"), str) else None)
             return raw
     raw["error"] = (f"the guest gave no result (exit {rc}): " + (err or out).strip()[-300:]) if (err or out).strip() \
         else f"the guest gave no result (exit {rc})"
@@ -163,11 +176,17 @@ def report_of(text):
     return None
 
 
+def report_in(raw):
+    """A snippet's report: the line the guest kept whole (a report can be longer than the output's kept end), else the
+    last one in that end."""
+    return report_of(raw.get("report")) if raw.get("report") else report_of(raw.get("out"))
+
+
 def bench_result(raw):
     """What bench's check_task always returned: the check's report, or a failed result with the end of what went
     wrong (an erroring or timed-out check scores as not passed there; bench's scoring is its own)."""
     if raw.get("ran"):
-        r = report_of(raw.get("out"))
+        r = report_in(raw)
         if r is not None:
             return r
         said = (raw.get("err") or raw.get("out") or "")
@@ -198,7 +217,7 @@ def outcome(raw, kind):
         return "inconclusive", rc, clean_detail("timed out in the guest" + (": " + raw["out"].strip().splitlines()[-1]
                                                                              if raw.get("out", "").strip() else ""))
     if kind == "snippet":
-        r = report_of(raw.get("out"))
+        r = report_in(raw)
         if r is None:
             tail = (raw.get("err") or raw.get("out") or "").strip().splitlines()
             return "inconclusive", rc, clean_detail("no report: " + (tail[-1] if tail else f"exit {rc}"))
