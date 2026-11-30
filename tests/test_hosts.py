@@ -693,6 +693,25 @@ def _agent_requests(h):
         r, got = e, None
     check("...and its deadline holds with the controller reading nothing: a step that prints without end is stopped "
           "once its time is up (124, said)", got and got[0] == 124 and got[1] < 6 and "took longer" in got[2], (got, r))
+    # A step past its deadline whose wrapper exits on SIGTERM at once while a worker of its ignores SIGTERM: the whole
+    # group is killed all the same, and nothing of the step holds this Mac's lock (descriptor 7) after.
+    wrapper = os.path.join(h.root, "wrapper-step")
+    write(wrapper, "#!/bin/bash\n( trap '' TERM; while true; do sleep 0.2; done ) &\ntrap 'exit 0' TERM\n"
+          "while true; do sleep 0.2; done\n", 0o755)
+    lockf = os.path.join(h.root, "step.lock")
+    r = subprocess.run([PY, "-I", "-c", "import fcntl, json, os, sys, time; sys.path.insert(0, sys.argv[1]); "
+                        "from hostkit import agent; agent.CLI = sys.argv[2]; fd = os.open(sys.argv[3], os.O_WRONLY | os.O_CREAT, 0o600); "
+                        "fcntl.flock(fd, fcntl.LOCK_EX); os.dup2(fd, 7); os.close(fd); agent.HELD.append(7); "
+                        "t0 = time.time(); rc, tail = agent.run_cli(['x'], 1.0); took = round(time.time() - t0, 1); "
+                        "agent.HELD.remove(7); os.close(7); fd = os.open(sys.argv[3], os.O_WRONLY); "
+                        "free = True\ntry: fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\nexcept BlockingIOError: free = False\n"
+                        "print(json.dumps([rc, took, free, tail[-1]]))", os.path.join(h.co, "lib"), wrapper, lockf],
+                       capture_output=True, text=True, timeout=60, env=h.env())
+    got = json.loads(r.stdout.strip().splitlines()[-1]) if r.returncode == 0 and r.stdout.strip() else None
+    check("a step past its deadline whose wrapper exits on SIGTERM while its worker ignores it: the whole group "
+          "killed, and the lock it was given free after (124)", got and got[0] == 124 and got[2] is True
+          and "hasn't ended" not in got[3], (got, r.stderr[-300:]))
+    subprocess.run(["/usr/bin/pkill", "-9", "-f", wrapper], capture_output=True)
     rc, ans, err = h.ask("ctrla1", "mchost/1 stop web force")
     check("stop force: `--vm ctrla1-web stop --force`", rc == 0 and h.calls()[-1] == "--vm ctrla1-web stop --force",
           h.calls()[-1:])

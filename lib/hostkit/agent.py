@@ -385,16 +385,10 @@ def run_cli(args, timeout, forward=True, stdin=None, extra=None):
         while True:
             left = deadline - time.monotonic()
             if left <= 0:
-                try:
-                    os.killpg(p.pid, signal.SIGTERM)
-                    try:
-                        p.wait(timeout=3)
-                    except subprocess.TimeoutExpired:
-                        os.killpg(p.pid, signal.SIGKILL)
-                except OSError:
-                    pass
-                p.wait()
-                return 124, tail + ["(stopped: it took longer than the agent allows)"]
+                gone_all = stop_group(p)
+                return 124, tail + ["(stopped: it took longer than the agent allows)" if gone_all else
+                                    "(stopped: it took longer than the agent allows, but part of it hasn't ended: "
+                                    "this Mac's lock on the VM stays held until it does)"]
             if not out_open and p.poll() is not None:
                 break
             r, w, _ = select.select([p.stdout] if out_open else [], [2] if pending and not gone else [], [],
@@ -434,6 +428,35 @@ def run_cli(args, timeout, forward=True, stdin=None, extra=None):
                 os.set_blocking(2, was)
             except OSError:
                 pass
+
+
+def stop_group(p, grace=3.0):
+    """A step past its deadline: SIGTERM its whole process group (it runs in a session of its own: start_new_session),
+    GRACE seconds for it to end, then SIGKILL the whole group, whatever its first process did (a wrapper that exits at
+    once can leave a worker that ignores SIGTERM, holding this Mac's lock on the VM: descriptors 7 and 8). Then wait
+    until no process of the group is left (up to 10 s): True when none is, so nothing of the step holds the lock."""
+    def alive():
+        p.poll()                                   # (its first process, reaped once it has ended)
+        try:
+            os.killpg(p.pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+        except OSError:
+            return True
+    for sig, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, 10.0)):
+        try:
+            os.killpg(p.pid, sig)
+        except ProcessLookupError:
+            pass
+        except OSError:
+            pass
+        end = time.monotonic() + wait
+        while time.monotonic() < end and alive():
+            time.sleep(0.1)
+        if sig == signal.SIGKILL:
+            return not alive()
+    return False
 
 
 def tell(fd, text, wait=5.0):

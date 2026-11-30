@@ -2166,7 +2166,11 @@ CLAIMS = [
      and "os.set_blocking(2, False)" in py_top_fn("lib/hostkit/agent.py", "run_cli")
      and "sys.stderr" not in py_top_fn("lib/hostkit/agent.py", "run_cli")
      and "room = max(0, min(FORWARD_CAP - sent, OUT_PENDING - len(pending)))" in py_top_fn("lib/hostkit/agent.py", "run_cli")
-     and "os.killpg(p.pid, signal.SIGKILL)" in py_top_fn("lib/hostkit/agent.py", "run_cli")),
+     and "gone_all = stop_group(p)" in py_top_fn("lib/hostkit/agent.py", "run_cli")),
+    ("SECURITY.md", r"which its whole process group is stopped \(SIGTERM, then SIGKILL to all of it, whatever its first process did, until\s+none is left\)",
+     lambda m: "gone_all = stop_group(p)" in py_top_fn("lib/hostkit/agent.py", "run_cli")
+     and "for sig, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, 10.0)):" in py_top_fn("lib/hostkit/agent.py", "stop_group")
+     and "os.killpg(p.pid, 0)" in py_top_fn("lib/hostkit/agent.py", "stop_group")),
     ("SECURITY.md", r"The host's own `vm delete` of one removes its entry and keys folder too",
      lambda m: 'hosted_mark="$(vm_hosted_mark "$settings_file")"' in raw("scripts/vm-commands.sh")
      and '"$PY" -I -B "$LAB_ROOT/lib/hostkit/hosted.py" forget --vm "$VM_NAME"' in raw("scripts/vm-commands.sh")

@@ -56,7 +56,8 @@ All notable changes to metacomputer are recorded here. The format follows
     the one made for that controller (its settings' line with its id, its build's host key), or it's dropped from the
     controller's list untouched; the check and every step of a request that changes it run under the host's own lock
     on that VM, passed on to each step, and nothing waits on the controller meanwhile (a step's output goes on only as
-    it's taken, the rest dropped past 256 KB, under the step's deadline); the host's own `vm delete` of one removes its
+    it's taken, the rest dropped past 256 KB, under the step's deadline, past which its whole process group is
+    killed); the host's own `vm delete` of one removes its
     entry and keys too. A relay that runs
     when the host's owner takes its VM (a handoff, an approval sitting there) is closed within seconds (nothing in it
     blocks: a side that stops reading can't keep it open, and what it holds is bounded and dropped), and none
