@@ -215,6 +215,8 @@ What it takes, then, is a stock-like sshd: Remote Login's own (or one listener w
 `AcceptEnv` no wider than `LANG LC_*`, `PermitUserEnvironment no`, no `ForceCommand` or `ChrootDirectory`, `UseDNS no`,
 `Match` blocks by `User` or `Group` only, and `Include`s whose folders it can list, named without wildcards (a
 wildcard in the file's name, as macOS's own `sshd_config.d/*`, is fine). Anything else is refused, saying which.
+Custom launchd wrappers that start sshd under another name aren't detected (its sshd is taken for Remote Login's):
+use stock Remote Login, or a listener whose command line shows its `-f`.
 
 ## Making and using VMs there
 

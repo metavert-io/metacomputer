@@ -2113,6 +2113,12 @@ CLAIMS = [
     ("SECURITY.md", r"an `Include` whose folder the\s+account can't list or with a wildcard in a folder's name",
      lambda m: 'if any(set("*?[") & set(part) for part in pattern.split("/")[:-1]):' in py_top_fn("lib/hostkit/doctor.py", "sshd_findings")
      and "if not _listable(pattern):" in py_top_fn("lib/hostkit/doctor.py", "sshd_findings")),
+    ("SECURITY.md", r"Custom launchd wrappers that start sshd under another name aren't detected \(such an sshd is taken for\s+"
+                    r"Remote Login's\): use stock Remote Login, or a listener whose command line shows its `-f`",
+     lambda m: 'if any("sshd" in w.lower() for w in [prog, *args]):' in py_top_fn("lib/hostkit/doctor.py", "sshd_jobs")),
+    ("docs/hosts.md", r"Custom launchd wrappers that start sshd under another name aren't detected \(its sshd is taken for Remote Login's\):\s+"
+                      r"use stock Remote Login, or a listener whose command line shows its `-f`",
+     lambda m: 'if any("sshd" in w.lower() for w in [prog, *args]):' in py_top_fn("lib/hostkit/doctor.py", "sshd_jobs")),
     ("SECURITY.md", r"a launchd domain it\s+can't list \(only launchctl's own \"no such domain\" counts as one with no jobs\)",
      lambda m: 'if domain != "system" and rc == 112 and NO_DOMAIN.search(err):' in py_top_fn("lib/hostkit/doctor.py", "sshd_jobs")
      and 'NO_DOMAIN = re.compile(r"^Could not find domain for ", re.M)' in raw("lib/hostkit/doctor.py")),

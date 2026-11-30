@@ -1994,7 +1994,9 @@ What doesn't hold:
   what a listener loaded when it started (`host doctor` and `host add` say to restart Remote Login after changing
   sshd's settings). Remote Login's own sshd is taken to have no settings file or option of its
   own (launchd's job runs `/usr/sbin/sshd -i` through Apple's keygen wrapper, whose own options are for macOS's base
-  system). Tailscale SSH ignores the line altogether.
+  system). Custom launchd wrappers that start sshd under another name aren't detected (such an sshd is taken for
+  Remote Login's): use stock Remote Login, or a listener whose command line shows its `-f`. Tailscale SSH ignores the
+  line altogether.
 - **The host is trusted with its VMs.** Its owner has the VMs' disks and their hypervisor, and its own keys for them
   (it builds and stops them): they can see and do anything in a VM it keeps, the vault's fills into it included, and
   read the live view's password it was given. Use hosts you control.
