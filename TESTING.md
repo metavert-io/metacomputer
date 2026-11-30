@@ -594,12 +594,20 @@ or Keychain is read or touched.
   needs_you action), `MCOMP_CONFIG=FILE` for a settings file elsewhere; the default computer's stay bare, and with
   config/default-vm naming the Ubuntu VM its commands are bare and the main VM's name it. The agent's `--say` is shown
   as given.
+- The VM suite's own safety (`tests/test_macos_vm.py`, without a VM): its gate refuses a `--copy` name with anything of
+  an earlier VM of that name here (SSH keys, logs, vault, runtime folder, a VM in the runner) before anything is made,
+  leaving it as it was; its cleanup keeps the copy's SSH keys and Keychain item while the runner still lists the copy
+  or a baseline of it (a delete that failed; rows without a name in the listing), removes the logs and keys it made
+  once none is listed, and deletes the Keychain item only when its own `vm create` said it stored it.
 
 `python3 tests/test_macos_vm.py --from APPROVED [--copy NAME]` (47 checks, about 5 minutes) runs on a copy of an
 approved macOS test baseline: `vm create COPY --os macos --from APPROVED` (default `mctest-macrun`), so a run needs no
-clicks, and the copy is deleted at the end with what `vm delete` keeps (its SSH keys, logs and Keychain item). The
-baseline itself is never started or changed. It refuses (exit 2) a source that isn't an approved macOS VM of this
-checkout with a baseline, a copy name that's taken, or two macOS VMs running already. It checks the copy (no clicks,
+clicks. The baseline itself is never started or changed. It refuses (exit 2) a source that isn't an approved macOS VM
+of this checkout with a baseline, a copy name with anything of an earlier VM of that name here (the runner's VMs, its
+settings, runtime folder, logs, SSH keys or vault: the cleanup would destroy them), or two macOS VMs running already.
+At the end it removes only what it made: the copy and its baselines through `vm delete` (its result checked), then,
+once the runner lists none of them, the logs and SSH keys it made and the Keychain item its `vm create` stored (it
+can't look for an earlier Keychain item of that name: this account's agents may not query the Keychain). It checks the copy (no clicks,
 its own baseline, approved mark, build record, host key and SSH keys, its source's key refused, its marking renamed,
 the three consents on), `start` and `status` (ready, the guest firewall applied, nothing shared), health_report's note,
 the hub driving TextEdit (type by element token, read back from the accessibility tree, saved through File > Save…

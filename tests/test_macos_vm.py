@@ -5,8 +5,11 @@
 
 APPROVED is an approved macOS VM of this checkout (`vm create NAME --os macos`, then the owner's `macos approve`;
 TESTING.md says how to make one). The run never starts or changes it: it copies its baseline with
-`vm create COPY --os macos --from APPROVED` (an APFS clone, no clicks), works on the copy and deletes it at the end,
-with what `vm delete` keeps (its SSH keys, its logs, its setup admin's Keychain item). It checks:
+`vm create COPY --os macos --from APPROVED` (an APFS clone, no clicks) and works on the copy. COPY must have nothing of
+an earlier VM of that name here (the runner's VMs, its settings, runtime folder, logs, SSH keys, vault): the run
+refuses before anything is made. At the end it removes what it made, and only that: the copy and its baselines
+through `vm delete`, then, once the runner lists none of them, the logs and SSH keys it made and the setup admin's
+Keychain item its `vm create` stored. It checks:
 
 - the copy: made with no approvals, its own baseline, approved mark and build record, its own SSH keys and host key
   (the source's keys refused by it), its marking renamed, and Cua Driver's three consents on in it;
@@ -35,6 +38,7 @@ import hashlib
 import json
 import os
 import pty
+import pwd
 import re
 import secrets
 import shutil
@@ -209,9 +213,52 @@ PY
 '''
 
 
+def name_places(name, env):
+    """What a VM named NAME keeps on this Mac, by name (scripts/lib.sh mc_vm_default), {what: path}: `vm delete` keeps
+    its logs and SSH keys (and its vault without --delete-vault). Its setup admin's Keychain item is kept too; this
+    run can't look for one (this account's agents may not query the Keychain), so a name is only ever given one by
+    this run's own `vm create` and removed only when this run made it."""
+    home = env.get("HOME") or os.path.expanduser("~")
+    app = env.get("MCOMP_VMS_APP_DIR") or os.path.join(pwd.getpwuid(os.getuid()).pw_dir, "Library",
+                                                        "Application Support", "metacomputer-vms")
+    return {"settings": os.path.join(LAB, "config", "vms", f"{name}.env"),
+            "runtime folder": os.path.join(LAB, ".run-vms", name), "logs": os.path.join(LAB, "logs-vms", name),
+            "SSH keys": os.path.join(home, ".ssh", f"metacomputer-{name}"), "vault": os.path.join(app, name)}
+
+
+def runner_names(d):
+    """Every VM name a `vm list --json` listing holds: this checkout's computers, their baselines and checkpoints, the
+    runner's other VMs and their copies (a row without a name is skipped)."""
+    names = set()
+    for v in d.get("vms") or []:
+        if isinstance(v, dict):
+            names |= {v.get("name"), (v.get("baseline") or {}).get("name"), (v.get("previous_baseline") or {}).get("name")}
+            names |= {c.get("name") for c in v.get("checkpoints") or [] if isinstance(c, dict)}
+    for v in d.get("other") or []:
+        if isinstance(v, dict):
+            names |= {v.get("name")} | {c.get("name") for c in v.get("copies") or [] if isinstance(c, dict)}
+    return {n for n in names if isinstance(n, str)}
+
+
+def of_copy(names, copy):
+    """The runner's VMs that are the copy's: itself, its baselines, its checkpoints."""
+    return sorted(n for n in names if n in (copy, f"{copy}-baseline", f"{copy}-baseline-prev")
+                  or n.startswith(f"{copy}-ckpt-"))
+
+
+def made_by_run(run, said):
+    """What this run made (none of it was there at the preflight): the name's places that exist now, and the setup
+    admin's Keychain item when this run's `vm create` said it stored one (said: its output)."""
+    made = {w: p for w, p in name_places(run.copy, run.env).items() if os.path.exists(p)}
+    if (f"(metacomputer-macos-admin, account {run.copy})" in said and "is in your login Keychain" in said):
+        made["Keychain item"] = True
+    return made
+
+
 def preflight(base, copy, env):
     """Why this run can't go ahead (exit 2), or None: the source is an approved macOS VM of this checkout with a stopped
-    baseline, the copy's name is free, and fewer than 2 macOS VMs run."""
+    baseline, nothing of a VM named like the copy is here (the runner's VMs, or anything kept by name: an earlier VM's
+    data, which the run's cleanup would destroy), and fewer than 2 macOS VMs run."""
     if not NAME_RE.fullmatch(base) or not NAME_RE.fullmatch(copy) or base == copy:
         return "--from and --copy are two VM names (lowercase letters, digits and dashes)"
     d = vm_list(env)
@@ -223,10 +270,12 @@ def preflight(base, copy, env):
         return f"{base} isn't approved here: metacomputer --vm {base} macos approve, at the owner's terminal"
     if not (src.get("baseline") or {}).get("present"):
         return f"{base} has no baseline"
-    others = {v["name"] for v in d.get("other") or []} | {c["name"] for v in d.get("other") or [] for c in v.get("copies") or []}
-    if copy in rows or copy in others or f"{copy}-baseline" in others:
-        return (f"{copy} exists already (an earlier run's?): metacomputer vm delete {copy} --confirm {copy} "
-                f"--delete-vault removes it")
+    theirs = of_copy(runner_names(d), copy)
+    kept = [f"its {w} ({p})" for w, p in name_places(copy, env).items() if os.path.lexists(p)]
+    if theirs or kept:
+        return (f"{copy} has a VM or data of that name here already ({', '.join(theirs + kept)}): this run's cleanup "
+                f"would destroy it. Choose another --copy NAME, or remove it yourself (metacomputer vm delete {copy} "
+                f"--confirm {copy} --delete-vault, then what it says it keeps)")
     run = macos_running(d)
     if len(run) >= 2:
         return f"2 macOS VMs run already ({', '.join(run)}): macOS allows 2, and the copy would be the third"
@@ -239,6 +288,7 @@ def make_copy(run, base, t0):
                "--vnc-port", str(free_port()), "--yes", vm=False, timeout=900)
     check(f"vm create {run.copy} --os macos --from {base}: made with no clicks ({int(time.time() - t0)} s)",
           r.returncode == 0 and "no clicks" in r.stdout, (r.returncode, r.stdout[-500:], r.stderr[-800:]))
+    run.said = r.stdout + r.stderr
     if r.returncode != 0:
         return False
     d = vm_list(run.env)
@@ -550,35 +600,51 @@ def delete(run):
     print("\nvm delete")
     run.mc("stop", timeout=300)
     r = run.mc("vm", "delete", run.copy, "--confirm", run.copy, "--delete-vault", vm=False, timeout=300)
-    d = vm_list(run.env)
-    names = {v["name"] for v in d.get("vms") or []} | {v["name"] for v in d.get("other") or []} \
-        | {c["name"] for v in d.get("other") or [] for c in v.get("copies") or []}
-    check("vm delete: the copy and its baseline gone from the runner, its settings and runtime folder gone; the plan "
-          "names the Keychain item it keeps", r.returncode == 0 and run.copy not in names
-          and f"{run.copy}-baseline" not in names
+    left = of_copy(runner_names(vm_list(run.env)), run.copy)
+    check("vm delete: the copy and its baselines gone from the runner, its settings and runtime folder gone; the plan "
+          "names the Keychain item it keeps", r.returncode == 0 and not left
           and not os.path.exists(os.path.join(LAB, "config", "vms", f"{run.copy}.env"))
           and not os.path.exists(os.path.join(LAB, ".run-vms", run.copy))
           and f"security delete-generic-password -s metacomputer-macos-admin -a {run.copy}" in r.stdout,
           (r.returncode, r.stdout[-500:], r.stderr[-300:]))
 
 
-def cleanup(run):
-    """What's left of the copy, whatever happened: the VM and its baseline, then what vm delete keeps."""
-    d = vm_list(run.env)
-    if any(v["name"] == run.copy for v in d.get("vms") or []):
-        run.mc("stop", "--force", timeout=300)
-        run.mc("vm", "delete", run.copy, "--confirm", run.copy, "--delete-vault", "--force", vm=False, timeout=300)
-    for p in (os.path.expanduser(f"~/.ssh/metacomputer-{run.copy}"), os.path.join(LAB, "logs-vms", run.copy)):
-        if os.path.isdir(p):
-            subprocess.run([os.path.join(LAB, "scripts", "safe-rmtree.sh"), p], capture_output=True, timeout=60)
-    subprocess.run(["security", "delete-generic-password", "-s", "metacomputer-macos-admin", "-a", run.copy],
+def remove_tree(path):
+    subprocess.run([os.path.join(LAB, "scripts", "safe-rmtree.sh"), path], capture_output=True, timeout=60,
+                   stdin=subprocess.DEVNULL)
+
+
+def forget_keychain(name):
+    subprocess.run(["security", "delete-generic-password", "-s", "metacomputer-macos-admin", "-a", name],
                    capture_output=True, timeout=60, stdin=subprocess.DEVNULL)
-    left = [p for p in (os.path.expanduser(f"~/.ssh/metacomputer-{run.copy}"), os.path.join(LAB, "logs-vms", run.copy),
-                        os.path.join(LAB, "config", "vms", f"{run.copy}.env"), os.path.join(LAB, ".run-vms", run.copy))
-            if os.path.exists(p)]
-    names = {v["name"] for v in d.get("other") or []} | {v["name"] for v in vm_list(run.env).get("vms") or []}
-    check("cleanup: nothing of the copy is left (the runner's VMs, its settings, folders, keys, logs)",
-          not left and run.copy not in names, (left, sorted(names)))
+
+
+def cleanup(run, made):
+    """What this run made (made_by_run), and only that, whatever happened. The VM, its baselines and its settings go
+    through `vm delete` (its stop's and delete's results checked); then the runner is listed again, and only when it
+    lists none of the copy's VMs do its SSH keys, its logs and the setup admin's Keychain item go (with a VM still
+    there they're the way into it, and they stay). Says what's left."""
+    problems = []
+    if of_copy(runner_names(vm_list(run.env)), run.copy) or (made.get("settings") and os.path.exists(made["settings"])):
+        st = run.mc("stop", "--force", timeout=300)
+        dl = run.mc("vm", "delete", run.copy, "--confirm", run.copy, "--delete-vault", "--force", vm=False,
+                    timeout=300)
+        if dl.returncode != 0:
+            problems.append(f"vm delete {run.copy} ended with exit {dl.returncode} (stop: exit {st.returncode}): "
+                            f"{(dl.stderr or dl.stdout)[-200:]}")
+    still = of_copy(runner_names(vm_list(run.env)), run.copy)        # listed again, after the delete
+    if still:
+        problems.append(f"the runner still lists {', '.join(still)}: its SSH keys and Keychain item are kept "
+                        f"(metacomputer vm delete {run.copy} --confirm {run.copy} --delete-vault --force)")
+    else:
+        for what in ("logs", "SSH keys"):
+            if made.get(what) and os.path.isdir(made[what]):
+                remove_tree(made[what])
+        if made.get("Keychain item"):
+            forget_keychain(run.copy)
+    left = [f"{w} ({p})" for w, p in made.items() if isinstance(p, str) and os.path.lexists(p)]
+    check("cleanup: nothing this run made is left (the runner's VMs, settings, folders, keys, logs)",
+          not problems and not left, problems + left)
 
 
 def main(argv):
@@ -606,6 +672,7 @@ def main(argv):
         shutil.rmtree(td, ignore_errors=True)
         return 2
     run = Run(copy, env)
+    run.said = ""
     t0 = time.time()
     try:
         if make_copy(run, base, t0):
@@ -624,7 +691,7 @@ def main(argv):
             run.call("end_session", {"session": SESSION})
             delete(run)
     finally:
-        cleanup(run)
+        cleanup(run, made_by_run(run, run.said))
         shutil.rmtree(td, ignore_errors=True)
     print(f"\n{PASSES[0]}/{PASSES[0] + len(FAILS)} passed in {int(time.time() - t0)} s")
     if FAILS:

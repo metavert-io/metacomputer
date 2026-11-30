@@ -697,6 +697,104 @@ def handoff_naming_checks():
         b.close()
 
 
+def vm_suite_checks():
+    """tests/test_macos_vm.py's own safety, without a VM: its gate refuses a copy name with anything of an earlier VM
+    of that name here (before anything is made), and its cleanup removes only what the run made, keeping the copy's
+    credentials while the runner still lists any of its VMs."""
+    print("\nthe macOS VM suite's gate and cleanup (tests/test_macos_vm.py), without a VM")
+    b = MacBox(TD, "vmsuite")
+    try:
+        os.makedirs(os.path.join(b.co, "tests"), exist_ok=True)
+        for f in ("test_macos_vm.py", "userterm.py"):
+            shutil.copy(os.path.join(LAB, "tests", f), os.path.join(b.co, "tests", f))
+        b.settings("config/local.env", "VM_NAME=mainvm\n")
+        mac_settings(b, "mac1")
+        write(os.path.join(b.co, ".run-vms", "mac1", "macos-approved"), "2026-11-29T21:28:01Z\n")
+        base = [dict(vm("mainvm"), os="linux"), dict(vm("mac1"), os="macOS"), dict(vm("mac1-baseline"), os="macOS")]
+        kept = {"its SSH keys": os.path.join(b.home, ".ssh", "metacomputer-mt-copy"),
+                "its logs": os.path.join(b.co, "logs-vms", "mt-copy"),
+                "its vault": os.path.join(b.app, "mt-copy"),
+                "its runtime folder": os.path.join(b.co, ".run-vms", "mt-copy")}
+        for what, path in list(kept.items()) + [("a VM of its name in the runner", None)]:
+            b.set_vms(base + ([dict(vm("mt-copy-baseline"), os="macOS")] if path is None else []))
+            if path:
+                os.makedirs(path)
+                write(os.path.join(path, "earlier"), "an earlier VM's\n")
+            r = subprocess.run([PY, os.path.join(b.co, "tests", "test_macos_vm.py"), "--from", "mac1", "--copy", "mt-copy"],
+                               env=b.env(), capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+            check(f"the VM suite with --copy mt-copy where {what} {'are' if what.endswith('keys') else 'is'} still here: refused (exit 2) before anything is made, "
+                  "naming it, and what was there is untouched", r.returncode == 2
+                  and "has a VM or data of that name here already" in r.stdout and not b.acted()
+                  and not os.path.exists(os.path.join(b.co, "config", "vms", "mt-copy.env"))
+                  and (path is None or os.path.isfile(os.path.join(path, "earlier"))), (r.returncode, r.stdout[-400:]))
+            if path:
+                shutil.rmtree(path)
+    finally:
+        b.close()
+
+    import importlib.util
+    from types import SimpleNamespace
+    spec = importlib.util.spec_from_file_location("macos_vm_suite", os.path.join(LAB, "tests", "test_macos_vm.py"))
+    mvm = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mvm)
+    mvm.check = lambda name, cond, detail="": None if cond else mvm.FAILS.append(name)   # its verdicts, kept quiet
+
+    class FakeRun:
+        def __init__(self, copy, delete_rc=0):
+            self.copy, self.env, self.calls, self.delete_rc = copy, {}, [], delete_rc
+
+        def mc(self, *args, **_kw):
+            self.calls.append(list(args))
+            rc = self.delete_rc if args[:2] == ("vm", "delete") else 0
+            return SimpleNamespace(returncode=rc, stdout="", stderr="the runner refused" if rc else "")
+
+    def scene(listings, delete_rc=0, keychain=True):
+        with tempfile.TemporaryDirectory() as td:
+            made = {"SSH keys": os.path.join(td, "ssh"), "logs": os.path.join(td, "logs")}
+            for p in made.values():
+                os.makedirs(p)
+            if keychain:
+                made["Keychain item"] = True
+            seq = list(listings)
+            removed, forgot = [], []
+            mvm.vm_list = lambda env: seq.pop(0) if len(seq) > 1 else seq[0]
+            mvm.remove_tree = lambda p: (removed.append(p), shutil.rmtree(p, ignore_errors=True))
+            mvm.forget_keychain = lambda n: forgot.append(n)
+            mvm.FAILS.clear()
+            run = FakeRun("mt-copy", delete_rc)
+            try:
+                mvm.cleanup(run, made)
+                crashed = None
+            except Exception as e:      # noqa: BLE001
+                crashed = repr(e)
+            return run.calls, removed, forgot, list(mvm.FAILS), crashed, {w: os.path.exists(p) for w, p in made.items()
+                                                                         if isinstance(p, str)}
+    there = {"vms": [], "other": [{"name": "mt-copy", "copies": [{"name": "mt-copy-baseline"}]}]}
+    calls, removed, forgot, fails, crashed, exists = scene([there, there], delete_rc=1)
+    check("cleanup when the delete fails and the runner still lists the copy and its baseline: its SSH keys and "
+          "Keychain item are kept, and the run fails saying what's left", not crashed and ["vm", "delete", "mt-copy",
+          "--confirm", "mt-copy", "--delete-vault", "--force"] in calls and not forgot and not removed
+          and exists["SSH keys"] and fails, (calls, removed, forgot, fails, crashed))
+    odd = {"vms": [{"name": None}], "other": [{"name": None, "copies": [{"name": "mt-copy-baseline"}, {}]}]}
+    calls, removed, forgot, fails, crashed, exists = scene([there, odd])
+    check("...and when, after a delete that said yes, the runner still lists its baseline (rows without a name in the "
+          "listing): listed again, the baseline found, nothing crashes, the credentials kept",
+          not crashed and not forgot and not removed and exists["SSH keys"] and fails, (removed, forgot, fails, crashed))
+    calls, removed, forgot, fails, crashed, exists = scene([there, {"vms": [], "other": []}])
+    check("...and once the runner lists none of them: the logs and SSH keys this run made go, then its Keychain item",
+          not crashed and sorted(os.path.basename(p) for p in removed) == ["logs", "ssh"] and forgot == ["mt-copy"]
+          and not any(exists.values()) and not fails, (removed, forgot, fails, crashed))
+    calls, removed, forgot, fails, crashed, exists = scene([{"vms": [], "other": []}], keychain=False)
+    check("...and a Keychain item this run's vm create didn't say it stored is never deleted",
+          not crashed and not forgot and not fails, (forgot, fails, crashed))
+    said = ("  ✓ the setup admin's password is in your login Keychain (metacomputer-macos-admin, account mt-copy), "
+            "never shown here")
+    r = SimpleNamespace(copy="mt-copy", env={"HOME": "/nonexistent-home", "MCOMP_VMS_APP_DIR": "/nonexistent-app"})
+    check("what the run made: its Keychain item only when its vm create said so, for its own name",
+          mvm.made_by_run(r, said).get("Keychain item") is True and "Keychain item" not in mvm.made_by_run(r, "")
+          and "Keychain item" not in mvm.made_by_run(r, said.replace("mt-copy", "mt-other")))
+
+
 def handoff_words_checks():
     print("\na handoff's words, from the computer's guest")
     code = ("import json, sys; sys.path.insert(0, sys.argv[1]); import handoff\n"
@@ -744,6 +842,7 @@ def main():
     try:
         handoff_words_checks()
         handoff_naming_checks()
+        vm_suite_checks()
         limit_checks()
         approve_checks()
         consents_checks()
