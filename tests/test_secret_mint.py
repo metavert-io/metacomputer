@@ -618,7 +618,7 @@ class Vault:
             j = {}
         return r, j
 
-    def tty(self, argv, answers, extra=None, under_agent=False):
+    def tty(self, argv, answers, extra=None, under_agent=False, wait=90):
         env = dict(self.env, **(extra or {}))
         argv = [self.bin, *argv]
         if under_agent:
@@ -630,7 +630,10 @@ class Vault:
                 p.expect(want)
                 if say is not None:
                     p.send(say)
-            rc = p.wait(90)
+            try:
+                rc = p.wait(wait)
+            except AssertionError:          # (still waiting for an answer it shouldn't have asked for: ended, counted as such)
+                rc = None
         finally:
             p.close()
         outputs.append(p.text())
@@ -700,7 +703,7 @@ open(os.path.join({deploy!r}, sys.argv[1].replace("/", "__")), "w").write(v)
     json.dump(tpl, open(tfile, "w"))
     setup_aws = ["mint-setup", "aws-access-key", "--adapter", paths["aws-access-key"], "--python", PY]
     if os.stat(os.path.realpath(PY)).st_uid != 0:
-        rc, out = v.tty(setup_aws, [], extra={"MCOMP_VAULT_TEST_MINT_ANY_PYTHON": ""})
+        rc, out = v.tty(setup_aws, [], extra={"MCOMP_VAULT_TEST_MINT_ANY_PYTHON": ""}, wait=20)
         check("mint setup with a Python this account can change (this run's own): refused before it runs, before the "
               "passphrase (only a Python only root can change runs an adapter)", rc != 0 and "only root can change" in out
               and "passphrase" not in out.lower(), out[-300:])
@@ -1416,7 +1419,7 @@ def main():
                             [("Rule ", None)])
             check("rule add mint while unlocked: confirmed in macOS's dialog (the test build's stand-in)", rc == 0
                   and "mint rule" in v.unlock.text(), out[-300:])
-            mint_checks(v, store, deploy, flaky_flag, paths)
+            safe("minting under the rules", lambda: mint_checks(v, store, deploy, flaky_flag, paths))
             fix_checks(v, store, deploy, flaky_flag, paths)
             locked_checks(v)
             scan_checks(store, deploy)
