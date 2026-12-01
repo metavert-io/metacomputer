@@ -28,7 +28,9 @@ in for an agent session. Nothing of this Mac's VMs, settings, keys or Keychain i
 import json
 import os
 import pty
+import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -233,6 +235,135 @@ def limit_checks():
               "`run`, no gateway)", r.returncode == 1 and "not starting mac3: macOS allows at most 2 macOS VMs running"
               in r.stderr and not b.acted() and not os.path.exists(os.path.join(run_dir, "netgw.pid")),
               (r.returncode, r.stderr[-400:], b.acted()))
+    finally:
+        b.close()
+
+
+# --- the runner's loopback live view (mcomp-vm's run --vnc loopback) ------------------------------------------------
+def live_view_checks():
+    print("\nthe live view the runner serves (runner_vnc): its run's options, the gateway's forwards, view's words")
+    b = MacBox(TD, "liveview")
+    try:
+        b.settings("config/local.env", "VM_NAME=mainvm\n")
+        # Its VNC_PORT free, not held by this run (runports holds its ports bound: the runner's own port would be taken).
+        with socket.socket() as t:
+            t.bind(("127.0.0.1", 0))
+            vnc = t.getsockname()[1]
+        b.settings("config/vms/mac1.env", f"GUEST=macos\nSSH_PORT={runports.port()}\nVNC_PORT={vnc}\n")
+        show = 'runner_vnc_args 2>&1; printf "ARGS=%s\\n" "${MC_RUN_VNC[*]}"'
+        rc, out, err = b.fn("mac1", show)
+        check("a runner without the loopback live view (its run --help lacks --vnc-password-file): the macOS VM runs with "
+              "--vnc disabled, saying it needs mcomp-vm 0.7.2-mcomp.4", "ARGS=--vnc disabled" in out
+              and "0.7.2-mcomp.4" in out, (out, err))
+        # A runner that has it: its help lists the flag; its own check answers as told.
+        newer = RUNNER.replace('elif a[:1] == ["run"]:\n    print("--no-host-sharing")',
+                               'elif a[:1] == ["run"]:\n    print("--no-host-sharing --vnc-password-file")\n'
+                               'elif a[:1] == ["vnc-loopback-check"]:\n'
+                               '    sys.exit(0 if os.environ.get("FAKE_VNC_CHECK", "ok") == "ok" else 1)', 1)
+        check("(the newer runner stand-in took its additions)", "vnc-loopback-check" in newer)
+        write(os.path.join(b.home, ".local", "bin", "mcomp-vm"), newer.replace("/usr/bin/env python3", PY), 0o755)
+        sshdir = os.path.join(b.home, ".ssh", "metacomputer-mac1")
+        pw = os.path.join(sshdir, "vnc-pass")
+        rc, out, err = b.fn("mac1", show)
+        check("a runner that has it, whose own check passes: --vnc loopback on the VM's own VNC_PORT, with the password "
+              "file in its key folder (never the password on the command line)",
+              f"ARGS=--vnc loopback --vnc-port {vnc} --vnc-password-file {pw}" in out, (out, err))
+        check("...that file made the first time: 8 letters and digits, 0600, in a 0700 folder",
+              os.path.exists(pw) and re.fullmatch(r"[A-Za-z0-9]{8}", open(pw).read().strip() or "")
+              and oct(os.stat(pw).st_mode & 0o777) == "0o600" and oct(os.stat(sshdir).st_mode & 0o777) == "0o700",
+              (os.path.exists(pw),))
+        first = open(pw).read()
+        rc, out, err = b.fn("mac1", show)
+        check("...and kept from then on (the same password at every start)", open(pw).read() == first, out)
+        check("...and the runner's own check ran before (vnc-loopback-check)",
+              any(c[:1] == ["vnc-loopback-check"] for c in b.runner_calls()), b.runner_calls()[-5:])
+        rc, out, err = b.fn("mac1", show, FAKE_VNC_CHECK="fail")
+        check("...its own check failing (an Apple change to the private VNC server): --vnc disabled, saying why",
+              "ARGS=--vnc disabled" in out and "vnc-loopback-check says why" in out, (out, err))
+        hold = socket.socket()
+        hold.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            hold.bind(("127.0.0.1", vnc))
+            hold.listen(1)
+            rc, out, err = b.fn("mac1", show)
+            check("...its VNC_PORT taken by something else on this Mac: --vnc disabled, saying so (the VM still starts)",
+                  "ARGS=--vnc disabled" in out and f"listens on port {vnc}" in out, (out, err))
+        finally:
+            hold.close()
+        # Sockets on the port that don't listen (a viewer's connection left from before; one out to that port): not
+        # a taken port. (Before: lsof without -sTCP:LISTEN counted them, and the VM ran without its live view.)
+        lst = socket.socket()
+        lst.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        lst.bind(("127.0.0.1", vnc))
+        lst.listen(1)
+        cl = socket.create_connection(("127.0.0.1", vnc))
+        ac, _ = lst.accept()
+        lst.close()
+        try:
+            rc, out, err = b.fn("mac1", show)
+            check("...connections on its VNC_PORT that aren't a listener (one left from a viewer, one out to that port): "
+                  "the live view all the same", f"ARGS=--vnc loopback --vnc-port {vnc}" in out, (out, err))
+        finally:
+            cl.close()
+            ac.close()
+        # One password: with VNC_PASSWORD_STORE=command the runner's file is filled from your command at each start,
+        # so what view --print and --remember hand out (your command) is what the runner takes. (Before: a random one.)
+        local_env = os.path.join(b.co, "config", "vms", "mac1.env")      # (its own settings: --vm mac1 reads these)
+        before = open(local_env).read()
+        try:
+            write(local_env, before + "VNC_PASSWORD_STORE=command\nVNC_PASSWORD_GET='printf Cmd5pass7'\n")
+            rc, out, err = b.fn("mac1", show)
+            check("VNC_PASSWORD_STORE=command: the runner's password file holds your command's password (one source), "
+                  "and the live view is on", f"ARGS=--vnc loopback --vnc-port {vnc}" in out
+                  and open(pw).read().strip() == "Cmd5pass7" and oct(os.stat(pw).st_mode & 0o777) == "0o600", (out, err))
+            write(local_env, before + "VNC_PASSWORD_STORE=command\nVNC_PASSWORD_GET='printf ab'\n")
+            rc, out, err = b.fn("mac1", show)
+            check("...a command whose password the runner wouldn't take (under 6 characters): --vnc disabled, saying so, "
+                  "never a password of its own instead, and the file left as it was", "ARGS=--vnc disabled" in out
+                  and "VNC_PASSWORD_GET" in out and open(pw).read().strip() == "Cmd5pass7", (out, err))
+        finally:
+            write(local_env, before)
+        # Its help in a variable: a runner whose help comes in several writes isn't cut off by an early grep (SIGPIPE
+        # under pipefail made a capable runner look too old).
+        chunky = newer.replace('elif a[:1] == ["run"]:\n    print("--no-host-sharing --vnc-password-file")',
+                               'elif a[:1] == ["run"]:\n    print("--no-host-sharing --vnc-password-file", flush=True)\n'
+                               '    __import__("time").sleep(0.3)\n    print("  more help\\n" * 20000)', 1)
+        check("(the chunky-help runner stand-in took its additions)", "more help" in chunky)
+        write(os.path.join(b.home, ".local", "bin", "mcomp-vm"), chunky.replace("/usr/bin/env python3", PY), 0o755)
+        rc, out, err = b.fn("mac1", "set -o pipefail; " + show)
+        check("...a runner whose run --help comes in several writes, under pipefail: still the live view",
+              f"ARGS=--vnc loopback --vnc-port {vnc}" in out and "0.7.2-mcomp.4" not in out, (out, err))
+        write(os.path.join(b.home, ".local", "bin", "mcomp-vm"), newer.replace("/usr/bin/env python3", PY), 0o755)
+        rc, out, err = b.fn("", show)
+        check("an Ubuntu VM: --vnc disabled, nothing said (its live view is in the guest)", out.strip() == "ARGS=--vnc disabled",
+              (out, err))
+        # The gateway's forwards: the live view's only for a guest whose live view is in it.
+        os.makedirs(os.path.join(b.co, ".run-vms", "mac1"), exist_ok=True)
+        rc, out, err = b.fn("mac1", 'netgw_render aa:bb:cc:dd:ee:01; cat "$RUN_DIR/gw.json"')
+        fw = json.loads(out).get("forwards") if rc == 0 else None
+        check("the macOS VM's gateway forwards its SSH only (its VNC_PORT is the runner's)",
+              fw is not None and [f["host"] for f in fw] == [f"127.0.0.1:{int(open(os.path.join(b.co, 'config', 'vms', 'mac1.env')).read().split('SSH_PORT=')[1].split()[0])}"],
+              (rc, out[-400:], err))
+        rc, out, err = b.fn("", 'netgw_render aa:bb:cc:dd:ee:02; cat "$RUN_DIR/gw.json"')
+        fw = json.loads(out).get("forwards") if rc == 0 else None
+        check("...an Ubuntu VM's forwards its SSH and its VNC (the guest's x11vnc), as before",
+              fw is not None and len(fw) == 2 and fw[1]["guest"].endswith(":5900"), (rc, out[-400:], err))
+        # view's words for a macOS VM on this Mac
+        r = b.run("--vm", "mac1", "view", "--print")
+        check("view --print for a macOS VM: its window on this Mac (view --open), and for other devices the SSH tunnel to "
+              "127.0.0.1:VNC_PORT, its password's place, the tailnet command; the runner's live view, loopback only",
+              r.returncode == 0 and f"ssh -N -L {vnc}:127.0.0.1:{vnc}" in r.stdout and "view --open" in r.stdout
+              and "listens on this" in r.stdout and "127.0.0.1 only while the VM runs" in r.stdout
+              and "view --tailnet" in r.stdout, (r.returncode, r.stdout[-600:], r.stderr[-300:]))
+        r = b.run("--vm", "mac1", "view", "--tunnel")
+        check("view --tunnel for a macOS VM on this Mac: refused, its live view is on 127.0.0.1:VNC_PORT here already",
+              r.returncode != 0 and f"127.0.0.1:{vnc}" in r.stderr and "--print" in r.stderr, (r.returncode, r.stderr[-300:]))
+        r = b.run("--vm", "mac1", "view")
+        check("plain view for a macOS VM with no terminal (an agent, SSH): how to reach it, as --print says (before this: "
+              "only its window)", r.returncode == 0 and f"ssh -N -L {vnc}" in r.stdout, (r.returncode, r.stdout[-300:], r.stderr[-300:]))
+        r = b.run("--vm", "mac1", "view", "--tailnet")
+        check("view --tailnet for a macOS VM: the tailscale serve command for its VNC_PORT, printed (never run)",
+              r.returncode == 0 and f"tailscale serve --tcp {vnc} tcp://127.0.0.1:{vnc}" in r.stdout, (r.returncode, r.stdout[-300:]))
     finally:
         b.close()
 
@@ -867,6 +998,7 @@ def main():
         handoff_naming_checks()
         vm_suite_checks()
         limit_checks()
+        live_view_checks()
         approve_checks()
         consents_checks()
         from_checks()

@@ -53,6 +53,9 @@ script_handoff_hold || { BUILD_QUIET_EXIT=1; exit 4; }
 # Nothing below (a provider's instance, a server's bootstrap, the payload) is a hosted VM's.
 if [ "${PROVIDER:-}" = mac-host ]; then
   ( export_options; exec "$PY" "$LAB_ROOT/lib/hostkit/computer.py" build --vm "$VM_NAME" ) || { BUILD_QUIET_EXIT=1; exit 1; }
+  # The setup admin's password this Mac made for it (a guest with admin_password): into this Mac's login Keychain, as
+  # its own builds keep it (the guest's last build step; it stays in its 0600 file when the Keychain can't take it).
+  if mc_guest_has admin_password; then mc_gs_load; mc_gs_opt lume_done; fi
   say "$VM_NAME is made on the host ${SSH_HOST:-?}. Next: metacomputer --vm $VM_NAME start"
   exit 0
 fi

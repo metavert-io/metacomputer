@@ -8,7 +8,7 @@ the action log and the CLI run here); the VMs, macOS or Ubuntu, run on the host,
 metacomputer host add mini --ssh you@mini.example.com          # prints one line for the host's authorized_keys
 metacomputer host status mini                                   # once its owner has added the line
 metacomputer vm create work --on mini                           # an Ubuntu VM on the host
-metacomputer vm create mac1 --on mini --os macos                # a macOS VM there (its owner approves it there)
+metacomputer vm create mac1 --on mini --os macos                # a macOS VM there (you approve it from here)
 metacomputer --vm work start | status | sh -c 'uname -a' | view --open | stop
 metacomputer list --on mini                                     # the computers there, with what they run
 ```
@@ -116,12 +116,13 @@ The agent takes a request of the form `mchost/1 OPERATION WORDS...`, single spac
 
 | Request | What the host does |
 |---|---|
-| `hello` | its system, this controller's id, how many of its VMs it keeps for it, its 2-macOS-VM count, its login shell, what `host doctor` finds there, and whether host add's probe variable got through sshd |
+| `hello` | its system, this controller's id, how many of its VMs it keeps for it, its 2-macOS-VM count, its login shell, what `host doctor` finds there, whether host add's probe variable got through sshd, and its features (what it takes beyond `mchost/1` as it began: `runner_vnc`, `admin_password`, `approved`; this Mac checks them before making a macOS VM there or asking `approved`, and asks you to update an older host first) |
 | `list`, `status NAME`, `id NAME` | this controller's VMs there, with what they run; one of them; the host's id for it |
-| `create NAME OS [from=NAME]` | a new VM, `ID-NAME` there, made by the host's own `vm create` and build, with this Mac's public keys (and the live view's password) on stdin: OS `ubuntu` or `macos`; `from=`: a copy of an approved macOS VM of this controller's there |
+| `create NAME OS [from=NAME]` | a new VM, `ID-NAME` there, made by the host's own `vm create` and build, with this Mac's public keys, the live view's password and, for a macOS VM, its setup admin's password on stdin: OS `ubuntu` or `macos`; `from=`: a copy of an approved macOS VM of this controller's there |
 | `start NAME`, `stop NAME [force]`, `delete NAME` | the host's own `start`, `stop`, `vm delete` of it |
 | `checkpoint NAME list`, `checkpoint NAME save\|restore\|delete LABEL` | its checkpoints, the host's own way |
-| `ssh NAME`, `view NAME` | a relay of its SSH, or its live view (an Ubuntu VM's VNC), on the agent's stdin and stdout, to the VM's own gateway on the host's 127.0.0.1 |
+| `approved NAME` | for a macOS VM its owner approved from this Mac: the host's own `--vm ID-NAME macos baseline`, which checks the three approvals itself (its own SSH to the VM) and only then takes its baseline, kept as approved |
+| `ssh NAME`, `view NAME` | a relay of its SSH, or its live view, on the agent's stdin and stdout, to the VM's own port on the host's 127.0.0.1: its gateway's (SSH; an Ubuntu VM's VNC), or its runner's loopback live view (a macOS VM's) |
 
 - A VM's name in a request is up to 17 lowercase letters, digits and dashes (so `ID-NAME` fits the host's own rule
   for a new VM's name); a checkpoint's name up to 40.
@@ -143,7 +144,9 @@ The agent takes a request of the form `mchost/1 OPERATION WORDS...`, single spac
   delete, start, stop and checkpoints share its lock (`.hosted/ID/NAME.lock`), and another meanwhile is refused.
 - A relay goes only to the port of that VM's own gateway (the host's `mcomp-netgw` for it, checked by its pid file,
   its command line and its listening socket, and once connected, that it's the process that accepted the connection:
-  nothing is relayed before), only while the VM runs, and never while the host's owner holds that VM
+  nothing is relayed before), or, for a macOS VM's live view, of its own runner (checked the same way: its pid file,
+  `RUN_DIR/lume.pid`, its command line, `run ID-NAME` with `--vnc loopback --vnc-port` that port, and its socket; a
+  runner that serves no live view, an older one, gets nothing relayed), only while the VM runs, and never while the host's owner holds that VM
   (approving it, or a handoff there): never to another program on the host. A relay that's running when they take it
   is closed within seconds (the agent looks again every 2 s while it lasts, whatever either side does: nothing in the
   relay blocks, so a side that stops reading can't hold it open; what it holds for a side, 256 KB at most each way, is
@@ -234,10 +237,11 @@ metacomputer vm create NAME --on HOST [--os macos] [--from NAME] [--no-build] [-
 - `start`, `stop`, `status`, `sh`, `put`, `get`, `record`, `recordings --sync`, `call`, `view`, the hub's tools and
   `secrets` work as for any computer reached over SSH. `checkpoint NAME` (stopped), `checkpoints`, `restore NAME` and
   `checkpoint --delete NAME` are the host's.
-- **The live view** of an Ubuntu VM: `view --open` or `view --tunnel` listens on this Mac's `127.0.0.1:VNC_PORT` and
-  carries each connection through the host's agent to the VM's VNC (its own password, made here and given to the host
-  at create). A second view while that relay is open uses it again (its 20 s counted afresh); `stop` and `vm delete`
-  close it. A macOS VM's live view is its window on the host's screen.
+- **The live view**: `view --open` or `view --tunnel` listens on this Mac's `127.0.0.1:VNC_PORT` and carries each
+  connection through the host's agent to the VM's live view there (its own password, made here and given to the host at
+  create): an Ubuntu VM's VNC, through its gateway; a macOS VM's runner's loopback live view (mcomp-vm 0.7.2-mcomp.4 or
+  later on the host), which serves its display on the host's 127.0.0.1 only, with no window on the host's screen. A
+  second view while that relay is open uses it again (its 20 s counted afresh); `stop` and `vm delete` close it.
 - **The vault** binds it by the host and the VM: the tunnel is this Mac's ssh to the host (`lib/hostkit/vault-tunnel`,
   pinned by its contents, with its words pinned too: this Mac's key, the host's pinned key, `ssh NAME`), the VM's host
   key, and the host's id for the VM, which the vault asks for (`id NAME`) before every connection. A VM made again
@@ -250,10 +254,19 @@ metacomputer vm create NAME --on HOST [--os macos] [--from NAME] [--no-build] [-
 
 ## macOS on a host
 
-- **The approvals need the host's screen**, until a live view that reaches this Mac exists: the VM's window is on the
-  host. The build here ends with the exact command for the host's owner to run there, at the host's own terminal:
-  `metacomputer --vm ID-NAME macos approve`. Until then the hub's notes name the owner's step; `macos approve` run here
-  for a hosted VM says where to run it instead.
+- **The approvals are made from this Mac**, through the VM's live view: `metacomputer --vm NAME macos approve` (in
+  Terminal on this Mac's screen; `vm create` runs it right after the build at your terminal, unless `--approve
+  later`). It holds the VM for you here (its hub stopped, no agent's call reaches it), starts it on the host if it's
+  off, opens its live view in Screen Sharing through the host's agent, opens System Settings in the VM at each pane,
+  and, when you press Return at your terminal with macOS's password box open, types the setup admin's password
+  into the live view, through a connection of its own to the host's agent (never this Mac's port, which another
+  program could take; this Mac made that password at create and gave it to the host's build; it's in your login
+  Keychain here, `metacomputer-macos-admin`, account NAME). Once the three are on and you press Return, the host's
+  agent checks them itself and takes the VM's baseline there, kept as approved (`approved NAME`; `macos baseline` here
+  asks for it again), so copies of it arrive approved. From an agent, `macos approve` opens a handoff that asks you to
+  run it in your terminal here. The host's owner can still approve it on the host's own screen (`metacomputer --vm
+  ID-NAME macos approve` there), and must for a VM made by an earlier version (this Mac doesn't have its setup admin's
+  password: `macos approve` here says so).
 - **Copies** (`vm create NAME --on HOST --os macos --from APPROVED`) are made on the host from an approved macOS VM of
   this Mac's there: no clicks, no download. A copy holds its source's lock from before it reads the source until its
   own keys are in place (the source's keys and its admin's sudo are what put them there), so the source can't be
@@ -312,8 +325,6 @@ everything above hold as they are.
 
 ## What isn't supported yet
 
-- A live view of a macOS VM from this Mac (a loopback live view in the runner is a later item), and so its approvals
-  from here.
 - Host-side recordings: recordings are made in the VM and copied out over its SSH, as on any computer.
 - Moving a VM between hosts, or between this Mac and a host.
 - A host's own network rules from the controller (egress, allowlists).

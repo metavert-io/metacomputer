@@ -8,6 +8,8 @@ on macOS: your apps and installers, sites in Safari, documents in TextEdit, scri
 ```bash
 metacomputer vm create mymac --os macos        # build it (at a terminal it asks two questions), then approve it
 metacomputer --vm mymac macos approve           # the owner's three approvals, if you left them for later
+metacomputer --vm mymac macos baseline          # keep the approvals in its baseline (approve does this), if you stopped before it
+                                                #   (at your terminal; the one-time approval account goes first)
 metacomputer --vm mymac start | stop | status | view --open | sh -c 'sw_vers' | put FILE | get PATH
 ```
 
@@ -25,13 +27,15 @@ On this page: [what you need](#what-you-need), [what a build sets up](#what-a-bu
 - **An Apple-silicon Mac.** macOS allows **at most 2 macOS VMs running on a Mac at once** (whoever's they are);
   `metacomputer start` says so before it tries a third, and `vm create --from` before it copies anything.
 - **mcomp-vm 0.7.2-mcomp.3 or later** (`./install.sh` installs it): it installs macOS with no network device and can
-  set it up without ever booting it on NAT.
+  set it up without ever booting it on NAT. The live view for your other devices, and approvals from a controlling Mac
+  ([hosts.md](hosts.md)), need **0.7.2-mcomp.4 or later**: with an older runner the VM runs without that live view.
 - **Disk, the first time:** about 26 GB for Apple's restore image, kept in `~/.local/share/metacomputer/ipsw`
   (`MACOS_IPSW_DIR`) for later builds: about 20 minutes at 20 MB/s. Then about 10 minutes to build.
 - **Running:** a VM with 8 GB of memory takes about 10.4 GB of this Mac's memory; it uses about 31 GB of disk (80 GB
   sparse). Its baseline and its copies are APFS clones, nearly free until they differ.
 - **Your screen, once:** the approvals happen in the VM's own window on this Mac's screen (in person, or through your
-  remote desktop to it, such as Screen Sharing or Jump Desktop).
+  remote desktop to it, such as Screen Sharing or Jump Desktop). A VM on a Mac host is approved from this Mac instead,
+  through its live view ([hosts.md](hosts.md), "macOS on a host").
 
 ## What a build sets up
 
@@ -139,10 +143,24 @@ on macOS yet.
 
 ## The live view
 
-The VM's own window on this Mac's screen (mcomp-vm's native display: no network listener, the VM's own keyboard and
-pointer, the sharing flags honoured). `metacomputer --vm NAME view --open` opens it: a VM running without it restarts
-with it (its apps close; at your terminal it asks first). A live view for your other devices, served on this Mac's
-loopback only from the VM's display, isn't built yet: until then, reach the Mac's screen with your remote desktop.
+Two, both of the VM's own display:
+
+- **Its window on this Mac's screen** (mcomp-vm's native display: no network listener, the VM's own keyboard and
+  pointer, the sharing flags honoured). `metacomputer --vm NAME view --open` opens it: a VM running without it restarts
+  with it (its apps close; at your terminal it asks first). The approvals here happen in it.
+- **Its loopback live view, for your other devices** (mcomp-vm 0.7.2-mcomp.4 or later): the VM's runner serves its
+  display on this Mac's `127.0.0.1:VNC_PORT` only, with the live-view password, at every start (headless too; nothing
+  in the VM listens). `metacomputer --vm NAME view --print` says how to reach it (an SSH tunnel from another device,
+  the password's place), `view --tailnet` prints the command that would publish it to your tailnet (yours to run),
+  `view --remember` saves its password for Screen Sharing. The runner checks on each start that Apple's VNC server
+  still binds 127.0.0.1 only; when it can't (an older runner, the port taken, an Apple change), the VM runs without
+  this live view and says so. It's Virtualization.framework's own VNC server, a private Apple class, held to loopback
+  by mcomp-vm behind its own front door, which does the VNC handshake itself and lets only a viewer with the password
+  reach Apple's server (SECURITY.md, "A macOS computer's live view"). A viewer that can't handle a change of the
+  desktop's size may drop; the VM doesn't.
+
+A VM on a Mac host has only the second, relayed to this Mac by the host's agent: `view --open` there opens it in Screen
+Sharing here ([hosts.md](hosts.md)).
 
 An agent's handoff on a macOS computer (`metacomputer handoff`) says this: the VM's own window on this Mac's screen,
 `view --open` in Terminal there. `macos approve` from an agent hands over with its own steps instead: run it in Terminal
@@ -222,4 +240,3 @@ passes `plutil -lint`.
 - `browser profiles --new` and `--delete`: Safari's own profile is the one there is (`browser profiles` lists it).
 - `metacomputer shot`: `metacomputer call get_desktop_state` saves Cua Driver's screenshot instead (in screenshots/).
 - macOS computers in a cloud. Another Mac of yours can keep them for this one: [hosts.md](hosts.md).
-- The live view for other devices (above).

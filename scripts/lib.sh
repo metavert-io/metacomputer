@@ -1200,7 +1200,11 @@ net_policy() { # ARGS... -> lib/netpolicy.py for this VM (its RUN_DIR, the gatew
     "$PY" "$LAB_ROOT/lib/netpolicy.py" "$@"
 }
 netgw_render() { # MAC -> writes $RUN_DIR/gw.json
-  local mac="$1"
+  # The live view's forward (127.0.0.1:VNC_PORT -> the guest's VNC) only for a guest whose live view is in it
+  # (guest_vnc); a guest whose live view the runner serves (runner_vnc) has that port taken by the runner itself.
+  local mac="$1" vncfwd=""
+  mc_guest_has guest_vnc && vncfwd=",
+    { \"host\": \"127.0.0.1:$VNC_PORT\", \"guest\": \"$NET_GUEST_IP:5900\" }"
   cat > "$RUN_DIR/gw.json" <<EOF
 {
   "subnet": "$NET_SUBNET",
@@ -1210,8 +1214,7 @@ netgw_render() { # MAC -> writes $RUN_DIR/gw.json
   "static_leases": { "$NET_GUEST_IP": "$mac" },
   "dns_upstream": [ $NET_DNS_UPSTREAM ],
   "forwards": [
-    { "host": "127.0.0.1:$SSH_PORT", "guest": "$NET_GUEST_IP:22" },
-    { "host": "127.0.0.1:$VNC_PORT", "guest": "$NET_GUEST_IP:5900" }
+    { "host": "127.0.0.1:$SSH_PORT", "guest": "$NET_GUEST_IP:22" }$vncfwd
   ],
   "control": "unix://$SOCK_DIR/control.sock",
   "listen": { "vfkit": "unixgram://$SOCK_DIR/net.sock" },
@@ -1290,6 +1293,131 @@ print(" ".join(sorted(v.get("name", "?") for v in vms if isinstance(v, dict) and
   MC_REFUSAL="$(mc_guest label) allows at most $max $(mc_guest label) VMs running on a Mac at once, and $# run now ($(mc_join ", " " and " "$@")): stop one first (metacomputer --vm NAME stop)"
   return 1
 }
+# The live-view password's file, $SSH_DIR/vnc-pass (bin/metacomputer's VNC_PASSWORD_STORE=file, and the file a
+# runner-served live view reads at every start: runner_vnc_args). It never goes into an environment or onto a
+# command line.
+vnc_file() { printf '%s' "$SSH_DIR/vnc-pass"; }
+# read: print the file's password if it's usable (status 1 if not); write: the password on stdin goes in.
+# The folder must be a real folder of yours (made 0700) under folders that are root's or yours and that only
+# their owner can write to, unless they're sticky (/tmp); the file is read and created with no-follow
+# opens through a descriptor of that folder: written to a new 0600 file (exclusive), then renamed into place.
+vnc_file_io() {
+  "$PY" -c '
+import os, secrets, stat, sys
+mode, d = sys.argv[1], sys.argv[2]
+uid, name = os.getuid(), "vnc-pass"
+def stop(msg, code=2):
+    print(msg, file=sys.stderr); sys.exit(code)
+if mode == "write":
+    try:
+        os.makedirs(d, mode=0o700, exist_ok=True)
+    except OSError as e:
+        stop(f"could not create {d}: {e.strerror}")
+try:
+    st = os.lstat(d)
+except FileNotFoundError:
+    sys.exit(1)
+if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+    stop(f"{d} is a link or not a folder; refusing to keep the live-view password there")
+if st.st_uid != uid:
+    stop(f"{d} belongs to someone else; refusing to keep the live-view password there")
+a = os.path.dirname(os.path.realpath(d))
+while True:
+    s = os.stat(a)
+    if s.st_uid not in (0, uid) or ((s.st_mode & 0o022) and not s.st_mode & stat.S_ISVTX):
+        stop(f"{a} (above {d}) can be changed by someone else; refusing to keep the live-view password there")
+    if a == "/":
+        break
+    a = os.path.dirname(a)
+dfd = os.open(d, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+s = os.fstat(dfd)
+if s.st_uid != uid:
+    stop(f"{d} changed while it was checked")
+if s.st_mode & 0o077:
+    os.fchmod(dfd, 0o700)
+if mode == "read":
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dfd)
+    except OSError:
+        sys.exit(1)
+    s = os.fstat(fd)
+    data = os.read(fd, 257) if stat.S_ISREG(s.st_mode) and s.st_uid == uid and s.st_size <= 256 else b""
+    pw = data.decode("utf-8", "replace").rstrip("\n")
+    if not pw or "\n" in pw or len(pw) > 64 or not all(33 <= ord(c) < 127 for c in pw):
+        sys.exit(1)
+    print(pw); sys.exit(0)
+pw = sys.stdin.readline().rstrip("\n")
+if not pw:
+    stop("no password to write")
+try:
+    if not stat.S_ISREG(os.stat(name, dir_fd=dfd, follow_symlinks=False).st_mode):
+        stop(f"{d}/{name} is a link or not a plain file; refusing to write the live-view password through it (remove it, then run this again)")
+except FileNotFoundError:
+    pass
+tmp = ".vnc-pass." + secrets.token_hex(8)
+fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=dfd)
+try:
+    os.fchmod(fd, 0o600)
+    if os.write(fd, pw.encode()) != len(pw.encode()):
+        raise OSError("short write")
+    os.fsync(fd)
+except OSError as e:
+    os.close(fd); os.unlink(tmp, dir_fd=dfd); stop(f"could not write the live-view password: {e}")
+os.close(fd)
+os.rename(tmp, name, src_dir_fd=dfd, dst_dir_fd=dfd)
+' "$1" "$SSH_DIR"
+}
+vnc_file_ok() { vnc_file_io read >/dev/null 2>&1; }
+vnc_file_write() { # PASSWORD
+  printf '%s\n' "$1" | vnc_file_io write || die "couldn't keep the live-view password in $(vnc_file) (above)"
+}
+new_vnc_password() { LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 8; }
+# A guest whose live view the runner serves (its manifest's runner_vnc): mcomp-vm's loopback live view (`run --vnc
+# loopback`, 0.7.2-mcomp.4 or later), Virtualization's own VNC server on this Mac's 127.0.0.1:VNC_PORT only, with the
+# live-view password the runner reads from the VM's own file at every start ($SSH_DIR/vnc-pass, 0600, made the first
+# time). Into MC_RUN_VNC, the run's VNC options: `--vnc disabled` for every other guest, and for this one when the runner
+# can't serve it (an older runner, the port taken, its own check failing, no password file), said once.
+MC_RUN_VNC=()
+runner_vnc_args() {
+  MC_RUN_VNC=(--vnc disabled)
+  mc_guest_has runner_vnc || return 0
+  # (Its help in a variable first: grep -q stopping early would end the runner with SIGPIPE, a fail under pipefail.)
+  local help; help="$("$LUME" run --help 2>&1)" || true
+  case "$help" in
+    *--vnc-password-file*) ;;
+    *) warn "$VM_NAME runs without its live view for other devices: it needs mcomp-vm 0.7.2-mcomp.4 or later (./install.sh)"
+       return 0 ;;
+  esac
+  # Only a listener takes the port (a viewer's connection that's closing, or one out to another machine's port of
+  # that number, doesn't).
+  if lsof -nP -iTCP:"$VNC_PORT" -sTCP:LISTEN >/dev/null 2>&1; then
+    warn "$VM_NAME runs without its live view: something on this Mac listens on port $VNC_PORT (VNC_PORT) already"
+    return 0
+  fi
+  # The runner's own check on this Mac, first (a few seconds, no VM): Apple's private VNC server still there and still
+  # held to 127.0.0.1. A run asked for a live view it can't serve that way would fail; without one, the VM still runs.
+  if ! "$LUME" vnc-loopback-check >/dev/null 2>&1; then
+    warn "$VM_NAME runs without its live view: this Mac's runner can't serve one on 127.0.0.1 only now ($LUME vnc-loopback-check says why)"
+    return 0
+  fi
+  # One password: the runner reads this file at every start, and what hands the password out (view --print,
+  # --remember, macos approve: bin/metacomputer vnc_password_get) reads the same. With VNC_PASSWORD_STORE=command the
+  # file is filled from your command first, each start (6 to 64 printable characters, no spaces, as the runner takes
+  # them); otherwise an earlier one stays, or one is made.
+  if [ "${VNC_PASSWORD_STORE:-file}" = command ]; then
+    # (Your command as bin/metacomputer vnc_password_get runs it: never in an argument or the environment. One the
+    # runner wouldn't take never reaches the file.)
+    if ! { [ -n "${VNC_PASSWORD_GET:-}" ] && sh -c "$VNC_PASSWORD_GET" </dev/null 2>/dev/null | head -n 1 \
+             | LC_ALL=C grep -E '^[!-~]{6,64}$' | vnc_file_io write >/dev/null 2>&1 && vnc_file_ok; }; then
+      warn "$VM_NAME runs without its live view: VNC_PASSWORD_GET gave no password its runner takes (6 to 64 printable characters, no spaces)"
+      return 0
+    fi
+  elif ! vnc_file_ok; then
+    printf '%s\n' "$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom 2>/dev/null | head -c 8 || true)" | vnc_file_io write >/dev/null \
+      && vnc_file_ok || { warn "$VM_NAME runs without its live view: its password couldn't be kept in $(vnc_file)"; return 0; }
+  fi
+  MC_RUN_VNC=(--vnc loopback --vnc-port "$VNC_PORT" --vnc-password-file "$(vnc_file)")
+}
 STORAGE_RUN_ARGS=()   # extra `lume run` arguments for this VM's storage (bin/metacomputer storage_prepare)
 # How a run shows the VM, and what more it's given (a macOS setup run, guests/macos/: its window on this Mac's screen,
 # with its setup help): MC_RUN_DISPLAY (none: headless, the default) and MC_RUN_ARGS, set only by the caller that wants
@@ -1304,11 +1432,12 @@ vm_start() { # NAME [seed.iso]
   mac="$(vm_mac "$name")"; [ -n "$mac" ] || die "cannot read $name's MAC address from lume"
   case "$MC_RUN_DISPLAY" in none|native) ;; *) die "MC_RUN_DISPLAY: none or native" ;; esac
   netgw_start "$mac"
-  local args="run $name --display $MC_RUN_DISPLAY --vnc disabled --network gateway:$SOCK_DIR/net.sock"
+  runner_vnc_args
+  local args="run $name --display $MC_RUN_DISPLAY --network gateway:$SOCK_DIR/net.sock"
   [ -n "$seed" ] && args="$args --mount $seed"
   args="$args$(host_sharing_args)"
   # shellcheck disable=SC2086
-  daemonize "$LOG_DIR/lume-$name.log" "$LUME" $args ${MC_RUN_ARGS[@]+"${MC_RUN_ARGS[@]}"} ${STORAGE_RUN_ARGS[@]+"${STORAGE_RUN_ARGS[@]}"}
+  daemonize "$LOG_DIR/lume-$name.log" "$LUME" $args "${MC_RUN_VNC[@]}" ${MC_RUN_ARGS[@]+"${MC_RUN_ARGS[@]}"} ${STORAGE_RUN_ARGS[@]+"${STORAGE_RUN_ARGS[@]}"}
   # The run process is the VM (Virtualization.framework runs in it): storage locks name it as their holder.
   echo "$!" > "$RUN_DIR/lume.pid"
   local i=0; while ! vm_running "$name" && [ $i -lt 60 ]; do sleep 0.5; i=$((i+1)); done

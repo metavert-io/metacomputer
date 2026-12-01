@@ -11,8 +11,8 @@ any other variable (a line that isn't that one). Nothing else that key can do: n
 of any kind.
 
 It reads SSH_ORIGINAL_COMMAND and does only what lib/hostkit/words.py lists (the protocol mchost/1): VMs it keeps for
-that controller (list, status, create, start, stop, delete, checkpoints), and a relay of one of them's SSH or live view
-on its own stdin and stdout. Every word is checked against its pattern before anything runs (names, an operating
+that controller (list, status, create, start, stop, delete, checkpoints, the baseline of an approved one), and a relay of
+one of them's SSH or live view on its own stdin and stdout. Every word is checked against its pattern before anything runs (names, an operating
 system, a checkpoint's name; no paths, no options, no shell); an operation that isn't listed is refused. What it does,
 it does with this Mac's own metacomputer (bin/metacomputer, as argument lists: never a shell), so everything a person
 here gets (the VM's lock, the handoff gate, the 2-VM limit, the gateway) holds for the controller's VMs too.
@@ -608,7 +608,8 @@ def op_hello(controller, w):
     the login shell before the line)."""
     from hostkit import doctor
     vms = lume_list()
-    return {"protocol": W.PROTOCOL, "controller": controller, "host": host_facts(), "limits": limits(vms),
+    return {"protocol": W.PROTOCOL, "features": list(W.FEATURES), "controller": controller, "host": host_facts(),
+            "limits": limits(vms),
             "vms": len(read_registry(controller)), "env_from_client": bool(os.environ.get(W.ENV_PROBE)),
             "shell": doctor.shell_name(),
             "checks": [{"level": f["level"], "what": W.shown(f["what"], 400)} for f in doctor.findings()][:20]}
@@ -676,13 +677,22 @@ def op_create(controller, w):
     change; once its entry is in the list, a step that fails leaves it "failed", for delete to clean up."""
     from guestkit import manifests, registry
     name, guest, src = w["vm"], w["os"], w.get("from")
-    keys, password = W.keys_document(read_stdin_doc())
+    doc = read_stdin_doc()
+    keys, password = W.keys_document(doc)
+    admin = W.admin_password(doc)
     hname = W.host_vm(controller, name)
+    # A live view in the guest needs the controller's password for it; one the runner serves here takes it when the
+    # controller gives one (one that doesn't, an older one, leaves the VM's own start to make one, for this Mac only).
     vnc = manifests.has(guest, "guest_vnc")
+    runner_vnc = manifests.has(guest, "runner_vnc")
     if vnc and not password:
         raise Refused(f"create: a {manifests.label(guest)} VM's live view needs its password (view_password)")
-    if not vnc and password is not None:
+    if not vnc and not runner_vnc and password is not None:
         raise Refused(f"create: a {manifests.label(guest)} VM has no live view to relay: no view_password")
+    if admin is not None and not manifests.has(guest, "admin_password"):
+        raise Refused(f"create: a {manifests.label(guest)} VM's build takes no setup admin's password (admin_password)")
+    if admin is not None and src is not None:
+        raise Refused(f"create: a copy (from={src}) has its source's setup admin and password: no admin_password")
     if src is not None and not registry.has(guest, "cli.sh"):
         raise Refused(f"from={src}: a {manifests.label(guest)} VM isn't made as a copy (its guest has no copies of an "
                       "approved VM)")
@@ -726,8 +736,13 @@ def op_create(controller, w):
             own_dir(os.path.join(home(), ".ssh"))
             own_dir(ssh_dir)
             private_file(ssh_dir, "controller.pub", "".join(f"{r} {keys[r]}\n" for r in W.ROLES))
-            if vnc:
+            if password is not None:
                 private_file(ssh_dir, "vnc-pass", password)
+            if admin is not None:
+                # The build's setup admin's password (the guest's admin_password: its build takes this file as it is,
+                # then keeps it in this Mac's login Keychain), the one the controller has: its approvals can be typed
+                # from there.
+                private_file(ssh_dir, "admin-password", admin)
             # This Mac's vm create writes its settings as a VM kept for this controller (MCOMP_HOSTED_VM): whose it is
             # and its id, keys only, nothing of this Mac's shared, none of this Mac's own choices but its runner
             # (scripts/vm-commands.sh).
@@ -1037,23 +1052,79 @@ def relay(where, hname):
     return {"up": up, "down": down}
 
 
+def runner_port(hname):
+    """The port on this Mac's 127.0.0.1 where the VM's own runner serves its live view (a guest whose live view the
+    runner serves, runner_vnc: mcomp-vm's `run --vnc loopback`): only while the VM runs, the run process is that VM's
+    (its pid file, RUN_DIR/lume.pid, and its command line: `run HNAME`, `--vnc loopback`, `--vnc-port VNC_PORT`), and
+    that process is the one listening there. As gateway_port: never another program's port, never while the host's
+    owner holds the VM."""
+    s = settings(hname)
+    why = owner_hold(hname)
+    if why:
+        raise Refused(f"{why}: nothing reaches it until that's over; try again then")
+    port = str(s.get("VNC_PORT") or "")
+    if not port.isdigit() or not 1024 <= int(port) <= 65535:
+        raise Refused(f"{hname}'s settings give no VNC_PORT")
+    if lume_list(s).get(hname, {}).get("status") != "running":
+        raise Refused(f"{hname} isn't running on this host (mchost/1 start NAME)")
+    try:
+        with open(os.path.join(LAB, ".run-vms", hname, "lume.pid")) as f:
+            pid = int((f.readline().strip() or "0")[:10])
+    except (OSError, ValueError):
+        raise Refused(f"{hname}'s run process isn't known on this host") from None
+    try:
+        cmd = subprocess.run(["/bin/ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True,
+                             timeout=10, env=child_env()).stdout
+        who = subprocess.run(["/usr/sbin/lsof", "-nP", "-a", "-p", str(pid), f"-iTCP@127.0.0.1:{port}",
+                              "-sTCP:LISTEN", "-t"], capture_output=True, text=True, timeout=10, env=child_env()).stdout
+    except (OSError, subprocess.SubprocessError):
+        raise Refused(f"couldn't tell whether {hname}'s runner is the one listening") from None
+    line = f" {cmd.strip()} "
+    if f" run {hname} " not in line or " --vnc loopback " not in line or f" --vnc-port {port} " not in line:
+        raise Refused(f"{hname} runs without its live view on this host (its runner needs mcomp-vm 0.7.2-mcomp.4 or "
+                      "later, and its port free when it started): nothing was relayed")
+    if str(pid) not in who.split():
+        raise Refused(f"what listens on 127.0.0.1:{port} isn't {hname}'s runner: nothing was relayed")
+    return int(port), pid
+
+
 def op_ssh(controller, w):
     hname = entry(controller, w["vm"])["vm"]
     return relay(gateway_port(hname, "SSH_PORT"), hname)
 
 
 def op_view(controller, w):
+    """The VM's live view: its gateway's forward to the guest's VNC (guest_vnc), or its runner's loopback live view
+    (runner_vnc). The same relay either way: the same checks, the same caps, closed when the host's owner takes it."""
     from guestkit import manifests
     e = entry(controller, w["vm"])
-    if not manifests.has(e["os"], "guest_vnc"):
-        raise Refused(f"{w['vm']}'s live view is its window on this host's screen ({manifests.label(e['os'])}: no "
-                      "VNC to relay)")
-    return relay(gateway_port(e["vm"], "VNC_PORT"), e["vm"])
+    if manifests.has(e["os"], "guest_vnc"):
+        return relay(gateway_port(e["vm"], "VNC_PORT"), e["vm"])
+    if manifests.has(e["os"], "runner_vnc"):
+        return relay(runner_port(e["vm"]), e["vm"])
+    raise Refused(f"{w['vm']} has no live view to relay ({manifests.label(e['os'])})")
+
+
+def op_approved(controller, w):
+    """After the controller's owner approved a VM through its live view: this Mac's own `--vm ID-NAME GUEST baseline`
+    (a guest with its own approval command), which checks the approvals itself (Cua Driver's own check, over this
+    Mac's own SSH to the VM) and only when they're all on takes the VM's baseline and keeps it as approved (so a copy,
+    create from=NAME, and a reset here keep them). Nothing of the controller's is taken for it: what it says decides
+    nothing."""
+    from guestkit import registry
+    with held(controller, w, "approved"):
+        e = entry(controller, w["vm"])
+        if not registry.has(e["os"], "cli.sh"):
+            raise Refused(f"{w['vm']}'s guest has no approval of its own")
+        rc, tail = run_cli(["--vm", e["vm"], e["os"], "baseline"], STEP_TIMEOUT_S)
+        if rc != 0:
+            raise Refused(f"{w['vm']}'s baseline wasn't taken on this host (exit {rc}): {' | '.join(tail[-3:])}")
+        return {"approved": True, "state": state_of(e, lume_list())}
 
 
 OPS = {"hello": op_hello, "list": op_list, "status": op_status, "id": op_id, "create": op_create,
        "start": op_start, "stop": op_stop, "delete": op_delete, "checkpoint": op_checkpoint,
-       "ssh": op_ssh, "view": op_view}
+       "approved": op_approved, "ssh": op_ssh, "view": op_view}
 RELAYS = ("ssh", "view")
 
 
