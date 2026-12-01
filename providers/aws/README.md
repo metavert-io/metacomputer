@@ -3,8 +3,8 @@
 For people: [docs/aws.md](../../docs/aws.md) (setup, the IAM policy, what keeps it apart, what it costs). This page is
 for contributors: what's in this folder ([providers/README.md](../README.md) says what every provider's folder holds).
 
-**Status: built and tested against a stand-in of EC2's API (`tests/test_aws.py`); not yet tested live.** It stays
-marked so in docs/aws.md until a live run passes.
+**Status: Ubuntu instances tested live (once: us-east-2, `t4g.medium`); EC2 Mac hosts not yet.** What docs/aws.md lists
+under "Not yet tested live" is tested only against a stand-in of EC2's API (`tests/test_aws.py`).
 
 An hourly provider on `lib/cloud/vps.py`, with its own API facade and network layer: EC2's Query API, signed with
 Signature Version 4 by Python's standard library (`ec2.py`; no SDK, no `aws` command), sent by `lib/provider_http.py`
@@ -15,7 +15,10 @@ to the region's own host.
 | `adapter.py` | the API facade (`AWSAPI`: instances, the network and its gateways, each computer's security group, network ACL and subnet, the metadata service), the adapter (`AWS`: create, start, stop, delete, after the first boot, status, doctor, rates; its region for what lib/remote.py records: `REGIONAL_API`, `api_region`, `in_region`) |
 | `ec2.py` | Signature Version 4, the Query API's form encoding, its XML answers read into plain values by expat (refused by its handlers at a document type or an entity) |
 | `manifest.py` | its capabilities, sizes, regions, the guest operating systems it offers (`os`), credentials; `CLI`: one API host per region |
-| `cli.sh` | `vm create --on aws` (size, region from `--region`, else `AWS_REGION`, else us-east-2; never a computer called `network`), the billing words, what `vm delete` deletes |
+| `cli.sh` | `vm create --on aws` (size, region from `--region`, else `AWS_REGION`, else us-east-2; never a computer called `network` or `dedicated-host`; `--allocate-host` and `--mac-host` refused for an instance of its own), the billing words, what `vm delete` deletes; an EC2 Mac host for `--os macos` or `--mac-host` (`pv_aws_vm_mac_host check`, then `pick` once vm create's other checks pass, `end` for a host set up for a create that failed), and the host ended after its last VM, or what keeps billing said after `--forget` (`pv_aws_host_idle`) |
+| `machost.py` | EC2 Mac hosts: pick one with room or set one up (a dedicated host allocated only with `--allocate-host`, at the person's own terminal, or reused; Amazon's macOS image on it; the setup over SSH; the metadata service off), end one, release dedicated hosts past their 24 hours (`sweep`) |
+| `mac-host-setup.zsh` | the setup's steps, run on the EC2 Mac over SSH (sent on stdin; never run on the controlling Mac) |
+| `remote.py` | its hooks into `lib/remote.py`: `mac-host`, the sweep before a command that asks EC2, `cloud status`/`teardown`'s dedicated hosts (and `--forget` of an allocation that never showed), what a VM on an EC2 Mac host bills |
 | `settings.env`, `claims.tsv` | its settings; its doc-claims rows |
 
 **Credentials**: `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (an IAM user's, scoped by docs/aws.md's policy;
@@ -32,11 +35,18 @@ comes after is found by its operation's tags), its network ACL and rules, its su
 the instance with the operation as its ClientToken. Every one is tagged `metacomputer=NAME` and `metacomputer-op=OP` in
 the call that makes it. Teardown is the other way round, each step read by its id and tags first and done again safely.
 
-## The seam for EC2 Mac (plan item 24)
+## EC2 Mac hosts
 
-macOS on an EC2 Mac dedicated host is a guest of its own in the manifest's `os` (with its sizes, its 24-hour minimum
-rental and its billing), and the host's lifecycle (allocate, release once its 24 hours are over) its own steps here;
-`vm create --on aws --os macos` refuses until then, naming the places that offer macOS computers.
+macOS is a guest of its own in the manifest's `os` (its size, `mac-m4.metal`, its 24-hour minimum rental, its billing,
+the host's gateway), and `CLI["mac_host_os"]` says its computers are VMs on a Mac host this provider makes: `vm create
+--on aws --os macos` (or `--mac-host`) hands over to `pv_aws_vm_mac_host`, which asks `lib/remote.py mac-host pick`
+(machost.py) for a host's name; the VM is then made there through item 19's host agent, as on any Mac host
+(docs/hosts.md). The host's lifecycle is machost.py's: a dedicated host tagged `metacomputer=dedicated-host`, allocated
+only with `--allocate-host` at the person's own terminal (EC2 bills it 24 hours at least), reused when one is free,
+released only with nothing on it and past its 24 hours (the sweep before any command that asks EC2, and `cloud teardown
+aws`), and never while a setup's claim on it (`metacomputer-claim`, adapter.py `CLAIM_TAG`) is live. Its record is
+`.run-hosts/NAME/remote.json` (with the setup's process while it runs: one cut off is ended by the next pick, sweep or
+end; what got no answer stays unresolved there); its settings `config/hosts/NAME.env` with `HOST_PROVIDER=aws`.
 
 ## Tests
 

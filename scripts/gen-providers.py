@@ -78,6 +78,9 @@ def providers_sh():
            f"MC_PROVIDER_COPY_KEYS={sh_quote(' '.join(manifests.copy_settings()))}",
            f"MC_PROVIDER_CREATE_OPTIONS={sh_quote(' '.join(o[0] for o in manifests.create_options()))}",
            f"MC_PROVIDER_CREATE_ONLY={sh_quote(' '.join(o[0] for o in manifests.create_options() if o[3]))}",
+           # vm create's flags of a provider's own (no value: opt_NAME=1), and those only for it
+           f"MC_PROVIDER_CREATE_FLAGS={sh_quote(' '.join(o[0] for o in manifests.create_flags()))}",
+           f"MC_PROVIDER_CREATE_FLAGS_ONLY={sh_quote(' '.join(o[0] for o in manifests.create_flags() if o[2]))}",
            f"MC_PROVIDER_CLOUD_OPTIONS={sh_quote(' '.join(o for o, _e in manifests.cloud_options()))}",
            # `cloud`'s usage and its value options, as metacomputer's command-line rules take them (bin/metacomputer)
            f"MC_PROVIDER_CLOUD_USAGE={sh_quote(cloud_usage())}",
@@ -99,6 +102,10 @@ def providers_sh():
         out.append(f"    {opt}:needs) printf '%s' {sh_quote(needs)} ;;")
         if default:
             out.append(f"    {opt}:default) printf '%s' {sh_quote(default)} ;;")
+        out.append(f"    {opt}:provider) printf '%s' {sh_quote(name)} ;;")
+    for opt, _what, _only, name in manifests.create_flags():
+        if gensafe.matches(opt, r"--[a-z][a-z0-9-]{1,30}", "an option"):     # a case pattern too
+            raise ValueError(f"providers/{name}/manifest.py: create_flags {opt!r} isn't an option")
         out.append(f"    {opt}:provider) printf '%s' {sh_quote(name)} ;;")
     out += ["    *) return 1 ;;", "  esac", "}"]
     return "\n".join(out) + "\n"

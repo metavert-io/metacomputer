@@ -27,7 +27,7 @@ All notable changes to metacomputer are recorded here. The format follows
   desktop recording for that stretch. `--from field|clipboard|selection` and a `--begin` shield cover a key the
   detectors miss. Every capture is an audit record and a `security` event (name, fingerprint, kind, site,
   destinations, rule; never the value). New no-VM suite: `tests/test_secret_capture.py`.
-- **Amazon EC2 as a place for a computer, not yet tested live** (`metacomputer vm create NAME --on aws`,
+- **Amazon EC2 as a place for a computer, Ubuntu instances tested live** (`metacomputer vm create NAME --on aws`,
   [docs/aws.md](docs/aws.md); `providers/aws/`): an Ubuntu 24.04 instance, Graviton (`t4g.medium` by default,
   `t4g.large`, `m7g.large`) or x86 (`t3.medium`, `t3.large`, `m7i.large`), in us-east-2 or another of 14 regions
   (`--region`, else `AWS_REGION`), reached over SSH only. EC2's Query API is signed (Signature Version 4) with Python's
@@ -42,8 +42,29 @@ All notable changes to metacomputer are recorded here. The format follows
   and the operation, journaled, and deleted by `vm delete`, a failed build's clean-up and `cloud teardown aws` (subnet,
   network ACL, security group, any tagged Elastic IP or key pair, the network), each safe to run again. Stopped, or
   powered off by its idle stop (EC2 counts that as a stop), only its 30 GB disk bills. docs/aws.md has a least-privilege
-  IAM policy. It's tested against a stand-in of EC2's API (`tests/test_aws.py`, a new no-VM suite) until a live run
-  passes.
+  IAM policy. An Ubuntu computer passed a live run (us-east-2, `t4g.medium`): create, `cloud doctor aws`, `net egress
+  off` and back, `stop` and `start`, `vm delete`. What docs/aws.md lists as not yet tested live (EC2 Mac hosts, and the
+  x86 sizes, other regions and the idle stop among others) is tested only against a stand-in of EC2's API
+  (`tests/test_aws.py`, a new no-VM suite).
+- **macOS at Amazon EC2, on an EC2 Mac host, not yet tested live** (`metacomputer vm create NAME --on aws --os
+  macos`, and an Ubuntu VM there with `--mac-host`; [docs/aws.md](docs/aws.md), "macOS: an EC2 Mac host";
+  `providers/aws/machost.py`): a `mac-m4.metal` dedicated host, Amazon's macOS image on it with its own security
+  group, network ACL and subnet, no key pair or instance profile, IMDSv2 with a hop limit of 1 and then the metadata
+  service off; set up over SSH as a [Mac host you control](docs/hosts.md) (your checkout's commit, `install.sh`, the
+  Local Network allow-list, automatic login and an unlocked keychain for Virtualization, then the account's sudo
+  revoked and its key list made the host agent's restricted line alone), its host key pinned before anything
+  connects. Up to 2 VMs a host, made through its host agent. A dedicated host bills 24 hours at least: `vm create` says
+  the estimate first and allocates one only with `--allocate-host` (never implied by `--yes`), at your own terminal;
+  a free one is reused with no new charge. The host's last VM's delete ends its instance and keeps the host until its
+  24 hours are over (`cloud status aws` says when); the next command that asks EC2, or `cloud teardown aws`, releases
+  it. The IAM policy in docs/aws.md gains `DescribeHosts`, `AllocateHosts` (a tagged `mac-m4.metal` host only),
+  `ReleaseHosts` (tagged only), `CreateTags` of a host's claim tag alone (on a host tagged as metacomputer's) and
+  Amazon's own images. Every other check of `vm create` runs before a host is picked or set up, and a create that fails
+  after one was set up for it ends it; a setup that's cut off is ended by the next command that asks EC2 (or `host
+  remove`); an allocation or a launch whose answer was lost stays unresolved (said, listed, looked for again by its
+  tags) rather than taken for nothing; a host is claimed before it's launched on, so two setups or a sweep elsewhere
+  never take it. Credentials without the EC2 Mac statements still run Ubuntu-only `cloud status` and `teardown`. A VM
+  there says its host bills. macOS VMs there can't be approved yet (their window is on the host's screen).
 - **Which operating systems each place offers:** every provider's manifest says which guests its computers can run
   (`os`), each with what differs for it (its sizes, billing, a minimum rental, input, egress), and `vm create --on PLACE
   --os OS` refuses one the place doesn't offer before anything is written, naming the places that do (this Mac, a Mac
@@ -58,6 +79,10 @@ All notable changes to metacomputer are recorded here. The format follows
   applies only where capture can't (no rule and you'd rather store it, a key shown only as a picture); the agent
   captures it into your stores instead (SECRETS.md, "Keys a site makes (capture)"). `metacomputer shot` refuses while a
   secret's handle is live on the computer, and `metacomputer sh` masks the keys it finds in text output.
+- **Providers can declare vm create flags and Mac hosts they make** (`lib/cloud/manifests.py`: `create_flags`, flags
+  with no value, and `mac_host_os`, the systems whose computers there are VMs on a Mac host the provider makes); a
+  Mac host's settings may say which provider made it (`HOST_PROVIDER`), and `host remove` of one ends it there through
+  that provider. `lib/remote.py` runs a provider's own sweep before the commands that ask it anything.
 - **The README, rewritten around what has shipped:** the listings' tagline ("Give your agents a computer with a web
   browser."); "What makes metacomputer awesome?" leads with three new paragraphs, any agent, any cloud or your own
   Macs, and paying for you, then its earlier ones brought up to date (security, key management and shared storage say

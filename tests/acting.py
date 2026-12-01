@@ -177,7 +177,11 @@ PROGRAMS = {
         "allow": when(has("--show"), NONE, ACTS),
         "egress": when(has("--set"), ACTS, NONE),
         "cloud": lambda row: (USER if ("teardown" in row or any(w.startswith("--forget") for w in row))
-                              and "sprites" not in row else SHARED if "setup" in row else NONE)},
+                              and "sprites" not in row else SHARED if "setup" in row else NONE),
+        # A Mac host a provider makes: pick may make (or add to) the provider's shared network, so it waits for every
+        # computer of this checkout's there (its allocation is the user's own terminal's: --allocate-host, checked in
+        # the provider's step); end ends a host that keeps none of this checkout's computers (refused while one is there)
+        "mac-host": lambda row: SHARED if "pick" in row else NONE},
     "lib/safedelete.py": NONE,
     "lib/sessionvm.py": NONE,
     "lib/shop.py": NONE,

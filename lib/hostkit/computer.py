@@ -54,6 +54,22 @@ def host_of(s):
         raise Refused(str(e)) from None
 
 
+def host_billing(R, s):
+    """What a hosted computer's host bills: None for a Mac you control; for a host a provider made for this Mac (its
+    HOST_PROVIDER), that provider's own words and hourly estimate (its hook, host_billing: {per_hour, currency, note}),
+    or, when it has none, that the provider bills it."""
+    try:
+        p = host_of(s).get("HOST_PROVIDER")
+    except Refused:
+        return None
+    if not p:
+        return None
+    h = R.hooks_for(p, "host_billing")
+    b = h.host_billing(R, s.get("SSH_HOST") or "") if h is not None else None
+    return b or {"per_hour": None, "currency": "USD",
+                 "note": f"the host {s.get('SSH_HOST')} is {hosts.made_label(p)}'s, billed by it while it's allocated"}
+
+
 def vm_name(s):
     vm = s.get("VM_NAME") or ""
     if not W.vm_name_ok(vm):
@@ -223,9 +239,11 @@ def command(R, s, a):
             print("unknown")
         return 0
     if c == "status":
+        b = host_billing(R, s)
         out = {"name": vm, "place": s.get("SSH_HOST"), "where": f"{where(s)} ({host_of(s)['HOST_SSH']})",
                "provider": PROVIDER, "state": None, "host": s.get("SSH_HOST"), "egress": "the host's gateway",
-               "idle_stop": "off", "arch": st.get("arch"), "billing": "runs on a Mac you control: nothing is billed"}
+               "idle_stop": "off", "arch": st.get("arch"),
+               "billing": b["note"] if b else "runs on a Mac you control: nothing is billed"}
         if not getattr(a, "offline", False):
             ans = ask(s, "status", vm, timeout=60)
             out.update(state=STATE.get(ans.get("state"), "unknown"), host_vm=W.shown(ans.get("host_vm") or "", 40))
@@ -243,6 +261,14 @@ def command(R, s, a):
         print(PLAN.format(arch=st.get("arch") or "arm64", label=where(s), egress=s.get("EGRESS") or "internet"))
         return 0
     if c == "rates":
+        b = host_billing(R, s)
+        if b:
+            # The host bills, whatever this VM does (awake or not): its rate, shared by the VMs on it.
+            r = {"awake_per_hour": b["per_hour"], "asleep_per_hour": b["per_hour"], "currency": b.get("currency") or "USD",
+                 "note": b["note"]}
+            rate = f"${b['per_hour']}/h" if b["per_hour"] is not None else "rate unknown"
+            print(json.dumps(r) if a.json else f"{rate} (the host's, awake or not): {r['note']}")
+            return 0
         r = {"awake_per_hour": 0.0, "asleep_per_hour": 0.0, "currency": "USD",
              "note": f"runs on {where(s)}, a Mac you control: metacomputer bills nothing"}
         print(json.dumps(r) if a.json else f"$0/h: {r['note']}")

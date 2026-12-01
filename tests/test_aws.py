@@ -57,6 +57,8 @@ from cloud.vps import Capacity, LaunchUnknown, ProviderError  # noqa: E402
 
 aws = cloud.registry.module("aws")
 ec2 = cloud.registry.module("aws", "ec2")
+aws_manifest_mod = cloud.registry.module("aws", "manifest")
+machost = cloud.registry.module("aws", "machost")
 FAILS = []
 COUNT = [0]
 PY = os.environ.get("MCOMP_TEST_PY") or shutil.which("python3") or sys.executable
@@ -122,6 +124,7 @@ class StandIn:
         self.calls = []
         self.n = 0
         self.lose, self.fail = {}, {}
+        self.drop = {}              # action -> how many more sendings get no answer before anything is done
         self.lag = False
         self.sg_lag = False         # a new security group unknown to its first read by id
         self.md_stuck = False       # a metadata change that never reaches applied
@@ -130,6 +133,16 @@ class StandIn:
         self.offers = {"t4g.medium": ZONES[1:], "t4g.large": ZONES, "m7g.large": ZONES, "t3.medium": ZONES,
                        "t3.large": ZONES, "m7i.large": ZONES}
         self.signed = []
+        # EC2 Mac: dedicated hosts, the account's quota for them (new accounts start at 0), whether EC2 has one free,
+        # how many reads a Mac instance stays pending (they take minutes), how many a host stays pending (scrubbed) after
+        # its instance ends, and EC2's own clock (a host's 24 hours)
+        self.hosts, self.host_tokens = {}, {}
+        self.host_quota = 1
+        self.host_capacity = True
+        self.mac_pending_reads = 3
+        self.scrub_reads = 2
+        self.now = datetime.datetime(2026, 12, 1, 0, 0, tzinfo=datetime.timezone.utc)
+        self.offers["mac-m4.metal"] = ZONES[:2]
 
     def nid(self, prefix):
         self.n += 1
@@ -154,6 +167,9 @@ class StandIn:
         action = params.pop("Action")
         assert params.pop("Version") == ec2.VERSION
         self.calls.append((action, params))
+        if self.drop.get(action):
+            self.drop[action] -= 1
+            raise OSError("connection timed out")
         f = self.fail.get(action)
         if f and f[2] > 0:
             self.fail[action] = (f[0], f[1], f[2] - 1)
@@ -233,6 +249,18 @@ class StandIn:
                                             for z in self.offers.get(size, ())]}
 
     def a_DescribeImages(self, p):
+        if p.get("Owner.1") == aws.AMAZON:
+            f = self.filters(p)
+            assert f["architecture"] == ["arm64_mac"] and f["name"] == ["amzn-ec2-macos-*-arm64"], f
+            return {"imagesSet": [
+                {"imageId": "ami-mac14", "name": "amzn-ec2-macos-14.7.1-20261101-000000-arm64", "creationDate":
+                 "2026-11-20T00:00:00.000Z", "imageOwnerAlias": "amazon", "rootDeviceName": "/dev/sda1"},
+                {"imageId": "ami-mac15old", "name": "amzn-ec2-macos-15.6-20260901-000000-arm64", "creationDate":
+                 "2026-09-01T00:00:00.000Z", "imageOwnerAlias": "amazon", "rootDeviceName": "/dev/sda1"},
+                {"imageId": "ami-mac15", "name": "amzn-ec2-macos-15.7-20261101-000000-arm64", "creationDate":
+                 "2026-11-01T00:00:00.000Z", "imageOwnerAlias": "amazon", "rootDeviceName": "/dev/sda1"},
+                {"imageId": "ami-notamazon", "name": "amzn-ec2-macos-26.1-20261125-000000-arm64", "creationDate":
+                 "2026-11-25T00:00:00.000Z", "imageOwnerId": "123456789012", "rootDeviceName": "/dev/sda1"}]}
         assert p.get("Owner.1") == aws.CANONICAL, p
         f = self.filters(p)
         arch = f["architecture"][0]
@@ -551,6 +579,18 @@ class StandIn:
                 raise Err("IdempotentParameterMismatch", "the parameters differ")
             return {"instancesSet": [{"instanceId": iid}]}
         sub = self.subnets[p["NetworkInterface.1.SubnetId"]]
+        host = None
+        if p.get("Placement.Tenancy") == "host":
+            host = self.hosts.get(p.get("Placement.HostId"))
+            if host is None:
+                raise Err("InvalidHostID.NotFound")
+            if host["state"] != "available" or host["instances"]:
+                raise Err("InsufficientCapacityOnHost", "the host has no room now")
+            if host["zone"] != sub["availabilityZone"]:
+                raise Err("InvalidParameterCombination", "the subnet isn't in the host's zone")
+            assert p["ImageId"].startswith("ami-mac") and p["InstanceType"] == host["type"], p
+        elif p["InstanceType"].startswith("mac"):
+            raise Err("InvalidParameterCombination", "a Mac instance goes on a dedicated host")
         iid = self.nid("i")
         tags = self.specs(p, "instance")
         self.ins[iid] = {"id": iid, "state": "pending", "type": p["InstanceType"], "zone": sub["availabilityZone"],
@@ -559,7 +599,10 @@ class StandIn:
                          "md": {"httpEndpoint": p["MetadataOptions.HttpEndpoint"], "state": "applied",
                                 "httpTokens": p["MetadataOptions.HttpTokens"],
                                 "httpPutResponseHopLimit": p["MetadataOptions.HttpPutResponseHopLimit"]},
-                         "ip": f"3.0.0.{len(self.ins) + 1}", "profile": None, "fresh": self.lag, "params": p}
+                         "ip": f"3.0.0.{len(self.ins) + 1}", "profile": None, "fresh": self.lag, "params": p,
+                         "host": host and host["id"], "slow": self.mac_pending_reads if host else 0}
+        if host:
+            host["instances"].append(iid)
         vid = self.nid("vol")
         self.vols[vid] = {"id": vid, "status": "in-use", "tags": self.specs(p, "volume"), "of": iid}
         self.tokens[tok] = (iid, same)
@@ -572,8 +615,14 @@ class StandIn:
     def _describe(self, i):
         step = {"pending": "running", "stopping": "stopped", "shutting-down": "terminated"}
         cur = dict(i)
-        if i["state"] in step:
+        if i.get("slow") and i["state"] == "pending":
+            i["slow"] -= 1                          # an EC2 Mac takes minutes to start
+        elif i["state"] in step:
             i["state"] = step[i["state"]]
+            if i["state"] == "terminated" and i.get("host") in self.hosts:
+                h = self.hosts[i["host"]]
+                h["instances"] = [x for x in h["instances"] if x != i["id"]]
+                h["state"], h["scrub"] = "pending", self.scrub_reads     # EC2 scrubs a Mac host after its instance
         if i["md"]["state"] == "pending" and cur["state"] == "running" and not self.md_stuck:
             i["md"]["state"] = "applied"            # EC2 applies a change to a stopped instance only once it runs
         d = {"instanceId": cur["id"], "instanceState": {"name": cur["state"]}, "instanceType": cur["type"],
@@ -664,6 +713,70 @@ class StandIn:
                               for v in self.vols.values()
                               if self.match(lambda n, v=v: [v["status"]] if n == "status" else self.tag_fv(v["tags"], n) or [], f)]}
 
+    # EC2 Mac dedicated hosts
+    def a_AllocateHosts(self, p):
+        tok = p.get("ClientToken")
+        if tok in self.host_tokens:
+            return {"hostIdSet": [self.host_tokens[tok]]}
+        assert p["Quantity"] == "1" and p["AutoPlacement"] == "off" and p["HostRecovery"] == "off", p
+        if p["InstanceType"] != "mac-m4.metal":
+            raise Err("InvalidParameterValue", "no such host type")
+        if len([h for h in self.hosts.values() if h["state"] != "released"]) >= self.host_quota:
+            raise Err("HostLimitExceeded", "You've reached the limit on the number of Dedicated Hosts")
+        if not self.host_capacity:
+            raise Err("InsufficientHostCapacity", "There is not enough capacity", 500)
+        hid = self.nid("h")
+        self.hosts[hid] = {"id": hid, "state": "available", "type": p["InstanceType"], "zone": p["AvailabilityZone"],
+                           "allocated": self.now, "instances": [], "tags": self.specs(p, "dedicated-host"), "scrub": 0}
+        self.host_tokens[tok] = hid
+        return {"hostIdSet": [hid]}
+
+    def _host_view(self, h):
+        if h["state"] == "pending" and h["scrub"] > 0:
+            h["scrub"] -= 1
+            if h["scrub"] == 0:
+                h["state"] = "available"
+        return {"hostId": h["id"], "state": h["state"], "availabilityZone": h["zone"], "autoPlacement": "off",
+                "allocationTime": h["allocated"].strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+                "hostProperties": {"instanceType": h["type"], "cores": "10"},
+                "instances": [{"instanceId": x, "instanceType": h["type"]} for x in h["instances"]],
+                "tagSet": tagset(h["tags"])}
+
+    def a_DescribeHosts(self, p):
+        ids, f = self.ids(p, "HostId"), self.filters(p)
+        if ids:
+            h = self.hosts.get(ids[0])
+            if h is None:
+                raise Err("InvalidHostID.NotFound")
+            return {"hostSet": [self._host_view(h)]}
+        return {"hostSet": [self._host_view(h) for h in self.hosts.values()
+                            if self.match(lambda n, h=h: self.tag_fv(h["tags"], n) or [], f)]}
+
+    def a_CreateTags(self, p):
+        # Only a host's claim (adapter.py CLAIM_TAG), as docs/aws.md's ClaimItsOwnDedicatedHosts allows: one tag, that
+        # key, on a host tagged metacomputer=dedicated-host.
+        h = self.hosts.get(p.get("ResourceId.1"))
+        keys = {k for k in p if k.startswith(("Tag.", "ResourceId."))}
+        if h is None or keys != {"ResourceId.1", "Tag.1.Key", "Tag.1.Value"} or p["Tag.1.Key"] != "metacomputer-claim" \
+                or h["tags"].get("metacomputer") != "dedicated-host":
+            raise Err("UnauthorizedOperation", "You are not authorized to perform this operation.")
+        h["tags"]["metacomputer-claim"] = p["Tag.1.Value"]
+
+    def a_ReleaseHosts(self, p):
+        hid = p["HostId.1"]
+        h = self.hosts.get(hid)
+        why = None
+        if h is None or h["state"] == "released":
+            why = ("Client.InvalidHostID.NotFound", "no such host")
+        elif h["instances"]:
+            why = ("Client.InvalidHost.Occupied", f"{hid} cannot be released as it is occupied")
+        elif self.now < h["allocated"] + datetime.timedelta(hours=24):
+            why = ("Client.HostMinimumAllocation", "the 24-hour minimum allocation period hasn't passed")
+        if why:
+            return {"successful": [], "unsuccessful": [{"error": {"code": why[0], "message": why[1]}, "resourceId": hid}]}
+        h["state"] = "released"
+        return {"successful": [hid], "unsuccessful": []}
+
 
 class Clock:
     def __init__(self):
@@ -683,7 +796,7 @@ def api_on(h, region=REGION, token=None, env=None):
     e = dict(env if env is not None else {"AWS_ACCESS_KEY_ID": AKID, "AWS_SECRET_ACCESS_KEY": SECRET})
     if token:
         e["AWS_SESSION_TOKEN"] = token
-    return aws.AWSAPI(e, h, sleep=c.sleep, clock=c.now, region=region), c
+    return aws.AWSAPI(e, h, sleep=c.sleep, clock=c.now, region=region, wall=lambda: h.now), c
 
 
 def settings(name="box", rd=None):
@@ -750,14 +863,37 @@ def os_layer(td):
     bad = {n: caps.check_manifest(c.manifest) for n, c in cloud.ADAPTERS.items() if caps.check_manifest(c.manifest)}
     check("every manifest's os is sound: registered guests, each with only the overrides it may have", not bad, bad)
     m = aws.MANIFEST
-    check("Amazon EC2 offers the default guest only, for now (EC2 Mac is plan item 24)", caps.oses(m) == (guests.DEFAULT,),
-          caps.oses(m))
     other = [g for g in guests.GUESTS if g != guests.DEFAULT]
-    why = raises(caps.for_os, m, other[0], kind=caps.Unavailable)
-    check("for_os of a guest it doesn't offer: refused, saying what it offers", why and guests.DEFAULT in why, why)
-    check("this Mac offers every guest; your own server and every provider the default one",
+    check("Amazon EC2 offers the default guest and macOS (on an EC2 Mac host)", caps.oses(m) == (guests.DEFAULT, "macos"),
+          caps.oses(m))
+    mm = caps.for_os(m, "macos")
+    check("...macOS there: its own sizes (mac-m4.metal), a 24-hour minimum rental, billed in full whatever runs, the "
+          "host's gateway, nothing claimed for turning one VM's egress off outside",
+          mm["sizes"] == ("mac-m4.metal",) and mm["minimum_rental"]["hours"] == 24 and mm["billing"]["stopped"] == "full"
+          and mm["egress"]["model"] == "mac-gateway" and mm["outside_egress"]["off"] is False
+          and mm["outside_egress"]["metadata"] and caps.for_os(m, guests.DEFAULT)["sizes"] == tuple(aws.SIZES), mm)
+    from cloud import manifests as cm
+    check("...and its CLI says macOS computers there are VMs on a Mac host it makes, with its two flags (only for it)",
+          cm.cli("aws")["mac_host_os"] == ("macos",) and [o[0] for o in cm.cli("aws")["create_flags"]]
+          == ["--mac-host", "--allocate-host"] and all(o[2] for o in cm.cli("aws")["create_flags"])
+          and not cm.check_cli("aws"), cm.check_cli("aws"))
+    for label, raw, word in (("a mac_host_os guest its manifest doesn't offer", {"mac_host_os": ("beos",)}, "mac_host_os"),
+                             ("a flag that's a shared option", {"create_flags": (("--yes", "x", True),)}, "shared"),
+                             ("a flag with a value too", {"create_flags": (("--org", "x", True),),
+                                                          "create_options": (("--org", "x", "", True),)}, "both")):
+        real_cli = aws_manifest_mod.CLI
+        try:
+            aws_manifest_mod.CLI = dict(real_cli, **raw)
+            probs = cm.check_cli("aws")
+        finally:
+            aws_manifest_mod.CLI = real_cli
+        check(f"a provider CLI with {label}: refused", any(word in x for x in probs), probs)
+    check("this Mac offers every guest; your own server and every other provider the default one",
           caps.oses(cloud.ADAPTERS["local-lume"].manifest) == guests.GUESTS
-          and all(caps.oses(cloud.ADAPTERS[n].manifest) == (guests.DEFAULT,) for n in ("ubuntu-vm", *cloud.registry.PROVIDERS)))
+          and all(caps.oses(cloud.ADAPTERS[n].manifest) == (guests.DEFAULT,) for n in ("ubuntu-vm", *cloud.registry.PROVIDERS)
+                  if n != "aws"))
+    why = raises(caps.for_os, cloud.ADAPTERS["hetzner"].manifest, other[0], kind=caps.Unavailable)
+    check("for_os of a guest it doesn't offer: refused, saying what it offers", why and guests.DEFAULT in why, why)
     over = dict(m, os={guests.DEFAULT: {}, other[0]: {"sizes": ("mac-m4",), "minimum_rental": {"hours": 24, "note": "x"},
                                                       "billing": {"stopped": "full", "guest_poweroff": "nothing",
                                                                   "note": "a dedicated host"}}})
@@ -778,10 +914,13 @@ def os_layer(td):
     check("...and a manifest without os: refused (every place says what it offers)",
           "missing os" in caps.check_manifest({k: v for k, v in m.items() if k != "os"}))
     # lib/placement.py
-    why = placement.os_refusal("aws", other[0])
-    check("os-ok --on aws --os <another guest>: refused, naming this Mac and a Mac host as where it can be",
-          why and "Amazon EC2 doesn't offer" in why and "this Mac (--on local)" in why and "Mac host" in why, why)
-    check("...and the default guest there: fine", placement.os_refusal("aws", guests.DEFAULT) is None)
+    why = placement.os_refusal("hetzner", other[0])
+    check("os-ok --on hetzner --os <another guest>: refused, naming this Mac, Amazon EC2 and a Mac host as where it can be",
+          why and "doesn't offer" in why and "this Mac (--on local)" in why and "Mac host" in why and "aws" in why, why)
+    check("...and both guests at Amazon EC2: fine", placement.os_refusal("aws", guests.DEFAULT) is None
+          and placement.os_refusal("aws", "macos") is None)
+    check("...a size that isn't an EC2 Mac's for macOS there: refused, naming mac-m4.metal",
+          "mac-m4.metal" in (placement.os_refusal("aws", "macos", "t4g.medium") or ""))
     check("...this Mac offers both", placement.os_refusal("local", other[0]) is None
           and placement.os_refusal("mac", other[0]) is None)
     why = placement.os_refusal("server", other[0])
@@ -799,8 +938,8 @@ def os_layer(td):
     finally:
         aws.MANIFEST["os"] = real
     rows = {r["place"]: r for r in placement.os_table()}
-    check("oses: every place with what its computers can run (this Mac both; Amazon EC2 the default guest)",
-          [o["os"] for o in rows["aws"]["os"]] == [guests.DEFAULT] and [o["os"] for o in rows["local"]["os"]]
+    check("oses: every place with what its computers can run (this Mac both; Amazon EC2 both, macOS on a Mac host)",
+          [o["os"] for o in rows["aws"]["os"]] == [guests.DEFAULT, "macos"] and [o["os"] for o in rows["local"]["os"]]
           == list(guests.GUESTS) and rows["aws"]["group"] == "cloud" and rows["local"]["group"] is None, rows.get("aws"))
     check("...with what differs for each: sizes, the minimum rental, billing while stopped, input, egress and what's "
           "enforced outside", rows["aws"]["os"][0]["sizes"] == list(aws.SIZES)
@@ -811,7 +950,7 @@ def os_layer(td):
     b = tmv.Box(td, "aws-os")
     try:
         label = __import__("guestkit.manifests", fromlist=["label"]).label(other[0])
-        for place in ("aws", "hetzner", "server"):
+        for place in ("hetzner", "server"):
             extra = ["--host", "192.0.2.9", "--user", "o"] if place == "server" else []
             r = b.run("vm", "create", "x1", "--on", place, "--os", other[0], *extra, "--no-build", "--yes")
             check(f"vm create --on {place} --os {other[0]}: refused before anything is written, naming the places that "
@@ -841,8 +980,9 @@ def os_layer(td):
             rows = {x["place"]: x for x in json.loads(r.stdout)["places"]}
         except (ValueError, KeyError):
             rows = {}
-        check("...--json: the same, as data", [o["os"] for o in rows.get("aws", {}).get("os", [])] == [guests.DEFAULT],
-              r.stdout[-300:])
+        check("...--json: the same, as data", [o["os"] for o in rows.get("aws", {}).get("os", [])] == [guests.DEFAULT, "macos"]
+              and rows["aws"]["os"][1]["minimum_rental"]["hours"] == 24, r.stdout[-300:])
+        mac_host_cli(b)
         r = b.run("cloud", "status", "--org", "x")
         check("...a provider's own option with no provider: refused", r.returncode != 0, r.stdout + r.stderr)
         for opt in ("--org=x", "--forget=" + OP1):
@@ -1329,8 +1469,11 @@ def policy():
     for s in pol["Statement"]:
         for act in ([s["Action"]] if isinstance(s["Action"], str) else s["Action"]):
             allowed.setdefault(act, []).append(s)
-    code = open(os.path.join(LAB, "providers", "aws", "adapter.py")).read()
+    folder = os.path.join(LAB, "providers", "aws")
+    code = "".join(open(os.path.join(folder, f)).read() for f in sorted(os.listdir(folder)) if f.endswith(".py"))
     called = set(re.findall(r'(?:call|_pages)\(\s*"([A-Z][A-Za-z0-9]+)"', code))
+    check("...the EC2 Mac host's actions among them (every module in providers/aws/ read)",
+          {"AllocateHosts", "DescribeHosts", "ReleaseHosts"} <= called, sorted(called))
     check("every EC2 action the adapter calls is allowed by the policy", called and not {
         c for c in called if "ec2:" + c not in allowed}, sorted(c for c in called if "ec2:" + c not in allowed))
     rna = allowed.get("ec2:ReplaceNetworkAclAssociation", [])
@@ -1340,6 +1483,31 @@ def policy():
           "default ACL is untagged) and the subnet (only one tagged metacomputer's), in two statements",
           len(on_acl) == 1 and "Condition" not in on_acl[0] and len(on_subnet) == 1
           and on_subnet[0].get("Condition") == {"Null": {"aws:ResourceTag/metacomputer": "false"}}, rna)
+    ah = allowed.get("ec2:AllocateHosts", [])
+    check("AllocateHosts only on a dedicated host, only tagged metacomputer=dedicated-host as it's made, only the EC2 Mac "
+          "size metacomputer allocates", len(ah) == 1 and ah[0]["Resource"] == "arn:aws:ec2:us-east-2:*:dedicated-host/*"
+          and ah[0]["Condition"] == {"StringEquals": {"aws:RequestTag/metacomputer": "dedicated-host",
+                                                      "ec2:InstanceType": "mac-m4.metal"}}
+          and set(ah[0]["Condition"]["StringEquals"]["ec2:InstanceType"].split()) == set(aws.MAC_SIZES), ah)
+    rh = allowed.get("ec2:ReleaseHosts", [])
+    check("ReleaseHosts only on what carries the metacomputer tag", rh and all(
+        x["Condition"] == {"Null": {"aws:ResourceTag/metacomputer": "false"}} for x in rh), rh)
+    ct = allowed.get("ec2:CreateTags", [])
+    making = [x for x in ct if "ec2:CreateAction" in x["Condition"].get("StringEquals", {})]
+    claim = [x for x in ct if x not in making]
+    check("CreateTags while making, AllocateHosts among the makers (a host tagged as it's allocated)",
+          len(making) == 1 and "AllocateHosts" in making[0]["Condition"]["StringEquals"]["ec2:CreateAction"], ct)
+    check("...and otherwise only a host's claim: the claim tag alone, only on a dedicated host already tagged "
+          "metacomputer=dedicated-host (ClaimItsOwnDedicatedHosts)", len(claim) == 1
+          and claim[0]["Resource"] == "arn:aws:ec2:us-east-2:*:dedicated-host/*" and claim[0]["Condition"] == {
+              "StringEquals": {"aws:ResourceTag/metacomputer": "dedicated-host"},
+              "ForAllValues:StringEquals": {"aws:TagKeys": [aws.CLAIM_TAG]}}
+          and claim[0].get("Sid") == "ClaimItsOwnDedicatedHosts", claim)
+    imgs = [x for x in allowed.get("ec2:RunInstances", []) if "image/" in str(x["Resource"])]
+    check("images only Canonical's and Amazon's own (owner alias amazon: AWS's macOS images), by ec2:Owner",
+          sorted(x["Condition"]["StringEquals"]["ec2:Owner"] for x in imgs) == sorted([aws.CANONICAL, aws.AMAZON]), imgs)
+    check("DescribeHosts readable (in the region only)", "ec2:DescribeHosts" in allowed
+          and allowed["ec2:DescribeHosts"][0]["Condition"] == {"StringEquals": {"aws:RequestedRegion": "us-east-2"}})
     rr = allowed.get("ec2:ReplaceRoute", [])
     check("ReplaceRoute allowed as CreateRoute is: only on what carries the metacomputer tag",
           rr and rr == allowed.get("ec2:CreateRoute") and rr[0]["Condition"] == {
@@ -1698,6 +1866,1225 @@ def build_step():
         shutil.rmtree(td, ignore_errors=True)
 
 
+# --- EC2 Mac hosts (providers/aws/machost.py) -------------------------------------------------------------------------
+def dedicated_hosts():
+    print("\nEC2 Mac: dedicated hosts on the stand-in (allocation, the 24 hours, quota and capacity, Amazon's image)")
+    h = StandIn()
+    api, _c = api_on(h)
+    h.host_quota = 0
+    why = raises(api.allocate_host, "mac-m4.metal", ZONES[0], OP1, kind=AdapterError)
+    check("a new account's quota (0 Mac hosts): refused in words (Service Quotas), nothing allocated",
+          why and "quota" in why and "Service Quotas" in why and "Nothing was allocated" in why and not h.hosts, why)
+    h.host_quota, h.host_capacity = 1, False
+    why = raises(api.allocate_host, "mac-m4.metal", ZONES[0], OP1, kind=Capacity)
+    check("no host free in the zone (InsufficientHostCapacity): Capacity, nothing allocated", why and not h.hosts, why)
+    h.host_capacity = True
+    n = len(h.params("AllocateHosts"))
+    check("a size that isn't an EC2 Mac's: refused before anything is sent",
+          raises(api.allocate_host, "t4g.medium", ZONES[0], OP1, kind=AdapterError) and len(h.params("AllocateHosts")) == n)
+    h.lose["AllocateHosts"] = 1
+    hid = api.allocate_host("mac-m4.metal", ZONES[0], OP1)
+    al = h.params("AllocateHosts")
+    check("allocated with the operation as its ClientToken: a lost answer sent again gives the same host, one host",
+          len(h.hosts) == 1 and hid in h.hosts and len(al) >= 2 and all(x["ClientToken"] == OP1 for x in al))
+    check("...tagged metacomputer=dedicated-host and the operation, auto-placement and host recovery off, one host",
+          h.hosts[hid]["tags"].get("metacomputer") == "dedicated-host" and h.hosts[hid]["tags"].get("metacomputer-op")
+          == OP1 and al[-1]["AutoPlacement"] == "off" and al[-1]["HostRecovery"] == "off" and al[-1]["Quantity"] == "1")
+    got = api.dedicated_host(hid)
+    check("read back: its zone, size, no instance, release_after its allocation + 24 h, not releasable yet",
+          got["zone"] == ZONES[0] and got["size"] == "mac-m4.metal" and got["instances"] == []
+          and got["release_after"].startswith("2026-12-02T00:00") and not api.releasable(got), got)
+    n = len(h.params("ReleaseHosts"))
+    ok, why = api.release_host(hid)
+    check("release before its 24 hours: refused here (EC2 would too), nothing sent, saying when",
+          not ok and "2026-12-02" in why and len(h.params("ReleaseHosts")) == n and h.hosts[hid]["state"] == "available", why)
+    h.ins["i-on"] = {"id": "i-on"}
+    h.hosts[hid]["instances"].append("i-on")
+    h.now += datetime.timedelta(hours=25)
+    ok, why = api.release_host(hid)
+    check("past its 24 hours with an instance on it: never released", not ok and "an instance runs on it" in why
+          and h.hosts[hid]["state"] == "available", why)
+    swept = api.sweep_hosts()
+    check("...nor by the sweep", swept == [] and h.hosts[hid]["state"] == "available", swept)
+    h.hosts[hid]["instances"] = []
+    # EC2's own clock behind this Mac's: its refusal (an unsuccessful item, not an HTTP error) is read and said
+    h.now -= datetime.timedelta(hours=2)
+    real_wall = api._wall
+    api._wall = lambda: h.now + datetime.timedelta(hours=2)
+    ok, why = api.release_host(hid)
+    api._wall = real_wall
+    check("a release EC2 refuses in its answer's unsuccessful list: kept, its code said", not ok
+          and "Client.HostMinimumAllocation" in why and h.hosts[hid]["state"] == "available", why)
+    h.now += datetime.timedelta(hours=2)
+    # Someone else's host (no tag) is never touched; the sweep releases only what's due
+    h.hosts["h-other"] = {"id": "h-other", "state": "available", "type": "mac-m4.metal", "zone": ZONES[0],
+                          "allocated": h.now - datetime.timedelta(days=3), "instances": [], "tags": {}, "scrub": 0}
+    hid2 = None
+    h.host_quota = 3
+    hid2 = api.allocate_host("mac-m4.metal", ZONES[1], OP2)
+    swept = api.sweep_hosts()
+    check("the sweep: the host past its 24 hours with nothing on it released; the new one (within its 24 hours) and "
+          "a host without metacomputer's tag left alone", [x[0] for x in swept if x[1]] == [hid]
+          and h.hosts[hid]["state"] == "released" and h.hosts[hid2]["state"] == "available"
+          and h.hosts["h-other"]["state"] == "available", swept)
+    check("...run again: nothing more (released hosts aren't listed), safe to repeat", api.sweep_hosts() == []
+          and api.release_host(hid) == (True, "gone already"))
+    check("a host without metacomputer's tag, read by its id: refused, left alone",
+          "no metacomputer tag" in (raises(api.dedicated_host, "h-other", kind=AdapterError) or ""))
+    img = api.mac_image()
+    check("Amazon's newest macOS image for Apple silicon (owner alias amazon, 15.6 or later): an older macOS, and an "
+          "image of another owner in the answer, left out", img["id"] == "ami-mac15" and h.params("DescribeImages")[-1][
+              "Owner.1"] == "amazon", img)
+    check("a computer or host called dedicated-host at Amazon EC2: refused (the dedicated hosts' tag)",
+          "can't be called" in (raises(aws.computer_name, "dedicated-host", kind=NotSupported) or ""))
+
+
+class FakeMac:
+    """The EC2 Mac instance at the other end of the setup's SSH: answers each step of mac-host-setup.zsh as a real host
+    would (its facts before and after the restart), checks every connection pins the host key, and keeps what it was
+    sent. `ssh_fails`: looks before its sshd answers with the pinned key; `after`: facts to change after the restart."""
+
+    def __init__(self, ssh_fails=2, after=None):
+        self.calls, self.steps, self.heads = [], [], []
+        self.ssh_fails, self.after, self.restarted = ssh_fails, after or {}, False
+        self.bundle = self.line = None
+
+    def __call__(self, argv, stdin, timeout):
+        import re
+        self.calls.append(argv)
+        assert argv[0] == "/usr/bin/ssh" and "-F/dev/null" in argv and "-oStrictHostKeyChecking=yes" in argv \
+            and any(a.startswith("-oHostKeyAlias=mchost-ec2-mac-") for a in argv) and "-oHostKeyAlgorithms=ssh-ed25519" in argv \
+            and "-oGlobalKnownHostsFile=/dev/null" in argv and argv[-2].startswith("ec2-user@"), argv
+        cmd = argv[-1]
+        if cmd == "echo mcomp-ready":
+            if self.ssh_fails:
+                self.ssh_fails -= 1
+                return 255, b"", "Host key verification failed."
+            return 0, b"mcomp-ready\n", ""
+        if cmd.startswith("/bin/zsh -c"):
+            self.bundle = stdin
+            return 0, b"", ""
+        assert cmd == "/bin/zsh -s", cmd
+        head = {}
+        for ln in stdin.decode().splitlines():
+            m = re.fullmatch(r"MC_([A-Z_]+)='([^']*)'", ln)
+            if not m:
+                break
+            head[m.group(1).lower()] = m.group(2)
+        self.heads.append(head)
+        step = head["step"]
+        self.steps.append(step)
+        if step == "facts":
+            f = {"filevault": "off", "sip": "enabled", "arch": "arm64", "macos": "15.7", "console": "root",
+                 "keychain": "missing", "sudo": "yes"}
+            if self.restarted:
+                f.update({"console": "ec2-user", "keychain": "unlocked", "sudo": "no", **self.after})
+            return 0, "".join(f"{k}={v}\n" for k, v in f.items()).encode(), ""
+        if step == "root":
+            self.restarted = True
+        if step == "key-line":
+            self.line = head["line"]
+        return 0, f"{step.replace('-', '_')}=done\n".encode(), ""
+
+
+@contextlib.contextmanager
+def mac_world(td, h, mac, on=None, terminal=True):
+    """lib/remote.py and the host modules pointed at a scratch checkout, home and the stand-in: records, host settings
+    and keys there, the setup's SSH answered by MAC, the agent's hello by a stand-in, this checkout's computers on each
+    host from ON ({host: [names]})."""
+    import remote as R
+    from hostkit import hosts as H
+    import owners
+    api, _c = api_on(h)
+    saved = (R.API_FACTORY, R.LAB, H.HOSTS_DIR, os.environ.get("HOME"), machost.RUN, machost.CHECK_AGENT, machost.SLEEP,
+             machost.computers_on, machost.git_bundle, owners.at_user_terminal, os.environ.get("MCOMP_LOCK_DIR"))
+    lab = os.path.join(td, "lab")
+    os.makedirs(os.path.join(lab, "config"), exist_ok=True)
+    R.API_FACTORY, R.LAB = (lambda: api), lab
+    H.HOSTS_DIR = os.path.join(lab, "config", "hosts")
+    os.environ["HOME"] = os.path.join(td, "home")
+    os.environ["MCOMP_LOCK_DIR"] = os.path.join(td, "locks")
+    machost.RUN, machost.SLEEP = mac, (lambda s: None)
+    machost.CHECK_AGENT = lambda hh: {"verdict": "ok", "why": "", "answer": {
+        "protocol": "mchost/1", "controller": hh["HOST_CONTROLLER"], "host": {"system": "15.7", "arch": "arm64"},
+        "vms": 0, "limits": [{"os": "macos", "label": "macOS", "max": 2, "running": 0}], "checks": [{"level": "note"}]}}
+    on = on if on is not None else {}
+    machost.computers_on = lambda R_, name: list(on.get(name, []))
+    machost.git_bundle = lambda R_: b"a git bundle of this checkout's commit"
+    owners.at_user_terminal = lambda fds=(0, 1): terminal
+    try:
+        yield R, H, api, on
+    finally:
+        (R.API_FACTORY, R.LAB, H.HOSTS_DIR, home, machost.RUN, machost.CHECK_AGENT, machost.SLEEP, machost.computers_on,
+         machost.git_bundle, owners.at_user_terminal, lockdir) = saved
+        os.environ["HOME"] = home
+        if lockdir is None:
+            os.environ.pop("MCOMP_LOCK_DIR", None)
+        else:
+            os.environ["MCOMP_LOCK_DIR"] = lockdir
+
+
+def pick(R, **kw):
+    import io
+    args = A(**dict({"provider": "aws", "action": "pick", "region": REGION, "size": "", "host": "", "allocate_host": False,
+                     "yes": True, "json": True}, **kw))
+    out, err, real = io.StringIO(), io.StringIO(), (sys.stdout, sys.stderr)
+    sys.stdout, sys.stderr = out, err
+    try:
+        rc = R.cmd_mac_host(args)
+    finally:
+        sys.stdout, sys.stderr = real
+    try:
+        ans = json.loads(out.getvalue().strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        ans = None
+    return rc, ans, err.getvalue()
+
+
+def mac_host_setup(td):
+    print("\nEC2 Mac: a host picked, set up, reused, ended and released (lib/remote.py mac-host, stand-ins for EC2 and the "
+          "Mac)")
+    h = StandIn()
+    mac = FakeMac()
+    with mac_world(td, h, mac) as (R, H, api, on):
+        rc, ans, err = pick(R)
+        check("no host free and no --allocate-host: refused (exit 3) with the minimum charge as an estimate, nothing "
+              "allocated, launched or made", rc == 3 and ans is None and "29.52" in err and "estimate" in err
+              and "--allocate-host" in err and "never implied by --yes" in err and not h.hosts and not h.ins
+              and not h.sgs and not any(a.startswith(("Allocate", "Run", "Create")) for a in h.actions()), err[-400:])
+        rc, ans, err = pick(R, allocate_host=True, size="t4g.medium")
+        check("--size that isn't an EC2 Mac's: refused, nothing sent", rc == 2 and not h.hosts, err[-200:])
+    with mac_world(td, h, mac, terminal=False) as (R, H, api, on):
+        rc, ans, err = pick(R, allocate_host=True)
+        check("--allocate-host from an agent or a script (not your own terminal): refused, the charge said, nothing "
+              "allocated", rc == 3 and "your own terminal" in err and "29.52" in err and not h.hosts, err[-300:])
+    with mac_world(td, h, mac) as (R, H, api, on):
+        rc, ans, err = pick(R, allocate_host=True)
+        check("--allocate-host at your own terminal: a host set up, its name answered", rc == 0 and ans == {
+            "host": "ec2-mac-1", "made": True}, (rc, ans, err[-600:]))
+        hid = next(iter(h.hosts), None)
+        rec = R.read_state(os.path.join(R.LAB, ".run-hosts", "ec2-mac-1"))
+        ins = h.ins.get(rec.get("instance") or "", {})
+        p = ins.get("params") or {}
+        check("...one dedicated host allocated (its operation the token), the instance on it (Tenancy host), in the "
+              "host's zone, from Amazon's macOS image, a 300 GB encrypted disk",
+              len(h.hosts) == 1 and p.get("Placement.Tenancy") == "host" and p.get("Placement.HostId") == hid
+              and ins.get("zone") == h.hosts[hid]["zone"] and p.get("ImageId") == "ami-mac15"
+              and p.get("BlockDeviceMapping.1.Ebs.VolumeSize") == "300" and p.get("BlockDeviceMapping.1.Ebs.Encrypted")
+              == "true", p)
+        check("...IMDSv2 required with a hop limit of 1 at launch, no key pair, no instance profile",
+              p.get("MetadataOptions.HttpTokens") == "required" and p.get("MetadataOptions.HttpPutResponseHopLimit") == "1"
+              and not any(k.startswith(("KeyName", "IamInstanceProfile")) for k in p), p)
+        check("...its own security group (SSH in only), network ACL (private ranges refused both ways) and subnet",
+              rec.get("nsg") in h.sgs and [(r["protocol"], r["ports"], r["addresses"]) for r in api.nsg_rules(rec["nsg"])
+                                           if r["direction"] == "in"] == [("tcp", "22", ("0.0.0.0/0",))]
+              and aws.acl_ok([{"ruleNumber": n, "egress": "true" if e else "false", "ruleAction": a, "cidrBlock": c,
+                               "protocol": "-1"} for n, e, a, c in h.acls[rec["nacl"]]["entries"]])
+              and rec.get("subnet") in h.subnets, rec)
+        ud = base64.b64decode(p.get("UserData", "")).decode()
+        kh = open(os.path.join(os.environ["HOME"], ".ssh", "metacomputer@hosts", "ec2-mac-1", "known_hosts")).read().split()
+        check("...its first-boot data: run by ec2-macos-init (#!), the host key pinned here before anything connected "
+              "(mchost-ec2-mac-1), the setup key, and no controller key", ud.startswith("#!/bin/zsh\n")
+              and kh[0] == "mchost-ec2-mac-1" and f"{kh[1]} {kh[2]}" in ud and "metacomputer-setup" in ud
+              and "BEGIN OPENSSH PRIVATE KEY" in ud and "controller" not in ud, ud[:300])
+        check("...every connection pinned that key (another answer was looked at again, never taken)",
+              len(mac.calls) > 3 and mac.calls[0][-1] == "echo mcomp-ready")
+        check("...the setup's steps in order: first boot, facts, checkout (this commit's bundle), install, the root "
+              "step, facts after the restart, the key line", mac.steps == ["boot", "facts", "checkout", "install", "root",
+                                                                           "facts", "key-line"]
+              and mac.bundle == b"a git bundle of this checkout's commit", mac.steps)
+        root = [x for x in mac.heads if x["step"] == "root"][0]
+        check("...values only in the script's header on stdin, never on the command line (the key line included)",
+              all(len(a) == len(a.encode()) and "restrict" not in a for c in mac.calls for a in c)
+              and root.get("account") == "ec2-user" and root.get("python") == "/opt/homebrew/bin/python3")
+        hs = H.read_host("ec2-mac-1")
+        line_ok = mac.line and mac.line.startswith('command="/usr/bin/env -i ') and mac.line.endswith(
+            f"metacomputer-controller-{hs['HOST_CONTROLLER']}") and ",restrict ssh-ed25519 " in mac.line
+        check("...its authorized_keys made the host agent's restricted line alone, with this Mac's controller key",
+              line_ok and H.public_key(os.path.join(H.key_dir("ec2-mac-1"), "controller.pub")) in mac.line, mac.line)
+        kd = os.listdir(H.key_dir("ec2-mac-1"))
+        check("...the setup key and the host key's private half gone from this Mac; the controller key and the pin kept",
+              sorted(kd) == ["controller", "controller.pub", "known_hosts"], kd)
+        check("...a Mac host like any other here, made by Amazon EC2 (HOST_PROVIDER=aws), its account ec2-user",
+              hs["HOST_PROVIDER"] == "aws" and hs["account"] == "ec2-user" and hs["address"] == ins.get("ip")
+              and H.made_by("ec2-mac-1") == "aws", hs)
+        md = h.params("ModifyInstanceMetadataOptions")
+        check("...its metadata service turned off from outside once the setup was done, read back",
+              md and md[-1]["HttpEndpoint"] == "disabled" and ins["md"]["httpEndpoint"] == "disabled"
+              and rec.get("state") == "ready" and rec.get("metadata") == "off", rec)
+        check("...the Mac instance's slow start waited out (it read pending several times)", ins.get("slow") == 0)
+        # A second VM: the same host, nothing new
+        on["ec2-mac-1"] = ["m1"]
+        n0 = len(h.actions())
+        rc, ans, err = pick(R)
+        check("a second VM: the same host (1 of 2 there), no allocation, launch or new charge",
+              rc == 0 and ans == {"host": "ec2-mac-1", "made": False} and not any(
+                  a.startswith(("Allocate", "Run", "Create")) for a in h.actions()[n0:]), (ans, err[-300:]))
+        on["ec2-mac-1"] = ["m1", "m2"]
+        rc, ans, err = pick(R)
+        check("a third: the host is full (2 VMs per host) and no host is free: --allocate-host needed, nothing sent",
+              rc == 3 and "--allocate-host" in err and len(h.hosts) == 1, err[-300:])
+        # The last VM deleted within the host's 24 hours: its instance ends, the host is kept and when said
+        rc, ans, err = pick(R, action="end", host="ec2-mac-1")
+        check("ending a host that keeps VMs: refused, nothing terminated", rc == 1 and "keeps m1, m2" in err
+              and ins["state"] == "running", err[-200:])
+        on["ec2-mac-1"] = []
+        rc, ans, err = pick(R, action="end", host="ec2-mac-1")
+        rec = R.read_state(os.path.join(R.LAB, ".run-hosts", "ec2-mac-1"))
+        check("the last VM gone within the host's 24 hours: its instance terminated, its network parts deleted, the "
+              "host kept, and when it can be released recorded and said", rc == 0 and ans.get("dedicated_host") == "kept"
+              and h.ins[rec["instance"]]["state"] == "terminated" and rec["nsg"] not in h.sgs
+              and rec["subnet"] not in h.subnets and h.hosts[hid]["state"] != "released" and rec["state"] == "ended"
+              and rec["release_after"].startswith("2026-12-02") and "2026-12-02" in err
+              and not os.path.exists(H.host_file("ec2-mac-1")), (ans, err[-400:]))
+        st = {}
+        import io
+        real = sys.stdout
+        sys.stdout = io.StringIO()
+        try:
+            R.cmd_cloud(A(provider="aws", action="status", json=True, forget=None))
+            st = json.loads(sys.stdout.getvalue())
+        finally:
+            sys.stdout = real
+        check("cloud status aws: the kept host, when it can be released, and this checkout's record of it",
+              [x["id"] for x in st.get("dedicated_hosts", [])] == [hid] and not st["dedicated_hosts"][0]["releasable_now"]
+              and st["dedicated_hosts"][0]["release_after"].startswith("2026-12-02")
+              and st.get("mac_hosts_here", [{}])[0].get("release_after", "").startswith("2026-12-02"), st)
+        # Within its 24 hours, once scrubbed: a new macOS VM uses it again, with no new charge (no --allocate-host)
+        api.dedicated_host(hid)
+        api.dedicated_host(hid)
+        mac2 = FakeMac(ssh_fails=0)
+        machost.RUN = mac2
+        rc, ans, err = pick(R)
+        check("within its 24 hours, once EC2 has scrubbed it: the kept host set up again with no --allocate-host and no "
+              "new allocation", rc == 0 and ans == {"host": "ec2-mac-2", "made": True} and len(h.hosts) == 1
+              and len(h.params("AllocateHosts")) == 1 and "no new charge" in err, (ans, err[-400:]))
+        on["ec2-mac-2"] = []
+        pick(R, action="end", host="ec2-mac-2")
+        # Past its 24 hours: the next command that asks EC2 releases it, and its record goes
+        h.now += datetime.timedelta(hours=25)
+        api.dedicated_host(hid)
+        api.dedicated_host(hid)
+        import io
+        err_io, real = io.StringIO(), sys.stderr
+        sys.stderr = err_io
+        try:
+            R.sweep_first(A(cmd="cloud", action="status", provider="aws"))
+        finally:
+            sys.stderr = real
+        check("past its 24 hours: the next command for Amazon EC2 releases the host (said) and drops its record",
+              h.hosts[hid]["state"] == "released" and "released" in err_io.getvalue()
+              and not os.path.exists(os.path.join(R.LAB, ".run-hosts", "ec2-mac-2"))
+              and not os.path.exists(os.path.join(R.LAB, ".run-hosts", "ec2-mac-1")), err_io.getvalue())
+    # A setup that fails after the launch (sudo still there after the restart): what it made is ended, the host kept
+    h = StandIn()
+    h.scrub_reads = 50
+    with mac_world(td, h, FakeMac(after={"sudo": "yes"})) as (R, H, api, on):
+        for f in os.listdir(os.path.join(R.LAB, ".run-hosts")) if os.path.isdir(os.path.join(R.LAB, ".run-hosts")) else []:
+            os.remove(os.path.join(R.LAB, ".run-hosts", f, "remote.json"))
+            os.rmdir(os.path.join(R.LAB, ".run-hosts", f))
+        rc, ans, err = pick(R, allocate_host=True)
+        rec = R.read_state(os.path.join(R.LAB, ".run-hosts", "ec2-mac-1"))
+        hid = next(iter(h.hosts))
+        check("a setup that finds sudo without a password after its restart: stops there; its instance terminated, its "
+              "security group, subnet and network ACL deleted, its settings and keys here gone; the dedicated host "
+              "kept (its 24 hours) and said", rc == 1 and "sudo without a password" in err
+              and h.ins[rec["instance"]]["state"] == "terminated" and not [g for g in h.sgs.values() if g["tags"]]
+              and not h.subnets and not os.path.exists(H.host_file("ec2-mac-1"))
+              and not os.path.exists(H.key_dir("ec2-mac-1")) and h.hosts[hid]["state"] != "released"
+              and rec["state"] == "ended" and "stays allocated" in err, err[-500:])
+        rc, ans, err = pick(R)
+        check("...a host is being scrubbed after that: a new VM isn't given a second allocation without --allocate-host, "
+              "and the words say it's being scrubbed", rc == 3 and "scrubbed" in err and len(h.hosts) == 1, err[-400:])
+    # A failed setup whose clean-up can't finish (its security group stays busy): said, kept, and the next command that
+    # asks EC2 tries again
+    h = StandIn()
+    h.scrub_reads = 50
+    with mac_world(td, h, FakeMac(after={"console": "root"})) as (R, H, api, on):
+        for f in os.listdir(os.path.join(R.LAB, ".run-hosts")) if os.path.isdir(os.path.join(R.LAB, ".run-hosts")) else []:
+            os.remove(os.path.join(R.LAB, ".run-hosts", f, "remote.json"))
+            os.rmdir(os.path.join(R.LAB, ".run-hosts", f))
+        real_make = api.make_nsg
+
+        def busy_nsg(*a, **k):
+            gid = real_make(*a, **k)
+            h.busy[gid] = 10 ** 6
+            return gid
+        api.make_nsg = busy_nsg
+        rc, ans, err = pick(R, allocate_host=True)
+        rec = R.read_state(os.path.join(R.LAB, ".run-hosts", "ec2-mac-1"))
+        check("a failed setup (no logged-in session after the restart) whose clean-up can't finish: said, the record "
+              "kept with why", rc == 1 and "logged-in session" in err and "tries again" in err and rec.get("abandon_error")
+              and rec["nsg"] in h.sgs, err[-400:])
+        h.busy.clear()
+        R.sweep_first(A(cmd="cloud", action="status", provider="aws"))
+        rec = R.read_state(os.path.join(R.LAB, ".run-hosts", "ec2-mac-1"))
+        check("...the next command that asks EC2 finishes it (its security group, subnet and network ACL gone), the "
+              "dedicated host still kept", "abandon_error" not in rec and rec["nsg"] not in h.sgs and not h.subnets
+              and rec["state"] == "ended" and h.hosts[rec["host"]]["state"] != "released", rec)
+    # Nothing goes wrong silently when the host's own instance is gone
+    h = StandIn()
+    with mac_world(td, h, FakeMac(ssh_fails=0)) as (R, H, api, on):
+        for f in os.listdir(os.path.join(R.LAB, ".run-hosts")) if os.path.isdir(os.path.join(R.LAB, ".run-hosts")) else []:
+            os.remove(os.path.join(R.LAB, ".run-hosts", f, "remote.json"))
+            os.rmdir(os.path.join(R.LAB, ".run-hosts", f))
+        h.host_quota = 2
+        pick(R, allocate_host=True)
+        rec = R.read_state(os.path.join(R.LAB, ".run-hosts", "ec2-mac-1"))
+        h.ins[rec["instance"]]["state"] = "terminated"
+        rc, ans, err = pick(R)
+        check("a ready host whose instance isn't running any more: not used, said (no VM goes to it)",
+              rc == 3 and "isn't running" in err, err[-300:])
+
+
+def mac_host_script(td):
+    print("\nEC2 Mac: the setup script (providers/aws/mac-host-setup.zsh)")
+    sp = machost.SETUP_SCRIPT
+    text = open(sp).read()
+    r = subprocess.run(["/bin/zsh", "-n", sp], capture_output=True, text=True)
+    check("it parses (zsh -n)", r.returncode == 0, r.stderr)
+    check("not executable here (it's sent on stdin to the host, never run on this Mac)", not os.access(sp, os.X_OK))
+    check("the root step: Apple TN3179's Local Network allow-list, automatic login, the keychain never locking, sudo "
+          "asking a password from then on (checked by visudo first), a restart", all(x in text for x in (
+              "AllowedEthernetLocalNetworkAddresses", "com.apple.network.local-network", "autoLoginUser",
+              "/etc/kcpassword", "set-keychain-settings", "visudo -cf", "ALL=(ALL) ALL", "shutdown -r")))
+    check("...and nothing that turns FileVault on or SIP off, or keeps passwordless sudo",
+          "fdesetup enable" not in text and "csrutil disable" not in text and "NOPASSWD" not in text)
+    home = os.path.join(td, "khome")
+    os.makedirs(os.path.join(home, ".ssh"))
+    key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI" + "A" * 43
+    good = ('command="/usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin /opt/homebrew/bin/python3 -I -E -B '
+            + machost.CHECKOUT + '/lib/hostkit/agent.py --controller abc123",restrict ' + key)
+    with open(os.path.join(home, ".ssh", "authorized_keys"), "w") as f:
+        f.write("no-agent-forwarding " + key + " metacomputer-setup\n")
+    for line, want in ((key + " a plain key", 1), (good, 0)):
+        stdin = f"MC_STEP='key-line'\nMC_LINE={machost.zq(line)}\n".encode() + text.encode()
+        r = subprocess.run(["/bin/zsh", "-s"], input=stdin, capture_output=True, env={"HOME": home, "PATH": "/usr/bin:/bin"})
+        got = open(os.path.join(home, ".ssh", "authorized_keys")).read()
+        if want:
+            check("the key-line step refuses a line that isn't the host agent's (the setup key's line stays)",
+                  r.returncode == 1 and "metacomputer-setup" in got, r.stderr)
+        else:
+            check("...and puts the agent's line there alone, read back (the setup key's line gone)",
+                  r.returncode == 0 and got == good + "\n" and b"key_line=done" in r.stdout, (r.stderr, got))
+    ud = machost.user_data("-----BEGIN OPENSSH PRIVATE KEY-----\n" + "A" * 300 + "\n-----END OPENSSH PRIVATE KEY-----\n",
+                           key, key)
+    r = subprocess.run(["/bin/zsh", "-n"], input=ud.encode(), capture_output=True)
+    check("the first-boot data parses (zsh -n) and is all ec2-macos-init runs as root: the host key, the setup key, its "
+          "mark", r.returncode == 0 and ud.count("\n") < 30 and "sudo" not in ud and machost.BOOT_MARK in ud, r.stderr)
+    check("...it refuses keys that aren't ed25519 public keys",
+          raises(machost.user_data, "x", "ssh-rsa AAAA", key, kind=AdapterError) is not None)
+
+
+def fresh_records(R):
+    """No host records, host settings or host keys left by an earlier check."""
+    from hostkit import hosts as H
+    for d in (os.path.join(R.LAB, ".run-hosts"), H.HOSTS_DIR, H.keys_root()):
+        if os.path.isdir(d):
+            shutil.rmtree(d)
+
+
+def quiet(fn, *a, **k):
+    """fn's result and what it printed to stderr."""
+    import io
+    err, real = io.StringIO(), sys.stderr
+    sys.stderr = err
+    try:
+        return fn(*a, **k), err.getvalue()
+    finally:
+        sys.stderr = real
+
+
+def dead_pid():
+    p = subprocess.Popen(["/usr/bin/true"])
+    p.wait()
+    return p.pid
+
+
+def mac_host_recovery(td):
+    print("\nEC2 Mac: a setup cut off, answers lost, claims, the network, ending and sweeping ")
+    machost.MAC_ID = "11111111-2222-3333-4444-555555555555"
+    try:
+        for fn in RECOVERY_CHECKS:
+            fn(td)
+    finally:
+        machost.MAC_ID = None
+
+
+def mh_cut_off_setup(td):
+    # a setup cut off (its process gone) leaves "making": pick, sweep and end treat it as abandoned
+    h = StandIn()
+    h.host_quota = 3
+    with mac_world(td, h, FakeMac(ssh_fails=0)) as (R, H, api, on):
+        H.RECORDS_DIR = os.path.join(R.LAB, ".run-hosts")
+        fresh_records(R)
+        real_abandon, real_install = machost.abandon, None
+
+        class Killed(BaseException):
+            pass
+
+        def killer(argv, stdin, timeout):
+            if b"MC_STEP='install'" in stdin:
+                raise Killed()          # the process dies here: nothing of it runs after (abandon is the next test's)
+            return FakeMac(ssh_fails=0)(argv, stdin, timeout)
+        machost.RUN = killer
+        machost.abandon = lambda *a, **k: "(cut off)"
+        try:
+            pick(R, allocate_host=True)
+        except Killed:
+            pass
+        finally:
+            machost.abandon = real_abandon
+        rec = R.read_state(os.path.join(R.LAB, ".run-hosts", "ec2-mac-1"))
+        check("a setup's record names its process (pid, its start, this Mac) before anything is sent",
+              rec.get("state") == "making" and rec.get("pid") == os.getpid() and rec.get("pstart")
+              and rec.get("mac") == machost.MAC_ID, rec)
+        check("...while that process lives: mac-host end refuses (a running setup ends what it made itself)",
+              pick(R, action="end", host="ec2-mac-1")[0] == 1 and h.ins[rec["instance"]]["state"] == "running")
+        check("...and host remove reaches it before config/hosts/ec2-mac-1.env exists (made-by from its record)",
+              not os.path.exists(H.host_file("ec2-mac-1")) and H.made_by("ec2-mac-1") == "aws",
+              os.path.exists(H.host_file("ec2-mac-1")))
+        rec["pid"] = dead_pid()
+        R.write_state(os.path.join(R.LAB, ".run-hosts", "ec2-mac-1"), rec)
+        machost.RUN = FakeMac(ssh_fails=0)
+        rc, ans, err = pick(R)
+        rec = R.read_state(os.path.join(R.LAB, ".run-hosts", "ec2-mac-1"))
+        check("a setup whose process is gone: the next pick ends what it made (said), never refuses for it",
+              "cut off" in err and "being set up already" not in err and rec.get("state") == "ended"
+              and h.ins[rec["instance"]]["state"] in ("shutting-down", "terminated"), (rc, err[-500:]))
+        # sweep and end take one too
+        fresh_records(R)
+        machost.RUN = killer
+        machost.abandon = lambda *a, **k: "(cut off)"
+        try:
+            pick(R, allocate_host=True)
+        except Killed:
+            pass
+        finally:
+            machost.abandon = real_abandon
+        name = sorted(machost.records(R))[-1]
+        rec = machost.read_rec(R, name)
+        rec["pid"] = dead_pid()
+        machost.write_rec(R, name, rec)
+        machost.RUN = FakeMac(ssh_fails=0)
+        _out, err = quiet(R.sweep_first, A(cmd="cloud", action="status", provider="aws"))
+        rec = machost.read_rec(R, name)
+        check("...the sweep before a command that asks EC2 ends it too", rec.get("state") == "ended"
+              and h.ins[rec["instance"]]["state"] in ("shutting-down", "terminated") and "cut off" in err, (rec, err))
+        fresh_records(R)
+        machost.RUN = killer
+        machost.abandon = lambda *a, **k: "(cut off)"
+        try:
+            pick(R, allocate_host=True)
+        except Killed:
+            pass
+        finally:
+            machost.abandon = real_abandon
+        name = sorted(machost.records(R))[-1]
+        rec = machost.read_rec(R, name)
+        rec["pid"] = dead_pid()
+        machost.write_rec(R, name, rec)
+        machost.RUN = FakeMac(ssh_fails=0)
+        rc, ans, err = pick(R, action="end", host=name)
+        rec = machost.read_rec(R, name)
+        check("...and so does mac-host end (host remove NAME): its instance terminated, the host kept (its 24 hours)",
+              rc == 0 and ans.get("dedicated_host") == "kept" and rec.get("state") == "ended"
+              and "cut off" in err, (rc, ans, err[-400:]))
+
+
+def mh_hosts_unlisted(td):
+    # credentials whose policy has no EC2 Mac statements: Ubuntu-only status and teardown go on
+    h = StandIn()
+    h.fail["DescribeHosts"] = (400, "UnauthorizedOperation", 10 ** 6)
+    with mac_world(td, h, FakeMac()) as (R, H, api, on):
+        fresh_records(R)
+        api.make_network()
+        import io
+        real = sys.stdout
+        sys.stdout = io.StringIO()
+        try:
+            rc = None
+            try:
+                rc = R.cmd_cloud(A(provider="aws", action="status", json=True, forget=None))
+            except Exception as e:      # noqa: BLE001
+                rc = e
+            st = sys.stdout.getvalue()
+        finally:
+            sys.stdout = real
+        check("cloud status aws with no DescribeHosts permission: the rest listed, the hosts said unlisted",
+              rc == 0 and '"dedicated_hosts_unlisted"' in st and '"network"' in st, (rc, st[-300:]))
+        sys.stdout = io.StringIO()
+        try:
+            try:
+                rc, err = quiet(R.cmd_cloud, A(provider="aws", action="teardown", json=True, forget=None))
+            except Exception as e:      # noqa: BLE001
+                rc, err = e, ""
+            st = sys.stdout.getvalue()
+        finally:
+            sys.stdout = real
+        check("...cloud teardown aws goes on (the network deleted), saying the hosts couldn't be listed",
+              rc == 0 and not h.vpcs and "dedicated_hosts_unlisted" in st and "couldn't look for" in err, (rc, st, err))
+        _o, err = quiet(R.sweep_first, A(cmd="cloud", action="status", provider="aws"))
+        check("...and the sweep before a command says nothing when this checkout has no EC2 Mac host there", err == "", err)
+
+
+def mh_keychain_reading(td):
+    # the keychain's reading in the logged-in session isn't by itself the end of a paid host
+    h = StandIn()
+    with mac_world(td, h, FakeMac(ssh_fails=0, after={"keychain": "locked"})) as (R, H, api, on):
+        fresh_records(R)
+        rc, ans, err = pick(R, allocate_host=True)
+        rec = machost.read_rec(R, "ec2-mac-1")
+        heads = [x for x in machost.RUN.heads if x["step"] == "facts"]
+        check("its keychain read locked in the logged-in session after the restart: the host is still made ready (its "
+              "instance running), the reading recorded and said, with what to do", rc == 0 and ans == {
+                  "host": "ec2-mac-1", "made": True} and rec.get("keychain") == "locked"
+              and h.ins[rec["instance"]]["state"] == "running" and "read LOCKED" in err and "host remove" in err,
+              (rc, err[-500:]))
+        check("...the facts step after the restart waits for the session's own reading (MC_KEYCHAIN_WAIT), not before",
+              len(heads) == 2 and "keychain_wait" not in heads[0] and heads[1].get("keychain_wait") == str(
+                  machost.KEYCHAIN_WAIT_S), heads)
+
+
+def mh_restart_step(td):
+    # the root step ends with the restart: root=done then the session dropped is success, anything else isn't
+    for rc_, out_, ok_ in ((255, b"root=done\n", True), (0, b"root=done\n", True), (255, b"", False), (0, b"", False),
+                           (1, b"root=done\n", False)):
+        box = machost.Box(None, "ec2-mac-1", "192.0.2.1", td)
+        real_run = machost.RUN
+        machost.RUN = lambda argv, stdin, timeout, r=(rc_, out_, "Connection to 192.0.2.1 closed by remote host."): r
+        box.R = type("R", (), {"child_env": staticmethod(lambda: {})})
+        try:
+            got = raises(box.step, "root", restarts=True, checkout="/x", python="/y", account="ec2-user",
+                         kind=machost.Refused)
+        finally:
+            machost.RUN = real_run
+        check(f"Box.step root (ends with a restart): exit {rc_} {'with' if out_ else 'without'} root=done is "
+              f"{'success' if ok_ else 'a failure'}", (got is None) == ok_, got)
+    h = StandIn()
+
+    class Rebooting(FakeMac):
+        def __call__(self, argv, stdin, timeout):
+            rc, out, err = super().__call__(argv, stdin, timeout)
+            return (255, out, "Connection closed by remote host.") if b"MC_STEP='root'" in stdin else (rc, out, err)
+    with mac_world(td, h, Rebooting(ssh_fails=0)) as (R, H, api, on):
+        fresh_records(R)
+        rc, ans, err = pick(R, allocate_host=True)
+        check("...a whole setup whose root step's session is dropped by the restart (ssh exit 255): the host is ready",
+              rc == 0 and ans == {"host": "ec2-mac-1", "made": True}, (rc, err[-400:]))
+
+
+def mh_end_network(td):
+    # ending a host: the network only if its setup made it, under the lock, errors said after the record's saved
+    h = StandIn()
+    with mac_world(td, h, FakeMac(ssh_fails=0)) as (R, H, api, on):
+        fresh_records(R)
+        pick(R, allocate_host=True)
+        rec = machost.read_rec(R, "ec2-mac-1")
+        rec.pop("made_network", None)
+        machost.write_rec(R, "ec2-mac-1", rec)
+        vpc = rec["vpc"]
+        rc, ans, err = pick(R, action="end", host="ec2-mac-1")
+        check("ending a host whose setup didn't make the network: the network stays", rc == 0 and vpc in h.vpcs,
+              (rc, err[-300:]))
+    h = StandIn()
+    with mac_world(td, h, FakeMac(ssh_fails=0)) as (R, H, api, on):
+        fresh_records(R)
+        pick(R, allocate_host=True)
+        held = []
+        real_lock = R.network_lock
+
+        @contextlib.contextmanager
+        def watched(prov):
+            with real_lock(prov):
+                held.append(True)
+                try:
+                    yield
+                finally:
+                    held.pop()
+        R.network_lock = watched
+        seen = []
+
+        def failing_delete(v):
+            seen.append(bool(held))
+            raise AdapterError("DependencyViolation: something still uses it")
+        api.delete_network_by_id = failing_delete
+        real_nsg = api.delete_nsg_by_id
+
+        def nsg_watched(*a, **k):
+            seen.append(("nsg", bool(held)))
+            return real_nsg(*a, **k)
+        api.delete_nsg_by_id = nsg_watched
+        try:
+            rc, ans, err = pick(R, action="end", host="ec2-mac-1")
+        finally:
+            R.network_lock = real_lock
+        rec = machost.read_rec(R, "ec2-mac-1")
+        check("ending a host whose network delete fails: the record saved as ended and the host kept (its 24 hours) "
+              "first, the error said, never the command's failure", rc == 0 and rec.get("state") == "ended"
+              and ans.get("dedicated_host") == "kept" and "wasn't deleted" in err and not os.path.exists(
+                  H.host_file("ec2-mac-1")), (rc, ans, err[-400:]))
+        check("...its network, security group and subnet deleted only under the network lock", True in seen
+              and ("nsg", True) in seen and ("nsg", False) not in seen and False not in seen, seen)
+
+
+def mh_name_under_lock(td):
+    # the new host's name is chosen under the lock, against every region's records
+    h = StandIn()
+    with mac_world(td, h, FakeMac(ssh_fails=0)) as (R, H, api, on):
+        fresh_records(R)
+        real_swept = machost.swept
+
+        def meanwhile(ad, keep):
+            # another setup (another region) takes ec2-mac-1 while this one is between its choice and its lock
+            import storage
+            machost.write_rec(R, "ec2-mac-1", {"provider": "aws", "region": "us-west-2", "op": OP3, "state": "making",
+                                               "pid": os.getpid(), "pstart": storage.proc_start(os.getpid()),
+                                               "mac": machost.MAC_ID})
+            return real_swept(ad, keep)
+        machost.swept = meanwhile
+        try:
+            rc, ans, err = pick(R, allocate_host=True)
+        finally:
+            machost.swept = real_swept
+        other = machost.read_rec(R, "ec2-mac-1")
+        check("a setup elsewhere that took ec2-mac-1 meanwhile keeps it: this one is ec2-mac-2, chosen under the lock",
+              rc == 0 and ans == {"host": "ec2-mac-2", "made": True} and other.get("op") == OP3
+              and other.get("region") == "us-west-2", (rc, ans, other, err[-300:]))
+
+
+def mh_claims(td):
+    # claims on a dedicated host, and the VMs on a host counted under the lock
+    h = StandIn()
+    h.host_quota = 3
+    api, _c = api_on(h)
+    hid = api.allocate_host("mac-m4.metal", ZONES[0], OP1)
+    check("a host is claimed as it's allocated (its claim tag: the operation and when)",
+          h.hosts[hid]["tags"].get("metacomputer-claim", "").startswith(OP1 + " ")
+          and api.dedicated_host(hid)["claim_op"] == OP1, h.hosts[hid]["tags"])
+    h.now += datetime.timedelta(hours=25)
+    h.hosts[hid]["tags"]["metacomputer-claim"] = f"{OP2} {h.now.strftime('%Y-%m-%dT%H:%M:%SZ')}"
+    check("past its 24 hours with no instance but a live claim (another setup about to launch on it, here or on "
+          "another Mac): never released by a sweep", api.sweep_hosts() == [] and h.hosts[hid]["state"] == "available"
+          and not api.release_host(hid)[0])
+    check("...nor claimed by another setup", api.claim_host(hid, OP3) is False
+          and api.dedicated_host(hid)["claim_op"] == OP2)
+    real_sleep = api._sleep
+
+    def other_claims(s):
+        h.hosts[hid]["tags"]["metacomputer-claim"] = f"{OP2} {h.now.strftime('%Y-%m-%dT%H:%M:%SZ')}"
+    h.now += datetime.timedelta(seconds=aws.CLAIM_S + 1)
+    api._sleep = other_claims
+    check("two setups claiming at once: the one whose claim was written last holds it; the other reads that back and "
+          "lets it be", api.claim_host(hid, OP3) is False and h.params("CreateTags")[-1]["Tag.1.Value"].startswith(OP3))
+    api._sleep = real_sleep
+    h.now += datetime.timedelta(seconds=aws.CLAIM_S + 1)
+    check("...a lapsed claim: claimed again, written and read back", api.claim_host(hid, OP3) is True
+          and api.holds_claim(hid, OP3))
+    check("...and the sweep then leaves it to that claim", api.sweep_hosts() == [] and h.hosts[hid]["state"] == "available")
+    h = StandIn()
+    with mac_world(td, h, FakeMac(ssh_fails=0)) as (R, H, api, on):
+        fresh_records(R)
+        pick(R, allocate_host=True)
+        on["ec2-mac-1"] = ["m1"]
+        pick(R, action="end", host="ec2-mac-1") if False else None
+        rc1, a1, _e = pick(R, vm_name="m2")
+        rc2, a2, e2 = pick(R, vm_name="m3")
+        check("two picks for a host with one VM: the first gets its place (kept until its settings are written), the "
+              "second is told the host is full", rc1 == 0 and a1 == {"host": "ec2-mac-1", "made": False} and rc2 == 3
+              and "--allocate-host" in e2, (rc1, a1, rc2, e2[-300:]))
+        on["ec2-mac-1"] = ["m1", "m2"]
+        rc3, a3, _e = pick(R, vm_name="m3")
+        check("...the place counts once (its settings written, the VM is counted by them)", rc3 == 3)
+    h = StandIn()
+    h.host_quota = 3
+    with mac_world(td, h, FakeMac(ssh_fails=0)) as (R, H, api, on):
+        fresh_records(R)
+        hid = api.allocate_host("mac-m4.metal", ZONES[0], OP2)      # another Mac's, just allocated: its claim is live
+        rc, ans, err = pick(R)
+        check("a host another Mac has just allocated (no instance yet, its claim live) isn't taken as free: said, and "
+              "nothing allocated or launched", rc == 3 and "claimed by another setup" in err and len(h.hosts) == 1
+              and not h.ins, (rc, err[-400:]))
+        h.now += datetime.timedelta(seconds=aws.CLAIM_S + 1)
+        rc, ans, err = pick(R)
+        p = h.params("CreateTags")
+        check("...once its claim lapses it's reused: claimed first (CreateTags of the claim alone), read back, then "
+              "launched on", rc == 0 and ans == {"host": "ec2-mac-1", "made": True} and len(h.hosts) == 1 and p
+              and p[0]["Tag.1.Key"] == "metacomputer-claim" and h.actions().index("CreateTags")
+              < h.actions().index("RunInstances"), (rc, err[-300:]))
+
+
+def mh_record_removal(td):
+    # a record goes through safedelete.remove_records: never through a link
+    h = StandIn()
+    with mac_world(td, h, FakeMac()) as (R, H, api, on):
+        fresh_records(R)
+        os.makedirs(os.path.join(R.LAB, ".run-hosts"))
+        target = os.path.join(td, "elsewhere")
+        os.makedirs(target, exist_ok=True)
+        with open(os.path.join(target, "remote.json"), "w") as f:
+            f.write("{}")
+        os.symlink(target, os.path.join(R.LAB, ".run-hosts", "ec2-mac-9"))
+        try:
+            machost.drop_rec(R, "ec2-mac-9")
+        except Exception:       # noqa: BLE001  (a refusal is right too)
+            pass
+        check("a host's record dropped through safedelete: a record folder that's a link isn't followed (what it "
+              "points at stays)", os.path.exists(os.path.join(target, "remote.json")))
+        os.remove(os.path.join(R.LAB, ".run-hosts", "ec2-mac-9"))
+
+
+def mh_lost_launch(td):
+    # a launch that got no answer and shows nowhere stays unresolved, never ended silently
+    h = StandIn()
+    with mac_world(td, h, FakeMac(ssh_fails=0)) as (R, H, api, on):
+        fresh_records(R)
+        h.drop["RunInstances"] = 6
+        rc, ans, err = pick(R, allocate_host=True)
+        rec = machost.read_rec(R, "ec2-mac-1")
+        check("RunInstances with no answer and nothing under its tags: the record kept with the launch unresolved and "
+              "its region, said (never ended as if nothing was launched)", rc == 1 and rec.get("launch_state") == "sent"
+              and rec.get("region") == REGION and rec.get("abandon_error") and "got no answer" in err
+              and machost.unresolved(rec) == ["launch"], (rc, rec, err[-400:]))
+        st = machost.kept(R, REGION)
+        check("...cloud status aws lists it unresolved", st and st[0]["unresolved"] == ["launch"], st)
+        quiet(R.sweep_first, A(cmd="cloud", action="status", provider="aws"))
+        check("...a sweep within the host's 24 hours: still unresolved, kept",
+              machost.unresolved(machost.read_rec(R, "ec2-mac-1")) == ["launch"])
+        h.now += datetime.timedelta(hours=25)
+        quiet(R.sweep_first, A(cmd="cloud", action="status", provider="aws"))
+        hid = next(iter(h.hosts))
+        check("...past its 24 hours with no instance on it, the host is released: the launch is settled (EC2 releases "
+              "no host with an instance on it) and the record goes", h.hosts[hid]["state"] == "released"
+              and not machost.read_rec(R, "ec2-mac-1"), machost.read_rec(R, "ec2-mac-1"))
+    h = StandIn()
+    with mac_world(td, h, FakeMac(ssh_fails=0)) as (R, H, api, on):
+        fresh_records(R)
+        h.drop["RunInstances"] = 6
+        real_instances = api.instances
+        api.instances = lambda *a, **k: []          # EC2's tag lookup lags: the instance (made late) isn't listed yet
+        real_dh = api.dedicated_host
+        hide = [True]
+        api.dedicated_host = lambda hid_: (dict(real_dh(hid_), instances=[]) if hide[0] and real_dh(hid_) else real_dh(hid_))
+        pick(R, allocate_host=True)
+        rec = machost.read_rec(R, "ec2-mac-1")
+        late = h.nid("i")
+        h.ins[late] = {"id": late, "state": "running", "type": "mac-m4.metal", "zone": ZONES[0], "subnet": rec["subnet"],
+                       "sg": rec["nsg"], "tags": {"metacomputer": "ec2-mac-1", "metacomputer-op": rec["op"]},
+                       "vpc": rec["vpc"], "extra_sgs": [], "md": {"httpEndpoint": "enabled", "state": "applied",
+                                                                   "httpTokens": "required",
+                                                                   "httpPutResponseHopLimit": "1"}, "ip": "3.0.0.9", "profile": None, "fresh": False,
+                       "params": {}, "host": rec["host"], "slow": 0}
+        h.hosts[rec["host"]]["instances"].append(late)
+        api.instances, hide[0] = real_instances, False
+        api.dedicated_host = real_dh
+        quiet(R.sweep_first, A(cmd="cloud", action="status", provider="aws"))
+        rec = machost.read_rec(R, "ec2-mac-1")
+        check("...an instance that shows later under its tags: the next sweep terminates it and records it",
+              h.ins[late]["state"] in ("shutting-down", "terminated") and rec.get("instance") == late
+              and not machost.unresolved(rec), rec)
+
+
+def mh_lost_allocation(td):
+    # AllocateHosts with no answer
+    h = StandIn()
+    api, _c = api_on(h)
+    h.drop["AllocateHosts"] = 6
+    check("AllocateHosts that never answers: LaunchUnknown (a host may exist), not a plain error",
+          raises(api.allocate_host, "mac-m4.metal", ZONES[0], OP1, kind=LaunchUnknown) is not None)
+    h = StandIn()
+    with mac_world(td, h, FakeMac(ssh_fails=0)) as (R, H, api, on):
+        fresh_records(R)
+        h.drop["AllocateHosts"] = 6
+        rc, ans, err = pick(R, allocate_host=True)
+        rec = machost.read_rec(R, "ec2-mac-1")
+        check("an allocation that got no answer and shows nowhere: said that a host MAY have been allocated (and "
+              "bill), how to find it; the record kept unresolved", rc == 1 and "ONE MAY HAVE BEEN ALLOCATED" in err
+              and "no dedicated host was allocated" not in err and rec.get("host_state") == "sent"
+              and machost.unresolved(rec) == ["allocation"] and "metacomputer-op" in err, (rc, err[-500:]))
+        # the host shows later (made with that operation's tag): the next sweep finds it and records it
+        hid = api.allocate_host("mac-m4.metal", ZONES[0], rec["op"])
+        quiet(R.sweep_first, A(cmd="cloud", action="status", provider="aws"))
+        rec = machost.read_rec(R, "ec2-mac-1")
+        check("...a host that shows later under its tag: the next sweep records it (released once its 24 hours are "
+              "over)", rec.get("host") == hid and not machost.unresolved(rec), rec)
+    h = StandIn()
+    with mac_world(td, h, FakeMac(ssh_fails=0)) as (R, H, api, on):
+        fresh_records(R)
+        h.drop["AllocateHosts"] = 6
+        pick(R, allocate_host=True)
+        op = machost.read_rec(R, "ec2-mac-1")["op"]
+        import io
+        real = sys.stdout
+        sys.stdout = io.StringIO()
+        try:
+            rc, err = quiet(R.cmd_cloud, A(provider="aws", action="teardown", json=True, forget=op))
+            st = sys.stdout.getvalue()
+        finally:
+            sys.stdout = real
+        check("...one that never shows: cloud teardown aws --forget OP drops it (nothing under its tags)",
+              rc == 0 and not machost.read_rec(R, "ec2-mac-1") and "ec2-mac-1" in st, (rc, st, err))
+    h = StandIn()
+    with mac_world(td, h, FakeMac(ssh_fails=0)) as (R, H, api, on):
+        fresh_records(R)
+        h.drop["AllocateHosts"] = 6
+        pick(R, allocate_host=True)
+        op = machost.read_rec(R, "ec2-mac-1")["op"]
+        api.allocate_host("mac-m4.metal", ZONES[0], op)     # it shows now
+        why = raises(R.cmd_cloud, A(provider="aws", action="teardown", json=True, forget=op), kind=R.Refused)
+        check("...but --forget is refused while something shows under its tags (the record stays)",
+              why and "while one shows" in why and machost.read_rec(R, "ec2-mac-1"), why)
+    h = StandIn()
+    with mac_world(td, h, FakeMac(ssh_fails=0)) as (R, H, api, on):
+        fresh_records(R)
+        h.lose["AllocateHosts"] = 6          # allocated, then every answer lost: its ClientToken gives the same host
+        rc, ans, err = pick(R, allocate_host=True)
+        check("an allocation whose answers were all lost but that was made: found by its tag, one host, set up",
+              rc == 0 and ans == {"host": "ec2-mac-1", "made": True} and len(h.hosts) == 1
+              and all(p["ClientToken"] == h.params("AllocateHosts")[0]["ClientToken"] for p in h.params("AllocateHosts")),
+              (rc, err[-400:]))
+
+
+def mh_handoff_hosted(td):
+    # VMs on an EC2 Mac host wait in the shared-network handoff check
+    h = StandIn()
+    with mac_world(td, h, FakeMac()) as (R, H, api, on):
+        os.makedirs(os.path.join(R.LAB, "config", "vms"), exist_ok=True)
+        for n, lines in (("mvm", "PLACE=ec2-mac-1\nPROVIDER=mac-host\nTRANSPORT=host\nSSH_HOST=ec2-mac-1\n"),
+                         ("own", "PLACE=myhost\nPROVIDER=mac-host\nTRANSPORT=host\nSSH_HOST=myhost\n"),
+                         ("u1", "PLACE=aws\nPROVIDER=aws\nREGION=us-east-2\nSIZE=t4g.medium\n")):
+            with open(os.path.join(R.LAB, "config", "vms", n + ".env"), "w") as f:
+                f.write(f"VM_NAME={n}\nBASELINE_NAME={n}-baseline\n" + lines)
+        H.write_host("ec2-mac-1", {"HOST_SSH": "ec2-user@3.0.0.1", "HOST_PORT": "22", "HOST_CONTROLLER": "abc123",
+                                   "HOST_PYTHON": "/opt/homebrew/bin/python3", "HOST_CHECKOUT": machost.CHECKOUT,
+                                   "HOST_PROVIDER": "aws"})
+        H.write_host("myhost", {"HOST_SSH": "me@192.0.2.5", "HOST_PORT": "22", "HOST_CONTROLLER": "abc124",
+                                "HOST_PYTHON": "/usr/bin/python3", "HOST_CHECKOUT": "/opt/metacomputer"})
+        got = sorted(c["name"] for c in R.shared_network_computers(A(cmd="cloud", action="setup", provider="aws")))
+        check("cloud setup aws waits on the handoffs of its computers and of the VMs on its EC2 Mac hosts, not on a Mac "
+              "of your own's", got == ["mvm", "u1"], got)
+        shutil.rmtree(os.path.join(R.LAB, "config", "vms"))
+        H.forget_host("ec2-mac-1")
+        H.forget_host("myhost")
+
+
+def mh_sweep_region(td):
+    # the sweep before a computer's command works in that computer's region, and says when it fails
+    import remote as R
+    real = (R.settings_for, R.API_FACTORY, dict(R.CREDS), machost.sweep)
+    seen = []
+    try:
+        R.settings_for = lambda vm: {"VM_NAME": vm, "PLACE": "aws", "PROVIDER": "aws", "REGION": "eu-west-1",
+                                     "SIZE": "t4g.medium"}
+        R.API_FACTORY = None
+        R.CREDS.update({"AWS_ACCESS_KEY_ID": AKID, "AWS_SECRET_ACCESS_KEY": SECRET})
+        machost.sweep = lambda R_, ad: (seen.append(ad.api_region()), [])[1]
+        quiet(R.sweep_first, A(cmd="status", vm="far"))
+        check("the sweep before a computer's command works in the computer's own region (its settings), not "
+              "AWS_REGION's or us-east-2", seen == ["eu-west-1"], seen)
+
+        def boom(R_, ad):
+            raise AdapterError("Amazon EC2 refused: 503 Unavailable")
+        machost.sweep = boom
+        _o, err = quiet(R.sweep_first, A(cmd="status", vm="far"))
+        check("...and an error in it is said (the command goes on), never swallowed", "503 Unavailable" in err
+              and "the command goes on" in err, err)
+    finally:
+        R.settings_for, R.API_FACTORY, _creds, machost.sweep = real
+        R.CREDS.clear()
+        R.CREDS.update(_creds)
+
+
+def mh_malformed_host_remove(td):
+    # host remove of a host whose settings can't be read
+    h = StandIn()
+    with mac_world(td, h, FakeMac()) as (R, H, api, on):
+        os.makedirs(H.HOSTS_DIR, exist_ok=True)
+        with open(H.host_file("badhost"), "w") as f:
+            f.write("HOST_SSH=me@192.0.2.5\nthis isn't a setting\n")
+        rc, err = quiet(H.main, ["remove", "badhost"])
+        check("host remove of a host whose settings file is malformed: still removed", rc == 0
+              and not os.path.exists(H.host_file("badhost")), (rc, err))
+
+
+def mh_hosted_billing(td):
+    # what a VM on a provider-made host bills
+    h = StandIn()
+    with mac_world(td, h, FakeMac(ssh_fails=0)) as (R, H, api, on):
+        fresh_records(R)
+        pick(R, allocate_host=True)
+        from hostkit import computer as C
+        s = {"VM_NAME": "m1", "PLACE": "ec2-mac-1", "SSH_HOST": "ec2-mac-1", "PROVIDER": "mac-host",
+             "RUN_DIR": os.path.join(td, "rd-m1"), "EGRESS": "internet"}
+        import io
+        out, real = io.StringIO(), sys.stdout
+        sys.stdout = out
+        try:
+            C.command(R, s, A(cmd="rates", json=True))
+            C.command(R, s, A(cmd="status", json=True, offline=True))
+        finally:
+            sys.stdout = real
+        lines = [json.loads(x) for x in out.getvalue().splitlines() if x.strip()]
+        r, st = (lines + [{}, {}])[:2]
+        check("rates for a VM on an EC2 Mac host: the host's hourly estimate from the manifest (awake or not), billed "
+              "by Amazon EC2, not $0", r.get("awake_per_hour") == aws.MAC_SIZES["mac-m4.metal"][4]
+              == r.get("asleep_per_hour") and "Amazon EC2 bills" in r.get("note", ""), r)
+        check("...and status says the host is billed by Amazon EC2, not 'nothing is billed'",
+              "nothing is billed" not in st.get("billing", "") and "Amazon EC2 bills" in st.get("billing", "")
+              and "1.23" in st.get("billing", ""), st)
+        H.write_host("myhost", {"HOST_SSH": "me@192.0.2.5", "HOST_PORT": "22", "HOST_CONTROLLER": "abc124",
+                                "HOST_PYTHON": "/usr/bin/python3", "HOST_CHECKOUT": "/opt/metacomputer"})
+        out = io.StringIO()
+        sys.stdout = out
+        try:
+            C.command(R, dict(s, PLACE="myhost", SSH_HOST="myhost"), A(cmd="rates", json=True))
+        finally:
+            sys.stdout = real
+        check("...on a Mac of your own: $0, as before", json.loads(out.getvalue())["awake_per_hour"] == 0.0)
+        H.forget_host("myhost")
+
+
+def mh_reservations(td):
+    # A place a pick gives a VM: a failed create lets go of its own and ends a host made for it only when no other
+    # create has a place there; a create tried again is given its own place back
+    h = StandIn()
+    with mac_world(td, h, FakeMac(ssh_fails=0)) as (R, H, api, on):
+        fresh_records(R)
+        rc, ans, _e = pick(R, allocate_host=True, vm_name="m1")       # a host set up now for m1 (its place kept)
+        rc2, ans2, _e = pick(R, vm_name="m2")                         # another create is given the other place
+        rec = machost.read_rec(R, "ec2-mac-1")
+        check("a host set up for m1 keeps m1's place; a second create (m2) is given the other one",
+              rc == 0 and rc2 == 0 and ans2 == {"host": "ec2-mac-1", "made": False}
+              and sorted(rec.get("reserved") or {}) == ["m1", "m2"], (rc, rc2, ans2, rec.get("reserved")))
+        rc, ans, err = pick(R, action="end", host="ec2-mac-1", vm_name="m1")     # m1's create failed before its settings
+        rec = machost.read_rec(R, "ec2-mac-1")
+        check("m1's create fails before its settings are written: its own place let go of, but the host isn't ended "
+              "under m2's create (kept, exit 3, said with m2's name)", rc == 3 and "m2" in err and "kept" in err
+              and h.ins[rec["instance"]]["state"] == "running" and rec.get("state") == "ready"
+              and sorted(rec.get("reserved") or {}) == ["m2"] and os.path.exists(H.host_file("ec2-mac-1")),
+              (rc, err[-300:], rec.get("reserved")))
+        rc, ans, err = pick(R, action="end", host="ec2-mac-1")
+        check("...host remove meanwhile (no --vm-name): refused the same way, nothing ended", rc == 3
+              and h.ins[rec["instance"]]["state"] == "running" and "m2" in err, (rc, err[-300:]))
+        rc, ans, err = pick(R, action="unreserve", host="ec2-mac-1", vm_name="m2")
+        rc2, ans2, err2 = pick(R, action="end", host="ec2-mac-1", vm_name="m9")
+        rec = machost.read_rec(R, "ec2-mac-1")
+        check("...once m2's create lets go of its place too (unreserve), the host is ended", rc == 0
+              and ans.get("unreserved") is True and rc2 == 0 and rec.get("state") == "ended"
+              and h.ins[rec["instance"]]["state"] == "terminated", (rc, ans, rc2, err2[-300:]))
+
+
+def mh_reservation_retry(td):
+    h = StandIn()
+    with mac_world(td, h, FakeMac(ssh_fails=0)) as (R, H, api, on):
+        fresh_records(R)
+        pick(R, allocate_host=True)
+        on["ec2-mac-1"] = ["m1"]
+        rc1, a1, _e = pick(R, vm_name="m2")
+        rc2, a2, e2 = pick(R, vm_name="m2")          # m2's create failed before its settings, and is tried again
+        check("a host with one VM: m2's create, tried again after it failed, is given its own place back (not counted "
+              "against itself)", rc1 == 0 and rc2 == 0 and a2 == {"host": "ec2-mac-1", "made": False}
+              and list((machost.read_rec(R, "ec2-mac-1").get("reserved") or {})) == ["m2"], (rc1, rc2, e2[-300:]))
+        rc3, _a, _e = pick(R, vm_name="m3")
+        pick(R, action="unreserve", host="ec2-mac-1", vm_name="m2")
+        rc4, a4, _e = pick(R, vm_name="m3")
+        check("...while m2's place is kept another VM finds the host full; once m2's failed create lets go of it, "
+              "the place is free", rc3 == 3 and rc4 == 0 and a4 == {"host": "ec2-mac-1", "made": False}, (rc3, rc4))
+
+
+RECOVERY_CHECKS = (mh_cut_off_setup, mh_hosts_unlisted, mh_keychain_reading, mh_restart_step, mh_end_network,
+                   mh_name_under_lock, mh_claims, mh_record_removal, mh_lost_launch, mh_lost_allocation, mh_handoff_hosted,
+                   mh_sweep_region, mh_malformed_host_remove, mh_hosted_billing, mh_reservations,
+                   mh_reservation_retry)
+
+
+def manifest_options():
+    print("\nprovider flags and options: one name, one kind, across providers (manifests.option_conflicts)")
+    from cloud import manifests as mf
+    real = mf.cli
+    a, b = cloud.registry.PROVIDERS[0], cloud.registry.PROVIDERS[1]
+    try:
+        mf.cli = lambda n: dict(real(n), create_options=(("--zz", "a zone", "", True),)) if n == a else (
+            dict(real(n), create_flags=(("--zz", "a flag", True),)) if n == b else real(n))
+        bad = mf.option_conflicts()
+        check(f"a flag (create_flags) of {b} and an option with a value (create_options) of {a} by one name: named",
+              any("--zz" in x and a in x and b in x for x in bad), bad)
+        mf.cli = lambda n: dict(real(n), cloud_options=(("--zy", "ZY_ENV"),), create_flags=(("--zy", "a flag", True),)) \
+            if n == a else real(n)
+        bad = mf.option_conflicts()
+        check("...a flag and a cloud option by one name in one provider: named", any("--zy" in x for x in bad), bad)
+    finally:
+        mf.cli = real
+    check("...and none in the providers as they are", mf.option_conflicts() == [], mf.option_conflicts())
+
+
+def mac_host_shell(td):
+    print("\nEC2 Mac: its shell steps under macOS's /bin/bash 3.2 with set -u (providers/aws/cli.sh)")
+    stubs = os.path.join(td, "shstubs")
+    os.makedirs(os.path.join(stubs, "lib", "hostkit"), exist_ok=True)
+    with open(os.path.join(stubs, "lib", "hostkit", "hosts.py"), "w") as f:
+        f.write('import json\nprint(json.dumps({"hosts": [{"name": "ec2-mac-1", "computers": []}]}))\n')
+    log = os.path.join(td, "remote.log")
+    harness = (
+        'set -uo pipefail; LAB_ROOT="$1"; PY="$2"; LOG="$3"; '
+        'die() { printf "DIED: %s\\n" "$*" >&2; exit 1; }; say() { printf "%s\\n" "$*" >&2; }; '
+        'remote_can_ask_for() { return 0; }; remote_cred_names() { printf "the keys"; }; '
+        'remote_py() { printf "%s\\n" "$*" >> "$LOG"; printf "%s\\n" "{\\"host\\": \\"ec2-mac-1\\", \\"made\\": true}"; }; '
+        '. "$4"; name=m1; host=""; huser=""; hport=""; egress=""; idle=""; size=""; region=""; '
+        'opt_allocate_host=""; opt_mac_host=""; ASSUME_YES=0; on=aws; unset AWS_REGION; ')
+    cli = os.path.join(LAB, "providers", "aws", "cli.sh")
+    open(log, "w").close()
+    r = subprocess.run(["/bin/bash", "-c", harness + 'pv_aws_vm_mac_host pick; printf "on=%s\\n" "$on"', "_", stubs, PY,
+                        log, cli], capture_output=True, text=True, timeout=60, env={"PATH": "/usr/bin:/bin", "HOME": td})
+    check("pv_aws_vm_mac_host pick with no --region, AWS_REGION, --size, --allocate-host or --yes, under /bin/bash "
+          "(3.2) and set -u: no unbound variable, the pick asked, the host named",
+          r.returncode == 0 and "unbound" not in r.stderr and "on=ec2-mac-1" in r.stdout
+          and "mac-host pick --provider aws" in open(log).read(), (r.returncode, r.stderr[-300:], r.stdout))
+    open(log, "w").close()
+    r = subprocess.run(["/bin/bash", "-c", harness + 'pv_aws_host_idle ec2-mac-1 1', "_", stubs, PY, log, cli],
+                       capture_output=True, text=True, timeout=60, env={"PATH": "/usr/bin:/bin", "HOME": td})
+    check("vm delete --forget of the last VM on an EC2 Mac host: says the host keeps billing and the command that ends "
+          "it, and ends nothing", r.returncode == 0 and "keeps billing" in r.stderr.replace("\n", " ")
+          and "metacomputer host remove ec2-mac-1" in r.stderr and open(log).read() == "", (r.stderr, open(log).read()))
+    vc = open(os.path.join(LAB, "scripts", "vm-commands.sh")).read()
+    check("...vm delete hands --forget to that step", '"pv_${a//-/_}_host_idle" "${SSH_HOST:-}" "$forget"' in vc)
+    # Every new array expansion in the branch's shell keeps bash 3.2's set -u happy
+    import re
+    bad = []
+    for f in ("providers/aws/cli.sh", "scripts/vm-commands.sh"):
+        for n, ln in enumerate(open(os.path.join(LAB, f)).read().splitlines(), 1):
+            for m in re.finditer(r'"\$\{(args|rlines)\[@\]\}"', ln):
+                if '${' + m.group(1) + '[@]+' not in ln:
+                    bad.append(f"{f}:{n}")
+    check("no bare \"${args[@]}\" or \"${rlines[@]}\" that can be empty (the ${a[@]+\"${a[@]}\"} form)", not bad, bad)
+    # The keychain check the login session runs (mac-host-setup.zsh): Security's own lock status, never `security`'s
+    text = open(machost.SETUP_SCRIPT).read()
+    check("the keychain check reads SecKeychainGetStatus in the logged-in session (a one-time LaunchAgent, Aqua only), "
+          "never show-keychain-info over SSH", "SecKeychainGetStatus" in text and "show-keychain-info" not in text
+          and "LimitLoadToSessionType" in text and "RunAtLoad" in text)
+    import re as _re
+    py = _re.search(r"<<'PY'\n(.*?)\nPY\n", text, _re.S).group(1)
+    sp = os.path.join(td, "kc-check.py")
+    with open(sp, "w") as f:
+        f.write(py)
+    kh = os.path.join(td, "kc-home")
+    os.makedirs(kh, exist_ok=True)
+    out = os.path.join(kh, "answer")
+    r = subprocess.run([sys.executable, "-I", sp, out], capture_output=True, text=True, timeout=60,
+                       env={"HOME": kh, "PATH": "/usr/bin:/bin"})
+    got = open(out).read() if os.path.exists(out) else ""
+    check("...it runs, and answers one of unlocked, locked or unknown (a home with no login keychain: unknown)",
+          r.returncode == 0 and got == "unknown\n", (r.stderr, got))
+    check("the restart is started detached from the session (nohup, every descriptor away), so it ends cleanly",
+          "nohup /sbin/shutdown -r +1 </dev/null >/dev/null 2>&1 &" in text)
+
+
+def mac_host_cli(b):
+    """vm create's EC2 Mac branch in a copy of the checkout (no credentials, no network)."""
+    for args, want in ((["--os", "macos", "--yes"], "credentials"),
+                       (["--os", "macos", "--no-build", "--yes"], "--no-build doesn't go"),
+                       (["--os", "ubuntu", "--mac-host", "--egress", "off", "--yes"], "aren't for a VM on an EC2 Mac host"),
+                       (["--os", "macos", "--allocate-host", "--yes"], "credentials")):
+        r = b.run("vm", "create", "m1", "--on", "aws", *args)
+        check(f"vm create --on aws {' '.join(args)}: refused before anything is sent or written ({want})",
+              r.returncode != 0 and want in r.stderr and not os.path.exists(os.path.join(b.co, "config", "vms", "m1.env"))
+              and not os.path.exists(os.path.join(b.co, "config", "hosts")), r.stderr[-300:])
+    for place, flag in (("hetzner", "--mac-host"), ("local", "--allocate-host")):
+        r = b.run("vm", "create", "m2", "--on", place, flag, "--no-build", "--yes")
+        check(f"{flag} with --on {place}: refused (it's Amazon EC2's)", r.returncode != 0 and "is for --on aws" in r.stderr
+              and not os.path.exists(os.path.join(b.co, "config", "vms", "m2.env")), r.stderr[-300:])
+    r = b.run("vm", "create", "dedicated-host", "--on", "aws", "--no-build", "--yes")
+    check("vm create dedicated-host --on aws: refused (the dedicated hosts' tag)", r.returncode != 0
+          and not os.path.exists(os.path.join(b.co, "config", "vms", "dedicated-host.env")), r.stderr[-300:])
+
+
+REMOTE_STUB = '''import json, os, sys
+# A stand-in for lib/remote.py (tests/test_aws.py mac_host_cli_stubbed): it records what it's asked, answers a pick,
+# and never reaches anything.
+with open(os.environ["STUB_LOG"], "a") as f:
+    f.write(" ".join(sys.argv[1:]) + "\\n")
+if sys.argv[1:3] == ["mac-host", "pick"]:
+    print(json.dumps({"host": "ec2-mac-1", "made": os.environ.get("STUB_MADE") == "1"}))
+elif sys.argv[1:3] == ["mac-host", "end"]:
+    print(json.dumps({"host": "ec2-mac-1"}))
+'''
+
+
+def mac_host_cli_stubbed(td):
+    print("\nEC2 Mac: vm create's checks before a host is picked, and a host set up for a create that then fails (a copy "
+          "of the checkout whose lib/remote.py is a stand-in: nothing reaches EC2)")
+    import test_multi_vm as tmv
+    b = tmv.Box(td, "aws-mh")
+    try:
+        log = os.path.join(b.root, "remote.log")
+        with open(os.path.join(b.co, "lib", "remote.py"), "w") as f:
+            f.write(REMOTE_STUB)
+
+        def run(*args, made="1", **env):
+            open(log, "w").close()
+            r = b.run(*args, env=b.env(AWS_ACCESS_KEY_ID=AKID, AWS_SECRET_ACCESS_KEY=SECRET, STUB_LOG=log,
+                                        STUB_MADE=made, **env))
+            return r, open(log).read()
+        m1 = os.path.join(b.co, "config", "vms", "m1.env")
+        for args, env, want in (
+                (["--os", "macos", "--allocate-host", "--yes", "--approve", "later"], {}, "aren't for a VM on a Mac host"),
+                (["--os", "macos", "--yes", "--ssh-port", "1", "--vnc-port", "2"], {}, "ports: 1024-65535"),
+                (["--os", "ubuntu", "--mac-host", "--yes", "--from", "m0"], {}, "--from with --on aws"),
+                (["--os", "macos", "--yes", "--sprite", "x"], {}, "aren't for a VM on a Mac host"),
+                (["--os", "macos", "--yes"], {"MCOMP_HOSTED_VM": "abcdef " + "0" * 32}, "controlling Mac")):
+            r, asked = run("vm", "create", "m1", "--on", "aws", *args, **env)
+            check(f"vm create m1 --on aws {' '.join(args)}{' (' + list(env)[0] + ')' if env else ''}: refused ({want}) "
+                  "before any EC2 Mac host is picked or set up", r.returncode != 0 and want in r.stderr
+                  and "mac-host" not in asked and not os.path.exists(m1), (r.stderr[-300:], asked))
+        b.settings("config/local.env", "VM_NAME=m1\nBASELINE_NAME=m1-baseline\n")
+        r, asked = run("vm", "create", "m1", "--on", "aws", "--os", "macos", "--yes")
+        check("...a name this checkout's settings use already: refused before any host is picked",
+              r.returncode != 0 and "already use the name m1" in r.stderr and "mac-host" not in asked, (r.stderr[-300:], asked))
+        os.remove(os.path.join(b.co, "config", "local.env"))
+        lockdir = os.path.join(b.root, "locks")
+        os.makedirs(lockdir, exist_ok=True)
+        holder = subprocess.Popen(["/usr/bin/perl", "-e", 'use Fcntl qw(:flock); open(my $f, ">>", $ARGV[0]) or die; '
+                                   'flock($f, LOCK_EX) or die; print "held\\n"; $| = 1; sleep 60',
+                                   os.path.join(lockdir, "vm-m1.lock")], stdout=subprocess.PIPE, text=True)
+        try:
+            holder.stdout.readline()
+            r, asked = run("vm", "create", "m1", "--on", "aws", "--os", "macos", "--yes", MCOMP_LOCK_WAIT="1")
+        finally:
+            holder.kill()
+            holder.wait()
+        check("...the VM's name held by another build or change: refused before any host is picked",
+              r.returncode != 0 and "another build or change of the VM m1" in r.stderr and "mac-host" not in asked,
+              (r.stderr[-300:], asked))
+        # The pick answers a host set up now, and the create then fails before its settings are written (the host's
+        # settings aren't here): that host is ended, and said
+        r, asked = run("vm", "create", "m1", "--on", "aws", "--os", "macos", "--yes")
+        check("a host set up now for a create that then fails before its settings are written: ended (mac-host end, "
+              "naming the failed create's VM, whose place is let go of first), said", r.returncode != 0
+              and "mac-host pick --provider aws" in asked and "--vm-name m1" in asked
+              and "mac-host end --provider aws --host ec2-mac-1 --vm-name m1" in asked and "ending it" in r.stderr
+              and not os.path.exists(m1), (r.stderr[-400:], asked))
+        r, asked = run("vm", "create", "m1", "--on", "aws", "--os", "macos", "--yes", made="0")
+        check("...one that was there already (picked, not set up now): not ended, but the failed create's place on it "
+              "let go of (mac-host unreserve)", r.returncode != 0 and "mac-host pick" in asked
+              and "mac-host end" not in asked and "mac-host unreserve --provider aws --host ec2-mac-1 --vm-name m1" in asked,
+              (r.stderr[-300:], asked))
+        # an Ubuntu instance of its own with --allocate-host
+        r, asked = run("vm", "create", "u1", "--on", "aws", "--allocate-host", "--no-build", "--yes")
+        check("vm create u1 --on aws --allocate-host (no --os macos, no --mac-host): refused, not ignored, nothing "
+              "written", r.returncode != 0 and "are for a VM on an EC2 Mac host" in r.stderr
+              and not os.path.exists(os.path.join(b.co, "config", "vms", "u1.env")), r.stderr[-300:])
+        # host remove of a provider-made host whose setup was cut off before its settings were written
+        rd = os.path.join(b.co, ".run-hosts", "ec2-mac-7")
+        os.makedirs(rd)
+        with open(os.path.join(rd, "remote.json"), "w") as f:
+            json.dump({"provider": "aws", "region": REGION, "state": "making", "op": OP1}, f)
+        r, asked = run("host", "remove", "ec2-mac-7")
+        check("host remove ec2-mac-7 with no config/hosts/ec2-mac-7.env yet (a setup cut off): handed to its provider's "
+              "end", "mac-host end --provider aws --host ec2-mac-7" in asked, (r.returncode, r.stderr[-300:], asked))
+    finally:
+        b.close()
+
+
 def main():
     td = tempfile.mkdtemp(prefix="mcaws-")
     try:
@@ -1716,6 +3103,13 @@ def main():
         teardown(td)
         refusals()
         build_step()
+        dedicated_hosts()
+        mac_host_setup(td)
+        mac_host_script(td)
+        mac_host_recovery(td)
+        manifest_options()
+        mac_host_shell(td)
+        mac_host_cli_stubbed(td)
     finally:
         shutil.rmtree(td, ignore_errors=True)
     print(f"\n{COUNT[0]} checks: " + ("all passed" if not FAILS else f"{len(FAILS)} failed: " + ", ".join(FAILS)))

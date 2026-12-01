@@ -513,6 +513,7 @@ def run_bin(td, items, tag):
 # --- the computer a program acts on is the one whose handoff it checks ----------------------------------------------
 # The SHARED lines and the fixture that runs each (volume_checks, cloud_setup_checks; bin/metacomputer hands them on).
 SHARED_FIXTURES = {("lib/storage.py", "volume delete"): "volume_checks", ("lib/remote.py", "cloud"): "cloud_setup_checks",
+                   ("lib/remote.py", "mac-host"): "cloud_setup_checks (mac-host pick)",
                    ("bin/metacomputer", "volume"): "volume_checks (storage.py)",
                    ("bin/metacomputer", "cloud"): "cloud_setup_checks (remote.py)"}
 
@@ -778,6 +779,17 @@ def cloud_setup_checks(td):
         rc, out, err, called, written = run_line(lab, [PY, "-B", rp, "cloud", "setup", "hetzner"], {}, "plain", oc_run)
         check("cloud setup hetzner (it only reads: each computer has its own firewall) doesn't wait for oc's handoff",
               rc != 4 and WAITS not in err, (rc, err[-300:]))
+        # A Mac host a provider makes (its pick may make or add to that provider's shared network): the same wait
+        for n, port in (("ac", 2409),):
+            lab.box.settings(f"config/vms/{n}.env", f"SSH_PORT={port}\nVNC_PORT={port + 3700}\nPLACE=aws\nPROVIDER=aws\n"
+                                                     "TRANSPORT=ssh\nEGRESS=internet\nREGION=us-east-2\nSIZE=t4g.medium\n")
+        ac_run = os.path.join(co, ".run-vms", "ac")
+        handoff_on(ac_run)
+        rc, out, err, called, written = run_line(lab, [PY, "-B", rp, "mac-host", "pick", "--provider", "aws",
+                                                       "--allocate-host", "--yes"], {}, "plain", ac_run)
+        check("mac-host pick --provider aws, while computer ac there has a handoff open: exit 4 before the provider is "
+              "asked anything", rc == 4 and WAITS in err and not acting_calls(called), (rc, acting_calls(called)[:3],
+                                                                                         err[-300:]))
     finally:
         lab.close()
 

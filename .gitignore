@@ -32,6 +32,8 @@ config/vms/
 # the Mac hosts this Mac controls (metacomputer host add), and on a host the VMs it keeps for its controllers
 config/hosts/
 .hosted/
+# the records of the Mac hosts a provider made for this Mac (providers/<name>/)
+.run-hosts/
 config/default-vm
 config/default-vm-*
 config/.default-vm.*

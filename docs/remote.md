@@ -3,11 +3,11 @@
 metacomputer's computers normally run on your Mac (Lume VMs). A computer can also be an **Ubuntu 24.04 VM somewhere
 else**, reached over SSH: **your own server**, or one a **provider** makes for you (Oracle Cloud, Hetzner Cloud,
 DigitalOcean, Vultr). A **Fly Sprite** is a computer elsewhere too, reached through Fly's tunnel, with its own page:
-[docs/sprites.md](sprites.md); so is an **Amazon EC2** instance ([docs/aws.md](aws.md), not yet tested live). It gets the
-same desktop (XFCE, Firefox, optionally Chrome, LibreOffice), the same Cua Driver, the same accounts, and your Mac
-stays the controller: the hub and all its guards, the vault, recordings, the action log and the CLI run here, as for
-a VM on your Mac. The difference is where the VM runs, and what keeps it apart from everything else (its own firewall
-and, where the provider enforces them, the provider's rules, instead of the Mac's gateway).
+[docs/sprites.md](sprites.md); so is an **Amazon EC2** instance ([docs/aws.md](aws.md): Ubuntu tested live, EC2 Mac
+hosts not yet). It gets the same desktop (XFCE, Firefox, optionally Chrome, LibreOffice), the same Cua Driver, the same
+accounts, and your Mac stays the controller: the hub and all its guards, the vault, recordings, the action log and
+the CLI run here, as for a VM on your Mac. The difference is where the VM runs, and what keeps it apart from everything
+else (its own firewall and, where the provider enforces them, the provider's rules, instead of the Mac's gateway).
 
 | | Your own server (`--on server`) | Oracle Cloud (`--on oci`) | Hetzner Cloud, DigitalOcean, Vultr (`--on hetzner\|digitalocean\|vultr`) |
 |---|---|---|---|
