@@ -903,7 +903,8 @@ metacomputer vm create cloudbox --on cloudflare                            # wit
 
 Or a macOS computer, a macOS VM on this Mac (or on another Mac of yours, below), for developing and testing on macOS: Safari, TextEdit, your own apps and
 installers. Same hub, guards and network isolation; Apple allows two running on a Mac at once, and its three privacy
-approvals are its owner's, given once in its own window on this Mac's screen ([docs/macos.md](docs/macos.md)). You're
+approvals are its owner's, given once in its own window on this Mac's screen (or, for one on a Mac host, through its
+live view from this Mac) ([docs/macos.md](docs/macos.md)). You're
 responsible for having the right to run each operating system you use: see the metavert.io
 [Terms of Service](https://www.metavert.io/terms-of-service), §9.5.
 

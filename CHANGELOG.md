@@ -43,7 +43,28 @@ All notable changes to metacomputer are recorded here. The format follows
   remove`); an allocation or a launch whose answer was lost stays unresolved (said, listed, looked for again by its
   tags) rather than taken for nothing; a host is claimed before it's launched on, so two setups or a sweep elsewhere
   never take it. Credentials without the EC2 Mac statements still run Ubuntu-only `cloud status` and `teardown`. A VM
-  there says its host bills. macOS VMs there can't be approved yet (their window is on the host's screen).
+  there says its host bills. Its macOS VMs are approved from your Mac, through their relayed live view (below).
+- **A macOS computer's live view for your other devices, and from a controlling Mac** (mcomp-vm 0.7.2-mcomp.4 or
+  later, [docs/macos.md](docs/macos.md#the-live-view), [SECURITY.md](SECURITY.md#a-macos-computers-live-view)): every
+  start of a macOS VM has its runner serve the VM's display on this Mac's `127.0.0.1:VNC_PORT` only (mcomp-vm's `run
+  --vnc loopback`: Virtualization.framework's own VNC server, a private Apple class, held to loopback by the runner:
+  its listener's address made 127.0.0.1 by an interposer, its listeners read back before the VM is attached), with the VM's
+  live-view password from its own 0600 file (made at its first start), headless too; nothing in the VM listens, and
+  the gateway no longer forwards that port for it. `view --print`, `--tailnet`, `--remember` and `--forget` work for
+  a macOS VM here (`view --open` stays its window). Each start runs the runner's own check first
+  (`vnc-loopback-check`); an older runner, a taken port or a failed check runs the VM without that live view, saying so.
+- **macOS VMs on a Mac host are approved from this Mac** ([docs/hosts.md](docs/hosts.md#macos-on-a-host)), EC2 Mac
+  hosts included: the host agent's `view NAME` relays a macOS VM's runner-served live view as it relays an Ubuntu VM's
+  VNC (only to that VM's own runner's port, checked by its pid file, command line, socket and who accepted; only while
+  it runs; never while the host's owner holds it; the same 256 KB caps), so `view --open` and `view --tunnel` here
+  work for it, and `metacomputer --vm NAME macos approve` here opens that live view in Screen Sharing and walks you
+  through the three approvals, typing the setup admin's password through it on your Return (`lib/rfb.py type`). This
+  Mac now makes a hosted macOS VM's setup admin password at create (the guest's `admin_password`: kept in your login
+  Keychain here, given to the host's build on the agent's stdin). A new agent operation, `approved NAME`, has the host
+  check the three approvals itself and take the VM's baseline, kept as approved, so copies (`--from`) arrive
+  approved; `metacomputer --vm NAME macos baseline` asks for it again (and, for a VM on this Mac, takes that baseline
+  once the three are on). `vm create --on HOST --os macos` runs the approvals right after the build at your terminal
+  (`--approve later` doesn't). From an agent, `macos approve` opens a handoff, as before.
 - **Which operating systems each place offers:** every provider's manifest says which guests its computers can run
   (`os`), each with what differs for it (its sizes, billing, a minimum rental, input, egress), and `vm create --on PLACE
   --os OS` refuses one the place doesn't offer before anything is written, naming the places that do (this Mac, a Mac
@@ -71,9 +92,25 @@ All notable changes to metacomputer are recorded here. The format follows
   answer word for word); nothing needs Code Mode, and the skill never suggests turning it on. The README says Code Mode
   works with metacomputer too. And a rule: a key a site makes while the agent sets it up (an API key on a dashboard)
   is the user's to store; the agent never copies it into code, a file, a command or its reply (SECRETS.md, "Never").
+- **A macOS VM on a Mac host made by an earlier version** keeps being approved by the host's owner on the host's own
+  screen (this Mac doesn't have its setup admin's password: `macos approve` here says so). The macOS guest's manifest
+  says its live view is its window and the runner's loopback live view (`runner_vnc`, a new guest feature, and
+  `admin_password`); a handoff's words for a macOS computer mention the relayed live view of one on a Mac host and
+  `view --print` for another device. tests/vncuser.py's VNC client is now lib/rfb.py.
 - **macOS computers on another Mac:** docs/macos.md no longer lists them as unsupported (a Mac host keeps them since
   0.7.1), and the lines that said a macOS computer is on this Mac (docs/macos.md, the skill's "What it is" and
   MACOS-DESKTOP.md, guests/macos/README.md, the README, TESTING.md) now say this Mac or a Mac host.
+
+### Security
+
+- **A running macOS VM now has a listener on this Mac: its live view, on `127.0.0.1:VNC_PORT` only** (it had none:
+  its live view was only its window). Like an Ubuntu VM's, it's guarded by the live-view password alone, which any
+  program running as you can read from the VM's key folder, and its input is the VM's own keyboard and pointer, so
+  whoever has it can answer the VM's privacy prompts. It's Apple's private VNC server, held to loopback by mcomp-vm
+  (SECURITY.md, "A macOS computer's live view"): if Apple changes it, the runner's check fails and the VM runs without
+  it. A host's agent relays it only to that VM's controller, with every relay's checks.
+- **A controlling Mac now holds its hosted macOS VMs' setup admin password** (it makes it, in its login Keychain), as
+  it holds every key for them; the host keeps it too.
 
 ## [0.7.1] - 2026-11-30
 

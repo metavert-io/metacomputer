@@ -377,8 +377,12 @@ metacomputer learn report | review | approve ID | list   # lessons from your own
   (`lib/hostkit/agent.py --controller ID`, the key line's forced command after `env -i`, in `python3 -I -E -B`, never
   through bash; `restrict`) refuses any variable its line doesn't give it, takes only `mchost/1` requests
   (lib/hostkit/words.py), acts only on its controller's own list (`.hosted/ID/vms.json`), relays only to a VM's own
-  gateway port, logs everything (`logs/host-agent.log`): never widen its grammar, never act on a VM it didn't make, never
-  pass the controller anything of the host's but what an operation answers.
+  gateway port (or, for a guest whose live view its runner serves, `runner_vnc`, that VM's own runner's loopback live
+  view: `runner_port`, checked the same ways), logs everything (`logs/host-agent.log`): never widen its grammar, never
+  act on a VM it didn't make, never pass the controller anything of the host's but what an operation answers.
+  A macOS VM's live view is mcomp-vm's `run --vnc loopback` (scripts/lib.sh `runner_vnc_args`: the runner's
+  `vnc-loopback-check` first, the VM's own `vnc-pass` file, 127.0.0.1:VNC_PORT only; the gateway forwards that port
+  only for `guest_vnc`); never start the runner with `--vnc enabled` or put a live-view password on its command line.
   A computer elsewhere (docs/remote.md: `PLACE=server|<provider>` in a `config/vms/` file only; `lib/cloud/ubuntu_vm.py`,
   `providers/<name>/`, `lib/remote.py`, `scripts/remote-build.sh`, `guests/ubuntu/remote/`) is reached only through
   `lib/cloud/transport.py` (scripts/lib.sh `ssh_base`'s remote half and the vault's binding): its host key pinned as

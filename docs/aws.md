@@ -550,10 +550,14 @@ delete that fails is said (it costs nothing; `cloud teardown aws` deletes it lat
 
 ### What's different from a Mac of your own
 
-- **The approvals of a macOS VM need the host's screen**, and an EC2 Mac's screen is reached only by Screen Sharing
-  through SSH, which the host's restricted line doesn't allow. So a macOS VM there is built and runs, and answers
-  `sh`, but Cua Driver has no Accessibility or Screen Recording until a live view of a macOS VM from your Mac exists (a
-  later item, [hosts.md](hosts.md)). Ubuntu VMs there are complete.
+- **A macOS VM there is approved from your Mac**, through its live view: nobody reaches an EC2 Mac's screen (Screen
+  Sharing to it would need SSH that the host's restricted line refuses), and nothing needs to. The VM's runner serves its
+  display on the host's 127.0.0.1 only (mcomp-vm's loopback live view: no window on the host's screen), the host's
+  agent relays it to your Mac, and `metacomputer --vm NAME macos approve`, in Terminal on your Mac's screen, opens it in
+  Screen Sharing and walks you through the three approvals there, typing the setup admin's password your Mac made for
+  the VM through it on your cue; then the host checks them itself and takes the VM's baseline, so a second macOS VM
+  there (`vm create NAME2 --on ec2-mac-N --os macos --from NAME`) arrives approved ([hosts.md](hosts.md), "macOS on a
+  host"). `vm create --on aws --os macos` runs it right after the build at your terminal. Not yet tested live there.
 - **Nothing on the host is yours to sign in to**: `ec2-user`'s key line runs only the host agent, and its sudo asks a
   password no one has. Reaching the host otherwise means AWS's own tools with your account (EC2 Instance Connect,
   Systems Manager), which need its metadata service and an instance profile: neither is there.
@@ -571,6 +575,8 @@ All of it: the IAM statements as AWS evaluates them (**ClaimItsOwnDedicatedHosts
 `DescribeHosts` and a host's claim tag as EC2 answers them (what a release before the 24 hours says is undocumented:
 either an error or an unsuccessful item is taken; a freshly allocated host is taken to be `available` at once); the
 macOS image's name pattern (`amzn-ec2-macos-*-arm64`, from community examples; AWS documents an SSM parameter instead);
+the macOS VMs' loopback live view there (the runner's own check on Amazon's macOS, the relay to your Mac, the approvals
+through it);
 whether a Mac's sshd uses the host key from the first-boot data from its first connection (a connection that offers
 another key is refused, and looked at again); ec2-macos-init running the first-boot script before anything else
 writes `authorized_keys`; `install.sh` over SSH there (Homebrew is in Amazon's image); the Local Network allow-list's
@@ -588,6 +594,7 @@ build (the first boot's metadata service turned off and read back, the reboot be
 unchanged, background input through `/dev/uinput`), `cloud doctor aws` all passing, `net egress off` and back, `stop` and
 `start`, then `vm delete` and `cloud teardown aws`, with `cloud status aws` showing nothing of metacomputer's left.
 For macOS: `vm create --on aws --os macos --allocate-host` in us-east-2 through the host's setup (each step above, the
-agent's hello, the metadata service off), an Ubuntu VM on it (`--mac-host`) started and driven, a macOS VM built and
-started (`sh -c sw_vers`), `cloud doctor aws` all passing, then both deleted (the host's instance ended and the host kept,
+agent's hello, the metadata service off), an Ubuntu VM on it (`--mac-host`) started and driven, a macOS VM built,
+approved from your Mac through its relayed live view (`macos approve`) and driven (`call get_desktop_state`), a copy of
+it (`--from`) arriving approved, `cloud doctor aws` all passing, then both deleted (the host's instance ended and the host kept,
 `cloud status aws` saying when it can be released), and once its 24 hours are over `cloud teardown aws` releasing it.

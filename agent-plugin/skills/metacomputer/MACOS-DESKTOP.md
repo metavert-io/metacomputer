@@ -123,8 +123,9 @@ These keep the computer what its owner set up. A task that needs one is the owne
 
 - **The live view is the VM's own window** on this Mac's screen, not Screen Sharing, and it has no password:
   `metacomputer --vm NAME view --open` opens it. A computer running without its window restarts with it (its apps
-  close: at the owner's terminal it asks first). From another device the user reaches the Mac's screen with their
-  remote desktop.
+  close: at the owner's terminal it asks first). From another device the user reaches its loopback live view, with
+  the live-view password (`metacomputer --vm NAME view --print` says how). A computer on a Mac host has only that one,
+  relayed by the host: `view --open` opens it in Screen Sharing on this Mac, and its owner approves it from here.
 - **A handoff** (`metacomputer handoff`, SKILL.md) works as on Ubuntu, with this computer's own words: its steps say the
   VM's own window on the Mac's screen (`view --open` in Terminal there) and name the computer (`--vm NAME`) when it
   isn't the default, and it makes no input reset (the driver leaves no input devices behind on macOS). Pass on its

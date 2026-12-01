@@ -1271,9 +1271,13 @@ mcp_lazy / hub: initialize ─▶ IDENTITY + HABITS + learned_notes() + the driv
 
 ## Known limitations
 
-- **Lume VNC is not loopback-only.** `_VZVNCServer` listens on every interface;
-  `metacomputer` always runs `--vnc disabled` and uses guest x11vnc behind the
-  gateway's loopback forward instead.
+- **Lume VNC is not loopback-only.** `_VZVNCServer` listens on every interface
+  as Lume starts it; `metacomputer` never runs `--vnc enabled`. An Ubuntu VM's live
+  view is the guest's x11vnc behind the gateway's loopback forward. A macOS VM's is
+  mcomp-vm's `--vnc loopback` (0.7.2-mcomp.4 or later): the same private server,
+  held to 127.0.0.1 by the runner (an interposer on Network.framework's listener
+  address calls, its listeners read back before the VM is attached), checked with its
+  `vnc-loopback-check` before every start, and left off when that fails.
 - **`lume stop` is a hard power-off for detached Linux VMs.** `metacomputer stop`
   shuts down from inside the guest and uses Lume's stop only as a fallback.
 - **One gateway per VM run.** A gateway keeps talking to the Lume process it
