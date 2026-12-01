@@ -453,8 +453,78 @@ print(json.dumps({"default": n or None, "place": place if n and not err else Non
 
 vm_port_in_use() { lsof -nP -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1; }
 
+# vm_create's checks of what must be free (its variables): the new name in no settings here and not the runner's, the
+# ports, the vault's path, the OK to build. Under its lock on choosing ports and writing settings (descriptor 9); for a
+# VM on a Mac host a provider picks or makes for it (mh), once before that (nothing is sent until they pass) and again
+# after (what changed meanwhile).
+vm_create_free() {
+  [ ! -e "$f" ] || die "config/vms/$name.env exists already: that VM's settings (metacomputer --vm $name ..., or vm delete $name)"
+  rows="$(vm_all_settings)"
+  # The name must be free everywhere: this checkout's settings and the runner (a VM, or its baseline).
+  printf '%s\n' "$rows" | "$PY" -c 'import json, sys
+for line in sys.stdin:
+    try: d = json.loads(line)
+    except ValueError: continue
+    if d.get("ok") and sys.argv[1] in (d.get("vm"), d.get("baseline")): sys.exit(1)' "$name" \
+    || die "this checkout's settings already use the name $name (metacomputer vm list)"
+  if [ -z "$rprov" ]; then
+  command -v "$LUME" >/dev/null 2>&1 || die "the VM runner $LUME isn't installed (./install.sh installs it)"
+  for v in "$name" "$name-baseline"; do
+    a="$(vm_lookup "$v")" || die "couldn't list the VMs with $LUME, so it can't tell whether $v exists; nothing was done"
+    [ "$a" = absent ] || die "the runner has a VM named $v already; vm create makes new VMs only (metacomputer vm list)"
+  done
+  fi
+  # Ports: the ones given, else the first free pair from 2300 (live view = SSH + 3700, like 2277/5977). Never one
+  # another VM's settings here use, or that something on this Mac listens on.
+  used=" $(printf '%s\n' "$rows" | "$PY" -c 'import json, sys
+out = []
+for line in sys.stdin:
+    try: d = json.loads(line)
+    except ValueError: continue
+    if d.get("ok"): out += [str(d.get("ssh_port")), str(d.get("vnc_port"))]
+print(" ".join(out))') "
+  for p in "$ssh" "$vnc"; do
+    [ -z "$p" ] && continue
+    [[ "$p" =~ ^[0-9]{4,5}$ ]] && [ "$p" -ge 1024 ] && [ "$p" -le 65535 ] || die "ports: 1024-65535 (got '$p')"
+    case "$used" in *" $p "*) die "port $p is already another VM's here (metacomputer vm list)" ;; esac
+    vm_port_in_use "$p" && die "something on this Mac listens on port $p already"
+  done
+  if [ -z "$ssh" ] || [ -z "$vnc" ]; then
+    [ -z "$ssh$vnc" ] || die "give both --ssh-port and --vnc-port, or neither (then free ones are picked)"
+    p=2300
+    while [ $p -lt 3000 ]; do
+      case "$used" in *" $p "*|*" $((p + 3700)) "*) ;; *)
+        vm_port_in_use "$p" || vm_port_in_use "$((p + 3700))" || break ;; esac
+      p=$((p + 1))
+    done
+    [ $p -lt 3000 ] || die "no free pair of ports from 2300; choose them with --ssh-port and --vnc-port"
+    ssh="$p"; vnc="$((p + 3700))"
+  fi
+  [ "$ssh" != "$vnc" ] || die "--ssh-port and --vnc-port must differ"
+  vault="$(mc_vm_default VAULT_DIR "$name")"
+  [ $(( ${#vault} + 11 )) -le 103 ] || die "the vault's socket path would be too long for macOS ($vault/vault.sock); choose a shorter name"
+  if [ "$build" = 1 ] && [ "${ASSUME_YES:-0}" != 1 ] && [ ! -t 0 ]; then
+    die "building the VM needs your OK, and there's no terminal to ask on: add --yes (or --no-build to write only its settings)"
+  fi
+}
+# vm_create's lines for a VM on the Mac host `on` (its variables), once its settings read (config/hosts/HOST.env).
+vm_create_host_lines() {
+  a="$("$PY" -c 'import sys; sys.path.insert(0, sys.argv[1]); from hostkit import hosts
+try: hosts.read_host(sys.argv[2])
+except Exception as e: print(e); sys.exit(1)' "$LAB_ROOT/lib" "$on")" || die "$a"
+  rlabel="the host $on"
+  rlines=("SSH_HOST=$on" "SSH_HOST_PORT=22" "IDLE_STOP=off" "VNC_PASSWORD_STORE=file")
+}
+# EXIT trap while a Mac host set up for this vm create has no VM's settings yet (MC_MH_PROVIDER, MC_MH_HOST): that
+# provider's own step ends it (it would bill for nothing), then the command exits as it was going to.
+vm_create_mh_abort() {
+  local rc=$?
+  trap - EXIT
+  "pv_${MC_MH_PROVIDER//-/_}_vm_mac_host" end "$MC_MH_HOST"
+  exit "$rc"
+}
 vm_create() { # NAME [--os OS] [--ssh-port P] [--vnc-port P] [--no-build] [--yes] | NAME --on PLACE [--host H --user U --port P] [--size S] [--region R] [--egress E]
-  local name="" ssh="" vnc="" build=1 a a2 used p f vault rows k v def tmp rc o ov only="" os="" own="" nc="" left=""
+  local name="" ssh="" vnc="" build=1 a a2 used p f vault rows k v def tmp rc o ov only="" os="" own="" nc="" left="" MH_MADE=""
   # A guest's own options (--os macos: its setup help and when its approvals are asked: guests/OS/cli.sh's
   # gs_OS_cli_create_check reads them).
   local opt_setup_help="" opt_after_setup="" opt_approve="" opt_from="" GS_CREATE_LINES=() GS_CREATE_INSTEAD=() GS_CREATE_AGAIN=""
@@ -526,17 +596,22 @@ vm_create() { # NAME [--os OS] [--ssh-port P] [--vnc-port P] [--no-build] [--yes
   [ "$rc" != 3 ] || [ -f "$LAB_ROOT/config/hosts/$on.env" ] \
     || die "--on $on: vm create makes a VM on this Mac (local), sets up your own server (server), makes one on $(mc_pv_list ", " " or " label_place), or on a Mac host you control (metacomputer host add)"
   # A place whose computers of this system are VMs on a Mac host it makes for this Mac (its manifest's mac_host_os), or
-  # one of any system with its --mac-host: its own step (providers/NAME/cli.sh pv_NAME_vm_mac_host) picks a host of
-  # this checkout's there with room, or makes one (what that bills said first, and only with its own flag), and names
-  # it in `on`: the VM is then made on that host as on any Mac host you control (--on HOST, docs/hosts.md).
+  # one of any system with its --mac-host (mh: that provider). Its own step (providers/NAME/cli.sh pv_NAME_vm_mac_host)
+  # checks what's its to check first (`check`: nothing is sent); every other check below runs and the VM's name is held
+  # before it picks a host of this checkout's there with room, or makes one (`pick`: what that bills said first, and
+  # only with its own flag) and names it in `on`: the VM is then made on that host as on any Mac host you control
+  # (--on HOST, docs/hosts.md). A create that fails after a host was set up for it, before its settings are written,
+  # ends that host (`end`): it would bill for nothing.
+  local mh=""
   if [ -n "$on" ] && mc_pv_known "$on" && mc_pv_has vm_mac_host "$on"; then
-    case " $(mc_pv "$on" mac_host_os || true) " in *" ${os:-$MC_GUEST_DEFAULT} "*) a=1 ;; *) a="${opt_mac_host:-}" ;; esac
-    if [ -n "$a" ]; then
-      [ ${#name} -le 17 ] || die "a VM on a Mac host: a name of up to 17 characters (the host names it CONTROLLER-NAME); nothing was done"
-      [ ! -e "$MC_VMS_DIR/$name.env" ] || die "config/vms/$name.env exists already: that VM's settings (metacomputer --vm $name ..., or vm delete $name)"
-      [ "$build" = 1 ] || die "--no-build doesn't go with a VM on a Mac host $(mc_pv "$on" label) makes: the host is set up for it now, or not at all"
-      "pv_${on//-/_}_vm_mac_host"      # sets on= the host's name; clears what it consumed (its flags, --size, --region)
-    fi
+    case " $(mc_pv "$on" mac_host_os || true) " in *" ${os:-$MC_GUEST_DEFAULT} "*) mh="$on" ;; *) [ -z "${opt_mac_host:-}" ] || mh="$on" ;; esac
+  fi
+  if [ -n "$mh" ]; then
+    [ ${#name} -le 17 ] || die "a VM on a Mac host: a name of up to 17 characters (the host names it CONTROLLER-NAME); nothing was done"
+    [ ! -e "$MC_VMS_DIR/$name.env" ] || die "config/vms/$name.env exists already: that VM's settings (metacomputer --vm $name ..., or vm delete $name)"
+    [ "$build" = 1 ] || die "--no-build doesn't go with a VM on a Mac host $(mc_pv "$mh" label) makes: the host is set up for it now, or not at all"
+    [ -z "$opt_from" ] || die "--from with --on $mh: a copy is made on the host its approved VM is on, so name that host: vm create $name --on HOST --from $opt_from (metacomputer list shows where $opt_from is); nothing was done"
+    "pv_${mh//-/_}_vm_mac_host" check
   fi
   # A VM this Mac keeps for a controlling Mac (its host agent, lib/hostkit/agent.py, asks with MCOMP_HOSTED_VM="ID
   # VMID", docs/hosts.md): on this Mac, named ID-NAME; none of this Mac's own choices are copied into it but its runner
@@ -557,6 +632,7 @@ vm_create() { # NAME [--os OS] [--ssh-port P] [--vnc-port P] [--no-build] [--yes
   # this checkout's on the same host.
   local hosted=0
   case "${on:-local}" in local|mac|server) ;; *) [ ! -f "$LAB_ROOT/config/hosts/$on.env" ] || hosted=1 ;; esac
+  [ -z "$mh" ] || hosted=1     # on a Mac host its provider picks or makes below: a hosted VM's checks, now
   if [ "$hosted" = 1 ]; then
     [ ${#name} -le 17 ] || die "a VM on a Mac host: a name of up to 17 characters (the host names it CONTROLLER-NAME)"
     [ -z "$opt_setup_help$opt_after_setup$opt_approve" ] || die "--setup-help, --after-setup and --approve aren't for a VM on a Mac host: its setup is the host's own, and its approvals are its owner's, on the host's screen"
@@ -614,13 +690,14 @@ except Exception as e: print(e); sys.exit(1)' "$LAB_ROOT/lib" "$host" "$hport")"
       if [ "$hosted" = 1 ]; then
       # A VM on a Mac host you control: its host's settings are config/hosts/HOST.env (lib/hostkit), its SSH goes through
       # the host's agent (TRANSPORT=host), and nothing about it is a provider's (no size, region, idle stop or egress).
-      [ -z "$host$huser$hport$size$region$idle$only" ] || die "--host, --user, --port, --size, --region, --idle-stop and a provider's own options aren't for a VM on a Mac host (its host: config/hosts/$on.env)"
+      # On one its provider picks or makes (mh), --size and --region are the host's, for that provider's own step.
+      a="$host$huser$hport$idle$only"; [ -n "$mh" ] || a="$a$size$region"
+      [ -z "$a" ] || die "--host, --user, --port, --size, --region, --idle-stop and a provider's own options aren't for a VM on a Mac host (its host: config/hosts/$on.env)"
       [ -z "$egress" ] || die "--egress isn't for a VM on a Mac host: its network is the host's gateway (no host LAN, tailnet or host services), set there by its owner"
-      a="$("$PY" -c 'import sys; sys.path.insert(0, sys.argv[1]); from hostkit import hosts
-try: hosts.read_host(sys.argv[2])
-except Exception as e: print(e); sys.exit(1)' "$LAB_ROOT/lib" "$on")" || die "$a"
-      rprov=mac-host; rlabel="the host $on"
-      rlines=("SSH_HOST=$on" "SSH_HOST_PORT=22" "IDLE_STOP=off" "VNC_PASSWORD_STORE=file")
+      rprov=mac-host
+      if [ -z "$mh" ]; then
+        vm_create_host_lines
+      fi                           # (mh: once its provider's step has picked the host, below)
       else
       mc_pv_known "$on" || die "--on $on: vm create makes a VM on this Mac (local), sets up your own server (server), makes one on $(mc_pv_list ", " " or " label_place), or on a Mac host you control (metacomputer host add)"
       rprov="$on"; rlabel="$(mc_pv "$on" label || true)"
@@ -644,7 +721,7 @@ except Exception as e: print(e); sys.exit(1)' "$LAB_ROOT/lib" "$on" "$size" "$re
   esac
   for o in $MC_PROVIDER_CREATE_ONLY $MC_PROVIDER_CREATE_FLAGS_ONLY; do      # a provider's own option, for it only
     ov="opt_${o#--}"; ov="${ov//-/_}"; a="$(mc_pv_option "$o" provider || true)"
-    [ "$rprov" = "$a" ] || [ -z "${!ov}" ] || die "$o is for --on $a"
+    [ "$rprov" = "$a" ] || [ -z "${!ov}" ] || { [ -n "$mh" ] && [ "$mh" = "$a" ]; } || die "$o is for --on $a"
   done
   case "${egress:-internet}" in internet|off) ;; *) die "--egress: internet or off" ;; esac
   # A size the provider has may still not be one for its operating system (its manifest's os entry: sizes).
@@ -652,8 +729,8 @@ except Exception as e: print(e); sys.exit(1)' "$LAB_ROOT/lib" "$on" "$size" "$re
     a="$("$PY" "$LAB_ROOT/lib/placement.py" os-ok --on "$on" --os "${os:-$MC_GUEST_DEFAULT}" --size "$size")" \
       || die "${a:-the check of --size $size for ${os:-$MC_GUEST_DEFAULT} on $on failed}; nothing was written"
   fi
-  if [ "$rprov" = mac-host ]; then rlines=("PLACE=$on" "PROVIDER=$rprov" "TRANSPORT=host" "EGRESS=internet" "${rlines[@]}")
-  elif [ -n "$rprov" ]; then rlines=("PLACE=$on" "PROVIDER=$rprov" "TRANSPORT=$(mc_pv "$rprov" transport || echo ssh)" "EGRESS=${egress:-internet}" "${rlines[@]}"); fi
+  if [ "$rprov" = mac-host ]; then [ -n "$mh" ] || rlines=("PLACE=$on" "PROVIDER=$rprov" "TRANSPORT=host" "EGRESS=internet" ${rlines[@]+"${rlines[@]}"})
+  elif [ -n "$rprov" ]; then rlines=("PLACE=$on" "PROVIDER=$rprov" "TRANSPORT=$(mc_pv "$rprov" transport || echo ssh)" "EGRESS=${egress:-internet}" ${rlines[@]+"${rlines[@]}"}); fi
   # The new VM's lock, from the first look until the build ends (the build inherits it): one change per VM at a time.
   rc=0; lock_hold "$(vm_lock_name "$name")" "${MCOMP_LOCK_WAIT:-10}" "metacomputer vm create $name" || rc=$?
   case "$rc" in
@@ -670,53 +747,28 @@ except Exception as e: print(e); sys.exit(1)' "$LAB_ROOT/lib" "$on" "$size" "$re
     *) die "couldn't make the private lock folder (MCOMP_LOCK_DIR, or the per-user temporary folder)" ;;
   esac
   f="$MC_VMS_DIR/$name.env"
-  [ ! -e "$f" ] || die "config/vms/$name.env exists already: that VM's settings (metacomputer --vm $name ..., or vm delete $name)"
-  rows="$(vm_all_settings)"
-  # The name must be free everywhere: this checkout's settings and the runner (a VM, or its baseline).
-  printf '%s\n' "$rows" | "$PY" -c 'import json, sys
-for line in sys.stdin:
-    try: d = json.loads(line)
-    except ValueError: continue
-    if d.get("ok") and sys.argv[1] in (d.get("vm"), d.get("baseline")): sys.exit(1)' "$name" \
-    || die "this checkout's settings already use the name $name (metacomputer vm list)"
-  if [ -z "$rprov" ]; then
-  command -v "$LUME" >/dev/null 2>&1 || die "the VM runner $LUME isn't installed (./install.sh installs it)"
-  for v in "$name" "$name-baseline"; do
-    a="$(vm_lookup "$v")" || die "couldn't list the VMs with $LUME, so it can't tell whether $v exists; nothing was done"
-    [ "$a" = absent ] || die "the runner has a VM named $v already; vm create makes new VMs only (metacomputer vm list)"
-  done
-  fi
-  # Ports: the ones given, else the first free pair from 2300 (live view = SSH + 3700, like 2277/5977). Never one
-  # another VM's settings here use, or that something on this Mac listens on.
-  used=" $(printf '%s\n' "$rows" | "$PY" -c 'import json, sys
-out = []
-for line in sys.stdin:
-    try: d = json.loads(line)
-    except ValueError: continue
-    if d.get("ok"): out += [str(d.get("ssh_port")), str(d.get("vnc_port"))]
-print(" ".join(out))') "
-  for p in "$ssh" "$vnc"; do
-    [ -z "$p" ] && continue
-    [[ "$p" =~ ^[0-9]{4,5}$ ]] && [ "$p" -ge 1024 ] && [ "$p" -le 65535 ] || die "ports: 1024-65535 (got '$p')"
-    case "$used" in *" $p "*) die "port $p is already another VM's here (metacomputer vm list)" ;; esac
-    vm_port_in_use "$p" && die "something on this Mac listens on port $p already"
-  done
-  if [ -z "$ssh" ] || [ -z "$vnc" ]; then
-    [ -z "$ssh$vnc" ] || die "give both --ssh-port and --vnc-port, or neither (then free ones are picked)"
-    p=2300
-    while [ $p -lt 3000 ]; do
-      case "$used" in *" $p "*|*" $((p + 3700)) "*) ;; *)
-        vm_port_in_use "$p" || vm_port_in_use "$((p + 3700))" || break ;; esac
-      p=$((p + 1))
-    done
-    [ $p -lt 3000 ] || die "no free pair of ports from 2300; choose them with --ssh-port and --vnc-port"
-    ssh="$p"; vnc="$((p + 3700))"
-  fi
-  [ "$ssh" != "$vnc" ] || die "--ssh-port and --vnc-port must differ"
-  vault="$(mc_vm_default VAULT_DIR "$name")"
-  [ $(( ${#vault} + 11 )) -le 103 ] || die "the vault's socket path would be too long for macOS ($vault/vault.sock); choose a shorter name"
-  if [ "$build" = 1 ] && [ "${ASSUME_YES:-0}" != 1 ] && [ ! -t 0 ]; then
-    die "building the VM needs your OK, and there's no terminal to ask on: add --yes (or --no-build to write only its settings)"
+  local ssh0="$ssh" vnc0="$vnc"
+  vm_create_free
+  if [ -n "$mh" ]; then
+    # Every check has passed and the VM's name is held: now its provider's own step picks the host, or sets one up (it
+    # can take an hour: the lock on choosing ports and writing settings isn't held meanwhile, and they're checked again
+    # after).
+    exec 9>&-
+    "pv_${mh//-/_}_vm_mac_host" pick    # sets on= the host's name (MH_MADE=1: set up now); clears its flags, --size, --region
+    if [ -n "$MH_MADE" ]; then
+      MC_MH_PROVIDER="$mh"; MC_MH_HOST="$on"
+      trap vm_create_mh_abort EXIT      # until its settings are written: a failure ends the host set up for it
+    fi
+    vm_create_host_lines
+    rlines=("PLACE=$on" "PROVIDER=$rprov" "TRANSPORT=host" "EGRESS=internet" ${rlines[@]+"${rlines[@]}"})
+    rc=0; lock_hold "vms-create" "${MCOMP_LOCK_WAIT:-120}" "metacomputer vm create $name" 9 || rc=$?
+    case "$rc" in
+      0) ;;
+      1) die "another metacomputer vm create is choosing ports ($LOCK_OWNER); nothing more was done. Run this again when it's done" ;;
+      *) die "couldn't make the private lock folder (MCOMP_LOCK_DIR, or the per-user temporary folder)" ;;
+    esac
+    ssh="$ssh0"; vnc="$vnc0"
+    vm_create_free                      # again: what changed while the host was picked
   fi
   # The file: who it is, then the Mac's choices that this checkout's settings make differently from the defaults.
   ( umask 077; mkdir -p "$MC_VMS_DIR" ) || die "couldn't make config/vms/"
@@ -763,6 +815,7 @@ print(" ".join(out))') "
   a="$(mc_load_settings "$name" "" >/dev/null 2>&1 || { printf '%s' "$MC_REFUSAL"; exit 1; })" \
     || { rm -f "$f"; die "the new settings were refused, so they were removed: $a"; }
   exec 9>&-   # the settings are written: the next vm create sees them (the VM's own lock stays, through the build)
+  [ -z "${MH_MADE:-}" ] || trap - EXIT      # the host set up for it now has its VM: vm delete ends both
   MCOMP_VM_NOTICE=1
   if [ -n "$rprov" ]; then
     printf '%s\n' "metacomputer: new computer $name ($(if [ "$rprov" = ubuntu-vm ]; then echo "your own server, $huser@$host"; elif [ "$rprov" = mac-host ]; then echo "on $rlabel, a Mac you control${os:+, $(mc_gs "$os" label)}"; elif mc_pv_has vm_said "$rprov"; then "pv_${rprov//-/_}_vm_said"; else echo "$rlabel, $size${region:+ in $region}"; fi)): config/vms/$name.env, live view through SSH on 127.0.0.1:$vnc, vault $(mc_tilde "$vault")" >&2
@@ -827,6 +880,7 @@ print(" ".join(out))') "
       warn "the build of $name failed (above). Its settings stay in config/vms/$name.env: metacomputer --vm $name build --replace tries again; metacomputer vm delete $name removes it all"
     else
       warn "the build of $name failed (above). Its settings stay in config/vms/$name.env: metacomputer --vm $name build tries again; metacomputer vm delete $name removes it all"
+      [ -z "${MH_MADE:-}" ] || warn "the Mac host $on was set up for it now by $(mc_pv "$mh" label), which bills it while it's there: metacomputer vm delete $name also ends the host (its last VM)"
     fi
   fi
   return "$rc"
@@ -1120,9 +1174,10 @@ vm_delete_remote() {
   ok "deleted: ${list:-nothing}"
   # The last of this checkout's VMs on a Mac host a provider made for it (the host's HOST_PROVIDER): that provider's own
   # step ends the host there (providers/NAME/cli.sh pv_NAME_host_idle: it says what stays, and why).
-  if [ "${PROVIDER:-}" = mac-host ] && [ "$forget" = 0 ]; then
+  # With --forget (the host didn't answer) nothing is ended there: the step says what keeps billing and what ends it.
+  if [ "${PROVIDER:-}" = mac-host ]; then
     a="$("$PY" "$LAB_ROOT/lib/hostkit/hosts.py" made-by "${SSH_HOST:-}" 2>/dev/null || true)"
-    if [ -n "$a" ] && mc_pv_known "$a" && mc_pv_has host_idle "$a"; then "pv_${a//-/_}_host_idle" "${SSH_HOST:-}"; fi
+    if [ -n "$a" ] && mc_pv_known "$a" && mc_pv_has host_idle "$a"; then "pv_${a//-/_}_host_idle" "${SSH_HOST:-}" "$forget"; fi
   fi
   if [ "$forget" = 1 ]; then
     a="$("$PY" -c 'import sys; sys.path.insert(0, sys.argv[1]); from hostkit import hosts

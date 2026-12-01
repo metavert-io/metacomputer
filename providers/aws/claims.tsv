@@ -42,9 +42,9 @@ docs/aws.md	`--allocate-host` \(never implied by `--yes`\), at your own terminal
 docs/aws.md	`--allocate-host` \(never implied by `--yes`\), at your own terminal	cli.sh	[ -z "${opt_allocate_host:-}" ] || args+=(--allocate-host)
 docs/aws.md	A host is released only with no instance on it and once its 24 hours are over, by its id after reading it again	adapter.py	        h = self.dedicated_host(hid)
 docs/aws.md	A host is released only with no instance on it and once its 24 hours are over, by its id after reading it again	adapter.py	        if h["instances"]:
-docs/aws.md	A host is released only with no instance on it and once its 24 hours are over, by its id after reading it again	adapter.py	        if not self.releasable(h):
-docs/aws.md	tagged `metacomputer=dedicated-host` and the operation as it's allocated	adapter.py	HOST_TAG = "dedicated-host"
-docs/aws.md	tagged `metacomputer=dedicated-host` and the operation as it's allocated	adapter.py	"ClientToken": op,\n
+docs/aws.md	A host is released only with no instance on it and once its 24 hours are over, by its id after reading it again	adapter.py	        if after is None or self._wall() < after:
+docs/aws.md	tagged `metacomputer=dedicated-host`, the operation and its claim as it's allocated	adapter.py	HOST_TAG = "dedicated-host"
+docs/aws.md	tagged `metacomputer=dedicated-host`, the operation and its claim as it's allocated	adapter.py	"ClientToken": op,\n
 docs/aws.md	\*\*no key pair\*\* \(ec2-macos-init doesn't need one	machost.py	!KeyName
 docs/aws.md	\*\*no key pair\*\* \(ec2-macos-init doesn't need one	adapter.py	!KeyName
 docs/aws.md	\*\*The metadata service turned off\*\* at the instance	machost.py	        api.metadata_off(iid)
@@ -58,3 +58,22 @@ docs/aws.md	\*\*Up to 2 VMs a host\*\*	manifest.py	VMS_PER_HOST = 2
 SECURITY.md	`sudo -n` checked refused after the restart	machost.py	        if f.get("sudo") != "no":
 SECURITY.md	`sudo -n` checked refused after the restart	mac-host-setup.zsh	if sudo -n true >/dev/null 2>&1; then print "sudo=yes"; else print "sudo=no"; fi
 SECURITY.md	Its SSH host key is made on your Mac and pinned before anything connects	machost.py	"-oStrictHostKeyChecking=yes", f"-oHostKeyAlias=mchost-{name}"
+docs/aws.md	with `CreateTags` of that tag alone, read back 10 seconds later	adapter.py	self.call("CreateTags", {"ResourceId.1": hid, "Tag.1.Key": CLAIM_TAG, "Tag.1.Value": f"{op} {self.now_tag()}"},
+docs/aws.md	with `CreateTags` of that tag alone, read back 10 seconds later	adapter.py	CLAIM_SETTLE_S = 10
+docs/aws.md	with `CreateTags` of that tag alone, read back 10 seconds later	adapter.py	self._sleep(CLAIM_SETTLE_S)\n        return self.holds_claim(hid, op)
+docs/aws.md	read again right before the launch	machost.py	if not api.holds_claim(rec["host"], op):
+docs/aws.md	For 30 minutes from its time no other setup takes the host and no sweep releases it	adapter.py	CLAIM_S = 1800
+docs/aws.md	For 30 minutes from its time no other setup takes the host and no sweep releases it	adapter.py	now >= after and not self.claimed(h, op, now)
+docs/aws.md	For 30 minutes from its time no other setup takes the host and no sweep releases it	machost.py	and not api.claimed(h)), key=lambda h: h.get("allocated") or "", reverse=True)
+docs/aws.md	`SecKeychainGetStatus`'s unlocked bit \(`kSecUnlockStateStatus`\)	mac-host-setup.zsh	word = "unlocked" if st.value & 1 else "locked"      # kSecUnlockStateStatus
+docs/aws.md	`SecKeychainGetStatus`'s unlocked bit \(`kSecUnlockStateStatus`\)	mac-host-setup.zsh	<key>LimitLoadToSessionType</key><string>Aqua</string>
+docs/aws.md	`SecKeychainGetStatus`'s unlocked bit \(`kSecUnlockStateStatus`\)	mac-host-setup.zsh	!show-keychain-info
+docs/aws.md	it doesn't by itself end a host you've paid for	machost.py	!login keychain isn't unlocked
+docs/aws.md	it doesn't by itself end a host you've paid for	machost.py	rec["keychain"] = keychain
+docs/aws.md	started detached from the SSH session \(`nohup`, every descriptor away from it\)	mac-host-setup.zsh	nohup /sbin/shutdown -r +1 </dev/null >/dev/null 2>&1 &
+docs/aws.md	started detached from the SSH session \(`nohup`, every descriptor away from it\)	machost.py	ok = (done and rc in (0, SSH_DROPPED)) if restarts else rc == 0
+docs/aws.md	only when that host's own setup made it, under that lock, once no instance of metacomputer's is left there	machost.py	vpc = rec.get("made_network")
+docs/aws.md	only when that host's own setup made it, under that lock, once no instance of metacomputer's is left there	machost.py	with R.network_lock(PROVIDER):\n            if api.instances():\n                return
+docs/aws.md	Its name, `ec2-mac-N`, is chosen under a lock, right before its record is written	machost.py	name = new_name(R)          # under the lock
+docs/aws.md	kept for 20 minutes\), so two creates at once never put three there	machost.py	RESERVE_S = 1200
+docs/aws.md	tagged `metacomputer=dedicated-host`, the operation and its claim as it's allocated	adapter.py	CLAIM_TAG: f"{op} {self.now_tag()}",

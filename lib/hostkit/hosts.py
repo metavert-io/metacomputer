@@ -4,7 +4,8 @@ Mac reaches a host's agent.
 
     hosts.py add NAME --ssh ACCOUNT@ADDRESS [--port N] [--checkout DIR] [--python PATH] [--fingerprint SHA256:...]
     hosts.py list [--json] | status NAME [--json] | remove NAME
-    hosts.py made-by NAME             the provider that made host NAME for this Mac (its HOST_PROVIDER), or nothing
+    hosts.py made-by NAME             the provider that made host NAME for this Mac (its HOST_PROVIDER; before its
+                                      settings exist, or when they can't be read, its record's), or nothing
     hosts.py doctor [--json]          on a host: what could stand in a controller's key line's way there
 
 A host a provider made for this Mac (`vm create --on PLACE --os OS` where the place's manifest says its computers of
@@ -46,6 +47,9 @@ sys.path.insert(0, LIB)
 from hostkit import words as W  # noqa: E402
 
 HOSTS_DIR = os.path.join(LAB, "config", "hosts")
+# A provider-made host's record (its own code writes it: RECORDS_DIR/NAME/remote.json, with the provider's name in
+# "provider"), there from before the host's settings are written (a setup under way, or one cut off) until it's ended.
+RECORDS_DIR = os.path.join(LAB, ".run-hosts")
 SSH = "/usr/bin/ssh"
 KEYS = ("HOST_SSH", "HOST_PORT", "HOST_CONTROLLER", "HOST_PYTHON", "HOST_CHECKOUT")
 # A setting only a host a provider made has: that provider's registered name (lib/cloud/registry.py), never another word.
@@ -728,8 +732,30 @@ def made_label(provider):
 
 
 def made_by(name):
-    """The provider that made host NAME for this Mac (its HOST_PROVIDER), or None (one added with host add)."""
-    return read_host(name).get("HOST_PROVIDER")
+    """The provider that made host NAME for this Mac, or None (one added with host add): its settings' HOST_PROVIDER;
+    when it has no settings yet (a setup under way, or one cut off) or they can't be read, the provider its record names
+    (record_provider). Refused when neither says."""
+    try:
+        return read_host(name).get("HOST_PROVIDER")
+    except Refused:
+        p = record_provider(name)
+        if p:
+            return p
+        raise
+
+
+def record_provider(name):
+    """The registered provider a provider-made host's record names (RECORDS_DIR/NAME/remote.json, read without following
+    a link), or None."""
+    import json
+    from cloud import registry
+    try:
+        fd = os.open(os.path.join(RECORDS_DIR, check_name(name), "remote.json"), os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd) as f:
+            p = json.loads(f.read(65536)).get("provider")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return p if isinstance(p, str) and PROVIDER_WORD.fullmatch(p) and p in registry.PROVIDERS else None
 
 
 def cmd_made_by(a):
@@ -746,7 +772,10 @@ def cmd_remove(a):
     name = check_name(a.name)
     if not os.path.exists(host_file(name)):
         raise Refused(f"there's no host called {name} (metacomputer host list)")
-    p = read_host(name).get("HOST_PROVIDER")
+    try:
+        p = read_host(name).get("HOST_PROVIDER")
+    except Refused:
+        p = record_provider(name)       # settings that can't be read: still removed, unless a provider made the host
     if p:
         raise Refused(f"{name} was made by {made_label(p)} for this Mac: metacomputer host remove {name} ends it there "
                       "(with that provider's credentials in its environment); this program alone doesn't")

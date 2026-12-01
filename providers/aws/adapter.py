@@ -38,8 +38,9 @@ internet gateway of metacomputer's attached to nothing is attached before anothe
 macOS: VMs on an EC2 Mac dedicated host (providers/aws/machost.py): the host is allocated (only with vm create's
 --allocate-host: EC2 bills it 24 hours at least) or reused, tagged metacomputer=dedicated-host, and Amazon's own macOS
 image (owner alias amazon) is launched on it with the same network parts and metadata options as above; the instance is
-then set up as a Mac host you control (docs/hosts.md). A host is released only with no instance on it and once its 24
-hours are over: by the next command that asks EC2 (sweep_hosts), or cloud teardown.
+then set up as a Mac host you control (docs/hosts.md). A host is claimed before it's launched on (CLAIM_TAG: as it's
+allocated, or CreateTags of the claim alone, read back). A host is released only with no instance on it, once its 24
+hours are over and with no live claim on it: by the next command that asks EC2 (sweep_hosts), or cloud teardown.
 
 Teardown (vm delete, a failed build's abort, cloud teardown) deletes what it made, each read by its id and tags first:
 the instance (and its disk and network card with it), its subnet, network ACL and security group, any Elastic IP or key
@@ -79,6 +80,17 @@ MAC_MIN_VERSION = (15, 6)
 # it after its last instance, up to hours on Apple silicon: nothing can be launched, nothing bills meanwhile).
 HOST_LIVE = ("available", "pending", "under-assessment", "configuring")
 QUOTA = ("HostLimitExceeded", "LimitExceeded")
+# A setup's claim on a dedicated host it's about to launch on (tag metacomputer-claim = "OPERATION TIME"): written as the
+# host is allocated (its tags), or before a free one is used (CreateTags, then read back after CLAIM_SETTLE_S: the last
+# claim written is the one every Mac reads), and read again right before RunInstances. While it's live (CLAIM_S from its
+# time) no other setup takes the host and no sweep, on any Mac, releases it; once the instance is on it, the host lists
+# it, which keeps both away. One left by a setup that was cut off lapses by itself.
+CLAIM_TAG = "metacomputer-claim"
+CLAIM_S = 1800
+CLAIM_SETTLE_S = 10
+# Errors that say these credentials may not list dedicated hosts at all (a policy without docs/aws.md's EC2 Mac
+# statements): Ubuntu-only status and teardown go on without them, saying so.
+DENIED = ("UnauthorizedOperation", "AccessDenied", "AccessDeniedException")
 VPC_CIDR = "10.79.0.0/16"
 SUBNET_PREFIX = 28
 DISK_GB = 30
@@ -179,6 +191,14 @@ def aws_time(text):
         return None
 
 
+def claim_of(value):
+    """{claim_op, claim_at} of a host's claim tag ("OPERATION TIME"), each None when it isn't one."""
+    parts = str(value or "").split(" ")
+    if len(parts) == 2 and OP.fullmatch(parts[0]) and aws_time(parts[1]) is not None:
+        return {"claim_op": parts[0], "claim_at": aws_time(parts[1]).isoformat()}
+    return {"claim_op": None, "claim_at": None}
+
+
 def revoke_params(sg, p):
     """RevokeSecurityGroupEgress's parameters for one of a group's outbound permissions (an ipPermissionsEgress item),
     with every kind of destination EC2 lists in it: IPv4 and IPv6 blocks, security groups (UserIdGroupPairs, the Query
@@ -228,6 +248,16 @@ def user_data_bytes(text):
     if len(raw) > MAX_USER_DATA:
         raise AdapterError(f"the user-data is {len(raw)} bytes compressed: more than EC2's {MAX_USER_DATA}")
     return raw
+
+
+class NotAllocated(AdapterError):
+    """AllocateHosts refused, or never sent: no dedicated host was allocated (a size or operation refused before it was
+    sent, the account's quota used up)."""
+
+
+def host_denied(e):
+    """Whether an error listing dedicated hosts says these credentials may not (no EC2 Mac statements in the policy)."""
+    return isinstance(e, ProviderError) and e.code in DENIED
 
 
 class AWSAPI(API):
@@ -293,7 +323,7 @@ class AWSAPI(API):
                 if again and not last:
                     self._sleep(min(2 ** attempt, 20))
                     continue
-                if action == "RunInstances" or action.startswith("Create"):
+                if action in ("RunInstances", "AllocateHosts") or action.startswith("Create"):
                     raise LaunchUnknown(f"Amazon EC2's API didn't answer {action} ({self.scrub(e)})") from None
                 raise AdapterError(f"Amazon EC2's API didn't answer ({self.scrub(e)})") from None
             if 200 <= status < 300:
@@ -914,8 +944,17 @@ class AWSAPI(API):
         return {"region": self.region, "network": nets[0] if nets else None, "networks": nets,
                 "gateways_unattached": self.unattached_gateways(gws), "security_groups": self.firewalls(),
                 "subnets": self.subnets(), "network_acls": self.network_acls(), "key_pairs": self.keys(),
-                "elastic_ips": self.addresses(), "disks_left": self.boot_volumes(),
-                "dedicated_hosts": [dict(h, releasable_now=self.releasable(h)) for h in self.hosts()]}
+                "elastic_ips": self.addresses(), "disks_left": self.boot_volumes(), **self.hosts_listing()}
+
+    def hosts_listing(self):
+        """cloud status's dedicated hosts: each with whether it may be released now; or, when these credentials may not
+        list them (no EC2 Mac statements in the policy) or the listing fails, none and why (status goes on)."""
+        try:
+            return {"dedicated_hosts": [dict(h, releasable_now=self.releasable(h)) for h in self.hosts()]}
+        except AdapterError as e:
+            return {"dedicated_hosts": [], "dedicated_hosts_unlisted": (
+                "these credentials may not list dedicated hosts (no EC2 Mac statements in the policy, docs/aws.md): "
+                if host_denied(e) else "") + str(e)[:300]}
 
     # --- the instance ---------------------------------------------------------------------------------------------
     def launch(self, name, size, subnet, sg, image, user_data, op, host=None, disk_gb=DISK_GB):
@@ -1026,7 +1065,7 @@ class AWSAPI(API):
                 "release_after": after.isoformat() if after else None,
                 "instances": [x.get("instanceId") for x in ec2.items(h.get("instances")) if isinstance(x, dict)
                               and x.get("instanceId")],
-                "tag": t.get(TAG), "op": t.get(OP_TAG)}
+                "tag": t.get(TAG), "op": t.get(OP_TAG), **claim_of(t.get(CLAIM_TAG))}
 
     def hosts(self):
         """metacomputer's dedicated hosts in this region (tagged metacomputer=dedicated-host), less released ones."""
@@ -1047,11 +1086,62 @@ class AWSAPI(API):
                                "alone")
         return h if h["state"] in HOST_LIVE else None
 
-    def releasable(self, h, now=None):
-        """Whether a host may be released now: no instance on it, and its 24 hours over."""
+    def claimed(self, h, op=None, now=None):
+        """Whether another setup's claim on host h is live (CLAIM_S from its time): one by `op` isn't another's."""
+        if not h.get("claim_op") or h["claim_op"] == op:
+            return False
+        at = aws_time(h.get("claim_at"))
+        now = now or self._wall()
+        return at is not None and now < at + datetime.timedelta(seconds=CLAIM_S)
+
+    def releasable(self, h, now=None, op=None):
+        """Whether a host may be released now: no instance on it, its 24 hours over, and no live claim on it but `op`'s
+        (a setup about to launch on it, here or on another Mac)."""
         now = now or self._wall()
         after = aws_time(h.get("release_after")) if h.get("release_after") else None
-        return not h["instances"] and after is not None and now >= after
+        return not h["instances"] and after is not None and now >= after and not self.claimed(h, op, now)
+
+    def now_tag(self):
+        return self._wall().astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def claim_host(self, hid, op):
+        """This setup's claim on the dedicated host `hid` (metacomputer's, free: no instance, no live claim but its own),
+        written (CreateTags of the claim alone: docs/aws.md's ClaimItsOwnDedicatedHosts), then read back after
+        CLAIM_SETTLE_S: True only when it's still this operation's (two setups that claim at once both read the one written
+        last). Raises when the host isn't metacomputer's or isn't free."""
+        if not OP.fullmatch(op or ""):
+            raise AdapterError("a dedicated host is claimed for one operation: its id is 32 hex digits")
+        h = self.dedicated_host(hid)
+        if h is None or h["state"] != "available" or h["instances"] or self.claimed(h, op):
+            return False
+        self.call("CreateTags", {"ResourceId.1": hid, "Tag.1.Key": CLAIM_TAG, "Tag.1.Value": f"{op} {self.now_tag()}"},
+                  what="the claim on the dedicated host")
+        self._sleep(CLAIM_SETTLE_S)
+        return self.holds_claim(hid, op)
+
+    def unclaim_host(self, hid, op):
+        """This setup's claim on `hid` let go (the claim tag emptied), if it's still this operation's: a setup that ended
+        or failed leaves the host free for the next at once. Best effort (False when it couldn't be read or written)."""
+        try:
+            h = self.dedicated_host(hid)
+            if h is None or h["claim_op"] != op:
+                return False
+            self.call("CreateTags", {"ResourceId.1": hid, "Tag.1.Key": CLAIM_TAG, "Tag.1.Value": ""},
+                      what="the claim on the dedicated host")
+            return True
+        except AdapterError:
+            return False
+
+    def holds_claim(self, hid, op):
+        """Whether the dedicated host `hid`, read by its id now, is free for operation `op` to launch on: available, no
+        instance, and its claim `op`'s."""
+        h = self.dedicated_host(hid)
+        return bool(h and h["state"] == "available" and not h["instances"] and h["claim_op"] == op)
+
+    def hosts_of_op(self, op):
+        """metacomputer's dedicated hosts in this region that operation `op` allocated (its tag): how an allocation whose
+        answer was lost is found."""
+        return [h for h in self.hosts() if h["op"] == op]
 
     def allocate_host(self, size, zone, op):
         """A new dedicated host for `size` in `zone`, with the operation as its ClientToken (a lost answer is sent again
@@ -1059,18 +1149,19 @@ class AWSAPI(API):
         operation, auto-placement and host recovery off. Billed 24 hours at least from now: only ever called after the
         person's own --allocate-host. Its id."""
         if size not in MAC_SIZES:
-            raise AdapterError(f"{size!r} isn't an EC2 Mac size metacomputer allocates ({', '.join(MAC_SIZES)})")
+            raise NotAllocated(f"{size!r} isn't an EC2 Mac size metacomputer allocates ({', '.join(MAC_SIZES)})")
         if not OP.fullmatch(op or ""):
-            raise AdapterError("a dedicated host is allocated for one operation: its id is 32 hex digits")
+            raise NotAllocated("a dedicated host is allocated for one operation: its id is 32 hex digits")
         try:
             d = self.call("AllocateHosts", {"InstanceType": size, "AvailabilityZone": zone, "Quantity": "1",
                                             "AutoPlacement": "off", "HostRecovery": "off", "ClientToken": op,
                                             **ec2.tag_spec(1, "dedicated-host", {TAG: HOST_TAG, OP_TAG: op,
+                                                                                 CLAIM_TAG: f"{op} {self.now_tag()}",
                                                                                  "Name": "metacomputer"})},
                           what="the dedicated host")
         except ProviderError as e:
             if e.code in QUOTA:
-                raise AdapterError(
+                raise NotAllocated(
                     f"Amazon EC2 refused the dedicated host: this account's quota for {size} hosts in {self.region} is "
                     f"used up ({e.code}; new accounts start at 0). Ask for more in the console: Service Quotas > Amazon "
                     f"EC2 > Running Dedicated {size.split('.')[0]} Hosts. Nothing was allocated") from None
@@ -1084,17 +1175,20 @@ class AWSAPI(API):
             raise LaunchUnknown("Amazon EC2's answer to the allocation named no one host")
         return ids[0]
 
-    def release_host(self, hid):
-        """Releases the dedicated host `hid` if, read by its id now, it's metacomputer's, nothing runs on it and its 24
-        hours are over; anything else leaves it. (released, why): released True when EC2 took the release (or it's
-        gone already), else why it stays."""
+    def release_host(self, hid, op=None):
+        """Releases the dedicated host `hid` if, read by its id now, it's metacomputer's, nothing runs on it, its 24
+        hours are over and no setup but `op`'s has a live claim on it; anything else leaves it. (released, why): released
+        True when EC2 took the release (or it's gone already), else why it stays."""
         h = self.dedicated_host(hid)
         if h is None:
             return True, "gone already"
         if h["instances"]:
             return False, f"an instance runs on it ({', '.join(h['instances'])})"
-        if not self.releasable(h):
+        after = aws_time(h.get("release_after")) if h.get("release_after") else None
+        if after is None or self._wall() < after:
             return False, f"its 24 hours end at {h['release_after'] or 'an unknown time'}"
+        if self.claimed(h, op):
+            return False, f"a setup claimed it at {h['claim_at']} to launch on it"
         d = self.call("ReleaseHosts", {"HostId.1": hid}, missing_ok=True, what="to release the dedicated host")
         if d is None:
             return True, "gone already"
@@ -1107,8 +1201,9 @@ class AWSAPI(API):
 
     def sweep_hosts(self, keep=()):
         """Releases every dedicated host of metacomputer's in this region that has no instance and whose 24 hours are
-        over, but those in `keep` (one a create is about to use). Each is read by its id again first (release_host), so
-        it's safe to run any time and again. [(id, released, why)] for each that was due."""
+        over, but those in `keep` (one a create is about to use) and those a setup has a live claim on (here or on
+        another Mac: releasable). Each is read by its id again first (release_host), so it's safe to run any time and
+        again. [(id, released, why)] for each that was due."""
         out = []
         for h in self.hosts():
             if h["id"] in keep or not self.releasable(h):

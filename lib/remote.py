@@ -31,7 +31,7 @@ scripts/lib.sh's ssh_base, whose remote half asks `target` here (lib/cloud/trans
     remote.py cloud status|doctor|setup|teardown PROVIDER [--json] [--forget OP] [its own options]
         what metacomputer has made at a provider (tagged), checks, the provider's network, and removing it; a
         provider's own options are its manifest's cloud_options
-    remote.py mac-host pick|end --provider P [--region R] [--size S] [--allocate-host] [--yes] [--host NAME]
+    remote.py mac-host pick|end --provider P [--region R] [--size S] [--vm-name VM] [--allocate-host] [--yes] [--host NAME]
                                                a Mac host the provider makes for this Mac (its manifest's
                                                mac_host_os: providers/<name>/remote.py mac_host): pick one with room
                                                for a new VM, or make one (what it bills is said first, and allocated
@@ -1133,7 +1133,7 @@ def cmd_cloud(args):
         # Under the lock a build makes the network and its computer's group with: a group without an instance yet
         # is a computer being made (or one whose setup was cut off), and the network stays for it.
         h = hooks_for(a.name, "teardown_extra")
-        extra = h.teardown_extra(sys.modules[__name__], a) if h is not None else {}
+        extra = h.teardown_extra(sys.modules[__name__], a, args) if h is not None else {}
         with network_lock(a.name):
             # Launches a vm delete left unresolved, first. What shows now under their mark is only a candidate: each
             # is read by its own id and must carry the entry's computer and operation (owned), all of them checked
@@ -1143,7 +1143,9 @@ def cmd_cloud(args):
             # (update_unresolved), dropping only the entries settled here: one added meanwhile stays.
             mine = [e for e in unresolved_launches() if e.get("provider") == a.name]
             forget = getattr(args, "forget", None)
-            if forget and not [e for e in mine if e["op"] == forget]:
+            if forget and extra.get("mac_host_records_forgotten"):
+                forget = None       # a record the provider's own hook keeps (its Mac hosts'): forgotten there
+            elif forget and not [e for e in mine if e["op"] == forget]:
                 raise Refused(f"no unresolved launch of operation {forget} at {a.manifest['label']} "
                               f"(metacomputer cloud status {a.name} lists them): nothing was forgotten")
             # Each is looked for where it was made (where_launched: its own region, at a provider asked one region at a
@@ -1438,7 +1440,20 @@ def shared_network_computers(a):
     cls = cloud.ADAPTERS.get(prov)
     if not cls or not getattr(cls, "SHARED_NETWORK_CHANGES", False):
         return []
-    return [c for c in comps if c["provider"] == prov]
+    return [c for c in comps if c["provider"] == prov or hosted_by(c, prov)]
+
+
+def hosted_by(c, prov):
+    """Whether computer c is a VM on a Mac host that provider `prov` made for this Mac (PROVIDER=mac-host, its host's
+    HOST_PROVIDER: the host sits in that provider's network). A host whose settings can't be read counts: its computers'
+    handoffs are waited for, never fewer than may be needed."""
+    if c.get("provider") != "mac-host":
+        return False
+    from hostkit import hosts as H
+    try:
+        return H.read_host(c.get("place") or "").get("HOST_PROVIDER") == prov
+    except H.Refused:
+        return True
 
 
 def cmd_mac_host(args):
@@ -1454,21 +1469,34 @@ def cmd_mac_host(args):
 
 
 # The commands that ask a provider anything, before which its own sweep runs (its hook: what it left billing for
-# nothing, past its minimum, released; best effort, never the command's failure): not those run for every connection.
-SWEEP_BEFORE = ("create", "wake", "sleep", "delete", "status", "cloud", "mac-host")
+# nothing, past its minimum, released; best effort, never the command's failure, and said when it fails): not those run
+# for every connection. `mac-host` sweeps itself, in its host's own region (a pick after it has chosen, so a free host
+# is used, never released under it; an end once the host is ended); `cloud teardown` says its own.
+SWEEP_BEFORE = ("create", "wake", "sleep", "delete", "status", "cloud")
 
 
 def sweep_first(a):
-    if a.cmd not in SWEEP_BEFORE or (a.cmd == "mac-host" and a.action == "pick") or \
-            (a.cmd == "cloud" and a.action == "teardown") or getattr(a, "offline", False):
-        return      # (a pick sweeps after it has chosen: a free host is used, never released under it; teardown says its own)
+    if a.cmd not in SWEEP_BEFORE or (a.cmd == "cloud" and a.action == "teardown") or getattr(a, "offline", False):
+        return
+    prov = None
     try:
-        prov = a.provider if a.cmd in ("cloud", "mac-host") else settings_for(a.vm).get("PROVIDER")
+        if a.cmd == "cloud":
+            prov, s = a.provider, None
+        else:
+            s = settings_for(a.vm)
+            prov = s.get("PROVIDER")
         h = hooks_for(prov, "sweep") if prov in cloud.registry.PROVIDERS else None
         if h is None or (API_FACTORY is None and not any(CREDS.get(k) for k in manifests.cli(prov)["ask_needs"])):
             return
-        done = h.sweep(sys.modules[__name__], cloud.adapter(prov, **provider_kw(prov)))
-    except Exception:      # noqa: BLE001  (best effort: the command itself goes on, and says its own errors)
+        # The computer's own adapter (its settings: its region), as every command for it makes it; `cloud`'s works where
+        # the command does.
+        ad = adapter_for(s) if s is not None else cloud.adapter(prov, **provider_kw(prov))
+        done = h.sweep(sys.modules[__name__], ad)
+    except Exception as e:      # noqa: BLE001  (best effort: the command itself goes on; said, never swallowed)
+        if not getattr(e, "quiet", False):
+            label = cloud.ADAPTERS[prov].manifest["label"] if prov in cloud.ADAPTERS else (prov or "the provider")
+            print(no_creds(f"metacomputer: couldn't look for what metacomputer left at {label} billing for nothing "
+                           f"({e}); the command goes on"), file=sys.stderr)
         return
     for hid, ok, why in done or []:
         print(no_creds(f"metacomputer: {'released' if ok else 'kept'} {hid} ({why})"), file=sys.stderr)
@@ -1571,6 +1599,8 @@ def run(argv=None):
     p.add_argument("--region", default="")
     p.add_argument("--size", default="")
     p.add_argument("--host", default="")
+    p.add_argument("--vm-name", default="", help="pick: the VM the host is for (its place there is kept for it until "
+                   "its settings are written)")
     p.add_argument("--allocate-host", action="store_true", help="pick: allocate a dedicated host when none is free "
                    "(the provider bills it its minimum: never implied by --yes)")
     p.add_argument("--yes", action="store_true", help="pick: set a host up without asking (a new one still needs "
