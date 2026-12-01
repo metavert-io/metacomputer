@@ -4795,9 +4795,18 @@ def capture_claims():
          lambda m: "if !ok && i == 0 && reached.isEmpty { break }" in cap),
         ("SECURITY.md", r"A key read from\s+no window \(a script's result, the clipboard\) puts every window on display",
          lambda m: "return window in self.displays or None in self.displays" in sm),
-        ("SECURITY.md", r"until a whole read of that window \(no query, nothing cut\)\s+shows none",
+        ("SECURITY.md", r"until a whole read of that window \(no query, nothing cut\)\s+shows none \(a whole read: no query, diff, depth cap or element cap below the window's whole tree, and every element in\s+it: the driver's returned count equal to its total\)",
          lambda m: "elif whole and window is not None and window in self.displays:" in sm
-         and 'if any(args.get(k) not in (None, "") for k in ("query", "since", "max_depth"))' in hub),
+         and 'if any(args.get(k) not in (None, "") for k in ("query", "since", "max_depth"))' in hub
+         and "got == total and total > 0" in hub and "cap > total" in hub),
+        ("SECURITY.md", r"each copy is checked before any of it lands\s+\(`lib/guest_import.py --sweep-media`\), and when that can't be told, nothing lands and the copy fails",
+         lambda m: "if withheld is None:\n                merge(stage_fd, dest_fd" in raw("lib/guest_import.py")
+         and 'capture_gate media-sweep "$1" --remove ${2:+"$2"} && return 0' in cli),
+        ("SECURITY.md", r"its end taken when the recorder stopped and the margin widened by how long\s+that took",
+         lambda m: 'said="$(record_blank "$dir/$name.mp4" auto "$stop1" "$unsure")"' in cli
+         and "margin=2.0 + max(0.0, a.uncertain)" in rec),
+        ("SECURITY.md", r"only then is it the current one, and until then no\s+capture of that name goes ahead",
+         lambda m: "if let r = old?.rolled, !r.isEmpty {" in cap),
         ("SECURITY.md", r"starting 15 seconds before the read that found the key .*? the whole frame black and the sound silent with\s+(\d+) seconds' margin",
          lambda m: secretmask.PREROLL_S == 15 and f"def intervals(path, started, ended, margin={m[1]}.0, extra=()):" in sm
          and "drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill" in rec and "volume=enable='{expr}':volume=0" in rec),

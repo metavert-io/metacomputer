@@ -2013,13 +2013,14 @@ record_env() { # what status and security show about recordings (lib/recording.p
   export MCOMP_RECORD_TO="${RECORD_TO:-host}" MCOMP_RECORDING_NOW="$now" MCOMP_TASK_SYNC_INTERVAL="${TASK_SYNC_INTERVAL:-15}"
 }
 
-record_blank() { # FILE STARTED|auto ENDED: the stretches a capture shield covered (the hub's record and
+record_blank() { # FILE STARTED|auto ENDED [UNCERTAIN]: the stretches a capture shield covered (the hub's record and
   # RUN_DIR/capture-shields.jsonl), blanked in FILE, picture and sound (lib/recording.py blank); prints "blanked" when
   # it blanked any; 1 when it couldn't be, and FILE is gone (it held a secret's pixels). auto: a recording with no start
-  # of this Mac's record (its start from its length).
+  # of this Mac's record (its start from its length); UNCERTAIN: seconds the end may be off by (each stretch widened).
   [ -s "$1" ] || return 0
   local from=(--started "$2"); [ "$2" = auto ] && from=(--from-duration)
-  "$PY" "$LAB_ROOT/lib/recording.py" blank "$1" --shields "$RUN_DIR/capture-shields.jsonl" "${from[@]}" --ended "$3"
+  "$PY" "$LAB_ROOT/lib/recording.py" blank "$1" --shields "$RUN_DIR/capture-shields.jsonl" "${from[@]}" --ended "$3" \
+    --uncertain "${4:-0}"
 }
 capture_gate() { # ARGS...: lib/capture_gate.py (keys a site made: what the hub holds and shows, the quarantine)
   "$PY" "$LAB_ROOT/lib/capture_gate.py" "$@"
@@ -2034,10 +2035,19 @@ capture_excludes() { # BASE: sets CAPTURE_EXCLUDES (quoted tar --exclude= words 
   while IFS= read -r e; do [ -n "$e" ] && CAPTURE_EXCLUDES+=" '$e'"; done <<< "$ex"
   return 0
 }
-capture_sweep() { # DIR: the pictures and videos under DIR (just copied from the computer) made while a window showed a
-  # secret a site made are removed (they stay in the computer); not at your own terminal
+capture_sweep() { # DIR [--all-if-unknown]: the pictures and videos under DIR (copied from the computer earlier) made
+  # while a window showed a secret a site made are removed (they stay in the computer); not at your own terminal. 1 when
+  # that can't be told (the hub runs and doesn't answer, the record can't be read): the caller fails; with
+  # --all-if-unknown every picture and video under DIR is removed first (a task's own folder: withheld, not published).
+  # (A new copy is checked before it lands: guest_import --sweep-media, capture_sweep_flag.)
   user_tty && return 0
-  capture_gate media-sweep "$1" --remove || warn "couldn't check $1 for pictures made while a secret was on screen"
+  capture_gate media-sweep "$1" --remove ${2:+"$2"} && return 0
+  warn "couldn't check $1 for pictures and videos made while a secret a site made was on screen"
+  return 1
+}
+capture_sweep_flag() { # sets SWEEP_MEDIA: guest_import's --sweep-media (a copy checked before anything lands), not at
+  # your own terminal (you decide)
+  SWEEP_MEDIA=(); user_tty || SWEEP_MEDIA=(--sweep-media)
 }
 guest_drop_recording() { # GUEST_PATH: a guest recording whose copy was blanked goes from the VM too (recordings --sync
   # would copy it back); one that can't be deleted there is quarantined (nothing metacomputer copies takes it)
@@ -2131,8 +2141,12 @@ do_record() {
         rm -f "$state"; die "$2"
       }
       if [ ! -s "$state" ]; then
-        # A recording started some other way (or before this version): stop it and copy it.
+        # A recording started some other way (or before this version): stop it and copy it. Its end is when the recorder
+        # stopped (between these two times), never when the copy that follows ends: its blanking counts back from it.
+        local stop0 stop1
+        stop0="$("$PY" -c 'import time; print(f"{time.time():.2f}")')"
         path="$(vm_answer 4096 60 /opt/metacomputer/bin/desktop-record stop)" || die "stop failed"
+        stop1="$("$PY" -c 'import time; print(f"{time.time():.2f}")')"
         case "$path" in "not recording") ok "not recording"; return 0 ;; stream:*) die "a streamed recording was running without this Mac's record of it; it stopped (see RECORD_DIR for a .mkv)" ;; esac
         # The path comes from the VM: the recorder's own folder and a plain name only, never written through a link.
         case "$path" in "$GUEST_RUN_DIR/manual/"*.mp4) ;; *) die "the VM's recorder named an unexpected file; it stays in the VM" ;; esac
@@ -2142,7 +2156,10 @@ do_record() {
         vm_copy_video "$GUEST_RUN_DIR/manual/$name.mp4" "$dir/$name.mp4" \
           || { [ -s "$dir/$name.mp4" ] || rm -f "$dir/$name.mp4"; die "copy failed (whatever arrived is kept; the video stays in the VM)"; }
         # Keys a site made: blanked as every recording is (its start from its length: this Mac has no record of it).
-        local said; said="$(record_blank "$dir/$name.mp4" auto "$("$PY" -c 'import time; print(f"{time.time():.2f}")')")" \
+        # Ended when the recorder's stop answered; the stretches widened by how long that took (the end lies in between).
+        local said unsure
+        unsure="$("$PY" -c 'import sys; print("%.2f" % (max(0.0, float(sys.argv[2]) - float(sys.argv[1])) + 0.5))' "$stop0" "$stop1")"
+        said="$(record_blank "$dir/$name.mp4" auto "$stop1" "$unsure")" \
           || { capture_gate quarantine "$GUEST_RUN_DIR/manual/$name.mp4" || true
                die "a secret was on screen during this recording and it couldn't be blanked, so the copy was removed (the video stays in the VM, quarantined)"; }
         [ "$said" != blanked ] || guest_drop_recording "$GUEST_RUN_DIR/manual/$name.mp4"
@@ -2252,9 +2269,10 @@ do_recordings() {
     # or a video made while a window showed one is removed from the copy (capture_sweep): yours to copy, at your own
     # terminal.
     capture_excludes "$GUEST_RUN_DIR" || { warn "the recordings folder is quarantined (a secret a site made stopped a recording in it): copy it at your own terminal"; return 1; }
+    capture_sweep_flag
     vm_tar_copy "$dest" "if cd ~/metacomputer-runs 2>/dev/null; then tar$CAPTURE_EXCLUDES -cf - . 2>/dev/null; else echo 'no ~/metacomputer-runs in the VM: nothing to copy' >&2; tar -cf - -T /dev/null; fi" \
-      || { warn "could not sync ~/metacomputer-runs from the guest"; return 1; }
-    capture_sweep "$dest"
+      ${SWEEP_MEDIA[@]+"${SWEEP_MEDIA[@]}"} || { warn "could not sync ~/metacomputer-runs from the guest"; return 1; }
+    capture_sweep "$dest" || { warn "the recordings on this Mac couldn't be checked against what a secret a site made was on screen for: the sync isn't whole"; return 1; }
     ok "guest ~/metacomputer-runs synced to recordings/guest-runs/"
   fi
   "$PY" - "$LAB_ROOT/recordings" "$n" "${RECORD_DIR:-}" <<'EOF'
@@ -2672,16 +2690,17 @@ do_task_sync() { # NAME (internal; task start runs it detached, task finish ends
     # Keys a site made: nothing is copied while the hub holds one or a window shows one, a recording one stopped is
     # quarantined (it stays in the computer), and a turn copied just before the hub saw it is taken out of the copy.
     capture_gate check --what "a task's copy" 2>/dev/null || continue
-    if ! capture_gate in-quarantine "$guest" --home "$(dirname "$GUEST_RUN_DIR")"; then capture_sweep "$host"; break; fi
+    if ! capture_gate in-quarantine "$guest" --home "$(dirname "$GUEST_RUN_DIR")"; then capture_sweep "$host" --all-if-unknown; break; fi
     # Only the folders asked for are taken from the VM's answer (--only-top), a file the Mac already has is
     # never replaced, by a file or a folder (--keep-existing), and the copy has a deadline.
     printf '%s\n' "${want[@]}" > "$wantf"
     ssh_base ops
-    if guest_import "$host" --quiet --keep-existing turn- --only-top "$wantf" --timeout 300 \
+    capture_sweep_flag
+    if guest_import "$host" --quiet --keep-existing turn- --only-top "$wantf" --timeout 300 ${SWEEP_MEDIA[@]+"${SWEEP_MEDIA[@]}"} \
          -- ssh -T "${SSH_ARGS[@]}" "cd '$guest' && tar -cf - ${want[*]}" 2>/dev/null; then
       for t in "${want[@]}"; do [ -d "$host/$t" ] && printf '%s\n' "$t" >> "$donef"; done
     fi
-    capture_sweep "$host" 2>/dev/null
+    capture_sweep "$host" --all-if-unknown 2>/dev/null || break       # can't be told: withheld, and no more copies
   done
   rm -f "$pidf" "$donef" "$wantf"
 }
@@ -2756,9 +2775,10 @@ do_task() { # start SLUG [--no-sync] [--expect FILE] | verify NAME [--json] | fi
         # and any it changed since are named (--keep-existing), and counted for the event below.
         export MCOMP_IMPORT_KEEP_REPORT="$keeprep"
         if capture_excludes "$guest"; then
+          capture_sweep_flag
           vm_tar_copy "$host/guest" "test -d '$guest' && tar$CAPTURE_EXCLUDES -C '$guest' -cf - ." --quiet --keep-existing recording/turn- \
-            || { warn "nothing (or not everything) could be copied from $guest"; copied=no; }
-          capture_sweep "$host/guest"
+            ${SWEEP_MEDIA[@]+"${SWEEP_MEDIA[@]}"} || { warn "nothing (or not everything) could be copied from $guest"; copied=no; }
+          capture_sweep "$host/guest" --all-if-unknown || copied=no
         else
           warn "$guest is quarantined (a secret a site made stopped its recording): it stays in the computer"; copied=no
         fi

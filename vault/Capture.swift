@@ -478,6 +478,12 @@ extension UnlockServer {
         // The same value again under its name (a capture that reached only some of its destinations): only the ones it
         // didn't reach get it, without a rotation. Anything else already stored is replaced only under --rotate.
         let old = p.captured?[name]
+        // A rollback that reached only some destinations: they hold the previous value, the rest the current one. No
+        // capture of the name (the same value or another) until the owner finishes it: "had it already" would be wrong
+        // for the ones it reached, and a new value would leave the rollback's record behind.
+        if let r = old?.rolled, !r.isEmpty {
+            return refuse("a rollback of \(name) reached only \(r.joined(separator: ", ")) so far: the owner finishes it first (`metacomputer secrets capture rollback \(name)`, their own terminal), then capture it again")
+        }
         let again = old.map { Array($0.value.utf8) == value } ?? false
         var reached: [String] = []
         if again, let o = old, o.pending != true {

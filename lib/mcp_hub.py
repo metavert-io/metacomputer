@@ -3857,8 +3857,10 @@ class Hub:
 
     @staticmethod
     def whole_read(args, res):
-        """Whether a get_window_state answer is a whole read of its window: no query, no diff, no cap of the caller's,
-        nothing cut, its tree in it. Only such a read can show that a window no longer shows a secret."""
+        """Whether a get_window_state answer is a whole read of its window: no query, no diff, no depth cap, no element
+        cap below the window's whole tree, nothing cut, every element in it (the driver's returned_element_count equal
+        to its total_element_count: a read that doesn't say isn't whole), its tree in it. Only such a read can show that a
+        window no longer shows a secret; a partial one (max_elements 1 says truncated false, 1 of 53) can't."""
         if not isinstance(res, dict) or res.get("isError"):
             return False
         if any(args.get(k) not in (None, "") for k in ("query", "since", "max_depth")) or args.get("display_only"):
@@ -3866,9 +3868,15 @@ class Hub:
         if args.get("capture_mode") == "vision" or args.get("include_accessibility_tree") is False:
             return False
         sc = res.get("structuredContent") if isinstance(res.get("structuredContent"), dict) else {}
-        if sc.get("truncated") is not False and sc.get("truncated") is not None:
+        if sc.get("truncated") is not False or sc.get("elements_complete") is False:
             return False
         if sc.get("since") or sc.get("since_status"):
+            return False
+        got, total = sc.get("returned_element_count"), sc.get("total_element_count")
+        if not (isinstance(got, int) and isinstance(total, int) and not isinstance(got, bool) and got == total and total > 0):
+            return False
+        cap = args.get("max_elements")
+        if cap is not None and not (isinstance(cap, int) and not isinstance(cap, bool) and cap > total):
             return False
         return isinstance(sc.get("elements"), list) or bool(isinstance(sc.get("tree_markdown"), str) and sc["tree_markdown"])
 

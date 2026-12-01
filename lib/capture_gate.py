@@ -23,10 +23,11 @@ A hub that runs but can't answer, or a record that can't be read, refuses (fails
                                          holds one (each relative or ~ path taken from the home H); 0 when not
   capture_gate.py excludes BASE --home H  what a copy of BASE (a folder in the computer, archived as ".") leaves out:
                                          tar --exclude= arguments, one per line; "ALL" when nothing of it may be copied
-  capture_gate.py media-sweep DIR [--remove]
+  capture_gate.py media-sweep DIR [--remove [--all-if-unknown]]
                                          the pictures and videos under DIR (a copy from the computer: their times are
                                          the computer's) made while a window showed a secret: exit 3 and listed, or
-                                         with --remove removed (they stay, quarantined, in the computer)
+                                         with --remove removed (they stay, quarantined, in the computer); 4 when
+                                         it can't be told, after removing every one with --all-if-unknown
 """
 import json
 import os
@@ -193,9 +194,10 @@ def is_media(path):
     return head.startswith(_MEDIA) or head[4:8] == b"ftyp" or (head[:4] == b"RIFF" and head[8:12] in (b"WEBP", b"AVI "))
 
 
-def media_in_spans(top, env=None, margin=5.0):
-    """The pictures and videos under top (no link followed) whose times fall in a shielded stretch."""
-    sp = all_spans(env)
+def media_in_spans(top, env=None, margin=5.0, spans=None):
+    """The pictures and videos under top (no link followed) whose times fall in a shielded stretch (spans: those
+    stretches, else both records'; an empty-ended one, [(-inf, inf)], takes every picture and video)."""
+    sp = all_spans(env) if spans is None else spans
     hits = []
     for d, dirs, files in os.walk(top, followlinks=False):
         dirs[:] = [x for x in dirs if not os.path.islink(os.path.join(d, x))]
@@ -280,6 +282,7 @@ def main(argv):
     ms = sub.add_parser("media-sweep")
     ms.add_argument("dir")
     ms.add_argument("--remove", action="store_true")
+    ms.add_argument("--all-if-unknown", action="store_true")
     a = p.parse_args(argv)
     try:
         if a.cmd == "check":
@@ -325,8 +328,17 @@ def main(argv):
         if a.cmd == "in-quarantine":
             return REFUSED if in_quarantine(a.path, a.home) else 0
         if a.cmd == "media-sweep":
-            hits = media_in_spans(a.dir)
+            unknown = None
+            try:
+                hits = media_in_spans(a.dir)
+            except Unknown as e:
+                if not (a.remove and a.all_if_unknown):
+                    raise
+                # It can't be told which were made while a secret showed: every picture and video goes (withheld).
+                unknown, hits = e, media_in_spans(a.dir, spans=[(float("-inf"), float("inf"))])
             if not hits:
+                if unknown is not None:
+                    raise unknown
                 return 0
             if a.remove:
                 # Through lib/safedelete.py (the one way a walk deletes on this Mac): the folder checked, its files
@@ -337,6 +349,11 @@ def main(argv):
                     safedelete.prune_files(a.dir, lambda files: [rel for _m, _s, rel in files if rel in rels])
                 except Exception:   # noqa: BLE001  (safedelete.Refused, an OSError: fail closed)
                     return UNKNOWN
+                if unknown is not None:
+                    print(f"removed every picture and video under {a.dir} ({len(hits)}): whether they were made while a "
+                          "window showed a secret a site made can't be told now (they stay in the computer)",
+                          file=sys.stderr)
+                    raise unknown
                 if media_in_spans(a.dir):
                     return UNKNOWN
                 print(f"removed {len(hits)} picture(s) or video(s) made while a window showed a secret a site made "

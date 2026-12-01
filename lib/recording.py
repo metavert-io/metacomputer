@@ -17,7 +17,7 @@ The description file written beside each recording, the Mac's half of a streamed
                                          the Mac keeps its reserve; exit 3 (MKV kept) if it can't
   recording.py unsynced DEST LISTING      what the VM's listing names that DEST doesn't have whole
                                          (before reset, restore or baseline deletes it)
-  recording.py blank FILE --shields JSONL --started EPOCH --ended EPOCH
+  recording.py blank FILE --shields JSONL (--started EPOCH | --from-duration) --ended EPOCH [--uncertain S]
                                          the time ranges a capture shield covered (a secret on screen, the
                                          hub's record), blanked black in FILE; 5 if it can't be (FILE removed)
   recording.py capture [--max-bytes N] [--timeout S] -- CMD...
@@ -608,7 +608,7 @@ def cmd_blank(a):
     except Exception:   # noqa: BLE001  (capture_gate.Unknown: the hub runs and can't say; anything else alike)
         extra = whole
     try:
-        ranges = secretmask.intervals(a.shields, a.started, a.ended, extra=extra)
+        ranges = secretmask.intervals(a.shields, a.started, a.ended, extra=extra, margin=2.0 + max(0.0, a.uncertain))
     except OSError:     # a record that exists and can't be read: the whole recording
         ranges = secretmask.intervals(os.devnull, a.started, a.ended, extra=whole)
     if not ranges:
@@ -800,6 +800,7 @@ def main():
     bl.add_argument("--started", type=float, default=0.0)
     bl.add_argument("--ended", type=float, required=True)
     bl.add_argument("--from-duration", action="store_true")
+    bl.add_argument("--uncertain", type=float, default=0.0)
     cp = sub.add_parser("capture")
     cp.add_argument("--max-bytes", type=int, default=1 << 20)
     cp.add_argument("--timeout", type=float, default=30.0)

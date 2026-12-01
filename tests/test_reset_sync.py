@@ -51,6 +51,7 @@ user_tty() {{ return 1; }}
 {function(src, "capture_gate")}
 {function(src, "capture_excludes")}
 {function(src, "capture_sweep")}
+{function(src, "capture_sweep_flag")}
 {function(src, "do_recordings")}
 do_recordings --sync >/dev/null || true
 echo "WENT-ON"

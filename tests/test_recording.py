@@ -594,7 +594,7 @@ def sync_guard_checks():
                  'runner_delete() { "$LUME" delete "$1" --force; }\n'
                  f'LUME="{bindir}/lume"\n')
         funcs = tuple(f for f in ("proc_tree", "run_until", "vm_answer", "guest_import", "vm_tar_copy", "capture_gate",
-                                  "capture_excludes", "capture_sweep", "do_recordings", "sync_or_stop",
+                                  "capture_excludes", "capture_sweep", "capture_sweep_flag", "do_recordings", "sync_or_stop",
                                   "unsynced_note", "parse_flags", "confirm", "restore_from", "do_baseline") if have(f))
         env = {"PATH": bindir + os.pathsep + os.environ["PATH"], "FAKE_HOME": home, "MCOMP_SYNC_IDLE": "1",
                "MCOMP_EVENTS_DIR": os.path.join(td, "events")}
@@ -962,7 +962,8 @@ def task_sync_checks():
     with open(os.path.join(bindir, "ssh"), "w") as f:
         f.write(FAKE_SSH.replace("#!/usr/bin/env python3", f"#!{sys.executable}", 1))
     os.chmod(os.path.join(bindir, "ssh"), 0o755)
-    funcs = ("task_sync_pidfile", "task_sync_on", "do_task_sync", "vm_answer", "guest_import", "capture_gate", "capture_sweep")
+    funcs = ("task_sync_pidfile", "task_sync_on", "do_task_sync", "vm_answer", "guest_import", "capture_gate", "capture_sweep",
+             "capture_sweep_flag")
     stand_in = 'ssh_base() { SSH_ARGS=(stand-in-vm); }\nIMPORT_MIN_FREE_GB=0\n'
 
     def turn(n, extra=""):
@@ -1087,7 +1088,7 @@ def task_sync_checks():
                   open(os.path.join(thost, "task.json"), "w"))
         logs = os.path.join(td, "evlogs")
         r = run_bash(cli_script(td, ("task_sync_pidfile", "task_sync_stop", "tasks_py", "capture_gate", "capture_excludes",
-                                     "capture_sweep", "do_task"),
+                                     "capture_sweep", "capture_sweep_flag", "do_task"),
                                 'vm_running() { return 1; }\ndo_contact_sheet() { :; }\n'
                                 f'do_task finish {tname}'),
                      {"MCOMP_LOG_DIR": logs, "MCOMP_EVENTS_DIR": os.path.join(td, "evcfg"), "MCOMP_VM_NAME": "t"})
@@ -1112,7 +1113,7 @@ def task_sync_checks():
               and "PIDFILE GONE" in r.stdout and time.time() - t0 < 15, (r.stdout, r.stderr))
         # task start: a copier per task, none with --no-sync (what web checks without --record pass)
         tfuncs = ("task_sync_pidfile", "task_sync_on", "task_sync_start", "tasks_py", "capture_gate", "capture_excludes",
-                  "capture_sweep", "do_task")
+                  "capture_sweep", "capture_sweep_flag", "do_task")
         for args, want in (("probe", True), ("probe --no-sync", False), ("--no-sync probe", False)):
             calls = os.path.join(td, "calls")
             if os.path.exists(calls):

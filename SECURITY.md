@@ -3577,7 +3577,8 @@ confirmed like every rule: macOS's Touch ID / password dialog, shown by the unlo
   capture rollback NS/NAME` (your terminal, the passphrase) sends back to the destinations. (The vault keeps the
   previous value of what came in through a capture; it can't read a value a destination held from elsewhere, so the
   answer's `previous_kept` says whether there is one.) A rollback that reaches only some destinations is recorded so,
-  and the next one sends the same previous value to the rest; only then is it the current one;
+  and the next one sends the same previous value to the rest; only then is it the current one, and until then no
+  capture of that name goes ahead;
 - **an expiry**: 90 days by default, at most 365 (a capture rule only lets a key in, never out).
 
 Removing a capture rule is yours too: `metacomputer secrets rule remove ID` asks for the passphrase at your own
@@ -3628,7 +3629,8 @@ for tokens through the proxy). A vault destination stores `NS/NAME` as `NS.NAME`
 
 **Pixels and recordings.** Pixels can't be masked. A window is on display from the read that showed a key in it (a
 handle's value, found or held, in any window it shows in) until a whole read of that window (no query, nothing cut)
-shows none, or a list of every window no longer has it; a handle's expiry or capture doesn't end it. A key read from
+shows none (a whole read: no query, diff, depth cap or element cap below the window's whole tree, and every element in
+it: the driver's returned count equal to its total), or a list of every window no longer has it; a handle's expiry or capture doesn't end it. A key read from
 no window (a script's result, the clipboard) puts every window on display while a handle read so lives. While one is
 (or a `--begin` shield is on):
 - a read of that window goes to the driver without a screenshot (`include_screenshot: false`), and a screenshot in
@@ -3641,7 +3643,9 @@ no window (a script's result, the clipboard) puts every window on display while 
   stopped by the hub when a window goes on display or a shield starts, whether or not this hub started it, and its
   folder is quarantined (`RUN_DIR/capture-quarantine.jsonl`): `metacomputer get`, `task finish`, the task copier and
   `recordings --sync` leave it out (you can copy it at your own terminal). A picture or a video those copy that was
-  made while a window was on display is left out too (`get` refuses);
+  made while a window was on display is left out too (`get` refuses): each copy is checked before any of it lands
+  (`lib/guest_import.py --sweep-media`), and when that can't be told, nothing lands and the copy fails; a task's copies
+  checked again later have every picture and video withheld when they can't be;
 - `metacomputer get` and `task finish` refuse while the hub holds a value or a window is on display (they ask the hub:
   one that runs and can't answer refuses);
 - **the desktop recording** (`metacomputer record`) is blanked, picture and sound: the hub records each shielded
@@ -3649,7 +3653,8 @@ no window (a script's result, the clipboard) puts every window on display while 
   couldn't be written still counts), starting 15 seconds before the read that found the key (it was on screen before
   the hub saw it), and `record stop` re-encodes those stretches, the whole frame black and the sound silent with
   2 seconds' margin, before the recording is described or announced (`lib/recording.py blank`), on every path
-  (a recording this Mac has no record of, a `.mkv` that wasn't converted). One that can't be blanked is removed, and
+  (a recording this Mac has no record of, its end taken when the recorder stopped and the margin widened by how long
+  that took; a `.mkv` that wasn't converted). One that can't be blanked is removed, and
   `record stop` says so; with `RECORD_TO=guest` the VM's own copy is deleted once the Mac's is blanked (or
   quarantined when it can't be). A shield whose hub went away without closing it ends at most 165 seconds after the
   hub last said it was open (it says so every minute). This was chosen over pausing the stream: a streamed recording can't be

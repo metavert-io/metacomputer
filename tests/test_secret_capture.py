@@ -169,14 +169,21 @@ for line in sys.stdin:
         ok(mid, "%d windows" % len(ws), {"windows": ws})
     elif name == "get_window_state" and w:
         text, els = tree(w)
+        total = len(els)
         q = a.get("query")
         if q:
             els = [e for e in els if q.lower() in str(e.get("label", "")).lower()]
             text = "\n".join(l for l in text.split("\n") if q.lower() in l.lower())
+        if isinstance(a.get("max_elements"), int):
+            # As the real driver (tests/fixtures/hidden_text/firefox-onerow-both.json): the rows past the cap left out,
+            # truncated still false, returned_element_count under total_element_count.
+            els = els[:a["max_elements"]]
+            text = "\n".join(text.split("\n")[:a["max_elements"]])
         shot = a.get("include_screenshot", True) is not False
         # As the real driver: the element list only when asked for (tree_format elements or both; markdown by default).
         sc = {"pid": w["pid"], "window_id": int(a["window_id"]), "app_name": w["app"], "window_title": w["title"],
-              "tree_markdown": text, "snapshot_id": "s00000001", "truncated": False}
+              "tree_markdown": text, "snapshot_id": "s00000001", "truncated": False, "elements_complete": True,
+              "returned_element_count": len(els), "total_element_count": total}
         if a.get("tree_format") in ("elements", "both") or W.get("always_elements"):
             sc["elements"] = els
         if shot:
@@ -997,6 +1004,19 @@ def unit_fix_checks():
               [secretmask.origin_of(u) for u in ("http://127.0.0.1:8000/x", "http://localhost:80/", "http://console.internal/")])
     safe("the vault's origins and the hub's agree (review F23)", _s1)
 
+    def _s1b():
+        print("# what counts as a whole read (re-check R1)")
+        fx = lambda n: json.load(open(os.path.join(TESTS, "fixtures", "hidden_text", n)))   # noqa: E731
+        check("a whole read is one with every element: the real driver's full read is; its one-row read (max_elements "
+              "1, truncated false, 1 of 53) and its query read aren't",
+              mcp_hub.Hub.whole_read({}, fx("firefox-full-both.json")) and mcp_hub.Hub.whole_read({}, fx("firefox-full-md.json"))
+              and not mcp_hub.Hub.whole_read({"max_elements": 1}, fx("firefox-onerow-both.json"))
+              and not mcp_hub.Hub.whole_read({}, fx("firefox-onerow-md.json"))
+              and not mcp_hub.Hub.whole_read({"query": "x"}, fx("firefox-query-both.json"))
+              and not mcp_hub.Hub.whole_read({"max_elements": 5}, fx("firefox-full-both.json"))
+              and mcp_hub.Hub.whole_read({"max_elements": 5000}, fx("firefox-full-both.json")))
+    safe("what counts as a whole read", _s1b)
+
     def _s2():
         print("# a handle never spells a secret (audit 10)")
         st = secretmask.CaptureState("t", None, None)
@@ -1211,6 +1231,41 @@ def unit_fix_checks():
                                env=dict(os.environ, MCOMP_RUN_DIR=qd), capture_output=True, text=True)
             check("...and `media-sweep --remove` (the copies' sweep) takes it out of the copy, through lib/safedelete.py",
                   r.returncode == 0 and not os.path.exists(pic) and os.path.exists(txt), (r.returncode, r.stderr))
+            # A copy from the computer checked before any of it lands (guest_import --sweep-media): the picture made
+            # while a window showed a key stays out; when the check can't be made, nothing lands (re-check R2).
+            import io
+            import tarfile
+            buf = io.BytesIO()
+            with tarfile.open(fileobj=buf, mode="w") as tf:
+                for name, data, mt in (("./turn-1/shot.png", b"\x89PNG\r\n\x1a\nxxxx", now - 450),
+                                       ("./turn-1/action.json", b"{}", now - 450)):
+                    ti = tarfile.TarInfo(name)
+                    ti.size, ti.mtime = len(data), mt
+                    tf.addfile(ti, io.BytesIO(data))
+            gi = os.path.join(LAB, "lib", "guest_import.py")
+            d1, d2 = os.path.join(TD, "gi-ok"), os.path.join(TD, "gi-unchecked")
+            r1 = subprocess.run([PY, gi, d1, "--sweep-media"], input=buf.getvalue(), capture_output=True,
+                                env=dict(os.environ, MCOMP_RUN_DIR=qd))
+            bad = os.path.join(TD, "run-gi-bad")
+            os.makedirs(os.path.join(bad, secretmask.SHIELDS_FILE), exist_ok=True)   # a record that can't be read
+            r2 = subprocess.run([PY, gi, d2, "--sweep-media"], input=buf.getvalue(), capture_output=True,
+                                env=dict(os.environ, MCOMP_RUN_DIR=bad))
+            got2 = [f for _dp, _d, fs in os.walk(d2) for f in fs] if os.path.isdir(d2) else []
+            check("a copy from the computer is checked before it lands: the picture made while a key showed stays out, "
+                  "the rest lands; a check that can't be made lands nothing and fails the copy (re-check R2)",
+                  r1.returncode == 0 and os.path.exists(os.path.join(d1, "turn-1", "action.json"))
+                  and not os.path.exists(os.path.join(d1, "turn-1", "shot.png")) and r2.returncode != 0 and not got2,
+                  (r1.returncode, r1.stderr[-300:], r2.returncode, r2.stderr[-300:], got2))
+            d3 = os.path.join(TD, "gi-task")
+            os.makedirs(d3, exist_ok=True)
+            p3, t3 = os.path.join(d3, "a.png"), os.path.join(d3, "a.txt")
+            open(p3, "wb").write(b"\x89PNG\r\n\x1a\nxxxx")
+            open(t3, "w").write("x")
+            r3 = subprocess.run([PY, os.path.join(LAB, "lib", "capture_gate.py"), "media-sweep", d3, "--remove",
+                                 "--all-if-unknown"], env=dict(os.environ, MCOMP_RUN_DIR=bad), capture_output=True, text=True)
+            check("...and a task's copy that can't be checked again has every picture and video withheld (they stay in "
+                  "the computer), and says it failed (re-check R2)", r3.returncode == 4 and not os.path.exists(p3)
+                  and os.path.exists(t3), (r3.returncode, r3.stderr))
         finally:
             os.environ.pop("MCOMP_RUN_DIR", None) if saved is None else os.environ.__setitem__("MCOMP_RUN_DIR", saved)
         src = open(os.path.join(LAB, "bin", "metacomputer")).read()
@@ -1415,6 +1470,11 @@ open(os.path.join(d, name + ".cwd"), "w").write(os.getcwd() + " " + " ".join(sor
                   FIXKEY not in dumps(t1.raw) and not t1.images, dumps(t1.raw)[:300])
             base_world()
             fix_world()
+            read(h, "get_window_state", {"pid": 52, "window_id": W_TERM, "max_elements": 1, "include_screenshot": False})
+            z = read(h, "zoom", {"pid": 52, "window_id": W_TERM, "x1": 0, "y1": 0, "x2": 9, "y2": 9})
+            check("a read cut to its first rows (max_elements: returned under total, though not 'truncated') is no whole "
+                  "read: the window stays shielded, a zoom of it refused (re-check R1)",
+                  z.is_error and "zoom" in z.text and r.hub.capture.shielded(W_TERM), (z.text[:200], dict(r.hub.capture.displays)))
             read(h, "get_window_state", {"pid": 52, "window_id": W_TERM})          # a whole read: it shows none now
             t3 = read(h, "get_window_state", {"pid": 52, "window_id": W_TERM})
             check("...until a whole read of it shows none: its screenshots come back", len(t3.images) == 1, t3.raw)
@@ -1493,6 +1553,12 @@ open(os.path.join(d, name + ".cwd"), "w").write(os.getcwd() + " " + " ".join(sor
             check("a rollback that reaches only the first: the current value isn't swapped, which it reached is kept",
                   rc != 0 and rec.get("rollback_reached") == ["keys"] and open(os.path.join(store, "fix__ROLL_A")).read() == FIXKEY2,
                   (out[-300:], rec))
+            g = read(h, "get_window_state", {"pid": 60, "window_id": W_FIX, "include_screenshot": False})
+            again = cli(renv, handle_in(g.text, "Signing secret"), "--as", "fix/ROLL_A", "--json")
+            check("...a capture of that name while its rollback is half done is refused (never 'had it already' for a "
+                  "destination that holds the previous value) (re-check R4)", again.returncode == 2
+                  and "rollback" in jres(again).get("reason", "") and open(os.path.join(store, "fix__ROLL_A")).read() == FIXKEY2,
+                  again.stdout)
             rc, out = v.tty(["capture-rollback", "fix/ROLL_A"], [("Vault passphrase", PASS + "\n")])
             check("...run again: the rest gets the same previous value (never the newer one), and then it's the current",
                   rc == 0 and open(os.path.join(flaky_store, "fix__ROLL_A")).read() == FIXKEY2
@@ -1695,7 +1761,7 @@ gssh() {
   esac
 }
 vm_answer() { shift 2; gssh ops "$@"; }
-vm_copy_video() { echo "COPY $*" >> "$TD/calls"; cp "$FAKE_VIDEO" "$2"; }
+vm_copy_video() { echo "COPY $*" >> "$TD/calls"; [ -z "${FAKE_COPY_DELAY:-}" ] || sleep "$FAKE_COPY_DELAY"; cp "$FAKE_VIDEO" "$2"; }
 '''
 
 
@@ -1787,13 +1853,23 @@ def record_cli_fix_checks():
               "back) (review F10)", "rm -f -- /home/u/metacomputer-runs/manual/g1.mp4" in calls, calls[-400:])
         # A recording this Mac has no record of: blanked all the same (its start from its length).
         now = time.time()
-        shields(now - 4, now - 3)
+        shields(now - 4.5, now - 3.5)
         r, calls = run_stop(None, {"REC_NAME": "nost", "FAKE_STOP": "guest"})
         out = os.path.join(rec, "..", "lab", "recordings", "manual", "nost.mp4")
         found = [os.path.join(dp, f) for dp, _d, fs in os.walk(td) for f in fs if f == "nost.mp4"]
         check("a recording with no state file is blanked before it's saved (review F9)", r.returncode == 0 and found
               and luma(found[0], 2.5) < 40 and luma(found[0], 5.5) > 200 and "rm -f --" in calls,
               (r.stdout[-200:], r.stderr[-300:], found))
+        # ...and its end is when the recorder stopped, not when the slow copy that follows ended (re-check R3).
+        for f in found:
+            os.remove(f)
+        now = time.time()
+        shields(now - 4.5, now - 3.5)
+        r, calls = run_stop(None, {"REC_NAME": "nost", "FAKE_STOP": "guest", "FAKE_COPY_DELAY": "8"})
+        found = [os.path.join(dp, f) for dp, _d, fs in os.walk(td) for f in fs if f == "nost.mp4"]
+        check("a recording with no state file and a slow copy: the stretch is blanked where it was, not shifted by the "
+              "copy's time (re-check R3)", r.returncode == 0 and found and luma(found[0], 2.0) < 40,
+              (r.stderr[-300:], found and luma(found[0], 2.0)))
         # Host mode, no room to convert, and the .mkv can't be blanked: it's removed, and said so (never "kept").
         mkv = os.path.join(rec, "h1.mkv")
         open(mkv, "w").write("not a video")
@@ -1804,6 +1880,12 @@ def record_cli_fix_checks():
         state = (f"name=h1\nmode=host\ndir={rec}\npid={dead.pid}\nstarted={now - 6:.2f}\nfps=10\nquality=standard\n")
         r, calls = run_stop(state, {"REC_NAME": "h1"}, cfg="IMPORT_MIN_FREE_GB=999999")
         last = [x for x in r.stderr.splitlines() if x.startswith("DIE ")]
+        sweep_src = rec_function(open(os.path.join(LAB, "bin", "metacomputer")).read(), "capture_sweep")
+        rr = subprocess.run(["/bin/bash", "-c", 'warn() { echo "WARN $*" >&2; }\nuser_tty() { return 1; }\n'
+                             'capture_gate() { return 4; }\n' + sweep_src + 'capture_sweep /tmp/x; echo "RC=$?"'],
+                            capture_output=True, text=True, timeout=30)
+        check("capture_sweep: a sweep that can't be made (the hub unreachable, the record unreadable) fails the copy, "
+              "never a warning and success (re-check R2)", "RC=0" not in rr.stdout and "RC=" in rr.stdout, rr.stdout + rr.stderr)
         check("RECORD_TO=host: a .mkv that wasn't converted and couldn't be blanked is removed, and the message says so, "
               "never that it's kept (review F7)", r.returncode != 0 and not os.path.exists(mkv) and last
               and "was removed" in last[-1] and "is kept" not in last[-1] and "not_blanked" in calls, (r.stderr[-400:], calls[-300:]))
