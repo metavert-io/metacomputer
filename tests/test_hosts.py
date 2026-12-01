@@ -15,6 +15,7 @@ import os
 import re
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -1066,6 +1067,77 @@ def _macos_live_view(h):
     rc, ans, err = h.ask("ctrlb2", "mchost/1 approved mac1")
     check("another controller's approved of it: no VM of its own by that name", rc == 1 and "no VM mac1" in err, (rc, err))
 
+
+def rfb_type_checks():
+    """lib/rfb.py type: the setup admin's password typed through a live view as key events, against a stand-in VNC
+    server here (VNC authentication with the live-view password, then only KeyEvents read)."""
+    import threading
+    sys.path.insert(0, os.path.join(LAB, "lib"))
+    import rfb
+    got = {"keys": [], "auth": None}
+
+    def server(sock, password):
+        c, _ = sock.accept()
+        with c:
+            c.sendall(b"RFB 003.008\n")
+            c.recv(12)
+            c.sendall(b"\x01\x02")
+            c.recv(1)
+            challenge = os.urandom(16)
+            c.sendall(challenge)
+            resp = b""
+            while len(resp) < 16:
+                resp += c.recv(16 - len(resp))
+            ok = resp == rfb.vnc_response(password, challenge)
+            got["auth"] = ok
+            c.sendall(struct.pack(">I", 0 if ok else 1))
+            if not ok:
+                return
+            c.recv(1)
+            c.sendall(struct.pack(">HH", 1920, 1080) + b"\x20\x18\x00\x01\x00\xff\x00\xff\x00\xff\x10\x08\x00\x00\x00\x00"
+                      + struct.pack(">I", 4) + b"mac1")
+            buf = b""
+            while True:
+                d = c.recv(4096)
+                if not d:
+                    break
+                buf += d
+            while len(buf) >= 8 and buf[0] == 4:
+                down, sym = buf[1], struct.unpack(">I", buf[4:8])[0]
+                got["keys"].append((sym, down))
+                buf = buf[8:]
+            got["rest"] = len(buf)
+
+    def run(stdin, password="Ab3dEf7h"):
+        got.update(keys=[], auth=None, rest=None)
+        sock = socket.socket()
+        sock.bind(("127.0.0.1", 0))
+        sock.listen(1)
+        t = threading.Thread(target=server, args=(sock, password), daemon=True)
+        t.start()
+        r = subprocess.run([PY, os.path.join(LAB, "lib", "rfb.py"), "type", "--port", str(sock.getsockname()[1])],
+                           input=stdin, capture_output=True, text=True, timeout=30)
+        t.join(5)
+        sock.close()
+        return r
+    r = run("Ab3dEf7h\nacorn-amber-07\n")
+    want = [(ord(ch), d) for ch in "acorn-amber-07" for d in (1, 0)]
+    check("rfb.py type: VNC authentication with the live-view password, then the text as key events (each key down, "
+          "then up), nothing else sent", r.returncode == 0 and got["auth"] is True and got["keys"] == want
+          and got["rest"] == 0, (r.returncode, r.stderr, got))
+    check("...neither password nor the text in what it prints", "Ab3dEf7h" not in r.stdout + r.stderr
+          and "acorn" not in r.stdout + r.stderr and "typed 14 characters" in r.stderr, (r.stdout, r.stderr))
+    r = run("wrong-one\nacorn-amber-07\n")
+    check("...a password the live view refuses: exit 1, no key sent", r.returncode == 1 and got["auth"] is False
+          and got["keys"] == [] and "acorn" not in r.stderr, (r.returncode, r.stderr, got))
+    for text in ("Capital-01", "has space", "dot.dot", "", "a" * 65, "tab\tx"):
+        r = subprocess.run([PY, os.path.join(LAB, "lib", "rfb.py"), "type", "--port", "6000"],
+                           input=f"Ab3dEf7h\n{text}\n", capture_output=True, text=True, timeout=30)
+        check(f"...a text it doesn't type ({text[:12]!r}: lowercase letters, digits and dashes only): exit 2, nothing "
+              "connected", r.returncode == 2 and (not text.strip() or text not in r.stderr), (r.returncode, r.stderr))
+    r = subprocess.run([PY, os.path.join(LAB, "lib", "rfb.py"), "type", "--port", "80"], input="x\nabc\n",
+                       capture_output=True, text=True, timeout=30)
+    check("...a port that isn't 1024-65535: refused", r.returncode == 2, r)
 
 # --- the controller's side -----------------------------------------------------------------------------------------
 class Controller:
@@ -2283,6 +2355,7 @@ def main():
         ask_deadlines(td)
         agent_requests(td)
         macos_live_view(td)
+        rfb_type_checks()
         hosted_settings(td)
         controller_and_sshd(td)
         env_through_sshd(td)
