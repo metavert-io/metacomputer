@@ -2756,10 +2756,10 @@ def mh_handoff_hosted(td):
             with open(os.path.join(R.LAB, "config", "vms", n + ".env"), "w") as f:
                 f.write(f"VM_NAME={n}\nBASELINE_NAME={n}-baseline\n" + lines)
         H.write_host("ec2-mac-1", {"HOST_SSH": "ec2-user@3.0.0.1", "HOST_PORT": "22", "HOST_CONTROLLER": "abc123",
-                                   "HOST_PYTHON": "/opt/homebrew/bin/python3", "HOST_CHECKOUT": "/Users/ec2-user/m",
+                                   "HOST_PYTHON": "/opt/homebrew/bin/python3", "HOST_CHECKOUT": machost.CHECKOUT,
                                    "HOST_PROVIDER": "aws"})
         H.write_host("myhost", {"HOST_SSH": "me@192.0.2.5", "HOST_PORT": "22", "HOST_CONTROLLER": "abc124",
-                                "HOST_PYTHON": "/usr/bin/python3", "HOST_CHECKOUT": "/Users/me/m"})
+                                "HOST_PYTHON": "/usr/bin/python3", "HOST_CHECKOUT": "/opt/metacomputer"})
         got = sorted(c["name"] for c in R.shared_network_computers(A(cmd="cloud", action="setup", provider="aws")))
         check("cloud setup aws waits on the handoffs of its computers and of the VMs on its EC2 Mac hosts, not on a Mac "
               "of your own's", got == ["mvm", "u1"], got)
@@ -2833,7 +2833,7 @@ def mh_hosted_billing(td):
               "nothing is billed" not in st.get("billing", "") and "Amazon EC2 bills" in st.get("billing", "")
               and "1.23" in st.get("billing", ""), st)
         H.write_host("myhost", {"HOST_SSH": "me@192.0.2.5", "HOST_PORT": "22", "HOST_CONTROLLER": "abc124",
-                                "HOST_PYTHON": "/usr/bin/python3", "HOST_CHECKOUT": "/Users/me/m"})
+                                "HOST_PYTHON": "/usr/bin/python3", "HOST_CHECKOUT": "/opt/metacomputer"})
         out = io.StringIO()
         sys.stdout = out
         try:
