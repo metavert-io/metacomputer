@@ -17,13 +17,18 @@ struct ArgSpec: Sendable {
     var options: Set<String> { values.union(lists).union(flags) }
 }
 
-private let useOpts: Set<String> = ["request-id", "on-behalf-pid"]
+/// The options every use takes (a payment rail's uses too: vault/PaymentRails.swift).
+let useOpts: Set<String> = ["request-id", "on-behalf-pid"]
 private let cardValues: Set<String> = ["pay", "label", "currency", "max-purchase", "max-per"]
 private let cardLists: Set<String> = ["merchant-max", "allow-frame"]
 private let cardFlags: Set<String> = ["no-caps", "single-use", "merchant-locked", "no-frames"]
 
-/// Every form, by its name: the command, then its subcommand or the option that picks the form.
-let argSpecs: [String: ArgSpec] = [
+/// Every form, by its name: the command, then its subcommand or the option that picks the form: the core's, then the
+/// payment rails' (vault/PaymentRails.swift: never a form of a command the core has).
+let argSpecs: [String: ArgSpec] = coreArgSpecs.merging(railArgSpecs()) { core, _ in core }
+
+/// The core's own forms.
+let coreArgSpecs: [String: ArgSpec] = [
     "init": ArgSpec(flags: ["enclave", "no-enclave", "passphrase"]),     // --passphrase: other vaults' word; it always asks
     "rekey": ArgSpec(flags: ["enclave", "no-enclave"]),
     "recover": ArgSpec(flags: ["no-enclave"]),
@@ -123,8 +128,10 @@ let argSpecs: [String: ArgSpec] = [
     "--help": ArgSpec(),
 ]
 
-/// The commands whose first word is a subcommand (`rule add ...`): its form is "COMMAND SUB".
-let subcommandCommands: Set<String> = ["ap2", "wba", "rule", "session", "audit-sink", "shop-cli", "dest"]
+/// The commands whose first word is a subcommand (`rule add ...`): its form is "COMMAND SUB". The core's, then the
+/// payment rails'.
+let subcommandCommands: Set<String> = coreSubcommandCommands.union(railSubcommandCommands())
+let coreSubcommandCommands: Set<String> = ["ap2", "wba", "rule", "session", "audit-sink", "shop-cli", "dest"]
 
 /// Commands that don't take arguments of their own: ssh's ProxyCommand for a provider's tunnel passes them on whole.
 let passThroughCommands: Set<String> = ["_tunnel"]

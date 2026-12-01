@@ -2,7 +2,24 @@
 import Darwin
 import Foundation
 
-let usageText = """
+/// `mcomp-vault help`: the core's commands, with the payment rails' lines in their two places (vault/PaymentRails.swift
+/// railHelp), each rail's where its own order puts it.
+let usageText = usageHead + railHelp(.yourTerminal, also: interimYourTerminalHelp) + usageMiddle
+    + railHelp(.anywhere, also: interimAnywhereHelp) + usageTail
+
+private let interimYourTerminalHelp: [(Int, String)] = [
+    (10, "  ap2 init [--replace]                   make the key that signs AP2 mandates (prints its public half)\n"),
+    (20, "  shop-cli set [--cli PATH] [--runtime PATH] [--auth-file PATH] | shop-cli show\n                                         pin Shopify's shop CLI (and node) for the vault: the only one it runs\n  spend-resolve [NAME [--extra AMOUNT] | --discard-pending]\n                                         Shop completions the vault couldn't record: list them, settle NAME's by hand\n                                         (after checking the order in Shop), or drop records the vault can't verify\n"),
+    (30, "  wba init --agent https://your.site [--replace] | wba on | wba off\n                                         a Web Bot Auth key (off until `wba on`): see docs/payments.md\n"),
+]
+private let interimAnywhereHelp: [(Int, String)] = [
+    (10, "  shop-complete CHECKOUT --vm VM --shop DOMAIN --instrument FILE|- [--account SHOP]\n                                         a Shop checkout through your Shop account: read, approved, read again (unchanged),\n                                         then completed by the vault with the Shop CLI you set\n  shop-card NAME --spend-request ID [--wait 90]\n                                         a Shop spend request's single-use card, read by the vault from Shop's CLI file\n"),
+    (20, "  ap2 key [--json] | ap2 sign CARD --vm VM --origin https://shop --checkout-jwt FILE|- [--ttl 15m]\n                                         AP2 checkout and payment mandates for an approved checkout (the card's policy)\n"),
+    (30, "  wba status | wba directory [--headers] | wba sign https://site\n"),
+    (40, "  merchant-rules https://shop [--json]   what a merchant publishes for agents (/agents.md, UCP profile); no unlock needed\n"),
+]
+
+private let usageHead = """
 mcomp-vault: credentials for the metacomputer VM, used without passing through the conversation.
 (Usually run as `metacomputer secrets ...`, which fills in the current VM.)
 
@@ -55,14 +72,10 @@ In your own terminal (these ask for the vault passphrase):
                                          vendor (its destinations named)
   mint-resolve NS/NAME                   after you've looked at the vendor, forget the keys a mint that got no usable
                                          answer may have made
-  ap2 init [--replace]                   make the key that signs AP2 mandates (prints its public half)
-  shop-cli set [--cli PATH] [--runtime PATH] [--auth-file PATH] | shop-cli show
-                                         pin Shopify's shop CLI (and node) for the vault: the only one it runs
-  spend-resolve [NAME [--extra AMOUNT] | --discard-pending]
-                                         Shop completions the vault couldn't record: list them, settle NAME's by hand
-                                         (after checking the order in Shop), or drop records the vault can't verify
-  wba init --agent https://your.site [--replace] | wba on | wba off
-                                         a Web Bot Auth key (off until `wba on`): see docs/payments.md
+
+"""
+
+private let usageMiddle = """
   presence on|off|auto                   presence mode by default (auto: on where this Mac has Touch ID)
   import-passwords --browser chrome [--profile NAME] [--site HOST ...] [--dry-run]
   import-passwords --csv FILE [--site HOST ...] [--dry-run]
@@ -126,15 +139,10 @@ From anywhere (Claude uses these; they work only while the vault is unlocked):
   pay --purchase KEY --vm VM --field number|exp|exp-long|exp-month|exp-year|exp-year2|cvc|name|zip [--selector CSS] [--human]
                                          one part of the card into the tab on that site (each part once; KEY: pay's purchase_id)
   pay --purchase KEY --done              end it
-  shop-complete CHECKOUT --vm VM --shop DOMAIN --instrument FILE|- [--account SHOP]
-                                         a Shop checkout through your Shop account: read, approved, read again (unchanged),
-                                         then completed by the vault with the Shop CLI you set
-  shop-card NAME --spend-request ID [--wait 90]
-                                         a Shop spend request's single-use card, read by the vault from Shop's CLI file
-  ap2 key [--json] | ap2 sign CARD --vm VM --origin https://shop --checkout-jwt FILE|- [--ttl 15m]
-                                         AP2 checkout and payment mandates for an approved checkout (the card's policy)
-  wba status | wba directory [--headers] | wba sign https://site
-  merchant-rules https://shop [--json]   what a merchant publishes for agents (/agents.md, UCP profile); no unlock needed
+
+"""
+
+private let usageTail = """
   token NAME --vm VM [--ttl 15m]         a short-lived token for an api secret, and the proxy URL in the VM
   token renew ID|--all --vm VM [--ttl 15m]
                                          keep live tokens going (the same token in the VM): asks like a new token,
@@ -255,7 +263,10 @@ func runMain(_ argv: [String]) -> Int32 {
         #endif
         case "version": return cmdVersion(rest)
         case "help", "-h", "--help": oprint(usageText); return Exit.ok
-        default: throw usageError("unknown command '\(cmd)' (mcomp-vault help)")
+        default:
+            // A payment rail's command (vault/PaymentRails.swift): only a word the core hasn't taken.
+            if let rc = try runRailCommand(cmd, paths, rest) { return rc }
+            throw usageError("unknown command '\(cmd)' (mcomp-vault help)")
         }
     } catch let e as VaultError {
         eprint("mcomp-vault: \(e.message)")

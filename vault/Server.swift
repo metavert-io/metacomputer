@@ -193,9 +193,11 @@ struct ApprovalOutcome {
 
 /// Why a request stopped when the program that asked went away (or withdrew it) while it was being served.
 let requesterLeftReason = "stopped: the program that asked went away or withdrew the request, so nothing further was done (a step in progress was ended)"
-/// The requests whose requester may withdraw them while they run (Commands.swift, request(): cancellable).
-let withdrawableOps: Set<String> = ["fill", "login", "session_save", "session_load", "token", "renew", "code_give", "code_put", "code_relay",
-                                     "code_fill", "pay", "pay_fill", "shop_complete", "shop_card", "ap2_sign", "capture"]
+/// The requests whose requester may withdraw them while they run (Commands.swift, request(): cancellable): the core's,
+/// then the payment rails' (vault/PaymentRails.swift).
+let withdrawableOps: Set<String> = coreWithdrawableOps.union(railWithdrawableOps())
+let coreWithdrawableOps: Set<String> = ["fill", "login", "session_save", "session_load", "token", "renew", "code_give", "code_put",
+                                        "code_relay", "code_fill", "pay", "pay_fill", "shop_complete", "shop_card", "ap2_sign", "capture"]
 
 /// A connection read while the unlock process waited for an answer, served once it's free.
 struct DeferredRequest {
@@ -236,6 +238,7 @@ final class UnlockServer {
     var pendingSettle: [PendingSpendRecord] = []     // Shop completions settled while the vault couldn't be written
     var pendingBadSeen = ""                          // the unverifiable spend-pending.jsonl lines last reported
     var lastShopRaw: [UInt8] = []                    // the pinned Shop CLI's last answer, as it wrote it (exact comparisons)
+    var railState: [String: Any] = [:]               // what a payment rail keeps while unlocked, under its own keys (its Swift's)
     let interactivePrompts: Bool        // INTERACTIVE_PROMPTS=on at unlock: `ask` also shows a dialog on this Mac
     lazy var hub = ProxyHub(paths: paths, key: key, sshPath: runner.sshPath)
     // The audit log and its sinks. The audit key (from the vault) MACs every record this
@@ -1265,7 +1268,9 @@ final class UnlockServer {
             hub.lockdown()          // every token ends now, before the answer: nothing is renewed or served after it
             say("\(clockTime())  `lock` from \(who.describe)")
             res = ["ok": true, "status": "ok"]
-        default: res = ["ok": false, "status": "error", "reason": "unknown request \(clean(op, max: 40))"]
+        default:
+            // A payment rail's request (vault/PaymentRails.swift): only a name the core hasn't taken.
+            res = serveRail(op, req, who) ?? ["ok": false, "status": "error", "reason": "unknown request \(clean(op, max: 40))"]
         }
         setTimeouts(c, seconds: 10)
         reply(c, res)

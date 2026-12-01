@@ -1,0 +1,128 @@
+"""What shared code needs from each payment rail, read from its manifest (payments/<rail>/manifest.json), so no shared
+program names one.
+
+A manifest is a JSON object, checked by check():
+    label      its name in docs ("Shop")
+    about      what it is, in a line (docs/payments-rails.md)
+    docs       its section for people (docs/<page>.md#<section>, or its folder's README.md)
+    owners     who reviews its folder (.github/CODEOWNERS)
+    words      the words that name it, which no shared code may use (tests/test_payments.py's lint): one in lowercase
+               matches in any case, its - as a -, an _, a space or a change of case (web-bot-auth: WebBotAuth,
+               web_bot_auth, "Web Bot Auth"); one that starts with a capital matches in that case only (Shop, the
+               product, never a shop), also as a part of a name written in camelCase (runShop, ShopProxy, shopName)
+    signals    the checkout signals it reads, each in a line (docs/payments-rails.md); none for a rail that reads none
+    commands   the vault commands it adds (`mcomp-vault COMMAND ...`; its Swift declares and runs them)
+    route      optional: the word its purchases carry as their route (the audit log's `route`, the spending record)
+    vault      optional: its Swift type that conforms to PaymentRail (vault/PaymentRails.swift), declared in one of its
+               vault/*.swift files, which scripts/build-vault.sh compiles into mcomp-vault (lib/paykit/vault.py)
+    cli        optional, with program: the metacomputer command that runs its Python (`metacomputer shop`)
+    program    its Python program, in its folder (bin/metacomputer runs it for cli)
+Only lib/paykit, scripts/gen-payments.py, scripts/build-vault.sh (through vault.py) and the tests read it. A manifest is
+a contributor's input (a pull request may touch its folder only), and its values reach generated Swift, CODEOWNERS and
+docs: check() holds each to a whitelist of its own (lib/gensafe.py), and they're written for where they land. Works
+under any python3 (macOS's 3.9 included)."""
+import os
+import re
+
+from . import registry
+
+KEYS = {"label", "about", "docs", "owners", "words", "signals", "commands", "route", "vault", "cli", "program"}
+REQUIRED = ("label", "about", "docs", "owners", "words")
+RAIL = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*")            # a rail's name (its folder, its registry line)
+# A word that names a rail: lowercase (any case, - for a separator, . as itself), or one capitalized word (that case).
+LOWER_WORD = re.compile(r"[a-z0-9]+(?:[-.][a-z0-9]+)*")
+CAPITAL_WORD = re.compile(r"[A-Z][a-z0-9]+")
+COMMAND = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
+ROUTE = re.compile(r"[a-z][a-z0-9]{1,15}")
+SWIFT_TYPE = re.compile(r"[A-Z][A-Za-z0-9]{0,40}Rail")
+PROGRAM = re.compile(r"[a-z][a-z0-9_]{0,31}\.py")
+# Each text field's longest: one line of printable characters (lib/gensafe.py text).
+TEXT = {"label": 64, "about": 200}
+SIGNAL_TEXT = 160
+
+
+def manifest(rail):
+    """The rail's manifest with its defaults filled in."""
+    raw = registry.data(rail)
+    out = dict(raw)
+    out["owners"] = tuple(raw.get("owners") or ())
+    out["words"] = tuple(raw.get("words") or ())
+    out["signals"] = tuple(raw.get("signals") or ())
+    out["commands"] = tuple(raw.get("commands") or ())
+    for k in ("route", "vault", "cli", "program"):
+        out[k] = raw.get(k)
+    return out
+
+
+def check(rail):
+    """What's wrong with a rail's manifest and folder: [str] (empty: nothing). Each problem names its field."""
+    import gensafe              # lib/gensafe.py
+    if not (isinstance(rail, str) and RAIL.fullmatch(rail) and len(rail) <= 32):
+        return [f"the rail's name {rail!r} isn't a lowercase word (letters and digits, words joined by -)"]
+    try:
+        raw = registry.data(rail)
+    except (OSError, ValueError) as e:
+        return [f"payments/{rail}/manifest.json can't be read ({type(e).__name__})"]
+    if not isinstance(raw, dict):
+        return [f"payments/{rail}/manifest.json isn't an object"]
+    bad = [f"unknown key {k!r}" for k in sorted(set(raw) - KEYS, key=str)]
+    bad += [f"{k!r} is missing" for k in REQUIRED if not raw.get(k)]
+    for k in ("label", "about"):
+        if k in raw and gensafe.text(raw[k], TEXT[k]):
+            bad.append(f"{k!r} isn't {gensafe.text(raw[k], TEXT[k])}")
+    if "docs" in raw and not (isinstance(raw["docs"], str)
+                              and re.fullmatch(rf"(docs/[a-z0-9_-]+|payments/{re.escape(rail)}/README)\.md(#[a-z0-9-]+)?",
+                                               raw["docs"])):
+        bad.append(f"its docs aren't a page under docs/ or payments/{rail}/README.md (and a section of it)")
+    if not isinstance(raw.get("owners"), list) or gensafe.owners(raw["owners"]):
+        bad.append(f"'owners' isn't {gensafe.owners(None)}")
+    words = raw.get("words")
+    if not (isinstance(words, list) and 0 < len(words) <= 24 and all(
+            isinstance(w, str) and 2 <= len(w) <= 40 and (LOWER_WORD.fullmatch(w) or CAPITAL_WORD.fullmatch(w))
+            for w in words)) or (isinstance(words, list) and len(set(map(str, words))) != len(words)):
+        bad.append("'words' isn't a list of 1 to 24 different words, each 2 to 40 characters: lowercase letters and "
+                   "digits joined by - or . (any case), or one word that starts with a capital (that case)")
+    sig = raw.get("signals", [])
+    if not (isinstance(sig, list) and len(sig) <= 8 and all(gensafe.text(s, SIGNAL_TEXT) is None for s in sig)):
+        bad.append(f"'signals' isn't a list of at most 8 lines, each {gensafe.text(None)} (at most {SIGNAL_TEXT})")
+    cmds = raw.get("commands", [])
+    if not (isinstance(cmds, list) and len(cmds) <= 16 and len(set(map(str, cmds))) == len(cmds)
+            and all(isinstance(c, str) and len(c) <= 32 and COMMAND.fullmatch(c) for c in cmds)):
+        bad.append("'commands' isn't a list of different vault command words (lowercase, words joined by -)")
+    if "route" in raw and gensafe.matches(raw["route"], ROUTE, "x"):
+        bad.append("'route' isn't a lowercase word of 2 to 16 letters and digits")
+    if "vault" in raw and gensafe.matches(raw["vault"], SWIFT_TYPE, "x"):
+        bad.append("'vault' isn't a Swift type's name ending in Rail (letters and digits, a capital first)")
+    if ("cli" in raw) != ("program" in raw):
+        bad.append("'cli' and 'program' go together")
+    if "cli" in raw and gensafe.matches(raw["cli"], COMMAND, "x", 32):
+        bad.append("'cli' isn't a metacomputer command's word (lowercase, words joined by -)")
+    if "program" in raw:
+        if gensafe.matches(raw["program"], PROGRAM, "x"):
+            bad.append("'program' isn't a Python file's name in its folder (lowercase, ending in .py)")
+        elif not _plain_file(os.path.join(registry.folder(rail), raw["program"])):
+            bad.append(f"payments/{rail}/{raw['program']} (its program) is missing, or isn't a plain file")
+    if not _plain_file(os.path.join(registry.folder(rail), "README.md")):
+        bad.append(f"payments/{rail}/README.md is missing")
+    if "vault" not in raw and cmds:
+        bad.append("'commands' are the vault's: a rail without 'vault' has none")
+    return bad
+
+
+def _plain_file(path):
+    return os.path.isfile(path) and not os.path.islink(path)
+
+
+def conflicts():
+    """What two rails both claim (a word, a command, a route, a Swift type, a label, a cli command): [str]."""
+    out, seen = [], {}
+    for r in registry.RAILS:
+        m = manifest(r)
+        claims = ([("label", str(m.get("label")).lower())] + [("word", str(w).lower()) for w in m["words"]]
+                  + [("command", c) for c in m["commands"]] + [("route", m["route"])] * bool(m["route"])
+                  + [("vault", m["vault"])] * bool(m["vault"]) + [("cli", m["cli"])] * bool(m["cli"]))
+        for v in claims:
+            if v in seen and seen[v] != r:
+                out.append(f"{r} and {seen[v]} both have {v[0]} {v[1]!r}")
+            seen.setdefault(v, r)
+    return out

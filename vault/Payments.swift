@@ -1126,6 +1126,13 @@ func paymentSelftest(_ check: (String, Bool) -> Void) {
     check("caps amounts", parseMajorAmount("50", currency: "USD") == 5000 && parseMajorAmount("49.9", currency: "USD") == 4990
           && parseMajorAmount("1200", currency: "JPY") == 1200 && parseMajorAmount("1.5", currency: "JPY") == nil && parseMajorAmount("-1", currency: "USD") == nil
           && parseCapPeriod("200/30d", currency: "USD").map { $0.0 == 20000 && $0.1 == 30 * 86400 } == true)
+    // Then every rail's (vault/PaymentRails.swift), each group where its order puts it; the groups below are the
+    // rails' that have no folder yet (interim: each moves to its rail).
+    railSelftests(check, also: [(100, interimSelftestMerchantRules), (200, interimSelftestWebBotAuth), (300, interimSelftestAP2),
+                                (400, interimSelftestShop), (600, interimSelftestAP2Deeper)])
+}
+
+private func interimSelftestMerchantRules(_ check: RailCheck) {
     let shopify = parseAgentsMD("## Checkout\nDo not work around the tools by *scripting* checkout forms or page controls.\n"
                                 + "If checkout tools are unavailable, ask the buyer to continue on the checkout page. Do not fall back to scripted form fills.\nPowered by Shopify.")
     check("agents.md: a ban on scripted checkout", shopify.forbids == ["no-scripted-checkout"] && shopify.buyerContinues && shopify.shopify)
@@ -1133,6 +1140,9 @@ func paymentSelftest(_ check: (String, Bool) -> Void) {
     check("agents.md: nothing against it", parseAgentsMD("# Agents\nYou may browse and compare. Checkout is open to agents acting for a buyer.").forbids.isEmpty)
     check("UCP profile: handlers and AP2", parseUCPProfile(Array(#"{"payment":{"handlers":[{"id":"dev.shopify.shop_pay"},{"id":"com.google.pay"}]},"capabilities":["dev.ucp.shopping.ap2_mandate"]}"#.utf8))
           .map { $0.handlers == ["com.google.pay", "dev.shopify.shop_pay"] && $0.ap2 && $0.shopify } == true)
+}
+
+private func interimSelftestWebBotAuth(_ check: RailCheck) {
     // RFC 9421, B.2.6: the Ed25519 example (test-key-ed25519), which Web Bot Auth's signatures use.
     let der = Array(Data(base64Encoded: "MC4CAQAwBQYDK2VwBCIEIJ+DYvh6SEqVTm50DFtMDoQikTmiCqirVv9mWG9qfSnF") ?? Data())
     let base = signatureBase([("date", "Tue, 20 Apr 2021 02:07:55 GMT"), ("@method", "POST"), ("@path", "/foo"), ("@authority", "example.com"),
@@ -1146,6 +1156,9 @@ func paymentSelftest(_ check: (String, Bool) -> Void) {
           && $0.publicKey.isValidSignature(mine, for: Array(base.utf8)) && !$0.publicKey.isValidSignature(rfcSig, for: Array((base + " ").utf8)) } == true)
     check("JWK thumbprint (RFC 8037 appendix A.3)", ed25519Thumbprint(base64urlDecode("11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo") ?? [])
           == "kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k")
+}
+
+private func interimSelftestAP2(_ check: RailCheck) {
     // An AP2 checkout mandate: its signature checks with the key, and its disclosures hash to what the JWT names.
     let k = P256.Signing.PrivateKey()
     let jwt = "eyJhbGciOiJFUzI1NiJ9." + base64url(Array(#"{"id":"co-1","merchant":{"id":"m1","name":"Demo","website":"https://demo.example"},"totals":[{"type":"total","amount":19900}],"currency":"USD"}"#.utf8)) + ".c2ln"
@@ -1172,15 +1185,11 @@ func paymentSelftest(_ check: (String, Bool) -> Void) {
     check("AP2 checkouts refused: alg none, a field twice, two totals, no merchant",
           parseCheckoutJWT(none).0 == nil && parseCheckoutJWT(twice).0 == nil && parseCheckoutJWT(two).0 == nil && parseCheckoutJWT(anon).0 == nil)
     func co(_ json: String) -> String { "eyJhbGciOiJFUzI1NiJ9." + base64url(Array(json.utf8)) + ".c2ln" }
-    let coBase = #""id":"co-1","currency":"USD","totals":[{"type":"total","amount":100}]"#
-    let nestedTwice = co(#"{"#+coBase+#","merchant":{"id":"m1","name":"Demo","website":"https://demo.example","website":"https://evil.example"}}"#)
-    let totalTwice = co(#"{"id":"co-1","currency":"USD","merchant":{"id":"m1","name":"Demo","website":"https://demo.example"},"totals":[{"type":"total","amount":100,"amount":1}]}"#)
-    let expired = co(#"{"#+coBase+#","exp":1000,"merchant":{"id":"m1","name":"Demo","website":"https://demo.example"}}"#)
-    let other = co(#"{"#+coBase+#","aud":"someone-else","merchant":{"id":"m1","name":"Demo","website":"https://demo.example"}}"#)
-    let forMe = co(#"{"#+coBase+#","aud":["kid-1"],"exp":4102444800,"merchant":{"id":"m1","name":"Demo","website":"https://demo.example"}}"#)
-    let big1 = parseLexJSON(Array(#"{"q": 18446744073709551616, "f": 1.10}"#.utf8)), big2 = parseLexJSON(Array(#"{"f":1.10,"q":18446744073709551617}"#.utf8))
     let mixed = co(#"{"id":"co-1","currency":"USD","merchant":{"id":"m1","name":"Demo","website":"https://demo.example"},"totals":[{"type":"total","amount":1000,"currency":"EUR"}]}"#)
     check("AP2 checkouts refused: the payable total names another currency (EUR) than the checkout (USD)", parseCheckoutJWT(mixed).0 == nil)
+}
+
+private func interimSelftestShop(_ check: RailCheck) {
     func v6(_ s: String) -> [UInt8] { var a = in6_addr(); _ = inet_pton(AF_INET6, s, &a); return withUnsafeBytes(of: a) { Array($0) } }
     let ownV4: Set<[UInt8]> = [[93, 184, 215, 14]]
     check("proxy addresses: an IPv4 address written as IPv6 (mapped, NAT64, compatible) is checked as IPv4, and this Mac's own in any form is refused",
@@ -1226,9 +1235,20 @@ func paymentSelftest(_ check: (String, Bool) -> Void) {
     check("proxy shutdown: a socket a worker closed while stop() ran, its number now another socket's, isn't shut (sockets are held as objects, each closed once)",
           reused && pairsWork)
     #endif
+    let big1 = parseLexJSON(Array(#"{"q": 18446744073709551616, "f": 1.10}"#.utf8)), big2 = parseLexJSON(Array(#"{"f":1.10,"q":18446744073709551617}"#.utf8))
     check("exact JSON: numbers by their text (two integers past 64 bits differ), keys in order, a key twice refused",
           big1.map(lexCanonical) == #"{"f":1.10,"q":18446744073709551616}"# && big2.map(lexCanonical) != big1.map(lexCanonical)
           && parseLexJSON(Array(#"{"a":1,"a":2}"#.utf8)) == nil && parseLexJSON(Array("[1,]".utf8)) == nil)
+}
+
+private func interimSelftestAP2Deeper(_ check: RailCheck) {
+    func co(_ json: String) -> String { "eyJhbGciOiJFUzI1NiJ9." + base64url(Array(json.utf8)) + ".c2ln" }
+    let coBase = #""id":"co-1","currency":"USD","totals":[{"type":"total","amount":100}]"#
+    let nestedTwice = co(#"{"#+coBase+#","merchant":{"id":"m1","name":"Demo","website":"https://demo.example","website":"https://evil.example"}}"#)
+    let totalTwice = co(#"{"id":"co-1","currency":"USD","merchant":{"id":"m1","name":"Demo","website":"https://demo.example"},"totals":[{"type":"total","amount":100,"amount":1}]}"#)
+    let expired = co(#"{"#+coBase+#","exp":1000,"merchant":{"id":"m1","name":"Demo","website":"https://demo.example"}}"#)
+    let other = co(#"{"#+coBase+#","aud":"someone-else","merchant":{"id":"m1","name":"Demo","website":"https://demo.example"}}"#)
+    let forMe = co(#"{"#+coBase+#","aud":["kid-1"],"exp":4102444800,"merchant":{"id":"m1","name":"Demo","website":"https://demo.example"}}"#)
     check("AP2 checkouts refused: a field twice deeper in (merchant.website, a total's amount), expired, addressed to another key; "
           + "one addressed to this key and not expired is read", parseCheckoutJWT(nestedTwice).0 == nil && parseCheckoutJWT(totalTwice).0 == nil
           && parseCheckoutJWT(expired).0 == nil && parseCheckoutJWT(other, audience: "kid-1").0 == nil && parseCheckoutJWT(forMe, audience: "kid-1").0 != nil

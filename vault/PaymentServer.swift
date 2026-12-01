@@ -139,7 +139,7 @@ extension UnlockServer {
         rec["approval"] = approval
         rec["requester"] = who.record
         if status == "ok" {
-            rec["event"] = op == "pay_fill" ? "payment.fill" : (op == "ap2_sign" ? "payment.mandate" : nil)
+            rec["event"] = op == "pay_fill" ? "payment.fill" : (op == "ap2_sign" ? "payment.mandate" : railSuccessEvent(op))
         } else if status == "denied" || status == "locked" {
             rec["event"] = "payment.denied"
         }

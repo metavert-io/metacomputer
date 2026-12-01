@@ -609,8 +609,11 @@ def hand_parsed(rel, pattern):
 
 
 def vault_values():
-    """The vault's options that take a value (one, or a list), from its declarations (vault/ArgSpecs.swift)."""
-    src = open(os.path.join(LAB, "vault", "ArgSpecs.swift")).read()
+    """The vault's options that take a value (one, or a list), from its declarations (vault/ArgSpecs.swift, and each
+    payment rail's: the Swift files lib/paykit/vault.py says the vault's build compiles)."""
+    rails = subprocess.run([PY, "-B", os.path.join(LAB, "lib", "paykit", "vault.py"), "files"], capture_output=True,
+                           text=True, check=True).stdout.split()
+    src = "\n".join(open(os.path.join(LAB, f)).read() for f in [os.path.join("vault", "ArgSpecs.swift")] + rails)
     consts = {m.group(1): re.findall(r'"([a-z][a-z0-9-]*)"', m.group(2))
               for m in re.finditer(r"let (\w+)\s*(?::\s*Set<String>)?\s*=\s*(?:Set\()?\[([^\]]*)\]", src)}
     vals = set()
