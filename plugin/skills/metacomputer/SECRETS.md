@@ -127,6 +127,8 @@ The value stays in the hub's memory for about 5 minutes after it was last read, 
 
 **What it guards against, and what it doesn't.** Masking keeps a key out of your reads by accident. It can't stop a page, or anything in the VM, from sending the key somewhere itself, nor from spelling it in some other way: for that, start a network allowlist before you create the key, with only the sites the task needs (`metacomputer net allow console.example.com --for 1h`, [the network allowlist](SKILL.md)).
 
+**Not yet run on a live computer.** Capture has run only against the hub with a stand-in driver, never with a real browser on a real site's console. When a step doesn't go as this section says, stop and tell the user what happened; never work around it.
+
 ### The flow, in order
 
 1. **Check the rules and destinations:** `metacomputer secrets capture --rules` (read-only; `--json` too). It lists each capture rule (its site, its name patterns, its destinations in order, new names only or `--rotate`), each destination's name, and what was captured (names and fingerprints, never values). Exit 3: the vault is locked: ask the user to run `metacomputer secrets unlock` in their own terminal.
@@ -217,6 +219,9 @@ install has an adapter for it (`metacomputer secrets mint --kinds`: today an AWS
 API token from a template the user wrote, a Fly.io deploy token for one app). The vault makes the key on the Mac and
 sends it straight to the user's stores: no browser, no VM, no handle, and the value never reaches you. Background:
 SECURITY.md, "Keys made on the Mac (mint)"; the user's setup: docs/mint.md.
+
+**Not yet run against the real vendors:** the adapters have run only against stand-ins of the vendors' APIs. When a
+mint fails in a way this section doesn't cover, tell the user what it said; never make the key another way.
 
 **Mint or capture?** Mint when the vendor's kind is listed and a mint rule covers what you need (`--rules` says).
 Otherwise capture: create the key in the vendor's console in the VM ([Keys a site makes](#keys-a-site-makes-capture)).

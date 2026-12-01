@@ -8,7 +8,8 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ### Added
 
-- **Keys made on the Mac, straight into your stores** (`metacomputer secrets mint`; SECURITY.md "Keys made on the Mac
+- **Keys made on the Mac, straight into your stores, not yet run against the real vendors** (`metacomputer secrets
+  mint`; SECURITY.md "Keys made on the Mac
   (mint)"; [docs/mint.md](docs/mint.md); the skill's SECRETS.md). Where a vendor has an API that creates keys, the vault
   makes one itself, with no browser or VM: `metacomputer secrets mint KIND --for TARGET --as NS/NAME [--id-as NS/NAME]
   [--to DEST] [--rotate]` has the kind's adapter (one Python file in its provider's folder, standard library only,
@@ -38,12 +39,15 @@ All notable changes to metacomputer are recorded here. The format follows
   its admin credential may only make, list and delete keys for users under one path), a Cloudflare API token from your
   template (`providers/cloudflare/mint.py`), and a Fly.io deploy token for one app (`providers/sprites/mint.py`, Fly's
   folder). docs/mint.md says plainly where a vendor can't narrow the admin credential (Cloudflare, Fly.io), and how to
-  prefer short-lived credentials where vendors offer them. None of the three has been run against the vendor yet. New
-  no-VM suite: `tests/test_secret_mint.py`; new `lib/mint.py` (the kinds this checkout's providers make).
-- **Keys a site makes, into your stores with no step of yours per key** (`metacomputer secrets capture`; SECURITY.md,
-  "Keys a site makes (capture)"; the skill's SECRETS.md). The hub now masks credentials in everything an agent reads
-  from a computer (accessibility text, page reads, browser states, script results, the clipboard, its own notes; `sh`
-  output best effort; the action log), right after the card masks: known formats (data, `lib/secret_formats.json`),
+  prefer short-lived credentials where vendors offer them. **Not yet run against the real vendors:** none of the three
+  adapters has made a key at AWS, Cloudflare or Fly.io yet; they've run only against stand-ins of the three APIs on
+  this Mac's loopback (docs/mint.md, "What's tested, and what isn't yet"). New no-VM suite: `tests/test_secret_mint.py`;
+  new `lib/mint.py` (the kinds this checkout's providers make).
+- **Keys a site makes, into your stores with no step of yours per key, not yet run on a live computer** (`metacomputer
+  secrets capture`; SECURITY.md, "Keys a site makes (capture)"; the skill's SECRETS.md). The hub now masks credentials
+  in everything an agent reads from a computer (accessibility text, page reads, browser states, script results, the
+  clipboard, its own notes; `sh` output best effort; the action log), right after the card masks: known formats (data,
+  `lib/secret_formats.json`),
   long random strings next to a label, and on a capture rule's site every long random string. Each becomes a handle
   (`⟦secret h7kq2mf: 40 chars, looks like an access key ID, https://console.example.com⟧`); the value stays in the
   hub's memory for 5 minutes after it was last read, bound to the computer, the window and the page's site (the
@@ -65,9 +69,10 @@ All notable changes to metacomputer are recorded here. The format follows
   `--begin` shield cover a key the detectors miss. Every capture is an audit record and a `security` event (name,
   capture id, a fingerprint of a value stored, kind, site, destinations, rule; never the value). SECURITY.md states the
   threat model: what must hold, and what's out of scope (code running as you with a shell on the Mac; an agent or a
-  page that sets out to move a key it can see, for which the network allowlist is the control). New no-VM suite:
-  `tests/test_secret_capture.py`; new `lib/capture_gate.py` (what the commands outside the hub ask it); a guest's
-  manifest may say its copy keys (`copy_keys`).
+  page that sets out to move a key it can see, for which the network allowlist is the control). **Not yet run on a
+  live computer:** capture has run only against the hub with a stand-in driver, never with a real browser on a real
+  site's console. New no-VM suite: `tests/test_secret_capture.py`; new `lib/capture_gate.py` (what the commands
+  outside the hub ask it); a guest's manifest may say its copy keys (`copy_keys`).
 - **Amazon EC2 as a place for a computer, Ubuntu instances tested live** (`metacomputer vm create NAME --on aws`,
   [docs/aws.md](docs/aws.md); `providers/aws/`): an Ubuntu 24.04 instance, Graviton (`t4g.medium` by default,
   `t4g.large`, `m7g.large`) or x86 (`t3.medium`, `t3.large`, `m7i.large`), in us-east-2 or another of 14 regions
@@ -115,9 +120,11 @@ All notable changes to metacomputer are recorded here. The format follows
   the gateway no longer forwards that port for it. `view --print`, `--tailnet`, `--remember` and `--forget` work for
   a macOS VM here (`view --open` stays its window). Each start runs the runner's own check first
   (`vnc-loopback-check`); an older runner, a taken port or a failed check runs the VM without that live view, saying so.
-- **macOS VMs on a Mac host are approved from this Mac** ([docs/hosts.md](docs/hosts.md#macos-on-a-host)), EC2 Mac
-  hosts included: the host agent's `view NAME` relays a macOS VM's runner-served live view as it relays an Ubuntu VM's
-  VNC (only to that VM's own runner's port, checked by its pid file, command line, socket and who accepted; only while
+  Tested live on a local macOS VM (the runner's check, its front door and viewers through it); relayed to a
+  controlling Mac from a Mac host, not yet (below).
+- **macOS VMs on a Mac host are approved from this Mac, not yet tested live end to end**
+  ([docs/hosts.md](docs/hosts.md#macos-on-a-host)), EC2 Mac hosts included: the host agent's `view NAME` relays a
+  macOS VM's runner-served live view as it relays an Ubuntu VM's VNC (only to that VM's own runner's port, checked by its pid file, command line, socket and who accepted; only while
   it runs; never while the host's owner holds it; the same 256 KB caps), so `view --open` and `view --tunnel` here
   work for it, and `metacomputer --vm NAME macos approve` here opens that live view in Screen Sharing and walks you
   through the three approvals, typing the setup admin's password into it on your Return (`lib/rfb.py type`, through a
@@ -129,7 +136,9 @@ All notable changes to metacomputer are recorded here. The format follows
   once the three are on). `vm create --on HOST --os macos` runs the approvals right after the build at your terminal
   (`--approve later` doesn't). From an agent, `macos approve` opens a handoff, as before. A host's agent says what it
   takes beyond `mchost/1` as it began in its hello (`features`); this Mac checks them before it makes a macOS VM there
-  or asks `approved`, and asks you to update an older host first (on the host: `metacomputer update`).
+  or asks `approved`, and asks you to update an older host first (on the host: `metacomputer update`). **Not yet
+  tested live end to end:** the relayed live view, the password typed through it and `approved` have run only in the
+  no-VM tests, never from a controlling Mac to a real Mac host.
 - **Which operating systems each place offers:** every provider's manifest says which guests its computers can run
   (`os`), each with what differs for it (its sizes, billing, a minimum rental, input, egress), and `vm create --on PLACE
   --os OS` refuses one the place doesn't offer before anything is written, naming the places that do (this Mac, a Mac
@@ -143,7 +152,8 @@ All notable changes to metacomputer are recorded here. The format follows
 - **mcomp-vm revision 4** (`MCOMP_VM_TAG=v0.7.2-mcomp.4`): the installer builds it. It adds a macOS VM's loopback
   live view behind its front door (`run --vnc loopback`), and `ls`/`get --format json` keep stdout for the JSON (a
   stale session marker's log line had broken `metacomputer who`).
-- **A key a site makes is captured, not left to you:** the skill's rule that such a key is yours to store yourself now
+- **A key a site makes is captured, not left to you** (capture isn't yet run on a live computer: above): the skill's
+  rule that such a key is yours to store yourself now
   applies only where capture can't (no rule and you'd rather store it, a key shown only as a picture); the agent
   captures it into your stores instead (SECRETS.md, "Keys a site makes (capture)"). `metacomputer shot`, `get` and
   `task finish` refuse while the hub holds a key a site made or a window shows one (they ask the hub; one that can't

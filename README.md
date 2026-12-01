@@ -10,8 +10,8 @@ network, and what the agent does there can be logged, limited and approved.
 
 Any agent: Claude Code, Codex, OpenClaw, Hermes Agent, Gemini CLI, Antigravity CLI or Cursor. Your own Mac, or a
 cloud: the computer can be Ubuntu or macOS on your Mac or another Mac you own, with no cloud needed, or Ubuntu on your
-own server or in your account at Oracle Cloud, Hetzner Cloud, DigitalOcean, Vultr, Fly Sprites, Vercel Sandbox or
-Cloudflare Containers. It's open source, with no account or subscription of ours, so nothing locks you in.
+own server or in your account at Amazon EC2, Oracle Cloud, Hetzner Cloud, DigitalOcean, Vultr, Fly Sprites, Vercel
+Sandbox or Cloudflare Containers. It's open source, with no account or subscription of ours, so nothing locks you in.
 
 https://github.com/user-attachments/assets/9465c66c-88fd-4e58-845e-a430c61ddf1a
 
@@ -135,9 +135,9 @@ it is, and the vault, the handoffs and the guards treat every agent's sessions a
 **Any cloud, or your own Macs.** No cloud is needed: the computer can be a VM on your Mac, Ubuntu or macOS (macOS for
 developing and testing your apps, installers and sites in Safari), or on another Mac you own that keeps VMs for this
 one. When you'd rather it ran elsewhere, an Ubuntu computer can be your own server, or one metacomputer makes in your
-own account at Oracle Cloud, Hetzner Cloud, DigitalOcean, Vultr, Fly Sprites, Vercel Sandbox or Cloudflare Containers
-([More than one computer](#more-than-one-computer)). Wherever it runs, your Mac stays the controller (the hub with its
-guards, the vault, the recordings), the same tools and commands reach it, and `--on PLACE` says where. Nothing locks
+own account at Amazon EC2, Oracle Cloud, Hetzner Cloud, DigitalOcean, Vultr, Fly Sprites, Vercel Sandbox or Cloudflare
+Containers ([More than one computer](#more-than-one-computer)). Wherever it runs, your Mac stays the controller (the hub
+with its guards, the vault, the recordings), the same tools and commands reach it, and `--on PLACE` says where. Nothing locks
 you in: beyond your agent's own service there's no account or subscription of ours, and providers bill you directly.
 It's the self-hosted way to run Cua's open-source stack (Lume, Cua Driver, the cua-netgw gateway), at pinned versions
 you can fork; your keys stay on your Mac, in the vault and your own Keychain, logs and events go only where you send
@@ -638,9 +638,10 @@ The computer: Ubuntu 24.04 (XFCE) or macOS
   on your Mac      a VM run by mcomp-vm on Apple's Virtualization framework; its only network is mcomp-netgw,
                    a gateway on your Mac to the public internet
   on another Mac   the same, kept by that Mac's metacomputer behind its own gateway, reached through its host agent
-  elsewhere        Ubuntu on your own server, or in your account at Oracle Cloud, Hetzner Cloud, DigitalOcean, Vultr,
-                   Fly Sprites, Vercel Sandbox or Cloudflare Containers: SSH through the provider's tunnel where it
-                   has one, with the computer's own firewall, the provider's rules or both in place of the gateway
+  elsewhere        Ubuntu on your own server, or in your account at Amazon EC2, Oracle Cloud, Hetzner Cloud,
+                   DigitalOcean, Vultr, Fly Sprites, Vercel Sandbox or Cloudflare Containers: SSH through the
+                   provider's tunnel where it has one, with the computer's own firewall, the provider's rules or
+                   both in place of the gateway
 ```
 
 Install gives your agent the `metacomputer` skill, with Cua Driver's own guide beside it (Claude Code's plugin; the
@@ -901,10 +902,18 @@ only to make and delete it, and Cloudflare keeps each snapshot 30 days ([docs/cl
 metacomputer vm create cloudbox --on cloudflare                            # with CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID
 ```
 
+Or an Amazon EC2 instance in your own AWS account, Ubuntu on Graviton or x86, with its own security group, network ACL
+and subnet, and its instance metadata service turned off once its first boot answers ([docs/aws.md](docs/aws.md), with
+a least-privilege IAM policy; Ubuntu tested live, macOS on an EC2 Mac host not yet):
+
+```bash
+metacomputer vm create ec2box --on aws                                     # with AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY
+```
+
 Or a macOS computer, a macOS VM on this Mac (or on another Mac of yours, below), for developing and testing on macOS: Safari, TextEdit, your own apps and
 installers. Same hub, guards and network isolation; Apple allows two running on a Mac at once, and its three privacy
 approvals are its owner's, given once in its own window on this Mac's screen (or, for one on a Mac host, through its
-live view from this Mac) ([docs/macos.md](docs/macos.md)). You're
+live view from this Mac, not yet tested live end to end) ([docs/macos.md](docs/macos.md)). You're
 responsible for having the right to run each operating system you use: see the metavert.io
 [Terms of Service](https://www.metavert.io/terms-of-service), §9.5.
 
@@ -993,7 +1002,8 @@ sinks and volumes stay until you delete them
 - [docs/shell.md](docs/shell.md): `metacomputer sh` and how it treats the VM.
 - [docs/payments.md](docs/payments.md): paying for things: cards in the vault, approvals, caps, Shopify through your Shop account, AP2, Web Bot Auth.
 - [docs/mint.md](docs/mint.md): keys made on the Mac through a vendor's API (AWS IAM access keys, Cloudflare tokens,
-  Fly.io deploy tokens), straight into your stores; the least-privilege admin credential for each.
+  Fly.io deploy tokens), straight into your stores; the least-privilege admin credential for each (not yet run against
+  the real vendors).
 - [docs/events.md](docs/events.md): the event stream, every event, wire formats and receivers.
 - [docs/learn.md](docs/learn.md): lessons from your own sessions.
 - [docs/agents.md](docs/agents.md): every coding agent it sets up, with its tools and options.
