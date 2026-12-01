@@ -231,6 +231,7 @@ FORMS = [
     ("secrets", ["mint-info", "--json"], "exempt"), ("secrets", ["mint", "setup", "k"], "act"), ("secrets", ["mint", "revoke", "a/B"], "act"),
     ("secrets", ["mint-retry", "a/B"], "act"), ("secrets", ["mint-revoke", "a/B"], "act"), ("secrets", ["mint-remove", "k"], "act"),
     ("secrets", ["mint-setup", "k", "--adapter", "/a", "--python", "/p"], "act"),
+    ("secrets", ["mint-resolve", "a/B"], "act"), ("secrets", ["mint", "resolve", "a/B"], "act"),
     ("shop", ["status"], "exempt"), ("shop", ["login", "--wait", "90"], "exempt"), ("shop", ["--help"], "exempt"),
     ("shop", ["complete", "c", "--shop", "s"], "act"), ("shop", ["card", "n", "--spend-request", "r"], "act"), ("shop", [], "act"),
 ]
