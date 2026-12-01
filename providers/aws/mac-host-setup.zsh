@@ -1,7 +1,7 @@
 # metacomputer: an EC2 Mac host's setup, one step at a time (providers/aws/machost.py Box.step). Sent on standard input
 # to `/bin/zsh -s` in the host's account over SSH (the setup key, the pinned host key), after a header of MC_NAME='value'
 # lines (MC_STEP and that step's values): nothing is ever on the command line. Never run on the controlling Mac.
-# Not yet tested live (docs/aws.md).
+# EC2 Mac hosts are not yet tested live (Ubuntu instances at EC2 are: docs/aws.md).
 #
 # Steps:
 #   boot      wait for the first boot's mark (machost.py user_data, run by ec2-macos-init as root)

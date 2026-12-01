@@ -51,10 +51,11 @@
 #                                  Cloudflare account (docs/cloudflare.md)
 #   vm create NAME --on aws [--size SIZE] [--region REGION] [--egress internet|off] [--idle-stop MIN|off]
 #                                  an Amazon EC2 instance in your AWS account, Graviton or x86, reached over SSH
-#                                  (docs/aws.md; not yet tested live)
+#                                  (docs/aws.md; tested live)
 #   vm create NAME --on aws --os OS [--mac-host] [--allocate-host]
-#                                  a VM on an EC2 Mac host made a Mac host you control (docs/aws.md); a dedicated
-#                                  host bills 24 hours at least: allocated only with --allocate-host, at your own terminal
+#                                  a VM on an EC2 Mac host made a Mac host you control (docs/aws.md; not yet
+#                                  tested live); a dedicated host bills 24 hours at least: allocated only with
+#                                  --allocate-host, at your own terminal
 #   vm create NAME --on HOST [--os OS] [--from APPROVED]
 #                                  a VM on a Mac host you control (host add, below), made there by its own
 #                                  metacomputer, behind its gateway, reached through its host agent (docs/hosts.md)

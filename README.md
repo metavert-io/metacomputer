@@ -987,7 +987,7 @@ sinks and volumes stay until you delete them
 - [docs/remote.md](docs/remote.md), [docs/sprites.md](docs/sprites.md), [docs/vercel.md](docs/vercel.md),
   [docs/cloudflare.md](docs/cloudflare.md): a computer elsewhere: your own server, Oracle Cloud, Hetzner Cloud,
   DigitalOcean, Vultr, Fly Sprites, Vercel Sandbox and Cloudflare Containers; [docs/aws.md](docs/aws.md): Amazon EC2
-  (new, not yet tested live); [docs/providers.md](docs/providers.md) compares the providers.
+  (new: Ubuntu tested live, EC2 Mac hosts not yet); [docs/providers.md](docs/providers.md) compares the providers.
 - [docs/storage.md](docs/storage.md): volumes, folders, S3 and reference disks.
 - [docs/shell.md](docs/shell.md): `metacomputer sh` and how it treats the VM.
 - [docs/payments.md](docs/payments.md): paying for things: cards in the vault, approvals, caps, Shopify through your Shop account, AP2, Web Bot Auth.

@@ -1,7 +1,7 @@
 """EC2 Mac hosts: an EC2 Mac dedicated host, Amazon's macOS image launched on it, set up as a Mac host you control
 (docs/hosts.md), for `vm create NAME --on aws --os macos` (and an Ubuntu VM with --mac-host). Called by lib/remote.py
 (`mac-host`, through providers/aws/remote.py), the one program that holds the credentials, with it as R. Not yet tested
-live (docs/aws.md, "macOS: an EC2 Mac host").
+live (docs/aws.md, "Not yet tested live").
 
     pick   a host of this checkout's there with room (VMS_PER_HOST, counted under the lock with the places picks have
            just given VMs whose settings aren't written yet), or one made now: a dedicated host reused when metacomputer
