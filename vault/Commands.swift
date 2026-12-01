@@ -186,7 +186,7 @@ func runMain(_ argv: [String]) -> Int32 {
         // The command line against its form's declaration (vault/ArgSpecs.swift), before anything runs.
         #if MCOMP_VAULT_TESTING
         if cmd == "_argspecs" { return cmdArgSpecs() }
-        if !["test-legacy-totp-link", "test-agent-kind", "test-sink-cases"].contains(cmd) { try checkArgs(cmd, rest) }
+        if !["test-legacy-totp-link", "test-agent-kind", "test-sink-cases", "test-mint-record"].contains(cmd) { try checkArgs(cmd, rest) }
         // Test builds: MCOMP_PARSE_ONLY=1 ends a command line its declaration took (tests/test_vault_ops.py's valid rows),
         // with 99 ("parse only: nothing was done"), never success.
         if ProcessInfo.processInfo.environment["MCOMP_PARSE_ONLY"] == "1" { oprint("parse-only: mcomp-vault \(cmd): taken"); return 99 }
@@ -251,6 +251,7 @@ func runMain(_ argv: [String]) -> Int32 {
         case "test-legacy-totp-link": return try testLegacyTOTPLink(paths, rest)
         case "test-agent-kind": return try testAgentKind(rest)
         case "test-sink-cases": return try testSinkCases(rest)
+        case "test-mint-record": return try testMintRecord(paths, rest)
         #endif
         case "version": return cmdVersion(rest)
         case "help", "-h", "--help": oprint(usageText); return Exit.ok
@@ -365,6 +366,25 @@ func testLegacyTOTPLink(_ paths: Paths, _ argv: [String]) throws -> Int32 {
         if noID { p.secrets[argv[1]]?.id = nil }      // a login saved by an earlier build had no id
     }
     oprint("tied \(argv[0]) to \(argv[1]) by name")
+    return Exit.ok
+}
+
+/// Test builds only: a mint record written as given (FILE: its JSON), as another version of the vault might have left it.
+func testMintRecord(_ paths: Paths, _ argv: [String]) throws -> Int32 {
+    guard argv.count == 2, validCaptureName(argv[0]) else { throw usageError("usage: test-mint-record NS/NAME FILE.json") }
+    let e = try JSONDecoder().decode(MintedEntry.self, from: Data(contentsOf: URL(fileURLWithPath: argv[1])))
+    try requireTTY("test-mint-record")
+    installPromptSignalHandlers()
+    _ = try readHeader(paths)
+    var pass = try readPassphrase(confirm: false)
+    defer { wipe(&pass) }
+    let (key, _) = try openWithPassphrase(paths, pass)
+    try updateVault(paths, key) { p in
+        var m = p.minted ?? [:]
+        m[argv[0]] = e
+        p.minted = m
+    }
+    oprint("wrote \(argv[0])'s mint record")
     return Exit.ok
 }
 #endif

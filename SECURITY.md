@@ -3905,8 +3905,11 @@ before the vendor is asked; the adapter answers with an outcome:
 - **unknown** (the request went and no usable answer came back: a timeout, a cut connection, a vendor error, an answer
   that isn't a key the vault keeps): a key may exist, so it's kept: a first mint's record stays as `unknown`; on a
   rotation the earlier key stays the current one and the possible key is listed with it. When the answer had a usable
-  id, the vault deletes that key at once; otherwise the name can't be minted again until you've looked at the vendor
-  and run `metacomputer secrets mint resolve NS/NAME` (your terminal, the passphrase).
+  id, the vault deletes that key at once (an AWS key IAM made for another user than the one asked for is deleted under
+  that user, by the adapter, or else listed under it); otherwise the name can't be minted again until you've looked at
+  the vendor and run `metacomputer secrets mint resolve NS/NAME` (your terminal, the passphrase). A vault stopped
+  before the answer was recorded leaves the name's record pending, which counts the same way; a record in a state this
+  version doesn't know counts as unknown too, never dropped.
 
 Then:
 - **every destination has it:** the value is dropped from the vault's record, and a rotation's old key is deleted at the
@@ -3927,7 +3930,9 @@ command asks for the passphrase there). `metacomputer secrets mint revoke NS/NAM
 for a mint of the name in progress, deletes the key at the vendor (a rotation's old one, and an unknown one whose id is
 known, too), each with the setup that made it, keeps the record as revoked, and names every destination that still
 holds a deleted key's value: remove it there with each store's own command, or mint a new one into the same name with
-`--rotate`. `mint resolve NS/NAME` forgets keys a mint that got no usable answer may have made, once you've looked.
+`--rotate`. `mint resolve NS/NAME` forgets keys a mint that got no usable answer may have made, once you've looked; for
+a rotation cut off before the vendor's answer was recorded, it puts the key being replaced back as the current one, with
+its destinations.
 
 **Audit and events.** Every mint, retry, setup, rule, revoke and resolve is an audit record (`op: mint`,
 `mint_retry`, `mint_setup`, `rule_add`, `mint_revoke`, `mint_resolve`: the name, kind, target, the vendor's key id, a

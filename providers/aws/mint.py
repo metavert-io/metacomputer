@@ -306,7 +306,19 @@ def create(req, iam):
     kid, secret = k.get("AccessKeyId") or "", "".join((k.get("SecretAccessKey") or "").split())
     if not re.match(KINDS["aws-access-key"]["key_id_pattern"], kid) or kid in secret:
         return {"outcome": "unknown", "error": "bad_answer"}
-    if (k.get("UserName") and k.get("UserName") != user) or not re.match(r"^[A-Za-z0-9/+=]{16,128}$", secret):
+    other = k.get("UserName")
+    if other and other != user:
+        # Made for another user than the one asked for: deleted under that user, here (the vault would delete it under
+        # the one it asked for, where it isn't). If that fails, the answer names the user it's under, so the vault keeps
+        # track of it there; one that isn't a user name leaves no id to delete by, so the vault keeps it as unknown.
+        if not isinstance(other, str) or not re.match(KINDS["aws-access-key"]["target_pattern"], other):
+            return {"outcome": "unknown", "error": "bad_answer"}
+        try:
+            iam.request("DeleteAccessKey", {"UserName": other, "AccessKeyId": kid})
+        except Refused:
+            return {"outcome": "unknown", "error": "bad_answer", "key_id": kid, "target": other}
+        return {"outcome": "not_created", "error": "bad_answer", "target": other, "deleted": True}
+    if not re.match(r"^[A-Za-z0-9/+=]{16,128}$", secret):
         # Made, but not a key the vault keeps: the vault deletes it by its id (and keeps track of it until that's done).
         return {"outcome": "unknown", "error": "bad_answer", "key_id": kid}
     return {"outcome": "created", "key_id": kid, "value": secret, "expires": None}

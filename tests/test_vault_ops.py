@@ -492,7 +492,7 @@ def spec_walk(BIN, env, vdir, calls, audit_recs):
     cases = {c for line in re.findall(r'^\s*case ((?:"[^"]+",?\s*)+):', body, re.M) for c in re.findall(r'"([^"]+)"', line)}
     subs = {"ap2", "wba", "rule", "session", "audit-sink", "shop-cli", "dest"}
     undeclared = sorted(c for c in cases if c not in specs and c not in subs and c != "_tunnel"
-                        and c not in ("test-legacy-totp-link", "test-agent-kind", "test-sink-cases"))
+                        and c not in ("test-legacy-totp-link", "test-agent-kind", "test-sink-cases", "test-mint-record"))
     check("runMain's every command has its declaration (vault/ArgSpecs.swift), found in its dispatch, not a list",
           len(cases) > 40 and not undeclared and all(any(k.startswith(s + " ") for k in specs) for s in subs), undeclared)
     # The two the review found, and that their right forms still go through (the parser, not the command, refused).
