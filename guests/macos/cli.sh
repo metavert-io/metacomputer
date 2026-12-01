@@ -251,6 +251,7 @@ gs_macos_approve_hosted() {
   if ! vm_running "$VM_NAME"; then
     say "starting $VM_NAME on $(remote_where)"
     remote_py wake --vm "$VM_NAME" >/dev/null || die "couldn't start it on $(remote_where) (above)"
+    MC_REMOTE_STATUS=""; MC_T_USER=""      # (read again from its host from here: it runs now)
     wait_ssh ops 300 || die "SSH to $VM_NAME didn't answer (metacomputer --vm $VM_NAME status)"
     wait_session 300 || die "$GUEST_USER's desktop didn't come up in $VM_NAME"
   fi
