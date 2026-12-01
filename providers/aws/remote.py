@@ -34,7 +34,10 @@ def teardown_extra(R, a, args):
     out = {}
     op = getattr(args, "forget", None)
     if op:
-        name = machost.forget(R, a, op)
+        try:
+            name = machost.forget(R, a, op)
+        except machost.Refused as e:
+            raise R.Refused(str(e)) from None
         if name:
             out["mac_host_records_forgotten"] = [name]
     try:

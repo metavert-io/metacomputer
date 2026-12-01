@@ -2727,6 +2727,16 @@ def mh_lost_allocation(td):
     h = StandIn()
     with mac_world(td, h, FakeMac(ssh_fails=0)) as (R, H, api, on):
         fresh_records(R)
+        h.drop["AllocateHosts"] = 6
+        pick(R, allocate_host=True)
+        op = machost.read_rec(R, "ec2-mac-1")["op"]
+        api.allocate_host("mac-m4.metal", ZONES[0], op)     # it shows now
+        why = raises(R.cmd_cloud, A(provider="aws", action="teardown", json=True, forget=op), kind=R.Refused)
+        check("...but --forget is refused while something shows under its tags (the record stays)",
+              why and "while one shows" in why and machost.read_rec(R, "ec2-mac-1"), why)
+    h = StandIn()
+    with mac_world(td, h, FakeMac(ssh_fails=0)) as (R, H, api, on):
+        fresh_records(R)
         h.lose["AllocateHosts"] = 6          # allocated, then every answer lost: its ClientToken gives the same host
         rc, ans, err = pick(R, allocate_host=True)
         check("an allocation whose answers were all lost but that was made: found by its tag, one host, set up",
