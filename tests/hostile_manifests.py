@@ -388,7 +388,16 @@ def providers(check):
                           ({"credential_words": "its \x1b[31mkey"}, "credential_words"),
                           ({"place_words": "x y"}, "place_words"),
                           ({"owners": ("@x\n* @attacker",)}, "owners"),
-                          ({"create_options": (("--zone", "a zone\n: > " + MARK, "", True),)}, "create_options")):
+                          ({"create_options": (("--zone", "a zone\n: > " + MARK, "", True),)}, "create_options"),
+                          # its own flags (no value) and the guests whose computers are VMs on a Mac host it makes: both
+                          # reach generated shell (MC_PROVIDER_CREATE_FLAGS, mc_pv_option's case patterns, mc_pv)
+                          ({"create_flags": (("--zone", "a flag\n: > " + MARK, True),)}, "create_flags"),
+                          ({"create_flags": (("--x;: > " + MARK, "a flag", True),)}, "create_flags"),
+                          ({"create_flags": (("--x y", "a flag", True),)}, "create_flags"),
+                          ({"create_flags": (("--zone", "a flag", "yes"),)}, "create_flags"),
+                          ({"mac_host_os": ("x`$(: > " + MARK + ")`",)}, "mac_host_os"),
+                          ({"mac_host_os": ("macos\n: > " + MARK,)}, "mac_host_os"),
+                          ({"mac_host_os": ("nosuchguest",)}, "mac_host_os")):
         with patched(cli=change):
             bad = mf.check_cli(name)
             made = outcome(gen.wanted)
@@ -415,6 +424,31 @@ def providers(check):
     check("gen-providers' lib/cloud/providers.sh, handed words with a line break, quotes and shell metacharacters past "
           "the check, runs nothing when sourced, and mc_pv gives each back exactly", sh[0] == "ok" and not ran
           and runs == [(0, hostile)] * 3, (sh[0], ran, runs))
+    # mac_host_os (mc_pv NAME mac_host_os) and a flag's words, past the check: inert, given back exactly
+    mf.cli = lambda n: dict(real_cli_fn(n), mac_host_os=(hostile,), create_flags=(("--zz-flag", hostile, True),)) \
+        if n == name else real_cli_fn(n)
+    try:
+        sh = outcome(gen.providers_sh)
+    finally:
+        mf.cli = real_cli_fn
+    if sh[0] == "ok":
+        runs, ran = sh_run(sh[1], [f"mc_pv {name} mac_host_os", "mc_pv_option --zz-flag provider",
+                                   'printf %s "$MC_PROVIDER_CREATE_FLAGS"'])
+    else:
+        runs, ran = [], True
+    check("...mac_host_os and a flag's words past the check: nothing runs when sourced, mc_pv gives mac_host_os back "
+          "exactly, the flag is that provider's", sh[0] == "ok" and not ran and runs[:2] == [(0, hostile), (0, name)]
+          and "--zz-flag" in runs[2][1].split(), (sh[0], ran, runs))
+    for bad_flag in ("--x;: > " + MARK, "--x y", "--$(: > " + MARK + ")", "-x\n: > " + MARK):
+        mf.cli = lambda n, f=bad_flag: dict(real_cli_fn(n), create_flags=((f, "a flag", True),)) if n == name \
+            else real_cli_fn(n)
+        try:
+            sh = outcome(gen.providers_sh)
+        finally:
+            mf.cli = real_cli_fn
+        check(f"...a flag's name {bad_flag[:14]!r} past the check: the writer refuses it (a case pattern and a word of "
+              "vm create's own check), naming the provider", sh[0] == "refused" and f"providers/{name}/" in sh[1]
+              and "create_flags" in sh[1], sh)
     check("...and its docs/providers.md keeps its table and lines: no line, no cell, no HTML or link added",
           md[0] == "ok" and not md_problems(md[1], gen.read("docs/providers.md")),
           md if md[0] != "ok" else md_problems(md[1], gen.read("docs/providers.md")))

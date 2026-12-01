@@ -204,8 +204,11 @@ def cloud_options():
 
 
 def option_conflicts():
-    """The options two providers declare differently (their create_options or cloud_options), as a list of strings
-    (empty: none). Only the first one's would be used, so the lint refuses them."""
+    """The options two providers declare differently (their create_options, cloud_options or create_flags), and any
+    name that's a flag (create_flags: no value) in one place and an option that takes a value (create_options,
+    cloud_options) in another, in one provider or across two, as a list of strings (empty: none). Only the first one's
+    would be used (generated shell would have two branches for it, and vm create's own check would take it both ways),
+    so the lint refuses them."""
     bad = []
     for key in ("create_options", "cloud_options", "create_flags"):
         first = {}
@@ -214,6 +217,17 @@ def option_conflicts():
                 if o[0] in first and first[o[0]][1] != o:
                     bad.append(f"{key}: {o[0]} is {first[o[0]][1]!r} in {first[o[0]][0]} but {o!r} in {name}")
                 first.setdefault(o[0], (name, o))
+    flags, valued = {}, {}
+    for name in registry.PROVIDERS:
+        c = cli(name)
+        for o in c["create_flags"]:
+            flags.setdefault(o[0], []).append(name)
+        for key in ("create_options", "cloud_options"):
+            for o in c[key]:
+                valued.setdefault(o[0], []).append(f"{name}'s {key}")
+    for opt in sorted(set(flags) & set(valued)):
+        bad.append(f"create_flags: {opt} is a flag (no value) in {', '.join(flags[opt])} but takes a value in "
+                   f"{', '.join(valued[opt])}")
     return bad
 
 
