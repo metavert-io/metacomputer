@@ -10,7 +10,7 @@ The user keeps passwords, one-time-code seeds, saved browser logins, API keys an
   - If the user offers a value in chat, ask them to keep it out and store it themselves: `metacomputer secrets set NAME --kind password --origin https://site --username U` (`--kind totp` for a 2FA seed, `--kind api --api-host api.example.com` for an API key).
 - **Only the user, from any terminal:** `approve ID`, `rule add` (including `rule add code|relay`), `give ID` and `presence on|off|auto`. They show macOS's Touch ID / password dialog (or ask for the passphrase, or read the code they type): never run them yourself, even though you could make the dialog appear. Tell the user the command.
 - **Only the user, in their own terminal (keys a site makes):** `rule add capture`, `dest add|remove`, `capture-policy` and `capture rollback`. Never run them; give the user the exact lines ([Keys a site makes](#keys-a-site-makes-capture)).
-- **Only the user, in their own terminal (keys made on the Mac):** `mint setup`, `mint revoke`, `mint remove` and `rule add mint`. Never run them; give the user the exact lines ([Keys made on the Mac](#keys-made-on-the-mac-mint)).
+- **Only the user, in their own terminal (keys made on the Mac):** `mint setup`, `mint revoke`, `mint resolve`, `mint remove`, `rule add mint` and `rule remove` of a mint rule. Never run them; give the user the exact lines ([Keys made on the Mac](#keys-made-on-the-mac-mint)).
 - **You:** `list`, `merchant-rules`, `pay` (a purchase: the user approves it), `ap2 key|sign`, `wba status|directory|sign`, `metacomputer shop status|login|complete|card`, `fill`, `login`, `session save|load`, `token`, `token renew`, `tokens`, `revoke`, `requests`, `deny ID` (to withdraw a request of yours), `rule list`, `status`, `audit`, `audit-sink list|test`, `settle`, and for one-time codes `ask`, `code` (only with a value a script produces, never one you typed), `relay` and `fill --request`; for keys a site makes `capture` (and `capture --rules`, `--status`, `--begin`, `--end`) and `dest list`; for keys made on the Mac `mint`, `mint retry`, `mint --rules` and `mint --kinds`. `lock` only if the user asks you to lock the vault. And `metacomputer claude` (below), which asks for its own token.
 
 ## First: what's stored
@@ -240,18 +240,19 @@ Never both for one key.
    fingerprint, the expiry (or rotate-by date) and the destinations. That's the whole check: never read the value back.
 5. Write code that reads the key from its environment (the user's app gets it from the store it went to).
 
-**Replacing one** (a rotation): the same command with `--rotate`, under a rule that says `--rotate`. The new key goes to
-every destination first; the old one is deleted at the vendor only then. Never `mint revoke` (the user's), and never a
-new name to get around new-names-only.
+**Replacing one** (a rotation): the same command with `--rotate`, under a rule that says `--rotate`, with the same
+`--for` and `--id-as` as before and no `--to` (a rotation reaches every destination the old key went to). The new key
+goes to every destination first; the old one is deleted at the vendor only then. Never `mint revoke` (the user's), and
+never a new name to get around new-names-only.
 
 ### Answers
 
 | Exit | Means | Do |
 | --- | --- | --- |
 | 0 | made and stored everywhere | report the name, key id and fingerprint. A `note` about the old key ("still active at the vendor") means its delete failed: run `metacomputer secrets mint retry NS/NAME` once, and tell the user if it still fails |
-| 2 | refused; the reason says why (or a usage error) | a rule's limit (a kind not set up, a target, name or destination outside the rule, a name that exists without `--rotate`, a template the user didn't write): tell the user the reason and, if they want it allowed, the lines to run. "isn't finished": `mint retry NS/NAME` first |
+| 2 | refused; the reason says why (or a usage error) | a rule's limit (a kind not set up, a target, name or destination outside the rule, a name that exists without `--rotate`, a template the user didn't write, a rotation that changes the target, `--id-as` or destinations): tell the user the reason and, if they want it allowed, the lines to run. "isn't finished": `mint retry NS/NAME` first. "mint resolve": a mint got no usable answer, so the vendor may hold a key: tell the user (below). A retry "only the owner can finish": the rule is gone; tell the user to run `metacomputer secrets mint retry NS/NAME` in their own terminal |
 | 3 | the vault is locked | ask the user to run `metacomputer secrets unlock` in their own terminal |
-| 4 | the vendor refused, or not every destination took it | read the reason. "the rest didn't take it": the key works and is in the destinations listed; run `metacomputer secrets mint retry NS/NAME` once the failing one is fixed (it sends the same key, and then deletes a rotation's old key). "deleted at the vendor again": nothing was stored and nothing is left. "may or may not have acted": tell the user (they check the vendor and run `mint revoke`) |
+| 4 | the vendor refused, or not every destination took it | read the reason. "the rest didn't take it": the key works and is in the destinations listed; run `metacomputer secrets mint retry NS/NAME` once the failing one is fixed (it sends the same key, and then deletes a rotation's old key). "deleted at the vendor again": nothing was stored and nothing is left. "no usable answer": the vendor may have made a key; tell the user to look there (what for, and when: `mint --rules`), delete any such key, then run `metacomputer secrets mint resolve NS/NAME` in their own terminal |
 
 A refusal is the user's decision: never retry it another way (another name, target or destination to fit a rule, the
 vendor's console in the VM, the vendor's CLI with a key of the user's).

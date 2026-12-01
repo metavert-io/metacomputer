@@ -116,15 +116,25 @@ project; its [DESKTOP.md](skills/metacomputer/DESKTOP.md) holds the desktop rule
   `vault/Mint.swift`, `lib/mint.py`, `providers/<name>/mint.py`): the vault makes a key through its vendor's API and
   sends it to the capture destinations, under mint rules only the user makes. An adapter is one file in its provider's
   folder, standard library only (everything that sees the admin credential is what the vault pinned: its path and
-  SHA-256 at `mint setup`), run by the unlock process alone as `PYTHON -I -S -B mint.py run` from `/` with the vault's
-  fixed environment, the request (the admin credential in it) on its standard input and one JSON answer on its standard
-  output; it refuses a redirect, a proxy and any endpoint but its vendor's (a test build's loopback aside). The admin
+  SHA-256 at `mint setup`), run by the unlock process alone (or the owner's terminal: revoke, resolve, an owner's retry)
+  with a Python only root can change (`mintPythonProblem`: program, folders and installation) as `PYTHON -I -S -B -c
+  BYTES run` (the checked bytes, never the file again) from `/` with the vault's fixed environment, the request (the
+  admin credential in it) on its standard input and one answer on its standard output: an outcome (created, not_created,
+  unknown; deleted, gone, failed, unknown) and a code from its CODES, never a vendor's words (the vault writes its own:
+  `mintCodeWords`); an id holding part of a secret is never recorded (`mintIDIsSafe`). It refuses a redirect, a proxy and
+  any endpoint but its vendor's (a test build's loopback aside). The admin
   credential lives in the vault's `mint_kinds`, never among the secrets that fill or make tokens, and never reaches the
   hub, an agent's command, an argument, the environment, a log, a record or an event. Agents name a kind, a target,
   names and destinations; nothing else in a request is read (what a key may do is its kind's and the user's template's).
-  A rotation deletes the old key only after every destination has the new one; a mint that reached none deletes its new
-  key again. Shared code names no vendor. Only the user runs `mint setup|remove|revoke` and `rule add mint`, at their own
-  terminal. Tests: `python3 tests/test_secret_mint.py` (no VM; stand-in vendors on the loopback).
+  A rotation replaces only the key minted under that name (same kind, target, id name, destinations) and deletes the old
+  key only after every destination has the new one; a mint that reached none deletes its new key again; an unknown
+  create is kept until the owner's `mint resolve`; a retry is allowed like a mint (a covering rule, requesterOK, the
+  required-sink gate) or only at the owner's terminal. Mint, retry, revoke and resolve of a name hold its `MintLock` for
+  the whole operation and write with the revision they read (`MintCtx.save`); each key keeps its kind's generation
+  (`kind_gen`, the retired setups kept while their keys live). Shared code names no vendor. Only the user runs `mint
+  setup|remove|revoke|resolve`, `rule add mint` and `rule remove` of a mint rule, at their own terminal (the unlock
+  process checks `ownerTerminalPeer` before a rule's dialog and refuses a mint rule's removal). Tests: `python3
+  tests/test_secret_mint.py` (no VM; stand-in vendors on the loopback).
 - The hub (`lib/mcp_hub.py`, `MCP_HUB=on`; architecture.md "The hub") is one
   process per VM holding the one driver connection; Claude Code's bridge,
   `metacomputer call`, `web`, the GUI test harness and scripts (`lib/mcomp_sdk.py`)

@@ -15,14 +15,23 @@ All notable changes to metacomputer are recorded here. The format follows
   pinned by path and SHA-256 at `mint setup`, run by the vault in isolated mode from `/` with a fixed environment, the
   request on its standard input) make the key with an admin credential you typed once into the vault at your own
   terminal (kept apart from the secrets that fill or make tokens), and sends it to your capture destinations, the first
-  one first. Only under a mint rule you made at your own terminal (`secrets rule add mint --kind KIND --targets
-  PATTERN --names NS/PATTERN --to DEST [--rotate | --allow-unchecked] [--lifetime 90d] [--project DIR]`, Touch ID or the
-  passphrase); outside the rules refused, or asked once with `capture-policy --outside-rules ask` (never a rotation). An
-  agent names a kind, a target, names and destinations, never permissions: what a key may do comes from its kind and,
-  for Cloudflare, a template you wrote. New names only unless `--rotate`, which deletes the old key at the vendor only
-  once every destination has the new one; a mint that reaches no destination deletes its new key again; `secrets mint
-  retry NS/NAME` finishes a partial delivery or a failed delete; `secrets mint revoke NS/NAME` (your terminal) deletes
-  one at the vendor and names the destinations that still hold it. Keys last 90 days unless a rule says otherwise
+  one first. The adapter runs with a Python only root can change (the Command Line Tools'; its program, folders and
+  installation checked at setup and at every run), as the very bytes the vault checked (`python -I -S -B -c`), and
+  answers with an outcome (created, not created, unknown) and a fixed code: a vendor's own words never reach an answer, a
+  record or an event, and an id holding part of a secret is never recorded. Only under a mint rule you made at your own
+  terminal (`secrets rule add mint --kind KIND --targets PATTERN --names NS/PATTERN --to DEST [--rotate |
+  --allow-unchecked] [--lifetime 90d] [--project DIR]`, Touch ID or the passphrase; the unlock process refuses one asked
+  for from anywhere else, and only you remove one); outside the rules refused, or asked once with `capture-policy
+  --outside-rules ask` (never a rotation; everything checked again after your answer). An agent names a kind, a target,
+  names and destinations, never permissions: what a key may do comes from its kind and, for Cloudflare, a template you
+  wrote. New names only unless `--rotate`, which replaces only the key the vault minted under that name (the same
+  target, id name and destinations) and deletes the old key at the vendor only once every destination has the new one;
+  a mint that reaches no destination deletes its new key again; a create that gets no usable answer is kept as unknown
+  until you look at the vendor and run `secrets mint resolve NS/NAME`; `secrets mint retry NS/NAME` finishes a partial
+  delivery or a failed delete, allowed like a mint (a rule, the required audit sinks; without a rule, at your terminal);
+  `secrets mint revoke NS/NAME` (your terminal) deletes one at the vendor and names the destinations that still hold it.
+  Each key is deleted with the kind's setup that made it (its credential and settings, kept while its keys live), and
+  mint, retry, revoke and resolve of one name never overlap. Keys last 90 days unless a rule says otherwise
   (where the vendor's don't expire, that's their rotate-by date). Every mint, setup, rule and revoke is an audit record
   and a `security` event (`secret_minted`, `secret_mint_failed`, `secret_mint_refused`); never a value or a credential.
   First kinds: an AWS IAM user's access key (IAM's Query API signed with Signature Version 4, `providers/aws/mint.py`;

@@ -32,9 +32,13 @@ folder (`providers/<name>/mint.py`).
    rotations the tool must accept a replacement: give it the flag it needs, like `--arg=--force`.)
 2. **The kind and its admin credential:** `metacomputer secrets mint setup KIND` (plus `--setting NAME=VALUE` or
    `--template NAME=FILE` where the kind takes them). It pins the adapter (its path and SHA-256) and the Python that
-   runs it, asks for the vault passphrase, then for each part of the admin credential, typed hidden. The credential
-   stays inside the vault and goes only to that adapter. After an update that changes an adapter, mints are refused
-   until you run it again with `--replace --keep-credential`.
+   runs it, asks for the vault passphrase, then for each part of the admin credential, typed hidden (a long token, over
+   a terminal's 1,024-byte line, is read whole). The credential stays inside the vault and goes only to that adapter.
+   The Python must be one only root can change: Apple's Command Line Tools' (`xcode-select --install` if you don't have
+   them), which `mint setup` uses; Homebrew's, writable by your account, is refused. After an update that changes an
+   adapter, mints are refused until you run it again with `--replace --keep-credential`. Setting a kind up again with
+   another credential or settings keeps the earlier ones, inside the vault, for the keys made with them, so those are
+   still rotated or revoked with what made them.
 3. **A mint rule:**
    ```
    metacomputer secrets rule add mint --kind KIND --targets 'PATTERN' --names 'myapp/PATTERN' --to keys \
@@ -46,13 +50,21 @@ folder (`providers/<name>/mint.py`).
    doesn't, it's when the key is due for rotation. `--project` limits it to agent sessions working in that folder.
 
 `metacomputer secrets mint --rules` shows the kinds set up (never a credential), the rules, and every key minted
-(names, ids, fingerprints, where it went, when it expires or is due). `metacomputer secrets mint revoke NS/NAME` deletes
-one at the vendor and names the destinations that still hold it; `metacomputer secrets mint remove KIND` takes a kind
-and its credential out of the vault.
+(names, ids, fingerprints, where it went, when it expires or is due). In your own terminal:
+- `metacomputer secrets mint revoke NS/NAME` deletes one at the vendor and names the destinations that still hold it;
+- `metacomputer secrets mint resolve NS/NAME`: when a mint got no usable answer from the vendor (a timeout, a cut
+  connection), a key may exist there that the vault can't name, so the name can't be minted again until you've looked
+  at the vendor (`mint --rules` says what for and when; delete any such key there) and run this;
+- `metacomputer secrets mint retry NS/NAME` finishes a delivery or a rotation's old-key delete when no rule covers it any
+  more (an agent's retry needs a rule, as a mint does);
+- `metacomputer secrets rule remove ID` removes a mint rule (only you can);
+- `metacomputer secrets mint remove KIND` takes a kind and its credential out of the vault, once no key made with it is
+  still live.
 
 Outside every rule a mint is refused, unless you set `metacomputer secrets capture-policy --outside-rules ask` (one
 setting for captures and mints): then it asks you once, at your unlock terminal. A rotation is never asked: it needs a
-rule with `--rotate`.
+rule with `--rotate`, and it replaces only the key the vault minted under that name, for the same target, into the same
+destinations.
 
 ## AWS: IAM access keys
 
