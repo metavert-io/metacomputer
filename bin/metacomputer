@@ -326,13 +326,13 @@ mc_value_options() { # CMD
       --downloads" ;;
     secrets) echo "\
       --account --agent --allow-frame --answer-timeout --api-host --api-path-prefix --app --approval \
-      --arg --as --auth-file --browser --browser-pid --ca --check-arg --checkout-jwt --cli --confirm --csv \
+      --arg --auth-file --browser --browser-pid --ca --check-arg --checkout-jwt --cli --confirm --csv \
       --currency --days --expires --extra --field --file --fill --fill-key --fill-user --for --frame-origin \
       --from --from-host --from-profile --gateway --header --host --host-key-alias --host-key-line \
       --instrument --into --kind --label --length --link-host --max-per --max-purchase --merchant-max --name \
       --names --on-behalf-pid --ops-key --ops-user --origin --outside-rules --pass-env --password-selector \
-      --pattern --pay --pid --port --profile --project --proxy-key --proxy-port --proxy-user --purchase \
-      --request --request-id --role --run --runtime --scope --secret --selector --session --shop --site \
+      --pattern --pay --port --profile --project --proxy-key --proxy-port --proxy-user --purchase \
+      --request --request-id --run --runtime --scope --secret --selector --session --shop --site \
       --spend-request --stdin --tail --timeout --to --to-profile --total-label --total-selector --ttl --tunnel \
       --tunnel-arg --tunnel-check-arg --tunnel-id --ucp-file --url --username --username-selector --vm \
       --wait --why --window-id" ;;
