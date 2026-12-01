@@ -3317,7 +3317,7 @@ CLAIMS = [
      and raw("vault/PaymentServer.swift").index("if let why = hubAckProblem(pu) {") < raw("vault/PaymentServer.swift").index("if let why = reserveSpend(pu) {")
      and "threading.Thread(target=self._ack_purchases_run, daemon=True" in hub_src()),
     ("SECURITY.md", r"If a check can't finish, the message isn't passed on \(an answer becomes an error\s+that says so\), and a log record keeps only its type and timing",
-     lambda m: "return hubguards.DONE               # a notification that can't be checked: dropped" in hub_src()
+     lambda m: "return DONE               # a notification that can't be checked: dropped" in step_src(STEP["card_mask"])
      and '"error": {"code": -32000, "message": CARD_CHECK_FAILED}}' in hub_src()
      and 'raise Unfinished("too many values to check")' in raw("lib/cardmask.py") and 'kept["withheld"] = WITHHELD' in raw("lib/actionlog.py")),
     ("SECURITY.md", r"While a purchase is open on that VM",
@@ -4238,7 +4238,7 @@ STEP = {"normalise": "hub.normalise", "claim": "controller.one_controller", "unt
         "coordinate": "coordinate.check", "chrome": "chrome_guard.check", "pacing": "human_pacing.pace_call",
         "trace": "tracing.record_call",
         "claim_again": "controller.one_controller_again",
-        "before_send": "devices.renew", "card_mask": "hub.card_mask", "secret_mask": "hub.secret_mask",
+        "before_send": "devices.renew", "card_mask": "cards.mask", "secret_mask": "site_secrets.mask",
         "bot_gate": "human_checks.gate"}
 
 
@@ -4259,7 +4259,7 @@ def masks_first():
     i = [up.find(x) for x in ("hubguards.run(pipeline.MESSAGE, self, m)", "slot = self.internal.pop(key, None)",
                               "self.observe(pend, msg, key)")]
     return (all(x >= 0 for x in i) and i == sorted(i) and pipeline("MESSAGE") == [STEP["card_mask"], STEP["secret_mask"]]
-            and "card_n = cardmask.mask_message(msg, self.card_hints())" in step_src(STEP["card_mask"]))
+            and "card_n = cardmask.mask_message(msg, hub.card_hints())" in step_src(STEP["card_mask"]))
 
 
 def pipeline_then_dispatch():
@@ -4853,7 +4853,7 @@ def capture_claims():
     gate, cli, vsh, alog = raw("lib/capture_gate.py"), raw("bin/metacomputer"), raw("lib/vm_shell.py"), raw("lib/actionlog.py")
     return [
         ("SECURITY.md", r"Every message from the driver passes through `lib/secretmask.py` in the hub \(`lib/mcp_hub.py`, `on_upstream`\), right after the card masks and before anything else sees it",
-         lambda m: masks_first() and "sec_n, sec_new, shots = self.mask_secrets(msg)" in step_src(STEP["secret_mask"])),
+         lambda m: masks_first() and "sec_n, sec_new, shots = hub.mask_secrets(msg)" in step_src(STEP["secret_mask"])),
         ("SECURITY.md", r"A page's own text can't show a handle: the hub takes `⟦` and `⟧` out of everything the VM sends",
          lambda m: 'return s.replace(OPEN, "[").replace(CLOSE, "]") if (OPEN in s or CLOSE in s) else s' in sm
          and "        s = neutral(s) if neutralize else s\n" in sm),

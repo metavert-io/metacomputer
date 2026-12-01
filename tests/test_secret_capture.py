@@ -59,6 +59,7 @@ for k in ("MCOMP_CONFIG", "MCOMP_DIRECT_BRIDGE", "MCOMP_HUB_PID", "MCOMP_VM_VAUL
 sys.path.insert(0, os.path.join(LAB, "lib"))
 import actionlog  # noqa: E402
 import mcp_hub  # noqa: E402
+from hubguards import capture_requests  # noqa: E402  (the hub's capture requests: lib/hubguards/)
 import mcomp_sdk  # noqa: E402
 import owners  # noqa: E402
 import secretmask  # noqa: E402
@@ -706,7 +707,7 @@ def capture_checks(v, store, deploy):
               and j.get("ok") and [d["name"] for d in j.get("dests")] == ["keys", "deploy"] and j.get("chars") == len(SECRET)
               and j.get("site") == CONSOLE and len(j.get("fingerprint", "")) == 16 and j.get("rule"), j)
         check("...the answer is the name, length, fingerprint, kind, site and destinations: never the value",
-              SECRET not in res.stdout + res.stderr and set(j) <= set(mcp_hub.CAPTURE_ANSWER) | {"source", "window_id", "handle"}, j)
+              SECRET not in res.stdout + res.stderr and set(j) <= set(capture_requests.CAPTURE_ANSWER) | {"source", "window_id", "handle"}, j)
         check("...the first destination got the value on its standard input (nothing on its command line)",
               open(os.path.join(store, "proj__API_SECRET")).read() == SECRET)
         check("...the second (fan-out) got it in its own form (VAR=value)",
@@ -791,12 +792,12 @@ def capture_checks(v, store, deploy):
               and not os.path.exists(os.path.join(store, "proj__API_CLIP")), res.stdout)
         res = cli(env, "--begin", "--window-id", str(W_CONSOLE), "--site", CONSOLE, "--json")
         check("--begin clears the VM's clipboard as it starts", res.returncode == 0 and jres(res).get("clipboard_cleared")
-              and open(os.path.join(STATE, "clipboard")).read() == mcp_hub.CLIPBOARD_CLEARED, res.stdout)
+              and open(os.path.join(STATE, "clipboard")).read() == capture_requests.CLIPBOARD_CLEARED, res.stdout)
         open(os.path.join(STATE, "clipboard"), "w").write(CLIP)          # a copy icon on the page, inside the shield
         res = cli(env, "--from", "clipboard", "--window-id", str(W_CONSOLE), "--as", "proj/API_CLIP", "--json")
         check("--from clipboard inside it: stored (its site the window's), and the VM's clipboard cleared", res.returncode == 0
               and open(os.path.join(store, "proj__API_CLIP")).read() == CLIP
-              and open(os.path.join(STATE, "clipboard")).read() == mcp_hub.CLIPBOARD_CLEARED, res.stdout)
+              and open(os.path.join(STATE, "clipboard")).read() == capture_requests.CLIPBOARD_CLEARED, res.stdout)
         cli(env, "--end", "--json")
         n0 = len(calls("hotkey"))
         res = cli(env, "--from", "selection", "--window-id", str(W_CONSOLE), "--as", "proj/SEL_KEY", "--json")
@@ -804,7 +805,7 @@ def capture_checks(v, store, deploy):
         check("--from selection: the copy key to that window (in the foreground), then the clipboard, then cleared",
               res.returncode == 0 and open(os.path.join(store, "proj__SEL_KEY")).read() == SEL and hk
               and hk[0]["params"]["arguments"].get("delivery_mode") == "foreground"
-              and open(os.path.join(STATE, "clipboard")).read() == mcp_hub.CLIPBOARD_CLEARED, (res.stdout, hk))
+              and open(os.path.join(STATE, "clipboard")).read() == capture_requests.CLIPBOARD_CLEARED, (res.stdout, hk))
         res = cli(env, "--begin", "--window-id", str(W_TERM), "--site", CONSOLE, "--json")
         check("--begin --site: a window that shows another site is refused, nothing shielded", res.returncode == 2, res.stdout)
         res = cli(env, "--begin", "--window-id", str(W_TERM), "--json")
@@ -1165,9 +1166,9 @@ def unit_fix_checks():
         cli_wait = _re.search(r'timeout=(\d+), env=mcomp_sdk.resolve_env\(\)', open(os.path.join(LAB, "lib", "capture.py")).read())
         check("the hub's wait (CAPTURE_VAULT_S) is more than an approval and every destination's time together, and the "
               "command's wait more than the hub's", budget and prompt and cli_wait
-              and mcp_hub.CAPTURE_VAULT_S >= int(prompt[1]) + int(budget[1]) + 30 and int(cli_wait[1]) > mcp_hub.CAPTURE_VAULT_S
+              and capture_requests.CAPTURE_VAULT_S >= int(prompt[1]) + int(budget[1]) + 30 and int(cli_wait[1]) > capture_requests.CAPTURE_VAULT_S
               and "timeout: min(destTimeout, left)" in cap_src,
-              (mcp_hub.CAPTURE_VAULT_S, budget and budget[1], prompt and prompt[1], cli_wait and cli_wait[1]))
+              (capture_requests.CAPTURE_VAULT_S, budget and budget[1], prompt and prompt[1], cli_wait and cli_wait[1]))
     safe("the hub waits longer than the vault can take (review F14)", _s10)
 
     def _s11():
@@ -1637,15 +1638,15 @@ open(os.path.join(d, name + ".cwd"), "w").write(os.getcwd() + " " + " ".join(sor
                   and not os.path.exists(os.path.join(store, "proj__SEL_STALE")), res.stdout)
             base_world()
             fix_world()
-            saved = mcp_hub._GUEST
+            saved = capture_requests._GUEST
             world(copy_keys=["cmd", "c"])
-            mcp_hub._GUEST = "macos"
+            capture_requests._GUEST = "macos"
             try:
                 n0 = len(calls("hotkey"))
                 res = cli(renv, "--from", "selection", "--window-id", str(W_CONSOLE), "--as", "proj/SEL_MAC", "--json")
                 hk = calls("hotkey")[n0:]
             finally:
-                mcp_hub._GUEST = saved
+                capture_requests._GUEST = saved
                 world(copy_keys=["ctrl", "c"])
             check("...on a guest whose copy chord is Cmd+C (its manifest's copy_keys), that's what's sent",
                   res.returncode == 0 and hk and hk[0]["params"]["arguments"]["keys"] == ["cmd", "c"], (res.stdout, hk))

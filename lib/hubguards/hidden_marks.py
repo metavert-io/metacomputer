@@ -1,0 +1,54 @@
+"""Hidden page text (HIDDEN_TEXT; SECURITY.md "Hidden page text"; lib/hidden_text.py finds it).
+
+Before a window read goes, the driver is asked for its element list too (their frames show hidden rows); when its answer
+comes, text a person likely can't see, or that addresses AI agents, is marked for the client (a note in front, a tag
+on each row, a structured field under the hub's own name) and the element list is taken out again. It labels, never
+removes, blocks or follows; when the check fails the result says so. The event (security.hidden_text) carries counts
+and the site's host only."""
+import hidden_text
+import hub_notes
+from hubguards import clean
+
+class HiddenMarks:
+    """Its part of the hub (registry.PARTS); self is the hub. Its state there: hidden_on, hidden_events (the events'
+    limiter)."""
+    def hidden_text_prepare(self, name, args):
+        """Before a window read goes up: the driver is asked for its element list too (their frames show hidden
+        rows), and mark_hidden_text takes it out again. A window of an app known to hold no web page is left alone."""
+        pid = args.get("pid")
+        app = self.app_of.get(pid, "") if isinstance(pid, int) and not isinstance(pid, bool) else ""
+        if not app and isinstance(args.get("app"), str):
+            app = args["app"]
+        return hidden_text.prepare(name, args, app)
+    def mark_hidden_text(self, pend, res):
+        """Text in a result that a person likely can't see, or that addresses AI agents, is marked for the client: a
+        note in front, a tag on each row, a structured field. Nothing is removed or followed. The event carries
+        counts and the site's host only, at most once per host per 5 minutes and 10 in 10 minutes."""
+        try:
+            summary = hidden_text.apply(pend.get("tool"), res, pend.get("hidden_text"))
+        except Exception as e:                       # never pass a page on as checked when the check failed
+            self.note(f"hidden-text check failed: {type(e).__name__}", kind="hidden text failed")
+            hidden_text.restore(pend.get("tool"), res, pend.get("hidden_text"))
+            hub_notes.add(res, hidden_text.FAILED_NOTE, front=True)
+            return
+        if not summary:
+            return
+        self.note(f"marked page text in a {clean(summary['tool'], 40)} result: {summary['hidden']} hidden, "
+                  f"{summary['instruction_like']} instruction-like" + ("" if summary["complete"] else
+                                                                      " (checked in part)"), kind="hidden text")
+        if (summary["hidden"] or summary["instruction_like"]) and self.hidden_events.allow(summary["host"]):
+            message, severity, data = hidden_text.event_of(summary)
+            self.event(pend.get("client"), "security", "hidden_text", message, severity, data=data,
+                       debounce=summary["host"] or "unknown")
+
+
+# --- its steps (lib/hubguards/registry.py) --------------------------------------------------------------------------
+def prepare(hub, call):
+    call.hidden_text = hub.hidden_text_prepare(call.name, call.args) if hub.hidden_on else None
+    return None
+
+
+def mark(hub, r):
+    if hub.hidden_on and not r.orphan:
+        hub.mark_hidden_text(r.pend, r.res)     # the VM's own words only: before the hub adds its notes
+    return None

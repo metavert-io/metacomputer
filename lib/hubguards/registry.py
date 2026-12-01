@@ -3,8 +3,8 @@ is and what a step may do), and the guards' parts the hub is made of. An explici
 is a reviewed line; tests/test_hubguards.py fails when the order changes. The hub's own steps (hub.NAME:
 lib/mcp_hub.py's step_NAME) are listed too, so each point's whole order is here."""
 from hubguards import HubStep as hub
-from hubguards import (bounded, chrome_guard, controller, coordinate, devices, human_checks, human_pacing,
-                       runtime_ids, targets, tracing)
+from hubguards import (bounded, capture_requests, cards, chrome_guard, controller, coordinate, devices,
+                       hidden_marks, human_checks, human_pacing, runtime_ids, site_secrets, targets, tracing)
 
 # The guards' parts of the hub (lib/mcp_hub.py: class Hub(*PARTS)): their methods, self being the hub.
 PARTS = (
@@ -18,6 +18,10 @@ PARTS = (
     devices.Devices,
     human_pacing.Pacing,
     tracing.Tracing,
+    hidden_marks.HiddenMarks,
+    cards.Cards,
+    site_secrets.SiteSecrets,
+    capture_requests.CaptureRequests,
 )
 
 # Every tools/call, before it's sent. The first refusal ends it: nothing is sent.
@@ -46,9 +50,9 @@ ACTING = (
 
 # Every call, after ACTING.
 EVERY = (
-    hub("secret_screens"),          # no screenshot or recording of a window showing a secret
+    site_secrets.screens,           # no screenshot or recording of a window showing a secret
     coordinate.ask_layout,          # a screenshot's window layout, asked for right before it goes
-    hub("hidden_text"),             # a read asks for its element list too
+    hidden_marks.prepare,           # a read asks for its element list too
 )
 
 # Acting calls, under the dispatch lock (a handoff opened meanwhile refuses) and the send gate, right before the send.
@@ -64,8 +68,8 @@ SEND_READ = (
 
 # Every message from the driver, before anything else sees it.
 MESSAGE = (
-    hub("card_mask"),               # card details first (a message the check can't finish isn't passed on)
-    hub("secret_mask"),             # then keys a site makes, as handles (likewise); a recording stops
+    cards.mask,                     # card details first (a message the check can't finish isn't passed on)
+    site_secrets.mask,              # then keys a site makes, as handles (likewise); a recording stops
 )
 
 # A call's answer, as the hub learns from it (under the settle lock; also when its client has gone).
@@ -75,7 +79,7 @@ RESULT = (
     chrome_guard.devices_used,      # the driver's virtual-device route was used
     hub("sessions"),                # recordings and browsers the driver holds
     coordinate.keep_layout,         # a screenshot's layout, for the coordinate guard
-    hub("hidden_marks"),            # hidden page text marked (the VM's own words, before the hub's notes)
+    hidden_marks.mark,              # hidden page text marked (the VM's own words, before the hub's notes)
     human_checks.mark,              # a human check on screen: the note, the mark
     tracing.record_result,          # the read, into a trace being recorded
     hub("call_note"),               # the notes the guards put on the call, in front
@@ -86,15 +90,15 @@ RESULT = (
 # A call's answer on its way to its client (not when its client has gone).
 ANSWER = (
     hub("retry"),                   # a read the driver's permission gate refused: called once more instead
-    hub("card_note"),               # the card masks' note
-    hub("secret_notes"),            # the secret masks' notes (a screenshot out, the recording stopped, the handles)
+    cards.note,                     # the card masks' note
+    site_secrets.notes,             # the secret masks' notes (a screenshot out, the recording stopped, the handles)
     runtime_ids.tag,                # the driver's snapshot ids as the hub's own
 )
 
 # The hub's own text with the VM's words in it (the relay's closing reason).
 TEXT = (
-    hub("card_text"),
-    hub("secret_text"),
+    cards.mask_text,
+    site_secrets.mask_text,
 )
 
 POINTS = ("CALL", "ACTING", "EVERY", "SEND", "SEND_READ", "MESSAGE", "RESULT", "ANSWER", "TEXT")
