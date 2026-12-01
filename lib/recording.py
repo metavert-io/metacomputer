@@ -17,6 +17,9 @@ The description file written beside each recording, the Mac's half of a streamed
                                          the Mac keeps its reserve; exit 3 (MKV kept) if it can't
   recording.py unsynced DEST LISTING      what the VM's listing names that DEST doesn't have whole
                                          (before reset, restore or baseline deletes it)
+  recording.py blank FILE --shields JSONL (--started EPOCH | --from-duration) --ended EPOCH [--uncertain S]
+                                         the time ranges a capture shield covered (a secret on screen, the
+                                         hub's record), blanked black in FILE; 5 if it can't be (FILE removed)
   recording.py capture [--max-bytes N] [--timeout S] -- CMD...
                                          CMD's output (a VM's answer), at most N bytes within S
                                          seconds: past either, CMD is stopped and nothing is printed
@@ -584,6 +587,79 @@ def cmd_finalize(a):
         claim.__exit__(None, None, None)
 
 
+def cmd_blank(a):
+    """A saved recording with the time ranges a capture shield covered blanked (SECURITY.md, "Keys a site makes
+    (capture)"): the hub records when a secret was on screen (lib/secretmask.py: RUN_DIR/capture-shields.jsonl, and its
+    own record, asked through lib/capture_gate.py), and pixels can't be masked, so the whole frame goes black and the
+    sound silent for those ranges (a margin on each side), re-encoded in place. When it can't be told what was covered
+    (the hub runs and doesn't answer, the record can't be read), all of it is. 0: done, or no range falls inside the
+    recording (the file untouched); 5: it couldn't be blanked, and the file, which holds a secret's pixels, is removed
+    (said on stderr)."""
+    import secretmask   # noqa: E402  (only here: the other subcommands don't need it)
+    import capture_gate  # noqa: E402
+    if a.from_duration:
+        # A recording this Mac has no record of (started some other way): its start from its length; one whose
+        # length can't be read is blanked whole wherever a shield was on in the day before it ended.
+        d = probe_duration(a.file)
+        a.started = a.ended - d if d else a.ended - 86400.0
+    whole = [[a.started, None]]
+    try:
+        extra = capture_gate.spans(a.started)
+    except Exception:   # noqa: BLE001  (capture_gate.Unknown: the hub runs and can't say; anything else alike)
+        extra = whole
+    try:
+        ranges = secretmask.intervals(a.shields, a.started, a.ended, extra=extra, margin=2.0 + max(0.0, a.uncertain))
+    except OSError:     # a record that exists and can't be read: the whole recording
+        ranges = secretmask.intervals(os.devnull, a.started, a.ended, extra=whole)
+    if not ranges:
+        return 0
+    if a.from_duration and probe_duration(a.file) is None:
+        ranges = [(0.0, a.ended - a.started)]
+    base, ext = os.path.splitext(a.file)
+    tmp = f"{base}.blank-{os.getpid()}{ext}"
+    expr = "+".join(f"between(t,{x:.3f},{y:.3f})" for x, y in ranges)
+    audio = probe_has_audio(a.file)
+    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-n", "-i", a.file,
+           "-vf", f"drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill:enable='{expr}'",
+           "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p"]
+    # The sound too: a page can read a key aloud. Silent over the same ranges (re-encoded), or none when it can't be
+    # told whether there is any.
+    cmd += (["-af", f"volume=enable='{expr}':volume=0", "-c:a", "aac", "-b:a", "128k"] if audio else ["-an"])
+    if ext.lower() == ".mp4":
+        cmd += ["-movflags", "+faststart"]
+    ok = False
+    try:
+        r = subprocess.run(cmd + [tmp], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           timeout=max(600.0, (a.ended - a.started) * 4), start_new_session=True)
+        ok = r.returncode == 0 and os.path.isfile(tmp) and probe_duration(tmp) is not None
+    except (OSError, subprocess.TimeoutExpired):
+        ok = False
+    if ok:
+        os.replace(tmp, a.file)
+        print(f"metacomputer: blanked {len(ranges)} stretch(es) of the recording where a secret was on screen "
+              f"({', '.join(f'{x:.0f}-{y:.0f} s' for x, y in ranges)}), picture and sound", file=sys.stderr)
+        print("blanked")                 # (bin/metacomputer: the VM's own copy of a guest recording goes too)
+        return 0
+    for p in (tmp, a.file):
+        with contextlib.suppress(OSError):
+            os.unlink(p)
+    print("metacomputer: a secret was on screen during this recording and it couldn't be blanked, so the recording was "
+          "removed (it held the secret's pixels)", file=sys.stderr)
+    return 5
+
+
+def probe_has_audio(path):
+    """True when the file has a sound stream, False when it has none, None when it can't be told (ffprobe)."""
+    try:
+        r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "stream=index", "-of",
+                            "csv=p=0", path], capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if r.returncode != 0:
+        return None
+    return bool(r.stdout.strip())
+
+
 def cmd_capture(a):
     """CMD's stdout, at most --max-bytes within --timeout seconds, printed only when it fits both. Past either,
     CMD and anything it started are stopped and the exit status says which (2 too much, 124 too slow); otherwise
@@ -718,6 +794,13 @@ def main():
     fz.add_argument("mkv")
     fz.add_argument("mp4")
     fz.add_argument("--min-free-gb", type=float, default=10.0)
+    bl = sub.add_parser("blank")
+    bl.add_argument("file")
+    bl.add_argument("--shields", required=True)
+    bl.add_argument("--started", type=float, default=0.0)
+    bl.add_argument("--ended", type=float, required=True)
+    bl.add_argument("--from-duration", action="store_true")
+    bl.add_argument("--uncertain", type=float, default=0.0)
     cp = sub.add_parser("capture")
     cp.add_argument("--max-bytes", type=int, default=1 << 20)
     cp.add_argument("--timeout", type=float, default=30.0)
@@ -735,7 +818,7 @@ def main():
     a = p.parse_args(argv)
     a.command = command
     return {"sidecar": cmd_sidecar, "moments": cmd_moments, "probe": cmd_probe, "save": cmd_save,
-            "finalize": cmd_finalize, "capture": cmd_capture, "unsynced": cmd_unsynced}[a.cmd](a)
+            "finalize": cmd_finalize, "capture": cmd_capture, "unsynced": cmd_unsynced, "blank": cmd_blank}[a.cmd](a)
 
 
 if __name__ == "__main__":

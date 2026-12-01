@@ -59,6 +59,8 @@ A manifest is a JSON object, checked by check():
     not_copied     optional: settings a new computer of it doesn't take from this checkout's own (`vm create` copies
                    the Mac's choices into its file): the ones it can't run, or that its own setup decides. Each is left
                    out, saying so; its computers have the default.
+    copy_keys      optional: the chord that copies the selection on its desktop (["ctrl", "c"] when left out: two to three
+                   lowercase key names), which `secrets capture --from selection` sends (lib/mcp_hub.py)
     health_note    optional: one line the hub adds to health_report's answer on its computers (what an agent should
                    know there)
     handoff        optional: {"live_view": a line, "action": a line, "approval": {"steps": [1-3 lines], "action": a
@@ -82,7 +84,7 @@ from . import registry
 KEYS = {"label", "version", "codename", "family", "article", "arch", "lume_os", "desktop", "display", "accessibility",
         "first_boot", "package_tool", "package_name", "setup_time", "arch_command", "shell", "accounts", "health",
         "parts", "settings", "provides", "quirks", "words", "owners", "host_words", "homes", "boot_id",
-        "session_ready", "max_running", "features", "health_note", "not_copied", "handoff"}
+        "session_ready", "max_running", "features", "health_note", "not_copied", "handoff", "copy_keys"}
 REQUIRED = ("label", "version", "family", "article", "arch", "lume_os", "desktop", "display", "accessibility",
             "first_boot", "package_tool", "package_name", "setup_time", "arch_command", "shell", "accounts", "health",
             "parts", "settings", "provides", "words", "owners", "homes", "boot_id", "session_ready", "features")
@@ -140,6 +142,7 @@ def manifest(name):
     out["not_copied"] = tuple(raw.get("not_copied") or ())
     out["codename"] = raw.get("codename") or ""
     out["max_running"] = raw.get("max_running") or 0     # 0: no limit of the system's own
+    out["copy_keys"] = tuple(raw.get("copy_keys") or ("ctrl", "c"))
     return out
 
 
@@ -309,6 +312,10 @@ def check(name):
     if "handoff" in raw and not _handoff_ok(raw.get("handoff")):
         bad.append("'handoff' isn't {\"live_view\": one line, \"action\": one line, \"approval\": {\"steps\": one to "
                    "three lines, \"action\": one line} (optional)} (each line at most 300 characters, without { or })")
+    ck = raw.get("copy_keys")
+    if "copy_keys" in raw and not (isinstance(ck, list) and 2 <= len(ck) <= 3
+                                   and all(isinstance(k, str) and re.fullmatch(r"[a-z][a-z0-9]{0,11}", k) for k in ck)):
+        bad.append("'copy_keys' isn't a list of two or three key names (lowercase letters and digits)")
     if "max_running" in raw and gensafe.number(raw["max_running"], 1, 64):
         bad.append(f"'max_running' isn't {gensafe.number(raw['max_running'], 1, 64)}")
     nc = raw.get("not_copied")

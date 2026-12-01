@@ -25,7 +25,7 @@ result summary and timing, and the calls the hub refused.
 - Typed text, values and scripts are replaced by their length unless
   ACTION_LOG_TEXT=keep. Results are kept only as a keyed fingerprint (HMAC-SHA256 under a per-install secret beside the
   signing key, so short values in them can't be recovered by trying candidates) and sizes, all taken after card
-  details are masked (lib/cardmask.py).
+  details (lib/cardmask.py) and keys a site made (lib/secretmask.py, its stateless form) are masked.
 
 What it proves: that a file matches what the holder of the signing key
 signed. It can't stop someone who has that key (anyone with your login on this
@@ -64,9 +64,14 @@ LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 try:
     import cardmask  # noqa: E402  (card details never reach the log: SECURITY.md, "Paying for things")
-except Exception:  # without it, records that could hold a card's details aren't written in full
-    cardmask = None
-WITHHELD = "metacomputer couldn't check this record for card details, so its content isn't kept"
+    import secretmask  # noqa: E402  (nor keys a site makes: SECURITY.md, "Keys a site makes (capture)")
+except Exception:  # without them, records that could hold a card's details or a key aren't written in full
+    cardmask = secretmask = None
+WITHHELD = "metacomputer couldn't check this record for card details and secrets, so its content isn't kept"
+# While the hub holds a key a site made, or a window shows one (its record: secretmask.open_shields), the relay, which
+# sees the connection before the hub and can't know what the hub holds, keeps none of the VM's free text: an error's
+# words and a result's text (ACTION_LOG_TEXT=keep) are this fixed sentence instead.
+HELD_TEXT = "not kept: the hub held a secret a site made (SECURITY.md, Keys a site makes)"
 
 
 def _card_hints():
@@ -78,14 +83,26 @@ def _card_hints():
         return [{"exp": True, "cvc_len": 3}, {"cvc_len": 4}]
 
 
-def mask_record(rec):
-    """A record with card details masked (every key and value, the call's arguments, a result's text and an error's
-    message alike) before it's written, the hash chain computed over that; one that can't be checked keeps only its
-    type, id, tool and timing."""
+def _secret_strong():
+    """Whether a capture shield is open on this connection's computer, or the hub holds a value (the hub's record in its
+    RUN_DIR): every long random string is masked then, and the VM's free text isn't kept (HELD_TEXT)."""
     try:
-        if cardmask is None:
+        return secretmask.open_shields(os.environ.get("MCOMP_RUN_DIR") or "")
+    except Exception:
+        return True
+
+
+def mask_record(rec):
+    """A record with card details and secrets a site made masked (every key and value, the call's arguments, a
+    result's text and an error's message alike) before it's written, the hash chain computed over that; one that can't
+    be checked keeps only its type, id, tool and timing."""
+    try:
+        if cardmask is None or secretmask is None:
             raise RuntimeError("no masker")
         cardmask.mask_value(rec, _card_hints())
+        # Known formats and labelled values here; every long random string only in a result (below), before its
+        # fingerprint is taken, so the record's own fingerprints and hashes stay.
+        secretmask.mask_value(rec)
         return rec
     except Exception:
         kept = {k: rec[k] for k in ("type", "id", "tool", "ms", "t", "ts") if k in rec}
@@ -267,29 +284,41 @@ class ActionLog:
             rec["client"] = client
         self._add(rec)
 
-    def result(self, call_id, tool, msg):
+    def result(self, call_id, tool, msg, own=False):
+        """own: the message is the relay's own words (a connection that closed, an answer too complex), never the
+        VM's."""
         t0 = self.started.pop(call_id, None)
         rec = {"type": "result", "id": call_id, "tool": tool,
                "ms": int((time.time() - t0) * 1000) if t0 else None}
         # Masked first: what's cut short, fingerprinted or kept is the masked result, never the raw one.
         try:
-            if cardmask is None:
+            if cardmask is None or secretmask is None:
                 raise RuntimeError("no masker")
+            held = _secret_strong()
             msg = copy.deepcopy(msg)
             cardmask.mask_value(msg, _card_hints())
+            secretmask.mask_value(msg, strong=held)
         except Exception:
             rec["withheld"] = WITHHELD
             self._add(rec)
             return
         if "error" in msg:
-            # (masked again once cut short, whatever the text mode: an error's message is kept as text)
-            rec["rpc_error"] = cardmask.mask_text(str((msg.get("error") or {}).get("message", ""))[:300], _card_hints())
+            # (masked again once cut short, whatever the text mode: an error's message is kept as text, except while
+            # the hub holds a key a site made: then the relay's own words only)
+            text = str((msg.get("error") or {}).get("message", ""))
+            if held and not own:
+                rec["rpc_error"], rec["rpc_error_chars"] = HELD_TEXT, len(text)
+            else:
+                rec["rpc_error"] = cardmask.mask_text(text[:300], _card_hints())
+                rec["rpc_error"] = secretmask.mask_text(rec["rpc_error"], strong=True)
         else:
             try:
                 mk = result_mac_key(self.key)
             except OSError:
                 mk = None
             rec["result"] = summarize_result(msg.get("result"), self.keep_text, mk)
+            if held and "text" in rec["result"]:
+                rec["result"]["text"] = HELD_TEXT
         self._add(rec)
 
     def refused(self, tool, args, reason, client=None):
@@ -417,7 +446,8 @@ def verify_file(path, base, pub):
 
 # What `event` keeps from its input: the result `mcomp-vault fill|session` prints, which
 # never holds a value. Anything else is dropped.
-EVENT_KEYS = ("ok", "name", "vm", "field", "profile", "origin", "chars", "bytes", "route", "reason", "token_id", "api_host", "expires_in_s")
+EVENT_KEYS = ("ok", "name", "vm", "field", "profile", "origin", "chars", "bytes", "route", "reason", "token_id", "api_host", "expires_in_s",
+              "status", "fingerprint", "looks_like", "site", "dests", "rule", "source", "handle")   # (the last ones: secrets capture)
 
 
 def record_event(kind, data, cfg=None):

@@ -18,6 +18,7 @@
   "boot_id": "sysctl -n kern.bootsessionuuid",
   "session_ready": "/opt/metacomputer/bin/session-ready",
   "max_running": 2,
+  "copy_keys": ["cmd", "c"],
   "features": ["runner_vnc", "admin_password"],
   "not_copied": ["BROWSERS", "EXTRA_PACKAGES", "BROWSER_EXTENSIONS", "VIRTUAL_AUDIO", "STORAGE_DIR", "SHARE_CLIPBOARD",
                  "SSH_AUTH", "SSH_CERT_TTL", "SSH_CA_KEY", "DRIVER_MODE", "DRIVER_PROFILE", "DRIVER_ORIGINS",

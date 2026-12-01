@@ -8,7 +8,35 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ### Added
 
-- **Amazon EC2 as a place for a computer, not yet tested live** (`metacomputer vm create NAME --on aws`,
+- **Keys a site makes, into your stores with no step of yours per key** (`metacomputer secrets capture`; SECURITY.md,
+  "Keys a site makes (capture)"; the skill's SECRETS.md). The hub now masks credentials in everything an agent reads
+  from a computer (accessibility text, page reads, browser states, script results, the clipboard, its own notes; `sh`
+  output best effort; the action log), right after the card masks: known formats (data, `lib/secret_formats.json`),
+  long random strings next to a label, and on a capture rule's site every long random string. Each becomes a handle
+  (`⟦secret h7kq2mf: 40 chars, looks like an access key ID, https://console.example.com⟧`); the value stays in the
+  hub's memory for 5 minutes after it was last read, bound to the computer, the window and the page's site (the
+  browser's own: a page tool's url, or the address bar in its toolbar, read again by the hub before a capture).
+  `metacomputer secrets capture HANDLE --as NS/NAME [--to DEST]` has the hub hand it to the vault, which stores it only
+  under a capture rule you made in your own terminal (`secrets rule add capture --site S --names NS/PATTERN --to DEST
+  [--rotate]`, Touch ID or the passphrase): the page's site, the name, the destinations, new names only unless
+  `--rotate` (which keeps a previously captured value: `secrets capture rollback`; a rule for new names only names a
+  destination that can't say whether a name exists only with `--allow-unchecked`; only you remove a capture rule).
+  Outside the rules a capture is refused, or asks you once (`secrets capture-policy --outside-rules ask`). Destinations are yours alone (`secrets dest add NAME
+  --run PROGRAM ... | --vault ...`, the passphrase): a program you pin by path and contents, run by the vault with the
+  value on its standard input, from `/` with a fixed environment, every destination checked before the first gets it
+  (one line for a line or env form), or the vault itself (to fill into another console, or for API tokens); fan-out
+  goes first destination first, and the same value again reaches only the ones that failed. The agent names a
+  destination, never defines one. From the read that showed a key until a whole read of its window shows none, its
+  screenshots and the desktop's are withheld or refused (in a batch's steps too; scripts don't run), the driver's
+  recording stops and is kept out of what metacomputer copies, `get` and `task finish` refuse, and `record stop`
+  blanks the desktop recording for that stretch, picture and sound. `--from field|clipboard|selection` and a
+  `--begin` shield cover a key the detectors miss. Every capture is an audit record and a `security` event (name,
+  capture id, a fingerprint of a value stored, kind, site, destinations, rule; never the value). SECURITY.md states the
+  threat model: what must hold, and what's out of scope (code running as you with a shell on the Mac; an agent or a
+  page that sets out to move a key it can see, for which the network allowlist is the control). New no-VM suite:
+  `tests/test_secret_capture.py`; new `lib/capture_gate.py` (what the commands outside the hub ask it); a guest's
+  manifest may say its copy keys (`copy_keys`).
+- **Amazon EC2 as a place for a computer, Ubuntu instances tested live** (`metacomputer vm create NAME --on aws`,
   [docs/aws.md](docs/aws.md); `providers/aws/`): an Ubuntu 24.04 instance, Graviton (`t4g.medium` by default,
   `t4g.large`, `m7g.large`) or x86 (`t3.medium`, `t3.large`, `m7i.large`), in us-east-2 or another of 14 regions
   (`--region`, else `AWS_REGION`), reached over SSH only. EC2's Query API is signed (Signature Version 4) with Python's
@@ -23,8 +51,10 @@ All notable changes to metacomputer are recorded here. The format follows
   and the operation, journaled, and deleted by `vm delete`, a failed build's clean-up and `cloud teardown aws` (subnet,
   network ACL, security group, any tagged Elastic IP or key pair, the network), each safe to run again. Stopped, or
   powered off by its idle stop (EC2 counts that as a stop), only its 30 GB disk bills. docs/aws.md has a least-privilege
-  IAM policy. It's tested against a stand-in of EC2's API (`tests/test_aws.py`, a new no-VM suite) until a live run
-  passes.
+  IAM policy. An Ubuntu computer passed a live run (us-east-2, `t4g.medium`): create, `cloud doctor aws`, `net egress
+  off` and back, `stop` and `start`, `vm delete`. What docs/aws.md lists as not yet tested live (EC2 Mac hosts, and the
+  x86 sizes, other regions and the idle stop among others) is tested only against a stand-in of EC2's API
+  (`tests/test_aws.py`, a new no-VM suite).
 - **macOS at Amazon EC2, on an EC2 Mac host, not yet tested live** (`metacomputer vm create NAME --on aws --os
   macos`, and an Ubuntu VM there with `--mac-host`; [docs/aws.md](docs/aws.md), "macOS: an EC2 Mac host";
   `providers/aws/machost.py`): a `mac-m4.metal` dedicated host, Amazon's macOS image on it with its own security
@@ -81,6 +111,14 @@ All notable changes to metacomputer are recorded here. The format follows
 - **mcomp-vm revision 4** (`MCOMP_VM_TAG=v0.7.2-mcomp.4`): the installer builds it. It adds a macOS VM's loopback
   live view behind its front door (`run --vnc loopback`), and `ls`/`get --format json` keep stdout for the JSON (a
   stale session marker's log line had broken `metacomputer who`).
+- **A key a site makes is captured, not left to you:** the skill's rule that such a key is yours to store yourself now
+  applies only where capture can't (no rule and you'd rather store it, a key shown only as a picture); the agent
+  captures it into your stores instead (SECRETS.md, "Keys a site makes (capture)"). `metacomputer shot`, `get` and
+  `task finish` refuse while the hub holds a key a site made or a window shows one (they ask the hub; one that can't
+  answer refuses); `metacomputer sh` and `inspect` mask keys in their output (every byte, with what the hub holds);
+  `recordings --sync` and the task copier leave out a driver recording a shield stopped and pictures made while a key
+  showed; and while the hub holds a key, the action log keeps none of the VM's free text (an error's words, a result's
+  text with `ACTION_LOG_TEXT=keep`).
 - **Providers can declare vm create flags and Mac hosts they make** (`lib/cloud/manifests.py`: `create_flags`, flags
   with no value, and `mac_host_os`, the systems whose computers there are VMs on a Mac host the provider makes); a
   Mac host's settings may say which provider made it (`HOST_PROVIDER`), and `host remove` of one ends it there through

@@ -40,6 +40,14 @@ In your own terminal (these ask for the vault passphrase):
   policy CARD [--pay ask|agent] [--label L] [--currency USD] [--max-purchase 50] [--max-per 200/30d]
       [--merchant-max https://shop=100/30d ...] [--no-caps]
                                          a card's (or shop entry's) pay policy and caps
+  dest add NAME --run PROGRAM [--arg A ...] [--check-arg A ...] [--stdin value|line|env] [--pass-env VAR ...] [--replace]
+  dest add NAME --vault --kind text --origin https://site [...] | --vault --kind api --api-host H [--header T] [--replace]
+                                         where captured keys go: a program you pin (the value on its stdin, never its
+                                         arguments) or this vault; `dest remove NAME`
+  capture-policy --outside-rules refuse|ask
+                                         a capture no capture rule covers: refused (the default) or asks you once
+  capture-rollback NS/NAME [--to DEST ...]
+                                         a rotated key's previous value back into its destinations
   ap2 init [--replace]                   make the key that signs AP2 mandates (prints its public half)
   shop-cli set [--cli PATH] [--runtime PATH] [--auth-file PATH] | shop-cli show
                                          pin Shopify's shop CLI (and node) for the vault: the only one it runs
@@ -71,6 +79,10 @@ You, from any terminal (they need Touch ID / your login password, or the passphr
   rule add relay --from-host H --to https://site [--link-host H ...] [--project DIR] [--expires 7d] [--passphrase]
                                          one-time codes piped in with no terminal, or relayed from pages on H, go
                                          into that site without asking (at most 30d); never an identity provider
+  rule add capture --site https://site --names NS/PATTERN [...] --to DEST [...] [--rotate | --allow-unchecked]
+      [--expires 90d] [--passphrase]     keys a page on that site shows go into those destinations as those names
+                                         without asking; new names only unless --rotate (your own terminal only; a
+                                         destination with no --check-arg needs --allow-unchecked for new names only)
   give ID --vm VM                        the value for a waiting one-time code request (of that VM), from stdin only (typed
                                          hidden at a terminal, or one line from a pipe); a terminal follows the
                                          usual approval, a pipe needs a `rule add code`
@@ -120,7 +132,9 @@ From anywhere (Claude uses these; they work only while the vault is unlocked):
   settle [--timeout S]                   wait until the unlock process has finished every request it got before this
   lock                                   end the running unlock now (anyone may: it only restricts)
   deny ID                                refuse a waiting request
-  rule list [--json] | rule remove ID    unattended rules; remove one
+  rule list [--json] | rule remove ID    unattended rules; remove one (a capture rule: your own terminal, the passphrase)
+  capture-info [--json] | dest list [--json]
+                                         capture rules, destinations, what was captured (names and fingerprints)
   audit-sink list | show NAME | test NAME
 
 Any time:
@@ -194,6 +208,10 @@ func runMain(_ argv: [String]) -> Int32 {
         case "approve": return try cmdApprove(paths, rest)
         case "deny": return try cmdDeny(paths, rest)
         case "rule": return try cmdRule(paths, rest)
+        case "dest": return try cmdDest(paths, rest)
+        case "capture-policy": return try cmdCapturePolicy(paths, rest)
+        case "capture-info": return try cmdCaptureInfo(paths, rest)
+        case "capture-rollback": return try cmdCaptureRollback(paths, rest)
         case "policy": return try cmdPolicy(paths, rest)
         case "presence": return try cmdPresence(paths, rest)
         case "import-passwords": return try cmdImportPasswords(paths, rest)

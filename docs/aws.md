@@ -1,8 +1,9 @@
 # Amazon EC2 (`--on aws`)
 
-> **Status: not yet tested live.** The provider, Ubuntu instances and macOS on an EC2 Mac host alike, is built and
-> checked against a stand-in of EC2's API (`tests/test_aws.py`: no network), but no run against a real AWS account has
-> passed yet. Treat it as untested until one does; this note goes when it has ([the live test](#the-live-test)).
+> **Status: Ubuntu instances tested live; EC2 Mac hosts not yet.** An Ubuntu computer passed a live run on 2026-12-01
+> (us-east-2, `t4g.medium`): [Tested live](#tested-live). EC2 Mac hosts, and the other parts listed under
+> [Not yet tested live](#not-yet-tested-live), are checked only against a stand-in of EC2's API (`tests/test_aws.py`:
+> no network). Treat those as untested until a live run passes.
 
 An Ubuntu 24.04 computer in your own AWS account, Graviton (arm64) or x86, made, started, stopped and deleted by
 metacomputer through EC2's API, and reached over SSH only, as the other hourly providers' are
@@ -566,35 +567,58 @@ delete that fails is said (it costs nothing; `cloud teardown aws` deletes it lat
   as the host needs it, so `EGRESS=off` for one VM is the gateway's, inside the host.
 - **After a restart with the metadata service off**, ec2-macos-init can't read the instance's id, so it runs none of
   its per-boot steps (it retries, then gives up for that boot); what it set at the first boot stays. Whether the host
-  comes back on the network after such a restart is part of the live test.
+  comes back on the network after such a restart isn't tested live yet.
 
-### Not yet tested live
+## Tested live
 
-All of it: the IAM statements as AWS evaluates them (**ClaimItsOwnDedicatedHosts**' `aws:ResourceTag` and
-`aws:TagKeys` conditions on `CreateTags` of an existing host among them); `AllocateHosts`, `ReleaseHosts`,
-`DescribeHosts` and a host's claim tag as EC2 answers them (what a release before the 24 hours says is undocumented:
-either an error or an unsuccessful item is taken; a freshly allocated host is taken to be `available` at once); the
-macOS image's name pattern (`amzn-ec2-macos-*-arm64`, from community examples; AWS documents an SSM parameter instead);
-the macOS VMs' loopback live view there (the runner's own check on Amazon's macOS, the relay to your Mac, the approvals
-through it);
-whether a Mac's sshd uses the host key from the first-boot data from its first connection (a connection that offers
-another key is refused, and looked at again); ec2-macos-init running the first-boot script before anything else
-writes `authorized_keys`; `install.sh` over SSH there (Homebrew is in Amazon's image); the Local Network allow-list's
-ranges; the restart started detached ending the SSH session cleanly (or dropping it: both are taken); automatic login
-after the restart, and **the keychain check**: whether launchd runs the LaunchAgent at the automatic login in that
-session, whether `SecKeychainGetStatus` there reads the login keychain unlocked, and whether that unlocked keychain is
-what Virtualization needs (until a live run settles it, a reading that isn't `unlocked` is said, not acted on, and the
-first VM's build there is the test); the sudoers rule winning over the image's own; Virtualization on the host (macOS
-and Ubuntu VMs); the restart with the metadata service off; a host's release after its last VM, and the prices.
+An Ubuntu computer, once: on 2026-12-01 in us-east-2, a `t4g.medium` (Graviton), from main at e219e61 (before the EC2
+Mac host code). It cost about 11 minutes of instance time, roughly 1 cent.
 
-## The live test
+- `cloud doctor aws` worked with the IAM policy above and no other permissions.
+- `vm create NAME --on aws --yes` made the computer: ready 493 s after the launch began (SSH answered after 39 s; the
+  setup took about 6 minutes). The reboot after the setup, with the metadata service already off, kept the pinned host
+  key.
+- `cloud doctor aws` then passed every check: only its own security group, SSH in only, its network ACL refusing the
+  private ranges both ways, the metadata service disabled, no instance profile.
+- From inside the computer: 169.254.169.254, 10.79.0.1 (the VPC's router) and 192.168.1.1 were refused; `/dev/uinput`
+  was there (background input works); the internet answered (HTTP 200).
+- `net egress off` applied both at EC2 and in the guest's firewall (the internet then failed); `net egress internet`
+  restored it.
+- `stop` took about 13 s and `start` about 20 s, with the pinned host key and the metadata service still off.
+- `vm delete` removed the instance, its disk, subnet, network ACL and security group, and the network once no computer
+  used it; `cloud status aws` was then empty.
 
-What has to pass before the status note at the top goes: a `vm create --on aws` in us-east-2 (t4g.medium) through its
-build (the first boot's metadata service turned off and read back, the reboot before finalize with the pinned host key
-unchanged, background input through `/dev/uinput`), `cloud doctor aws` all passing, `net egress off` and back, `stop` and
-`start`, then `vm delete` and `cloud teardown aws`, with `cloud status aws` showing nothing of metacomputer's left.
-For macOS: `vm create --on aws --os macos --allocate-host` in us-east-2 through the host's setup (each step above, the
-agent's hello, the metadata service off), an Ubuntu VM on it (`--mac-host`) started and driven, a macOS VM built,
-approved from your Mac through its relayed live view (`macos approve`) and driven (`call get_desktop_state`), a copy of
-it (`--from`) arriving approved, `cloud doctor aws` all passing, then both deleted (the host's instance ended and the host kept,
-`cloud status aws` saying when it can be released), and once its 24 hours are over `cloud teardown aws` releasing it.
+## Not yet tested live
+
+These are checked only against the stand-in of EC2's API (`tests/test_aws.py`):
+
+- **Everything about EC2 Mac hosts**: `--os macos`, `--mac-host`, a host's allocation and release, the 24-hour rule
+  and the keychain check. In detail: the IAM statements as AWS evaluates them (**ClaimItsOwnDedicatedHosts**'
+  `aws:ResourceTag` and `aws:TagKeys` conditions on `CreateTags` of an existing host among them); `AllocateHosts`,
+  `ReleaseHosts`, `DescribeHosts` and a host's claim tag as EC2 answers them (what a release before the 24 hours says
+  is undocumented: either an error or an unsuccessful item is taken; a freshly allocated host is taken to be
+  `available` at once); the macOS image's name pattern (`amzn-ec2-macos-*-arm64`, from community examples; AWS
+  documents an SSM parameter instead); the macOS VMs' loopback live view there (the runner's own check on
+  Amazon's macOS, the relay to your Mac, the approvals through it); whether a Mac's sshd uses the host key from the first-boot data from its first
+  connection (a connection that offers another key is refused, and looked at again); ec2-macos-init running the
+  first-boot script before anything else writes `authorized_keys`; `install.sh` over SSH there (Homebrew is in
+  Amazon's image); the Local Network allow-list's ranges; the restart started detached ending the SSH session cleanly
+  (or dropping it: both are taken); automatic login after the restart, and **the keychain check**: whether launchd
+  runs the LaunchAgent at the automatic login in that session, whether `SecKeychainGetStatus` there reads the login
+  keychain unlocked, and whether that unlocked keychain is what Virtualization needs (until a live run settles it, a
+  reading that isn't `unlocked` is said, not acted on, and the first VM's build there is the test); the sudoers rule
+  winning over the image's own; Virtualization on the host (macOS and Ubuntu VMs); the restart with the metadata
+  service off; a host's release after its last VM, and the prices.
+- The x86 sizes (`t3.medium`, `t3.large`, `m7i.large`).
+- Regions other than us-east-2.
+- The idle stop.
+- A guest that powers itself off showing as stopped.
+- Lost API answers, and the recovery paths.
+- `cloud teardown aws` with something left to delete.
+
+A Mac host's live run, still to do: `vm create --on aws --os macos --allocate-host` in us-east-2 through the host's
+setup (each step in [What it makes, in order](#what-it-makes-in-order), the agent's hello, the metadata service off),
+an Ubuntu VM on it (`--mac-host`) started and driven, a macOS VM built, approved from your Mac through
+its relayed live view (`macos approve`) and driven (`call get_desktop_state`), a copy of it (`--from`) arriving
+approved, `cloud doctor aws` all passing, then both deleted (the host's instance ended and the host kept, `cloud status aws` saying when it can
+be released), and once its 24 hours are over `cloud teardown aws` releasing it.

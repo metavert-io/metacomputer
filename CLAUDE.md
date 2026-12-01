@@ -95,6 +95,23 @@ project; its [DESKTOP.md](skills/metacomputer/DESKTOP.md) holds the desktop rule
   stderr and the hub's own error text mask too. Every approval summary names every recipient in full, or nothing is asked. No real card numbers or
   purchases in tests: test numbers (4242 4242 4242 4242) and stand-in merchants only. Tests:
   `python3 tests/test_vault_payments.py` (no VM), `tests/test_payments_vm.py` (test VM only: `MCOMP_CONFIG`).
+- Keys a site makes (`metacomputer secrets capture`; SECURITY.md "Keys a site makes (capture)", whose threat model
+  says what must hold and what's out of scope; `lib/secretmask.py`, `lib/secret_formats.json`, `lib/capture.py`,
+  `lib/capture_gate.py`, `vault/Capture.swift`): the hub masks credentials in every driver message right after the card
+  masks (keep `mask_secrets` second in `on_upstream`), keeps each value in memory only as a handle bound to the
+  computer, window and site (the browser's own: a page tool's url or the address bar in its toolbar, read from the
+  driver's structure; never page text, a title or a script's result; read again fresh before a capture), withholds
+  screenshots of a window from the read that showed a key until a whole read of it shows none (any route: batch steps,
+  scripts, files, the desktop), stops and quarantines the driver's recording, and hands a value only to the vault's
+  socket. No field is passed over for its name. Commands that reach the computer outside the hub (`sh`, `inspect`,
+  `shot`, `get`, `task finish`, `record stop`, the copies) ask the hub through `lib/capture_gate.py` and fail closed.
+  Detectors are data: a new format is an entry in `lib/secret_formats.json` with a case, never a code path or a vendor's
+  name. Only the user runs `rule add capture`, `rule remove` of a capture rule, `dest add|remove`, `capture-policy` and
+  `capture rollback`, at their own terminal; a destination's program runs only in the vault (pinned, from `/`, a fixed
+  environment, the value on its stdin as one value, its output dropped), never in the VM or a shell, and every
+  destination is checked before the first gets anything. No value in an answer, a log, an audit record or an event; a
+  site that isn't a rule's stays out of what may leave the Mac; only a stored value has a fingerprint. Tests: `python3
+  tests/test_secret_capture.py` (no VM).
 - The hub (`lib/mcp_hub.py`, `MCP_HUB=on`; architecture.md "The hub") is one
   process per VM holding the one driver connection; Claude Code's bridge,
   `metacomputer call`, `web`, the GUI test harness and scripts (`lib/mcomp_sdk.py`)
@@ -440,7 +457,7 @@ metacomputer learn report | review | approve ID | list   # lessons from your own
   ends every non-root process holding a capability. The allowlist is TLS interception through the Worker's `Allow`
   handler (Host checked, no redirect followed). Tests: `python3 tests/test_cloudflare.py` (stand-ins; runs
   `tests/cloudflare_worker_test.mjs` with node when it's there; no VM, no network).
-  Amazon EC2 (docs/aws.md, not yet tested live; `PLACE=aws`, `providers/aws/`) is an hourly provider on
+  Amazon EC2 (docs/aws.md: Ubuntu tested live, EC2 Mac hosts not yet; `PLACE=aws`, `providers/aws/`) is an hourly provider on
   `lib/cloud/vps.py` with its own facade: EC2's Query API signed with Signature Version 4 by `providers/aws/ec2.py`
   (the standard library: never an SDK or the `aws` command; an answer with a document type or entities is refused by
   expat's own handlers, whatever its encoding),
@@ -633,7 +650,7 @@ metacomputer learn report | review | approve ID | list   # lessons from your own
   `python3 tests/test_vault_ops.py`, `python3 tests/test_vault_tokens.py`, `python3 tests/test_vault_approvals.py`, `python3 tests/test_vault_import.py`, `python3 tests/test_secret_fill.py`, `python3 tests/test_vault_payments.py`, and the boundary checks
   `test_guest_import`, `test_termsafe`, `test_key_pinning`, `test_build_refusals`, `test_owners`,
   `test_bench_workdir`, `test_bench_checks`, `test_vm_runner`, `test_vm_stop`, `test_reset_sync`, `test_plugin`, `test_mcpb`, `test_learn`, `test_storage`,
-  `test_install`, `test_events`, `test_doc_claims`, `test_release`, `test_handoff`, `test_tasks`, `test_hidden_text`, `test_multi_vm`, `test_vault_codes`, `test_guest_profiles`, `test_guests`, `test_macos`, `test_netpolicy`, `test_botcheck`, `test_browsers`, `test_traces`, `test_page_guest`, `test_update`, `test_agents`, `test_cloud_adapters`, `test_session_guard`, `test_remote`, `test_sprites`, `test_agent_setup`, `test_vault_payments`, `test_help`, `test_acting`, `test_vercel`, `test_cloudflare`, `test_hosts`, `test_aws` (no VM;
+  `test_install`, `test_events`, `test_doc_claims`, `test_release`, `test_handoff`, `test_tasks`, `test_hidden_text`, `test_multi_vm`, `test_vault_codes`, `test_secret_capture`, `test_guest_profiles`, `test_guests`, `test_macos`, `test_netpolicy`, `test_botcheck`, `test_browsers`, `test_traces`, `test_page_guest`, `test_update`, `test_agents`, `test_cloud_adapters`, `test_session_guard`, `test_remote`, `test_sprites`, `test_agent_setup`, `test_vault_payments`, `test_help`, `test_acting`, `test_vercel`, `test_cloudflare`, `test_hosts`, `test_aws` (no VM;
   `scripts/release.sh` runs exactly these; the multi-VM one uses a fake runner, never this Mac's VMs),
   `tests/test_options.py` (test VM only; it switches the VM's SSH and driver settings),
   `tests/test_storage_vm.py` (test VM only; it stops, starts and resets it), and
