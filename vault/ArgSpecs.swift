@@ -74,7 +74,6 @@ let coreArgSpecs: [String: ArgSpec] = [
     "wba status": ArgSpec(flags: ["json"]),
     "wba directory": ArgSpec(values: ["days"], flags: ["headers"]),
     "wba sign": ArgSpec(words: 1...1),
-    "merchant-rules": ArgSpec(values: ["file", "ucp-file"], flags: ["json"], words: 0...1),
     "requests": ArgSpec(flags: ["json"]),
     "settle": ArgSpec(values: ["timeout"]),
     "approve": ArgSpec(values: ["scope", "vm"], flags: ["passphrase", "json"], words: 1...1),

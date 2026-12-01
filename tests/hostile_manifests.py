@@ -159,7 +159,7 @@ def build_root(edit):
     t = tempfile.mkdtemp(prefix="mcomp-hostile-build-")
     try:
         root = os.path.join(t, "lab")
-        for d in ("lib", "sinks", "coding-agents", "vault", "config"):
+        for d in ("lib", "sinks", "coding-agents", "vault", "payments", "config"):
             shutil.copytree(os.path.join(LAB, d), os.path.join(root, d), ignore=shutil.ignore_patterns("__pycache__"))
         os.makedirs(os.path.join(root, "scripts"))
         for f in ("build-vault.sh", "strictargs.sh", "safe-rmtree.sh", "lib.sh"):    # lib.sh: safe-rmtree's own checks

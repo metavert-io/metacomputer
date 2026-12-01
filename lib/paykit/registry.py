@@ -14,6 +14,7 @@ import json
 import os
 
 RAILS = (
+    "merchant-rules",
 )
 
 ROOT = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "payments")

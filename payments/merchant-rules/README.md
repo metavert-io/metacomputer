@@ -1,0 +1,25 @@
+# Merchants' rules for agents
+
+Before a card goes into a checkout, the vault reads what the merchant publishes for agents, from your Mac: its
+`/agents.md` and its UCP profile (`/.well-known/ucp`). People's docs: [docs/payments.md](../../docs/payments.md#merchants-rules-for-agents).
+
+## What's here
+
+- `vault/MerchantRules.swift`, compiled into the vault (scripts/build-vault.sh): the reader (`merchantRules`: two GETs on
+  the merchant's own site, no cookies, redirects only within it, 256 KiB at most, signed with Web Bot Auth when that's
+  on), the parsers (`parseAgentsMD`, `parseUCPProfile`: only fixed rule names, handler ids of a fixed shape and yes/no
+  answers come out, never the page's words), `mcomp-vault merchant-rules` (anyone, no unlock: a site, or saved copies with
+  `--file` and `--ucp-file`), and its selftest checks.
+- `manifest.json`: what it is and reads, its command, its words (lib/paykit/manifests.py).
+- `tests/checks.py`: `merchant-rules --file` on the cases in `tests/cases.json`, through a test build (tests/test_payments.py
+  runs it).
+
+What a purchase does with the rules is the core's, and stays in vault/PaymentServer.swift (`opPay`, its step 1): a ban or
+a handoff refuses the card fill and names `metacomputer handoff`; rules it can't tell refuse an agent card and are named
+in an asking card's question. That decision isn't this folder's to change.
+
+## Its tests
+
+- `python3 tests/test_payments.py`: this folder's shape, its manifest, `tests/checks.py`, and the lint.
+- `python3 tests/test_vault_payments.py`: section 4 (a ban, buyer-only checkout, rules that can't be read whole) and the
+  selftest's `agents.md:` and `UCP profile:` lines.

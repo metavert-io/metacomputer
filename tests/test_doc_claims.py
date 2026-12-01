@@ -3265,18 +3265,18 @@ CLAIMS = [
      lambda m: int(m[1]) * 60 == swift_num("vault/Payments.swift", r"let purchaseSeconds = ([^\n]+)")
      and int(m[2]) == swift_num("vault/Payments.swift", r"let purchasePartTries = ([^\n]+)")),
     ("SECURITY.md", r"at most (\d+) KiB, a few seconds each",
-     lambda m: f"let f = SiteFetch(origin: origin, maxBytes: {m[1]} << 10)" in raw("vault/Merchant.swift")),
+     lambda m: f"let f = SiteFetch(origin: origin, maxBytes: {m[1]} << 10)" in raw("payments/merchant-rules/vault/MerchantRules.swift")),
     ("SECURITY.md", r"Only a file that's plainly an agents\.md counts as rules: served as text or Markdown \(or with no type\),\s+whole, valid text with no control characters, and no web page's markers anywhere in it",
-     lambda m: 'if !["", "text/plain", "text/markdown", "text/x-markdown"].contains(ctype) {' in raw("vault/Merchant.swift")
-     and "} else if htmlMarkers.contains(where: { low.contains($0) }) {" in raw("vault/Merchant.swift")
-     and "let low = text.lowercased()" in raw("vault/Merchant.swift") and "text.prefix(4096)" not in raw("vault/Merchant.swift")
-     and 'var known: Bool { agentsMD == "found" || agentsMD == "none" }' in raw("vault/Merchant.swift")
+     lambda m: 'if !["", "text/plain", "text/markdown", "text/x-markdown"].contains(ctype) {' in raw("payments/merchant-rules/vault/MerchantRules.swift")
+     and "} else if htmlMarkers.contains(where: { low.contains($0) }) {" in raw("payments/merchant-rules/vault/MerchantRules.swift")
+     and "let low = text.lowercased()" in raw("payments/merchant-rules/vault/MerchantRules.swift") and "text.prefix(4096)" not in raw("payments/merchant-rules/vault/MerchantRules.swift")
+     and 'var known: Bool { agentsMD == "found" || agentsMD == "none" }' in raw("payments/merchant-rules/vault/MerchantRules.swift")
      and "if !rules.known && agent {" in raw("vault/PaymentServer.swift")),
     ("SECURITY.md", r"an\s+asking card's question and its summary \(Touch ID, `requests`, a passphrase approval\) say \"can't tell\"",
      lambda m: 'notes: rules.known ? [] : ["Store\'s agent rules: can\'t tell"]' in raw("vault/PaymentServer.swift")
      and 'for n in notes { summary += " " + n + "." }' in raw("vault/PaymentServer.swift")),
     ("SECURITY.md", r"Where `/agents.md` forbids scripted\s+checkout or entering card details, or asks agents to have the buyer complete checkout, the purchase is refused before\s+anything is asked or read in the VM",
-     lambda m: "var forbidden: Bool { !forbids.isEmpty || buyerContinues }" in raw("vault/Merchant.swift")
+     lambda m: "var forbidden: Bool { !forbids.isEmpty || buyerContinues }" in raw("payments/merchant-rules/vault/MerchantRules.swift")
      and raw("vault/PaymentServer.swift").index("if rules.forbidden {") < raw("vault/PaymentServer.swift").index("let (moneyOpt, mwhy) = readTotal(")
      < raw("vault/PaymentServer.swift").index("let auth = authorizePurchase(s, p, name: name, origin: origin, frames: frames")),
     ("SECURITY.md", r"Exactly one place may count:\s+none, or several \(even showing the same amount\), is unclear and refused",
@@ -3506,7 +3506,7 @@ CLAIMS = [
      and raw("vault/PaymentServer.swift").index("the checkout is no longer valid") < raw("vault/PaymentServer.swift").index("if let why = reserveSpend(pu, tag: tag)")),
     ("SECURITY.md", r"\*\*Web Bot Auth\*\* is off until you run `secrets wba init` and `wba on` in your own terminal",
      lambda m: "WebBotAuthKey(key: sk.base64EncodedString(), agent: agent!, on: false" in raw("vault/Merchant.swift")
-     and 'guard let k = wba, k.on, let h = wbaSignatureHeaders' in raw("vault/Merchant.swift")
+     and 'guard let k = wba, k.on, let h = wbaSignatureHeaders' in raw("payments/merchant-rules/vault/MerchantRules.swift")
      and 'try requireTTY("wba \\(sub)")' in raw("vault/Merchant.swift")),
     ("docs/payments.md", r"gives signed headers for a request of your agent's own \(valid (\d+) s\)",
      lambda m: f"ttl: Int = {m[1]}," in raw("vault/Merchant.swift") and f'"valid_s": {m[1]}' in raw("vault/PaymentServer.swift")),

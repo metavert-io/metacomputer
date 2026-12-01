@@ -1101,6 +1101,18 @@ single-use card number). Once a number is typed into a page in the VM, a program
 own limit is the real backstop. See docs/payments.md.
 """
 
+// MARK: - what the payment rails share (payments/<rail>/vault)
+
+/// Whether an origin is the VM's own loopback (a page served inside the VM, which this Mac can't reach).
+func isLoopbackOrigin(_ origin: String) -> Bool {
+    origin.hasPrefix("http://127.0.0.1:") || origin.hasPrefix("http://localhost:")
+}
+
+/// host[:port] of an origin, as HTTP's @authority.
+func originAuthority(_ origin: String) -> String {
+    guard let r = origin.range(of: "://") else { return origin }
+    return String(origin[r.upperBound...])
+}
 // MARK: - selftest
 
 /// The payment parts of `selftest`: card checks, amounts on pages, merchants' agent rules, RFC 9421's Ed25519 example (Web
@@ -1128,18 +1140,8 @@ func paymentSelftest(_ check: (String, Bool) -> Void) {
           && parseCapPeriod("200/30d", currency: "USD").map { $0.0 == 20000 && $0.1 == 30 * 86400 } == true)
     // Then every rail's (vault/PaymentRails.swift), each group where its order puts it; the groups below are the
     // rails' that have no folder yet (interim: each moves to its rail).
-    railSelftests(check, also: [(100, interimSelftestMerchantRules), (200, interimSelftestWebBotAuth), (300, interimSelftestAP2),
+    railSelftests(check, also: [(200, interimSelftestWebBotAuth), (300, interimSelftestAP2),
                                 (400, interimSelftestShop), (600, interimSelftestAP2Deeper)])
-}
-
-private func interimSelftestMerchantRules(_ check: RailCheck) {
-    let shopify = parseAgentsMD("## Checkout\nDo not work around the tools by *scripting* checkout forms or page controls.\n"
-                                + "If checkout tools are unavailable, ask the buyer to continue on the checkout page. Do not fall back to scripted form fills.\nPowered by Shopify.")
-    check("agents.md: a ban on scripted checkout", shopify.forbids == ["no-scripted-checkout"] && shopify.buyerContinues && shopify.shopify)
-    check("agents.md: a ban on entering card details", parseAgentsMD("Agents must never enter card details for a buyer.").forbids == ["no-card-entry"])
-    check("agents.md: nothing against it", parseAgentsMD("# Agents\nYou may browse and compare. Checkout is open to agents acting for a buyer.").forbids.isEmpty)
-    check("UCP profile: handlers and AP2", parseUCPProfile(Array(#"{"payment":{"handlers":[{"id":"dev.shopify.shop_pay"},{"id":"com.google.pay"}]},"capabilities":["dev.ucp.shopping.ap2_mandate"]}"#.utf8))
-          .map { $0.handlers == ["com.google.pay", "dev.shopify.shop_pay"] && $0.ap2 && $0.shopify } == true)
 }
 
 private func interimSelftestWebBotAuth(_ check: RailCheck) {
