@@ -266,7 +266,9 @@ metacomputer vm create NAME --on HOST [--os macos] [--from NAME] [--no-build] [-
   asks for it again), so copies of it arrive approved. From an agent, `macos approve` opens a handoff that asks you to
   run it in your terminal here. The host's owner can still approve it on the host's own screen (`metacomputer --vm
   ID-NAME macos approve` there), and must for a VM made by an earlier version (this Mac doesn't have its setup admin's
-  password: `macos approve` here says so).
+  password: `macos approve` here says so). **Not yet tested live end to end:** the relayed live view, the password
+  typed through it and `approved` have run only in the no-VM tests, never from a controlling Mac to a real Mac host
+  (the live view's front door itself was tested live on a local macOS VM).
 - **Copies** (`vm create NAME --on HOST --os macos --from APPROVED`) are made on the host from an approved macOS VM of
   this Mac's there: no clicks, no download. A copy holds its source's lock from before it reads the source until its
   own keys are in place (the source's keys and its admin's sudo are what put them there), so the source can't be

@@ -1,5 +1,9 @@
 # Keys made on the Mac (`metacomputer secrets mint`)
 
+> **Status: not yet run against the real vendors.** Each adapter has run only against a stand-in of its vendor's API
+> on this Mac's loopback ([What's tested, and what isn't yet](#whats-tested-and-what-isnt-yet)). Treat a mint at AWS,
+> Cloudflare or Fly.io as untested until a live run passes.
+
 Some vendors have an API that creates keys. For those, metacomputer's vault makes the key itself, on this Mac, and
 puts it straight into your stores: no browser, no VM, and nothing for an agent to see. An agent asks for one with
 `metacomputer secrets mint KIND --for TARGET --as NS/NAME`; the vault checks your **mint rule**, has the vendor make the

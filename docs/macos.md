@@ -35,7 +35,7 @@ On this page: [what you need](#what-you-need), [what a build sets up](#what-a-bu
   sparse). Its baseline and its copies are APFS clones, nearly free until they differ.
 - **Your screen, once:** the approvals happen in the VM's own window on this Mac's screen (in person, or through your
   remote desktop to it, such as Screen Sharing or Jump Desktop). A VM on a Mac host is approved from this Mac instead,
-  through its live view ([hosts.md](hosts.md), "macOS on a host").
+  through its live view ([hosts.md](hosts.md), "macOS on a host"; not yet tested live end to end).
 
 ## What a build sets up
 
@@ -160,7 +160,8 @@ Two, both of the VM's own display:
   desktop's size may drop; the VM doesn't.
 
 A VM on a Mac host has only the second, relayed to this Mac by the host's agent: `view --open` there opens it in Screen
-Sharing here ([hosts.md](hosts.md)).
+Sharing here ([hosts.md](hosts.md)). The live view on this Mac was tested live on a macOS VM; the relay from a Mac host
+isn't yet.
 
 An agent's handoff on a macOS computer (`metacomputer handoff`) says this: the VM's own window on this Mac's screen,
 `view --open` in Terminal there. `macos approve` from an agent hands over with its own steps instead: run it in Terminal

@@ -2085,6 +2085,9 @@ What doesn't hold:
   relay is the controller's owner's channel, guarded by the same-account limit as every live view. The host's owner can
   still approve it on the host's own screen. After the approvals, `approved NAME` makes the host check the three itself
   (its own SSH to the VM, Cua Driver's own check) before it takes the baseline: the controller's word decides nothing.
+  Not yet tested live end to end: the relayed live view, the password typed through it and `approved` have run only in
+  the no-VM tests, never from a controlling Mac to a real Mac host (the front door itself was tested live on a local
+  macOS VM: "A macOS computer's live view").
 
 ## A computer elsewhere (`--on server`, `--on oci`, `--on hetzner|digitalocean|vultr`)
 
@@ -2305,7 +2308,7 @@ stand-in only ([docs/aws.md](docs/aws.md), "macOS: an EC2 Mac host"):
   command), so your Mac's key does only the agent's operations; the setup key is deleted on your Mac. The host runs
   your checkout's own commit, sent as a git bundle over that SSH.
 - **Its macOS VMs are approved from your Mac**, through the VM's loopback live view relayed by the host's agent (Mac
-  hosts, above): the host's screen is never needed. Not yet tested live on an EC2 Mac.
+  hosts, above): the host's screen is never needed. Not yet tested live, on an EC2 Mac or any other Mac host.
 - **What doesn't hold:** AWS holds the hardware, the disk and the hypervisor-free machine
   itself: as with every provider, use a VM on your Mac for work you wouldn't put on AWS's machines.
 
@@ -3574,6 +3577,11 @@ key and its secret, a token, a signing or webhook secret, an OAuth client secret
 that key had to cross from the VM to your stores by hand. `metacomputer secrets capture` moves it there with no human
 step per key, under rules you set once, and the agent, its transcript, recordings and logs never hold the value.
 
+**Not yet run on a live computer.** Capture has run only against the hub with a stand-in driver
+(`tests/test_secret_capture.py`: a console page that shows keys, a hostile page, a terminal, the clipboard, and a test
+build of the vault), never on a live computer with a real browser and a real site's console. Treat it as untested
+there until a live run passes.
+
 **The threat model, plainly.** What must hold:
 - **(a) No accidental exposure in normal use.** A value never reaches an agent that means no harm through a
   metacomputer tool's output, an error or a hub note; the CLI's output (`sh`, `inspect`, `get`, the `--json` fields);
@@ -3809,6 +3817,10 @@ secrets mint KIND --for TARGET --as NS/NAME` involves no page, no VM and no dete
 answer to your destinations (the same ones captures use, your key store first), and the agent, its transcript, logs
 and the VM never hold it. Use it where a rule exists and the vendor has an adapter; capture is for everything else
 ("Keys a site makes (capture)"). Setup for each vendor, with the least-privilege admin credential: [docs/mint.md](docs/mint.md).
+
+**Not yet run against the real vendors.** The three adapters have run only against stand-ins of their vendors' APIs on
+this Mac's loopback (`tests/test_secret_mint.py`; docs/mint.md, "What's tested, and what isn't yet"), never against
+AWS, Cloudflare or Fly.io themselves.
 
 **The threat model, plainly.** What must hold:
 - **(a) No value reaches an agent.** Neither the admin credential nor a minted key reaches an agent by any metacomputer
