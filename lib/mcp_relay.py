@@ -134,7 +134,7 @@ def main(cmd):
     def finish(*_):
         with plock:
             for key, tool in list(pending.items()):
-                log.result(json.loads(key), tool, {"error": {"message": DROPPED}})
+                log.result(json.loads(key), tool, {"error": {"message": DROPPED}}, own=True)
             pending.clear()
         log.close()
         if events is not None:
@@ -176,7 +176,7 @@ def main(cmd):
                         with plock:
                             tool = pending.pop(json.dumps(key), None)
                         if tool:
-                            log.result(key, tool, {"error": {"message": TOO_COMPLEX}})
+                            log.result(key, tool, {"error": {"message": TOO_COMPLEX}}, own=True)
                 except ValueError:
                     msg = None
                 if isinstance(msg, dict) and "method" not in msg and "id" in msg:

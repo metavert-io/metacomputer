@@ -436,7 +436,7 @@ def recording_deadlines():
             and '--idle-timeout "${MCOMP_RECORD_WAIT:-60}" --timeout 3600' in function_text("vm_copy_video")
             and "--only-top \"$wantf\" --timeout 300" in sync
             and 'vm_tar_copy "$host/guest" "test -d' in function_text("do_task")
-            and "vm_tar_copy \"$dest\" 'if cd ~/metacomputer-runs" in function_text("do_recordings")
+            and 'vm_tar_copy "$dest" "if cd ~/metacomputer-runs' in function_text("do_recordings")
             and '--idle-timeout "${MCOMP_SYNC_IDLE:-120}" -- ssh' in function_text("vm_tar_copy")
             and "timeout = 600.0 if idle is None or \"--timeout\" in args else None" in raw("lib/guest_import.py")
             and "--timeout" not in function_text("record_stream_start"))
@@ -3268,7 +3268,8 @@ CLAIMS = [
      and "if not once:                # a read that failed says nothing about what's gone: nothing is let go then" in raw("lib/cardmask.py")
      and "fresh_out.extend(kept)                   # only what it holds now: the ack names nothing else" in raw("lib/mcp_hub.py")
      and "return st.update(active_purchases(vd, vm))" in raw("lib/cardmask.py")
-     and 'rec["rpc_error"] = cardmask.mask_text(str((msg.get("error") or {}).get("message", ""))[:300], _card_hints())' in raw("lib/actionlog.py")
+     and 'text = str((msg.get("error") or {}).get("message", ""))' in raw("lib/actionlog.py")
+     and 'rec["rpc_error"] = cardmask.mask_text(text[:300], _card_hints())' in raw("lib/actionlog.py")
      and "self.card_hints(fresh)               # loaded (and kept) before it's acknowledged" in raw("lib/mcp_hub.py")),
     ("SECURITY.md", r"a new unlock keeps an\s+earlier one's entries in the file until their time passes \(it never drops or removes them, however many; past (\d+)\s+purchases still in their window new purchases are refused until older ones pass, and a file that can't be read is\s+left as it is and stops new purchases\)",
      lambda m: "importActivePurchases()             // an earlier unlock's masks still in their window stay listed" in raw("vault/Server.swift")
@@ -4714,6 +4715,135 @@ def guest_claims():
 
 
 CLAIMS += guest_claims()
+
+
+def capture_claims():
+    """Keys a site makes (SECURITY.md "Keys a site makes (capture)", the skill's SECRETS.md): lib/secretmask.py, the hub,
+    lib/capture.py, lib/capture_gate.py, vault/Capture.swift, lib/recording.py blank, bin/metacomputer."""
+    import secretmask
+    sm, hub, cap, rec = raw("lib/secretmask.py"), raw("lib/mcp_hub.py"), raw("vault/Capture.swift"), raw("lib/recording.py")
+    gate, cli, vsh, alog = raw("lib/capture_gate.py"), raw("bin/metacomputer"), raw("lib/vm_shell.py"), raw("lib/actionlog.py")
+    return [
+        ("SECURITY.md", r"Every message from the driver passes through `lib/secretmask.py` in the hub \(`lib/mcp_hub.py`, `on_upstream`\), right after the card masks and before anything else sees it",
+         lambda m: hub.index("card_n = cardmask.mask_message(msg, self.card_hints())")
+         < hub.index("sec_n, sec_new, shots = self.mask_secrets(msg)") < hub.index("slot = self.internal.pop(key, None)")),
+        ("SECURITY.md", r"A page's own text can't show a handle: the hub takes `⟦` and `⟧` out of everything the VM sends",
+         lambda m: 'return s.replace(OPEN, "[").replace(CLOSE, "]") if (OPEN in s or CLOSE in s) else s' in sm
+         and "        s = neutral(s) if neutralize else s\n" in sm),
+        ("SECURITY.md", r"No field is passed over for its name, its type or a MIME type beside it: only an\s+image or a sound whose bytes are one \(checked\) is",
+         lambda m: 'return {k for k, v in d.items() if isinstance(v, str) and len(v) >= 64 and media_bytes(v)}' in sm
+         and '"blob"' not in sm.split("def _binary")[1].split("def ")[0]),
+        ("SECURITY.md", r"The hub keeps the value in memory only\*\*, for (\d+) seconds after it was last seen in a read \(at most (\d+) seconds after it was found\)",
+         lambda m: secretmask.TTL_S == int(m[1]) and secretmask.MAX_LIFE_S == int(m[2])
+         and "return min(self.seen + ttl, self.made + max(ttl, MAX_LIFE_S))" in sm),
+        ("skills/metacomputer/SECRETS.md", r"The value stays in the hub's memory for about (\d+) minutes after it was last read",
+         lambda m: secretmask.TTL_S == int(m[1]) * 60),
+        ("SECURITY.md", r"inside\s+the browser's toolbar, before the page's document and inside no document or dialog",
+         lambda m: 'TOOLBAR_ROLES = ("tool bar", "toolbar")' in sm and 'PAGE_OWNED_ROLES = DOC_ROLES + ("dialog", "alert"' in sm
+         and "o = origin_of(e.get(\"value\"), assume_https=True) if toolbar and outside else None" in sm),
+        ("SECURITY.md", r"from its markdown tree only when that's a whole one \(rows `\[0\]`, `\[1\]`, `\[2\]`\.\.\. each once, in order\)",
+         lambda m: "if int(m.group(2)) != expect:" in sm),
+        ("SECURITY.md", r"Never the\s+page's text, its title, a script's or a batch's result",
+         lambda m: 'TREE_SITE_TOOLS = ("get_window_state",)' in sm and 'URL_SITE_TOOLS = ("get_browser_state", "page")' in sm
+         and "_SNAP_URL" not in sm),
+        ("SECURITY.md", r"its core limit is 0, hard, before it holds a value",
+         lambda m: "resource.setrlimit(resource.RLIMIT_CORE, (0, 0))" in hub
+         and hub.index("no_core_dumps()\n") < hub.index("self.capture = secretmask.CaptureState(")),
+        ("SECURITY.md", r"reads that window's address bar again, in a read of its own, and refuses unless it shows the\s+handle's site now \(a read that can't be made or shows no site refuses",
+         lambda m: "now = self.window_site(h.window, h.pid)" in hub and "if now != h.site:" in hub
+         and "site = seen.get(\"site\")" in hub and "return site, els" in hub and '"tree_format": "both"' in hub
+         and 'self.ask_for_capture("get_browser_state", {"pid": pid, "window_id": window, "include_screenshot": False},' in hub),
+        ("SECURITY.md", r"Right\s+before the value leaves, under the dispatch lock, it looks again for a handoff and for the controller",
+         lambda m: "with owners.acting():\n                    why = before_send() if before_send else None" in hub
+         and "res = self.vault_request(req, CAPTURE_VAULT_S, before_send=last_look)" in hub),
+        ("SECURITY.md", r"The fingerprint is an HMAC under a key derived from the vault's data\s+key \((\d+) hex digits\), of the name and the value, and only a stored value has one",
+         lambda m: f'String(hmacSHA256Hex(key: k, data: Array("mcomp-capture|2|".utf8) + Array(name.utf8) + [0] + value).prefix({m[1]}))' in cap
+         and 'hkdf32(key.bytes, salt: Array("mcomp-vault".utf8), info: "mcomp-vault|capture-fingerprint|1")' in cap
+         and 'let cid = newCaptureID()' in cap and 'if !stored.isEmpty || !reached.isEmpty { out["fingerprint"] = fp }' in cap),
+        ("SECURITY.md", r"refuses without a terminal or under an agent session \(the vault's `requireTTY`, as `set` uses\)",
+         lambda m: 'try requireTTY("rule add capture")' in cap and 'try requireTTY("dest add")' in cap
+         and 'try requireTTY("capture-policy")' in cap and 'try requireTTY("capture rollback")' in cap),
+        ("SECURITY.md", r"Removing a capture rule is yours too: `metacomputer secrets rule remove ID` asks for the passphrase at your own\s+terminal, and the unlock process refuses a program that asks",
+         lambda m: 'out["owner_only"] = true' in raw("vault/Server.swift")
+         and 'try requireTTY("rule remove (a capture rule)")' in raw("vault/Approvals.swift")),
+        ("SECURITY.md", r"A rule for new names only can't name a\s+command destination with no check \(`--check-arg`\), which couldn't say, unless you add `--allow-unchecked`",
+         lambda m: "if !rotate && !unchecked && !blind.isEmpty {" in cap),
+        ("SECURITY.md", r"\*\*an expiry\*\*: (\d+) days by default, at most (\d+)",
+         lambda m: f"let defaultCaptureRuleSeconds = {m[1]} * 86400" in cap and f"let maxCaptureRuleSeconds = {m[2]} * 86400" in cap),
+        ("SECURITY.md", r"Every destination is named in what's\s+asked, whole, or nothing is asked",
+         lambda m: "if (summary + suffix).unicodeScalars.count > captureSummaryMax" in cap and "let captureSummaryMax = 400" in cap
+         and "clean(summary + \" on VM \\(vm), asked by \\(who.describe)\", max: 400)" in raw("vault/Server.swift")),
+        ("SECURITY.md", r"in the unlock process, the vault itself, as a child with its own process\s+group, from `/`: never in the VM, never through the agent's shell, never through a shell at all",
+         lambda m: "var r = runProcess(d.program!, destArgs(d.args ?? [], name: name)" in cap and "/bin/sh" not in cap
+         and "timeout: timeout, maxStdout: 1 << 16, cwd: \"/\")" in cap
+         and "posix_spawnattr_setpgroup(&attr, 0)" in raw("vault/Guest.swift")),
+        ("SECURITY.md", r"never one that changes how a program or its interpreter runs \(`PATH`,\s+`PYTHON\*`, `NODE_\*`, `DYLD_\*`, `LD_\*`, `PERL\*`, `RUBY\*` and the like are refused at `dest add`\)",
+         lambda m: 'let prefixes = ["PYTHON", "NODE_", "NPM_CONFIG_", "DYLD_", "LD_", "PERL", "RUBY"' in cap
+         and "for k in d.pass_env ?? [] where passEnvAllowed(k) {" in cap and "if let bad = pass.first(where: { !passEnvAllowed($0) }) {" in cap),
+        ("SECURITY.md", r"A value with a line break is refused for `--stdin line` and `env`",
+         lambda m: 'if (form == "line" || form == "env") && (value.contains(0x0A) || value.contains(0x0D)) {' in cap),
+        ("SECURITY.md", r"its path \(links resolved\) and its contents' SHA-256, as when you added it. A changed program refuses",
+         lambda m: "d.program_sha256 = sha256Hex(bytes)" in cap and "guard sha256Hex(bytes) == d.program_sha256 else {" in cap),
+        ("SECURITY.md", r"\*\*Checked first:\*\* every destination a capture would reach .*?before the first gets anything",
+         lambda m: cap.index("if let why = targets.lazy.compactMap({ destProblem(p, $0, name: name, value: value) }).first")
+         < cap.index("for (i, t) in targets.enumerated() {")
+         and cap.index("c[name] = entry; q.captured = c } } catch {\n            return refuse(") < cap.index("for (i, t) in targets.enumerated() {")),
+        ("SECURITY.md", r"whether it exited 0 within (\d+) seconds, and within (\d+) seconds for all of a capture's checks and\s+deliveries",
+         lambda m: f"let destTimeout: TimeInterval = {m[1]}" in cap and f"let captureDeliveryBudget: TimeInterval = {m[2]}" in cap
+         and "defer { wipe(&r.stdout); wipe(&r.stderr) }" in cap),
+        ("SECURITY.md", r"\*\*Fan-out:\*\* the first destination first; when it fails, nothing goes on to the next",
+         lambda m: "if !ok && i == 0 && reached.isEmpty { break }" in cap),
+        ("SECURITY.md", r"A key read from\s+no window \(a script's result, the clipboard\) puts every window on display",
+         lambda m: "return window in self.displays or None in self.displays" in sm),
+        ("SECURITY.md", r"until a whole read of that window \(no query, nothing cut\)\s+shows none \(a whole read: no query, diff, depth cap or element cap below the window's whole tree, and every element in\s+it: the driver's returned count equal to its total\)",
+         lambda m: "elif whole and window is not None and window in self.displays:" in sm
+         and 'if any(args.get(k) not in (None, "") for k in ("query", "since", "max_depth"))' in hub
+         and "got == total and total > 0" in hub and "cap > total" in hub),
+        ("SECURITY.md", r"each copy is checked before any of it lands\s+\(`lib/guest_import.py --sweep-media`\), and when that can't be told, nothing lands and the copy fails",
+         lambda m: "if withheld is None:\n                merge(stage_fd, dest_fd" in raw("lib/guest_import.py")
+         and 'capture_gate media-sweep "$1" --remove ${2:+"$2"} && return 0' in cli),
+        ("SECURITY.md", r"its end taken when the recorder stopped and the margin widened by how long\s+that took",
+         lambda m: 'said="$(record_blank "$dir/$name.mp4" auto "$stop1" "$unsure")"' in cli
+         and "margin=2.0 + max(0.0, a.uncertain)" in rec),
+        ("SECURITY.md", r"only then is it the current one, and until then no\s+capture of that name goes ahead",
+         lambda m: "if let r = old?.rolled, !r.isEmpty {" in cap),
+        ("SECURITY.md", r"starting 15 seconds before the read that found the key .*? the whole frame black and the sound silent with\s+(\d+) seconds' margin",
+         lambda m: secretmask.PREROLL_S == 15 and f"def intervals(path, started, ended, margin={m[1]}.0, extra=()):" in sm
+         and "drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill" in rec and "volume=enable='{expr}':volume=0" in rec),
+        ("SECURITY.md", r"A shield whose hub went away without closing it ends at most (\d+) seconds after the\s+hub last said it was open \(it says so every minute\)",
+         lambda m: secretmask.BEAT_GRACE_S + secretmask.PREROLL_S == int(m[1]) and secretmask.BEAT_S == 60),
+        ("SECURITY.md", r"One that can't be blanked is removed, and\s+`record stop` says so",
+         lambda m: "return 5" in rec and 'blanked="$(record_blank "$out" "$started" "$ended")"' in cli
+         and 'record_blank "$dir/$name.mkv" "$started" "$ended" >/dev/null; then' in cli),
+        ("SECURITY.md", r"until `--end` \(the controller's alone: not\s+another session's, not during a handoff\), the page navigates away, or the time passes \(at most (\d+) minutes\)",
+         lambda m: secretmask.BEGIN_MAX_S == int(m[1]) * 60
+         and hub.index("why = self.capture_owner_problem(client)") < hub.index('if action == "end":')),
+        ("skills/metacomputer/SECRETS.md", r"--for (\d+)m` at most", lambda m: secretmask.BEGIN_MAX_S == int(m[1]) * 60),
+        ("skills/metacomputer/SECRETS.md", r"The VM's clipboard is cleared afterwards",
+         lambda m: "cleared = self.clear_clipboard(window, pid)" in hub),
+        ("skills/metacomputer/SECRETS.md", r"only inside a `--begin` shield on that window \(which cleared the clipboard as it started\)",
+         lambda m: 'if action == "clipboard" and not (b and b.get("clipboard_cleared")):' in hub),
+        ("SECURITY.md", r"`zoom` of it, `get_desktop_state`, `parse_visual_regions`, a screenshot file, `run_script`, `replay_trajectory`,\s+`metacomputer shot` and starting a driver recording are refused, in a call or in any step of `run_steps`",
+         lambda m: 'if tool in ("get_desktop_state", "parse_visual_regions"):' in hub and 'if tool == "run_script":' in hub
+         and 'calls += [(t, a, a.get("window_id", args.get("window_id"))) for t, a in steps_of(args)]' in hub
+         and 'capture_gate check --what "metacomputer shot" || gate=$?' in cli),
+        ("SECURITY.md", r"A required audit sink must take the record before anything is stored, and\s+that record's site is the same as the final one's",
+         lambda m: cap.index('if let prob = requiredSinkProblem("capture", ["name": name, "site": recSite')
+         < cap.index("for (i, t) in targets.enumerated() {")),
+        ("SECURITY.md", r"`metacomputer sh` and `inspect` mask their output with what the hub holds",
+         lambda m: "texts, hid = capture_gate.mask_text(flat) if flat else ([], 0)" in vsh
+         and 'out="$(printf \'%s\' "$out" | capture_gate mask)"' in cli),
+        ("SECURITY.md", r"the run of key-like\s+characters on each side of a long output's cut withheld",
+         lambda m: "head, tail = secretmask.trim_cut(utf8_cut_end(st[\"head\"]), utf8_cut_start(st[\"tail\"]))" in vsh),
+        ("SECURITY.md", r"while the hub holds a\s+value or a window is on display, keeps none of the VM's free text",
+         lambda m: "if held and not own:" in alog and 'rec["result"]["text"] = HELD_TEXT' in alog),
+        ("SECURITY.md", r"`metacomputer get` and `task finish` refuse while the hub holds a value or a window is on display",
+         lambda m: 'capture_gate check --what "metacomputer get" || gate=$?' in cli
+         and 'capture_gate check --what "metacomputer task finish' in cli and "def live(env=None):" in gate),
+    ]
+
+
+CLAIMS += capture_claims()
 
 
 def run_claims():

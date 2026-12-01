@@ -176,6 +176,9 @@ struct Payload: Codable {
     var shop_cli: ShopCLIPin? = nil         // Shopify's shop CLI as the user set it (`shop-cli set`): the only one the vault runs
     var unresolved: [UnresolvedSpend]? = nil // Shop completions whose final spending isn't recorded yet: they block their entry
     var spend_key: String? = nil            // base64, 32 bytes: the MAC on spend-pending.jsonl's records (PaymentServer.swift)
+    var capture_dests: [String: CaptureDest]? = nil   // where captured keys go, defined only by you (Capture.swift)
+    var captured: [String: CapturedEntry]? = nil      // what captures stored, by NS/NAME, with the value a rotation replaced
+    var capture_outside: String? = nil      // "ask": a capture no rule covers asks you once; nil: refused
 
     /// A new vault. `boundary`: the audit log's last seq now (records before the vault are legacy).
     static func fresh(boundary: Int) -> Payload {

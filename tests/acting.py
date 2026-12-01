@@ -132,6 +132,9 @@ PROGRAMS = {
                      "add": NONE, "reseal": NONE, "list": NONE, "bench": THROUGH},      # bench/bench.py
     "lib/liveview.py": NONE,                                # the Mac's keychain, clipboard and Screen Sharing
     "lib/mcomp_sdk.py": {"call": THROUGH, "probe": NONE, "tools": NONE, "describe": NONE},   # call: the hub
+    "lib/capture.py": PER_CALL,             # `secrets capture`: through the hub, which judges what acts (copy key, clipboard)
+    "lib/capture_gate.py": NONE,            # what the hub holds and shows (asked as a status connection), text masked, a
+                                            # quarantine record and a copy's pictures on the Mac: nothing reaches the VM
     "lib/mcp_client.py": {"--call": THROUGH, "--probe": NONE, "--tools": NONE, "--describe": NONE},
     "lib/mcp_hub.py": {"serve": PER_CALL, "start": PER_CALL, "stop": NONE, "status": NONE, "": NONE,
                        "refresh-cache": NONE},              # stop: SECURITY.md's accepted limit
@@ -165,7 +168,7 @@ PROGRAMS = {
     "providers/cloudflare/tunnel.py": {"relay": THROUGH,    # ssh's connection (its commands wait on their own)
                                        "check": NONE},      # the computer's identity, asked of the broker
     # save starts the guest's recorder stream: it checks a --hold-fd it's handed is a hold, else looks for itself
-    "lib/recording.py": {"sidecar": NONE, "finalize": NONE, "moments": NONE, "probe": NONE, "unsynced": NONE,
+    "lib/recording.py": {"sidecar": NONE, "finalize": NONE, "moments": NONE, "probe": NONE, "unsynced": NONE, "blank": NONE,
                          "save": ACTS, "capture": THROUGH},      # capture: the caller's command, a read of the guest
     "lib/remote.py": {
         "target": NONE, "tunnel": NONE, "probe": NONE, "missing": NONE, "status": NONE, "state": NONE, "rates": NONE,
@@ -238,6 +241,8 @@ def _secrets(args):
         return LIFECYCLE
     if sub == "approve" or (sub == "pay" and not ("--purchase" in args and "--done" in args)):
         return LIFECYCLE
+    if sub == "capture" and args[1:2] != ["rollback"] and "--rules" not in args:
+        return PER_CALL     # lib/capture.py: through the hub, which judges it where it acts (the copy key, the clipboard)
     return NONE
 
 
