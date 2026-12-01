@@ -47,6 +47,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import owners  # noqa: E402
 import vm_shell_guest  # noqa: E402  (its header limits: the Mac checks the same before sending)
 from termsafe import UNSAFE, escape_for_terminal  # noqa: E402,F401
+import secretmask  # noqa: E402  (keys a site made, masked in what's printed: best effort, SECURITY.md)
 
 LAB = owners.LAB
 GUEST_PART = os.path.join(os.path.dirname(os.path.abspath(__file__)), "vm_shell_guest.py")
@@ -753,26 +754,47 @@ def execute(o, transport, header, script, deadline, base, on_tick, gate=None):
 
 
 # --- printing ----------------------------------------------------------------------
+def mask_output(data, counted):
+    """Best effort (SECURITY.md, "Keys a site makes (capture)"): text output with the keys a site made masked, as the
+    action log masks them (lib/secretmask.py's stateless form: known formats and labelled values, and every long random
+    string while a capture shield is open on this computer). Output that isn't UTF-8 text passes as it is."""
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return data
+    try:
+        box = [text]
+        _v, n = secretmask.mask_value(box, strong=secretmask.open_shields(os.environ.get("MCOMP_RUN_DIR") or ""))
+        counted[0] += n
+        return box[0].encode("utf-8") if n else data
+    except Exception:
+        counted[0] += 1
+        return b"[output withheld: metacomputer couldn't check it for secrets]\n"
+
+
 def finish(o, res, exit_code):
     """Print the result (plain or JSON) and return the exit code."""
     streams = res.get("_streams") or {}
     remote = (res.get("_remote") or b"")[-2000:].decode("utf-8", "replace")
+    hid = [0]
     if o.get("json"):
         out = {k: v for k, v in res.items() if not k.startswith("_")}
         out["exit"] = exit_code
         for k in ("stdout", "stderr"):
             st = streams.get(k)
-            out[k] = shown_bytes(st, k).decode("utf-8", "replace") if st else ""
+            out[k] = mask_output(shown_bytes(st, k), hid).decode("utf-8", "replace") if st else ""
             if st:
                 out[k + "_bytes"], out[k + "_sha256"], out[k + "_truncated"] = st["bytes"], st["sha256"], st["truncated"]
         if remote:
-            out["remote"] = remote
+            out["remote"] = secretmask.mask_text(remote)
+        if hid[0]:
+            out["secrets_hidden"] = hid[0]
         print(json.dumps(out, indent=1, ensure_ascii=sys.stdout.isatty()))
         return exit_code
     for k, f in (("stdout", sys.stdout), ("stderr", sys.stderr)):
         st = streams.get(k)
         if st:
-            data = shown_bytes(st, k)
+            data = mask_output(shown_bytes(st, k), hid)
             f.buffer.write(data if o.get("raw") or not f.isatty() else clean_bytes(data))
             f.buffer.flush()
     lines = ([res["message"]] if res.get("message") else []) + list(res.get("notes") or [])
@@ -783,6 +805,10 @@ def finish(o, res, exit_code):
         if st and st["truncated"]:
             lines.append(f"{k} was {st['bytes']:,} bytes; kept its first and last {o['max_output'] // 2:,} (--max-output)")
     lines += [f"warning: {w}" for w in res.get("warnings") or []]
+    if hid[0]:
+        lines.append(f"hid {hid[0]} secret(s) a site made in the output ({secretmask.MASK}); capture one in the browser "
+                     "with `metacomputer secrets capture`, never by reading it here")
+    lines = [secretmask.mask_text(x) for x in lines]
     for line in lines:   # diagnostics are always escaped: they can carry the VM's words
         sys.stderr.write(f"metacomputer sh: {clean(line)}\n")
     return exit_code

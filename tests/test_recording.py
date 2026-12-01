@@ -749,7 +749,8 @@ def _alive(pid):
 
 def record_cli_checks():
     """record start / stop from bin/metacomputer, with a stand-in VM."""
-    funcs = ("record_dir", "record_sidecar", "proc_tree", "run_until", "record_args_ok", "record_stream_start", "do_record")
+    funcs = ("record_dir", "record_sidecar", "record_blank", "proc_tree", "run_until", "record_args_ok", "record_stream_start",
+             "do_record")
     td = tempfile.mkdtemp(prefix="mcomp-rec-cli-")
     env = {"MCOMP_EVENTS_DIR": os.path.join(td, "events"), "REC_NAME": "t1"}
     calls = os.path.join(td, "calls")

@@ -168,6 +168,10 @@
 #           | ask --site S --kind code|link --why TEXT [--into TAB/FIELD | --human] [--wait 5m] | give ID (stdin only)
 #           | code --site S (--into TAB/FIELD | --human) < value | relay --from TAB/ELEMENT --to TAB/FIELD --site S
 #           | fill --request ID | rule add code|relay ...   one-time codes and sign-in links (SECURITY.md)
+#           | capture HANDLE --as NS/NAME [--to DEST] [--json] | capture --from field|clipboard|selection ...
+#           | capture --begin [--window-id W --site S] | --end | --status | --rules   keys a site makes (SECURITY.md)
+#           | rule add capture --site S --names NS/PATTERN --to DEST [--rotate] | dest add|remove|list
+#           | capture-policy --outside-rules refuse|ask | capture rollback NS/NAME   (capture: your own terminal)
 #           | pay CARD --origin URL (--total-selector CSS | --human) [--fill PART=CSS ...] | pay --purchase ID --field PART
 #           | pay --purchase KEY --done | merchant-rules URL | ap2 key|sign | wba status|directory|sign | shop-card NAME --spend-request ID
 #           | shop-complete CHECKOUT --shop DOMAIN --instrument FILE|-
@@ -322,15 +326,16 @@ mc_value_options() { # CMD
       --downloads" ;;
     secrets) echo "\
       --account --agent --allow-frame --answer-timeout --api-host --api-path-prefix --app --approval \
-      --auth-file --browser --browser-pid --ca --checkout-jwt --cli --confirm --csv --currency --days \
-      --expires --extra --field --file --fill --fill-key --fill-user --for --frame-origin --from \
-      --from-host --from-profile --gateway --header --host --host-key-alias --host-key-line --instrument \
-      --into --kind --label --length --link-host --max-per --max-purchase --merchant-max --name \
-      --on-behalf-pid --ops-key --ops-user --origin --password-selector --pattern --pay --port --profile \
-      --project --proxy-key --proxy-port --proxy-user --purchase --request --request-id --runtime --scope \
-      --secret --selector --session --shop --site --spend-request --tail --timeout --to --to-profile \
-      --total-label --total-selector --ttl --tunnel --tunnel-arg --tunnel-check-arg --tunnel-id --ucp-file \
-      --url --username --username-selector --vm --wait --why --window-id" ;;
+      --arg --as --auth-file --browser --browser-pid --ca --check-arg --checkout-jwt --cli --confirm --csv \
+      --currency --days --expires --extra --field --file --fill --fill-key --fill-user --for --frame-origin \
+      --from --from-host --from-profile --gateway --header --host --host-key-alias --host-key-line \
+      --instrument --into --kind --label --length --link-host --max-per --max-purchase --merchant-max --name \
+      --names --on-behalf-pid --ops-key --ops-user --origin --outside-rules --pass-env --password-selector \
+      --pattern --pay --pid --port --profile --project --proxy-key --proxy-port --proxy-user --purchase \
+      --request --request-id --role --run --runtime --scope --secret --selector --session --shop --site \
+      --spend-request --stdin --tail --timeout --to --to-profile --total-label --total-selector --ttl --tunnel \
+      --tunnel-arg --tunnel-check-arg --tunnel-id --ucp-file --url --username --username-selector --vm \
+      --wait --why --window-id" ;;
   esac
 }
 # The subcommands a command's own usage text is asked for (`metacomputer volume create --help` prints create's): only
@@ -423,6 +428,7 @@ mc_help() { # CMD ARGS...: the usage, on stdout; exit 0
     learn|shop|handoff) mod="$c"; margs=(${subw[@]+"${subw[@]}"} --help) ;;
     web)             mod=browser_tools; margs=(${subw[@]+"${subw[@]}"} --help) ;;
     trace)           mod=traces; margs=(${subw[@]+"${subw[@]}"} --help) ;;
+    secrets)         [ "${1:-}" != capture ] || { mod=capture; margs=(--help); } ;;   # keys a site makes: lib/capture.py
   esac
   if [ -n "$mod" ]; then
     py="${PY:-}"; [ -n "$py" ] && [ -x "$py" ] || py=/opt/homebrew/bin/python3
@@ -2003,6 +2009,12 @@ record_env() { # what status and security show about recordings (lib/recording.p
   export MCOMP_RECORD_TO="${RECORD_TO:-host}" MCOMP_RECORDING_NOW="$now" MCOMP_TASK_SYNC_INTERVAL="${TASK_SYNC_INTERVAL:-15}"
 }
 
+record_blank() { # FILE STARTED ENDED: the stretches a capture shield covered (RUN_DIR/capture-shields.jsonl), blanked
+  # in FILE (lib/recording.py blank); 1 when it couldn't be, and FILE is gone (it held a secret's pixels)
+  [ -s "$1" ] || return 0
+  [ -s "${RUN_DIR:-}/capture-shields.jsonl" ] || return 0
+  "$PY" "$LAB_ROOT/lib/recording.py" blank "$1" --shields "$RUN_DIR/capture-shields.jsonl" --started "$2" --ended "$3"
+}
 record_sidecar() { # MP4 NAME STARTED ENDED FPS QUALITY MODE [--ended-early]
   "$PY" "$LAB_ROOT/lib/recording.py" sidecar "$1" --name "$2" --started "$3" --ended "$4" --fps "$5" \
     --quality "$6" --mode "$7" ${8:+"$8"} --vm "$VM_NAME" --actions-dir "$LOG_DIR/actions" >/dev/null \
@@ -2084,7 +2096,7 @@ do_record() {
       rec_fail() { # WHY MESSAGE [REASON]: tell the event stream (a fixed sentence and a fixed category: nothing the
                    # VM said or chose, which could spell a value it was given), then stop with the message
         local reason="${3:-other}"
-        case "$reason" in no_stream|no_room|not_converted|recorder_answer|copy_failed) ;; *) reason=other ;; esac
+        case "$reason" in no_stream|no_room|not_converted|recorder_answer|copy_failed|not_blanked) ;; *) reason=other ;; esac
         emit_event task recording_failed error "Recording '$name' failed: $1" "metacomputer record status" \
           "name=$name" "mode=$mode" "reason=$reason"
         rm -f "$state"; die "$2"
@@ -2124,6 +2136,9 @@ do_record() {
         # which plays as it is, stays.
         local frc=0
         "$PY" "$LAB_ROOT/lib/recording.py" finalize "$dir/$name.mkv" "$out" --min-free-gb "${IMPORT_MIN_FREE_GB:-10}" || frc=$?
+        # A .mkv that stays holds what was streamed: a stretch where a secret was on screen is blanked there too, or the
+        # file goes (record_blank).
+        [ "$frc" = 0 ] || record_blank "$dir/$name.mkv" "$started" "$ended" || true
         case "$frc" in
           0) rm -f "$dir/$name.mkv"; [ -s "$dir/$name.stream.log" ] || rm -f "$dir/$name.stream.log" ;;
           3) rec_fail "there wasn't room to convert it to MP4 (the .mkv is kept)" "not converted to MP4: there isn't room above IMPORT_MIN_FREE_GB; $dir/$name.mkv is kept and plays as it is" no_room ;;
@@ -2135,6 +2150,11 @@ do_record() {
         vm_copy_video "$GUEST_RUN_DIR/manual/$name.mp4" "$out" || { [ -s "$out" ] || rm -f "$out"
           rec_fail "copying it from the VM failed (it stays in the VM)" "copy failed (whatever arrived is kept; the file stays in the VM: $(esc_text "$path"))" copy_failed; }
       fi
+      # Keys a site made: a stretch where a secret was on screen (a capture handle or shield, the hub's record) is
+      # blanked black before the recording is described or announced; one that can't be is removed (record_blank).
+      record_blank "$out" "$started" "$ended" \
+        || rec_fail "a secret was on screen and it couldn't be blanked, so the recording was removed" \
+             "a secret was on screen during this recording and it couldn't be blanked, so the recording was removed" not_blanked
       rm -f "$state"
       record_sidecar "$out" "$name" "$started" "$ended" "$fps" "$quality" "$mode" "$early"
       ( export_options; "$PY" "$LAB_ROOT/lib/events.py" _recording "$out" ) >/dev/null 2>&1 || true
@@ -2479,7 +2499,14 @@ do_shot() { # [HOST_PATH] [--task NAME]
     dir="$LAB_ROOT/screenshots/manual"; [ -n "$task" ] && dir="$LAB_ROOT/results/$task/screenshots"
     out="$dir/shot-$(date +%Y%m%d-%H%M%S).png"
   fi
-  out="$(abs_host_path "$out")"; dest_mkdir "$(dirname "$out")"
+  out="$(abs_host_path "$out")"
+  # A secret's handle or a capture shield is live on this computer (the hub's record): no screenshot of the desktop,
+  # whose pixels can't be masked (SECURITY.md, "Keys a site makes (capture)").
+  if "$PY" -c 'import os, sys; sys.path.insert(0, sys.argv[1]); import secretmask; sys.exit(0 if secretmask.open_shields(sys.argv[2]) else 1)' \
+       "$LAB_ROOT/lib" "$RUN_DIR" 2>/dev/null; then
+    die "refused: a secret's handle (or a secrets capture --begin shield) is live on this computer, and pixels can't be masked; capture the handle or let it expire, then take the screenshot"
+  fi
+  dest_mkdir "$(dirname "$out")"
   gssh ops '/opt/metacomputer/bin/session-run import -window root png:-' > "$out" 2>/dev/null
   [ -s "$out" ] || { rm -f "$out"; die "screenshot failed (is the desktop session up? metacomputer status)"; }
   echo "$out"
@@ -3354,6 +3381,16 @@ do_secrets() { # the vault's commands, with this VM's name, port, keys, host key
       [ "$has_vm" = 1 ] || set -- "$@" --vm "$VM_NAME"
       secrets_run_acting secrets_pay "$RUN_DIR/owners/vault-inflight.$$" pay "$@"
       return $? ;;
+    capture)
+      # A key a site made in the VM, into your stores (SECURITY.md "Keys a site makes (capture)"): the hub holds the
+      # value and hands it to the vault, which applies your capture rules (lib/capture.py; it waits on a handoff where
+      # it acts on the VM, in the hub). `--rules` (what's set up, read-only) and `rollback` (your own terminal) are the
+      # vault's own.
+      if [ "${1:-}" = rollback ]; then shift; exec "$VAULT_BIN" capture-rollback "$@"; fi
+      local rest=() rules=0
+      for a in "$@"; do if [ "$a" = --rules ]; then rules=1; else rest+=("$a"); fi; done
+      if [ "$rules" = 1 ]; then exec "$VAULT_BIN" capture-info ${rest[@]+"${rest[@]}"}; fi
+      export_options; exec "$PY" "$LAB_ROOT/lib/capture.py" "$@" ;;
     shop-complete|ap2)
       # Approvals that fill nothing (a Shop checkout, AP2 mandates): named for this VM, like any purchase. The vault runs
       # only the Shop CLI you pinned (`secrets shop-cli set`, your own terminal), never one a request names.

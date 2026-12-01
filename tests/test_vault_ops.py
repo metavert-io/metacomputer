@@ -407,9 +407,10 @@ def spec_walk(BIN, env, vdir, calls, audit_recs):
         # The form's own words (and the option that picks it), then enough words for its minimum.
         picks = {"fill --request": ["fill", "--request", "0000abcd"], "pay --purchase": ["pay", "--purchase", "0" * 32],
                  "pay --done": ["pay", "--purchase", "0" * 32, "--done"], "token renew": ["token", "renew", "--all"],
-                 "rule add code": ["rule", "add", "code"], "rule add relay": ["rule", "add", "relay"]}
+                 "rule add code": ["rule", "add", "code"], "rule add relay": ["rule", "add", "relay"],
+                 "rule add capture": ["rule", "add", "capture"]}
         argv = picks.get(form, form.split())
-        have = {"rule add code": 1, "rule add relay": 1}.get(form, 0)
+        have = {"rule add code": 1, "rule add relay": 1, "rule add capture": 1}.get(form, 0)
         return argv + [f"w{i}" for i in range(have, sp["min"])], have
 
     def snapshot():
@@ -450,7 +451,7 @@ def spec_walk(BIN, env, vdir, calls, audit_recs):
         for v in sp["values"][1:]:
             variants.append((f"a value option twice (--{v})", argv + [f"--{v}", "x", f"--{v}", "y"]))
         for v in sp["values"] + sp["lists"]:
-            if v in ("tunnel-arg", "tunnel-check-arg"):     # (ssh's own arguments: they may start with '-')
+            if v in ("tunnel-arg", "tunnel-check-arg", "arg", "check-arg"):   # (another program's own arguments: they may start with '-')
                 continue
             variants.append((f"an option as --{v}'s value", argv + [f"--{v}", "--bogus"]))
             variants.append((f"an option as --{v}'s value (--{v}=--bogus)", argv + [f"--{v}=--bogus"]))
@@ -489,7 +490,7 @@ def spec_walk(BIN, env, vdir, calls, audit_recs):
     src = open(os.path.join(LAB, "vault", "Commands.swift")).read()
     body = src[src.index("func runMain("):src.index("// MARK: - passphrase helpers")]
     cases = {c for line in re.findall(r'^\s*case ((?:"[^"]+",?\s*)+):', body, re.M) for c in re.findall(r'"([^"]+)"', line)}
-    subs = {"ap2", "wba", "rule", "session", "audit-sink", "shop-cli"}
+    subs = {"ap2", "wba", "rule", "session", "audit-sink", "shop-cli", "dest"}
     undeclared = sorted(c for c in cases if c not in specs and c not in subs and c != "_tunnel"
                         and c not in ("test-legacy-totp-link", "test-agent-kind", "test-sink-cases"))
     check("runMain's every command has its declaration (vault/ArgSpecs.swift), found in its dispatch, not a list",

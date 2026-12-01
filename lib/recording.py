@@ -17,6 +17,9 @@ The description file written beside each recording, the Mac's half of a streamed
                                          the Mac keeps its reserve; exit 3 (MKV kept) if it can't
   recording.py unsynced DEST LISTING      what the VM's listing names that DEST doesn't have whole
                                          (before reset, restore or baseline deletes it)
+  recording.py blank FILE --shields JSONL --started EPOCH --ended EPOCH
+                                         the time ranges a capture shield covered (a secret on screen, the
+                                         hub's record), blanked black in FILE; 5 if it can't be (FILE removed)
   recording.py capture [--max-bytes N] [--timeout S] -- CMD...
                                          CMD's output (a VM's answer), at most N bytes within S
                                          seconds: past either, CMD is stopped and nothing is printed
@@ -584,6 +587,44 @@ def cmd_finalize(a):
         claim.__exit__(None, None, None)
 
 
+def cmd_blank(a):
+    """A saved recording with the time ranges a capture shield covered blanked black (SECURITY.md, "Keys a site makes
+    (capture)"): the hub records when a secret was on screen (lib/secretmask.py, RUN_DIR/capture-shields.jsonl), and
+    pixels can't be masked, so the whole frame goes black for those ranges (a margin on each side), re-encoded in place.
+    0: done, or no range falls inside the recording (the file untouched); 5: it couldn't be blanked, and the file, which
+    holds a secret's pixels, is removed (said on stderr)."""
+    import secretmask   # noqa: E402  (only here: the other subcommands don't need it)
+    ranges = secretmask.intervals(a.shields, a.started, a.ended)
+    if not ranges:
+        return 0
+    base, ext = os.path.splitext(a.file)
+    tmp = f"{base}.blank-{os.getpid()}{ext}"
+    expr = "+".join(f"between(t,{x:.3f},{y:.3f})" for x, y in ranges)
+    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-n", "-i", a.file,
+           "-vf", f"drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill:enable='{expr}'",
+           "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", "-c:a", "copy"]
+    if ext.lower() == ".mp4":
+        cmd += ["-movflags", "+faststart"]
+    ok = False
+    try:
+        r = subprocess.run(cmd + [tmp], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           timeout=max(600.0, (a.ended - a.started) * 4), start_new_session=True)
+        ok = r.returncode == 0 and os.path.isfile(tmp) and probe_duration(tmp) is not None
+    except (OSError, subprocess.TimeoutExpired):
+        ok = False
+    if ok:
+        os.replace(tmp, a.file)
+        print(f"metacomputer: blanked {len(ranges)} stretch(es) of the recording where a secret was on screen "
+              f"({', '.join(f'{x:.0f}-{y:.0f} s' for x, y in ranges)})", file=sys.stderr)
+        return 0
+    for p in (tmp, a.file):
+        with contextlib.suppress(OSError):
+            os.unlink(p)
+    print("metacomputer: a secret was on screen during this recording and it couldn't be blanked, so the recording was "
+          "removed (it held the secret's pixels)", file=sys.stderr)
+    return 5
+
+
 def cmd_capture(a):
     """CMD's stdout, at most --max-bytes within --timeout seconds, printed only when it fits both. Past either,
     CMD and anything it started are stopped and the exit status says which (2 too much, 124 too slow); otherwise
@@ -718,6 +759,11 @@ def main():
     fz.add_argument("mkv")
     fz.add_argument("mp4")
     fz.add_argument("--min-free-gb", type=float, default=10.0)
+    bl = sub.add_parser("blank")
+    bl.add_argument("file")
+    bl.add_argument("--shields", required=True)
+    bl.add_argument("--started", type=float, required=True)
+    bl.add_argument("--ended", type=float, required=True)
     cp = sub.add_parser("capture")
     cp.add_argument("--max-bytes", type=int, default=1 << 20)
     cp.add_argument("--timeout", type=float, default=30.0)
@@ -735,7 +781,7 @@ def main():
     a = p.parse_args(argv)
     a.command = command
     return {"sidecar": cmd_sidecar, "moments": cmd_moments, "probe": cmd_probe, "save": cmd_save,
-            "finalize": cmd_finalize, "capture": cmd_capture, "unsynced": cmd_unsynced}[a.cmd](a)
+            "finalize": cmd_finalize, "capture": cmd_capture, "unsynced": cmd_unsynced, "blank": cmd_blank}[a.cmd](a)
 
 
 if __name__ == "__main__":

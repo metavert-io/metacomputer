@@ -77,7 +77,15 @@ let argSpecs: [String: ArgSpec] = [
     "rule add": ArgSpec(values: ["secret", "site", "session", "project", "for"], flags: ["passphrase"]),
     "rule add code": ArgSpec(values: ["site", "from", "project", "expires"], lists: ["link-host"], flags: ["passphrase"], words: 1...1),
     "rule add relay": ArgSpec(values: ["from-host", "to", "project", "expires"], lists: ["link-host"], flags: ["passphrase"], words: 1...1),
+    "rule add capture": ArgSpec(values: ["site", "expires"], lists: ["names", "to"], flags: ["rotate", "passphrase"], words: 1...1),
     "rule list": ArgSpec(flags: ["json"]),
+    "dest add": ArgSpec(values: ["run", "stdin", "kind", "api-host", "header", "api-path-prefix"],
+                        lists: ["arg", "check-arg", "pass-env", "origin"], flags: ["vault", "replace"], words: 1...1),
+    "dest list": ArgSpec(flags: ["json"]),
+    "dest remove": ArgSpec(words: 1...1),
+    "capture-policy": ArgSpec(values: ["outside-rules"]),
+    "capture-info": ArgSpec(flags: ["json"]),
+    "capture-rollback": ArgSpec(lists: ["to"], words: 1...1),
     "rule remove": ArgSpec(words: 1...1),
     "policy": ArgSpec(values: Set(["approval", "answer-timeout"]).union(cardValues), lists: cardLists, flags: cardFlags, words: 1...1),
     "presence": ArgSpec(words: 1...1),
@@ -107,7 +115,7 @@ let argSpecs: [String: ArgSpec] = [
 ]
 
 /// The commands whose first word is a subcommand (`rule add ...`): its form is "COMMAND SUB".
-let subcommandCommands: Set<String> = ["ap2", "wba", "rule", "session", "audit-sink", "shop-cli"]
+let subcommandCommands: Set<String> = ["ap2", "wba", "rule", "session", "audit-sink", "shop-cli", "dest"]
 
 /// Commands that don't take arguments of their own: ssh's ProxyCommand for a provider's tunnel passes them on whole.
 let passThroughCommands: Set<String> = ["_tunnel"]
@@ -138,9 +146,9 @@ func argSpecForm(_ cmd: String, _ rest: [String]) throws -> (String, [String])? 
         guard let sub = rest.first, argSpecs["\(cmd) \(sub)"] != nil else { return nil }
         let args = Array(rest.dropFirst())
         if cmd == "rule" && sub == "add" {
-            // `rule add code|relay ...`: the handler takes the first word after the options as the kind.
+            // `rule add code|relay|capture ...`: the handler takes the first word after the options as the kind.
             let a = try scanArgs(args, commandOptions("rule add"))
-            if let kind = a.positional.first, kind == "code" || kind == "relay" { return ("rule add \(kind)", args) }
+            if let kind = a.positional.first, kind == "code" || kind == "relay" || kind == "capture" { return ("rule add \(kind)", args) }
         }
         return ("\(cmd) \(sub)", args)
     }
@@ -164,8 +172,8 @@ func argSpecForm(_ cmd: String, _ rest: [String]) throws -> (String, [String])? 
 }
 
 /// The options whose values are another program's arguments, which may start with '-': ssh's, for a provider's tunnel
-/// (lib/remote.py passes each as --tunnel-arg=ARG).
-let dashValueOptions: Set<String> = ["tunnel-arg", "tunnel-check-arg"]
+/// (lib/remote.py passes each as --tunnel-arg=ARG), and a capture destination's program's (`dest add --arg=--flag`).
+let dashValueOptions: Set<String> = ["tunnel-arg", "tunnel-check-arg", "arg", "check-arg"]
 
 /// runMain's check, before the command runs: the command line against its own form's declaration (parseArgs(_:form:)).
 /// A command with no declaration and no subcommand is refused here, so a new one can't slip past.

@@ -1,0 +1,199 @@
+#!/usr/bin/env python3
+"""`metacomputer secrets capture`: a key a site made in the VM, into the owner's stores, without anyone seeing it.
+
+The hub (lib/mcp_hub.py) holds the value: a read that showed a key handed the agent a handle instead
+(lib/secretmask.py), and this command asks the hub to pass that handle's value, or a field's, the clipboard's or the
+selection's, to the vault (vault/Capture.swift), which checks the owner's capture rules (the page's site, the name,
+the destination, new or a rotation) and sends it to the destinations the owner defined. What comes back is the name,
+its length, a fingerprint, what it looked like, the site and where it went: never the value.
+
+  capture.py HANDLE --as NS/NAME [--to DEST ...] [--window-id W] [--json]
+  capture.py --from field --role ROLE --name NAME --window-id W [--pid P] --as NS/NAME [--to DEST ...] [--json]
+  capture.py --from clipboard|selection --window-id W [--pid P] --as NS/NAME [--to DEST ...] [--json]
+  capture.py --begin [--window-id W [--site https://SITE]] [--pid P] [--for 10m] [--json]
+  capture.py --end [--json] | --status [--json]
+
+Exit: 0 stored (or done), 2 refused (the reason says why: a rule, the site, a name, a destination, an expired handle),
+3 the vault is locked, 4 an error (the hub or the vault couldn't be reached), 64 a usage error.
+(`--rules` and `rollback` are the vault's own: bin/metacomputer hands them to it.)
+"""
+import argparse
+import json
+import os
+import re
+import sys
+
+LIB = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, LIB)
+import strictargs  # noqa: E402
+import termsafe  # noqa: E402
+
+EXIT = {"ok": 0, "denied": 2, "locked": 3, "error": 4}
+DURATION = re.compile(r"^([0-9]{1,5})([smh]?)$")
+
+
+def parser():
+    p = strictargs.Parser(prog="metacomputer secrets capture", description=__doc__.replace("capture.py ", "metacomputer secrets capture "),
+                          formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("handle", nargs="?", help="a handle a read showed (⟦secret h…⟧): its id, like h7kq2mf")
+    p.add_argument("--as", dest="name", help="NS/NAME to store it as (a namespace and a name)")
+    p.add_argument("--to", dest="dests", action="append", default=[], help="a destination by name (repeatable)")
+    p.add_argument("--from", dest="source", choices=("field", "clipboard", "selection"))
+    p.add_argument("--role", help="--from field: the field's role (entry, text, password text ...)")
+    p.add_argument("--name", dest="label", help="--from field: the field's accessible name")
+    p.add_argument("--window-id", type=int)
+    p.add_argument("--pid", type=int)
+    p.add_argument("--site", help="--begin: the page's site the window must show")
+    p.add_argument("--for", dest="duration", help="--begin: how long the shield lasts (default 10m, at most 30m)")
+    p.add_argument("--begin", action="store_true", help="shield the window before a site shows a key")
+    p.add_argument("--end", action="store_true", help="end the --begin shield")
+    p.add_argument("--status", action="store_true", help="the live handles and the shield (never values)")
+    p.add_argument("--json", action="store_true")
+    return p
+
+
+def usage(msg):
+    print(f"metacomputer secrets capture: {msg} (metacomputer secrets capture --help)", file=sys.stderr)
+    return 64
+
+
+def seconds(v):
+    m = DURATION.match(v or "")
+    if not m:
+        return None
+    return int(m.group(1)) * {"": 1, "s": 1, "m": 60, "h": 3600}[m.group(2)]
+
+
+def request_of(a):
+    """The hub request for a command line, or (None, usage message)."""
+    modes = [x for x in (a.begin, a.end, a.status, a.source is not None, a.handle is not None) if x]
+    if len(modes) != 1:
+        return None, "give one of HANDLE, --from, --begin, --end or --status"
+    if a.end or a.status:
+        if any(v is not None for v in (a.name, a.label, a.role, a.window_id, a.pid, a.site, a.duration)) or a.dests:
+            return None, "--end and --status take only --json"
+        return {"action": "end" if a.end else "status"}, None
+    if a.begin:
+        if a.name or a.dests or a.label or a.role:
+            return None, "--begin takes --window-id, --site, --pid and --for"
+        req = {"action": "begin"}
+        if a.duration is not None:
+            s = seconds(a.duration)
+            if s is None or not 10 <= s <= 1800:
+                return None, "--for: like 90s, 10m or 30m (at most 30m)"
+            req["for_s"] = s
+        if a.site is not None:
+            req["site"] = a.site
+        if a.window_id is not None:
+            req["window_id"] = a.window_id
+        if a.pid is not None:
+            req["pid"] = a.pid
+        return req, None
+    if a.site is not None or a.duration is not None:
+        return None, "--site and --for go with --begin"
+    if not a.name:
+        return None, "--as NS/NAME is required: the name the value is stored as"
+    req = {"name": a.name, "dests": list(a.dests)}
+    if a.window_id is not None:
+        req["window_id"] = a.window_id
+    if a.pid is not None:
+        req["pid"] = a.pid
+    if a.handle is not None:
+        if a.label or a.role:
+            return None, "--role and --name go with --from field"
+        req.update(action="handle", handle=a.handle)
+        return req, None
+    if a.source == "field":
+        if not a.role or not a.label:
+            return None, "--from field needs --role and --name (the field's role and accessible name)"
+        req.update(role=a.role, label=a.label)
+    elif a.label or a.role:
+        return None, "--role and --name go with --from field"
+    if a.window_id is None:
+        return None, f"--from {a.source} needs --window-id (the window whose page the value comes from)"
+    req["action"] = a.source
+    return req, None
+
+
+def words(res, req):
+    """The answer as a line for a person (or an agent): never a value (there is none in it)."""
+    act = req.get("action")
+    if act == "status":
+        hs = res.get("handles") or []
+        lines = [f"{len(hs)} live handle(s) on {res.get('vm') or 'this computer'} (each lives {res.get('ttl_s')} s after "
+                 "its value was last read):"]
+        for h in hs:
+            lines.append(f"  {h.get('handle')}  {h.get('chars')} chars, looks like {h.get('kind')}, {h.get('site') or 'no site'},"
+                         f" window {h.get('window_id')}, {h.get('expires_in_s')} s left"
+                         + (f", captured as {h['captured_as']}" if h.get("captured_as") else ""))
+        sh = res.get("shield")
+        lines.append(f"shield: on window {sh.get('window_id') or 'every window'} ({sh.get('site') or 'no site'}), "
+                     f"{sh.get('ends_in_s')} s left" if sh else "shield: none")
+        return "\n".join(lines)
+    if act == "end":
+        return "shield ended" if res.get("ended") else "no shield was on"
+    if act == "begin":
+        sh = res.get("shield") or {}
+        return (f"shield on {('window ' + str(sh.get('window_id'))) if sh.get('window_id') is not None else 'every window'}"
+                f" ({sh.get('site') or 'no site'}) for {sh.get('seconds')} s: reads are masked at full strength, no "
+                "screenshots, recordings paused" + ("; the driver's recording was stopped" if res.get("recording_stopped") else "")
+                + ". End it with --end.")
+    if not res.get("ok"):
+        return f"not captured: {res.get('reason') or res.get('status')}"
+    dests = res.get("dests") or []
+    went = ", ".join(f"{d.get('name')}" + ("" if d.get("ok") else f" (failed: {d.get('reason') or 'error'})")
+                     for d in dests if isinstance(d, dict))
+    how = f"rule {res['rule']}" if res.get("rule") else ("your approval" if res.get("asked") else "")
+    return (f"stored {res.get('name')}: {res.get('chars')} chars, fingerprint {res.get('fingerprint')}, looks like "
+            f"{res.get('kind')}, from {res.get('site') or 'no site'}, in {went or 'nothing'}"
+            + (f", under {how}" if how else "") + (" (a rotation: the previous value is kept)" if res.get("rotated") else "")
+            + ".")
+
+
+def log_capture(req, res):
+    """The signed action log (ACTION_LOG=on): what was captured, as metadata (name, fingerprint, kind, site, where it
+    went, the rule), never the value (there is none here). Never fails the command."""
+    try:
+        import actionlog  # noqa: E402
+        dests = ",".join(str(d.get("name")) + ("" if d.get("ok") else ":failed") for d in res.get("dests") or []
+                         if isinstance(d, dict))
+        actionlog.record_event("secrets_capture", {
+            "ok": bool(res.get("ok")), "status": str(res.get("status") or ""), "name": str(res.get("name") or req.get("name") or ""),
+            "fingerprint": str(res.get("fingerprint") or ""), "looks_like": str(res.get("kind") or ""), "site": str(res.get("site") or ""),
+            "dests": dests, "rule": str(res.get("rule") or ""), "source": str(req.get("action") or ""),
+            "handle": str(res.get("handle") or ""), "chars": int(res["chars"]) if isinstance(res.get("chars"), int) else 0,
+            "reason": str(res.get("reason") or "")[:300], "vm": os.environ.get("MCOMP_VM_NAME", "")})
+    except Exception:       # noqa: BLE001  (the log is optional: never let it stop the command)
+        pass
+
+
+def main(argv):
+    try:
+        a = parser().parse_args(argv)
+    except SystemExit as e:
+        if e.code == 2:                 # a usage error (argparse's 2 is a refusal's exit here)
+            return 64
+        raise
+    req, err = request_of(a)
+    if err:
+        return usage(err)
+    import mcomp_sdk  # noqa: E402  (only once the command line is checked)
+    try:
+        with mcomp_sdk.Hub(kind="call", timeout=360, env=mcomp_sdk.resolve_env()) as h:
+            res = h.request("metacomputer/capture", req, timeout=360) or {}
+    except mcomp_sdk.HubError as e:
+        res = {"ok": False, "status": "error", "reason": f"the metacomputer hub: {e}"}
+    if not isinstance(res, dict):
+        res = {"ok": False, "status": "error", "reason": "no answer from the metacomputer hub"}
+    status = res.get("status") if res.get("status") in EXIT else ("ok" if res.get("ok") else "error")
+    if req.get("action") != "status":
+        log_capture(req, res)
+    if a.json:
+        print(json.dumps(res, sort_keys=True))
+    else:
+        print(termsafe.escape_for_terminal(words(res, req)), file=sys.stdout if res.get("ok") else sys.stderr)
+    return EXIT[status] if not res.get("ok") or status != "ok" else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

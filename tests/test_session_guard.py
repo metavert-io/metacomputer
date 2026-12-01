@@ -218,6 +218,13 @@ FORMS = [
     ("secrets", ["ap2", "sign", "card"], "act"), ("secrets", ["ap2", "init"], "act"), ("secrets", ["wba", "sign", "https://s"], "act"),
     ("secrets", ["wba", "on"], "act"), ("secrets", ["shop-cli", "set"], "act"), ("secrets", ["spend-resolve", "n"], "act"),
     ("secrets", ["spend-resolve", "--discard-pending"], "act"),
+    # keys a site makes: a capture acts (through the computer's hub); the rules, the live handles and the destinations
+    # only read; the owner's own setup changes the vault
+    ("secrets", ["capture", "hk7q2mf", "--as", "a/B"], "act"), ("secrets", ["capture", "--begin", "--window-id", "5"], "act"),
+    ("secrets", ["capture", "--rules"], "exempt"), ("secrets", ["capture", "--status", "--json"], "exempt"),
+    ("secrets", ["capture-info", "--json"], "exempt"), ("secrets", ["dest", "list"], "exempt"),
+    ("secrets", ["dest", "add", "d", "--run", "/bin/x"], "act"), ("secrets", ["capture-policy", "--outside-rules", "ask"], "act"),
+    ("secrets", ["capture-rollback", "a/B"], "act"), ("secrets", ["capture", "rollback", "a/B"], "act"),
     ("shop", ["status"], "exempt"), ("shop", ["login", "--wait", "90"], "exempt"), ("shop", ["--help"], "exempt"),
     ("shop", ["complete", "c", "--shop", "s"], "act"), ("shop", ["card", "n", "--spend-request", "r"], "act"), ("shop", [], "act"),
 ]

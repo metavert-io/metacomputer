@@ -195,7 +195,7 @@ struct ApprovalOutcome {
 let requesterLeftReason = "stopped: the program that asked went away or withdrew the request, so nothing further was done (a step in progress was ended)"
 /// The requests whose requester may withdraw them while they run (Commands.swift, request(): cancellable).
 let withdrawableOps: Set<String> = ["fill", "login", "session_save", "session_load", "token", "renew", "code_give", "code_put", "code_relay",
-                                     "code_fill", "pay", "pay_fill", "shop_complete", "shop_card", "ap2_sign"]
+                                     "code_fill", "pay", "pay_fill", "shop_complete", "shop_card", "ap2_sign", "capture"]
 
 /// A connection read while the unlock process waited for an answer, served once it's free.
 struct DeferredRequest {
@@ -620,6 +620,7 @@ final class UnlockServer {
         case "tokens": res = opTokens()
         case "requests": res = opRequests()
         case "rule_list": res = opRuleList()
+        case "capture_info": res = opCaptureInfo()
         case "code_status": res = opCodeStatus(req)
         case "deny": res = opDeny(req, who)
         // A revoke only restricts, and must win at once: it doesn't wait behind a question (a renewal that's waiting then
@@ -722,13 +723,24 @@ final class UnlockServer {
     func opRuleAdd(_ req: [String: Any], _ who: Requester) -> [String: Any] {
         let codeUse = req["use"] as? String
         let isCodeRule = codeUse == "code" || codeUse == "relay"
-        guard let project = req["project"] as? String, (isCodeRule && project.isEmpty) || project.hasPrefix("/"), clean(project, max: 4096) == project,
-              let secs = (req["for_s"] as? NSNumber)?.intValue, secs > 0, secs <= maxRuleSeconds else {
+        let isCapture = codeUse == "capture"
+        guard let project = req["project"] as? String, ((isCodeRule || isCapture) && project.isEmpty) || (!isCapture && project.hasPrefix("/")),
+              clean(project, max: 4096) == project,
+              let secs = (req["for_s"] as? NSNumber)?.intValue, secs > 0, secs <= (isCapture ? maxCaptureRuleSeconds : maxRuleSeconds) else {
             return failed("bad request")
         }
         let secret = req["secret"] as? String, site = req["site"] as? String, session = req["session"] as? String
         let built: (UnattendedRule?, String?)
-        if isCodeRule {
+        if isCapture {
+            // A capture rule (Capture.swift): the site, the name patterns and the destinations, which must exist.
+            guard let st = site, secret == nil, session == nil, let names = req["names"] as? [String], let dests = req["dests"] as? [String] else {
+                return failed("bad request")
+            }
+            let p: Payload
+            do { p = try load() } catch { return failed("cannot read the vault") }
+            built = buildCaptureRule(p, site: st, names: names, dests: dests, rotate: req["rotate"] as? Bool == true,
+                                     expires: Date().addingTimeInterval(TimeInterval(secs)), confirmed: "local-auth")
+        } else if isCodeRule {
             guard let st = site, secret == nil, session == nil else { return failed("bad request") }
             let links = (req["link_hosts"] as? [String]) ?? []
             guard links.count <= 8 else { return failed("bad request") }
@@ -776,6 +788,7 @@ final class UnlockServer {
         do {
             try updateVault(paths, key) { p in p.rules = (p.rules ?? []).filter { $0.live } + [rule] }
         } catch { return failed("cannot write the vault") }
+        if let q = try? load() { writeCaptureSites(paths, q) }
         var rec = rule.record
         rec["op"] = "rule_add"
         rec["result"] = "ok"
@@ -799,6 +812,7 @@ final class UnlockServer {
             }
             guard found else { return failed("no rule \(id)") }
         } catch { return failed("cannot write the vault") }
+        if let q = try? load() { writeCaptureSites(paths, q) }
         record(["op": "rule_remove", "result": "ok", "rule_id": id, "requester": who.record])
         say("\(clockTime())  rule \(id) removed (from \(who.describe))")
         flushSinks(force: true)
@@ -1014,6 +1028,7 @@ final class UnlockServer {
         guard listen(fd, 8) == 0 else { close(fd); unlink(paths.socket); throw VaultError("cannot listen on \(paths.socket)") }
         listenFD = fd
         importActivePurchases()             // an earlier unlock's masks still in their window stay listed
+        if let p = try? load() { writeCaptureSites(paths, p) }   // the capture rules' sites, for the hub (Capture.swift)
 
         let h: @convention(c) (Int32) -> Void = { sig in receivedSignal = sig }
         signal(SIGINT, h)
@@ -1184,6 +1199,8 @@ final class UnlockServer {
         case "rule_add": res = opRuleAdd(req, who)
         case "rule_list": res = opRuleList()
         case "rule_remove": res = opRuleRemove(req, who)
+        case "capture": res = opCapture(req, who)
+        case "capture_info": res = opCaptureInfo()
         case "code_ask": res = opCodeAsk(req, who)
         case "code_status": res = opCodeStatus(req)
         case "code_give": res = opCodeGive(req, who)

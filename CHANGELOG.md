@@ -8,6 +8,25 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ### Added
 
+- **Keys a site makes, into your stores with no step of yours per key** (`metacomputer secrets capture`; SECURITY.md,
+  "Keys a site makes (capture)"; the skill's SECRETS.md). The hub now masks credentials in everything an agent reads
+  from a computer (accessibility text, page reads, browser states, script results, the clipboard, its own notes; `sh`
+  output best effort; the action log), right after the card masks: known formats (data, `lib/secret_formats.json`),
+  long random strings next to a label, and on a capture rule's site every long random string. Each becomes a handle
+  (`⟦secret h7kq2mf: 40 chars, looks like an access key ID, https://console.example.com⟧`); the value stays in the
+  hub's memory for 5 minutes after it was last read, bound to the computer, the window and the page's site.
+  `metacomputer secrets capture HANDLE --as NS/NAME [--to DEST]` has the hub hand it to the vault, which stores it only
+  under a capture rule you made in your own terminal (`secrets rule add capture --site S --names NS/PATTERN --to DEST
+  [--rotate]`, Touch ID or the passphrase): the page's site, the name, the destinations, new names only unless
+  `--rotate` (which keeps the previous value: `secrets capture rollback`). Outside the rules a capture is refused, or
+  asks you once (`secrets capture-policy --outside-rules ask`). Destinations are yours alone (`secrets dest add NAME
+  --run PROGRAM ... | --vault ...`, the passphrase): a program you pin by path and contents, run by the vault with the
+  value on its standard input, or the vault itself (to fill into another console, or for API tokens); fan-out goes
+  first destination first. The agent names a destination, never defines one. While a handle is live on a window, its
+  screenshots and the desktop's are withheld or refused, the driver's recording stops, and `record stop` blanks the
+  desktop recording for that stretch. `--from field|clipboard|selection` and a `--begin` shield cover a key the
+  detectors miss. Every capture is an audit record and a `security` event (name, fingerprint, kind, site,
+  destinations, rule; never the value). New no-VM suite: `tests/test_secret_capture.py`.
 - **Amazon EC2 as a place for a computer, not yet tested live** (`metacomputer vm create NAME --on aws`,
   [docs/aws.md](docs/aws.md); `providers/aws/`): an Ubuntu 24.04 instance, Graviton (`t4g.medium` by default,
   `t4g.large`, `m7g.large`) or x86 (`t3.medium`, `t3.large`, `m7i.large`), in us-east-2 or another of 14 regions
@@ -35,6 +54,10 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ### Changed
 
+- **A key a site makes is captured, not left to you:** the skill's rule that such a key is yours to store yourself now
+  applies only where capture can't (no rule and you'd rather store it, a key shown only as a picture); the agent
+  captures it into your stores instead (SECRETS.md, "Keys a site makes (capture)"). `metacomputer shot` refuses while a
+  secret's handle is live on the computer, and `metacomputer sh` masks the keys it finds in text output.
 - **The README, rewritten around what has shipped:** the listings' tagline ("Give your agents a computer with a web
   browser."); "What makes metacomputer awesome?" leads with three new paragraphs, any agent, any cloud or your own
   Macs, and paying for you, then its earlier ones brought up to date (security, key management and shared storage say

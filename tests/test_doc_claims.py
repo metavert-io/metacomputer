@@ -4716,6 +4716,72 @@ def guest_claims():
 CLAIMS += guest_claims()
 
 
+def capture_claims():
+    """Keys a site makes (SECURITY.md "Keys a site makes (capture)", the skill's SECRETS.md): lib/secretmask.py, the hub,
+    lib/capture.py, vault/Capture.swift, lib/recording.py blank."""
+    import secretmask
+    sm, hub, cap, rec = raw("lib/secretmask.py"), raw("lib/mcp_hub.py"), raw("vault/Capture.swift"), raw("lib/recording.py")
+    return [
+        ("SECURITY.md", r"Every message from the driver passes through `lib/secretmask.py` in the hub \(`lib/mcp_hub.py`, `on_upstream`\), right after the card masks and before anything else sees it",
+         lambda m: hub.index("card_n = cardmask.mask_message(msg, self.card_hints())")
+         < hub.index("sec_n, sec_new, shots = self.mask_secrets(msg)") < hub.index("slot = self.internal.pop(key, None)")),
+        ("SECURITY.md", r"A page's own text can't show a handle: the hub takes `⟦` and `⟧` out of everything the VM sends",
+         lambda m: 'return s.replace(OPEN, "[").replace(CLOSE, "]") if (OPEN in s or CLOSE in s) else s' in sm
+         and "        s = neutral(s)\n" in sm),
+        ("SECURITY.md", r"The hub keeps the value in memory only\*\*, for (\d+) seconds after it was last seen in a read \(at most (\d+) seconds after it was found\)",
+         lambda m: secretmask.TTL_S == int(m[1]) and secretmask.MAX_LIFE_S == int(m[2])
+         and "return min(self.seen + ttl, self.made + max(ttl, MAX_LIFE_S))" in sm),
+        ("skills/metacomputer/SECRETS.md", r"The value stays in the hub's memory for about (\d+) minutes after it was last read",
+         lambda m: secretmask.TTL_S == int(m[1]) * 60),
+        ("SECURITY.md", r"reads that window's address bar again and refuses unless it still shows the handle's site",
+         lambda m: "now = self.window_site(h.window, h.pid)" in hub and "if now != h.site:" in hub),
+        ("SECURITY.md", r"counted only when it comes before the page's document and isn't inside it",
+         lambda m: "if first_doc is None or i >= first_doc:" in sm and "if str(par.get(\"role\") or \"\").lower() in DOC_ROLES:" in sm
+         and '"get_window_state", {"pid": pid, "window_id": window, "include_screenshot": False}' in hub),
+        ("SECURITY.md", r"A later read of that window showing another site drops its handles",
+         lambda m: "for hid in [h for h, x in self.handles.items() if x.window == window and x.site and x.site != site]:" in sm),
+        ("SECURITY.md", r"The fingerprint is an HMAC under a key derived from the vault's data key \((\d+) hex digits\)",
+         lambda m: f"String(hmacSHA256Hex(key: k, data: Array(\"mcomp-capture|1|\".utf8) + value).prefix({m[1]}))" in cap
+         and 'hkdf32(key.bytes, salt: Array("mcomp-vault".utf8), info: "mcomp-vault|capture-fingerprint|1")' in cap),
+        ("SECURITY.md", r"refuses without a terminal or under an agent session \(the vault's `requireTTY`, as `set` uses\)",
+         lambda m: 'try requireTTY("rule add capture")' in cap and 'try requireTTY("dest add")' in cap
+         and 'try requireTTY("capture-policy")' in cap and 'try requireTTY("capture rollback")' in cap),
+        ("SECURITY.md", r"\*\*an expiry\*\*: (\d+) days by default, at most (\d+)",
+         lambda m: f"let defaultCaptureRuleSeconds = {m[1]} * 86400" in cap and f"let maxCaptureRuleSeconds = {m[2]} * 86400" in cap),
+        ("SECURITY.md", r"in the unlock process, the vault itself, as a child with its own process group: never in the VM, never through the agent's shell, never through a shell at all",
+         lambda m: "var r = runProcess(d.program!, destArgs(d.args ?? [], name: name)" in cap and "/bin/sh" not in cap
+         and "posix_spawnattr_setpgroup(&attr, 0)" in raw("vault/Guest.swift")),
+        ("SECURITY.md", r"its path \(links resolved\) and its contents' SHA-256, as when you added it. A changed program refuses",
+         lambda m: "d.program_sha256 = sha256Hex(bytes)" in cap and "guard sha256Hex(bytes) == d.program_sha256 else {" in cap),
+        ("SECURITY.md", r"whether it exited 0 within (\d+) seconds. Its output and error output are read and dropped",
+         lambda m: f"let destTimeout: TimeInterval = {m[1]}" in cap and "defer { wipe(&r.stdout); wipe(&r.stderr) }" in cap),
+        ("SECURITY.md", r"\*\*Fan-out:\*\* the first destination first; when it fails, nothing goes on to the next",
+         lambda m: "if !ok && i == 0 { break }" in cap),
+        ("SECURITY.md", r"A handle read from no window \(a script's result, the clipboard\) shields every window",
+         lambda m: "return any(h.window in (None, window) for h in self.handles.values())" in sm),
+        ("SECURITY.md", r"starting (\d+) seconds before the read that found the key .*? the whole frame black with (\d+) seconds' margin",
+         lambda m: secretmask.PREROLL_S == int(m[1]) and f"def intervals(path, started, ended, margin={m[2]}.0):" in sm
+         and "drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill" in rec),
+        ("SECURITY.md", r"One that can't be blanked is removed, and `record stop` says so",
+         lambda m: "return 5" in rec and "record_blank \"$out\" \"$started\" \"$ended\"" in raw("bin/metacomputer")),
+        ("SECURITY.md", r"until `--end`, the page navigates away, or the time passes \(at most (\d+) minutes\)",
+         lambda m: secretmask.BEGIN_MAX_S == int(m[1]) * 60),
+        ("skills/metacomputer/SECRETS.md", r"--for (\d+)m` at most", lambda m: secretmask.BEGIN_MAX_S == int(m[1]) * 60),
+        ("skills/metacomputer/SECRETS.md", r"The VM's clipboard is cleared afterwards",
+         lambda m: 'w = self.ask_for_capture("clipboard_write", {"text": CLIPBOARD_CLEARED}, ctx)' in hub),
+        ("SECURITY.md", r"`zoom` of it, `get_desktop_state`, `parse_visual_regions`, a screenshot file, `metacomputer shot` and starting a\s*driver recording are refused",
+         lambda m: 'if name in ("get_desktop_state", "parse_visual_regions"):' in hub and 'if name == "start_recording":' in hub
+         and "secretmask.open_shields(sys.argv[2])" in raw("bin/metacomputer")),
+        ("SECURITY.md", r"A required audit sink must take the record before anything is stored",
+         lambda m: cap.index('if let prob = requiredSinkProblem("capture"') < cap.index("for (i, t) in targets.enumerated() {")),
+        ("SECURITY.md", r"`metacomputer sh` output is masked as text with the same detectors \(best effort: output that isn't UTF-8 text passes as it is\)",
+         lambda m: "secretmask.mask_value(box, strong=secretmask.open_shields(" in raw("lib/vm_shell.py")),
+    ]
+
+
+CLAIMS += capture_claims()
+
+
 def run_claims():
     print("each promise in the docs, against the code or setting that keeps it")
     for rel, pattern, test in CLAIMS:

@@ -105,6 +105,9 @@ struct UnattendedRule: Codable {
     var source: String? = nil       // code: where the value comes from ("stdin": a program's input, no terminal)
     var from_host: String? = nil    // relay: the host of the page the code or link is read from
     var link_hosts: [String]? = nil // code, relay: other hosts a sign-in link may go to (a tracking redirect), named by you
+    var names: [String]? = nil      // capture (Capture.swift): the NS/NAME patterns a key from `site` may be stored as
+    var dests: [String]? = nil      // capture: the destinations it goes to, the first one first
+    var rotate: Bool? = nil         // capture: may replace a stored value (the previous one kept); nil: new names only
 
     var live: Bool { Date().timeIntervalSince1970 < expires_unix }
 
@@ -144,6 +147,9 @@ struct UnattendedRule: Codable {
         case "token": return "API tokens for \(secret ?? "?")"
         case "code": return "one-time codes from a program's input into \(site ?? "?")" + linkWords
         case "relay": return "codes and sign-in links relayed from \(from_host ?? "?") into \(site ?? "?")" + linkWords
+        case "capture":
+            return "keys a page on \(site ?? "?") shows, stored as \((names ?? []).joined(separator: ", ")) into "
+                + "\((dests ?? []).joined(separator: " then ")) (" + (rotate == true ? "may replace a stored value, the previous one kept" : "new names only") + ")"
         default: return secret.map { "fills of \($0)" } ?? "fills into \(site ?? "?")"
         }
     }
@@ -158,6 +164,9 @@ struct UnattendedRule: Codable {
         if let s = source { d["source"] = s }
         if let h = from_host { d["from_host"] = h }
         if let l = link_hosts, !l.isEmpty { d["link_hosts"] = l }
+        if let n = names { d["names"] = n }
+        if let t = dests { d["dests"] = t }
+        if use == "capture" { d["rotate"] = rotate == true }
         return d
     }
 
@@ -196,6 +205,9 @@ func codeRuleConfirmText(use: String, site: String, fromHost: String?, linkHosts
 
 extension UnattendedRule {
     var confirmText: String {
+        if use == "capture" {
+            return captureRuleConfirmText(site: site ?? "?", names: names ?? [], dests: dests ?? [], rotate: rotate == true, expires: expires)
+        }
         if use == "code" || use == "relay" {
             return codeRuleConfirmText(use: use, site: site ?? "?", fromHost: from_host, linkHosts: link_hosts ?? [], project: project, expires: expires)
         }
@@ -681,6 +693,7 @@ func cmdRule(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     let usage = "usage: rule add (--secret NAME | --site https://site | --session NAME) --project DIR --for 8h [--passphrase]"
         + " | rule add code --site https://site --from stdin [--link-host H ...] [--project DIR] [--expires 7d] [--passphrase]"
         + " | rule add relay --from-host H --to https://site [--link-host H ...] [--project DIR] [--expires 7d] [--passphrase]"
+        + " | rule add capture --site https://site --names NS/PATTERN [--names ...] --to DEST [--to ...] [--rotate] [--expires 90d] [--passphrase]"
         + " | rule list [--json] | rule remove ID"
     guard let sub = argv.first else { throw usageError(usage) }
     let a = try parseArgs(Array(argv.dropFirst()), command: "rule")
@@ -689,6 +702,10 @@ func cmdRule(_ paths: Paths, _ argv: [String]) throws -> Int32 {
         if let kind = a.positional.first, kind == "code" || kind == "relay" {
             guard a.positional.count == 1 else { throw usageError(usage) }
             return try cmdCodeRuleAdd(paths, kind, a)
+        }
+        if a.positional.first == "capture" {
+            guard a.positional.count == 1 else { throw usageError(usage) }
+            return try cmdCaptureRuleAdd(paths, a)
         }
         guard a.positional.isEmpty else { throw usageError(usage) }
         for k in ["from", "from-host", "to", "link-host", "expires"] where a.last(k) != nil {
@@ -778,6 +795,7 @@ func cmdRule(_ paths: Paths, _ argv: [String]) throws -> Int32 {
             defer { key.wipeKey() }
             guard (existing.rules ?? []).contains(where: { $0.id == id }) else { throw VaultError("no rule \(id)") }
             try updateVault(paths, key) { p in p.rules = (p.rules ?? []).filter { $0.id != id && $0.live } }
+            if let q = try? loadPayload(paths, key) { writeCaptureSites(paths, q) }
             audit(paths, ["op": "rule_remove", "result": "ok", "rule_id": id], macKey: vaultAuditKey(paths, key))
             oprint("Removed rule \(id).")
             return Exit.ok
