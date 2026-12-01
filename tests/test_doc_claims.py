@@ -1500,7 +1500,7 @@ CLAIMS = [
     # Pinned versions and digests quoted in the docs (config/defaults.env)
     ("architecture.md", r"\| Lume \(alternative\) \| ([\d.]+) \(Developer ID, notarized; sha256 `([0-9a-f]+)…`\)",
      lambda m: m[1] == D["LUME_VERSION"] and D["LUME_TARBALL_SHA256"].startswith(m[2])),
-    ("architecture.md", r"Lume ([\d.]+) \(`lume-v([\d.]+)`, `[0-9a-f]+`\) \+ its patches \(revision 3\)",
+    ("architecture.md", r"Lume ([\d.]+) \(`lume-v([\d.]+)`, `[0-9a-f]+`\) \+ its patches \(revision 4\)",
      lambda m: m[1] == m[2] == D["LUME_VERSION"]),
     ("architecture.md", r"\| mcomp-netgw \| cua-netgw, built from trycua/cua `([0-9a-f]+)`", lambda m: D["CUA_SRC_COMMIT"].startswith(m[1])),
     ("architecture.md", r"The patch \(`patches/netgw/`, applied by `scripts/build-tools.sh` to a clean export of the pinned\s+source",

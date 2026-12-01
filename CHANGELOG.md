@@ -78,6 +78,9 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ### Changed
 
+- **mcomp-vm revision 4** (`MCOMP_VM_TAG=v0.7.2-mcomp.4`): the installer builds it. It adds a macOS VM's loopback
+  live view behind its front door (`run --vnc loopback`), and `ls`/`get --format json` keep stdout for the JSON (a
+  stale session marker's log line had broken `metacomputer who`).
 - **Providers can declare vm create flags and Mac hosts they make** (`lib/cloud/manifests.py`: `create_flags`, flags
   with no value, and `mac_host_os`, the systems whose computers there are VMs on a Mac host the provider makes); a
   Mac host's settings may say which provider made it (`HOST_PROVIDER`), and `host remove` of one ends it there through
