@@ -55,7 +55,7 @@ for k in ("MCOMP_CONFIG", "MCOMP_DIRECT_BRIDGE", "MCOMP_HUB_PID"):
 sys.path.insert(0, os.path.join(LAB, "lib"))
 import mcp_client  # noqa: E402
 import mcp_hub  # noqa: E402
-from hubguards import runtime_ids, targets  # noqa: E402  (the hub's guards: lib/hubguards/)
+from hubguards import coordinate, devices, human_checks, runtime_ids, targets  # noqa: E402  (the hub's guards)
 import mcomp_sdk  # noqa: E402
 import owners  # noqa: E402
 import termsafe  # noqa: E402
@@ -1568,7 +1568,7 @@ def host_checks():
     check(f"lib/mcp_hub.py and lib/hubguards/: the hub's words for a host are used only where it replies "
           f"({', '.join(sorted(callers))})",
           callers and callers <= {"handle", "tool_error", "_answer_refused", "_upstream_closed", "_forward", "words",
-                                  "step_bot_check", "mark_bot_check", "step_approvals"},
+                                  "gate", "mark_bot_check", "step_approvals"},
           sorted(callers))
     # A live hub: two clients, one of each host
     clear_claims()
@@ -2144,7 +2144,7 @@ def input_reset_checks():
                                                                                "delivery_mode": "BACKGROUND"}}]}, True),
              ("run_steps", {"delivery_mode": "FOREGROUND", "steps": [{"click": {"x": 1, "y": 1}}]}, False),
              ("run_steps", {"steps": [{"tool": "get_window_state", "args": {}}]}, False)]
-    got = [(n, mcp_hub.may_use_devices(n, a)) for n, a, _ in cases]
+    got = [(n, devices.may_use_devices(n, a)) for n, a, _ in cases]
     check("may_use_devices: input that isn't all in the foreground, each step by its effective mode as the driver reads "
           "it (BACKGROUND under a foreground batch counts), run_script and the raw mouse tools always",
           got == [(n, w) for n, _, w in cases], [(g, w) for g, (_, _, w) in zip(got, cases) if g[1] != w])
@@ -2256,8 +2256,8 @@ def input_reset_checks():
     h.call("type_text", typed)                      # renews (the recording ended)
 
     # Never cut a running call off: one still running after the wait means no reconnect and a refusal.
-    real_wait = mcp_hub.RENEW_WAIT_S
-    mcp_hub.RENEW_WAIT_S = 0.5
+    real_wait = devices.RENEW_WAIT_S
+    devices.RENEW_WAIT_S = 0.5
     try:
         reset()
         h.call("list_windows", {})                  # (the guards then know the windows without asking the driver,
@@ -2279,7 +2279,7 @@ def input_reset_checks():
                                                                      box.get("r") and box["r"].text[:120]))
         h.call("type_text", typed)                  # now nothing runs: it renews
     finally:
-        mcp_hub.RENEW_WAIT_S = real_wait
+        devices.RENEW_WAIT_S = real_wait
 
     # The reset decision is made under the dispatch lock: a reset made while a call waits for it is seen.
     g = r.hub.up_gen
@@ -3149,7 +3149,7 @@ def coord_model_checks():
     res = h.call("run_steps", {"pid": 50, "window_id": W, "steps": [
         {"wait_for": {"pid": 90, "window_id": B, "text": "x"}}, {"click": {"x": 10, "y": 10}}]})
     check("a pixel click after a check-only wait_for that moved to another window is checked against that window "
-          "(resized since its screenshot: refused)", res.is_error and res.structured.get("code") == mcp_hub.COORD_CODE
+          "(resized since its screenshot: refused)", res.is_error and res.structured.get("code") == coordinate.COORD_CODE
           and f"window {B}" in res.text and not sent_args("run_steps", n0), res.text[:200])
     shots(B)
     n0 = len(calls())
@@ -3158,14 +3158,14 @@ def coord_model_checks():
         {"get_window_state": {"pid": 50, "window_id": W}},
         {"click": {"x": 10, "y": 10}}]})
     check("a pixel click after a skipped read is checked against the window the step before it named (the read "
-          "changes nothing): refused", res.is_error and res.structured.get("code") == mcp_hub.COORD_CODE
+          "changes nothing): refused", res.is_error and res.structured.get("code") == coordinate.COORD_CODE
           and f"window {B}" in res.text and not sent_args("run_steps", n0), res.text[:200])
     shots(W)
     n0 = len(calls())
     nested = {"click": {"target": {"kind": "window", "pid": 90, "window_id": B}, "x": 10, "y": 10}}
     res = h.call("run_steps", {"pid": 50, "window_id": W, "steps": [json.loads(json.dumps(nested))]})
     check("a nested-target pixel click with an inherited window beside it must hold for both: the inherited window "
-          "was resized, so it's refused", res.is_error and res.structured.get("code") == mcp_hub.COORD_CODE
+          "was resized, so it's refused", res.is_error and res.structured.get("code") == coordinate.COORD_CODE
           and f"window {W}" in res.text and not sent_args("run_steps", n0), res.text[:200])
     res = h.call("run_steps", {"steps": [json.loads(json.dumps(nested))]})
     check("…and with no inherited window it's checked against its own target only (unchanged: passed on)",
@@ -3184,12 +3184,12 @@ def coord_model_checks():
     res = h.call("run_steps", {"app": "No-such-app", "steps": [json.loads(json.dumps(nested))]})
     check("a pixel step that could be in several windows, one the hub can't put an id to (inherited by an app name "
           "no window has), is refused: it can't check them all", res.is_error
-          and res.structured.get("code") == mcp_hub.UNCLEAR_CODE and not sent_args("run_steps", n0), res.text[:200])
+          and res.structured.get("code") == coordinate.UNCLEAR_CODE and not sent_args("run_steps", n0), res.text[:200])
     shots(W)
     n0 = len(calls())
     res = h.call("run_steps", {"app": "mousepad", "steps": [{"click": {"x": 10, "y": 10}}]})
     check("a pixel step in a window named by app is checked against the window the driver picks (Mousepad, resized: "
-          "refused)", res.is_error and res.structured.get("code") == mcp_hub.COORD_CODE and f"window {W}" in res.text
+          "refused)", res.is_error and res.structured.get("code") == coordinate.COORD_CODE and f"window {W}" in res.text
           and not sent_args("run_steps", n0), res.text[:200])
     h.close()
     clear_claims()
@@ -3252,7 +3252,7 @@ def named_target_checks():
     n0 = len(calls())
     res = h.call("run_steps", {"window": "Inbox", "steps": [{"click": {"x": 10, "y": 10}}]})
     check("…and a pixel click in that window is refused as unclear (the driver may pick the window the hub saw only "
-          "part of)", res.is_error and res.structured.get("code") == mcp_hub.UNCLEAR_CODE
+          "part of)", res.is_error and res.structured.get("code") == coordinate.UNCLEAR_CODE
           and not sent_args("run_steps", n0), res.text[:200])
     set_windows([win(1, 10, "Xfdesktop", 0, 0, 1920, 1080), win(W, 50, "Mousepad", 100, 100, 800, 600),
                  win(31, 60, "M" * 401, 0, 0, 10, 10), win(2, 11, "Xfce4-panel", 0, 0, 1920, 27)])
@@ -3277,7 +3277,7 @@ def named_target_checks():
     res = h.call("run_steps", {"app": "Mousepad", "steps": [{"click": {"x": 10, "y": 10}}]})
     os.unlink(os.path.join(STATE, "list_fail"))
     check("a pixel click in a window named by app while the window list can't be read is refused as unclear",
-          res.is_error and res.structured.get("code") == mcp_hub.UNCLEAR_CODE and not sent_args("run_steps", n0),
+          res.is_error and res.structured.get("code") == coordinate.UNCLEAR_CODE and not sent_args("run_steps", n0),
           res.text[:200])
     set_windows([win(1, 10, "Xfdesktop", 0, 0, 1920, 1080), win(W, 50, "Mousepad", 100, 100, 800, 600, "Untitled"),
                  win(2, 11, "Xfce4-panel", 0, 0, 1920, 27)])
@@ -3359,7 +3359,7 @@ def bot_check_checks():
     res = h.call("press_key", {"pid": 50, "window_id": 12, "key": "Return"})
     check("a marked window that has gone (closed, or a new runtime reusing its pid) no longer blocks the pid's new "
           "window", not res.is_error and sent_args("press_key", n0), res.text[:160])
-    r.hub.bot_marks[W] = ("recaptcha", 50, time.time() - mcp_hub.BOT_MARK_MAX_S - 1)
+    r.hub.bot_marks[W] = ("recaptcha", 50, time.time() - human_checks.BOT_MARK_MAX_S - 1)
     set_windows([win(1, 10, "Xfdesktop", 0, 0, 1920, 1080), robot2, win(2, 11, "Xfce4-panel", 0, 0, 1920, 27)])
     n0 = len(calls())
     res = h.call("press_key", {"pid": 50, "window_id": W, "key": "Return"})
@@ -4312,7 +4312,7 @@ def memory_checks():
     keys = {k for r in hub.layouts.values() for w in (r["windows"] or []) for k in w}
     names = {len(w["app_name"]) for r in hub.layouts.values() for w in (r["windows"] or [])}
     check("screenshot layouts keep only checked geometry, at most 256 windows each and 32,768 in all",
-          max(per) <= mcp_hub.MAX_LAYOUT_WINDOWS and sum(per) <= mcp_hub.MAX_LAYOUT_WINDOWS_TOTAL
+          max(per) <= coordinate.MAX_LAYOUT_WINDOWS and sum(per) <= coordinate.MAX_LAYOUT_WINDOWS_TOTAL
           and keys <= {"window_id", "z_index", "bounds", "is_on_screen", "minimized", "app_name"} and max(names) <= 40,
           (max(per), sum(per), keys))
     hub.note_layout("get_desktop_state", {"content": []}, {"windows": [{"window_id": 1, "bounds": {"x": "a"}}],

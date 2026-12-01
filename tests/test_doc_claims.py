@@ -119,7 +119,7 @@ with clean_env():
     import hidden_text  # noqa: E402
     import hub_notes  # noqa: E402
     import mcp_hub  # noqa: E402
-    from hubguards import runtime_ids, targets  # noqa: E402  (the hub's guards: lib/hubguards/)
+    from hubguards import coordinate, human_pacing, runtime_ids, targets  # noqa: E402  (the hub's guards)
     import owners  # noqa: E402
     import pacing  # noqa: E402
     import vm_claude  # noqa: E402
@@ -614,7 +614,7 @@ def no_web_apps_match():
 def pacing_after_guards():
     """The hub paces a call only after the coordinate guard and the Chrome guard passed it, and only browser
     windows (Firefox, Chrome), with nothing else in the call changed."""
-    rx = mcp_hub.PACED_RE
+    rx = human_pacing.PACED_RE
     return in_order(pipeline("ACTING"), STEP["coordinate"], STEP["chrome"], STEP["pacing"]) and pipeline_then_dispatch() \
         and bool(rx.search("firefox")) \
         and bool(rx.search("Google-chrome")) and not rx.search("Mousepad") and not rx.search("libreoffice")
@@ -1048,7 +1048,7 @@ CLAIMS = [
                     r"Chrome guard and human pacing \(`step_windows`",
      lambda m: "wins = {i: w for i, _t, _a, w in self.step_windows(args)}" in hub_src()
      and "self.step_windows(args)]" in hub_src()),
-    ("SECURITY.md", r"is refused \(code `(pixel_window_unclear)`\)", lambda m: mcp_hub.UNCLEAR_CODE == m[1]),
+    ("SECURITY.md", r"is refused \(code `(pixel_window_unclear)`\)", lambda m: coordinate.UNCLEAR_CODE == m[1]),
     ("SECURITY.md", r"The live layout is read again for each call it checks",
      lambda m: "self._live = (0.0, -1, None)" in hub_src()),
     ("SECURITY.md", r"A `run_steps` step is judged by the window the driver runs it in, by the driver's own rules "
@@ -1344,9 +1344,9 @@ CLAIMS = [
      lambda m: (int(m[1]), int(m[2].replace(",", "")), int(m[3]), int(m[4])) ==
      (mcp_hub.MAX_TOOL_PAGES, mcp_hub.MAX_TOOLS, mb(mcp_hub.MAX_TOOLS_BYTES), mcp_hub.REFRESH_DEADLINE_S)),
     ("SECURITY.md", r"at most (\d+) windows each and ([\d,]+) in all",
-     lambda m: (int(m[1]), int(m[2].replace(",", ""))) == (mcp_hub.MAX_LAYOUT_WINDOWS, mcp_hub.MAX_LAYOUT_WINDOWS_TOTAL)),
+     lambda m: (int(m[1]), int(m[2].replace(",", ""))) == (coordinate.MAX_LAYOUT_WINDOWS, coordinate.MAX_LAYOUT_WINDOWS_TOTAL)),
     ("SECURITY.md", r"More than (\d+) windows open .{0,80}every pixel action is refused \(`too_many_windows`\)",
-     lambda m: int(m[1]) == mcp_hub.MAX_LAYOUT_WINDOWS and '"too_many_windows"' in hub_src()),
+     lambda m: int(m[1]) == coordinate.MAX_LAYOUT_WINDOWS and '"too_many_windows"' in hub_src()),
     ("SECURITY.md", r"none of its text is kept, by the hub, the direct client \(`lib/mcp_client.py`\) and the hub's input "
                     r"reset alike: how many lines of which fixed classes, at most (\d+) MB per connection",
      lambda m: int(m[1]) << 20 == wirelimits.STDERR_FILE_MAX
@@ -1361,14 +1361,14 @@ CLAIMS = [
     ("SECURITY.md", r"in a folder only you can open \(0700\), the socket itself 0600",
      lambda m: "os.chmod(self.paths[\"sock\"], 0o600)" in hub_src() and "mode=0o700" in hub_src()),
     # The coordinate guard: what it checks and the codes it refuses with
-    ("SECURITY.md", r"\(code `(windows_changed_since_screenshot)`\)", lambda m: mcp_hub.COORD_CODE == m[1]),
-    ("SECURITY.md", r"\(code `(pixels_after_window_change)`\)", lambda m: mcp_hub.BATCH_CODE == m[1]),
+    ("SECURITY.md", r"\(code `(windows_changed_since_screenshot)`\)", lambda m: coordinate.COORD_CODE == m[1]),
+    ("SECURITY.md", r"\(code `(pixels_after_window_change)`\)", lambda m: coordinate.BATCH_CODE == m[1]),
     ("config/defaults.env", r"COORD_GUARD=on # on: pixel input \(click x,y, drag, scroll x,y, run_steps steps with x,y\)",
-     lambda m: {"click", "drag", "scroll"} <= mcp_hub.PIXEL_TOOLS),
+     lambda m: {"click", "drag", "scroll"} <= coordinate.PIXEL_TOOLS),
     ("TESTING.md", r"drag, scroll and `type_text` x,y checked; `press_key` and `hotkey` with x,y \(alone and as a step\) checked",
-     lambda m: {"drag", "scroll", "type_text", "press_key", "hotkey"} <= mcp_hub.PIXEL_TOOLS),
+     lambda m: {"drag", "scroll", "type_text", "press_key", "hotkey"} <= coordinate.PIXEL_TOOLS),
     ("SECURITY.md", r"`run_script`'s `\[x, y\]` targets and `parallel_mouse_drag`'s paths aren't checked",
-     lambda m: not ({"run_script", "parallel_mouse_drag"} & mcp_hub.PIXEL_TOOLS)),
+     lambda m: not ({"run_script", "parallel_mouse_drag"} & coordinate.PIXEL_TOOLS)),
     # Hidden page text (lib/hidden_text.py, the hub's HIDDEN_TEXT)
     ("SECURITY.md", r"\*\*Hidden page text \(`HIDDEN_TEXT=on`, the default\)\.\*\*",
      lambda m: D["HIDDEN_TEXT"] == "on" and mcp_hub.settings_of({})["hidden_text"] == "on"),
@@ -2985,7 +2985,7 @@ CLAIMS = [
     ("config/defaults.env", r"BOT_CHECK=(\w+) # on: a window read that shows a human check",
      lambda m: m[1] == "on" and D["BOT_CHECK"] == "on" and 'out["bot_check"] = bc if bc in ("on", "note", "off") else "on"' in hub_src()),
     ("SECURITY.md", r"acting calls aimed at that window \(by window,\s+element token, pid, or an app or title that could resolve to it\) are refused with\s+`bot_check`",
-     lambda m: "hit = self.bot_target(name, args) if self.bot_mode == \"on\" and self.bot_marks else None" in hub_src()
+     lambda m: "hit = hub.bot_target(name, args) if hub.bot_mode == \"on\" and hub.bot_marks else None" in hub_src()
      and "self.resolve_named(spec, every=True)" in hub_src() and '"code": "bot_check"' in hub_src()),
     ("SECURITY.md", r"until a whole read of it \(no `query`, no `since`\) no longer shows the check,\s+or any read does after a handoff opened",
      lambda m: 'whole = (args.get("query") in (None, "") and args.get("since") in (None, "")' in hub_src()
@@ -4235,10 +4235,11 @@ def in_order(names, *want):
 
 # The steps the claims below name, as the registry calls them.
 STEP = {"normalise": "hub.normalise", "claim": "controller.one_controller", "untag": "runtime_ids.untag",
-        "coordinate": "hub.coordinate", "chrome": "hub.chrome_guard", "pacing": "hub.pacing", "trace": "hub.trace",
+        "coordinate": "coordinate.check", "chrome": "chrome_guard.check", "pacing": "human_pacing.pace_call",
+        "trace": "tracing.record_call",
         "claim_again": "controller.one_controller_again",
-        "before_send": "hub.before_send", "card_mask": "hub.card_mask", "secret_mask": "hub.secret_mask",
-        "bot_gate": "hub.bot_check"}
+        "before_send": "devices.renew", "card_mask": "hub.card_mask", "secret_mask": "hub.secret_mask",
+        "bot_gate": "human_checks.gate"}
 
 
 def step_src(name):
@@ -4542,7 +4543,7 @@ def owner_rechecked_at_dispatch():
     again = step_src(STEP["claim_again"])
     return ("if hub.refuse_unless_owner(client, msg, name, hub.check_and_claim(client, name)):" in again
             and pipeline("SEND") == [STEP["claim_again"], STEP["before_send"]] and pipeline_then_dispatch()
-            and "self.before_send(" in step_src(STEP["before_send"])
+            and "hub.before_send(" in step_src(STEP["before_send"])
             and "self.recordings.clear()" in hub_fn("step_sessions"))
 
 

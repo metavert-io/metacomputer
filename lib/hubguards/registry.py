@@ -3,7 +3,8 @@ is and what a step may do), and the guards' parts the hub is made of. An explici
 is a reviewed line; tests/test_hubguards.py fails when the order changes. The hub's own steps (hub.NAME:
 lib/mcp_hub.py's step_NAME) are listed too, so each point's whole order is here."""
 from hubguards import HubStep as hub
-from hubguards import bounded, controller, runtime_ids, targets
+from hubguards import (bounded, chrome_guard, controller, coordinate, devices, human_checks, human_pacing,
+                       runtime_ids, targets, tracing)
 
 # The guards' parts of the hub (lib/mcp_hub.py: class Hub(*PARTS)): their methods, self being the hub.
 PARTS = (
@@ -11,6 +12,12 @@ PARTS = (
     controller.Controller,
     runtime_ids.RuntimeIds,
     bounded.Bounded,
+    coordinate.Coordinate,
+    human_checks.HumanChecks,
+    chrome_guard.ChromeGuard,
+    devices.Devices,
+    human_pacing.Pacing,
+    tracing.Tracing,
 )
 
 # Every tools/call, before it's sent. The first refusal ends it: nothing is sent.
@@ -28,26 +35,26 @@ CALL = (
 # Acting calls only, after CALL.
 ACTING = (
     bounded.launch,                 # bounded mode: an app launched by its path (its note first)
-    hub("coordinate"),              # the coordinate guard: pixels aimed from a screenshot whose windows changed
-    hub("bot_check"),               # a window that showed a human check
-    hub("chrome_guard"),            # the Chrome guard: foreground input, set_value and run_script refused, input reset
-    hub("foreground_only"),         # a computer without background input
-    hub("pacing"),                  # human pacing, after every guard: only delays and pointer moves
-    hub("trace"),                   # the call as it goes, into a trace being recorded
-    hub("acted"),                   # an acting call passed: a window list read before it may be stale
+    coordinate.check,               # the coordinate guard: pixels aimed from a screenshot whose windows changed
+    human_checks.gate,              # a window that showed a human check
+    chrome_guard.check,             # the Chrome guard: foreground input, set_value and run_script refused, input reset
+    devices.foreground,             # a computer without background input
+    human_pacing.pace_call,         # human pacing, after every guard: only delays and pointer moves
+    tracing.record_call,            # the call as it goes, into a trace being recorded
+    coordinate.acted,               # an acting call passed: a window list read before it may be stale
 )
 
 # Every call, after ACTING.
 EVERY = (
     hub("secret_screens"),          # no screenshot or recording of a window showing a secret
-    hub("layout"),                  # a screenshot's window layout, asked for right before it goes
+    coordinate.ask_layout,          # a screenshot's window layout, asked for right before it goes
     hub("hidden_text"),             # a read asks for its element list too
 )
 
 # Acting calls, under the dispatch lock (a handoff opened meanwhile refuses) and the send gate, right before the send.
 SEND = (
     controller.one_controller_again,   # one controller, again: the guards above can wait
-    hub("before_send"),             # an input reset since the devices were used: a fresh driver first, or refused
+    devices.renew,                  # an input reset since the devices were used: a fresh driver first, or refused
 )
 
 # Reads, under the send gate, right before the send.
@@ -65,12 +72,12 @@ MESSAGE = (
 RESULT = (
     bounded.result,                 # bounded mode's refusals and the session's end
     targets.learn,                  # apps, windows and whose element tokens a read handed out
-    hub("mpx"),                     # the driver's virtual-device route was used
+    chrome_guard.devices_used,      # the driver's virtual-device route was used
     hub("sessions"),                # recordings and browsers the driver holds
-    hub("layout_notes"),            # a screenshot's layout, for the coordinate guard
+    coordinate.keep_layout,         # a screenshot's layout, for the coordinate guard
     hub("hidden_marks"),            # hidden page text marked (the VM's own words, before the hub's notes)
-    hub("bot_marks"),               # a human check on screen: the note, the mark
-    hub("trace_result"),            # the read, into a trace being recorded
+    human_checks.mark,              # a human check on screen: the note, the mark
+    tracing.record_result,          # the read, into a trace being recorded
     hub("call_note"),               # the notes the guards put on the call, in front
     hub("approvals"),               # the owner's approvals of a guest (the driver's own refusal codes)
     hub("health"),                  # health_report's note
