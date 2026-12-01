@@ -4852,7 +4852,7 @@ def capture_claims():
     sm, hub, cap, rec = raw("lib/secretmask.py"), hub_src(), raw("vault/Capture.swift"), raw("lib/recording.py")
     gate, cli, vsh, alog = raw("lib/capture_gate.py"), raw("bin/metacomputer"), raw("lib/vm_shell.py"), raw("lib/actionlog.py")
     return [
-        ("SECURITY.md", r"Every message from the driver passes through `lib/secretmask.py` in the hub \(`lib/mcp_hub.py`, `on_upstream`\), right after the card masks and before anything else sees it",
+        ("SECURITY.md", r"Every message from the driver passes through `lib/secretmask.py` in the hub \(`lib/hubguards/site_secrets.py`, run in `on_upstream`\), right after the card masks and before anything else sees it",
          lambda m: masks_first() and "sec_n, sec_new, shots = hub.mask_secrets(msg)" in step_src(STEP["secret_mask"])),
         ("SECURITY.md", r"A page's own text can't show a handle: the hub takes `⟦` and `⟧` out of everything the VM sends",
          lambda m: 'return s.replace(OPEN, "[").replace(CLOSE, "]") if (OPEN in s or CLOSE in s) else s' in sm

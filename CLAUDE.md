@@ -58,8 +58,8 @@ project; its [DESKTOP.md](skills/metacomputer/DESKTOP.md) holds the desktop rule
   launched and known in each guest OS, learn's words, the `metacomputer web` commands it takes part in, its quirks, its
   reviewers) and, where its part of `metacomputer web` differs, `browser.py` (start, page, shot, close, a11y, called
   by `lib/browser_tools.py` with itself as T). `lib/browserkit/` is the framework (the registry, an explicit list; the
-  manifests and the tables made from them; `browsers.sh`, what bash reads). The hub's guards stay in `lib/mcp_hub.py`
-  and decide there: the manifests say only which windows the Chrome guard and pacing apply to and what their messages
+  manifests and the tables made from them; `browsers.sh`, what bash reads). The hub's guards (`lib/hubguards/`, run
+  by `lib/mcp_hub.py`) decide: the manifests say only which windows the Chrome guard and pacing apply to and what their messages
   call the browser, and a manifest that fails its checks stops the hub from starting. The security floor,
   `lib/browserkit/floor.py` (the framework's, never a folder's), says the least each manifest must give: the guards
   and pacing its windows get, its pinned app names and label, page mode, the only bounded-mode entries it may name; a
@@ -91,14 +91,15 @@ project; its [DESKTOP.md](skills/metacomputer/DESKTOP.md) holds the desktop rule
   that one purchase unless the card is an agent card; a refusal or a cap is the user's decision. Spending is counted
   before any part leaves the vault and never uncounted; a full ledger refuses. Never type, read back, screenshot or
   record card parts; the hub masks card details in every driver message before anything else sees it (guards, traces,
-  events, clients), and withholds one it can't finish checking: keep it first in `on_upstream`; the action log, driver
+  events, clients), and withholds one it can't finish checking (`lib/hubguards/cards.py`): keep it first at the hub's
+  MESSAGE point (`lib/hubguards/registry.py`, run first thing in `on_upstream`); the action log, driver
   stderr and the hub's own error text mask too. Every approval summary names every recipient in full, or nothing is asked. No real card numbers or
   purchases in tests: test numbers (4242 4242 4242 4242) and stand-in merchants only. Tests:
   `python3 tests/test_vault_payments.py` (no VM), `tests/test_payments_vm.py` (test VM only: `MCOMP_CONFIG`).
 - Keys a site makes (`metacomputer secrets capture`; SECURITY.md "Keys a site makes (capture)", whose threat model
   says what must hold and what's out of scope; `lib/secretmask.py`, `lib/secret_formats.json`, `lib/capture.py`,
   `lib/capture_gate.py`, `vault/Capture.swift`): the hub masks credentials in every driver message right after the card
-  masks (keep `mask_secrets` second in `on_upstream`), keeps each value in memory only as a handle bound to the
+  masks (`lib/hubguards/site_secrets.py`: keep it second at the MESSAGE point), keeps each value in memory only as a handle bound to the
   computer, window and site (the browser's own: a page tool's url or the address bar in its toolbar, read from the
   driver's structure; never page text, a title or a script's result; read again fresh before a capture), withholds
   screenshots of a window from the read that showed a key until a whole read of it shows none (any route: batch steps,
@@ -147,15 +148,28 @@ project; its [DESKTOP.md](skills/metacomputer/DESKTOP.md) holds the desktop rule
   and transport tests only (`MCPClient(transport_test=True)`). New guards go in
   the hub, never in one client, and read the call `lib/batch_steps.py` normalised at the hub's entry (the driver's
   own step shorthand, aliases and string scalars, mirrored for the pinned driver: re-check it on a driver update).
+  Each guard is a module in `lib/hubguards/` (its `__init__.py` is the interface): `controller.py` (one controller,
+  the user's handoff, the owner's sitting), `runtime_ids.py` (the hub's snapshot ids), `bounded.py`, `coordinate.py`,
+  `human_checks.py` (the bot check), `chrome_guard.py`, `devices.py` (foreground-only input, the input reset's fresh
+  driver), `human_pacing.py`, `tracing.py`, `hidden_marks.py`, `cards.py`, `site_secrets.py`, `capture_requests.py`
+  (`secrets capture`'s requests) and `targets.py` (the model of where input goes they share): its part of the hub (a
+  class `Hub` is made of: `registry.PARTS`) and its steps. `lib/mcp_hub.py` keeps the transport, clients, driver
+  sessions and dispatch, and runs the steps at fixed points (CALL, ACTING, EVERY, SEND, SEND_READ, MESSAGE, RESULT,
+  ANSWER, TEXT) in the order `lib/hubguards/registry.py` lists, an explicit list: a new guard is its module and its
+  line at each point it plugs into (its part in PARTS when it keeps methods on the hub). The order is the guards'
+  behaviour: never change it without SECURITY.md's word, a new parity corpus and `tests/test_hubguards.py`'s ORDER.
+  A step that fails must refuse or mask, never pass (a step that raises takes its call with it).
   The VM is untrusted: keep the hub's frame limits,
   per-client backlogs and caps on what the driver can make it keep, parse wire
   JSON and drain stderr with `lib/wirelimits.py`, and escape the VM's text on a
   terminal (`lib/termsafe.py`).
   `metacomputer call --session NAME` keeps element tokens and driver state
   between calls; `call TOOL -` takes the arguments on stdin (text with a `'` in a single-quoted argument loses it to
-  the shell). Tests: `python3 tests/test_hub.py` (no VM) and
-  `tests/test_options.py G` (VM).
-- Hidden page text (`HIDDEN_TEXT=on`, `lib/hidden_text.py`, SECURITY.md "Hidden page text"): the hub marks
+  the shell). Tests: `python3 tests/test_hub.py`, `tests/test_hubguards.py` (the order, each guard's module, the
+  fail-closed paths) and `tests/test_hub_parity.py` (a corpus recorded against v0.8.0's hub, replayed byte for byte)
+  (no VM), and `tests/test_options.py G` (VM).
+- Hidden page text (`HIDDEN_TEXT=on`, `lib/hidden_text.py`, the hub's `lib/hubguards/hidden_marks.py`, SECURITY.md
+  "Hidden page text"): the hub marks
   page text a person likely can't see, or that addresses AI agents, in the results that carry it; it labels,
   never removes, blocks or follows. Its signals come only from what the driver reports (frames, Chrome's
   visibility); keep every loop bounded and the event free of page text. Tests: `python3 tests/test_hidden_text.py`
@@ -669,7 +683,7 @@ metacomputer learn report | review | approve ID | list   # lessons from your own
 - Tests: `metacomputer test`, `python3 tests/test_chrome_guard.py`,
   `python3 tests/test_actionlog.py`, `python3 tests/test_recording.py`, `python3 tests/test_vm_shell.py`,
   `python3 tests/test_vm_claude.py`,
-  `python3 tests/test_ssh_options.py`, `python3 tests/test_hub.py`, `python3 tests/test_hub_parity.py`,
+  `python3 tests/test_ssh_options.py`, `python3 tests/test_hub.py`, `python3 tests/test_hub_parity.py`, `python3 tests/test_hubguards.py`,
   `python3 tests/test_secrets.py`,
   `python3 tests/test_vault_ops.py`, `python3 tests/test_vault_tokens.py`, `python3 tests/test_vault_approvals.py`, `python3 tests/test_vault_import.py`, `python3 tests/test_secret_fill.py`, `python3 tests/test_vault_payments.py`, and the boundary checks
   `test_guest_import`, `test_termsafe`, `test_key_pinning`, `test_build_refusals`, `test_owners`,

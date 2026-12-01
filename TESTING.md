@@ -2660,6 +2660,50 @@ Chrome profile and closes them again, and changes no VM settings (it turns
   since covered the point, and passes a point that window doesn't cover;
 - `hub stop` stops it and the next call starts a new one.
 
+## The hub's guards as a pipeline: `tests/test_hubguards.py`, `tests/test_hub_parity.py`
+
+The hub's guards are modules in `lib/hubguards/` (one per guard; `targets.py` is the model of where input goes that they
+share), run by `lib/mcp_hub.py` at fixed points in the order `lib/hubguards/registry.py` lists (CLAUDE.md, the hub's
+bullet; architecture.md, "The hub").
+
+`python3 tests/test_hubguards.py` needs no VM and no driver (95 checks, a few seconds). It checks:
+- the order: every point's steps, by name, in the order the hub ran its guards before they were modules (ORDER: a change
+  here is a change of the guards' behaviour); every hub step a method of the hub's, every other a guard module's
+  function; class `Hub` made of exactly the registry's parts, no two of them defining one method, none overridden by
+  the hub; every module in the folder plugged in; and the order as it shows: a point stops at its first refusal, the
+  coordinate guard refuses before the bot check and the bot check before the Chrome guard, a call's notes go bounded
+  mode's first, then the Chrome guard's, foreground-only's, pacing's and the screen shield's, card masking runs before
+  the secret masks on every message, and an answer reads the secret, recording, shield and card notes in that order;
+- each guard's module on a small stand-in hub: targets (the step model, the window list's rules, what the hub learns,
+  capped), one controller and the owner's sitting (a sitting check that fails refuses; a claim that can't be written
+  refuses), the hub's snapshot ids (another runtime's refused), bounded mode, the coordinate guard, the bot check, the
+  Chrome guard (unknown targets' codes, its event after its refusal), foreground-only input and the input reset's
+  renewal, pacing, traces (a trace that fails skips its record, never the call), hidden text (a check that fails says
+  so in front), card masking and the secret masks (a message they can't finish is dropped or becomes an error), the
+  capture requests' names;
+- the dispatch on the real Hub: a step that raises at CALL, ACTING, EVERY or SEND takes the call with it (nothing is
+  sent); the dispatch lock that can't be had refuses; a handoff open at the send refuses with `user_has_computer`.
+
+`python3 tests/test_hub_parity.py` needs no VM (18 checks over 218 steps, about a minute). It replays a corpus recorded
+against v0.8.0's hub, before its guards were modules (`tests/fixtures/hub_parity/corpus.json`), through the hub and a
+stand-in driver, in 8 scenarios (standard; bounded mode; a computer without background input; the coordinate guard,
+hidden text and pacing off; the bot check off; the action log on; a guest's owner approvals; a client with other
+settings), and compares every step byte for byte: the answer (or the error) whole, every message the driver got (the
+call as the guards left it, the hub's own reads, the action log's notes), the events, hub.log's lines, and for a few
+steps a trace and the driver's stderr log. What changes from run to run is normalised by first appearance (temporary
+folders, process ids, the hub's snapshot ids, a secret's handle, times) and every random draw is seeded; the tool
+list is compared by its digest. It covers each guard allowing and refusing: one controller (another session's claim, a
+status connection, the claim request, the owners lock failing), the owner's sitting (and its check failing), a handoff
+(and one opening while the guards run), the normalised call, stale snapshot ids, the bounded driver, the coordinate
+guard (resized, covered, the desktop, a batch's window-changing step, an unclear window, too many windows, a zoom), the
+bot check, the Chrome guard (set_value, run_script, foreground input, its input reset, unknown tokens, windows and
+conflicts, batches, named and nested targets), foreground-only input, pacing, page mode, hidden text (and its check
+failing), card numbers (results, errors, an open purchase's parts, the relay's closing reason, the driver's stderr),
+keys a site makes (handles, the shields, the recording stopped, the capture requests, the check failing), the input
+reset's fresh driver (and its refusal while a recording runs), traces and a guest's owner approvals. No card number or
+key the stand-in shows is in anything recorded (checked). `--record` writes the corpus again: only to record a change
+of behaviour on purpose, with its review.
+
 ## Hidden page text: `tests/test_hidden_text.py`, `tests/test_hidden_text_vm.py`
 
 `python3 tests/test_hidden_text.py` (no VM, about 2 s) checks the hub's marks (SECURITY.md, "Hidden page

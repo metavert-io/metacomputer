@@ -6,6 +6,22 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **The hub's guards are modules in a pipeline, for contributors; nothing they decide changed** (`lib/hubguards/`;
+  CLAUDE.md, TESTING.md). Each guard is a module: `controller.py` (one controller, the user's handoff, the owner's
+  sitting), `runtime_ids.py` (the hub's snapshot ids), `bounded.py`, `coordinate.py`, `human_checks.py` (the bot-check
+  gate), `chrome_guard.py`, `devices.py` (foreground-only input, the driver after an input reset), `human_pacing.py`,
+  `tracing.py`, `hidden_marks.py`, `cards.py`, `site_secrets.py` and `capture_requests.py`, with `targets.py`, the model
+  of where a call's input goes that they share. `lib/mcp_hub.py` keeps the transport, the clients, the driver sessions
+  and the dispatch, and runs the guards at fixed points (every call, acting calls, right before the send, every message
+  from the VM, a call's result and answer, the hub's own text), in the order `lib/hubguards/registry.py` lists: the
+  order they ran in before, fixed and tested (`tests/test_hubguards.py`). Adding a guard is its module and its line at
+  each point it plugs into. `tests/test_hub_parity.py` replays a corpus recorded against v0.8.0's hub (218 steps: every
+  guard allowing and refusing, card numbers, keys a site makes, hidden text, a handoff, bounded mode) and every answer,
+  driver message, event and note is byte for byte the same. The code digest a hub records (`metacomputer update`
+  compares it) covers `lib/hubguards/` too. `lib/mcp_hub.py` went from 5,440 lines to 3,068.
+
 ## [0.8.0] - 2026-12-01
 
 ### Added
