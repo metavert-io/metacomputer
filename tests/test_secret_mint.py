@@ -496,7 +496,10 @@ def kinds_checks():
           and r.stdout.strip() == os.path.realpath(os.path.join(LAB, "providers", "aws", "mint.py")), r.stdout)
     r = subprocess.run([PY, os.path.join(LAB, "lib", "mint.py"), "adapter", "no-such-kind"], capture_output=True, text=True, timeout=60)
     check("...a kind no provider makes: exit 1, said", r.returncode == 1 and "no provider" in r.stderr, r.stderr)
-    shared = open(os.path.join(LAB, "lib", "mint.py")).read() + open(os.path.join(LAB, "vault", "Mint.swift")).read()
+    shared = "".join(open(os.path.join(LAB, *f.split("/"))).read() for f in ("lib/mint.py", "vault/Mint.swift")
+                     if os.path.exists(os.path.join(LAB, *f.split("/"))))
+    check("...the shared code is there (lib/mint.py, vault/Mint.swift)", all(os.path.exists(os.path.join(LAB, *f.split("/")))
+                                                                              for f in ("lib/mint.py", "vault/Mint.swift")))
     named = [w for w in ("aws", "amazon", "iam", "cloudflare", "fly", "sprite") if re.search(r"(?<![a-z])" + w + r"(?![a-z])", shared, re.I)]
     check("the shared code (lib/mint.py, vault/Mint.swift) names no vendor: each adapter says what it makes", not named, named)
     for rel in ("providers/aws/mint.py", "providers/cloudflare/mint.py", "providers/sprites/mint.py"):
@@ -1021,15 +1024,18 @@ def main():
             check("build: the vault's test binary", b.returncode == 0, b.stderr[-800:])
         srv, endpoint = serve()
         v = Vault(bin_, endpoint)
-        store, deploy, flaky_flag, paths = setup_owner(v)
-        v.start_unlock()
-        procs.append(v.unlock)
-        rc, out = v.tty(["rule", "add", "mint", "--kind", "aws-access-key", "--targets", "ci-touch", "--names", "touch/*", "--to", "keys"],
-                        [("Rule ", None)])
-        check("rule add mint while unlocked: confirmed in macOS's dialog (the test build's stand-in)", rc == 0
-              and "mint rule" in v.unlock.text(), out[-300:])
-        mint_checks(v, store, deploy, flaky_flag, paths)
-        scan_checks(store, deploy)
+        try:
+            store, deploy, flaky_flag, paths = setup_owner(v)
+            v.start_unlock()
+            procs.append(v.unlock)
+            rc, out = v.tty(["rule", "add", "mint", "--kind", "aws-access-key", "--targets", "ci-touch", "--names", "touch/*", "--to", "keys"],
+                            [("Rule ", None)])
+            check("rule add mint while unlocked: confirmed in macOS's dialog (the test build's stand-in)", rc == 0
+                  and "mint rule" in v.unlock.text(), out[-300:])
+            mint_checks(v, store, deploy, flaky_flag, paths)
+            scan_checks(store, deploy)
+        except Exception as e:      # a vault without these commands: counted as a failure, never a stop without one
+            check("the vault's part ran to its end", False, f"{type(e).__name__}: {str(e)[-300:]}")
     finally:
         for p in procs:
             try:
