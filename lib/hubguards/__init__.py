@@ -91,7 +91,8 @@ class Message:
         self.msg = msg
         self.method, self.mid = msg.get("method"), msg.get("id")
         self.card_n = 0                          # card details hidden
-        self.sec_n, self.sec_new, self.shots = 0, False, 0   # secrets as handles; a window newly showing one; screenshots out
+        # secrets as handles; a window newly showing one; screenshots taken out
+        self.sec_n, self.sec_new, self.shots = 0, False, 0
         self.rec_stopped = False                 # the driver's recording stopped for a secret
 
 

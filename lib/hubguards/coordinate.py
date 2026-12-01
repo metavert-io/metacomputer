@@ -373,6 +373,7 @@ def batch_refusal(changer, step, tool, sess):
 class Coordinate:
     """Its part of the hub (registry.PARTS); self is the hub. Its state there: coord_on, layouts, layout_pending,
     zooms, _live and act_seq (a window list read for one acting call is never reused for the next)."""
+
     def window_ids(self, wins):
         """The window ids of a step's possible windows (step_windows): a window_id, an element token's read's window, or
         for one named by app or title the window the driver would pick (resolve_named, the best match). [] when there's
@@ -536,6 +537,7 @@ class Coordinate:
 
 # --- its steps (lib/hubguards/registry.py) --------------------------------------------------------------------------
 def check(hub, call):
+    """ACTING: pixel input aimed from a screenshot whose windows changed is refused."""
     refusal = hub.coord_guard(call.client, call.name, call.args, call.sess)
     if refusal:
         text, sc = refusal
@@ -544,11 +546,13 @@ def check(hub, call):
 
 
 def acted(hub, call):
+    """ACTING, last: an acting call passed every guard; a window list read before it is stale now."""
     hub.act_seq += 1
     return None
 
 
 def ask_layout(hub, call):
+    """EVERY: a screenshot read asks for the window layout right before it goes."""
     args = call.args
     if hub.coord_on and call.name == "get_window_state" and args.get("include_screenshot", True) is not False \
             and not args.get("display_only"):
@@ -557,6 +561,7 @@ def ask_layout(hub, call):
 
 
 def keep_layout(hub, r):
+    """RESULT: a screenshot's layout (and a zoom's region) is kept for the guard."""
     if hub.coord_on:
         hub.note_layout(r.tool, r.res, r.sc, r.sess, r.args, r.rec)
     return None

@@ -7,6 +7,7 @@ from hubguards.targets import TOKEN_RE, window_keys
 
 class Tracing:
     """Its part of the hub (registry.PARTS); self is the hub. Its state there: tracer."""
+
     def trace_call(self, name, args, sess):
         """An acting call, as it goes to the driver (after every guard), into the trace being recorded, if any; the app
         of its window so the export keeps only browser steps. Never raises."""
@@ -35,11 +36,13 @@ class Tracing:
 
 # --- its steps (lib/hubguards/registry.py) --------------------------------------------------------------------------
 def record_call(hub, call):
+    """ACTING, after every guard and pacing: the call as it goes, into a trace being recorded."""
     hub.trace_call(call.name, call.args, call.sess)
     return None
 
 
 def record_result(hub, r):
+    """RESULT: the read, into a trace being recorded."""
     if not r.orphan:
         hub.trace_result(r.tool, r.res, r.sess, r.args)
     return None

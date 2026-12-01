@@ -12,6 +12,7 @@ from hubguards import clean
 class HiddenMarks:
     """Its part of the hub (registry.PARTS); self is the hub. Its state there: hidden_on, hidden_events (the events'
     limiter)."""
+
     def hidden_text_prepare(self, name, args):
         """Before a window read goes up: the driver is asked for its element list too (their frames show hidden
         rows), and mark_hidden_text takes it out again. A window of an app known to hold no web page is left alone."""
@@ -44,11 +45,13 @@ class HiddenMarks:
 
 # --- its steps (lib/hubguards/registry.py) --------------------------------------------------------------------------
 def prepare(hub, call):
+    """EVERY, last: a window read asks for its element list too."""
     call.hidden_text = hub.hidden_text_prepare(call.name, call.args) if hub.hidden_on else None
     return None
 
 
 def mark(hub, r):
+    """RESULT: hidden page text marked (the VM's own words, before the hub's notes)."""
     if hub.hidden_on and not r.orphan:
         hub.mark_hidden_text(r.pend, r.res)     # the VM's own words only: before the hub adds its notes
     return None

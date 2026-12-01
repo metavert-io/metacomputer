@@ -25,6 +25,7 @@ BOUNDED_END = (
 
 class Bounded:
     """Its part of the hub (registry.PARTS); self is the hub. Its state there: bounded_mode, refusals."""
+
     def bounded_refused(self, client, tool, res):
         """Cua Driver refused a call in bounded mode. Once the same tool is refused again within 5 minutes, the
         user may need to allow it. The driver's text comes from inside the VM, so none of it goes into the
@@ -61,12 +62,14 @@ class Bounded:
 
 # --- its steps (lib/hubguards/registry.py) --------------------------------------------------------------------------
 def ended(hub, call):
+    """CALL: a client whose bounded session ended gets BOUNDED_END."""
     if call.client.expired:
         return Refusal(BOUNDED_END, log=False)
     return None
 
 
 def launch(hub, call):
+    """ACTING, first: bounded mode launches an app by its path; its note is the call's first."""
     launch_note = None
     if hub.bounded_mode:
         name, args = call.name, call.args
@@ -81,6 +84,7 @@ def launch(hub, call):
 
 
 def result(hub, r):
+    """RESULT, first: the driver's bounded-mode refusals (an event once they repeat) and the session's end."""
     res = r.res
     blob = json.dumps(res.get("content") or [])[:4000]
     if res.get("isError") and BOUNDED_END_RE.search(blob):

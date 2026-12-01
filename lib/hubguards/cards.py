@@ -23,6 +23,7 @@ CARD_CHECK_FAILED = ("metacomputer couldn't check this answer for card numbers, 
 class Cards:
     """Its part of the hub (registry.PARTS); self is the hub. Its state there: sticky_hints, ack_lock (set once the
     hub's Server holds its lock), the acknowledging thread (started with the hub, stopped by _ack_stop)."""
+
     def card_hints(self, fresh_out=None):
         """The masks for this hub's VM: the open purchases' shapes (the vault's purchases-active.json), read now, and
         every purchase this hub has read before, for the rest of its life (cardmask.StickyHints: an expired window or a
@@ -63,6 +64,7 @@ class Cards:
 
 # --- its steps (lib/hubguards/registry.py) --------------------------------------------------------------------------
 def mask(hub, m):
+    """MESSAGE, first: card details masked in every message (a message the check can't finish isn't passed on)."""
     msg = m.msg
     # Card details first, before anything else sees the message: the hub's own reads, guards, traces, notes, events
     # and every client. A message the check can't finish isn't passed on (an answer becomes an error saying so).
@@ -81,11 +83,13 @@ def mask(hub, m):
 
 
 def note(hub, a):
+    """ANSWER: the card masks' note, in front."""
     if a.m.card_n and isinstance(a.msg.get("result"), dict):
         hub_notes.add(a.msg["result"], CARD_NOTE, front=True)
     return None
 
 
 def mask_text(hub, t):
+    """TEXT, first: the hub's own text with the VM's words in it, card details masked."""
     t.text = cardmask.mask_text(t.text, hub.card_hints())
     return None

@@ -34,6 +34,7 @@ HANDOFF_REFUSED = {"code": "user_has_computer", "effect": "refused",
 
 class Controller:
     """Its part of the hub (registry.PARTS); self is the hub. Its state there: owner_lock, _direct, handoff_seen."""
+
     def direct_cached(self):
         t, val = self._direct
         if val is None or time.time() - t > DIRECT_TTL_S:
@@ -183,6 +184,7 @@ class Controller:
 
 # --- its steps (lib/hubguards/registry.py) --------------------------------------------------------------------------
 def sitting(hub, call):
+    """CALL, first: the owner's sitting refuses every call, reads included (a check that fails refuses too)."""
     # The owner's sitting (owners.open_sitting: a guest's approval step at its owner's terminal): no call of an
     # agent's reaches the computer, reads included, until it ends. A check that can't be made lets none through.
     try:
@@ -195,12 +197,14 @@ def sitting(hub, call):
 
 
 def status_reads(hub, call):
+    """CALL: a status connection's acting call is refused (it only reads)."""
     if call.acting and call.client.kind == "status":   # a status connection (the probe) only reads: it never claims
         return Refusal("a status connection to the metacomputer hub can only read", log=False)
     return None
 
 
 def one_controller(hub, call):
+    """CALL: an acting call checks and claims the computer (else refused); a read refreshes a claim."""
     client, msg, name = call.client, call.msg, call.name
     if call.acting:
         if hub.refuse_unless_owner(client, msg, name, hub.check_and_claim(client, name)):
@@ -211,6 +215,7 @@ def one_controller(hub, call):
 
 
 def one_controller_again(hub, call):
+    """SEND: the same check again, under the dispatch lock, right before the send."""
     client, msg, name = call.client, call.msg, call.name
     # Ownership again, in the same critical section as what follows (a renewal, the send): the guards above can
     # wait, and meanwhile the user can release this session and another one take the computer.

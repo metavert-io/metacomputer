@@ -19,6 +19,7 @@ BOT_CHECK_HINT = "metacomputer handoff --why captcha; when it returns, read the 
 class HumanChecks:
     """Its part of the hub (registry.PARTS); self is the hub. Its state there: bot_mode, bot_marks (cleared for a new
     driver runtime), bot_events."""
+
     def mark_bot_check(self, pend, res, args, sc):
         """A window read that shows a human check (a CAPTCHA, Cloudflare's interstitial): a note telling Claude to hand
         it to the user, needs_you.captcha (once per window per 10 min), and with BOT_CHECK=on the window is marked, so
@@ -103,6 +104,7 @@ class HumanChecks:
 
 # --- its steps (lib/hubguards/registry.py) --------------------------------------------------------------------------
 def gate(hub, call):
+    """ACTING: an acting call that could reach a window marked for a human check is refused."""
     name, args = call.name, call.args
     hit = hub.bot_target(name, args) if hub.bot_mode == "on" and hub.bot_marks else None
     if hit:
@@ -113,6 +115,7 @@ def gate(hub, call):
 
 
 def mark(hub, r):
+    """RESULT: a window read that shows a human check: the note, the event, the mark (or the mark lifted)."""
     if hub.bot_mode != "off" and r.tool == "get_window_state" and not r.orphan:
         hub.mark_bot_check(r.pend, r.res, r.args, r.sc)
     return None

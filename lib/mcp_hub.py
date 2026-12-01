@@ -6,22 +6,16 @@ connection to Cua Driver in the VM and serves every client on this Mac
 Clients are Claude Code's bridge (`metacomputer mcp-lazy`), `metacomputer call`
 and scripts (lib/mcomp_sdk.py). They share one driver connection, so element
 tokens, driver sessions, recordings and a browser that browser_prepare started
-outlive any one call. Every guard runs here, for every client:
-- one controller at a time (owners.py), checked and claimed as one step under
-  the owners lock;
-- the Chrome guard, for the windows of the browsers whose manifests take it
-  (browsers/<name>/manifest.json "guards"; docs/chrome-investigation.md);
-- bounded mode: apps launched by path, refusal events, the end of a bounded
-  session;
-- the coordinate guard (COORD_GUARD): pixel input is refused when the windows
-  changed since the screenshot it was aimed from;
-- hidden page text (HIDDEN_TEXT, lib/hidden_text.py): text a person likely can't
-  see, or that addresses AI agents, is marked in the results that carry it;
-- human pacing (BROWSER_PACING, lib/pacing.py): typing, steps and pixel clicks
-  aimed at the window of a browser whose manifest asks for it go at a person's
-  pace;
-- the signed action log (the relay records which client made each call) and
-  the event stream.
+outlive any one call. Every guard runs here, for every client: each is a module
+in lib/hubguards/ (one controller and the user's handoff, the hub's snapshot ids,
+bounded mode, the coordinate guard, the bot check, the Chrome guard,
+foreground-only input and the input reset's fresh driver, human pacing, hidden
+page text, card masking, keys a site makes), and this file runs them at fixed
+points of a call and of each message from the driver, in the order
+lib/hubguards/registry.py lists (run_point, dispatch, on_upstream, observe). This
+file keeps the transport, the clients, the driver sessions, the dispatch, the
+signed action log's notes (the relay records which client made each call) and
+the event stream.
 
 The socket is RUN_DIR/hub/sock (a 0700 folder, the socket 0600; a folder in this
 user's own temporary folder, never the shared /tmp, when that path is too long for
@@ -48,9 +42,7 @@ import fcntl
 import hashlib
 import itertools
 import json
-import math
 import os
-import pwd
 import re
 import resource
 import secrets
@@ -67,10 +59,7 @@ import time
 LIB = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, LIB)
 import batch_steps  # noqa: E402
-import driver_profiles  # noqa: E402
-from browserkit import manifests as browsers  # noqa: E402  (browsers/<name>/manifest.json: which windows get which guard)
 import hidden_text  # noqa: E402
-import botcheck  # noqa: E402
 import cardmask  # noqa: E402
 import secretmask  # noqa: E402  (keys a site makes: handles, shields; SECURITY.md "Keys a site makes (capture)")
 import traces  # noqa: E402
@@ -80,11 +69,8 @@ from hubguards import CLI, MCOMP_CLI, Refusal, clean, registry as pipeline  # no
 from hubguards.bounded import BOUNDED_END  # noqa: E402
 from hubguards.controller import HANDOFF_REFUSED, READ_ONLY  # noqa: E402
 from hubguards.human_checks import BOT_CHECK_HINT  # noqa: E402
-from hubguards.runtime_ids import TOKEN_STALE, TOKEN_STALE_SC  # noqa: E402
-from hubguards.targets import (INPUT_TOOLS, KEY_TOOLS, TOKEN_RE, _num, names_target, steps_of,  # noqa: E402
-                               target_view, window_keys)
+from hubguards.targets import steps_of  # noqa: E402
 import labconfig  # noqa: E402
-import input_reset  # noqa: E402
 import owners  # noqa: E402
 import pacing  # noqa: E402
 import wirelimits  # noqa: E402
@@ -774,6 +760,9 @@ def pin_identity(env):
 
 class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py PARTS)
     def __init__(self, env=None, spawn=None, inject_sessions=True, local=False):
+        # The guards' state is the hub's, set here (and what's about one driver runtime cleared in _reset_runtime): each
+        # part's docstring in lib/hubguards/ says which attributes are its. The hub's threads start here, the capture's
+        # after the core limit is 0.
         self.env = dict(os.environ if env is None else env)
         self.pin = pin_identity(self.env)
         self.settings = settings_of(self.env)
@@ -2261,7 +2250,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
                                      "handoff being opened?), so it didn't pass the call on. Check "
                                      f"`{CLI} handoff status`, then call again.")
 
-    # --- the pipeline's steps (lib/hubguards/registry.py: hub.NAME is step_NAME) -------------------------------------
+    # --- the hub's own steps at CALL (lib/hubguards/registry.py: hub.NAME is step_NAME) --------------------------------
     def step_normalise(self, call):
         # The call as the driver will run it (lib/batch_steps.py): old tool names, scalars sent as strings, and for
         # run_steps every step's shorthand and aliases, in canonical form. Every guard and pacing read this, and it's
@@ -2309,7 +2298,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
             return label
         return None
 
-    # --- results ------------------------------------------------------------------------
+    # --- a call's result and answer ----------------------------------------------------------------------------------
     def observe(self, pend, msg, key):
         rec = self.layout_pending.pop(key, None)
         res = msg.get("result")
@@ -2317,7 +2306,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
             return
         hubguards.run(pipeline.RESULT, self, hubguards.Result(pend, msg, res, rec))   # the RESULT point
 
-    # --- the pipeline's steps on what the driver sends (lib/hubguards/registry.py) ----------------------------------
+    # --- the hub's own steps at RESULT and ANSWER (lib/hubguards/registry.py: hub.NAME is step_NAME) ------------------
     def step_sessions(self, r):
         tool, res, sc, sess, args = r.tool, r.res, r.sc, r.sess, r.args
         if tool == "start_recording" and not res.get("isError"):

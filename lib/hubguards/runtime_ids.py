@@ -13,7 +13,8 @@ refused if a client sends one back. On the way in
 (untag_ids) the same fields are translated back, and one from another runtime, or one the hub never handed out, is
 refused (element_token_stale) before any guard looks at the call; in run_script's script only whole ids the hub
 issued for the current runtime are translated, and every other string is left as it is (an id that isn't the
-driver's is simply unknown to it). Clients only see the hub's ids; the guards, traces and the driver only the driver's."""
+driver's is simply unknown to it). Clients only see the hub's ids; the guards, traces and the driver only the
+driver's."""
 import re
 
 import hub_notes
@@ -49,6 +50,7 @@ TOKEN_STALE_SC = {"code": "element_token_stale", "effect": "refused", "hint": "g
 class RuntimeIds:
     """Its part of the hub (registry.PARTS); self is the hub. Its state there: sid_lock, sid_base, sid_next, sid_out,
     sid_in (kept for the hub's life: an id is never reused while it runs)."""
+
     def _hub_sid(self, gen, dsid, pinned=()):
         """The hub's id for the driver's snapshot dsid of runtime gen (made on first sight), or None when there's no room
         for a new one without forgetting one in pinned (the hub ids the answer being built uses). Under sid_lock. The
@@ -213,6 +215,7 @@ class RuntimeIds:
 
 # --- its steps (lib/hubguards/registry.py) --------------------------------------------------------------------------
 def untag(hub, call):
+    """CALL: the hub's snapshot ids back to this runtime's own; any other refuses the call."""
     name, args = call.name, call.args
     # The hub's element tokens and snapshot ids back to the driver's, for this runtime only: before any guard.
     ok, uses_ids = hub.untag_ids(name, args)
@@ -223,12 +226,14 @@ def untag(hub, call):
 
 
 def stale(hub, call):
+    """SEND_READ: a read whose ids were checked against an earlier runtime is refused."""
     if hub.up_gen != call.gen0 and call.uses_ids:
         return Refusal(TOKEN_STALE, TOKEN_STALE_SC)
     return None
 
 
 def tag(hub, a):
+    """ANSWER, last: the driver's snapshot ids in the copy that goes, as the hub's own."""
     pend, out = a.pend, a.out
     hub.tag_ids(out, pend.get("gen"))   # the hub's runtime-specific ids, never the driver's (same length)
     return None

@@ -23,6 +23,7 @@ ONE_WINDOW_READS = ("get_window_state", "verify_state", "get_browser_state", "pa
 class SiteSecrets:
     """Its part of the hub (registry.PARTS); self is the hub. Its state there: capture (the handles and shields:
     secretmask.CaptureState, made after the hub's core limit is 0), recording_dirs, the sweeping thread."""
+
     def mask_secrets(self, msg):
         """A message from the driver with its secrets as handles, in place: (how many, whether a window newly shows a
         secret, how many screenshots were taken out). The call it answers (or the hub's own read for a capture) says
@@ -174,6 +175,7 @@ class SiteSecrets:
 
 # --- its steps (lib/hubguards/registry.py) --------------------------------------------------------------------------
 def screens(hub, call):
+    """EVERY, first: no screenshot, recording or script while a window shows a secret."""
     # While a secret's handle (or a --begin shield) is live, no screenshot of its window or of the desktop is
     # taken, and no driver recording starts (lib/secretmask.py: pixels can't be masked).
     refusal, shot_note = hub.capture_screens(call.name, call.args)
@@ -185,6 +187,7 @@ def screens(hub, call):
 
 
 def mask(hub, m):
+    """MESSAGE, second: keys a site makes, as handles (likewise); a recording stops."""
     msg = m.msg
     # Keys a site makes (lib/secretmask.py), right after the card masks and before anything else sees the message:
     # each becomes a handle whose value stays here, and screenshots of a window with a live handle are taken out.
@@ -205,6 +208,7 @@ def mask(hub, m):
 
 
 def notes(hub, a):
+    """ANSWER: the secret masks' notes, in front."""
     msg, m = a.msg, a.m
     if isinstance(msg.get("result"), dict):
         if m.shots:
@@ -217,5 +221,6 @@ def notes(hub, a):
 
 
 def mask_text(hub, t):
+    """TEXT: the hub's own text with every value it holds masked."""
     t.text = hub.mask_own_text(t.text)
     return None

@@ -29,6 +29,7 @@ _GUEST = _guests.of_env()               # the guest this hub's VM runs (its mani
 class CaptureRequests:
     """Its part of the hub (registry.PARTS); self is the hub. Its state there: capture_ctx (the hub's own reads for a
     capture, by request id)."""
+
     def ask_for_capture(self, tool, args, timeout=15, seen=None):
         """One read or step of the hub's own for a capture; its answer (or None). Masked like every message (as an
         answer to this call: its window's), and never passed to a client. seen: a dict that gets what the read showed

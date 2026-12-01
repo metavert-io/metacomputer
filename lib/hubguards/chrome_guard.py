@@ -72,6 +72,7 @@ def stricter(v1, v2):
 class ChromeGuard:
     """Its part of the hub (registry.PARTS); self is the hub. Its state there: guard_lock (its input resets, one at a
     time), mpx_dirty (whether a virtual-device route was used since the last reset; unknown for a new runtime)."""
+
     def guarded_verdict(self, args, outer=None):
         """Is a call (or a run_steps step; outer = its batch, whose target applies when the step names none) aimed at
         a window the Chrome guard applies to (GUARDED_RE)? (True, None) or (False, None) when that's known; (None,
@@ -185,6 +186,7 @@ class ChromeGuard:
 
 # --- its steps (lib/hubguards/registry.py) --------------------------------------------------------------------------
 def check(hub, call):
+    """ACTING: the Chrome guard (foreground input, its refusals, the input reset; an event when it refuses)."""
     client, name = call.client, call.name
     err, note = hub.chrome_guard(name, call.args)
     unknown = next((code for text, code in UNKNOWN_TARGET.values() if err == text), None)
@@ -202,6 +204,7 @@ def check(hub, call):
 
 
 def devices_used(hub, r):
+    """RESULT: an answer showing the driver's virtual-device route marks the devices as used."""
     tool = r.tool
     if tool and MPX_RE.search(json.dumps(r.res)[:200000]):
         hub.mpx_dirty = True

@@ -325,6 +325,7 @@ class Targets:
 
 # --- its step (lib/hubguards/registry.py) ---------------------------------------------------------------------------
 def learn(hub, r):
+    """RESULT: what the hub learns from an answer (apps, windows, whose element tokens a read handed out)."""
     tool = r.tool
     if tool in ("list_windows", "launch_app", "get_window_state", "list_apps", "get_desktop_state", "run_steps"):
         # also whose element tokens a read handed out (guarded_target)

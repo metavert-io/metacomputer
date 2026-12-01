@@ -95,6 +95,7 @@ def may_use_devices(name, args):
 class Devices:
     """Its part of the hub (registry.PARTS); self is the hub. Its state there: foreground_only, input_used and
     reset_seen (this connection began using the devices then; a new runtime starts over)."""
+
     def stale_after_reset(self):
         """True when a reset was recorded (owners.input_reset_at) after this connection began to use the driver's own
         devices: its next pointer action through them would end the driver. Read under the dispatch lock (resets hold
@@ -149,12 +150,14 @@ class Devices:
 
 # --- its steps (lib/hubguards/registry.py) --------------------------------------------------------------------------
 def foreground(hub, call):
+    """ACTING: on a computer without background input, the call's input goes in the foreground."""
     if hub.foreground_only:
         call.note(foreground_only(call.name, call.args))
     return None
 
 
 def renew(hub, call):
+    """SEND: an input reset since the devices were used: a fresh driver first, or the call is refused."""
     refusal = hub.before_send(call.name, call.args, call.gen0, call.uses_ids)
     if refusal:
         return Refusal(*refusal)

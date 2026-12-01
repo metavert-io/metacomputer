@@ -17,6 +17,7 @@ PACED_RE = re.compile(browsers.apps(browsers.paced()), re.I)   # human pacing's 
 
 class Pacing:
     """Its part of the hub (registry.PARTS); self is the hub. Its state there: pacing_on, pace_rng."""
+
     def pace(self, name, args, sess):
         """Human pacing for a type_text or run_steps aimed at a paced browser's window (PACED_RE), run after every
         guard: it changes only the call's delays and adds pointer moves before pixel clicks (lib/pacing.py). It never fails a
@@ -103,6 +104,7 @@ class Pacing:
 
 # --- its step (lib/hubguards/registry.py) ---------------------------------------------------------------------------
 def pace_call(hub, call):
+    """ACTING, after every guard: human pacing (only delays and pointer moves)."""
     if hub.pacing_on and call.name in ("type_text", "run_steps"):
         # after every guard: it changes only delays and adds moves
         call.note(hub.pace(call.name, call.args, call.sess))

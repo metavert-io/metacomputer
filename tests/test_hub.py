@@ -54,6 +54,7 @@ for k in ("MCOMP_CONFIG", "MCOMP_DIRECT_BRIDGE", "MCOMP_HUB_PID"):
     os.environ.pop(k, None)
 sys.path.insert(0, os.path.join(LAB, "lib"))
 import mcp_client  # noqa: E402
+import input_reset  # noqa: E402
 import mcp_hub  # noqa: E402
 from hubguards import coordinate, devices, human_checks, runtime_ids, targets  # noqa: E402  (the hub's guards)
 import mcomp_sdk  # noqa: E402
@@ -977,8 +978,8 @@ def handoff_checks():
 
         # The Chrome guard's input reset acts on the desktop: not while the user has the computer.
         ran = []
-        real_run = mcp_hub.input_reset.run_guest
-        mcp_hub.input_reset.run_guest = lambda *a, **kw: ran.append(a) or (0, None)
+        real_run = input_reset.run_guest
+        input_reset.run_guest = lambda *a, **kw: ran.append(a) or (0, None)
         try:
             handoff.write_record({**later, "id": "h-111111111111", "status": "open", "ended": None})
             note = r.hub.input_reset()
@@ -986,7 +987,7 @@ def handoff_checks():
             handoff.end("h-111111111111", "done", "process")
             r.hub.input_reset()
         finally:
-            mcp_hub.input_reset.run_guest = real_run
+            input_reset.run_guest = real_run
         check("the hub's input reset doesn't run while the user has the computer, and does after",
               note is None and not during and len(ran) == 1, (note, during, ran))
     finally:
@@ -2536,7 +2537,7 @@ def input_reset_checks():
 
     # The hub's own (Chrome guard) reset: as every reset is made.
     seen = []
-    real = mcp_hub.input_reset.run_guest
+    real = input_reset.run_guest
 
     def guest(t, check=False, timeout=None, env=None, capture_err=False):
         fd = os.open(owners.dispatch_path(), os.O_RDWR | os.O_CREAT, 0o600)
@@ -2549,7 +2550,7 @@ def input_reset_checks():
             os.close(fd)
         seen.append((held, owners.input_reset_at(), list(t)))
         return (None, "the connection dropped")
-    mcp_hub.input_reset.run_guest = guest
+    input_reset.run_guest = guest
     try:
         before = owners.input_reset_at()
         note = r.hub.input_reset()
@@ -2567,7 +2568,7 @@ def input_reset_checks():
         local_note = r.hub.input_reset()
         r.hub.local = False
     finally:
-        mcp_hub.input_reset.run_guest = real
+        input_reset.run_guest = real
     check("the hub's own reset: under the dispatch lock held exclusively, recorded before the guest is asked, and a "
           "lost answer leaves it recorded (the next background input renews)", len(seen) >= 1 and seen[0][0]
           and seen[0][1] > before and after > before and "could not remove" in (note or "")
