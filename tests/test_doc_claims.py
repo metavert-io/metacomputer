@@ -4943,7 +4943,13 @@ def mint_claims():
          lambda m: "let code = (ans[\"error\"] as? String).flatMap { mintCodeWords[$0] != nil ? $0 : \"vendor_refused\" }" in mt
          and "let mintCodeWords: [String: String] = [" in mt and "fields[\"error\"]" not in mt and "ans[\"why\"]" not in mt),
         ("SECURITY.md", r"an id that holds any part of a\s+secret is never recorded or shown",
-         lambda m: "let safeID = idCandidate.flatMap { mintIDIsSafe($0, secrets: creds + (rawValue.map { [$0] } ?? [])) ? $0 : nil }" in mt),
+         lambda m: "let safeID = idCandidate.flatMap { mintIDIsSafe($0, secrets: answerSecrets) ? $0 : nil }" in mt
+         and "let answerSecrets = creds + (rawValue.map { [$0] } ?? [])" in mt),
+        ("SECURITY.md", r"and neither is any other field of an adapter's answer \(a target, an expiry\) that\s+holds any part of the minted value or the admin credential \(the AWS adapter, too, never answers with a user name or\s+an id holding part of the key's secret\)",
+         lambda m: "&& $0 != target && mintIDIsSafe($0, secrets: answerSecrets) ? $0 : nil }" in mt
+         and 'mintIDIsSafe(e, secrets: answerSecrets) { entry.expires = e }' in mt
+         and "if other and isinstance(other, str) and overlaps(other, secrets):" in raw("providers/aws/mint.py")
+         and "or overlaps(kid, secrets):" in raw("providers/aws/mint.py")),
         ("SECURITY.md", r"the unlock process refuses a mint or\s+capture rule asked for by anything but your own terminal \(its foreground, no agent session above it\) before it asks\s+macOS anything",
          lambda m: srv.index("if (isCapture || isMint) && !ownerTerminalPeer(who.clientPID) {") < srv.index("let la = startLocalAuth(text)")
          and "guard inTerminalForeground(pid) else { return false }" in fn("func ownerTerminalPeer")),

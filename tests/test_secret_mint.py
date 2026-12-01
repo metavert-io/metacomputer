@@ -422,6 +422,14 @@ def aws_checks():
     check("...and when that delete fails (even 'no such key'): unknown, with the key's id and the user it's under, never "
           "gone (the vault keeps track of it there, and deletes nothing under the user it asked for)",
           ans == {"outcome": "unknown", "error": "bad_answer", "key_id": kid, "target": "ci-other"}, ans)
+    for user, secret, why in ((sec, sec, "the key's secret as its user name"), (sec[:20], sec, "part of the key's secret as its user name"),
+                              (AWS_ADMIN["secret_access_key"][:16], sec, "part of the admin credential as its user name"),
+                              ("ci-other", kid[4:16] + rand(28), "another user, and an id sharing 12 characters with the key's secret")):
+        send, sent = fake_send([ok_list, made(kid, secret, user=user), gone])
+        ans = AWS.handle(dict(req), send=send)
+        check(f"P2: an answer with {why}: unknown, with no target and no id (nothing of a secret "
+              "comes back), and nothing deleted by it", ans == {"outcome": "unknown", "error": "bad_answer"} and len(sent) == 2
+              and secret not in json.dumps(ans) and user[:12] not in json.dumps(ans), ans)
     send, sent = fake_send([ok_list, made(kid, sec, user="bad user;x")])
     ans = AWS.handle(dict(req), send=send)
     check("...and one whose user isn't an IAM user's name: unknown with no id (nothing is deleted under the wrong user)",
@@ -1002,6 +1010,9 @@ KINDS = {"spy-key": {"label": "a spy", "target": "anything", "target_pattern": "
          "credential": [{"name": "token", "label": "a token", "pattern": "^[A-Za-z0-9]{8,64}$"}], "settings": [],
          "templates": False, "expiry": True, "id_is_credential": False, "max_lifetime_s": 7 * 86400}}
 req = json.loads(sys.stdin.read())
+if req["op"] == "create" and os.path.exists(%r):
+    print(open(%r).read())
+    sys.exit(0)
 if req["op"] == "create" and (req.get("target") == "slow" or os.path.exists(%r)):
     open(%r, "w").close()
     time.sleep(8)
@@ -1017,7 +1028,8 @@ n = str(int(time.time() * 1000) %% 100000)
 print(json.dumps({"ok": True, "v": 1, "kinds": KINDS} if req["op"] == "describe" else
                  {"outcome": "created", "key_id": n, "value": "spyvalue" + "x" * 20 + n, "expires": None} if req["op"] == "create" else
                  {"outcome": "deleted"}))
-""" % (spy_slow, os.path.join(TD, "spy-started"), spy_out, spy_deleted))
+""" % (os.path.join(TD, "spy-answer.json"), os.path.join(TD, "spy-answer.json"), spy_slow, os.path.join(TD, "spy-started"),
+       spy_out, spy_deleted))
     spy_token = rand(24)
     rc, out = v.tty(["mint-setup", "spy-key", "--adapter", spy, "--python", PY], [("Vault passphrase", PASS + "\n"), ("a token: ", spy_token + "\n")])
     rc2, out2 = v.tty(["rule", "add", "mint", "--kind", "spy-key", "--targets", "spy", "--targets", "slow", "--targets", "slow2",
@@ -1435,9 +1447,29 @@ def fix_checks(v, store, deploy, flaky_flag, paths):
               "rotate as usual", rca == 0 and rcb == 0 and not a and b.get("key_id") == "4242" and not b.get("unknowns")
               and ra.returncode == 0 and rb.returncode == 0 and "4242" in deleted, (outa[-200:], outb[-200:], ja, jb))
 
-    for f, title in ((_f0, "F1: a rotation never touches another key's names."), (_f1, 'F2 and F14: a rotation reaches every destination the old key went to; revoke names them'), (_f3, 'A4 + A5: a rotation keeps its target; a mint rule is removed'), (_f4, 'A11: a mint rule asked for straight at the socket (no termin'), (_f5, 'F5: a create whose answer never comes (the connection cut af'), (_f6, "F7 / A2: a vendor's words never reach anything."), (_f7, "A3: an id that's the value itself: never recorded or shown."), (_f8, "F17: a key that isn't one, and deleting it fails: kept with "), (_f9, 'F8 / A6: a retry needs a rule that still covers it; without '), (_f10, 'F9: a retry goes through the required audit sink, as a mint '), (_f11, '(The spy adapter was changed above, to see the pin refuse it'), (_f12, "F15 / A9: the owner's revoke waits for a mint of the same na"), (_f13, "F16: every destination took it, but the record couldn't be w"), (_f14, "F18: everything is checked again after the owner's answer."), (_f15, 'F19: an invalid --for never reaches the reason, the audit lo'), (_f16, 'F11: --passphrase with no --lifetime, for a kind whose keys '), (_f17, 'F20: the wrapper takes one of --kinds and --rules, once.'), (_f18, 'F3 / A10: a key is deleted with the setup that made it, even'), (_r1, "R1: resolving a cut-off rotation puts the old key back"), (_r2, "R2: a record this version doesn't know counts as unknown")):
+    def _p2():
+        # P2: every field of an adapter's answer that the vault records or says is checked against the minted value too:
+        # a target holding the value is never recorded or shown.
+        leak = "q" + rand(9, string.ascii_lowercase + string.digits)      # (the spy kind's target form, and the value)
+        ans_file = os.path.join(TD, "spy-answer.json")
+        json.dump({"outcome": "unknown", "error": "bad_answer", "key_id": "77", "target": leak, "value": leak}, open(ans_file, "w"))
+        n_audit = len(open(os.path.join(VDIR, "audit.jsonl")).read())
+        n_unlock = len(v.unlock.text())
+        r, j = v.mint("spy-key", "--for", "spy", "--as", "spy/P2")
+        os.remove(ans_file)
+        info = v.run("mint-info", "--json").stdout
+        audit = open(os.path.join(VDIR, "audit.jsonl")).read()[n_audit:]
+        spool = "".join(open(f).read() for f in glob.glob(os.path.join(TD, "spool", "*.json")))
+        e = entry_of(v, "spy/P2")
+        check("P2: an adapter's answer whose target is the minted value: never recorded or shown (the answer, mint --rules, "
+              "the audit log, the events, the unlock terminal); the possible key kept as unknown, with no id to delete in "
+              "the wrong place", r.returncode == 4 and e.get("state") == "unknown" and "key_id" not in e
+              and all(u.get("target") == "spy" and "key_id" not in u for u in e.get("unknowns", [{}]))
+              and leak not in r.stdout + r.stderr + info + audit + spool + v.unlock.text()[n_unlock:], (j, e))
+
+    for f, title in ((_f0, "F1: a rotation never touches another key's names."), (_f1, 'F2 and F14: a rotation reaches every destination the old key went to; revoke names them'), (_f3, 'A4 + A5: a rotation keeps its target; a mint rule is removed'), (_f4, 'A11: a mint rule asked for straight at the socket (no termin'), (_f5, 'F5: a create whose answer never comes (the connection cut af'), (_f6, "F7 / A2: a vendor's words never reach anything."), (_f7, "A3: an id that's the value itself: never recorded or shown."), (_f8, "F17: a key that isn't one, and deleting it fails: kept with "), (_f9, 'F8 / A6: a retry needs a rule that still covers it; without '), (_f10, 'F9: a retry goes through the required audit sink, as a mint '), (_f11, '(The spy adapter was changed above, to see the pin refuse it'), (_f12, "F15 / A9: the owner's revoke waits for a mint of the same na"), (_f13, "F16: every destination took it, but the record couldn't be w"), (_f14, "F18: everything is checked again after the owner's answer."), (_f15, 'F19: an invalid --for never reaches the reason, the audit lo'), (_f16, 'F11: --passphrase with no --lifetime, for a kind whose keys '), (_f17, 'F20: the wrapper takes one of --kinds and --rules, once.'), (_f18, 'F3 / A10: a key is deleted with the setup that made it, even'), (_r1, "R1: resolving a cut-off rotation puts the old key back"), (_r2, "R2: a record this version doesn't know counts as unknown"), (_p2, "P2: no answer field holding the minted value is recorded")):
         safe(title, f)
-        for leftover in (flaky_flag, os.path.join(TD, "record-fail"), os.path.join(TD, "spy-slow")):
+        for leftover in (flaky_flag, os.path.join(TD, "record-fail"), os.path.join(TD, "spy-slow"), os.path.join(TD, "spy-answer.json")):
             if os.path.exists(leftover):      # (a group that stopped early leaves nothing for the next)
                 os.remove(leftover)
 

@@ -288,6 +288,17 @@ def _target(req):
     return t
 
 
+def overlaps(text, secrets):
+    """Whether TEXT shares anything with one of SECRETS (each of 8 characters or more): holds one, is held by one (8
+    characters or more of it), or has 12 characters in a row of one. Such text is never answered."""
+    for sec in secrets:
+        if not isinstance(sec, str) or len(sec) < 8:
+            continue
+        if sec in text or (len(text) >= 8 and text in sec) or any(text[i:i + 12] in sec for i in range(len(text) - 11)):
+            return True
+    return False
+
+
 def create(req, iam):
     user = _target(req)
     try:
@@ -303,10 +314,16 @@ def create(req, iam):
     k = res.get("AccessKey") if isinstance(res, dict) else None
     if not isinstance(k, dict):
         return {"outcome": "unknown", "error": "bad_answer"}
-    kid, secret = k.get("AccessKeyId") or "", "".join((k.get("SecretAccessKey") or "").split())
-    if not re.match(KINDS["aws-access-key"]["key_id_pattern"], kid) or kid in secret:
+    raw = k.get("SecretAccessKey") if isinstance(k.get("SecretAccessKey"), str) else ""
+    kid, secret = k.get("AccessKeyId") or "", "".join(raw.split())
+    secrets = [secret, raw, iam.secret]
+    if not isinstance(kid, str) or not re.match(KINDS["aws-access-key"]["key_id_pattern"], kid) or overlaps(kid, secrets):
         return {"outcome": "unknown", "error": "bad_answer"}
     other = k.get("UserName")
+    if other and isinstance(other, str) and overlaps(other, secrets):
+        # A user name holding the key's secret (or the admin's): a broken answer. Nothing of it comes back, and nothing is
+        # deleted by it; the vault keeps the possible key as unknown, with no id.
+        return {"outcome": "unknown", "error": "bad_answer"}
     if other and other != user:
         # Made for another user than the one asked for: deleted under that user, here (the vault would delete it under
         # the one it asked for, where it isn't). If that fails, the answer names the user it's under, so the vault keeps

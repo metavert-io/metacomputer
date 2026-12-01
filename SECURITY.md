@@ -3816,7 +3816,9 @@ and the VM never hold it. Use it where a rule exists and the vendor has an adapt
   or a listing (the vault keeps a minted key, encrypted, only until every destination has it). A vendor's answers are
   untrusted for anything echoed or recorded: an adapter answers with an outcome and one of a fixed set of codes, the
   vault writes its own words for each, and a vendor's own error text reaches nothing; an id that holds any part of a
-  secret is never recorded or shown.
+  secret is never recorded or shown, and neither is any other field of an adapter's answer (a target, an expiry) that
+  holds any part of the minted value or the admin credential (the AWS adapter, too, never answers with a user name or
+  an id holding part of the key's secret).
 - **(b) An agent, or a script it runs, can't change what's allowed.** It can't set up or replace a kind, add or remove a
   mint rule, change a destination or the outside-rules policy, revoke a key or resolve an unknown one: through the
   command line or straight at the vault's socket. These are checked where they're done: setup, revoke, resolve and an

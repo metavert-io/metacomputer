@@ -1091,9 +1091,14 @@ extension UnlockServer {
         if k.spec.templates { extra["template"] = mintTemplate(k, target) ?? NSNull() }
         let made = runMintAdapter(kind, k, op: "create", extra, gen: k.gen)
         let creds = Array(k.credential.values)
+        // Every field of the answer the vault records or says is checked against the minted value (when the answer has
+        // one) as well as the admin credential: one that shares anything with them is never recorded or shown.
+        let rawValue = made.fields["value"] as? String
+        let answerSecrets = creds + (rawValue.map { [$0] } ?? [])
         // Where the vendor says the key is, when that's another target than the one asked for (recorded only in the
         // kind's form): never deleted, or called gone, against a target it isn't under.
-        let elsewhere = (made.fields["target"] as? String).flatMap { matches($0, k.spec.target_pattern) && $0 != target && mintIDIsSafe($0, secrets: creds) ? $0 : nil }
+        let elsewhere = (made.fields["target"] as? String).flatMap { matches($0, k.spec.target_pattern) && $0 != target && mintIDIsSafe($0, secrets: answerSecrets) ? $0 : nil }
+        let otherTarget = made.fields["target"] != nil && (made.fields["target"] as? String) != target
         if made.outcome == "not_created" {
             _ = restoreOld()
             if let other = elsewhere, made.fields["deleted"] as? Bool == true {
@@ -1102,11 +1107,16 @@ extension UnlockServer {
             return failure("the vendor didn't make it: \(made.words)")
         }
         // An id is recorded only when it's the kind's form and holds nothing of a secret.
-        let rawValue = made.fields["value"] as? String
         let idCandidate = (made.fields["key_id"] as? String).flatMap { matches($0, k.spec.key_id_pattern) ? $0 : nil }
-        let safeID = idCandidate.flatMap { mintIDIsSafe($0, secrets: creds + (rawValue.map { [$0] } ?? [])) ? $0 : nil }
+        let safeID = idCandidate.flatMap { mintIDIsSafe($0, secrets: answerSecrets) ? $0 : nil }
         if made.outcome == "unknown", let other = elsewhere {
             return unknown(made.words + " (the vendor names another target for it: \(other))", keyID: safeID, at: other)
+        }
+        if made.outcome == "unknown" && otherTarget {
+            // Another target the vault can't record (not the kind's form, or holding a secret): where the key is isn't
+            // known, so nothing is deleted by its id, and the record keeps no id that would be deleted in the wrong place.
+            return unknown(made.words + " (the vendor named another target for it, one the vault can't record)"
+                           + (safeID.map { "; the key's id is \($0)" } ?? ""), keyID: nil)
         }
         if made.outcome == "unknown" {
             if let kid = safeID {
@@ -1131,7 +1141,7 @@ extension UnlockServer {
         entry.state = "delivering"
         entry.previous = nil
         entry.fingerprint = fp
-        if let e = made.fields["expires"] as? String, matches(e, "^[0-9][0-9T:.+Z-]{9,39}$"), mintIDIsSafe(e, secrets: creds + [raw]) { entry.expires = e }
+        if let e = made.fields["expires"] as? String, matches(e, "^[0-9][0-9T:.+Z-]{9,39}$"), mintIDIsSafe(e, secrets: answerSecrets) { entry.expires = e }
         if !k.spec.expiry { entry.rotate_by = isoTime(now.addingTimeInterval(TimeInterval(plan.lifetime))) }
         rec["key_id"] = kid
         rec["fingerprint"] = fp
@@ -1459,7 +1469,7 @@ func cmdMintSetup(_ paths: Paths, _ argv: [String]) throws -> Int32 {
             let chk = runMintAdapter(kind, k, op: "check-template", ["template": obj], timeout: 30)
             guard chk.outcome == "ok" else {
                 // The adapter's words about the owner's own file, shown only here, at the owner's terminal.
-                let why = (chk.fields["why"] as? String).map { clean($0, max: 300) } ?? chk.words
+                let why = (chk.fields["why"] as? String).flatMap { mintIDIsSafe($0, secrets: Array(k.credential.values)) ? clean($0, max: 300) : nil } ?? chk.words
                 throw VaultError("--template \(n): \(why)")
             }
             let canon = try JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys])
