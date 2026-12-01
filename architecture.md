@@ -54,7 +54,7 @@ driver directly, Lume for the VM, and a loopback-only VNC view.
 
 | Component | Version / pin | Where | Role |
 | --- | --- | --- | --- |
-| mcomp-vm (default; formerly lume-secure) | metacomputer's build of Lume (made by Metavert, not by Cua): Lume 0.7.2 (`lume-v0.7.2`, `f30fbc0`) + its patches (revision 3): `lume run --no-share-clipboard / --no-share-audio / --no-share-rosetta / --no-share-folders / --no-host-sharing` (Lume's default sharing is unchanged), and for macOS VMs `create --isolated-install`, `setup --no-boot`, the network "none" and the setup's typing channel; built from source, ad-hoc signed with Lume's virtualization entitlement | `~/.local/share/mcomp-vm/`, wrapper `~/.local/bin/mcomp-vm`, from github.com/metavert-io/metacomputer-vm (`MCOMP_VM_TAG`, `MCOMP_VM_COMMIT`). While `LUME`'s runner isn't installed and `~/.local/bin/lume-secure` is, `scripts/lib.sh` uses that one and prints a notice | VM lifecycle on Virtualization.framework; telemetry disabled; no LaunchAgent |
+| mcomp-vm (default; formerly lume-secure) | metacomputer's build of Lume (made by Metavert, not by Cua): Lume 0.7.2 (`lume-v0.7.2`, `f30fbc0`) + its patches (revision 4): `lume run --no-share-clipboard / --no-share-audio / --no-share-rosetta / --no-share-folders / --no-host-sharing` (Lume's default sharing is unchanged), and for macOS VMs `create --isolated-install`, `setup --no-boot`, the network "none", the setup's typing channel and the loopback live view behind its front door (`run --vnc loopback`); built from source, ad-hoc signed with Lume's virtualization entitlement | `~/.local/share/mcomp-vm/`, wrapper `~/.local/bin/mcomp-vm`, from github.com/metavert-io/metacomputer-vm (`MCOMP_VM_TAG`, `MCOMP_VM_COMMIT`). While `LUME`'s runner isn't installed and `~/.local/bin/lume-secure` is, `scripts/lib.sh` uses that one and prints a notice | VM lifecycle on Virtualization.framework; telemetry disabled; no LaunchAgent |
 | Lume (alternative) | 0.7.2 (Developer ID, notarized; sha256 `c96cf5a7…`) | `~/.local/share/lume/lume.app`, wrapper `~/.local/bin/lume` | the same, with clipboard, audio and Rosetta always attached |
 | mcomp-netgw | cua-netgw, built from trycua/cua `ca6a643` (`libs/cua/netgw`) with `patches/netgw/` | `vendor/bin/mcomp-netgw` | user-mode network for the VM (Lume `gateway:` mode); egress rules; loopback forwards |
 | rclone (only for S3 volumes) | 1.75.2 osx-arm64 (sha256 `610ab7d4…`; `SHA256SUMS` signed by `FBF737EC…54FA`) | `.cache/rclone-v1.75.2/rclone`, fetched on first use | two-way sync of S3 volumes' local copies with their buckets, on the Mac |
@@ -1271,9 +1271,13 @@ mcp_lazy / hub: initialize ─▶ IDENTITY + HABITS + learned_notes() + the driv
 
 ## Known limitations
 
-- **Lume VNC is not loopback-only.** `_VZVNCServer` listens on every interface;
-  `metacomputer` always runs `--vnc disabled` and uses guest x11vnc behind the
-  gateway's loopback forward instead.
+- **Lume VNC is not loopback-only.** `_VZVNCServer` listens on every interface
+  as Lume starts it; `metacomputer` never runs `--vnc enabled`. An Ubuntu VM's live
+  view is the guest's x11vnc behind the gateway's loopback forward. A macOS VM's is
+  mcomp-vm's `--vnc loopback` (0.7.2-mcomp.4 or later): the same private server,
+  held to 127.0.0.1 by the runner (an interposer on Network.framework's listener
+  address calls, its listeners read back before the VM is attached), checked with its
+  `vnc-loopback-check` before every start, and left off when that fails.
 - **`lume stop` is a hard power-off for detached Linux VMs.** `metacomputer stop`
   shuts down from inside the guest and uses Lume's stop only as a fallback.
 - **One gateway per VM run.** A gateway keeps talking to the Lume process it

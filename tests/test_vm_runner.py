@@ -164,8 +164,8 @@ def lib_cases(td):
 
 # --- install.sh -------------------------------------------------------------------
 NEW_REPO = "https://github.com/metavert-io/metacomputer-vm.git"
-NEW_TAG = "v0.7.2-mcomp.3"
-NEW_COMMIT = "32feaa1b9512854f1803eb8b322c7d0c909b02b6"
+NEW_TAG = "v0.7.2-mcomp.4"
+NEW_COMMIT = "eb8db37f5b44dbbe05177cff5a13a217d525ef2c"
 
 
 # --- scripts/lib.sh vm_status: what the runner can't have seen ----------------------------------------------------
@@ -417,7 +417,7 @@ def install_cases(td):
     n = [0]
 
     def install(args, local_env=None, have=(), head=NEW_COMMIT, runner="mcomp-vm", build_info=False,
-                build_version="0.7.2-mcomp.3", extra_env=None):
+                build_version="0.7.2-mcomp.4", extra_env=None):
         n[0] += 1
         home = os.path.join(td, f"ihome{n[0]}")
         os.makedirs(home)

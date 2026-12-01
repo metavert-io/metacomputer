@@ -15,7 +15,7 @@ build.sh               its build steps (bash hooks, gs_macos_*): the restore ima
                        device, the first boot to the setup screen, mcomp-vm's offline setup (the setup admin's typeable
                        password, the overlay: the pinned host key, sshd's settings, both accounts' key lists), the
                        first-login script, the payload over SSH, how far it got, the password into the login Keychain
-cli.sh                 its part of bin/metacomputer (gs_macos_cli_*): `metacomputer macos approve|consents`, what
+cli.sh                 its part of bin/metacomputer (gs_macos_cli_*): `metacomputer macos approve|consents|baseline`, what
                        `vm create --os macos` adds to a computer's settings (and asks once), `view --open`
 provision/             the payload, copied over SSH into the VM after its first login
   provision.sh         the setup, as root: Software Update off, cua (standard, autologin), Setup Assistant's panes

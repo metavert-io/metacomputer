@@ -10,11 +10,13 @@ The host's own metacomputer is a stand-in here (it records what the agent asks a
 agent, the controller's commands and sshd are the real ones. Nothing here builds or starts a VM.
 
 Run: python3 tests/test_hosts.py"""
+import glob
 import json
 import os
 import re
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -73,6 +75,7 @@ GOOD = {
     "mchost/1 checkpoint w restore b": ("checkpoint", {"vm": "w", "action": "restore", "label": "b"}),
     "mchost/1 checkpoint w delete b": ("checkpoint", {"vm": "w", "action": "delete", "label": "b"}),
     "mchost/1 ssh abcdefghijklmnopq": ("ssh", {"vm": "abcdefghijklmnopq"}), "mchost/1 view w": ("view", {"vm": "w"}),
+    "mchost/1 approved m1": ("approved", {"vm": "m1"}),
 }
 BAD = {
     None: "no request", "": "no request", "hello": "protocol", "mchost/2 hello": "protocol", "mchost/1": "operation",
@@ -98,6 +101,7 @@ BAD = {
     "mchost/1 checkpoint w list b": "takes no label", "mchost/1 checkpoint w save B": "lowercase",
     "mchost/1 checkpoint w save " + "b" * 41: "checkpoint's name", "mchost/1 checkpoint w save b c": "too many",
     "mchost/1 ssh": "missing", "mchost/1 ssh a b": "too many", "mchost/1 view w x": "too many",
+    "mchost/1 approved": "missing", "mchost/1 approved m1 now": "too many", "mchost/1 approved M1": "lowercase",
 }
 
 
@@ -115,7 +119,7 @@ def grammar():
         except W.Refused as e:
             check(f"the agent refuses {str(line)[:60]!r} ({why})", why in str(e), e)
     check("every operation is in the grammar, and nothing else is", set(W.OPERATIONS) == {
-        "hello", "list", "status", "id", "create", "start", "stop", "delete", "checkpoint", "ssh", "view"})
+        "hello", "list", "status", "id", "create", "start", "stop", "delete", "checkpoint", "approved", "ssh", "view"})
     check("the operating systems a host makes are the registered guests", tuple(W.OSES) == ("ubuntu", "macos"), W.OSES)
     try:
         W.command("status", "a b")
@@ -160,12 +164,23 @@ def grammar():
                      ({"keys": dict(keys, ops="ssh-rsa AAAA")}, "isn't an ed25519"),
                      ({"keys": dict(keys, mcp=keys["ops"])}, "of its own"),
                      ({"keys": keys, "view_password": "a b"}, "password"), ({"keys": keys, "view_password": 5}, "password"),
+                     ({"keys": keys, "admin_password": "short-1"}, "setup admin's password"),
+                     ({"keys": keys, "admin_password": "has space-in-it-01"}, "setup admin's password"),
+                     ({"keys": keys, "admin_password": 12}, "setup admin's password"),
                      ([keys], "nothing else")):
         try:
             W.keys_document(bad)
             check(f"create's keys document refused: {why}", False)
         except W.Refused as e:
             check(f"create's keys document refused: {why}", why in str(e), e)
+    doc = {"keys": keys, "view_password": "Abcd2345", "admin_password": "acorn-amber-anchor-arch-07"}
+    check("create's keys document may carry the setup admin's password (a guest whose build takes one), given back "
+          "apart, never in a message", W.keys_document(doc) == (keys, "Abcd2345")
+          and W.admin_password(doc) == "acorn-amber-anchor-arch-07" and W.admin_password({"keys": keys}) is None)
+    try:
+        W.admin_password({"keys": keys, "admin_password": "acorn amber anchor arch 07"})
+    except W.Refused as e:
+        check("...a bad one is refused without being repeated", "acorn" not in str(e), e)
 
 
 # --- a checkout copy for the host, with its own metacomputer stand-in -----------------------------------------------
@@ -257,9 +272,22 @@ if a[:1] == ["--vm"] and a[2:3] in (["start"], ["stop"]):
             except OSError: time.sleep(0.1)
         if gw.poll() is not None:       # (what answered, if anything, isn't the stand-in's gateway: its port was taken)
             print(f"the stand-in gateway didn't start on 127.0.0.1:{port}"); sys.exit(4)
+        if "GUEST=macos" in open(vmfile(n)).read():
+            # Its runner, serving its loopback live view on VNC_PORT (the command line vm_start gives a run of it).
+            vport = int([ln.split("=")[1] for ln in open(vmfile(n)) if ln.startswith("VNC_PORT=")][0])
+            how = ["--vnc", "disabled"] if os.path.exists(os.path.join(LAB, "stub-old-runner")) else \
+                ["--vnc", "loopback", "--vnc-port", str(vport), "--vnc-password-file", "/x/vnc-pass"]
+            rn = subprocess.Popen([sys.executable, os.path.join(LAB, "echo.py"), str(vport), "run", n, "--display", "none",
+                                   *how], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            open(os.path.join(rd, "lume.pid"), "w").write(str(rn.pid))
+            for _ in range(50):
+                try: socket.create_connection(("127.0.0.1", vport), timeout=0.2).close(); break
+                except OSError: time.sleep(0.1)
     print(a[2] + "ed"); sys.exit(0)
 if a[:2] == ["vm", "delete"]:
     n = a[2]; os.remove(vmfile(n)); save([v for v in load() if v["name"] != n]); print("deleted"); sys.exit(0)
+if a[:1] == ["--vm"] and a[2:4] == ["macos", "baseline"]:
+    print("macos baseline of " + a[1]); sys.exit(0)
 if a[:1] == ["--vm"] and a[2:3] in (["checkpoint"], ["restore"]):
     if a[3:4] == ["--delete"]:
         save([v for v in load() if v["name"] != a[1] + "-ckpt-" + a[4]])
@@ -373,17 +401,20 @@ class Host:
 
     def close(self):
         for f in os.listdir(os.path.join(self.co, ".run-vms")) if os.path.isdir(os.path.join(self.co, ".run-vms")) else []:
-            p = os.path.join(self.co, ".run-vms", f, "netgw.pid")
-            if os.path.exists(p):
-                try:
-                    stop_pid(int(open(p).read()))
-                except (OSError, ValueError):
-                    pass
+            for pf in ("netgw.pid", "lume.pid"):
+                p = os.path.join(self.co, ".run-vms", f, pf)
+                if os.path.exists(p):
+                    try:
+                        stop_pid(int(open(p).read()))
+                    except (OSError, ValueError):
+                        pass
 
 
-def keys_doc(seed, pw="Abcd2345"):
-    """A create's stdin: a key per role, and the live view's password (none for a guest without VNC: pw=None)."""
+def keys_doc(seed, pw="Abcd2345", admin=None):
+    """A create's stdin: a key per role, the live view's password (none: pw=None) and the setup admin's (admin)."""
     doc = {"keys": {r: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI" + c * 43 for r, c in zip(W.ROLES, seed)}}
+    if admin is not None:
+        doc["admin_password"] = admin
     return json.dumps(dict(doc, **({"view_password": pw} if pw is not None else {}))).encode()
 
 
@@ -400,6 +431,9 @@ def _agent_requests(h):
     check("hello: the protocol, this controller's id, the host's facts and the 2-VM limit", rc == 0 and ans and
           ans["protocol"] == "mchost/1" and ans["controller"] == "ctrla1" and ans["vms"] == 0 and
           any(x["os"] == "macos" and x["max"] == 2 for x in ans["limits"]), (rc, ans, err))
+    check("...and its features: what it takes beyond mchost/1 as it began (a macOS VM's live view and setup admin's "
+          "password, approved), which a controller checks before it asks for them", rc == 0 and ans
+          and ans.get("features") == ["runner_vnc", "admin_password", "approved"], ans)
     rc, ans, err = h.ask("ctrla1", None)
     check("no request (ssh with no command, or sftp): refused, exit 2", rc == 2 and "no request" in err, (rc, err))
     n = len(h.log())
@@ -460,9 +494,9 @@ def _agent_requests(h):
           "folder, no entry in the list, nothing run)", rc == 1 and "password" in err and "w3" not in reg
           and not os.path.lexists(os.path.join(h.home, ".ssh", "metacomputer-ctrla1-w3"))
           and not any("ctrla1-w3" in c for c in h.calls()), (rc, err))
-    rc, ans, err = h.ask("ctrla1", "mchost/1 create w3 macos", keys_doc("FGHIJ"))
-    check("...and a macOS VM given a live view's password (it has none to relay): refused the same way",
-          rc == 1 and "no view_password" in err and not os.path.lexists(os.path.join(h.home, ".ssh", "metacomputer-ctrla1-w3")),
+    rc, ans, err = h.ask("ctrla1", "mchost/1 create w3 ubuntu", keys_doc("FGHIJ", admin="acorn-amber-anchor-arch-07"))
+    check("...and an Ubuntu VM given a setup admin's password (its build takes none): refused the same way",
+          rc == 1 and "admin_password" in err and not os.path.lexists(os.path.join(h.home, ".ssh", "metacomputer-ctrla1-w3")),
           (rc, err))
     os.makedirs(os.path.join(h.home, ".ssh", "metacomputer-ctrla1-w4"))
     rc, ans, err = h.ask("ctrla1", "mchost/1 create w4 ubuntu", keys_doc("FGHIJ"))
@@ -917,6 +951,322 @@ def backpressure(h, env, port, rd, listening, sit, lstart):
             g.wait()
 
 
+def macos_live_view(td):
+    h = Host(td, "macview")
+    try:
+        _macos_live_view(h)
+    finally:
+        h.close()
+
+
+def _macos_live_view(h):
+    """A macOS VM on a host (runner_vnc: its live view is its runner's, on the host's 127.0.0.1 only): its passwords
+    at create, the view relay to its runner (with the gateway's checks, caps and the owner's hold), and approved."""
+    rc, ans, err = h.ask("ctrla1", "mchost/1 create mac1 macos", keys_doc("ABCDE", admin="acorn-amber-anchor-arch-07"))
+    check("create of a macOS VM with the live view's password and the setup admin's: made", rc == 0 and ans
+          and ans["os"] == "macos" and ans.get("owner_step") == "metacomputer --vm ctrla1-mac1 macos approve", (rc, ans, err))
+    d = os.path.join(h.home, ".ssh", "metacomputer-ctrla1-mac1")
+    vp, ap = os.path.join(d, "vnc-pass"), os.path.join(d, "admin-password")
+    check("...the live view's password (its runner serves the view with it) and the setup admin's (its build takes it "
+          "as it is) in its folder, each 0600, before its build ran",
+          open(vp).read() == "Abcd2345" and open(ap).read() == "acorn-amber-anchor-arch-07"
+          and oct(os.stat(vp).st_mode & 0o777) == "0o600" and oct(os.stat(ap).st_mode & 0o777) == "0o600")
+    rc, ans, err = h.ask("ctrla1", "mchost/1 create mac2 macos", keys_doc("FGHIJ", pw=None))
+    check("...a macOS VM without them (an older controller): made all the same (its own start makes a password for the "
+          "host's owner)", rc == 0 and not os.path.exists(os.path.join(h.home, ".ssh", "metacomputer-ctrla1-mac2", "vnc-pass")),
+          (rc, err))
+    rc, ans, err = h.ask("ctrla1", "mchost/1 create mac3 macos from=mac1", keys_doc("KLMNO", admin="acorn-amber-anchor-arch-07"))
+    check("a copy given a setup admin's password (it has its source's): refused, nothing made", rc == 1
+          and "its source's setup admin" in err and not os.path.exists(os.path.join(h.co, "config", "vms", "ctrla1-mac3.env")),
+          (rc, err))
+    log_text = open(os.path.join(h.co, "logs", "host-agent.log")).read()
+    check("neither password is ever in the agent's log", "Abcd2345" not in log_text and "acorn-amber" not in log_text)
+
+    rc, ans, err = h.ask("ctrla1", "mchost/1 view mac1")
+    check("view relay of a stopped macOS VM: refused", rc == 1 and "isn't running" in err, (rc, err))
+    rc, ans, err = h.ask("ctrla1", "mchost/1 start mac1")
+    check("start of the macOS VM (its runner, stood in for, serves its live view)", rc == 0, (rc, err))
+    rd = os.path.join(h.co, ".run-vms", "ctrla1-mac1")
+    vport = int([ln.split("=")[1] for ln in open(os.path.join(h.co, "config", "vms", "ctrla1-mac1.env"))
+                 if ln.startswith("VNC_PORT=")][0])
+    env = h.env({"SSH_ORIGINAL_COMMAND": "mchost/1 view mac1", "SSH_CONNECTION": "192.0.2.7 1 192.0.2.1 22"})
+    r = subprocess.run(h.argv("ctrla1"), input=b"ping", capture_output=True, env=env, timeout=30)
+    check("view relay of a macOS VM: the agent's stdin to its runner's live view on the host's 127.0.0.1:VNC_PORT, and "
+          "back, byte for byte (before this, refused: its live view was its window on the host's screen)",
+          r.returncode == 0 and r.stdout == b"SSH-2.0-gateway-stand-in\r\nPING", r)
+    check("...logged with its bytes, as an Ubuntu VM's view", h.log()[-1].get("op") == "view" and h.log()[-1]["rc"] == 0
+          and h.log()[-1]["bytes"] == {"up": 4, "down": 30}, h.log()[-1])
+    runner = int(open(os.path.join(rd, "lume.pid")).read())
+    write(os.path.join(rd, "lume.pid"), str(int(open(os.path.join(rd, "netgw.pid")).read())))
+    r = subprocess.run(h.argv("ctrla1"), input=b"ping", capture_output=True, env=env, timeout=30)
+    check("view relay when the run process on record isn't that VM's runner (here its gateway): refused, nothing relayed",
+          r.returncode == 1 and r.stdout == b"" and b"runs without its live view" in r.stderr, r)
+    other = subprocess.Popen([PY, os.path.join(h.co, "echo.py"), str(free_port()), "run", "ctrla1-mac1", "--vnc",
+                              "loopback", "--vnc-port", str(vport)], start_new_session=True)
+    try:
+        time.sleep(0.5)
+        write(os.path.join(rd, "lume.pid"), str(other.pid))
+        r = subprocess.run(h.argv("ctrla1"), input=b"ping", capture_output=True, env=env, timeout=30)
+        check("view relay when the process on record says it's that VM's runner but isn't the one listening on its port: "
+              "refused, nothing relayed", r.returncode == 1 and r.stdout == b"" and b"isn't ctrla1-mac1's runner" in r.stderr, r)
+    finally:
+        other.kill()
+        other.wait()
+    write(os.path.join(rd, "lume.pid"), str(runner))
+    lstart = " ".join(subprocess.run(["/bin/ps", "-o", "lstart=", "-p", str(os.getpid())], capture_output=True,
+                                     text=True).stdout.split())
+    sit = os.path.join(rd, "owners", "sitting")
+    write(sit, json.dumps({"pid": os.getpid(), "start": lstart, "what": "macos approve"}))
+    r = subprocess.run(h.argv("ctrla1"), input=b"ping", capture_output=True, env=env, timeout=30)
+    check("view relay while the host's owner is approving that VM there (their sitting): refused, nothing relayed",
+          r.returncode == 1 and r.stdout == b"" and b"approving" in r.stderr, r)
+    os.remove(sit)
+    p = subprocess.Popen(h.argv("ctrla1"), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+    banner = p.stdout.read(len(b"SSH-2.0-gateway-stand-in\r\n"))
+    write(sit, json.dumps({"pid": os.getpid(), "start": lstart, "what": "macos approve"}))
+    t0 = time.time()
+    try:
+        p.wait(timeout=15)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        p.wait()
+    took, perr = time.time() - t0, p.stderr.read()
+    for f in (p.stdin, p.stdout, p.stderr):
+        try:
+            f.close()
+        except OSError:
+            pass
+    check("a view relay that runs when the host's owner takes the VM: closed within seconds, saying why (the same relay "
+          "as SSH's: its 2 s look, its 256 KB caps)", banner.startswith(b"SSH-2.0-") and p.returncode == 1 and took < 8
+          and b"the relay was closed" in perr, (p.returncode, round(took, 1), perr))
+    os.remove(sit)
+    # A runner that serves no live view (an older one, or its port taken when it started): nothing to relay.
+    rc, ans, err = h.ask("ctrla1", "mchost/1 stop mac1")
+    stop_pid(runner)
+    write(os.path.join(h.co, "stub-old-runner"), "")
+    rc, ans, err = h.ask("ctrla1", "mchost/1 start mac1")
+    r = subprocess.run(h.argv("ctrla1"), input=b"ping", capture_output=True, env=env, timeout=30)
+    check("view relay of a VM whose runner runs it without its live view (--vnc disabled: an older runner): refused, "
+          "saying so", r.returncode == 1 and r.stdout == b"" and b"runs without its live view" in r.stderr
+          and b"0.7.2-mcomp.4" in r.stderr, r)
+    os.remove(os.path.join(h.co, "stub-old-runner"))
+    # approved: the host's own `macos baseline` (which checks the approvals itself), under the host's lock on the VM
+    n = len(h.calls())
+    rc, ans, err = h.ask("ctrla1", "mchost/1 approved mac1")
+    fds = [json.loads(ln) for ln in open(os.path.join(h.co, "stub-fds.log"))][-1]
+    check("approved: this Mac's own `--vm ctrla1-mac1 macos baseline` (it checks the three approvals itself and only "
+          "then takes the baseline), run under the host's lock on the VM (descriptor 7)",
+          rc == 0 and ans and ans.get("approved") is True and h.calls()[n:] == ["--vm ctrla1-mac1 macos baseline"]
+          and "7" in fds["held"], (rc, ans, err, h.calls()[n:], fds))
+    write(os.path.join(h.co, "stub-fail"), "macos baseline")
+    rc, ans, err = h.ask("ctrla1", "mchost/1 approved mac1")
+    check("...when the host's own check refuses (an approval isn't on): refused, saying so", rc == 1
+          and "baseline wasn't taken on this host" in err, (rc, err))
+    os.remove(os.path.join(h.co, "stub-fail"))
+    rc, ans, err = h.ask("ctrla1", "mchost/1 create ub1 ubuntu", keys_doc("PQRST"))
+    n = len(h.calls())
+    rc, ans, err = h.ask("ctrla1", "mchost/1 approved ub1")
+    check("approved of an Ubuntu VM (no approval of its own): refused, nothing run", rc == 1
+          and "no approval of its own" in err and len(h.calls()) == n, (rc, err))
+    rc, ans, err = h.ask("ctrlb2", "mchost/1 approved mac1")
+    check("another controller's approved of it: no VM of its own by that name", rc == 1 and "no VM mac1" in err, (rc, err))
+
+
+def rfb_type_checks():
+    """lib/rfb.py type: the setup admin's password typed through a live view as key events, against a stand-in VNC
+    server here (VNC authentication with the live-view password, then only KeyEvents read)."""
+    import threading
+    sys.path.insert(0, os.path.join(LAB, "lib"))
+    import rfb
+    got = {"keys": [], "auth": None, "connected": False}
+
+    def server(sock, password, mode="ok"):
+        sock.settimeout(10)
+        try:
+            c, _ = sock.accept()
+        except OSError:
+            return
+        got["connected"] = True
+        with c:
+            if mode == "notrfb":
+                c.sendall(b"SSH-2.0-not-vnc\r\n")
+                time.sleep(1)
+                return
+            c.sendall(b"RFB 003.008\n")
+            c.recv(12)
+            if mode == "trickle":           # VNC authentication offered, then its challenge a byte a second
+                c.sendall(b"\x01\x02")
+                c.recv(1)
+                for _ in range(30):
+                    time.sleep(1)
+                    try:
+                        c.sendall(b"\x01")
+                    except OSError:
+                        return
+                return
+            if mode == "none":              # security type None only: a server that wants no password
+                c.sendall(b"\x01\x01")
+                if c.recv(1) == b"\x01":
+                    c.sendall(struct.pack(">I", 0))
+                    c.recv(1)
+                    c.sendall(struct.pack(">HH", 1920, 1080) + bytes(16) + struct.pack(">I", 4) + b"fake")
+                    buf = b""
+                    c.settimeout(3)
+                    try:
+                        while True:
+                            d = c.recv(4096)
+                            if not d:
+                                break
+                            buf += d
+                    except OSError:
+                        pass
+                    got["keys"] = [buf[i:i + 8] for i in range(0, len(buf), 8)]
+                return
+            c.sendall(b"\x01\x02")
+            c.recv(1)
+            challenge = os.urandom(16)
+            c.sendall(challenge)
+            resp = b""
+            while len(resp) < 16:
+                resp += c.recv(16 - len(resp))
+            ok = resp == rfb.vnc_response(password, challenge)
+            got["auth"] = ok
+            c.sendall(struct.pack(">I", 0 if ok else 1))
+            if not ok:
+                return
+            c.recv(1)
+            if mode == "bigname":           # a ServerInit whose name is 4 GB long
+                c.sendall(struct.pack(">HH", 1920, 1080) + bytes(16) + struct.pack(">I", 0xFFFFFFFF) + b"x" * 1024)
+                time.sleep(2)
+                return
+            c.sendall(struct.pack(">HH", 1920, 1080) + b"\x20\x18\x00\x01\x00\xff\x00\xff\x00\xff\x10\x08\x00\x00\x00\x00"
+                      + struct.pack(">I", 4) + b"mac1")
+            buf = b""
+            while True:
+                d = c.recv(4096)
+                if not d:
+                    break
+                buf += d
+            while len(buf) >= 8 and buf[0] == 4:
+                down, sym = buf[1], struct.unpack(">I", buf[4:8])[0]
+                got["keys"].append((sym, down))
+                buf = buf[8:]
+            got["rest"] = len(buf)
+
+    def serve(password="Ab3dEf7h", mode="ok"):
+        got.update(keys=[], auth=None, rest=None, connected=False)
+        sock = socket.socket()
+        sock.bind(("127.0.0.1", 0))
+        sock.listen(1)
+        t = threading.Thread(target=server, args=(sock, password, mode), daemon=True)
+        t.start()
+        return sock, t
+
+    sock, t = serve()
+    try:
+        n = rfb.type_text(sock.getsockname()[1], "Ab3dEf7h", "acorn-amber-07")
+    except Exception as e:  # noqa: BLE001
+        n = repr(e)
+    t.join(5)
+    sock.close()
+    want = [(ord(ch), d) for ch in "acorn-amber-07" for d in (1, 0)]
+    check("rfb.py's type_text: VNC authentication with the live-view password, then the text as key events (each key "
+          "down, then up), nothing else sent", n == 14 and got["auth"] is True and got["keys"] == want
+          and got["rest"] == 0, (n, got))
+    sock, t = serve()
+    try:
+        rfb.type_text(sock.getsockname()[1], "wrong-one", "acorn-amber-07")
+        refused = False
+    except rfb.VNCError:
+        refused = True
+    t.join(5)
+    sock.close()
+    check("...a password the live view refuses: VNCError, no key sent", refused and got["auth"] is False
+          and got["keys"] == [], got)
+    for text in ("Capital-01", "has space", "dot.dot", "", "a" * 65, "tab\tx"):
+        sock, t = serve()
+        try:
+            rfb.type_text(sock.getsockname()[1], "Ab3dEf7h", text)
+            ok = False
+        except ValueError as e:
+            ok = text.strip() == "" or text not in str(e)
+        sock.close()
+        t.join(11)
+        check(f"...a text it doesn't type ({text[:12]!r}: lowercase letters, digits and dashes only): refused before "
+              "anything is connected, the text never repeated", ok and not got["connected"], got)
+    # With a password, only VNC authentication: a server offering none (one that took the port, say) gets nothing.
+    sock, t = serve(mode="none")
+    try:
+        rfb.type_text(sock.getsockname()[1], "Ab3dEf7h", "acorn-amber-07")
+        said = "typed"
+    except Exception as e:  # noqa: BLE001 (before the fixes, other errors too)
+        said = str(e)
+    t.join(8)
+    sock.close()
+    check("...a server that offers no VNC authentication (security type None only): refused, no key sent (before: it "
+          "typed the password into it)", "doesn't offer VNC authentication" in said and got["keys"] == [], (said, got))
+    # A desktop name 4 GB long: refused at once, nothing more read.
+    sock, t = serve(mode="bigname")
+    t0 = time.time()
+    try:
+        rfb.type_text(sock.getsockname()[1], "Ab3dEf7h", "acorn-amber-07")
+        said = "typed"
+    except Exception as e:  # noqa: BLE001 (before the fixes, other errors too)
+        said = str(e)
+    took = time.time() - t0
+    t.join(5)
+    sock.close()
+    check("...a ServerInit whose desktop name is 4 GB long: refused at once (4 KB at most), no key sent",
+          "desktop name" in said and took < 3 and got["keys"] == [], (said, round(took, 1)))
+    # A server that trickles its challenge a byte a second: the handshake has its time in all, not per read.
+    sock, t = serve(mode="trickle")
+    t0 = time.time()
+    v = rfb.LiveView(sock.getsockname()[1], "Ab3dEf7h", timeout=2.0)
+    try:
+        with v:
+            said = "connected"
+    except Exception as e:  # noqa: BLE001 (before the fixes, other errors too)
+        said = str(e)
+    took = time.time() - t0
+    sock.close()
+    check("...a server that trickles its challenge a byte a second: given up after its time in all (2 s here), the "
+          "socket closed (before: it waited as long as bytes came)", "took more than 2 s" in said and took < 5
+          and v.sock is None, (said, round(took, 1), v.sock))
+    sock, t = serve(mode="notrfb")
+    v = rfb.LiveView(sock.getsockname()[1], "Ab3dEf7h")
+    try:
+        with v:
+            said = "connected"
+    except Exception as e:  # noqa: BLE001 (before the fixes, other errors too)
+        said = str(e)
+    t.join(5)
+    sock.close()
+    check("...a connection that fails its handshake (not a VNC server) inside `with`: its socket closed, not left "
+          "open", said == "not a VNC server" and v.sock is None, (said, v.sock))
+    # The command: the user's own step at their own terminal; this suite's run isn't one (nothing is read or connected).
+    sock, t = serve()
+    r_fd, w_fd = os.pipe()
+    os.write(w_fd, b"Ab3dEf7h\nacorn-amber-07\n")
+    os.close(w_fd)
+    r = subprocess.run([PY, os.path.join(LAB, "lib", "rfb.py"), "type", "--vm", "hm2", "--input-fd", "3"],
+                       stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30,
+                       pass_fds=(r_fd,), preexec_fn=lambda: os.dup2(r_fd, 3))
+    os.close(r_fd)
+    sock.close()
+    t.join(11)
+    check("rfb.py type without the user's own terminal: refused (exit 3), nothing connected, neither password nor the "
+          "text in what it says", r.returncode == 3 and "own terminal" in r.stderr and not got["connected"]
+          and "Ab3dEf7h" not in r.stdout + r.stderr and "acorn" not in r.stdout + r.stderr, (r.returncode, r.stderr))
+    r = subprocess.run([PY, os.path.join(LAB, "lib", "rfb.py"), "type", "--port", "5999", "--input-fd", "3"],
+                       stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+    check("...and it has no --port any more (a port here is what another program could take): a usage error",
+          r.returncode == 2, (r.returncode, r.stderr[-200:]))
+    src = open(os.path.join(LAB, "guests", "macos", "cli.sh")).read()
+    want = "3< <(printf '%s\\n' \"$(vnc_password_get | head -n 1)\" \"$(gs_macos_admin_password | head -n 1)\")"
+    check("...and macos approve hands it the passwords on descriptor 3, each on its own line, its stdin the person's "
+          "terminal (never an argument)", '"$LAB_ROOT/lib/rfb.py" type --vm "$VM_NAME" --input-fd 3' in src
+          and want in src, want)
+
 # --- the controller's side -----------------------------------------------------------------------------------------
 class Controller:
     """A checkout copy for the controlling Mac (its own HOME): the real metacomputer."""
@@ -938,8 +1288,11 @@ class Controller:
               f'SSH_PORT=2297\nVNC_PORT=5997\nSSH_DIR="{home}/.ssh/metacomputer-ctlmain"\nLUME={runner}\n')
         self.mc = os.path.join(self.co, "bin", "metacomputer")
 
+    path_prefix = ""        # a folder of stand-ins first on PATH (security(1), for a hosted macOS VM's build)
+
     def env(self):
-        return {"HOME": self.home, "PATH": os.environ.get("PATH", "/usr/bin:/bin"), "USER": os.environ.get("USER", ""),
+        return {"HOME": self.home, "PATH": (self.path_prefix + ":" if self.path_prefix else "")
+                + os.environ.get("PATH", "/usr/bin:/bin"), "USER": os.environ.get("USER", ""),
                 "MCOMP_SESSIONS_DIR": os.path.join(self.home, "sessions"), "LANG": "en_US.UTF-8",
                 "MCOMP_LOCK_DIR": os.path.join(self.home, "locks")}
 
@@ -1201,12 +1554,12 @@ def _controller_and_sshd(td, host, sd):
           "disk and setup lines) with the hosted ones, its approval said to be the host owner's",
           rc == 0 and all(x in text for x in ("GUEST=macos\n", "ADMIN_USER=lume\n", "VM_DISK_BYTES=", "MACOS_SETUP_HELP=",
                                               "PLACE=h1\n", "PROVIDER=mac-host\n", "TRANSPORT=host\n"))
-          and "the host's owner approves Cua Driver once, in the VM's window on the host's screen" in err, (rc, err, text))
+          and "you approve Cua Driver once, from this Mac through its live view" in err, (rc, err, text))
     os.remove(mf)
     for bad, why in ((["vm", "create", "hv2", "--on", "h1", "--egress", "off"], "its network is the host's gateway"),
                      (["vm", "create", "hv2", "--on", "h1", "--size", "x"], "aren't for a VM on a Mac host"),
                      (["vm", "create", "abcdefghijklmnopqr", "--on", "h1"], "up to 17 characters"),
-                     (["vm", "create", "hv2", "--on", "h1", "--os", "macos", "--approve", "later"], "aren't for a VM on a Mac host"),
+                     (["vm", "create", "hv2", "--on", "h1", "--os", "macos", "--setup-help", "none"], "aren't for a VM on a Mac host"),
                      (["vm", "create", "hv2", "--on", "h1", "--os", "macos", "--from", "nothere"], "--from"),
                      (["vm", "create", "h1", "--on", "local"], "place's name"),
                      (["vm", "create", "hv2", "--on", "h1", "--from", "hv"], "--from is for a guest whose VMs are made as copies"),
@@ -1318,6 +1671,7 @@ def _controller_and_sshd(td, host, sd):
         alive = False
     check("...and stop closes it (the relay ends, its pid file goes)", rc == 0 and not alive and not os.path.exists(rp),
           (rc, out[-300:], err[-300:], alive))
+    hosted_macos(td, c, host, cid)
     rp = subprocess.run([PY, os.path.join(c.co, "lib", "remote.py"), "egress", "--vm", "hv", "--set", "off"],
                         capture_output=True, env=env, cwd=c.co, timeout=60)
     check("remote.py egress --set for a hosted computer: refused (the host's gateway, set there)", rp.returncode == 1
@@ -1364,6 +1718,163 @@ def _controller_and_sshd(td, host, sd):
           and f"{cid}-NAME" in out, (rc, out, err))
     rc, out, err = c.run("host", "status", "h1")
     check("...then it's no host here any more", rc == 1 and "no host called h1" in err, err)
+
+
+def hosted_macos(td, c, host, cid):
+    """A macOS VM on the host, from the controller: made with this Mac's live-view and setup-admin passwords, its live
+    view (its runner's, on the host) relayed here through sshd and the agent, its approvals from here (not refused as
+    the host owner's any more), its baseline taken by the host (`approved`)."""
+    fb = os.path.join(td, "fakebin-security")
+    write(os.path.join(fb, "security"), "#!/bin/sh\n# security(1), stood in for: no keychain here (the password stays "
+          "in its 0600 file)\nexit 1\n", 0o755)
+    c.path_prefix = fb
+    ports = [free_port()]
+    while len(ports) < 2:
+        ports += [q for q in [free_port()] if q not in ports]
+    rc, out, err = c.run("vm", "create", "hm2", "--on", "h1", "--os", "macos", "--approve", "later", "--yes",
+                         "--ssh-port", str(ports[0]), "--vnc-port", str(ports[1]), timeout=300)
+    here = os.path.join(c.home, ".ssh", "metacomputer-hm2")
+    there = os.path.join(host.home, ".ssh", f"metacomputer-{cid}-hm2")
+    check("vm create --on HOST --os macos (--approve later): made on the host, ending with the approvals from here, "
+          "through its live view (before this: the host owner's, on the host's screen)", rc == 0
+          and "macos approve" in err and "from this Mac through its live view" in err
+          and "host's own screen (not here" not in err, (rc, out[-300:], err[-800:]))
+
+    def mode(p):
+        return oct(os.stat(p).st_mode & 0o777) if os.path.exists(p) else None
+    check("...its live view's password and its setup admin's, made here (0600; the Keychain stood in for, refusing: "
+          "the admin's stays in its file), and the host's build given the same ones (0600 there)",
+          mode(os.path.join(here, "vnc-pass")) == "0o600" and mode(os.path.join(here, "admin-password")) == "0o600"
+          and open(os.path.join(here, "vnc-pass")).read() == open(os.path.join(there, "vnc-pass")).read()
+          and open(os.path.join(here, "admin-password")).read().strip() == open(os.path.join(there, "admin-password")).read()
+          and re.fullmatch(r"[a-z]+(?:-[a-z]+){3}-[0-9]{2}", open(os.path.join(here, "admin-password")).read().strip()),
+          (mode(os.path.join(here, "vnc-pass")), mode(os.path.join(here, "admin-password")),
+           os.path.exists(os.path.join(there, "admin-password"))))
+    check("...neither in the host agent's log", not any(open(os.path.join(here, f)).read().strip() in
+                                                        open(os.path.join(host.co, "logs", "host-agent.log")).read()
+                                                        for f in ("vnc-pass", "admin-password")))
+    host.ask(cid, "mchost/1 start hm2")
+    rc, out, err = c.run("--vm", "hm2", "view", "--tunnel")
+    got = b""
+    if rc == 0:
+        try:
+            with socket.create_connection(("127.0.0.1", ports[1]), timeout=10) as s:
+                s.settimeout(10)
+                while len(got) < 26:
+                    chunk = s.recv(64)
+                    if not chunk:
+                        break
+                    got += chunk
+        except OSError as e:
+            got = repr(e).encode()
+    check("view --tunnel for a macOS VM on the host: this Mac's 127.0.0.1:VNC_PORT, carried through sshd and the agent "
+          "to the VM's runner's live view there (the stand-in runner's greeting, byte for byte; before this: refused, "
+          "its window was on the host's screen)", rc == 0 and got == b"SSH-2.0-gateway-stand-in\r\n",
+          (rc, out[-300:], err[-300:], got))
+    rc, out, err = c.run("--vm", "hm2", "view", "--print")
+    check("view --print for it: through the host's agent, to the VM's own runner, on the host's 127.0.0.1 only",
+          rc == 0 and "relays it to the VM's own runner on the host" in out and "view --open" in out, (rc, out[-400:]))
+    # macos approve's typing (lib/rfb.py type --vm): its own connection to the host's agent, never this Mac's
+    # 127.0.0.1:VNC_PORT. Here the view relay above is gone and another program holds that port, speaking VNC with no
+    # password: it gets nothing; the typing reaches the VM's own runner on the host (its stand-in, which isn't VNC).
+    for lp in subprocess.run(["/usr/sbin/lsof", "-nP", f"-iTCP:{ports[1]}", "-sTCP:LISTEN", "-t"], capture_output=True,
+                             text=True).stdout.split():
+        if "view-relay" in subprocess.run(["/bin/ps", "-o", "command=", "-p", lp], capture_output=True, text=True).stdout:
+            stop_pid(int(lp))
+    taker = socket.socket()
+    taker.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    for _ in range(50):
+        try:
+            taker.bind(("127.0.0.1", ports[1]))
+            break
+        except OSError:
+            time.sleep(0.1)
+    taker.listen(4)
+    taker.settimeout(0.2)
+    taken = []
+
+    def fake_view():
+        end = time.time() + 30
+        while time.time() < end:
+            try:
+                conn, _ = taker.accept()
+            except OSError:
+                continue
+            taken.append(conn)
+            conn.sendall(b"RFB 003.008\n\x01\x01")
+    import threading
+    th = threading.Thread(target=fake_view, daemon=True)
+    th.start()
+    fd_file = os.path.join(td, "type-fd3")
+    write(fd_file, open(os.path.join(here, "vnc-pass")).read().strip() + "\n"
+          + open(os.path.join(here, "admin-password")).read().strip() + "\n", 0o600)
+    r = subprocess.run([PY, "-I", "-B", "-c", "import os, sys; os.dup2(os.open(sys.argv[2], os.O_RDONLY), 3); "
+                        "sys.path.insert(0, sys.argv[1]); import owners; owners.at_user_terminal = lambda fds=(0,): True; "
+                        "import rfb; sys.exit(rfb.main(sys.argv[3:]))",
+                        os.path.join(c.co, "lib"), fd_file, "type", "--vm", "hm2", "--input-fd", "3"],
+                       capture_output=True, text=True, env=c.env(), cwd=c.co, timeout=60, stdin=subprocess.DEVNULL)
+    time.sleep(0.5)
+    taker.close()
+    check("macos approve's typing for it: through a connection of its own to the host's agent (it reached the VM's "
+          "runner stand-in there, not a VNC server, so nothing was typed), never this Mac's VNC_PORT, which another "
+          "program held meanwhile and got no connection (before: typed into whatever held that port)",
+          r.returncode == 1 and "through its host's agent: not a VNC server" in r.stderr and not taken,
+          (r.returncode, r.stderr[-400:], len(taken)))
+    # Another session holds it here: macos baseline asks nothing of the host (its own check can't see this Mac's
+    # sessions), before anything changes.
+    holder = subprocess.Popen(["/bin/sleep", "120"])
+    run_dir = os.path.join(c.co, ".run-vms", "hm2")
+    subprocess.run([PY, "-c", "import sys, time; sys.path.insert(0, sys.argv[1]); import owners; "
+                    "owners.write_claim(int(sys.argv[2]), None, '/a/project', 'sh', time.time(), kind='lease', "
+                    "extra={'client_pid': int(sys.argv[2])})", os.path.join(c.co, "lib"), str(holder.pid)],
+                   env=dict(c.env(), MCOMP_RUN_DIR=run_dir), check=True)
+    n = len(host.calls())
+    rc, out, err = c.run("--vm", "hm2", "macos", "baseline")
+    holder.kill()
+    holder.wait()
+    for f in glob.glob(os.path.join(run_dir, "owners", "*.json")):
+        if json.load(open(f)).get("kind") == "lease":
+            os.remove(f)
+    check("macos baseline of it while another session here holds it (not at the user's terminal): refused before the "
+          "host is asked (before: the host restarted it)", rc == 1 and "another session" in err
+          and not any("macos baseline" in x for x in host.calls()[n:]), (rc, err[-300:], host.calls()[n:]))
+    # An older host: its hello names no features, so this Mac asks for an update instead of sending what it'd refuse.
+    words_py = os.path.join(host.co, "lib", "hostkit", "words.py")
+    kept = open(words_py).read()
+    write(words_py, kept.replace('FEATURES = ("runner_vnc", "admin_password", "approved")', "FEATURES = ()"))
+    try:
+        n = len(host.calls())
+        rc, out, err = c.run("--vm", "hm2", "macos", "baseline")
+        check("an older host (its agent's hello names no features): macos baseline says to update it first, nothing "
+              "asked of it (before: the agent's own refusal of an unknown operation)", rc != 0
+              and "runs an older metacomputer" in err and "update it first" in err
+              and not any("macos baseline" in x for x in host.calls()[n:]), (rc, err[-300:]))
+        q = [free_port(), free_port()]
+        rc, out, err = c.run("vm", "create", "hm3", "--on", "h1", "--os", "macos", "--approve", "later", "--yes",
+                             "--ssh-port", str(q[0]), "--vnc-port", str(q[1]), timeout=300)
+        check("...and vm create --os macos there: the same, before anything is made on it (before: the agent refused "
+              "the create's new fields, in its own words)", rc != 0 and "runs an older metacomputer" in err
+              and not os.path.exists(os.path.join(host.co, "config", "vms", f"{cid}-hm3.env")), (rc, err[-400:]))
+        c.run("vm", "delete", "hm3", "--confirm", "hm3", timeout=120)
+    finally:
+        write(words_py, kept)
+    host.ask(cid, "mchost/1 stop hm2")
+    rc, out, err = c.run("--vm", "hm2", "macos", "approve")
+    check("macos approve of it from here (not at a terminal, the VM off on its host): its own approval's words, never "
+          "\"the host's owner's to run\"", rc != 0 and "hm2 is off" in err and "host's owner's to run" not in err,
+          (rc, err[-300:]))
+    n = len(host.calls())
+    rc, out, err = c.run("--vm", "hm2", "macos", "baseline")
+    check("macos baseline of it from here: the host's agent `approved hm2`, which runs the host's own `macos baseline` "
+          "(it checks the approvals itself)", rc == 0 and f"--vm {cid}-hm2 macos baseline" in host.calls()[n:]
+          and "baseline is taken on the host h1" in err, (rc, err[-400:], host.calls()[n:]))
+    rc, out, err = c.run("--vm", "hm2", "macos", "_clone-from", "x")
+    check("...but a guest's internal command for it: the host's own, refused here", rc != 0 and "the host's own" in err,
+          (rc, err[-300:]))
+    rc, out, err = c.run("vm", "delete", "hm2", "--confirm", "hm2", timeout=180)
+    check("vm delete of it: deleted on the host, then here", rc == 0 and not os.path.exists(
+        os.path.join(c.co, "config", "vms", "hm2.env")), (rc, err[-400:]))
+    c.path_prefix = ""
 
 
 def in_pty(argv, env, cwd, timeout=120):
@@ -2055,6 +2566,8 @@ def main():
         doctor_checks(td)
         ask_deadlines(td)
         agent_requests(td)
+        macos_live_view(td)
+        rfb_type_checks()
         hosted_settings(td)
         controller_and_sshd(td)
         env_through_sshd(td)

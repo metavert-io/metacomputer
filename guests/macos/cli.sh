@@ -1,7 +1,8 @@
 # macOS's part of bin/metacomputer (sourced by it before any command runs; defines functions only, gs_macos_cli_*):
-# `metacomputer macos approve|consents` (the guest's own command: bin/metacomputer runs it for a computer that runs
-# this guest), what `vm create NAME --os macos` adds to a new computer's settings, and the live view (its window on
-# this Mac's screen).
+# `metacomputer macos approve|consents|baseline` (the guest's own command: bin/metacomputer runs it for a computer that
+# runs this guest), what `vm create NAME --os macos` adds to a new computer's settings, and the live view (its window on
+# this Mac's screen; the runner's loopback live view, for other devices and a VM on a Mac host, is bin/metacomputer's
+# view).
 #
 #   gs_macos_cli_strict SUB ARGS...    its command line, before anything runs (bin/metacomputer mc_strict)
 #   gs_macos_cli_run SUB ARGS...       the command, with the computer's settings loaded
@@ -10,6 +11,11 @@
 #   gs_macos_cli_after_build NAME      vm create, once the build is done: the approval step at the owner's terminal,
 #                                      else the line that starts it
 #   gs_macos_cli_view                  view --open: the VM's own window on this Mac's screen
+#
+# A VM on a Mac host you control (PROVIDER=mac-host) is approved from this Mac too: through its live view (mcomp-vm's
+# loopback live view on the host, relayed by the host's agent to this Mac's 127.0.0.1:VNC_PORT, in Screen Sharing), with
+# the setup admin's password this Mac made for it at create (typed through that live view on your cue); then the host
+# checks the approvals itself and takes the baseline there (`macos baseline` here: the agent's `approved`).
 #
 # The setup help (MACOS_SETUP_HELP: type, paste, both or none) is the owner's, for the three approvals only:
 #  - "type": metacomputer types the setup admin's password into the VM's window, when the person at this terminal says
@@ -24,14 +30,16 @@
 GS_MACOS_KC_SERVICE=metacomputer-macos-admin
 GS_MACOS_APPROVER=mcapprove
 GS_MACOS_PANES="Privacy_Accessibility Privacy_ScreenCapture"
+GS_MACOS_WHERE="the VM's window"      # where the approvals happen: its window here, or its live view (a VM on a Mac host)
 
 gs_macos_cli_strict() { # SUB ARGS...
   local sub="${1:-}"; [ $# -gt 0 ] && shift
   case "$sub" in
     approve)  mc_take "macos approve [--vm NAME]" 0 0 "" "" "$@" ;;
     consents) mc_take "macos consents [--vm NAME] [--json]" 0 0 "--json" "" "$@" ;;
+    baseline) mc_take "macos baseline [--vm NAME]" 0 0 "" "" "$@" ;;
     _clone-from) mc_take "macos _clone-from APPROVED (vm create NAME --os macos --from APPROVED runs it)" 1 1 "" "" "$@" ;;
-    *) mc_usage_error "usage: metacomputer [--vm NAME] macos approve | consents [--json]   (nothing was run)" ;;
+    *) mc_usage_error "usage: metacomputer [--vm NAME] macos approve | consents [--json] | baseline   (nothing was run)" ;;
   esac
 }
 
@@ -115,11 +123,17 @@ gs_macos_start_window() { # setup|view
 }
 
 # The setup admin's password, on standard output for the one command it's piped into (never shown or logged): the
-# login Keychain's item, else the 0600 file a build that couldn't use the Keychain kept.
+# login Keychain's item, else the 0600 file a build that couldn't use the Keychain kept. A VM on a Mac host: the one this
+# Mac made for it at create (the same places); a copy there has its source's.
 gs_macos_admin_password() {
   if [ -s "$SSH_DIR/admin-password" ]; then head -n 1 "$SSH_DIR/admin-password"; return 0; fi
   [[ "$VM_NAME" =~ ^[A-Za-z0-9._-]+$ ]] || return 1
-  security find-generic-password -s "$GS_MACOS_KC_SERVICE" -a "$VM_NAME" -w </dev/null 2>/dev/null
+  security find-generic-password -s "$GS_MACOS_KC_SERVICE" -a "$VM_NAME" -w </dev/null 2>/dev/null && return 0
+  if [ "${PROVIDER:-}" = mac-host ] && [[ "${HOST_FROM:-}" =~ ^[a-z0-9][a-z0-9-]{0,16}$ ]]; then
+    ( mc_load_settings "$HOST_FROM" "" >/dev/null 2>&1 || exit 1; VM_NAME="$HOST_FROM"; gs_macos_admin_password )
+    return $?
+  fi
+  return 1
 }
 
 # The owner's approval step (docs/macos.md, "The three approvals"). At the owner's own terminal: the VM's window with
@@ -146,6 +160,7 @@ gs_macos_cli_approve() {
     return 0
   fi
   say "approving Cua Driver in $VM_NAME: three switches, once (docs/macos.md, \"The three approvals\")"
+  if [ "${PROVIDER:-}" = mac-host ]; then gs_macos_approve_hosted; return $?; fi
   # Held for you from here to the end, and released on every way out: no agent's call reaches the computer meanwhile,
   # reads included, and its hub stays stopped.
   gs_macos_sitting_begin
@@ -220,6 +235,135 @@ gs_macos_cli_approve() {
   [ "$did_none" = 0 ] || gs_macos_approver_remove
   gs_macos_after_setup
 }
+# A VM on a Mac host you control (the header): the approvals from this Mac, through its relayed live view in Screen
+# Sharing here, held for you as on this Mac (the sitting: no agent's call reaches it, its hub stopped). The setup help
+# is typing through the live view, with the password this Mac made at create; then the host checks the three itself and
+# takes the baseline there.
+gs_macos_approve_hosted() {
+  local a r s c line grant_at=-999 said="" why
+  why="$("$PY" "$LAB_ROOT/lib/liveview.py" gui)" \
+    || die "its live view opens in Screen Sharing on this Mac's own screen, and $why. On the Mac's screen (in person, or through a remote-desktop app), run this in Terminal there"
+  gs_macos_admin_password >/dev/null 2>&1 \
+    || die "this Mac doesn't have $VM_NAME's setup admin's password (it was made on $(remote_where) by an earlier version): its approvals are the host's owner's, on the host's own screen (there: metacomputer --vm $(hosted_name) macos approve), or delete and create it again (metacomputer vm delete $VM_NAME, then vm create $VM_NAME --on ${SSH_HOST:-HOST} --os macos)"
+  GS_MACOS_WHERE="its live view (Screen Sharing on this Mac)"
+  gs_macos_sitting_begin
+  hub_stop
+  if ! vm_running "$VM_NAME"; then
+    say "starting $VM_NAME on $(remote_where)"
+    remote_py wake --vm "$VM_NAME" >/dev/null || die "couldn't start it on $(remote_where) (above)"
+    MC_REMOTE_STATUS=""; MC_T_USER=""      # (read again from its host from here: it runs now)
+    wait_ssh ops 300 || die "SSH to $VM_NAME didn't answer (metacomputer --vm $VM_NAME status)"
+    wait_session 300 || die "$GUEST_USER's desktop didn't come up in $VM_NAME"
+  fi
+  view_open "" || die "its live view didn't open (above): metacomputer --vm $VM_NAME view --print says why; nothing was changed"
+  printf '%s\n' "  The accounts in this VM:" \
+    "    $GUEST_USER     the everyday user your agent works as: no admin rights" \
+    "    $ADMIN_USER    the setup admin: macOS asks for it below (you never sign in as it)" \
+    "  In Screen Sharing: $VM_NAME's desktop, from $(remote_where), through its agent. Its password goes in on your cue."
+  if gssh ops 'pgrep -qf "Setup Assistant -MiniBuddyYes"' </dev/null 2>/dev/null; then
+    echo "  First, in its live view: Setup Assistant asks macOS's Safety Settings once. Answer it (no Apple Account is"
+    echo "  needed: skip any sign-in) until it closes; it doesn't come back."
+  fi
+  while :; do
+    read -r a r s c <<<"$(gs_macos_consents_now) x"
+    if [ "$a$r$s" != "$said" ]; then
+      said="$a$r$s"
+      printf '  %s Accessibility   %s Screen & System Audio Recording   %s direct screen capture\n' \
+        "$(gs_macos_tick "$a")" "$(gs_macos_tick "$r")" "$(gs_macos_tick "$s")"
+      if [ "$a" != yes ]; then
+        gssh ops "open 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'" </dev/null >/dev/null 2>&1 || true
+        gs_macos_say_switch_hosted "Privacy & Security > Accessibility"
+      elif [ "$r" != yes ]; then
+        gssh ops "open 'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture'" </dev/null >/dev/null 2>&1 || true
+        gs_macos_say_switch_hosted "Privacy & Security > Screen & System Audio Recording"
+        echo "     If macOS offers to quit and reopen CuaDriver, either answer is fine."
+      elif [ "$s" != yes ]; then
+        echo "  Last: Cua Driver takes a test screenshot. macOS allows it and then shows a notice in its live view:"
+        echo "     \"CuaDriver is requesting to bypass the system private window picker and directly access your screen and"
+        echo "     audio.\" Click Allow. (Open System Settings only opens Screen Recording's pane: it doesn't take the approval"
+        echo "     back.) No password."
+      fi
+    fi
+    [ "$a$r$s" = yesyesyes ] && break
+    if [ "$a$r" = yesyes ] && [ $(( SECONDS - grant_at )) -ge 170 ]; then
+      grant_at=$SECONDS
+      gssh ops 'nohup /usr/local/bin/cua-driver permissions grant </dev/null >/dev/null 2>&1 &' </dev/null >/dev/null 2>&1 || true
+    fi
+    line=""
+    if gs_macos_tty_read 5; then
+      case "$line" in
+        q|Q) die "stopped; metacomputer --vm $VM_NAME macos approve goes on from here" ;;
+        *) if [ "$a$r" != yesyes ]; then gs_macos_type_password || true; fi ;;
+      esac
+    fi
+  done
+  ok "all three approvals are on"
+  gs_macos_notice_done
+  echo "  Its live view says so too. If macOS's notice about CuaDriver is still open there, click Allow."
+  echo "  Press Return here to save $VM_NAME as it is now: the host checks the three itself and takes its baseline"
+  echo "  there (it restarts). q, Return: stop here (the approvals stay on; metacomputer --vm $VM_NAME macos baseline"
+  echo "  takes it later)."
+  line=""
+  gs_macos_tty_read "" || true
+  case "$line" in q|Q) die "stopped before the baseline; metacomputer --vm $VM_NAME macos baseline takes it (the approvals stay on)" ;; esac
+  "$PY" "$LAB_ROOT/lib/hostkit/computer.py" approved --vm "$VM_NAME" \
+    || die "$(remote_where) didn't take the baseline (above); the approvals are on in $VM_NAME: metacomputer --vm $VM_NAME macos baseline tries again"
+  gs_macos_sitting_end      # the approval is over: its hub starts again on the next call
+  wait_ssh ops 300 || warn "SSH to $VM_NAME didn't answer after the host's restart (metacomputer --vm $VM_NAME status)"
+  ok "$VM_NAME is approved and ready, on $(remote_where)"
+  gs_macos_handoff_done "macos approve: the three approvals are on"
+}
+gs_macos_say_switch_hosted() { # PANE
+  echo "  In its live view, System Settings shows $1: turn on CuaDriver."
+  echo "     macOS asks for an administrator: type $ADMIN_USER as the name, click the password box, then press Return"
+  echo "     here: metacomputer types the setup admin's password into it, through the live view. Then click Modify"
+  echo "     Settings. (q, Return: stop.)"
+}
+# The VM's baseline once its three approvals are on (Cua Driver's own check, as cua), kept as approved: what macos
+# approve ends with, for an owner who approved it another way or stopped before the baseline (q), so a reset and a copy
+# (vm create --from) keep them. Run by the host's agent for a controlling Mac (its `approved`), after that Mac's owner
+# approved its VM through the live view; a VM on a Mac host, from this Mac: the host's agent does it there, checking
+# the three itself. At the user's own terminal it goes ahead over another session's claim and an open approval handoff,
+# as the approval's own baseline does (gs_macos_after_setup); from anywhere else (an agent; a host's agent for its
+# controller) it stops while the user or another session has the computer. Either way before anything is changed.
+gs_macos_cli_baseline() {
+  local a r s c over=0
+  if user_tty; then over=1; handoff_hold_unless_user; else handoff_hold; owners_check; fi
+  if [ "${PROVIDER:-}" = mac-host ]; then
+    "$PY" "$LAB_ROOT/lib/hostkit/computer.py" approved --vm "$VM_NAME" || return $?
+    gs_macos_handoff_done "macos baseline: the three approvals are on, in $VM_NAME's baseline"
+    return 0
+  fi
+  need_running
+  read -r a r s c <<<"$(gs_macos_consents_now) x"
+  [ "$a$r$s" = yesyesyes ] || die "not all three approvals are on in $VM_NAME (Accessibility $a, Screen Recording $r, direct screen capture $s): no baseline was taken (metacomputer --vm $VM_NAME macos approve)"
+  # The one-time approval account (--setup-help none, its password shown on the screen) never goes into a baseline,
+  # which every copy and reset would carry: removed first, at the user's own terminal (macOS may need them to delete it
+  # in the VM's window); from anywhere else, refused.
+  if gssh admin "id $GS_MACOS_APPROVER" </dev/null >/dev/null 2>&1; then
+    [ "$over" = 1 ] || die "the one-time approval account $GS_MACOS_APPROVER is still in $VM_NAME: run metacomputer --vm $VM_NAME macos baseline in Terminal on this Mac's screen (it removes the account first); no baseline was taken"
+    gs_macos_approver_remove
+  fi
+  rm -f "$(gs_macos_approved_marker "$RUN_DIR")"
+  say "taking $VM_NAME's baseline, with its approvals (a reset or a copy of it doesn't ask again)"
+  hub_stop
+  if [ "$over" = 1 ]; then
+    ASSUME_YES=1 OVERRIDE=1 do_baseline --yes --override || die "the baseline wasn't taken (above); the approvals are on in $VM_NAME"
+  else
+    ASSUME_YES=1 do_baseline --yes || die "the baseline wasn't taken (above); the approvals are on in $VM_NAME"
+  fi
+  date -u +%Y-%m-%dT%H:%M:%SZ > "$(gs_macos_approved_marker "$RUN_DIR")"
+  ok "$VM_NAME's baseline holds its approvals"
+  gs_macos_handoff_done "macos baseline: the three approvals are on, in $VM_NAME's baseline"
+}
+# An agent's approval handoff (gs_macos_cli_approve from an agent), ended once the approvals are in the baseline: from
+# the person's run (their terminal) or a command that held the computer to take it.
+gs_macos_handoff_done() { # NOTE
+  export_options
+  if "$PY" "$LAB_ROOT/lib/handoff.py" status --json 2>/dev/null | grep -q '"open": true'; then
+    "$PY" "$LAB_ROOT/lib/handoff.py" done --note "$1" && ok "the handoff is done: the agent carries on"
+  fi
+}
 # The notice in the VM's window once all three are on: osascript's own dialog as cua (no app is scripted, so macOS asks
 # nothing), gone after 15 minutes or when the VM stops for its baseline. Its button only closes it.
 gs_macos_notice_done() {
@@ -253,7 +397,7 @@ gs_macos_sitting_end() { # only this process's own record
   rm -f "$f.tmp.$$"
 }
 gs_macos_say_switch() { # PANE
-  echo "  In the VM's window, System Settings shows $1: turn on CuaDriver."
+  echo "  In $GS_MACOS_WHERE, System Settings shows $1: turn on CuaDriver."
   if [ "${GS_MACOS_APPROVER_PW:+x}" = x ]; then
     echo "     macOS asks for an administrator: type the one-time account's name and password (above)."
   elif gs_macos_help_has type; then
@@ -265,6 +409,18 @@ gs_macos_say_switch() { # PANE
   fi
 }
 gs_macos_type_password() {
+  if [ "${PROVIDER:-}" = mac-host ]; then
+    # A VM on a Mac host: into its live view as key events (lib/rfb.py type, the user's own terminal on its stdin),
+    # through a connection of its own to the host's agent (`view NAME`), never this Mac's 127.0.0.1:VNC_PORT, which
+    # another program could hold once the viewer's relay has closed. The live view's password, then the setup
+    # admin's, each on its own line (printf: one newline each, whatever the store printed), on descriptor 3; never an
+    # argument.
+    "$PY" "$LAB_ROOT/lib/rfb.py" type --vm "$VM_NAME" --input-fd 3 \
+        3< <(printf '%s\n' "$(vnc_password_get | head -n 1)" "$(gs_macos_admin_password | head -n 1)") \
+      && { ok "typed into the VM's password box through its live view; now click Modify Settings (or press Return) there"; return 0; }
+    warn "couldn't type it through the live view (above): Screen Sharing must still show the VM, Caps Lock off in the VM"
+    return 1
+  fi
   if gs_macos_help_has type; then
     gs_macos_admin_password | tr -d '\n' | "$LUME" type --socket "$(gs_macos_typing_socket)" \
       && { ok "typed into the VM's password box; now click Modify Settings (or press Return) in the VM's window"; return 0; }
@@ -346,11 +502,7 @@ gs_macos_after_setup() {
   do_start
   ok "$VM_NAME is approved and ready; its setup help is over ($(gs_macos_help_has paste && [ "${MACOS_AFTER_SETUP:-off}" = keep ] && echo "paste kept" || echo "no clipboard sharing, no typing channel"))"
   # An agent's approval handoff (gs_macos_cli_approve from an agent) ends here, from this terminal: the person's.
-  export_options
-  if "$PY" "$LAB_ROOT/lib/handoff.py" status --json 2>/dev/null | grep -q '"open": true'; then
-    "$PY" "$LAB_ROOT/lib/handoff.py" done --note "macos approve: the three approvals are on" \
-      && ok "the handoff is done: the agent carries on"
-  fi
+  gs_macos_handoff_done "macos approve: the three approvals are on"
 }
 
 gs_macos_cli_run() { # SUB ARGS...
@@ -358,6 +510,7 @@ gs_macos_cli_run() { # SUB ARGS...
   case "$sub" in
     approve)  gs_macos_cli_approve ;;
     consents) gs_macos_cli_consents "$@" ;;
+    baseline) gs_macos_cli_baseline ;;
     _clone-from) gs_macos_clone_from "$@" ;;
   esac
 }
@@ -535,7 +688,7 @@ gs_macos_cli_create_check() { # uses name, opt_setup_help, opt_after_setup, opt_
   fi
   printf '%s\n' "metacomputer: a macOS VM: Apple silicon; macOS allows at most 2 macOS VMs running on a Mac at once." \
     "  The build installs from Apple's restore image (about ${MACOS_IPSW_GB:-26} GB the first time, kept for later builds: about $(( ${MACOS_IPSW_GB:-26} * 1000 / 20 / 60 )) minutes at 20 MB/s), then takes about 10 minutes." \
-    "  Then $(if [ "${hosted:-0}" = 1 ]; then echo "the host's owner approves Cua Driver once, in the VM's window on the host's screen (its build says the command there)"; else echo "the owner approves Cua Driver once, in the VM's window (metacomputer --vm NAME macos approve)"; fi)." >&2
+    "  Then $(if [ "${hosted:-0}" = 1 ]; then echo "you approve Cua Driver once, from this Mac through its live view (metacomputer --vm NAME macos approve)"; else echo "the owner approves Cua Driver once, in the VM's window (metacomputer --vm NAME macos approve)"; fi)." >&2
 }
 # What `vm delete` keeps besides its logs and SSH keys: the setup admin's password (useless once the VM and its baselines
 # are gone; it goes with the command it names).
@@ -546,6 +699,11 @@ gs_macos_cli_delete_keeps() {
 gs_macos_cli_after_build() { # NAME
   if [ "${opt_approve:-now}" = now ] && [ -t 0 ] && user_tty; then
     ( unset MCOMP_CONFIG MCOMP_VM MCOMP_VM_NOTICE; exec "$SELF" --vm "$1" macos approve ) || return $?
+    return 0
+  fi
+  if [ "${hosted:-0}" = 1 ]; then
+    printf '%s\n' "  Next, your step: the three approvals, once, from this Mac through its live view (Screen Sharing):" \
+      "    metacomputer --vm $1 macos approve   (in Terminal on this Mac's screen; from an agent it opens a handoff)"
     return 0
   fi
   printf '%s\n' "  Next, the owner's step: the three approvals, once, in the VM's window on this Mac's screen:" \
