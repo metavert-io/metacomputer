@@ -17,7 +17,8 @@ or the tasks you give it send it, as described below.
   session ends), and the lessons `metacomputer learn` proposes. `learn` reads your Claude Code, Codex, Gemini CLI, Antigravity CLI,
   OpenClaw and Hermes Agent sessions on your Mac (files, and OpenClaw's and Hermes Agent's databases, only read) and keeps only structured fields (classes of mistakes, counts, tool and app names), never their text.
 - **The secrets vault:** the passwords, one-time-code seeds, API keys and payment cards you add, encrypted on your Mac,
-  with a record of what each card spent (for its caps). The vault
+  with a record of what each card spent (for its caps), the admin credentials of the kinds of key you let it make
+  (`secrets mint setup`) and a record of the keys it made (names, the vendor's ids, fingerprints). The vault
   types a value into a page in the VM, or uses a key for a request the VM makes through its proxy; it never gives a
   value to your coding agent, and values never appear in its output or logs.
 
@@ -76,6 +77,9 @@ in), and `EGRESS=off` turns its internet off, package updates included.
 - Claude Code inside the VM (`metacomputer claude`): the VM downloads Claude Code from Anthropic, and it talks to
   Anthropic through that proxy, with its nonessential traffic turned off.
 - S3-backed folders: rclone on your Mac keeps a folder in step with the bucket you name.
+- Keys made on the Mac ([docs/mint.md](docs/mint.md)): the vault asks the vendor whose kind you set up (AWS IAM's API,
+  Cloudflare's or Fly.io's) to make, list or delete a key, with the admin credential you stored, and sends the new key
+  only to the destinations you defined.
 - Paying for things ([docs/payments.md](docs/payments.md)): before a card purchase, the vault on your Mac reads the
   store's `/agents.md` and `/.well-known/ucp` from the store's own site (no cookies; with a Web Bot Auth signature only
   if you turned that on). `metacomputer shop` runs Shopify's `shop` CLI on your Mac, which talks to Shop with the

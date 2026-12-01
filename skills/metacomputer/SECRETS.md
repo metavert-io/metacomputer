@@ -10,7 +10,8 @@ The user keeps passwords, one-time-code seeds, saved browser logins, API keys an
   - If the user offers a value in chat, ask them to keep it out and store it themselves: `metacomputer secrets set NAME --kind password --origin https://site --username U` (`--kind totp` for a 2FA seed, `--kind api --api-host api.example.com` for an API key).
 - **Only the user, from any terminal:** `approve ID`, `rule add` (including `rule add code|relay`), `give ID` and `presence on|off|auto`. They show macOS's Touch ID / password dialog (or ask for the passphrase, or read the code they type): never run them yourself, even though you could make the dialog appear. Tell the user the command.
 - **Only the user, in their own terminal (keys a site makes):** `rule add capture`, `dest add|remove`, `capture-policy` and `capture rollback`. Never run them; give the user the exact lines ([Keys a site makes](#keys-a-site-makes-capture)).
-- **You:** `list`, `merchant-rules`, `pay` (a purchase: the user approves it), `ap2 key|sign`, `wba status|directory|sign`, `metacomputer shop status|login|complete|card`, `fill`, `login`, `session save|load`, `token`, `token renew`, `tokens`, `revoke`, `requests`, `deny ID` (to withdraw a request of yours), `rule list`, `status`, `audit`, `audit-sink list|test`, `settle`, and for one-time codes `ask`, `code` (only with a value a script produces, never one you typed), `relay` and `fill --request`; for keys a site makes `capture` (and `capture --rules`, `--status`, `--begin`, `--end`) and `dest list`. `lock` only if the user asks you to lock the vault. And `metacomputer claude` (below), which asks for its own token.
+- **Only the user, in their own terminal (keys made on the Mac):** `mint setup`, `mint revoke`, `mint resolve`, `mint remove`, `rule add mint` and `rule remove` of a mint rule. Never run them; give the user the exact lines ([Keys made on the Mac](#keys-made-on-the-mac-mint)).
+- **You:** `list`, `merchant-rules`, `pay` (a purchase: the user approves it), `ap2 key|sign`, `wba status|directory|sign`, `metacomputer shop status|login|complete|card`, `fill`, `login`, `session save|load`, `token`, `token renew`, `tokens`, `revoke`, `requests`, `deny ID` (to withdraw a request of yours), `rule list`, `status`, `audit`, `audit-sink list|test`, `settle`, and for one-time codes `ask`, `code` (only with a value a script produces, never one you typed), `relay` and `fill --request`; for keys a site makes `capture` (and `capture --rules`, `--status`, `--begin`, `--end`) and `dest list`; for keys made on the Mac `mint`, `mint retry`, `mint --rules` and `mint --kinds`. `lock` only if the user asks you to lock the vault. And `metacomputer claude` (below), which asks for its own token.
 
 ## First: what's stored
 
@@ -208,6 +209,83 @@ metacomputer secrets capture h7kq2mf --as myapp/API_KEY --window-id 41943043
 ```
 
 Tell the user: the key is stored as `myapp/API_KEY` (40 characters, fingerprint `9c1e0f3a27b4d8e6`) in keys and deploy.
+
+## Keys made on the Mac (mint)
+
+**When it applies:** an integration needs a new credential from a vendor that has an API for making keys, and this
+install has an adapter for it (`metacomputer secrets mint --kinds`: today an AWS IAM user's access key, a Cloudflare
+API token from a template the user wrote, a Fly.io deploy token for one app). The vault makes the key on the Mac and
+sends it straight to the user's stores: no browser, no VM, no handle, and the value never reaches you. Background:
+SECURITY.md, "Keys made on the Mac (mint)"; the user's setup: docs/mint.md.
+
+**Mint or capture?** Mint when the vendor's kind is listed and a mint rule covers what you need (`--rules` says).
+Otherwise capture: create the key in the vendor's console in the VM ([Keys a site makes](#keys-a-site-makes-capture)).
+Never both for one key.
+
+### The flow
+
+1. **Check what's set up:** `metacomputer secrets mint --rules` (read-only; `--json` too). It lists the kinds set up
+   (what each makes and what `--for` names), each mint rule (its kind, targets, names, destinations, new names only or
+   `--rotate`, the keys' lifetime), and every key minted (names, the vendor's key id, fingerprint, where it went, its
+   expiry or rotate-by date). Exit 3: the vault is locked: ask the user to run `metacomputer secrets unlock` in their
+   own terminal.
+2. **No kind set up, or no rule covers it?** Stop and give the user the lines to run (below), then wait for them to
+   say it's done.
+3. **Mint it:** `metacomputer secrets mint KIND --for TARGET --as NS/NAME` (an AWS access key also needs its ID's name:
+   `--id-as NS/NAME`; `--to DEST` for one of the rule's destinations, else all of them, the first one first).
+   - `aws-access-key --for ci-deploy --as myapp/AWS_SECRET_ACCESS_KEY --id-as myapp/AWS_ACCESS_KEY_ID`
+   - `cloudflare-token --for dns --as myapp/CLOUDFLARE_API_TOKEN` (`dns`: a template the user wrote)
+   - `fly-deploy-token --for my-app --as myapp/FLY_API_TOKEN`
+4. **Check the result:** exit 0 and a line with the name, the kind and target, the vendor's key id, the length, a
+   fingerprint, the expiry (or rotate-by date) and the destinations. That's the whole check: never read the value back.
+5. Write code that reads the key from its environment (the user's app gets it from the store it went to).
+
+**Replacing one** (a rotation): the same command with `--rotate`, under a rule that says `--rotate`, with the same
+`--for` and `--id-as` as before and no `--to` (a rotation reaches every destination the old key went to). The new key
+goes to every destination first; the old one is deleted at the vendor only then. Never `mint revoke` (the user's), and
+never a new name to get around new-names-only.
+
+### Answers
+
+| Exit | Means | Do |
+| --- | --- | --- |
+| 0 | made and stored everywhere | report the name, key id and fingerprint. A `note` about the old key ("still active at the vendor") means its delete failed: run `metacomputer secrets mint retry NS/NAME` once, and tell the user if it still fails |
+| 2 | refused; the reason says why (or a usage error) | a rule's limit (a kind not set up, a target, name or destination outside the rule, a name that exists without `--rotate`, a template the user didn't write, a rotation that changes the target, `--id-as` or destinations): tell the user the reason and, if they want it allowed, the lines to run. "isn't finished": `mint retry NS/NAME` first. "mint resolve": a mint got no usable answer, so the vendor may hold a key: tell the user (below). A retry "only the owner can finish": the rule is gone; tell the user to run `metacomputer secrets mint retry NS/NAME` in their own terminal |
+| 3 | the vault is locked | ask the user to run `metacomputer secrets unlock` in their own terminal |
+| 4 | the vendor refused, or not every destination took it | read the reason. "the rest didn't take it": the key works and is in the destinations listed; run `metacomputer secrets mint retry NS/NAME` once the failing one is fixed (it sends the same key, and then deletes a rotation's old key). "deleted at the vendor again": nothing was stored and nothing is left. "no usable answer": the vendor may have made a key; tell the user to look there (what for, and when: `mint --rules`), delete any such key, then run `metacomputer secrets mint resolve NS/NAME` in their own terminal |
+
+A refusal is the user's decision: never retry it another way (another name, target or destination to fit a rule, the
+vendor's console in the VM, the vendor's CLI with a key of the user's).
+
+### No kind or rule yet: what the user runs
+
+Give the user these, filled in for their case, to run in their own terminal (docs/mint.md has each vendor's
+least-privilege admin credential and its steps):
+
+```
+metacomputer secrets mint setup aws-access-key        # asks for the passphrase, then the admin credential, typed hidden
+metacomputer secrets rule add mint --kind aws-access-key --targets 'ci-*' --names 'myapp/AWS_*' --to keys
+```
+
+- A destination is theirs too (`metacomputer secrets dest add ...`, as for capture); suggest the shape, never a program.
+- `--rotate` on the rule lets you replace a key you minted; `--lifetime 30d` makes keys shorter-lived (90 days unless
+  said; AWS keys don't expire, so it's their rotate-by date); `--project DIR` limits it to sessions working there.
+- Instead of a rule, `metacomputer secrets capture-policy --outside-rules ask` makes a mint no rule covers ask them
+  once (never a rotation); tell them it's waiting at their unlock terminal.
+
+### What never to do
+
+- Ask for, type or handle the admin credential, or any key: only the user types them, into `mint setup`'s hidden prompts.
+- Run `mint setup`, `mint revoke`, `mint remove`, `rule add mint` or `dest add`: they're the user's, at their own terminal.
+- Pass permissions, scopes or a template's contents: a kind's keys do what its adapter and the user's template say.
+- Make a key with the vendor's own CLI or console because a mint was refused.
+
+### Fewer long-lived keys
+
+When you design an integration, prefer credentials that expire on their own where the vendor offers them, and say so to
+the user: cloud SSO or IAM Roles Anywhere instead of an access key, a GitHub App instead of a personal token, OIDC from
+CI (GitHub Actions to the cloud, Fly.io's OIDC) instead of a stored key. To move a secret one console makes into
+another, capture it into the vault and fill it there ([Capture, then fill](#capture-then-fill-from-one-console-to-another)).
 
 ## Paying for things
 

@@ -78,6 +78,8 @@ let argSpecs: [String: ArgSpec] = [
     "rule add code": ArgSpec(values: ["site", "from", "project", "expires"], lists: ["link-host"], flags: ["passphrase"], words: 1...1),
     "rule add relay": ArgSpec(values: ["from-host", "to", "project", "expires"], lists: ["link-host"], flags: ["passphrase"], words: 1...1),
     "rule add capture": ArgSpec(values: ["site", "expires"], lists: ["names", "to"], flags: ["rotate", "allow-unchecked", "passphrase"], words: 1...1),
+    "rule add mint": ArgSpec(values: ["kind", "lifetime", "project", "expires"], lists: ["targets", "names", "to"],
+                             flags: ["rotate", "allow-unchecked", "passphrase"], words: 1...1),
     "rule list": ArgSpec(flags: ["json"]),
     "dest add": ArgSpec(values: ["run", "stdin", "kind", "api-host", "header", "api-path-prefix"],
                         lists: ["arg", "check-arg", "pass-env", "origin"], flags: ["vault", "replace"], words: 1...1),
@@ -86,6 +88,13 @@ let argSpecs: [String: ArgSpec] = [
     "capture-policy": ArgSpec(values: ["outside-rules"]),
     "capture-info": ArgSpec(flags: ["json"]),
     "capture-rollback": ArgSpec(lists: ["to"], words: 1...1),
+    "mint": ArgSpec(values: ["for", "as", "id-as"], lists: ["to"], flags: ["rotate", "json"], words: 1...1),
+    "mint-info": ArgSpec(flags: ["json"]),
+    "mint-retry": ArgSpec(flags: ["json"], words: 1...1),
+    "mint-setup": ArgSpec(values: ["adapter", "python"], lists: ["setting", "template"], flags: ["replace", "keep-credential"], words: 1...1),
+    "mint-remove": ArgSpec(words: 1...1),
+    "mint-revoke": ArgSpec(words: 1...1),
+    "mint-resolve": ArgSpec(words: 1...1),
     "rule remove": ArgSpec(words: 1...1),
     "policy": ArgSpec(values: Set(["approval", "answer-timeout"]).union(cardValues), lists: cardLists, flags: cardFlags, words: 1...1),
     "presence": ArgSpec(words: 1...1),
@@ -146,9 +155,9 @@ func argSpecForm(_ cmd: String, _ rest: [String]) throws -> (String, [String])? 
         guard let sub = rest.first, argSpecs["\(cmd) \(sub)"] != nil else { return nil }
         let args = Array(rest.dropFirst())
         if cmd == "rule" && sub == "add" {
-            // `rule add code|relay|capture ...`: the handler takes the first word after the options as the kind.
+            // `rule add code|relay|capture|mint ...`: the handler takes the first word after the options as the kind.
             let a = try scanArgs(args, commandOptions("rule add"))
-            if let kind = a.positional.first, kind == "code" || kind == "relay" || kind == "capture" { return ("rule add \(kind)", args) }
+            if let kind = a.positional.first, ["code", "relay", "capture", "mint"].contains(kind) { return ("rule add \(kind)", args) }
         }
         return ("\(cmd) \(sub)", args)
     }

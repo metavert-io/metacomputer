@@ -80,8 +80,9 @@ metacomputer has no server, account, telemetry or analytics; Metavert receives n
 - **Only if you set them up:** event and audit sinks (a webhook, an OpenTelemetry Collector, syslog or ntfy), the
   vault's API proxy (it forwards a VM program's requests to the provider you bound your key to), Claude Code inside
   the VM, S3-backed folders (rclone, to the bucket you name), and paying for things: before a card purchase the vault
-  reads the store's published rules for agents from its site, and `metacomputer shop` runs Shopify's `shop` CLI with the
-  Shop account you sign in.
+  reads the store's published rules for agents from its site, `metacomputer shop` runs Shopify's `shop` CLI with the
+  Shop account you sign in, and keys made on the Mac: the vault asks the vendor you set up (AWS IAM, Cloudflare or
+  Fly.io) to make a key, with the admin credential you stored, and sends it to your own stores.
 
 Passwords, one-time codes, API keys and payment cards stay in the vault on your Mac, which you unlock in your own
 terminal. Claude asks the vault to type a sign-in, or a card you approve a purchase with, into a page in the VM and

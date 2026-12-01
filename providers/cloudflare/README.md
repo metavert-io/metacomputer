@@ -25,6 +25,7 @@ before Cloudflare's 30 days run out. Everything else is the generic remote compu
 | `cli.sh` | its own steps in `vm create`, `stop`, `net`, checkpoints and `reset`, `desktop-restart`, `logs`, and `can_ask` (the token, or the computer's key) |
 | `build.sh` | its own build steps: the deploy and first step through the Worker, the desktop by the boot script, the baseline snapshot |
 | `guest/` | its bootstrap, the boot script (`/opt/metacomputer/cloudflare/boot`) and sshd's port (2222), copied into the payload as `cloudflare/` |
+| `mint.py` | keys made on the Mac (`secrets mint cloudflare-token`, docs/mint.md): an API token from the owner's template (its policies and condition only; the vault adds a name and the expiry) through Cloudflare's token API, user- or account-owned (`account_id`); one file, the standard library only; it answers with an outcome (created, not created, unknown when a request went and no usable answer came back) and a fixed code, never the vendor's words |
 | `settings.env`, `claims.tsv` | its settings; its doc-claims rows |
 
 **The credential rule.** `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` reach `lib/remote.py` only (taken off every

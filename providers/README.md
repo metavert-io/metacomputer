@@ -22,6 +22,8 @@ providers/<name>/
   cli.sh           optional: its own steps in bin/metacomputer and scripts/vm-commands.sh (pv_<name>_HOOK)
   build.sh         optional: its own build steps in scripts/remote-build.sh (pv_<name>_build_HOOK)
   guest/           optional: what goes into the computer (copied into the build's payload under its target)
+  mint.py          optional: keys made on the Mac with the provider's own API (`secrets mint`; one file, the
+                   standard library only, run by the vault as `mint.py run`; KINDS says what it makes: docs/mint.md)
 ```
 
 The framework is `lib/cloud/`: the interface, the capability checks, the SSH transport, the shared base for providers

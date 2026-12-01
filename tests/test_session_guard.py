@@ -207,6 +207,7 @@ FORMS = [
     ("secrets", ["audit-sink", "remove", "s"], "act"), ("secrets", ["test-legacy-totp-link"], "act"),
     ("secrets", ["test-agent-kind", "cases.json"], "act"),       # test builds only: what lib/owners.py is checked against
     ("secrets", ["test-sink-cases", "cases.json"], "act"),       # test builds only: what the stream's sinks are checked against
+    ("secrets", ["test-mint-record", "ns/x", "r.json"], "act"),  # test builds only: a mint record as another version left it
     # paying for things: a store's rules and what's public or waiting only read; every purchase and change acts
     ("secrets", ["merchant-rules", "https://shop.example"], "exempt"), ("secrets", ["ap2", "key"], "exempt"),
     ("secrets", ["ap2", "key", "--json"], "exempt"), ("secrets", ["wba", "status"], "exempt"), ("secrets", ["wba", "directory"], "exempt"),
@@ -225,6 +226,13 @@ FORMS = [
     ("secrets", ["capture-info", "--json"], "exempt"), ("secrets", ["dest", "list"], "exempt"),
     ("secrets", ["dest", "add", "d", "--run", "/bin/x"], "act"), ("secrets", ["capture-policy", "--outside-rules", "ask"], "act"),
     ("secrets", ["capture-rollback", "a/B"], "act"), ("secrets", ["capture", "rollback", "a/B"], "act"),
+    # keys made on the Mac: a mint uses this computer's vault (as a capture's); the kinds and the rules only read
+    ("secrets", ["mint", "aws-access-key", "--for", "u", "--as", "a/B"], "act"), ("secrets", ["mint", "retry", "a/B"], "act"),
+    ("secrets", ["mint", "--rules"], "exempt"), ("secrets", ["mint", "--kinds", "--json"], "exempt"),
+    ("secrets", ["mint-info", "--json"], "exempt"), ("secrets", ["mint", "setup", "k"], "act"), ("secrets", ["mint", "revoke", "a/B"], "act"),
+    ("secrets", ["mint-retry", "a/B"], "act"), ("secrets", ["mint-revoke", "a/B"], "act"), ("secrets", ["mint-remove", "k"], "act"),
+    ("secrets", ["mint-setup", "k", "--adapter", "/a", "--python", "/p"], "act"),
+    ("secrets", ["mint-resolve", "a/B"], "act"), ("secrets", ["mint", "resolve", "a/B"], "act"),
     ("shop", ["status"], "exempt"), ("shop", ["login", "--wait", "90"], "exempt"), ("shop", ["--help"], "exempt"),
     ("shop", ["complete", "c", "--shop", "s"], "act"), ("shop", ["card", "n", "--spend-request", "r"], "act"), ("shop", [], "act"),
 ]

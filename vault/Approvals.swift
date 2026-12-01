@@ -109,6 +109,9 @@ struct UnattendedRule: Codable {
     var dests: [String]? = nil      // capture: the destinations it goes to, the first one first
     var rotate: Bool? = nil         // capture: may replace a stored value (the previous one kept); nil: new names only
     var unchecked: Bool? = nil      // capture, new names only: the owner allowed destinations that can't say a name exists
+    var mint_kind: String? = nil    // mint (Mint.swift): the kind of key it lets the vault make (names, dests, rotate and
+    var targets: [String]? = nil    //   unchecked as a capture rule's), for these targets (patterns), each key with
+    var lifetime_s: Int? = nil      //   this lifetime
 
     var live: Bool { Date().timeIntervalSince1970 < expires_unix }
 
@@ -152,6 +155,11 @@ struct UnattendedRule: Codable {
             return "keys a page on \(site ?? "?") shows, stored as \((names ?? []).joined(separator: ", ")) into "
                 + "\((dests ?? []).joined(separator: " then ")) (" + (rotate == true ? "may replace a stored value, the previous one kept"
                     : (unchecked == true ? "new names only where the vault or the destination can tell; you allowed the rest" : "new names only")) + ")"
+        case "mint":
+            return "new \(mint_kind ?? "?") keys for \((targets ?? []).joined(separator: ", ")), stored as \((names ?? []).joined(separator: ", ")) into "
+                + "\((dests ?? []).joined(separator: " then ")) (" + (rotate == true ? "may replace one, the old key deleted at the vendor once every destination has the new one"
+                    : (unchecked == true ? "new names only where the vault or the destination can tell; you allowed the rest" : "new names only"))
+                + "), each with a lifetime of \(lifetimeWords(lifetime_s ?? defaultMintLifetime))"
         default: return secret.map { "fills of \($0)" } ?? "fills into \(site ?? "?")"
         }
     }
@@ -168,7 +176,10 @@ struct UnattendedRule: Codable {
         if let l = link_hosts, !l.isEmpty { d["link_hosts"] = l }
         if let n = names { d["names"] = n }
         if let t = dests { d["dests"] = t }
-        if use == "capture" { d["rotate"] = rotate == true; if unchecked == true { d["allow_unchecked"] = true } }
+        if use == "capture" || use == "mint" { d["rotate"] = rotate == true; if unchecked == true { d["allow_unchecked"] = true } }
+        if let k = mint_kind { d["kind"] = k }
+        if let t = targets { d["targets"] = t }
+        if let l = lifetime_s { d["lifetime_s"] = l }
         return d
     }
 
@@ -207,6 +218,11 @@ func codeRuleConfirmText(use: String, site: String, fromHost: String?, linkHosts
 
 extension UnattendedRule {
     var confirmText: String {
+        if use == "mint" {
+            return mintRuleConfirmText(kind: mint_kind ?? "?", targets: targets ?? [], names: names ?? [], dests: dests ?? [],
+                                       rotate: rotate == true, unchecked: unchecked == true, lifetime: lifetime_s ?? defaultMintLifetime,
+                                       project: project, expires: expires)
+        }
         if use == "capture" {
             return captureRuleConfirmText(site: site ?? "?", names: names ?? [], dests: dests ?? [], rotate: rotate == true,
                                           unchecked: unchecked == true, expires: expires)
@@ -697,6 +713,7 @@ func cmdRule(_ paths: Paths, _ argv: [String]) throws -> Int32 {
         + " | rule add code --site https://site --from stdin [--link-host H ...] [--project DIR] [--expires 7d] [--passphrase]"
         + " | rule add relay --from-host H --to https://site [--link-host H ...] [--project DIR] [--expires 7d] [--passphrase]"
         + " | rule add capture --site https://site --names NS/PATTERN [--names ...] --to DEST [--to ...] [--rotate | --allow-unchecked] [--expires 90d] [--passphrase]"
+        + " | rule add mint --kind KIND --targets PATTERN [...] --names NS/PATTERN [...] --to DEST [...] [--rotate | --allow-unchecked] [--lifetime 90d] [--project DIR] [--expires 90d] [--passphrase]"
         + " | rule list [--json] | rule remove ID"
     guard let sub = argv.first else { throw usageError(usage) }
     let a = try parseArgs(Array(argv.dropFirst()), command: "rule")
@@ -709,6 +726,10 @@ func cmdRule(_ paths: Paths, _ argv: [String]) throws -> Int32 {
         if a.positional.first == "capture" {
             guard a.positional.count == 1 else { throw usageError(usage) }
             return try cmdCaptureRuleAdd(paths, a)
+        }
+        if a.positional.first == "mint" {
+            guard a.positional.count == 1 else { throw usageError(usage) }
+            return try cmdMintRuleAdd(paths, a)
         }
         guard a.positional.isEmpty else { throw usageError(usage) }
         for k in ["from", "from-host", "to", "link-host", "expires"] where a.last(k) != nil {
@@ -794,8 +815,8 @@ func cmdRule(_ paths: Paths, _ argv: [String]) throws -> Int32 {
                 eprint(clean("mcomp-vault: \(res["reason"] as? String ?? "no answer")", max: 400))
                 return exitFor(res)
             }
-            try requireTTY("rule remove (a capture rule)")
-            oprint("Rule \(id) is a capture rule: your vault passphrase confirms removing it.")
+            try requireTTY("rule remove (a capture or mint rule)")
+            oprint("Rule \(id) is a capture or mint rule: your vault passphrase confirms removing it.")
             return try removeRuleWithPassphrase(paths, id)
         } catch ClientError.locked {
             // Locked: the rules are inside the vault; removing one needs the passphrase to rewrite it.

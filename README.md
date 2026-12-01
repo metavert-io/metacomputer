@@ -992,6 +992,8 @@ sinks and volumes stay until you delete them
 - [docs/storage.md](docs/storage.md): volumes, folders, S3 and reference disks.
 - [docs/shell.md](docs/shell.md): `metacomputer sh` and how it treats the VM.
 - [docs/payments.md](docs/payments.md): paying for things: cards in the vault, approvals, caps, Shopify through your Shop account, AP2, Web Bot Auth.
+- [docs/mint.md](docs/mint.md): keys made on the Mac through a vendor's API (AWS IAM access keys, Cloudflare tokens,
+  Fly.io deploy tokens), straight into your stores; the least-privilege admin credential for each.
 - [docs/events.md](docs/events.md): the event stream, every event, wire formats and receivers.
 - [docs/learn.md](docs/learn.md): lessons from your own sessions.
 - [docs/agents.md](docs/agents.md): every coding agent it sets up, with its tools and options.

@@ -19,6 +19,7 @@ to the region's own host.
 | `machost.py` | EC2 Mac hosts: pick one with room or set one up (a dedicated host allocated only with `--allocate-host`, at the person's own terminal, or reused; Amazon's macOS image on it; the setup over SSH; the metadata service off), end one, release dedicated hosts past their 24 hours (`sweep`) |
 | `mac-host-setup.zsh` | the setup's steps, run on the EC2 Mac over SSH (sent on stdin; never run on the controlling Mac) |
 | `remote.py` | its hooks into `lib/remote.py`: `mac-host`, the sweep before a command that asks EC2, `cloud status`/`teardown`'s dedicated hosts (and `--forget` of an allocation that never showed), what a VM on an EC2 Mac host bills |
+| `mint.py` | keys made on the Mac (`secrets mint aws-access-key`, docs/mint.md): an IAM user's access key with IAM's Query API (ListAccessKeys, CreateAccessKey, DeleteAccessKey), its own Signature Version 4 and expat reader (one file, the standard library only: the vault pins it whole), and the minting user's least-privilege policy (`POLICY`: those three actions on users under `/metacomputer-mint/`); it answers with an outcome (created, not created, unknown when a request went and no usable answer came back) and a fixed code, never the vendor's words |
 | `settings.env`, `claims.tsv` | its settings; its doc-claims rows |
 
 **Credentials**: `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (an IAM user's, scoped by docs/aws.md's policy;

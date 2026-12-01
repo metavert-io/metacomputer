@@ -621,6 +621,7 @@ final class UnlockServer {
         case "requests": res = opRequests()
         case "rule_list": res = opRuleList()
         case "capture_info": res = opCaptureInfo()
+        case "mint_info": res = opMintInfo()
         case "code_status": res = opCodeStatus(req)
         case "deny": res = opDeny(req, who)
         // A revoke only restricts, and must win at once: it doesn't wait behind a question (a renewal that's waiting then
@@ -724,14 +725,26 @@ final class UnlockServer {
         let codeUse = req["use"] as? String
         let isCodeRule = codeUse == "code" || codeUse == "relay"
         let isCapture = codeUse == "capture"
-        guard let project = req["project"] as? String, ((isCodeRule || isCapture) && project.isEmpty) || (!isCapture && project.hasPrefix("/")),
+        let isMint = codeUse == "mint"
+        guard let project = req["project"] as? String, ((isCodeRule || isCapture || isMint) && project.isEmpty) || (!isCapture && project.hasPrefix("/")),
               clean(project, max: 4096) == project,
-              let secs = (req["for_s"] as? NSNumber)?.intValue, secs > 0, secs <= (isCapture ? maxCaptureRuleSeconds : maxRuleSeconds) else {
+              let secs = (req["for_s"] as? NSNumber)?.intValue, secs > 0, secs <= (isCapture || isMint ? maxCaptureRuleSeconds : maxRuleSeconds) else {
             return failed("bad request")
         }
         let secret = req["secret"] as? String, site = req["site"] as? String, session = req["session"] as? String
         let built: (UnattendedRule?, String?)
-        if isCapture {
+        if isMint {
+            // A mint rule (Mint.swift): the kind (set up), its targets, the name patterns and the destinations (which must exist).
+            guard secret == nil, site == nil, session == nil, let kind = req["mint_kind"] as? String, validMintKind(kind),
+                  let targets = req["targets"] as? [String], let names = req["names"] as? [String], let dests = req["dests"] as? [String] else {
+                return failed("bad request")
+            }
+            let p: Payload
+            do { p = try load() } catch { return failed("cannot read the vault") }
+            built = buildMintRule(p, kind: kind, targets: targets, names: names, dests: dests, rotate: req["rotate"] as? Bool == true,
+                                  unchecked: req["unchecked"] as? Bool == true, lifetime: (req["lifetime_s"] as? NSNumber)?.intValue,
+                                  project: project, expires: Date().addingTimeInterval(TimeInterval(secs)), confirmed: "local-auth")
+        } else if isCapture {
             // A capture rule (Capture.swift): the site, the name patterns and the destinations, which must exist.
             guard let st = site, secret == nil, session == nil, let names = req["names"] as? [String], let dests = req["dests"] as? [String] else {
                 return failed("bad request")
@@ -758,6 +771,18 @@ final class UnlockServer {
         }
         let (rule, why) = built
         guard let rule else { return failed(why ?? "can't make that rule") }
+        // A capture or mint rule is made only at the owner's own terminal: checked here too, before anything is asked of
+        // macOS, so a program reaching the socket directly (an agent's script) never brings up the dialog.
+        if (isCapture || isMint) && !ownerTerminalPeer(who.clientPID) {
+            var rec = rule.record
+            rec["op"] = "rule_add"
+            rec["result"] = "denied"
+            rec["reason"] = "not from the owner's own terminal"
+            rec["requester"] = who.record
+            record(rec)
+            say("\(clockTime())  a \(codeUse ?? "") rule was asked for from outside your own terminal (\(who.describe)): refused, nothing asked")
+            return denied("a \(codeUse ?? "") rule is made only at your own terminal (`metacomputer secrets rule add \(codeUse ?? "") ...` there), never by a program that reaches the vault directly")
+        }
         let text = rule.confirmText
         guard clean(text, max: maxConfirmText) == text else {
             return denied("this rule can't be shown whole in macOS's dialog (\(text.count) characters, at most \(maxConfirmText)), so it can't be "
@@ -807,10 +832,11 @@ final class UnlockServer {
         guard let id = req["id"] as? String, validRequestID(id) else { return failed("bad rule id") }
         // A capture rule is the owner's to remove, at their own terminal with the passphrase (the CLI does it there):
         // removing one weakens the hub's masking on its site, so no program may (Capture.swift).
-        if let p = try? load(), (p.rules ?? []).contains(where: { $0.id == id && $0.use == "capture" }) {
-            record(["op": "rule_remove", "result": "denied", "rule_id": id, "reason": "a capture rule: your own terminal only",
+        // A mint rule likewise: what may make keys at a vendor, and what a retry still needs, is the owner's to change.
+        if let p = try? load(), let use = (p.rules ?? []).first(where: { $0.id == id && ($0.use == "capture" || $0.use == "mint") })?.use {
+            record(["op": "rule_remove", "result": "denied", "rule_id": id, "reason": "a \(use) rule: your own terminal only",
                     "requester": who.record])
-            var out = denied("rule \(id) is a capture rule: only you remove it, at your own terminal (`metacomputer secrets rule remove \(id)` there asks for the vault passphrase)")
+            var out = denied("rule \(id) is a \(use) rule: only you remove it, at your own terminal (`metacomputer secrets rule remove \(id)` there asks for the vault passphrase)")
             out["owner_only"] = true
             return out
         }
@@ -1211,6 +1237,9 @@ final class UnlockServer {
         case "rule_remove": res = opRuleRemove(req, who)
         case "capture": res = opCapture(req, who)
         case "capture_info": res = opCaptureInfo()
+        case "mint": res = opMint(req, who)
+        case "mint_info": res = opMintInfo()
+        case "mint_retry": res = opMintRetry(req, who)
         case "code_ask": res = opCodeAsk(req, who)
         case "code_status": res = opCodeStatus(req)
         case "code_give": res = opCodeGive(req, who)

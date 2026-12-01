@@ -133,6 +133,9 @@ PROGRAMS = {
     "lib/liveview.py": NONE,                                # the Mac's keychain, clipboard and Screen Sharing
     "lib/mcomp_sdk.py": {"call": THROUGH, "probe": NONE, "tools": NONE, "describe": NONE},   # call: the hub
     "lib/capture.py": PER_CALL,             # `secrets capture`: through the hub, which judges what acts (copy key, clipboard)
+    "lib/mint.py": NONE,                    # `secrets mint --kinds|setup`: reads the providers' adapters' declarations
+    # The mint adapters: run by the vault (a vendor's API, never a computer)
+    "providers/aws/mint.py": NONE, "providers/cloudflare/mint.py": NONE, "providers/sprites/mint.py": NONE,
     "lib/capture_gate.py": NONE,            # what the hub holds and shows (asked as a status connection), text masked, a
                                             # quarantine record and a copy's pictures on the Mac: nothing reaches the VM
     "lib/mcp_client.py": {"--call": THROUGH, "--probe": NONE, "--tools": NONE, "--describe": NONE},

@@ -8,6 +8,38 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ### Added
 
+- **Keys made on the Mac, straight into your stores** (`metacomputer secrets mint`; SECURITY.md "Keys made on the Mac
+  (mint)"; [docs/mint.md](docs/mint.md); the skill's SECRETS.md). Where a vendor has an API that creates keys, the vault
+  makes one itself, with no browser or VM: `metacomputer secrets mint KIND --for TARGET --as NS/NAME [--id-as NS/NAME]
+  [--to DEST] [--rotate]` has the kind's adapter (one Python file in its provider's folder, standard library only,
+  pinned by path and SHA-256 at `mint setup`, run by the vault in isolated mode from `/` with a fixed environment, the
+  request on its standard input) make the key with an admin credential you typed once into the vault at your own
+  terminal (kept apart from the secrets that fill or make tokens), and sends it to your capture destinations, the first
+  one first. The adapter runs with a Python only root can change (the Command Line Tools'; its program, folders and
+  installation checked at setup and at every run), as the very bytes the vault checked (`python -I -S -B -c`), and
+  answers with an outcome (created, not created, unknown) and a fixed code: a vendor's own words never reach an answer, a
+  record or an event, and an id holding part of a secret is never recorded. Only under a mint rule you made at your own
+  terminal (`secrets rule add mint --kind KIND --targets PATTERN --names NS/PATTERN --to DEST [--rotate |
+  --allow-unchecked] [--lifetime 90d] [--project DIR]`, Touch ID or the passphrase; the unlock process refuses one asked
+  for from anywhere else, and only you remove one); outside the rules refused, or asked once with `capture-policy
+  --outside-rules ask` (never a rotation; everything checked again after your answer). An agent names a kind, a target,
+  names and destinations, never permissions: what a key may do comes from its kind and, for Cloudflare, a template you
+  wrote. New names only unless `--rotate`, which replaces only the key the vault minted under that name (the same
+  target, id name and destinations) and deletes the old key at the vendor only once every destination has the new one;
+  a mint that reaches no destination deletes its new key again; a create that gets no usable answer is kept as unknown
+  until you look at the vendor and run `secrets mint resolve NS/NAME`; `secrets mint retry NS/NAME` finishes a partial
+  delivery or a failed delete, allowed like a mint (a rule, the required audit sinks; without a rule, at your terminal);
+  `secrets mint revoke NS/NAME` (your terminal) deletes one at the vendor and names the destinations that still hold it.
+  Each key is deleted with the kind's setup that made it (its credential and settings, kept while its keys live), and
+  mint, retry, revoke and resolve of one name never overlap. Keys last 90 days unless a rule says otherwise
+  (where the vendor's don't expire, that's their rotate-by date). Every mint, setup, rule and revoke is an audit record
+  and a `security` event (`secret_minted`, `secret_mint_failed`, `secret_mint_refused`); never a value or a credential.
+  First kinds: an AWS IAM user's access key (IAM's Query API signed with Signature Version 4, `providers/aws/mint.py`;
+  its admin credential may only make, list and delete keys for users under one path), a Cloudflare API token from your
+  template (`providers/cloudflare/mint.py`), and a Fly.io deploy token for one app (`providers/sprites/mint.py`, Fly's
+  folder). docs/mint.md says plainly where a vendor can't narrow the admin credential (Cloudflare, Fly.io), and how to
+  prefer short-lived credentials where vendors offer them. None of the three has been run against the vendor yet. New
+  no-VM suite: `tests/test_secret_mint.py`; new `lib/mint.py` (the kinds this checkout's providers make).
 - **Keys a site makes, into your stores with no step of yours per key** (`metacomputer secrets capture`; SECURITY.md,
   "Keys a site makes (capture)"; the skill's SECRETS.md). The hub now masks credentials in everything an agent reads
   from a computer (accessibility text, page reads, browser states, script results, the clipboard, its own notes; `sh`

@@ -3802,6 +3802,165 @@ value or a window is on display, keeps none of the VM's free text (an error's wo
   file of yours, it's readable by programs running as you), and the copy made in the VM with `RECORD_TO=guest` holds them
   until `record stop` deletes it.
 
+### Keys made on the Mac (mint)
+
+Where a vendor has an API that creates keys, the vault makes one itself, on this Mac, and stores it: `metacomputer
+secrets mint KIND --for TARGET --as NS/NAME` involves no page, no VM and no detector. The new key goes from the vendor's
+answer to your destinations (the same ones captures use, your key store first), and the agent, its transcript, logs
+and the VM never hold it. Use it where a rule exists and the vendor has an adapter; capture is for everything else
+("Keys a site makes (capture)"). Setup for each vendor, with the least-privilege admin credential: [docs/mint.md](docs/mint.md).
+
+**The threat model, plainly.** What must hold:
+- **(a) No value reaches an agent.** Neither the admin credential nor a minted key reaches an agent by any metacomputer
+  path: the command's answer (`--json` too), the hub, an error, the audit log, an event, the unlock terminal, a record
+  or a listing (the vault keeps a minted key, encrypted, only until every destination has it). A vendor's answers are
+  untrusted for anything echoed or recorded: an adapter answers with an outcome and one of a fixed set of codes, the
+  vault writes its own words for each, and a vendor's own error text reaches nothing; an id that holds any part of a
+  secret is never recorded or shown, and neither is any other field of an adapter's answer (a target, an expiry) that
+  holds any part of the minted value or the admin credential (the AWS adapter, too, never answers with a user name or
+  an id holding part of the key's secret).
+- **(b) An agent, or a script it runs, can't change what's allowed.** It can't set up or replace a kind, add or remove a
+  mint rule, change a destination or the outside-rules policy, revoke a key or resolve an unknown one: through the
+  command line or straight at the vault's socket. These are checked where they're done: setup, revoke, resolve and an
+  owner's retry need your own terminal and the passphrase (they have no socket operation at all); a mint rule's removal
+  is refused at the socket and done at your terminal with the passphrase; and the unlock process refuses a mint or
+  capture rule asked for by anything but your own terminal (its foreground, no agent session above it) before it asks
+  macOS anything.
+- **(c) An agent can't widen what a rule allows.** It names a kind, a target, names and destinations; whatever else it
+  sends (a template, permissions, a lifetime, a credential, an endpoint, a program) is never read, and what a key may do
+  comes from the kind (fixed by its adapter) and, for a kind with templates, from the template you wrote. Your rule
+  must cover the kind, the target, every name, every destination and the requester where it names a project. A
+  rotation (only with `--rotate`, under a rule that says `--rotate`) replaces only the key this vault minted under that
+  name: the same kind, target, id name and destinations (a narrower `--to` or another `--id-as` is refused), never a
+  name another key or a capture holds. A retry is allowed the same way, and goes through the required audit sinks.
+- **(d) The lifecycle loses nothing.** Never an untracked live key: a create that got no usable answer is kept as
+  unknown until you resolve it. Never a destination left holding a deleted key without saying so: a rotation deletes the
+  old key only once every destination that held it has the new one, a mint that reached no destination deletes its new
+  key again, and `mint revoke` names every destination still holding a deleted key. Mint, retry, revoke and resolve of
+  one name never overlap.
+
+Out of scope, as everywhere in the vault: **code running as you on the Mac that sets out to subvert the vault** (it can
+talk to the vault's socket as any program of yours can, read your files, or read your Keychain), and a vendor that
+lies about what it did. The hardening below still narrows what such code can reach.
+
+**How adapters run, and why there.** Each kind's adapter is one Python file in its provider's folder
+(`providers/<name>/mint.py`), with the standard library only. `metacomputer secrets mint setup KIND` (your terminal, the
+passphrase) pins it (its real path and its SHA-256) and the Python that runs it, which must be one only root can
+change: the program, every folder above it and its whole installation (`sys.prefix`'s tree) owned by root and
+writable by no other account, checked at setup and again at every run. Apple's Command Line Tools' Python is one
+(`metacomputer secrets mint setup` uses it); Homebrew's, writable by your account, isn't. At each run the vault reads
+the adapter once, checks those bytes against the pin and runs exactly them: `PYTHON -I -S -B -c BYTES run`, so no file
+is opened again after the check. It runs in isolated mode (no `PYTHON*` variable, no user or site packages), from `/`,
+with the vault's fixed environment (`PATH`, `HOME`, the C locale), in its own process group, within 90 seconds, its
+output read up to 1 MiB and its error output dropped; the request (the admin credential among it) goes on its standard
+input, one answer (an outcome and a code, or the key's id and value) comes on its standard output. An adapter changed
+since setup is refused until you set the kind up again (an update of metacomputer that changes one counts). This is
+the vault's way with every program it runs for you (capture destinations, tunnels, Shop's CLI): the unlock process
+holds the authority (your rules, your destinations, the vault's key) and isn't the agent's shell or the VM, so the admin
+credential never passes through a process an agent can ask for it. Vendor code stays out of the vault's own Swift
+(shared code names no vendor) and in its provider's folder, where its reviewers are; each adapter refuses a redirect, a
+proxy and any endpoint but its vendor's (a test build's loopback aside).
+
+**Each key is bound to the setup that made it.** A kind's setup (its admin credential and settings, such as a
+Cloudflare account or a Fly organization) has a generation; every key records the one that made it. Setting the kind up
+again with another credential or settings starts a new generation and keeps the earlier one's credential and settings,
+inside the vault, for as long as a key made with it is still live: a rotation or a revoke deletes each key with the
+setup that made it, so a vendor's "no such key" is proof it's gone. `mint remove KIND` is refused while a key made with
+it is still live.
+
+**Mint rules are yours, made only at your own terminal.** `metacomputer secrets rule add mint --kind KIND --targets
+PATTERN ... --names NS/PATTERN ... --to DEST ... [--rotate | --allow-unchecked] [--lifetime 90d] [--project DIR]
+[--expires 90d]` refuses without a terminal or under an agent session, the unlock process checks the same before its
+dialog, and it's confirmed like every rule (Touch ID / the login password in macOS's dialog, or the passphrase); what's
+confirmed is what's stored. Removing one is yours too: `metacomputer secrets rule remove ID` asks for the passphrase at
+your own terminal, and the unlock process refuses a program that asks. A rule has:
+- **a kind**, set up first;
+- **target patterns** (`*` and `?`): an IAM user's name, an app's, a template's;
+- **name patterns** and **destinations**, as a capture rule's; new names only by default (a name in the vault's
+  records, a vault destination or where a destination's check says so refuses), and a rule for new names only names
+  a command destination with no `--check-arg` only with `--allow-unchecked`;
+- **`--rotate`**, which lets `mint ... --rotate` replace the key it minted under a name (the agent asks for a rotation
+  explicitly);
+- **a lifetime**: 90 days unless you say otherwise (1 hour to 365 days; a kind whose vendor allows less gets its
+  longest, shown before it's stored). Where the vendor's keys expire (Cloudflare, Fly.io), it's sent as the key's
+  expiry; where they don't (IAM access keys), the record says when the key is due for rotation and `mint --rules` marks
+  it when it's past. 90 days is the shortest that's practical for a key a deploy platform or CI holds and that an agent
+  rotates on request: short enough to bound a leak, long enough not to break a pipeline every month;
+- **an optional project** (agent sessions working there, as other rules), and **an expiry** (90 days by default, at most
+  365).
+
+Inside a rule nothing asks. Outside every rule a mint is refused, or asks you once when you chose that with
+`capture-policy --outside-rules ask` (the same setting as captures): never for a rotation, never replacing a stored
+value, and everything is checked again on the vault as it is once you've answered.
+
+**What happens, in order** (`vault/Mint.swift`, in the unlock process, under a lock on the name that the owner's
+terminal takes too): the kind, the target (its adapter's pattern; the template's name), a rotation's bounds, the rule,
+every destination (defined, as pinned, a name each can take), the adapter's pin and its Python are checked, and every
+name must be new unless it's a rotation; a required audit sink must take the record; the record is reserved (`pending`)
+before the vendor is asked; the adapter answers with an outcome:
+- **created:** the key's id (recorded only when it's the kind's form and holds nothing of a secret) and value, recorded
+  at once (the value until delivered); every destination is checked against the value's form; then the destinations,
+  the first one first (it must take every part before any other gets one), with their own 180 seconds from the
+  vendor's answer;
+- **not created** (the vendor said no, or nothing was sent): the earlier record is back, and the vault says why in its
+  own words;
+- **unknown** (the request went and no usable answer came back: a timeout, a cut connection, a vendor error, an answer
+  that isn't a key the vault keeps): a key may exist, so it's kept: a first mint's record stays as `unknown`; on a
+  rotation the earlier key stays the current one and the possible key is listed with it. When the answer had a usable
+  id, the vault deletes that key at once (an AWS key IAM made for another user than the one asked for is deleted under
+  that user, by the adapter, or else listed under it); otherwise the name can't be minted again until you've looked at
+  the vendor and run `metacomputer secrets mint resolve NS/NAME` (your terminal, the passphrase). A vault stopped
+  before the answer was recorded leaves the name's record pending, which counts the same way; a record in a state this
+  version doesn't know counts as unknown too, never dropped.
+
+Then:
+- **every destination has it:** the value is dropped from the vault's record, and a rotation's old key is deleted at the
+  vendor (with the setup that made it); when that fails, the answer says the old key is still active, and `mint retry`
+  deletes it. A record that can't be written then is a failure, said, and retryable;
+- **some do:** the record keeps the value (encrypted, in the vault) until `mint retry NS/NAME` reaches the rest; a
+  rotation's old key stays active, so a destination still holding it still works;
+- **none did:** the new key is deleted at the vendor again and the earlier record is back; if that delete fails, the
+  record keeps the key for `mint retry` (or your `mint revoke`).
+
+Every write of a name's record checks the revision it read, so nothing written by an operation that overlapped can be
+written over. A key whose id is part of it (an access key ID) is delivered too, as `--id-as NS/NAME`.
+
+**Retry, revoke and resolve.** `mint retry NS/NAME` needs a live rule that covers the key's kind, target, names and
+destinations (a rotation's `--rotate` too) and the requester, and goes through the required audit sinks, before
+anything is delivered or deleted; when no rule covers it any more, only you finish it, at your own terminal (the same
+command asks for the passphrase there). `metacomputer secrets mint revoke NS/NAME` (your terminal, the passphrase) waits
+for a mint of the name in progress, deletes the key at the vendor (a rotation's old one, and an unknown one whose id is
+known, too), each with the setup that made it, keeps the record as revoked, and names every destination that still
+holds a deleted key's value: remove it there with each store's own command, or mint a new one into the same name with
+`--rotate`. `mint resolve NS/NAME` forgets keys a mint that got no usable answer may have made, once you've looked; for
+a rotation cut off before the vendor's answer was recorded, it puts the key being replaced back as the current one, with
+its destinations.
+
+**Audit and events.** Every mint, retry, setup, rule, revoke and resolve is an audit record (`op: mint`,
+`mint_retry`, `mint_setup`, `rule_add`, `mint_revoke`, `mint_resolve`: the name, kind, target, the vendor's key id, a
+fingerprint, the destinations and how each went, the rule or approval, the requester; never a value, a credential or a
+vendor's words) and an event in the `security` family (`secret_minted`, `secret_mint_failed`, `secret_mint_refused`).
+The key id and the target leave the Mac with them when you have sinks: neither is a secret (a target that isn't one of
+the kind's is recorded as "not a target of this kind").
+
+**Its limits, plainly.**
+- **The admin credential is as narrow as the vendor allows, which isn't always narrow.** AWS can limit it to making,
+  listing and deleting access keys for users under one path. Cloudflare has no permission that creates only limited
+  tokens: the minting token can make a token with anything its user (or, account-owned, its account) may do, so its
+  reach is bounded by whose it is (a member with only the roles the minted tokens need), an IP condition and its own
+  expiry. Fly.io has no token that may only create deploy tokens: the narrowest that can is an organization's, which
+  manages every app there. docs/mint.md says how to set up each.
+- **What remains of the same-account limit:** the adapter file is checked and its bytes run, and the Python is root's,
+  but the folder the adapter is set up from is yours, so code running as you could put another adapter there; the
+  next setup (yours, at your terminal) would pin it, and every run in between refuses it. Code running as you can also
+  read your Keychain, as it can today.
+- **A rule with a wildcard lets an agent make many keys** (one per name, up to the vendor's limits): each is recorded,
+  shown in `mint --rules` and revocable.
+- **Fly.io's token API is the GraphQL API flyctl uses**, which Fly doesn't document as stable: a change there shows as a
+  refusal, never a broader token.
+- **What the vault can't see:** whether a vendor really deleted a key it says it deleted, and what a destination's
+  program does with the value (the same as captures).
+
 ### Paying for things (`secrets pay`)
 
 **Approval gates disclosure, not the charge.** What you approve is the vault handing a card's details to a site. Once a
@@ -4677,6 +4836,8 @@ something waits for you:
 | `rule add capture --site S --names NS/PATTERN ... --to DEST ... [--rotate \| --allow-unchecked] [--expires D] [--passphrase]` | your terminal (Touch ID / login password, or the passphrase) | A capture rule: keys a page on S shows go into those destinations as those names without asking ("Keys a site makes"); `rule remove ID` of one: your terminal, the passphrase |
 | `dest add NAME --run PROGRAM [--arg A ...] ... \| --vault --kind text\|api ...`, `dest remove NAME`, `capture-policy --outside-rules refuse\|ask`, `capture rollback NS/NAME` | your terminal (the passphrase) | Where captured keys go; whether a capture outside the rules asks you; a rotated key's previous value back |
 | `capture HANDLE --as NS/NAME [--to DEST]`, `capture --from field\|clipboard\|selection ...`, `capture --begin\|--end\|--status`, `capture --rules`, `dest list` | anywhere (the hub holds the value; the vault decides) | Keys a site made, into your destinations; never the value |
+| `mint setup KIND [--setting N=V ...] [--template N=FILE ...] [--replace [--keep-credential]]`, `mint remove KIND`, `mint revoke NS/NAME`, `mint resolve NS/NAME`, `rule add mint --kind KIND --targets P ... --names NS/P ... --to DEST ... [--rotate \| --allow-unchecked] [--lifetime D] [--project DIR] [--expires D]`, `rule remove ID` (a mint rule) | your terminal (the passphrase; the rule: Touch ID / login password, or the passphrase) | Keys made on the Mac: a kind's adapter pinned (with a Python only root can change) and its admin credential stored; a minted key deleted at the vendor; unknown keys resolved; a mint rule made or removed ("Keys made on the Mac (mint)") |
+| `mint KIND --for TARGET --as NS/NAME [--id-as NS/NAME] [--to DEST] [--rotate]`, `mint retry NS/NAME`, `mint --rules`, `mint --kinds` | anywhere (the vault makes it; a retry no rule covers any more: your terminal) | A key made by its vendor's API, into your destinations under your mint rules; never the value |
 | `requests`, `deny ID`, `rule list`, `rule remove ID`, `lock` | anywhere, while unlocked | What waits for you (ids, who asked, site, masked username, age); refuse one; the rules; remove one; lock now |
 | `settle [--timeout S]` | anywhere | Return once the unlock process has finished every request it got before (or none runs); for a requester that got no confirmation (exit 5) |
 | `list [--json]` | anywhere, while unlocked | Names, kinds, sites or API hosts, usernames, approval, projects, ages, use counts; never values |

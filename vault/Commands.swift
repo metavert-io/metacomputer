@@ -48,6 +48,13 @@ In your own terminal (these ask for the vault passphrase):
                                          a capture no capture rule covers: refused (the default) or asks you once
   capture-rollback NS/NAME [--to DEST ...]
                                          a rotated key's previous value back into its destinations
+  mint-setup KIND --adapter PATH --python PATH [--setting NAME=VALUE ...] [--template NAME=FILE ...] [--replace
+      [--keep-credential]]               a kind of key the vault makes itself through its vendor's API: the adapter
+                                         pinned, the admin credential typed hidden and kept inside the vault
+  mint-remove KIND | mint-revoke NS/NAME a kind (and its credential) out of the vault; a minted key deleted at the
+                                         vendor (its destinations named)
+  mint-resolve NS/NAME                   after you've looked at the vendor, forget the keys a mint that got no usable
+                                         answer may have made
   ap2 init [--replace]                   make the key that signs AP2 mandates (prints its public half)
   shop-cli set [--cli PATH] [--runtime PATH] [--auth-file PATH] | shop-cli show
                                          pin Shopify's shop CLI (and node) for the vault: the only one it runs
@@ -83,6 +90,11 @@ You, from any terminal (they need Touch ID / your login password, or the passphr
       [--expires 90d] [--passphrase]     keys a page on that site shows go into those destinations as those names
                                          without asking; new names only unless --rotate (your own terminal only; a
                                          destination with no --check-arg needs --allow-unchecked for new names only)
+  rule add mint --kind KIND --targets PATTERN [...] --names NS/PATTERN [...] --to DEST [...] [--rotate |
+      --allow-unchecked] [--lifetime 90d] [--project DIR] [--expires 90d] [--passphrase]
+                                         keys of that kind made for those targets go into those destinations as those
+                                         names without asking (your own terminal only); --rotate also deletes the old
+                                         key at the vendor once every destination has the new one
   give ID --vm VM                        the value for a waiting one-time code request (of that VM), from stdin only (typed
                                          hidden at a terminal, or one line from a pipe); a terminal follows the
                                          usual approval, a pipe needs a `rule add code`
@@ -135,6 +147,9 @@ From anywhere (Claude uses these; they work only while the vault is unlocked):
   rule list [--json] | rule remove ID    unattended rules; remove one (a capture rule: your own terminal, the passphrase)
   capture-info [--json] | dest list [--json]
                                          capture rules, destinations, what was captured (names and fingerprints)
+  mint KIND --for TARGET --as NS/NAME [--id-as NS/NAME] [--to DEST ...] [--rotate] [--json]
+                                         a key made by its vendor's API, straight into your destinations under your
+                                         mint rules (never shown); mint-retry NS/NAME finishes one; mint-info [--json]
   audit-sink list | show NAME | test NAME
 
 Any time:
@@ -171,7 +186,7 @@ func runMain(_ argv: [String]) -> Int32 {
         // The command line against its form's declaration (vault/ArgSpecs.swift), before anything runs.
         #if MCOMP_VAULT_TESTING
         if cmd == "_argspecs" { return cmdArgSpecs() }
-        if !["test-legacy-totp-link", "test-agent-kind", "test-sink-cases"].contains(cmd) { try checkArgs(cmd, rest) }
+        if !["test-legacy-totp-link", "test-agent-kind", "test-sink-cases", "test-mint-record"].contains(cmd) { try checkArgs(cmd, rest) }
         // Test builds: MCOMP_PARSE_ONLY=1 ends a command line its declaration took (tests/test_vault_ops.py's valid rows),
         // with 99 ("parse only: nothing was done"), never success.
         if ProcessInfo.processInfo.environment["MCOMP_PARSE_ONLY"] == "1" { oprint("parse-only: mcomp-vault \(cmd): taken"); return 99 }
@@ -212,6 +227,13 @@ func runMain(_ argv: [String]) -> Int32 {
         case "capture-policy": return try cmdCapturePolicy(paths, rest)
         case "capture-info": return try cmdCaptureInfo(paths, rest)
         case "capture-rollback": return try cmdCaptureRollback(paths, rest)
+        case "mint": return try cmdMint(paths, rest)
+        case "mint-info": return try cmdMintInfo(paths, rest)
+        case "mint-retry": return try cmdMintRetry(paths, rest)
+        case "mint-setup": return try cmdMintSetup(paths, rest)
+        case "mint-remove": return try cmdMintRemove(paths, rest)
+        case "mint-revoke": return try cmdMintRevoke(paths, rest)
+        case "mint-resolve": return try cmdMintResolve(paths, rest)
         case "policy": return try cmdPolicy(paths, rest)
         case "presence": return try cmdPresence(paths, rest)
         case "import-passwords": return try cmdImportPasswords(paths, rest)
@@ -229,6 +251,7 @@ func runMain(_ argv: [String]) -> Int32 {
         case "test-legacy-totp-link": return try testLegacyTOTPLink(paths, rest)
         case "test-agent-kind": return try testAgentKind(rest)
         case "test-sink-cases": return try testSinkCases(rest)
+        case "test-mint-record": return try testMintRecord(paths, rest)
         #endif
         case "version": return cmdVersion(rest)
         case "help", "-h", "--help": oprint(usageText); return Exit.ok
@@ -343,6 +366,25 @@ func testLegacyTOTPLink(_ paths: Paths, _ argv: [String]) throws -> Int32 {
         if noID { p.secrets[argv[1]]?.id = nil }      // a login saved by an earlier build had no id
     }
     oprint("tied \(argv[0]) to \(argv[1]) by name")
+    return Exit.ok
+}
+
+/// Test builds only: a mint record written as given (FILE: its JSON), as another version of the vault might have left it.
+func testMintRecord(_ paths: Paths, _ argv: [String]) throws -> Int32 {
+    guard argv.count == 2, validCaptureName(argv[0]) else { throw usageError("usage: test-mint-record NS/NAME FILE.json") }
+    let e = try JSONDecoder().decode(MintedEntry.self, from: Data(contentsOf: URL(fileURLWithPath: argv[1])))
+    try requireTTY("test-mint-record")
+    installPromptSignalHandlers()
+    _ = try readHeader(paths)
+    var pass = try readPassphrase(confirm: false)
+    defer { wipe(&pass) }
+    let (key, _) = try openWithPassphrase(paths, pass)
+    try updateVault(paths, key) { p in
+        var m = p.minted ?? [:]
+        m[argv[0]] = e
+        p.minted = m
+    }
+    oprint("wrote \(argv[0])'s mint record")
     return Exit.ok
 }
 #endif

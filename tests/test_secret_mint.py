@@ -1,0 +1,1581 @@
+#!/usr/bin/env python3
+"""Offline checks for keys made on the Mac (`metacomputer secrets mint`; SECURITY.md, "Keys made on the Mac (mint)").
+
+No VM, no network beyond this Mac's loopback, no real account, no real key and no Keychain: a TEST build of mcomp-vault
+(scripts/build-vault.sh --test) in a folder of its own, every passphrase and credential typed into a pseudo-terminal;
+the vendors are a stand-in HTTP server on 127.0.0.1 that speaks IAM's Query API (checking each request's Signature
+Version 4 with providers/aws/ec2.py, an implementation of its own), Cloudflare's token API and Fly's GraphQL token
+mutations, and the destinations are stand-in programs that write what they get into this run's folder. Every value is
+made at run time (no file in the repository holds one). Covered:
+  - each adapter against its vendor's documented shape: IAM's request (POST, form-encoded, Version 2010-05-08,
+    Signature Version 4: AWS's published example and agreement with ec2.py), its XML (no document type or entity),
+    ListAccessKeys before CreateAccessKey, NoSuchEntity as gone; Cloudflare's body (the owner's template, a name, an
+    expiry, nothing else), user and account paths, 404 as gone; Fly's app query, createLimitedAccessToken with the
+    deploy profile for that one app and a Go duration, the FlyV1/Bearer header, revocation; no redirect, no endpoint
+    but the vendor's (or a test build's loopback);
+  - the kinds this checkout's providers make (lib/mint.py), and nothing shared naming a vendor;
+  - setup, rules and revoke only at the owner's terminal (refused without one, and under an agent session); the
+    adapter pinned (a changed one refused); what the vault runs it with (argv, environment, working folder);
+  - rule matching and refusals: no rule, a target, a name or a destination outside it, a project, a kind not set up,
+    a template that isn't the owner's; an agent widening scope (a template, a lifetime, permissions or a credential in
+    its request change nothing);
+  - new names only; a rotation that delivers everywhere, then deletes the old key; one that reaches only some
+    destinations (the old key kept, `mint retry` finishing it); a first destination that fails (the new key deleted
+    again); a vendor that can't delete the old key (said, and retried); revoke (the destinations named);
+  - asking once outside the rules (capture-policy --outside-rules ask), never for a rotation; a locked vault;
+  - the admin credential and the minted values in no output, no log, no audit record, no event and no file the run
+    made (but the owner's stores, which hold the minted values by design).
+
+Run: python3 tests/test_secret_mint.py
+     MCOMP_VAULT_TEST_BIN=/path/to/test-build python3 tests/test_secret_mint.py   (skip building)
+"""
+import datetime
+import glob
+import http.server
+import importlib.util
+import json
+import os
+import random
+import re
+import shutil
+import signal
+import string
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.parse
+
+TESTS = os.path.dirname(os.path.abspath(__file__))
+LAB = os.path.dirname(TESTS)
+sys.path.insert(0, TESTS)
+sys.path.insert(0, os.path.join(LAB, "lib"))
+import test_secrets as ts  # noqa: E402
+import userterm  # noqa: E402
+
+TD = tempfile.mkdtemp(prefix="mmint-", dir="/tmp")       # short: Unix socket paths are limited to 104 bytes
+VDIR = os.path.join(TD, "v")
+PY = sys.executable
+PASS = "dummy passphrase for mint 3"
+results = []
+UNLOCK_TEXT = []      # the unlock terminal's transcript (the owner's), scanned too
+outputs = []          # every agent-visible output (scanned for values at the end)
+
+
+def check(name, cond, detail=""):
+    results.append(bool(cond))
+    print(f"{'PASS' if cond else 'FAIL'}  {name}" + (f"  ({str(detail)[:500]})" if detail and not cond else ""), flush=True)
+
+
+def safe(name, fn):
+    """A group of checks whose code may raise on a vault without what it checks: a raise counts as a failure of its own,
+    never a stop (the rest still run)."""
+    try:
+        fn()
+    except Exception as e:
+        check(f"{name}: ran to its end", False, f"{type(e).__name__}: {str(e)[-300:]}")
+
+
+def load(name, rel):
+    spec = importlib.util.spec_from_file_location(name, os.path.join(LAB, rel))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+AWS = load("aws_mint", "providers/aws/mint.py")
+CF = load("cf_mint", "providers/cloudflare/mint.py")
+FLY = load("fly_mint", "providers/sprites/mint.py")
+EC2 = load("aws_ec2", "providers/aws/ec2.py")
+
+
+def rand(n, alphabet=string.ascii_letters + string.digits):
+    return "".join(random.SystemRandom().choice(alphabet) for _ in range(n))
+
+
+# Made here at run time: no file in the repository holds one.
+AWS_ADMIN = {"access_key_id": "AK" + "IA" + rand(16, string.ascii_uppercase + string.digits),
+             "secret_access_key": rand(40, string.ascii_letters + string.digits + "/+")}
+CF_ADMIN = rand(40, string.ascii_letters + string.digits + "_-")
+CF_ADMIN2 = rand(40, string.ascii_letters + string.digits + "_-")      # a later setup's (account-owned tokens)
+# Longer than a terminal's canonical line (MAX_CANON, 1024 bytes on macOS): typed whole into the hidden prompt.
+FLY_ADMIN = "FlyV1 fm2_" + rand(1490, string.ascii_letters + string.digits + "_-")
+ADMIN_VALUES = [AWS_ADMIN["secret_access_key"], CF_ADMIN, CF_ADMIN2, FLY_ADMIN.split(" ", 1)[1]]
+CLT_PY = "/Library/Developer/CommandLineTools/usr/bin/python3"
+ACCOUNT = "".join(random.SystemRandom().choice("0123456789abcdef") for _ in range(32))
+PERM = "".join(random.SystemRandom().choice("0123456789abcdef") for _ in range(32))
+
+
+# --- the stand-in vendors --------------------------------------------------------------------------------------------
+class Vendor:
+    """IAM, Cloudflare's tokens and Fly's GraphQL, as far as the adapters use them. It keeps what it made in memory (the
+    minted values among it, which the checks compare with what the destinations got); its log holds no secret."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.users = {"ci-deploy": [], "ci-other": [], "ci-f1": [],
+                      "ci-full": ["AKIA" + "FULLKEYONE000001", "AKIA" + "FULLKEYTWO000002"]}
+        self.aws = {}           # key id -> (user, secret)
+        self.cf = {}            # id -> {"value", "body", "path"}
+        self.fly = {}           # id -> {"value", "input"}
+        self.apps = {"web-app": "myorg", "other-app": "otherorg", "prod-app": "myorg", "dev-app": "myorg"}
+        self.log = []           # (vendor, action, detail): never a secret
+        self.fail = set()       # "aws-delete", "cf-create", ... : the next such request fails (once)
+        self.bad_sig = 0
+        self.cf_echo = ""       # a value a refusal's words echo (cf-create-words)
+
+    def take_fail(self, what):
+        with self.lock:
+            if what in self.fail:
+                self.fail.discard(what)
+                return True
+        return False
+
+
+V = Vendor()
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def reply(self, status, body, ctype="application/json"):
+        data = body if isinstance(body, bytes) else json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def body(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        return self.rfile.read(n) if n else b""
+
+    def do_POST(self):
+        b = self.body()
+        if self.path == "/":
+            return self.iam(b)
+        if self.path == "/graphql":
+            return self.flyql(b)
+        if self.path in ("/user/tokens", f"/accounts/{ACCOUNT}/tokens"):
+            return self.cf_create(b)
+        self.reply(404, {"success": False, "errors": [{"code": 7003, "message": "no route"}]})
+
+    def do_DELETE(self):
+        m = re.match(r"^(/user/tokens|/accounts/[0-9a-f]{32}/tokens)/([A-Za-z0-9]+)$", self.path)
+        if not m:
+            return self.reply(404, {"success": False, "errors": [{"code": 7003, "message": "no route"}]})
+        # A user's tokens with its own token; the account's with the account's (a later setup): each scope its own.
+        want = CF_ADMIN if m.group(1) == "/user/tokens" else CF_ADMIN2
+        if self.headers.get("Authorization") != "Bearer " + want:
+            return self.reply(403, {"success": False, "errors": [{"code": 9109, "message": "Unauthorized"}]})
+        if V.take_fail("cf-delete"):
+            return self.reply(500, {"success": False, "errors": [{"code": 1000, "message": "internal"}]})
+        with V.lock:
+            t = V.cf.get(m.group(2))
+            gone = V.cf.pop(m.group(2)) if t and t["path"] == m.group(1) else None     # another scope's: not found here
+            V.log.append(("cf", "delete", m.group(2)))
+        if gone is None:
+            return self.reply(404, {"success": False, "errors": [{"code": 1003, "message": "Invalid token id"}]})
+        self.reply(200, {"success": True, "errors": [], "messages": [], "result": {"id": m.group(2)}})
+
+    # IAM: the Query API, each request's signature checked by ec2.py's own Signature Version 4
+    def iam_error(self, status, code, message):
+        x = (f'<ErrorResponse xmlns="https://iam.amazonaws.com/doc/2010-05-08/"><Error><Type>Sender</Type><Code>{code}</Code>'
+             f'<Message>{message}</Message></Error><RequestId>r1</RequestId></ErrorResponse>')
+        self.reply(status, x.encode(), "text/xml")
+
+    def iam(self, b):
+        auth = self.headers.get("Authorization") or ""
+        when = datetime.datetime.strptime(self.headers.get("X-Amz-Date") or "19700101T000000Z", "%Y%m%dT%H%M%SZ").replace(
+            tzinfo=datetime.timezone.utc)
+        want = EC2.sign("POST", self.headers.get("Host"), "/", "", {"Content-Type": self.headers.get("Content-Type")}, b,
+                        AWS_ADMIN["access_key_id"], AWS_ADMIN["secret_access_key"], "us-east-1", "iam", when=when)
+        if auth != want["authorization"]:
+            V.bad_sig += 1
+            return self.iam_error(403, "SignatureDoesNotMatch", "The request signature we calculated does not match")
+        q = dict(urllib.parse.parse_qsl(b.decode()))
+        act, user = q.get("Action"), q.get("UserName")
+        ok_ct = self.headers.get("Content-Type") == "application/x-www-form-urlencoded; charset=utf-8"
+        if q.get("Version") != "2010-05-08" or not ok_ct:
+            return self.iam_error(400, "InvalidAction", "bad version or content type")
+        with V.lock:
+            V.log.append(("aws", act, user))
+        if user not in V.users:
+            return self.iam_error(404, "NoSuchEntity", f"The user with name {user} cannot be found.")
+        ns = 'xmlns="https://iam.amazonaws.com/doc/2010-05-08/"'
+        if act == "ListAccessKeys":
+            members = "".join(f"<member><UserName>{user}</UserName><AccessKeyId>{k}</AccessKeyId><Status>Active</Status>"
+                              f"<CreateDate>2026-01-01T00:00:00Z</CreateDate></member>" for k in V.users[user])
+            return self.reply(200, f"<ListAccessKeysResponse {ns}><ListAccessKeysResult><UserName>{user}</UserName>"
+                                   f"<AccessKeyMetadata>{members}</AccessKeyMetadata><IsTruncated>false</IsTruncated>"
+                                   f"</ListAccessKeysResult><ResponseMetadata><RequestId>r</RequestId></ResponseMetadata>"
+                                   f"</ListAccessKeysResponse>".encode(), "text/xml")
+        if act == "CreateAccessKey":
+            if V.take_fail("aws-create"):
+                return self.iam_error(500, "ServiceFailure", "failure")
+            if len(V.users[user]) >= 2:
+                return self.iam_error(409, "LimitExceeded", "Cannot exceed quota for AccessKeysPerUser: 2")
+            kid = "AK" + "IA" + rand(16, string.ascii_uppercase + string.digits)
+            sec = rand(40, string.ascii_letters + string.digits + "/+")
+            with V.lock:
+                V.users[user].append(kid)
+                V.aws[kid] = (user, sec)
+            return self.reply(200, f"<CreateAccessKeyResponse {ns}><CreateAccessKeyResult><AccessKey><UserName>{user}</UserName>"
+                                   f"<AccessKeyId>{kid}</AccessKeyId><Status>Active</Status><SecretAccessKey>{sec}"
+                                   f"</SecretAccessKey></AccessKey></CreateAccessKeyResult></CreateAccessKeyResponse>".encode(),
+                              "text/xml")
+        if act == "DeleteAccessKey":
+            if V.take_fail("aws-delete"):
+                return self.iam_error(500, "ServiceFailure", "failure")
+            kid = q.get("AccessKeyId")
+            with V.lock:
+                if kid not in V.users[user]:
+                    return self.iam_error(404, "NoSuchEntity", f"The Access Key with id {kid} cannot be found.")
+                V.users[user].remove(kid)
+                V.aws.pop(kid, None)
+            return self.reply(200, f"<DeleteAccessKeyResponse {ns}><ResponseMetadata><RequestId>r</RequestId>"
+                                   f"</ResponseMetadata></DeleteAccessKeyResponse>".encode(), "text/xml")
+        return self.iam_error(400, "InvalidAction", "no such action")
+
+    def cf_create(self, b):
+        want = CF_ADMIN if self.path == "/user/tokens" else CF_ADMIN2
+        if self.headers.get("Authorization") != "Bearer " + want:
+            return self.reply(403, {"success": False, "errors": [{"code": 9109, "message": "Unauthorized"}]})
+        if V.take_fail("cf-create"):
+            return self.reply(500, {"success": False, "errors": [{"code": 1000, "message": "internal"}]})
+        if V.take_fail("cf-create-words"):
+            # A refusal whose words hold the admin token and a value: none of it may pass the adapter.
+            return self.reply(400, {"success": False, "errors": [{"code": 1001, "message": "VENDORWORDS " + want + " " + V.cf_echo}]})
+        body = json.loads(b)
+        path = "/user/tokens" if self.path == "/user/tokens" else "/accounts"
+        tid = "".join(random.SystemRandom().choice("0123456789abcdef") for _ in range(32))
+        val = rand(40, string.ascii_letters + string.digits + "_-")
+        if V.take_fail("cf-id-is-value"):
+            tid = val = rand(32)
+        bad_value = V.take_fail("cf-bad-value")
+        with V.lock:
+            V.cf[tid] = {"value": val, "body": body, "path": "/user/tokens" if path == "/user/tokens" else self.path}
+            V.log.append(("cf", "create", self.path, body.get("name")))
+        if V.take_fail("cf-create-drop"):
+            # Made, then the connection cut before any answer: the adapter can't tell whether it was.
+            self.close_connection = True
+            self.connection.shutdown(2)
+            return
+        self.reply(200, {"success": True, "errors": [], "messages": [],
+                         "result": {"id": tid, "name": body.get("name"), "status": "active", "value": "short" if bad_value else val,
+                                    "expires_on": body.get("expires_on"), "policies": body.get("policies")}})
+
+    def flyql(self, b):
+        if self.headers.get("Authorization") != FLY_ADMIN:
+            return self.reply(200, {"data": None, "errors": [{"message": "You must be authenticated to view this."}]})
+        req = json.loads(b)
+        q, var = req.get("query", ""), req.get("variables") or {}
+        if q == FLY.Q_APP:
+            name = var.get("name")
+            with V.lock:
+                V.log.append(("fly", "app", name))
+            if name not in V.apps:
+                return self.reply(200, {"data": {"app": None}, "errors": [{"message": "Could not find App"}]})
+            return self.reply(200, {"data": {"app": {"id": "app-" + name, "name": name,
+                                                     "organization": {"id": "org-" + V.apps[name], "slug": V.apps[name]}}}})
+        if q == FLY.M_CREATE:
+            inp = var.get("input") or {}
+            with V.lock:
+                V.log.append(("fly", "create", json.dumps(inp, sort_keys=True)))
+            if V.take_fail("fly-create"):
+                return self.reply(200, {"data": None, "errors": [{"message": "internal error"}]})
+            tid = "TGltaXRlZEFjY2Vzc1Rva2Vu" + rand(8)
+            val = "FlyV1 fm2_" + rand(80, string.ascii_letters + string.digits + "_-")
+            with V.lock:
+                V.fly[tid] = {"value": val, "input": inp}
+            return self.reply(200, {"data": {"createLimitedAccessToken": {"limitedAccessToken": {
+                "id": tid, "tokenHeader": val, "expiresAt": "2027-03-01T00:00:00Z"}}}})
+        if q == FLY.M_DELETE:
+            tid = (var.get("input") or {}).get("id")
+            with V.lock:
+                V.log.append(("fly", "delete", tid))
+            if V.take_fail("fly-delete"):
+                return self.reply(200, {"data": None, "errors": [{"message": "internal error"}]})
+            with V.lock:
+                gone = V.fly.pop(tid, None)
+            if gone is None:
+                return self.reply(200, {"data": None, "errors": [{"message": "Could not find LimitedAccessToken"}]})
+            return self.reply(200, {"data": {"deleteLimitedAccessToken": {"token": "root"}}})
+        self.reply(200, {"data": None, "errors": [{"message": "unknown query"}]})
+
+
+def serve():
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, f"http://127.0.0.1:{srv.server_address[1]}"
+
+
+# --- the adapters, each against its vendor's documented shape --------------------------------------------------------
+def fake_send(answers):
+    """A stand-in for an adapter's http(): records each request, answers from ANSWERS (a list of (status, bytes))."""
+    sent = []
+
+    def send(method, url, headers, body):
+        sent.append({"method": method, "url": url, "headers": dict(headers), "body": body})
+        return answers.pop(0) if answers else (500, b"")
+    return send, sent
+
+
+def aws_checks():
+    print("# AWS: IAM's Query API, signed (providers/aws/mint.py)")
+    published = "wJalrXUtnFEMI/K7MDENG+bPxRfiCY" + "EXAMPLEKEY"
+    check("Signature Version 4: the day's key is AWS's published one (20150830, us-east-1, iam)",
+          AWS.signing_key(published, "20150830").hex() == "c4afb1cc5771d871763a393e44b703571b55cc28424d1a5e86da6ed3c154a4b9")
+    when = datetime.datetime(2015, 8, 30, 12, 36, tzinfo=datetime.timezone.utc)
+    h = AWS.sign("GET", "iam.amazonaws.com", "/", "Action=ListUsers&Version=2010-05-08",
+                 {"Content-Type": "application/x-www-form-urlencoded; charset=utf-8"}, b"", "AKIDEXAMPLE", published, when=when)
+    check("...and the request's signature is AWS's published one (IAM ListUsers)", h["authorization"] ==
+          "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/iam/aws4_request, "
+          "SignedHeaders=content-type;host;x-amz-date, Signature=5d672d79c15b13162d9279b0855cfba6789a8edb4c82c400e06b5924a6f2b5d7",
+          h["authorization"])
+    same = True
+    for i in range(20):
+        body = AWS.form({"Action": "CreateAccessKey", "UserName": "u" + rand(5) + " +/=", "Version": "2010-05-08"}).encode()
+        args = ("POST", "iam.amazonaws.com", "/", "", {"Content-Type": "application/x-www-form-urlencoded; charset=utf-8"}, body,
+                "AKIA" + rand(16, string.ascii_uppercase), rand(40))
+        same = same and AWS.sign(*args, when=when) == EC2.sign(*args, "us-east-1", "iam", when=when)
+    check("...and it agrees with providers/aws/ec2.py's, an implementation of its own, on random requests", same)
+    check("the form encoding: sorted, RFC 3986 (space %20, ~ kept, / and + encoded)",
+          AWS.form({"b": "a b~/+", "a": "1"}) == "a=1&b=a%20b~%2F%2B")
+    ok_list = (200, b'<ListAccessKeysResponse xmlns="https://iam.amazonaws.com/doc/2010-05-08/"><ListAccessKeysResult>'
+                    b'<AccessKeyMetadata/><IsTruncated>false</IsTruncated></ListAccessKeysResult></ListAccessKeysResponse>')
+    kid, sec = "AK" + "IA" + rand(16, string.ascii_uppercase), rand(40)
+
+    def made(k, s, user="ci-x"):
+        return (200, f'<CreateAccessKeyResponse xmlns="https://iam.amazonaws.com/doc/2010-05-08/"><CreateAccessKeyResult>'
+                     f'<AccessKey><UserName>{user}</UserName><AccessKeyId>{k}</AccessKeyId><Status>Active</Status>'
+                     f'<SecretAccessKey>{s}\n      </SecretAccessKey></AccessKey></CreateAccessKeyResult>'
+                     f'</CreateAccessKeyResponse>'.encode())
+    send, sent = fake_send([ok_list, made(kid, sec)])
+    req = {"op": "create", "kind": "aws-access-key", "credential": AWS_ADMIN, "target": "ci-x", "name": "n", "lifetime_s": 86400}
+    ans = AWS.handle(req, send=send)
+    forms = [dict(urllib.parse.parse_qsl(s["body"].decode())) for s in sent]
+    check("create: ListAccessKeys for the user first (IAM allows two), then CreateAccessKey for exactly that user",
+          [f.get("Action") for f in forms] == ["ListAccessKeys", "CreateAccessKey"] and all(f.get("UserName") == "ci-x" for f in forms)
+          and all(f.get("Version") == "2010-05-08" for f in forms), forms)
+    check("...each a POST to https://iam.amazonaws.com/, form-encoded, signed for us-east-1/iam with the admin key's id",
+          all(s["method"] == "POST" and s["url"] == "https://iam.amazonaws.com/"
+              and s["headers"].get("content-type") == "application/x-www-form-urlencoded; charset=utf-8"
+              and s["headers"].get("host") == "iam.amazonaws.com"
+              and f"Credential={AWS_ADMIN['access_key_id']}/" in s["headers"]["authorization"]
+              and "/us-east-1/iam/aws4_request" in s["headers"]["authorization"] for s in sent), [s["headers"] for s in sent])
+    check("...and the answer is the outcome created, the key's id and its secret (IAM's whitespace taken out), no expiry",
+          ans == {"outcome": "created", "key_id": kid, "value": sec, "expires": None}, ans)
+    check("...the admin credential is in no request's URL or body (only in the signature it makes)",
+          not any(AWS_ADMIN["secret_access_key"] in s["url"] + s["body"].decode() + json.dumps(s["headers"]) for s in sent))
+    two = (200, b'<ListAccessKeysResponse><ListAccessKeysResult><AccessKeyMetadata><member><AccessKeyId>AKIAONE0000000001</AccessKeyId>'
+                b'</member><member><AccessKeyId>AKIATWO0000000002</AccessKeyId></member></AccessKeyMetadata>'
+                b'<IsTruncated>false</IsTruncated></ListAccessKeysResult></ListAccessKeysResponse>')
+    send, sent = fake_send([two])
+    ans = AWS.handle(dict(req), send=send)
+    check("a user with two keys already: not created, before anything is made (code limit; no CreateAccessKey)",
+          ans == {"outcome": "not_created", "error": "limit"} and len(sent) == 1, (ans, len(sent)))
+    evil = (200, b'<?xml version="1.0"?><!DOCTYPE x [<!ENTITY e "boom">]><ListAccessKeysResponse>&e;</ListAccessKeysResponse>')
+    send, sent = fake_send([evil])
+    ans = AWS.handle(dict(req), send=send)
+    check("an answer with a document type or an entity: refused (expat's handlers), nothing made",
+          ans.get("outcome") == "not_created" and ans.get("error") == "bad_answer" and len(sent) == 1, ans)
+    gone = (404, b'<ErrorResponse><Error><Type>Sender</Type><Code>NoSuchEntity</Code><Message>no key</Message></Error></ErrorResponse>')
+    send, sent = fake_send([gone])
+    ans = AWS.handle({"op": "delete", "kind": "aws-access-key", "credential": AWS_ADMIN, "target": "ci-x", "key_id": kid}, send=send)
+    f = dict(urllib.parse.parse_qsl(sent[0]["body"].decode()))
+    check("delete: DeleteAccessKey with the user and the key's id; NoSuchEntity (404) is gone",
+          ans == {"outcome": "gone"} and f.get("Action") == "DeleteAccessKey" and f.get("AccessKeyId") == kid
+          and f.get("UserName") == "ci-x", (ans, f))
+    words = "VENDORWORDS " + AWS_ADMIN["secret_access_key"]
+    send, _ = fake_send([(403, f'<ErrorResponse><Error><Code>AccessDenied</Code><Message>{words}</Message></Error></ErrorResponse>'.encode())])
+    ans = AWS.handle(dict(req), send=send)
+    check("an error answer: IAM's code as one of the vault's (forbidden) and the status, never its message",
+          ans == {"outcome": "not_created", "error": "forbidden", "http": 403}, ans)
+    send, _ = fake_send([ok_list, (500, b'<ErrorResponse><Error><Code>ServiceFailure</Code></Error></ErrorResponse>')])
+    ans = AWS.handle(dict(req), send=send)
+    check("CreateAccessKey answered 500: unknown (the request went; a key may exist)", ans.get("outcome") == "unknown", ans)
+
+    def reset(method, url, headers, body):
+        if "CreateAccessKey" in body.decode():
+            raise ConnectionResetError("reset after sending")
+        return ok_list
+    ans = AWS.handle(dict(req), send=reset)
+    check("...and a connection cut after the create was sent: unknown, never 'not created'", ans.get("outcome") == "unknown"
+          and ans.get("error") == "bad_answer", ans)
+    send, _ = fake_send([ok_list, made(kid, kid + "Zz/+abcdefghijklmnopqr")])
+    ans = AWS.handle(dict(req), send=send)
+    check("a key whose id is inside its secret: unknown, with no id (nothing secret-bearing is recorded)",
+          ans.get("outcome") == "unknown" and "key_id" not in ans and "value" not in ans, ans)
+    send, sent = fake_send([ok_list, made(kid, sec, user="ci-other"), (200, b'<DeleteAccessKeyResponse><ResponseMetadata><RequestId>r</RequestId>'
+                                                                         b'</ResponseMetadata></DeleteAccessKeyResponse>')])
+    ans = AWS.handle(dict(req), send=send)
+    f = dict(urllib.parse.parse_qsl(sent[-1]["body"].decode())) if len(sent) == 3 else {}
+    check("a key made for another user than the one asked for: deleted under the user it's under (by the adapter), "
+          "and the answer says so (not created; that user; no secret)",
+          ans == {"outcome": "not_created", "error": "bad_answer", "target": "ci-other", "deleted": True}
+          and f.get("Action") == "DeleteAccessKey" and f.get("UserName") == "ci-other" and f.get("AccessKeyId") == kid, (ans, f))
+    send, sent = fake_send([ok_list, made(kid, sec, user="ci-other"), gone])
+    ans = AWS.handle(dict(req), send=send)
+    check("...and when that delete fails (even 'no such key'): unknown, with the key's id and the user it's under, never "
+          "gone (the vault keeps track of it there, and deletes nothing under the user it asked for)",
+          ans == {"outcome": "unknown", "error": "bad_answer", "key_id": kid, "target": "ci-other"}, ans)
+    for user, secret, why in ((sec, sec, "the key's secret as its user name"), (sec[:20], sec, "part of the key's secret as its user name"),
+                              (AWS_ADMIN["secret_access_key"][:16], sec, "part of the admin credential as its user name"),
+                              ("ci-other", kid[4:16] + rand(28), "another user, and an id sharing 12 characters with the key's secret")):
+        send, sent = fake_send([ok_list, made(kid, secret, user=user), gone])
+        ans = AWS.handle(dict(req), send=send)
+        check(f"P2: an answer with {why}: unknown, with no target and no id (nothing of a secret "
+              "comes back), and nothing deleted by it", ans == {"outcome": "unknown", "error": "bad_answer"} and len(sent) == 2
+              and secret not in json.dumps(ans) and user[:12] not in json.dumps(ans), ans)
+    send, sent = fake_send([ok_list, made(kid, sec, user="bad user;x")])
+    ans = AWS.handle(dict(req), send=send)
+    check("...and one whose user isn't an IAM user's name: unknown with no id (nothing is deleted under the wrong user)",
+          ans == {"outcome": "unknown", "error": "bad_answer"} and len(sent) == 2, ans)
+    for bad in ("https://evil.example.com", "http://127.0.0.1.evil.example:80", "http://localhost:1"):
+        ans = AWS.handle(dict(req, endpoint=bad), send=fake_send([])[0])
+        check(f"an endpoint other than IAM's own (or a test build's loopback) is refused: {bad}",
+              ans == {"outcome": "not_created", "error": "endpoint_refused"}, ans)
+    ans = AWS.handle(dict(req, target="ci x;rm"), send=fake_send([])[0])
+    check("a target that isn't an IAM user's name: refused before anything is sent", ans == {"outcome": "not_created", "error": "bad_target"}, ans)
+    ans = AWS.handle(dict(req, kind="cloudflare-token"), send=fake_send([])[0])
+    check("a kind it doesn't make: refused", ans.get("outcome") == "not_created" and ans.get("error") == "bad_request", ans)
+    check("every code an adapter answers with is one the vault describes in its own words",
+          set(AWS.CODES) | set(CF.CODES) | set(FLY.CODES) <= set(re.findall(r'^    "([a-z_]+)": "', open(os.path.join(LAB, "vault", "Mint.swift")).read(), re.M)))
+    check("its least-privilege policy: CreateAccessKey, ListAccessKeys and DeleteAccessKey, on users under one path, nothing else",
+          AWS.POLICY["Statement"][0]["Action"] == ["iam:CreateAccessKey", "iam:ListAccessKeys", "iam:DeleteAccessKey"]
+          and AWS.POLICY["Statement"][0]["Resource"].endswith(":user/metacomputer-mint/*") and len(AWS.POLICY["Statement"]) == 1)
+
+
+def cf_checks():
+    print("# Cloudflare: its token API (providers/cloudflare/mint.py)")
+    tpl = {"policies": [{"effect": "allow", "resources": {f"com.cloudflare.api.account.zone.{ACCOUNT}": "*"},
+                         "permission_groups": [{"id": PERM, "name": "DNS Write"}]}],
+           "condition": {"request.ip": {"in": ["192.0.2.0/24"], "not_in": []}}}
+    check("a template: policies (an effect, resources, permission groups by id) and optionally a condition",
+          CF.check_template(tpl) is None)
+    for bad, why in ((dict(tpl, expires_on="2099-01-01T00:00:00Z"), "an expiry (the vault's)"), (dict(tpl, name="x"), "a name"),
+                     ({"policies": []}, "no policy"), ({"policies": [{"effect": "allow", "resources": {"x": "*"},
+                                                                      "permission_groups": [{"id": PERM}]}]}, "a resource that isn't Cloudflare's"),
+                     ({"policies": [{"effect": "allow", "resources": {"com.cloudflare.api.account.x": "*"},
+                                     "permission_groups": [{"id": "nothex"}]}]}, "a permission group that isn't an id"),
+                     ([], "not an object")):
+        check(f"...refused: {why}", CF.check_template(bad) is not None)
+    tid, val = "a" * 32, rand(40)
+    send, sent = fake_send([(200, json.dumps({"success": True, "result": {"id": tid, "value": val, "expires_on": "2027-01-01T00:00:00Z"}}).encode())])
+    now = datetime.datetime(2026, 12, 1, 12, 0, tzinfo=datetime.timezone.utc)
+    req = {"op": "create", "kind": "cloudflare-token", "credential": {"token": CF_ADMIN}, "settings": {}, "target": "dns",
+           "template": tpl, "name": "metacomputer proj/CF 2026-12-01T12:00:00Z", "lifetime_s": 90 * 86400}
+    ans = CF.handle(req, send=send, now=now)
+    body = json.loads(sent[0]["body"])
+    check("create: POST https://api.cloudflare.com/client/v4/user/tokens with the admin token as Bearer, JSON",
+          sent[0]["method"] == "POST" and sent[0]["url"] == "https://api.cloudflare.com/client/v4/user/tokens"
+          and sent[0]["headers"]["Authorization"] == "Bearer " + CF_ADMIN and sent[0]["headers"]["Content-Type"] == "application/json",
+          sent[0]["url"])
+    check("...its body: the template's policies and condition, a name and expires_on (the lifetime from now, UTC), nothing else",
+          body == {"name": req["name"], "policies": tpl["policies"], "condition": tpl["condition"], "expires_on": "2027-03-01T12:00:00Z"}, body)
+    check("...the answer: created, the token's id, its value, its expiry", ans == {"outcome": "created", "key_id": tid, "value": val,
+                                                                                "expires": "2027-01-01T00:00:00Z"}, ans)
+    send, sent = fake_send([(200, json.dumps({"success": True, "result": {"id": tid, "value": val}}).encode())])
+    CF.handle(dict(req, settings={"account_id": ACCOUNT}), send=send, now=now)
+    check("with the account_id setting: an account-owned token (POST /accounts/ID/tokens)",
+          sent[0]["url"] == f"https://api.cloudflare.com/client/v4/accounts/{ACCOUNT}/tokens", sent[0]["url"])
+    send, sent = fake_send([(404, b'{"success":false,"errors":[{"code":1003,"message":"Invalid token"}]}')])
+    ans = CF.handle({"op": "delete", "kind": "cloudflare-token", "credential": {"token": CF_ADMIN}, "settings": {}, "key_id": tid}, send=send)
+    check("delete: DELETE /user/tokens/ID; 404 is gone", ans == {"outcome": "gone", "http": 404}
+          and sent[0]["method"] == "DELETE" and sent[0]["url"].endswith("/user/tokens/" + tid), (ans, sent[0]["url"]))
+    words = "VENDORWORDS " + CF_ADMIN + " " + val
+    send, _ = fake_send([(400, json.dumps({"success": False, "errors": [{"code": 1001, "message": words}]}).encode())])
+    ans = CF.handle(req, send=send, now=now)
+    check("Cloudflare's refusal: a code of the vault's and the status, never its words (which here hold the admin token and "
+          "a value)", ans == {"outcome": "not_created", "error": "bad_request", "http": 400}, ans)
+    send, _ = fake_send([(502, b"bad gateway")])
+    ans = CF.handle(req, send=send, now=now)
+    check("a create answered 502: unknown (a token may exist)", ans.get("outcome") == "unknown", ans)
+    same = rand(32)
+    send, _ = fake_send([(200, json.dumps({"success": True, "result": {"id": same, "value": same}}).encode())])
+    ans = CF.handle(req, send=send, now=now)
+    check("an answer whose id is its value: unknown, with neither (a secret never becomes an id)",
+          ans.get("outcome") == "unknown" and "key_id" not in ans and "value" not in ans, ans)
+    send, _ = fake_send([(200, json.dumps({"success": True, "result": {"id": tid, "value": "short"}}).encode())])
+    ans = CF.handle(req, send=send, now=now)
+    check("a token that isn't one (too short) but has a usable id: unknown, with the id (for the vault to delete it by)",
+          ans == {"outcome": "unknown", "error": "bad_answer", "http": 200, "key_id": tid}, ans)
+    ans = CF.handle(dict(req, template=dict(tpl, expires_on="2099-01-01T00:00:00Z")), send=fake_send([])[0], now=now)
+    check("a template with a field of its own (an expiry) in the request: refused before anything is sent",
+          ans == {"outcome": "not_created", "error": "bad_template"}, ans)
+    ans = CF.handle(dict(req, lifetime_s=60), send=fake_send([])[0], now=now)
+    check("a lifetime under an hour: refused", ans == {"outcome": "not_created", "error": "bad_request"}, ans)
+
+
+def fly_checks():
+    print("# Fly.io: its GraphQL token mutations (providers/sprites/mint.py)")
+    for given, want in ((FLY_ADMIN, FLY_ADMIN), ("FlyV1 fm2_a,fm2_b", "FlyV1 fm2_a,fm2_b"), ("fm2_x", "FlyV1 fm2_x"),
+                        ("Bearer tok123", "Bearer tok123"), ("tok123", "Bearer tok123"), ("bearer FlyV1 fm1r_q", "FlyV1 fm1r_q"),
+                        ("fo1_user,fm2_mac", "FlyV1 fm2_mac,fo1_user")):
+        check(f"the Authorization header, as fly-go makes it: {given[:24]!r}", FLY.authorization(given) == want, FLY.authorization(given)[:40])
+    check("the expiry as Go's duration (what flyctl sends): 90 days is 2160h0m0s", FLY.go_duration(90 * 86400) == "2160h0m0s"
+          and FLY.go_duration(3600 + 61) == "1h1m1s")
+    app = (200, json.dumps({"data": {"app": {"id": "a1", "name": "web-app", "organization": {"id": "o1", "slug": "myorg"}}}}).encode())
+    val = "FlyV1 fm2_" + rand(60)
+    tok = (200, json.dumps({"data": {"createLimitedAccessToken": {"limitedAccessToken": {"id": "T1", "tokenHeader": val,
+                                                                                          "expiresAt": "2027-03-01T00:00:00Z"}}}}).encode())
+    send, sent = fake_send([app, tok])
+    req = {"op": "create", "kind": "fly-deploy-token", "credential": {"token": FLY_ADMIN}, "settings": {"org": "myorg"},
+           "target": "web-app", "name": "metacomputer proj/FLY", "lifetime_s": 90 * 86400}
+    ans = FLY.handle(req, send=send)
+    q = [json.loads(s["body"]) for s in sent]
+    check("create: the app's organization first (app(name:)), then createLimitedAccessToken, both POSTs to "
+          "https://api.fly.io/graphql with the admin token's header",
+          [x["query"] for x in q] == [FLY.Q_APP, FLY.M_CREATE] and all(s["url"] == "https://api.fly.io/graphql"
+                                                                      and s["headers"]["Authorization"] == FLY_ADMIN for s in sent), q)
+    check("...the deploy profile for exactly that app, its organization's id, a name and the expiry",
+          q[1]["variables"] == {"input": {"name": "metacomputer proj/FLY", "organizationId": "o1", "profile": "deploy",
+                                          "profileParams": {"app_id": "web-app"}, "expiry": "2160h0m0s"}}, q[1])
+    check("...the answer: created, the token's id, its header (FlyV1 ...), its expiry",
+          ans == {"outcome": "created", "key_id": "T1", "value": val, "expires": "2027-03-01T00:00:00Z"}, ans)
+    send, sent = fake_send([(200, json.dumps({"data": {"app": {"id": "a2", "name": "web-app", "organization": {"id": "o2", "slug": "else"}}}}).encode())])
+    ans = FLY.handle(req, send=send)
+    check("an app in another organization than the kind's org setting: not created (scope_mismatch), no token asked for",
+          ans == {"outcome": "not_created", "error": "scope_mismatch"} and len(sent) == 1, ans)
+    send, _ = fake_send([app, (200, json.dumps({"data": None, "errors": [{"message": "VENDORWORDS " + FLY_ADMIN}]}).encode())])
+    ans = FLY.handle(req, send=send)
+    check("a create Fly refused (GraphQL errors): not created, a code, never Fly's words",
+          ans.get("outcome") == "not_created" and "VENDORWORDS" not in json.dumps(ans) and FLY_ADMIN not in json.dumps(ans), ans)
+    send, _ = fake_send([app, (502, b"")])
+    ans = FLY.handle(req, send=send)
+    check("a create answered 502: unknown", ans.get("outcome") == "unknown", ans)
+    send, sent = fake_send([(200, b'{"data":null,"errors":[{"message":"Could not find LimitedAccessToken"}]}')])
+    ans = FLY.handle({"op": "delete", "kind": "fly-deploy-token", "credential": {"token": FLY_ADMIN}, "key_id": "T1"}, send=send)
+    check("delete: deleteLimitedAccessToken by the token's id; 'could not find' is gone",
+          ans == {"outcome": "gone"} and json.loads(sent[0]["body"])["variables"] == {"input": {"id": "T1"}}
+          and json.loads(sent[0]["body"])["query"] == FLY.M_DELETE, ans)
+    send, _ = fake_send([(200, b'{"data":null,"errors":[{"message":"Not authorized to do this"}]}')])
+    ans = FLY.handle({"op": "delete", "kind": "fly-deploy-token", "credential": {"token": FLY_ADMIN}, "key_id": "T1"}, send=send)
+    check("...any other error: failed, with a code (unauthorized), never the words", ans == {"outcome": "failed", "error": "unauthorized", "http": 200}, ans)
+    ans = FLY.handle(dict(req, target="Web_App"), send=fake_send([])[0])
+    check("a target that isn't a Fly app's name: refused before anything is sent", ans == {"outcome": "not_created", "error": "bad_target"}, ans)
+
+
+def adapter_program_checks():
+    print("# the adapters as programs: `mint.py run`, the request on stdin, one JSON answer")
+    for rel in ("providers/aws/mint.py", "providers/cloudflare/mint.py", "providers/sprites/mint.py"):
+        r = subprocess.run([PY, "-I", "-S", "-B", os.path.join(LAB, rel), "run"], input='{"op": "describe"}', capture_output=True,
+                           text=True, timeout=60, cwd="/", env={"PATH": "/usr/bin:/bin", "LANG": "C"})
+        ans = json.loads(r.stdout or "{}")
+        check(f"{rel}: run in isolated mode, describe answers its kinds (one JSON object)", r.returncode == 0 and ans.get("ok")
+              and ans.get("v") == 1 and ans.get("kinds"), r.stdout + r.stderr)
+        r = subprocess.run([PY, "-I", "-S", "-B", os.path.join(LAB, rel), "run"], input="not json", capture_output=True, text=True,
+                           timeout=60)
+        check(f"{rel}: a request that isn't JSON: an answer saying so, exit 0", r.returncode == 0
+              and json.loads(r.stdout).get("ok") is False, r.stdout)
+        r = subprocess.run([PY, "-I", "-S", "-B", os.path.join(LAB, rel), "nope"], capture_output=True, text=True, timeout=60)
+        check(f"{rel}: any other command line is a usage error (2)", r.returncode == 2, r.stderr)
+    if os.path.exists(CLT_PY):
+        for rel in ("providers/aws/mint.py", "providers/cloudflare/mint.py", "providers/sprites/mint.py"):
+            src = open(os.path.join(LAB, rel)).read()
+            r = subprocess.run([CLT_PY, "-I", "-S", "-B", "-c", src, "run"], input='{"op": "describe"}', capture_output=True, text=True,
+                               timeout=60, cwd="/", env={"PATH": "/usr/bin:/bin", "LANG": "C", "LC_ALL": "C"})
+            check(f"{rel}: runs on the Command Line Tools' Python (3.9, root's) as the vault runs it (-c, the bytes)",
+                  r.returncode == 0 and json.loads(r.stdout or "{}").get("ok") is True, r.stderr[-300:])
+        r = subprocess.run([CLT_PY, "-I", "-S", "-B", "-c", "import ssl, socket, urllib.request, xml.parsers.expat; ssl.create_default_context(); print('ok')"],
+                           capture_output=True, text=True, timeout=60, cwd="/", env={"PATH": "/usr/bin:/bin", "LANG": "C"})
+        check("...and has what the adapters use there (ssl and its certificates, urllib, expat)", r.stdout.strip() == "ok", r.stderr)
+    r = subprocess.run([PY, "-I", "-S", "-B", "-c", "import ssl, urllib.request, xml.parsers.expat; ssl.create_default_context(); print('ok')"],
+                       capture_output=True, text=True, timeout=60, cwd="/", env={"PATH": "/usr/bin:/bin", "LANG": "C"})
+    check("Python in the vault's isolated mode (-I -S -B, its fixed environment) has what the adapters use (ssl, urllib, expat)",
+          r.stdout.strip() == "ok", r.stderr)
+
+
+def kinds_checks():
+    print("# the kinds this checkout's providers make (lib/mint.py)")
+    r = subprocess.run([PY, os.path.join(LAB, "lib", "mint.py"), "kinds", "--json"], capture_output=True, text=True, timeout=60)
+    ks = {k["kind"]: k for k in json.loads(r.stdout or "{}").get("kinds", [])}
+    check("three kinds, each from its provider's folder: an IAM access key (aws), a Cloudflare token (cloudflare), a Fly.io "
+          "deploy token (sprites: Fly.io's folder)", set(ks) == {"aws-access-key", "cloudflare-token", "fly-deploy-token"}
+          and ks["aws-access-key"]["provider"] == "aws" and ks["cloudflare-token"]["provider"] == "cloudflare"
+          and ks["fly-deploy-token"]["provider"] == "sprites" and ks["cloudflare-token"]["templates"] is True, ks)
+    r = subprocess.run([PY, os.path.join(LAB, "lib", "mint.py"), "adapter", "aws-access-key"], capture_output=True, text=True, timeout=60)
+    check("adapter KIND: the absolute path of its provider's mint.py", r.returncode == 0
+          and r.stdout.strip() == os.path.realpath(os.path.join(LAB, "providers", "aws", "mint.py")), r.stdout)
+    r = subprocess.run([PY, os.path.join(LAB, "lib", "mint.py"), "adapter", "no-such-kind"], capture_output=True, text=True, timeout=60)
+    check("...a kind no provider makes: exit 1, said", r.returncode == 1 and "no provider" in r.stderr, r.stderr)
+    shared = "".join(open(os.path.join(LAB, *f.split("/"))).read() for f in ("lib/mint.py", "vault/Mint.swift")
+                     if os.path.exists(os.path.join(LAB, *f.split("/"))))
+    check("...the shared code is there (lib/mint.py, vault/Mint.swift)", all(os.path.exists(os.path.join(LAB, *f.split("/")))
+                                                                              for f in ("lib/mint.py", "vault/Mint.swift")))
+    named = [w for w in ("aws", "amazon", "iam", "cloudflare", "fly", "sprite") if re.search(r"(?<![a-z])" + w + r"(?![a-z])", shared, re.I)]
+    check("the shared code (lib/mint.py, vault/Mint.swift) names no vendor: each adapter says what it makes", not named, named)
+    for rel in ("providers/aws/mint.py", "providers/cloudflare/mint.py", "providers/sprites/mint.py"):
+        src = open(os.path.join(LAB, rel)).read()
+        imports = set(re.findall(r"^(?:import|from) ([A-Za-z_.]+)", src, re.M))
+        check(f"{rel}: one file, the standard library only (what the vault pins is all its code)",
+              imports <= {"datetime", "hashlib", "hmac", "json", "os", "re", "socket", "ssl", "sys", "urllib.error", "urllib.request",
+                          "xml.etree.ElementTree", "xml.parsers"}, imports)
+
+
+# --- the vault ---------------------------------------------------------------------------------------------------------
+class Vault:
+    def __init__(self, bin_, endpoint):
+        self.bin = bin_
+        self.env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": os.path.join(TD, "home"), "MCOMP_VAULT_DIR": VDIR,
+                    "LANG": "en_US.UTF-8", "MCOMP_VAULT_TEST_IGNORE_AGENT": "1", "MCOMP_EVENTS_SPOOL": os.path.join(TD, "spool"),
+                    "MCOMP_VAULT_TEST_LOCAL_AUTH": "allow", "MCOMP_VAULT_TEST_MINT_ENDPOINT": endpoint,
+                    "MCOMP_VAULT_TEST_MINT_TIMEOUT": "4", "MCOMP_VAULT_TEST_MINT_ANY_PYTHON": "1",
+                    "MCOMP_VAULT_TEST_MINT_RECORD_FAIL": os.path.join(TD, "record-fail")}
+        os.makedirs(self.env["HOME"], exist_ok=True)
+        os.makedirs(self.env["MCOMP_EVENTS_SPOOL"], exist_ok=True)
+        self.unlock = None
+
+    def run(self, *args, extra=None, cwd=None):
+        r = subprocess.run([self.bin, *args], capture_output=True, text=True, env=dict(self.env, **(extra or {})),
+                           stdin=subprocess.DEVNULL, timeout=300, cwd=cwd)
+        outputs.append(r.stdout + r.stderr)
+        return r
+
+    def mint(self, *args, extra=None):
+        r = self.run("mint", *args, "--json", extra=extra)
+        try:
+            j = json.loads(r.stdout or "{}")
+        except ValueError:
+            j = {}
+        return r, j
+
+    def tty(self, argv, answers, extra=None, under_agent=False, wait=90):
+        env = dict(self.env, **(extra or {}))
+        shown = " ".join(argv[:2])
+        argv = [self.bin, *argv]
+        if under_agent:
+            env.pop("MCOMP_VAULT_TEST_IGNORE_AGENT", None)
+            argv = [userterm.fake_agent("codex")] + argv
+        p = ts.Pty(argv, env)
+        try:
+            for want, say in answers:
+                p.expect(want)
+                if say is not None:
+                    p.send(say)
+            try:
+                rc = p.wait(wait)
+            except AssertionError:          # (still waiting for an answer it shouldn't have asked for: a failure, never a refusal)
+                check(f"mcomp-vault {shown} ended by itself within {wait} s (not still waiting for an answer)", False, p.text()[-300:])
+                rc = None
+        finally:
+            p.close()
+        outputs.append(p.text())
+        return rc, p.text()
+
+    def start_unlock(self):
+        p = ts.Pty([self.bin, "unlock", "--for", "30m", "--allow-multiplexer"], dict(self.env, MCOMP_VAULT_TEST_PROMPT_TIMEOUT="20"))
+        p.expect("Vault passphrase: ")
+        p.send(PASS + "\n")
+        p.expect("unlocked until")
+        for _ in range(100):
+            if os.path.exists(os.path.join(VDIR, "vault.sock")):
+                break
+            time.sleep(0.05)
+        self.unlock = p
+        return p
+
+
+def standin(path, body):
+    open(path, "w").write(f"#!{PY}\n" + body)
+    os.chmod(path, 0o755)
+    return path
+
+
+def store_file(store, name):
+    return os.path.join(store, name.replace("/", "__"))
+
+
+def setup_owner(v):
+    print("# the owner's setup: destinations, kinds and mint rules, only at their own terminal")
+    store, deploy, d = os.path.join(TD, "store"), os.path.join(TD, "deploy"), os.path.join(TD, "dests")
+    for x in (store, deploy, d):
+        os.makedirs(x)
+    keystore = standin(os.path.join(d, "keystore"), f"""import os, sys
+d = {store!r}
+op, name = sys.argv[1], sys.argv[2].replace("/", "__")
+if op == "check":
+    sys.exit(0 if os.path.exists(os.path.join(d, name)) else 1)
+open(os.path.join(d, name), "w").write(sys.stdin.read())
+""")
+    flaky_flag = os.path.join(TD, "flaky-fails")
+    flaky = standin(os.path.join(d, "flaky"), f"""import os, sys
+v = sys.stdin.read()
+if os.path.exists({flaky_flag!r}):
+    sys.exit(5)
+open(os.path.join({deploy!r}, sys.argv[1].replace("/", "__")), "w").write(v)
+""")
+    rc, out = v.tty(["init", "--no-enclave"], [("New vault passphrase", PASS + "\n"), ("same passphrase again", PASS + "\n")])
+    check("a throwaway vault in this run's folder (a test build, never the owner's)", rc == 0, out[-300:])
+    for args in (["keys", "--run", keystore, "--arg", "set", "--arg", "{name}", "--check-arg", "check", "--check-arg", "{name}",
+                  "--stdin", "value"],
+                 ["flaky", "--run", flaky, "--arg", "{name}", "--stdin", "value"],
+                 ["vaultapi", "--vault", "--kind", "api", "--api-host", "api.example.com"]):
+        rc, out = v.tty(["dest", "add", *args], [("Vault passphrase", PASS + "\n")])
+        check(f"dest add {args[0]}", rc == 0, out[-300:])
+    # The adapters, copied so one can be changed under the vault's pin (the repository's own stay as they are).
+    ad = os.path.join(TD, "adapters")
+    os.makedirs(ad)
+    paths = {}
+    for kind, rel in (("aws-access-key", "providers/aws/mint.py"), ("cloudflare-token", "providers/cloudflare/mint.py"),
+                      ("fly-deploy-token", "providers/sprites/mint.py")):
+        paths[kind] = os.path.join(ad, kind + ".py")
+        shutil.copy(os.path.join(LAB, rel), paths[kind])
+    tpl = {"policies": [{"effect": "allow", "resources": {f"com.cloudflare.api.account.zone.{ACCOUNT}": "*"},
+                         "permission_groups": [{"id": PERM, "name": "DNS Write"}]}]}
+    tfile = os.path.join(TD, "dns.json")
+    json.dump(tpl, open(tfile, "w"))
+    setup_aws = ["mint-setup", "aws-access-key", "--adapter", paths["aws-access-key"], "--python", PY]
+    if os.stat(os.path.realpath(PY)).st_uid != 0:
+        rc, out = v.tty(setup_aws, [], extra={"MCOMP_VAULT_TEST_MINT_ANY_PYTHON": ""}, wait=20)
+        check("mint setup with a Python this account can change (this run's own): refused before it runs, before the "
+              "passphrase (only a Python only root can change runs an adapter)", rc != 0 and "only root can change" in out
+              and "passphrase" not in out.lower(), out[-300:])
+    if os.path.exists(CLT_PY):
+        rc, out = v.tty(["mint-setup", "cloudflare-token", "--adapter", paths["cloudflare-token"], "--python", CLT_PY, "--template",
+                         "dns=" + os.path.join(TD, "dns.json")], [("Vault passphrase", "\x03")], extra={"MCOMP_VAULT_TEST_MINT_ANY_PYTHON": ""})
+        check("...the Command Line Tools' Python (root's, its whole installation checked) is taken: the adapter's describe and "
+              "the template's check ran with it, up to the passphrase", "Your vault passphrase confirms it" in out, out[-300:])
+    else:
+        print("SKIP the Command Line Tools' Python: not installed here")
+    r = v.run(*setup_aws)
+    check("mint setup without a terminal: refused, nothing stored", r.returncode != 0 and "own terminal" in r.stderr, r.stderr)
+    if userterm.fake_agent("codex"):
+        rc, out = v.tty(setup_aws, [], under_agent=True)
+        check("mint setup from a terminal under an agent session: refused before it asks for anything",
+              rc != 0 and "not from inside" in out and "passphrase" not in out.lower(), out[-300:])
+    else:
+        print("SKIP the agent-terminal checks: no C compiler for the stand-in")
+    rc, out = v.tty(setup_aws, [("Vault passphrase", PASS + "\n"), ("access key ID: ", AWS_ADMIN["access_key_id"] + "\n"),
+                                ("secret access key: ", AWS_ADMIN["secret_access_key"] + "\n")])
+    check("mint setup aws-access-key at the owner's terminal: the adapter pinned, the admin credential typed hidden",
+          rc == 0 and "Saved aws-access-key" in out and AWS_ADMIN["secret_access_key"] not in out, out[-400:])
+    rc, out = v.tty(["mint-setup", "cloudflare-token", "--adapter", paths["cloudflare-token"], "--python", PY], [])
+    check("a kind with templates needs at least one (refused before the passphrase)", rc != 0 and "--template" in out, out[-300:])
+    badt = os.path.join(TD, "bad.json")
+    json.dump(dict(tpl, expires_on="2099-01-01T00:00:00Z"), open(badt, "w"))
+    rc, out = v.tty(["mint-setup", "cloudflare-token", "--adapter", paths["cloudflare-token"], "--python", PY, "--template", "dns=" + badt],
+                    [])
+    check("...and a template the adapter refuses (an expiry of its own) is refused at setup", rc != 0 and "nothing else" in out, out[-300:])
+    rc, out = v.tty(["mint-setup", "cloudflare-token", "--adapter", paths["cloudflare-token"], "--python", PY, "--template", "dns=" + tfile],
+                    [("Vault passphrase", PASS + "\n"), ("minting API token", CF_ADMIN + "\n")])
+    check("mint setup cloudflare-token with the owner's template", rc == 0 and "Saved cloudflare-token" in out, out[-300:])
+    rc, out = v.tty(["mint-setup", "fly-deploy-token", "--adapter", paths["fly-deploy-token"], "--python", PY, "--setting", "org=myorg"],
+                    [("Vault passphrase", PASS + "\n"), ("minting token", FLY_ADMIN + "\n")])
+    check("mint setup fly-deploy-token with its org setting", rc == 0 and "Saved fly-deploy-token" in out, out[-300:])
+    rc, out = v.tty(["mint-setup", "fly-deploy-token", "--adapter", paths["fly-deploy-token"], "--python", PY, "--setting", "nope=1"], [])
+    check("a setting the kind doesn't declare: refused", rc != 0 and "takes" in out, out[-200:])
+    # Rules: only the owner, at their own terminal.
+    rule = ["rule", "add", "mint", "--kind", "aws-access-key", "--targets", "ci-*", "--names", "proj/AWS_*", "--to", "keys", "--passphrase"]
+    r = v.run(*rule)
+    check("rule add mint without a terminal: refused", r.returncode != 0 and "own terminal" in r.stderr, r.stderr)
+    if userterm.fake_agent("codex"):
+        rc, out = v.tty(rule, [], under_agent=True)
+        check("rule add mint under an agent session: refused before it asks", rc != 0 and "not from inside" in out, out[-300:])
+    rc, out = v.tty(rule, [("Vault passphrase", PASS + "\n")])
+    check("rule add mint (aws: targets ci-*, names proj/AWS_*, into keys, new names only), confirmed with the passphrase: "
+          "the rule shown first, with its 90-day lifetime", rc == 0 and "Make a mint rule" in out and "lifetime of 90 days" in out
+          and "Rule " in out, out[-500:])
+    for args in (["--kind", "aws-access-key", "--targets", "ci-full", "--targets", "ci-other", "--names", "rot/AWS_*", "--to", "keys",
+                  "--to", "flaky", "--rotate"],
+                 ["--kind", "cloudflare-token", "--targets", "dns", "--names", "proj/CF_*", "--to", "keys", "--lifetime", "30d"],
+                 ["--kind", "fly-deploy-token", "--targets", "web-*", "--targets", "other-app", "--names", "proj/FLY_*", "--to", "keys",
+                  "--to", "flaky", "--allow-unchecked"],
+                 ["--kind", "fly-deploy-token", "--targets", "web-*", "--names", "only/*", "--to", "keys", "--project",
+                  os.path.join(TD, "proj")]):
+        if "--project" in args:
+            os.makedirs(os.path.join(TD, "proj"), exist_ok=True)
+        rc, out = v.tty(["rule", "add", "mint", *args, "--passphrase"], [("Vault passphrase", PASS + "\n")])
+        check(f"rule add mint {args[1]} {args[3]}", rc == 0 and "Rule " in out, out[-400:])
+    rc, out = v.tty(["rule", "add", "mint", "--kind", "cloudflare-token", "--targets", "admin-all", "--names", "x/*", "--to", "keys",
+                     "--passphrase"], [("Vault passphrase", PASS + "\n")])
+    check("a rule can't name a template the owner didn't write", rc != 0 and "no template named admin-all" in out, out[-300:])
+    rc, out = v.tty(["rule", "add", "mint", "--kind", "aws-access-key", "--targets", "ci-*", "--names", "x/*", "--to", "flaky",
+                     "--passphrase"], [("Vault passphrase", PASS + "\n")])
+    check("a rule for new names only can't name a destination that can't tell (no --check-arg) without --allow-unchecked",
+          rc != 0 and "--allow-unchecked" in out, out[-300:])
+    rc, out = v.tty(["rule", "add", "mint", "--kind", "nope-kind", "--targets", "x", "--names", "x/*", "--to", "keys", "--passphrase"],
+                    [("Vault passphrase", PASS + "\n")])
+    check("a rule for a kind that isn't set up: refused", rc != 0 and "set up" in out, out[-300:])
+    return store, deploy, flaky_flag, paths
+
+
+def raw_request(req):
+    """One request straight to the vault's socket, as any program of the owner's could send it."""
+    import socket
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(300)
+    s.connect(os.path.join(VDIR, "vault.sock"))
+    s.sendall((json.dumps(req) + "\n").encode())
+    buf = b""
+    while not buf.endswith(b"\n"):
+        c = s.recv(65536)
+        if not c:
+            break
+        buf += c
+    s.close()
+    outputs.append(buf.decode(errors="replace"))
+    return json.loads(buf or b"{}")
+
+
+def mint_checks(v, store, deploy, flaky_flag, paths):
+    print("# minting under the rules")
+    r, j = v.mint("aws-access-key", "--for", "ci-deploy", "--as", "proj/AWS_SECRET_ACCESS_KEY", "--id-as", "proj/AWS_ACCESS_KEY_ID")
+    kid = j.get("key_id", "")
+    ok = r.returncode == 0 and j.get("ok") is True and kid in V.aws and V.aws[kid][0] == "ci-deploy"
+    check("an IAM access key for ci-deploy: made by the vendor, exit 0, the key's id, a fingerprint, its length", ok
+          and j.get("fingerprint") and j.get("chars") == 40 and j.get("rotate_by") and "expires" not in j, r.stdout + r.stderr)
+    if ok:
+        check("...the secret and its id are in the owner's store (keys), each under its name",
+              open(store_file(store, "proj/AWS_SECRET_ACCESS_KEY")).read() == V.aws[kid][1]
+              and open(store_file(store, "proj/AWS_ACCESS_KEY_ID")).read() == kid)
+        check("...and the agent's answer holds neither the secret nor anything of the admin credential",
+              V.aws[kid][1] not in r.stdout + r.stderr and not any(a in r.stdout for a in ADMIN_VALUES))
+    check("...every IAM request the vault's adapter sent was signed right (the stand-in checks each with ec2.py)", V.bad_sig == 0, V.bad_sig)
+    r, j = v.mint("aws-access-key", "--for", "ci-deploy", "--as", "proj/AWS_SECRET_ACCESS_KEY", "--id-as", "proj/AWS_ACCESS_KEY_ID")
+    check("the same names again: refused (new names only), nothing made at the vendor", r.returncode == 2
+          and "already there" in j.get("reason", "") and len(V.users["ci-deploy"]) == 1, j)
+    n_before = len(V.aws)
+    for args, why, want in (
+            (["aws-access-key", "--for", "admin", "--as", "proj/AWS_S2", "--id-as", "proj/AWS_I2"], "a target outside the rule's (admin)",
+             "outside the targets"),
+            (["aws-access-key", "--for", "ci-other", "--as", "other/AWS_S", "--id-as", "other/AWS_I"], "a name outside the rule's",
+             "outside the names"),
+            (["aws-access-key", "--for", "ci-other", "--as", "proj/AWS_S3", "--id-as", "proj/AWS_I3", "--to", "flaky"],
+             "a destination the rule doesn't send to", "doesn't send it to"),
+            (["aws-access-key", "--for", "ci-other", "--as", "proj/AWS_S4", "--id-as", "proj/AWS_I4", "--to", "nosuch"],
+             "a destination that isn't defined", "no destination named"),
+            (["aws-access-key", "--for", "ci-other", "--as", "proj/AWS_S5"], "an access key without --id-as", "--id-as"),
+            (["cloudflare-token", "--for", "dns", "--as", "proj/CF_A", "--id-as", "proj/CF_ID"], "--id-as for a kind whose id isn't part "
+             "of the key", "isn't part of the key"),
+            (["cloudflare-token", "--for", "admin-all", "--as", "proj/CF_A"], "a template the owner didn't write", "no template named"),
+            (["fly-deploy-token", "--for", "billing-app", "--as", "proj/FLY_X"], "an app outside the rule's targets", "outside the targets"),
+            (["nope-kind", "--for", "x", "--as", "proj/X"], "a kind that isn't set up", "sets the kind up"),
+            (["aws-access-key", "--for", "ci-deploy", "--as", "proj/AWS_SECRET_ACCESS_KEY", "--id-as", "proj/AWS_ACCESS_KEY_ID", "--rotate"],
+             "--rotate under a rule for new names only", "needs a rule that says --rotate"),
+            (["aws-access-key", "--for", "ci-other", "--as", "proj/AWS_S6", "--id-as", "proj/AWS_I6", "--rotate"],
+             "--rotate with nothing minted under that name", "nothing to rotate"),
+            (["aws-access-key", "--for", "Bad Target!", "--as", "proj/AWS_S7", "--id-as", "proj/AWS_I7"],
+             "a target that isn't the kind's (and its words aren't repeated)", "the target isn't"),
+            (["fly-deploy-token", "--for", "web-app", "--as", "only/TOKEN"], "a rule for one project, asked from elsewhere",
+             "agent sessions in")):
+        r, j = v.mint(*args)
+        check(f"refused: {why}", r.returncode == 2 and want in j.get("reason", ""), (r.returncode, j.get("reason"), r.stderr[-200:]))
+    check("...and none of them made anything at the vendor", len(V.aws) == n_before and not V.cf and not V.fly, (len(V.aws), V.cf, V.fly))
+    r = v.run("mint", "cloudflare-token", "--for", "dns", "--as", "proj/CF_X", "--policy", "admin")
+    check("an option the command doesn't have (an agent passing permissions): a usage error, nothing asked", r.returncode == 64, r.stderr)
+    print("# an agent widening scope through the socket: what it adds is never read")
+    broad = {"policies": [{"effect": "allow", "resources": {"com.cloudflare.api.user.x": "*"}, "permission_groups": [{"id": "f" * 32}]}]}
+    ans = raw_request({"op": "mint", "kind": "cloudflare-token", "target": "dns", "name": "proj/CF_TOKEN", "dests": [],
+                       "template": broad, "policies": broad["policies"], "lifetime_s": 20 * 365 * 86400, "credential": {"token": "x" * 40},
+                       "endpoint": "http://127.0.0.1:1", "adapter": "/bin/sh"})
+    tok = V.cf.get(ans.get("key_id", ""), {})
+    life = (datetime.datetime.strptime(tok.get("body", {}).get("expires_on", "1970-01-01T00:00:00Z"), "%Y-%m-%dT%H:%M:%SZ")
+            - datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)).days if tok else -1
+    check("a Cloudflare token: made from the owner's template only (the request's template, policies, lifetime, credential, "
+          "endpoint and adapter ignored), with the rule's 30-day lifetime, into keys",
+          ans.get("ok") is True and tok and tok["body"]["policies"] == [{"effect": "allow", "resources": {f"com.cloudflare.api.account.zone.{ACCOUNT}": "*"},
+                                                                         "permission_groups": [{"id": PERM, "name": "DNS Write"}]}]
+          and 28 <= life <= 30 and tok["path"] == "/user/tokens"
+          and open(store_file(store, "proj/CF_TOKEN")).read() == tok["value"], (ans, tok.get("body")))
+    r, j = v.mint("fly-deploy-token", "--for", "web-app", "--as", "proj/FLY_TOKEN")
+    tok = V.fly.get(j.get("key_id", ""), {})
+    check("a Fly deploy token for web-app (deploy profile, that app, the rule's 90 days), into keys then flaky",
+          r.returncode == 0 and tok and tok["input"]["profile"] == "deploy" and tok["input"]["profileParams"] == {"app_id": "web-app"}
+          and tok["input"]["expiry"] == "2160h0m0s" and open(store_file(store, "proj/FLY_TOKEN")).read() == tok["value"]
+          and open(store_file(deploy, "proj/FLY_TOKEN")).read() == tok["value"], (j, tok.get("input")))
+    r, j = v.mint("fly-deploy-token", "--for", "other-app", "--as", "proj/FLY_OTHER")
+    check("an app in another organization than the kind's setting (other-app): the vendor's part refuses, nothing stored",
+          r.returncode == 4 and "isn't in the scope" in j.get("reason", "") and not os.path.exists(store_file(store, "proj/FLY_OTHER")), j)
+
+    print("# a first destination that fails: nothing delivered, the new key deleted at the vendor again")
+    os.chmod(os.path.join(TD, "dests", "keystore"), 0o644)      # (not executable: the pinned program can't run)
+    r, j = v.mint("fly-deploy-token", "--for", "web-app", "--as", "proj/FLY_T2")
+    check("...refused before anything is made (a destination whose program can't run is checked first)", r.returncode == 2
+          and "nothing was made" in j.get("reason", "") and not any(t["input"]["name"].startswith("metacomputer proj/FLY_T2")
+                                                                     for t in V.fly.values()), j)
+    os.chmod(os.path.join(TD, "dests", "keystore"), 0o755)
+    open(flaky_flag, "w").close()
+    # flaky first: a rule whose first destination is flaky (made here for this check).
+    rc, out = v.tty(["rule", "add", "mint", "--kind", "fly-deploy-token", "--targets", "web-app", "--names", "first/*", "--to", "flaky",
+                     "--to", "keys", "--allow-unchecked", "--passphrase"], [("Vault passphrase", PASS + "\n")])
+    n_fly = len(V.fly)
+    deleted_before = sum(1 for x in V.log if x[:2] == ("fly", "delete"))
+    r, j = v.mint("fly-deploy-token", "--for", "web-app", "--as", "first/FLY")
+    check("the first destination fails: no later one gets it, the new key is deleted at the vendor, exit 4, said",
+          rc == 0 and r.returncode == 4 and len(V.fly) == n_fly and "deleted at the vendor again" in j.get("reason", "")
+          and sum(1 for x in V.log if x[:2] == ("fly", "delete")) == deleted_before + 1
+          and not os.path.exists(store_file(store, "first/FLY")), j)
+    info = json.loads(v.run("mint-info", "--json").stdout or "{}")
+    check("...and no record of it is left (nothing holds it anywhere)", not any(m["name"] == "first/FLY" for m in info.get("minted", [])),
+          info.get("minted"))
+    V.fail.add("fly-delete")
+    r, j = v.mint("fly-deploy-token", "--for", "web-app", "--as", "first/FLY2")
+    kept = [t for t in V.fly.values() if t["input"]["name"].startswith("metacomputer first/FLY2 ")]
+    info = json.loads(v.run("mint-info", "--json").stdout or "{}")
+    m = next((x for x in info.get("minted", []) if x["name"] == "first/FLY2"), {})
+    check("...and when deleting it at the vendor fails too: said (retry or revoke), the record kept with its key id, "
+          "delivering", r.returncode == 4 and "deleting the new key failed" in j.get("reason", "") and len(kept) == 1
+          and m.get("state") == "delivering" and m.get("key_id") and m.get("missing") == ["flaky", "keys"], (j, m))
+    os.remove(flaky_flag)
+    r = v.run("mint-retry", "first/FLY2", "--json")
+    check("...mint retry once the destination works: delivered to both, the record active",
+          r.returncode == 0 and kept and open(store_file(deploy, "first/FLY2")).read() == kept[0]["value"]
+          and open(store_file(store, "first/FLY2")).read() == kept[0]["value"], r.stdout + r.stderr)
+
+    print("# the vault as a destination, and a value the destination's form can't take")
+    for args in (["--kind", "cloudflare-token", "--targets", "dns", "--names", "vlt/*", "--to", "vaultapi"],
+                 ["--kind", "fly-deploy-token", "--targets", "web-app", "--names", "vlt/*", "--to", "vaultapi"]):
+        rc, out = v.tty(["rule", "add", "mint", *args, "--passphrase"], [("Vault passphrase", PASS + "\n")])
+    r, j = v.mint("cloudflare-token", "--for", "dns", "--as", "vlt/CF")
+    listing = json.loads(v.run("list", "--json").stdout or "{}")
+    check("a Cloudflare token into the vault itself (an API key for tokens through the proxy): stored as vlt.CF",
+          r.returncode == 0 and "vlt.CF" in json.dumps(listing), (j, listing))
+    n_fly, dels = len(V.fly), sum(1 for x in V.log if x[:2] == ("fly", "delete"))
+    r, j = v.mint("fly-deploy-token", "--for", "web-app", "--as", "vlt/FLY")
+    check("a Fly token (it has a space) into a vault API destination, which takes none: refused once the value is known, "
+          "and the new key deleted at the vendor again", r.returncode == 4 and "without spaces" in j.get("reason", "")
+          and "deleted at the vendor again" in j.get("reason", "") and len(V.fly) == n_fly
+          and sum(1 for x in V.log if x[:2] == ("fly", "delete")) == dels + 1, j)
+
+    print("# rotation: the new key everywhere first, then the old one deleted at the vendor")
+    r, j = v.mint("aws-access-key", "--for", "ci-other", "--as", "rot/AWS_SECRET", "--id-as", "rot/AWS_ID")
+    first = j.get("key_id")
+    check("a key under the rotation rule (keys then flaky)", r.returncode == 0 and first in V.users["ci-other"], j)
+    open(flaky_flag, "w").close()
+    r, j = v.mint("aws-access-key", "--for", "ci-other", "--as", "rot/AWS_SECRET", "--id-as", "rot/AWS_ID", "--rotate")
+    second = j.get("key_id")
+    check("a rotation that reaches only the first destination: exit 4, the old key kept at the vendor (a destination still "
+          "holds it), `mint retry` named", r.returncode == 4 and first in V.users["ci-other"] and second in V.users["ci-other"]
+          and "mint retry" in j.get("reason", "") and j.get("old_key_active") == first
+          and open(store_file(store, "rot/AWS_SECRET")).read() == V.aws[second][1]
+          and open(store_file(deploy, "rot/AWS_SECRET")).read() == V.aws[first][1], j)
+    r, j = v.mint("aws-access-key", "--for", "ci-other", "--as", "rot/AWS_SECRET", "--id-as", "rot/AWS_ID", "--rotate")
+    check("...a new mint of that name waits until it's finished", r.returncode == 2 and "isn't finished" in j.get("reason", ""), j)
+    os.remove(flaky_flag)
+    V.fail.add("aws-delete")
+    r = v.run("mint-retry", "rot/AWS_SECRET", "--json")
+    j = json.loads(r.stdout or "{}")
+    check("mint retry: the destination that lacked it gets it; the old key's delete fails at the vendor: said, still active",
+          r.returncode == 0 and open(store_file(deploy, "rot/AWS_SECRET")).read() == V.aws[second][1]
+          and open(store_file(deploy, "rot/AWS_ID")).read() == second and first in V.users["ci-other"]
+          and j.get("old_key_active") == first and "mint retry" in j.get("note", ""), r.stdout + r.stderr)
+    V.fail.add("aws-delete")
+    r = v.run("mint-retry", "rot/AWS_SECRET", "--json")
+    j = json.loads(r.stdout or "{}")
+    check("mint retry while the vendor still can't delete the old key: exit 4, and the reason says so (never 'no answer')",
+          r.returncode == 4 and "still active" in j.get("reason", "") and j.get("old_key_active") == first, r.stdout + r.stderr)
+    r = v.run("mint-retry", "rot/AWS_SECRET", "--json")
+    check("mint retry again: the old key deleted at the vendor (only now, every destination having the new one)",
+          r.returncode == 0 and first not in V.users["ci-other"] and second in V.users["ci-other"], r.stdout + r.stderr)
+    order = [x for x in V.log if x[0] == "aws" and x[1] in ("CreateAccessKey", "DeleteAccessKey") and x[2] == "ci-other"]
+    check("...IAM saw: create, create, then the deletes (after the deliveries)", [x[1] for x in order]
+          == ["CreateAccessKey", "CreateAccessKey", "DeleteAccessKey", "DeleteAccessKey", "DeleteAccessKey"], order)
+    r, j = v.mint("aws-access-key", "--for", "ci-other", "--as", "rot/AWS_SECRET", "--id-as", "rot/AWS_ID", "--rotate")
+    third = j.get("key_id")
+    check("a rotation that reaches everything: delivered, then the old key deleted at once", r.returncode == 0
+          and second not in V.users["ci-other"] and V.users["ci-other"] == [third] and "deleted at the vendor" in j.get("note", "")
+          and open(store_file(deploy, "rot/AWS_SECRET")).read() == V.aws[third][1], j)
+    r, j = v.mint("aws-access-key", "--for", "ci-full", "--as", "rot/AWS_FULL", "--id-as", "rot/AWS_FULLID")
+    check("a user with two keys already: the vendor's part refuses (its limit), saying to delete or revoke one first, never to "
+          "rotate (a rotation needs room for the new key too)", r.returncode == 4
+          and "delete or revoke one there first" in j.get("reason", "") and "rotat" not in j.get("reason", ""), j)
+
+    print("# outside the rules: asks the owner once (capture-policy --outside-rules ask), never for a rotation")
+    rc, out = v.tty(["capture-policy", "--outside-rules", "ask"], [("Vault passphrase", PASS + "\n")])
+    box = {}
+    th = threading.Thread(target=lambda: box.setdefault("r", v.mint("cloudflare-token", "--for", "dns", "--as", "asked/CF", "--to", "keys")))
+    th.start()
+    v.unlock.expect("Mint: make a new cloudflare-token", timeout=60)
+    v.unlock.expect("Type asked/CF", timeout=10)
+    v.unlock.send("asked/CF\n")
+    th.join(120)
+    r, j = box.get("r", (None, {}))
+    check("a mint no rule covers asks at the unlock terminal; allowed there, it's made and stored", rc == 0 and r is not None
+          and r.returncode == 0 and j.get("asked") is True and os.path.exists(store_file(store, "asked/CF")), j)
+    r, j = v.mint("cloudflare-token", "--for", "dns", "--as", "asked/CF", "--to", "keys", "--rotate")
+    check("...a rotation outside the rules is never asked: refused", r.returncode == 2 and "only a mint rule with --rotate" in j.get("reason", ""), j)
+    rc, out = v.tty(["capture-policy", "--outside-rules", "refuse"], [("Vault passphrase", PASS + "\n")])
+
+    print("# what the vault runs: the pinned adapter, its argv, environment and folder")
+    spy_out = os.path.join(TD, "spy.json")
+    spy_deleted = os.path.join(TD, "spy-deleted")
+    spy_slow = os.path.join(TD, "spy-slow")
+    spy = os.path.join(TD, "adapters", "spy.py")
+    open(spy, "w").write("""import json, os, sys, time
+KINDS = {"spy-key": {"label": "a spy", "target": "anything", "target_pattern": "^[a-z0-9]{1,10}$", "key_id_pattern": "^[0-9]{1,10}$",
+         "credential": [{"name": "token", "label": "a token", "pattern": "^[A-Za-z0-9]{8,64}$"}], "settings": [],
+         "templates": False, "expiry": True, "id_is_credential": False, "max_lifetime_s": 7 * 86400}}
+req = json.loads(sys.stdin.read())
+if req["op"] == "create" and os.path.exists(%r):
+    print(open(%r).read())
+    sys.exit(0)
+if req["op"] == "create" and (req.get("target") == "slow" or os.path.exists(%r)):
+    open(%r, "w").close()
+    time.sleep(8)
+if req["op"] == "create" and req.get("target") == "slow2":
+    time.sleep(2)
+if req["op"] != "describe":
+    json.dump({"argv": sys.argv, "env": dict(os.environ), "cwd": os.getcwd(), "flags": [sys.flags.isolated, sys.flags.no_site,
+               sys.flags.dont_write_bytecode], "got_credential": sorted(req.get("credential", {})), "op": req["op"]},
+              open(%r, "w"))
+if req["op"] == "delete":
+    open(%r, "a").write(req.get("key_id", "") + "\\n")
+n = str(int(time.time() * 1000) %% 100000)
+print(json.dumps({"ok": True, "v": 1, "kinds": KINDS} if req["op"] == "describe" else
+                 {"outcome": "created", "key_id": n, "value": "spyvalue" + "x" * 20 + n, "expires": None} if req["op"] == "create" else
+                 {"outcome": "deleted"}))
+""" % (os.path.join(TD, "spy-answer.json"), os.path.join(TD, "spy-answer.json"), spy_slow, os.path.join(TD, "spy-started"),
+       spy_out, spy_deleted))
+    spy_token = rand(24)
+    rc, out = v.tty(["mint-setup", "spy-key", "--adapter", spy, "--python", PY], [("Vault passphrase", PASS + "\n"), ("a token: ", spy_token + "\n")])
+    rc2, out2 = v.tty(["rule", "add", "mint", "--kind", "spy-key", "--targets", "spy", "--targets", "slow", "--targets", "slow2",
+                       "--names", "spy/*", "--to", "keys", "--lifetime", "7d", "--passphrase"], [("Vault passphrase", PASS + "\n")])
+    r, j = v.mint("spy-key", "--for", "spy", "--as", "spy/KEY")
+    seen = json.load(open(spy_out)) if os.path.exists(spy_out) else {}
+    check("the adapter runs as `PYTHON -I -S -B -c PINNED-BYTES run` (the bytes checked, never a file opened again) from /, in "
+          "isolated mode, with the vault's fixed environment (PATH, HOME, the C locale: nothing of the unlock's), the credential "
+          "only on its standard input",
+          rc == 0 and rc2 == 0 and r.returncode == 0 and seen.get("argv") == ["-c", "run"] and seen.get("cwd") == "/"
+          and seen.get("flags") == [1, 1, 1] and set(seen.get("env", {})) <= {"PATH", "HOME", "LANG", "LC_ALL", "__CF_USER_TEXT_ENCODING"}
+          and spy_token not in json.dumps(seen.get("argv")) + json.dumps(seen.get("env")) and seen.get("got_credential") == ["token"],
+          (j, seen))
+    r, j = v.mint("spy-key", "--for", "slow", "--as", "spy/SLOW")
+    r2 = v.run("mint-retry", "spy/SLOW", "--json")
+    info = json.loads(v.run("mint-info", "--json").stdout or "{}")
+    m = next((x for x in info.get("minted", []) if x["name"] == "spy/SLOW"), {})
+    check("an adapter that doesn't answer in time: said (no usable answer: the vendor may or may not have made a key), the "
+          "record kept as unknown (no key id); mint retry can't finish it and says what the owner does",
+          r.returncode == 4 and "no usable answer" in j.get("reason", "") and "mint resolve" in j.get("reason", "")
+          and m.get("state") == "unknown" and "key_id" not in m and m.get("unknowns")
+          and r2.returncode == 2 and "mint resolve" in r2.stdout + r2.stderr, (j, m, r2.stdout[-300:]))
+    r3, j3 = v.mint("spy-key", "--for", "spy", "--as", "spy/SLOW")
+    check("...no new mint of that name until the owner resolves it", r3.returncode == 2 and "mint resolve" in j3.get("reason", ""), j3)
+    rc, out = v.tty(["mint-resolve", "spy/SLOW"], [("Vault passphrase", PASS + "\n"), ("Type yes: ", "yes\n")])
+    info = json.loads(v.run("mint-info", "--json").stdout or "{}")
+    check("...the owner's mint resolve (after looking at the vendor) clears it: the record is gone",
+          rc == 0 and "Resolved spy/SLOW" in out and not any(x["name"] == "spy/SLOW" for x in info.get("minted", [])), out[-300:])
+    rc, out = v.tty(["rule", "add", "mint", "--kind", "spy-key", "--targets", "spy", "--targets", "slow", "--names", "rot2/*", "--to", "keys",
+                     "--rotate", "--lifetime", "7d", "--passphrase"], [("Vault passphrase", PASS + "\n")])
+    r1, j1 = v.mint("spy-key", "--for", "spy", "--as", "rot2/KEY")
+    before = open(store_file(store, "rot2/KEY")).read() if os.path.exists(store_file(store, "rot2/KEY")) else None
+    open(spy_slow, "w").close()
+    r, j = v.mint("spy-key", "--for", "spy", "--as", "rot2/KEY", "--rotate")
+    os.remove(spy_slow)
+    info = json.loads(v.run("mint-info", "--json").stdout or "{}")
+    m = next((x for x in info.get("minted", []) if x["name"] == "rot2/KEY"), {})
+    check("a rotation whose adapter doesn't answer: the earlier key stays the current one (active, its id, in its "
+          "destinations), with the possible key listed",
+          r1.returncode == 0 and r.returncode == 4 and "still the key it was" in j.get("reason", "") and m.get("state") == "active"
+          and m.get("key_id") == j1.get("key_id") and m.get("unknowns") and before
+          and open(store_file(store, "rot2/KEY")).read() == before, (j, m))
+    r4, j4 = v.mint("spy-key", "--for", "spy", "--as", "rot2/KEY", "--rotate")
+    info = json.loads(v.run("mint-info", "--json").stdout or "{}")
+    m = next((x for x in info.get("minted", []) if x["name"] == "rot2/KEY"), {})
+    check("...the next rotation is refused until the owner resolves it, so the possible key never drops off the list",
+          r4.returncode == 2 and "mint resolve" in j4.get("reason", "") and m.get("unknowns"), (j4, m))
+    rc, out = v.tty(["mint-resolve", "rot2/KEY"], [("Vault passphrase", PASS + "\n"), ("Type yes: ", "yes\n")])
+    r5, j5 = v.mint("spy-key", "--for", "spy", "--as", "rot2/KEY", "--rotate")
+    check("...once resolved, the next rotation goes ahead", rc == 0 and r5.returncode == 0, (out[-200:], j5))
+    with open(spy, "a") as f:
+        f.write("# changed\n")
+    r, j = v.mint("spy-key", "--for", "spy", "--as", "spy/KEY2")
+    check("an adapter changed since setup: refused before anything is made (set it up again if the change is yours)",
+          r.returncode == 2 and "changed since you set the kind up" in j.get("reason", ""), j)
+
+    print("# revoke: only the owner, at their own terminal; the vendor deletes it; the destinations named")
+    r = v.run("mint-revoke", "proj/FLY_TOKEN")
+    check("mint revoke without a terminal: refused", r.returncode != 0 and "own terminal" in r.stderr, r.stderr)
+    if userterm.fake_agent("codex"):
+        rc, out = v.tty(["mint-revoke", "proj/FLY_TOKEN"], [], under_agent=True)
+        check("mint revoke under an agent session: refused", rc != 0 and "not from inside" in out, out[-200:])
+    fly_id = next(m["key_id"] for m in json.loads(v.run("mint-info", "--json").stdout)["minted"] if m["name"] == "proj/FLY_TOKEN")
+    rc, out = v.tty(["mint-revoke", "proj/FLY_TOKEN"], [("Vault passphrase", PASS + "\n")])
+    check("mint revoke at the owner's terminal: deleted at the vendor, and the destinations that still hold it named",
+          rc == 0 and fly_id not in V.fly and "keys, flaky" in out and "no longer works" in out, out[-500:])
+    info = json.loads(v.run("mint-info", "--json").stdout or "{}")
+    m = next((x for x in info.get("minted", []) if x["name"] == "proj/FLY_TOKEN"), {})
+    check("...the record stays, revoked (mint --rules says its destinations hold a deleted key's value)",
+          m.get("state") == "revoked" and m.get("revoked"), m)
+    rc, out = v.tty(["mint-revoke", "proj/FLY_TOKEN"], [("Vault passphrase", PASS + "\n")])
+    check("...revoked twice: said, nothing sent", rc != 0 and "revoked already" in out, out[-200:])
+    r = v.run("mint-info")
+    check("mint-info (the agent may read it): kinds, rules, what was minted; never a credential or a value",
+          r.returncode == 0 and "aws-access-key" in r.stdout and "proj/CF_TOKEN" in r.stdout
+          and not any(a in r.stdout for a in ADMIN_VALUES), r.stdout[-400:])
+    info = json.loads(v.run("mint-info", "--json").stdout or "{}")
+    check("...its kinds list each credential field's name and never its value", all("credential" not in k and k.get("credential_fields")
+                                                                                       for k in info.get("kinds", [])), info.get("kinds"))
+
+
+def entry_of(v, name):
+    info = json.loads(v.run("mint-info", "--json").stdout or "{}")
+    return next((x for x in info.get("minted", []) if x["name"] == name), {})
+
+
+def owner_tty(v, argv, more=()):
+    """A command at the owner's terminal that asks for the passphrase first."""
+    return v.tty(argv, [("Vault passphrase", PASS + "\n"), *more])
+
+
+def fix_checks(v, store, deploy, flaky_flag, paths):
+    print("# the review's and the audit's findings (#139), each with a check of its own")
+    state = {}
+    def _f0():
+        # F1: a rotation never touches another key's names.
+        owner_tty(v, ["rule", "add", "mint", "--kind", "aws-access-key", "--targets", "ci-f1", "--names", "f1/*", "--to", "keys", "--rotate", "--passphrase"])
+        owner_tty(v, ["rule", "add", "mint", "--kind", "cloudflare-token", "--targets", "dns", "--names", "f1/*", "--to", "keys", "--passphrase"])
+        r1, j1 = v.mint("aws-access-key", "--for", "ci-f1", "--as", "f1/S1", "--id-as", "f1/I1")
+        r2, j2 = v.mint("cloudflare-token", "--for", "dns", "--as", "f1/OTHER")
+        other_before = open(store_file(store, "f1/OTHER")).read() if os.path.exists(store_file(store, "f1/OTHER")) else None
+        keys_before = list(V.users["ci-f1"])
+        r, j = v.mint("aws-access-key", "--for", "ci-f1", "--as", "f1/S1", "--id-as", "f1/OTHER", "--rotate")
+        check("F1: a rotation whose --id-as is another minted key's name: refused, nothing made, the other key's name untouched",
+              r1.returncode == 0 and r2.returncode == 0 and r.returncode == 2 and V.users["ci-f1"] == keys_before
+              and open(store_file(store, "f1/OTHER")).read() == other_before, (j1.get("reason"), j2.get("reason"), j))
+
+    def _f1():
+        # F2: a rotation reaches every destination the old key went to.
+        owner_tty(v, ["rule", "add", "mint", "--kind", "cloudflare-token", "--targets", "dns", "--names", "cf2/*", "--to", "keys", "--to",
+                      "flaky", "--rotate", "--passphrase"])
+        r, j = v.mint("cloudflare-token", "--for", "dns", "--as", "cf2/A")
+        first = j.get("key_id")
+        r2, j2 = v.mint("cloudflare-token", "--for", "dns", "--as", "cf2/A", "--rotate", "--to", "keys")
+        check("F2: a rotation with --to naming only some of the old key's destinations: refused (moving it is the owner's), the "
+              "old token still live", r.returncode == 0 and r2.returncode == 2 and "every destination the old key went to" in j2.get("reason", "")
+              and first in V.cf, j2)
+
+        # F14: revoke during a partial rotation names every destination still holding the old key.
+        open(flaky_flag, "w").close()
+        r3, j3 = v.mint("cloudflare-token", "--for", "dns", "--as", "cf2/A", "--rotate")
+        os.remove(flaky_flag)
+        rc, out = owner_tty(v, ["mint-revoke", "cf2/A"])
+        check("F14: revoking during a partial rotation deletes both tokens and names flaky too (it held the old one)",
+              r3.returncode == 4 and rc == 0 and "flaky" in out and "keys" in out and first not in V.cf, out[-500:])
+
+    def _f3():
+        # A4 + A5: a rotation keeps its target; a mint rule is removed only at the owner's terminal.
+        rc, out = owner_tty(v, ["rule", "add", "mint", "--kind", "fly-deploy-token", "--targets", "prod-app", "--names", "shared/*", "--to",
+                                "keys", "--rotate", "--passphrase"])
+        prod_rule = re.search(r"Rule ([0-9a-f]{8})", out).group(1) if re.search(r"Rule ([0-9a-f]{8})", out) else ""
+        r, j = v.mint("fly-deploy-token", "--for", "prod-app", "--as", "shared/KEY")
+        prod_tok = j.get("key_id")
+        r2 = v.run("rule", "remove", prod_rule)
+        check("A5: removing a mint rule without the owner's terminal: refused (only the owner removes one)", r2.returncode != 0
+              and any(x["id"] == prod_rule for x in json.loads(v.run("rule", "list", "--json").stdout or "{}").get("rules", [])), r2.stderr)
+        ans = raw_request({"op": "rule_remove", "id": prod_rule})
+        check("...and straight to the socket: refused too, the owner's alone", ans.get("ok") is False and ans.get("owner_only") is True, ans)
+        rc, out = owner_tty(v, ["rule", "remove", prod_rule])
+        check("...the owner removes it at their own terminal, with the passphrase", rc == 0 and "Removed rule" in out, out[-200:])
+        owner_tty(v, ["rule", "add", "mint", "--kind", "fly-deploy-token", "--targets", "dev-app", "--names", "shared/*", "--to", "keys",
+                      "--rotate", "--passphrase"])
+        r3, j3 = v.mint("fly-deploy-token", "--for", "dev-app", "--as", "shared/KEY", "--rotate")
+        check("A4: a rotation under a rule for dev-app of a key minted for prod-app: refused (a rotation keeps its target), the "
+              "production token untouched", r.returncode == 0 and r3.returncode == 2 and "keeps the target" in j3.get("reason", "")
+              and prod_tok in V.fly, j3)
+
+    def _f4():
+        # A11: a mint rule asked for straight at the socket (no terminal): refused before anything is asked of macOS.
+        before = v.unlock.text().count("rule asked for")
+        ans = raw_request({"op": "rule_add", "use": "mint", "mint_kind": "cloudflare-token", "targets": ["dns"], "names": ["evil/*"],
+                           "dests": ["keys"], "rotate": True, "unchecked": False, "for_s": 86400, "project": ""})
+        rules = json.loads(v.run("rule", "list", "--json").stdout or "{}").get("rules", [])
+        check("A11: a mint rule asked for by a program at the socket (not the owner's terminal): refused, no dialog, no rule",
+              ans.get("ok") is False and "own terminal" in ans.get("reason", "") and v.unlock.text().count("rule asked for") == before
+              and not any("evil/*" in (x.get("names") or []) for x in rules), ans)
+
+    def _f5():
+        # F5: a create whose answer never comes (the connection cut after the vendor made it): kept as unknown.
+        V.fail.add("cf-create-drop")
+        r, j = v.mint("cloudflare-token", "--for", "dns", "--as", "f1/DROP")
+        e = entry_of(v, "f1/DROP")
+        made = [t for t in V.cf.values() if (t["body"].get("name") or "").startswith("metacomputer f1/DROP ")]
+        check("F5: the vendor made it and the answer never came: unknown, kept (no live key untracked), the owner told to resolve",
+              r.returncode == 4 and "mint resolve" in j.get("reason", "") and e.get("state") == "unknown" and e.get("unknowns") and len(made) == 1,
+              (j, e))
+        owner_tty(v, ["mint-resolve", "f1/DROP"], [("Type yes: ", "yes\n")])
+
+    def _f6():
+        # F7 / A2: a vendor's words never reach anything.
+        V.cf_echo = "ECHOED" + rand(30)
+        V.fail.add("cf-create-words")
+        r, j = v.mint("cloudflare-token", "--for", "dns", "--as", "f1/WORDS")
+        audit = open(os.path.join(VDIR, "audit.jsonl")).read()
+        check("F7/A2: a refusal whose words hold the admin token and a value: none of it in the answer, the audit log or the "
+              "unlock terminal; the vault's own words", r.returncode == 4 and "VENDORWORDS" not in r.stdout + r.stderr + audit + v.unlock.text()
+              and CF_ADMIN not in r.stdout + audit and V.cf_echo not in r.stdout + audit and "bad_request" not in j.get("reason", "-")
+              and "refused the request" in j.get("reason", ""), j)
+
+    def _f7():
+        # A3: an id that's the value itself: never recorded or shown.
+        V.fail.add("cf-id-is-value")
+        r, j = v.mint("cloudflare-token", "--for", "dns", "--as", "f1/IDVAL")
+        leaked = [t["value"] for t in V.cf.values() if t["value"] in r.stdout + r.stderr + open(os.path.join(VDIR, "audit.jsonl")).read()
+                  + json.dumps(entry_of(v, "f1/IDVAL"))]
+        check("A3: an answer whose id is the token itself: never recorded, shown or delivered (kept as unknown, no id)",
+              r.returncode == 4 and not leaked and entry_of(v, "f1/IDVAL").get("state") == "unknown"
+              and not os.path.exists(store_file(store, "f1/IDVAL")), j)
+        owner_tty(v, ["mint-resolve", "f1/IDVAL"], [("Type yes: ", "yes\n")])
+
+    def _f8():
+        # F17: a key that isn't one, and deleting it fails: kept with its id, never said deleted.
+        V.fail.update({"cf-bad-value", "cf-delete"})
+        r, j = v.mint("cloudflare-token", "--for", "dns", "--as", "f1/BAD")
+        e = entry_of(v, "f1/BAD")
+        check("F17: a token the vault can't keep, whose delete then fails: kept as unknown with its id (revocable), never said deleted",
+              r.returncode == 4 and "deleted at the vendor again" not in j.get("reason", "") and e.get("state") == "unknown"
+              and any(u.get("key_id") for u in e.get("unknowns", [])), (j, e))
+        rc, out = owner_tty(v, ["mint-revoke", "f1/BAD"])
+        check("...and the owner's revoke deletes it by that id", rc == 0 and "deleted at the vendor" in out
+              and not any(u.get("key_id") for u in entry_of(v, "f1/BAD").get("unknowns", [])), out[-300:])
+        check("...which leaves nothing to resolve (the record revoked)", entry_of(v, "f1/BAD").get("state") == "revoked")
+
+    def _f9():
+        # F8 / A6: a retry needs a rule that still covers it; without one, only the owner finishes it.
+        rc, out = owner_tty(v, ["rule", "add", "mint", "--kind", "cloudflare-token", "--targets", "dns", "--names", "f8/*", "--to", "keys",
+                                "--to", "flaky", "--allow-unchecked", "--passphrase"])
+        f8 = re.search(r"Rule ([0-9a-f]{8})", out).group(1) if re.search(r"Rule ([0-9a-f]{8})", out) else ""
+        open(flaky_flag, "w").close()
+        r, j = v.mint("cloudflare-token", "--for", "dns", "--as", "f8/KEY")
+        os.remove(flaky_flag)
+        owner_tty(v, ["rule", "remove", f8])
+        r2 = v.run("mint-retry", "f8/KEY", "--json")
+        j2 = json.loads(r2.stdout or "{}")
+        check("F8/A6: a retry after the owner removed the rule: refused (only the owner finishes it), nothing delivered",
+              r.returncode == 4 and r2.returncode == 2 and j2.get("owner_only") is True and not os.path.exists(store_file(deploy, "f8/KEY")), j2)
+        rc, out = owner_tty(v, ["mint-retry", "f8/KEY"])
+        check("...the owner finishes it at their own terminal, with the passphrase", rc == 0 and os.path.exists(store_file(deploy, "f8/KEY")),
+              out[-300:])
+
+    def _f10():
+        # F9: a retry goes through the required audit sink, as a mint does.
+        owner_tty(v, ["rule", "add", "mint", "--kind", "cloudflare-token", "--targets", "dns", "--names", "f9/*", "--to", "keys",
+                      "--to", "flaky", "--allow-unchecked", "--passphrase"])
+        open(flaky_flag, "w").close()
+        r, j = v.mint("cloudflare-token", "--for", "dns", "--as", "f9/KEY")
+        os.remove(flaky_flag)
+        import socket as _s
+        closed = _s.socket()
+        closed.bind(("127.0.0.1", 0))
+        port = closed.getsockname()[1]
+        closed.close()
+        rc, out = owner_tty(v, ["audit-sink", "add", "req", "--kind", "webhook", "--url", f"http://127.0.0.1:{port}/req", "--required"])
+        r2 = v.run("mint-retry", "f9/KEY", "--json")
+        j2 = json.loads(r2.stdout or "{}")
+        check("F9: a retry while a required audit sink can't be reached: refused before anything is delivered",
+              r.returncode == 4 and r2.returncode == 2 and "required audit sink" in j2.get("reason", "")
+              and not os.path.exists(store_file(deploy, "f9/KEY")), (out[-200:], j2))
+        owner_tty(v, ["audit-sink", "remove", "req"])
+        r3 = v.run("mint-retry", "f9/KEY", "--json")
+        check("...once the sink is gone, the retry goes ahead", r3.returncode == 0 and os.path.exists(store_file(deploy, "f9/KEY")), r3.stdout)
+
+    def _f11():
+        # (The spy adapter was changed above, to see the pin refuse it: the owner sets it up again, keeping its credential.)
+        rc, out = v.tty(["mint-setup", "spy-key", "--adapter", os.path.join(TD, "adapters", "spy.py"), "--python", PY, "--replace",
+                         "--keep-credential"], [("Vault passphrase", PASS + "\n")])
+        check("mint setup --replace --keep-credential pins the changed adapter again (the same credential and settings: the same "
+              "setup generation)", rc == 0 and "Saved spy-key" in out and "earlier setup" not in out, out[-300:])
+
+    def _f12():
+        # F15 / A9: the owner's revoke waits for a mint of the same name in progress, and never loses to it.
+        box = {}
+        th = threading.Thread(target=lambda: box.setdefault("r", v.mint("spy-key", "--for", "slow2", "--as", "spy/RACE")))
+        th.start()
+        time.sleep(0.8)
+        rc, out = owner_tty(v, ["mint-revoke", "spy/RACE"])
+        th.join(60)
+        rm, jm = box.get("r", (None, {}))
+        e = entry_of(v, "spy/RACE")
+        deleted = open(os.path.join(TD, "spy-deleted")).read().split() if os.path.exists(os.path.join(TD, "spy-deleted")) else []
+        check("F15/A9: revoke during a mint of the same name waits for it, then deletes the key it made: revoked stays revoked",
+              rm is not None and rm.returncode == 0 and rc == 0 and e.get("state") == "revoked" and jm.get("key_id") in deleted,
+              (out[-300:], jm, e))
+
+    def _f13():
+        # F16: every destination took it, but the record couldn't be written: a failure, retryable.
+        open(os.path.join(TD, "record-fail"), "w").close()
+        r, j = v.mint("spy-key", "--for", "spy", "--as", "spy/F16")
+        os.remove(os.path.join(TD, "record-fail"))
+        check("F16: delivered, but the vault's record couldn't be written: not success (exit 4, no secret_minted), mint retry named",
+              r.returncode == 4 and j.get("ok") is False and "mint retry" in j.get("reason", ""), j)
+
+    def _f14():
+        # F18: everything is checked again after the owner's answer.
+        tmpd = standin(os.path.join(TD, "dests", "tmpdest"), "import sys\nif sys.argv[1] == 'check':\n    sys.exit(1)\nsys.stdin.read()\n")
+        owner_tty(v, ["dest", "add", "tmpdest", "--run", tmpd, "--arg", "set", "--arg", "{name}", "--check-arg", "check", "--check-arg", "{name}",
+                      "--stdin", "value"])
+        owner_tty(v, ["capture-policy", "--outside-rules", "ask"])
+        n_cf = len([x for x in V.log if x[:2] == ("cf", "create")])
+        box = {}
+        th = threading.Thread(target=lambda: box.setdefault("r", v.mint("cloudflare-token", "--for", "dns", "--as", "asked/F18", "--to", "tmpdest")))
+        th.start()
+        v.unlock.expect("Type asked/F18", timeout=60)
+        rcd, outd = owner_tty(v, ["dest", "remove", "tmpdest"])
+        v.unlock.send("asked/F18\n")
+        th.join(120)
+        r, j = box.get("r", (None, {}))
+        check("F18: the owner removed the destination while the question waited: checked again after the answer, refused, nothing "
+              "made at the vendor", rcd == 0 and r is not None and r.returncode == 2 and "checked again" in j.get("reason", "")
+              and len([x for x in V.log if x[:2] == ("cf", "create")]) == n_cf, (outd[-200:], j))
+        owner_tty(v, ["capture-policy", "--outside-rules", "refuse"])
+
+    def _f15():
+        # F19: an invalid --for never reaches the reason, the audit log or the events.
+        marker = "Evil" + rand(12) + "!"
+        r, j = v.mint("aws-access-key", "--for", marker, "--as", "proj/AWS_S9", "--id-as", "proj/AWS_I9")
+        spool = "".join(open(f).read() for f in glob.glob(os.path.join(TD, "spool", "*.json")))
+        check("F19: a --for that isn't a target of the kind: refused without repeating it (answer, audit log, events)",
+              r.returncode == 2 and marker not in r.stdout + open(os.path.join(VDIR, "audit.jsonl")).read() + spool, j)
+
+    def _f16():
+        # F11: --passphrase with no --lifetime, for a kind whose keys can't last 90 days: its longest, shown and confirmed.
+        rc, out = owner_tty(v, ["rule", "add", "mint", "--kind", "spy-key", "--targets", "spy", "--names", "f11/*", "--to", "keys", "--passphrase"],
+                            [("Type yes: ", "yes\n")])
+        check("F11: rule add mint --passphrase without --lifetime, for a kind whose keys last at most 7 days: its 7 days, shown "
+              "and confirmed (as the Touch ID path does)", rc == 0 and "lifetime of 7 days" in out and "Rule " in out, out[-400:])
+
+    def _f17():
+        # F20: the wrapper takes one of --kinds and --rules, once.
+        env = dict(v.env, MCOMP_VAULT_BIN=v.bin, MCOMP_VAULT_ALLOW_TEST_BUILD="1", PY=PY)
+        r = subprocess.run([os.path.join(LAB, "bin", "metacomputer"), "secrets", "mint", "--kinds", "--rules"], capture_output=True,
+                           text=True, env=env, timeout=120, stdin=subprocess.DEVNULL)
+        outputs.append(r.stdout + r.stderr)
+        r2 = subprocess.run([os.path.join(LAB, "bin", "metacomputer"), "secrets", "mint", "--kinds", "--kinds"], capture_output=True,
+                            text=True, env=env, timeout=120, stdin=subprocess.DEVNULL)
+        outputs.append(r2.stdout + r2.stderr)
+        check("F20: secrets mint with both --kinds and --rules, or one twice: a usage error, nothing run", r.returncode != 0
+              and r2.returncode != 0 and "one of them, once" in r.stderr + r2.stderr, (r.stderr[-300:], r2.stderr[-300:]))
+
+    def _f18():
+        # F3 / A10: a key is deleted with the setup that made it, even after the kind is set up again with another credential
+        # and scope (an account's tokens).
+        r, j = v.mint("cloudflare-token", "--for", "dns", "--as", "proj/CF_SCOPE")
+        tok = j.get("key_id")
+        rc, out = v.tty(["mint-setup", "cloudflare-token", "--adapter", paths["cloudflare-token"], "--python", PY, "--template",
+                         "dns=" + os.path.join(TD, "dns.json"), "--setting", "account_id=" + ACCOUNT, "--replace"],
+                        [("Vault passphrase", PASS + "\n"), ("minting API token", CF_ADMIN2 + "\n")])
+        rc2, out2 = owner_tty(v, ["mint-revoke", "proj/CF_SCOPE"])
+        check("F3/A10: after the kind is set up again (another token, account-owned), revoking a token the earlier setup made "
+              "deletes it with that setup, really (the stand-in's user tokens no longer have it)", r.returncode == 0 and rc == 0
+              and "keep its credential" in out and rc2 == 0 and tok not in V.cf, (out[-300:], out2[-300:]))
+        r3, j3 = v.mint("cloudflare-token", "--for", "dns", "--as", "proj/CF_ACCT")
+        check("...and a new token now comes from the account (the new setup)", r3.returncode == 0
+              and V.cf.get(j3.get("key_id"), {}).get("path", "").startswith("/accounts/"), j3)
+
+    def _r1():
+        # R1: the unlock stopped after a rotation's reservation, before the vendor's answer was recorded: resolving puts the
+        # key it was replacing back (with its destinations), never drops it.
+        owner_tty(v, ["rule", "add", "mint", "--kind", "spy-key", "--targets", "spy", "--names", "r1/*", "--to", "keys", "--rotate",
+                      "--lifetime", "7d", "--passphrase"])
+        r1, j1 = v.mint("spy-key", "--for", "spy", "--as", "r1/KEY")
+        first = j1.get("key_id")
+        before = open(store_file(store, "r1/KEY")).read() if os.path.exists(store_file(store, "r1/KEY")) else None
+        started = os.path.join(TD, "spy-started")
+        if os.path.exists(started):
+            os.remove(started)
+        open(os.path.join(TD, "spy-slow"), "w").close()
+        box = {}
+        th = threading.Thread(target=lambda: box.setdefault("r", v.mint("spy-key", "--for", "spy", "--as", "r1/KEY", "--rotate")))
+        th.start()
+        for _ in range(200):
+            if os.path.exists(started):
+                break
+            time.sleep(0.05)
+        old = v.unlock
+        os.kill(old.pid, signal.SIGKILL)       # the unlock stops while the vendor is making the new key
+        os.waitpid(old.pid, 0)
+        outputs.append(old.text())
+        old.close()
+        th.join(60)
+        os.remove(os.path.join(TD, "spy-slow"))
+        v.start_unlock()
+        e = entry_of(v, "r1/KEY")
+        check("R1: a rotation cut off before the vendor's answer was recorded: the record says so (pending, no key id, the "
+              "possible key listed for the owner)", r1.returncode == 0 and os.path.exists(started) and e.get("state") == "pending"
+              and "key_id" not in e and e.get("unknowns"), e)
+        r2, j2 = v.mint("spy-key", "--for", "spy", "--as", "r1/KEY", "--rotate")
+        check("...no new mint or rotation of the name until the owner resolves it", r2.returncode == 2 and "mint resolve" in j2.get("reason", ""), j2)
+        rc, out = owner_tty(v, ["mint-resolve", "r1/KEY"], [("Type yes: ", "yes\n")])
+        e = entry_of(v, "r1/KEY")
+        check("...mint resolve puts the key it was replacing back: active, its id, its destinations, the store unchanged",
+              rc == 0 and "is put back" in out and e.get("state") == "active" and e.get("key_id") == first and e.get("dests") == ["keys"]
+              and before and open(store_file(store, "r1/KEY")).read() == before and not e.get("unknowns"), (out[-400:], e))
+        r3, j3 = v.mint("spy-key", "--for", "spy", "--as", "r1/KEY", "--rotate")
+        deleted = open(os.path.join(TD, "spy-deleted")).read().split() if os.path.exists(os.path.join(TD, "spy-deleted")) else []
+        check("...and the next rotation replaces it as usual (the old key deleted at the vendor)", r3.returncode == 0 and first in deleted, j3)
+
+    def _r2():
+        # R2: a record in a state this version doesn't know, or with an earlier version's recovery note, counts as unknown:
+        # it blocks mints and rotations of its name, and the owner resolves it; it's never dropped.
+        owner_tty(v, ["rule", "add", "mint", "--kind", "spy-key", "--targets", "spy", "--names", "leg/*", "--to", "keys", "--rotate",
+                      "--lifetime", "7d", "--passphrase"])
+        now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        recs = {"leg/A": {"kind": "spy-key", "target": "spy", "state": "minting", "targets": ["keys"], "dests": [], "created": now,
+                          "vendor_name": "metacomputer leg/A " + now},
+                "leg/B": {"kind": "spy-key", "target": "spy", "state": "active", "key_id": "4242", "targets": ["keys"], "dests": ["keys"],
+                          "created": now, "interrupted": "metacomputer leg/B " + now}}
+        open(store_file(store, "leg/B"), "w").write("spyvalue-earlier-version")
+        rcs = []
+        for name, rec in recs.items():
+            f = os.path.join(TD, "rec.json")
+            json.dump(rec, open(f, "w"))
+            rcs.append(owner_tty(v, ["test-mint-record", name, f])[0])
+        a, b = entry_of(v, "leg/A"), entry_of(v, "leg/B")
+        check("R2: a record in a state the code doesn't know (an earlier version's 'minting') reads as unknown, its possible key "
+              "listed; one with an earlier version's recovery note keeps its key and lists the possible one",
+              rcs == [0, 0] and a.get("state") == "unknown" and a.get("unknowns") and b.get("state") == "active"
+              and b.get("key_id") == "4242" and b.get("unknowns"), (rcs, a, b))
+        ra, ja = v.mint("spy-key", "--for", "spy", "--as", "leg/A")
+        rb, jb = v.mint("spy-key", "--for", "spy", "--as", "leg/B", "--rotate")
+        rr = v.run("mint-retry", "leg/A", "--json")
+        rr2 = v.run("mint-retry", "leg/B", "--json")
+        check("...both block a new mint and a rotation of the name until the owner resolves it; a retry drops neither (the "
+              "unknown one's says to resolve it first)", ra.returncode == 2 and "mint resolve" in ja.get("reason", "")
+              and rb.returncode == 2 and "mint resolve" in jb.get("reason", "") and rr.returncode == 2
+              and "mint resolve" in rr.stdout + rr.stderr and entry_of(v, "leg/A").get("unknowns")
+              and entry_of(v, "leg/B").get("unknowns"), (ja, jb, rr.stdout[-300:], rr2.stdout[-300:]))
+        rca, outa = owner_tty(v, ["mint-resolve", "leg/A"], [("Type yes: ", "yes\n")])
+        rcb, outb = owner_tty(v, ["mint-resolve", "leg/B"], [("Type yes: ", "yes\n")])
+        a, b = entry_of(v, "leg/A"), entry_of(v, "leg/B")
+        ra, ja = v.mint("spy-key", "--for", "spy", "--as", "leg/A")
+        rb, jb = v.mint("spy-key", "--for", "spy", "--as", "leg/B", "--rotate")
+        deleted = open(os.path.join(TD, "spy-deleted")).read().split() if os.path.exists(os.path.join(TD, "spy-deleted")) else []
+        check("...the owner's mint resolve clears each (the one with no key gone, the other still its key); then they mint and "
+              "rotate as usual", rca == 0 and rcb == 0 and not a and b.get("key_id") == "4242" and not b.get("unknowns")
+              and ra.returncode == 0 and rb.returncode == 0 and "4242" in deleted, (outa[-200:], outb[-200:], ja, jb))
+
+    def _p2():
+        # P2: every field of an adapter's answer that the vault records or says is checked against the minted value too:
+        # a target holding the value is never recorded or shown.
+        leak = "q" + rand(9, string.ascii_lowercase + string.digits)      # (the spy kind's target form, and the value)
+        ans_file = os.path.join(TD, "spy-answer.json")
+        json.dump({"outcome": "unknown", "error": "bad_answer", "key_id": "77", "target": leak, "value": leak}, open(ans_file, "w"))
+        n_audit = len(open(os.path.join(VDIR, "audit.jsonl")).read())
+        n_unlock = len(v.unlock.text())
+        r, j = v.mint("spy-key", "--for", "spy", "--as", "spy/P2")
+        os.remove(ans_file)
+        info = v.run("mint-info", "--json").stdout
+        audit = open(os.path.join(VDIR, "audit.jsonl")).read()[n_audit:]
+        spool = "".join(open(f).read() for f in glob.glob(os.path.join(TD, "spool", "*.json")))
+        e = entry_of(v, "spy/P2")
+        check("P2: an adapter's answer whose target is the minted value: never recorded or shown (the answer, mint --rules, "
+              "the audit log, the events, the unlock terminal); the possible key kept as unknown, with no id to delete in "
+              "the wrong place", r.returncode == 4 and e.get("state") == "unknown" and "key_id" not in e
+              and all(u.get("target") == "spy" and "key_id" not in u for u in e.get("unknowns", [{}]))
+              and leak not in r.stdout + r.stderr + info + audit + spool + v.unlock.text()[n_unlock:], (j, e))
+
+    for f, title in ((_f0, "F1: a rotation never touches another key's names."), (_f1, 'F2 and F14: a rotation reaches every destination the old key went to; revoke names them'), (_f3, 'A4 + A5: a rotation keeps its target; a mint rule is removed'), (_f4, 'A11: a mint rule asked for straight at the socket (no termin'), (_f5, 'F5: a create whose answer never comes (the connection cut af'), (_f6, "F7 / A2: a vendor's words never reach anything."), (_f7, "A3: an id that's the value itself: never recorded or shown."), (_f8, "F17: a key that isn't one, and deleting it fails: kept with "), (_f9, 'F8 / A6: a retry needs a rule that still covers it; without '), (_f10, 'F9: a retry goes through the required audit sink, as a mint '), (_f11, '(The spy adapter was changed above, to see the pin refuse it'), (_f12, "F15 / A9: the owner's revoke waits for a mint of the same na"), (_f13, "F16: every destination took it, but the record couldn't be w"), (_f14, "F18: everything is checked again after the owner's answer."), (_f15, 'F19: an invalid --for never reaches the reason, the audit lo'), (_f16, 'F11: --passphrase with no --lifetime, for a kind whose keys '), (_f17, 'F20: the wrapper takes one of --kinds and --rules, once.'), (_f18, 'F3 / A10: a key is deleted with the setup that made it, even'), (_r1, "R1: resolving a cut-off rotation puts the old key back"), (_r2, "R2: a record this version doesn't know counts as unknown"), (_p2, "P2: no answer field holding the minted value is recorded")):
+        safe(title, f)
+        for leftover in (flaky_flag, os.path.join(TD, "record-fail"), os.path.join(TD, "spy-slow"), os.path.join(TD, "spy-answer.json")):
+            if os.path.exists(leftover):      # (a group that stopped early leaves nothing for the next)
+                os.remove(leftover)
+
+def locked_checks(v):
+    print("# a locked vault")
+    v.unlock.send("\x03")
+    v.unlock.wait(15)
+    UNLOCK_TEXT.append(v.unlock.text())
+    r, j = v.mint("aws-access-key", "--for", "ci-deploy", "--as", "proj/AWS_L", "--id-as", "proj/AWS_LI")
+    check("a mint while the vault is locked: exit 3, saying to ask the owner to unlock", r.returncode == 3 and "unlock" in j.get("reason", ""), j)
+
+
+def scan_checks(store, deploy):
+    print("# the values, nowhere they shouldn't be")
+    minted = [x[1] for x in V.aws.values()] + [t["value"] for t in V.cf.values()] + [t["value"] for t in V.fly.values()]
+    # (deleted ones too: the stand-in forgets them, so collect what the stores got)
+    for d in (store, deploy):
+        for f in os.listdir(d):
+            val = open(os.path.join(d, f)).read()
+            if len(val) >= 20 and not re.match(r"^AKIA[A-Z0-9]{16}$", val):
+                minted.append(val)
+    minted = sorted(set(minted))
+    check("the run minted values to look for", len(minted) >= 6, len(minted))
+    text = "\n".join(outputs) + (UNLOCK_TEXT[0] if UNLOCK_TEXT else "")
+    check("no minted value and no admin credential in any agent-visible output (the CLI's answers, the socket's) or the "
+          "unlock terminal's transcript",
+          not [x[:6] for x in minted + ADMIN_VALUES if x in text], [x[:6] for x in minted + ADMIN_VALUES if x in text])
+    seen, leaks = 0, []
+    keep_out = {os.path.realpath(x) for x in (store, deploy)}
+    for dp, dirs, files in os.walk(TD):
+        if os.path.realpath(dp) in keep_out:
+            dirs[:] = []
+            continue
+        for f in files:
+            path = os.path.join(dp, f)
+            if f == "vault.json" or os.path.islink(path) or not os.path.isfile(path):
+                continue
+            data = open(path, "rb").read()
+            seen += 1
+            leaks += [(os.path.relpath(path, TD), x[:6]) for x in minted + ADMIN_VALUES if x.encode() in data]
+    check(f"no minted value or admin credential in any file the run made outside the owner's stores ({seen} files: the "
+          "audit log, the events' spool, the vault's folder, the adapters, the spy's record)", seen and not leaks, leaks[:10])
+    audit = [json.loads(x) for x in open(os.path.join(VDIR, "audit.jsonl"))]
+    mints = [a for a in audit if a.get("op") in ("mint", "mint_retry")]
+    check("the audit log records each mint: name, kind, target, the vendor's key id and a fingerprint for one made, the "
+          "destinations, the rule, the requester", mints and all({"name", "kind", "target", "result"} <= set(a) for a in mints)
+          and any(a.get("key_id") and a.get("fingerprint") and a.get("rule_id") and a.get("delivered") for a in mints)
+          and any(a.get("result") == "denied" for a in mints), mints[:2])
+    check("...and setups, rules and revokes too (never a credential)", {"mint_setup", "rule_add", "mint_revoke"}
+          <= {a.get("op") for a in audit})
+    evs = []
+    for f in glob.glob(os.path.join(TD, "spool", "*.json")):
+        try:
+            evs.append(json.load(open(f)))
+        except ValueError:
+            pass
+    types = {e.get("type") for e in evs if e.get("family") == "security"}
+    check("events for the owner's sinks: secret_minted, secret_mint_failed, secret_mint_refused",
+          {"secret_minted", "secret_mint_failed", "secret_mint_refused"} <= types, types)
+
+
+def main():
+    srv = None
+    procs = []
+    v = None
+    try:
+        for name, fn in (("the AWS adapter", aws_checks), ("the Cloudflare adapter", cf_checks), ("the Fly.io adapter", fly_checks),
+                         ("the adapters as programs", adapter_program_checks), ("the kinds", kinds_checks)):
+            safe(name, fn)
+        bin_ = os.environ.get("MCOMP_VAULT_TEST_BIN")
+        if not bin_:
+            bin_ = os.path.join(TD, "bin", "mcomp-vault-test")
+            b = subprocess.run([os.path.join(LAB, "scripts", "build-vault.sh"), "--test", bin_], capture_output=True, text=True)
+            check("build: the vault's test binary", b.returncode == 0, b.stderr[-800:])
+        srv, endpoint = serve()
+        v = Vault(bin_, endpoint)
+        try:
+            store, deploy, flaky_flag, paths = setup_owner(v)
+            v.start_unlock()
+            procs.append(v.unlock)
+            rc, out = v.tty(["rule", "add", "mint", "--kind", "aws-access-key", "--targets", "ci-touch", "--names", "touch/*", "--to", "keys"],
+                            [("Rule ", None)])
+            check("rule add mint while unlocked: confirmed in macOS's dialog (the test build's stand-in)", rc == 0
+                  and "mint rule" in v.unlock.text(), out[-300:])
+            safe("minting under the rules", lambda: mint_checks(v, store, deploy, flaky_flag, paths))
+            fix_checks(v, store, deploy, flaky_flag, paths)
+            locked_checks(v)
+            scan_checks(store, deploy)
+        except Exception as e:      # a vault without these commands: counted as a failure, never a stop without one
+            check("the vault's part ran to its end", False, f"{type(e).__name__}: {str(e)[-300:]}")
+    finally:
+        if v is not None and getattr(v, "unlock", None) is not None and v.unlock not in procs:
+            procs.append(v.unlock)        # (an unlock started again, after one was stopped on purpose)
+        for p in procs:
+            try:
+                os.kill(p.pid, signal.SIGKILL)
+                os.waitpid(p.pid, 0)
+            except (OSError, ChildProcessError):
+                pass
+            p.close()
+        if srv:
+            srv.shutdown()
+        shutil.rmtree(TD, ignore_errors=True)
+    print(f"\n{sum(results)}/{len(results)} passed")
+    return 0 if all(results) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
