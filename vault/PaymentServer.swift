@@ -1382,39 +1382,6 @@ extension UnlockServer {
         }
         return out
     }
-
-    // MARK: Web Bot Auth (while unlocked)
-
-    func opWBA(_ req: [String: Any], _ who: Requester) -> [String: Any] {
-        guard let p = try? load() else { return failed("cannot read the vault") }
-        guard let k = p.wba, let raw = Data(base64Encoded: k.key), let sk = try? Curve25519.Signing.PrivateKey(rawRepresentation: raw) else {
-            return (req["what"] as? String) == "status" ? ["ok": true, "status": "ok", "state": "none"]
-                : failed("no Web Bot Auth key yet: the user makes one with `metacomputer secrets wba init --agent https://their.site`, in their own terminal")
-        }
-        let kid = ed25519Thumbprint(Array(sk.publicKey.rawRepresentation))
-        switch req["what"] as? String {
-        case "status":
-            return ["ok": true, "status": "ok", "state": k.on ? "on" : "off", "keyid": kid, "agent": k.agent]
-        case "directory":
-            var out: [String: Any] = ["ok": true, "status": "ok", "keyid": kid, "agent": k.agent,
-                                      "url": k.agent + "/.well-known/http-message-signatures-directory", "directory": wbaDirectory(k) ?? [:]]
-            if req["headers"] as? Bool == true, let days = (req["days"] as? NSNumber)?.intValue, (1...90).contains(days),
-               let u = URL(string: k.agent), let h = u.host {
-                var hdr = wbaSignatureHeaders(k, authority: h + (u.port.map { ":\($0)" } ?? ""), ttl: days * 86400, tag: "http-message-signatures-directory") ?? [:]
-                hdr["Content-Type"] = "application/http-message-signatures-directory+json"
-                out["headers"] = hdr
-                out["valid_days"] = days
-            }
-            return out
-        case "sign":
-            guard k.on else { return denied("Web Bot Auth is off: the user turns it on with `metacomputer secrets wba on`, in their own terminal") }
-            guard let o = req["origin"] as? String, canonicalOrigin(o) == o, let h = wbaSignatureHeaders(k, authority: originAuthority(o)) else { return failed("bad request") }
-            record(["op": "wba_sign", "result": "ok", "origin": o, "keyid": kid, "requester": who.record])
-            return ["ok": true, "status": "ok", "origin": o, "keyid": kid, "headers": h, "valid_s": 60]
-        default:
-            return failed("bad request")
-        }
-    }
 }
 
 /// A file Shop's CLI wrote with a card in it: overwritten with zeros, then removed.

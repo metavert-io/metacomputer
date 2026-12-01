@@ -1140,24 +1140,8 @@ func paymentSelftest(_ check: (String, Bool) -> Void) {
           && parseCapPeriod("200/30d", currency: "USD").map { $0.0 == 20000 && $0.1 == 30 * 86400 } == true)
     // Then every rail's (vault/PaymentRails.swift), each group where its order puts it; the groups below are the
     // rails' that have no folder yet (interim: each moves to its rail).
-    railSelftests(check, also: [(200, interimSelftestWebBotAuth), (300, interimSelftestAP2),
+    railSelftests(check, also: [(300, interimSelftestAP2),
                                 (400, interimSelftestShop), (600, interimSelftestAP2Deeper)])
-}
-
-private func interimSelftestWebBotAuth(_ check: RailCheck) {
-    // RFC 9421, B.2.6: the Ed25519 example (test-key-ed25519), which Web Bot Auth's signatures use.
-    let der = Array(Data(base64Encoded: "MC4CAQAwBQYDK2VwBCIEIJ+DYvh6SEqVTm50DFtMDoQikTmiCqirVv9mWG9qfSnF") ?? Data())
-    let base = signatureBase([("date", "Tue, 20 Apr 2021 02:07:55 GMT"), ("@method", "POST"), ("@path", "/foo"), ("@authority", "example.com"),
-                              ("content-type", "application/json"), ("content-length", "18")],
-                             params: "(\"date\" \"@method\" \"@path\" \"@authority\" \"content-type\" \"content-length\");created=1618884473;keyid=\"test-key-ed25519\"")
-    // (CryptoKit's Ed25519 signatures are randomized, so the RFC's signature is checked with the key, not compared.)
-    let rfcKey = der.count == 48 ? try? Curve25519.Signing.PrivateKey(rawRepresentation: der.suffix(32)) : nil
-    let rfcSig = Data(base64Encoded: "wqcAqbmYJ2ji2glfAMaRy4gruYYnx2nEFN2HN6jrnDnQCK1u02Gb04v9EDgwUPiu4A0w6vuQv5lIp5WPpBKRCw==") ?? Data()
-    let mine = rfcKey.flatMap { try? $0.signature(for: Array(base.utf8)) } ?? Data()
-    check("RFC 9421 B.2.6 Ed25519 signature base and key", rfcKey.map { $0.publicKey.isValidSignature(rfcSig, for: Array(base.utf8))
-          && $0.publicKey.isValidSignature(mine, for: Array(base.utf8)) && !$0.publicKey.isValidSignature(rfcSig, for: Array((base + " ").utf8)) } == true)
-    check("JWK thumbprint (RFC 8037 appendix A.3)", ed25519Thumbprint(base64urlDecode("11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo") ?? [])
-          == "kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k")
 }
 
 private func interimSelftestAP2(_ check: RailCheck) {

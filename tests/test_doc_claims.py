@@ -3505,11 +3505,11 @@ CLAIMS = [
      lambda m: 'denied("the checkout is no longer valid (it expired while it asked): nothing was signed")' in raw("vault/PaymentServer.swift")
      and raw("vault/PaymentServer.swift").index("the checkout is no longer valid") < raw("vault/PaymentServer.swift").index("if let why = reserveSpend(pu, tag: tag)")),
     ("SECURITY.md", r"\*\*Web Bot Auth\*\* is off until you run `secrets wba init` and `wba on` in your own terminal",
-     lambda m: "WebBotAuthKey(key: sk.base64EncodedString(), agent: agent!, on: false" in raw("vault/Merchant.swift")
+     lambda m: "WebBotAuthKey(key: sk.base64EncodedString(), agent: agent!, on: false" in raw("payments/web-bot-auth/vault/WebBotAuth.swift")
      and 'guard let k = wba, k.on, let h = wbaSignatureHeaders' in raw("payments/merchant-rules/vault/MerchantRules.swift")
-     and 'try requireTTY("wba \\(sub)")' in raw("vault/Merchant.swift")),
+     and 'try requireTTY("wba \\(sub)")' in raw("payments/web-bot-auth/vault/WebBotAuth.swift")),
     ("docs/payments.md", r"gives signed headers for a request of your agent's own \(valid (\d+) s\)",
-     lambda m: f"ttl: Int = {m[1]}," in raw("vault/Merchant.swift") and f'"valid_s": {m[1]}' in raw("vault/PaymentServer.swift")),
+     lambda m: f"ttl: Int = {m[1]}," in raw("payments/web-bot-auth/vault/WebBotAuth.swift") and f'"valid_s": {m[1]}' in raw("payments/web-bot-auth/vault/WebBotAuth.swift")),
     ("docs/payments.md", r"Only you can add a card: the command needs your own terminal",
      lambda m: 'try requireTTY("set")' in raw("vault/Commands.swift") and 'value = Array(try readCardFromTerminal(name).encoded().utf8)' in raw("vault/Commands.swift")),
     # learn reads OpenClaw's and Hermes Agent's SQLite databases (lib/session_dbs.py) without a write or a lock: their

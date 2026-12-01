@@ -1256,7 +1256,6 @@ final class UnlockServer {
         case "shop_card": res = opShopCard(req, who)
         case "ap2_key": res = opAP2Key()
         case "ap2_sign": res = opAP2Sign(req, who)
-        case "wba": res = opWBA(req, who)
         case "settle":
             // Answered only here, in order: every request that reached this process before it has finished (requests
             // that arrive during a question wait behind it). A requester that couldn't confirm its own request stopped

@@ -1,0 +1,10 @@
+{
+  "label": "Web Bot Auth",
+  "about": "An Ed25519 key in the vault that signs the vault's requests to merchants and the agent's own (wba sign) with HTTP Message Signatures (RFC 9421), off until the user turns it on",
+  "docs": "docs/payments.md#web-bot-auth",
+  "owners": ["@jonradoff"],
+  "words": ["wba", "web-bot-auth", "signature-agent", "http-message-signatures"],
+  "signals": [],
+  "commands": ["wba"],
+  "vault": "WebBotAuthRail"
+}
