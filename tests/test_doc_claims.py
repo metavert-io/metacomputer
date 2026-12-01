@@ -1616,7 +1616,7 @@ CLAIMS = [
      and "mc_guest_has guest_vnc && vncfwd=" in sh_function("scripts/lib.sh", "netgw_render")
      and '"runner_vnc"' in raw("guests/macos/manifest.json") and '"guest_vnc"' not in raw("guests/macos/manifest.json")),
     ("SECURITY.md", r"Before every start metacomputer runs the runner's own check \(`vnc-loopback-check`: the same server and guards, with no\s+"
-                    r"VM, on a free port; greeted on 127\.0\.0\.1, refused on this Mac's other addresses\)\. If Apple removes or changes the\s+"
+                    r"VM, on a free port; greeted on 127\.0\.0\.1, not reached on this Mac's other addresses\)\. If Apple removes or changes the\s+"
                     r"private class, or how it binds, the check fails and the VM runs without a live view",
      lambda m: (lambda f: 0 < f.find('"$LUME" vnc-loopback-check') < f.find("MC_RUN_VNC=(--vnc loopback"))(sh_function("scripts/lib.sh", "runner_vnc_args"))
      and (lambda f: f.find('MC_RUN_VNC=(--vnc disabled)') < f.find('"$LUME" vnc-loopback-check'))(sh_function("scripts/lib.sh", "runner_vnc_args"))),

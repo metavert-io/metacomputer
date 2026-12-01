@@ -764,7 +764,7 @@ mcomp-vm starts it inside its guards and gives it the VM only once they hold:
   127.0.0.1 or ::1, or the server is stopped and the run fails, before the VM is attached.
 
 Before every start metacomputer runs the runner's own check (`vnc-loopback-check`: the same server and guards, with no
-VM, on a free port; greeted on 127.0.0.1, refused on this Mac's other addresses). If Apple removes or changes the
+VM, on a free port; greeted on 127.0.0.1, not reached on this Mac's other addresses). If Apple removes or changes the
 private class, or how it binds, the check fails and the VM runs without a live view, saying so. Where it ends: a change
 in how the server binds that the library doesn't see would let that check's own server (a throwaway password, no VM)
 listen on another address for the moment before it's read back and stopped. The window on this Mac's screen (`view
