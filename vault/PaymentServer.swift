@@ -11,7 +11,6 @@
 // the shop as the tab's own site; the desktop account's human-mode script in Firefox). Every step is in the audit log,
 // never a part's value. Approval gates disclosure, not the charge: once a reusable card reaches a site, that site can
 // charge it again (SECURITY.md).
-import CryptoKit
 import Darwin
 import Foundation
 
@@ -41,7 +40,7 @@ final class Purchase {
     let hostPID: pid_t?             // or the shared agent process it came from (Codex's app server, an OpenClaw or Hermes
                                     // Agent gateway); with neither it can't be resumed (ownPurchase)
     let hostStart: Double?
-    let route: String               // card | shop | ap2
+    let route: String               // card, or the rail's route (its manifest's): what the audit log and spending record say
     let singleUse: Bool
     var totalSelector: String?      // where the page shows the total (page mode), read again before each part
     var totalLabel = "Total"        // the words right before it
@@ -53,7 +52,7 @@ final class Purchase {
     var masks: [String: Any] = [:]  // what the hub masks while it's open (shapes and a fingerprint, never a value)
     var ackID = newAckID()          // what the hub says it has seen (hubAckProblem): a new one for each fill's masks
     var maskUntil = Date.distantPast  // the hub masks it until then even after it ends: each fill and a settle margin after
-    var reservation: String?        // a Shop completion's own reservation id: what settles it, and nothing else
+    var reservation: String?        // a completion's own reservation id (settled afterwards): what settles it, and nothing else
 
     init(name: String, s: Secret, vm: String, origin: String, frameOrigins: [String], human: Bool, profile: String?,
          browserPID: Int?, windowID: Int?, money: Money?, approval: String, requestID: String?, who: Requester, route: String, expires: Date) {
@@ -182,7 +181,7 @@ extension UnlockServer {
                 .reduce(0) { $0 + ($1.money?.minor ?? 0) }
             return past + open
         }
-        // Spending this vault knows of but couldn't count in the caps' currency (Shop charged in another): the caps can't
+        // Spending this vault knows of but couldn't count in the caps' currency (charged in another): the caps can't
         // be checked until it ages out of the longest period.
         let longest = max(caps.period_s ?? 0, (caps.merchants ?? []).map { $0.period_s }.max() ?? 0)
         if let odd = (p.spend ?? []).first(where: { $0.card == id && $0.unaccounted == true && $0.t >= now - Double(longest) }) {

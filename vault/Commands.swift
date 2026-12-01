@@ -4,13 +4,7 @@ import Foundation
 
 /// `mcomp-vault help`: the core's commands, with the payment rails' lines in their two places (vault/PaymentRails.swift
 /// railHelp), each rail's where its own order puts it.
-let usageText = usageHead + railHelp(.yourTerminal, also: interimYourTerminalHelp) + usageMiddle
-    + railHelp(.anywhere, also: interimAnywhereHelp) + usageTail
-
-private let interimYourTerminalHelp: [(Int, String)] = [
-]
-private let interimAnywhereHelp: [(Int, String)] = [
-]
+let usageText = usageHead + railHelp(.yourTerminal) + usageMiddle + railHelp(.anywhere) + usageTail
 
 private let usageHead = """
 mcomp-vault: credentials for the metacomputer VM, used without passing through the conversation.

@@ -235,7 +235,7 @@ final class UnlockServer {
     var endedPurchases: [Purchase] = []              // ended ones whose card details the hub still masks (maskUntil)
     var inheritedMasks: [[String: Any]] = []         // an earlier unlock's entries still in their window (importActivePurchases)
     var activeFileProblem: String? = nil             // purchases-active.json there but unreadable: no purchase, no rewrite
-    var pendingSettle: [PendingSpendRecord] = []     // Shop completions settled while the vault couldn't be written
+    var pendingSettle: [PendingSpendRecord] = []     // completions settled while the vault couldn't be written
     var pendingBadSeen = ""                          // the unverifiable spend-pending.jsonl lines last reported
     var railState: [String: Any] = [:]               // what a payment rail keeps while unlocked, under its own keys (its Swift's)
     let interactivePrompts: Bool        // INTERACTIVE_PROMPTS=on at unlock: `ask` also shows a dialog on this Mac
@@ -1077,7 +1077,7 @@ final class UnlockServer {
         say("metacomputer secrets: unlocked until \(clockTime(expires))" + (mins > 0 ? " (\(mins) min)" : "")
             + (confirmEach ? "; every use asks here first" : "; secrets and sessions set to 'each' ask here first"))
         say("  Requests and their outcomes appear here (never values). Ctrl-C locks the vault.")
-        reconcilePendingSpend()                 // Shop completions a locked or stopped vault couldn't record (PaymentServer.swift)
+        reconcilePendingSpend()                 // completions a locked or stopped vault couldn't record (PaymentServer.swift)
         if let m = multiplexer {
             say("  WARNING: this terminal runs inside \(m). Any program of yours can type into it (for example")
             say("  `tmux send-keys` or `screen -X stuff`), including the answer to a confirmation.")

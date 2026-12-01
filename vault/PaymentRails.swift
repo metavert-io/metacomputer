@@ -30,7 +30,7 @@ protocol PaymentRail {
     /// Its commands' forms, by name as ArgSpecs.swift names them ("COMMAND", "COMMAND SUB"): runMain checks a command
     /// line against them as against the core's own. A form whose command is the core's is never taken.
     static var argSpecs: [String: ArgSpec] { get }
-    /// Its commands whose first word is a subcommand (`ap2 sign`): their form is "COMMAND SUB".
+    /// Its commands whose first word is a subcommand (`COMMAND SUB ...`): their forms are "COMMAND SUB".
     static var subcommandCommands: Set<String> { get }
     /// Runs one of its commands (after runMain has checked the command line): nil when `cmd` isn't one of its own.
     static func run(_ cmd: String, _ paths: Paths, _ argv: [String]) throws -> Int32?
@@ -119,20 +119,18 @@ extension UnlockServer {
     }
 }
 
-/// Every rail's lines in one section of `mcomp-vault help`, in their order (then the registry's). `also`: lines the core
-/// still has for rails without a folder yet, each with its order (interim: they move to their rails).
-func railHelp(_ section: RailHelpSection, also core: [(Int, String)] = []) -> String {
-    var all: [(Int, Int, String)] = core.map { ($0.0, -1, $0.1) }
+/// Every rail's lines in one section of `mcomp-vault help`, in their order (then the registry's).
+func railHelp(_ section: RailHelpSection) -> String {
+    var all: [(Int, Int, String)] = []
     for (i, r) in paymentRails.enumerated() {
         for h in r.help where h.section == section { all.append((h.order, i, h.text)) }
     }
     return all.sorted { ($0.0, $0.1) < ($1.0, $1.1) }.map { $0.2 }.joined()
 }
 
-/// Every rail's selftest checks, group by group in their order (then the registry's). `also`: groups the core still has
-/// for rails without a folder yet, each with its order (interim: they move to their rails).
-func railSelftests(_ check: RailCheck, also core: [(Int, (RailCheck) -> Void)] = []) {
-    var all: [(Int, Int, (RailCheck) -> Void)] = core.map { ($0.0, -1, $0.1) }
+/// Every rail's selftest checks, group by group in their order (then the registry's).
+func railSelftests(_ check: RailCheck) {
+    var all: [(Int, Int, (RailCheck) -> Void)] = []
     for (i, r) in paymentRails.enumerated() {
         for g in r.selftests { all.append((g.order, i, g.run)) }
     }

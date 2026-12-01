@@ -10,7 +10,6 @@
 // A purchase (`pay`) is approved once and then fills the card's parts, each at most once, into the one tab on the
 // merchant's site, for a few minutes. The approval names the site the browser reports, the total the page shows (the
 // page's own claim) and the card's label. Nothing here ever prints, logs or records a card's parts.
-import CryptoKit
 import Darwin
 import Foundation
 
@@ -685,8 +684,7 @@ func canonicalOriginOfURL(_ s: String) -> String? {
 
 // MARK: - selftest
 
-/// The payment parts of `selftest`: card checks, amounts on pages, merchants' agent rules, RFC 9421's Ed25519 example (Web
-/// Bot Auth's signatures) and an AP2 mandate's form.
+/// The payment parts of `selftest`: card checks, amounts on pages and caps, then every payment rail's checks.
 func paymentSelftest(_ check: (String, Bool) -> Void) {
     check("card number: Luhn, and it starts like a card (2-6)", cardNumber("4242 4242 4242 4242") == "4242424242424242" && cardNumber("4242-4242-4242-4241") == nil
           && cardNumber("4242") == nil && cardNumber("4242424242424242x") == nil && cardNumber("2223003122003222") != nil && cardNumber("1234567812345670") == nil)
@@ -708,7 +706,6 @@ func paymentSelftest(_ check: (String, Bool) -> Void) {
     check("caps amounts", parseMajorAmount("50", currency: "USD") == 5000 && parseMajorAmount("49.9", currency: "USD") == 4990
           && parseMajorAmount("1200", currency: "JPY") == 1200 && parseMajorAmount("1.5", currency: "JPY") == nil && parseMajorAmount("-1", currency: "USD") == nil
           && parseCapPeriod("200/30d", currency: "USD").map { $0.0 == 20000 && $0.1 == 30 * 86400 } == true)
-    // Then every rail's (vault/PaymentRails.swift), each group where its order puts it; the groups below are the
-    // rails' that have no folder yet (interim: each moves to its rail).
-    railSelftests(check, also: [])
+    // Then every rail's (vault/PaymentRails.swift), each group where its order puts it.
+    railSelftests(check)
 }
