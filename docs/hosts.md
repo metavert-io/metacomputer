@@ -299,6 +299,17 @@ checkpoints, settings and keys, and its entry in `.hosted/ID/vms.json`) and how 
   `metacomputer vm delete ID-NAME`. A macOS VM's setup admin's password stays in the host's login Keychain until
   `security delete-generic-password -s metacomputer-macos-admin -a ID-NAME` there, as for any macOS VM.
 
+## A host a provider makes for you
+
+A provider can make a Mac host for this Mac: Amazon EC2 rents an EC2 Mac as a dedicated host, sets it up and registers
+it here as `ec2-mac-N` ([aws.md](aws.md), "macOS: an EC2 Mac host"). It's a host like any other (`--on ec2-mac-N`,
+`host status`), with one more setting, `HOST_PROVIDER`, and its life is the provider's: the delete of this Mac's last
+VM there ends it, and `host remove` of one ends it there (with the provider's credentials) rather than only forgetting
+it here, even before its settings exist (a setup cut off: the provider's own record, `.run-hosts/NAME/remote.json`,
+says whose it is). `vm delete --forget` of its last VM ends nothing there and says so, with the command that does. A VM
+there says its host is billed by that provider (`status`, `rates`), not "nothing is billed". The line, the agent and
+everything above hold as they are.
+
 ## What isn't supported yet
 
 - A live view of a macOS VM from this Mac (a loopback live view in the runner is a later item), and so its approvals

@@ -1,8 +1,8 @@
 # Amazon EC2 (`--on aws`)
 
-> **Status: not yet tested live.** The provider is built and checked against a stand-in of EC2's API
-> (`tests/test_aws.py`: no network), but no run against a real AWS account has passed yet. Treat it as untested until
-> one does; this note goes when it has ([the live test](#the-live-test)).
+> **Status: not yet tested live.** The provider, Ubuntu instances and macOS on an EC2 Mac host alike, is built and
+> checked against a stand-in of EC2's API (`tests/test_aws.py`: no network), but no run against a real AWS account has
+> passed yet. Treat it as untested until one does; this note goes when it has ([the live test](#the-live-test)).
 
 An Ubuntu 24.04 computer in your own AWS account, Graviton (arm64) or x86, made, started, stopped and deleted by
 metacomputer through EC2's API, and reached over SSH only, as the other hourly providers' are
@@ -15,6 +15,11 @@ boot.
 secret exec metacomputer-cloud/AWS_ACCESS_KEY_ID metacomputer-cloud/AWS_SECRET_ACCESS_KEY -- \
   metacomputer vm create ec1 --on aws [--size t4g.medium] [--region us-east-2] [--egress internet|off] [--idle-stop 15]
 ```
+
+macOS computers there are VMs on an EC2 Mac dedicated host that metacomputer rents in your account and sets up as a
+[Mac host you control](hosts.md), up to 2 VMs on each (macOS or Ubuntu): [macOS: an EC2 Mac host](#macos-an-ec2-mac-host).
+A dedicated host is billed for 24 hours at least, so `vm create` says what it costs and allocates one only with
+`--allocate-host`.
 
 ## Credentials
 
@@ -45,6 +50,24 @@ points at. The subnet must carry the `metacomputer` tag; the ACL is the VPC's de
 that side can't be narrowed. It takes two statements, because a condition applies to every resource in its statement.
 An AWS account with nothing else in that region (or one of its own, in an AWS organization) is the strongest separation.
 
+For macOS on an EC2 Mac host, six more things in the policy below: `DescribeHosts` among the reads;
+`AllocateHosts` only of a `mac-m4.metal` host tagged `metacomputer=dedicated-host` as it's allocated
+(**AllocateTaggedMacHostsOnly**, and `AllocateHosts` among the creates that may tag); `CreateTags` of one tag alone,
+`metacomputer-claim`, and only on a dedicated host already tagged `metacomputer=dedicated-host`
+(**ClaimItsOwnDedicatedHosts**: how a setup claims a free host before it launches on it, so no other setup or sweep, on
+any Mac, takes or releases it meanwhile; it can't make anything metacomputer's or change its other tags);
+`ReleaseHosts` only on what carries the tag (**ChangeAndDeleteOnlyWhatItMade**); and Amazon's own images
+(**LaunchAmazonImages**: `ec2:Owner` `amazon`, the
+owner alias AWS documents for that condition key, which is how its macOS images are published: the Service
+Authorization Reference for Amazon EC2 gives `ec2:Owner` as "amazon, aws-marketplace, or an AWS account ID", and AWS's
+example policies test `"ec2:Owner": "amazon"`, https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ExamplePolicies_EC2.html;
+AWS publishes no numeric owner id for its macOS images, read 2026-11-30). IAM can't narrow an
+image by its name, so that statement allows any public image Amazon owns; the code launches only macOS ones
+(`amzn-ec2-macos-*-arm64`, architecture `arm64_mac`, read by owner `amazon` and checked again in the answer). Placing an
+instance on a dedicated host needs no statement of its own: RunInstances isn't authorized on the host resource. Leave
+those six out if you don't want macOS there: nothing else uses them, and `cloud status aws` and `cloud teardown aws`
+say they couldn't list dedicated hosts and go on without them.
+
 ```json
 {
   "Version": "2012-10-17",
@@ -65,7 +88,8 @@ An AWS account with nothing else in that region (or one of its own, in an AWS or
         "ec2:DescribeRouteTables",
         "ec2:DescribeAddresses",
         "ec2:DescribeKeyPairs",
-        "ec2:DescribeVolumes"
+        "ec2:DescribeVolumes",
+        "ec2:DescribeHosts"
       ],
       "Resource": "*",
       "Condition": {
@@ -142,7 +166,36 @@ An AWS account with nothing else in that region (or one of its own, in an AWS or
             "CreateNetworkAcl",
             "CreateSubnet",
             "CreateRouteTable",
-            "RunInstances"
+            "RunInstances",
+            "AllocateHosts"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "AllocateTaggedMacHostsOnly",
+      "Effect": "Allow",
+      "Action": "ec2:AllocateHosts",
+      "Resource": "arn:aws:ec2:us-east-2:*:dedicated-host/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/metacomputer": "dedicated-host",
+          "ec2:InstanceType": "mac-m4.metal"
+        }
+      }
+    },
+    {
+      "Sid": "ClaimItsOwnDedicatedHosts",
+      "Effect": "Allow",
+      "Action": "ec2:CreateTags",
+      "Resource": "arn:aws:ec2:us-east-2:*:dedicated-host/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/metacomputer": "dedicated-host"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "metacomputer-claim"
           ]
         }
       }
@@ -188,6 +241,17 @@ An AWS account with nothing else in that region (or one of its own, in an AWS or
       }
     },
     {
+      "Sid": "LaunchAmazonImages",
+      "Effect": "Allow",
+      "Action": "ec2:RunInstances",
+      "Resource": "arn:aws:ec2:us-east-2::image/*",
+      "Condition": {
+        "StringEquals": {
+          "ec2:Owner": "amazon"
+        }
+      }
+    },
+    {
       "Sid": "ChangeAndDeleteOnlyWhatItMade",
       "Effect": "Allow",
       "Action": [
@@ -212,7 +276,8 @@ An AWS account with nothing else in that region (or one of its own, in an AWS or
         "ec2:DeleteVpc",
         "ec2:DisassociateAddress",
         "ec2:ReleaseAddress",
-        "ec2:DeleteKeyPair"
+        "ec2:DeleteKeyPair",
+        "ec2:ReleaseHosts"
       ],
       "Resource": "arn:aws:ec2:us-east-2:*:*/*",
       "Condition": {
@@ -332,12 +397,189 @@ the disk's charge.
   attached to nothing and any Elastic IP tagged `metacomputer`; it refuses while a computer's security group, subnet or
   network ACL is there (`vm delete NAME` first). Each of these is safe to run again.
 - `metacomputer cloud status` (no provider) lists every place and the operating systems it offers.
+- `cloud status aws` also lists metacomputer's EC2 Mac dedicated hosts (each one's state, what runs on it, when it can be
+  released) and this Mac's record of the hosts it set up; `cloud teardown aws` releases each that's due first, and says
+  which it kept and until when.
 
-## macOS
+## macOS: an EC2 Mac host
 
-Not yet: `vm create NAME --on aws --os macos` is refused, naming the places that offer macOS computers (this Mac, a
-Mac host you control). macOS on an EC2 Mac dedicated host is planned as a guest of its own in the provider's manifest
-(`os`), with its sizes, its 24-hour minimum rental and its billing.
+```bash
+E="secret exec metacomputer-cloud/AWS_ACCESS_KEY_ID metacomputer-cloud/AWS_SECRET_ACCESS_KEY --"
+$E metacomputer vm create mac1 --on aws --os macos --allocate-host     # a new host: your own terminal
+$E metacomputer vm create mac2 --on aws --os macos --yes               # the same host, no new charge
+$E metacomputer vm create u1 --on aws --os ubuntu --mac-host --yes     # an Ubuntu VM on a host too
+metacomputer vm create u2 --on ec2-mac-1                               # or by the host's own name, as any Mac host
+```
+
+A macOS computer at Amazon EC2 is a VM on an **EC2 Mac**: a Mac mini in AWS's data center, rented whole as a
+*dedicated host* (`mac-m4.metal`: Apple M4, 24 GB), with Amazon's macOS image launched on it. metacomputer sets that
+instance up as a [Mac host you control](hosts.md) and makes the VM there through its host agent, exactly as on a Mac
+of your own: the hub, vault, recordings and CLI stay on your Mac; the VM runs behind the host's gateway: for building
+and testing your software on macOS, say. You're responsible for having the right to run each operating system you use,
+macOS included: see the metavert.io [Terms of Service](https://www.metavert.io/terms-of-service), §9.5.
+
+### What it costs: the 24-hour rule
+
+| | USD (us-east-2 and us-east-1, AWS's on-demand list price, read 2026-11-30) |
+|---|---|
+| `mac-m4.metal` dedicated host | 1.23 an hour, **24 hours at least from its allocation (about 29.52)**, then by the second |
+| its instance's 300 GB gp3 disk | about 0.79 a day while the instance exists |
+
+- **The host is what's billed**, from its allocation until it's released, whatever runs on it (VMs running, stopped or
+  none). EC2 won't release a Mac dedicated host before its 24 hours are over. These are estimates from AWS's list
+  price; your bill is AWS's.
+- **Allocating is never implied.** When no host of metacomputer's is free in the region, `vm create` says the minimum
+  charge first and stops, unless you add `--allocate-host` (never implied by `--yes`), at your own terminal: a flag an
+  agent can type isn't your OK to spend, so from an agent or a script it's refused, with the command to run yourself.
+  A host already allocated (one this checkout set up with room left, or one of metacomputer's with nothing on it) is
+  used with no new charge and no flag. `--allocate-host` and `--mac-host` are refused for an Ubuntu instance of its own
+  (no `--os macos`, no `--mac-host`): they'd do nothing there.
+- **Every other check comes first.** `vm create` checks all it can before a host is picked or set up: its options (a
+  hosted VM's refusals, `--from`, other places' options), the name (free here and in the runner, and held for the
+  create), the ports, `MCOMP_HOSTED_VM`, the guest's own check. Nothing is allocated or launched for a create those
+  refuse. If the create still fails after a host was set up for it, before the VM's settings are written, its place
+  there is let go of and that host is ended there and then (its instance terminated; its dedicated host kept until its
+  24 hours are over, then released), and said; unless another create was given a place on it meanwhile: then it's
+  kept for that one, and said. A create that fails on a host that was there already only lets go of its place. (`--from` isn't taken with `--on aws`: name the host its approved VM is on, `--on ec2-mac-N`.)
+- **Up to 2 VMs a host** (a macOS VM takes about 10.4 GB of its 24 GB, and macOS runs at most 2 macOS VMs at once on a
+  Mac). A third VM needs another host, so `--allocate-host` again. They're counted one pick at a time, with the place a
+  pick gave a VM whose settings aren't written yet (kept for 20 minutes), so two creates at once never put three there.
+  A create tried again is given its own place back, never counted against itself; `host remove` keeps a host another
+  create has a place on (exit 3, saying until when).
+- **Deleting the host's last VM ends its instance** (macOS and its disk; it's never stopped: EC2 scrubs a Mac after its
+  instance stops or ends, up to hours on Apple silicon, without billing meanwhile) **and keeps the host until its 24
+  hours are over**, saying when. `metacomputer cloud status aws` lists each dedicated host with when it can be released,
+  and this Mac's record of it. **The first metacomputer command that asks EC2 after then** (`vm create --on aws`, an
+  EC2 computer's `start`, `stop`, `status` or `vm delete`, the last VM's delete on an EC2 Mac host, `cloud
+  status|doctor|setup aws`), **or `cloud teardown aws`, releases it**, with that command's credentials. Nothing releases
+  it by itself in between, and past its 24 hours it bills by the second: run `cloud teardown aws` (or one of those) once
+  it's due. `cloud doctor aws` fails while one it couldn't release is due. Until then, a new macOS VM uses it again with
+  no new charge, once EC2 has scrubbed it.
+- A host is released only with no instance on it and once its 24 hours are over, by its id after reading it again,
+  and only one tagged as metacomputer's (`metacomputer=dedicated-host`) that no setup has a live claim on (below): a
+  release EC2 refuses (it answers which) leaves it for the next command. Running it again is safe.
+- **A host is claimed before it's launched on.** A setup tags the dedicated host it's about to use `metacomputer-claim`
+  (its operation and the time): as it's allocated, or, for a free one, with `CreateTags` of that tag alone, read back 10
+  seconds later (when two setups claim at once, both read the one written last, and only its setup goes on); read again
+  right before the launch. For 30 minutes from its time no other setup takes the host and no sweep releases it, on this
+  Mac or another; once the instance is on it, EC2 lists the instance there, which keeps both away. A setup that ends or
+  fails lets go of its claim; one cut off leaves it to lapse.
+- `metacomputer host remove ec2-mac-1` ends a host this checkout made that keeps none of its computers (a setup whose
+  VM build failed, say), the same way, and a setup that was cut off too, before its settings were written.
+- **A setup that's cut off** (a dropped terminal, a kill) leaves its record (`.run-hosts/NAME/remote.json`), which names
+  its process (its pid, when it started, and your Mac). Once that process is gone, the next `vm create --on aws` there,
+  the next command that asks EC2 there, or `host remove NAME` ends what it made, as for a setup that failed. While it
+  runs, or when your Mac can't tell (another Mac's record), they leave it alone.
+- **What got no answer stays unresolved.** An allocation or a launch whose answer was lost (each carries its operation
+  as its ClientToken, so sending it again never makes a second) is looked for by its operation's tags; one that doesn't
+  show stays in the record, with its region, said as what it is (a dedicated host that may have been allocated, and bill;
+  an instance that may be on the host), and listed by `cloud status aws`. The next command that asks EC2 there, and
+  `cloud teardown aws`, look again: a host found is recorded (and released once its 24 hours are over), an instance found
+  is terminated. A launch is settled when its dedicated host is released (EC2 releases none with an instance on it); an
+  allocation that never shows is dropped only by `cloud teardown aws --forget OPERATION`, once nothing shows under its
+  tags.
+- `vm delete NAME --forget` (its host doesn't answer) ends nothing there: for the host's last VM it says the host keeps
+  billing, and the command that ends it (`metacomputer host remove ec2-mac-N`, with the credentials).
+- A VM on an EC2 Mac host says what its host bills: `metacomputer --vm NAME status` and `rates` give the dedicated host's
+  hourly estimate (the manifest's), billed by Amazon EC2 whatever the VM does, never "nothing is billed".
+- New AWS accounts can allocate no Mac host at all until they ask: Service Quotas > Amazon EC2 > **Running Dedicated
+  mac-m4 Hosts**, in the region (a support case; it can take hours). Until then `vm create` says the quota is used up,
+  and nothing is allocated.
+
+### What it makes, in order
+
+1. **The host**: a `mac-m4.metal` dedicated host in a zone of the region that offers it (auto-placement and host
+   recovery off), allocated with the operation as its ClientToken (a lost answer is sent again and gets the same
+   host; one never answered is looked for by its tag), tagged `metacomputer=dedicated-host`, the operation and its claim
+   as it's allocated; or one of metacomputer's that's free, claimed (above) and read by its id again first. Its name,
+   `ec2-mac-N`, is chosen under a lock, right before its record is written: never one any record here has, in any
+   region.
+2. **Its network parts**, as a computer's above: its own security group (SSH in only; out everything: the host
+   downloads the VM runner, macOS's restore image and the VMs' packages), its own network ACL (every private range
+   refused both ways) and its own /28 subnet, in the host's zone. A host's name, `ec2-mac-N`, is their tag.
+3. **Three keys, made on your Mac**: the host's SSH host key, pinned on your Mac (`mchost-NAME`) before anything
+   connects (no trust on first use: AWS documents no console output of a Mac's host keys, so it's given in the
+   first-boot data, as an Ubuntu instance's is); a setup key for the instance's own account (`ec2-user`), deleted when
+   the setup ends; and your Mac's controller key for the host ([hosts.md](hosts.md)).
+4. **The instance**, on that host: Amazon's newest macOS image for Apple silicon (15.6 or later, owner `amazon`), a
+   300 GB encrypted gp3 disk deleted with it, a public address, **no key pair** (ec2-macos-init doesn't need one: with
+   none it says so and goes on), **no instance profile**, and IMDSv2 required with a hop limit of 1. Its first-boot data
+   is a short script ec2-macos-init runs once as root: the host key, the setup key, and a mark that it's done. Nothing
+   else runs as root there then.
+5. **The setup, over SSH as `ec2-user`** with the setup key and the pinned host key, a step at a time
+   (`providers/aws/mac-host-setup.zsh`, sent on stdin; values never on a command line):
+   - FileVault must be off (AWS: an EC2 Mac with FileVault on doesn't boot) and SIP on; Apple silicon; macOS 15.6 or
+     later. Anything else stops the setup.
+   - Your checkout's own commit, sent as a git bundle and cloned to `~/metacomputer` (so the host runs the same code as
+     your Mac), then `./install.sh --yes --no-build` there: the VM runner and the gateway.
+   - **The one root step** (the account's own `sudo`, which Amazon's image gives it without a password, until this step
+     ends it): Apple's Local Network allow-list (TN3179: `AllowedEthernetLocalNetworkAddresses` in
+     `com.apple.network.local-network`, for the gateway's network and Virtualization's NAT; on a headless Mac,
+     background jobs reach a VM's network only with it); **automatic login** for `ec2-user` with a password made there
+     and kept nowhere else (loginwindow's `/etc/kcpassword`, root's only, and the login keychain it unlocks:
+     Virtualization needs a logged-in session with an unlocked login keychain on a headless Mac); that keychain made
+     with it, set never to lock; and **`ec2-user`'s sudo made to ask for that password** (a sudoers file read last,
+     checked with `visudo` first), so from then on nothing gets root through that account. Then a restart in a minute,
+     started detached from the SSH session (`nohup`, every descriptor away from it), so the session ends cleanly: the
+     step is done when it said `root=done` and its session then ended, cleanly or dropped by the restart; anything else
+     stops the setup.
+   - Before that, as `ec2-user`: **the keychain check**, a one-time LaunchAgent (`RunAtLoad`, Aqua sessions only) that
+     launchd runs at the automatic login after the restart, in that logged-in session, and that writes what Security
+     says of the login keychain there: `SecKeychainGetStatus`'s unlocked bit (`kSecUnlockStateStatus`), so `unlocked`,
+     `locked`, or `unknown` when it answers an error. It's read there because an SSH session is another security
+     session, where the GUI session's keychain can read locked (or a locked one unlocked).
+   - After the restart, checked: the screen is `ec2-user`'s logged-in session, `sudo -n` refused, FileVault off, SIP on.
+     Any of them not so stops the setup. The keychain check's answer (waited for up to 5 minutes) is recorded and, when
+     it isn't `unlocked`, said clearly, but it doesn't by itself end a host you've paid for: the rest of the setup goes
+     on, and the first VM's build there is the test (`--vm NAME build` tries again; `vm delete NAME` ends the host).
+   - `~/.ssh/authorized_keys` replaced by **the one restricted line** (the host agent's forced command, `restrict`:
+     [hosts.md](hosts.md)), read back: the setup key no longer gets in, and your Mac deletes it; the keychain check's
+     LaunchAgent, script and answer are removed with it. The agent's `hello` is checked as `host add` checks it (its own
+     `host doctor` findings included).
+6. **The metadata service turned off** at the instance (`HttpEndpoint=disabled`) and read back: only the first boot
+   needed it (ec2-macos-init reads the first-boot data there). Until then IMDSv2 with a hop limit of 1 keeps it from
+   the VMs (they're a hop further: no token reaches them; the gateway refuses 169.254.0.0/16 too), and no instance
+   profile means there are no AWS credentials in it at all.
+
+The host is then `config/hosts/ec2-mac-N.env` (with `HOST_PROVIDER=aws`) and its record `.run-hosts/ec2-mac-N/` on your
+Mac. A step that fails ends the instance and deletes its network parts (under the lock creates take) and the host's
+settings and keys on your Mac, and says what stays: the dedicated host, until its 24 hours are over. Ending a host
+deletes metacomputer's network in the region only when that host's own setup made it, under that lock, once no instance
+of metacomputer's is left there, and only after its record is saved and its dedicated host released or kept: a network
+delete that fails is said (it costs nothing; `cloud teardown aws` deletes it later), never the end's failure.
+
+### What's different from a Mac of your own
+
+- **The approvals of a macOS VM need the host's screen**, and an EC2 Mac's screen is reached only by Screen Sharing
+  through SSH, which the host's restricted line doesn't allow. So a macOS VM there is built and runs, and answers
+  `sh`, but Cua Driver has no Accessibility or Screen Recording until a live view of a macOS VM from your Mac exists (a
+  later item, [hosts.md](hosts.md)). Ubuntu VMs there are complete.
+- **Nothing on the host is yours to sign in to**: `ec2-user`'s key line runs only the host agent, and its sudo asks a
+  password no one has. Reaching the host otherwise means AWS's own tools with your account (EC2 Instance Connect,
+  Systems Manager), which need its metadata service and an instance profile: neither is there.
+- **What isn't filtered outside**, as for an Ubuntu instance: AWS's DNS resolver, time service and DHCP. The host's
+  gateway decides what its VMs reach (no host LAN, tailnet or host services); its security group lets out everything,
+  as the host needs it, so `EGRESS=off` for one VM is the gateway's, inside the host.
+- **After a restart with the metadata service off**, ec2-macos-init can't read the instance's id, so it runs none of
+  its per-boot steps (it retries, then gives up for that boot); what it set at the first boot stays. Whether the host
+  comes back on the network after such a restart is part of the live test.
+
+### Not yet tested live
+
+All of it: the IAM statements as AWS evaluates them (**ClaimItsOwnDedicatedHosts**' `aws:ResourceTag` and
+`aws:TagKeys` conditions on `CreateTags` of an existing host among them); `AllocateHosts`, `ReleaseHosts`,
+`DescribeHosts` and a host's claim tag as EC2 answers them (what a release before the 24 hours says is undocumented:
+either an error or an unsuccessful item is taken; a freshly allocated host is taken to be `available` at once); the
+macOS image's name pattern (`amzn-ec2-macos-*-arm64`, from community examples; AWS documents an SSM parameter instead);
+whether a Mac's sshd uses the host key from the first-boot data from its first connection (a connection that offers
+another key is refused, and looked at again); ec2-macos-init running the first-boot script before anything else
+writes `authorized_keys`; `install.sh` over SSH there (Homebrew is in Amazon's image); the Local Network allow-list's
+ranges; the restart started detached ending the SSH session cleanly (or dropping it: both are taken); automatic login
+after the restart, and **the keychain check**: whether launchd runs the LaunchAgent at the automatic login in that
+session, whether `SecKeychainGetStatus` there reads the login keychain unlocked, and whether that unlocked keychain is
+what Virtualization needs (until a live run settles it, a reading that isn't `unlocked` is said, not acted on, and the
+first VM's build there is the test); the sudoers rule winning over the image's own; Virtualization on the host (macOS
+and Ubuntu VMs); the restart with the metadata service off; a host's release after its last VM, and the prices.
 
 ## The live test
 
@@ -345,3 +587,7 @@ What has to pass before the status note at the top goes: a `vm create --on aws` 
 build (the first boot's metadata service turned off and read back, the reboot before finalize with the pinned host key
 unchanged, background input through `/dev/uinput`), `cloud doctor aws` all passing, `net egress off` and back, `stop` and
 `start`, then `vm delete` and `cloud teardown aws`, with `cloud status aws` showing nothing of metacomputer's left.
+For macOS: `vm create --on aws --os macos --allocate-host` in us-east-2 through the host's setup (each step above, the
+agent's hello, the metadata service off), an Ubuntu VM on it (`--mac-host`) started and driven, a macOS VM built and
+started (`sh -c sw_vers`), `cloud doctor aws` all passing, then both deleted (the host's instance ended and the host kept,
+`cloud status aws` saying when it can be released), and once its 24 hours are over `cloud teardown aws` releasing it.

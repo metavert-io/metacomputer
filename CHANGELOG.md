@@ -25,6 +25,25 @@ All notable changes to metacomputer are recorded here. The format follows
   powered off by its idle stop (EC2 counts that as a stop), only its 30 GB disk bills. docs/aws.md has a least-privilege
   IAM policy. It's tested against a stand-in of EC2's API (`tests/test_aws.py`, a new no-VM suite) until a live run
   passes.
+- **macOS at Amazon EC2, on an EC2 Mac host, not yet tested live** (`metacomputer vm create NAME --on aws --os
+  macos`, and an Ubuntu VM there with `--mac-host`; [docs/aws.md](docs/aws.md), "macOS: an EC2 Mac host";
+  `providers/aws/machost.py`): a `mac-m4.metal` dedicated host, Amazon's macOS image on it with its own security
+  group, network ACL and subnet, no key pair or instance profile, IMDSv2 with a hop limit of 1 and then the metadata
+  service off; set up over SSH as a [Mac host you control](docs/hosts.md) (your checkout's commit, `install.sh`, the
+  Local Network allow-list, automatic login and an unlocked keychain for Virtualization, then the account's sudo
+  revoked and its key list made the host agent's restricted line alone), its host key pinned before anything
+  connects. Up to 2 VMs a host, made through its host agent. A dedicated host bills 24 hours at least: `vm create` says
+  the estimate first and allocates one only with `--allocate-host` (never implied by `--yes`), at your own terminal;
+  a free one is reused with no new charge. The host's last VM's delete ends its instance and keeps the host until its
+  24 hours are over (`cloud status aws` says when); the next command that asks EC2, or `cloud teardown aws`, releases
+  it. The IAM policy in docs/aws.md gains `DescribeHosts`, `AllocateHosts` (a tagged `mac-m4.metal` host only),
+  `ReleaseHosts` (tagged only), `CreateTags` of a host's claim tag alone (on a host tagged as metacomputer's) and
+  Amazon's own images. Every other check of `vm create` runs before a host is picked or set up, and a create that fails
+  after one was set up for it ends it; a setup that's cut off is ended by the next command that asks EC2 (or `host
+  remove`); an allocation or a launch whose answer was lost stays unresolved (said, listed, looked for again by its
+  tags) rather than taken for nothing; a host is claimed before it's launched on, so two setups or a sweep elsewhere
+  never take it. Credentials without the EC2 Mac statements still run Ubuntu-only `cloud status` and `teardown`. A VM
+  there says its host bills. macOS VMs there can't be approved yet (their window is on the host's screen).
 - **Which operating systems each place offers:** every provider's manifest says which guests its computers can run
   (`os`), each with what differs for it (its sizes, billing, a minimum rental, input, egress), and `vm create --on PLACE
   --os OS` refuses one the place doesn't offer before anything is written, naming the places that do (this Mac, a Mac
@@ -35,6 +54,10 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ### Changed
 
+- **Providers can declare vm create flags and Mac hosts they make** (`lib/cloud/manifests.py`: `create_flags`, flags
+  with no value, and `mac_host_os`, the systems whose computers there are VMs on a Mac host the provider makes); a
+  Mac host's settings may say which provider made it (`HOST_PROVIDER`), and `host remove` of one ends it there through
+  that provider. `lib/remote.py` runs a provider's own sweep before the commands that ask it anything.
 - **The README, rewritten around what has shipped:** the listings' tagline ("Give your agents a computer with a web
   browser."); "What makes metacomputer awesome?" leads with three new paragraphs, any agent, any cloud or your own
   Macs, and paying for you, then its earlier ones brought up to date (security, key management and shared storage say

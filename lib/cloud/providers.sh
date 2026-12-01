@@ -6,6 +6,8 @@ MC_PROVIDER_ENV='OCI_USER OCI_TENANCY OCI_FINGERPRINT OCI_REGION OCI_API_KEY_PEM
 MC_PROVIDER_COPY_KEYS='OCI_PYTHON'
 MC_PROVIDER_CREATE_OPTIONS='--org --sprite --sandbox --worker'
 MC_PROVIDER_CREATE_ONLY='--sprite --sandbox --worker'
+MC_PROVIDER_CREATE_FLAGS='--mac-host --allocate-host'
+MC_PROVIDER_CREATE_FLAGS_ONLY='--mac-host --allocate-host'
 MC_PROVIDER_CLOUD_OPTIONS='--org'
 MC_PROVIDER_CLOUD_USAGE=' [--org ORG]'
 MC_PROVIDER_CLOUD_VALUES='--org= '
@@ -105,6 +107,7 @@ mc_pv() { # PROVIDER KEY: that provider's word for KEY (lib/cloud/manifests.py s
     aws:ask_needs) printf '%s' 'AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY' ;;
     aws:background_input) printf '%s' 'on' ;;
     aws:teardown) printf '%s' 'yes' ;;
+    aws:mac_host_os) printf '%s' 'macos' ;;
     aws:vm_create_confirm) printf '%s' 'This makes the instance on Amazon EC2 (its own subnet, network ACL and security group first), then installs the desktop (about 10 minutes).' ;;
     *) return 1 ;;
   esac
@@ -120,6 +123,8 @@ mc_pv_option() { # OPTION KEY: a provider's own vm create option's needs, defaul
     --sandbox:provider) printf '%s' 'vercel' ;;
     --worker:needs) printf '%s' 'the control Worker'\''s name' ;;
     --worker:provider) printf '%s' 'cloudflare' ;;
+    --mac-host:provider) printf '%s' 'aws' ;;
+    --allocate-host:provider) printf '%s' 'aws' ;;
     *) return 1 ;;
   esac
 }

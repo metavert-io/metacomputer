@@ -354,8 +354,40 @@ that's stopping or starting, and applies one sent to a stopped instance only onc
   with an entity, a document type after 4096 bytes of comment), errors.
 - The OS-aware layer: every manifest's `os` checked (a guest this checkout doesn't have, none, an override that may not
   differ by guest or isn't sound, all refused), `for_os`, `lib/placement.py` os-ok and oses, and in a copy of the
-  checkout (test_multi_vm's Box) `vm create --on aws|hetzner|server --os macos` refused with nothing written, `vm create
-  --on aws` (size, region from `--region` or `AWS_REGION`, refusals), `cloud status` with no provider.
+  checkout (test_multi_vm's Box) `vm create --on hetzner|server --os macos` refused with nothing written, `vm create
+  --on aws` (size, region from `--region` or `AWS_REGION`, refusals), `cloud status` with no provider; `vm create --on
+  aws --os macos` (and `--mac-host`) refused with no credentials or with `--no-build`, before anything is sent or
+  written, and `--mac-host`/`--allocate-host` refused with any other place.
+- EC2 Mac (providers/aws/machost.py): the stand-in also keeps dedicated hosts (the account's quota, 0 for a new one;
+  EC2 having none free; a Mac instance pending for several reads; a host pending while EC2 scrubs it after its
+  instance; EC2's own clock for the 24 hours, and its refusal of an early release as an unsuccessful item) and answers
+  for Amazon's macOS images. Checked: allocation (its ClientToken, tags, quota and capacity refusals), release refused
+  before 24 hours or with an instance on it, the sweep (only tagged hosts, only due ones), Amazon's newest macOS image;
+  then through `lib/remote.py mac-host` with a stand-in Mac at the other end of the setup's SSH (each step and its
+  facts, the pinned host key on every connection, values only on stdin) and a stand-in for the agent's hello: no
+  `--allocate-host` (or not at your own terminal) refused with the estimate and nothing sent; a host set up (the
+  instance on it, the network parts, the first-boot data, the key line, the metadata service off); a second VM on the
+  same host; a third refused; its end within 24 hours (the host kept, when said, `cloud status aws`); the kept host set
+  up again with no new allocation; its release past 24 hours by the next command; a setup that fails after its restart
+  (what it made ended, the host kept); the setup script's key-line step and the first-boot script run under zsh. And
+  what goes wrong around it: a setup cut off (its record's process gone) ended by the next pick, sweep or `mac-host
+  end`, and refused while its process lives, `host remove` reaching it before its settings exist; credentials with no
+  `DescribeHosts` (Ubuntu-only `cloud status` and `teardown` go on, saying so; the sweep says nothing then); the
+  keychain read locked in the logged-in session (the host still made ready, said); the root step's session dropped by
+  the restart (`root=done` then ssh's 255 is success, nothing else is); ending a host (the network only if its setup
+  made it, under the network lock, a delete error said after the record is saved; its group and subnet under the lock
+  too); the host's name chosen under the lock against every region's records; claims (on allocation, by `CreateTags`
+  read back, two at once, a lapsed one; never released or taken while live) and two picks for one place (a failed
+  create lets go of its own place, a host made for it is kept while another create has one, a create tried again gets
+  its own back); a record
+  folder that's a link (safedelete); a launch and an allocation that got no answer (unresolved, found later by their
+  tags, settled when the host is released, `--forget`); hosted VMs in the shared-network handoff check; the sweep in
+  the computer's own region, its errors said; `host remove` of malformed settings; what a VM on an EC2 Mac host bills;
+  `option_conflicts` across providers' flags and options; under `/bin/bash` 3.2 with `set -u`, the pick with no options
+  and `vm delete --forget` of the host's last VM; and, in a copy of the checkout whose `lib/remote.py` is a stand-in,
+  `vm create --on aws --os macos` refusing (options, `--from`, `MCOMP_HOSTED_VM`, the name, the VM's lock) before any
+  host is picked, ending a host set up for a create that then fails, `--allocate-host` refused for an Ubuntu instance,
+  and `host remove` of a cut-off setup.
 - What a create makes and in what order (the network once; the security group, network ACL and subnet; RunInstances'
   ClientToken, IMDSv2 with a hop limit of 1, no key pair or instance profile, the encrypted disk, the tags, the real
   first-boot data under EC2's 16 KB); a second computer reusing the network; refusals before anything is made.

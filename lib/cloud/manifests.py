@@ -21,6 +21,11 @@ A provider's CLI is a dict, checked by check_cli():
     create_options     (OPTION, WHAT ITS VALUE IS, ITS DEFAULT'S ENVIRONMENT VARIABLE or "", ONLY FOR IT) for `vm
                        create`'s options of its own: its value is the variable opt_NAME there (--org: opt_org), and
                        one that's only for it is refused for any other place
+    create_flags       (OPTION, WHAT IT DOES, ONLY FOR IT) for `vm create`'s flags of its own (no value): opt_NAME
+                       there is 1 when it's given (--mac-host: opt_mac_host); one only for it is refused elsewhere
+    mac_host_os        the guest operating systems whose computers there are VMs on a Mac host the provider makes for
+                       this Mac (a dedicated Mac it rents and sets up as a Mac host you control, docs/hosts.md): vm
+                       create hands --on PLACE --os OS for one of them to its pv_NAME_vm_mac_host hook (default: none)
     cloud_options      (OPTION, ENVIRONMENT DEFAULT) for `cloud ...`'s options of its own
     teardown           whether `cloud teardown` has anything to remove there
     idle_stop_default  IDLE_STOP for a new computer when --idle-stop isn't given (default 15)
@@ -33,7 +38,7 @@ from . import registry
 
 KEYS = {"owners", "place_words", "docs", "credentials", "not_secret", "credential_words", "ask_needs", "python",
         "copy_settings", "api_host", "transport", "transport_settings", "create_options", "cloud_options", "teardown",
-        "idle_stop_default", "words"}
+        "idle_stop_default", "words", "create_flags", "mac_host_os"}
 # The words a provider may give for shared messages, each in place of the shared one:
 #   vm_create_confirm  vm create's question before it makes the computer
 #   instance_word      what vm delete calls the computer at the provider ("instance" otherwise)
@@ -62,6 +67,8 @@ def cli(name):
            "transport_settings": tuple(raw.get("transport_settings") or ()),
            "create_options": tuple(tuple(o) for o in raw.get("create_options") or ()),
            "cloud_options": tuple(tuple(o) for o in raw.get("cloud_options") or ()),
+           "create_flags": tuple(tuple(o) for o in raw.get("create_flags") or ()),
+           "mac_host_os": tuple(raw.get("mac_host_os") or ()),
            "teardown": raw.get("teardown", True), "idle_stop_default": raw.get("idle_stop_default"),
            "words": dict(raw.get("words") or {})}
     return out
@@ -98,10 +105,19 @@ def check_cli(name):
                 and (o[2] == "" or env.fullmatch(str(o[2]))) and isinstance(o[3], bool)):
             bad.append(f"CLI create_options: (OPTION, WHAT ITS VALUE IS, DEFAULT'S VARIABLE or \"\", ONLY FOR IT), "
                        f"not {o!r}")
+    for o in c["create_flags"]:
+        if not (len(o) == 3 and opt.fullmatch(str(o[0])) and not gensafe.text(o[1], 120) and isinstance(o[2], bool)):
+            bad.append(f"CLI create_flags: (OPTION, WHAT IT DOES, ONLY FOR IT), not {o!r}")
+    if {o[0] for o in c["create_flags"]} & {o[0] for o in c["create_options"]}:
+        bad.append("CLI create_flags: an option is a flag or takes a value, not both")
+    from guestkit import registry as guests     # lib/guestkit: the guests' names (only checks need them)
+    if not all(g in guests.GUESTS and g in (manifest(name).get("os") or {}) for g in c["mac_host_os"]):
+        bad.append("CLI mac_host_os: guests its manifest's os offers")
     shared = {"--on", "--host", "--user", "--port", "--size", "--region", "--egress", "--idle-stop", "--ssh-port",
-              "--vnc-port", "--no-build", "--yes", "--confirm", "--json", "--forget"}
+              "--vnc-port", "--no-build", "--yes", "--confirm", "--json", "--forget", "--os", "--from", "--approve",
+              "--setup-help", "--after-setup"}
     bad += [f"CLI: {o[0]} is one of the shared options" for o in c["create_options"] + c["cloud_options"]
-            if o[0] in shared]
+            + c["create_flags"] if o[0] in shared]
     for o in c["cloud_options"]:
         if not (len(o) == 2 and opt.fullmatch(str(o[0])) and env.fullmatch(str(o[1]))):
             bad.append(f"CLI cloud_options: (OPTION, ENVIRONMENT VARIABLE), not {o!r}")
@@ -162,6 +178,18 @@ def create_options():
     return tuple(out)
 
 
+def create_flags():
+    """Every provider's own vm create flags: (OPTION, WHAT IT DOES, ONLY FOR IT, PROVIDER), in the registry's order (one
+    two providers declare is listed once, as the first declares it)."""
+    out, seen = [], set()
+    for name in registry.PROVIDERS:
+        for o in cli(name)["create_flags"]:
+            if o[0] not in seen:
+                seen.add(o[0])
+                out.append((*o, name))
+    return tuple(out)
+
+
 def cloud_options():
     """Every provider's own cloud options (OPTION, ENVIRONMENT VARIABLE), in the registry's order: an option two
     providers declare is listed once, as the first declares it (option_conflicts() names any they declare
@@ -176,16 +204,30 @@ def cloud_options():
 
 
 def option_conflicts():
-    """The options two providers declare differently (their create_options or cloud_options), as a list of strings
-    (empty: none). Only the first one's would be used, so the lint refuses them."""
+    """The options two providers declare differently (their create_options, cloud_options or create_flags), and any
+    name that's a flag (create_flags: no value) in one place and an option that takes a value (create_options,
+    cloud_options) in another, in one provider or across two, as a list of strings (empty: none). Only the first one's
+    would be used (generated shell would have two branches for it, and vm create's own check would take it both ways),
+    so the lint refuses them."""
     bad = []
-    for key in ("create_options", "cloud_options"):
+    for key in ("create_options", "cloud_options", "create_flags"):
         first = {}
         for name in registry.PROVIDERS:
             for o in cli(name)[key]:
                 if o[0] in first and first[o[0]][1] != o:
                     bad.append(f"{key}: {o[0]} is {first[o[0]][1]!r} in {first[o[0]][0]} but {o!r} in {name}")
                 first.setdefault(o[0], (name, o))
+    flags, valued = {}, {}
+    for name in registry.PROVIDERS:
+        c = cli(name)
+        for o in c["create_flags"]:
+            flags.setdefault(o[0], []).append(name)
+        for key in ("create_options", "cloud_options"):
+            for o in c[key]:
+                valued.setdefault(o[0], []).append(f"{name}'s {key}")
+    for opt in sorted(set(flags) & set(valued)):
+        bad.append(f"create_flags: {opt} is a flag (no value) in {', '.join(flags[opt])} but takes a value in "
+                   f"{', '.join(valued[opt])}")
     return bad
 
 
@@ -223,5 +265,7 @@ def shell_words(name):
     for k in ("python", "transport", "idle_stop_default"):
         if c[k]:
             out.append((k, c[k]))
+    if c["mac_host_os"]:
+        out.append(("mac_host_os", " ".join(c["mac_host_os"])))
     out += [(k, c["words"][k]) for k in SHELL_WORDS if k in c["words"]]
     return out

@@ -13,7 +13,7 @@ Where metacomputer can make a computer besides this Mac and your own server (doc
 | Vultr | `vultr` | Ubuntu | `stop-start` | disk | no | `guest-firewall` | none (only its own firewall) | `full` | yes | `VULTR_API_KEY` | [docs/remote.md](remote.md) | [providers/vultr/](../providers/vultr/) |
 | Vercel Sandbox | `vercel` | Ubuntu | `stop-start` | disk | yes | `network-policy` | private ranges refused, metadata refused, can be turned off | `storage` | no (foreground) | `VERCEL_TOKEN`, `VERCEL_TEAM_ID`, `VERCEL_PROJECT_ID` | [docs/vercel.md](vercel.md) | [providers/vercel/](../providers/vercel/) |
 | Cloudflare Containers | `cloudflare` | Ubuntu | `stop-start` | disk | yes | `http-intercept` | private ranges refused, metadata refused, can be turned off | `storage` | no (foreground) | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` | [docs/cloudflare.md](cloudflare.md) | [providers/cloudflare/](../providers/cloudflare/) |
-| Amazon EC2 | `aws` | Ubuntu | `stop-start` | disk | no | `guest-firewall` | private ranges refused, metadata refused, can be turned off | `storage` | yes | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_REGION` | [docs/aws.md](aws.md) | [providers/aws/](../providers/aws/) |
+| Amazon EC2 | `aws` | Ubuntu, macOS | `stop-start` | disk | no | `guest-firewall` | private ranges refused, metadata refused, can be turned off | `storage` | yes | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_REGION` | [docs/aws.md](aws.md) | [providers/aws/](../providers/aws/) |
 
 What each bills while stopped (`Stopped bills`): `storage` its disk only, `full` everything, as if it ran. `Sleep`: `stop-start` (metacomputer stops and starts it through the provider), `auto-sleep` (it sleeps by itself when nothing is connected). `OS`: the guest operating systems its computers can run (its manifest's `os`); `vm create --on PLACE --os OS` refuses one a place doesn't offer, naming the places that do, and `metacomputer cloud status` lists every place's.
 
@@ -79,4 +79,6 @@ What each bills while stopped (`Stopped bills`): `storage` its disk only, `full`
 - Input: background input (the driver's virtual devices) works there.
 - Sizes: `t4g.medium`, `t4g.large`, `m7g.large`, `t3.medium`, `t3.large`, `m7i.large`.
 - Regions: `us-east-2`, `us-east-1`, `us-west-2`, `us-west-1`, `ca-central-1`, `eu-west-1`, `eu-west-2`, `eu-central-1`, `eu-north-1`, `ap-northeast-1`, `ap-southeast-1`, `ap-southeast-2`, `ap-south-1`, `sa-east-1`.
-- Operating system: Ubuntu.
+- By operating system:
+  - Ubuntu: as above.
+  - macOS: sizes `mac-m4.metal`; billed for 24 hours at least: the EC2 Mac dedicated host it runs on bills 24 hours at least from its allocation (about USD 29.52 for mac-m4.metal), and isn't released before; vm create says so and allocates one only with --allocate-host; billing: the dedicated host bills by the second, after its first 24 hours, whatever its VMs do; deleting the host's last VM ends its instance, and the host is released once its 24 hours are over; input: Cua Driver's own input inside the macOS VM, as on this Mac; egress: `mac-gateway`.
