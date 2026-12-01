@@ -291,7 +291,8 @@ def guest_side_checks():
 # origins, its inspect program) and the providers' guest/ folders, the vault
 # (vault/, Swift: its passwords and sessions come from the browser on your Mac, not the VM's) and the distribution
 # folders (plugin/, agent-plugin/, .agents/, made by scripts/sync-plugin.py).
-SHARED = ("bin", "scripts", "lib", "install.sh", "get.sh", "bench", "providers", "coding-agents", "sinks", "tools")
+SHARED = ("bin", "scripts", "lib", "install.sh", "get.sh", "bench", "providers", "coding-agents", "sinks", "tools",
+          "payments")
 # Whole files allowed, each for its reason.
 LINT_FILES = {
     "lib/page_guest.py": "the VM's half of `web gpu|debug|read|page` and `responsive --device`: it runs in the VM as one "

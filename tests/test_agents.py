@@ -234,7 +234,7 @@ def sessions_cases(t, base):
 # vault (vault/, Swift: it reads the agents' recognition tables, compiled in by scripts/build-vault.sh, and keeps its
 # rules) and the distribution folders (plugin/, agent-plugin/, .agents/, cursor-plugin/, .cursor-plugin/: made by scripts/sync-plugin.py from the
 # agents' channel files, and kept byte for byte).
-SHARED = ("bin", "scripts", "lib", "install.sh", "get.sh", "bench", "sinks", "browsers")
+SHARED = ("bin", "scripts", "lib", "install.sh", "get.sh", "bench", "sinks", "browsers", "payments")
 # Words of a label that name no agent by themselves ("Claude Code" is named by "Claude", "Hermes Agent" by "Hermes").
 GENERIC_WORDS = {"Code", "CLI", "Agent"}
 # Names an agent is known by that its manifest doesn't hold: the variable Claude Code sets in what it runs.

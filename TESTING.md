@@ -3483,6 +3483,42 @@ page shows only lengths and whether the number passes the card check). A second 
 is refused with nothing typed; a third goes through the VM's Firefox (human mode), where a window read afterwards shows
 the hub's mask instead of the number.
 
+### Payment rails: `tests/test_payments.py`, `tests/test_payments_parity.py`
+
+The generic card fill is the vault's own (vault/Payments.swift, vault/PaymentServer.swift); each payment rail is a
+folder, `payments/<rail>/` (`shop`, `ap2`, `web-bot-auth`, `merchant-rules`; payments/README.md), with the framework in
+`lib/paykit/` and `vault/PaymentRails.swift`. `python3 tests/test_payments.py` (102 checks, about three minutes
+with its test build of the vault, or `MCOMP_VAULT_TEST_BIN`; no VM) checks:
+- the folders: every registered rail is a folder with its manifest, its page and its own checks (`tests/checks.py`),
+  every folder is registered, the folder's name isn't one Gemini CLI loads as part of the extension, the manifests pass
+  their checks and no two rails claim one word, command, route or type;
+- the vault's build, in a copy with a stand-in swiftc: it compiles every registered rail's `vault/*.swift` and the
+  registry it writes; a changed rail file changes the source hash (what `metacomputer update` compares); a folder that
+  isn't registered is never compiled and changes nothing; a rail file that's a link, takes a core file's name or isn't
+  Swift, and a manifest whose Swift type no file declares, are refused before anything is compiled;
+- what's made from the manifests is current (`scripts/gen-payments.py --check`: docs/payments-rails.md, CODEOWNERS);
+- no shared code names a rail outside its folder: each rail's words (its manifest's, in any case and in camelCase, or
+  in their case for a capitalized one, like `Shop`), its route quoted and its folder's path, against vault/, bin/,
+  scripts/, lib/ and the other packages' folders, with an allowlist where each line gives its reason (LINT_FILES,
+  LINT_PREFIXES, PRINTED, LINT_WORDS, LINT_ALLOW: mostly the core's decisions kept where they were, and text people read
+  word for word); every allowance must still be needed, and an allowed line with more rail logic on it is flagged;
+- hostile manifests (tests/hostile_manifests.py payments): a Swift type that would end the registry's line, words,
+  commands, routes, programs, owners and docs values that would break out of where they land are refused by the
+  check, by gen-payments and by the vault's build;
+- a test build: every rail's commands are the vault's forms and in its help, the selftest passes with every rail's
+  checks, no rail's request is one the core's dispatch serves (nor a withdrawable one outside its own), and each rail's
+  own checks run (`payments/<rail>/tests/checks.py`: merchant-rules' `--file` cases, Web Bot
+  Auth's and AP2's selftest lines and refusals with no vault, `metacomputer shop`'s program with stand-ins).
+
+`python3 tests/test_payments_parity.py --old-ref REF` (not a no-VM suite: it needs the checkout it compares with; about
+fifteen minutes) builds REF's and this checkout's test vaults and drives the same sequences through both: `help`,
+`selftest`, `_argspecs`, every form's refusals and its parse-only line, the payment commands with no vault,
+`merchant-rules --file` on a set of rules; `metacomputer shop`'s program with stand-ins and its help; and
+tests/test_vault_payments.py's whole scenario against each, recording every vault command line and answer, the unlock
+terminal, the audit log, the stand-ins' calls and the AP2 mandates (header, payload and disclosures byte for byte, with
+the salts, digests and signatures masked). Times, ports, process ids and random ids are masked; `--twice` runs REF's
+scenario twice to show what's left is the same run to run. It exits 0 when everything compared is the same.
+
 ### In the VM (manual)
 
 1. Build and install the vault (`scripts/build-vault.sh`), and build a VM with this

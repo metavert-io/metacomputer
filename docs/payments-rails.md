@@ -1,0 +1,15 @@
+# Payment rails
+
+<!-- Made from payments/<rail>/manifest.json by scripts/gen-payments.py: don't edit by hand (its --check, run by tests/test_payments.py, fails a copy that isn't current). -->
+
+The ways to pay, and the checks before paying, that live in folders of their own, `payments/<rail>/` ([payments/README.md](../payments/README.md)), listed in `lib/paykit/registry.py`. Their Swift is compiled into the secrets vault (`scripts/build-vault.sh`). What every purchase is held to stays the vault's own, whichever rail it takes: the cards, the caps and the spending record, the approval of each purchase, the agent card, and typing a card into a checkout ([docs/payments.md](payments.md), [SECURITY.md](../SECURITY.md)).
+
+- **Checkout signals**: what the rail reads about a checkout or a merchant before anything is approved or paid. Everything read is untrusted: only fixed shapes come out of it.
+- **Route**: the word its purchases carry in the audit log and the spending record (`route`).
+
+| Rail | What it is | Checkout signals it reads | Vault commands | Route | CLI | Docs | Code |
+|---|---|---|---|---|---|---|---|
+| Shop | Shopify stores through the user's own Shop account: a checkout the vault completes with the Shop CLI the user pinned, and a spend request's single-use card for any other store | Shop's checkout, read twice through the pinned shop CLI: ready to complete, one total and currency, the instruments offered, its fingerprint; what Shop says it charged once it completed (one total, one currency); a spend request's card file: its request, its state (consumed), the store's site, the approved limit and its currency | `shop-complete`, `shop-card`, `shop-cli`, `spend-resolve` | `shop` | `metacomputer shop` | [docs/payments.md](payments.md#shopify-stores-your-own-shop-account) | [payments/shop/](../payments/shop/) |
+| AP2 mandates | The Agent Payments Protocol's checkout and payment mandates for an approved checkout, signed in the vault with the user's own key | the merchant's checkout JWT: its merchant (id, name, website), its id, one payable total and its currency, exp, nbf and aud | `ap2` | `ap2` | - | [docs/payments.md](payments.md#ap2-mandates) | [payments/ap2/](../payments/ap2/) |
+| Web Bot Auth | An Ed25519 key in the vault that signs the vault's requests to merchants and the agent's own (wba sign) with HTTP Message Signatures (RFC 9421), off until the user turns it on | none | `wba` | - | - | [docs/payments.md](payments.md#web-bot-auth) | [payments/web-bot-auth/](../payments/web-bot-auth/) |
+| Merchants' rules for agents | What a merchant publishes for agents, read from this Mac before a card goes into its checkout: a ban or a handoff stops the card fill | the merchant's /agents.md: a ban on scripted checkout or on entering card details, or a request to hand checkout to the buyer; its UCP profile (/.well-known/ucp): payment handler ids, and whether it mentions AP2 | `merchant-rules` | - | - | [docs/payments.md](payments.md#merchants-rules-for-agents) | [payments/merchant-rules/](../payments/merchant-rules/) |

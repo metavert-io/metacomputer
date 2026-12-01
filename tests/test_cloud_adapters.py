@@ -470,7 +470,7 @@ def resolver():
 # the providers' folders, tests (each provider's checks name it), docs and config (people's pages), the guest's side
 # (guests/: what runs inside a computer, the guest packages' own), and the vault (vault/,
 # Swift: unchanged by the provider packages).
-SHARED = ("bin", "scripts", "lib", "install.sh", "get.sh", "sinks", "browsers")
+SHARED = ("bin", "scripts", "lib", "install.sh", "get.sh", "sinks", "browsers", "payments")
 # Whole files allowed: the registry (the one list) and what scripts/gen-providers.py makes (checked current below).
 LINT_FILES = {"lib/cloud/registry.py": "the registry: the explicit list of providers",
               "lib/cloud/providers.sh": "made from the manifests by scripts/gen-providers.py (checked current here)"}

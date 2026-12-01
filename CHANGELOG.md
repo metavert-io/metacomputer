@@ -6,6 +6,21 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **For contributors: each payment rail is a folder of its own**, `payments/<rail>/` (payments/README.md): Shop (with
+  `metacomputer shop`'s program, was lib/shop.py), AP2 mandates, Web Bot Auth and merchants' rules for agents. A
+  folder holds the rail's manifest, its Swift (`vault/*.swift`, which scripts/build-vault.sh compiles into the vault for
+  each registered rail, and whose files its source hash covers, so `metacomputer update` rebuilds the vault when a rail
+  changes), its page and its own checks. The framework is lib/paykit (the registry, an explicit list; the manifests) and
+  vault/PaymentRails.swift (the interface the core calls); the core keeps the generic card fill and every decision a
+  purchase makes (cards, caps and the spending record, approval per purchase, the agent card, typing into a checkout).
+  A new rail is its folder, one registry line and a CHANGELOG line; `scripts/gen-payments.py` makes
+  docs/payments-rails.md and CODEOWNERS' lines from the manifests. `tests/test_payments.py` (new, no VM) checks the
+  folders, the build, the generated files and that no shared code names a rail; `tests/test_payments_parity.py`
+  compares the vault's and the CLI's outputs, the audit log and the AP2 mandates with another checkout's. Nothing a
+  person or an agent sees changes.
+
 ## [0.8.0] - 2026-12-01
 
 ### Added

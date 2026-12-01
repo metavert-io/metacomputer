@@ -270,7 +270,7 @@ def shared_parts():
 # docs and config (people's pages and settings), the vault (Swift), the distribution folders (plugin/, agent-plugin/,
 # .agents/: made by scripts/sync-plugin.py and kept byte for byte), and bench's tasks, results and guest side
 # (bench/tasks*, bench/runs, bench/guest: the default guest's apps and what ran on it).
-SHARED = ("bin", "scripts", "lib", "install.sh", "get.sh", "sinks", "bench", "coding-agents", "tools")
+SHARED = ("bin", "scripts", "lib", "install.sh", "get.sh", "sinks", "bench", "coding-agents", "tools", "payments")
 NOT_SHARED = ("lib/guestkit/", "bench/guest/", "bench/tasks/", "bench/tasks-lessons/", "bench/runs/")
 # Whole files allowed, each for its reason.
 LINT_FILES = {

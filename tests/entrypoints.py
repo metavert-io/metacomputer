@@ -80,6 +80,7 @@ PROGRAMS = {
     "scripts/gen-sinks.py": P("py", [[], ["--check"]], synth=True, by="person"),
     "scripts/gen-guests.py": P("py", [[], ["--check"]], synth=True, by="person"),
     "scripts/gen-browsers.py": P("py", [[], ["--check"]], synth=True, by="person"),
+    "scripts/gen-payments.py": P("py", [[], ["--check"]], synth=True, by="person"),
     "scripts/build-openai-plugin.py": P("py", [["--check"], ["--version", "1.2.3", "--out", "x.zip"], ["--check", "--mcp"],
                                                ["--mcp", "--version", "1.2.3", "--out", "x.zip"]], synth=True),
     "scripts/build-mcpb.py": P("py", [["--check"], ["--version", "1.2.3", "--out", "x.mcpb"]], synth=True),

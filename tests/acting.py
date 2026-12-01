@@ -92,6 +92,7 @@ PROGRAMS = {
     "scripts/gen-sinks.py": NONE,                          # files of this checkout, made from the sinks' manifests
     "scripts/gen-guests.py": NONE,                         # files of this checkout, made from the guests' manifests
     "scripts/gen-browsers.py": NONE,                       # files of this checkout, made from the browsers' manifests
+    "scripts/gen-payments.py": NONE,                       # files of this checkout, made from the payment rails' manifests
     "scripts/build-openai-plugin.py": NONE,
     "scripts/build-mcpb.py": NONE,                         # a file of this checkout's (results/mcpb/), uploaded by no one here
     "scripts/vendor-driver-skill.py": NONE,

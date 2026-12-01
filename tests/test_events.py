@@ -290,7 +290,7 @@ def sink_cases():
 # (vault/, Swift: it keeps its own audit sinks, reading what they share with the stream from the manifests, compiled in by
 # scripts/build-vault.sh; tests/sink_cases.py holds its parity) nor the docs (they name the kinds for people).
 SINK_SHARED = ("bin", "scripts", "lib", "install.sh", "get.sh", "bench", "providers", "coding-agents", "tools",
-               "browsers")
+               "browsers", "payments")
 # Names a kind's format is known by that its manifest doesn't hold as a word of its own.
 SINK_EXTRA = {"webhook": ("CloudEvent",), "otlp": ("OpenTelemetry",)}
 # Whole files allowed, each for its reason.
