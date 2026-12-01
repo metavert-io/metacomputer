@@ -3737,14 +3737,15 @@ and the VM never hold it. Use it where a rule exists and the vendor has an adapt
 **The threat model, plainly.** What must hold:
 - **(a) No value in the open.** Neither a minted key nor the admin credential reaches an agent's output (the
   command's answer, `--json` too), an argument, an environment, the audit log, an event, the unlock terminal or a file
-  outside your stores. The answer is the name, kind, target, the vendor's key id (not a secret), a keyed fingerprint,
+  outside your stores (the vault keeps a minted key, encrypted, only until every destination has it). The answer is the name, kind, target, the vendor's key id (not a secret), a keyed fingerprint,
   the length, the expiry and the destinations.
 - **(b) An agent acting through metacomputer's commands can't widen what's made.** It names a kind, a target, names
   and destinations; whatever else it sends (a template, permissions, a lifetime, a credential, an endpoint, a program)
   is never read. What a key may do comes from the kind (fixed by its adapter) and, for a kind with templates, from the
   template of that name that you wrote at setup. Your mint rule must cover the kind, the target, every name and
-  every destination; a rotation needs a rule that says `--rotate`. It can't make, change or remove a rule, a kind or a
-  destination, or revoke a key.
+  every destination; a rotation needs a rule that says `--rotate`. It can't make or change a rule, set up or remove a
+  kind, define or remove a destination, or revoke a key. (Removing a mint rule, which only takes away what was
+  allowed, any program of yours may ask for, as with other rules but capture rules.)
 - **(c) The admin credential stays in the vault and the one program that calls the vendor.** It's stored inside the
   vault (`mint_kinds`, apart from the secrets that fill or make tokens, so no fill, token or listing can reach it),
   and handed only to the kind's adapter, on its standard input, by the unlock process: never to the hub, the agent's
