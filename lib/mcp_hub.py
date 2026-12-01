@@ -75,6 +75,8 @@ import cardmask  # noqa: E402
 import secretmask  # noqa: E402  (keys a site makes: handles, shields; SECURITY.md "Keys a site makes (capture)")
 import traces  # noqa: E402
 import hub_notes  # noqa: E402
+import hubguards  # noqa: E402  (the guards as a pipeline: lib/hubguards/registry.py says the order)
+from hubguards import Refusal, registry as pipeline  # noqa: E402
 import labconfig  # noqa: E402
 import input_reset  # noqa: E402
 import owners  # noqa: E402
@@ -2021,8 +2023,9 @@ class Hub:
                 usable = False
                 if isinstance(msg, dict) and msg.get("method") == "notifications/metacomputer/closing":
                     p = msg.get("params")
-                    why = self.mask_own_text(cardmask.mask_text(str((p.get("reason") if isinstance(p, dict) else None) or "closed")[:200],
-                                                                self.card_hints()))[:40]   # the relay's
+                    t = hubguards.Text(str((p.get("reason") if isinstance(p, dict) else None) or "closed")[:200])
+                    hubguards.run(pipeline.TEXT, self, t)     # masked as results are
+                    why = t.text[:40]                        # the relay's
                     continue
                 if isinstance(msg, dict):
                     try:
@@ -2164,33 +2167,13 @@ class Hub:
             return False
         if "params" in msg and msg["params"] is not None and not isinstance(msg["params"], dict):
             return False
-        # Card details first, before anything else sees the message: the hub's own reads, guards, traces, notes, events
-        # and every client. A message the check can't finish isn't passed on (an answer becomes an error saying so).
-        try:
-            card_n = cardmask.mask_message(msg, self.card_hints())
-        except Exception as e:                      # never pass a message on as checked when the check failed
-            self.note(f"card-number check failed: {type(e).__name__}", kind="card numbers")
-            if method is not None or mid is None:
-                return True                         # a notification that can't be checked: dropped
-            msg = {"jsonrpc": "2.0", "id": mid, "error": {"code": -32000, "message": CARD_CHECK_FAILED}}
-            card_n = 0
-        if card_n:
-            self.note(f"hid {card_n} card detail(s) in a message from the driver", kind="card numbers")
-        # Keys a site makes (lib/secretmask.py), right after the card masks and before anything else sees the message:
-        # each becomes a handle whose value stays here, and screenshots of a window with a live handle are taken out.
-        # A message the check can't finish isn't passed on (an answer becomes an error saying so).
-        sec_n, sec_new, shots = 0, False, 0
-        try:
-            sec_n, sec_new, shots = self.mask_secrets(msg)
-        except Exception as e:                      # never pass a message on as checked when the check failed
-            self.note(f"secret check failed: {type(e).__name__}", kind="secrets")
-            if method is not None or mid is None:
-                return True
-            msg = {"jsonrpc": "2.0", "id": mid, "error": {"code": -32000, "message": SECRET_CHECK_FAILED}}
-        if sec_n:
-            self.note(f"hid {sec_n} secret(s) in a message from the driver as handles", kind="secrets")
-        # A window newly showing a secret: the driver's own recording stops (whether or not this hub started it).
-        rec_stopped = bool(sec_new) and self.stop_recordings_for_secret()
+        # The masks (the MESSAGE point), before anything else sees the message: the hub's own reads, guards, traces,
+        # notes, events and every client. A message a mask can't finish isn't passed on (an answer becomes an error
+        # saying so; a notification is dropped).
+        m = hubguards.Message(msg)
+        if hubguards.run(pipeline.MESSAGE, self, m) is not None:
+            return True
+        msg = m.msg
         if method is None and mid is not None:
             if not isinstance(mid, (str, int)) or isinstance(mid, bool):
                 return False
@@ -2221,21 +2204,10 @@ class Hub:
                     self.note(f"observe failed: {e!r}")
             if pend.get("orphan"):
                 return True
-            if self.retry_later(pend, msg):
+            a = hubguards.Answer(pend, msg, m)           # the ANSWER point: a retry, the masks' notes, the hub's ids
+            if hubguards.run(pipeline.ANSWER, self, a) is not None:
                 return True
-            if card_n and isinstance(msg.get("result"), dict):
-                hub_notes.add(msg["result"], CARD_NOTE, front=True)
-            if isinstance(msg.get("result"), dict):
-                if shots:
-                    hub_notes.add(msg["result"], secretmask.SHIELD_NOTE, front=True)
-                if rec_stopped:
-                    hub_notes.add(msg["result"], secretmask.RECORDING_NOTE, front=True)
-                if sec_n:
-                    hub_notes.add(msg["result"], secretmask.SECRET_NOTE.format(n=sec_n), front=True)
-            out = dict(msg)
-            out["id"] = pend["id"]
-            self.tag_ids(out, pend.get("gen"))   # the hub's runtime-specific ids, never the driver's (same length)
-            pend["client"].send(self.fit_answer(out, None if size is None else size + added))
+            pend["client"].send(self.fit_answer(a.out, None if size is None else size + added))
             return True
         if method is not None and mid is not None:     # the driver asks its client something: the hub answers
             if not isinstance(mid, (str, int)) or isinstance(mid, bool):
@@ -2474,148 +2446,63 @@ class Hub:
         return True
 
     def on_tools_call(self, client, msg, retried=False):
+        call = hubguards.Call(client, msg, retried)
         # The call as the client sent it, for one retry when the driver's permission gate is still starting
         # (retry_later): a copy, since what follows normalises it in place.
-        retry_msg = None if retried else json.loads(json.dumps(msg))
+        call.retry_msg = None if retried else json.loads(json.dumps(msg))
         params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
         msg["params"] = params
         name = params.get("name", "")
         if not isinstance(params.get("arguments"), dict):
             params["arguments"] = {}
-        args = params["arguments"]
-        # The owner's sitting (owners.open_sitting: a guest's approval step at its owner's terminal): no call of an
-        # agent's reaches the computer, reads included, until it ends. A check that can't be made lets none through.
-        try:
-            sitting = owners.open_sitting()
-        except Exception:       # noqa: BLE001
-            sitting = {"pid": None, "what": "", "unreadable": True}
-        if sitting:
-            self.tool_error(client, msg, "metacomputer hub: " + owners.sitting_refusal(sitting) + ". Nothing was sent.")
+        call.params, call.name, call.args = params, name, params["arguments"]
+        # The pipeline (lib/hubguards/registry.py): every call, then acting calls' guards, then every call's last steps;
+        # the first refusal ends it and nothing is sent.
+        if self.run_point(pipeline.CALL, call):
             return
-        # The call as the driver will run it (lib/batch_steps.py): old tool names, scalars sent as strings, and for
-        # run_steps every step's shorthand and aliases, in canonical form. Every guard and pacing read this, and it's
-        # what goes to the driver, so what they checked is what runs.
-        self.call_seq += 1
-        if batch_steps.tool_name(name) != name:
-            name = params["name"] = batch_steps.tool_name(name)
-        try:
-            batch_steps.normalize_call(name, args, self.tool_schemas())
-        except batch_steps.Refused as e:         # what the driver refuses, or what the hub can't read safely
-            self.tool_error(client, msg, f"Refused by the metacomputer hub: {name}: {e}. Nothing was sent.")
+        if call.acting and self.run_point(pipeline.ACTING, call):
             return
-        except Exception as e:                   # fail closed: a call the guards can't read isn't passed on
-            self.note(f"normalising a {clean(name, 40)} call failed: {type(e).__name__}", kind="normalise failed")
-            self.tool_error(client, msg, "The metacomputer hub couldn't read this call's arguments the way the driver "
-                                         "would, so it didn't pass the call on. Check its shape and call again.")
+        if self.run_point(pipeline.EVERY, call):
             return
-        client.calls += 1
-        client.last_tool, client.last_call = str(name)[:40], time.time()
-        self.last_activity = time.time()
-        if client.expired:
-            self.tool_error(client, msg, BOUNDED_END)
-            return
-        acting = name not in READ_ONLY
-        if acting and client.kind == "status":   # a status connection (the probe) only reads: it never claims
-            self.tool_error(client, msg, "a status connection to the metacomputer hub can only read")
-            return
-        err = self.connect()
-        if err:
-            self.tool_error(client, msg, err)
-            return
-        gen0 = self.up_gen                       # the driver runtime the guards below check this call against
-        # The hub's element tokens and snapshot ids back to the driver's, for this runtime only: before any guard.
-        ok, uses_ids = self.untag_ids(name, args)
-        if not ok:
-            self.refuse(client, msg, TOKEN_STALE, TOKEN_STALE_SC)
-            return
-        if acting:
-            if self.refuse_unless_owner(client, msg, name, self.check_and_claim(client, name)):
-                return
-        elif client.has_claim:
-            self.claim(client, name)
-        sess = self.session_for(client, name, args)
-        note = None
-        if acting:
-            launch_note = None
-            if self.bounded_mode:
-                if name == "launch_app":
-                    launch_note = driver_profiles.rewrite_launch(args)
-                elif name == "run_steps":
-                    notes = [driver_profiles.rewrite_launch(a) for t, a in steps_of(args) if t == "launch_app"]
-                    launch_note = "; ".join(n for n in notes if n) or None
-            refusal = self.coord_guard(client, name, args, sess)
-            if refusal:
-                text, sc = refusal
-                self.refuse(client, msg, text, sc)
-                return
-            hit = self.bot_target(name, args) if self.bot_mode == "on" and self.bot_marks else None
-            if hit:
-                self.refuse(client, msg, botcheck.refusal(hit[1], hit[0], self.host_of(client)),
-                            {"code": "bot_check", "effect": "refused", "window_id": hit[0], "kind": hit[1],
-                             "hint": BOT_CHECK_HINT})
-                return
-            err, note = self.chrome_guard(name, args)
-            if not err and self.foreground_only:
-                fg = foreground_only(name, args)
-                if fg:
-                    note = (note + "; " if note else "") + fg
-            if launch_note:
-                note = "metacomputer bridge: " + launch_note + ("; " + note if note else "")
-            unknown = next((code for text, code in UNKNOWN_TARGET.values() if err == text), None)
-            if unknown:
-                self.refuse(client, msg, err, {"code": unknown, "effect": "refused",
-                                               "hint": "read the window again and use its pid, window_id and tokens"})
-                return
-            if err:
-                self.refuse(client, msg, err)
-                tool = re.sub(r"[^A-Za-z0-9_.-]", "", str(name))[:40] or "a tool"
-                self.event(client, "security", "chrome_input_refused",
-                           f"The bridge refused {tool} aimed at {G} (background input there would block "
-                           f"{G}'s keyboard)", data={"tool": tool}, debounce=f"bridge{client.peer_pid}:{tool}")
-                return
-            if self.pacing_on and name in ("type_text", "run_steps"):
-                pace_note = self.pace(name, args, sess)   # after every guard: it changes only delays and adds moves
-                if pace_note:
-                    note = (note + "; " if note else "") + pace_note
-            self.trace_call(name, args, sess)
-            self.act_seq += 1
-        # While a secret's handle (or a --begin shield) is live, no screenshot of its window or of the desktop is
-        # taken, and no driver recording starts (lib/secretmask.py: pixels can't be masked).
-        refusal, shot_note = self.capture_screens(name, args)
-        if refusal:
-            self.refuse(client, msg, refusal, {"code": "secret_on_screen", "effect": "refused",
-                                               "hint": "read without a screenshot; capture the handle or let it expire"})
-            return
-        if shot_note:
-            note = (note + "; " if note else "") + shot_note
-        pre = None
-        if self.coord_on and name == "get_window_state" and args.get("include_screenshot", True) is not False \
-                and not args.get("display_only"):
-            pre = lambda key: self.capture_layout(key)  # noqa: E731  (list_windows goes just before the read)
-        ht = self.hidden_text_prepare(name, args) if self.hidden_on else None
-        extra = {"tool": name, "args": args, "session": sess, "note": note, "acting": acting, "hidden_text": ht,
-                 "retry_msg": retry_msg, "retried": retried}
-        if not acting:
+        self.dispatch(call)
+
+    def run_point(self, steps, call):
+        """One point of the pipeline for a call (lib/hubguards). True when a step answered it: its refusal is sent (to
+        the action log too unless it says otherwise), and nothing more runs or is sent."""
+        out = hubguards.run(steps, self, call)
+        if out is None:
+            return False
+        if out is not hubguards.DONE:
+            if out.log:
+                self.refuse(call.client, call.msg, out.text, out.structured)
+            else:
+                self.tool_error(call.client, call.msg, out.text, out.structured)
+            if out.after:
+                out.after()
+        return True
+
+    def dispatch(self, call):
+        """The call to the driver, once every guard has passed it."""
+        client, msg = call.client, call.msg
+        extra = {"tool": call.name, "args": call.args, "session": call.sess, "note": call.joined_notes(),
+                 "acting": call.acting, "hidden_text": call.hidden_text, "retry_msg": call.retry_msg,
+                 "retried": call.retried}
+        if not call.acting:
             with self.send_gate:
-                if self.up_gen != gen0 and uses_ids:
-                    self.refuse(client, msg, TOKEN_STALE, TOKEN_STALE_SC)
+                if self.run_point(pipeline.SEND_READ, call):
                     return
-                self.forward(client, msg, extra, pre=pre)
+                self.forward(client, msg, extra, pre=call.pre)
             return
         # The guards above can wait on the VM (window lists, an input reset), and a handoff can open meanwhile: look
         # once more right before the call leaves, under the dispatch lock, held across the send (owners.acting); what
         # an input reset means for this call is decided there too, in the same critical section (before_send).
         try:
             with owners.acting(), self.send_gate:
-                # Ownership again, in the same critical section as what follows (a renewal, the send): the guards
-                # above can wait, and meanwhile the user can release this session and another one take the computer.
-                if self.refuse_unless_owner(client, msg, name, self.check_and_claim(client, name)):
+                # Ownership again, then what an input reset means for this call (the SEND point), in the same
+                # critical section as the send.
+                if self.run_point(pipeline.SEND, call):
                     return
-                refusal = self.before_send(name, args, gen0, uses_ids)
-                if refusal:
-                    self.refuse(client, msg, *refusal)
-                    return
-                self.forward(client, msg, extra, pre=pre)
+                self.forward(client, msg, extra, pre=call.pre)
         except owners.HandoffOpen as e:
             self.handoff_seen = time.time()
             self.refuse(client, msg, owners.handoff_refusal(e.rec), HANDOFF_REFUSED)
@@ -2624,6 +2511,184 @@ class Hub:
             self.refuse(client, msg, "The metacomputer bridge couldn't check whether the user has the computer (a "
                                      "handoff being opened?), so it didn't pass the call on. Check "
                                      f"`{CLI} handoff status`, then call again.")
+
+    # --- the pipeline's steps (lib/hubguards/registry.py: hub.NAME is step_NAME) -------------------------------------
+    def step_sitting(self, call):
+        # The owner's sitting (owners.open_sitting: a guest's approval step at its owner's terminal): no call of an
+        # agent's reaches the computer, reads included, until it ends. A check that can't be made lets none through.
+        try:
+            sitting = owners.open_sitting()
+        except Exception:       # noqa: BLE001
+            sitting = {"pid": None, "what": "", "unreadable": True}
+        if sitting:
+            return Refusal("metacomputer hub: " + owners.sitting_refusal(sitting) + ". Nothing was sent.", log=False)
+        return None
+
+    def step_normalise(self, call):
+        # The call as the driver will run it (lib/batch_steps.py): old tool names, scalars sent as strings, and for
+        # run_steps every step's shorthand and aliases, in canonical form. Every guard and pacing read this, and it's
+        # what goes to the driver, so what they checked is what runs.
+        client, params, name, args = call.client, call.params, call.name, call.args
+        self.call_seq += 1
+        if batch_steps.tool_name(name) != name:
+            name = params["name"] = batch_steps.tool_name(name)
+        try:
+            batch_steps.normalize_call(name, args, self.tool_schemas())
+        except batch_steps.Refused as e:         # what the driver refuses, or what the hub can't read safely
+            return Refusal(f"Refused by the metacomputer hub: {name}: {e}. Nothing was sent.", log=False)
+        except Exception as e:                   # fail closed: a call the guards can't read isn't passed on
+            self.note(f"normalising a {clean(name, 40)} call failed: {type(e).__name__}", kind="normalise failed")
+            return Refusal("The metacomputer hub couldn't read this call's arguments the way the driver "
+                           "would, so it didn't pass the call on. Check its shape and call again.", log=False)
+        call.name = name
+        client.calls += 1
+        client.last_tool, client.last_call = str(name)[:40], time.time()
+        self.last_activity = time.time()
+        call.acting = name not in READ_ONLY
+        return None
+
+    def step_bounded_ended(self, call):
+        if call.client.expired:
+            return Refusal(BOUNDED_END, log=False)
+        return None
+
+    def step_status_reads(self, call):
+        if call.acting and call.client.kind == "status":   # a status connection (the probe) only reads: it never claims
+            return Refusal("a status connection to the metacomputer hub can only read", log=False)
+        return None
+
+    def step_connect(self, call):
+        err = self.connect()
+        if err:
+            return Refusal(err, log=False)
+        call.gen0 = self.up_gen                  # the driver runtime the guards below check this call against
+        return None
+
+    def step_untag(self, call):
+        name, args = call.name, call.args
+        # The hub's element tokens and snapshot ids back to the driver's, for this runtime only: before any guard.
+        ok, uses_ids = self.untag_ids(name, args)
+        call.uses_ids = uses_ids
+        if not ok:
+            return Refusal(TOKEN_STALE, TOKEN_STALE_SC)
+        return None
+
+    def step_claim(self, call):
+        client, msg, name = call.client, call.msg, call.name
+        if call.acting:
+            if self.refuse_unless_owner(client, msg, name, self.check_and_claim(client, name)):
+                return hubguards.DONE
+        elif client.has_claim:
+            self.claim(client, name)
+        return None
+
+    def step_session(self, call):
+        call.sess = self.session_for(call.client, call.name, call.args)
+        return None
+
+    def step_bounded_launch(self, call):
+        launch_note = None
+        if self.bounded_mode:
+            name, args = call.name, call.args
+            if name == "launch_app":
+                launch_note = driver_profiles.rewrite_launch(args)
+            elif name == "run_steps":
+                notes = [driver_profiles.rewrite_launch(a) for t, a in steps_of(args) if t == "launch_app"]
+                launch_note = "; ".join(n for n in notes if n) or None
+        if launch_note:
+            call.note("metacomputer bridge: " + launch_note)
+        return None
+
+    def step_coordinate(self, call):
+        refusal = self.coord_guard(call.client, call.name, call.args, call.sess)
+        if refusal:
+            text, sc = refusal
+            return Refusal(text, sc)
+        return None
+
+    def step_bot_check(self, call):
+        name, args = call.name, call.args
+        hit = self.bot_target(name, args) if self.bot_mode == "on" and self.bot_marks else None
+        if hit:
+            return Refusal(botcheck.refusal(hit[1], hit[0], self.host_of(call.client)),
+                           {"code": "bot_check", "effect": "refused", "window_id": hit[0], "kind": hit[1],
+                            "hint": BOT_CHECK_HINT})
+        return None
+
+    def step_chrome_guard(self, call):
+        client, name = call.client, call.name
+        err, note = self.chrome_guard(name, call.args)
+        unknown = next((code for text, code in UNKNOWN_TARGET.values() if err == text), None)
+        if unknown:
+            return Refusal(err, {"code": unknown, "effect": "refused",
+                                 "hint": "read the window again and use its pid, window_id and tokens"})
+        if err:
+            tool = re.sub(r"[^A-Za-z0-9_.-]", "", str(name))[:40] or "a tool"
+            return Refusal(err, after=lambda: self.event(
+                client, "security", "chrome_input_refused",
+                f"The bridge refused {tool} aimed at {G} (background input there would block "
+                f"{G}'s keyboard)", data={"tool": tool}, debounce=f"bridge{client.peer_pid}:{tool}"))
+        call.note(note)
+        return None
+
+    def step_foreground_only(self, call):
+        if self.foreground_only:
+            call.note(foreground_only(call.name, call.args))
+        return None
+
+    def step_pacing(self, call):
+        if self.pacing_on and call.name in ("type_text", "run_steps"):
+            # after every guard: it changes only delays and adds moves
+            call.note(self.pace(call.name, call.args, call.sess))
+        return None
+
+    def step_trace(self, call):
+        self.trace_call(call.name, call.args, call.sess)
+        return None
+
+    def step_acted(self, call):
+        self.act_seq += 1
+        return None
+
+    def step_secret_screens(self, call):
+        # While a secret's handle (or a --begin shield) is live, no screenshot of its window or of the desktop is
+        # taken, and no driver recording starts (lib/secretmask.py: pixels can't be masked).
+        refusal, shot_note = self.capture_screens(call.name, call.args)
+        if refusal:
+            return Refusal(refusal, {"code": "secret_on_screen", "effect": "refused",
+                                     "hint": "read without a screenshot; capture the handle or let it expire"})
+        call.note(shot_note)
+        return None
+
+    def step_layout(self, call):
+        args = call.args
+        if self.coord_on and call.name == "get_window_state" and args.get("include_screenshot", True) is not False \
+                and not args.get("display_only"):
+            call.pre = lambda key: self.capture_layout(key)  # noqa: E731  (list_windows goes just before the read)
+        return None
+
+    def step_hidden_text(self, call):
+        call.hidden_text = self.hidden_text_prepare(call.name, call.args) if self.hidden_on else None
+        return None
+
+    def step_claim_again(self, call):
+        client, msg, name = call.client, call.msg, call.name
+        # Ownership again, in the same critical section as what follows (a renewal, the send): the guards above can
+        # wait, and meanwhile the user can release this session and another one take the computer.
+        if self.refuse_unless_owner(client, msg, name, self.check_and_claim(client, name)):
+            return hubguards.DONE
+        return None
+
+    def step_before_send(self, call):
+        refusal = self.before_send(call.name, call.args, call.gen0, call.uses_ids)
+        if refusal:
+            return Refusal(*refusal)
+        return None
+
+    def step_stale_ids(self, call):
+        if self.up_gen != call.gen0 and call.uses_ids:
+            return Refusal(TOKEN_STALE, TOKEN_STALE_SC)
+        return None
 
     def session_for(self, client, name, args):
         """The driver session a call runs in: its own `session`, else the client's (`call --session`, or the
@@ -3596,27 +3661,75 @@ class Hub:
                 pass
 
     def observe(self, pend, msg, key):
-        tool = pend.get("tool")
-        client = pend["client"]
-        res = msg.get("result")
         rec = self.layout_pending.pop(key, None)
+        res = msg.get("result")
         if not isinstance(res, dict):
             return
+        hubguards.run(pipeline.RESULT, self, hubguards.Result(pend, msg, res, rec))   # the RESULT point
+
+    # --- the pipeline's steps on what the driver sends (lib/hubguards/registry.py) ----------------------------------
+    def step_card_mask(self, m):
+        msg = m.msg
+        # Card details first, before anything else sees the message: the hub's own reads, guards, traces, notes, events
+        # and every client. A message the check can't finish isn't passed on (an answer becomes an error saying so).
+        try:
+            card_n = cardmask.mask_message(msg, self.card_hints())
+            m.card_n = card_n
+        except Exception as e:                      # never pass a message on as checked when the check failed
+            self.note(f"card-number check failed: {type(e).__name__}", kind="card numbers")
+            if m.method is not None or m.mid is None:
+                return hubguards.DONE               # a notification that can't be checked: dropped
+            m.msg = {"jsonrpc": "2.0", "id": m.mid, "error": {"code": -32000, "message": CARD_CHECK_FAILED}}
+            m.card_n = 0
+        if m.card_n:
+            self.note(f"hid {m.card_n} card detail(s) in a message from the driver", kind="card numbers")
+        return None
+
+    def step_secret_mask(self, m):
+        msg = m.msg
+        # Keys a site makes (lib/secretmask.py), right after the card masks and before anything else sees the message:
+        # each becomes a handle whose value stays here, and screenshots of a window with a live handle are taken out.
+        # A message the check can't finish isn't passed on (an answer becomes an error saying so).
+        try:
+            sec_n, sec_new, shots = self.mask_secrets(msg)
+            m.sec_n, m.sec_new, m.shots = sec_n, sec_new, shots
+        except Exception as e:                      # never pass a message on as checked when the check failed
+            self.note(f"secret check failed: {type(e).__name__}", kind="secrets")
+            if m.method is not None or m.mid is None:
+                return hubguards.DONE
+            m.msg = {"jsonrpc": "2.0", "id": m.mid, "error": {"code": -32000, "message": SECRET_CHECK_FAILED}}
+        if m.sec_n:
+            self.note(f"hid {m.sec_n} secret(s) in a message from the driver as handles", kind="secrets")
+        # A window newly showing a secret: the driver's own recording stops (whether or not this hub started it).
+        m.rec_stopped = bool(m.sec_new) and self.stop_recordings_for_secret()
+        return None
+
+    def step_bounded_result(self, r):
+        res = r.res
         blob = json.dumps(res.get("content") or [])[:4000]
         if res.get("isError") and BOUNDED_END_RE.search(blob):
             hub_notes.add(res, BOUNDED_END, front=False)
             self.bounded_ended()
         elif res.get("isError") and self.bounded_mode and BOUNDED_REFUSED_RE.search(blob):
-            self.bounded_refused(client, tool or "a tool", res)
-        sc = res.get("structuredContent") if isinstance(res.get("structuredContent"), dict) else {}
+            self.bounded_refused(r.client, r.tool or "a tool", res)
+        return None
+
+    def step_learn(self, r):
+        tool = r.tool
         if tool in ("list_windows", "launch_app", "get_window_state", "list_apps", "get_desktop_state", "run_steps"):
             # also whose element tokens a read handed out (guarded_target)
-            self.learn_apps(sc, by_name=tool not in ("get_desktop_state", "run_steps"))
-        if tool and MPX_RE.search(json.dumps(res)[:200000]):
+            self.learn_apps(r.sc, by_name=tool not in ("get_desktop_state", "run_steps"))
+        return None
+
+    def step_mpx(self, r):
+        tool = r.tool
+        if tool and MPX_RE.search(json.dumps(r.res)[:200000]):
             self.mpx_dirty = True
             self.note(f"virtual-device route used by {tool}")
-        sess = pend.get("session")
-        args = pend.get("args") or {}
+        return None
+
+    def step_sessions(self, r):
+        tool, res, sc, sess, args = r.tool, r.res, r.sc, r.sess, r.args
         if tool == "start_recording" and not res.get("isError"):
             self.recordings[sess or ""] = time.time()
             self.recording_dirs[sess or ""] = args.get("output_dir") if isinstance(args.get("output_dir"), str) else None
@@ -3644,27 +3757,83 @@ class Hub:
             self.recordings.pop(args["session"], None)
             if not res.get("isError"):
                 self.driver_browsers.pop(args["session"], None)   # its browser ended with it
+        return None
+
+    def step_layout_notes(self, r):
         if self.coord_on:
-            self.note_layout(tool, res, sc, sess, args, rec)
-        if self.hidden_on and not pend.get("orphan"):
-            self.mark_hidden_text(pend, res)     # the VM's own words only: before the hub adds its notes
-        if self.bot_mode != "off" and tool == "get_window_state" and not pend.get("orphan"):
-            self.mark_bot_check(pend, res, args, sc)
-        if not pend.get("orphan"):
-            self.trace_result(tool, res, sess, args)
-        note = pend.get("note")
+            self.note_layout(r.tool, r.res, r.sc, r.sess, r.args, r.rec)
+        return None
+
+    def step_hidden_marks(self, r):
+        if self.hidden_on and not r.orphan:
+            self.mark_hidden_text(r.pend, r.res)     # the VM's own words only: before the hub adds its notes
+        return None
+
+    def step_bot_marks(self, r):
+        if self.bot_mode != "off" and r.tool == "get_window_state" and not r.orphan:
+            self.mark_bot_check(r.pend, r.res, r.args, r.sc)
+        return None
+
+    def step_trace_result(self, r):
+        if not r.orphan:
+            self.trace_result(r.tool, r.res, r.sess, r.args)
+        return None
+
+    def step_call_note(self, r):
+        res, note = r.res, r.pend.get("note")
         if note:
             hub_notes.add(res, note, front=True)
-        code = None if pend.get("orphan") else self.driver_refusal(msg)
+        return None
+
+    def step_approvals(self, r):
+        code = None if r.orphan else self.driver_refusal(r.msg)
         if code == "direct_capture_consent_required":
-            hub_notes.add(res, self.words(client, CONSENT_NOTE), front=True)
+            hub_notes.add(r.res, self.words(r.client, CONSENT_NOTE), front=True)
             self.note("macOS's screen-capture Allow is the owner's step (the hub's note says how)", kind="owner consent")
-        elif code == "permissions_pending" and (pend.get("retried") or tool not in READ_ONLY):
-            hub_notes.add(res, self.words(client, PENDING_NOTE), front=True)
+        elif code == "permissions_pending" and (r.pend.get("retried") or r.tool not in READ_ONLY):
+            hub_notes.add(r.res, self.words(r.client, PENDING_NOTE), front=True)
             self.note("the driver's permission gate is still pending after the retry (the owner's approvals)",
                       kind="owner consent")
-        if tool == "health_report" and HEALTH_NOTE and not pend.get("orphan"):
-            hub_notes.add(res, HEALTH_NOTE, front=True)
+        return None
+
+    def step_health(self, r):
+        if r.tool == "health_report" and HEALTH_NOTE and not r.orphan:
+            hub_notes.add(r.res, HEALTH_NOTE, front=True)
+        return None
+
+    def step_retry(self, a):
+        if self.retry_later(a.pend, a.msg):
+            return hubguards.DONE
+        return None
+
+    def step_card_note(self, a):
+        if a.m.card_n and isinstance(a.msg.get("result"), dict):
+            hub_notes.add(a.msg["result"], CARD_NOTE, front=True)
+        return None
+
+    def step_secret_notes(self, a):
+        msg, m = a.msg, a.m
+        if isinstance(msg.get("result"), dict):
+            if m.shots:
+                hub_notes.add(msg["result"], secretmask.SHIELD_NOTE, front=True)
+            if m.rec_stopped:
+                hub_notes.add(msg["result"], secretmask.RECORDING_NOTE, front=True)
+            if m.sec_n:
+                hub_notes.add(msg["result"], secretmask.SECRET_NOTE.format(n=m.sec_n), front=True)
+        return None
+
+    def step_tag_ids(self, a):
+        pend, out = a.pend, a.out
+        self.tag_ids(out, pend.get("gen"))   # the hub's runtime-specific ids, never the driver's (same length)
+        return None
+
+    def step_card_text(self, t):
+        t.text = cardmask.mask_text(t.text, self.card_hints())
+        return None
+
+    def step_secret_text(self, t):
+        t.text = self.mask_own_text(t.text)
+        return None
 
     # --- traces (metacomputer trace; lib/traces.py) ------------------------------------------------------------------
     def trace_call(self, name, args, sess):
@@ -4498,15 +4667,18 @@ TARGET_KEYS = ("app", "window", "pid", "window_id", "element_token")
 
 
 def code_digest():
-    """sha256 of the checkout's lib/*.py (names and contents) as this process loaded it: `metacomputer update` compares
-    it with the files now there to tell a hub on older code."""
+    """sha256 of the checkout's lib/*.py and the hub's guards, lib/hubguards/*.py (names and contents), as this process
+    loaded them: `metacomputer update` compares it with the files now there to tell a hub on older code."""
     h = hashlib.sha256()
     d = os.path.dirname(os.path.abspath(__file__))
     try:
-        for f in sorted(os.listdir(d)):
-            if f.endswith(".py"):
-                with open(os.path.join(d, f), "rb") as fh:
-                    h.update(f.encode() + b"\0" + hashlib.sha256(fh.read()).digest())
+        for sub in ("", "hubguards"):            # lib/*.py, then the hub's guards (lib/hubguards/*.py), when there
+            if sub and not os.path.isdir(os.path.join(d, sub)):
+                continue                             # (a checkout from before them: the digest it always had)
+            for f in sorted(os.listdir(os.path.join(d, sub))):
+                if f.endswith(".py"):
+                    with open(os.path.join(d, sub, f), "rb") as fh:
+                        h.update(os.path.join(sub, f).encode() + b"\0" + hashlib.sha256(fh.read()).digest())
     except OSError:
         return None
     return h.hexdigest()

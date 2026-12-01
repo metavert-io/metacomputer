@@ -549,7 +549,7 @@ def final_answer_fits():
     out = hub_notes.fit(msg, None, 300_000, 1_000_000)
     err = hub_notes.fit({"jsonrpc": "2.0", "id": 1, "error": {"code": -32001, "message": "z" * 300_000}}, None,
                         300_000, 1_000_000)
-    src = raw("lib/mcp_hub.py")
+    src = hub_src()
     return (out["result"].get("isError") is True and out["result"]["content"][0]["text"] == note
             and "y" * 1000 not in json.dumps(out) and err["error"]["code"] == -32001 and "z" * 100 not in json.dumps(err)
             and src.count("self.fit_answer(") >= 1 and "hub_notes.fit_notification(" in src)
@@ -613,12 +613,9 @@ def no_web_apps_match():
 def pacing_after_guards():
     """The hub paces a call only after the coordinate guard and the Chrome guard passed it, and only browser
     windows (Firefox, Chrome), with nothing else in the call changed."""
-    c = raw("lib/mcp_hub.py")
-    body = c[c.index("    def on_tools_call("):c.index("    def session_for(")]
-    order = [body.find(x) for x in ("self.coord_guard(", "self.chrome_guard(", "self.pace(name, args, sess)",
-                                    "with owners.acting(), self.send_gate:")]
     rx = mcp_hub.PACED_RE
-    return all(i > 0 for i in order) and order == sorted(order) and bool(rx.search("firefox")) \
+    return in_order(pipeline("ACTING"), STEP["coordinate"], STEP["chrome"], STEP["pacing"]) and pipeline_then_dispatch() \
+        and bool(rx.search("firefox")) \
         and bool(rx.search("Google-chrome")) and not rx.search("Mousepad") and not rx.search("libreoffice")
 
 
@@ -632,7 +629,7 @@ def pacing_keeps_text_and_own_delay():
                     if pacing.step_parts(st)[0] == "type_text")
     own = {"text": "abc", "delay_ms": 0}
     own_batch = {"delay_ms": 0, "steps": [{"tool": "type_text", "args": {"text": "abc", "delay_ms": 0}}]}
-    hub = raw("lib/mcp_hub.py")
+    hub = hub_src()
     return (plan and text not in json.dumps(plan) and text not in pacing.describe(plan) and typed == text
             and pacing.pace_type(own, pacing.rng(1)) is None and own == {"text": "abc", "delay_ms": 0}
             and pacing.pace_batch(own_batch, {0}, {}, pacing.rng(1)) is None
@@ -732,12 +729,12 @@ def normalised_first():
     """The hub normalises a call (lib/batch_steps.py, for the pinned driver) before every guard and sends that call;
     one it can't normalise isn't passed on."""
     import batch_steps
-    c = raw("lib/mcp_hub.py")
-    body = c[c.index("    def on_tools_call("):c.index("    def session_for(")]
-    order = [body.find(x) for x in ("batch_steps.normalize_call(", "self.check_and_claim(", "self.coord_guard(",
-                                    "self.chrome_guard(", "self.pace(name, args, sess)", "self.forward(client, msg")]
-    return (batch_steps.DRIVER_VERSION == D["CUA_DRIVER_VERSION"] and all(i > 0 for i in order)
-            and order == sorted(order) and "couldn't read this call's arguments the way the driver" in body
+    body = hub_fn("step_normalise")
+    return (batch_steps.DRIVER_VERSION == D["CUA_DRIVER_VERSION"]
+            and in_order(pipeline("CALL"), STEP["normalise"], STEP["untag"], STEP["claim"])
+            and in_order(pipeline("ACTING"), STEP["coordinate"], STEP["chrome"], STEP["pacing"]) and pipeline_then_dispatch()
+            and "batch_steps.normalize_call(name, args, self.tool_schemas())" in body
+            and "couldn't read this call's arguments the way the driver" in body
             and 'name = params["name"] = batch_steps.tool_name(name)' in body)
 
 
@@ -922,9 +919,9 @@ CLAIMS = [
                         r"messages there ask you to run in Terminal what needs a shell, and say what isn't available; nothing "
                         r"else about them changes",
      lambda m: '"host": mcp_hub.host_of(env)' in raw("lib/mcomp_sdk.py")
-     and "client.host = host_from_hello(p.get(\"host\"))" in raw("lib/mcp_hub.py")
-     and "text = self.words(client, text)" in raw("lib/mcp_hub.py")
-     and 'return words_for(self.host_of(client), text)' in raw("lib/mcp_hub.py")
+     and "client.host = host_from_hello(p.get(\"host\"))" in hub_src()
+     and "text = self.words(client, text)" in hub_src()
+     and 'return words_for(self.host_of(client), text)' in hub_src()
      and 'identity, habits = (IDENTITY, HABITS) if host != "no-shell" else (IDENTITY_NO_SHELL, HABITS_NO_SHELL)'
      in function_src("lib/mcp_hub.py", "initialize_result")
      and '"env": {"MCOMP_HOST": "no-shell"},' in raw("coding-agents/claude-code/channel.py")
@@ -959,7 +956,7 @@ CLAIMS = [
      lambda m: (lambda f: "if self.calls.pop(key, None) is None:" in f and "content" not in f.split('"""')[2]
                 and "looks_like_hub" not in f)(function_src("lib/mcp_lazy.py", "Front.add_rules"))
      and "added = self.reserve_names(msg)      # first: nothing from the VM may speak in the hub's name"
-     in raw("lib/mcp_hub.py")
+     in hub_src()
      and function_src("lib/mcp_lazy.py", "Front.handle").count("self.expect_result(") == 1
      and "the VM's text shaped like it is the VM's" in raw("tests/test_hub.py")
      and "shell: never the rules note" in raw("tests/test_hub.py")),
@@ -1038,26 +1035,26 @@ CLAIMS = [
      and "for n in pass_env_names(sw):" in function_src("bench/bench.py", "session_env")
      and "env = {k: os.environ[k] for k in SESSION_ENV_KEEP if k in os.environ}" in function_src("bench/bench.py", "session_env")),
     ("SECURITY.md", r"A window named by app or title is resolved against the live window list by the driver's own rules",
-     lambda m: "def resolve_named(self, spec, every=False):" in raw("lib/mcp_hub.py") and "every=strict)" in raw("lib/mcp_hub.py")
-     and "return (True, None) if strict else (False, None)" in raw("lib/mcp_hub.py")
-     and "(any(hits) if strict else all(hits))" in raw("lib/mcp_hub.py")),
+     lambda m: "def resolve_named(self, spec, every=False):" in hub_src() and "every=strict)" in hub_src()
+     and "return (True, None) if strict else (False, None)" in hub_src()
+     and "(any(hits) if strict else all(hits))" in hub_src()),
     ("SECURITY.md", r"a window named by title\s+without a numeric `pid` or `window_id` counts as Chrome whenever a Chrome window\s+is open",
-     lambda m: "(titled and any(rx.search(w[\"app\"]) for w in ws))" in raw("lib/mcp_hub.py")
-     and "not self.named_complete()" in raw("lib/mcp_hub.py")),
+     lambda m: "(titled and any(rx.search(w[\"app\"]) for w in ws))" in hub_src()
+     and "not self.named_complete()" in hub_src()),
     ("SECURITY.md", r"refused the same way when the hub can't read the window list, or not whole",
-     lambda m: "if pool is None or not self.named_complete():" in raw("lib/mcp_hub.py")),
+     lambda m: "if pool is None or not self.named_complete():" in hub_src()),
     ("SECURITY.md", r"A batch pixel step is checked against the window the driver runs it in, by the same model as the "
                     r"Chrome guard and human pacing \(`step_windows`",
-     lambda m: "wins = {i: w for i, _t, _a, w in self.step_windows(args)}" in raw("lib/mcp_hub.py")
-     and "self.step_windows(args)]" in raw("lib/mcp_hub.py")),
+     lambda m: "wins = {i: w for i, _t, _a, w in self.step_windows(args)}" in hub_src()
+     and "self.step_windows(args)]" in hub_src()),
     ("SECURITY.md", r"is refused \(code `(pixel_window_unclear)`\)", lambda m: mcp_hub.UNCLEAR_CODE == m[1]),
     ("SECURITY.md", r"The live layout is read again for each call it checks",
-     lambda m: "self._live = (0.0, -1, None)" in raw("lib/mcp_hub.py")),
+     lambda m: "self._live = (0.0, -1, None)" in hub_src()),
     ("SECURITY.md", r"A `run_steps` step is judged by the window the driver runs it in, by the driver's own rules "
                     r"\(`step_targets`\)",
-     lambda m: "self.step_targets(args, GUARDED_RE)" in raw("lib/mcp_hub.py")
-     and "self.step_targets(args, PACED_RE, strict=False)" in raw("lib/mcp_hub.py")
-     and "(acts and reads[i] is not None)" in raw("lib/mcp_hub.py")),
+     lambda m: "self.step_targets(args, GUARDED_RE)" in hub_src()
+     and "self.step_targets(args, PACED_RE, strict=False)" in hub_src()
+     and "(acts and reads[i] is not None)" in hub_src()),
     ("SECURITY.md", r"A batch over the driver's (\d+) items is refused on the list as sent, before trailing reads are folded",
      lambda m: int(m[1]) == normaliser().MAX_STEPS and refuses_over_limit()),
     ("SECURITY.md", r"Numbers in strings are read in one linear pass, and a number field holding a string over (\d+) "
@@ -1084,16 +1081,16 @@ CLAIMS = [
     ("SECURITY.md", r"never a step that names its field, by role and name or label, token or x,y, or its window by app or title",
      lambda m: {"role", "name", "label", "element_token", "x", "y", "app", "window"} <= set(pacing.ELEMENT_TARGET_KEYS)),
     ("SECURITY.md", r"or a check naming another app \(by name, title, or pid and window_id\), nothing more is split or added",
-     lambda m: 'if window(wf):' in raw("lib/mcp_hub.py") and "elif limit is None:" in raw("lib/mcp_hub.py")
-     and '"pid", "window_id", "app", "window"' in raw("lib/mcp_hub.py")),
+     lambda m: 'if window(wf):' in hub_src() and "elif limit is None:" in hub_src()
+     and '"pid", "window_id", "app", "window"' in hub_src()),
     ("SECURITY.md", r"a relative path counted from that browser's own working folder\) isn't deleted",
      lambda m: 'os.readlink(os.path.join(proc, pid, "cwd"))' in raw("lib/guest_profiles.py")),
     ("SECURITY.md", r"a nested `target: \{kind: \"window\", pid, window_id\}` counts for its own step \(with the inherited "
                     r"window beside it, which the driver adds\) but isn't passed on",
      lambda m: mcp_hub.names_target({"target": {"kind": "window", "pid": 7, "window_id": 9}})
      and mcp_hub.window_keys({"target": {"kind": "window", "pid": 7, "window_id": 9}})["pid"] == 7
-     and "args = window_keys(args)" in raw("lib/mcp_hub.py")
-     and 'elif t is not None and t.get("kind") == "window" and window(t):' in raw("lib/mcp_hub.py")
+     and "args = window_keys(args)" in hub_src()
+     and 'elif t is not None and t.get("kind") == "window" and window(t):' in hub_src()
      and not mcp_hub.names_target({"target": {"kind": "desktop", "display_id": "primary"}})),
     ("SECURITY.md", r"`hub\.log` gets each plan as counts and milliseconds, never text",
      lambda m: pacing_keeps_text_and_own_delay()),
@@ -1348,7 +1345,7 @@ CLAIMS = [
     ("SECURITY.md", r"at most (\d+) windows each and ([\d,]+) in all",
      lambda m: (int(m[1]), int(m[2].replace(",", ""))) == (mcp_hub.MAX_LAYOUT_WINDOWS, mcp_hub.MAX_LAYOUT_WINDOWS_TOTAL)),
     ("SECURITY.md", r"More than (\d+) windows open .{0,80}every pixel action is refused \(`too_many_windows`\)",
-     lambda m: int(m[1]) == mcp_hub.MAX_LAYOUT_WINDOWS and '"too_many_windows"' in raw("lib/mcp_hub.py")),
+     lambda m: int(m[1]) == mcp_hub.MAX_LAYOUT_WINDOWS and '"too_many_windows"' in hub_src()),
     ("SECURITY.md", r"none of its text is kept, by the hub, the direct client \(`lib/mcp_client.py`\) and the hub's input "
                     r"reset alike: how many lines of which fixed classes, at most (\d+) MB per connection",
      lambda m: int(m[1]) << 20 == wirelimits.STDERR_FILE_MAX
@@ -1361,7 +1358,7 @@ CLAIMS = [
     ("SECURITY.md", r"\(SIGTERM, so the action log's relay can sign its end; (\d+) s later SIGKILL\)",
      lambda m: int(m[1]) == mcp_hub.TRANSPORT_GRACE_S),
     ("SECURITY.md", r"in a folder only you can open \(0700\), the socket itself 0600",
-     lambda m: "os.chmod(self.paths[\"sock\"], 0o600)" in raw("lib/mcp_hub.py") and "mode=0o700" in raw("lib/mcp_hub.py")),
+     lambda m: "os.chmod(self.paths[\"sock\"], 0o600)" in hub_src() and "mode=0o700" in hub_src()),
     # The coordinate guard: what it checks and the codes it refuses with
     ("SECURITY.md", r"\(code `(windows_changed_since_screenshot)`\)", lambda m: mcp_hub.COORD_CODE == m[1]),
     ("SECURITY.md", r"\(code `(pixels_after_window_change)`\)", lambda m: mcp_hub.BATCH_CODE == m[1]),
@@ -1428,15 +1425,15 @@ CLAIMS = [
      lambda m: (m[1], m[2]) == (hub_notes.NOTE_KEY, hidden_text.FIELD) and reserved_names_hold()),
     ("SECURITY.md", r"If the check itself fails, the result gets a note saying so",
      lambda m: hidden_text.FAILED_NOTE.startswith(hidden_text.NOTE_PREFIX)
-     and "hub_notes.add(res, hidden_text.FAILED_NOTE" in raw("lib/mcp_hub.py")),
+     and "hub_notes.add(res, hidden_text.FAILED_NOTE" in hub_src()),
     ("SECURITY.md", r"a refusal from the coordinate guard or the Chrome guard, the end of a bounded session, \"answer too "
                     r"complex\", the Chrome guard's and bounded mode's notes, under `(metacomputer_note)`",
-     lambda m: m[1] == hub_notes.NOTE_KEY and all(s in raw("lib/mcp_hub.py") for s in (
+     lambda m: m[1] == hub_notes.NOTE_KEY and all(s in hub_src() for s in (
          "{hub_notes.NOTE_KEY: text, **structured}", 'hub_notes.NOTE_KEY: limit, "code": "answer_too_complex"',
          "limit = self.words(pend[\"client\"], LIMIT_MSG)", "hub_notes.add(res, BOUNDED_END",
          "hub_notes.add(res, note, front=True)"))),
     ("docs/events.md", r"A scan that was only cut short, with nothing found, sends no event",
-     lambda m: '(summary["hidden"] or summary["instruction_like"]) and self.hidden_events.allow' in raw("lib/mcp_hub.py")),
+     lambda m: '(summary["hidden"] or summary["instruction_like"]) and self.hidden_events.allow' in hub_src()),
     ("SECURITY.md", r"in pieces of ([\d,]+) characters that overlap",
      lambda m: int(m[1].replace(",", "")) == hidden_text.MAX_UNIT_CHARS and hidden_text.CHUNK_OVERLAP > 0),
     ("SECURITY.md", r"At most once per host \(and once for all results without one\) every (\d+) minutes and (\d+) in "
@@ -1711,7 +1708,7 @@ CLAIMS = [
      lambda m: D["INTERACTIVE_PROMPTS"] == "off" and dialog_default_off()),
     # Handoffs (lib/handoff.py, owners.py): what an open one pauses, and its limits
     ("SECURITY.md", r'with "Paused: the user has the computer" \(code `(user_has_computer)`\)',
-     lambda m: f'"code": "{m[1]}"' in raw("lib/mcp_hub.py")
+     lambda m: f'"code": "{m[1]}"' in hub_src()
      and owners.handoff_refusal({"why": "captcha", "opened": 0, "deadline": 1e12}).startswith(
          "Paused: the user has the computer")),
     ("SECURITY.md", r"`metacomputer sh` refuses every run that isn't `--read-only`, with or without\s+`--override`, and a "
@@ -1845,8 +1842,8 @@ CLAIMS = [
                     r"is left alone",
      lambda m: tag_rules()),
     ("SECURITY.md", r"Reads never restart the driver and never claim the computer \(they\s+don't use its input devices\)",
-     lambda m: "renew_for_read" not in raw("lib/mcp_hub.py") and "TOKEN_READS" not in raw("lib/mcp_hub.py")
-     and "self.renew_after_reset()" in hub_fn("before_send") and raw("lib/mcp_hub.py").count("self.renew_after_reset()") == 1),
+     lambda m: "renew_for_read" not in hub_src() and "TOKEN_READS" not in hub_src()
+     and "self.renew_after_reset()" in hub_fn("before_send") and hub_src().count("self.renew_after_reset()") == 1),
     ("SECURITY.md", r"The fills check this VM's handoff, so their `--vm` must name this VM",
      lambda m: 'secrets_vm_is_this "$@" || die' in raw("bin/metacomputer")),
     ("SECURITY.md", r"Opening a handoff holds the lock exclusively, so it waits for those to finish \(up to (\d+) s, "
@@ -1887,7 +1884,7 @@ CLAIMS = [
      lambda m: "return now - HANDOFF_MAX_S - 1" in raw("lib/owners.py")),
     ("SECURITY.md", r"doesn't end a connection whose leased calls outlived their limit \(it waits for the handoff, at "
                     r"most 2 hours longer\)",
-     lambda m: "age <= LEASE_MAX_S + owners.HANDOFF_MAX_S" in raw("lib/mcp_hub.py") and owners.HANDOFF_MAX_S == 7200),
+     lambda m: "age <= LEASE_MAX_S + owners.HANDOFF_MAX_S" in hub_src() and owners.HANDOFF_MAX_S == 7200),
     ("SECURITY.md", r"The 2 hours run from the file's change time, which the kernel sets",
      lambda m: "t = st.st_ctime" in raw("lib/owners.py") and "_first_failure(now)" in raw("lib/owners.py")),
     ("SECURITY.md", r"its time limit \((\d+) minutes by default, at most (\d+) hours\)",
@@ -2417,8 +2414,8 @@ CLAIMS = [
     ("docs/commands.md", r"A claim keeps the session's start time from when its holder took it \(a hub's lease for calls a session left\s+running keeps it through every refresh\), so a later process that reuses the pid isn't tied to it; a\s+claim without one \(written before they were kept\) can't be shown to be any session's, so it doesn't\s+count, and nothing gives it one later",
      lambda m: "_session_start" not in py_top_fn("lib/owners.py", "write_claim") and "proc_start(" not in py_top_fn("lib/owners.py", "write_claim")
      and '"claude_start": who[2] if len(who) > 2 else None' in py_top_fn("lib/owners.py", "claim_for_shell")
-     and '"claude_start": client.claude_start, "agent": client.agent,' in raw("lib/mcp_hub.py")
-     and '"claude_start": lease.get("claude_start"),' in raw("lib/mcp_hub.py")
+     and '"claude_start": client.claude_start, "agent": client.agent,' in hub_src()
+     and '"claude_start": lease.get("claude_start"),' in hub_src()
      and '"claude_start": c.get("claude_start")' in raw("lib/vm_claude.py") and '"claude_start": start})' in raw("lib/vm_claude.py")
      and "a_start, h_start = agent_start, proc_start(holder_pid)" in py_top_fn("lib/sessionvm.py", "note_claim")
      and 'rec.get("claude_start") == agent_start' in py_top_fn("lib/sessionvm.py", "_session_claim")),
@@ -2451,14 +2448,14 @@ CLAIMS = [
      and raw("lib/mcp_lazy.py").index('elif name == start.get("vm"):') < raw("lib/mcp_lazy.py").index('if mcp_hub.mode(env) == "off":')),
     ("docs/commands.md", r"only what that connection holds, so a claim a later connection in the same name wrote stays, and the MCP server waits for it before it exits",
      lambda m: 'if not isinstance(rec, dict) or rec.get("conn") != conn:' in py_top_fn("lib/owners.py", "drop_claim")
-     and "owners.drop_claim(client.peer_pid, self.conn_id(client))" in raw("lib/mcp_hub.py")
-     and raw("lib/mcp_hub.py").count('extra={"conn": self.conn_id(client)') == 2
-     and 'sid=client.sid, extra={"conn": self.conn_id(client)})' in raw("lib/mcp_hub.py")
-     and not re.search(r"owners\.drop_claim\((?:lease\[\"drop_pid\"\]|l\[\"drop_pid\"\]|client\.peer_pid)\)", raw("lib/mcp_hub.py"))
+     and "owners.drop_claim(client.peer_pid, self.conn_id(client))" in hub_src()
+     and hub_src().count('extra={"conn": self.conn_id(client)') == 2
+     and 'sid=client.sid, extra={"conn": self.conn_id(client)})' in hub_src()
+     and not re.search(r"owners\.drop_claim\((?:lease\[\"drop_pid\"\]|l\[\"drop_pid\"\]|client\.peer_pid)\)", hub_src())
      and "self.retiring.append(t)" in raw("lib/mcp_lazy.py")
      and raw("lib/mcp_lazy.py").index("for t in list(self.retiring):") < raw("lib/mcp_lazy.py").index("        os._exit(0)\n")),
     ("docs/commands.md", r"Refused too when the hub of the computer it would leave is from an earlier metacomputer \(its hello doesn't say `conn_claims`",
-     lambda m: 'FEATURES = ("conn_claims",)' in raw("lib/mcp_hub.py") and '"features": list(FEATURES)' in raw("lib/mcp_hub.py")
+     lambda m: 'FEATURES = ("conn_claims",)' in hub_src() and '"features": list(FEATURES)' in hub_src()
      and '"conn_claims" not in (info.get("features") or [])' in raw("lib/mcp_lazy.py")
      and "self.legacy_hubs[k] = (pid, sessionvm.proc_start(pid)" in raw("lib/mcp_lazy.py")
      and "elif self.legacy_hub(cur) is None:" in raw("lib/mcp_lazy.py")
@@ -2482,8 +2479,8 @@ CLAIMS = [
      and 'return f"MCOMP_CONFIG={shlex.quote(comp[\'config\'])} {cli_of(comp[\'lab\'])}"' in py_top_fn("lib/sessionvm.py", "naming")),
     ("docs/commands.md", r"The computer before lets go of the session \(its claim, its driver session\), as when the session ends",
      lambda m: "old.retired = True" in raw("lib/mcp_lazy.py") and 'target=old.close, kwargs={"keep_for_handoff": True}' in raw("lib/mcp_lazy.py")
-     and "self.hand_over_claim(client, running, drop_own=client.holder == client.peer_pid)" in raw("lib/mcp_hub.py")
-     and 'client.holder = (client.claude or parent or client.peer_pid) if kind == "call" else client.peer_pid' in raw("lib/mcp_hub.py")),
+     and "self.hand_over_claim(client, running, drop_own=client.holder == client.peer_pid)" in hub_src()
+     and 'client.holder = (client.claude or parent or client.peer_pid) if kind == "call" else client.peer_pid' in hub_src()),
     # A computer elsewhere (docs/remote.md, SECURITY.md): the promises its code keeps.
     ("SECURITY.md", r"applies to every account, root included, though root in the guest could remove it",
      lambda m: 'ip daddr @private4 counter reject' in raw("guests/ubuntu/remote/rootfs/opt/metacomputer/bin/guest-firewall")
@@ -2800,7 +2797,7 @@ CLAIMS = [
     ("SECURITY.md", r"After you confirm, it holds the VM's owners lock \(so no session can claim it\), checks everything again",
      lambda m: 'exec 6>>"$RUN_DIR/owners/.lock"' in vm_delete_src() and '[ "$DP_SIG" = "$first" ] || die' in vm_delete_src()),
     ("SECURITY.md", r"A hub serves the VM it started with, and only it\.\*\* It pins that VM's name, SSH port and host key",
-     lambda m: "def pin_identity" in raw("lib/mcp_hub.py") and "self.pin" in raw("lib/mcp_hub.py")
+     lambda m: "def pin_identity" in hub_src() and "self.pin" in hub_src()
      and all(k in raw("bin/metacomputer") for k in ("MCOMP_EXPECT_VM", "MCOMP_EXPECT_SSH_PORT", "MCOMP_EXPECT_HOSTKEY"))),
     ("SECURITY.md", r"A settings file that's refused for any reason still counts, by the names, folders and volumes it says",
      lambda m: "def error_row" in raw("lib/vms.py") and "mc_identity_records raw" in raw("scripts/vm-commands.sh")
@@ -2832,9 +2829,9 @@ CLAIMS = [
      lambda m: 0 <= vm_delete_src().find('[ "$DP_SIG" = "$first" ] || die') < vm_delete_src().find("events_watcher_stop")
      and vm_delete_src().find("lock_fd_take 6") < vm_delete_src().find("hub_stop")),
     ("SECURITY.md", r"every command it runs \(its connection to the driver, its input reset's SSH command\) carries\s+them",
-     lambda m: "def cli_env" in raw("lib/mcp_hub.py") and 'env=self.cli_env(' in raw("lib/mcp_hub.py")
-     and "env=self.env)" not in raw("lib/mcp_hub.py")
-     and 'input_reset.reset_now([MCOMP_CLI, "ssh", "ops"],\n                                                   env=self.cli_env(' in raw("lib/mcp_hub.py")),
+     lambda m: "def cli_env" in hub_src() and 'env=self.cli_env(' in hub_src()
+     and "env=self.env)" not in hub_src()
+     and 'input_reset.reset_now([MCOMP_CLI, "ssh", "ops"],\n                                                   env=self.cli_env(' in hub_src()),
     ("SECURITY.md", r"for a `config/vms/` VM it must be that VM's own vault folder, so it can't be another VM's vault either",
      lambda m: 0 < load_settings_src().find('mc_canon MCOMP_VAULT_DIR "$MCOMP_VAULT_DIR"') < load_settings_src().find("isn't the vault folder of config/vms/$name.env")
      < load_settings_src().find("mc_identity_check ||")),
@@ -2985,13 +2982,13 @@ CLAIMS = [
      and len(re.findall(r'emit\("net_allowlist_\w+"', raw("lib/netpolicy.py"))) >= 6),
     # Human checks on screen (lib/botcheck.py, the hub's BOT_CHECK)
     ("config/defaults.env", r"BOT_CHECK=(\w+) # on: a window read that shows a human check",
-     lambda m: m[1] == "on" and D["BOT_CHECK"] == "on" and 'out["bot_check"] = bc if bc in ("on", "note", "off") else "on"' in raw("lib/mcp_hub.py")),
+     lambda m: m[1] == "on" and D["BOT_CHECK"] == "on" and 'out["bot_check"] = bc if bc in ("on", "note", "off") else "on"' in hub_src()),
     ("SECURITY.md", r"acting calls aimed at that window \(by window,\s+element token, pid, or an app or title that could resolve to it\) are refused with\s+`bot_check`",
-     lambda m: "hit = self.bot_target(name, args) if self.bot_mode == \"on\" and self.bot_marks else None" in raw("lib/mcp_hub.py")
-     and "self.resolve_named(spec, every=True)" in raw("lib/mcp_hub.py") and '"code": "bot_check"' in raw("lib/mcp_hub.py")),
+     lambda m: "hit = self.bot_target(name, args) if self.bot_mode == \"on\" and self.bot_marks else None" in hub_src()
+     and "self.resolve_named(spec, every=True)" in hub_src() and '"code": "bot_check"' in hub_src()),
     ("SECURITY.md", r"until a whole read of it \(no `query`, no `since`\) no longer shows the check,\s+or any read does after a handoff opened",
-     lambda m: 'whole = (args.get("query") in (None, "") and args.get("since") in (None, "")' in raw("lib/mcp_hub.py")
-     and "self.handoff_seen > self.bot_marks[wid][2]" in raw("lib/mcp_hub.py")),
+     lambda m: 'whole = (args.get("query") in (None, "") and args.get("since") in (None, "")' in hub_src()
+     and "self.handoff_seen > self.bot_marks[wid][2]" in hub_src()),
     ("SECURITY.md", r"with the kind only, never page text",
      lambda m: 'return (f"Claude is stopped at {LABEL.get(kind, \'a human check\')}: it needs you to complete it",' in raw("lib/botcheck.py")
      and '{"kind": kind if kind in KINDS else "generic"})' in raw("lib/botcheck.py")),
@@ -3232,7 +3229,7 @@ CLAIMS = [
      and "return a.owned_lost(s[\"VM_NAME\"], st[\"launching\"])" in raw("providers/sprites/remote.py")
      and "launch_t" not in raw("providers/sprites/remote.py").split("def lost_sprite", 1)[1].split("\ndef ", 1)[0]),
     ("docs/sprites.md", r"The hub sends keys, typing and pixel clicks in the foreground \(the desktop's own pointer and keyboard, XTEST\) and says so in the result, keys and typing aimed at an element too; clicks on an element \(`element_token`\) still go through accessibility",
-     lambda m: 'return t in KEY_TOOLS or not a.get("element_token")' in raw("lib/mcp_hub.py") and 'self.foreground_only = self.env.get("MCOMP_BACKGROUND_INPUT", "on") == "off"' in raw("lib/mcp_hub.py")
+     lambda m: 'return t in KEY_TOOLS or not a.get("element_token")' in hub_src() and 'self.foreground_only = self.env.get("MCOMP_BACKGROUND_INPUT", "on") == "off"' in hub_src()
      and 'mc_background_input() { mc_pv "${PROVIDER:-local-lume}" background_input || printf on; }' in raw("scripts/lib.sh")
      and "sprites:background_input) printf '%s' 'off'" in raw("lib/cloud/providers.sh")
      and 'input={"background": False' in raw("providers/sprites/manifest.py")),
@@ -3299,15 +3296,14 @@ CLAIMS = [
      and 'CARD_MASK = "[card number hidden by metacomputer]"' in raw("lib/cardmask.py")
      and '("2"..."6").contains(f), luhnOK(digits)' in raw("vault/Payments.swift")),
     ("SECURITY.md", r"The hub masks every message the driver sends first thing in `on_upstream`,\s+before its guards, traces, notes, events and every client get it",
-     lambda m: raw("lib/mcp_hub.py").index("card_n = cardmask.mask_message(msg, self.card_hints())") < raw("lib/mcp_hub.py").index("slot = self.internal.pop(key, None)")
-     < raw("lib/mcp_hub.py").index("self.observe(pend, msg, key)")),
+     lambda m: masks_first()),
     ("SECURITY.md", r"The action-log relay, which sees\s+the connection before the hub, masks each record the same way before it's written",
      lambda m: "    def _add(self, rec):\n        rec = mask_record(rec)\n" in raw("lib/actionlog.py")
      and "cardmask.mask_value(rec, _card_hints())" in raw("lib/actionlog.py")),
     ("SECURITY.md", r"The hub keeps none of the driver's\s+stderr, purchase or not: only how many lines and bytes there were and, for each line, a fixed class it derives itself",
-     lambda m: "self.stderr_tail = wirelimits.StderrCounter(proc.stderr, self._stderr_path())" in raw("lib/mcp_hub.py")
+     lambda m: "self.stderr_tail = wirelimits.StderrCounter(proc.stderr, self._stderr_path())" in hub_src()
      and 'rec = f"{time.strftime(\'%Y-%m-%dT%H:%M:%S\')} {cls}\\n"' in raw("lib/wirelimits.py")
-     and "_mask_stderr" not in raw("lib/mcp_hub.py") and "_purchase_open" not in raw("lib/mcp_hub.py")),
+     and "_mask_stderr" not in hub_src() and "_purchase_open" not in hub_src()),
     ("SECURITY.md", r"Both the hub and the action log read the open purchases fresh for every result \(nothing\s+cached\)",
      lambda m: "_CARD_HINTS" not in raw("lib/actionlog.py") and "return cardmask.hints_for(os.environ)" in raw("lib/actionlog.py")),
     ("SECURITY.md", r"whose lock is held now and\s+names that same process; it waits up to 5 s for it and otherwise sends nothing",
@@ -3316,26 +3312,26 @@ CLAIMS = [
      and "guard let p = procStartUID(pid), p.uid == getuid(), p.sec == s0, p.usec == s1 else {" in raw("vault/PaymentServer.swift")
      and "if flock(fd, LOCK_SH | LOCK_NB) == 0 {" in raw("vault/PaymentServer.swift")
      and '(rec["pid"] as? NSNumber)?.int32Value == pid,' in raw("vault/PaymentServer.swift")
-     and 'self.hub.ack_lock = os.path.realpath(self.paths["pid"])' in raw("lib/mcp_hub.py")
+     and 'self.hub.ack_lock = os.path.realpath(self.paths["pid"])' in hub_src()
      and raw("vault/PaymentServer.swift").index("if let why = hubAckProblem(pu) {") < raw("vault/PaymentServer.swift").index("if let why = reserveSpend(pu) {")
-     and "threading.Thread(target=self._ack_purchases_run, daemon=True" in raw("lib/mcp_hub.py")),
+     and "threading.Thread(target=self._ack_purchases_run, daemon=True" in hub_src()),
     ("SECURITY.md", r"If a check can't finish, the message isn't passed on \(an answer becomes an error\s+that says so\), and a log record keeps only its type and timing",
-     lambda m: "return True                         # a notification that can't be checked: dropped" in raw("lib/mcp_hub.py")
-     and '"error": {"code": -32000, "message": CARD_CHECK_FAILED}}' in raw("lib/mcp_hub.py")
+     lambda m: "return hubguards.DONE               # a notification that can't be checked: dropped" in hub_src()
+     and '"error": {"code": -32000, "message": CARD_CHECK_FAILED}}' in hub_src()
      and 'raise Unfinished("too many values to check")' in raw("lib/cardmask.py") and 'kept["withheld"] = WITHHELD' in raw("lib/actionlog.py")),
     ("SECURITY.md", r"While a purchase is open on that VM",
-     lambda m: 'fresh = cardmask.active_purchases(vd, self.env.get("VM_NAME") or self.env.get("MCOMP_VM_NAME") or None)' in raw("lib/mcp_hub.py")
-     and "held, kept = self.sticky_hints.update_kept(fresh)" in raw("lib/mcp_hub.py")),
+     lambda m: 'fresh = cardmask.active_purchases(vd, self.env.get("VM_NAME") or self.env.get("MCOMP_VM_NAME") or None)' in hub_src()
+     and "held, kept = self.sticky_hints.update_kept(fresh)" in hub_src()),
     ("SECURITY.md", r"Once\s+read, a purchase's masks stay: the hub, and the action-log relay, keep applying them for the rest of their process's\s+life \(every purchase still in the file, however many, and the newest (\d+) of those no longer in it; a read of the file\s+that fails lets none go\)",
-     lambda m: f"STICKY_MAX = {m[1]}" in raw("lib/cardmask.py") and "self.sticky_hints = cardmask.StickyHints()" in raw("lib/mcp_hub.py")
+     lambda m: f"STICKY_MAX = {m[1]}" in raw("lib/cardmask.py") and "self.sticky_hints = cardmask.StickyHints()" in hub_src()
      and "gone = [k for k in self.seen if k not in now]       # oldest first" in raw("lib/cardmask.py")
      and "for k in gone[:max(0, len(gone) - self.limit)]:" in raw("lib/cardmask.py")
      and "if not once:                # a read that failed says nothing about what's gone: nothing is let go then" in raw("lib/cardmask.py")
-     and "fresh_out.extend(kept)                   # only what it holds now: the ack names nothing else" in raw("lib/mcp_hub.py")
+     and "fresh_out.extend(kept)                   # only what it holds now: the ack names nothing else" in hub_src()
      and "return st.update(active_purchases(vd, vm))" in raw("lib/cardmask.py")
      and 'text = str((msg.get("error") or {}).get("message", ""))' in raw("lib/actionlog.py")
      and 'rec["rpc_error"] = cardmask.mask_text(text[:300], _card_hints())' in raw("lib/actionlog.py")
-     and "self.card_hints(fresh)               # loaded (and kept) before it's acknowledged" in raw("lib/mcp_hub.py")),
+     and "self.card_hints(fresh)               # loaded (and kept) before it's acknowledged" in hub_src()),
     ("SECURITY.md", r"a new unlock keeps an\s+earlier one's entries in the file until their time passes \(it never drops or removes them, however many; past (\d+)\s+purchases still in their window new purchases are refused until older ones pass, and a file that can't be read is\s+left as it is and stops new purchases\)",
      lambda m: "importActivePurchases()             // an earlier unlock's masks still in their window stay listed" in raw("vault/Server.swift")
      and f"let activePurchasesMax = {m[1]}" in raw("vault/Payments.swift") and ".prefix(" not in raw("vault/PaymentServer.swift").split("func importActivePurchases")[1].split("func activeFileCapacityProblem")[0]
@@ -3480,7 +3476,7 @@ CLAIMS = [
      lambda m: 'could still forge all of it (SECURITY.md, "Accepted limits")' in raw("vault/PaymentServer.swift")),
     ("SECURITY.md", r"is kept only as which refusal it was; the hub says it in its own words, with\s+the VM name and port it pinned when it started, never anything from the line",
      lambda m: "self.known = (self.known + [tid])[-3:]" in raw("lib/wirelimits.py") and "said = [refusal_text(t, pin) for t in known]" in raw("lib/wirelimits.py")
-     and "err = tail.text(pin=self.pin) if tail is not None else \"\"" in raw("lib/mcp_hub.py")),
+     and "err = tail.text(pin=self.pin) if tail is not None else \"\"" in hub_src()),
     ("SECURITY.md", r"Each fill gets a masking window of its\s+own, written for the hub with a new ack id before anything leaves: the ack wait, the fill's time limit and a settle\s+margin of a minute",
      lambda m: "pu.maskUntil = max(pu.maskUntil, Date().addingTimeInterval(5 + to + TimeInterval(purchaseSettleSeconds)))" in raw("vault/PaymentServer.swift")
      and "let purchaseSettleSeconds = 60" in raw("vault/Payments.swift") and "pu.ackID = newAckID()" in raw("vault/PaymentServer.swift")
@@ -3493,7 +3489,7 @@ CLAIMS = [
      lambda m: "const cx = pc || cs.overflowX !== 'visible', cy = pc || cs.overflowY !== 'visible';" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")
      and "fromBody = !!bd && dcs.overflowX === 'visible' && dcs.overflowY === 'visible'" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")),
     ("SECURITY.md", r"keeps trying to find the vault folder if it starts before the vault is set up",
-     lambda m: "if not vm or not self.ack_lock or not os.path.isdir(vd):" in raw("lib/mcp_hub.py") and "self._ack_stop.wait(0.5)" in raw("lib/mcp_hub.py")),
+     lambda m: "if not vm or not self.ack_lock or not os.path.isdir(vd):" in hub_src() and "self._ack_stop.wait(0.5)" in hub_src()),
     ("SECURITY.md", r"fingerprints a result only after masking it, with an HMAC under a per-install secret beside\s+the log's signing key",
      lambda m: 'out["hmac"] = hmac.new(mac_key, canonical(res), hashlib.sha256).hexdigest()' in raw("lib/actionlog.py")
      and raw("lib/actionlog.py").index("cardmask.mask_value(msg, _card_hints())") < raw("lib/actionlog.py").index('rec["result"] = summarize_result(msg.get("result"), self.keep_text, mk)')
@@ -3846,9 +3842,9 @@ CLAIMS = [
     ("skills/metacomputer/MACOS-DESKTOP.md", r"In a `run_steps` batch the coordinate guard counts any key with Cmd as one "
                                              r"that can open or close windows: it refuses a pixel step after it "
                                              r"\(`pixels_after_window_change`\)",
-     lambda m: '"cmd", "command"' in raw("lib/mcp_hub.py") and 'BATCH_CODE = "pixels_after_window_change"' in raw("lib/mcp_hub.py")),
+     lambda m: '"cmd", "command"' in hub_src() and 'BATCH_CODE = "pixels_after_window_change"' in hub_src()),
     ("skills/metacomputer/MACOS-DESKTOP.md", r"the hub calls a read once more by itself, 8 s later, never an action",
-     lambda m: "PERM_RETRY_S = 8.0" in raw("lib/mcp_hub.py")),
+     lambda m: "PERM_RETRY_S = 8.0" in hub_src()),
     # One listing for every channel (coding-agents/listing.json): drift fails sync-plugin --check
     ("CLAUDE.md", r"`--check` also fails on a hand-written listing text \(the skills' descriptions, each channel's README "
                   r"or context file: `listing.kept_texts\(\)`\) that doesn't name the computers as its `oses` does",
@@ -4205,9 +4201,70 @@ def ir_fn(name):
     return m.group(1) if m else ""
 
 
+HUB_FILES = ("lib/mcp_hub.py",) + tuple(sorted(f"lib/hubguards/{f}" for f in os.listdir(os.path.join(LAB, "lib", "hubguards"))
+                                               if f.endswith(".py")))
+
+
+def hub_src():
+    """The hub's code: lib/mcp_hub.py and its guards' modules (lib/hubguards/, the pipeline it runs)."""
+    return "\n".join(raw(f) for f in HUB_FILES)
+
+
 def hub_fn(name):
-    m = re.search(r"^    def %s\(.*?\n(.*?)^    def " % re.escape(name), raw("lib/mcp_hub.py"), re.S | re.M)
-    return m.group(1) if m else ""
+    """A method of the hub's (lib/mcp_hub.py, or a guard's part of it in lib/hubguards/): its body, up to the next
+    method."""
+    for f in HUB_FILES:
+        m = re.search(r"^    def %s\(.*?\n(.*?)(?=^    def |^\S|\Z)" % re.escape(name), raw(f), re.S | re.M)
+        if m:
+            return m.group(1)
+    return ""
+
+
+def pipeline(point):
+    """The names of the steps at one point of the hub's pipeline (lib/hubguards/registry.py), in their order."""
+    import hubguards
+    from hubguards import registry
+    return [hubguards.name_of(st) for st in getattr(registry, point)]
+
+
+def in_order(names, *want):
+    """Each of want is among names, in that order."""
+    return all(w in names for w in want) and [names.index(w) for w in want] == sorted(names.index(w) for w in want)
+
+
+# The steps the claims below name, as the registry calls them.
+STEP = {"normalise": "hub.normalise", "claim": "hub.claim", "untag": "hub.untag", "coordinate": "hub.coordinate",
+        "chrome": "hub.chrome_guard", "pacing": "hub.pacing", "trace": "hub.trace", "claim_again": "hub.claim_again",
+        "before_send": "hub.before_send", "card_mask": "hub.card_mask", "secret_mask": "hub.secret_mask",
+        "bot_gate": "hub.bot_check"}
+
+
+# A step's code: a hub step's method, or a guard module's function (its source, by name).
+STEP_FN = {"card_mask": "step_card_mask", "secret_mask": "step_secret_mask", "claim_again": "step_claim_again",
+           "before_send": "step_before_send", "untag": "step_untag"}
+
+
+def masks_first():
+    """on_upstream runs the MESSAGE point first, before the hub's own reads get their answer, before the pending call
+    is looked up and before observe: the card masks, then the secret masks."""
+    up = hub_fn("on_upstream")
+    i = [up.find(x) for x in ("hubguards.run(pipeline.MESSAGE, self, m)", "slot = self.internal.pop(key, None)",
+                              "self.observe(pend, msg, key)")]
+    return (all(x >= 0 for x in i) and i == sorted(i) and pipeline("MESSAGE") == [STEP["card_mask"], STEP["secret_mask"]]
+            and "card_n = cardmask.mask_message(msg, self.card_hints())" in hub_fn(STEP_FN["card_mask"]))
+
+
+def pipeline_then_dispatch():
+    """on_tools_call runs CALL, then ACTING (acting calls), then EVERY, then the dispatch; the dispatch sends an acting
+    call under the dispatch lock and the send gate after the SEND point, a read under the send gate after SEND_READ."""
+    ot, d = hub_fn("on_tools_call"), hub_fn("dispatch")
+    i = [ot.find(x) for x in ("self.run_point(pipeline.CALL, call)", "self.run_point(pipeline.ACTING, call)",
+                              "self.run_point(pipeline.EVERY, call)", "self.dispatch(call)")]
+    j = [d.find(x) for x in ("with self.send_gate:", "self.run_point(pipeline.SEND_READ, call)",
+                             "with owners.acting(), self.send_gate:", "self.run_point(pipeline.SEND, call)")]
+    return (all(x >= 0 for x in i + j) and i == sorted(i) and j == sorted(j)
+            and d.count("self.forward(client, msg, extra, pre=call.pre)") == 2
+            and d.index("self.run_point(pipeline.SEND, call)") < d.rindex("self.forward(client, msg, extra, pre=call.pre)"))
 
 
 def reset_at_open():
@@ -4402,7 +4459,7 @@ def browser_keeper_rules():
     browser_prepare launched, and is started when one is."""
     k = hub_fn("_browser_keeper_run")
     return ("if owners.open_handoff() is None or not self.connected():" in k and '"name": "list_windows"' in k
-            and "labels = list(self.driver_browsers)" in k and "self._start_browser_keeper()" in raw("lib/mcp_hub.py"))
+            and "labels = list(self.driver_browsers)" in k and "self._start_browser_keeper()" in hub_src())
 
 
 def panel_default_on():
@@ -4456,14 +4513,14 @@ def hub_reset_rules():
     """The hub's Chrome-guard reset: dispatch lock exclusively, the handoff, its own running calls, reset_now."""
     hb = hub_fn("input_reset")
     return ("owners.dispatch(shared=False" in hb and "if owners.open_handoff():" in hb and "with self.send_gate:" in hb
-            and 'subprocess.run([MCOMP_CLI, "input-reset"]' not in raw("lib/mcp_hub.py"))
+            and 'subprocess.run([MCOMP_CLI, "input-reset"]' not in hub_src())
 
 
 def hub_renews_after_reset():
     """The reset decision is made in the dispatch critical section (owners.acting() and the send gate, before_send);
     renew_after_reset waits for the connection's calls, publishes completions first (settle_lock), refuses rather than
     cut anything off; tokens from another runtime are refused; there's no renew request."""
-    hub, bs, rn = raw("lib/mcp_hub.py"), hub_fn("before_send"), hub_fn("renew_after_reset")
+    hub, bs, rn = hub_src(), hub_fn("before_send"), hub_fn("renew_after_reset")
     return ("with owners.acting(), self.send_gate:\n                # Ownership again" in hub
             and "if self.stale_after_reset():" in bs and bs.index("self.renew_after_reset()") > bs.index("may_use_devices(")
             and "if self.up_gen != gen0 and uses_ids:" in bs
@@ -4475,12 +4532,11 @@ def hub_renews_after_reset():
 def owner_rechecked_at_dispatch():
     """The final critical section (owners.acting() and the send gate) runs check_and_claim again, refusing as at
     admission, before before_send (renewal) and the send; a successful stop_recording clears every session's marker."""
-    ot = hub_fn("on_tools_call")
-    crit = ot[ot.index("with owners.acting(), self.send_gate:"):]
-    return ("if self.refuse_unless_owner(client, msg, name, self.check_and_claim(client, name)):" in crit
-            and crit.index("self.check_and_claim(client, name)") < crit.index("self.before_send(")
-            < crit.index("self.forward(client, msg, extra, pre=pre)")
-            and "self.recordings.clear()" in hub_fn("observe"))
+    again = hub_fn(STEP_FN["claim_again"])
+    return ("if self.refuse_unless_owner(client, msg, name, self.check_and_claim(client, name)):" in again
+            and pipeline("SEND") == [STEP["claim_again"], STEP["before_send"]] and pipeline_then_dispatch()
+            and "self.before_send(" in hub_fn(STEP_FN["before_send"])
+            and "self.recordings.clear()" in hub_fn("step_sessions"))
 
 
 def tag_rules():
@@ -4490,7 +4546,7 @@ def tag_rules():
     t, u = hub_fn("tag_ids"), hub_fn("untag_ids")
     return ('res = out.get("result") if isinstance(out, dict) else None' in t and "if over[0]:" in t
             and t.index("if over[0]:") < t.index("table, pinned = {}, set()")
-            and '"code": "snapshot_ids_too_many"' in t and "TEXT_FORMS" in t and "SID_RE" not in raw("lib/mcp_hub.py")
+            and '"code": "snapshot_ids_too_many"' in t and "TEXT_FORMS" in t and "SID_RE" not in hub_src()
             and mcp_hub.TAG_MAX_IDS < mcp_hub.SID_MAP_MAX
             and "v[k] = SID_WORD.sub(issued, x)" in u and "if e and e[0] == gen:" in u)
 
@@ -4499,15 +4555,14 @@ def tokens_per_runtime():
     """The hub's ids: made per (generation, driver id), unique for the hub's lifetime, same shape as the driver's; every
     answer tagged before it reaches a client; every call untagged at entry, before the guards, refusing ids of another
     runtime or never handed out."""
-    hub, ot = raw("lib/mcp_hub.py"), hub_fn("on_tools_call")
+    hub, ot = hub_src(), hub_fn(STEP_FN["untag"])
     m = mcp_hub.SID_FULL
     return (m.fullmatch("s1234abcd") is not None and mcp_hub.TOKEN_FULL.fullmatch("s1234abcd:7") is not None
             and "key = (gen, dsid)" in hub_fn("_hub_sid") and "self.sid_next += 1" in hub_fn("_hub_sid")
             and "if not e or e[0] != gen:" in hub_fn("untag_ids")
             and 'self.tag_ids(out, pend.get("gen"))' in hub
             and "ok, uses_ids = self.untag_ids(name, args)" in ot
-            and ot.index("self.untag_ids(name, args)") < ot.index("self.check_and_claim(client, name)")
-            and ot.index("self.untag_ids(name, args)") < ot.index("self.chrome_guard(name, args)")
+            and in_order(pipeline("CALL"), STEP["untag"], STEP["claim"]) and STEP["chrome"] in pipeline("ACTING")
             and "if self.up_gen != gen0 and uses_ids:" in hub_fn("before_send"))
 
 
@@ -4522,7 +4577,7 @@ def input_reset_guarded():
 
 def dispatch_gates():
     """Each of the places the doc names wraps its step in owners.acting(), the dispatch lock held shared."""
-    hub, sh, bt = raw("lib/mcp_hub.py"), raw("lib/vm_shell.py"), raw("lib/browser_tools.py")
+    hub, sh, bt = hub_src(), raw("lib/vm_shell.py"), raw("lib/browser_tools.py")
     return (hub.count("with owners.acting()") >= 3
             and "with owners.acting(), self.send_gate:\n                # Ownership again" in hub
             and "with owners.acting():\n                yield" in sh and "with owners.acting():" in bt)
@@ -4547,7 +4602,7 @@ def claude_start_checks_handoff():
 def teardown_gated():
     """The hub's idle exit and restart, a lease's end and MCP_HUB=off's own end (the core's teardown and the bridge's
     close) each run under owners.acting()."""
-    hub = raw("lib/mcp_hub.py")
+    hub = hub_src()
     fn = lambda name: hub[hub.index(f"    def {name}("):hub.index("\n    def ", hub.index(f"    def {name}(") + 1)]  # noqa: E731
     return ("hold.enter_context(owners.acting())" in fn("_gated_stop") and 'self.server.stop("settings changed", gated=True)'
             in hub and "self._gated_stop(f\"idle for" in hub
@@ -4786,12 +4841,11 @@ def capture_claims():
     """Keys a site makes (SECURITY.md "Keys a site makes (capture)", the skill's SECRETS.md): lib/secretmask.py, the hub,
     lib/capture.py, lib/capture_gate.py, vault/Capture.swift, lib/recording.py blank, bin/metacomputer."""
     import secretmask
-    sm, hub, cap, rec = raw("lib/secretmask.py"), raw("lib/mcp_hub.py"), raw("vault/Capture.swift"), raw("lib/recording.py")
+    sm, hub, cap, rec = raw("lib/secretmask.py"), hub_src(), raw("vault/Capture.swift"), raw("lib/recording.py")
     gate, cli, vsh, alog = raw("lib/capture_gate.py"), raw("bin/metacomputer"), raw("lib/vm_shell.py"), raw("lib/actionlog.py")
     return [
         ("SECURITY.md", r"Every message from the driver passes through `lib/secretmask.py` in the hub \(`lib/mcp_hub.py`, `on_upstream`\), right after the card masks and before anything else sees it",
-         lambda m: hub.index("card_n = cardmask.mask_message(msg, self.card_hints())")
-         < hub.index("sec_n, sec_new, shots = self.mask_secrets(msg)") < hub.index("slot = self.internal.pop(key, None)")),
+         lambda m: masks_first() and "sec_n, sec_new, shots = self.mask_secrets(msg)" in hub_fn(STEP_FN["secret_mask"])),
         ("SECURITY.md", r"A page's own text can't show a handle: the hub takes `⟦` and `⟧` out of everything the VM sends",
          lambda m: 'return s.replace(OPEN, "[").replace(CLOSE, "]") if (OPEN in s or CLOSE in s) else s' in sm
          and "        s = neutral(s) if neutralize else s\n" in sm),

@@ -235,11 +235,15 @@ reads = [json.loads(l) for l in open(os.path.join(TD, "traces", "whole.jsonl")) 
 check("the recorder marks a read as whole only without the driver's filters (a query read isn't) and when the "
       "driver didn't cut it short (truncated); asking for the tree explicitly is still whole",
       [r.get("whole") for r in reads] == [True, False, False, True], reads)
-hub = open(os.path.join(LAB, "lib", "mcp_hub.py")).read()
-disp = hub[hub.index("def on_tools_call("):hub.index("def session_for(")]
-check("the hub records a call after every guard and pacing, as it goes to the driver",
-      disp.index("err, note = self.chrome_guard(name, args)") < disp.index("self.trace_call(name, args, sess)")
-      and disp.index("pace_note = self.pace(name, args, sess)") < disp.index("self.trace_call(name, args, sess)"))
+import hubguards  # noqa: E402
+from hubguards import registry  # noqa: E402
+acting = [hubguards.name_of(st) for st in registry.ACTING]
+TRACE, GUARDS = "hub.trace", ("hub.bounded_launch", "hub.coordinate", "hub.bot_check", "hub.chrome_guard",
+                              "hub.foreground_only", "hub.pacing")
+check("the hub records a call after every guard and pacing, as it goes to the driver (the pipeline's order, "
+      "lib/hubguards/registry.py)", TRACE in acting and all(g in acting and acting.index(g) < acting.index(TRACE)
+                                                             for g in GUARDS)
+      and not any(TRACE == hubguards.name_of(st) for p in ("CALL", "EVERY") for st in getattr(registry, p)))
 
 print(f"\n{sum(results)}/{len(results)} passed")
 sys.exit(0 if all(results) else 1)

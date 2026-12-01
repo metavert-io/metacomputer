@@ -1539,13 +1539,16 @@ def host_checks():
           and mcp_hub.host_of({"MCOMP_HOST": "No-Shell"}) == "shell")
     check("the host isn't one of the hub's settings (two hosts share one hub)",
           mcp_hub.settings_of(dict(os.environ, MCOMP_HOST="no-shell")) == mcp_hub.settings_of(dict(os.environ, MCOMP_HOST="shell")))
-    # Nothing but the words reads the host: in the hub, only the reply paths; in mcp-lazy, only its messages.
-    for rel, allowed in (("lib/mcp_hub.py", {"host_of"}),
-                         ("lib/mcp_lazy.py", {"connect", "hub_closed", "forward", "handle", "list_computers",
-                                              "select_computer", "from_hub"})):
-        tree = ast.parse(open(os.path.join(LAB, rel)).read())
+    # Nothing but the words reads the host: in the hub (lib/mcp_hub.py and its guards, lib/hubguards/), only the reply
+    # paths; in mcp-lazy, only its messages.
+    guards = sorted(os.path.join("lib", "hubguards", f) for f in os.listdir(os.path.join(LAB, "lib", "hubguards"))
+                    if f.endswith(".py"))
+    for rels, allowed in ((["lib/mcp_hub.py"] + guards, {"host_of"}),
+                          (["lib/mcp_lazy.py"], {"connect", "hub_closed", "forward", "handle", "list_computers",
+                                                 "select_computer", "from_hub"})):
+        rel = rels[0]
         users = set()
-        for f in ast.walk(tree):
+        for f in (f for r in rels for f in ast.walk(ast.parse(open(os.path.join(LAB, r)).read()))):
             if isinstance(f, ast.FunctionDef):
                 if any((isinstance(n, ast.Attribute) and n.attr == "host" and isinstance(n.ctx, ast.Load))
                        or (isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "getattr"
@@ -1554,14 +1557,17 @@ def host_checks():
                     users.add(f.name)
         check(f"{rel}: only its message paths read a client's host ({', '.join(sorted(users))})",
               users and users <= allowed, sorted(users - allowed))
-    tree = ast.parse(open(os.path.join(LAB, "lib", "mcp_hub.py")).read())
-    callers = {f.name for f in ast.walk(tree) if isinstance(f, ast.FunctionDef)
+    callers = {f.name for r in ["lib/mcp_hub.py"] + guards for f in ast.walk(ast.parse(open(os.path.join(LAB, r)).read()))
+               if isinstance(f, ast.FunctionDef)
                for n in ast.walk(f) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
-               and n.func.attr in ("words", "host_of") and isinstance(n.func.value, ast.Name) and n.func.value.id == "self"}
-    # observe adds the owner-consent and permission notes to the reply it is about to send.
-    check(f"lib/mcp_hub.py: the hub's words for a host are used only where it replies ({', '.join(sorted(callers))})",
+               and n.func.attr in ("words", "host_of") and isinstance(n.func.value, ast.Name)
+               and n.func.value.id in ("self", "hub")}
+    # The bot check's refusal and its note, and the owner-consent and permission notes, are in the replies they go with
+    # (the pipeline's steps: lib/hubguards/registry.py).
+    check(f"lib/mcp_hub.py and lib/hubguards/: the hub's words for a host are used only where it replies "
+          f"({', '.join(sorted(callers))})",
           callers and callers <= {"handle", "tool_error", "_answer_refused", "_upstream_closed", "_forward", "words",
-                                  "on_tools_call", "mark_bot_check", "observe"},
+                                  "step_bot_check", "mark_bot_check", "step_approvals"},
           sorted(callers))
     # A live hub: two clients, one of each host
     clear_claims()
