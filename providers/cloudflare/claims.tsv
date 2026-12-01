@@ -68,3 +68,7 @@ SECURITY.md	and before a byte of its body is read: the signature covers the body
 SECURITY.md	after `vm delete`'s forget it keeps a tombstone and refuses every request \(410\)	worker/index.js	await this.ctx.storage.put("tombstone", { at: Date.now() });
 SECURITY.md	after `vm delete`'s forget it keeps a tombstone and refuses every request \(410\)	worker/index.js	if (await this.ctx.storage.get("tombstone")) return { ok: false, status: 410, why: "this computer was deleted" };
 SECURITY.md	after `vm delete`'s forget it keeps a tombstone and refuses every request \(410\)	worker/index.js	!await this.ctx.storage.deleteAll();
+docs/mint.md	The vault adds only a name and the expiry	mint.py	body = {"name": name, "policies": t["policies"], "expires_on": expiry(life, now)}
+docs/mint.md	The vault adds only a name and the expiry	mint.py	extra = sorted(set(t) - {"policies", "condition"})
+SECURITY.md	each adapter refuses a redirect, a proxy and any endpoint but its vendor's	mint.py	urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect(),
+SECURITY.md	each adapter refuses a redirect, a proxy and any endpoint but its vendor's	mint.py	TEST_ENDPOINT = re.compile(r"^http://127\.0\.0\.1:[0-9]{1,5}$")

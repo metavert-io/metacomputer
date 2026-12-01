@@ -621,6 +621,7 @@ final class UnlockServer {
         case "requests": res = opRequests()
         case "rule_list": res = opRuleList()
         case "capture_info": res = opCaptureInfo()
+        case "mint_info": res = opMintInfo()
         case "code_status": res = opCodeStatus(req)
         case "deny": res = opDeny(req, who)
         // A revoke only restricts, and must win at once: it doesn't wait behind a question (a renewal that's waiting then
@@ -724,14 +725,26 @@ final class UnlockServer {
         let codeUse = req["use"] as? String
         let isCodeRule = codeUse == "code" || codeUse == "relay"
         let isCapture = codeUse == "capture"
-        guard let project = req["project"] as? String, ((isCodeRule || isCapture) && project.isEmpty) || (!isCapture && project.hasPrefix("/")),
+        let isMint = codeUse == "mint"
+        guard let project = req["project"] as? String, ((isCodeRule || isCapture || isMint) && project.isEmpty) || (!isCapture && project.hasPrefix("/")),
               clean(project, max: 4096) == project,
-              let secs = (req["for_s"] as? NSNumber)?.intValue, secs > 0, secs <= (isCapture ? maxCaptureRuleSeconds : maxRuleSeconds) else {
+              let secs = (req["for_s"] as? NSNumber)?.intValue, secs > 0, secs <= (isCapture || isMint ? maxCaptureRuleSeconds : maxRuleSeconds) else {
             return failed("bad request")
         }
         let secret = req["secret"] as? String, site = req["site"] as? String, session = req["session"] as? String
         let built: (UnattendedRule?, String?)
-        if isCapture {
+        if isMint {
+            // A mint rule (Mint.swift): the kind (set up), its targets, the name patterns and the destinations (which must exist).
+            guard secret == nil, site == nil, session == nil, let kind = req["mint_kind"] as? String, validMintKind(kind),
+                  let targets = req["targets"] as? [String], let names = req["names"] as? [String], let dests = req["dests"] as? [String] else {
+                return failed("bad request")
+            }
+            let p: Payload
+            do { p = try load() } catch { return failed("cannot read the vault") }
+            built = buildMintRule(p, kind: kind, targets: targets, names: names, dests: dests, rotate: req["rotate"] as? Bool == true,
+                                  unchecked: req["unchecked"] as? Bool == true, lifetime: (req["lifetime_s"] as? NSNumber)?.intValue,
+                                  project: project, expires: Date().addingTimeInterval(TimeInterval(secs)), confirmed: "local-auth")
+        } else if isCapture {
             // A capture rule (Capture.swift): the site, the name patterns and the destinations, which must exist.
             guard let st = site, secret == nil, session == nil, let names = req["names"] as? [String], let dests = req["dests"] as? [String] else {
                 return failed("bad request")
@@ -1211,6 +1224,9 @@ final class UnlockServer {
         case "rule_remove": res = opRuleRemove(req, who)
         case "capture": res = opCapture(req, who)
         case "capture_info": res = opCaptureInfo()
+        case "mint": res = opMint(req, who)
+        case "mint_info": res = opMintInfo()
+        case "mint_retry": res = opMintRetry(req, who)
         case "code_ask": res = opCodeAsk(req, who)
         case "code_status": res = opCodeStatus(req)
         case "code_give": res = opCodeGive(req, who)

@@ -154,7 +154,7 @@ def _shop(a):           # lib/shop.py: status and login use Shop's CLI on the Ma
 # shop-cli show and a bare spend-resolve list what's pinned or waiting. A purchase (pay, shop-complete, shop-card, ap2
 # sign) acts, as does every command that changes the vault.
 SECRETS_READS = ("status", "list", "audit", "tokens", "requests", "selftest", "settle", "version", "merchant-rules",
-                 "capture-info") + HELP
+                 "capture-info", "mint-info") + HELP
 SECRETS_NESTED_READS = (("rule", "list"), ("audit-sink", "list"), ("audit-sink", "show"), ("ap2", "key"), ("wba", "status"),
                         ("wba", "directory"), ("shop-cli", "show"), ("spend-resolve", ""), ("dest", "list"))
 
@@ -167,6 +167,8 @@ def _secrets(a):        # do_secrets: the vault's subcommand first, status when 
         return "exempt"
     if s == "capture" and ("--status" in a or "--rules" in a):
         return "exempt"     # the live handles (the hub's) and the capture rules (the vault's): reads
+    if s == "mint" and ("--rules" in a or "--kinds" in a):
+        return "exempt"     # the kinds this checkout's providers make, and the vault's mint rules: reads
     return "act"
 
 

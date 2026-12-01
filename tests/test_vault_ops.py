@@ -408,9 +408,9 @@ def spec_walk(BIN, env, vdir, calls, audit_recs):
         picks = {"fill --request": ["fill", "--request", "0000abcd"], "pay --purchase": ["pay", "--purchase", "0" * 32],
                  "pay --done": ["pay", "--purchase", "0" * 32, "--done"], "token renew": ["token", "renew", "--all"],
                  "rule add code": ["rule", "add", "code"], "rule add relay": ["rule", "add", "relay"],
-                 "rule add capture": ["rule", "add", "capture"]}
+                 "rule add capture": ["rule", "add", "capture"], "rule add mint": ["rule", "add", "mint"]}
         argv = picks.get(form, form.split())
-        have = {"rule add code": 1, "rule add relay": 1, "rule add capture": 1}.get(form, 0)
+        have = {"rule add code": 1, "rule add relay": 1, "rule add capture": 1, "rule add mint": 1}.get(form, 0)
         return argv + [f"w{i}" for i in range(have, sp["min"])], have
 
     def snapshot():

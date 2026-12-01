@@ -112,6 +112,19 @@ project; its [DESKTOP.md](skills/metacomputer/DESKTOP.md) holds the desktop rule
   destination is checked before the first gets anything. No value in an answer, a log, an audit record or an event; a
   site that isn't a rule's stays out of what may leave the Mac; only a stored value has a fingerprint. Tests: `python3
   tests/test_secret_capture.py` (no VM).
+- Keys made on the Mac (`metacomputer secrets mint`; SECURITY.md "Keys made on the Mac (mint)", docs/mint.md;
+  `vault/Mint.swift`, `lib/mint.py`, `providers/<name>/mint.py`): the vault makes a key through its vendor's API and
+  sends it to the capture destinations, under mint rules only the user makes. An adapter is one file in its provider's
+  folder, standard library only (everything that sees the admin credential is what the vault pinned: its path and
+  SHA-256 at `mint setup`), run by the unlock process alone as `PYTHON -I -S -B mint.py run` from `/` with the vault's
+  fixed environment, the request (the admin credential in it) on its standard input and one JSON answer on its standard
+  output; it refuses a redirect, a proxy and any endpoint but its vendor's (a test build's loopback aside). The admin
+  credential lives in the vault's `mint_kinds`, never among the secrets that fill or make tokens, and never reaches the
+  hub, an agent's command, an argument, the environment, a log, a record or an event. Agents name a kind, a target,
+  names and destinations; nothing else in a request is read (what a key may do is its kind's and the user's template's).
+  A rotation deletes the old key only after every destination has the new one; a mint that reached none deletes its new
+  key again. Shared code names no vendor. Only the user runs `mint setup|remove|revoke` and `rule add mint`, at their own
+  terminal. Tests: `python3 tests/test_secret_mint.py` (no VM; stand-in vendors on the loopback).
 - The hub (`lib/mcp_hub.py`, `MCP_HUB=on`; architecture.md "The hub") is one
   process per VM holding the one driver connection; Claude Code's bridge,
   `metacomputer call`, `web`, the GUI test harness and scripts (`lib/mcomp_sdk.py`)
@@ -643,7 +656,7 @@ metacomputer learn report | review | approve ID | list   # lessons from your own
   `python3 tests/test_vault_ops.py`, `python3 tests/test_vault_tokens.py`, `python3 tests/test_vault_approvals.py`, `python3 tests/test_vault_import.py`, `python3 tests/test_secret_fill.py`, `python3 tests/test_vault_payments.py`, and the boundary checks
   `test_guest_import`, `test_termsafe`, `test_key_pinning`, `test_build_refusals`, `test_owners`,
   `test_bench_workdir`, `test_bench_checks`, `test_vm_runner`, `test_vm_stop`, `test_reset_sync`, `test_plugin`, `test_mcpb`, `test_learn`, `test_storage`,
-  `test_install`, `test_events`, `test_doc_claims`, `test_release`, `test_handoff`, `test_tasks`, `test_hidden_text`, `test_multi_vm`, `test_vault_codes`, `test_secret_capture`, `test_guest_profiles`, `test_guests`, `test_macos`, `test_netpolicy`, `test_botcheck`, `test_browsers`, `test_traces`, `test_page_guest`, `test_update`, `test_agents`, `test_cloud_adapters`, `test_session_guard`, `test_remote`, `test_sprites`, `test_agent_setup`, `test_vault_payments`, `test_help`, `test_acting`, `test_vercel`, `test_cloudflare`, `test_hosts`, `test_aws` (no VM;
+  `test_install`, `test_events`, `test_doc_claims`, `test_release`, `test_handoff`, `test_tasks`, `test_hidden_text`, `test_multi_vm`, `test_vault_codes`, `test_secret_capture`, `test_secret_mint`, `test_guest_profiles`, `test_guests`, `test_macos`, `test_netpolicy`, `test_botcheck`, `test_browsers`, `test_traces`, `test_page_guest`, `test_update`, `test_agents`, `test_cloud_adapters`, `test_session_guard`, `test_remote`, `test_sprites`, `test_agent_setup`, `test_vault_payments`, `test_help`, `test_acting`, `test_vercel`, `test_cloudflare`, `test_hosts`, `test_aws` (no VM;
   `scripts/release.sh` runs exactly these; the multi-VM one uses a fake runner, never this Mac's VMs),
   `tests/test_options.py` (test VM only; it switches the VM's SSH and driver settings),
   `tests/test_storage_vm.py` (test VM only; it stops, starts and resets it), and

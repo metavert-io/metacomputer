@@ -176,6 +176,9 @@
 #           | capture --begin [--window-id W --site S] | --end | --status | --rules   keys a site makes (SECURITY.md)
 #           | rule add capture --site S --names NS/PATTERN --to DEST [--rotate] | dest add|remove|list
 #           | capture-policy --outside-rules refuse|ask | capture rollback NS/NAME   (capture: your own terminal)
+#           | mint KIND --for TARGET --as NS/NAME [--id-as NS/NAME] [--to DEST] [--rotate] [--json] | mint retry NS/NAME
+#           | mint --kinds | --rules   keys made on the Mac through a vendor's API (SECURITY.md); `mint setup KIND`,
+#           | `mint revoke NS/NAME`, `mint remove KIND` and `rule add mint ...` are yours (your own terminal)
 #           | pay CARD --origin URL (--total-selector CSS | --human) [--fill PART=CSS ...] | pay --purchase ID --field PART
 #           | pay --purchase KEY --done | merchant-rules URL | ap2 key|sign | wba status|directory|sign | shop-card NAME --spend-request ID
 #           | shop-complete CHECKOUT --shop DOMAIN --instrument FILE|-
@@ -329,16 +332,16 @@ mc_value_options() { # CMD
       --task --browser --device --wait --widths --threshold --baseline --watch --max-chars --name \
       --downloads" ;;
     secrets) echo "\
-      --account --agent --allow-frame --answer-timeout --api-host --api-path-prefix --app --approval \
-      --arg --auth-file --browser --browser-pid --ca --check-arg --checkout-jwt --cli --confirm --csv \
+      --account --adapter --agent --allow-frame --answer-timeout --api-host --api-path-prefix --app --approval \
+      --arg --as --auth-file --browser --browser-pid --ca --check-arg --checkout-jwt --cli --confirm --csv \
       --currency --days --expires --extra --field --file --fill --fill-key --fill-user --for --frame-origin \
-      --from --from-host --from-profile --gateway --header --host --host-key-alias --host-key-line \
-      --instrument --into --kind --label --length --link-host --max-per --max-purchase --merchant-max --name \
+      --from --from-host --from-profile --gateway --header --host --host-key-alias --host-key-line --id-as \
+      --instrument --into --kind --label --length --lifetime --link-host --max-per --max-purchase --merchant-max --name \
       --names --on-behalf-pid --ops-key --ops-user --origin --outside-rules --pass-env --password-selector \
-      --pattern --pay --port --profile --project --proxy-key --proxy-port --proxy-user --purchase \
-      --request --request-id --run --runtime --scope --secret --selector --session --shop --site \
-      --spend-request --stdin --tail --timeout --to --to-profile --total-label --total-selector --ttl --tunnel \
-      --tunnel-arg --tunnel-check-arg --tunnel-id --ucp-file --url --username --username-selector --vm \
+      --pattern --pay --port --profile --project --proxy-key --proxy-port --proxy-user --purchase --python \
+      --request --request-id --run --runtime --scope --secret --selector --session --setting --shop --site \
+      --spend-request --stdin --tail --targets --template --timeout --to --to-profile --total-label --total-selector \
+      --ttl --tunnel --tunnel-arg --tunnel-check-arg --tunnel-id --ucp-file --url --username --username-selector --vm \
       --wait --why --window-id" ;;
   esac
 }
@@ -3501,6 +3504,32 @@ do_secrets() { # the vault's commands, with this VM's name, port, keys, host key
       for a in "$@"; do if [ "$a" = --rules ]; then rules=1; else rest+=("$a"); fi; done
       if [ "$rules" = 1 ]; then exec "$VAULT_BIN" capture-info ${rest[@]+"${rest[@]}"}; fi
       export_options; exec "$PY" "$LAB_ROOT/lib/capture.py" "$@" ;;
+    mint)
+      # Keys made on the Mac (SECURITY.md "Keys made on the Mac (mint)"): the vault makes a key through its vendor's API
+      # (an adapter in its provider's folder, pinned by the vault at `mint setup`) and stores it under your mint rules;
+      # no computer is involved. `--kinds` lists what this checkout's providers make (lib/mint.py); `setup` (your own
+      # terminal) fills in the adapter and this Python; `--rules`, `retry`, `revoke` and `remove` are the vault's own.
+      local w rest=() view=""
+      for w in "$@"; do case "$w" in --kinds|--rules) view="$w" ;; *) rest+=("$w") ;; esac; done
+      if [ "$view" = --kinds ]; then exec "$PY" "$LAB_ROOT/lib/mint.py" kinds ${rest[@]+"${rest[@]}"}; fi
+      if [ "$view" = --rules ]; then exec "$VAULT_BIN" mint-info ${rest[@]+"${rest[@]}"}; fi
+      case "${1:-}" in
+        retry|revoke|remove) w="$1"; shift; exec "$VAULT_BIN" "mint-$w" "$@" ;;
+        setup)
+          shift
+          [ $# -ge 1 ] && [ "${1#-}" = "$1" ] \
+            || die "usage: metacomputer secrets mint setup KIND [--setting NAME=VALUE ...] [--template NAME=FILE ...] [--replace [--keep-credential]]"
+          local kind="$1" adapter given=" " extra=()
+          shift
+          for w in "$@"; do case "$w" in --adapter|--adapter=*|--python|--python=*) given="$given${w%%=*} " ;; esac; done
+          case "$given" in *" --adapter "*) ;; *)
+            adapter="$("$PY" -I -B "$LAB_ROOT/lib/mint.py" adapter "$kind")" || exit 2
+            extra+=(--adapter "$adapter") ;;
+          esac
+          case "$given" in *" --python "*) ;; *) extra+=(--python "$(command -v "$PY")") ;; esac
+          exec "$VAULT_BIN" mint-setup "$kind" ${extra[@]+"${extra[@]}"} "$@" ;;
+      esac
+      exec "$VAULT_BIN" mint "$@" ;;
     shop-complete|ap2)
       # Approvals that fill nothing (a Shop checkout, AP2 mandates): named for this VM, like any purchase. The vault runs
       # only the Shop CLI you pinned (`secrets shop-cli set`, your own terminal), never one a request names.

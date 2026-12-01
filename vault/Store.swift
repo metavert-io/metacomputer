@@ -179,6 +179,8 @@ struct Payload: Codable {
     var capture_dests: [String: CaptureDest]? = nil   // where captured keys go, defined only by you (Capture.swift)
     var captured: [String: CapturedEntry]? = nil      // what captures stored, by NS/NAME, with the value a rotation replaced
     var capture_outside: String? = nil      // "ask": a capture no rule covers asks you once; nil: refused
+    var mint_kinds: [String: MintKind]? = nil         // kinds of key the vault makes itself, with their admin credentials (Mint.swift)
+    var minted: [String: MintedEntry]? = nil          // what it made, by NS/NAME: the vendor's key id; its value only until delivered
 
     /// A new vault. `boundary`: the audit log's last seq now (records before the vault are legacy).
     static func fresh(boundary: Int) -> Payload {

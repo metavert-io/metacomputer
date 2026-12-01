@@ -4846,6 +4846,75 @@ def capture_claims():
 CLAIMS += capture_claims()
 
 
+def mint_claims():
+    """Keys made on the Mac (SECURITY.md "Keys made on the Mac (mint)", docs/mint.md, the skill's SECRETS.md):
+    vault/Mint.swift, vault/Store.swift, lib/mint.py. (Each adapter's own promises are in its provider's claims.tsv.)"""
+    mt, st, cap = raw("vault/Mint.swift"), raw("vault/Store.swift"), raw("vault/Capture.swift")
+
+    def fn(name):
+        i = mt.index(name)
+        j = mt.find("\n    func ", i + 1)
+        k = mt.find("\nfunc ", i + 1)
+        ends = [x for x in (j, k) if x > 0]
+        return mt[i:min(ends) if ends else len(mt)]
+    vendor = re.compile(r"(?<![a-z])(aws|amazon|iam|cloudflare|fly|sprites?)(?![a-z])", re.I)
+    return [
+        ("SECURITY.md", r"The vault runs it as `PYTHON -I -S -B ADAPTER run`, in isolated mode .*? from `/`, with the vault's fixed environment",
+         lambda m: 'runProcess(k.python, ["-I", "-S", "-B", k.adapter, "run"], env: helperEnv(), stdin: input, timeout: timeout,' in mt
+         and 'maxStdout: 1 << 20, cwd: "/")' in mt),
+        ("SECURITY.md", r"within (\d+) seconds, its output read up to 1 MiB and its error output dropped",
+         lambda m: f"let mintAdapterTimeout: TimeInterval = {m[1]}" in mt and "defer { wipe(&r.stdout); wipe(&r.stderr) }" in fn("func runMintAdapter")),
+        ("SECURITY.md", r"pins it: its real path and its SHA-256, and the Python you run metacomputer with \(by its path; its standard library isn't pinned by content\)",
+         lambda m: "adapter_sha256: sha256Hex(bytes)" in mt and "sha256Hex(b) == k.adapter_sha256" in mt
+         and "guard let real = realPath(k.adapter), real == k.adapter" in mt and "if let w = runPathProblem(py)" in mt),
+        ("SECURITY.md", r"An adapter changed since setup is refused until you set the kind up again",
+         lambda m: mt.index("if let why = mintAdapterProblem(kind, k) { return refuse(") < mt.index('let (made, whyNot) = runMintAdapter(kind, k, op: "create", extra)')),
+        ("SECURITY.md", r"It's stored inside the vault \(`mint_kinds`, apart from the secrets that fill or make tokens",
+         lambda m: "var mint_kinds: [String: MintKind]? = nil" in st and "var credential: [String: String]" in mt
+         and '"credential": k.credential' in fn("func runMintAdapter") and '"credential"' not in fn("func opMintInfo")
+         and "k.credential" not in fn("func opMint(") and "k.credential" not in fn("func finishMint")),
+        ("SECURITY.md", r"handed only to the kind's adapter, on its standard input, by the unlock process",
+         lambda m: "var input = Array((jsonLine(req)" in mt and 'stdin: input' in fn("func runMintAdapter")
+         and not any(re.search(r"(?<!spec)\.credential", fn(f)) for f in ("func opMint(", "func finishMint", "func deliverMinted", "func opMintInfo",
+                                                      "func opMintRetry", "func cmdMint(", "func cmdMintInfo", "func cmdMintRevoke"))),
+        ("SECURITY.md", r"A rotation deletes the old key only once every destination has the new one",
+         lambda m: fn("func finishMint").index("let results = deliverMinted(") < fn("func finishMint").index("note = deleteOldMinted(name, &entry, p)")
+         and 'guard e.state == "active", let old = e.old_key_id else { return nil }' in mt
+         and fn("func finishMint").index("if all {") < fn("func finishMint").index("note = deleteOldMinted(name, &entry, p)")),
+        ("SECURITY.md", r"a mint that reached no destination at all deletes its new key again",
+         lambda m: "} else if !reachedAny && !hadAny && !retry, let k = p.mint_kinds?[entry.kind], let kid = entry.key_id {" in mt),
+        ("SECURITY.md", r"the first one first \(it must take every part before any other gets one\)",
+         lambda m: "if !full && i == 0 { break }" in fn("func deliverMinted")),
+        ("SECURITY.md", r"`mint revoke` names every destination that still holds the value it deleted",
+         lambda m: "let holders = e.dests + (e.reached ?? [:]).keys.sorted()" in mt and "still hold" in fn("func cmdMintRevoke")),
+        ("SECURITY.md", r"whatever else it sends \(a template, permissions, a lifetime, a credential, an endpoint, a program\) is never read",
+         lambda m: set(re.findall(r'req\["([a-z_]+)"\]', fn("func opMint("))) == {"kind", "target", "name", "id_name", "dests", "rotate"}),
+        ("SECURITY.md", r"refuses without a terminal or under an agent session, and is confirmed like every rule",
+         lambda m: 'try requireTTY("rule add mint")' in mt and 'try requireTTY("mint setup")' in mt
+         and 'try requireTTY("mint revoke")' in mt and 'try requireTTY("mint remove")' in mt),
+        ("SECURITY.md", r"\*\*a lifetime\*\*: (\d+) days unless you say otherwise \(1 hour to (\d+) days\)",
+         lambda m: f"let defaultMintLifetime = {m[1]} * 86400" in mt and "let minMintLifetime = 3600" in mt
+         and f"let maxMintLifetime = {m[2]} * 86400" in mt),
+        ("SECURITY.md", r"\*\*an expiry\*\* \((\d+) days by default, at most (\d+)\)",
+         lambda m: "var seconds = defaultCaptureRuleSeconds" in fn("func cmdMintRuleAdd") and "n <= maxCaptureRuleSeconds" in fn("func cmdMintRuleAdd")
+         and f"let defaultCaptureRuleSeconds = {m[1]} * 86400" in cap and f"let maxCaptureRuleSeconds = {m[2]} * 86400" in cap),
+        ("SECURITY.md", r"or asks you once when you chose that with `capture-policy --outside-rules ask` \(the same setting as captures\): never for a rotation",
+         lambda m: '} else if p.capture_outside == "ask" {' in fn("func opMint(")
+         and 'guard !rotate else { return refuse(miss + "; a rotation deletes a key at the vendor' in mt),
+        ("SECURITY.md", r"shared code names no vendor",
+         lambda m: not vendor.search(mt) and not vendor.search(raw("lib/mint.py"))),
+        ("SECURITY.md", r"the record is reserved \(`minting`\) before the vendor is asked",
+         lambda m: fn("func opMint(").index('guard saveMinted(name, entry) else') < fn("func opMint(").index('runMintAdapter(kind, k, op: "create"')),
+        ("docs/mint.md", r"90 days unless you say otherwise; 1 hour to 365 days",
+         lambda m: "let defaultMintLifetime = 90 * 86400" in mt and "let maxMintLifetime = 365 * 86400" in mt),
+        ("skills/metacomputer/SECRETS.md", r"`--lifetime 30d` makes keys shorter-lived \((\d+) days unless said",
+         lambda m: f"let defaultMintLifetime = {m[1]} * 86400" in mt),
+    ]
+
+
+CLAIMS += mint_claims()
+
+
 def run_claims():
     print("each promise in the docs, against the code or setting that keeps it")
     for rel, pattern, test in CLAIMS:

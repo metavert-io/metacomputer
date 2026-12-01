@@ -77,3 +77,8 @@ docs/aws.md	only when that host's own setup made it, under that lock, once no in
 docs/aws.md	Its name, `ec2-mac-N`, is chosen under a lock, right before its record is written	machost.py	name = new_name(R)          # under the lock
 docs/aws.md	kept for 20 minutes\), so two creates at once never put three there	machost.py	RESERVE_S = 1200
 docs/aws.md	tagged `metacomputer=dedicated-host`, the operation and its claim as it's allocated	adapter.py	CLAIM_TAG: f"{op} {self.now_tag()}",
+docs/mint.md	Only `iam:CreateAccessKey`, `iam:ListAccessKeys` and `iam:DeleteAccessKey`, on users under that path	mint.py	POLICY_ACTIONS = ("iam:CreateAccessKey", "iam:ListAccessKeys", "iam:DeleteAccessKey")
+docs/mint.md	Only `iam:CreateAccessKey`, `iam:ListAccessKeys` and `iam:DeleteAccessKey`, on users under that path	mint.py	"Resource": "arn:aws:iam::ACCOUNT_ID:user/metacomputer-mint/*"}],
+SECURITY.md	each adapter refuses a redirect, a proxy and any endpoint but its vendor's	mint.py	urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect(),
+SECURITY.md	each adapter refuses a redirect, a proxy and any endpoint but its vendor's	mint.py	TEST_ENDPOINT = re.compile(r"^http://127\.0\.0\.1:[0-9]{1,5}$")
+SECURITY.md	AWS can limit it to making, listing and deleting access keys for users under one path	mint.py	"Action": list(POLICY_ACTIONS),

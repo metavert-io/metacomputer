@@ -16,6 +16,7 @@ credentials in the environment), reached through Fly's tunnel (`sprite proxy -W 
 | `cli.sh` | its own steps in `vm create`, `stop`, `net`, checkpoints and `reset`, `desktop-restart`, `logs` |
 | `build.sh` | its own build steps: the first step through Fly's channel, the desktop as Sprites services, the baseline checkpoint |
 | `guest/` | its bootstrap and the session's services (`/opt/metacomputer/sprite/`), copied into the payload as `sprite/` |
+| `mint.py` | keys made on the Mac (`secrets mint fly-deploy-token`, docs/mint.md): a deploy token for one Fly app with Fly's GraphQL API, as flyctl makes one (`createLimitedAccessToken`, profile `deploy`) and revokes it; about Fly's apps, not Sprites (this folder is Fly.io's in metacomputer); one file, the standard library only |
 | `settings.env`, `claims.tsv` | its settings; its doc-claims rows |
 
 **What keeps it apart**: Fly's network policy, outside the VM, is the one layer (no firewall of its own); everything of

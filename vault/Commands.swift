@@ -48,6 +48,11 @@ In your own terminal (these ask for the vault passphrase):
                                          a capture no capture rule covers: refused (the default) or asks you once
   capture-rollback NS/NAME [--to DEST ...]
                                          a rotated key's previous value back into its destinations
+  mint-setup KIND --adapter PATH --python PATH [--setting NAME=VALUE ...] [--template NAME=FILE ...] [--replace
+      [--keep-credential]]               a kind of key the vault makes itself through its vendor's API: the adapter
+                                         pinned, the admin credential typed hidden and kept inside the vault
+  mint-remove KIND | mint-revoke NS/NAME a kind (and its credential) out of the vault; a minted key deleted at the
+                                         vendor (its destinations named)
   ap2 init [--replace]                   make the key that signs AP2 mandates (prints its public half)
   shop-cli set [--cli PATH] [--runtime PATH] [--auth-file PATH] | shop-cli show
                                          pin Shopify's shop CLI (and node) for the vault: the only one it runs
@@ -83,6 +88,11 @@ You, from any terminal (they need Touch ID / your login password, or the passphr
       [--expires 90d] [--passphrase]     keys a page on that site shows go into those destinations as those names
                                          without asking; new names only unless --rotate (your own terminal only; a
                                          destination with no --check-arg needs --allow-unchecked for new names only)
+  rule add mint --kind KIND --targets PATTERN [...] --names NS/PATTERN [...] --to DEST [...] [--rotate |
+      --allow-unchecked] [--lifetime 90d] [--project DIR] [--expires 90d] [--passphrase]
+                                         keys of that kind made for those targets go into those destinations as those
+                                         names without asking (your own terminal only); --rotate also deletes the old
+                                         key at the vendor once every destination has the new one
   give ID --vm VM                        the value for a waiting one-time code request (of that VM), from stdin only (typed
                                          hidden at a terminal, or one line from a pipe); a terminal follows the
                                          usual approval, a pipe needs a `rule add code`
@@ -135,6 +145,9 @@ From anywhere (Claude uses these; they work only while the vault is unlocked):
   rule list [--json] | rule remove ID    unattended rules; remove one (a capture rule: your own terminal, the passphrase)
   capture-info [--json] | dest list [--json]
                                          capture rules, destinations, what was captured (names and fingerprints)
+  mint KIND --for TARGET --as NS/NAME [--id-as NS/NAME] [--to DEST ...] [--rotate] [--json]
+                                         a key made by its vendor's API, straight into your destinations under your
+                                         mint rules (never shown); mint-retry NS/NAME finishes one; mint-info [--json]
   audit-sink list | show NAME | test NAME
 
 Any time:
@@ -212,6 +225,12 @@ func runMain(_ argv: [String]) -> Int32 {
         case "capture-policy": return try cmdCapturePolicy(paths, rest)
         case "capture-info": return try cmdCaptureInfo(paths, rest)
         case "capture-rollback": return try cmdCaptureRollback(paths, rest)
+        case "mint": return try cmdMint(paths, rest)
+        case "mint-info": return try cmdMintInfo(paths, rest)
+        case "mint-retry": return try cmdMintRetry(paths, rest)
+        case "mint-setup": return try cmdMintSetup(paths, rest)
+        case "mint-remove": return try cmdMintRemove(paths, rest)
+        case "mint-revoke": return try cmdMintRevoke(paths, rest)
         case "policy": return try cmdPolicy(paths, rest)
         case "presence": return try cmdPresence(paths, rest)
         case "import-passwords": return try cmdImportPasswords(paths, rest)

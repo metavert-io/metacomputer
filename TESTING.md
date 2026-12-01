@@ -2836,7 +2836,7 @@ writes the lists with cloud-init's key options, `provision.sh` installs them roo
 before the config that names them, and `finalize.sh` removes the homes' copies only
 after `sshd -T` shows the lists in use.
 
-## Secrets vault: `tests/test_secrets.py`, `tests/test_vault_ops.py`, `tests/test_vault_tokens.py`, `tests/test_vault_approvals.py`, `tests/test_vault_import.py`, `tests/test_vault_codes.py`, `tests/test_secret_capture.py`, `tests/test_vault_vm.py`, `tests/test_vault_codes_vm.py`, `tests/test_secret_fill.py`, `tests/test_vault_payments.py`, `tests/test_payments_vm.py`
+## Secrets vault: `tests/test_secrets.py`, `tests/test_vault_ops.py`, `tests/test_vault_tokens.py`, `tests/test_vault_approvals.py`, `tests/test_vault_import.py`, `tests/test_vault_codes.py`, `tests/test_secret_capture.py`, `tests/test_secret_mint.py`, `tests/test_vault_vm.py`, `tests/test_vault_codes_vm.py`, `tests/test_secret_fill.py`, `tests/test_vault_payments.py`, `tests/test_payments_vm.py`
 
 Both need no VM, and every value in them is a dummy.
 
@@ -3255,6 +3255,34 @@ in the test, so no file holds one whole.
   removes; `capture_gate` refusing while the hub holds a value and masking with it; a stopped recording quarantined;
   sh's bytes, cut and `--json` fields, the action log's held text, the capture command's words, the hub's core limit;
   `record stop` blanking picture and sound on every path and deleting the VM's copy.
+
+`python3 tests/test_secret_mint.py` (about 150 checks, about 2 minutes; no VM, no real key or account, no network but
+this Mac's loopback) covers keys made on the Mac (`secrets mint`; SECURITY.md "Keys made on the Mac (mint)"): a TEST
+build of the vault in a folder of its own, every passphrase and credential typed into a pseudo-terminal, a stand-in of
+IAM's Query API (each request's Signature Version 4 checked with `providers/aws/ec2.py`), Cloudflare's token API and
+Fly.io's GraphQL token mutations on 127.0.0.1, and stand-in destination programs. Every key and credential is made at
+run time.
+- **each adapter against its vendor's documented shape:** AWS's published Signature Version 4 example and agreement
+  with `ec2.py`; ListAccessKeys before CreateAccessKey for exactly that user, NoSuchEntity as gone, no document type
+  or entity in an answer; Cloudflare's body (the owner's template, a name, an expiry, nothing else), user and account
+  paths, 404 as gone; Fly.io's app query, `createLimitedAccessToken` with the deploy profile for one app and a Go
+  duration, the FlyV1/Bearer header, revocation; no endpoint but the vendor's (a test build's loopback aside); each
+  one file of the standard library, run as `mint.py run`;
+- **the owner's part:** `mint setup`, `rule add mint` and `mint revoke` refused without a terminal and under an agent
+  session; templates checked at setup; the rule shown before the passphrase; Touch ID's stand-in while unlocked;
+- **rules and refusals:** a kind not set up, a target, name or destination outside the rule, a project, `--id-as`
+  where the kind takes none (and its absence where it's needed), a template the owner didn't write, `--rotate` under a
+  rule for new names only; an agent's request with its own template, permissions, lifetime, credential, endpoint or
+  adapter (none read); an option the command lacks (64);
+- **lifecycle:** new names only; a first destination that fails (the new key deleted again, no record), and the
+  same when that delete fails (kept for `mint retry`); a value a destination's form can't take (deleted again); a
+  rotation that reaches only some destinations (the old key kept), `mint retry` finishing it and then deleting the old
+  key, a vendor that fails that delete (said, retried); an adapter that doesn't answer in time (kept as interrupted,
+  cleared by `mint revoke`); revoke naming the destinations; asking once outside the rules, never for a rotation;
+- **what the vault runs:** a spy adapter sees `-I -S -B ... run` from `/`, the fixed environment and the credential only
+  on its standard input; an adapter changed since setup is refused; a locked vault is exit 3;
+- no minted value and no admin credential in any output, the unlock terminal, the audit log, the events or any file the
+  run made outside the owner's stores.
 
 `MCOMP_CONFIG=test-vm.env python3 tests/test_vault_codes_vm.py` (a test VM, 26 checks) serves a "mail" page
 (a code and links, on `http://localhost:8000`) and a "site" page (a code field that says whether it got the

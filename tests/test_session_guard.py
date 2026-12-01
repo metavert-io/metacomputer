@@ -225,6 +225,12 @@ FORMS = [
     ("secrets", ["capture-info", "--json"], "exempt"), ("secrets", ["dest", "list"], "exempt"),
     ("secrets", ["dest", "add", "d", "--run", "/bin/x"], "act"), ("secrets", ["capture-policy", "--outside-rules", "ask"], "act"),
     ("secrets", ["capture-rollback", "a/B"], "act"), ("secrets", ["capture", "rollback", "a/B"], "act"),
+    # keys made on the Mac: a mint uses this computer's vault (as a capture's); the kinds and the rules only read
+    ("secrets", ["mint", "aws-access-key", "--for", "u", "--as", "a/B"], "act"), ("secrets", ["mint", "retry", "a/B"], "act"),
+    ("secrets", ["mint", "--rules"], "exempt"), ("secrets", ["mint", "--kinds", "--json"], "exempt"),
+    ("secrets", ["mint-info", "--json"], "exempt"), ("secrets", ["mint", "setup", "k"], "act"), ("secrets", ["mint", "revoke", "a/B"], "act"),
+    ("secrets", ["mint-retry", "a/B"], "act"), ("secrets", ["mint-revoke", "a/B"], "act"), ("secrets", ["mint-remove", "k"], "act"),
+    ("secrets", ["mint-setup", "k", "--adapter", "/a", "--python", "/p"], "act"),
     ("shop", ["status"], "exempt"), ("shop", ["login", "--wait", "90"], "exempt"), ("shop", ["--help"], "exempt"),
     ("shop", ["complete", "c", "--shop", "s"], "act"), ("shop", ["card", "n", "--spend-request", "r"], "act"), ("shop", [], "act"),
 ]

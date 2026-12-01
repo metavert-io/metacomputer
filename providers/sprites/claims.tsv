@@ -8,3 +8,8 @@ SECURITY.md	no process outside the session is\s+visible, so another process's `/
 SECURITY.md	no process outside the session is\s+visible, so another process's `/proc/PID/root` \(whose `/\.sprite` would be the real one\) can't be used	guest/rootfs/opt/metacomputer/sprite/in-session	"$(readlink "/proc/$c/ns/pid")" != "$(readlink /proc/self/ns/pid)"
 SECURITY.md	Fly refuses raw IP addresses \(an address is let through only after an allowed name resolved to it\), private ranges, the metadata service and Fly's own private network	manifest.py	!"outside_egress": {"enforced": True, "private_ranges": True, "metadata": True, "off": True}
 SECURITY.md	Fly refuses raw IP addresses \(an address is let through only after an allowed name resolved to it\), private ranges, the metadata service and Fly's own private network	manifest.py	outside_egress={"enforced": True, "private_ranges": True, "metadata": True, "off": True}
+docs/mint.md	\(`createLimitedAccessToken`, profile `deploy`, that app, an expiry\)	mint.py	"profile": "deploy",
+docs/mint.md	\(`createLimitedAccessToken`, profile `deploy`, that app, an expiry\)	mint.py	"profileParams": {"app_id": app}, "expiry": go_duration(life)}})
+docs/mint.md	with `org`, a token is made only for an app in that organization	mint.py	if want and org.get("slug") != want:
+SECURITY.md	each adapter refuses a redirect, a proxy and any endpoint but its vendor's	mint.py	urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect(),
+SECURITY.md	each adapter refuses a redirect, a proxy and any endpoint but its vendor's	mint.py	TEST_ENDPOINT = re.compile(r"^http://127\.0\.0\.1:[0-9]{1,5}$")
