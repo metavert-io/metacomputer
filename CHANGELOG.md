@@ -108,7 +108,9 @@ All notable changes to metacomputer are recorded here. The format follows
   program running as you can read from the VM's key folder, and its input is the VM's own keyboard and pointer, so
   whoever has it can answer the VM's privacy prompts. It's Apple's private VNC server, held to loopback by mcomp-vm
   (SECURITY.md, "A macOS computer's live view"): if Apple changes it, the runner's check fails and the VM runs without
-  it. A host's agent relays it only to that VM's controller, with every relay's checks.
+  it. A host's agent relays it only to that VM's controller, with every relay's checks. Apple's server can also end
+  the VM's runner (and the VM, as a power cut): a client without the DesktopSize encoding, or a connection after one
+  that left before its handshake, which any local program can cause (SECURITY.md, "What doesn't hold").
 - **A controlling Mac now holds its hosted macOS VMs' setup admin password** (it makes it, in its login Keychain), as
   it holds every key for them; the host keeps it too.
 

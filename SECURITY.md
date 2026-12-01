@@ -781,6 +781,13 @@ pointer, as a person's at its window is: whoever has the live view can answer th
 its owner approves through it. VNC's own authentication is weak and VNC doesn't encrypt: the port stays on loopback,
 and other devices reach it through SSH or your tailnet as below.
 
+**What doesn't hold: Apple's server can end the VM.** Seen in testing, each a trap in Virtualization.framework that
+ends the runner's process and the VM with it (as a power cut, unsaved work lost): a client whose encodings leave out
+DesktopSize (Screen Sharing's send it), and a connection that comes after another one went away before finishing its
+VNC handshake. The second needs no password: any program on this Mac (or on a Mac host, the host) that can reach the
+port can stop a macOS VM that way. It's a denial of service, not a way in. metacomputer's own clients finish their
+handshake (`lib/rfb.py`); a relay cut off mid-handshake could set it off.
+
 **From another device.** The port stays on 127.0.0.1. `metacomputer view`
 prints an SSH tunnel. `view --tailnet` prints the `tailscale serve` command that
 would publish the port to your own tailnet, and its undo; metacomputer never

@@ -154,7 +154,9 @@ Two, both of the VM's own display:
   `view --remember` saves its password for Screen Sharing. The runner checks on each start that Apple's VNC server
   still binds 127.0.0.1 only; when it can't (an older runner, the port taken, an Apple change), the VM runs without
   this live view and says so. It's Virtualization.framework's own VNC server, a private Apple class, held to loopback
-  by mcomp-vm (SECURITY.md, "A macOS computer's live view").
+  by mcomp-vm (SECURITY.md, "A macOS computer's live view"). Apple's server can end the VM (as a power cut) when a
+  connection follows one that left before finishing its handshake, or a client leaves out the DesktopSize encoding:
+  use Screen Sharing or another full VNC client, and don't point port scanners at it.
 
 A VM on a Mac host has only the second, relayed to this Mac by the host's agent: `view --open` there opens it in Screen
 Sharing here ([hosts.md](hosts.md)).
