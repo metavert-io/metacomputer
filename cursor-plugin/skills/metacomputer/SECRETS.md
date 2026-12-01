@@ -168,7 +168,7 @@ metacomputer secrets rule add capture --site https://console.example.com --names
 
 - `{name}` is the capture's `NS/NAME` (`{ns}` and `{var}` its two parts); the value always arrives on the program's standard input, never in its arguments. `--stdin env` sends `VAR=value` (for a deploy platform's "secrets import"), `--check-arg ...` lets the program say whether a name already exists (exit 0 yes, 1 no).
 - `--to keys --to deploy` fans out, the first one first: nothing goes on to the next when the first fails.
-- `--rotate` lets a capture replace a stored value (the previous one is kept: `metacomputer secrets capture rollback NS/NAME` puts it back). Without it, an existing name refuses.
+- `--rotate` lets a capture replace a stored value (the previous one, when it too came through a capture, is kept: `metacomputer secrets capture rollback NS/NAME` puts it back). Without it, an existing name refuses.
 - Or, instead of a rule: `metacomputer secrets capture-policy --outside-rules ask` makes a capture no rule covers ask the user once (at their vault terminal, Touch ID or `approve ID`); tell them it's waiting.
 
 ### Capture, then fill (from one console to another)

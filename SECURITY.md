@@ -3484,7 +3484,8 @@ locked). What's confirmed is what's stored, and the rule lives inside the vault.
 - **new names only** by default: a name that already exists (in the vault's record of captures, as a vault
   destination's secret, or where a destination's own check says so) refuses. `--rotate` allows a replacement and keeps
   the value it replaced, which `metacomputer secrets capture rollback NS/NAME` (your terminal, the passphrase) sends
-  back to the destinations;
+  back to the destinations. (The vault keeps the previous value of what came in through a capture; it can't read a
+  value a destination held from elsewhere, so the answer's `previous_kept` says whether there is one);
 - **an expiry**: 90 days by default, at most 365 (a capture rule only lets a key in, never out).
 
 Inside a rule nothing asks. Outside every rule a capture is refused, unless you set

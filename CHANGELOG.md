@@ -18,7 +18,7 @@ All notable changes to metacomputer are recorded here. The format follows
   `metacomputer secrets capture HANDLE --as NS/NAME [--to DEST]` has the hub hand it to the vault, which stores it only
   under a capture rule you made in your own terminal (`secrets rule add capture --site S --names NS/PATTERN --to DEST
   [--rotate]`, Touch ID or the passphrase): the page's site, the name, the destinations, new names only unless
-  `--rotate` (which keeps the previous value: `secrets capture rollback`). Outside the rules a capture is refused, or
+  `--rotate` (which keeps a previously captured value: `secrets capture rollback`). Outside the rules a capture is refused, or
   asks you once (`secrets capture-policy --outside-rules ask`). Destinations are yours alone (`secrets dest add NAME
   --run PROGRAM ... | --vault ...`, the passphrase): a program you pin by path and contents, run by the vault with the
   value on its standard input, or the vault itself (to fill into another console, or for API tokens); fan-out goes
