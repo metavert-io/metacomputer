@@ -751,23 +751,33 @@ protect for long (the same as a paste, but without your looking).
 ### A macOS computer's live view
 
 Nothing in a macOS VM listens for a live view: its runner (mcomp-vm 0.7.2-mcomp.4 or later, `run --vnc loopback`)
-serves the VM's display itself, with Virtualization.framework's own VNC server, on this Mac's `127.0.0.1:VNC_PORT`
-only; the gateway forwards nothing to that port for it. That server is a **private Apple class** (`_VZVNCServer`: no
-public API serves a VM's display), with no bind address: started as Lume starts it, it listens on every interface. So
-mcomp-vm starts it inside its guards and gives it the VM only once they hold:
+serves the VM's display itself on this Mac's `127.0.0.1:VNC_PORT` only; the gateway forwards nothing to that port for
+it. The display comes from Virtualization.framework's own VNC server, a **private Apple class** (`_VZVNCServer`: no
+public API serves a VM's display), but no viewer talks to it: the runner's **front door** is the one listener on that
+port. It does the VNC handshake and authentication itself, and only for a viewer that gave the password does it open a
+connection to Apple's server, do that whole handshake itself (with a password of the server's own, made for the run,
+that never leaves the runner), then relay: the server's bytes as they are, the viewer's message by message, each
+whole, the DesktopSize encoding added to every encodings list, and any message it doesn't know ending that viewer's
+connection. Apple's server has no bind address (started as Lume starts it, it listens on every interface), so
+mcomp-vm starts it on a free port inside its guards and gives it the VM only once they hold:
 
 - the private classes and methods it calls are looked up first;
 - a small library loaded with the runner (`libmcomp-vnc-loopback.dylib`, linked at launch) interposes Network.framework's
   calls that set where a listener listens and, armed only while the server starts (checked first to take effect), makes
   any address but a loopback one 127.0.0.1, with the same port;
-- the runner reads its own listeners back from the kernel (libproc): at least one on the port, and every one on
-  127.0.0.1 or ::1, or the server is stopped and the run fails, before the VM is attached.
+- the same library wraps that listener's handler for new connections: only a connection from a 127.0.0.1 source port
+  the front door listed for it reaches Apple's server, and any other is closed before the server sees it (the runner
+  checks that the handler was wrapped and that a connection it didn't list gets nothing);
+- the runner reads its own listeners back from the kernel (libproc): every one on 127.0.0.1 or ::1, the front door's
+  and the server's among them, and no other new one, or everything is stopped and the run fails, before the VM is
+  attached.
 
 Before every start metacomputer runs the runner's own check (`vnc-loopback-check`: the same server and guards, with no
 VM, on a free port; greeted on 127.0.0.1, not reached on this Mac's other addresses). If Apple removes or changes the
-private class, or how it binds, the check fails and the VM runs without a live view, saying so. Where it ends: a change
-in how the server binds that the library doesn't see would let that check's own server (a throwaway password, no VM)
-listen on another address for the moment before it's read back and stopped. The window on this Mac's screen (`view
+private class, or how it binds, the check fails and the VM runs without a live view, saying so. (The check also takes a
+viewer through the front door to Apple's server and has a wrong password turned away.) Where it ends: a change in how
+the server binds or takes connections that the library doesn't see would let that check's own server (a password
+nobody has, no VM) listen on another address for the moment before it's read back and stopped. The window on this Mac's screen (`view
 --open`, the approvals here) doesn't depend on it.
 
 **Its password** is the VM's own: 8 letters and digits in its key folder's `vnc-pass` (0600), made at its first start,
@@ -781,12 +791,19 @@ pointer, as a person's at its window is: whoever has the live view can answer th
 its owner approves through it. VNC's own authentication is weak and VNC doesn't encrypt: the port stays on loopback,
 and other devices reach it through SSH or your tailnet as below.
 
-**What doesn't hold: Apple's server can end the VM.** Seen in testing, each a trap in Virtualization.framework that
-ends the runner's process and the VM with it (as a power cut, unsaved work lost): a client whose encodings leave out
-DesktopSize (Screen Sharing's send it), and a connection that comes after another one went away before finishing its
-VNC handshake. The second needs no password: any program on this Mac (or on a Mac host, the host) that can reach the
-port can stop a macOS VM that way. It's a denial of service, not a way in. metacomputer's own clients finish their
-handshake (`lib/rfb.py`); a relay cut off mid-handshake could set it off.
+**Why the front door: Apple's server can end the VM.** Seen in testing, each a trap in Virtualization.framework that
+ends the runner's process and the VM with it (as a power cut, unsaved work lost), when viewers reached it directly: a
+viewer whose encodings leave out DesktopSize, and a connection that comes after another one went away before finishing
+its VNC handshake, which needed no password (any program on this Mac, or a web page's request to 127.0.0.1, could stop
+a macOS VM that way). Behind the front door neither reaches it. Tested live on a macOS VM: a connection opened and
+closed, an HTTP request, a wrong password, a viewer sending raw-only encodings, a drop mid-handshake then a viewer, two
+viewers at once, a viewer killed mid-session then another, and another program connecting to Apple's server's own
+port; the VM ran through all of them, and its display still came through.
+
+**What doesn't hold:** a viewer that can't handle a DesktopSize update (which the server may now always send) can drop;
+the VM doesn't. A program running as you can keep the front door's eight places busy and keep viewers out while it
+does (the live view, not the VM). Apple's server keeps its traps: the front door and the filter keep what set them off
+away from it, and the run's checks fail it if the filter isn't in place.
 
 **From another device.** The port stays on 127.0.0.1. `metacomputer view`
 prints an SSH tunnel. `view --tailnet` prints the `tailscale serve` command that

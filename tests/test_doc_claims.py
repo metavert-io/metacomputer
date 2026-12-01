@@ -1608,8 +1608,8 @@ CLAIMS = [
      lambda m: '{ \\"host\\": \\"127.0.0.1:$VNC_PORT\\", \\"guest\\": \\"$NET_GUEST_IP:5900\\" }' in sh_function("scripts/lib.sh", "netgw_render")
      and "mc_guest_has guest_vnc && vncfwd=" in sh_function("scripts/lib.sh", "netgw_render")),
     # A macOS computer's live view: the runner's loopback mode, checked first, its password from the VM's own file
-    ("SECURITY.md", r"serves the VM's display itself, with Virtualization\.framework's own VNC server, on this Mac's `127\.0\.0\.1:VNC_PORT`\s+"
-                    r"only; the gateway forwards nothing to that port for it",
+    ("SECURITY.md", r"serves the VM's display itself on this Mac's `127\.0\.0\.1:VNC_PORT` only; the gateway forwards nothing to that port for\s+"
+                    r"it",
      lambda m: 'MC_RUN_VNC=(--vnc loopback --vnc-port "$VNC_PORT" --vnc-password-file "$(vnc_file)")' in sh_function("scripts/lib.sh", "runner_vnc_args")
      and "mc_guest_has runner_vnc || return 0" in sh_function("scripts/lib.sh", "runner_vnc_args")
      and '"${MC_RUN_VNC[@]}"' in sh_function("scripts/lib.sh", "vm_start") and "runner_vnc_args" in sh_function("scripts/lib.sh", "vm_start")
