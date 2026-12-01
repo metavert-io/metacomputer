@@ -8,12 +8,10 @@ let usageText = usageHead + railHelp(.yourTerminal, also: interimYourTerminalHel
     + railHelp(.anywhere, also: interimAnywhereHelp) + usageTail
 
 private let interimYourTerminalHelp: [(Int, String)] = [
-    (10, "  ap2 init [--replace]                   make the key that signs AP2 mandates (prints its public half)\n"),
     (20, "  shop-cli set [--cli PATH] [--runtime PATH] [--auth-file PATH] | shop-cli show\n                                         pin Shopify's shop CLI (and node) for the vault: the only one it runs\n  spend-resolve [NAME [--extra AMOUNT] | --discard-pending]\n                                         Shop completions the vault couldn't record: list them, settle NAME's by hand\n                                         (after checking the order in Shop), or drop records the vault can't verify\n"),
 ]
 private let interimAnywhereHelp: [(Int, String)] = [
     (10, "  shop-complete CHECKOUT --vm VM --shop DOMAIN --instrument FILE|- [--account SHOP]\n                                         a Shop checkout through your Shop account: read, approved, read again (unchanged),\n                                         then completed by the vault with the Shop CLI you set\n  shop-card NAME --spend-request ID [--wait 90]\n                                         a Shop spend request's single-use card, read by the vault from Shop's CLI file\n"),
-    (20, "  ap2 key [--json] | ap2 sign CARD --vm VM --origin https://shop --checkout-jwt FILE|- [--ttl 15m]\n                                         AP2 checkout and payment mandates for an approved checkout (the card's policy)\n"),
 ]
 
 private let usageHead = """
@@ -219,7 +217,6 @@ func runMain(_ argv: [String]) -> Int32 {
         case "shop-cli": return try cmdShopCLI(paths, rest)
         case "spend-resolve": return try cmdSpendResolve(paths, rest)
         case "shop-card": return try cmdShopCard(paths, rest)
-        case "ap2": return try cmdAP2(paths, rest)
         case "relay": return try cmdRelay(paths, rest)
         case "requests": return try cmdRequests(paths, rest)
         case "settle": return try cmdSettle(paths, rest)

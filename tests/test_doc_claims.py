@@ -3433,14 +3433,14 @@ CLAIMS = [
      lambda m: 'if (typeof mod.registerHooks !== "function") {' in raw("vault/Payments.swift")
      and 'if r.status == 97 && err.contains("metacomputer-confinement: no module.registerHooks") {' in raw("vault/PaymentServer.swift")),
     ("SECURITY.md", r"the payment mandate\s+says so \(`risk_data\.checkout_signature_verified: false`\), the question and its summary say so, and an agent card refuses\s+to sign",
-     lambda m: '"risk_data": ["checkout_signature_verified": false, "approved_by": approvedBy]' in raw("vault/AP2.swift")
-     and "is an agent card: it signs AP2 mandates only for a checkout whose merchant signature is verified" in raw("vault/PaymentServer.swift")
-     and "notes: [\"AP2 mandates; the merchant's signature on the checkout isn't verified\"]" in raw("vault/PaymentServer.swift")),
+     lambda m: '"risk_data": ["checkout_signature_verified": false, "approved_by": approvedBy]' in raw("payments/ap2/vault/AP2.swift")
+     and "is an agent card: it signs AP2 mandates only for a checkout whose merchant signature is verified" in raw("payments/ap2/vault/AP2Rail.swift")
+     and "notes: [\"AP2 mandates; the merchant's signature on the checkout isn't verified\"]" in raw("payments/ap2/vault/AP2Rail.swift")),
     ("SECURITY.md", r"no field given twice at any depth \(checked on\s+the raw JSON, before it's read\)",
-     lambda m: "guard jsonKeysUnique(pb) == true, jsonKeysUnique(hb) == true else {" in raw("vault/AP2.swift")
-     and raw("vault/AP2.swift").index("guard jsonKeysUnique(pb) == true") < raw("vault/AP2.swift").index('if let c = obj["currency"]')),
+     lambda m: "guard jsonKeysUnique(pb) == true, jsonKeysUnique(hb) == true else {" in raw("payments/ap2/vault/AP2.swift")
+     and raw("payments/ap2/vault/AP2.swift").index("guard jsonKeysUnique(pb) == true") < raw("payments/ap2/vault/AP2.swift").index('if let c = obj["currency"]')),
     ("SECURITY.md", r"Each checkout \(its merchant and its id, however the JWT is written or signed\) is signed once",
-     lambda m: 'let tag = "ap2:" + String(sha256Hex(Array((claim.merchantID + "\\u{0}" + claim.website + "\\u{0}" + claim.checkoutID).utf8)).prefix(16))' in raw("vault/PaymentServer.swift")),
+     lambda m: 'let tag = "ap2:" + String(sha256Hex(Array((claim.merchantID + "\\u{0}" + claim.website + "\\u{0}" + claim.checkoutID).utf8)).prefix(16))' in raw("payments/ap2/vault/AP2Rail.swift")),
     ("SECURITY.md", r"completed only when the whole checkout is the same, compared as the CLI wrote it, every\s+number by its exact text, never converted",
      lambda m: "guard let again = co2, checkoutFingerprint(raw: raw2) == fp, m2?.minor == money.minor, m2?.currency == cur, offers(raw2) else {" in raw("vault/PaymentServer.swift")
      and "return sha256Hex(Array(lexCanonical(.obj(fields.filter { !drop.contains($0.0) })).utf8))" in raw("vault/PaymentServer.swift")
@@ -3470,7 +3470,7 @@ CLAIMS = [
      and "if !pendingJournal(p).1.isEmpty {" in raw("vault/PaymentServer.swift")
      and 'try requireTTY("spend-resolve")' in raw("vault/Payments.swift")),
     ("SECURITY.md", r"the payable total's own currency, when it names one,\s+must be the checkout's",
-     lambda m: 'if let c = payable[0]["currency"] { guard let cs = c as? String else' in raw("vault/AP2.swift")),
+     lambda m: 'if let c = payable[0]["currency"] { guard let cs = c as? String else' in raw("payments/ap2/vault/AP2.swift")),
     ("SECURITY.md", r"A clip-path counts only\s+when it can be placed exactly",
      lambda m: "if ((clips && !ident) || (overflows && !aligned)) return false;" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")
      and "if (!(a >= 4 && a / perim(V) >= 0.5)) return false;" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")

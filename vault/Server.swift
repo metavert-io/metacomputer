@@ -197,7 +197,7 @@ let requesterLeftReason = "stopped: the program that asked went away or withdrew
 /// then the payment rails' (vault/PaymentRails.swift).
 let withdrawableOps: Set<String> = coreWithdrawableOps.union(railWithdrawableOps())
 let coreWithdrawableOps: Set<String> = ["fill", "login", "session_save", "session_load", "token", "renew", "code_give", "code_put",
-                                        "code_relay", "code_fill", "pay", "pay_fill", "shop_complete", "shop_card", "ap2_sign", "capture"]
+                                        "code_relay", "code_fill", "pay", "pay_fill", "shop_complete", "shop_card", "capture"]
 
 /// A connection read while the unlock process waited for an answer, served once it's free.
 struct DeferredRequest {
@@ -1254,8 +1254,6 @@ final class UnlockServer {
         case "pay_end": res = opPayEnd(req, who)
         case "shop_complete": res = opShopComplete(req, who)
         case "shop_card": res = opShopCard(req, who)
-        case "ap2_key": res = opAP2Key()
-        case "ap2_sign": res = opAP2Sign(req, who)
         case "settle":
             // Answered only here, in order: every request that reached this process before it has finished (requests
             // that arrive during a question wait behind it). A requester that couldn't confirm its own request stopped

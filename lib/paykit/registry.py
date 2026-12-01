@@ -14,6 +14,7 @@ import json
 import os
 
 RAILS = (
+    "ap2",
     "web-bot-auth",
     "merchant-rules",
 )

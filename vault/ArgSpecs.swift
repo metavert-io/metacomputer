@@ -65,9 +65,6 @@ let coreArgSpecs: [String: ArgSpec] = [
     "shop-cli set": ArgSpec(values: ["cli", "runtime", "auth-file"]),
     "shop-cli show": ArgSpec(),
     "spend-resolve": ArgSpec(values: ["extra"], flags: ["discard-pending"], words: 0...1),
-    "ap2 init": ArgSpec(flags: ["replace"]),
-    "ap2 key": ArgSpec(flags: ["json"]),
-    "ap2 sign": ArgSpec(values: Set(["vm", "origin", "checkout-jwt", "ttl"]).union(useOpts), words: 1...1),
     "requests": ArgSpec(flags: ["json"]),
     "settle": ArgSpec(values: ["timeout"]),
     "approve": ArgSpec(values: ["scope", "vm"], flags: ["passphrase", "json"], words: 1...1),
@@ -124,7 +121,7 @@ let coreArgSpecs: [String: ArgSpec] = [
 /// The commands whose first word is a subcommand (`rule add ...`): its form is "COMMAND SUB". The core's, then the
 /// payment rails'.
 let subcommandCommands: Set<String> = coreSubcommandCommands.union(railSubcommandCommands())
-let coreSubcommandCommands: Set<String> = ["ap2", "rule", "session", "audit-sink", "shop-cli", "dest"]
+let coreSubcommandCommands: Set<String> = ["rule", "session", "audit-sink", "shop-cli", "dest"]
 
 /// Commands that don't take arguments of their own: ssh's ProxyCommand for a provider's tunnel passes them on whole.
 let passThroughCommands: Set<String> = ["_tunnel"]
