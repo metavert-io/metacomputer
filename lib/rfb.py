@@ -3,9 +3,12 @@
 encryption of one block, as RFB uses it), then pointer and key events, nothing else; it never reads the screen.
 Stdlib only.
 
-    python3 lib/rfb.py type --port P    two lines on standard input: the live view's password, then the text to type
-                                        (lowercase letters, digits and hyphens, 64 at most: a typeable password), sent as
-                                        key events to 127.0.0.1:P only. Neither is ever an argument, printed or logged.
+    python3 lib/rfb.py type --port P --input-fd N
+                                        at the user's own terminal only (lib/owners.py at_user_terminal: exit 3
+                                        otherwise, nothing done): two lines on descriptor N (3-9), the live view's
+                                        password, then the text to type (lowercase letters, digits and hyphens, 64 at
+                                        most: a typeable password), sent as key events to 127.0.0.1:P only. Neither is
+                                        ever an argument, printed or logged.
 
 A guest's own approval command (its cli.sh) types a VM's setup admin's password this way for a VM on a Mac host, on its
 owner's cue, into the box the guest opened in the VM's live view (the relay here). The runner's live view turns the key events
@@ -208,6 +211,16 @@ class LiveView:
 TYPEABLE = re.compile(r"[a-z0-9-]{1,64}")
 
 
+def type_text(port, password, text):
+    """TEXT (TYPEABLE) typed into the live view on 127.0.0.1:PORT as key events, after VNC authentication with PASSWORD;
+    ValueError before anything is connected when the text isn't one it types."""
+    if not TYPEABLE.fullmatch(text or "") or not password:
+        raise ValueError("lowercase letters, digits and hyphens, 64 at most, and the live view's password")
+    with LiveView(port, password, timeout=10.0) as v:
+        v.type(text, pause=0.05)
+    return len(text)
+
+
 def main(argv=None):
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import strictargs
@@ -215,23 +228,38 @@ def main(argv=None):
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("type")
     p.add_argument("--port", type=int, required=True)
+    p.add_argument("--input-fd", type=int, required=True)
     a = ap.parse_args(argv)
-    if not 1024 <= a.port <= 65535:
-        print("rfb.py: --port 1024-65535", file=sys.stderr)
+    import owners
+    # The user's own step: its keystrokes reach the VM as its own keyboard (they answer its privacy prompts).
+    if not owners.at_user_terminal((0,)):
+        print("rfb.py: typing into a live view is the user's own step, at their own terminal (metacomputer's approvals "
+              "run it there): nothing was typed", file=sys.stderr)
+        return 3
+    if not 1024 <= a.port <= 65535 or not 3 <= a.input_fd <= 9:
+        print("rfb.py: --port 1024-65535, --input-fd 3-9", file=sys.stderr)
         return 2
-    lines = sys.stdin.read(4096).split("\n")
-    password, text = (lines + ["", ""])[:2]
-    if not password or not TYPEABLE.fullmatch(text):
-        print("rfb.py: standard input is the live view's password, then the text (lowercase letters, digits and "
-              "hyphens, 64 at most); nothing was typed", file=sys.stderr)
-        return 2
+    data = b""
     try:
-        with LiveView(a.port, password, timeout=10.0) as v:
-            v.type(text, pause=0.05)
+        while len(data) < 4096:
+            chunk = os.read(a.input_fd, 4096 - len(data))
+            if not chunk:
+                break
+            data += chunk
+    except OSError:
+        print(f"rfb.py: nothing to read on descriptor {a.input_fd}; nothing was typed", file=sys.stderr)
+        return 2
+    password, text = (data.decode("utf-8", "replace").split("\n") + ["", ""])[:2]
+    try:
+        n = type_text(a.port, password, text)
+    except ValueError:
+        print(f"rfb.py: descriptor {a.input_fd} holds the live view's password, then the text (lowercase letters, "
+              "digits and hyphens, 64 at most); nothing was typed", file=sys.stderr)
+        return 2
     except (OSError, VNCError) as e:
         print(f"rfb.py: the live view on 127.0.0.1:{a.port}: {e}; nothing more was typed", file=sys.stderr)
         return 1
-    print(f"rfb.py: typed {len(text)} characters into the live view", file=sys.stderr)
+    print(f"rfb.py: typed {n} characters into the live view", file=sys.stderr)
     return 0
 
 

@@ -444,7 +444,9 @@ root), stopped at the end.
   `vm create --on h1 --os macos` (both passwords here and there), `view --tunnel` carried to the runner stand-in,
   `view --print`, `macos approve` no longer refused as the host owner's, `macos baseline` asking the host.
 - `lib/rfb.py type` against a stand-in VNC server: VNC authentication, then only key events (down, up); a refused
-  password sends nothing; anything but lowercase letters, digits and dashes is refused before connecting.
+  password sends nothing; anything but lowercase letters, digits and dashes is refused before connecting; run without
+  the user's own terminal (an agent's call) it types nothing (exit 3); `macos approve` hands it both passwords on
+  descriptor 3, never an argument.
 
 ## Fly Sprites: `tests/test_sprites.py`
 

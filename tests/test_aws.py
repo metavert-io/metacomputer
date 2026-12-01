@@ -3027,7 +3027,7 @@ def mac_host_cli_stubbed(td):
             return r, open(log).read()
         m1 = os.path.join(b.co, "config", "vms", "m1.env")
         for args, env, want in (
-                (["--os", "macos", "--allocate-host", "--yes", "--approve", "later"], {}, "aren't for a VM on a Mac host"),
+                (["--os", "macos", "--allocate-host", "--yes", "--setup-help", "none"], {}, "aren't for a VM on a Mac host"),
                 (["--os", "macos", "--yes", "--ssh-port", "1", "--vnc-port", "2"], {}, "ports: 1024-65535"),
                 (["--os", "ubuntu", "--mac-host", "--yes", "--from", "m0"], {}, "--from with --on aws"),
                 (["--os", "macos", "--yes", "--sprite", "x"], {}, "aren't for a VM on a Mac host"),

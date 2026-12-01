@@ -153,6 +153,7 @@ PROGRAMS = {
     "lib/hostkit/hosted.py": NONE,                          # vm delete's bookkeeping for a VM it just deleted
     "lib/hostkit/vault-tunnel": THROUGH,                    # ssh to a host's agent, as the vault's binding pinned it
     "lib/procinfo.py": NONE,                               # reads the Mac's process table
+    "lib/rfb.py": USER,                                    # types into a VM's live view: the owner's approvals only
     "lib/proxywrap.py": THROUGH,                            # the caller's command (a provider's tunnel)
     # A Vercel sandbox's broker: started by lib/remote.py's create, wake and checkpoint hooks (each waits), it carries
     # the connections of commands that wait on their own, and keeps the session going only while one is open.

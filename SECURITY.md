@@ -2053,7 +2053,8 @@ What doesn't hold:
 - **A macOS VM on a host is approved from the controller, through its live view.** `macos approve` there holds the VM
   on the controller (the owner's sitting: its hub stopped, no agent's call reaches it), opens the relayed live view in
   Screen Sharing and types the setup admin's password through it (as key events, on its owner's Return at their own
-  terminal). Whoever holds the controller's key for the host and the live-view password can do the same: the host's
+  terminal; the helper that types, `lib/rfb.py type`, types nothing without that terminal, and takes both passwords on
+  a descriptor, never an argument). Whoever holds the controller's key for the host and the live-view password can do the same: the host's
   relay is the controller's owner's channel, guarded by the same-account limit as every live view. The host's owner can
   still approve it on the host's own screen. After the approvals, `approved NAME` makes the host check the three itself
   (its own SSH to the VM, Cua Driver's own check) before it takes the baseline: the controller's word decides nothing.

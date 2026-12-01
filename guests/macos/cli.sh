@@ -391,10 +391,11 @@ gs_macos_say_switch() { # PANE
 }
 gs_macos_type_password() {
   if [ "${PROVIDER:-}" = mac-host ]; then
-    # A VM on a Mac host: through its live view (the relay here, 127.0.0.1:VNC_PORT), as key events (lib/rfb.py type):
-    # the live view's password, then the setup admin's, on its standard input; never an argument.
-    { vnc_password_get | head -n 1; gs_macos_admin_password | head -n 1; } \
-      | "$PY" "$LAB_ROOT/lib/rfb.py" type --port "$VNC_PORT" \
+    # A VM on a Mac host: through its live view (the relay here, 127.0.0.1:VNC_PORT), as key events (lib/rfb.py type, the
+    # user's own terminal on its stdin): the live view's password, then the setup admin's, on descriptor 3; never an
+    # argument.
+    "$PY" "$LAB_ROOT/lib/rfb.py" type --port "$VNC_PORT" --input-fd 3 \
+        3< <(vnc_password_get | head -n 1; gs_macos_admin_password | head -n 1) \
       && { ok "typed into the VM's password box through its live view; now click Modify Settings (or press Return) there"; return 0; }
     warn "couldn't type it through the live view (above): Screen Sharing must still show the VM, Caps Lock off in the VM"
     return 1

@@ -2308,11 +2308,14 @@ CLAIMS = [
                 < f.find('date -u +%Y-%m-%dT%H:%M:%SZ > "$(gs_macos_approved_marker'))
      (sh_function("guests/macos/cli.sh", "gs_macos_cli_baseline"))),
     ("SECURITY.md", r"opens the relayed live view in\s+Screen Sharing and types the setup admin's password through it \(as key events, on its "
-                    r"owner's Return at their own\s+terminal\)",
+                    r"owner's Return at their own\s+terminal; the helper that types, `lib/rfb\.py type`, types nothing without that "
+                    r"terminal, and takes both passwords on\s+a descriptor, never an argument\)",
      lambda m: (lambda f: 0 < f.find("gs_macos_sitting_begin") < f.find("hub_stop") < f.find('view_open ""')
                 < f.find("gs_macos_tty_read 5") < f.find("gs_macos_type_password"))(sh_function("guests/macos/cli.sh", "gs_macos_approve_hosted"))
-     and '"$LAB_ROOT/lib/rfb.py" type --port "$VNC_PORT"' in sh_function("guests/macos/cli.sh", "gs_macos_type_password")
+     and '"$LAB_ROOT/lib/rfb.py" type --port "$VNC_PORT" --input-fd 3' in sh_function("guests/macos/cli.sh", "gs_macos_type_password")
+     and "3< <(vnc_password_get | head -n 1; gs_macos_admin_password | head -n 1)" in sh_function("guests/macos/cli.sh", "gs_macos_type_password")
      and 'TYPEABLE = re.compile(r"[a-z0-9-]{1,64}")' in raw("lib/rfb.py")
+     and (lambda f: 0 < f.find("if not owners.at_user_terminal((0,)):") < f.find("return 3") < f.find("os.read(a.input_fd"))(raw("lib/rfb.py"))
      and "if ! user_tty; then" in sh_function("guests/macos/cli.sh", "gs_macos_cli_approve")
      and (lambda f: f.find("if ! user_tty; then") < f.find("gs_macos_approve_hosted"))(sh_function("guests/macos/cli.sh", "gs_macos_cli_approve"))),
     ("docs/hosts.md", r"or, for a macOS VM's live view, of its own runner \(checked the same way: its pid file,\s+`RUN_DIR/lume\.pid`, its "

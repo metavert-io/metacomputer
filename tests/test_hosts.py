@@ -1074,10 +1074,15 @@ def rfb_type_checks():
     import threading
     sys.path.insert(0, os.path.join(LAB, "lib"))
     import rfb
-    got = {"keys": [], "auth": None}
+    got = {"keys": [], "auth": None, "connected": False}
 
     def server(sock, password):
-        c, _ = sock.accept()
+        sock.settimeout(10)
+        try:
+            c, _ = sock.accept()
+        except OSError:
+            return
+        got["connected"] = True
         with c:
             c.sendall(b"RFB 003.008\n")
             c.recv(12)
@@ -1108,36 +1113,65 @@ def rfb_type_checks():
                 buf = buf[8:]
             got["rest"] = len(buf)
 
-    def run(stdin, password="Ab3dEf7h"):
-        got.update(keys=[], auth=None, rest=None)
+    def serve(password="Ab3dEf7h"):
+        got.update(keys=[], auth=None, rest=None, connected=False)
         sock = socket.socket()
         sock.bind(("127.0.0.1", 0))
         sock.listen(1)
         t = threading.Thread(target=server, args=(sock, password), daemon=True)
         t.start()
-        r = subprocess.run([PY, os.path.join(LAB, "lib", "rfb.py"), "type", "--port", str(sock.getsockname()[1])],
-                           input=stdin, capture_output=True, text=True, timeout=30)
-        t.join(5)
-        sock.close()
-        return r
-    r = run("Ab3dEf7h\nacorn-amber-07\n")
+        return sock, t
+
+    sock, t = serve()
+    try:
+        n = rfb.type_text(sock.getsockname()[1], "Ab3dEf7h", "acorn-amber-07")
+    except Exception as e:  # noqa: BLE001
+        n = repr(e)
+    t.join(5)
+    sock.close()
     want = [(ord(ch), d) for ch in "acorn-amber-07" for d in (1, 0)]
-    check("rfb.py type: VNC authentication with the live-view password, then the text as key events (each key down, "
-          "then up), nothing else sent", r.returncode == 0 and got["auth"] is True and got["keys"] == want
-          and got["rest"] == 0, (r.returncode, r.stderr, got))
-    check("...neither password nor the text in what it prints", "Ab3dEf7h" not in r.stdout + r.stderr
-          and "acorn" not in r.stdout + r.stderr and "typed 14 characters" in r.stderr, (r.stdout, r.stderr))
-    r = run("wrong-one\nacorn-amber-07\n")
-    check("...a password the live view refuses: exit 1, no key sent", r.returncode == 1 and got["auth"] is False
-          and got["keys"] == [] and "acorn" not in r.stderr, (r.returncode, r.stderr, got))
+    check("rfb.py's type_text: VNC authentication with the live-view password, then the text as key events (each key "
+          "down, then up), nothing else sent", n == 14 and got["auth"] is True and got["keys"] == want
+          and got["rest"] == 0, (n, got))
+    sock, t = serve()
+    try:
+        rfb.type_text(sock.getsockname()[1], "wrong-one", "acorn-amber-07")
+        refused = False
+    except rfb.VNCError:
+        refused = True
+    t.join(5)
+    sock.close()
+    check("...a password the live view refuses: VNCError, no key sent", refused and got["auth"] is False
+          and got["keys"] == [], got)
     for text in ("Capital-01", "has space", "dot.dot", "", "a" * 65, "tab\tx"):
-        r = subprocess.run([PY, os.path.join(LAB, "lib", "rfb.py"), "type", "--port", "6000"],
-                           input=f"Ab3dEf7h\n{text}\n", capture_output=True, text=True, timeout=30)
-        check(f"...a text it doesn't type ({text[:12]!r}: lowercase letters, digits and dashes only): exit 2, nothing "
-              "connected", r.returncode == 2 and (not text.strip() or text not in r.stderr), (r.returncode, r.stderr))
-    r = subprocess.run([PY, os.path.join(LAB, "lib", "rfb.py"), "type", "--port", "80"], input="x\nabc\n",
-                       capture_output=True, text=True, timeout=30)
-    check("...a port that isn't 1024-65535: refused", r.returncode == 2, r)
+        sock, t = serve()
+        try:
+            rfb.type_text(sock.getsockname()[1], "Ab3dEf7h", text)
+            ok = False
+        except ValueError as e:
+            ok = text.strip() == "" or text not in str(e)
+        sock.close()
+        t.join(11)
+        check(f"...a text it doesn't type ({text[:12]!r}: lowercase letters, digits and dashes only): refused before "
+              "anything is connected, the text never repeated", ok and not got["connected"], got)
+    # The command: the user's own step at their own terminal; this suite's run isn't one (nothing is read or connected).
+    sock, t = serve()
+    r_fd, w_fd = os.pipe()
+    os.write(w_fd, b"Ab3dEf7h\nacorn-amber-07\n")
+    os.close(w_fd)
+    r = subprocess.run([PY, os.path.join(LAB, "lib", "rfb.py"), "type", "--port", str(sock.getsockname()[1]),
+                        "--input-fd", "3"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30,
+                       pass_fds=(r_fd,), preexec_fn=lambda: os.dup2(r_fd, 3))
+    os.close(r_fd)
+    sock.close()
+    t.join(11)
+    check("rfb.py type without the user's own terminal: refused (exit 3), nothing connected, neither password nor the "
+          "text in what it says", r.returncode == 3 and "own terminal" in r.stderr and not got["connected"]
+          and "Ab3dEf7h" not in r.stdout + r.stderr and "acorn" not in r.stdout + r.stderr, (r.returncode, r.stderr))
+    src = open(os.path.join(LAB, "guests", "macos", "cli.sh")).read()
+    check("...and macos approve hands it the passwords on descriptor 3, its stdin the person's terminal (never an "
+          "argument)", '"$LAB_ROOT/lib/rfb.py" type --port "$VNC_PORT" --input-fd 3' in src
+          and "3< <(vnc_password_get | head -n 1; gs_macos_admin_password | head -n 1)" in src)
 
 # --- the controller's side -----------------------------------------------------------------------------------------
 class Controller:
