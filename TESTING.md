@@ -347,8 +347,9 @@ tables, subnets, network ACLs, security groups, instances, Elastic IPs, key pair
 lose an answer after doing the work, answer an error instead, keep a resource busy (DependencyViolation) for a few
 deletes, and not know a new instance (or security group) for its first read. As EC2 does, it refuses a second route to
 0.0.0.0/0 (RouteAlreadyExists), DeleteVpc while a non-default network ACL is in it, and a metadata change on an instance
-that's stopping or starting, and applies one sent to a stopped instance only once it runs. Until a live run passes
-(docs/aws.md, "The live test"), this is all the AWS provider is tested with.
+that's stopping or starting, and applies one sent to a stopped instance only once it runs. An Ubuntu computer has also
+passed a live run (docs/aws.md, "Tested live"); for EC2 Mac hosts and the rest docs/aws.md lists under "Not yet tested
+live", this is all the AWS provider is tested with.
 - Signature Version 4 against AWS's own published example (the signing key and the signature), the session token, the
   Query API's encoding, XML answers read and refused with a document type or entities (by the parser: a UTF-16 answer
   with an entity, a document type after 4096 bytes of comment), errors.

@@ -433,7 +433,7 @@ metacomputer learn report | review | approve ID | list   # lessons from your own
   ends every non-root process holding a capability. The allowlist is TLS interception through the Worker's `Allow`
   handler (Host checked, no redirect followed). Tests: `python3 tests/test_cloudflare.py` (stand-ins; runs
   `tests/cloudflare_worker_test.mjs` with node when it's there; no VM, no network).
-  Amazon EC2 (docs/aws.md, not yet tested live; `PLACE=aws`, `providers/aws/`) is an hourly provider on
+  Amazon EC2 (docs/aws.md: Ubuntu tested live, EC2 Mac hosts not yet; `PLACE=aws`, `providers/aws/`) is an hourly provider on
   `lib/cloud/vps.py` with its own facade: EC2's Query API signed with Signature Version 4 by `providers/aws/ec2.py`
   (the standard library: never an SDK or the `aws` command; an answer with a document type or entities is refused by
   expat's own handlers, whatever its encoding),

@@ -3,8 +3,8 @@
 For people: [docs/aws.md](../../docs/aws.md) (setup, the IAM policy, what keeps it apart, what it costs). This page is
 for contributors: what's in this folder ([providers/README.md](../README.md) says what every provider's folder holds).
 
-**Status: built and tested against a stand-in of EC2's API (`tests/test_aws.py`); not yet tested live.** It stays
-marked so in docs/aws.md until a live run passes.
+**Status: Ubuntu instances tested live (once: us-east-2, `t4g.medium`); EC2 Mac hosts not yet.** What docs/aws.md lists
+under "Not yet tested live" is tested only against a stand-in of EC2's API (`tests/test_aws.py`).
 
 An hourly provider on `lib/cloud/vps.py`, with its own API facade and network layer: EC2's Query API, signed with
 Signature Version 4 by Python's standard library (`ec2.py`; no SDK, no `aws` command), sent by `lib/provider_http.py`

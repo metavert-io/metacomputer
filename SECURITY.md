@@ -2141,10 +2141,13 @@ provider's rules outside it where the provider enforces them, and no more than t
 
 ## Amazon EC2 (`--on aws`)
 
-**Not yet tested live:** built and checked against a stand-in of EC2's API (`tests/test_aws.py`), but no run against
-a real account has passed yet ([docs/aws.md](docs/aws.md)). An EC2 computer is a computer elsewhere as above (the Mac
-stays the controller; its own keys; a host key pinned before the first connection; its own firewall inside; nothing
-billed left by a failed build), reached over SSH only. What's its own:
+**Ubuntu instances tested live; EC2 Mac hosts not yet.** An Ubuntu computer passed a live run (us-east-2,
+`t4g.medium`; [docs/aws.md](docs/aws.md), "Tested live"): `cloud doctor aws` passed every check, the metadata address
+and two private addresses were refused from inside, and `net egress off` applied at EC2 and in the guest's firewall.
+What docs/aws.md lists as not yet tested live, EC2 Mac hosts among it, is checked only against a stand-in of EC2's API
+(`tests/test_aws.py`). An EC2 computer is a computer elsewhere as above (the Mac stays the controller; its own keys; a
+host key pinned before the first connection; its own firewall inside; nothing billed left by a failed build), reached
+over SSH only. What's its own:
 
 - **Outside the guest, three layers root in it can't change.** Its own network ACL, on a subnet of its own, denies
   every private, shared, link-local and reserved range (`ubuntu_vm.PRIVATE_V4`) both ways before its one allow: a

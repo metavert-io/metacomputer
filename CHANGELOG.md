@@ -8,7 +8,7 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ### Added
 
-- **Amazon EC2 as a place for a computer, not yet tested live** (`metacomputer vm create NAME --on aws`,
+- **Amazon EC2 as a place for a computer, Ubuntu instances tested live** (`metacomputer vm create NAME --on aws`,
   [docs/aws.md](docs/aws.md); `providers/aws/`): an Ubuntu 24.04 instance, Graviton (`t4g.medium` by default,
   `t4g.large`, `m7g.large`) or x86 (`t3.medium`, `t3.large`, `m7i.large`), in us-east-2 or another of 14 regions
   (`--region`, else `AWS_REGION`), reached over SSH only. EC2's Query API is signed (Signature Version 4) with Python's
@@ -23,8 +23,10 @@ All notable changes to metacomputer are recorded here. The format follows
   and the operation, journaled, and deleted by `vm delete`, a failed build's clean-up and `cloud teardown aws` (subnet,
   network ACL, security group, any tagged Elastic IP or key pair, the network), each safe to run again. Stopped, or
   powered off by its idle stop (EC2 counts that as a stop), only its 30 GB disk bills. docs/aws.md has a least-privilege
-  IAM policy. It's tested against a stand-in of EC2's API (`tests/test_aws.py`, a new no-VM suite) until a live run
-  passes.
+  IAM policy. An Ubuntu computer passed a live run (us-east-2, `t4g.medium`): create, `cloud doctor aws`, `net egress
+  off` and back, `stop` and `start`, `vm delete`. What docs/aws.md lists as not yet tested live (EC2 Mac hosts, and the
+  x86 sizes, other regions and the idle stop among others) is tested only against a stand-in of EC2's API
+  (`tests/test_aws.py`, a new no-VM suite).
 - **macOS at Amazon EC2, on an EC2 Mac host, not yet tested live** (`metacomputer vm create NAME --on aws --os
   macos`, and an Ubuntu VM there with `--mac-host`; [docs/aws.md](docs/aws.md), "macOS: an EC2 Mac host";
   `providers/aws/machost.py`): a `mac-m4.metal` dedicated host, Amazon's macOS image on it with its own security
