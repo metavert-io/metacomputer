@@ -1093,7 +1093,10 @@ def rfb_type_checks():
                 time.sleep(1)
                 return
             c.sendall(b"RFB 003.008\n")
-            if mode == "trickle":           # a byte a second, for ever: no handshake ever finishes
+            c.recv(12)
+            if mode == "trickle":           # VNC authentication offered, then its challenge a byte a second
+                c.sendall(b"\x01\x02")
+                c.recv(1)
                 for _ in range(30):
                     time.sleep(1)
                     try:
@@ -1101,7 +1104,6 @@ def rfb_type_checks():
                     except OSError:
                         return
                 return
-            c.recv(12)
             if mode == "none":              # security type None only: a server that wants no password
                 c.sendall(b"\x01\x01")
                 if c.recv(1) == b"\x01":
@@ -1216,7 +1218,7 @@ def rfb_type_checks():
     sock.close()
     check("...a ServerInit whose desktop name is 4 GB long: refused at once (4 KB at most), no key sent",
           "desktop name" in said and took < 3 and got["keys"] == [], (said, round(took, 1)))
-    # A server that trickles a byte a second: the handshake has its time in all, not per read.
+    # A server that trickles its challenge a byte a second: the handshake has its time in all, not per read.
     sock, t = serve(mode="trickle")
     t0 = time.time()
     v = rfb.LiveView(sock.getsockname()[1], "Ab3dEf7h", timeout=2.0)
@@ -1227,7 +1229,7 @@ def rfb_type_checks():
         said = str(e)
     took = time.time() - t0
     sock.close()
-    check("...a server that trickles its handshake a byte a second: given up after its time in all (2 s here), the "
+    check("...a server that trickles its challenge a byte a second: given up after its time in all (2 s here), the "
           "socket closed (before: it waited as long as bytes came)", "took more than 2 s" in said and took < 5
           and v.sock is None, (said, round(took, 1), v.sock))
     sock, t = serve(mode="notrfb")
