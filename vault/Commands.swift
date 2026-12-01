@@ -53,6 +53,8 @@ In your own terminal (these ask for the vault passphrase):
                                          pinned, the admin credential typed hidden and kept inside the vault
   mint-remove KIND | mint-revoke NS/NAME a kind (and its credential) out of the vault; a minted key deleted at the
                                          vendor (its destinations named)
+  mint-resolve NS/NAME                   after you've looked at the vendor, forget the keys a mint that got no usable
+                                         answer may have made
   ap2 init [--replace]                   make the key that signs AP2 mandates (prints its public half)
   shop-cli set [--cli PATH] [--runtime PATH] [--auth-file PATH] | shop-cli show
                                          pin Shopify's shop CLI (and node) for the vault: the only one it runs
@@ -231,6 +233,7 @@ func runMain(_ argv: [String]) -> Int32 {
         case "mint-setup": return try cmdMintSetup(paths, rest)
         case "mint-remove": return try cmdMintRemove(paths, rest)
         case "mint-revoke": return try cmdMintRevoke(paths, rest)
+        case "mint-resolve": return try cmdMintResolve(paths, rest)
         case "policy": return try cmdPolicy(paths, rest)
         case "presence": return try cmdPresence(paths, rest)
         case "import-passwords": return try cmdImportPasswords(paths, rest)

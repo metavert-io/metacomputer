@@ -771,6 +771,18 @@ final class UnlockServer {
         }
         let (rule, why) = built
         guard let rule else { return failed(why ?? "can't make that rule") }
+        // A capture or mint rule is made only at the owner's own terminal: checked here too, before anything is asked of
+        // macOS, so a program reaching the socket directly (an agent's script) never brings up the dialog.
+        if (isCapture || isMint) && !ownerTerminalPeer(who.clientPID) {
+            var rec = rule.record
+            rec["op"] = "rule_add"
+            rec["result"] = "denied"
+            rec["reason"] = "not from the owner's own terminal"
+            rec["requester"] = who.record
+            record(rec)
+            say("\(clockTime())  a \(codeUse ?? "") rule was asked for from outside your own terminal (\(who.describe)): refused, nothing asked")
+            return denied("a \(codeUse ?? "") rule is made only at your own terminal (`metacomputer secrets rule add \(codeUse ?? "") ...` there), never by a program that reaches the vault directly")
+        }
         let text = rule.confirmText
         guard clean(text, max: maxConfirmText) == text else {
             return denied("this rule can't be shown whole in macOS's dialog (\(text.count) characters, at most \(maxConfirmText)), so it can't be "
@@ -820,10 +832,11 @@ final class UnlockServer {
         guard let id = req["id"] as? String, validRequestID(id) else { return failed("bad rule id") }
         // A capture rule is the owner's to remove, at their own terminal with the passphrase (the CLI does it there):
         // removing one weakens the hub's masking on its site, so no program may (Capture.swift).
-        if let p = try? load(), (p.rules ?? []).contains(where: { $0.id == id && $0.use == "capture" }) {
-            record(["op": "rule_remove", "result": "denied", "rule_id": id, "reason": "a capture rule: your own terminal only",
+        // A mint rule likewise: what may make keys at a vendor, and what a retry still needs, is the owner's to change.
+        if let p = try? load(), let use = (p.rules ?? []).first(where: { $0.id == id && ($0.use == "capture" || $0.use == "mint") })?.use {
+            record(["op": "rule_remove", "result": "denied", "rule_id": id, "reason": "a \(use) rule: your own terminal only",
                     "requester": who.record])
-            var out = denied("rule \(id) is a capture rule: only you remove it, at your own terminal (`metacomputer secrets rule remove \(id)` there asks for the vault passphrase)")
+            var out = denied("rule \(id) is a \(use) rule: only you remove it, at your own terminal (`metacomputer secrets rule remove \(id)` there asks for the vault passphrase)")
             out["owner_only"] = true
             return out
         }

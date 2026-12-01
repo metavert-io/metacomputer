@@ -94,6 +94,7 @@ let argSpecs: [String: ArgSpec] = [
     "mint-setup": ArgSpec(values: ["adapter", "python"], lists: ["setting", "template"], flags: ["replace", "keep-credential"], words: 1...1),
     "mint-remove": ArgSpec(words: 1...1),
     "mint-revoke": ArgSpec(words: 1...1),
+    "mint-resolve": ArgSpec(words: 1...1),
     "rule remove": ArgSpec(words: 1...1),
     "policy": ArgSpec(values: Set(["approval", "answer-timeout"]).union(cardValues), lists: cardLists, flags: cardFlags, words: 1...1),
     "presence": ArgSpec(words: 1...1),

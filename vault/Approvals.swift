@@ -815,8 +815,8 @@ func cmdRule(_ paths: Paths, _ argv: [String]) throws -> Int32 {
                 eprint(clean("mcomp-vault: \(res["reason"] as? String ?? "no answer")", max: 400))
                 return exitFor(res)
             }
-            try requireTTY("rule remove (a capture rule)")
-            oprint("Rule \(id) is a capture rule: your vault passphrase confirms removing it.")
+            try requireTTY("rule remove (a capture or mint rule)")
+            oprint("Rule \(id) is a capture or mint rule: your vault passphrase confirms removing it.")
             return try removeRuleWithPassphrase(paths, id)
         } catch ClientError.locked {
             // Locked: the rules are inside the vault; removing one needs the passphrase to rewrite it.

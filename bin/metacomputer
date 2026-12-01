@@ -178,7 +178,7 @@
 #           | capture-policy --outside-rules refuse|ask | capture rollback NS/NAME   (capture: your own terminal)
 #           | mint KIND --for TARGET --as NS/NAME [--id-as NS/NAME] [--to DEST] [--rotate] [--json] | mint retry NS/NAME
 #           | mint --kinds | --rules   keys made on the Mac through a vendor's API (SECURITY.md); `mint setup KIND`,
-#           | `mint revoke NS/NAME`, `mint remove KIND` and `rule add mint ...` are yours (your own terminal)
+#           | `mint revoke|resolve NS/NAME`, `mint remove KIND` and `rule add mint ...` are yours (your own terminal)
 #           | pay CARD --origin URL (--total-selector CSS | --human) [--fill PART=CSS ...] | pay --purchase ID --field PART
 #           | pay --purchase KEY --done | merchant-rules URL | ap2 key|sign | wba status|directory|sign | shop-card NAME --spend-request ID
 #           | shop-complete CHECKOUT --shop DOMAIN --instrument FILE|-
@@ -3508,25 +3508,35 @@ do_secrets() { # the vault's commands, with this VM's name, port, keys, host key
       # Keys made on the Mac (SECURITY.md "Keys made on the Mac (mint)"): the vault makes a key through its vendor's API
       # (an adapter in its provider's folder, pinned by the vault at `mint setup`) and stores it under your mint rules;
       # no computer is involved. `--kinds` lists what this checkout's providers make (lib/mint.py); `setup` (your own
-      # terminal) fills in the adapter and this Python; `--rules`, `retry`, `revoke` and `remove` are the vault's own.
+      # terminal) fills in the adapter and a Python only root can change (the Command Line Tools'); `--rules`, `retry`,
+      # `revoke`, `resolve` and `remove` are the vault's own.
       local w rest=() view=""
-      for w in "$@"; do case "$w" in --kinds|--rules) view="$w" ;; *) rest+=("$w") ;; esac; done
+      for w in "$@"; do
+        case "$w" in
+          --kinds|--rules) [ -z "$view" ] || die "usage: metacomputer secrets mint --kinds [--json] | --rules [--json] (one of them, once)"
+                           view="$w" ;;
+          *) rest+=("$w") ;;
+        esac
+      done
       if [ "$view" = --kinds ]; then exec "$PY" "$LAB_ROOT/lib/mint.py" kinds ${rest[@]+"${rest[@]}"}; fi
       if [ "$view" = --rules ]; then exec "$VAULT_BIN" mint-info ${rest[@]+"${rest[@]}"}; fi
       case "${1:-}" in
-        retry|revoke|remove) w="$1"; shift; exec "$VAULT_BIN" "mint-$w" "$@" ;;
+        retry|revoke|resolve|remove) w="$1"; shift; exec "$VAULT_BIN" "mint-$w" "$@" ;;
         setup)
           shift
           [ $# -ge 1 ] && [ "${1#-}" = "$1" ] \
             || die "usage: metacomputer secrets mint setup KIND [--setting NAME=VALUE ...] [--template NAME=FILE ...] [--replace [--keep-credential]]"
-          local kind="$1" adapter given=" " extra=()
+          local kind="$1" adapter given=" " extra=() clt=/Library/Developer/CommandLineTools/usr/bin/python3
           shift
           for w in "$@"; do case "$w" in --adapter|--adapter=*|--python|--python=*) given="$given${w%%=*} " ;; esac; done
           case "$given" in *" --adapter "*) ;; *)
             adapter="$("$PY" -I -B "$LAB_ROOT/lib/mint.py" adapter "$kind")" || exit 2
             extra+=(--adapter "$adapter") ;;
           esac
-          case "$given" in *" --python "*) ;; *) extra+=(--python "$(command -v "$PY")") ;; esac
+          case "$given" in *" --python "*) ;; *)
+            [ -x "$clt" ] || die "the vault runs a key's adapter only with a Python only root can change: install Apple's Command Line Tools (xcode-select --install), or give --python PATH to one"
+            extra+=(--python "$clt") ;;
+          esac
           exec "$VAULT_BIN" mint-setup "$kind" ${extra[@]+"${extra[@]}"} "$@" ;;
       esac
       exec "$VAULT_BIN" mint "$@" ;;
