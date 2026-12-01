@@ -2790,6 +2790,8 @@ VNC_KEYCHAIN_SERVICE=metacomputer-vnc
 # (Its file, $SSH_DIR/vnc-pass: vnc_file, vnc_file_io, vnc_file_ok, vnc_file_write and new_vnc_password are in
 # scripts/lib.sh, which a macOS computer's start uses too.)
 vnc_password_hint() {
+  # A VM on a Mac host: the password this Mac made at create and gave the host is the one (its file), whatever the store.
+  [ "${PROVIDER:-}" != mac-host ] || { echo "cat $(vnc_file)   (in your own terminal)"; return 0; }
   case "$VNC_PASSWORD_STORE" in
     command) echo "$VNC_PASSWORD_GET   (in your own terminal)" ;;
     keychain) if vnc_file_ok; then echo "cat $(vnc_file)   (in your own terminal)"
@@ -2801,6 +2803,7 @@ vnc_password_hint() {
 # The live-view password on stdout, for a pipe into lib/liveview.py only (never into a variable that's printed,
 # an argument, a file or a log). The same stores as above: your command, an earlier setup's file, the Keychain.
 vnc_password_get() {
+  [ "${PROVIDER:-}" != mac-host ] || { vnc_file_io read 2>/dev/null; return; }
   case "$VNC_PASSWORD_STORE" in
     command) [ -n "$VNC_PASSWORD_GET" ] || return 1
              sh -c "$VNC_PASSWORD_GET" </dev/null 2>/dev/null ;;

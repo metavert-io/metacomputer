@@ -116,7 +116,7 @@ The agent takes a request of the form `mchost/1 OPERATION WORDS...`, single spac
 
 | Request | What the host does |
 |---|---|
-| `hello` | its system, this controller's id, how many of its VMs it keeps for it, its 2-macOS-VM count, its login shell, what `host doctor` finds there, and whether host add's probe variable got through sshd |
+| `hello` | its system, this controller's id, how many of its VMs it keeps for it, its 2-macOS-VM count, its login shell, what `host doctor` finds there, whether host add's probe variable got through sshd, and its features (what it takes beyond `mchost/1` as it began: `runner_vnc`, `admin_password`, `approved`; this Mac checks them before making a macOS VM there or asking `approved`, and asks you to update an older host first) |
 | `list`, `status NAME`, `id NAME` | this controller's VMs there, with what they run; one of them; the host's id for it |
 | `create NAME OS [from=NAME]` | a new VM, `ID-NAME` there, made by the host's own `vm create` and build, with this Mac's public keys, the live view's password and, for a macOS VM, its setup admin's password on stdin: OS `ubuntu` or `macos`; `from=`: a copy of an approved macOS VM of this controller's there |
 | `start NAME`, `stop NAME [force]`, `delete NAME` | the host's own `start`, `stop`, `vm delete` of it |
@@ -259,7 +259,8 @@ metacomputer vm create NAME --on HOST [--os macos] [--from NAME] [--no-build] [-
   later`). It holds the VM for you here (its hub stopped, no agent's call reaches it), starts it on the host if it's
   off, opens its live view in Screen Sharing through the host's agent, opens System Settings in the VM at each pane,
   and, when you press Return at your terminal with macOS's password box open, types the setup admin's password
-  through the live view (this Mac made that password at create and gave it to the host's build; it's in your login
+  into the live view, through a connection of its own to the host's agent (never this Mac's port, which another
+  program could take; this Mac made that password at create and gave it to the host's build; it's in your login
   Keychain here, `metacomputer-macos-admin`, account NAME). Once the three are on and you press Return, the host's
   agent checks them itself and takes the VM's baseline there, kept as approved (`approved NAME`; `macos baseline` here
   asks for it again), so copies of it arrive approved. From an agent, `macos approve` opens a handoff that asks you to

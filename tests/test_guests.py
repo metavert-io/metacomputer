@@ -644,6 +644,119 @@ def macos_approve_run(scene, **env):
     return r, [x for x in steps if x], left
 
 
+# `macos baseline`, its computer and terminal stood in for: each step logged, in order. TTY: 1 at the user's own
+# terminal; OWNED: another session holds the computer (owners_check: exit 3); HANDOFF: the user has it (exit 4);
+# APPROVER: the one-time approval account is still in the VM; HOSTED: a VM on a Mac host.
+MACOS_BASELINE_HARNESS = r"""
+set -u
+LOG="$1"; RUN_DIR="$2"; LAB_ROOT="$3"
+. guests/macos/cli.sh
+die() { echo "DIE: $*" >&2; exit 3; }
+say() { :; }; ok() { :; }; warn() { :; }
+log() { echo "$*" >> "$LOG"; }
+user_tty() { [ "${TTY:-0}" = 1 ]; }
+handoff_hold_unless_user() { log "hold --user-ok"; }
+handoff_hold() { log "hold"; [ "${HANDOFF:-0}" = 0 ] || exit 4; }
+owners_check() { log "owners_check"; [ "${OWNED:-0}" = 0 ] || exit 3; }
+need_running() { log "need_running"; }
+gs_macos_consents_now() { echo "yes yes yes"; }
+gssh() { cat >/dev/null; case "$*" in "admin id "*) [ "${APPROVER:-0}" = 1 ]; return ;; esac; return 0; }
+gs_macos_approver_remove() { log "approver_remove"; }
+hub_stop() { log "hub_stop"; }
+do_baseline() { log "do_baseline OVERRIDE=${OVERRIDE:-0} $*"; }
+gs_macos_handoff_done() { log "handoff_done"; }
+PY=py_stub; py_stub() { log "py $*"; }
+VM_NAME=mctest-x
+if [ "${HOSTED:-0}" = 1 ]; then PROVIDER=mac-host; fi
+gs_macos_cli_baseline < /dev/null
+"""
+
+
+def macos_baseline_run(**env):
+    with tempfile.TemporaryDirectory() as td:
+        log = os.path.join(td, "log")
+        open(log, "w").close()
+        run = os.path.join(td, "run")
+        os.makedirs(run)
+        mark = os.path.join(run, "macos-approved")
+        open(mark, "w").write("2026-01-01T00:00:00Z\n")
+        r = subprocess.run(["/bin/bash", "-c", MACOS_BASELINE_HARNESS, "harness", log, run, LAB], cwd=LAB,
+                           capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL,
+                           env={**{k: v for k, v in os.environ.items()
+                                   if k not in ("TTY", "OWNED", "HANDOFF", "APPROVER", "HOSTED", "PROVIDER")},
+                                **{k: str(v) for k, v in env.items()}})
+        steps = [x for x in open(log).read().split("\n") if x]
+        kept = os.path.exists(mark) and open(mark).read() == "2026-01-01T00:00:00Z\n"
+    return r, steps, kept
+
+
+def macos_baseline_checks():
+    print("\nmacOS: macos baseline looks first (who has the computer, the one-time approval account), changes after")
+    r, steps, kept = macos_baseline_run(TTY=1)
+    check("at the user's own terminal: held (a handoff doesn't stop it), then the baseline taken over another session's "
+          "claim (OVERRIDE=1 --override, as the approval's own baseline), then the approval handoff closed",
+          r.returncode == 0 and steps == ["hold --user-ok", "need_running", "hub_stop",
+                                          "do_baseline OVERRIDE=1 --yes --override", "handoff_done"] and not kept,
+          (r.returncode, steps, r.stderr[-300:]))
+    r, steps, kept = macos_baseline_run(TTY=0, OWNED=1)
+    check("from an agent while another session holds the computer: refused (exit 3) before anything changed (the "
+          "approved mark kept, the hub not stopped, no baseline)", r.returncode == 3 and steps == ["hold", "owners_check"]
+          and kept, (r.returncode, steps, kept))
+    r, steps, kept = macos_baseline_run(TTY=0, HANDOFF=1)
+    check("...while the user has it (a handoff): exit 4, nothing changed", r.returncode == 4 and steps == ["hold"]
+          and kept, (r.returncode, steps, kept))
+    r, steps, kept = macos_baseline_run(TTY=0)
+    check("...and when nobody does: the baseline, without --override", r.returncode == 0
+          and "do_baseline OVERRIDE=0 --yes" in steps and "owners_check" in steps, (r.returncode, steps))
+    r, steps, kept = macos_baseline_run(TTY=1, APPROVER=1)
+    check("the one-time approval account still in the VM, at the user's terminal: removed before the baseline (never in "
+          "it, nor in a copy)", r.returncode == 0 and "approver_remove" in steps
+          and steps.index("approver_remove") < steps.index("do_baseline OVERRIDE=1 --yes --override"), (r.returncode, steps))
+    r, steps, kept = macos_baseline_run(TTY=0, APPROVER=1)
+    check("...from elsewhere: refused, naming it and where to run this, before anything changed", r.returncode == 3
+          and "one-time approval account mcapprove is still in mctest-x" in r.stderr and kept
+          and not any(x.startswith(("do_baseline", "hub_stop", "approver_remove")) for x in steps), (r.returncode, steps, r.stderr[-300:]))
+    r, steps, kept = macos_baseline_run(TTY=0, OWNED=1, HOSTED=1)
+    check("a VM on a Mac host, while another session here holds it: refused (exit 3) before the host is asked (its "
+          "own check can't see this Mac's sessions)", r.returncode == 3 and not any(x.startswith("py ") for x in steps),
+          (r.returncode, steps))
+    r, steps, kept = macos_baseline_run(TTY=1, HOSTED=1)
+    check("...at the user's terminal: the host's agent asked (approved), then the approval handoff closed",
+          r.returncode == 0 and steps[-2:] == [f"py {LAB}/lib/hostkit/computer.py approved --vm mctest-x", "handoff_done"],
+          (r.returncode, steps))
+
+
+# The hosted typing step (gs_macos_type_password, a VM on a Mac host): what it hands lib/rfb.py, its stand-in here.
+MACOS_TYPE_HARNESS = r"""
+set -u
+LOG="$1"
+. guests/macos/cli.sh
+die() { echo "DIE: $*" >&2; exit 3; }
+say() { :; }; ok() { :; }; warn() { :; }
+vnc_password_get() { printf 'Vpass1234'; }          # a store that prints no newline after it
+gs_macos_admin_password() { echo acorn-amber-anchor-arch-07; }
+PY=rfb_stub; rfb_stub() { echo "ARGS $*" >> "$LOG"; cat <&3 >> "$LOG.fd3"; }
+PROVIDER=mac-host; VM_NAME=hm2; VNC_PORT=5999; LAB_ROOT=/lab
+gs_macos_type_password < /dev/null
+"""
+
+
+def macos_type_checks():
+    print("\nmacOS on a Mac host: what the approval's typing hands lib/rfb.py")
+    with tempfile.TemporaryDirectory() as td:
+        log = os.path.join(td, "log")
+        open(log, "w").close()
+        r = subprocess.run(["/bin/bash", "-c", MACOS_TYPE_HARNESS, "harness", log], cwd=LAB, capture_output=True,
+                           text=True, timeout=60, stdin=subprocess.DEVNULL)
+        args = open(log).read()
+        fd3 = open(log + ".fd3").read() if os.path.exists(log + ".fd3") else ""
+    check("it types through its own connection to the host's agent (--vm NAME), never this Mac's VNC_PORT (which "
+          "another program could hold once the viewer's relay has closed)", r.returncode == 0
+          and "ARGS /lab/lib/rfb.py type --vm hm2 --input-fd 3" in args and "--port" not in args, (r.returncode, args))
+    check("...and the two passwords on descriptor 3, each on its own line, even when the store prints no newline",
+          fd3 == "Vpass1234\nacorn-amber-anchor-arch-07\n", repr(fd3))
+
+
 def macos_hold_checks():
     print("\nmacOS: approve holds the computer for the whole sitting (the owner's sitting), and lets go on every way out")
     for scene, words, rc in (("ok", "approved, then Return", 0), ("q", "q at the terminal", 3),
@@ -772,6 +885,8 @@ def main():
     os_record_checks()
     macos_root_checks()
     macos_hold_checks()
+    macos_baseline_checks()
+    macos_type_checks()
     macos_status_rows_check()
     print()
     if FAILS:

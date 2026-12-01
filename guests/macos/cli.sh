@@ -311,11 +311,7 @@ gs_macos_approve_hosted() {
   gs_macos_sitting_end      # the approval is over: its hub starts again on the next call
   wait_ssh ops 300 || warn "SSH to $VM_NAME didn't answer after the host's restart (metacomputer --vm $VM_NAME status)"
   ok "$VM_NAME is approved and ready, on $(remote_where)"
-  export_options
-  if "$PY" "$LAB_ROOT/lib/handoff.py" status --json 2>/dev/null | grep -q '"open": true'; then
-    "$PY" "$LAB_ROOT/lib/handoff.py" done --note "macos approve: the three approvals are on" \
-      && ok "the handoff is done: the agent carries on"
-  fi
+  gs_macos_handoff_done "macos approve: the three approvals are on"
 }
 gs_macos_say_switch_hosted() { # PANE
   echo "  In its live view, System Settings shows $1: turn on CuaDriver."
@@ -327,23 +323,46 @@ gs_macos_say_switch_hosted() { # PANE
 # approve ends with, for an owner who approved it another way or stopped before the baseline (q), so a reset and a copy
 # (vm create --from) keep them. Run by the host's agent for a controlling Mac (its `approved`), after that Mac's owner
 # approved its VM through the live view; a VM on a Mac host, from this Mac: the host's agent does it there, checking
-# the three itself.
+# the three itself. At the user's own terminal it goes ahead over another session's claim and an open approval handoff,
+# as the approval's own baseline does (gs_macos_after_setup); from anywhere else (an agent; a host's agent for its
+# controller) it stops while the user or another session has the computer. Either way before anything is changed.
 gs_macos_cli_baseline() {
-  local a r s c
+  local a r s c over=0
+  if user_tty; then over=1; handoff_hold_unless_user; else handoff_hold; owners_check; fi
   if [ "${PROVIDER:-}" = mac-host ]; then
-    "$PY" "$LAB_ROOT/lib/hostkit/computer.py" approved --vm "$VM_NAME"; return $?
+    "$PY" "$LAB_ROOT/lib/hostkit/computer.py" approved --vm "$VM_NAME" || return $?
+    gs_macos_handoff_done "macos baseline: the three approvals are on, in $VM_NAME's baseline"
+    return 0
   fi
   need_running
-  # It replaces the computer's baseline (and stops and starts it): not while the user has it (but at their own terminal).
-  handoff_hold_unless_user
   read -r a r s c <<<"$(gs_macos_consents_now) x"
   [ "$a$r$s" = yesyesyes ] || die "not all three approvals are on in $VM_NAME (Accessibility $a, Screen Recording $r, direct screen capture $s): no baseline was taken (metacomputer --vm $VM_NAME macos approve)"
+  # The one-time approval account (--setup-help none, its password shown on the screen) never goes into a baseline,
+  # which every copy and reset would carry: removed first, at the user's own terminal (macOS may need them to delete it
+  # in the VM's window); from anywhere else, refused.
+  if gssh admin "id $GS_MACOS_APPROVER" </dev/null >/dev/null 2>&1; then
+    [ "$over" = 1 ] || die "the one-time approval account $GS_MACOS_APPROVER is still in $VM_NAME: run metacomputer --vm $VM_NAME macos baseline in Terminal on this Mac's screen (it removes the account first); no baseline was taken"
+    gs_macos_approver_remove
+  fi
   rm -f "$(gs_macos_approved_marker "$RUN_DIR")"
   say "taking $VM_NAME's baseline, with its approvals (a reset or a copy of it doesn't ask again)"
   hub_stop
-  ASSUME_YES=1 do_baseline --yes || die "the baseline wasn't taken (above); the approvals are on in $VM_NAME"
+  if [ "$over" = 1 ]; then
+    ASSUME_YES=1 OVERRIDE=1 do_baseline --yes --override || die "the baseline wasn't taken (above); the approvals are on in $VM_NAME"
+  else
+    ASSUME_YES=1 do_baseline --yes || die "the baseline wasn't taken (above); the approvals are on in $VM_NAME"
+  fi
   date -u +%Y-%m-%dT%H:%M:%SZ > "$(gs_macos_approved_marker "$RUN_DIR")"
   ok "$VM_NAME's baseline holds its approvals"
+  gs_macos_handoff_done "macos baseline: the three approvals are on, in $VM_NAME's baseline"
+}
+# An agent's approval handoff (gs_macos_cli_approve from an agent), ended once the approvals are in the baseline: from
+# the person's run (their terminal) or a command that held the computer to take it.
+gs_macos_handoff_done() { # NOTE
+  export_options
+  if "$PY" "$LAB_ROOT/lib/handoff.py" status --json 2>/dev/null | grep -q '"open": true'; then
+    "$PY" "$LAB_ROOT/lib/handoff.py" done --note "$1" && ok "the handoff is done: the agent carries on"
+  fi
 }
 # The notice in the VM's window once all three are on: osascript's own dialog as cua (no app is scripted, so macOS asks
 # nothing), gone after 15 minutes or when the VM stops for its baseline. Its button only closes it.
@@ -391,11 +410,13 @@ gs_macos_say_switch() { # PANE
 }
 gs_macos_type_password() {
   if [ "${PROVIDER:-}" = mac-host ]; then
-    # A VM on a Mac host: through its live view (the relay here, 127.0.0.1:VNC_PORT), as key events (lib/rfb.py type, the
-    # user's own terminal on its stdin): the live view's password, then the setup admin's, on descriptor 3; never an
+    # A VM on a Mac host: into its live view as key events (lib/rfb.py type, the user's own terminal on its stdin),
+    # through a connection of its own to the host's agent (`view NAME`), never this Mac's 127.0.0.1:VNC_PORT, which
+    # another program could hold once the viewer's relay has closed. The live view's password, then the setup
+    # admin's, each on its own line (printf: one newline each, whatever the store printed), on descriptor 3; never an
     # argument.
-    "$PY" "$LAB_ROOT/lib/rfb.py" type --port "$VNC_PORT" --input-fd 3 \
-        3< <(vnc_password_get | head -n 1; gs_macos_admin_password | head -n 1) \
+    "$PY" "$LAB_ROOT/lib/rfb.py" type --vm "$VM_NAME" --input-fd 3 \
+        3< <(printf '%s\n' "$(vnc_password_get | head -n 1)" "$(gs_macos_admin_password | head -n 1)") \
       && { ok "typed into the VM's password box through its live view; now click Modify Settings (or press Return) there"; return 0; }
     warn "couldn't type it through the live view (above): Screen Sharing must still show the VM, Caps Lock off in the VM"
     return 1
@@ -481,11 +502,7 @@ gs_macos_after_setup() {
   do_start
   ok "$VM_NAME is approved and ready; its setup help is over ($(gs_macos_help_has paste && [ "${MACOS_AFTER_SETUP:-off}" = keep ] && echo "paste kept" || echo "no clipboard sharing, no typing channel"))"
   # An agent's approval handoff (gs_macos_cli_approve from an agent) ends here, from this terminal: the person's.
-  export_options
-  if "$PY" "$LAB_ROOT/lib/handoff.py" status --json 2>/dev/null | grep -q '"open": true'; then
-    "$PY" "$LAB_ROOT/lib/handoff.py" done --note "macos approve: the three approvals are on" \
-      && ok "the handoff is done: the agent carries on"
-  fi
+  gs_macos_handoff_done "macos approve: the three approvals are on"
 }
 
 gs_macos_cli_run() { # SUB ARGS...

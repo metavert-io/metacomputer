@@ -444,9 +444,14 @@ root), stopped at the end.
   `vm create --on h1 --os macos` (both passwords here and there), `view --tunnel` carried to the runner stand-in,
   `view --print`, `macos approve` no longer refused as the host owner's, `macos baseline` asking the host.
 - `lib/rfb.py type` against a stand-in VNC server: VNC authentication, then only key events (down, up); a refused
-  password sends nothing; anything but lowercase letters, digits and dashes is refused before connecting; run without
-  the user's own terminal (an agent's call) it types nothing (exit 3); `macos approve` hands it both passwords on
-  descriptor 3, never an argument.
+  password sends nothing; anything but lowercase letters, digits and dashes is refused before connecting; a server
+  offering no VNC authentication gets nothing, a 4 GB desktop name is refused at once, a handshake trickled a byte a
+  second is given up after its time in all, and a failed handshake inside `with` leaves no socket open; run without
+  the user's own terminal (an agent's call) it types nothing (exit 3), and it has no `--port`; `macos approve` hands
+  it both passwords on descriptor 3, each on its own line, never an argument. Through sshd and the agent, its typing
+  goes over a connection of its own to the host's agent (`--vm`): another program holding this Mac's VNC_PORT gets no
+  connection. `macos baseline` of a hosted VM another session holds here is refused before the host is asked, and an
+  older host (no features in its hello) is asked to update for that and for `vm create --os macos`.
 
 ## Fly Sprites: `tests/test_sprites.py`
 
@@ -670,7 +675,13 @@ or Keychain is read or touched.
 - The runner's live view (`runner_vnc_args`): with a runner that lacks it, `--vnc disabled` and a word about mcomp-vm
   0.7.2-mcomp.4; with one that has it and whose `vnc-loopback-check` passes, `--vnc loopback` on the VM's own VNC_PORT
   with its password file (made 0600 the first time, then kept), never the password; its check failing, or the port
-  taken: `--vnc disabled`, saying why; an Ubuntu VM: `--vnc disabled`, silently. The gateway forwards a macOS VM's SSH
+  taken: `--vnc disabled`, saying why, but not connections on that port that don't listen; with
+  `VNC_PASSWORD_STORE=command`, the file holds the command's password (one it wouldn't take: `--vnc disabled`, the
+  file as it was); a runner whose help comes in several writes, under pipefail, still has it; an Ubuntu VM: `--vnc
+  disabled`, silently. (test_guests.py: `macos baseline` holds and checks who has the computer before it changes
+  anything, goes over another session's claim only at the user's terminal, removes the one-time approval account
+  first there and refuses elsewhere, asks a Mac host only after this Mac's own check, and closes the approval
+  handoff; the hosted typing step hands rfb.py `--vm` and each password on its own line.) The gateway forwards a macOS VM's SSH
   only (an Ubuntu VM's VNC too). `view --print`, plain `view` without a terminal and `view --tailnet` for a macOS VM
   give its loopback live view; `view --tunnel` is refused (it's here already).
 - `macos approve` from an agent (the stand-in Codex): a handoff that asks the owner to run it in Terminal on the Mac's

@@ -9,6 +9,7 @@ on macOS: your apps and installers, sites in Safari, documents in TextEdit, scri
 metacomputer vm create mymac --os macos        # build it (at a terminal it asks two questions), then approve it
 metacomputer --vm mymac macos approve           # the owner's three approvals, if you left them for later
 metacomputer --vm mymac macos baseline          # keep the approvals in its baseline (approve does this), if you stopped before it
+                                                #   (at your terminal; the one-time approval account goes first)
 metacomputer --vm mymac start | stop | status | view --open | sh -c 'sw_vers' | put FILE | get PATH
 ```
 

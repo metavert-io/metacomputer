@@ -3,17 +3,21 @@
 encryption of one block, as RFB uses it), then pointer and key events, nothing else; it never reads the screen.
 Stdlib only.
 
-    python3 lib/rfb.py type --port P --input-fd N
+    python3 lib/rfb.py type --vm NAME --input-fd N
                                         at the user's own terminal only (lib/owners.py at_user_terminal: exit 3
                                         otherwise, nothing done): two lines on descriptor N (3-9), the live view's
                                         password, then the text to type (lowercase letters, digits and hyphens, 64 at
-                                        most: a typeable password), sent as key events to 127.0.0.1:P only. Neither is
-                                        ever an argument, printed or logged.
+                                        most: a typeable password), sent as key events into the live view of NAME, a VM
+                                        on a Mac host, through a connection of its own to the host's agent (`view
+                                        NAME`, lib/hostkit/computer.py view_channel): never a port on this Mac, so no
+                                        other program here can take its place. Neither is ever an argument, printed or
+                                        logged.
 
 A guest's own approval command (its cli.sh) types a VM's setup admin's password this way for a VM on a Mac host, on its
-owner's cue, into the box the guest opened in the VM's live view (the relay here). The runner's live view turns the key events
-into the VM's own keyboard, as a person's typing in Screen Sharing is; whoever can reach the live view with its
-password can type there, this or not (SECURITY.md, "The live view").
+owner's cue, into the box the guest opened in the VM's live view. The runner's live view turns the key events into the
+VM's own keyboard, as a person's typing in Screen Sharing is; whoever can reach the live view with its password can type
+there, this or not (SECURITY.md, "The live view"). With a password, only VNC authentication is accepted (a server that
+offers none gets nothing); the handshake has 10 s (15 by default) in all, and a desktop name over 4 KB is refused.
 
 tests/vncuser.py (the VM tests' hands in a live view) is this module:
 
@@ -117,13 +121,23 @@ class VNCError(Exception):
     pass
 
 
+MAX_NAME = 4096      # a desktop's name in ServerInit: more than this is refused
+
+
 class LiveView:
-    def __init__(self, port, password, host="127.0.0.1", timeout=15.0):
-        self.addr, self.password, self.timeout = (host, int(port)), password, timeout
-        self.sock, self.size = None, None
+    """A live view at HOST:PORT, or on SOCK, a connected socket given instead (lib/hostkit/computer.py view_channel's)."""
+
+    def __init__(self, port, password, host="127.0.0.1", timeout=15.0, sock=None):
+        self.addr = None if sock is not None else (host, int(port))
+        self.password, self.timeout = password, timeout
+        self.sock, self.size, self._given, self._deadline = sock, None, sock, None
 
     def __enter__(self):
-        self.connect()
+        try:
+            self.connect()
+        except BaseException:
+            self.close()
+            raise
         return self
 
     def __exit__(self, *a):
@@ -132,14 +146,26 @@ class LiveView:
     def _recv(self, n):
         buf = b""
         while len(buf) < n:
-            chunk = self.sock.recv(n - len(buf))
+            if self._deadline is not None:
+                left = self._deadline - time.monotonic()
+                if left <= 0:
+                    raise VNCError(f"the live view's handshake took more than {self.timeout:g} s")
+                self.sock.settimeout(left)
+            try:
+                chunk = self.sock.recv(min(n - len(buf), 65536))
+            except socket.timeout:
+                raise VNCError(f"the live view's handshake took more than {self.timeout:g} s") from None
             if not chunk:
                 raise VNCError("the live view closed the connection")
             buf += chunk
         return buf
 
     def connect(self):
-        self.sock = socket.create_connection(self.addr, timeout=self.timeout)
+        """The handshake, in TIMEOUT seconds all told: version, VNC authentication (with a password, nothing else is
+        accepted), ClientInit (shared), ServerInit."""
+        self._deadline = time.monotonic() + self.timeout
+        if self._given is None:
+            self.sock = socket.create_connection(self.addr, timeout=self.timeout)
         version = self._recv(12)
         if not version.startswith(b"RFB 003."):
             raise VNCError("not a VNC server")
@@ -151,8 +177,11 @@ class LiveView:
         if 2 in types:
             self.sock.sendall(b"\x02")
             self.sock.sendall(vnc_response(self.password, self._recv(16)))
-        elif 1 in types:
+        elif 1 in types and not self.password:
             self.sock.sendall(b"\x01")
+        elif self.password:
+            raise VNCError(f"the server doesn't offer VNC authentication ({list(types)}): it isn't the live view this "
+                           "password is for, so nothing was sent")
         else:
             raise VNCError(f"no security type this client speaks ({list(types)})")
         if struct.unpack(">I", self._recv(4))[0] != 0:
@@ -160,8 +189,13 @@ class LiveView:
         self.sock.sendall(b"\x01")                              # ClientInit: shared, as Screen Sharing connects
         w, h = struct.unpack(">HH", self._recv(4))
         self._recv(16)                                          # pixel format
-        self._recv(struct.unpack(">I", self._recv(4))[0])       # the desktop's name
+        n = struct.unpack(">I", self._recv(4))[0]
+        if n > MAX_NAME:
+            raise VNCError(f"the live view's desktop name is {n} bytes long (more than {MAX_NAME})")
+        self._recv(n)                                           # the desktop's name
         self.size = (w, h)
+        self._deadline = None
+        self.sock.settimeout(self.timeout)
         return self
 
     def close(self):
@@ -211,12 +245,12 @@ class LiveView:
 TYPEABLE = re.compile(r"[a-z0-9-]{1,64}")
 
 
-def type_text(port, password, text):
-    """TEXT (TYPEABLE) typed into the live view on 127.0.0.1:PORT as key events, after VNC authentication with PASSWORD;
-    ValueError before anything is connected when the text isn't one it types."""
+def type_text(port, password, text, sock=None):
+    """TEXT (TYPEABLE) typed into the live view on 127.0.0.1:PORT (or on SOCK, a connected socket) as key events, after
+    VNC authentication with PASSWORD; ValueError before anything is connected when the text isn't one it types."""
     if not TYPEABLE.fullmatch(text or "") or not password:
         raise ValueError("lowercase letters, digits and hyphens, 64 at most, and the live view's password")
-    with LiveView(port, password, timeout=10.0) as v:
+    with LiveView(port, password, timeout=10.0, sock=sock) as v:
         v.type(text, pause=0.05)
     return len(text)
 
@@ -227,7 +261,7 @@ def main(argv=None):
     ap = strictargs.Parser(prog="rfb.py")
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("type")
-    p.add_argument("--port", type=int, required=True)
+    p.add_argument("--vm", required=True)
     p.add_argument("--input-fd", type=int, required=True)
     a = ap.parse_args(argv)
     import owners
@@ -236,8 +270,8 @@ def main(argv=None):
         print("rfb.py: typing into a live view is the user's own step, at their own terminal (metacomputer's approvals "
               "run it there): nothing was typed", file=sys.stderr)
         return 3
-    if not 1024 <= a.port <= 65535 or not 3 <= a.input_fd <= 9:
-        print("rfb.py: --port 1024-65535, --input-fd 3-9", file=sys.stderr)
+    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,63}", a.vm) or not 3 <= a.input_fd <= 9:
+        print("rfb.py: --vm a computer's name, --input-fd 3-9", file=sys.stderr)
         return 2
     data = b""
     try:
@@ -250,15 +284,28 @@ def main(argv=None):
         print(f"rfb.py: nothing to read on descriptor {a.input_fd}; nothing was typed", file=sys.stderr)
         return 2
     password, text = (data.decode("utf-8", "replace").split("\n") + ["", ""])[:2]
-    try:
-        n = type_text(a.port, password, text)
-    except ValueError:
+    if not TYPEABLE.fullmatch(text) or not password:
         print(f"rfb.py: descriptor {a.input_fd} holds the live view's password, then the text (lowercase letters, "
-              "digits and hyphens, 64 at most); nothing was typed", file=sys.stderr)
+              "digits and hyphens, 64 at most), each on its own line; nothing was typed", file=sys.stderr)
         return 2
-    except (OSError, VNCError) as e:
-        print(f"rfb.py: the live view on 127.0.0.1:{a.port}: {e}; nothing more was typed", file=sys.stderr)
+    from hostkit import computer
+    try:
+        sock, ssh = computer.view_channel(a.vm)
+    except computer.Refused as e:
+        print(f"rfb.py: {e}; nothing was typed", file=sys.stderr)
         return 1
+    try:
+        n = type_text(None, password, text, sock=sock)
+    except (OSError, VNCError) as e:
+        print(f"rfb.py: {a.vm}'s live view, through its host's agent: {e}; nothing more was typed", file=sys.stderr)
+        return 1
+    finally:
+        sock.close()
+        try:
+            ssh.wait(timeout=10)
+        except Exception:  # noqa: BLE001
+            ssh.kill()
+            ssh.wait()
     print(f"rfb.py: typed {n} characters into the live view", file=sys.stderr)
     return 0
 

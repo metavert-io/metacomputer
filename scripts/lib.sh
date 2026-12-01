@@ -1381,12 +1381,17 @@ MC_RUN_VNC=()
 runner_vnc_args() {
   MC_RUN_VNC=(--vnc disabled)
   mc_guest_has runner_vnc || return 0
-  if ! "$LUME" run --help 2>&1 | grep -q -- --vnc-password-file; then
-    warn "$VM_NAME runs without its live view for other devices: it needs mcomp-vm 0.7.2-mcomp.4 or later (./install.sh)"
-    return 0
-  fi
-  if lsof -nP -iTCP:"$VNC_PORT" >/dev/null 2>&1; then
-    warn "$VM_NAME runs without its live view: something on this Mac uses port $VNC_PORT (VNC_PORT) already"
+  # (Its help in a variable first: grep -q stopping early would end the runner with SIGPIPE, a fail under pipefail.)
+  local help; help="$("$LUME" run --help 2>&1)" || true
+  case "$help" in
+    *--vnc-password-file*) ;;
+    *) warn "$VM_NAME runs without its live view for other devices: it needs mcomp-vm 0.7.2-mcomp.4 or later (./install.sh)"
+       return 0 ;;
+  esac
+  # Only a listener takes the port (a viewer's connection that's closing, or one out to another machine's port of
+  # that number, doesn't).
+  if lsof -nP -iTCP:"$VNC_PORT" -sTCP:LISTEN >/dev/null 2>&1; then
+    warn "$VM_NAME runs without its live view: something on this Mac listens on port $VNC_PORT (VNC_PORT) already"
     return 0
   fi
   # The runner's own check on this Mac, first (a few seconds, no VM): Apple's private VNC server still there and still
@@ -1395,7 +1400,19 @@ runner_vnc_args() {
     warn "$VM_NAME runs without its live view: this Mac's runner can't serve one on 127.0.0.1 only now ($LUME vnc-loopback-check says why)"
     return 0
   fi
-  if ! vnc_file_ok; then
+  # One password: the runner reads this file at every start, and what hands the password out (view --print,
+  # --remember, macos approve: bin/metacomputer vnc_password_get) reads the same. With VNC_PASSWORD_STORE=command the
+  # file is filled from your command first, each start (6 to 64 printable characters, no spaces, as the runner takes
+  # them); otherwise an earlier one stays, or one is made.
+  if [ "${VNC_PASSWORD_STORE:-file}" = command ]; then
+    # (Your command as bin/metacomputer vnc_password_get runs it: never in an argument or the environment. One the
+    # runner wouldn't take never reaches the file.)
+    if ! { [ -n "${VNC_PASSWORD_GET:-}" ] && sh -c "$VNC_PASSWORD_GET" </dev/null 2>/dev/null | head -n 1 \
+             | LC_ALL=C grep -E '^[!-~]{6,64}$' | vnc_file_io write >/dev/null 2>&1 && vnc_file_ok; }; then
+      warn "$VM_NAME runs without its live view: VNC_PASSWORD_GET gave no password its runner takes (6 to 64 printable characters, no spaces)"
+      return 0
+    fi
+  elif ! vnc_file_ok; then
     printf '%s\n' "$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom 2>/dev/null | head -c 8 || true)" | vnc_file_io write >/dev/null \
       && vnc_file_ok || { warn "$VM_NAME runs without its live view: its password couldn't be kept in $(vnc_file)"; return 0; }
   fi

@@ -10,6 +10,7 @@ The host's own metacomputer is a stand-in here (it records what the agent asks a
 agent, the controller's commands and sshd are the real ones. Nothing here builds or starts a VM.
 
 Run: python3 tests/test_hosts.py"""
+import glob
 import json
 import os
 import re
@@ -430,6 +431,9 @@ def _agent_requests(h):
     check("hello: the protocol, this controller's id, the host's facts and the 2-VM limit", rc == 0 and ans and
           ans["protocol"] == "mchost/1" and ans["controller"] == "ctrla1" and ans["vms"] == 0 and
           any(x["os"] == "macos" and x["max"] == 2 for x in ans["limits"]), (rc, ans, err))
+    check("...and its features: what it takes beyond mchost/1 as it began (a macOS VM's live view and setup admin's "
+          "password, approved), which a controller checks before it asks for them", rc == 0 and ans
+          and ans.get("features") == ["runner_vnc", "admin_password", "approved"], ans)
     rc, ans, err = h.ask("ctrla1", None)
     check("no request (ssh with no command, or sftp): refused, exit 2", rc == 2 and "no request" in err, (rc, err))
     n = len(h.log())
@@ -1076,7 +1080,7 @@ def rfb_type_checks():
     import rfb
     got = {"keys": [], "auth": None, "connected": False}
 
-    def server(sock, password):
+    def server(sock, password, mode="ok"):
         sock.settimeout(10)
         try:
             c, _ = sock.accept()
@@ -1084,8 +1088,38 @@ def rfb_type_checks():
             return
         got["connected"] = True
         with c:
+            if mode == "notrfb":
+                c.sendall(b"SSH-2.0-not-vnc\r\n")
+                time.sleep(1)
+                return
             c.sendall(b"RFB 003.008\n")
+            if mode == "trickle":           # a byte a second, for ever: no handshake ever finishes
+                for _ in range(30):
+                    time.sleep(1)
+                    try:
+                        c.sendall(b"\x01")
+                    except OSError:
+                        return
+                return
             c.recv(12)
+            if mode == "none":              # security type None only: a server that wants no password
+                c.sendall(b"\x01\x01")
+                if c.recv(1) == b"\x01":
+                    c.sendall(struct.pack(">I", 0))
+                    c.recv(1)
+                    c.sendall(struct.pack(">HH", 1920, 1080) + bytes(16) + struct.pack(">I", 4) + b"fake")
+                    buf = b""
+                    c.settimeout(3)
+                    try:
+                        while True:
+                            d = c.recv(4096)
+                            if not d:
+                                break
+                            buf += d
+                    except OSError:
+                        pass
+                    got["keys"] = [buf[i:i + 8] for i in range(0, len(buf), 8)]
+                return
             c.sendall(b"\x01\x02")
             c.recv(1)
             challenge = os.urandom(16)
@@ -1099,6 +1133,10 @@ def rfb_type_checks():
             if not ok:
                 return
             c.recv(1)
+            if mode == "bigname":           # a ServerInit whose name is 4 GB long
+                c.sendall(struct.pack(">HH", 1920, 1080) + bytes(16) + struct.pack(">I", 0xFFFFFFFF) + b"x" * 1024)
+                time.sleep(2)
+                return
             c.sendall(struct.pack(">HH", 1920, 1080) + b"\x20\x18\x00\x01\x00\xff\x00\xff\x00\xff\x10\x08\x00\x00\x00\x00"
                       + struct.pack(">I", 4) + b"mac1")
             buf = b""
@@ -1113,12 +1151,12 @@ def rfb_type_checks():
                 buf = buf[8:]
             got["rest"] = len(buf)
 
-    def serve(password="Ab3dEf7h"):
+    def serve(password="Ab3dEf7h", mode="ok"):
         got.update(keys=[], auth=None, rest=None, connected=False)
         sock = socket.socket()
         sock.bind(("127.0.0.1", 0))
         sock.listen(1)
-        t = threading.Thread(target=server, args=(sock, password), daemon=True)
+        t = threading.Thread(target=server, args=(sock, password, mode), daemon=True)
         t.start()
         return sock, t
 
@@ -1154,13 +1192,62 @@ def rfb_type_checks():
         t.join(11)
         check(f"...a text it doesn't type ({text[:12]!r}: lowercase letters, digits and dashes only): refused before "
               "anything is connected, the text never repeated", ok and not got["connected"], got)
+    # With a password, only VNC authentication: a server offering none (one that took the port, say) gets nothing.
+    sock, t = serve(mode="none")
+    try:
+        rfb.type_text(sock.getsockname()[1], "Ab3dEf7h", "acorn-amber-07")
+        said = "typed"
+    except Exception as e:  # noqa: BLE001 (before the fixes, other errors too)
+        said = str(e)
+    t.join(8)
+    sock.close()
+    check("...a server that offers no VNC authentication (security type None only): refused, no key sent (before: it "
+          "typed the password into it)", "doesn't offer VNC authentication" in said and got["keys"] == [], (said, got))
+    # A desktop name 4 GB long: refused at once, nothing more read.
+    sock, t = serve(mode="bigname")
+    t0 = time.time()
+    try:
+        rfb.type_text(sock.getsockname()[1], "Ab3dEf7h", "acorn-amber-07")
+        said = "typed"
+    except Exception as e:  # noqa: BLE001 (before the fixes, other errors too)
+        said = str(e)
+    took = time.time() - t0
+    t.join(5)
+    sock.close()
+    check("...a ServerInit whose desktop name is 4 GB long: refused at once (4 KB at most), no key sent",
+          "desktop name" in said and took < 3 and got["keys"] == [], (said, round(took, 1)))
+    # A server that trickles a byte a second: the handshake has its time in all, not per read.
+    sock, t = serve(mode="trickle")
+    t0 = time.time()
+    v = rfb.LiveView(sock.getsockname()[1], "Ab3dEf7h", timeout=2.0)
+    try:
+        with v:
+            said = "connected"
+    except Exception as e:  # noqa: BLE001 (before the fixes, other errors too)
+        said = str(e)
+    took = time.time() - t0
+    sock.close()
+    check("...a server that trickles its handshake a byte a second: given up after its time in all (2 s here), the "
+          "socket closed (before: it waited as long as bytes came)", "took more than 2 s" in said and took < 5
+          and v.sock is None, (said, round(took, 1), v.sock))
+    sock, t = serve(mode="notrfb")
+    v = rfb.LiveView(sock.getsockname()[1], "Ab3dEf7h")
+    try:
+        with v:
+            said = "connected"
+    except Exception as e:  # noqa: BLE001 (before the fixes, other errors too)
+        said = str(e)
+    t.join(5)
+    sock.close()
+    check("...a connection that fails its handshake (not a VNC server) inside `with`: its socket closed, not left "
+          "open", said == "not a VNC server" and v.sock is None, (said, v.sock))
     # The command: the user's own step at their own terminal; this suite's run isn't one (nothing is read or connected).
     sock, t = serve()
     r_fd, w_fd = os.pipe()
     os.write(w_fd, b"Ab3dEf7h\nacorn-amber-07\n")
     os.close(w_fd)
-    r = subprocess.run([PY, os.path.join(LAB, "lib", "rfb.py"), "type", "--port", str(sock.getsockname()[1]),
-                        "--input-fd", "3"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30,
+    r = subprocess.run([PY, os.path.join(LAB, "lib", "rfb.py"), "type", "--vm", "hm2", "--input-fd", "3"],
+                       stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30,
                        pass_fds=(r_fd,), preexec_fn=lambda: os.dup2(r_fd, 3))
     os.close(r_fd)
     sock.close()
@@ -1168,10 +1255,15 @@ def rfb_type_checks():
     check("rfb.py type without the user's own terminal: refused (exit 3), nothing connected, neither password nor the "
           "text in what it says", r.returncode == 3 and "own terminal" in r.stderr and not got["connected"]
           and "Ab3dEf7h" not in r.stdout + r.stderr and "acorn" not in r.stdout + r.stderr, (r.returncode, r.stderr))
+    r = subprocess.run([PY, os.path.join(LAB, "lib", "rfb.py"), "type", "--port", "5999", "--input-fd", "3"],
+                       stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+    check("...and it has no --port any more (a port here is what another program could take): a usage error",
+          r.returncode == 2, (r.returncode, r.stderr[-200:]))
     src = open(os.path.join(LAB, "guests", "macos", "cli.sh")).read()
-    check("...and macos approve hands it the passwords on descriptor 3, its stdin the person's terminal (never an "
-          "argument)", '"$LAB_ROOT/lib/rfb.py" type --port "$VNC_PORT" --input-fd 3' in src
-          and "3< <(vnc_password_get | head -n 1; gs_macos_admin_password | head -n 1)" in src)
+    want = "3< <(printf '%s\\n' \"$(vnc_password_get | head -n 1)\" \"$(gs_macos_admin_password | head -n 1)\")"
+    check("...and macos approve hands it the passwords on descriptor 3, each on its own line, its stdin the person's "
+          "terminal (never an argument)", '"$LAB_ROOT/lib/rfb.py" type --vm "$VM_NAME" --input-fd 3' in src
+          and want in src, want)
 
 # --- the controller's side -----------------------------------------------------------------------------------------
 class Controller:
@@ -1680,6 +1772,90 @@ def hosted_macos(td, c, host, cid):
     rc, out, err = c.run("--vm", "hm2", "view", "--print")
     check("view --print for it: through the host's agent, to the VM's own runner, on the host's 127.0.0.1 only",
           rc == 0 and "relays it to the VM's own runner on the host" in out and "view --open" in out, (rc, out[-400:]))
+    # macos approve's typing (lib/rfb.py type --vm): its own connection to the host's agent, never this Mac's
+    # 127.0.0.1:VNC_PORT. Here the view relay above is gone and another program holds that port, speaking VNC with no
+    # password: it gets nothing; the typing reaches the VM's own runner on the host (its stand-in, which isn't VNC).
+    for lp in subprocess.run(["/usr/sbin/lsof", "-nP", f"-iTCP:{ports[1]}", "-sTCP:LISTEN", "-t"], capture_output=True,
+                             text=True).stdout.split():
+        if "view-relay" in subprocess.run(["/bin/ps", "-o", "command=", "-p", lp], capture_output=True, text=True).stdout:
+            stop_pid(int(lp))
+    taker = socket.socket()
+    taker.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    for _ in range(50):
+        try:
+            taker.bind(("127.0.0.1", ports[1]))
+            break
+        except OSError:
+            time.sleep(0.1)
+    taker.listen(4)
+    taker.settimeout(0.2)
+    taken = []
+
+    def fake_view():
+        end = time.time() + 30
+        while time.time() < end:
+            try:
+                conn, _ = taker.accept()
+            except OSError:
+                continue
+            taken.append(conn)
+            conn.sendall(b"RFB 003.008\n\x01\x01")
+    import threading
+    th = threading.Thread(target=fake_view, daemon=True)
+    th.start()
+    fd_file = os.path.join(td, "type-fd3")
+    write(fd_file, open(os.path.join(here, "vnc-pass")).read().strip() + "\n"
+          + open(os.path.join(here, "admin-password")).read().strip() + "\n", 0o600)
+    r = subprocess.run([PY, "-I", "-B", "-c", "import os, sys; os.dup2(os.open(sys.argv[2], os.O_RDONLY), 3); "
+                        "sys.path.insert(0, sys.argv[1]); import owners; owners.at_user_terminal = lambda fds=(0,): True; "
+                        "import rfb; sys.exit(rfb.main(sys.argv[3:]))",
+                        os.path.join(c.co, "lib"), fd_file, "type", "--vm", "hm2", "--input-fd", "3"],
+                       capture_output=True, text=True, env=c.env(), cwd=c.co, timeout=60, stdin=subprocess.DEVNULL)
+    time.sleep(0.5)
+    taker.close()
+    check("macos approve's typing for it: through a connection of its own to the host's agent (it reached the VM's "
+          "runner stand-in there, not a VNC server, so nothing was typed), never this Mac's VNC_PORT, which another "
+          "program held meanwhile and got no connection (before: typed into whatever held that port)",
+          r.returncode == 1 and "through its host's agent: not a VNC server" in r.stderr and not taken,
+          (r.returncode, r.stderr[-400:], len(taken)))
+    # Another session holds it here: macos baseline asks nothing of the host (its own check can't see this Mac's
+    # sessions), before anything changes.
+    holder = subprocess.Popen(["/bin/sleep", "120"])
+    run_dir = os.path.join(c.co, ".run-vms", "hm2")
+    subprocess.run([PY, "-c", "import sys, time; sys.path.insert(0, sys.argv[1]); import owners; "
+                    "owners.write_claim(int(sys.argv[2]), None, '/a/project', 'sh', time.time(), kind='lease', "
+                    "extra={'client_pid': int(sys.argv[2])})", os.path.join(c.co, "lib"), str(holder.pid)],
+                   env=dict(c.env(), MCOMP_RUN_DIR=run_dir), check=True)
+    n = len(host.calls())
+    rc, out, err = c.run("--vm", "hm2", "macos", "baseline")
+    holder.kill()
+    holder.wait()
+    for f in glob.glob(os.path.join(run_dir, "owners", "*.json")):
+        if json.load(open(f)).get("kind") == "lease":
+            os.remove(f)
+    check("macos baseline of it while another session here holds it (not at the user's terminal): refused before the "
+          "host is asked (before: the host restarted it)", rc == 1 and "another session" in err
+          and not any("macos baseline" in x for x in host.calls()[n:]), (rc, err[-300:], host.calls()[n:]))
+    # An older host: its hello names no features, so this Mac asks for an update instead of sending what it'd refuse.
+    words_py = os.path.join(host.co, "lib", "hostkit", "words.py")
+    kept = open(words_py).read()
+    write(words_py, kept.replace('FEATURES = ("runner_vnc", "admin_password", "approved")', "FEATURES = ()"))
+    try:
+        n = len(host.calls())
+        rc, out, err = c.run("--vm", "hm2", "macos", "baseline")
+        check("an older host (its agent's hello names no features): macos baseline says to update it first, nothing "
+              "asked of it (before: the agent's own refusal of an unknown operation)", rc != 0
+              and "runs an older metacomputer" in err and "update it first" in err
+              and not any("macos baseline" in x for x in host.calls()[n:]), (rc, err[-300:]))
+        q = [free_port(), free_port()]
+        rc, out, err = c.run("vm", "create", "hm3", "--on", "h1", "--os", "macos", "--approve", "later", "--yes",
+                             "--ssh-port", str(q[0]), "--vnc-port", str(q[1]), timeout=300)
+        check("...and vm create --os macos there: the same, before anything is made on it (before: the agent refused "
+              "the create's new fields, in its own words)", rc != 0 and "runs an older metacomputer" in err
+              and not os.path.exists(os.path.join(host.co, "config", "vms", f"{cid}-hm3.env")), (rc, err[-400:]))
+        c.run("vm", "delete", "hm3", "--confirm", "hm3", timeout=120)
+    finally:
+        write(words_py, kept)
     host.ask(cid, "mchost/1 stop hm2")
     rc, out, err = c.run("--vm", "hm2", "macos", "approve")
     check("macos approve of it from here (not at a terminal, the VM off on its host): its own approval's words, never "

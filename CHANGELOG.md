@@ -58,13 +58,16 @@ All notable changes to metacomputer are recorded here. The format follows
   VNC (only to that VM's own runner's port, checked by its pid file, command line, socket and who accepted; only while
   it runs; never while the host's owner holds it; the same 256 KB caps), so `view --open` and `view --tunnel` here
   work for it, and `metacomputer --vm NAME macos approve` here opens that live view in Screen Sharing and walks you
-  through the three approvals, typing the setup admin's password through it on your Return (`lib/rfb.py type`). This
+  through the three approvals, typing the setup admin's password into it on your Return (`lib/rfb.py type`, through a
+  connection of its own to the host's agent, never this Mac's port). This
   Mac now makes a hosted macOS VM's setup admin password at create (the guest's `admin_password`: kept in your login
   Keychain here, given to the host's build on the agent's stdin). A new agent operation, `approved NAME`, has the host
   check the three approvals itself and take the VM's baseline, kept as approved, so copies (`--from`) arrive
   approved; `metacomputer --vm NAME macos baseline` asks for it again (and, for a VM on this Mac, takes that baseline
   once the three are on). `vm create --on HOST --os macos` runs the approvals right after the build at your terminal
-  (`--approve later` doesn't). From an agent, `macos approve` opens a handoff, as before.
+  (`--approve later` doesn't). From an agent, `macos approve` opens a handoff, as before. A host's agent says what it
+  takes beyond `mchost/1` as it began in its hello (`features`); this Mac checks them before it makes a macOS VM there
+  or asks `approved`, and asks you to update an older host first (on the host: `metacomputer update`).
 - **Which operating systems each place offers:** every provider's manifest says which guests its computers can run
   (`os`), each with what differs for it (its sizes, billing, a minimum rental, input, egress), and `vm create --on PLACE
   --os OS` refuses one the place doesn't offer before anything is written, naming the places that do (this Mac, a Mac
@@ -113,7 +116,19 @@ All notable changes to metacomputer are recorded here. The format follows
   mid-handshake, so it sits behind the runner's front door: only a viewer that gave the password reaches it, through
   a handshake the front door finishes, with DesktopSize always on (SECURITY.md, "Why the front door").
 - **A controlling Mac now holds its hosted macOS VMs' setup admin password** (it makes it, in its login Keychain), as
-  it holds every key for them; the host keeps it too.
+  it holds every key for them; the host keeps it too. `macos approve` types it into the VM's live view through a
+  connection of its own to the host's agent, never through this Mac's `127.0.0.1:VNC_PORT` (which another program
+  could take once the viewer's relay has closed), and with a password `lib/rfb.py` accepts nothing but VNC
+  authentication, a desktop name of 4 KB at most and a handshake in its time.
+- **`macos baseline` looks before it changes anything:** from an agent (or a host's agent) it stops while another
+  session or the user holds the computer, and for a VM on a Mac host it asks that of this Mac before the host restarts
+  it; at your own terminal it goes ahead, as the approval's own baseline does, and closes an open approval handoff. The
+  one-time approval account (`--setup-help none`) never goes into a baseline: at your terminal it's removed first,
+  anywhere else the baseline is refused.
+- **One live-view password for a macOS VM:** with `VNC_PASSWORD_STORE=command` the runner's file is filled from your
+  command at each start (a password it wouldn't take turns the live view off, saying so), so what `view --print` and
+  `--remember` hand out is what the runner takes; a VM on a Mac host uses the password this Mac made at create,
+  whatever the store. A port is taken only by a listener (`-sTCP:LISTEN`), and the runner's help is read whole.
 
 ## [0.7.1] - 2026-11-30
 

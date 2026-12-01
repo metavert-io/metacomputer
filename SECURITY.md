@@ -2003,7 +2003,10 @@ boundaries:
   most, never a copy's name); no path, option or shell word gets through; anything else is refused (exit 2) before
   anything runs. Its own command line must be exactly `--controller ID`, and it's never a command of bin/metacomputer's
   (no bash program between sshd and it). What it does, it does with the host's own metacomputer, as argument lists, in
-  the account's own environment (nothing sshd or the controller passed on), with no default computer.
+  the account's own environment (nothing sshd or the controller passed on), with no default computer. The set grows
+  only with words.py, this section and the tests changed together; what an agent takes beyond `mchost/1` as it began
+  its hello says (`features`: `runner_vnc`, `admin_password`, `approved`), and a controller checks them first, so an
+  older host is asked to update rather than sent what it would refuse.
 - **None of the host's own settings in the controller's VMs.** The host's `vm create` writes a hosted VM's file as one
   kept for that controller: its runner and nothing else of the host's `config/local.env` (no `SSH_AUTH=cert` and its
   CA, no `DRIVER_MODE`, no shared clipboard, audio or Rosetta), keys only, sharing off, and metacomputer's defaults for
@@ -2071,7 +2074,9 @@ What doesn't hold:
   on the controller (the owner's sitting: its hub stopped, no agent's call reaches it), opens the relayed live view in
   Screen Sharing and types the setup admin's password through it (as key events, on its owner's Return at their own
   terminal; the helper that types, `lib/rfb.py type`, types nothing without that terminal, and takes both passwords on
-  a descriptor, never an argument). Whoever holds the controller's key for the host and the live-view password can do the same: the host's
+  a descriptor, never an argument). It types through a connection of its own to the host's agent (`view NAME`, over
+  the host's pinned key), never this Mac's `127.0.0.1:VNC_PORT`, which another program could take once the viewer's
+  relay has closed; and with a password it accepts nothing but VNC authentication. Whoever holds the controller's key for the host and the live-view password can do the same: the host's
   relay is the controller's owner's channel, guarded by the same-account limit as every live view. The host's owner can
   still approve it on the host's own screen. After the approvals, `approved NAME` makes the host check the three itself
   (its own SSH to the VM, Cua Driver's own check) before it takes the baseline: the controller's word decides nothing.

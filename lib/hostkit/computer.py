@@ -134,6 +134,19 @@ def ask(s, op, *words, stdin=None, timeout=120, stream=False):
     return ans
 
 
+def need_features(s, needs, doing):
+    """Refused, saying to update the host first, unless its agent's hello names every one of NEEDS (words.FEATURES):
+    an older agent would refuse what this Mac is about to send, in its own words."""
+    if not needs:
+        return
+    ans = ask(s, "hello", timeout=60)
+    has = ans.get("features") if isinstance(ans.get("features"), list) else []
+    missing = [f for f in needs if f not in has]
+    if missing:
+        raise Refused(f"{where(s)} runs an older metacomputer, whose agent can't {doing} ({', '.join(missing)}): update "
+                      f"it first (on the host: metacomputer update), then run this again; nothing was changed")
+
+
 def where(s):
     return f"the host {s.get('SSH_HOST')}"
 
@@ -153,6 +166,9 @@ def build(R, s):
     src = s.get("HOST_FROM") or ""
     if src and not W.vm_name_ok(src):
         raise Refused(f"HOST_FROM={W.shown(src, 30)} isn't a hosted VM's name")
+    # What an older host's agent would refuse (a macOS VM's live view and setup admin's password): asked first.
+    need_features(s, [f for f in ("runner_vnc", "admin_password") if manifests.has(guest, f)
+                      and not (f == "admin_password" and src)], f"make a {manifests.label(guest)} VM")
     hosts.own_dir(ssh_dir)
     for r in W.ROLES:
         hosts.make_key(os.path.join(ssh_dir, r), f"mcomp-{vm}-{r}")
@@ -359,6 +375,7 @@ def approved(s):
     host's agent checks the approvals itself and, only when they're all on, takes the VM's baseline there and keeps it
     as approved (`approved NAME`). Prints what the host said (escaped); 0 when it's done."""
     vm = vm_name(s)
+    need_features(s, ["approved"], "take an approved VM's baseline")
     ans = ask(s, "approved", vm, timeout=STEP_TIMEOUT_S, stream=True)
     if ans.get("approved") is not True:
         raise Refused(f"{where(s)} didn't say {vm}'s baseline was taken")
@@ -367,15 +384,47 @@ def approved(s):
     return 0
 
 
+def view_request(s):
+    """The ssh (its argv and environment) that asks the host's agent for the VM's live view (`view NAME`), with this
+    Mac's key for the host and the host's pinned key: its stdin and stdout are the live view's bytes."""
+    env = {k: v for k, v in os.environ.items() if k in ("HOME", "USER", "LOGNAME", "PATH", "TMPDIR", "LANG")}
+    return hosts.ssh_argv(host_of(s), W.command("view", vm_name(s))), env
+
+
+def view_channel(vm):
+    """VM's live view on its host as a connected socket here, with no listener on this Mac: one end of a socket pair
+    whose other end is the stdin and stdout of the ssh view_request() makes (the host's agent relays it to the VM's own
+    runner, checked there). Returns (the socket, the ssh process); closing the socket ends the ssh. lib/rfb.py type
+    uses it, so nothing that takes a port here can take the live view's place."""
+    import socket
+    import subprocess
+    import remote as R
+    try:
+        s = R.settings_for(vm)
+    except R.Refused as e:
+        raise Refused(str(e)) from None
+    if s.get("PROVIDER") != PROVIDER:
+        raise Refused(f"{W.shown(vm, 64)} isn't a VM on a Mac host")
+    argv, env = view_request(s)
+    mine, its = socket.socketpair()
+    try:
+        ssh = subprocess.Popen(argv, stdin=its.fileno(), stdout=its.fileno(), stderr=subprocess.DEVNULL, env=env,
+                               close_fds=True)
+    except OSError as e:
+        mine.close()
+        raise Refused(f"couldn't ask {where(s)} for {vm}'s live view ({e.strerror})") from None
+    finally:
+        its.close()
+    return mine, ssh
+
+
 def view_relay(s, port, wait):
     """The live view's relay (module docstring): a listener on this Mac's 127.0.0.1:PORT only, each connection handed to
     an ssh of its own (its stdin and stdout are the connection) that asks the host's agent for `view NAME`."""
     import signal
     import socket
     import subprocess
-    vm, h = vm_name(s), host_of(s)
-    argv = hosts.ssh_argv(h, W.command("view", vm))
-    env = {k: v for k, v in os.environ.items() if k in ("HOME", "USER", "LOGNAME", "PATH", "TMPDIR", "LANG")}
+    argv, env = view_request(s)
     kids, last = [], [time.time()]
     # Another view of the same computer while this one is open uses it again (bin/metacomputer hosted_view_relay):
     # SIGUSR1 counts its WAIT seconds afresh. (Set before it listens: until then the signal would end it.)

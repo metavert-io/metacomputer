@@ -287,9 +287,53 @@ def live_view_checks():
             hold.listen(1)
             rc, out, err = b.fn("mac1", show)
             check("...its VNC_PORT taken by something else on this Mac: --vnc disabled, saying so (the VM still starts)",
-                  "ARGS=--vnc disabled" in out and f"uses port {vnc}" in out, (out, err))
+                  "ARGS=--vnc disabled" in out and f"listens on port {vnc}" in out, (out, err))
         finally:
             hold.close()
+        # Sockets on the port that don't listen (a viewer's connection left from before; one out to that port): not
+        # a taken port. (Before: lsof without -sTCP:LISTEN counted them, and the VM ran without its live view.)
+        lst = socket.socket()
+        lst.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        lst.bind(("127.0.0.1", vnc))
+        lst.listen(1)
+        cl = socket.create_connection(("127.0.0.1", vnc))
+        ac, _ = lst.accept()
+        lst.close()
+        try:
+            rc, out, err = b.fn("mac1", show)
+            check("...connections on its VNC_PORT that aren't a listener (one left from a viewer, one out to that port): "
+                  "the live view all the same", f"ARGS=--vnc loopback --vnc-port {vnc}" in out, (out, err))
+        finally:
+            cl.close()
+            ac.close()
+        # One password: with VNC_PASSWORD_STORE=command the runner's file is filled from your command at each start,
+        # so what view --print and --remember hand out (your command) is what the runner takes. (Before: a random one.)
+        local_env = os.path.join(b.co, "config", "vms", "mac1.env")      # (its own settings: --vm mac1 reads these)
+        before = open(local_env).read()
+        try:
+            write(local_env, before + "VNC_PASSWORD_STORE=command\nVNC_PASSWORD_GET='printf Cmd5pass7'\n")
+            rc, out, err = b.fn("mac1", show)
+            check("VNC_PASSWORD_STORE=command: the runner's password file holds your command's password (one source), "
+                  "and the live view is on", f"ARGS=--vnc loopback --vnc-port {vnc}" in out
+                  and open(pw).read().strip() == "Cmd5pass7" and oct(os.stat(pw).st_mode & 0o777) == "0o600", (out, err))
+            write(local_env, before + "VNC_PASSWORD_STORE=command\nVNC_PASSWORD_GET='printf ab'\n")
+            rc, out, err = b.fn("mac1", show)
+            check("...a command whose password the runner wouldn't take (under 6 characters): --vnc disabled, saying so, "
+                  "never a password of its own instead, and the file left as it was", "ARGS=--vnc disabled" in out
+                  and "VNC_PASSWORD_GET" in out and open(pw).read().strip() == "Cmd5pass7", (out, err))
+        finally:
+            write(local_env, before)
+        # Its help in a variable: a runner whose help comes in several writes isn't cut off by an early grep (SIGPIPE
+        # under pipefail made a capable runner look too old).
+        chunky = newer.replace('elif a[:1] == ["run"]:\n    print("--no-host-sharing --vnc-password-file")',
+                               'elif a[:1] == ["run"]:\n    print("--no-host-sharing --vnc-password-file", flush=True)\n'
+                               '    __import__("time").sleep(0.3)\n    print("  more help\\n" * 20000)', 1)
+        check("(the chunky-help runner stand-in took its additions)", "more help" in chunky)
+        write(os.path.join(b.home, ".local", "bin", "mcomp-vm"), chunky.replace("/usr/bin/env python3", PY), 0o755)
+        rc, out, err = b.fn("mac1", "set -o pipefail; " + show)
+        check("...a runner whose run --help comes in several writes, under pipefail: still the live view",
+              f"ARGS=--vnc loopback --vnc-port {vnc}" in out and "0.7.2-mcomp.4" not in out, (out, err))
+        write(os.path.join(b.home, ".local", "bin", "mcomp-vm"), newer.replace("/usr/bin/env python3", PY), 0o755)
         rc, out, err = b.fn("", show)
         check("an Ubuntu VM: --vnc disabled, nothing said (its live view is in the guest)", out.strip() == "ARGS=--vnc disabled",
               (out, err))

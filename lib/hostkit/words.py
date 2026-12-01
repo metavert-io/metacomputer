@@ -31,6 +31,11 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from guestkit import registry as _guests  # noqa: E402  (the guests' names: a data list, nothing runs)
 
 PROTOCOL = "mchost/1"
+# What this agent takes beyond mchost/1 as it began, said in its hello's "features": a controller checks them before it
+# sends what an older agent would refuse, and tells its owner to update the host instead. runner_vnc: create's
+# view_password for a guest whose runner serves its live view, and view of that live view; admin_password: create's
+# setup admin's password; approved: the operation. (docs/hosts.md, "Operations")
+FEATURES = ("runner_vnc", "admin_password", "approved")
 MAX_COMMAND = 160                          # characters of a request, at most
 # A host's name on the controller (a place: --on NAME): a letter first, up to 24 lowercase letters, digits and dashes.
 HOST_NAME = re.compile(r"[a-z](?:[a-z0-9-]{0,22}[a-z0-9])?")

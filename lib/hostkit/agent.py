@@ -608,7 +608,8 @@ def op_hello(controller, w):
     the login shell before the line)."""
     from hostkit import doctor
     vms = lume_list()
-    return {"protocol": W.PROTOCOL, "controller": controller, "host": host_facts(), "limits": limits(vms),
+    return {"protocol": W.PROTOCOL, "features": list(W.FEATURES), "controller": controller, "host": host_facts(),
+            "limits": limits(vms),
             "vms": len(read_registry(controller)), "env_from_client": bool(os.environ.get(W.ENV_PROBE)),
             "shell": doctor.shell_name(),
             "checks": [{"level": f["level"], "what": W.shown(f["what"], 400)} for f in doctor.findings()][:20]}

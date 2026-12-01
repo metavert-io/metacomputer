@@ -2309,11 +2309,14 @@ CLAIMS = [
      (sh_function("guests/macos/cli.sh", "gs_macos_cli_baseline"))),
     ("SECURITY.md", r"opens the relayed live view in\s+Screen Sharing and types the setup admin's password through it \(as key events, on its "
                     r"owner's Return at their own\s+terminal; the helper that types, `lib/rfb\.py type`, types nothing without that "
-                    r"terminal, and takes both passwords on\s+a descriptor, never an argument\)",
+                    r"terminal, and takes both passwords on\s+a descriptor, never an argument\)\. It types through a connection of its "
+                    r"own to the host's agent \(`view NAME`, over\s+the host's pinned key\), never this Mac's `127\.0\.0\.1:VNC_PORT`",
      lambda m: (lambda f: 0 < f.find("gs_macos_sitting_begin") < f.find("hub_stop") < f.find('view_open ""')
                 < f.find("gs_macos_tty_read 5") < f.find("gs_macos_type_password"))(sh_function("guests/macos/cli.sh", "gs_macos_approve_hosted"))
-     and '"$LAB_ROOT/lib/rfb.py" type --port "$VNC_PORT" --input-fd 3' in sh_function("guests/macos/cli.sh", "gs_macos_type_password")
-     and "3< <(vnc_password_get | head -n 1; gs_macos_admin_password | head -n 1)" in sh_function("guests/macos/cli.sh", "gs_macos_type_password")
+     and '"$LAB_ROOT/lib/rfb.py" type --vm "$VM_NAME" --input-fd 3' in sh_function("guests/macos/cli.sh", "gs_macos_type_password")
+     and "--port" not in sh_function("guests/macos/cli.sh", "gs_macos_type_password")
+     and "computer.view_channel(a.vm)" in raw("lib/rfb.py") and 'p.add_argument("--port"' not in raw("lib/rfb.py")
+     and "mine, its = socket.socketpair()" in py_top_fn("lib/hostkit/computer.py", "view_channel")
      and 'TYPEABLE = re.compile(r"[a-z0-9-]{1,64}")' in raw("lib/rfb.py")
      and (lambda f: 0 < f.find("if not owners.at_user_terminal((0,)):") < f.find("return 3") < f.find("os.read(a.input_fd"))(raw("lib/rfb.py"))
      and "if ! user_tty; then" in sh_function("guests/macos/cli.sh", "gs_macos_cli_approve")
@@ -2325,7 +2328,9 @@ CLAIMS = [
      and "return relay(runner_port(e[\"vm\"]), e[\"vm\"])".replace('\\"', '"') in py_top_fn("lib/hostkit/agent.py", "op_view")),
     ("docs/macos.md", r"The live view for your other devices, and approvals from a controlling Mac\s+\(\[hosts\.md\]\(hosts\.md\)\), need "
                       r"\*\*0\.7\.2-mcomp\.4 or later\*\*: with an older runner the VM runs without that live view",
-     lambda m: 'grep -q -- --vnc-password-file' in sh_function("scripts/lib.sh", "runner_vnc_args")
+     lambda m: 'help="$("$LUME" run --help 2>&1)" || true' in sh_function("scripts/lib.sh", "runner_vnc_args")
+     and "*--vnc-password-file*) ;;" in sh_function("scripts/lib.sh", "runner_vnc_args")
+     and "| grep -q" not in sh_function("scripts/lib.sh", "runner_vnc_args")
      and "0.7.2-mcomp.4" in sh_function("scripts/lib.sh", "runner_vnc_args")),
     ("docs/hosts.md", r"A host isn't part of `cloud`",
      lambda m: "(place != LOCAL and place not in HOSTS) if where == CLOUD" in py_top_fn("lib/placement.py", "at")),
