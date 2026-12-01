@@ -191,7 +191,7 @@ PROGRAMS = {
         "mac-host": lambda row: SHARED if "pick" in row else NONE},
     "lib/safedelete.py": NONE,
     "lib/sessionvm.py": NONE,
-    "lib/shop.py": NONE,
+    "payments/shop/shop.py": NONE,
     "lib/storage.py": {
         "volume create": NONE, "volume keys": NONE, "volume test": NONE, "volume list": NONE,
         "volume delete": SHARED,                            # the snapshots computers' checkpoints keep of it

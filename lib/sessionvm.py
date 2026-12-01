@@ -144,7 +144,7 @@ def _trace(a):          # lib/traces.py: list, show and export read the traces k
     return "exempt" if _first(a) in ("list", "show", "export") + HELP else "act"
 
 
-def _shop(a):           # lib/shop.py: status and login use Shop's CLI on the Mac; complete and card are purchases
+def _shop(a):           # payments/shop/shop.py: status and login use Shop's CLI on the Mac; complete and card are purchases
     return "exempt" if _first(a) in ("status", "login") + HELP else "act"
 
 

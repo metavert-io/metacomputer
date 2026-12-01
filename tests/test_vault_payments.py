@@ -2,7 +2,7 @@
 """Offline checks for paying for things: cards in the vault (`secrets set --kind card`, `policy --pay`), purchases (`secrets
 pay`), caps and the spending record, the audit trail, merchants' agent rules (/agents.md, the UCP profile), the hub's card
 masks (lib/cardmask.py, mcp_hub's on_upstream), Shop spend-request cards (`shop-card`) and Shop checkouts (`shop-complete`,
-lib/shop.py) through the Shop CLI the user pins (`shop-cli set`), AP2 mandates (`ap2`) and Web Bot Auth (`wba`).
+payments/shop/shop.py) through the Shop CLI the user pins (`shop-cli set`), AP2 mandates (`ap2`) and Web Bot Auth (`wba`).
 
 No VM needed; the approach of tests/test_vault_codes.py: a TEST build of mcomp-vault, an ssh stub standing in for the VM
 (the fill account's read, check and fill, held to top_origins as the VM's helper is, and the desktop account's human-mode
@@ -2079,7 +2079,7 @@ def run(td, procs):
         open(inst, "w").write(json.dumps({"id": "instrument-a", "handler_id": "shop_pay", "type": "shop_pay"}))
         senv = dict(env, MCOMP_SHOP_CLI=shop_cli, MCOMP_SELF=self_sh, MCOMP_VM_NAME="pvm", PATH=os.path.dirname(runtime or "/x") + ":" + env["PATH"])
         shopflag("gets", content="0")
-        r = subprocess.run([sys.executable, os.path.join(LAB, "lib", "shop.py"), "complete", "gid://shopify/Checkout/abc123?key=k1",
+        r = subprocess.run([sys.executable, os.path.join(LAB, "payments", "shop", "shop.py"), "complete", "gid://shopify/Checkout/abc123?key=k1",
                             "--shop", "stand-in-store.example", "--instrument", "@" + inst, "--account", "myshop"],
                            capture_output=True, text=True, env=senv, timeout=180)
         outputs.append(r.stdout + r.stderr)
@@ -2111,12 +2111,12 @@ def run(td, procs):
         shopflag("checkout-total", on=False)
         check("...over the shop entry's cap (21.00 > 20.00): refused", r.returncode == 2 and "a purchase" in js(r.stdout).get("reason", ""), r.stdout[-300:])
         shopflag("checkout-status", content="requires_escalation")
-        r = subprocess.run([sys.executable, os.path.join(LAB, "lib", "shop.py"), "complete", "gid://shopify/Checkout/abc127",
+        r = subprocess.run([sys.executable, os.path.join(LAB, "payments", "shop", "shop.py"), "complete", "gid://shopify/Checkout/abc127",
                             "--shop", "stand-in-store.example", "--instrument", "@" + inst], capture_output=True, text=True, env=senv, timeout=120)
         shopflag("checkout-status", on=False)
         check("a checkout that needs the buyer: nothing is approved or completed, the link and the handoff are given", r.returncode == 2
               and js(r.stdout).get("continue_url", "").startswith("https://") and "handoff --why payment" in js(r.stdout).get("handoff", ""), r.stdout[-300:])
-        r = subprocess.run([sys.executable, os.path.join(LAB, "lib", "shop.py"), "status", "--json"], capture_output=True, text=True, env=senv, timeout=60)
+        r = subprocess.run([sys.executable, os.path.join(LAB, "payments", "shop", "shop.py"), "status", "--json"], capture_output=True, text=True, env=senv, timeout=60)
         check("metacomputer shop status: installed and signed in, without the account's details", js(r.stdout).get("signed_in") is True
               and "never-print" not in r.stdout, r.stdout[-200:])
         # N5: a fraction in the checkout that changed between the reads (a line item's quantity 1.1, then 1.9).

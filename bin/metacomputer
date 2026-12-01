@@ -411,7 +411,7 @@ mc_usage_entries() { # CMD [SUBCOMMAND]: this file's usage entries for CMD (only
   ' "$SELF"
 }
 mc_help() { # CMD ARGS...: the usage, on stdout; exit 0
-  local c="${1:-help}" py="" mod="" out; [ $# -gt 0 ] && shift
+  local c="${1:-help}" py="" mod="" prog="" out; [ $# -gt 0 ] && shift
   local margs=()
   case "$c" in help|-h|--help) sed -n '2,/^set -uo/p' "$SELF" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0 ;; esac
   # The program is asked with fixed words only: exactly --help, after its own prefix and, when the person named one,
@@ -434,16 +434,18 @@ mc_help() { # CMD ARGS...: the usage, on stdout; exit 0
     events)          [ "${1:-}" = watcher ] || { mod=events; margs=(${subw[@]+"${subw[@]}"} --help); } ;;
     version|update)  mod=update; margs=("$c" --help) ;;
     agents)          mod=agents; margs=(--help) ;;
-    learn|shop|handoff) mod="$c"; margs=(${subw[@]+"${subw[@]}"} --help) ;;
+    learn|handoff)   mod="$c"; margs=(${subw[@]+"${subw[@]}"} --help) ;;
+    shop)            prog=payments/shop/shop.py; margs=(${subw[@]+"${subw[@]}"} --help) ;;   # the Shop rail's program
     web)             mod=browser_tools; margs=(${subw[@]+"${subw[@]}"} --help) ;;
     trace)           mod=traces; margs=(${subw[@]+"${subw[@]}"} --help) ;;
     secrets)         [ "${1:-}" != capture ] || { mod=capture; margs=(--help); } ;;   # keys a site makes: lib/capture.py
   esac
-  if [ -n "$mod" ]; then
+  [ -z "$mod" ] || prog="lib/$mod.py"
+  if [ -n "$prog" ]; then
     py="${PY:-}"; [ -n "$py" ] && [ -x "$py" ] || py=/opt/homebrew/bin/python3
     [ -x "$py" ] || py="$(command -v python3 2>/dev/null)" || py=""
     case "$py" in /usr/bin/python3) xcode-select -p >/dev/null 2>&1 || py="" ;; esac  # Apple's stand-in asks to install
-    if [ -n "$py" ] && out="$("$py" -B "$(dirname "$SELF")/../lib/$mod.py" "${margs[@]}" </dev/null 2>/dev/null)" \
+    if [ -n "$py" ] && out="$("$py" -B "$(dirname "$SELF")/../$prog" "${margs[@]}" </dev/null 2>/dev/null)" \
        && [ -n "$out" ]; then
       printf '%s\n' "$out"; exit 0
     fi
@@ -3788,7 +3790,7 @@ case "$cmd" in
   actions)    export_options; exec "$PY" "$LAB_ROOT/lib/actionlog.py" "$@" ;;
   security)   do_security "$@" ;;
   secrets)    do_secrets "$@"; exit $? ;;
-  shop)       export_options; MCOMP_VAULT_BIN="$VAULT_BIN" MCOMP_VM_NAME="$VM_NAME" MCOMP_SELF="$0" exec "$PY" "$LAB_ROOT/lib/shop.py" "$@" ;;
+  shop)       export_options; MCOMP_VAULT_BIN="$VAULT_BIN" MCOMP_VM_NAME="$VM_NAME" MCOMP_SELF="$0" exec "$PY" "$LAB_ROOT/payments/shop/shop.py" "$@" ;;
   learn)      export_options; exec "$PY" "$LAB_ROOT/lib/learn.py" "$@" ;;
   agents)     exec "$PY" "$LAB_ROOT/lib/agents.py" "$@" ;;
   host)       # the Mac hosts this Mac controls (docs/hosts.md): its own parser (lib/hostkit/hosts.py) refuses what it

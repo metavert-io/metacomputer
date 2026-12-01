@@ -547,6 +547,7 @@ def argparse_options():
     import argparse
     import contextlib
     import importlib
+    import importlib.util
     import io
     sys.path.insert(0, os.path.join(LAB, "lib"))
     seen, subs = {}, {}
@@ -570,10 +571,15 @@ def argparse_options():
         os.environ["HOME"] = tempfile.mkdtemp(prefix="mchelp-parse-")
         for mod, argvs in (("events", [["--help"]]), ("handoff", [["--help"]] + [[s, "--help"] for s in ("done", "cancel",
                                                                                                         "wait", "status")]),
-                           ("learn", [["--help"]]), ("agents", [["--help"]]), ("shop", [["--help"]]),
+                           ("learn", [["--help"]]), ("agents", [["--help"]]), ("payments/shop/shop.py", [["--help"]]),
                            ("browser_tools", [["--help"]]), ("traces", [["--help"]]), ("update", [["version", "--help"]]),
                            ("storage", [["--help"]]), ("netpolicy", [["--help"]]), ("remote", [["--help"]])):
-            m = importlib.import_module(mod)
+            if "/" in mod:              # a package's program (a payment rail's), by its path in the checkout
+                spec = importlib.util.spec_from_file_location("mchelp_" + re.sub(r"\W", "_", mod), os.path.join(LAB, mod))
+                m = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(m)
+            else:
+                m = importlib.import_module(mod)
             for argv in argvs:
                 with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                     try:

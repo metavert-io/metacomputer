@@ -197,7 +197,7 @@ let requesterLeftReason = "stopped: the program that asked went away or withdrew
 /// then the payment rails' (vault/PaymentRails.swift).
 let withdrawableOps: Set<String> = coreWithdrawableOps.union(railWithdrawableOps())
 let coreWithdrawableOps: Set<String> = ["fill", "login", "session_save", "session_load", "token", "renew", "code_give", "code_put",
-                                        "code_relay", "code_fill", "pay", "pay_fill", "shop_complete", "shop_card", "capture"]
+                                        "code_relay", "code_fill", "pay", "pay_fill", "capture"]
 
 /// A connection read while the unlock process waited for an answer, served once it's free.
 struct DeferredRequest {
@@ -237,7 +237,6 @@ final class UnlockServer {
     var activeFileProblem: String? = nil             // purchases-active.json there but unreadable: no purchase, no rewrite
     var pendingSettle: [PendingSpendRecord] = []     // Shop completions settled while the vault couldn't be written
     var pendingBadSeen = ""                          // the unverifiable spend-pending.jsonl lines last reported
-    var lastShopRaw: [UInt8] = []                    // the pinned Shop CLI's last answer, as it wrote it (exact comparisons)
     var railState: [String: Any] = [:]               // what a payment rail keeps while unlocked, under its own keys (its Swift's)
     let interactivePrompts: Bool        // INTERACTIVE_PROMPTS=on at unlock: `ask` also shows a dialog on this Mac
     lazy var hub = ProxyHub(paths: paths, key: key, sshPath: runner.sshPath)
@@ -1252,8 +1251,6 @@ final class UnlockServer {
         case "pay": res = opPay(req, who)
         case "pay_fill": res = opPayFill(req, who)
         case "pay_end": res = opPayEnd(req, who)
-        case "shop_complete": res = opShopComplete(req, who)
-        case "shop_card": res = opShopCard(req, who)
         case "settle":
             // Answered only here, in order: every request that reached this process before it has finished (requests
             // that arrive during a question wait behind it). A requester that couldn't confirm its own request stopped

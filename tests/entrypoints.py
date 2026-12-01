@@ -193,7 +193,7 @@ PROGRAMS = {
                                   ["own", "--base", "b", "--rel", "a/n", "--target-vm", "n", "--check"]], synth=True),
     "lib/sessionvm.py": P("py", [["guard", "--vm", "v", "--ssh-port", "2222", "--chosen", "main", "--settings", "", "--", "status"],
                                  ["show", "--json"]], synth=True),
-    "lib/shop.py": P("py", [["status", "--json"]], synth=True),
+    "payments/shop/shop.py": P("py", [["status", "--json"]], synth=True),
     "lib/storage.py": P("py", [["volume", "list", "--json"], ["status"],
                                # the forms that change a computer, as bin/metacomputer and scripts/lib.sh pass them
                                ["volume", "sync", "v", "--force"], ["kill-vm", "--grace", "10"], ["release", "--quiet"],
