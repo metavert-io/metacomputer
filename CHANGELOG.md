@@ -6,6 +6,8 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-01
+
 ### Added
 
 - **Keys made on the Mac, straight into your stores, not yet run against the real vendors** (`metacomputer secrets
