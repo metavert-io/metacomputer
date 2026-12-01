@@ -95,6 +95,16 @@ project; its [DESKTOP.md](skills/metacomputer/DESKTOP.md) holds the desktop rule
   stderr and the hub's own error text mask too. Every approval summary names every recipient in full, or nothing is asked. No real card numbers or
   purchases in tests: test numbers (4242 4242 4242 4242) and stand-in merchants only. Tests:
   `python3 tests/test_vault_payments.py` (no VM), `tests/test_payments_vm.py` (test VM only: `MCOMP_CONFIG`).
+- Keys a site makes (`metacomputer secrets capture`; SECURITY.md "Keys a site makes (capture)"; `lib/secretmask.py`,
+  `lib/secret_formats.json`, `lib/capture.py`, `vault/Capture.swift`): the hub masks credentials in every driver message
+  right after the card masks (keep `mask_secrets` second in `on_upstream`), keeps each value in memory only as a handle
+  bound to the computer, window and site (the browser's own address bar or url, never page text), withholds screenshots
+  and stops the driver's recording while one is live, and hands a value only to the vault's socket. Detectors are data:
+  a new format is an entry in `lib/secret_formats.json` with a case, never a code path or a vendor's name. Only the user
+  runs `rule add capture`, `dest add|remove`, `capture-policy` and `capture rollback`, at their own terminal; a
+  destination's program runs only in the vault (pinned, the value on its stdin, its output dropped), never in the VM or a
+  shell. No value in an answer, a log, an audit record or an event; a site that isn't a rule's stays out of what may
+  leave the Mac. Tests: `python3 tests/test_secret_capture.py` (no VM).
 - The hub (`lib/mcp_hub.py`, `MCP_HUB=on`; architecture.md "The hub") is one
   process per VM holding the one driver connection; Claude Code's bridge,
   `metacomputer call`, `web`, the GUI test harness and scripts (`lib/mcomp_sdk.py`)
