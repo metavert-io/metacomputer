@@ -151,10 +151,9 @@ The page's site for these is the window's (its address bar), as for a handle.
 | Exit | Means | Do |
 | --- | --- | --- |
 | 0 | stored | report the name, length and fingerprint; carry on |
-| 2 | refused; the reason says why | a rule's limit (another site, a name outside its patterns, a destination it doesn't name, an unknown destination, the name already exists and the rule doesn't say `--rotate`): tell the user the reason and, if they want it allowed, the line to run. An expired handle ("no live handle"): read the page again for a fresh one and capture that. A handle from another window or computer: capture it from the window it was read in. The user has the computer, or another session uses it: wait, as for any acting call |
+| 2 | refused; the reason says why (or a usage error, which says "usage") | a rule's limit (another site, a name outside its patterns, a destination it doesn't name, an unknown destination, the name already exists and the rule doesn't say `--rotate`): tell the user the reason and, if they want it allowed, the line to run. An expired handle ("no live handle"): read the page again for a fresh one and capture that. A handle from another window or computer: capture it from the window it was read in. The user has the computer, or another session uses it: wait, as for any acting call |
 | 3 | the vault is locked | ask the user to run `metacomputer secrets unlock` in their own terminal |
 | 4 | error (the hub or the vault couldn't be reached, a destination failed) | say what it says; a destination after the first that failed is listed by name: the key is in the ones that took it |
-| 64 | usage | fix the command line |
 
 A refused capture is the user's decision: never retry it another way (another name or destination to fit a rule, a screenshot, the clipboard, `metacomputer sh`, typing the key somewhere).
 

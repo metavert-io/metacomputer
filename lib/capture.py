@@ -13,8 +13,8 @@ its length, a fingerprint, what it looked like, the site and where it went: neve
   capture.py --begin [--window-id W [--site https://SITE]] [--pid P] [--for 10m] [--json]
   capture.py --end [--json] | --status [--json]
 
-Exit: 0 stored (or done), 2 refused (the reason says why: a rule, the site, a name, a destination, an expired handle),
-3 the vault is locked, 4 an error (the hub or the vault couldn't be reached), 64 a usage error.
+Exit: 0 stored (or done), 2 refused (the reason says why: a rule, the site, a name, a destination, an expired handle)
+or a usage error (it says "usage"), 3 the vault is locked, 4 an error (the hub or the vault couldn't be reached).
 (`--rules` and `rollback` are the vault's own: bin/metacomputer hands them to it.)
 """
 import argparse
@@ -53,8 +53,8 @@ def parser():
 
 
 def usage(msg):
-    print(f"metacomputer secrets capture: {msg} (metacomputer secrets capture --help)", file=sys.stderr)
-    return 64
+    print(f"metacomputer secrets capture: usage: {msg} (metacomputer secrets capture --help)", file=sys.stderr)
+    return 2
 
 
 def seconds(v):
@@ -168,12 +168,7 @@ def log_capture(req, res):
 
 
 def main(argv):
-    try:
-        a = parser().parse_args(argv)
-    except SystemExit as e:
-        if e.code == 2:                 # a usage error (argparse's 2 is a refusal's exit here)
-            return 64
-        raise
+    a = parser().parse_args(argv)         # a usage error exits 2 here (lib/strictargs.py), as a refusal does
     req, err = request_of(a)
     if err:
         return usage(err)
