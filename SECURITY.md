@@ -2191,8 +2191,17 @@ stand-in only ([docs/aws.md](docs/aws.md), "macOS: an EC2 Mac host"):
 - **Spending is your step, at your own terminal.** A dedicated host bills 24 hours at least. `vm create` says the
   estimate first and allocates only with `--allocate-host` (never implied by `--yes`), and refuses that flag from an
   agent or a script (`owners.at_user_terminal`, as `cloud teardown`): a flag an agent can type isn't the person's OK to
-  spend. A host already allocated is used without it. A host is released only with nothing on it, past its 24 hours,
-  by its id after reading it again, and only one tagged as metacomputer's.
+  spend. A host already allocated is used without it. Every other check of `vm create` runs before a host is picked or
+  set up, and a create that fails after a host was set up for it ends that host. A host is released only with nothing
+  on it, past its 24 hours, by its id after reading it again, only one tagged as metacomputer's, and never while a setup
+  has a live claim on it.
+- **Nothing billed is left unseen.** A setup's record names its process; one cut off is ended by the next command that
+  asks EC2 (or `host remove`, even before the host's settings exist). An allocation or a launch whose answer was lost is
+  never taken for nothing: it stays unresolved, with its region, said and listed until its tags show what it made (a host
+  that may be billing, an instance that may be on it) or, for a launch, its dedicated host is released. A host is claimed
+  (a `metacomputer-claim` tag, read back, and again before the launch) so two setups, on one Mac or two, never take one,
+  and no sweep releases one under a setup; the policy's `CreateTags` for it may set that tag alone, on a host already
+  tagged as metacomputer's.
 - **The host's own boundary, set up by your Mac.** Its own security group (SSH in only), network ACL (every private
   range refused both ways) and subnet, as a computer's; no key pair and no instance profile; IMDSv2 with a hop limit of
   1 until the setup is done (its VMs are a hop further), then the metadata service turned off at the instance and read
@@ -2202,7 +2211,9 @@ stand-in only ([docs/aws.md](docs/aws.md), "macOS: an EC2 Mac host"):
 - **Root only for what needs it, and not after.** Amazon's image gives `ec2-user` sudo without a password. The setup
   uses it once (the Local Network allow-list, automatic login, the login keychain), then makes that sudo ask a
   password no one has (a sudoers rule read last, checked by `visudo`, and `sudo -n` checked refused after the restart:
-  the setup stops otherwise). FileVault stays off (AWS: an EC2 Mac with it on doesn't boot), SIP stays on, both
+  the setup stops otherwise). The login keychain's state is read in the logged-in session itself (a one-time
+  LaunchAgent: `SecKeychainGetStatus`), never over SSH, and isn't a security check: a reading other than unlocked is
+  said, and the VM's build is what settles it. FileVault stays off (AWS: an EC2 Mac with it on doesn't boot), SIP stays on, both
   checked. The automatic login's password is made on the host and kept only where loginwindow reads it
   (`/etc/kcpassword`, root's) and in the keychain it unlocks: a logged-in session with an unlocked login keychain is
   what Virtualization needs on a headless Mac, so **the host's screen is a logged-in session**: anyone who reaches it

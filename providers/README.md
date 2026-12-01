@@ -51,13 +51,18 @@ one line of printable text...) and written quoted or escaped where it lands (`li
 Shared code finds a provider's own behaviour by what it brings, never by its name:
 
 - **lib/remote.py** (`hooks_for`): `provider_kw`, `create`, `abort`, `wake`, `delete`, `plan`, `cloud`, `egress_check`;
+  for a provider that makes Mac hosts (its manifest's `mac_host_os`), `mac_host` (`mac-host pick|end`), `sweep` (before
+  a command that asks it, in its computer's region), `status_extra`, `teardown_extra(R, a, args)` and `host_billing`
+  (what a VM on a host it made bills: lib/hostkit/computer.py);
   for its transport `connect_wrapper`, `tunnel`, `probe`; and `COMMANDS` it alone has (`exec`, `checkpoint`,
   `allow`). Adapter attributes say the rest (`after_first_boot`: what's turned off from outside once the first boot
   answers, lib/remote.py after-first-boot; `SOFT_STOP`, `SEES_GUEST_POWEROFF`, `RESOLVER_EXCEPTION`,
   `CONSOLE_POWEROFF`, `GROUPS_IN_CONSOLE`, `REST_API`, `groups_by_record`, `SHARED_NETWORK_CHANGES`).
 - **bash** (`scripts/lib.sh` `mc_pv_has` / `mc_pv_run`, from `cli.sh`): `can_ask`, `vm_create`, `vm_said`,
   `vm_billing`, `vm_delete_what`, `stop`, `stop_needs_credentials`, `stop_saying`, `net_status`, `net_egress`,
-  `net_list`, `snapshot`, `desktop_restart`, `logs`; and in `build.sh`, `build_what`, `build_first_step`,
+  `net_list`, `snapshot`, `desktop_restart`, `logs`, `vm_mac_host check|pick|end HOST` (vm create's Mac host: its own
+  checks first, the pick once every other check has passed, a host set up for a create that failed ended) and
+  `host_idle HOST FORGOTTEN` (vm delete of a host's last VM); and in `build.sh`, `build_what`, `build_first_step`,
   `build_desktop`, `build_egress_ok`, `build_finish`.
 
 Everything the guards decide stays shared and unchanged: the hub's guards, the vault, the handoff gate (every provider

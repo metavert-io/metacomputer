@@ -37,8 +37,13 @@ All notable changes to metacomputer are recorded here. The format follows
   a free one is reused with no new charge. The host's last VM's delete ends its instance and keeps the host until its
   24 hours are over (`cloud status aws` says when); the next command that asks EC2, or `cloud teardown aws`, releases
   it. The IAM policy in docs/aws.md gains `DescribeHosts`, `AllocateHosts` (a tagged `mac-m4.metal` host only),
-  `ReleaseHosts` (tagged only) and Amazon's own images. macOS VMs there can't be approved yet (their window is on the
-  host's screen).
+  `ReleaseHosts` (tagged only), `CreateTags` of a host's claim tag alone (on a host tagged as metacomputer's) and
+  Amazon's own images. Every other check of `vm create` runs before a host is picked or set up, and a create that fails
+  after one was set up for it ends it; a setup that's cut off is ended by the next command that asks EC2 (or `host
+  remove`); an allocation or a launch whose answer was lost stays unresolved (said, listed, looked for again by its
+  tags) rather than taken for nothing; a host is claimed before it's launched on, so two setups or a sweep elsewhere
+  never take it. Credentials without the EC2 Mac statements still run Ubuntu-only `cloud status` and `teardown`. A VM
+  there says its host bills. macOS VMs there can't be approved yet (their window is on the host's screen).
 - **Which operating systems each place offers:** every provider's manifest says which guests its computers can run
   (`os`), each with what differs for it (its sizes, billing, a minimum rental, input, egress), and `vm create --on PLACE
   --os OS` refuses one the place doesn't offer before anything is written, naming the places that do (this Mac, a Mac
