@@ -3209,7 +3209,7 @@ only), so no dialog is ever shown:
   about 10 s while requests expire on time;
 - no value in any output, the audit log or the events, and none of the test switches in a release build.
 
-`python3 tests/test_secret_capture.py` (about 120 checks, about 2 minutes; no VM, no network, no real key or account)
+`python3 tests/test_secret_capture.py` (about 230 checks, about 4 minutes; no VM, no network, no real key or account)
 covers keys a site makes (`secrets capture`; SECURITY.md "Keys a site makes (capture)"): a TEST build of the vault in a
 folder of its own, every passphrase and approval typed into a pseudo-terminal, the hub served from a thread with a
 stand-in driver (a console page that shows keys, a hostile page, a terminal, the clipboard), and stand-in destination
@@ -3237,7 +3237,24 @@ in the test, so no file holds one whole.
 - **the owner's own terminal:** `dest add`, `rule add capture` and `capture-policy` refused without one and under a
   stand-in agent session; a rule confirmed with the passphrase, and with the dialog's stand-in while unlocked;
 - **no value** in any agent-visible output, the hub's log, its events, the vault's audit log, the spool, the shields'
-  record or the sites file; each capture an audit record and a `security` event.
+  record or the sites file, nor in any file the run made outside the destinations' stores and the stand-in VM's side;
+  each capture an audit record and a `security` event;
+- **the review's and the audit's findings**, each with a check of its own (unit checks, then a fresh hub against the
+  unlocked vault, then `record stop` with the real functions from bin/metacomputer and a stand-in VM): sites never from
+  page text, a title, an injected tree row, a prompt's entry or a script's result; the site read again fresh (a window
+  that shows none refuses), a field's site and value from one read with the element list asked for; a key shown in a
+  second window shields it, and a window stays shielded past its handle's expiry until a whole read shows none; pixels
+  by any route (a batch's steps, a zoom step, `observe.screenshot_out_file`, a batch's own screenshots, a script,
+  `image_base64`); every destination checked before any delivery (a removed one, a line break, a variable's name),
+  from `/` with none of the vault's `PYTHON*`/`NODE_*`; a partial delivery retried to the rest, a record that can't be
+  written said to have failed (the name reserved), a rollback that reaches some kept until it reaches all; a refusal's
+  random capture id, fingerprints per name, a vault name never shared, a site no rule can name an audited refusal, the
+  required sink's record without a site that isn't a rule's; another controller can't end a shield, an expired
+  session can't capture, `--from clipboard` only inside a shield, `--from selection` refuses a stale clipboard and
+  sends the guest's own copy keys, a question too long to show whole isn't asked; a capture rule only the owner
+  removes; `capture_gate` refusing while the hub holds a value and masking with it; a stopped recording quarantined;
+  sh's bytes, cut and `--json` fields, the action log's held text, the capture command's words, the hub's core limit;
+  `record stop` blanking picture and sound on every path and deleting the VM's copy.
 
 `MCOMP_CONFIG=test-vm.env python3 tests/test_vault_codes_vm.py` (a test VM, 26 checks) serves a "mail" page
 (a code and links, on `http://localhost:8000`) and a "site" page (a code field that says whether it got the

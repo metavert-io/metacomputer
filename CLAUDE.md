@@ -95,16 +95,23 @@ project; its [DESKTOP.md](skills/metacomputer/DESKTOP.md) holds the desktop rule
   stderr and the hub's own error text mask too. Every approval summary names every recipient in full, or nothing is asked. No real card numbers or
   purchases in tests: test numbers (4242 4242 4242 4242) and stand-in merchants only. Tests:
   `python3 tests/test_vault_payments.py` (no VM), `tests/test_payments_vm.py` (test VM only: `MCOMP_CONFIG`).
-- Keys a site makes (`metacomputer secrets capture`; SECURITY.md "Keys a site makes (capture)"; `lib/secretmask.py`,
-  `lib/secret_formats.json`, `lib/capture.py`, `vault/Capture.swift`): the hub masks credentials in every driver message
-  right after the card masks (keep `mask_secrets` second in `on_upstream`), keeps each value in memory only as a handle
-  bound to the computer, window and site (the browser's own address bar or url, never page text), withholds screenshots
-  and stops the driver's recording while one is live, and hands a value only to the vault's socket. Detectors are data:
-  a new format is an entry in `lib/secret_formats.json` with a case, never a code path or a vendor's name. Only the user
-  runs `rule add capture`, `dest add|remove`, `capture-policy` and `capture rollback`, at their own terminal; a
-  destination's program runs only in the vault (pinned, the value on its stdin, its output dropped), never in the VM or a
-  shell. No value in an answer, a log, an audit record or an event; a site that isn't a rule's stays out of what may
-  leave the Mac. Tests: `python3 tests/test_secret_capture.py` (no VM).
+- Keys a site makes (`metacomputer secrets capture`; SECURITY.md "Keys a site makes (capture)", whose threat model
+  says what must hold and what's out of scope; `lib/secretmask.py`, `lib/secret_formats.json`, `lib/capture.py`,
+  `lib/capture_gate.py`, `vault/Capture.swift`): the hub masks credentials in every driver message right after the card
+  masks (keep `mask_secrets` second in `on_upstream`), keeps each value in memory only as a handle bound to the
+  computer, window and site (the browser's own: a page tool's url or the address bar in its toolbar, read from the
+  driver's structure; never page text, a title or a script's result; read again fresh before a capture), withholds
+  screenshots of a window from the read that showed a key until a whole read of it shows none (any route: batch steps,
+  scripts, files, the desktop), stops and quarantines the driver's recording, and hands a value only to the vault's
+  socket. No field is passed over for its name. Commands that reach the computer outside the hub (`sh`, `inspect`,
+  `shot`, `get`, `task finish`, `record stop`, the copies) ask the hub through `lib/capture_gate.py` and fail closed.
+  Detectors are data: a new format is an entry in `lib/secret_formats.json` with a case, never a code path or a vendor's
+  name. Only the user runs `rule add capture`, `rule remove` of a capture rule, `dest add|remove`, `capture-policy` and
+  `capture rollback`, at their own terminal; a destination's program runs only in the vault (pinned, from `/`, a fixed
+  environment, the value on its stdin as one value, its output dropped), never in the VM or a shell, and every
+  destination is checked before the first gets anything. No value in an answer, a log, an audit record or an event; a
+  site that isn't a rule's stays out of what may leave the Mac; only a stored value has a fingerprint. Tests: `python3
+  tests/test_secret_capture.py` (no VM).
 - The hub (`lib/mcp_hub.py`, `MCP_HUB=on`; architecture.md "The hub") is one
   process per VM holding the one driver connection; Claude Code's bridge,
   `metacomputer call`, `web`, the GUI test harness and scripts (`lib/mcomp_sdk.py`)

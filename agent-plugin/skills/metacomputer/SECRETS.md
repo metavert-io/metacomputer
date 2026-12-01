@@ -122,18 +122,20 @@ When the user asks for Claude inside the VM ("Claude inside the metacomputer", "
 
 `⟦secret h7kq2mf: 40 chars, looks like an access key ID, https://console.example.com⟧`
 
-The value stays in the hub's memory for about 5 minutes after it was last read, bound to the computer, the window and the page's site. `metacomputer secrets capture` hands it to the vault, which stores it only where the user's own **capture rules** allow: the page's site, the name (`NS/NAME`, like `myapp/API_KEY`), the destinations the user defined, and whether an existing value may be replaced. Inside a rule nothing asks. While a handle is live on a window, screenshots of that window (and of the whole desktop) are withheld or refused, the driver's recording stops, and the desktop recording is blanked for that time.
+The value stays in the hub's memory for about 5 minutes after it was last read, bound to the computer, the window and the page's site. `metacomputer secrets capture` hands it to the vault, which stores it only where the user's own **capture rules** allow: the page's site, the name (`NS/NAME`, like `myapp/API_KEY`), the destinations the user defined, and whether an existing value may be replaced. Inside a rule nothing asks. From the read that showed a key until a whole read of that window (no `query`) shows none, screenshots of that window (and of the whole desktop) are withheld or refused, `run_script` doesn't run, the driver's recording is stopped and kept out of what metacomputer copies to the Mac, `metacomputer get` and `task finish` refuse, and the desktop recording is blanked for that time.
+
+**What it guards against, and what it doesn't.** Masking keeps a key out of your reads by accident. It can't stop a page, or anything in the VM, from sending the key somewhere itself, nor from spelling it in some other way: for that, start a network allowlist before you create the key, with only the sites the task needs (`metacomputer net allow console.example.com --for 1h`, [the network allowlist](SKILL.md)).
 
 ### The flow, in order
 
 1. **Check the rules and destinations:** `metacomputer secrets capture --rules` (read-only; `--json` too). It lists each capture rule (its site, its name patterns, its destinations in order, new names only or `--rotate`), each destination's name, and what was captured (names and fingerprints, never values). Exit 3: the vault is locked: ask the user to run `metacomputer secrets unlock` in their own terminal.
 2. **No rule covers this site and name?** Stop and give the user the exact lines to run in their own terminal (below), then wait for them to say it's done; or fall back to the old way (the user stores the key themselves, [Never](#never)).
-3. **Shield the window first** (recommended): `metacomputer secrets capture --begin --window-id W --site https://console.example.com`. Until `--end` (or the page navigates away, or 10 minutes pass: `--for 30m` at most), reads of that window mask every long random string, screenshots of it are withheld and recordings pause. It refuses when the window shows another site.
+3. **Shield the window first** (recommended): `metacomputer secrets capture --begin --window-id W --site https://console.example.com`. Until `--end` (or the page navigates away, or 10 minutes pass: `--for 30m` at most), reads of that window mask every long random string, screenshots of it are withheld and recordings pause. It refuses when the window shows another site. It also clears the VM's clipboard, so a copy button's key can be captured from it (below).
 4. **Click Create by element:** `run_steps` with a role and name target (no screenshot is coming, so no pixel clicks).
 5. **Read the page without a screenshot:** `get_window_state` with `include_screenshot: false` (a `query` for the key's label helps). The key shows as a handle. Note its id (`h7kq2mf`) and its length.
 6. **Capture it:** `metacomputer secrets capture h7kq2mf --as myapp/API_KEY --window-id W` (add `--to DEST` for one of the rule's destinations; without it, the rule's destinations, the first one first). Several keys: one capture each (an access key ID and its secret: two names).
 7. **Check the result:** exit 0 and a line with the name, the length (the handle's), a fingerprint, what it looked like, the site and the destinations it went to. That is the whole check: never read the value back, anywhere.
-8. **Click Done** (by element), then `metacomputer secrets capture --end` if you shielded the window.
+8. **Click Done** (by element), then `metacomputer secrets capture --end` if you shielded the window, and read the window once more, whole (no `query`): screenshots of it come back once that read shows no key.
 
 Then write code that reads the key from its environment (the user's app gets it from the store it went to), never from a file you wrote.
 
@@ -141,8 +143,10 @@ Then write code that reads the key from its environment (the user's app gets it 
 
 Detection is a heuristic: a key in a format the hub doesn't know, shown away from any label, on a site no rule names, can show as plain text. **Don't copy it, say it or work with it**: start the shield (`--begin`, step 3: inside it every long random string is a handle), read again, and capture the handle. If there is still none, capture it from where it is, with the shield on:
 - **a field:** `metacomputer secrets capture --from field --role ROLE --name "Secret access key" --window-id W --as myapp/API_SECRET` (the field's role and accessible name from a read; exactly one field must match). The hub reads the value itself and never returns it.
-- **the clipboard:** click the site's copy button (by element), then `metacomputer secrets capture --from clipboard --window-id W --as myapp/API_KEY`. The VM's clipboard is cleared afterwards.
-- **the selection:** select the key, then `metacomputer secrets capture --from selection --window-id W --as myapp/API_KEY` (the hub sends the copy key, Ctrl+C, to that window, then takes the clipboard and clears it).
+- **the clipboard:** only inside a `--begin` shield on that window (which cleared the clipboard as it started): click the site's copy button (by element), then `metacomputer secrets capture --from clipboard --window-id W --as myapp/API_KEY`. The VM's clipboard is cleared afterwards. Outside a shield it's refused: what's on the clipboard could have come from anywhere.
+- **the selection:** select the key, then `metacomputer secrets capture --from selection --window-id W --as myapp/API_KEY` (the hub clears the clipboard, sends the computer's own copy keys to that window, Ctrl+C or on macOS Cmd+C, and takes only what arrived: nothing new is a refusal; then it clears the clipboard again).
+
+A value a `--from` capture took is masked in every later read from then on (no detector would find it), and its window's screenshots are withheld like a handle's.
 
 The page's site for these is the window's (its address bar), as for a handle.
 
@@ -153,7 +157,7 @@ The page's site for these is the window's (its address bar), as for a handle.
 | 0 | stored | report the name, length and fingerprint; carry on |
 | 2 | refused; the reason says why (or a usage error, which says "usage") | a rule's limit (another site, a name outside its patterns, a destination it doesn't name, an unknown destination, the name already exists and the rule doesn't say `--rotate`): tell the user the reason and, if they want it allowed, the line to run. An expired handle ("no live handle"): read the page again for a fresh one and capture that. A handle from another window or computer: capture it from the window it was read in. The user has the computer, or another session uses it: wait, as for any acting call |
 | 3 | the vault is locked | ask the user to run `metacomputer secrets unlock` in their own terminal |
-| 4 | error (the hub or the vault couldn't be reached, a destination failed) | say what it says; a destination after the first that failed is listed by name: the key is in the ones that took it |
+| 4 | error (the hub or the vault couldn't be reached, a destination failed) | say what it says; a destination after the first that failed is listed by name: the key is in the ones that took it, and the same capture again (the same handle, the same name) sends it only to the ones that didn't |
 
 A refused capture is the user's decision: never retry it another way (another name or destination to fit a rule, a screenshot, the clipboard, `metacomputer sh`, typing the key somewhere).
 
@@ -162,11 +166,12 @@ A refused capture is the user's decision: never retry it another way (another na
 Give the user these lines, filled in for their case, to run in their own terminal (each asks for the vault passphrase, or Touch ID for the rule). Destinations are theirs: suggest the shape, never a program of your choosing.
 
 ```
-metacomputer secrets dest add keys --run /absolute/path/to/their-key-store-tool --arg set --arg '{name}' --stdin line
+metacomputer secrets dest add keys --run /absolute/path/to/their-key-store-tool --arg set --arg '{name}' --stdin line --check-arg has --check-arg '{name}'
 metacomputer secrets rule add capture --site https://console.example.com --names 'myapp/API_*' --to keys
 ```
 
-- `{name}` is the capture's `NS/NAME` (`{ns}` and `{var}` its two parts); the value always arrives on the program's standard input, never in its arguments. `--stdin env` sends `VAR=value` (for a deploy platform's "secrets import"), `--check-arg ...` lets the program say whether a name already exists (exit 0 yes, 1 no).
+- `{name}` is the capture's `NS/NAME` (`{ns}` and `{var}` its two parts); the value always arrives on the program's standard input, never in its arguments. `--stdin env` sends `VAR=value` (for a deploy platform's "secrets import"; a value with a line break, or a name that isn't a variable's, is refused for it and for `--stdin line`), `--check-arg ...` lets the program say whether a name already exists (exit 0 yes, 1 no).
+- A rule for new names only needs every command destination it names to have `--check-arg`, so it can tell; for one that can't, the user adds `--allow-unchecked` to the rule if overwriting there is acceptable to them.
 - `--to keys --to deploy` fans out, the first one first: nothing goes on to the next when the first fails.
 - `--rotate` lets a capture replace a stored value (the previous one, when it too came through a capture, is kept: `metacomputer secrets capture rollback NS/NAME` puts it back). Without it, an existing name refuses.
 - Or, instead of a rule: `metacomputer secrets capture-policy --outside-rules ask` makes a capture no rule covers ask the user once (at their vault terminal, Touch ID or `approve ID`); tell them it's waiting.
@@ -184,7 +189,7 @@ Then capture as usual (`--as myapp/WEBHOOK_SECRET`; the vault stores it as `myap
 
 ### What never to do
 
-- Take a screenshot (`get_window_state` with a screenshot, `zoom`, `get_desktop_state`, `metacomputer shot`) or start a recording while a handle is live: the hub withholds or refuses them; don't look for another way.
+- Take a screenshot (`get_window_state` with a screenshot, `zoom`, `get_desktop_state`, `metacomputer shot`, a step of `run_steps`), run a script or start a recording while a window shows a key: the hub withholds or refuses them, and `metacomputer get`, `task finish` and `recordings --sync` refuse or leave out what was made then; don't look for another way.
 - Try to reveal a handle's value: no "show" buttons after the capture, no reading the field or the clipboard yourself, no developer tools, no `metacomputer sh` or `get` of a file holding it.
 - Define a destination, pass a program or arguments, or change a rule: only the user does, in their own terminal.
 - Retry a refused capture another way, or capture a key into a name the user didn't mean for it.

@@ -1490,10 +1490,11 @@ Up to 0.2.0 the default was `RECORD_TO=guest`. `record start` warns while
 say which mode is.
 
 **What the Mac does:**
-- **It blanks what a secret was on screen for.** While a key a site made is live as a handle in the hub (or a `secrets
-  capture --begin` shield is on), the hub records the stretch, and `record stop` re-encodes the desktop recording with
-  that stretch black, or removes a recording it can't blank; the driver's own recording is stopped instead ("Keys a
-  site makes (capture)", in "Secrets and logins").
+- **It blanks what a secret was on screen for.** While a window shows a key a site made (from the read that showed it
+  until a whole read of that window shows none) or a `secrets capture --begin` shield is on, the hub records the
+  stretch, and `record stop` re-encodes the desktop recording with that stretch black and silent, or removes a
+  recording it can't blank; the driver's own recording is stopped instead, and quarantined (left out of what
+  metacomputer copies to this Mac) ("Keys a site makes (capture)", in "Secrets and logins").
 - **It notices a stream that ends early.** If the stream ends before you run
   `record stop` (the VM stopped sending or went away, or your disk reached its
   reserve), `record stop` saves what arrived and says so, the description file
@@ -3497,6 +3498,35 @@ key and its secret, a token, a signing or webhook secret, an OAuth client secret
 that key had to cross from the VM to your stores by hand. `metacomputer secrets capture` moves it there with no human
 step per key, under rules you set once, and the agent, its transcript, recordings and logs never hold the value.
 
+**The threat model, plainly.** What must hold:
+- **(a) No accidental exposure in normal use.** A value never reaches an agent that means no harm through a
+  metacomputer tool's output, an error or a hub note; the CLI's output (`sh`, `inspect`, `get`, the `--json` fields);
+  the action log, `hub.log`, an audit record or an event; a screenshot or a recording.
+- **(b) Hostile pages and VM content** can't fake a site's provenance, plant a value under a name or site outside a
+  rule, overwrite a value without `--rotate`, make masking fail open (odd encodings, bytes that aren't UTF-8, a cut in a
+  long output, field names the guest chooses) or crash the vault.
+- **(c) An agent acting only through metacomputer's own tools** (the MCP tools and the `metacomputer` command) can't
+  read a value; create or remove a capture rule or a destination, or change the outside-rules policy (removing a rule
+  is the owner's too: it weakens masking on its site); end another controller's shield; capture after its bounded
+  session ended or during a handoff; get pixels of a window that shows a key by any route (a step of `run_steps`,
+  `zoom`, `observe.screenshot_out_file`, `run_script`, the desktop, `shot`, a recording, `get` of a screenshot); or
+  carry a handle to another computer, window or site.
+- **(d) A destination gets exactly one value, safely:** a line break is refused for the line and env forms and a
+  variable's name is checked; every destination a capture would reach is checked before the first gets anything; the
+  program's arguments are fixed, its environment is the vault's own (a fixed `PATH`, nothing from `PYTHON*`, `NODE_*`,
+  `DYLD_*` or `LD_*`) and it runs from `/`; and a rule for new names only can keep its word: one whose command
+  destination can't say whether a name exists is refused unless you allowed that at your own terminal.
+
+What is out of scope, and isn't engineered around:
+- **A subverted agent with an unrestricted shell on the Mac, as you.** It can talk to the vault's socket directly (a
+  `capture` request with a value and a site of its choosing, as any program of yours can make a fill request), change
+  what a destination's program loads (a module it imports, a helper it runs), or read your files. This is the vault's
+  stance on code running as you everywhere else: it can also read your Keychain.
+- **An agent that sets out to move a key it can see in the VM**, for example by hex-encoding it in the VM's shell or
+  copying it into another site there, and the same done by a page that has the key. Masking is for accidental exposure;
+  what stops a key leaving is the network allowlist (`metacomputer net allow ...`, "Network allowlists"), which the
+  skill says to start before a key is made.
+
 **What happens.**
 1. **The hub masks it.** Every message from the driver passes through `lib/secretmask.py` in the hub
    (`lib/mcp_hub.py`, `on_upstream`), right after the card masks and before anything else sees it: the hub's own
@@ -3505,129 +3535,191 @@ step per key, under rules you set once, and the agent, its transcript, recording
    page reads, browser states, script results and clipboard reads alike. Once found, a value is masked wherever it
    shows in that message and in every later one from that computer while its handle lives, so the hub's notes and a
    later read in another form can't hand it back. A page's own text can't show a handle: the hub takes `⟦` and `⟧`
-   out of everything the VM sends.
+   out of everything the VM sends. No field is passed over for its name, its type or a MIME type beside it: only an
+   image or a sound whose bytes are one (checked) is. A handle never spells a secret: a site whose address looks like
+   one is shown as "a site not shown".
 2. **The hub keeps the value in memory only**, for 300 seconds after it was last seen in a read (at most 900 seconds
    after it was found), bound to the computer (each computer has its own hub, and handle ids are random), the window
-   and the page's site. The site is the browser's own: a page tool's `url`, or the address bar's entry in the
-   accessibility tree, counted only when it comes before the page's document and isn't inside it (never the page's
-   text, its title or an element of its own named like an address bar). A later read of that window showing another
-   site drops its handles. When the hub ends, every value goes with it.
+   and the page's site. The site is the browser's own, from what the browser says and nothing the page shapes: a page
+   tool's url (`get_browser_state`, `page`), or the address bar in a read of the window: an entry named like one, inside
+   the browser's toolbar, before the page's document and inside no document or dialog, from the driver's element list,
+   or from its markdown tree only when that's a whole one (rows `[0]`, `[1]`, `[2]`... each once, in order). Never the
+   page's text, its title, a script's or a batch's result, or an element of its own named like an address bar. A later
+   read of that window showing another site drops its handles. When the hub ends, every value goes with it, and it
+   never leaves a core file (its core limit is 0, hard, before it holds a value).
 3. **`metacomputer secrets capture HANDLE --as NS/NAME [--to DEST]`** (`lib/capture.py`) asks the hub, which
-   checks the handle is live on this computer (and from `--window-id`'s window, when given), reads that window's address
-   bar again and refuses unless it still shows the handle's site, then writes the value to the vault's socket in a
-   `capture` request with the name, the site, the kind it looked like and the destinations asked for. The command never
-   holds the value.
+   checks that the client is the computer's controller (not another session's, not during a handoff or the owner's
+   sitting, not after its bounded session ended), that the handle is live on this computer (and from `--window-id`'s
+   window, when given), reads that window's address bar again, in a read of its own, and refuses unless it shows the
+   handle's site now (a read that can't be made or shows no site refuses: never what an earlier read showed; a browser
+   in page mode, whose address bar has no text in the tree, by the url it reports for the tab, asked now too). Right
+   before the value leaves, under the dispatch lock, it looks again for a handoff and for the controller; then it writes
+   the value to the vault's socket in a `capture` request with the name, the site, the kind it looked like and the
+   destinations asked for. The command never holds the value, and nothing the hub answers holds one.
 4. **The vault decides** (`vault/Capture.swift`, in the unlock process): a capture rule must cover it, then its
    destinations get it, the first one first, and the answer is only the name, length, a fingerprint, the kind, the
    site, which destinations took it and the rule. The fingerprint is an HMAC under a key derived from the vault's data
-   key (16 hex digits), so it can't be checked against guesses of a short value by anyone without the vault.
+   key (16 hex digits), of the name and the value, and only a stored value has one: a request that stores nothing gets
+   a random capture id instead, so neither can be checked against guesses of a short value, nor compared across names.
 
 **Capture rules are yours, made only at your own terminal.** `metacomputer secrets rule add capture --site
-https://console.example.com --names 'myapp/API_*' --to keys [--to deploy] [--rotate] [--expires 90d]` refuses without
-a terminal or under an agent session (the vault's `requireTTY`, as `set` uses), and is then confirmed like every rule:
-macOS's Touch ID / password dialog, shown by the unlock process, or the vault passphrase (`--passphrase`, or while
-locked). What's confirmed is what's stored, and the rule lives inside the vault. A rule has:
+https://console.example.com --names 'myapp/API_*' --to keys [--to deploy] [--rotate | --allow-unchecked] [--expires
+90d]` refuses without a terminal or under an agent session (the vault's `requireTTY`, as `set` uses), and is then
+confirmed like every rule: macOS's Touch ID / password dialog, shown by the unlock process, or the vault passphrase
+(`--passphrase`, or while locked). What's confirmed is what's stored, and the rule lives inside the vault. A rule has:
 - **a site**, the page's origin exactly, compared with the site the hub read for the handle's window;
 - **name patterns** (`NS/NAME`, `*` and `?` within a part), up to 16;
 - **destinations**, in order;
 - **new names only** by default: a name that already exists (in the vault's record of captures, as a vault
-  destination's secret, or where a destination's own check says so) refuses. `--rotate` allows a replacement and keeps
-  the value it replaced, which `metacomputer secrets capture rollback NS/NAME` (your terminal, the passphrase) sends
-  back to the destinations. (The vault keeps the previous value of what came in through a capture; it can't read a
-  value a destination held from elsewhere, so the answer's `previous_kept` says whether there is one);
+  destination's secret, or where a destination's own check says so) refuses. A rule for new names only can't name a
+  command destination with no check (`--check-arg`), which couldn't say, unless you add `--allow-unchecked` (said in
+  what you confirm). `--rotate` allows a replacement and keeps the value it replaced, which `metacomputer secrets
+  capture rollback NS/NAME` (your terminal, the passphrase) sends back to the destinations. (The vault keeps the
+  previous value of what came in through a capture; it can't read a value a destination held from elsewhere, so the
+  answer's `previous_kept` says whether there is one.) A rollback that reaches only some destinations is recorded so,
+  and the next one sends the same previous value to the rest; only then is it the current one;
 - **an expiry**: 90 days by default, at most 365 (a capture rule only lets a key in, never out).
+
+Removing a capture rule is yours too: `metacomputer secrets rule remove ID` asks for the passphrase at your own
+terminal, and the unlock process refuses a program that asks (removing one ends the stronger masking on its site).
 
 Inside a rule nothing asks. Outside every rule a capture is refused, unless you set
 `metacomputer secrets capture-policy --outside-rules ask` (your terminal, the passphrase): then it asks you once, like
 any approval (at the unlock terminal, Touch ID or `approve ID`), for that one capture, and still never replaces a
-stored value. A capture rule covers any program that asks: what bounds it is the site, the names and the destinations
-(the requester is recorded as for every request).
+stored value (a destination that can't say whether the name exists refuses). Every destination is named in what's
+asked, whole, or nothing is asked. A capture rule covers any program that asks: what bounds it is the site, the names
+and the destinations (the requester is recorded as for every request).
 
 **Destinations are yours too.** `metacomputer secrets dest add NAME --run PROGRAM [--arg A ...] [--check-arg A ...]
 [--stdin value|line|env] [--pass-env VAR ...]` (your terminal, the passphrase) defines a program that receives the
 value on its standard input: your own key store's command, a deploy platform's secrets import, a password manager's
 command line. Or `dest add NAME --vault --kind text --origin https://site ...` (this vault, as text that fills into
 those sites: capture, then fill into another console) or `--vault --kind api --api-host H` (this vault, as an API key
-for tokens through the proxy).
+for tokens through the proxy). A vault destination stores `NS/NAME` as `NS.NAME`, and only for a namespace without a
+`.` (so two names are never one).
 - **Where a destination's program runs:** in the unlock process, the vault itself, as a child with its own process
-  group: never in the VM, never through the agent's shell, never through a shell at all (no `sh -c`; the program and
-  its arguments as you gave them, with only `{name}`, `{ns}` and `{var}` filled in from the capture's checked name).
+  group, from `/`: never in the VM, never through the agent's shell, never through a shell at all (no `sh -c`; the
+  program, by the absolute path you pinned, and its arguments as you gave them, with only `{name}`, `{ns}` and `{var}`
+  filled in from the capture's checked name).
 - **What it gets:** the value on its standard input (as it is, with a newline, or as `VAR=value`), and an environment
-  of its own: a fixed `PATH`, `HOME`, `LANG`, `MCOMP_CAPTURE_NAME`, `MCOMP_CAPTURE_MODE` (`new` or `rotate`) and only
-  the variables you named with `--pass-env`. The value is never on its command line, in its environment or in a file.
+  of its own: a fixed `PATH`, `HOME`, the C locale, `MCOMP_CAPTURE_NAME`, `MCOMP_CAPTURE_MODE` (`new` or `rotate`: the
+  vault's decision, for the program's own words; new names only is kept by the check, never by this) and only the
+  variables you named with `--pass-env`, never one that changes how a program or its interpreter runs (`PATH`,
+  `PYTHON*`, `NODE_*`, `DYLD_*`, `LD_*`, `PERL*`, `RUBY*` and the like are refused at `dest add`). The value is never on
+  its command line, in its environment or in a file. A value with a line break is refused for `--stdin line` and `env`
+  (it would be one more line, or one more variable, that no rule checked), and for `env` the name's second part must
+  be a variable's name.
 - **Pinned:** its path (links resolved) and its contents' SHA-256, as when you added it. A changed program refuses
-  until you add it again (`--replace`): an update to the tool counts as a change.
-- **What comes back:** whether it exited 0 within 60 seconds. Its output and error output are read and dropped, since
-  a program may echo what it got.
+  until you add it again (`--replace`): an update to the tool counts as a change. (What it loads in turn, a module or a
+  helper, isn't pinned: a program that runs as you can change those, the out-of-scope case above.)
+- **Checked first:** every destination a capture would reach (defined, as pinned, the value in a form it takes, a name
+  the vault can store), before the first gets anything; one that fails refuses the capture with nothing sent. The name
+  is reserved in the vault's record before anything is sent, so a record that can't be written stops it, and one that
+  can't be written afterwards leaves the name reserved and the capture said to have failed.
+- **What comes back:** whether it exited 0 within 60 seconds, and within 180 seconds for all of a capture's checks and
+  deliveries (the hub waits longer than an approval and those together). Its output and error output are read and
+  dropped, since a program may echo what it got.
 - **Fan-out:** the first destination first; when it fails, nothing goes on to the next. A later one that fails is
-  named in the answer and the audit log; the value is in the ones that took it.
+  named in the answer and the audit log; the value is in the ones that took it, and the same value captured again
+  under the same name goes only to the ones that didn't (it isn't a replacement).
 - **The agent only names one.** `--to DEST` must be a destination you defined and one the rule names. Nothing an
   agent sends can define, change or pass a program or an argument: the capture request carries a destination's name,
   and the vault looks up the rest in itself.
 
-**Pixels and recordings.** Pixels can't be masked, so while a handle is live on a window (or a `--begin` shield is on):
+**Pixels and recordings.** Pixels can't be masked. A window is on display from the read that showed a key in it (a
+handle's value, found or held, in any window it shows in) until a whole read of that window (no query, nothing cut)
+shows none, or a list of every window no longer has it; a handle's expiry or capture doesn't end it. A key read from
+no window (a script's result, the clipboard) puts every window on display while a handle read so lives. While one is
+(or a `--begin` shield is on):
 - a read of that window goes to the driver without a screenshot (`include_screenshot: false`), and a screenshot in
-  any result about it (the read that found the key included) is taken out, with a note;
-- `zoom` of it, `get_desktop_state`, `parse_visual_regions`, a screenshot file, `metacomputer shot` and starting a
-  driver recording are refused. A handle read from no window (a script's result, the clipboard) shields every window;
+  any result about it (the read that found the key included), or in any batch's or script's result, is taken out, with
+  a note;
+- `zoom` of it, `get_desktop_state`, `parse_visual_regions`, a screenshot file, `run_script`, `replay_trajectory`,
+  `metacomputer shot` and starting a driver recording are refused, in a call or in any step of `run_steps`, and a
+  step's screenshot is turned off;
 - **the driver's own recording** (`start_recording`), which lives in the VM where nothing on the Mac can blank it, is
-  stopped by the hub when a handle is made or a shield starts;
-- **the desktop recording** (`metacomputer record`) is blanked: the hub records each shielded stretch in
-  `RUN_DIR/capture-shields.jsonl`, starting 15 seconds before the read that found the key (it was on screen before the
-  hub saw it), and `record stop` re-encodes those stretches, the whole frame black with 2 seconds' margin, before the
-  recording is described or announced (`lib/recording.py blank`). One that can't be blanked is removed, and `record
-  stop` says so. This was chosen over pausing the stream: a streamed recording can't be cut without re-encoding, and
-  pausing reacts only after the key was on screen.
+  stopped by the hub when a window goes on display or a shield starts, whether or not this hub started it, and its
+  folder is quarantined (`RUN_DIR/capture-quarantine.jsonl`): `metacomputer get`, `task finish`, the task copier and
+  `recordings --sync` leave it out (you can copy it at your own terminal). A picture or a video those copy that was
+  made while a window was on display is left out too (`get` refuses);
+- `metacomputer get` and `task finish` refuse while the hub holds a value or a window is on display (they ask the hub:
+  one that runs and can't answer refuses);
+- **the desktop recording** (`metacomputer record`) is blanked, picture and sound: the hub records each shielded
+  stretch in `RUN_DIR/capture-shields.jsonl` (and in its own memory, which `record stop` asks too, so a record that
+  couldn't be written still counts), starting 15 seconds before the read that found the key (it was on screen before
+  the hub saw it), and `record stop` re-encodes those stretches, the whole frame black and the sound silent with
+  2 seconds' margin, before the recording is described or announced (`lib/recording.py blank`), on every path
+  (a recording this Mac has no record of, a `.mkv` that wasn't converted). One that can't be blanked is removed, and
+  `record stop` says so; with `RECORD_TO=guest` the VM's own copy is deleted once the Mac's is blanked (or
+  quarantined when it can't be). A shield whose hub went away without closing it ends at most 165 seconds after the
+  hub last said it was open (it says so every minute). This was chosen over pausing the stream: a streamed recording can't be
+  cut without re-encoding, and pausing reacts only after the key was on screen.
 
 `metacomputer secrets capture --begin [--window-id W [--site S]] [--for 10m]` turns the same shield on before you
 click Create: reads of that window mask every long random string, no screenshots, the driver's recording stopped,
-the desktop recording blanked from then, until `--end`, the page navigates away, or the time passes (at most 30
-minutes). With `--site`, it refuses unless the window shows that site.
+the desktop recording blanked from then, and the VM's clipboard cleared, until `--end` (the controller's alone: not
+another session's, not during a handoff), the page navigates away, or the time passes (at most 30 minutes). With
+`--site`, it refuses unless the window shows that site.
 
-When detection misses a key, the fallbacks take it without returning it: `--from field --role R --name N` (the hub
-reads that one field of the window, the vault's fill in reverse), `--from clipboard` (then the VM's clipboard is
-overwritten) and `--from selection` (the copy key to the window, then the clipboard, then overwritten), each with
-`--window-id`, whose site is the page's.
+When detection misses a key, the fallbacks take it without returning it, each with `--window-id`, whose site is the
+page's: `--from field --role R --name N` (the hub reads the window once, its address bar and that one field from the
+same read: the vault's fill in reverse), `--from clipboard` (only inside a `--begin` shield on that window, which
+cleared the clipboard as it started; then it's overwritten) and `--from selection` (the clipboard cleared, the guest's
+own copy keys to the window, Ctrl+C or Cmd+C on macOS, from its manifest's `copy_keys`; nothing new is a refusal; then
+overwritten). A value one of them took, which no detector would find, is held as a handle from then on (masked in
+every read while reads keep showing it, its window on display); one shorter than 8 characters is refused.
 
-**Audit and events.** Every capture, stored or refused, is an audit record (`op: capture`: the name, fingerprint,
+**Audit and events.** Every capture, stored or refused, is an audit record (`op: capture`: the name, capture id,
 kind, site, VM, source, length, the destinations and how each went, the rule or the approval, the requester and the
-time; never the value) and an event in the `security` family (`secret_captured`, `secret_capture_failed`,
-`secret_capture_refused`), so your sinks can tell you. The site is the VM's word and the length the page's choice, and
-both may leave this Mac with the audit log and the events, so (as for fills) a site is recorded only when it's one of
-your capture rules' own (any other as "a site no capture rule names") and the length only as a class (under 16,
-16-63, 64-255, 256 or more): a VM can't spell what it was given in them. The answer to the agent has the exact ones. A required audit sink must take the record before anything is
-stored. Destinations and rules are recorded when they're made (`dest_add`, `rule_add`, `capture_policy`,
+time, and a fingerprint for a value stored; never the value) and an event in the `security` family
+(`secret_captured`, `secret_capture_failed`, `secret_capture_refused`), so your sinks can tell you. The site is the
+VM's word and the length the page's choice, and both may leave this Mac with the audit log and the events, so (as for
+fills) a site is recorded only when it's one of your capture rules' own (any other as "a site no capture rule names")
+and the length only as a class (under 16, 16-63, 64-255, 256 or more): a VM can't spell what it was given in them. The
+answer to the agent has the exact ones. A required audit sink must take the record before anything is stored, and
+that record's site is the same as the final one's. A site in a form no rule can name is refused with a record, like
+any other. Destinations and rules are recorded when they're made (`dest_add`, `rule_add`, `capture_policy`,
 `capture_rollback`), never a value.
 
-**What this guards against.**
-- **The value in the transcript:** the hub masks whether or not the agent cooperates; captures never return it.
-- **A hostile page or a misled agent sending a key somewhere:** destinations are yours alone, a capture is bound to
-  the page's site and the rule's names, and an agent only names a destination you defined.
-- **A planted key:** rules store new names only unless you said `--rotate`, so nothing stored is replaced silently,
-  and every capture is recorded and an event.
+**Outside the hub.** `metacomputer sh` and `inspect` mask their output with what the hub holds (each value as its
+handle) and the detectors, every byte of it (output that isn't UTF-8 is checked all the same), the run of key-like
+characters on each side of a long output's cut withheld (a key that crosses it can't be told from either side), and
+every field of `sh --json` (the VM's message, notes, warnings) too; output that can't be checked is withheld. They ask
+the hub over its socket, as a status connection, and never start it: no hub running means no value is held. The
+action-log relay, which sees the connection before the hub, masks with the same detectors and, while the hub holds a
+value or a window is on display, keeps none of the VM's free text (an error's words, a result's text with
+`ACTION_LOG_TEXT=keep`): a fixed sentence instead.
 
 **Its limits, plainly.**
 - **Detection is a heuristic.** Known formats (`lib/secret_formats.json`), labelled values and, on a rule's site or in
   a shield, every long random string. A key in an unknown format shown away from any label on a site no rule names
   isn't caught; neither is one split across elements, shown as a picture, cut short on screen (a prefix shows), or
   spelled out by a page that means to hide it. `--begin` before the key appears closes most of that. It can also mask
-  a long id that isn't secret.
+  a long id that isn't secret, and a window where that shows stays on display until it doesn't.
 - **A compromised VM can plant a value.** The site comes from what the VM reports (the address bar, a page's URL), so a
   VM can claim to be a rule's site and have a value of its choosing stored under a new name. It can't read anything
   stored, and can't replace a stored value without `--rotate`.
-- **Any program running as you can do the same:** the vault's socket takes a `capture` request with a value from any
-  process of yours (the hub is one), exactly as it takes fills. Code running as you on the Mac, which can also read
-  your Keychain and your files, is out of scope.
+- **Any program running as you can do the same** (the out-of-scope case): the vault's socket takes a `capture` request
+  with a value from any process of yours (the hub is one), exactly as it takes fills.
 - **A site the hub can't read:** Chrome's address bar shows no text in the driver's tree, so a human-mode Chrome's site
   is known only from a page tool's read (page mode); a window whose site isn't known gets handles with no site, which
   no rule covers (a capture there is refused, or asks you when you chose that).
-- **Outside the hub:** `metacomputer sh` output is masked as text with the same detectors (best effort: output that
-  isn't UTF-8 text passes as it is), `metacomputer get` copies files as they are, `metacomputer web`'s own browsers
-  and the live view (`metacomputer view`, yours) aren't masked, and with `MCP_HUB=off` each client's handles live in
-  its own process, where `secrets capture` can't reach them.
-- **Pixels:** the VM's own screen shows the key; the driver's recording may hold frames from before the read that found
-  it; the desktop recording is blanked from 15 seconds before that read, so a key on screen longer than that before
-  any read isn't covered; a streamed recording's `.mkv` holds the key until `record stop` blanks or removes it.
+- **Masking is an oracle for a short value:** an agent that types guesses into a page can tell from the masking
+  whether a guess is a value the hub holds. Keys a site makes are long random strings, where that's out of reach; a
+  `--from` capture takes nothing shorter than 8 characters.
+- **The clipboard:** a `--from clipboard` capture takes whatever was copied in the computer after the shield started,
+  from any window; the site recorded is the shielded window's.
+- **Outside the hub, still:** `metacomputer get` copies other files as they are (a key saved in a file, a download),
+  `metacomputer web`'s own browsers and the live view (`metacomputer view`, yours) aren't masked, and with
+  `MCP_HUB=off` each client's handles live in its own process, where `secrets capture` and the commands outside the hub
+  can't reach them. A driver recording the hub couldn't name the folder of is left out of copies only where the
+  driver's recordings are kept by convention (a task's `recording` folder).
+- **Pixels:** the VM's own screen shows the key; the driver's recording may hold frames from before the read that
+  found it (quarantined, as above); the desktop recording is blanked from 15 seconds before that read, so a key on
+  screen longer than that before any read isn't covered (`--begin` first is); and a streamed recording is plaintext on
+  this Mac until `record stop` blanks it: the `.mkv` the stream writes holds the key's pixels while it records (as any
+  file of yours, it's readable by programs running as you), and the copy made in the VM with `RECORD_TO=guest` holds them
+  until `record stop` deletes it.
 
 ### Paying for things (`secrets pay`)
 
@@ -4501,7 +4593,7 @@ something waits for you:
 | `audit-sink add\|remove NAME`, `audit-sink show NAME --key` | your terminal | Off-Mac copies of the audit log, and a sink's signing key |
 | `unlock [--for 30m] [--confirm each] [--allow-multiplexer] [--touch-id]` | your terminal | Serve requests until Ctrl-C, the time (at most 12h), a key change or the terminal closing |
 | `approve ID [--passphrase]`, `rule add ... --for D [--passphrase]` | you, any terminal (Touch ID / login password, or the passphrase) | Allow one waiting request; make an unattended rule |
-| `rule add capture --site S --names NS/PATTERN ... --to DEST ... [--rotate] [--expires D] [--passphrase]` | your terminal (Touch ID / login password, or the passphrase) | A capture rule: keys a page on S shows go into those destinations as those names without asking ("Keys a site makes") |
+| `rule add capture --site S --names NS/PATTERN ... --to DEST ... [--rotate \| --allow-unchecked] [--expires D] [--passphrase]` | your terminal (Touch ID / login password, or the passphrase) | A capture rule: keys a page on S shows go into those destinations as those names without asking ("Keys a site makes"); `rule remove ID` of one: your terminal, the passphrase |
 | `dest add NAME --run PROGRAM [--arg A ...] ... \| --vault --kind text\|api ...`, `dest remove NAME`, `capture-policy --outside-rules refuse\|ask`, `capture rollback NS/NAME` | your terminal (the passphrase) | Where captured keys go; whether a capture outside the rules asks you; a rotated key's previous value back |
 | `capture HANDLE --as NS/NAME [--to DEST]`, `capture --from field\|clipboard\|selection ...`, `capture --begin\|--end\|--status`, `capture --rules`, `dest list` | anywhere (the hub holds the value; the vault decides) | Keys a site made, into your destinations; never the value |
 | `requests`, `deny ID`, `rule list`, `rule remove ID`, `lock` | anywhere, while unlocked | What waits for you (ids, who asked, site, masked username, age); refuse one; the rules; remove one; lock now |
@@ -4530,7 +4622,8 @@ uses, on stderr.
   `MCOMP_VAULT_DIR`. It holds `vault.json`, `vault.sock`, `audit.jsonl`,
   `sessions/*.sealed`, `sinks/` (each sink's delivery state) and `capture-sites.json` (the capture rules' sites, for
   the hub's stronger masking there: sites only). A computer's `RUN_DIR` holds `capture-shields.jsonl`, when screenshots
-  were withheld (times and window ids only), which `record stop` and `shot` read. A VM made with
+  were withheld (times and window ids only), which `record stop`, `shot` and the action-log relay read when no hub
+  answers, and `capture-quarantine.jsonl`, the folders of driver recordings a shield stopped (paths only). A VM made with
   `metacomputer vm create NAME` has a vault of its own,
   `.../metacomputer-vms/NAME/` (its `VAULT_DIR`, handed to the vault as
   `MCOMP_VAULT_DIR`): its secrets, approvals, audit log and unlock are separate from

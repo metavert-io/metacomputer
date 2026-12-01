@@ -1,0 +1,359 @@
+#!/usr/bin/env python3
+"""Keys a site made, for the commands that reach a computer outside the hub (SECURITY.md, "Keys a site makes
+(capture)"): `metacomputer sh` and `inspect` (their output masked), `shot`, `get` and `task finish` (refused while the
+hub holds a value or a window shows one), `record stop` (the stretches to blank) and the copies of recordings (the
+driver recordings a shield stopped left out).
+
+The hub (lib/mcp_hub.py, metacomputer/capture's state and mask) is the authority: it holds the values and knows which
+windows show one. A command asks it over its socket, as a status connection, and never starts it: no hub running means
+no value is held (they live only in its memory) and the shields' record (RUN_DIR/capture-shields.jsonl) says the rest.
+A hub that runs but can't answer, or a record that can't be read, refuses (fails closed), never passes as "nothing".
+
+  capture_gate.py check [--what WORDS]   exit 0 nothing held or shown; 3 refused (a value held or a window showing
+                                         one: says why on stderr); 4 refused (it can't be told)
+  capture_gate.py mask [--max-bytes N]   standard input to standard output with every value the hub holds and every
+                                         key the detectors find masked; 4 (nothing printed) when it can't be checked
+  capture_gate.py spans --since EPOCH    the hub's own record of shielded stretches (JSON), for recording.py blank;
+                                         4 when the hub runs and can't say
+  capture_gate.py quarantined [--json]   the driver recordings' folders a shield stopped (one per line); 4 on error
+  capture_gate.py quarantine PATH        record a file or folder in the computer as quarantined (a recording that
+                                         couldn't be deleted there)
+  capture_gate.py in-quarantine PATH --home H
+                                         exit 3 when PATH (in the computer) is a quarantined folder, inside one or
+                                         holds one (each relative or ~ path taken from the home H); 0 when not
+  capture_gate.py excludes BASE --home H  what a copy of BASE (a folder in the computer, archived as ".") leaves out:
+                                         tar --exclude= arguments, one per line; "ALL" when nothing of it may be copied
+  capture_gate.py media-sweep DIR [--remove]
+                                         the pictures and videos under DIR (a copy from the computer: their times are
+                                         the computer's) made while a window showed a secret: exit 3 and listed, or
+                                         with --remove removed (they stay, quarantined, in the computer)
+"""
+import json
+import os
+import posixpath
+import re
+import stat
+import sys
+import time
+
+LIB = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, LIB)
+import secretmask  # noqa: E402
+import strictargs  # noqa: E402  (argparse that refuses what a command wouldn't use; MCOMP_PARSE_ONLY)
+
+REFUSED, UNKNOWN = 3, 4
+
+
+class Unknown(Exception):
+    """The hub runs and couldn't answer, or its record can't be read: the caller refuses."""
+
+
+def ask(params, env=None, timeout=20.0):
+    """The hub's answer to metacomputer/capture params (a dict), or None when no hub runs for this computer (nothing is
+    held then). Unknown when it runs and doesn't answer. Never starts a hub."""
+    env = dict(os.environ if env is None else env)
+    if not os.path.lexists(os.path.join(run_dir(env), "hub", "hub.pid")):
+        return None                      # no hub has run for this computer (lib/mcp_hub.py paths: its lock file)
+    import mcp_hub  # noqa: E402  (only when a hub may run: sh and inspect import this module)
+    if mcp_hub.mode(env) == "off":
+        return None                      # no hub: each client's values live in its own process (SECURITY.md)
+    held, _rec = mcp_hub._hub_lock_state(env)
+    if held is False:
+        return None
+    try:
+        sock = mcp_hub.connect_or_start(env, timeout=5, start=False)
+    except mcp_hub.HubError as e:
+        if held is None:
+            raise Unknown(f"the metacomputer hub's state can't be read ({e})")
+        held2, _r = mcp_hub._hub_lock_state(env)
+        if held2 is False:
+            return None                  # it ended meanwhile
+        raise Unknown(f"the metacomputer hub runs and doesn't answer ({e})")
+    except OSError as e:
+        raise Unknown(f"the metacomputer hub runs and doesn't answer ({type(e).__name__})")
+    import mcomp_sdk  # noqa: E402
+    conn = mcomp_sdk.Connection(sock)
+    try:
+        hello = {"jsonrpc": "2.0", "id": "mcomp-hello", "method": "metacomputer/hello",
+                 "params": {"protocol": mcp_hub.PROTOCOL, "kind": "status", "session": None, "cwd": os.getcwd(),
+                            "settings": mcp_hub.settings_of(env), "tools_hash": None, "pid": os.getpid(),
+                            "lessons": mcp_hub.lessons_of(env), "host": mcp_hub.host_of(env)}}
+        if not conn.send(hello):
+            raise Unknown("the metacomputer hub closed the connection")
+        r = conn.read_one(timeout)
+        if not (isinstance(r, dict) and "result" in r):
+            raise Unknown("the metacomputer hub refused the connection")
+        if not conn.send({"jsonrpc": "2.0", "id": "gate-1", "method": "metacomputer/capture", "params": params}):
+            raise Unknown("the metacomputer hub closed the connection")
+        for _ in range(256):
+            m = conn.read_one(timeout)
+            if m is None:
+                raise Unknown("the metacomputer hub closed the connection")
+            if isinstance(m, dict) and m.get("id") == "gate-1":
+                res = m.get("result")
+                if not isinstance(res, dict) or not res.get("ok"):
+                    raise Unknown((res or {}).get("reason") if isinstance(res, dict) else "no answer from the hub")
+                return res
+        raise Unknown("no answer from the metacomputer hub")
+    except (OSError, ValueError) as e:
+        raise Unknown(f"no answer from the metacomputer hub ({type(e).__name__})")
+    finally:
+        try:
+            sock.close()
+        except OSError:
+            pass
+
+
+def run_dir(env=None):
+    """This computer's run folder (as lib/mcp_hub.py run_dir: MCOMP_RUN_DIR, else the checkout's .run)."""
+    return (env or os.environ).get("MCOMP_RUN_DIR") or os.path.join(os.path.dirname(LIB), ".run")
+
+
+def live(env=None):
+    """(held, shielded): whether the hub holds a value, and whether a window shows one (or a --begin shield is on).
+    With no hub, the shields' record decides the second (an open shield there: True). Unknown when it can't be told."""
+    st = ask({"action": "state"}, env)
+    if st is not None:
+        return bool(st.get("held")), bool(st.get("shielded"))
+    path = os.path.join(run_dir(env), secretmask.SHIELDS_FILE)
+    if os.path.exists(path) and not os.access(path, os.R_OK):
+        raise Unknown("the shields' record can't be read")
+    return False, secretmask.open_shields(run_dir(env))
+
+
+def mask_text(texts, env=None):
+    """texts (a list of str) masked: the hub's own (every value it holds, every key found, every long random string
+    while one is held or shown); with no hub, the detectors alone (every long random string while the record shows a
+    shield). (texts, how many). Unknown when the hub runs and can't do it."""
+    res = ask({"action": "mask", "texts": list(texts)}, env, timeout=60)
+    if res is not None:
+        out = res.get("texts")
+        if not (isinstance(out, list) and len(out) == len(texts) and all(isinstance(t, str) for t in out)):
+            raise Unknown("the metacomputer hub's answer wasn't the texts it was given")
+        return out, int(res.get("hidden") or 0)
+    box = list(texts)
+    _v, n = secretmask.mask_value(box, strong=secretmask.open_shields(run_dir(env)))
+    return box, n
+
+
+def mask_bytes(data, env=None):
+    """Bytes masked as mask_text does, whatever they hold (bytes that aren't UTF-8 stay as they are around what's
+    masked). (bytes, how many)."""
+    text = data.decode("utf-8", "surrogateescape")
+    try:
+        texts, n = mask_text([text], env)
+    except UnicodeEncodeError:
+        raise Unknown("output that isn't text couldn't be sent to the hub to check")
+    out = texts[0]
+    return (out.encode("utf-8", "surrogateescape") if out != text else data), n
+
+
+def spans(since, env=None):
+    """The hub's own record of shielded stretches since a time ([[from, to|None]...]); [] with no hub."""
+    st = ask({"action": "state", "since": since}, env)
+    if st is None:
+        return []
+    out = st.get("spans")
+    if not isinstance(out, list):
+        raise Unknown("the metacomputer hub's answer had no record")
+    if st.get("record_ok") is False:
+        # The file missed something: the hub's own record holds it all (it's what's returned here).
+        pass
+    return out
+
+
+def all_spans(env=None):
+    """Every shielded stretch both records know ([from, to] in seconds since the epoch; an open one to now), the hub's
+    and the file's. Unknown when either can't be read."""
+    now = time.time()
+    out = [[float(a), float(b) if b is not None else now] for a, b in spans(0, env)]
+    try:
+        recs = secretmask._read_shields(os.path.join(run_dir(env), secretmask.SHIELDS_FILE))
+    except FileNotFoundError:
+        recs = {}
+    except OSError as e:
+        raise Unknown(f"the shields' record can't be read ({type(e).__name__})")
+    for a, b, last, kind in recs.values():
+        if kind == secretmask.LIVE_KEY:
+            continue
+        out.append([a, b if b is not None else min(now, last + secretmask.BEAT_GRACE_S + secretmask.PREROLL_S)])
+    return out
+
+
+# What pictures and videos start with (a screenshot, a recording): by their bytes, never their names.
+_MEDIA = (b"\x89PNG", b"\xff\xd8\xff", b"GIF8", b"\x1aE\xdf\xa3", b"BM")
+
+
+def is_media(path):
+    try:
+        with open(path, "rb") as f:
+            head = f.read(16)
+    except OSError:
+        return True                     # what can't be read is treated as one (the sweep fails closed)
+    return head.startswith(_MEDIA) or head[4:8] == b"ftyp" or (head[:4] == b"RIFF" and head[8:12] in (b"WEBP", b"AVI "))
+
+
+def media_in_spans(top, env=None, margin=5.0):
+    """The pictures and videos under top (no link followed) whose times fall in a shielded stretch."""
+    sp = all_spans(env)
+    hits = []
+    for d, dirs, files in os.walk(top, followlinks=False):
+        dirs[:] = [x for x in dirs if not os.path.islink(os.path.join(d, x))]
+        for f in files:
+            p = os.path.join(d, f)
+            try:
+                st = os.lstat(p)
+            except OSError:
+                continue
+            if not stat.S_ISREG(st.st_mode) or not is_media(p):
+                continue
+            if any(a - margin <= st.st_mtime <= b + margin for a, b in sp):
+                hits.append(p)
+    return hits
+
+
+def guest_norm(path, home):
+    """A path in the computer, absolute and normalised: ~/x and x are taken from its home."""
+    p = path.strip()
+    if p == "~" or p.startswith("~/"):
+        p = home.rstrip("/") + p[1:]
+    elif not p.startswith("/"):
+        p = home.rstrip("/") + "/" + p
+    return posixpath.normpath(p)
+
+
+def in_quarantine(path, home, env=None):
+    """Whether a path in the computer is a quarantined driver recording's folder, inside one, or holds one (a folder
+    the hub couldn't name counts as the run folder, home/metacomputer-runs)."""
+    dirs, unknown = secretmask.quarantined(run_dir(env))
+    if unknown:
+        dirs = dirs + [posixpath.join(home, "metacomputer-runs")]
+    p = guest_norm(path, home)
+    for q in (guest_norm(x, home) for x in dirs):
+        if p == q or p.startswith(q.rstrip("/") + "/") or q.startswith(p.rstrip("/") + "/") or p == "/":
+            return True
+    return False
+
+
+SAFE_PATH = re.compile(r"[A-Za-z0-9._/@+,:=-]{1,1024}")
+
+
+def excludes(base, home, env=None):
+    """What a copy of the folder base (in the computer, archived as ".") leaves out: [tar --exclude= argument], or None
+    when nothing of it may be copied (it's inside a quarantined folder, or one can't be named safely)."""
+    dirs, unknown = secretmask.quarantined(run_dir(env))
+    b = guest_norm(base, home)
+    out = []
+    for q in (guest_norm(x, home) for x in dirs):
+        if b == q or b.startswith(q.rstrip("/") + "/") or q == "/":
+            return None
+        if q.startswith(b.rstrip("/") + "/"):
+            rel = "./" + q[len(b.rstrip("/")) + 1:]
+            if not SAFE_PATH.fullmatch(rel):
+                return None
+            out.append(f"--exclude={rel}")
+    if unknown:
+        # A recording whose folder the hub couldn't name: the driver's recordings, where they're kept by convention.
+        out += ["--exclude=./recording", "--exclude=./*/recording"]
+    return out
+
+
+def main(argv):
+    p = strictargs.Parser(prog="capture_gate.py", description=__doc__.split("\n")[0])
+    sub = p.add_subparsers(dest="cmd", required=True)
+    c = sub.add_parser("check")
+    c.add_argument("--what", default="this")
+    m = sub.add_parser("mask")
+    m.add_argument("--max-bytes", type=int, default=64 << 20)
+    s = sub.add_parser("spans")
+    s.add_argument("--since", type=float, required=True)
+    q = sub.add_parser("quarantined")
+    q.add_argument("--json", action="store_true")
+    qa = sub.add_parser("quarantine")
+    qa.add_argument("path")
+    iq = sub.add_parser("in-quarantine")
+    iq.add_argument("path")
+    iq.add_argument("--home", required=True)
+    ex = sub.add_parser("excludes")
+    ex.add_argument("base")
+    ex.add_argument("--home", required=True)
+    ms = sub.add_parser("media-sweep")
+    ms.add_argument("dir")
+    ms.add_argument("--remove", action="store_true")
+    a = p.parse_args(argv)
+    try:
+        if a.cmd == "check":
+            held, shielded = live()
+            if held or shielded:
+                why = ("a window shows a secret a site made (or a `secrets capture --begin` shield is on)" if shielded
+                       else "the hub holds a secret a site made (a live handle)")
+                print(f"{a.what} is refused while {why} on this computer: pixels and files can't be masked. Capture "
+                      "the handle, close the key's dialog or leave the page and read the window again (a whole read); "
+                      "once no window shows one and no handle is live, it works again", file=sys.stderr)
+                return REFUSED
+            return 0
+        if a.cmd == "mask":
+            data = sys.stdin.buffer.read(a.max_bytes + 1)
+            if len(data) > a.max_bytes:
+                print("capture_gate.py: too much to check", file=sys.stderr)
+                return UNKNOWN
+            out, _n = mask_bytes(data)
+            sys.stdout.buffer.write(out)
+            sys.stdout.buffer.flush()
+            return 0
+        if a.cmd == "spans":
+            print(json.dumps(spans(a.since)))
+            return 0
+        if a.cmd == "quarantined":
+            dirs, unknown = secretmask.quarantined(run_dir())
+            if a.json:
+                print(json.dumps({"dirs": dirs, "unknown": unknown}))
+            else:
+                for d in dirs:
+                    print(d)
+                if unknown:
+                    print("*")
+            return 0
+        if a.cmd == "quarantine":
+            st = secretmask.CaptureState("", run_dir(), None)
+            st.quarantine([a.path])
+            return 0 if st.record_ok else UNKNOWN
+        if a.cmd == "excludes":
+            ex = excludes(a.base, a.home)
+            print("ALL" if ex is None else "\n".join(ex))
+            return 0
+        if a.cmd == "in-quarantine":
+            return REFUSED if in_quarantine(a.path, a.home) else 0
+        if a.cmd == "media-sweep":
+            hits = media_in_spans(a.dir)
+            if not hits:
+                return 0
+            if a.remove:
+                # Through lib/safedelete.py (the one way a walk deletes on this Mac): the folder checked, its files
+                # unlinked through descriptors, never through a link.
+                import safedelete  # noqa: E402
+                rels = {os.path.relpath(h, a.dir) for h in hits}
+                try:
+                    safedelete.prune_files(a.dir, lambda files: [rel for _m, _s, rel in files if rel in rels])
+                except Exception:   # noqa: BLE001  (safedelete.Refused, an OSError: fail closed)
+                    return UNKNOWN
+                if media_in_spans(a.dir):
+                    return UNKNOWN
+                print(f"removed {len(hits)} picture(s) or video(s) made while a window showed a secret a site made "
+                      "(they stay in the computer, quarantined)", file=sys.stderr)
+                return 0
+            for h in hits[:50]:
+                print(h)
+            return REFUSED
+    except Unknown as e:
+        print(f"refused: whether a secret a site made is held or shown on this computer can't be told ({e})",
+              file=sys.stderr)
+        return UNKNOWN
+    except Exception as e:      # noqa: BLE001  (fail closed)
+        print(f"refused: the check for secrets a site made failed ({type(e).__name__})", file=sys.stderr)
+        return UNKNOWN
+    return UNKNOWN
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

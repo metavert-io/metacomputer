@@ -1297,7 +1297,7 @@ def f14_checks():
     import test_recording as tr
     td = tempfile.mkdtemp(prefix="mcf14-", dir=TD)
     src = open(os.path.join(LAB, "bin", "metacomputer")).read()
-    funcs = ["abs_host_path", "do_shot", "do_get"] + (["dest_mkdir"] if _re.search(r"^dest_mkdir\(\) \{", src, _re.M) else [])
+    funcs = ["abs_host_path", "capture_gate", "do_shot", "do_get"] + (["dest_mkdir"] if _re.search(r"^dest_mkdir\(\) \{", src, _re.M) else [])
     body = ('guest_path() { printf "%s" "$1"; }\numask 022\n( do_shot "$TD/mine/new/s.png" ) >/dev/null 2>&1\n'
             '( do_shot "" --task mcomp-20260101-000000-t ) >/dev/null 2>&1\n'
             '( do_get /home/u/x "$TD/mine2/sub" ) >/dev/null 2>&1\n')
@@ -1535,7 +1535,7 @@ def r2_checks():
             '( do_shot "$TD/lab/sub/../results/dots/s.png" ) >/dev/null 2>&1\n'
             '( do_shot "$TD/to-results/linked/s.png" ) >/dev/null 2>&1\n'
             '( do_shot "$TD/lab/results/../shared/s.png" ) >/dev/null 2>&1\n')
-    r = tr.run_bash(tr.cli_script(td, ["abs_host_path", "do_shot", "dest_mkdir"], body))
+    r = tr.run_bash(tr.cli_script(td, ["abs_host_path", "capture_gate", "do_shot", "dest_mkdir"], body))
     mode = lambda p: oct(os.stat(p).st_mode & 0o777) if os.path.isdir(p) else None  # noqa: E731
     res = os.path.join(lab, "results")
     got = {k: mode(os.path.join(res, k)) for k in ("rel", "dots", "linked")}

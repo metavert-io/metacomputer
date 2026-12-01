@@ -165,6 +165,7 @@ vm_known_or_die() { :; }   # its state is known here (an unknown one refuses: te
 handoff_hold_unless_user() { HANDOFF_HELD=1; }   # the handoff hold: tests/test_handoff.py
 ssh_base() { SSH_ARGS=(-F /dev/null); }
 export_options() { :; }
+user_tty() { return 1; }   # (not the person's own terminal: what an agent's command is)
 emit_event() { echo "EVENT $*" >> "$TD/calls"; }
 term_safe() { cat; }
 esc_text() { printf '%s' "$1"; }
@@ -592,7 +593,8 @@ def sync_guard_checks():
                  'do_start() { echo STARTED; }\nowners_check() { :; }\nhandoff_hold_unless_override() { :; }\n'
                  'runner_delete() { "$LUME" delete "$1" --force; }\n'
                  f'LUME="{bindir}/lume"\n')
-        funcs = tuple(f for f in ("proc_tree", "run_until", "vm_answer", "guest_import", "vm_tar_copy", "do_recordings", "sync_or_stop",
+        funcs = tuple(f for f in ("proc_tree", "run_until", "vm_answer", "guest_import", "vm_tar_copy", "capture_gate",
+                                  "capture_excludes", "capture_sweep", "do_recordings", "sync_or_stop",
                                   "unsynced_note", "parse_flags", "confirm", "restore_from", "do_baseline") if have(f))
         env = {"PATH": bindir + os.pathsep + os.environ["PATH"], "FAKE_HOME": home, "MCOMP_SYNC_IDLE": "1",
                "MCOMP_EVENTS_DIR": os.path.join(td, "events")}
@@ -862,7 +864,7 @@ def record_cli_checks():
               "vm_answer 64 15 'pgrep -x ffmpeg" in function(src, "do_stop") and "gssh ops 'pgrep" not in function(src, "do_stop"))
         check("task finish and recordings --sync copy through vm_tar_copy: an idle deadline, no total one",
               'vm_tar_copy "$host/guest" "test -d' in function(src, "do_task")
-              and "vm_tar_copy \"$dest\" 'if cd ~/metacomputer-runs" in function(src, "do_recordings")
+              and 'vm_tar_copy "$dest" "if cd ~/metacomputer-runs' in function(src, "do_recordings")
               and '--idle-timeout "${MCOMP_SYNC_IDLE:-120}"' in function(src, "vm_tar_copy")
               and "--timeout" not in function(src, "vm_tar_copy").replace("--idle-timeout", ""))
         bindir = os.path.join(td, "floodbin")
@@ -960,7 +962,7 @@ def task_sync_checks():
     with open(os.path.join(bindir, "ssh"), "w") as f:
         f.write(FAKE_SSH.replace("#!/usr/bin/env python3", f"#!{sys.executable}", 1))
     os.chmod(os.path.join(bindir, "ssh"), 0o755)
-    funcs = ("task_sync_pidfile", "task_sync_on", "do_task_sync", "vm_answer", "guest_import")
+    funcs = ("task_sync_pidfile", "task_sync_on", "do_task_sync", "vm_answer", "guest_import", "capture_gate", "capture_sweep")
     stand_in = 'ssh_base() { SSH_ARGS=(stand-in-vm); }\nIMPORT_MIN_FREE_GB=0\n'
 
     def turn(n, extra=""):
@@ -1084,7 +1086,8 @@ def task_sync_checks():
         json.dump({"name": tname, "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "requested_from": td},
                   open(os.path.join(thost, "task.json"), "w"))
         logs = os.path.join(td, "evlogs")
-        r = run_bash(cli_script(td, ("task_sync_pidfile", "task_sync_stop", "tasks_py", "do_task"),
+        r = run_bash(cli_script(td, ("task_sync_pidfile", "task_sync_stop", "tasks_py", "capture_gate", "capture_excludes",
+                                     "capture_sweep", "do_task"),
                                 'vm_running() { return 1; }\ndo_contact_sheet() { :; }\n'
                                 f'do_task finish {tname}'),
                      {"MCOMP_LOG_DIR": logs, "MCOMP_EVENTS_DIR": os.path.join(td, "evcfg"), "MCOMP_VM_NAME": "t"})
@@ -1108,7 +1111,8 @@ def task_sync_checks():
         check("copier: no new turn for its idle limit ends it, pid file and all", "EXIT 0" in r.stdout
               and "PIDFILE GONE" in r.stdout and time.time() - t0 < 15, (r.stdout, r.stderr))
         # task start: a copier per task, none with --no-sync (what web checks without --record pass)
-        tfuncs = ("task_sync_pidfile", "task_sync_on", "task_sync_start", "tasks_py", "do_task")
+        tfuncs = ("task_sync_pidfile", "task_sync_on", "task_sync_start", "tasks_py", "capture_gate", "capture_excludes",
+                  "capture_sweep", "do_task")
         for args, want in (("probe", True), ("probe --no-sync", False), ("--no-sync probe", False)):
             calls = os.path.join(td, "calls")
             if os.path.exists(calls):

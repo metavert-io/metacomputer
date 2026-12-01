@@ -133,6 +133,8 @@ PROGRAMS = {
     "lib/liveview.py": NONE,                                # the Mac's keychain, clipboard and Screen Sharing
     "lib/mcomp_sdk.py": {"call": THROUGH, "probe": NONE, "tools": NONE, "describe": NONE},   # call: the hub
     "lib/capture.py": PER_CALL,             # `secrets capture`: through the hub, which judges what acts (copy key, clipboard)
+    "lib/capture_gate.py": NONE,            # what the hub holds and shows (asked as a status connection), text masked, a
+                                            # quarantine record and a copy's pictures on the Mac: nothing reaches the VM
     "lib/mcp_client.py": {"--call": THROUGH, "--probe": NONE, "--tools": NONE, "--describe": NONE},
     "lib/mcp_hub.py": {"serve": PER_CALL, "start": PER_CALL, "stop": NONE, "status": NONE, "": NONE,
                        "refresh-cache": NONE},              # stop: SECURITY.md's accepted limit

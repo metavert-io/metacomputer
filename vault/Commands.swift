@@ -79,9 +79,10 @@ You, from any terminal (they need Touch ID / your login password, or the passphr
   rule add relay --from-host H --to https://site [--link-host H ...] [--project DIR] [--expires 7d] [--passphrase]
                                          one-time codes piped in with no terminal, or relayed from pages on H, go
                                          into that site without asking (at most 30d); never an identity provider
-  rule add capture --site https://site --names NS/PATTERN [...] --to DEST [...] [--rotate] [--expires 90d] [--passphrase]
-                                         keys a page on that site shows go into those destinations as those names
-                                         without asking; new names only unless --rotate (your own terminal only)
+  rule add capture --site https://site --names NS/PATTERN [...] --to DEST [...] [--rotate | --allow-unchecked]
+      [--expires 90d] [--passphrase]     keys a page on that site shows go into those destinations as those names
+                                         without asking; new names only unless --rotate (your own terminal only; a
+                                         destination with no --check-arg needs --allow-unchecked for new names only)
   give ID --vm VM                        the value for a waiting one-time code request (of that VM), from stdin only (typed
                                          hidden at a terminal, or one line from a pipe); a terminal follows the
                                          usual approval, a pipe needs a `rule add code`
@@ -131,7 +132,7 @@ From anywhere (Claude uses these; they work only while the vault is unlocked):
   settle [--timeout S]                   wait until the unlock process has finished every request it got before this
   lock                                   end the running unlock now (anyone may: it only restricts)
   deny ID                                refuse a waiting request
-  rule list [--json] | rule remove ID    unattended rules; remove one
+  rule list [--json] | rule remove ID    unattended rules; remove one (a capture rule: your own terminal, the passphrase)
   capture-info [--json] | dest list [--json]
                                          capture rules, destinations, what was captured (names and fingerprints)
   audit-sink list | show NAME | test NAME

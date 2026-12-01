@@ -68,6 +68,10 @@ try:
 except Exception:  # without them, records that could hold a card's details or a key aren't written in full
     cardmask = secretmask = None
 WITHHELD = "metacomputer couldn't check this record for card details and secrets, so its content isn't kept"
+# While the hub holds a key a site made, or a window shows one (its record: secretmask.open_shields), the relay, which
+# sees the connection before the hub and can't know what the hub holds, keeps none of the VM's free text: an error's
+# words and a result's text (ACTION_LOG_TEXT=keep) are this fixed sentence instead.
+HELD_TEXT = "not kept: the hub held a secret a site made (SECURITY.md, Keys a site makes)"
 
 
 def _card_hints():
@@ -80,8 +84,8 @@ def _card_hints():
 
 
 def _secret_strong():
-    """Whether a capture shield is open on this connection's computer (the hub's record in its RUN_DIR): every long
-    random string is masked then, as the hub does."""
+    """Whether a capture shield is open on this connection's computer, or the hub holds a value (the hub's record in its
+    RUN_DIR): every long random string is masked then, and the VM's free text isn't kept (HELD_TEXT)."""
     try:
         return secretmask.open_shields(os.environ.get("MCOMP_RUN_DIR") or "")
     except Exception:
@@ -280,7 +284,9 @@ class ActionLog:
             rec["client"] = client
         self._add(rec)
 
-    def result(self, call_id, tool, msg):
+    def result(self, call_id, tool, msg, own=False):
+        """own: the message is the relay's own words (a connection that closed, an answer too complex), never the
+        VM's."""
         t0 = self.started.pop(call_id, None)
         rec = {"type": "result", "id": call_id, "tool": tool,
                "ms": int((time.time() - t0) * 1000) if t0 else None}
@@ -288,23 +294,31 @@ class ActionLog:
         try:
             if cardmask is None or secretmask is None:
                 raise RuntimeError("no masker")
+            held = _secret_strong()
             msg = copy.deepcopy(msg)
             cardmask.mask_value(msg, _card_hints())
-            secretmask.mask_value(msg, strong=_secret_strong())
+            secretmask.mask_value(msg, strong=held)
         except Exception:
             rec["withheld"] = WITHHELD
             self._add(rec)
             return
         if "error" in msg:
-            # (masked again once cut short, whatever the text mode: an error's message is kept as text)
-            rec["rpc_error"] = cardmask.mask_text(str((msg.get("error") or {}).get("message", ""))[:300], _card_hints())
-            rec["rpc_error"] = secretmask.mask_text(rec["rpc_error"])
+            # (masked again once cut short, whatever the text mode: an error's message is kept as text, except while
+            # the hub holds a key a site made: then the relay's own words only)
+            text = str((msg.get("error") or {}).get("message", ""))
+            if held and not own:
+                rec["rpc_error"], rec["rpc_error_chars"] = HELD_TEXT, len(text)
+            else:
+                rec["rpc_error"] = cardmask.mask_text(text[:300], _card_hints())
+                rec["rpc_error"] = secretmask.mask_text(rec["rpc_error"], strong=True)
         else:
             try:
                 mk = result_mac_key(self.key)
             except OSError:
                 mk = None
             rec["result"] = summarize_result(msg.get("result"), self.keep_text, mk)
+            if held and "text" in rec["result"]:
+                rec["result"]["text"] = HELD_TEXT
         self._add(rec)
 
     def refused(self, tool, args, reason, client=None):

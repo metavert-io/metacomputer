@@ -77,7 +77,7 @@ let argSpecs: [String: ArgSpec] = [
     "rule add": ArgSpec(values: ["secret", "site", "session", "project", "for"], flags: ["passphrase"]),
     "rule add code": ArgSpec(values: ["site", "from", "project", "expires"], lists: ["link-host"], flags: ["passphrase"], words: 1...1),
     "rule add relay": ArgSpec(values: ["from-host", "to", "project", "expires"], lists: ["link-host"], flags: ["passphrase"], words: 1...1),
-    "rule add capture": ArgSpec(values: ["site", "expires"], lists: ["names", "to"], flags: ["rotate", "passphrase"], words: 1...1),
+    "rule add capture": ArgSpec(values: ["site", "expires"], lists: ["names", "to"], flags: ["rotate", "allow-unchecked", "passphrase"], words: 1...1),
     "rule list": ArgSpec(flags: ["json"]),
     "dest add": ArgSpec(values: ["run", "stdin", "kind", "api-host", "header", "api-path-prefix"],
                         lists: ["arg", "check-arg", "pass-env", "origin"], flags: ["vault", "replace"], words: 1...1),

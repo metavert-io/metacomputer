@@ -108,6 +108,7 @@ struct UnattendedRule: Codable {
     var names: [String]? = nil      // capture (Capture.swift): the NS/NAME patterns a key from `site` may be stored as
     var dests: [String]? = nil      // capture: the destinations it goes to, the first one first
     var rotate: Bool? = nil         // capture: may replace a stored value (the previous one kept); nil: new names only
+    var unchecked: Bool? = nil      // capture, new names only: the owner allowed destinations that can't say a name exists
 
     var live: Bool { Date().timeIntervalSince1970 < expires_unix }
 
@@ -149,7 +150,8 @@ struct UnattendedRule: Codable {
         case "relay": return "codes and sign-in links relayed from \(from_host ?? "?") into \(site ?? "?")" + linkWords
         case "capture":
             return "keys a page on \(site ?? "?") shows, stored as \((names ?? []).joined(separator: ", ")) into "
-                + "\((dests ?? []).joined(separator: " then ")) (" + (rotate == true ? "may replace a stored value, the previous one kept" : "new names only") + ")"
+                + "\((dests ?? []).joined(separator: " then ")) (" + (rotate == true ? "may replace a stored value, the previous one kept"
+                    : (unchecked == true ? "new names only where the vault or the destination can tell; you allowed the rest" : "new names only")) + ")"
         default: return secret.map { "fills of \($0)" } ?? "fills into \(site ?? "?")"
         }
     }
@@ -166,7 +168,7 @@ struct UnattendedRule: Codable {
         if let l = link_hosts, !l.isEmpty { d["link_hosts"] = l }
         if let n = names { d["names"] = n }
         if let t = dests { d["dests"] = t }
-        if use == "capture" { d["rotate"] = rotate == true }
+        if use == "capture" { d["rotate"] = rotate == true; if unchecked == true { d["allow_unchecked"] = true } }
         return d
     }
 
@@ -206,7 +208,8 @@ func codeRuleConfirmText(use: String, site: String, fromHost: String?, linkHosts
 extension UnattendedRule {
     var confirmText: String {
         if use == "capture" {
-            return captureRuleConfirmText(site: site ?? "?", names: names ?? [], dests: dests ?? [], rotate: rotate == true, expires: expires)
+            return captureRuleConfirmText(site: site ?? "?", names: names ?? [], dests: dests ?? [], rotate: rotate == true,
+                                          unchecked: unchecked == true, expires: expires)
         }
         if use == "code" || use == "relay" {
             return codeRuleConfirmText(use: use, site: site ?? "?", fromHost: from_host, linkHosts: link_hosts ?? [], project: project, expires: expires)
@@ -693,7 +696,7 @@ func cmdRule(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     let usage = "usage: rule add (--secret NAME | --site https://site | --session NAME) --project DIR --for 8h [--passphrase]"
         + " | rule add code --site https://site --from stdin [--link-host H ...] [--project DIR] [--expires 7d] [--passphrase]"
         + " | rule add relay --from-host H --to https://site [--link-host H ...] [--project DIR] [--expires 7d] [--passphrase]"
-        + " | rule add capture --site https://site --names NS/PATTERN [--names ...] --to DEST [--to ...] [--rotate] [--expires 90d] [--passphrase]"
+        + " | rule add capture --site https://site --names NS/PATTERN [--names ...] --to DEST [--to ...] [--rotate | --allow-unchecked] [--expires 90d] [--passphrase]"
         + " | rule list [--json] | rule remove ID"
     guard let sub = argv.first else { throw usageError(usage) }
     let a = try parseArgs(Array(argv.dropFirst()), command: "rule")
@@ -785,24 +788,36 @@ func cmdRule(_ paths: Paths, _ argv: [String]) throws -> Int32 {
         do {
             let res = try request(paths, ["op": "rule_remove", "id": id], timeout: 15)
             if res["ok"] as? Bool == true { oprint("Removed rule \(id)."); return Exit.ok }
-            eprint(clean("mcomp-vault: \(res["reason"] as? String ?? "no answer")", max: 400))
-            return exitFor(res)
+            // A capture rule is removed only here, at your own terminal, with the passphrase: removing one weakens the
+            // hub's masking on its site (capture-sites.json), so no program may do it (the unlock process refuses).
+            if res["owner_only"] as? Bool != true {
+                eprint(clean("mcomp-vault: \(res["reason"] as? String ?? "no answer")", max: 400))
+                return exitFor(res)
+            }
+            try requireTTY("rule remove (a capture rule)")
+            oprint("Rule \(id) is a capture rule: your vault passphrase confirms removing it.")
+            return try removeRuleWithPassphrase(paths, id)
         } catch ClientError.locked {
             // Locked: the rules are inside the vault; removing one needs the passphrase to rewrite it.
             try requireTTY("rule remove (while the vault is locked)")
-            installPromptSignalHandlers()
-            let (key, existing) = try unlockKey(paths)
-            defer { key.wipeKey() }
-            guard (existing.rules ?? []).contains(where: { $0.id == id }) else { throw VaultError("no rule \(id)") }
-            try updateVault(paths, key) { p in p.rules = (p.rules ?? []).filter { $0.id != id && $0.live } }
-            if let q = try? loadPayload(paths, key) { writeCaptureSites(paths, q) }
-            audit(paths, ["op": "rule_remove", "result": "ok", "rule_id": id], macKey: vaultAuditKey(paths, key))
-            oprint("Removed rule \(id).")
-            return Exit.ok
+            return try removeRuleWithPassphrase(paths, id)
         }
     default:
         throw usageError(usage)
     }
+}
+
+/// A rule removed at the owner's terminal with the passphrase (while locked, or a capture rule at any time).
+func removeRuleWithPassphrase(_ paths: Paths, _ id: String) throws -> Int32 {
+    installPromptSignalHandlers()
+    let (key, existing) = try unlockKey(paths)
+    defer { key.wipeKey() }
+    guard (existing.rules ?? []).contains(where: { $0.id == id }) else { throw VaultError("no rule \(id)") }
+    try updateVault(paths, key) { p in p.rules = (p.rules ?? []).filter { $0.id != id && $0.live } }
+    if let q = try? loadPayload(paths, key) { writeCaptureSites(paths, q) }
+    audit(paths, ["op": "rule_remove", "result": "ok", "rule_id": id], macKey: vaultAuditKey(paths, key))
+    oprint("Removed rule \(id).")
+    return Exit.ok
 }
 
 /// `rule add code|relay ...`: a standing approval for one-time codes from a program's input, or for relays, into one

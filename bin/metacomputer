@@ -2013,11 +2013,36 @@ record_env() { # what status and security show about recordings (lib/recording.p
   export MCOMP_RECORD_TO="${RECORD_TO:-host}" MCOMP_RECORDING_NOW="$now" MCOMP_TASK_SYNC_INTERVAL="${TASK_SYNC_INTERVAL:-15}"
 }
 
-record_blank() { # FILE STARTED ENDED: the stretches a capture shield covered (RUN_DIR/capture-shields.jsonl), blanked
-  # in FILE (lib/recording.py blank); 1 when it couldn't be, and FILE is gone (it held a secret's pixels)
+record_blank() { # FILE STARTED|auto ENDED: the stretches a capture shield covered (the hub's record and
+  # RUN_DIR/capture-shields.jsonl), blanked in FILE, picture and sound (lib/recording.py blank); prints "blanked" when
+  # it blanked any; 1 when it couldn't be, and FILE is gone (it held a secret's pixels). auto: a recording with no start
+  # of this Mac's record (its start from its length).
   [ -s "$1" ] || return 0
-  [ -s "${RUN_DIR:-}/capture-shields.jsonl" ] || return 0
-  "$PY" "$LAB_ROOT/lib/recording.py" blank "$1" --shields "$RUN_DIR/capture-shields.jsonl" --started "$2" --ended "$3"
+  local from=(--started "$2"); [ "$2" = auto ] && from=(--from-duration)
+  "$PY" "$LAB_ROOT/lib/recording.py" blank "$1" --shields "$RUN_DIR/capture-shields.jsonl" "${from[@]}" --ended "$3"
+}
+capture_gate() { # ARGS...: lib/capture_gate.py (keys a site made: what the hub holds and shows, the quarantine)
+  "$PY" "$LAB_ROOT/lib/capture_gate.py" "$@"
+}
+capture_excludes() { # BASE: sets CAPTURE_EXCLUDES (quoted tar --exclude= words for a guest command) for a copy of
+  # BASE in the computer, leaving out the driver recordings a secret a site made stopped (lib/capture_gate.py); 1 when
+  # nothing of BASE may be copied (it's inside one). At your own terminal, nothing is left out (you decide).
+  CAPTURE_EXCLUDES=""
+  user_tty && return 0
+  local ex e; ex="$(capture_gate excludes "$1" --home "$(dirname "$GUEST_RUN_DIR")")" || ex=ALL
+  [ "$ex" != ALL ] || return 1
+  while IFS= read -r e; do [ -n "$e" ] && CAPTURE_EXCLUDES+=" '$e'"; done <<< "$ex"
+  return 0
+}
+capture_sweep() { # DIR: the pictures and videos under DIR (just copied from the computer) made while a window showed a
+  # secret a site made are removed (they stay in the computer); not at your own terminal
+  user_tty && return 0
+  capture_gate media-sweep "$1" --remove || warn "couldn't check $1 for pictures made while a secret was on screen"
+}
+guest_drop_recording() { # GUEST_PATH: a guest recording whose copy was blanked goes from the VM too (recordings --sync
+  # would copy it back); one that can't be deleted there is quarantined (nothing metacomputer copies takes it)
+  gssh ops "rm -f -- $(printf %q "$1")" </dev/null >/dev/null 2>&1 \
+    || { capture_gate quarantine "$1" || true; warn "the VM's own copy of the recording couldn't be deleted; it's quarantined (only you copy it out)"; }
 }
 record_sidecar() { # MP4 NAME STARTED ENDED FPS QUALITY MODE [--ended-early]
   "$PY" "$LAB_ROOT/lib/recording.py" sidecar "$1" --name "$2" --started "$3" --ended "$4" --fps "$5" \
@@ -2116,6 +2141,11 @@ do_record() {
         [ -e "$dir/$name.mp4" ] || [ -L "$dir/$name.mp4" ] && die "$dir/$name.mp4 already exists; the video stays in the VM"
         vm_copy_video "$GUEST_RUN_DIR/manual/$name.mp4" "$dir/$name.mp4" \
           || { [ -s "$dir/$name.mp4" ] || rm -f "$dir/$name.mp4"; die "copy failed (whatever arrived is kept; the video stays in the VM)"; }
+        # Keys a site made: blanked as every recording is (its start from its length: this Mac has no record of it).
+        local said; said="$(record_blank "$dir/$name.mp4" auto "$("$PY" -c 'import time; print(f"{time.time():.2f}")')")" \
+          || { capture_gate quarantine "$GUEST_RUN_DIR/manual/$name.mp4" || true
+               die "a secret was on screen during this recording and it couldn't be blanked, so the copy was removed (the video stays in the VM, quarantined)"; }
+        [ "$said" != blanked ] || guest_drop_recording "$GUEST_RUN_DIR/manual/$name.mp4"
         ok "saved $dir/$name.mp4 ($(du -h "$dir/$name.mp4" | cut -f1))"; return 0
       fi
       name="$(sed -n 's/^name=//p' "$state")"; mode="$(sed -n 's/^mode=//p' "$state")"; dir="$(sed -n 's/^dir=//p' "$state")"
@@ -2141,8 +2171,11 @@ do_record() {
         local frc=0
         "$PY" "$LAB_ROOT/lib/recording.py" finalize "$dir/$name.mkv" "$out" --min-free-gb "${IMPORT_MIN_FREE_GB:-10}" || frc=$?
         # A .mkv that stays holds what was streamed: a stretch where a secret was on screen is blanked there too, or the
-        # file goes (record_blank).
-        [ "$frc" = 0 ] || record_blank "$dir/$name.mkv" "$started" "$ended" || true
+        # file goes (record_blank), and then nothing is said to be kept.
+        if [ "$frc" != 0 ] && ! record_blank "$dir/$name.mkv" "$started" "$ended" >/dev/null; then
+          rec_fail "a secret was on screen and it couldn't be blanked, so the recording was removed" \
+            "not converted to MP4, and a secret was on screen during this recording and it couldn't be blanked, so $dir/$name.mkv was removed" not_blanked
+        fi
         case "$frc" in
           0) rm -f "$dir/$name.mkv"; [ -s "$dir/$name.stream.log" ] || rm -f "$dir/$name.stream.log" ;;
           3) rec_fail "there wasn't room to convert it to MP4 (the .mkv is kept)" "not converted to MP4: there isn't room above IMPORT_MIN_FREE_GB; $dir/$name.mkv is kept and plays as it is" no_room ;;
@@ -2156,9 +2189,12 @@ do_record() {
       fi
       # Keys a site made: a stretch where a secret was on screen (a capture handle or shield, the hub's record) is
       # blanked black before the recording is described or announced; one that can't be is removed (record_blank).
-      record_blank "$out" "$started" "$ended" \
+      local blanked
+      blanked="$(record_blank "$out" "$started" "$ended")" \
         || rec_fail "a secret was on screen and it couldn't be blanked, so the recording was removed" \
              "a secret was on screen during this recording and it couldn't be blanked, so the recording was removed" not_blanked
+      # In the VM (RECORD_TO=guest), the original still holds the key's pixels: it goes (or is quarantined).
+      [ "$mode" = host ] || [ "$blanked" != blanked ] || guest_drop_recording "$GUEST_RUN_DIR/manual/$name.mp4"
       rm -f "$state"
       record_sidecar "$out" "$name" "$started" "$ended" "$fps" "$quality" "$mode" "$early"
       ( export_options; "$PY" "$LAB_ROOT/lib/events.py" _recording "$out" ) >/dev/null 2>&1 || true
@@ -2212,8 +2248,13 @@ do_recordings() {
     local dest="$LAB_ROOT/recordings/guest-runs"; mkdir -p "$dest"
     # Plain files and folders only: links and special files from the VM are left out (lib/guest_import.py).
     # No ~/metacomputer-runs (a wiped home) is nothing to copy, not a failure: an empty archive and a note.
-    vm_tar_copy "$dest" 'if cd ~/metacomputer-runs 2>/dev/null; then tar -cf - . 2>/dev/null; else echo "no ~/metacomputer-runs in the VM: nothing to copy" >&2; tar -cf - -T /dev/null; fi' \
+    # Driver recordings a secret a site made stopped stay in the computer, quarantined (capture_excludes), and a picture
+    # or a video made while a window showed one is removed from the copy (capture_sweep): yours to copy, at your own
+    # terminal.
+    capture_excludes "$GUEST_RUN_DIR" || { warn "the recordings folder is quarantined (a secret a site made stopped a recording in it): copy it at your own terminal"; return 1; }
+    vm_tar_copy "$dest" "if cd ~/metacomputer-runs 2>/dev/null; then tar$CAPTURE_EXCLUDES -cf - . 2>/dev/null; else echo 'no ~/metacomputer-runs in the VM: nothing to copy' >&2; tar -cf - -T /dev/null; fi" \
       || { warn "could not sync ~/metacomputer-runs from the guest"; return 1; }
+    capture_sweep "$dest"
     ok "guest ~/metacomputer-runs synced to recordings/guest-runs/"
   fi
   "$PY" - "$LAB_ROOT/recordings" "$n" "${RECORD_DIR:-}" <<'EOF'
@@ -2263,6 +2304,9 @@ do_inspect() { # [system|windows|processes|ports|files ...] [--minutes N] [--top
   local out
   out="$(gssh ops "python3 -I - ${args[*]+${args[*]}}" < "$LAB_ROOT/$(mc_guest inspect)")" \
     || die "inspect failed (is the guest up? metacomputer status)"
+  # Keys a site made (a process's command line, a window's title): masked as `sh` output is (lib/capture_gate.py), or
+  # nothing is shown when that can't be done.
+  out="$(printf '%s' "$out" | capture_gate mask)" || die "inspect's answer couldn't be checked for secrets a site made, so it isn't shown"
   # Either way the VM's words reach this terminal written by the Mac: ASCII-only JSON, or the escaped summary.
   if [ "$json" = 1 ]; then printf '%s' "$out" | "$PY" "$LAB_ROOT/$(mc_guest inspect)" --json-out
   else printf '%s' "$out" | "$PY" "$LAB_ROOT/$(mc_guest inspect)" --render; fi
@@ -2485,11 +2529,39 @@ do_get() { # GUEST_PATH [HOST_DIR] [--task NAME]
   if [ -z "$dest" ]; then
     if [ -n "$task" ]; then dest="$LAB_ROOT/results/$task/files"; else dest="$LAB_ROOT/results/files/$(date +%Y%m%d-%H%M%S)"; fi
   fi
-  dest="$(abs_host_path "$dest")"; dest_mkdir "$dest"
+  dest="$(abs_host_path "$dest")"
+  # Keys a site made (SECURITY.md "Keys a site makes (capture)"): files can't be masked, so nothing is copied while the
+  # hub holds a key or a window shows one (or that can't be told), nor a driver recording a shield stopped, nor a
+  # picture or a video made while a window showed one; at your own terminal, the last two are yours to copy.
+  local gate=0; capture_gate check --what "metacomputer get" || gate=$?
+  [ "$gate" = 0 ] || die "refused: nothing is copied from the computer while a secret a site made is held or shown there (or that can't be told)"
+  local owner=0; user_tty && owner=1
+  if [ "$owner" = 0 ] && ! capture_gate in-quarantine "$src" --home "$(dirname "$GUEST_RUN_DIR")"; then
+    die "refused: $src is (or holds) a driver recording that a secret a site made stopped; it stays in the computer, quarantined (you can copy it at your own terminal)"
+  fi
+  dest_mkdir "$dest"
+  local stage; stage="$(mktemp -d "$dest/.mcomp-get.XXXXXX")" || die "could not make a folder in $dest"
   # Plain files and folders only: links and special files from the VM are left out, and
   # nothing is written through a link (lib/guest_import.py).
+  local irc=0
   gssh ops "tar -C $(printf %q "$(dirname "$src")") -cf - -- $(printf %q "$(basename "$src")")" \
-    | guest_import "$dest" || die "could not copy $src from the guest"
+    | guest_import "$stage" || irc=$?
+  # What arrived is checked before any of it reaches HOST_DIR (whole files of a copy cut short too, as before).
+  if [ "$owner" = 0 ] && ! capture_gate media-sweep "$stage" >/dev/null; then
+    "$LAB_ROOT/scripts/safe-rmtree.sh" --quiet "$stage"
+    die "refused: $src holds a picture or a video made while a window showed a secret a site made (or that can't be told); it stays in the computer (you can copy it at your own terminal)"
+  fi
+  local e
+  for e in "$stage"/* "$stage"/.[!.]* "$stage"/..?*; do
+    [ -e "$e" ] || [ -L "$e" ] || continue
+    if [ -e "$dest/${e##*/}" ] || [ -L "$dest/${e##*/}" ]; then "$LAB_ROOT/scripts/safe-rmtree.sh" --quiet "$stage"; die "$dest/${e##*/} already exists"; fi
+  done
+  for e in "$stage"/* "$stage"/.[!.]* "$stage"/..?*; do
+    [ -e "$e" ] || [ -L "$e" ] || continue
+    mv "$e" "$dest/" || { "$LAB_ROOT/scripts/safe-rmtree.sh" --quiet "$stage"; die "could not move the copy into $dest"; }
+  done
+  rmdir "$stage" 2>/dev/null || "$LAB_ROOT/scripts/safe-rmtree.sh" --quiet "$stage"
+  [ "$irc" = 0 ] || die "could not copy $src from the guest"
   echo "$dest/$(basename "$src")"
 }
 
@@ -2506,10 +2578,10 @@ do_shot() { # [HOST_PATH] [--task NAME]
   out="$(abs_host_path "$out")"
   # A secret's handle or a capture shield is live on this computer (the hub's record): no screenshot of the desktop,
   # whose pixels can't be masked (SECURITY.md, "Keys a site makes (capture)").
-  if "$PY" -c 'import os, sys; sys.path.insert(0, sys.argv[1]); import secretmask; sys.exit(0 if secretmask.open_shields(sys.argv[2]) else 1)' \
-       "$LAB_ROOT/lib" "$RUN_DIR" 2>/dev/null; then
-    die "refused: a secret's handle (or a secrets capture --begin shield) is live on this computer, and pixels can't be masked; capture the handle or let it expire, then take the screenshot"
-  fi
+  # The hub decides (lib/capture_gate.py): only its explicit "nothing held or shown" lets the screenshot go; a check
+  # that fails, or can't be made, refuses.
+  local gate=0; capture_gate check --what "metacomputer shot" || gate=$?
+  [ "$gate" = 0 ] || die "refused: no screenshot of the desktop while a secret a site made is held or shown on this computer (or that can't be told): pixels can't be masked"
   dest_mkdir "$(dirname "$out")"
   gssh ops '/opt/metacomputer/bin/session-run import -window root png:-' > "$out" 2>/dev/null
   [ -s "$out" ] || { rm -f "$out"; die "screenshot failed (is the desktop session up? metacomputer status)"; }
@@ -2597,6 +2669,10 @@ do_task_sync() { # NAME (internal; task start runs it detached, task finish ends
       [ ${#want[@]} -lt 500 ] || break
     done <<< "$sorted"
     [ ${#want[@]} -gt 0 ] && [ -f "$pidf" ] || continue
+    # Keys a site made: nothing is copied while the hub holds one or a window shows one, a recording one stopped is
+    # quarantined (it stays in the computer), and a turn copied just before the hub saw it is taken out of the copy.
+    capture_gate check --what "a task's copy" 2>/dev/null || continue
+    if ! capture_gate in-quarantine "$guest" --home "$(dirname "$GUEST_RUN_DIR")"; then capture_sweep "$host"; break; fi
     # Only the folders asked for are taken from the VM's answer (--only-top), a file the Mac already has is
     # never replaced, by a file or a folder (--keep-existing), and the copy has a deadline.
     printf '%s\n' "${want[@]}" > "$wantf"
@@ -2605,6 +2681,7 @@ do_task_sync() { # NAME (internal; task start runs it detached, task finish ends
          -- ssh -T "${SSH_ARGS[@]}" "cd '$guest' && tar -cf - ${want[*]}" 2>/dev/null; then
       for t in "${want[@]}"; do [ -d "$host/$t" ] && printf '%s\n' "$t" >> "$donef"; done
     fi
+    capture_sweep "$host" 2>/dev/null
   done
   rm -f "$pidf" "$donef" "$wantf"
 }
@@ -2663,6 +2740,10 @@ do_task() { # start SLUG [--no-sync] [--expect FILE] | verify NAME [--json] | fi
       local name="${1:-}" host guest copied=yes contract=none rc
       [[ "$name" =~ ^mcomp-[0-9]{8}-[0-9]{6}-[a-z0-9-]+$ ]] || die "usage: metacomputer task finish mcomp-YYYYMMDD-HHMMSS-slug"
       host="$LAB_ROOT/results/$name"; guest="$GUEST_RUN_DIR/$name"
+      # Keys a site made: its files are copied only while the hub holds none and no window shows one (files can't be
+      # masked); a driver recording one stopped stays in the computer, quarantined (SECURITY.md).
+      local gate=0; capture_gate check --what "metacomputer task finish (its copy of the task's files)" || gate=$?
+      [ "$gate" = 0 ] || die "refused: a task's files aren't copied while a secret a site made is held or shown on the computer (or that can't be told); finish it once no window shows one"
       # A task with a contract is finished from its own project (or at the person's terminal), as it's verified.
       if [ -f "$host/task.json" ]; then contract="$(tasks_py finishing "$name")" || exit $?; fi
       ( umask 077; mkdir -p "$host/guest" )
@@ -2674,8 +2755,13 @@ do_task() { # start SLUG [--no-sync] [--expect FILE] | verify NAME [--json] | fi
         # Recording turns copied while the task ran stay as they were copied: the VM can't swap them now,
         # and any it changed since are named (--keep-existing), and counted for the event below.
         export MCOMP_IMPORT_KEEP_REPORT="$keeprep"
-        vm_tar_copy "$host/guest" "test -d '$guest' && tar -C '$guest' -cf - ." --quiet --keep-existing recording/turn- \
-          || { warn "nothing (or not everything) could be copied from $guest"; copied=no; }
+        if capture_excludes "$guest"; then
+          vm_tar_copy "$host/guest" "test -d '$guest' && tar$CAPTURE_EXCLUDES -C '$guest' -cf - ." --quiet --keep-existing recording/turn- \
+            || { warn "nothing (or not everything) could be copied from $guest"; copied=no; }
+          capture_sweep "$host/guest"
+        else
+          warn "$guest is quarantined (a secret a site made stopped its recording): it stays in the computer"; copied=no
+        fi
         unset MCOMP_IMPORT_KEEP_REPORT
       else
         warn "the virtual computer is off; listing what is already on the Mac"; copied=off

@@ -116,8 +116,12 @@ def request_of(a):
 
 
 def words(res, req):
-    """The answer as a line for a person (or an agent): never a value (there is none in it)."""
+    """The answer as a line for a person (or an agent): never a value (there is none in it). A refusal or an error
+    says why, whatever was asked."""
     act = req.get("action")
+    if not res.get("ok"):
+        what = {"status": "no status", "end": "the shield wasn't ended", "begin": "no shield"}.get(act, "not captured")
+        return f"{what}: {res.get('reason') or res.get('status') or 'no answer'}"
     if act == "status":
         hs = res.get("handles") or []
         lines = [f"{len(hs)} live handle(s) on {res.get('vm') or 'this computer'} (each lives {res.get('ttl_s')} s after "
@@ -129,6 +133,10 @@ def words(res, req):
         sh = res.get("shield")
         lines.append(f"shield: on window {sh.get('window_id') or 'every window'} ({sh.get('site') or 'no site'}), "
                      f"{sh.get('ends_in_s')} s left" if sh else "shield: none")
+        shown = res.get("on_display") or []
+        lines.append("showing a secret (no screenshots of them until a whole read shows none): "
+                     + ", ".join(f"window {w}" if isinstance(w, int) else str(w) for w in shown) if shown
+                     else "showing a secret: no window")
         return "\n".join(lines)
     if act == "end":
         return "shield ended" if res.get("ended") else "no shield was on"
@@ -137,16 +145,17 @@ def words(res, req):
         return (f"shield on {('window ' + str(sh.get('window_id'))) if sh.get('window_id') is not None else 'every window'}"
                 f" ({sh.get('site') or 'no site'}) for {sh.get('seconds')} s: reads are masked at full strength, no "
                 "screenshots, recordings paused" + ("; the driver's recording was stopped" if res.get("recording_stopped") else "")
-                + ". End it with --end.")
-    if not res.get("ok"):
-        return f"not captured: {res.get('reason') or res.get('status')}"
+                + ("" if res.get("clipboard_cleared") else "; the VM's clipboard couldn't be cleared, so --from "
+                   "clipboard won't work in this shield") + ". End it with --end.")
     dests = res.get("dests") or []
     went = ", ".join(f"{d.get('name')}" + ("" if d.get("ok") else f" (failed: {d.get('reason') or 'error'})")
                      for d in dests if isinstance(d, dict))
     how = f"rule {res['rule']}" if res.get("rule") else ("your approval" if res.get("asked") else "")
     return (f"stored {res.get('name')}: {res.get('chars')} chars, fingerprint {res.get('fingerprint')}, looks like "
             f"{res.get('kind')}, from {res.get('site') or 'no site'}, in {went or 'nothing'}"
-            + (f", under {how}" if how else "") + (" (a rotation: the previous value is kept)" if res.get("rotated") else "")
+            + (f", under {how}" if how else "")
+            + ((" (a rotation: the previous value is kept for capture rollback)" if res.get("previous_kept") else
+                " (a rotation; it wasn't captured before, so nothing was kept for capture rollback)") if res.get("rotated") else "")
             + ".")
 
 
@@ -174,8 +183,9 @@ def main(argv):
         return usage(err)
     import mcomp_sdk  # noqa: E402  (only once the command line is checked)
     try:
-        with mcomp_sdk.Hub(kind="call", timeout=360, env=mcomp_sdk.resolve_env()) as h:
-            res = h.request("metacomputer/capture", req, timeout=360) or {}
+        # Longer than the hub's own wait for the vault (mcp_hub.CAPTURE_VAULT_S: an approval, then the destinations).
+        with mcomp_sdk.Hub(kind="call", timeout=420, env=mcomp_sdk.resolve_env()) as h:
+            res = h.request("metacomputer/capture", req, timeout=420) or {}
     except mcomp_sdk.HubError as e:
         res = {"ok": False, "status": "error", "reason": f"the metacomputer hub: {e}"}
     if not isinstance(res, dict):

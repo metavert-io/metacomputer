@@ -739,6 +739,7 @@ final class UnlockServer {
             let p: Payload
             do { p = try load() } catch { return failed("cannot read the vault") }
             built = buildCaptureRule(p, site: st, names: names, dests: dests, rotate: req["rotate"] as? Bool == true,
+                                     unchecked: req["unchecked"] as? Bool == true,
                                      expires: Date().addingTimeInterval(TimeInterval(secs)), confirmed: "local-auth")
         } else if isCodeRule {
             guard let st = site, secret == nil, session == nil else { return failed("bad request") }
@@ -804,6 +805,15 @@ final class UnlockServer {
 
     func opRuleRemove(_ req: [String: Any], _ who: Requester) -> [String: Any] {
         guard let id = req["id"] as? String, validRequestID(id) else { return failed("bad rule id") }
+        // A capture rule is the owner's to remove, at their own terminal with the passphrase (the CLI does it there):
+        // removing one weakens the hub's masking on its site, so no program may (Capture.swift).
+        if let p = try? load(), (p.rules ?? []).contains(where: { $0.id == id && $0.use == "capture" }) {
+            record(["op": "rule_remove", "result": "denied", "rule_id": id, "reason": "a capture rule: your own terminal only",
+                    "requester": who.record])
+            var out = denied("rule \(id) is a capture rule: only you remove it, at your own terminal (`metacomputer secrets rule remove \(id)` there asks for the vault passphrase)")
+            out["owner_only"] = true
+            return out
+        }
         do {
             var found = false
             try updateVault(paths, key) { p in

@@ -40,13 +40,17 @@ def run_sync(running, gssh_ok, import_ok):
     td = tempfile.mkdtemp(prefix="mcomp-resetsync-")
     script = f'''
 set -Eeuo pipefail
-LAB_ROOT={td}; VM_NAME=t; PY=/usr/bin/true; RECORD_DIR=
+LAB_ROOT={td}; VM_NAME=t; PY=/usr/bin/true; RECORD_DIR=; GUEST_RUN_DIR=/home/u/metacomputer-runs
 warn() {{ echo "WARN $*" >&2; }}
 ok() {{ echo "OK $*"; }}
 die() {{ echo "DIE $*" >&2; exit 9; }}
 vm_running() {{ {"true" if running else "false"}; }}
 gssh() {{ {"printf x" if gssh_ok else "return 1"}; }}
 guest_import() {{ cat >/dev/null; {"true" if import_ok else "false"}; }}
+user_tty() {{ return 1; }}
+{function(src, "capture_gate")}
+{function(src, "capture_excludes")}
+{function(src, "capture_sweep")}
 {function(src, "do_recordings")}
 do_recordings --sync >/dev/null || true
 echo "WENT-ON"
