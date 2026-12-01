@@ -15,6 +15,10 @@ between each, nothing else (no quotes, no shell, no paths, no options):
                                                     are copied that way); the controller's keys on stdin
     mchost/1 start NAME | stop NAME [force] | delete NAME
     mchost/1 checkpoint NAME list | checkpoint NAME save|restore|delete LABEL
+    mchost/1 approved NAME                          for a guest with its own approval command: the host checks the
+                                                    approvals itself and, only when they're all on, takes its baseline
+                                                    and keeps it as approved (after its owner approved it from the
+                                                    controller, through its live view)
     mchost/1 ssh NAME | view NAME                   its SSH, its live view: relayed on the agent's stdin and stdout
 
 Anything else (another protocol, an operation that isn't listed, a word too many or too few, a name that isn't one)
@@ -45,6 +49,9 @@ OSES = _guests.GUESTS                                   # the guests a host make
 ROLES = ("ops", "mcp", "admin", "fill", "proxy")
 KEY = re.compile(r"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}")   # an ed25519 public key, nothing else
 VNC_PASSWORD = re.compile(r"[A-Za-z0-9]{8,32}")
+# A guest's setup admin's typeable password (its manifest's admin_password: macOS's four words and two digits), made by
+# the controller so its approvals can be typed from there; the host's build takes it as it is.
+ADMIN_PASSWORD = re.compile(r"[A-Za-z0-9-]{12,64}")
 MAX_STDIN = 16384                                        # bytes of a create's stdin, at most
 ACCOUNT = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]{0,31}")   # the host's account (a macOS short name)
 # Where the host's Python and its metacomputer checkout are, as the key line names them: absolute paths of plain
@@ -66,6 +73,7 @@ RESERVED = re.compile(r"(?:-baseline|-baseline-prev|-prev)$|-ckpt-")   # a VM's 
 OPERATIONS = {
     "hello": (), "list": (),
     "status": ("vm",), "id": ("vm",), "start": ("vm",), "delete": ("vm",), "ssh": ("vm",), "view": ("vm",),
+    "approved": ("vm",),
     "stop": ("vm", "force?"),
     "create": ("vm", "os", "from?"),
     "checkpoint": ("vm", "action", "label?"),
@@ -201,10 +209,13 @@ def key_line(python, checkout, controller, public_key):
 
 
 def keys_document(doc):
-    """A create's stdin, checked: {"keys": {ROLE: KEY, ...every role...}, "view_password": PW or absent}; returns
-    (keys, password or None). Refused for anything else (another field, a key that isn't one, two roles sharing a key)."""
-    if not isinstance(doc, dict) or set(doc) - {"keys", "view_password"} or "keys" not in doc:
-        raise Refused("create's stdin is {\"keys\": {...}, \"view_password\": ...} and nothing else")
+    """A create's stdin, checked: {"keys": {ROLE: KEY, ...every role...}, "view_password": PW or absent,
+    "admin_password": PW or absent}; returns (keys, password or None) (admin_password(doc) the other). Refused for
+    anything else (another field, a key that isn't one, two roles sharing a key, a password that isn't one)."""
+    if not isinstance(doc, dict) or set(doc) - {"keys", "view_password", "admin_password"} or "keys" not in doc:
+        raise Refused("create's stdin is {\"keys\": {...}, \"view_password\": ..., \"admin_password\": ...} and "
+                      "nothing else")
+    admin_password(doc)
     keys = doc["keys"]
     if not isinstance(keys, dict) or set(keys) != set(ROLES):
         raise Refused(f"create needs one key for each of {', '.join(ROLES)}, and no other")
@@ -217,3 +228,12 @@ def keys_document(doc):
     if pw is not None and not (isinstance(pw, str) and VNC_PASSWORD.fullmatch(pw)):
         raise Refused("create: the live view's password is 8-32 letters and digits")
     return {r: keys[r] for r in ROLES}, pw
+
+
+def admin_password(doc):
+    """A create's stdin's setup admin's password (ADMIN_PASSWORD), or None when it gives none; Refused when it isn't
+    one. Never repeated in a message."""
+    pw = doc.get("admin_password") if isinstance(doc, dict) else None
+    if pw is not None and not (isinstance(pw, str) and ADMIN_PASSWORD.fullmatch(pw)):
+        raise Refused("create: the setup admin's password is 12-64 letters, digits and dashes")
+    return pw

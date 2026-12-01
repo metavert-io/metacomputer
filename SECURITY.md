@@ -666,8 +666,9 @@ from that browser's own working folder) isn't deleted.
 
 The VM runs a VNC server (x11vnc) for its desktop. The gateway forwards it to
 `127.0.0.1:VNC_PORT` on your Mac only, and the VM's firewall admits it only from
-the gateway. Lume's own VNC server, which listens on every interface, is never
-started.
+the gateway. Lume's own VNC server as Lume starts it, which listens on every
+interface, is never started: a macOS computer's live view is mcomp-vm's loopback
+mode of it ([below](#a-macos-computers-live-view)).
 
 **The password** is random, 8 characters (VNC's own authentication uses at most
 8), made at each build and kept where `VNC_PASSWORD_STORE` says: the login
@@ -746,6 +747,39 @@ through `security`, or its file); Screen Sharing fills it in for whatever answer
 on `127.0.0.1:PORT`, so a program that took that port while the VM is off would
 get Screen Sharing's VNC response, which a weak 8-character password doesn't
 protect for long (the same as a paste, but without your looking).
+
+### A macOS computer's live view
+
+Nothing in a macOS VM listens for a live view: its runner (mcomp-vm 0.7.2-mcomp.4 or later, `run --vnc loopback`)
+serves the VM's display itself, with Virtualization.framework's own VNC server, on this Mac's `127.0.0.1:VNC_PORT`
+only; the gateway forwards nothing to that port for it. That server is a **private Apple class** (`_VZVNCServer`: no
+public API serves a VM's display), with no bind address: started as Lume starts it, it listens on every interface. So
+mcomp-vm starts it inside its guards and gives it the VM only once they hold:
+
+- the private classes and methods it calls are looked up first;
+- a small library loaded with the runner (`libmcomp-vnc-loopback.dylib`, linked at launch) interposes Network.framework's
+  calls that set where a listener listens and, armed only while the server starts (checked first to take effect), makes
+  any address but a loopback one 127.0.0.1, with the same port;
+- the runner reads its own listeners back from the kernel (libproc): at least one on the port, and every one on
+  127.0.0.1 or ::1, or the server is stopped and the run fails, before the VM is attached.
+
+Before every start metacomputer runs the runner's own check (`vnc-loopback-check`: the same server and guards, with no
+VM, on a free port; greeted on 127.0.0.1, refused on this Mac's other addresses). If Apple removes or changes the
+private class, or how it binds, the check fails and the VM runs without a live view, saying so. Where it ends: a change
+in how the server binds that the library doesn't see would let that check's own server (a throwaway password, no VM)
+listen on another address for the moment before it's read back and stopped. The window on this Mac's screen (`view
+--open`, the approvals here) doesn't depend on it.
+
+**Its password** is the VM's own: 8 letters and digits in its key folder's `vnc-pass` (0600), made at its first start,
+which the runner reads from that file at each start. It's never an argument, an environment variable, a log line, the
+runner's published session (`lume ls` shows none) or anything in the guest. A VM on a Mac host gets the one its
+controller made (below).
+
+**What can reach it:** any program running as you on this Mac that has the password (as for every live view here),
+and, for a VM on a Mac host, its controller through the host's agent (below). Its input is the VM's own keyboard and
+pointer, as a person's at its window is: whoever has the live view can answer the VM's privacy prompts, which is why
+its owner approves through it. VNC's own authentication is weak and VNC doesn't encrypt: the port stays on loopback,
+and other devices reach it through SSH or your tailnet as below.
 
 **From another device.** The port stays on 127.0.0.1. `metacomputer view`
 prints an SSH tunnel. `view --tailnet` prints the `tailscale serve` command that
@@ -1893,8 +1927,9 @@ What doesn't hold:
 - **Root over SSH can't reach everything:** macOS's privacy protections keep other apps' data, and deleting accounts,
   from SSH sessions, so `inspect` and `get` don't see them and the one-time approval account of `--setup-help none` is
   deleted in the VM's own Users & Groups (disabled when it isn't).
-- **The live view is the VM's window on this Mac's screen:** whoever is at that screen (or your remote desktop to it)
-  can type into the VM, as at any window of yours.
+- **The live view is the VM's window on this Mac's screen, and its loopback live view:** whoever is at that screen (or
+  your remote desktop to it) can type into the VM, as at any window of yours, and so can any program running as you
+  with the live-view password (`127.0.0.1:VNC_PORT`, [above](#a-macos-computers-live-view)).
 
 ## Mac hosts you control (`metacomputer host add`, `vm create NAME --on HOST`)
 
@@ -1939,7 +1974,8 @@ boundaries:
 - **A fixed, versioned set of operations, each word checked.** The agent reads `SSH_ORIGINAL_COMMAND` (`mchost/1 ...`:
   lowercase letters, digits, `-`, `/`, `=` and single spaces, 160 characters at most) and does only what
   lib/hostkit/words.py lists: list, status, id, create, start, stop, delete and checkpoints of the VMs it keeps for that
-  controller, and a relay of one of them's SSH or live view. Names are matched to patterns (a VM's: 17 characters at
+  controller, the baseline of an approved one (`approved`: the host checks the approvals itself first), and a relay of
+  one of them's SSH or live view. Names are matched to patterns (a VM's: 17 characters at
   most, never a copy's name); no path, option or shell word gets through; anything else is refused (exit 2) before
   anything runs. Its own command line must be exactly `--controller ID`, and it's never a command of bin/metacomputer's
   (no bash program between sshd and it). What it does, it does with the host's own metacomputer, as argument lists, in
@@ -1965,8 +2001,10 @@ boundaries:
   a step moved to a session of its own, keeping the lock's descriptor, isn't reached: the host's own metacomputer
   closes them before it starts its daemons.) The host's own `vm delete` of one removes its entry and keys folder too. The 2-macOS-VM limit counts every VM on the host.
 - **A relay reaches the VM, nothing of the host's.** `ssh NAME` and `view NAME` connect only to the port of that VM's
-  own gateway on the host's 127.0.0.1, while the VM runs, once its gateway is checked to be the process listening there
-  (its pid file, its command line, its socket) and, once connected, to be the process that accepted the connection
+  own gateway on the host's 127.0.0.1 (a macOS VM's `view`: its own runner's loopback live view there), while the VM
+  runs, once that process is checked to be the one listening there (its pid file, its command line: the gateway's
+  settings file, or the runner's `run ID-NAME` with `--vnc loopback --vnc-port` that port; its socket) and, once
+  connected, to be the process that accepted the connection
   (nothing is relayed before: a program that took its port meanwhile gets nothing), and never while the host's owner
   holds that VM (their approval
   sitting or a handoff there: nothing of the controller's reaches it meanwhile; a relay already running is closed
@@ -1975,7 +2013,9 @@ boundaries:
   gateway, with its rules: no host LAN, tailnet or host services.
 - **End to end to the VM.** Every key for a hosted VM is made on the controller; only their public halves go to the
   host (on the agent's stdin, checked to be ed25519 keys, one per role), into the VM's root-owned key lists beside the
-  host's own. The VM's host key is pinned on the controller from its build. The host relays bytes and can't sign in as
+  host's own. So are its live view's password and, for a macOS VM, its setup admin's typeable password (on the same
+  stdin, each checked to its shape and written 0600 in the VM's folder there; never in an argument or the agent's log):
+  the host's build takes them as they are, and the controller keeps its copies (the admin's in its login Keychain). The VM's host key is pinned on the controller from its build. The host relays bytes and can't sign in as
   the controller; the hub, the vault, recordings and the CLI stay on the controller.
 - **Pinned both ways.** The host's SSH key is pinned on the controller (`mchost-NAME`) only by the person at their own
   terminal, who confirms its fingerprint or gives the one they read on the host (`--fingerprint`): never on trust, and
@@ -2003,8 +2043,13 @@ What doesn't hold:
 - **A host's own account isn't sandboxed from its VMs' requests beyond the agent:** the agent runs as the host account
   and runs that account's metacomputer. Its checks (the grammar, the controller's list, the gateway check) are what
   stand between the key and the rest of the account.
-- **The approvals of a macOS VM on a host are its owner's, on the host's screen** (until a live view that reaches the
-  controller exists): whoever is at that screen can type into the VM, as at any window there.
+- **A macOS VM on a host is approved from the controller, through its live view.** `macos approve` there holds the VM
+  on the controller (the owner's sitting: its hub stopped, no agent's call reaches it), opens the relayed live view in
+  Screen Sharing and types the setup admin's password through it (as key events, on its owner's Return at their own
+  terminal). Whoever holds the controller's key for the host and the live-view password can do the same: the host's
+  relay is the controller's owner's channel, guarded by the same-account limit as every live view. The host's owner can
+  still approve it on the host's own screen. After the approvals, `approved NAME` makes the host check the three itself
+  (its own SSH to the VM, Cua Driver's own check) before it takes the baseline: the controller's word decides nothing.
 
 ## A computer elsewhere (`--on server`, `--on oci`, `--on hetzner|digitalocean|vultr`)
 
@@ -2221,8 +2266,9 @@ stand-in only ([docs/aws.md](docs/aws.md), "macOS: an EC2 Mac host"):
 - **Then only the host agent.** `ec2-user`'s `authorized_keys` ends as the one restricted line (the agent's forced
   command), so your Mac's key does only the agent's operations; the setup key is deleted on your Mac. The host runs
   your checkout's own commit, sent as a git bundle over that SSH.
-- **What doesn't hold:** a macOS VM there can't be approved yet (its window is on the host's screen), so Cua Driver
-  has no Accessibility or Screen Recording in it. AWS holds the hardware, the disk and the hypervisor-free machine
+- **Its macOS VMs are approved from your Mac**, through the VM's loopback live view relayed by the host's agent (Mac
+  hosts, above): the host's screen is never needed. Not yet tested live on an EC2 Mac.
+- **What doesn't hold:** AWS holds the hardware, the disk and the hypervisor-free machine
   itself: as with every provider, use a VM on your Mac for work you wouldn't put on AWS's machines.
 
 ## Fly Sprites

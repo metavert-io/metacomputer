@@ -149,7 +149,7 @@ PROGRAMS = {
     # host (it waits here, as a build does); its live view relay is the person's live view.
     "lib/hostkit/agent.py": THROUGH,
     "lib/hostkit/hosts.py": NONE,
-    "lib/hostkit/computer.py": {"build": ACTS, "view-relay": NONE},
+    "lib/hostkit/computer.py": {"build": ACTS, "view-relay": NONE, "approved": ACTS},
     "lib/hostkit/hosted.py": NONE,                          # vm delete's bookkeeping for a VM it just deleted
     "lib/hostkit/vault-tunnel": THROUGH,                    # ssh to a host's agent, as the vault's binding pinned it
     "lib/procinfo.py": NONE,                               # reads the Mac's process table
@@ -283,8 +283,9 @@ BIN = {
     "handoff": NONE,
     # A guest's own commands (guests/OS/cli.sh): `macos approve` is the owner's sitting, which changes the computer only
     # at their own terminal (from an agent it opens a handoff asking them to run it, and changes nothing itself);
-    # `macos _clone-from` is vm create --from's copy of an approved computer, held as a build is; the rest read.
-    "macos": lambda a: USER if _first(a) == "approve" else ACTS if _first(a) == "_clone-from" else NONE,
+    # `macos _clone-from` is vm create --from's copy of an approved computer, held as a build is; `macos baseline`
+    # replaces its baseline (a VM on a Mac host: the host's agent does, lib/hostkit/computer.py approved); the rest read.
+    "macos": lambda a: USER if _first(a) == "approve" else ACTS if _first(a) in ("_clone-from", "baseline") else NONE,
 }
 for _c in ("status", "who", "where", "inspect", "logs", "get", "shot", "contact-sheet", "checkpoints", "recordings",
            "list", "default", "events", "notify", "learn", "actions", "agents", "version", "help", "-h", "--help",

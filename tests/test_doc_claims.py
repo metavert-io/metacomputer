@@ -1605,7 +1605,27 @@ CLAIMS = [
                     r"desktop user, saved whole before it runs\)", lambda m: claude_installer()),
     # The live view (bin/metacomputer view, lib/liveview.py): loopback only, the password through a pipe
     ("SECURITY.md", r"The gateway forwards it to `127\.0\.0\.1:VNC_PORT` on your Mac only",
-     lambda m: '"host": "127.0.0.1:$VNC_PORT"' in raw("scripts/lib.sh")),
+     lambda m: '{ \\"host\\": \\"127.0.0.1:$VNC_PORT\\", \\"guest\\": \\"$NET_GUEST_IP:5900\\" }' in sh_function("scripts/lib.sh", "netgw_render")
+     and "mc_guest_has guest_vnc && vncfwd=" in sh_function("scripts/lib.sh", "netgw_render")),
+    # A macOS computer's live view: the runner's loopback mode, checked first, its password from the VM's own file
+    ("SECURITY.md", r"serves the VM's display itself, with Virtualization\.framework's own VNC server, on this Mac's `127\.0\.0\.1:VNC_PORT`\s+"
+                    r"only; the gateway forwards nothing to that port for it",
+     lambda m: 'MC_RUN_VNC=(--vnc loopback --vnc-port "$VNC_PORT" --vnc-password-file "$(vnc_file)")' in sh_function("scripts/lib.sh", "runner_vnc_args")
+     and "mc_guest_has runner_vnc || return 0" in sh_function("scripts/lib.sh", "runner_vnc_args")
+     and '"${MC_RUN_VNC[@]}"' in sh_function("scripts/lib.sh", "vm_start") and "runner_vnc_args" in sh_function("scripts/lib.sh", "vm_start")
+     and "mc_guest_has guest_vnc && vncfwd=" in sh_function("scripts/lib.sh", "netgw_render")
+     and '"runner_vnc"' in raw("guests/macos/manifest.json") and '"guest_vnc"' not in raw("guests/macos/manifest.json")),
+    ("SECURITY.md", r"Before every start metacomputer runs the runner's own check \(`vnc-loopback-check`: the same server and guards, with no\s+"
+                    r"VM, on a free port; greeted on 127\.0\.0\.1, refused on this Mac's other addresses\)\. If Apple removes or changes the\s+"
+                    r"private class, or how it binds, the check fails and the VM runs without a live view",
+     lambda m: (lambda f: 0 < f.find('"$LUME" vnc-loopback-check') < f.find("MC_RUN_VNC=(--vnc loopback"))(sh_function("scripts/lib.sh", "runner_vnc_args"))
+     and (lambda f: f.find('MC_RUN_VNC=(--vnc disabled)') < f.find('"$LUME" vnc-loopback-check'))(sh_function("scripts/lib.sh", "runner_vnc_args"))),
+    ("SECURITY.md", r"8 letters and digits in its key folder's `vnc-pass` \(0600\), made at its first start,\s+which the runner reads from "
+                    r"that file at each start\. It's never an argument",
+     lambda m: "vnc_file_ok ||" in sh_function("scripts/lib.sh", "runner_vnc_args") and "| vnc_file_io write" in sh_function("scripts/lib.sh", "runner_vnc_args")
+     and "tr -dc 'A-Za-z0-9'" in sh_function("scripts/lib.sh", "runner_vnc_args") and "head -c 8" in sh_function("scripts/lib.sh", "runner_vnc_args")
+     and '--vnc-password-file "$(vnc_file)"' in sh_function("scripts/lib.sh", "runner_vnc_args")
+     and "--vnc-password " not in sh_function("scripts/lib.sh", "runner_vnc_args")),
     ("SECURITY.md", r"It's never in the link, an argument, the environment, a log, an event or the command's output",
      lambda m: view_open_pipes_password()),
     ("SECURITY.md", r"only that change count \(not the password\) empties the clipboard after `VIEW_CLIPBOARD_S` "
@@ -2227,9 +2247,13 @@ CLAIMS = [
      and all("with held(controller, w," in py_top_fn("lib/hostkit/agent.py", o)
              for o in ("op_start", "op_stop", "op_delete", "op_checkpoint"))
      and "fcntl.LOCK_EX | fcntl.LOCK_NB" in raw("lib/hostkit/agent.py")),
-    ("SECURITY.md", r"once its gateway is checked to be the process listening there \(its pid file, its command line, its socket\)",
+    ("SECURITY.md", r"once that process is checked to be the one listening there \(its pid file, its command line: the gateway's\s+"
+                    r"settings file, or the runner's `run ID-NAME` with `--vnc loopback --vnc-port` that port; its socket\)",
      lambda m: all(x in py_top_fn("lib/hostkit/agent.py", "gateway_port") for x in
-                   ('"netgw.pid"', 'f" -config {run_dir}/gw.json" not in cmd', '"-sTCP:LISTEN"', '!= "running"'))),
+                   ('"netgw.pid"', 'f" -config {run_dir}/gw.json" not in cmd', '"-sTCP:LISTEN"', '!= "running"'))
+     and all(x in py_top_fn("lib/hostkit/agent.py", "runner_port") for x in
+             ('"lume.pid"', 'f" run {hname} " not in line', '" --vnc loopback " not in line', 'f" --vnc-port {port} " not in line',
+              '"-sTCP:LISTEN"', '!= "running"'))),
     ("SECURITY.md", r"and never while the host's owner holds that VM \(their approval sitting or a handoff there",
      lambda m: "sitting, handoff = owners.open_sitting(), owners.open_handoff()" in py_top_fn("lib/hostkit/agent.py", "owner_hold")
      and py_top_fn("lib/hostkit/agent.py", "gateway_port").find("why = owner_hold(hname)") < py_top_fn("lib/hostkit/agent.py", "gateway_port").find("netgw.pid")),
@@ -2251,7 +2275,8 @@ CLAIMS = [
      and (lambda f: f.find("to_vm.clear()") > f.find("finally:"))(py_top_fn("lib/hostkit/agent.py", "relay"))),
     ("SECURITY.md", r"only their public halves go to the host \(on the agent's stdin, checked to be ed25519 keys, one per role\)",
      lambda m: 'hosts.public_key(os.path.join(ssh_dir, r + ".pub"))' in py_top_fn("lib/hostkit/computer.py", "build")
-     and "W.keys_document(read_stdin_doc())" in py_top_fn("lib/hostkit/agent.py", "op_create")
+     and "doc = read_stdin_doc()" in py_top_fn("lib/hostkit/agent.py", "op_create")
+     and "keys, password = W.keys_document(doc)" in py_top_fn("lib/hostkit/agent.py", "op_create")
      and 'KEY = re.compile(r"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}")' in raw("lib/hostkit/words.py")
      and "mc_key_lines ops 'restrict,pty'" in raw("guests/ubuntu/build.sh") and "mc_key_lines ops 'restrict,pty'" in raw("guests/macos/build.sh")),
     ("SECURITY.md", r"only by the person at their own terminal, who confirms its fingerprint or gives the one they read on the host \(`--fingerprint`\): never on trust, and never from an agent or a script, `--fingerprint` included",
@@ -2267,6 +2292,38 @@ CLAIMS = [
      lambda m: 'LOG = os.path.join(LAB, "logs", "host-agent.log")' in raw("lib/hostkit/agent.py")
      and "0o600" in py_top_fn("lib/hostkit/agent.py", "log")
      and 'log(dict(base, op=None, request=W.shown(raw or "", 120), rc=2, why=str(e)))' in py_top_fn("lib/hostkit/agent.py", "main")),
+    ("SECURITY.md", r"So are its live view's password and, for a macOS VM, its setup admin's typeable password \(on the same\s+"
+                    r"stdin, each checked to its shape and written 0600 in the VM's folder there; never in an argument or the agent's log\)",
+     lambda m: 'private_file(ssh_dir, "admin-password", admin)' in py_top_fn("lib/hostkit/agent.py", "op_create")
+     and 'private_file(ssh_dir, "vnc-pass", password)' in py_top_fn("lib/hostkit/agent.py", "op_create")
+     and "0o600" in py_top_fn("lib/hostkit/agent.py", "private_file")
+     and 'ADMIN_PASSWORD = re.compile(r"[A-Za-z0-9-]{12,64}")' in raw("lib/hostkit/words.py")
+     and 'doc["admin_password"] = apw' in py_top_fn("lib/hostkit/computer.py", "build")
+     and "words={k: v for k, v in w.items()}" in py_top_fn("lib/hostkit/agent.py", "main")),
+    ("SECURITY.md", r"`approved NAME` makes the host check the three itself\s+\(its own SSH to the VM, Cua Driver's own check\) before it "
+                    r"takes the baseline: the controller's word decides nothing",
+     lambda m: 'run_cli(["--vm", e["vm"], e["os"], "baseline"], STEP_TIMEOUT_S)' in py_top_fn("lib/hostkit/agent.py", "op_approved")
+     and 'with held(controller, w, "approved"):' in py_top_fn("lib/hostkit/agent.py", "op_approved")
+     and (lambda f: 0 < f.find('[ "$a$r$s" = yesyesyes ] || die') < f.find("do_baseline --yes")
+                < f.find('date -u +%Y-%m-%dT%H:%M:%SZ > "$(gs_macos_approved_marker'))
+     (sh_function("guests/macos/cli.sh", "gs_macos_cli_baseline"))),
+    ("SECURITY.md", r"opens the relayed live view in\s+Screen Sharing and types the setup admin's password through it \(as key events, on its "
+                    r"owner's Return at their own\s+terminal\)",
+     lambda m: (lambda f: 0 < f.find("gs_macos_sitting_begin") < f.find("hub_stop") < f.find('view_open ""')
+                < f.find("gs_macos_tty_read 5") < f.find("gs_macos_type_password"))(sh_function("guests/macos/cli.sh", "gs_macos_approve_hosted"))
+     and '"$LAB_ROOT/lib/rfb.py" type --port "$VNC_PORT"' in sh_function("guests/macos/cli.sh", "gs_macos_type_password")
+     and 'TYPEABLE = re.compile(r"[a-z0-9-]{1,64}")' in raw("lib/rfb.py")
+     and "if ! user_tty; then" in sh_function("guests/macos/cli.sh", "gs_macos_cli_approve")
+     and (lambda f: f.find("if ! user_tty; then") < f.find("gs_macos_approve_hosted"))(sh_function("guests/macos/cli.sh", "gs_macos_cli_approve"))),
+    ("docs/hosts.md", r"or, for a macOS VM's live view, of its own runner \(checked the same way: its pid file,\s+`RUN_DIR/lume\.pid`, its "
+                      r"command line, `run ID-NAME` with `--vnc loopback --vnc-port` that port, and its socket",
+     lambda m: (lambda f: "owner_hold(hname)" in f and '"lume.pid"' in f and 'f" run {hname} "' in f and '" --vnc loopback "' in f
+                and 'f" --vnc-port {port} "' in f and '"-sTCP:LISTEN"' in f)(py_top_fn("lib/hostkit/agent.py", "runner_port"))
+     and "return relay(runner_port(e[\"vm\"]), e[\"vm\"])".replace('\\"', '"') in py_top_fn("lib/hostkit/agent.py", "op_view")),
+    ("docs/macos.md", r"The live view for your other devices, and approvals from a controlling Mac\s+\(\[hosts\.md\]\(hosts\.md\)\), need "
+                      r"\*\*0\.7\.2-mcomp\.4 or later\*\*: with an older runner the VM runs without that live view",
+     lambda m: 'grep -q -- --vnc-password-file' in sh_function("scripts/lib.sh", "runner_vnc_args")
+     and "0.7.2-mcomp.4" in sh_function("scripts/lib.sh", "runner_vnc_args")),
     ("docs/hosts.md", r"A host isn't part of `cloud`",
      lambda m: "(place != LOCAL and place not in HOSTS) if where == CLOUD" in py_top_fn("lib/placement.py", "at")),
     ("docs/hosts.md", r"every macOS VM running there counts, the host owner's own and other controllers' too",

@@ -22,7 +22,7 @@ The operating systems metacomputer sets its computers up with. Each is a folder 
 | macOS | recorder | `screencapturekit` |  | Cua Driver's own recorder (start_recording) under its Screen Recording consent; recordings --sync copies it out over SSH |
 | macOS | input reset | `none` |  | none needed: the driver's background input leaves no devices behind on macOS |
 | macOS | fill reader | `none` |  | not supported yet: secrets fill --human needs a reader through macOS accessibility (a later item) |
-| macOS | live view | `native-window` |  | the VM's own window on this Mac's screen (mcomp-vm's, no network listener): metacomputer view --open |
+| macOS | live view | `window-and-loopback` |  | its window on this Mac's screen (no listener: view --open, approvals), and mcomp-vm's loopback live view on 127.0.0.1:VNC_PORT only, with the live-view password, for other devices |
 | macOS | guest firewall | `pf` | `/opt/metacomputer/bin/guest-firewall` | a pf anchor in the guest: private ranges, link-local and every inbound port but SSH refused, a second layer behind this Mac's gateway |
 | macOS | marking | `menu-and-desktop` |  | VIRTUAL COMPUTER in the menu bar and a generated desktop picture, from a LaunchAgent in cua's session |
 

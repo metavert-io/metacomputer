@@ -76,8 +76,8 @@ mc_gs() { # GUEST KEY: that guest's dir (its folder), label, version, article, v
     macos:boot_id) printf '%s' 'sysctl -n kern.bootsessionuuid' ;;
     macos:session_ready) printf '%s' '/opt/metacomputer/bin/session-ready' ;;
     macos:max_running) printf '%s' '2' ;;
-    macos:features) printf '%s' '' ;;
-    macos:live_view) printf '%s' 'native-window' ;;
+    macos:features) printf '%s' 'runner_vnc admin_password' ;;
+    macos:live_view) printf '%s' 'window-and-loopback' ;;
     macos:recorder) printf '%s' 'screencapturekit' ;;
     macos:fill_reader) printf '%s' 'none' ;;
     macos:input_reset) printf '%s' 'none' ;;

@@ -638,7 +638,7 @@ vm_create() { # NAME [--os OS] [--ssh-port P] [--vnc-port P] [--no-build] [--yes
   [ -z "$mh" ] || hosted=1     # on a Mac host its provider picks or makes below: a hosted VM's checks, now
   if [ "$hosted" = 1 ]; then
     [ ${#name} -le 17 ] || die "a VM on a Mac host: a name of up to 17 characters (the host names it CONTROLLER-NAME)"
-    [ -z "$opt_setup_help$opt_after_setup$opt_approve" ] || die "--setup-help, --after-setup and --approve aren't for a VM on a Mac host: its setup is the host's own, and its approvals are its owner's, on the host's screen"
+    [ -z "$opt_setup_help$opt_after_setup" ] || die "--setup-help and --after-setup aren't for a VM on a Mac host: its setup is the host's own (its approvals, from here, type the setup admin's password through its live view)"
     case " $MC_GUESTS " in *" ${os:-$MC_GUEST_DEFAULT} "*) ;; *) die "--os ${os:-}: a guest this checkout has (${MC_GUESTS// /, })" ;; esac
     if [ -n "$opt_from" ]; then
       # Only a guest whose VMs are copies of an approved one (its folder says how: guests/OS/cli.sh) is made that way.
@@ -866,7 +866,11 @@ except Exception as e: print(e); sys.exit(1)' "$LAB_ROOT/lib" "$on" "$size" "$re
   ( unset MCOMP_CONFIG MCOMP_VM MCOMP_VM_NOTICE; mc_export_provider_env; exec "$SELF" --vm "$name" build ) || rc=$?
   fi
   if [ "$rc" = 0 ] && [ "$hosted" = 1 ]; then
-    :     # its build said what's next (and, for a guest its owner approves, the host owner's step there)
+    # Its build said what's next. A guest its owner approves (not a copy, which arrives approved): the approvals now,
+    # from here through its live view, at the owner's terminal (--approve now, the default), else the line that starts it.
+    if [ -z "$opt_from" ] && [ -n "$os" ] && declare -F "gs_${os}_cli_after_build" >/dev/null; then
+      "gs_${os}_cli_after_build" "$name" || rc=$?
+    fi
   elif [ "$rc" = 0 ] && [ -n "$os" ] && declare -F "gs_${os}_cli_after_build" >/dev/null; then
     say "the VM $name is built."
     "gs_${os}_cli_after_build" "$name" || rc=$?

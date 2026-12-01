@@ -9,8 +9,12 @@ sign in as this Mac.
                                      the agent's create with their public halves, then the VM's host key pinned, its
                                      record (RUN_DIR/remote.json: the host's id for it) and its identity (the vault's
                                      binding must match it)
+    computer.py approved --vm NAME   after its owner approved it here (its guest's approval command, through its live view): the
+                                     agent's `approved NAME`, which checks the approvals on the host itself and only
+                                     then takes the VM's baseline there, kept as approved
     computer.py view-relay --vm NAME --port P [--wait S]
-                                     the live view (bin/metacomputer view, for a VM whose guest has VNC): this Mac's
+                                     the live view (bin/metacomputer view, for a VM whose guest has one: its VNC, or
+                                     its runner's loopback live view on the host): this Mac's
                                      127.0.0.1:P, each connection carried by its own ssh to the host's agent (`view
                                      NAME`, its relay to the VM's gateway there); it ends S seconds (20) after the
                                      last connection, or when none comes
@@ -154,14 +158,25 @@ def build(R, s):
         hosts.make_key(os.path.join(ssh_dir, r), f"mcomp-{vm}-{r}")
     keys = {r: hosts.public_key(os.path.join(ssh_dir, r + ".pub")) for r in W.ROLES}
     doc = {"keys": keys}
-    if manifests.has(guest, "guest_vnc"):
+    if manifests.has(guest, "guest_vnc") or manifests.has(guest, "runner_vnc"):
         # The live view's password: made here, kept here (SSH_DIR/vnc-pass, as VNC_PASSWORD_STORE=file keeps it), and
-        # given to the host, whose build sets it in the VM.
+        # given to the host, whose build sets it in the VM (guest_vnc), or whose runner serves the VM's live view with it
+        # (runner_vnc, on the host's 127.0.0.1 only).
         # (8 letters and digits, as bin/metacomputer new_vnc_password makes them: VNC's own password is 8 at most)
         pw = read_password(ssh_dir) or "".join(secrets.choice("ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789")
                                                for _ in range(8))
         write_private(ssh_dir, "vnc-pass", pw)
         doc["view_password"] = pw
+    if manifests.has(guest, "admin_password") and not src:
+        # The setup admin's typeable password (the guest's own hook makes it): kept here (SSH_DIR/admin-password, 0600,
+        # until the guest's own after-build step moves it into the login Keychain) and given to the host, whose build
+        # takes it as it is. So this Mac can type it into the VM's approvals through its live view (macos approve).
+        # A copy has its source's.
+        hook = guests.hooks(guest, "guest")
+        apw = read_admin_password(ssh_dir) or (hook.admin_password() if hook else None)
+        if apw:
+            write_private(ssh_dir, "admin-password", apw)
+            doc["admin_password"] = apw
     R.write_state(rd, {"provider": PROVIDER, "on": h["name"], "launching": R.now()})
     print(f"metacomputer: making {vm} on {where(s)} ({h['HOST_SSH']}): {manifests.label(guest)}"
           + (f", a copy of {src} there" if src else "") + "; the host's own build follows", file=sys.stderr)
@@ -193,9 +208,20 @@ def build(R, s):
           f"({hosts.fingerprint(hk)}), there it's {W.shown(hv or '?', 40)}", file=sys.stderr)
     step = ans.get("owner_step")
     if isinstance(step, str) and len(step) <= 120 and all(c.isalnum() or c in " -_." for c in step):
-        print(f"metacomputer: next, the host's owner approves it once, on the host's own screen (not here: its window "
-              f"is there, until a live view that reaches this Mac exists): {step}", file=sys.stderr)
+        here = f"metacomputer --vm {vm} {guest} approve"
+        print(f"metacomputer: next, its approvals, once: from here, through its live view (in Terminal on this Mac's "
+              f"screen: {here}), or by the host's owner on the host's own screen ({step})", file=sys.stderr)
     return 0
+
+
+def read_admin_password(ssh_dir):
+    try:
+        fd = os.open(os.path.join(ssh_dir, "admin-password"), os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    with os.fdopen(fd) as f:
+        pw = f.read(80).strip()
+    return pw if W.ADMIN_PASSWORD.fullmatch(pw) else None
 
 
 def read_password(ssh_dir):
@@ -328,6 +354,19 @@ def command(R, s, a):
     raise Refused(f"{c} isn't available for {vm}, a VM on {where(s)}")
 
 
+def approved(s):
+    """After its owner approved the VM here, through its live view (its guest's own approval command): the
+    host's agent checks the approvals itself and, only when they're all on, takes the VM's baseline there and keeps it
+    as approved (`approved NAME`). Prints what the host said (escaped); 0 when it's done."""
+    vm = vm_name(s)
+    ans = ask(s, "approved", vm, timeout=STEP_TIMEOUT_S, stream=True)
+    if ans.get("approved") is not True:
+        raise Refused(f"{where(s)} didn't say {vm}'s baseline was taken")
+    print(f"metacomputer: {vm}'s baseline is taken on {where(s)}, with its approvals: a copy (vm create NAME --on "
+          f"{s.get('SSH_HOST')} --from {vm}) and a reset there keep them", file=sys.stderr)
+    return 0
+
+
 def view_relay(s, port, wait):
     """The live view's relay (module docstring): a listener on this Mac's 127.0.0.1:PORT only, each connection handed to
     an ssh of its own (its stdin and stdout are the connection) that asks the host's agent for `view NAME`."""
@@ -372,14 +411,17 @@ def main(argv=None):
     p.add_argument("--vm", required=True)
     p.add_argument("--port", type=int, required=True)
     p.add_argument("--wait", type=float, default=20.0)
+    p = sub.add_parser("approved")
+    p.add_argument("--vm", required=True)
     a = ap.parse_args(argv)
     import re
     if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,63}", a.vm):
         print(f"metacomputer: {W.shown(a.vm, 64)!r} isn't a computer's name; nothing was done", file=sys.stderr)
         return 2
-    if a.cmd == "build":
-        # It makes the computer (on its host): while the user has it (a handoff), it waits (lib/handoff_gate.py), but at
-        # their own terminal or under the hold of what runs it (scripts/remote-build.sh holds it for the whole build).
+    if a.cmd in ("build", "approved"):
+        # It makes the computer (on its host), or replaces its baseline there: while the user has it (a handoff), it
+        # waits (lib/handoff_gate.py), but at their own terminal or under the hold of what runs it
+        # (scripts/remote-build.sh holds it for the whole build; macos approve holds it for its sitting).
         import handoff_gate
         handoff_gate.wait_or_hold(os.path.join(os.path.dirname(LIB), ".run-vms", a.vm, "owners"))
     import remote as R
@@ -391,6 +433,8 @@ def main(argv=None):
             if not 1024 <= a.port <= 65535 or not 1 <= a.wait <= 600:
                 raise Refused("view-relay: --port 1024-65535, --wait 1-600 seconds")
             return view_relay(s, a.port, a.wait)
+        if a.cmd == "approved":
+            return approved(s)
         return build(R, s)
     except (Refused, R.Refused, W.Refused, hosts.Refused) as e:
         print(f"metacomputer: {e}", file=sys.stderr)

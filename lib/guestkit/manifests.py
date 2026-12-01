@@ -47,7 +47,11 @@ A manifest is a JSON object, checked by check():
                    says so before it tries one more)
     features       what its computers take part in beyond the desktop ("storage": volumes and Mac folders, "secrets":
                    the vault's fill and proxy accounts, "guest_vnc": a live view in the guest, given the live-view
-                   password, "desktop_record": `metacomputer record`, "agent_terminal": a coding agent's terminal in the
+                   password, "runner_vnc": a live view the VM runner serves on the Mac's 127.0.0.1:VNC_PORT only (mcomp-vm's
+                   `run --vnc loopback`), given the live-view password in the VM's own file, "admin_password": its setup
+                   admin has a typeable password its build takes from SSH_DIR/admin-password when one is there (a
+                   controlling Mac makes it for a VM on a Mac host, so its approvals can be typed from there),
+                   "desktop_record": `metacomputer record`, "agent_terminal": a coding agent's terminal in the
                    computer, `metacomputer claude`, "desktop_restart": `metacomputer desktop-restart`, its desktop
                    session logged out and in again, "browser_profiles": `browser profiles --new/--delete`, browser
                    profiles made and deleted in its home, "desktop_shot": `metacomputer shot`, a screenshot taken in
@@ -82,8 +86,8 @@ KEYS = {"label", "version", "codename", "family", "article", "arch", "lume_os", 
 REQUIRED = ("label", "version", "family", "article", "arch", "lume_os", "desktop", "display", "accessibility",
             "first_boot", "package_tool", "package_name", "setup_time", "arch_command", "shell", "accounts", "health",
             "parts", "settings", "provides", "words", "owners", "homes", "boot_id", "session_ready", "features")
-FEATURES = ("storage", "secrets", "guest_vnc", "desktop_record", "agent_terminal", "desktop_restart",
-            "browser_profiles", "desktop_shot")
+FEATURES = ("storage", "secrets", "guest_vnc", "runner_vnc", "admin_password", "desktop_record", "agent_terminal",
+            "desktop_restart", "browser_profiles", "desktop_shot")
 ACCOUNT_KEYS = ("desktop", "admin", "after_setup", "ssh")
 HEALTH_KEYS = {"program", "build", "watch", "desktop", "accessibility", "live_view", "not_ready"}
 PART_KEYS = {"provision", "entry", "finalize", "remote", "bootstrap", "firewall", "inspect", "compiled"}
