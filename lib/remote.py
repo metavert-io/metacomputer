@@ -31,11 +31,15 @@ scripts/lib.sh's ssh_base, whose remote half asks `target` here (lib/cloud/trans
     remote.py cloud status|doctor|setup|teardown PROVIDER [--json] [--forget OP] [its own options]
         what metacomputer has made at a provider (tagged), checks, the provider's network, and removing it; a
         provider's own options are its manifest's cloud_options
-    remote.py mac-host pick|end --provider P [--region R] [--size S] [--vm-name VM] [--allocate-host] [--yes] [--host NAME]
+    remote.py mac-host pick|end|unreserve --provider P [--region R] [--size S] [--vm-name VM] [--allocate-host] [--yes]
+                       [--host NAME]
                                                a Mac host the provider makes for this Mac (its manifest's
                                                mac_host_os: providers/<name>/remote.py mac_host): pick one with room
                                                for a new VM, or make one (what it bills is said first, and allocated
                                                only with --allocate-host); end one this checkout's computers left
+                                               (--vm-name: that create's own place let go of first; one another
+                                               create has a place on is kept, exit 3); unreserve: a failed create's
+                                               place let go of
     remote.py exec --vm NAME [--stdin] -- ARGV...   a command in the computer through its provider's own
                                                authenticated channel (the setup's first step: before its own SSH
                                                exists), where the provider has one
@@ -1463,8 +1467,8 @@ def cmd_mac_host(args):
     h = hooks_for(args.provider, "mac_host")
     if h is None:
         raise Refused(f"{args.provider} has no Mac host step")
-    if args.action == "end" and not args.host:
-        raise Refused("mac-host end needs --host NAME")
+    if args.action in ("end", "unreserve") and not args.host:
+        raise Refused(f"mac-host {args.action} needs --host NAME")
     return h.mac_host(sys.modules[__name__], args)
 
 
@@ -1594,13 +1598,13 @@ def run(argv=None):
             p.add_argument("--force", action="store_true")
             p.add_argument("--asked", action="store_true", help="the CLI asked the guest to power off over SSH")
     p = sub.add_parser("mac-host")
-    p.add_argument("action", choices=("pick", "end"))
+    p.add_argument("action", choices=("pick", "end", "unreserve"))
     p.add_argument("--provider", required=True)
     p.add_argument("--region", default="")
     p.add_argument("--size", default="")
     p.add_argument("--host", default="")
     p.add_argument("--vm-name", default="", help="pick: the VM the host is for (its place there is kept for it until "
-                   "its settings are written)")
+                   "its settings are written); end, unreserve: the VM whose create failed (its place let go of)")
     p.add_argument("--allocate-host", action="store_true", help="pick: allocate a dedicated host when none is free "
                    "(the provider bills it its minimum: never implied by --yes)")
     p.add_argument("--yes", action="store_true", help="pick: set a host up without asking (a new one still needs "

@@ -377,7 +377,9 @@ that's stopping or starting, and applies one sent to a stopped instance only onc
   the restart (`root=done` then ssh's 255 is success, nothing else is); ending a host (the network only if its setup
   made it, under the network lock, a delete error said after the record is saved; its group and subnet under the lock
   too); the host's name chosen under the lock against every region's records; claims (on allocation, by `CreateTags`
-  read back, two at once, a lapsed one; never released or taken while live) and two picks for one place; a record
+  read back, two at once, a lapsed one; never released or taken while live) and two picks for one place (a failed
+  create lets go of its own place, a host made for it is kept while another create has one, a create tried again gets
+  its own back); a record
   folder that's a link (safedelete); a launch and an allocation that got no answer (unresolved, found later by their
   tags, settled when the host is released, `--forget`); hosted VMs in the shared-network handoff check; the sweep in
   the computer's own region, its errors said; `host remove` of malformed settings; what a VM on an EC2 Mac host bills;

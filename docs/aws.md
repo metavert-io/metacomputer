@@ -437,12 +437,15 @@ macOS included: see the metavert.io [Terms of Service](https://www.metavert.io/t
 - **Every other check comes first.** `vm create` checks all it can before a host is picked or set up: its options (a
   hosted VM's refusals, `--from`, other places' options), the name (free here and in the runner, and held for the
   create), the ports, `MCOMP_HOSTED_VM`, the guest's own check. Nothing is allocated or launched for a create those
-  refuse. If the create still fails after a host was set up for it, before the VM's settings are written, that host is
-  ended there and then (its instance terminated; its dedicated host kept until its 24 hours are over, then released),
-  and said. (`--from` isn't taken with `--on aws`: name the host its approved VM is on, `--on ec2-mac-N`.)
+  refuse. If the create still fails after a host was set up for it, before the VM's settings are written, its place
+  there is let go of and that host is ended there and then (its instance terminated; its dedicated host kept until its
+  24 hours are over, then released), and said; unless another create was given a place on it meanwhile: then it's
+  kept for that one, and said. A create that fails on a host that was there already only lets go of its place. (`--from` isn't taken with `--on aws`: name the host its approved VM is on, `--on ec2-mac-N`.)
 - **Up to 2 VMs a host** (a macOS VM takes about 10.4 GB of its 24 GB, and macOS runs at most 2 macOS VMs at once on a
   Mac). A third VM needs another host, so `--allocate-host` again. They're counted one pick at a time, with the place a
   pick gave a VM whose settings aren't written yet (kept for 20 minutes), so two creates at once never put three there.
+  A create tried again is given its own place back, never counted against itself; `host remove` keeps a host another
+  create has a place on (exit 3, saying until when).
 - **Deleting the host's last VM ends its instance** (macOS and its disk; it's never stopped: EC2 scrubs a Mac after its
   instance stops or ends, up to hours on Apple silicon, without billing meanwhile) **and keeps the host until its 24
   hours are over**, saying when. `metacomputer cloud status aws` lists each dedicated host with when it can be released,

@@ -7,10 +7,12 @@ live (docs/aws.md, "macOS: an EC2 Mac host").
            just given VMs whose settings aren't written yet), or one made now: a dedicated host reused when metacomputer
            has one free there (no new charge), else allocated only with --allocate-host (EC2 bills it 24 hours at least:
            the estimate is said first, and nothing is sent without the flag, --yes or not)
-    end    a host of this checkout's that keeps no computer of this checkout's: its instance terminated, its network
-           parts deleted, its settings and keys here forgotten; its dedicated host released once its 24 hours are over
-           (before then it's kept, and the record here says when: the next command that asks EC2, or cloud teardown
-           aws, releases it). A setup whose process is gone (cut off) is ended the same way
+    end    a host of this checkout's that keeps no computer of this checkout's and no other create's place (checked
+           under the lock picks take, after --vm-name's own place is let go of: a create that failed): its instance
+           terminated, its network parts deleted, its settings and keys here forgotten; its dedicated host released once
+           its 24 hours are over (before then it's kept, and the record here says when: the next command that asks EC2,
+           or cloud teardown aws, releases it). A setup whose process is gone (cut off) is ended the same way
+    unreserve  a failed create's place on a host let go of (--vm-name)
     sweep  this region's setups whose process is gone, ended; clean-ups that didn't finish, and an allocation or a launch
            that got no answer, looked at again (by their tags); every dedicated host of metacomputer's with no instance,
            no live claim and past its 24 hours, released (best effort)
@@ -483,9 +485,11 @@ def reserved_live(R, rec, on):
     return out
 
 
-def ready_hosts(R, region, size):
-    """This checkout's EC2 Mac hosts in REGION, ready, of SIZE, with the VMs it keeps there: its computers there and the
-    places picks gave VMs whose settings aren't written yet (taken under LOCK)."""
+def ready_hosts(R, region, size, vm=""):
+    """This checkout's EC2 Mac hosts in REGION, ready, of SIZE: (name, record, the other VMs it keeps there, whether VM
+    has a place there already). The VMs counted are its computers there and the places picks gave VMs whose settings
+    aren't written yet, but VM's own (a create of VM tried again is given its place back, never counted against
+    itself). Taken under LOCK."""
     from hostkit import hosts as H
     out = []
     for name, h in sorted(H.hosts().items()):
@@ -494,17 +498,34 @@ def ready_hosts(R, region, size):
         rec = read_rec(R, name)
         if rec.get("state") == "ready" and rec.get("region") == region and rec.get("size") == size:
             on = computers_on(R, name)
-            out.append((name, rec, len(set(on) | set(reserved_live(R, rec, on)))))
+            res = reserved_live(R, rec, on)
+            out.append((name, rec, len((set(on) | set(res)) - {vm}), bool(vm) and vm in res))
     return out
 
 
 def reserve(R, name, vm):
-    """VM's place on host NAME, kept in its record (under LOCK) until its settings are written."""
+    """VM's place on host NAME, kept in its record (under LOCK) until its settings are written; a place it had on another
+    host of this checkout's let go of."""
     if not vm:
         return
+    for other, orec in records(R).items():
+        if other != name and vm in (orec.get("reserved") or {}):
+            orec["reserved"] = {k: v for k, v in orec["reserved"].items() if k != vm}
+            write_rec(R, other, orec)
     rec = read_rec(R, name)
     rec["reserved"] = dict(reserved_live(R, rec, computers_on(R, name)), **{vm: now().isoformat()})
     write_rec(R, name, rec)
+
+
+def unreserve(R, name, vm):
+    """VM's place on host NAME let go of (under LOCK): its create failed before its settings were written. True when it
+    had one."""
+    rec = read_rec(R, name)
+    if not vm or vm not in (rec.get("reserved") or {}):
+        return False
+    rec["reserved"] = {k: v for k, v in rec["reserved"].items() if k != vm}
+    write_rec(R, name, rec)
+    return True
 
 
 def check_vm_name(vm):
@@ -535,7 +556,8 @@ def cmd_pick(R, a):
     reap(R, ad, region, wait=False)
     chosen = None
     with R.mac_lock(LOCK):          # the VMs on each host counted, and this VM's place taken, by one pick at a time
-        for name, rec, n in ready_hosts(R, region, size):
+        # A host where this VM has a place already (its create tried again) first.
+        for name, rec, n, _mine in sorted(ready_hosts(R, region, size, vm), key=lambda x: not x[3]):
             if n >= VMS_PER_HOST:
                 continue
             cur = api.instance(rec.get("instance") or "") if rec.get("instance") else None
@@ -919,16 +941,45 @@ def release(R, api, name, rec, out):
         say(f"{name}'s instance is ended; {release_words(h)}")
 
 
+def cmd_unreserve(R, a):
+    """mac-host unreserve --host NAME --vm-name VM: VM's place on the host let go of (its create failed before its
+    settings were written); nothing else changes."""
+    vm = check_vm_name(getattr(a, "vm_name", ""))
+    if not vm:
+        raise Refused("mac-host unreserve needs --vm-name VM", 2)
+    record_dir(R, a.host)
+    with R.mac_lock(LOCK):
+        had = unreserve(R, a.host, vm)
+    return {"host": a.host, "vm": vm, "unreserved": had}
+
+
 def cmd_end(R, a):
     from hostkit import hosts as H
     name = a.host
-    rec = read_rec(R, name)
-    if not rec:
-        raise Refused(f"there's no EC2 Mac host called {name} that this checkout made (metacomputer host list)")
-    on = computers_on(R, name)
-    if on:
-        raise Refused(f"the host {name} keeps {', '.join(on)} for this Mac: metacomputer vm delete NAME for each first "
-                      "(the last one's delete ends the host)")
+    vm = check_vm_name(getattr(a, "vm_name", ""))
+    # Under the lock picks take: VM's own place let go of (its create failed: --vm-name), then the host ended only when
+    # no computer of this checkout's and no other create's place is on it; from then on no pick gives it a place.
+    with R.mac_lock(LOCK):
+        rec = read_rec(R, name)
+        if not rec:
+            raise Refused(f"there's no EC2 Mac host called {name} that this checkout made (metacomputer host list)")
+        unreserve(R, name, vm)
+        rec = read_rec(R, name)
+        on = computers_on(R, name)
+        if on:
+            raise Refused(f"the host {name} keeps {', '.join(on)} for this Mac: metacomputer vm delete NAME for each "
+                          "first (the last one's delete ends the host)")
+        others = reserved_live(R, rec, on)
+        if others:
+            until = max(datetime.datetime.fromisoformat(str(t)) for t in others.values()) + datetime.timedelta(
+                seconds=RESERVE_S)
+            raise Refused(f"the host {name} is kept, and bills: {', '.join(sorted(others))} was given a place on it "
+                          f"moments ago (a vm create still under way, which uses it). If that create has stopped, its "
+                          f"place lapses at {until.isoformat(timespec='seconds')}: metacomputer host remove {name} "
+                          "then ends the host", 3)
+        if rec.get("state") == "ready":
+            rec["state"] = "ending"         # no pick gives it a place from now on
+            write_rec(R, name, rec)
     ad = api_for(R, rec["region"])
     api = ad.api
     out = {"host": name, "instance": None, "dedicated_host": None}
@@ -1087,9 +1138,9 @@ def host_billing(R, name):
 
 
 def main(R, a):
-    """lib/remote.py mac-host ACTION: pick, end. Prints its answer as JSON (one line)."""
+    """lib/remote.py mac-host ACTION: pick, end, unreserve. Prints its answer as JSON (one line)."""
     try:
-        out = {"pick": cmd_pick, "end": cmd_end}[a.action](R, a)
+        out = {"pick": cmd_pick, "end": cmd_end, "unreserve": cmd_unreserve}[a.action](R, a)
     except Refused as e:
         print(f"metacomputer: {R.no_creds(str(e))}", file=sys.stderr)
         return e.code

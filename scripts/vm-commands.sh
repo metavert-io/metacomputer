@@ -515,12 +515,15 @@ except Exception as e: print(e); sys.exit(1)' "$LAB_ROOT/lib" "$on")" || die "$a
   rlabel="the host $on"
   rlines=("SSH_HOST=$on" "SSH_HOST_PORT=22" "IDLE_STOP=off" "VNC_PASSWORD_STORE=file")
 }
-# EXIT trap while a Mac host set up for this vm create has no VM's settings yet (MC_MH_PROVIDER, MC_MH_HOST): that
-# provider's own step ends it (it would bill for nothing), then the command exits as it was going to.
+# EXIT trap while this vm create's VM has a place on a Mac host its provider picked or set up (MC_MH_PROVIDER,
+# MC_MH_HOST, MC_MH_MADE) and no settings yet: that provider's own step lets go of its place, and ends a host set up for
+# it now (it would bill for nothing) unless another create was given a place there meanwhile; then the command exits as
+# it was going to.
 vm_create_mh_abort() {
   local rc=$?
   trap - EXIT
-  "pv_${MC_MH_PROVIDER//-/_}_vm_mac_host" end "$MC_MH_HOST"
+  if [ -n "${MC_MH_MADE:-}" ]; then "pv_${MC_MH_PROVIDER//-/_}_vm_mac_host" end "$MC_MH_HOST"
+  else "pv_${MC_MH_PROVIDER//-/_}_vm_mac_host" unreserve "$MC_MH_HOST"; fi
   exit "$rc"
 }
 vm_create() { # NAME [--os OS] [--ssh-port P] [--vnc-port P] [--no-build] [--yes] | NAME --on PLACE [--host H --user U --port P] [--size S] [--region R] [--egress E]
@@ -755,10 +758,9 @@ except Exception as e: print(e); sys.exit(1)' "$LAB_ROOT/lib" "$on" "$size" "$re
     # after).
     exec 9>&-
     "pv_${mh//-/_}_vm_mac_host" pick    # sets on= the host's name (MH_MADE=1: set up now); clears its flags, --size, --region
-    if [ -n "$MH_MADE" ]; then
-      MC_MH_PROVIDER="$mh"; MC_MH_HOST="$on"
-      trap vm_create_mh_abort EXIT      # until its settings are written: a failure ends the host set up for it
-    fi
+    # Until its settings are written, a failure lets go of its place on the host, and ends a host set up for it now.
+    MC_MH_PROVIDER="$mh"; MC_MH_HOST="$on"; MC_MH_MADE="$MH_MADE"
+    trap vm_create_mh_abort EXIT
     vm_create_host_lines
     rlines=("PLACE=$on" "PROVIDER=$rprov" "TRANSPORT=host" "EGRESS=internet" ${rlines[@]+"${rlines[@]}"})
     rc=0; lock_hold "vms-create" "${MCOMP_LOCK_WAIT:-120}" "metacomputer vm create $name" 9 || rc=$?
@@ -815,7 +817,7 @@ except Exception as e: print(e); sys.exit(1)' "$LAB_ROOT/lib" "$on" "$size" "$re
   a="$(mc_load_settings "$name" "" >/dev/null 2>&1 || { printf '%s' "$MC_REFUSAL"; exit 1; })" \
     || { rm -f "$f"; die "the new settings were refused, so they were removed: $a"; }
   exec 9>&-   # the settings are written: the next vm create sees them (the VM's own lock stays, through the build)
-  [ -z "${MH_MADE:-}" ] || trap - EXIT      # the host set up for it now has its VM: vm delete ends both
+  [ -z "$mh" ] || trap - EXIT      # its host has its VM now (one set up for it: vm delete ends both)
   MCOMP_VM_NOTICE=1
   if [ -n "$rprov" ]; then
     printf '%s\n' "metacomputer: new computer $name ($(if [ "$rprov" = ubuntu-vm ]; then echo "your own server, $huser@$host"; elif [ "$rprov" = mac-host ]; then echo "on $rlabel, a Mac you control${os:+, $(mc_gs "$os" label)}"; elif mc_pv_has vm_said "$rprov"; then "pv_${rprov//-/_}_vm_said"; else echo "$rlabel, $size${region:+ in $region}"; fi)): config/vms/$name.env, live view through SSH on 127.0.0.1:$vnc, vault $(mc_tilde "$vault")" >&2

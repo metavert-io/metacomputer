@@ -2844,9 +2844,58 @@ def mh_hosted_billing(td):
         H.forget_host("myhost")
 
 
+def mh_reservations(td):
+    # A place a pick gives a VM: a failed create lets go of its own and ends a host made for it only when no other
+    # create has a place there; a create tried again is given its own place back
+    h = StandIn()
+    with mac_world(td, h, FakeMac(ssh_fails=0)) as (R, H, api, on):
+        fresh_records(R)
+        rc, ans, _e = pick(R, allocate_host=True, vm_name="m1")       # a host set up now for m1 (its place kept)
+        rc2, ans2, _e = pick(R, vm_name="m2")                         # another create is given the other place
+        rec = machost.read_rec(R, "ec2-mac-1")
+        check("a host set up for m1 keeps m1's place; a second create (m2) is given the other one",
+              rc == 0 and rc2 == 0 and ans2 == {"host": "ec2-mac-1", "made": False}
+              and sorted(rec.get("reserved") or {}) == ["m1", "m2"], (rc, rc2, ans2, rec.get("reserved")))
+        rc, ans, err = pick(R, action="end", host="ec2-mac-1", vm_name="m1")     # m1's create failed before its settings
+        rec = machost.read_rec(R, "ec2-mac-1")
+        check("m1's create fails before its settings are written: its own place let go of, but the host isn't ended "
+              "under m2's create (kept, exit 3, said with m2's name)", rc == 3 and "m2" in err and "kept" in err
+              and h.ins[rec["instance"]]["state"] == "running" and rec.get("state") == "ready"
+              and sorted(rec.get("reserved") or {}) == ["m2"] and os.path.exists(H.host_file("ec2-mac-1")),
+              (rc, err[-300:], rec.get("reserved")))
+        rc, ans, err = pick(R, action="end", host="ec2-mac-1")
+        check("...host remove meanwhile (no --vm-name): refused the same way, nothing ended", rc == 3
+              and h.ins[rec["instance"]]["state"] == "running" and "m2" in err, (rc, err[-300:]))
+        rc, ans, err = pick(R, action="unreserve", host="ec2-mac-1", vm_name="m2")
+        rc2, ans2, err2 = pick(R, action="end", host="ec2-mac-1", vm_name="m9")
+        rec = machost.read_rec(R, "ec2-mac-1")
+        check("...once m2's create lets go of its place too (unreserve), the host is ended", rc == 0
+              and ans.get("unreserved") is True and rc2 == 0 and rec.get("state") == "ended"
+              and h.ins[rec["instance"]]["state"] == "terminated", (rc, ans, rc2, err2[-300:]))
+
+
+def mh_reservation_retry(td):
+    h = StandIn()
+    with mac_world(td, h, FakeMac(ssh_fails=0)) as (R, H, api, on):
+        fresh_records(R)
+        pick(R, allocate_host=True)
+        on["ec2-mac-1"] = ["m1"]
+        rc1, a1, _e = pick(R, vm_name="m2")
+        rc2, a2, e2 = pick(R, vm_name="m2")          # m2's create failed before its settings, and is tried again
+        check("a host with one VM: m2's create, tried again after it failed, is given its own place back (not counted "
+              "against itself)", rc1 == 0 and rc2 == 0 and a2 == {"host": "ec2-mac-1", "made": False}
+              and list((machost.read_rec(R, "ec2-mac-1").get("reserved") or {})) == ["m2"], (rc1, rc2, e2[-300:]))
+        rc3, _a, _e = pick(R, vm_name="m3")
+        pick(R, action="unreserve", host="ec2-mac-1", vm_name="m2")
+        rc4, a4, _e = pick(R, vm_name="m3")
+        check("...while m2's place is kept another VM finds the host full; once m2's failed create lets go of it, "
+              "the place is free", rc3 == 3 and rc4 == 0 and a4 == {"host": "ec2-mac-1", "made": False}, (rc3, rc4))
+
+
 RECOVERY_CHECKS = (mh_cut_off_setup, mh_hosts_unlisted, mh_keychain_reading, mh_restart_step, mh_end_network,
                    mh_name_under_lock, mh_claims, mh_record_removal, mh_lost_launch, mh_lost_allocation, mh_handoff_hosted,
-                   mh_sweep_region, mh_malformed_host_remove, mh_hosted_billing)
+                   mh_sweep_region, mh_malformed_host_remove, mh_hosted_billing, mh_reservations,
+                   mh_reservation_retry)
 
 
 def manifest_options():
@@ -3009,13 +3058,16 @@ def mac_host_cli_stubbed(td):
         # The pick answers a host set up now, and the create then fails before its settings are written (the host's
         # settings aren't here): that host is ended, and said
         r, asked = run("vm", "create", "m1", "--on", "aws", "--os", "macos", "--yes")
-        check("a host set up now for a create that then fails before its settings are written: ended (mac-host end), "
-              "said", r.returncode != 0 and "mac-host pick --provider aws" in asked and "--vm-name m1" in asked
-              and "mac-host end --provider aws --host ec2-mac-1" in asked and "ending it" in r.stderr
+        check("a host set up now for a create that then fails before its settings are written: ended (mac-host end, "
+              "naming the failed create's VM, whose place is let go of first), said", r.returncode != 0
+              and "mac-host pick --provider aws" in asked and "--vm-name m1" in asked
+              and "mac-host end --provider aws --host ec2-mac-1 --vm-name m1" in asked and "ending it" in r.stderr
               and not os.path.exists(m1), (r.stderr[-400:], asked))
         r, asked = run("vm", "create", "m1", "--on", "aws", "--os", "macos", "--yes", made="0")
-        check("...one that was there already (picked, not set up now): left as it is", r.returncode != 0
-              and "mac-host pick" in asked and "mac-host end" not in asked, (r.stderr[-300:], asked))
+        check("...one that was there already (picked, not set up now): not ended, but the failed create's place on it "
+              "let go of (mac-host unreserve)", r.returncode != 0 and "mac-host pick" in asked
+              and "mac-host end" not in asked and "mac-host unreserve --provider aws --host ec2-mac-1 --vm-name m1" in asked,
+              (r.stderr[-300:], asked))
         # an Ubuntu instance of its own with --allocate-host
         r, asked = run("vm", "create", "u1", "--on", "aws", "--allocate-host", "--no-build", "--yes")
         check("vm create u1 --on aws --allocate-host (no --os macos, no --mac-host): refused, not ignored, nothing "

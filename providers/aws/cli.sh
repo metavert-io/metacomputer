@@ -33,8 +33,11 @@ pv_aws_vm_delete_what() { printf '%s\n' "  its instance on $(remote_where) (${RE
 #             checkout's with room (its place there kept for this VM), or one set up now (providers/aws/machost.py
 #             through lib/remote.py mac-host pick: it says what the host bills first; a new dedicated host only with
 #             --allocate-host, at your own terminal). Sets on= the host's name, MH_MADE=1 when it was set up now
-#   end HOST  a host set up now for a VM whose create failed before its settings were written: ended (its instance
-#             terminated; its dedicated host released once its 24 hours are over, else kept and said)
+#   end HOST  a host set up now for a VM whose create failed before its settings were written: its place there let go
+#             of, then the host ended (its instance terminated; its dedicated host released once its 24 hours are over,
+#             else kept and said), unless another create was given a place on it meanwhile (kept, and said)
+#   unreserve HOST  a host that was there already, for a VM whose create failed before its settings were written: its
+#             place there let go of (a create of it tried again isn't counted against itself either)
 # The VM is then made on the host as on any Mac host you control (on= its name).
 pv_aws_vm_mac_host() {
   local out rc=0 r="${region:-${AWS_REGION:-}}" args=()
@@ -45,11 +48,17 @@ pv_aws_vm_mac_host() {
       return 0 ;;
     end)
       printf '%s\n' "metacomputer: $name wasn't made, and the EC2 Mac host ${2:-} was set up for it now: ending it (its instance; its dedicated host is released once its 24 hours are over, and kept until then)" >&2
-      PROVIDER=aws remote_py mac-host end --provider aws --host "${2:-}" >/dev/null \
+      PROVIDER=aws remote_py mac-host end --provider aws --host "${2:-}" --vm-name "$name" >/dev/null || rc=$?
+      # (exit 3: kept for another create given a place on it meanwhile, said above)
+      [ "$rc" = 0 ] || [ "$rc" = 3 ] \
         || printf '%s\n' "metacomputer: the EC2 Mac host ${2:-} wasn't ended (above), and it bills: metacomputer host remove ${2:-} (with $(PROVIDER=aws remote_cred_names) in its environment) tries again" >&2
       return 0 ;;
+    unreserve)
+      PROVIDER=aws remote_py mac-host unreserve --provider aws --host "${2:-}" --vm-name "$name" >/dev/null \
+        || printf '%s\n' "metacomputer: $name's place on the EC2 Mac host ${2:-} wasn't let go of (above): it lapses by itself in 20 minutes" >&2
+      return 0 ;;
     pick) ;;
-    *) die "pv_aws_vm_mac_host: check, pick or end" ;;
+    *) die "pv_aws_vm_mac_host: check, pick, end or unreserve" ;;
   esac
   [ -z "$r" ] || args+=(--region "$r")
   [ -z "$size" ] || args+=(--size "$size")
