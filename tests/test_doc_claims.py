@@ -119,6 +119,7 @@ with clean_env():
     import hidden_text  # noqa: E402
     import hub_notes  # noqa: E402
     import mcp_hub  # noqa: E402
+    from hubguards import runtime_ids, targets  # noqa: E402  (the hub's guards: lib/hubguards/)
     import owners  # noqa: E402
     import pacing  # noqa: E402
     import vm_claude  # noqa: E402
@@ -1087,11 +1088,11 @@ CLAIMS = [
      lambda m: 'os.readlink(os.path.join(proc, pid, "cwd"))' in raw("lib/guest_profiles.py")),
     ("SECURITY.md", r"a nested `target: \{kind: \"window\", pid, window_id\}` counts for its own step \(with the inherited "
                     r"window beside it, which the driver adds\) but isn't passed on",
-     lambda m: mcp_hub.names_target({"target": {"kind": "window", "pid": 7, "window_id": 9}})
-     and mcp_hub.window_keys({"target": {"kind": "window", "pid": 7, "window_id": 9}})["pid"] == 7
+     lambda m: targets.names_target({"target": {"kind": "window", "pid": 7, "window_id": 9}})
+     and targets.window_keys({"target": {"kind": "window", "pid": 7, "window_id": 9}})["pid"] == 7
      and "args = window_keys(args)" in hub_src()
      and 'elif t is not None and t.get("kind") == "window" and window(t):' in hub_src()
-     and not mcp_hub.names_target({"target": {"kind": "desktop", "display_id": "primary"}})),
+     and not targets.names_target({"target": {"kind": "desktop", "display_id": "primary"}})),
     ("SECURITY.md", r"`hub\.log` gets each plan as counts and milliseconds, never text",
      lambda m: pacing_keeps_text_and_own_delay()),
     ("SECURITY.md", r"Fills type on the vault's own path \(SSH to the VM\), never through the hub",
@@ -4233,15 +4234,21 @@ def in_order(names, *want):
 
 
 # The steps the claims below name, as the registry calls them.
-STEP = {"normalise": "hub.normalise", "claim": "hub.claim", "untag": "hub.untag", "coordinate": "hub.coordinate",
-        "chrome": "hub.chrome_guard", "pacing": "hub.pacing", "trace": "hub.trace", "claim_again": "hub.claim_again",
+STEP = {"normalise": "hub.normalise", "claim": "controller.one_controller", "untag": "runtime_ids.untag",
+        "coordinate": "hub.coordinate", "chrome": "hub.chrome_guard", "pacing": "hub.pacing", "trace": "hub.trace",
+        "claim_again": "controller.one_controller_again",
         "before_send": "hub.before_send", "card_mask": "hub.card_mask", "secret_mask": "hub.secret_mask",
         "bot_gate": "hub.bot_check"}
 
 
-# A step's code: a hub step's method, or a guard module's function (its source, by name).
-STEP_FN = {"card_mask": "step_card_mask", "secret_mask": "step_secret_mask", "claim_again": "step_claim_again",
-           "before_send": "step_before_send", "untag": "step_untag"}
+def step_src(name):
+    """A step's code, by its name in the registry: a hub step's method (hub.NAME: lib/mcp_hub.py step_NAME), or a guard
+    module's function (MODULE.NAME: lib/hubguards/MODULE.py)."""
+    mod, fn = name.split(".", 1)
+    if mod == "hub":
+        return hub_fn("step_" + fn)
+    m = re.search(r"^def %s\(.*?\n(.*?)(?=^\S|\Z)" % re.escape(fn), raw(f"lib/hubguards/{mod}.py"), re.S | re.M)
+    return m.group(1) if m else ""
 
 
 def masks_first():
@@ -4251,7 +4258,7 @@ def masks_first():
     i = [up.find(x) for x in ("hubguards.run(pipeline.MESSAGE, self, m)", "slot = self.internal.pop(key, None)",
                               "self.observe(pend, msg, key)")]
     return (all(x >= 0 for x in i) and i == sorted(i) and pipeline("MESSAGE") == [STEP["card_mask"], STEP["secret_mask"]]
-            and "card_n = cardmask.mask_message(msg, self.card_hints())" in hub_fn(STEP_FN["card_mask"]))
+            and "card_n = cardmask.mask_message(msg, self.card_hints())" in step_src(STEP["card_mask"]))
 
 
 def pipeline_then_dispatch():
@@ -4532,10 +4539,10 @@ def hub_renews_after_reset():
 def owner_rechecked_at_dispatch():
     """The final critical section (owners.acting() and the send gate) runs check_and_claim again, refusing as at
     admission, before before_send (renewal) and the send; a successful stop_recording clears every session's marker."""
-    again = hub_fn(STEP_FN["claim_again"])
-    return ("if self.refuse_unless_owner(client, msg, name, self.check_and_claim(client, name)):" in again
+    again = step_src(STEP["claim_again"])
+    return ("if hub.refuse_unless_owner(client, msg, name, hub.check_and_claim(client, name)):" in again
             and pipeline("SEND") == [STEP["claim_again"], STEP["before_send"]] and pipeline_then_dispatch()
-            and "self.before_send(" in hub_fn(STEP_FN["before_send"])
+            and "self.before_send(" in step_src(STEP["before_send"])
             and "self.recordings.clear()" in hub_fn("step_sessions"))
 
 
@@ -4547,7 +4554,7 @@ def tag_rules():
     return ('res = out.get("result") if isinstance(out, dict) else None' in t and "if over[0]:" in t
             and t.index("if over[0]:") < t.index("table, pinned = {}, set()")
             and '"code": "snapshot_ids_too_many"' in t and "TEXT_FORMS" in t and "SID_RE" not in hub_src()
-            and mcp_hub.TAG_MAX_IDS < mcp_hub.SID_MAP_MAX
+            and runtime_ids.TAG_MAX_IDS < runtime_ids.SID_MAP_MAX
             and "v[k] = SID_WORD.sub(issued, x)" in u and "if e and e[0] == gen:" in u)
 
 
@@ -4555,13 +4562,13 @@ def tokens_per_runtime():
     """The hub's ids: made per (generation, driver id), unique for the hub's lifetime, same shape as the driver's; every
     answer tagged before it reaches a client; every call untagged at entry, before the guards, refusing ids of another
     runtime or never handed out."""
-    hub, ot = hub_src(), hub_fn(STEP_FN["untag"])
-    m = mcp_hub.SID_FULL
-    return (m.fullmatch("s1234abcd") is not None and mcp_hub.TOKEN_FULL.fullmatch("s1234abcd:7") is not None
+    hub, ot = hub_src(), step_src(STEP["untag"])
+    m = runtime_ids.SID_FULL
+    return (m.fullmatch("s1234abcd") is not None and runtime_ids.TOKEN_FULL.fullmatch("s1234abcd:7") is not None
             and "key = (gen, dsid)" in hub_fn("_hub_sid") and "self.sid_next += 1" in hub_fn("_hub_sid")
             and "if not e or e[0] != gen:" in hub_fn("untag_ids")
-            and 'self.tag_ids(out, pend.get("gen"))' in hub
-            and "ok, uses_ids = self.untag_ids(name, args)" in ot
+            and 'hub.tag_ids(out, pend.get("gen"))' in step_src("runtime_ids.tag") and pipeline("ANSWER")[-1] == "runtime_ids.tag"
+            and "ok, uses_ids = hub.untag_ids(name, args)" in ot
             and in_order(pipeline("CALL"), STEP["untag"], STEP["claim"]) and STEP["chrome"] in pipeline("ACTING")
             and "if self.up_gen != gen0 and uses_ids:" in hub_fn("before_send"))
 
@@ -4845,7 +4852,7 @@ def capture_claims():
     gate, cli, vsh, alog = raw("lib/capture_gate.py"), raw("bin/metacomputer"), raw("lib/vm_shell.py"), raw("lib/actionlog.py")
     return [
         ("SECURITY.md", r"Every message from the driver passes through `lib/secretmask.py` in the hub \(`lib/mcp_hub.py`, `on_upstream`\), right after the card masks and before anything else sees it",
-         lambda m: masks_first() and "sec_n, sec_new, shots = self.mask_secrets(msg)" in hub_fn(STEP_FN["secret_mask"])),
+         lambda m: masks_first() and "sec_n, sec_new, shots = self.mask_secrets(msg)" in step_src(STEP["secret_mask"])),
         ("SECURITY.md", r"A page's own text can't show a handle: the hub takes `⟦` and `⟧` out of everything the VM sends",
          lambda m: 'return s.replace(OPEN, "[").replace(CLOSE, "]") if (OPEN in s or CLOSE in s) else s' in sm
          and "        s = neutral(s) if neutralize else s\n" in sm),

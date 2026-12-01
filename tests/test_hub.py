@@ -55,6 +55,7 @@ for k in ("MCOMP_CONFIG", "MCOMP_DIRECT_BRIDGE", "MCOMP_HUB_PID"):
 sys.path.insert(0, os.path.join(LAB, "lib"))
 import mcp_client  # noqa: E402
 import mcp_hub  # noqa: E402
+from hubguards import runtime_ids, targets  # noqa: E402  (the hub's guards: lib/hubguards/)
 import mcomp_sdk  # noqa: E402
 import owners  # noqa: E402
 import termsafe  # noqa: E402
@@ -2500,7 +2501,7 @@ def input_reset_checks():
         saved = (collections.OrderedDict(r.hub.sid_out), collections.OrderedDict(r.hub.sid_in))
         r.hub.sid_out.clear()
         r.hub.sid_in.clear()
-        for i in range(mcp_hub.SID_MAP_MAX):
+        for i in range(runtime_ids.SID_MAP_MAX):
             r.hub._hub_sid(gen, "s%08x" % (0x70000000 + i))
     old_ids = ["s%08x" % (0x70000000 + i) for i in range(100)]          # the 100 oldest
     new_ids = ["s%08x" % (0x7f000000 + i) for i in range(100)]
@@ -4187,11 +4188,11 @@ def token_checks():
     check("a token the hub never handed out is refused before any guard looks at it (code element_token_stale)",
           unknown.is_error and unknown.structured.get("code") == "element_token_stale" and unknown2.is_error
           and len([p for p in sent if p["name"] == "click"]) == 2, (unknown.text[:120], unknown2.text[:80]))
-    for i in range(mcp_hub.MAX_SNAPSHOTS + 50):
+    for i in range(targets.MAX_SNAPSHOTS + 50):
         r.hub.learn_apps({"snapshot_id": f"s{i:08x}", "pid": 1000 + i, "window_id": i, "app_name": "x"})
     check("what the hub remembers from results is capped (snapshots, windows, apps)",
-          len(r.hub.snapshots) == mcp_hub.MAX_SNAPSHOTS and len(r.hub.window_pid) <= mcp_hub.MAX_WINDOW_PIDS
-          and len(r.hub.app_of) <= mcp_hub.MAX_APPS, (len(r.hub.snapshots), len(r.hub.app_of)))
+          len(r.hub.snapshots) == targets.MAX_SNAPSHOTS and len(r.hub.window_pid) <= targets.MAX_WINDOW_PIDS
+          and len(r.hub.app_of) <= targets.MAX_APPS, (len(r.hub.snapshots), len(r.hub.app_of)))
     r.hub.learn_apps({"steps": [{"pid": 4242, "name": "Reserve"}]}, by_name=False)
     check("an element's name in a batch result is never taken for its app's name", 4242 not in r.hub.app_of)
     st = mcomp_sdk.Hub(env=r.env, kind="status", timeout=20).connect()

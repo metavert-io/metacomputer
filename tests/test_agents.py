@@ -246,6 +246,8 @@ LINT_FILES = {
     "lib/vm_claude_guest.sh": "the guest's half of `metacomputer claude` (as above)",
     "lib/mcp_hub.py": "the hub and its guards, which this refactor leaves unchanged (its words for the agent, and "
                       "owners.claude_of and the claim fields it calls by name)",
+    "lib/hubguards/controller.py": "the hub's one-controller rule, moved from lib/mcp_hub.py unchanged (as above: the "
+                                   "claim fields owners.py names for an agent session, and its words for one)",
     "get.sh": "plugin/get.sh is its byte copy (plugin/ stays byte for byte), and it runs before a checkout exists, so "
               "it can't read the manifests",
 }

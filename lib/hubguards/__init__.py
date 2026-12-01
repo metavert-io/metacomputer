@@ -33,6 +33,20 @@ closed). Each guard is one module here: its part of the hub (a class the Hub is 
 plugs in, its constants and its words. Adding one: its module, and its line at each point it plugs into.
 
 Works under any python3 (macOS's 3.9 included)."""
+import os
+import re
+
+import owners
+
+MCOMP_CLI = os.path.join(owners.LAB, "bin", "metacomputer")   # the command the hub runs
+CLI = owners.cli()                                            # how the hub's words name it
+
+
+def clean(s, n=60):
+    """Text from the VM (window titles, app names) for a message: no control characters, short."""
+    return re.sub(r"[\x00-\x1f\x7f-\x9f​-‏‪-‮⁦-⁩]", "", str(s or ""))[:n]
+
+
 class Refusal:
     """A step's answer to a call that isn't passed on: its text, and the structured fields beside it (the text goes in
     both). log: the action log hears of it too (the hub's refusals); without, only the client does. after: run once the

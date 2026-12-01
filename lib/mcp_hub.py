@@ -76,7 +76,12 @@ import secretmask  # noqa: E402  (keys a site makes: handles, shields; SECURITY.
 import traces  # noqa: E402
 import hub_notes  # noqa: E402
 import hubguards  # noqa: E402  (the guards as a pipeline: lib/hubguards/registry.py says the order)
-from hubguards import Refusal, registry as pipeline  # noqa: E402
+from hubguards import CLI, MCOMP_CLI, Refusal, clean, registry as pipeline  # noqa: E402
+from hubguards.bounded import BOUNDED_END  # noqa: E402
+from hubguards.controller import HANDOFF_REFUSED, READ_ONLY  # noqa: E402
+from hubguards.runtime_ids import TOKEN_STALE, TOKEN_STALE_SC  # noqa: E402
+from hubguards.targets import (INPUT_TOOLS, KEY_TOOLS, TOKEN_RE, _num, names_target, steps_of,  # noqa: E402
+                               target_view, window_keys)
 import labconfig  # noqa: E402
 import input_reset  # noqa: E402
 import owners  # noqa: E402
@@ -88,7 +93,6 @@ except Exception:  # never let it stop the hub
     events = None
 
 LAB = owners.LAB
-MCOMP_CLI = os.path.join(LAB, "bin", "metacomputer")
 SEED_CACHE = os.path.join(LAB, "config", "driver-mcp-cache.json")
 PROTOCOL = 1                        # the hub's hello
 # What this hub does that an earlier one didn't, said in its hello's answer (clients that need one check for it):
@@ -120,24 +124,18 @@ TRANSPORT_GRACE_S = 3.0             # ending a driver connection: SIGTERM to its
                                     # this long to exit, then SIGKILL to whatever of the group is left
 LAYOUT_WAIT_S = 5                   # the coordinate guard waits this long for a screenshot's window layout
 LIVE_WINDOWS_TTL_S = 1.0            # list_windows reused within one batch, never across an action
-DIRECT_TTL_S = 3.0                  # direct SSH connections (owners.py) are looked up at most this often
 # What the driver can make the hub keep or do, whatever its messages' size (the VM is untrusted):
 MAX_TOOL_PAGES = 50                 # a tools/list refresh: pages, tools, bytes and time (the driver sends one page)
 MAX_TOOLS = 2000
 MAX_TOOLS_BYTES = 16 << 20
 REFRESH_DEADLINE_S = 60
 REFRESH_GAP_S = 2.0                 # tools/list_changed: one refresh at a time, at most one start per this
-MAX_SNAPSHOTS = 2048                # snapshot ids remembered (an element token -> the window and app it came from)
-MAX_APPS = 4096                     # pid -> app name
-MAX_WINDOW_PIDS = 4096              # window id -> pid
 MAX_LAYOUTS = 512                   # screenshot layouts kept for the coordinate guard
 MAX_LAYOUT_WINDOWS = 256            # windows kept per layout (only their checked geometry)
 MAX_LAYOUT_WINDOWS_TOTAL = 32768    # windows kept in all layouts together
 SESSION_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$")   # never starting with '-' (an option) or '.'
-TOKEN_RE = re.compile(r"^(s[0-9a-f]{8}):[0-9]+$")    # an element token: <snapshot_id>:<row>
 KINDS = ("claude-code", "call", "sdk", "status", "test", "web")
 
-CLI = owners.cli()
 from guestkit import about as _guest_about, manifests as _guest_manifests, registry as _guests  # noqa: E402  (the guest's words)
 _GUEST = _guests.of_env()               # the guest this hub's VM runs (its settings' GUEST: MCOMP_GUEST), else the default
 IDENTITY = (
@@ -191,20 +189,12 @@ LIMIT_MSG = ("The call reached the virtual computer, but its answer was too comp
              "its outcome with a small read. Ask for less: a query or a smaller region instead of the whole tree, or "
              "read a file through `metacomputer sh`.").format(
                  wirelimits.MAX_JSON_NODES, wirelimits.MAX_JSON_DEPTH)
-# While the user has the computer (metacomputer handoff, lib/handoff.py): what an acting call gets.
 BOT_MARK_MAX_S = 1800              # a human check's mark lasts at most this long (BOT_CHECK)
-HANDOFF_REFUSED = {"code": "user_has_computer", "effect": "refused",
-                   "hint": "wait for the handoff to end (metacomputer handoff wait); read-only tools work"}
 DEFERRED_MAX = 256                  # driver sessions waiting to be ended until a handoff ends
 # The ids the hub gives its own requests (forward: c<client>.<n>; ask_up: mcomp-hub-<n>). A message too complex to
 # parse answers the request its top-level "id" names (wirelimits.top_level_id), which then gets LIMIT_MSG instead of
 # waiting until it times out; ids anywhere else in it (a page's element ids, say) never count.
 HUB_ID_RE = re.compile(r"c\d{1,9}\.\d{1,12}|mcomp-hub-\d{1,12}")
-BOUNDED_END_RE = re.compile(r"capability manifest (?:expired|idle)|idle lease", re.I)
-BOUNDED_REFUSED_RE = re.compile(r"outside the capability manifest", re.I)
-REPEAT_S = 300              # a bounded-mode refusal that repeats within 5 min tells the user (once per 5 min)
-REFUSAL_KINDS = (("app", ("app", "launch", "executable", "bundle")), ("path", ("path", "folder", "file", "director")),
-                 ("site", ("origin", "url", "site", "domain")), ("tool", ("tool",)))
 CARD_NOTE = ("metacomputer hid card details in this result: the agent doesn't read a card's number, nor (while a purchase "
              "is open) its expiry, code, postal code or name, even once the vault has typed them into a page "
              "(SECURITY.md, \"Paying for things\")")
@@ -223,10 +213,6 @@ CLIPBOARD_CLEARED = "[cleared by metacomputer]"   # what the VM's clipboard hold
 # The tools a read of one window answers: its result is about that window alone (a screenshot in it is that window's).
 # Any other result (a batch, a script) may hold any window's text or pixels: it counts as every window's.
 ONE_WINDOW_READS = ("get_window_state", "verify_state", "get_browser_state", "page", "zoom")
-BOUNDED_END = (
-    "metacomputer bridge: Cua Driver's bounded session has ended (DRIVER_MODE=bounded; DRIVER_EXPIRES / "
-    "DRIVER_IDLE in the virtual computer's config). Tell the user; they can start a new one by reconnecting the "
-    "metacomputer MCP server (/mcp).")
 DEFAULT_INIT = {"protocolVersion": "2025-06-18", "capabilities": {},
                 "clientInfo": {"name": "mcomp-hub", "version": "1"}}
 
@@ -391,14 +377,6 @@ def words_for(host, text):
     return text
 
 
-# Tools that only observe; allowed even while another session controls the computer.
-READ_ONLY = {
-    "list_apps", "list_windows", "get_window_state", "get_desktop_state", "get_accessibility_tree",
-    "get_screen_size", "get_cursor_position", "get_recording_state", "get_session", "list_sessions",
-    "health_report", "check_permissions", "get_config", "get_agent_cursor_state", "get_guide",
-    "verify_state", "zoom", "parse_visual_regions", "get_browser_state",
-}
-
 # --- Chrome guard (docs/chrome-investigation.md) ---------------------------------
 # Background input that Cua Driver routes through its virtual X devices (a
 # "CUA v1..." master pointer/keyboard pair) is ignored by some browsers, and
@@ -410,9 +388,6 @@ READ_ONLY = {
 # action is removed (`metacomputer input-reset`). Which windows those are, and
 # their names in the messages, come from the manifests (lib/browserkit); what
 # the guard decides is all here.
-INPUT_TOOLS = {"click", "double_click", "right_click", "drag", "type_text", "press_key", "hotkey", "scroll",
-               "mouse_button_down", "mouse_drag", "mouse_button_up", "parallel_mouse_drag"}
-KEY_TOOLS = {"type_text", "press_key", "hotkey"}
 MPX_RE = re.compile(r"mpx_(?:uinput|pointer)|click_type_mpx|virtual master (?:keyboard|pointer)")
 GUARDED = browsers.guarded()                              # the browsers whose windows get this guard
 GUARDED_RE = re.compile(browsers.apps(GUARDED), re.I)     # their windows, by the driver's app names
@@ -469,46 +444,6 @@ RESET_BUSY = (
     "input-reset`), so the driver has to restart before its next background pointer or keyboard input, but a call is "
     "still running in it, and restarting would cut that call off. Nothing was sent. Send this again once that call has "
     "ended, or with delivery_mode \"foreground\".")
-TOKEN_STALE = (
-    "Refused by the metacomputer bridge: an element token or snapshot id in this call isn't one the current driver "
-    "handed out (the driver restarted since it was read, after an input reset or a reconnect, or it was never read "
-    "through this hub). Nothing was sent. Read the window again (get_window_state) and use a token from that read.")
-TOKEN_STALE_SC = {"code": "element_token_stale", "effect": "refused", "hint": "get_window_state, then use its tokens"}
-
-# --- element tokens and snapshot ids, per driver runtime ------------------------------------------------------------
-# Cua Driver 0.53.0 numbers its snapshots from s00000001 in every process, so after the hub reconnects, the token a
-# client kept ("s00000001:12") would name a row of whatever the new driver read first. The hub therefore hands out its
-# own snapshot ids, one per (runtime, driver snapshot id): same shape ("s" and 8 hex digits, so the tools' schemas
-# still hold), numbered from a random base far above the driver's counter and never reused while the hub runs. A token
-# is <snapshot id>:<row>, so only the snapshot id is translated. On the way out (tag_ids) only named fields are
-# rewritten (snapshot_id, since, element_token, anywhere in the structured result, `data` included) and, in the text,
-# only the exact lines the driver writes (TEXT_FORMS); never the JSON-RPC envelope or any other string. An answer that
-# names more than TAG_MAX_IDS snapshots is refused whole rather than passed on half translated. Ids anywhere else (a
-# driver line quoted inside another string, a list of invalidated snapshots) stay the driver's: unknown to the hub, so
-# refused if a client sends one back. On the way in
-# (untag_ids) the same fields are translated back, and one from another runtime, or one the hub never handed out, is
-# refused (element_token_stale) before any guard looks at the call; in run_script's script only whole ids the hub
-# issued for the current runtime are translated, and every other string is left as it is (an id that isn't the
-# driver's is simply unknown to it). Clients only see the hub's ids; the guards, traces and the driver only the driver's.
-SID_FULL = re.compile(r"s[0-9a-f]{8}")
-TOKEN_FULL = re.compile(r"(s[0-9a-f]{8}):([0-9]{1,9})")
-SID_WORD = re.compile(r"(?<![A-Za-z0-9_$])s[0-9a-f]{8}(?![A-Za-z0-9_$])")
-SID_FIELDS = ("snapshot_id", "since")                 # fields that hold a snapshot id; element_token holds a token
-TEXT_FORMS = (                                        # the driver's own lines, and the JSON copy of its fields
-    # a line of the driver's own ("window_id=… snapshot_id=s…"): from a real line start, no quote or backslash before
-    # it, so the same words inside a JSON copy (an escaped string) are left as they are, as in the structured copy
-    re.compile(r"^([^\n\"\\]*?(?<![A-Za-z0-9_])snapshot_id=)(s[0-9a-f]{8})(?![0-9a-f])", re.M),
-    re.compile(r"^(element_token for row \[N\] = )(s[0-9a-f]{8})(:N \(row \[[0-9]{1,9}\] is \")(s[0-9a-f]{8})(:[0-9]{1,9}\"\))",
-               re.M),
-    re.compile(r'("(?:snapshot_id|since)"\s*:\s*")(s[0-9a-f]{8})(")'),
-    re.compile(r'("element_token"\s*:\s*")(s[0-9a-f]{8})(:[0-9]{1,9}")'),
-)
-TAG_MAX_IDS = 4096           # distinct snapshot ids one answer may name (a read names one; a batch a few)
-SID_MAP_MAX = 20000          # the hub's ids it remembers (the oldest go: a token that old is refused, read again)
-TAG_TOO_MANY = (
-    "The metacomputer bridge couldn't pass this answer on: it names more than %d snapshots, and the hub hands out its "
-    "own snapshot ids (one per driver runtime), so it would have to translate them all. The call itself ran. Read what "
-    "you need with a narrower read (a query, or one window).")
 
 
 def _foreground(v):
@@ -848,11 +783,6 @@ def peer_cred(sock):
     return uid, pid
 
 
-def clean(s, n=60):
-    """Text from the VM (window titles, app names) for a message: no control characters, short."""
-    return re.sub(r"[\x00-\x1f\x7f-\x9f​-‏‪-‮⁦-⁩]", "", str(s or ""))[:n]
-
-
 # --- one client ------------------------------------------------------------------------
 class Client:
     """A client's connection: a socket from the hub's listener, or one end of a socketpair for the in-process
@@ -1023,7 +953,7 @@ def pin_identity(env):
     return {"MCOMP_EXPECT_VM": vm, "MCOMP_EXPECT_SSH_PORT": port, "MCOMP_EXPECT_HOSTKEY": hostkey}
 
 
-class Hub:
+class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py PARTS)
     def __init__(self, env=None, spawn=None, inject_sessions=True, local=False):
         self.env = dict(os.environ if env is None else env)
         self.pin = pin_identity(self.env)
@@ -2513,17 +2443,6 @@ class Hub:
                                      f"`{CLI} handoff status`, then call again.")
 
     # --- the pipeline's steps (lib/hubguards/registry.py: hub.NAME is step_NAME) -------------------------------------
-    def step_sitting(self, call):
-        # The owner's sitting (owners.open_sitting: a guest's approval step at its owner's terminal): no call of an
-        # agent's reaches the computer, reads included, until it ends. A check that can't be made lets none through.
-        try:
-            sitting = owners.open_sitting()
-        except Exception:       # noqa: BLE001
-            sitting = {"pid": None, "what": "", "unreadable": True}
-        if sitting:
-            return Refusal("metacomputer hub: " + owners.sitting_refusal(sitting) + ". Nothing was sent.", log=False)
-        return None
-
     def step_normalise(self, call):
         # The call as the driver will run it (lib/batch_steps.py): old tool names, scalars sent as strings, and for
         # run_steps every step's shorthand and aliases, in canonical form. Every guard and pacing read this, and it's
@@ -2547,16 +2466,6 @@ class Hub:
         call.acting = name not in READ_ONLY
         return None
 
-    def step_bounded_ended(self, call):
-        if call.client.expired:
-            return Refusal(BOUNDED_END, log=False)
-        return None
-
-    def step_status_reads(self, call):
-        if call.acting and call.client.kind == "status":   # a status connection (the probe) only reads: it never claims
-            return Refusal("a status connection to the metacomputer hub can only read", log=False)
-        return None
-
     def step_connect(self, call):
         err = self.connect()
         if err:
@@ -2564,39 +2473,8 @@ class Hub:
         call.gen0 = self.up_gen                  # the driver runtime the guards below check this call against
         return None
 
-    def step_untag(self, call):
-        name, args = call.name, call.args
-        # The hub's element tokens and snapshot ids back to the driver's, for this runtime only: before any guard.
-        ok, uses_ids = self.untag_ids(name, args)
-        call.uses_ids = uses_ids
-        if not ok:
-            return Refusal(TOKEN_STALE, TOKEN_STALE_SC)
-        return None
-
-    def step_claim(self, call):
-        client, msg, name = call.client, call.msg, call.name
-        if call.acting:
-            if self.refuse_unless_owner(client, msg, name, self.check_and_claim(client, name)):
-                return hubguards.DONE
-        elif client.has_claim:
-            self.claim(client, name)
-        return None
-
     def step_session(self, call):
         call.sess = self.session_for(call.client, call.name, call.args)
-        return None
-
-    def step_bounded_launch(self, call):
-        launch_note = None
-        if self.bounded_mode:
-            name, args = call.name, call.args
-            if name == "launch_app":
-                launch_note = driver_profiles.rewrite_launch(args)
-            elif name == "run_steps":
-                notes = [driver_profiles.rewrite_launch(a) for t, a in steps_of(args) if t == "launch_app"]
-                launch_note = "; ".join(n for n in notes if n) or None
-        if launch_note:
-            call.note("metacomputer bridge: " + launch_note)
         return None
 
     def step_coordinate(self, call):
@@ -2671,23 +2549,10 @@ class Hub:
         call.hidden_text = self.hidden_text_prepare(call.name, call.args) if self.hidden_on else None
         return None
 
-    def step_claim_again(self, call):
-        client, msg, name = call.client, call.msg, call.name
-        # Ownership again, in the same critical section as what follows (a renewal, the send): the guards above can
-        # wait, and meanwhile the user can release this session and another one take the computer.
-        if self.refuse_unless_owner(client, msg, name, self.check_and_claim(client, name)):
-            return hubguards.DONE
-        return None
-
     def step_before_send(self, call):
         refusal = self.before_send(call.name, call.args, call.gen0, call.uses_ids)
         if refusal:
             return Refusal(*refusal)
-        return None
-
-    def step_stale_ids(self, call):
-        if self.up_gen != call.gen0 and call.uses_ids:
-            return Refusal(TOKEN_STALE, TOKEN_STALE_SC)
         return None
 
     def session_for(self, client, name, args):
@@ -2703,180 +2568,7 @@ class Hub:
             return label
         return None
 
-    # --- one controller at a time ---------------------------------------------------------
-    def direct_cached(self):
-        t, val = self._direct
-        if val is None or time.time() - t > DIRECT_TTL_S:
-            val = owners.direct_connections(owners.ps_table())
-            self._direct = (time.time(), val)
-        return val
-
-    def busy_others(self, client):
-        others = owners.others(client.peer_pid, mine=client.mine, my_claude=client.claude,
-                               direct=self.direct_cached(), table={}, sid=client.sid)
-        mine = set(client.mine) | {client.peer_pid}
-        # A lease is the hub holding the computer for calls a client left running: not another controller to
-        # that same client process (a script that reconnects), nor (through owners) to its Claude Code session.
-        busy = [o for o in others if o["active"] and not (o["kind"] == "session" and o.get("bridge_pid") == client.holder)
-                and not (o.get("claim") == "lease" and o.get("client_pid") in mine)]
-        # Ownership follows the actions themselves too: an acting call another controller still has running in the
-        # driver counts even when its claim file is gone (its Claude Code session or shell exited meanwhile).
-        for pend in list(self.pending.values()):
-            c = pend.get("client")
-            if (not pend.get("acting") or c is None or c is client or pend.get("lease") is not None
-                    or c.holder == client.holder or c.peer_pid in mine or client.peer_pid in c.mine
-                    or (client.claude and c.claude == client.claude)):
-                continue
-            busy.append({"kind": "session", "claim": "pending", "active": True, "bridge_pid": c.holder,
-                         "claude_pid": c.claude, "agent": c.agent, "cwd": c.cwd, "last_tool": pend.get("tool"),
-                         "idle_s": int(time.time() - pend.get("t0", time.time()))})
-        # A lease whose claim couldn't be written isn't in any file, and the client's own claim may be gone with its
-        # process: the hub's own record of it counts. (A written lease is its file, which `release` may drop.)
-        with self.lease_lock:
-            unwritten = [l for l in self.leases.values() if not l["written"] and l["keys"]]
-        # An earlier write still on file stands in for it only when that file itself counts here (active, and for
-        # the same client): a stale one, left by refreshes that failed, doesn't.
-        on_file = {o.get("client_pid") for o in busy if o.get("claim") == "lease" and o.get("bridge_pid") == self.pid}
-        for l in unwritten:
-            if l["client_pid"] in mine or (client.claude and l["claude"] == client.claude) or l["client_pid"] in on_file:
-                continue
-            busy.append({"kind": "session", "claim": "lease", "active": True, "bridge_pid": self.pid,
-                         "client_pid": l["client_pid"], "claude_pid": l["claude"], "agent": l.get("agent"), "cwd": l["cwd"],
-                         "last_tool": l["tool"], "idle_s": int(time.monotonic() - l["t0"])})
-        return busy
-
-    def refuse_unless_owner(self, client, msg, name, busy):
-        """What check_and_claim said, as the caller's answer: True (and the call refused) unless this client holds the
-        computer: the claim couldn't be written, the user has it (a handoff), or another controller is using it."""
-        if busy is None:
-            self.refuse(client, msg, "The metacomputer bridge couldn't record that this session is using the "
-                                     "virtual computer, so it didn't pass the call on. Check "
-                                     f"`{CLI} who`, then call again.")
-            return True
-        handoff = next((o for o in busy or () if o["kind"] == "handoff"), None)
-        if handoff:
-            # The user has the computer (metacomputer handoff): every client waits, this session included.
-            self.handoff_seen = time.time()
-            self.refuse(client, msg, owners.handoff_refusal(handoff), HANDOFF_REFUSED)
-            return True
-        if busy:
-            lines = "\n".join("  - " + owners.describe(o) for o in busy)
-            self.event(client, "needs_you", "in_use",
-                       f"{client.agent or 'A client'} in {owners.short(client.cwd)} wants the virtual computer, but another "
-                       f"controller is using it: {owners.describe(busy[0])}",
-                       action="Let the other session finish, or run `metacomputer release` if it's done; "
-                              "then tell your agent to carry on",
-                       data={"tool": name, "others": [{"kind": o.get("kind"), "project": o.get("cwd"),
-                                                        "idle_s": o.get("idle_s"), "last_tool": o.get("last_tool")}
-                                                       for o in busy[:5]]},
-                       debounce=f"bridge{client.peer_pid}")
-            self.refuse(client, msg, (
-                "The virtual computer is in use by another controller:\n" + lines +
-                "\nOnly one session should control it at a time. Ask the user before taking over; if they "
-                f"agree, run `{CLI} release` and call again. Read-only tools still work. Don't reach it "
-                f"another way (`{CLI} call`, a script or the shell): every way in has the same rule."))
-            return True
-        return False
-
-    def check_and_claim(self, client, tool):
-        """[] after claiming the computer for this client; the other controllers when it's in use; None when the
-        claim couldn't be written. The check and the claim are one step under the owners lock."""
-        with self.owner_lock:
-            try:
-                with owners.lock():
-                    busy = self.busy_others(client)
-                    if busy:
-                        return busy
-                    self.claim(client, tool)
-                    return []
-            except (OSError, TimeoutError) as e:
-                self.note(f"claim failed: {e!r}")
-                return None
-
-    def claim(self, client, tool):
-        path = owners.claim_path(client.holder)
-        started = client.connected_at
-        existed = False
-        try:
-            started = json.load(open(path)).get("started", started)
-            existed = True
-        except (OSError, ValueError):
-            pass
-        if client.kind == "call" and not client.claude:
-            # Outside an agent session, a call's claim is held like `metacomputer sh`'s: in the name of the shell
-            # that ran it, kept for the activity window after the last call even when that shell is gone,
-            # and the same controller for later calls from the same terminal session (owners.claims()).
-            owners.write_claim(client.holder, None, client.cwd or os.getcwd(), tool, started, kind="shell",
-                               sid=client.sid, extra={"conn": self.conn_id(client)})
-        else:
-            owners.write_claim(client.holder, client.claude, client.cwd or os.getcwd(), tool, started,
-                               extra={"conn": self.conn_id(client), "claude_start": client.claude_start,
-                                      **({"agent": client.agent} if client.agent else {})})
-        client.has_claim = True
-        if not existed:
-            self.event(client, "lifecycle", "controller_connected",
-                       f"A {client.agent or 'agent'} session in {owners.short(client.cwd)} is controlling the virtual computer"
-                       if client.kind == "claude-code" else
-                       f"`metacomputer {client.kind}` in {owners.short(client.cwd)} is controlling the virtual computer",
-                       data={"tool": tool, "bridge_pid": client.holder, "claude_pid": client.claude,
-                             "agent": client.agent, "via": client.kind})
-
     # --- Chrome guard -------------------------------------------------------------------------
-    @staticmethod
-    def _remember(table, key, value, cap):
-        table[key] = value
-        table.move_to_end(key)
-        while len(table) > cap:
-            table.popitem(last=False)
-
-    def learn_apps(self, obj, depth=0, by_name=True):
-        """pid -> app name, window id -> pid and snapshot id -> (pid, window id, app name), from a result.
-        by_name: a "name" beside a pid is the app's (list_apps); in batch results it can be an element's."""
-        if depth > 6:
-            return
-        if isinstance(obj, dict):
-            pid, name = obj.get("pid"), obj.get("app_name") or (obj.get("name") if by_name else None)
-            pid = pid if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0 else None
-            if pid and isinstance(name, str) and name:
-                self._remember(self.app_of, pid, name[:200], MAX_APPS)
-            wid = obj.get("window_id")
-            if pid and isinstance(wid, int) and not isinstance(wid, bool):
-                self._remember(self.window_pid, wid, pid, MAX_WINDOW_PIDS)
-            sid = obj.get("snapshot_id")
-            if isinstance(sid, str) and re.fullmatch(r"s[0-9a-f]{8}", sid) and (pid or isinstance(wid, int)):
-                app = obj.get("app_name") if isinstance(obj.get("app_name"), str) else None
-                self._remember(self.snapshots, sid, (pid, wid if isinstance(wid, int) else None,
-                                                     app[:200] if app else None), MAX_SNAPSHOTS)
-            for v in obj.values():
-                if isinstance(v, (dict, list)):
-                    self.learn_apps(v, depth + 1, by_name)
-        elif isinstance(obj, list):
-            for v in obj[:400]:
-                self.learn_apps(v, depth + 1, by_name)
-
-    def app_name(self, pid):
-        if not isinstance(pid, int) or isinstance(pid, bool):
-            return ""
-        if pid not in self.app_of:
-            r = self.ask_up("tools/call", {"name": "list_windows", "arguments": {"pid": pid}}, timeout=10)
-            name = ""
-            for w in (((r or {}).get("result") or {}).get("structuredContent") or {}).get("windows") or []:
-                if isinstance(w, dict) and isinstance(w.get("app_name"), str) and w["app_name"]:
-                    name = w["app_name"][:200]
-                    break
-            self._remember(self.app_of, pid, name, MAX_APPS)
-        return self.app_of.get(pid, "")
-
-    def window_owner(self, wid):
-        """The pid of window wid: from what the hub has seen, else from one list_windows; None when the driver
-        doesn't list it."""
-        pid = self.window_pid.get(wid)
-        if pid is None and self.connected():
-            r = self.ask_up("tools/call", {"name": "list_windows", "arguments": {}}, timeout=10)
-            self.learn_apps((((r or {}).get("result") or {}).get("structuredContent") or {}))
-            pid = self.window_pid.get(wid)
-        return pid
-
     def guarded_verdict(self, args, outer=None):
         """Is a call (or a run_steps step; outer = its batch, whose target applies when the step names none) aimed at
         a window the Chrome guard applies to (GUARDED_RE)? (True, None) or (False, None) when that's known; (None,
@@ -2885,138 +2577,6 @@ class Hub:
         driver, not to the hub), a window id the driver doesn't list ("window"), or a token whose app disagrees with
         the pid or window the call also names ("conflict"). Naming something else never makes a target safe."""
         return self.app_verdict(args, outer, GUARDED_RE)
-
-    def named_windows(self):
-        """The driver's window list with app names and titles, for resolving a target named by app or title
-        (resolve_named). Read once per call (call_seq); None when it can't be read. Bounded: at most MAX_WINDOW_PIDS
-        windows, names and titles cut short (they're only matched, never shown)."""
-        cached = self._named
-        if cached is not None and cached[0] == self.call_seq:
-            return cached[1]
-        r = self.ask_up("tools/call", {"name": "list_windows", "arguments": {}}, timeout=10) if self.connected() else None
-        ws = (((r or {}).get("result") or {}).get("structuredContent") or {}).get("windows")
-        out, complete = None, False
-        if isinstance(ws, list):
-            out, complete = [], len(ws) <= MAX_WINDOW_PIDS
-            for order, w in enumerate(ws[:MAX_WINDOW_PIDS]):
-                if not isinstance(w, dict) or not (isinstance(w.get("pid"), int) and not isinstance(w.get("pid"), bool)):
-                    complete = False                 # a window the hub can't place could be the one a name matches
-                    continue
-                z = w.get("z_index")
-                app, title = str(w.get("app_name") or ""), str(w.get("title") or "")
-                if len(app) > 400 or len(title) > 2000:
-                    complete = False                 # cut short: the driver matches the whole name, the hub can't
-                out.append({"pid": w["pid"], "window_id": w.get("window_id") if isinstance(w.get("window_id"), int) else None,
-                            "app": app[:400], "title": title[:2000],
-                            "on_screen": w.get("is_on_screen") is not False, "z": z if _num(z) else None,
-                            "order": order})
-        self._named = (self.call_seq, out, complete)
-        return out
-
-    def named_complete(self):
-        """Whether the window list named_windows read this call is whole: every window listed, none skipped, no name or
-        title cut short. When it isn't, a name may match a window the hub didn't see (or saw only part of)."""
-        cached = self._named
-        return bool(cached is not None and cached[0] == self.call_seq and cached[1] is not None and cached[2])
-
-    def resolve_named(self, spec, every=False):
-        """The windows a spec that names an app or a title can resolve to, by the driver's own rules (locate.rs
-        listed_windows and search_windows, 0.53.0): the pid's windows if it names one; an app matches a window whose app
-        name contains it, a title one whose title contains it (both trimmed, case folded); the window_id if named; the
-        on-screen ones if any match, else the rest, best first (on screen, then frontmost). [] when nothing matches here
-        (the driver may still find the app through list_apps), None when the list can't be read: both count as
-        unresolved."""
-        ws = self.named_windows()
-        if ws is None:
-            return None
-        cands = list(ws)
-        pid, wid = spec.get("pid"), spec.get("window_id")
-        if isinstance(pid, int) and not isinstance(pid, bool):
-            cands = [w for w in cands if w["pid"] == pid]
-        app = spec.get("app").strip().lower() if isinstance(spec.get("app"), str) else ""
-        if app:
-            cands = [w for w in cands if app in w["app"].strip().lower()]
-        if isinstance(wid, int) and not isinstance(wid, bool):
-            cands = [w for w in cands if w["window_id"] == wid]
-        title = spec.get("window").strip().lower() if isinstance(spec.get("window"), str) else ""
-        if title:
-            cands = [w for w in cands if title in w["title"].strip().lower()]
-        on = [w for w in cands if w["on_screen"]]
-        pool = cands if every else (on or cands)   # every: off-screen matches too (a step can bring one forward)
-        return sorted(pool, key=lambda w: (-(w["z"] if w["z"] is not None else -(1 << 62)), w["order"]))
-
-    def app_verdict(self, args, outer, rx, strict=True):
-        """guarded_verdict for the apps whose names match rx (PACED_RE: the paced browsers', for pacing). A target named
-        by app or title is resolved against the live window list (resolve_named). strict (the Chrome guard): it counts
-        as matching when any window it could resolve to matches, or when it can't be resolved (fails closed). Not strict
-        (pacing): only when every window it could resolve to matches."""
-        if not isinstance(args, dict):
-            return False, None
-        args = window_keys(args)                 # a nested window target names the window too; only read here
-        outer = window_keys(outer) if isinstance(outer, dict) else outer
-        own = names_target(args)
-        layer = args if own or not isinstance(outer, dict) else outer
-        for k in ("app", "window"):
-            v = layer.get(k)
-            if isinstance(v, str) and v and rx.search(v):
-                return True, None
-        if any(isinstance(layer.get(k), str) and layer.get(k).strip() for k in ("app", "window")):
-            pinned = any(isinstance(layer.get(k), int) and not isinstance(layer.get(k), bool) for k in ("pid", "window_id"))
-            if strict and not pinned:
-                # Named without a numeric pid or window_id: the driver resolves the name again at each step. Titles
-                # change (a page loads, a wait_for passes), so a window named by title gets the app's rules while any
-                # window of that app is open; app names don't change, so one named only by app is resolved below. Either
-                # way, a list that can't be read whole (windows skipped, names cut short) gets the app's rules.
-                ws = self.named_windows()
-                titled = isinstance(layer.get("window"), str) and layer.get("window").strip()
-                if ws is None or not self.named_complete() or (titled and any(rx.search(w["app"]) for w in ws)):
-                    return True, None
-            # strict: every window the name matches, off-screen ones too (a minimised browser window that a step in
-            # the batch brings forward is one the driver can resolve the name to later)
-            pool = self.resolve_named({k: layer.get(k) for k in ("pid", "window_id", "app", "window")}, every=strict)
-            if not pool:
-                return (True, None) if strict else (False, None)
-            hits = [bool(rx.search(w["app"])) for w in pool]
-            if (any(hits) if strict else all(hits)):
-                return True, None
-            if not strict:
-                return False, None
-        hints = set()
-        pid = layer.get("pid")
-        if isinstance(pid, int) and not isinstance(pid, bool):
-            hints.add(pid)
-        wid = layer.get("window_id")
-        wpid = None
-        if isinstance(wid, int) and not isinstance(wid, bool):
-            wpid = self.window_owner(wid)
-            if wpid is not None:
-                hints.add(wpid)
-        if any(rx.search(self.app_name(p)) for p in hints):
-            return True, None                    # matching by what the call names: the stricter handling applies
-        if wid is not None and wpid is None and isinstance(wid, int) and not isinstance(wid, bool):
-            return None, "window"
-        if len(hints) > 1:
-            return None, "conflict"              # the pid and the window_id belong to different apps
-        tok_pid = None
-        tok = layer.get("element_token")
-        if tok is not None and tok != "":
-            m = TOKEN_RE.match(tok) if isinstance(tok, str) else None
-            snap = self.snapshots.get(m.group(1)) if m else None
-            if snap is None:
-                return None, "token"
-            tok_pid, twid, tapp = snap
-            if tapp and rx.search(tapp):
-                return True, None
-            if tok_pid is None and twid is not None:
-                tok_pid = self.window_owner(twid)
-            if tok_pid is None:
-                return None, "token"
-        pids = hints | ({tok_pid} if tok_pid is not None else set())
-        if any(rx.search(self.app_name(p)) for p in pids):
-            return True, None
-        if tok_pid is not None and any(h != tok_pid for h in hints):
-            return None, "conflict"              # every hint must agree with the token's app, not just one
-        return False, None
 
     def guarded_target(self, args, outer=None):
         """True, False, or None (can't be told: see guarded_verdict)."""
@@ -3064,170 +2624,6 @@ class Hub:
         devices: its next pointer action through them would end the driver. Read under the dispatch lock (resets hold
         it exclusively while they run and record)."""
         return self.up is not None and self.input_used and owners.input_reset_at() > self.reset_seen
-
-    # --- the hub's own snapshot ids (see SID_FULL above) ------------------------------------------------------------
-    def _hub_sid(self, gen, dsid, pinned=()):
-        """The hub's id for the driver's snapshot dsid of runtime gen (made on first sight), or None when there's no room
-        for a new one without forgetting one in pinned (the hub ids the answer being built uses). Under sid_lock. The
-        two maps hold the same pairs and lose their oldest together, so an id the hub hands out always translates back."""
-        key = (gen, dsid)
-        hsid = self.sid_out.get(key)
-        if hsid is not None:
-            return hsid
-        while len(self.sid_in) >= SID_MAP_MAX:
-            old = next(iter(self.sid_in))
-            if old in pinned:
-                return None
-            okey = self.sid_in.pop(old)          # the oldest goes: a token that old is refused (read again)
-            self.sid_out.pop(okey, None)
-        self.sid_next += 1
-        hsid = "s%08x" % ((self.sid_base + self.sid_next) & 0xffffffff)
-        self.sid_out[key], self.sid_in[hsid] = hsid, key
-        return hsid
-
-    def tag_ids(self, out, gen):
-        """An answer from the driver of runtime gen: its snapshot ids as the hub's own, in place, only where the driver
-        puts them: the named fields (SID_FIELDS, element_token) anywhere in structuredContent, `data` included unless
-        it's bytes, and the driver's exact text lines (TEXT_FORMS) in its text items. The envelope (id, method), errors
-        and every other string are never touched. Every id is translated, or, past TAG_MAX_IDS, the answer is replaced
-        by a clean refusal; never a mixture."""
-        res = out.get("result") if isinstance(out, dict) else None
-        if not isinstance(res, dict) or gen is None:
-            return out
-        ids, over = set(), [False]
-
-        def note(dsid):
-            if dsid not in ids:
-                if len(ids) >= TAG_MAX_IDS:
-                    over[0] = True
-                else:
-                    ids.add(dsid)
-
-        def fields(v, fn, depth=0):
-            """fn(dsid) -> replacement, for each named field (depth bounded by the wire limits already)."""
-            if depth > wirelimits.MAX_JSON_DEPTH or over[0]:
-                return v
-            if isinstance(v, dict):
-                for k, x in v.items():
-                    if k in SID_FIELDS and isinstance(x, str) and SID_FULL.fullmatch(x):
-                        v[k] = fn(x)
-                    elif k == "element_token" and isinstance(x, str) and TOKEN_FULL.fullmatch(x):
-                        m = TOKEN_FULL.fullmatch(x)
-                        v[k] = f"{fn(m.group(1))}:{m.group(2)}"
-                    elif isinstance(x, (dict, list)):
-                        fields(x, fn, depth + 1)
-            elif isinstance(v, list):
-                for x in v:
-                    if isinstance(x, (dict, list)):
-                        fields(x, fn, depth + 1)
-            return v
-
-        texts = [c for c in (res.get("content") if isinstance(res.get("content"), list) else [])
-                 if isinstance(c, dict) and c.get("type") == "text" and isinstance(c.get("text"), str)]
-
-        def lines(text, fn):
-            for rx in TEXT_FORMS:
-                text = rx.sub(lambda m: "".join(fn(g) if SID_FULL.fullmatch(g or "") else (g or "")
-                                                for g in m.groups()), text)
-            return text
-        sc = res.get("structuredContent")
-        if isinstance(sc, (dict, list)):
-            fields(sc, lambda d: note(d) or d)
-        for c in texts:
-            if over[0]:
-                break
-            lines(c["text"], lambda d: note(d) or d)
-        if over[0]:
-            out["result"] = {"content": [{"type": "text", "text": TAG_TOO_MANY % TAG_MAX_IDS}], "isError": True,
-                             "structuredContent": {hub_notes.NOTE_KEY: TAG_TOO_MANY % TAG_MAX_IDS,
-                                                   "code": "snapshot_ids_too_many", "effect": "ran"}}
-            self.note(f"an answer named more than {TAG_MAX_IDS} snapshots; replaced by a refusal",
-                      kind="too many snapshot ids")
-            return out
-        if not ids:
-            return out
-        with self.sid_lock:
-            # Every mapping this answer uses is pinned while the others are made: the ones it already has move to the
-            # newest end, so making room never forgets one of them; when it can't, the answer is refused whole.
-            table, pinned = {}, set()
-            for d in ids:
-                h = self.sid_out.get((gen, d))
-                if h is not None:
-                    self.sid_in.move_to_end(h)
-                    self.sid_out.move_to_end((gen, d))
-                    table[d] = h
-                    pinned.add(h)
-            for d in ids:
-                if d not in table:
-                    h = self._hub_sid(gen, d, pinned)
-                    if h is None:
-                        over[0] = True
-                        break
-                    table[d], _ = h, pinned.add(h)
-        if over[0]:
-            out["result"] = {"content": [{"type": "text", "text": TAG_TOO_MANY % TAG_MAX_IDS}], "isError": True,
-                             "structuredContent": {hub_notes.NOTE_KEY: TAG_TOO_MANY % TAG_MAX_IDS,
-                                                   "code": "snapshot_ids_too_many", "effect": "ran"}}
-            self.note("an answer's snapshot ids couldn't all be translated; replaced by a refusal",
-                      kind="too many snapshot ids")
-            return out
-        if isinstance(sc, (dict, list)):
-            fields(sc, table.__getitem__)
-        for c in texts:
-            c["text"] = lines(c["text"], lambda d: table.get(d, d))
-        return out
-
-    def untag_ids(self, name, args):
-        """A call's element tokens and snapshot ids, the hub's, back to the current runtime's own, in place: the named
-        fields anywhere in the arguments (element_token in nested targets and run_steps steps, snapshot_id, since).
-        One that isn't the current runtime's, or that the hub never handed out, makes the call refused
-        (element_token_stale). In run_script's script only whole ids the hub issued for the current runtime are
-        translated; every other string is left alone. Returns (ok, uses_ids)."""
-        state = {"ok": True, "used": False}
-        gen = self.up_gen
-
-        def back(hsid):
-            with self.sid_lock:
-                e = self.sid_in.get(hsid)
-            if not e or e[0] != gen:
-                state["ok"] = False
-                return hsid
-            state["used"] = True
-            return e[1]
-
-        def issued(m):
-            with self.sid_lock:
-                e = self.sid_in.get(m.group(0))
-            if e and e[0] == gen:
-                state["used"] = True
-                return e[1]
-            return m.group(0)
-
-        def walk(v, depth=0):
-            if depth > wirelimits.MAX_JSON_DEPTH:
-                state["ok"] = False
-                return v
-            if isinstance(v, dict):
-                for k, x in list(v.items()):
-                    if k == "element_token" and isinstance(x, str) and x:
-                        m = TOKEN_FULL.fullmatch(x)
-                        if not m:
-                            state["ok"] = False
-                        else:
-                            v[k] = f"{back(m.group(1))}:{m.group(2)}"
-                    elif k in SID_FIELDS and isinstance(x, str) and SID_FULL.fullmatch(x):
-                        v[k] = back(x)
-                    elif k == "script" and name == "run_script" and isinstance(x, str):
-                        v[k] = SID_WORD.sub(issued, x)
-                    elif isinstance(x, (dict, list)):
-                        walk(x, depth + 1)
-            elif isinstance(v, list):
-                for x in v:
-                    if isinstance(x, (dict, list)):
-                        walk(x, depth + 1)
-            return v
-        walk(args)
-        return state["ok"], state["used"]
 
     def before_send(self, name, args, gen0, uses_ids=False):
         """Right before an acting call is sent, under the dispatch lock and the send gate (the same critical section as
@@ -3365,71 +2761,6 @@ class Hub:
             return None
         self.note(pacing.describe(plan), kind="pacing")
         return pacing.note_of(plan)
-
-    def step_windows(self, args):
-        """[(index, tool, args, windows)] for each action step of a run_steps batch: every window the step could run in,
-        as a spec (a dict of pid, window_id, app, window and element_token keys), by Cua Driver 0.53.0's own rules for
-        the window a step inherits (batch_tools.rs run, run_step):
-        - the inherited window starts as the batch's own pid, window_id, app or window, else none;
-        - a read written as a step between actions (get_window_state and the like) is skipped: it changes nothing;
-        - a wait_for that names a window (pid, window_id, app or window) makes it the inherited window;
-        - an action whose own args name a window (pid, window_id, app or window) makes it the inherited window and runs
-          there; a nested `target` doesn't change the inherited window, and when there is one the driver adds its
-          pid and window_id beside the target (both count); an element token runs in its own read's window (and, with
-          an inherited window, that one counts too), and when nothing is inherited yet, later steps inherit it;
-        - an expect that names a window makes it the inherited window only on a step with no action.
-        windows is empty for a step with no window at all (nothing named, nothing inherited). The Chrome guard, the
-        coordinate guard and pacing all read this one model (step_targets, coord_guard, browser_steps)."""
-        steps = args.get("steps") or []
-        if not isinstance(steps, list):
-            return []
-        reads = [batch_steps.read_step(st) for st in steps]
-        acts = any(rd is None for rd in reads)
-        win_keys = ("pid", "window_id", "app", "window")
-
-        def window(d):
-            return {k: d[k] for k in win_keys if isinstance(d, dict) and d.get(k) not in (None, "")}
-
-        ctx = window(args) or None                                            # None: no inherited window yet
-        out = []
-        for i, st in enumerate(steps):
-            if not isinstance(st, dict) or (acts and reads[i] is not None):
-                continue                                                      # a read between actions: skipped
-            wf = st.get("wait_for")
-            if window(wf):
-                ctx = window(wf)
-            tool, a = pacing.step_parts(st)
-            if tool is not None:
-                own = window(a)
-                if own:
-                    ctx = own
-                tok = a.get("element_token")
-                t = a.get("target") if isinstance(a.get("target"), dict) else None
-                if tok not in (None, ""):
-                    spec = dict(own, element_token=tok)
-                    wins = [spec] + ([ctx] if ctx is not None and not own else [])
-                    if ctx is None:
-                        ctx = spec
-                elif own:
-                    wins = [own]
-                elif t is not None and t.get("kind") == "window" and window(t):
-                    wins = [window(t)] + ([ctx] if ctx is not None else [])
-                else:
-                    wins = [ctx] if ctx is not None else []
-                out.append((i, tool, a, wins))
-            ex = st.get("expect")
-            checks = ex if isinstance(ex, list) else [ex] if isinstance(ex, dict) else []
-            if tool is None:
-                for c in checks:
-                    if window(c):
-                        ctx = window(c)
-        return out
-
-    def step_targets(self, args, rx, strict=True):
-        """[(index, tool, args, verdicts)]: step_windows with each window's app_verdict for rx (strict as there); a step
-        with no window at all counts as not matching."""
-        return [(i, t, a, [self.app_verdict(w, None, rx, strict) for w in wins] or [(False, None)])
-                for i, t, a, wins in self.step_windows(args)]
 
     def window_ids(self, wins):
         """The window ids of a step's possible windows (step_windows): a window_id, an element token's read's window, or
@@ -3626,40 +2957,6 @@ class Hub:
         return None
 
     # --- results ------------------------------------------------------------------------
-    def bounded_refused(self, client, tool, res):
-        """Cua Driver refused a call in bounded mode. Once the same tool is refused again within 5 minutes, the
-        user may need to allow it. The driver's text comes from inside the VM, so none of it goes into the
-        event: the message names only the tool, and data says only which kind of limit it hit. One event per
-        tool per 5 minutes."""
-        tool = re.sub(r"[^A-Za-z0-9_.-]", "", str(tool))[:40] or "a tool"
-        texts = [c.get("text", "") for c in res.get("content") or [] if isinstance(c, dict) and c.get("type") == "text"]
-        reason = " ".join(t for t in texts if isinstance(t, str)).lower()
-        kind = next((k for k, words in REFUSAL_KINDS if any(w in reason for w in words)), "other")
-        now = time.time()
-        hist = [t for t in self.refusals.get(tool, []) if now - t < REPEAT_S] + [now]
-        self.refusals[tool] = hist
-        if len(hist) >= 2:
-            self.event(client, "needs_you", "refused",
-                       f"Cua Driver's bounded mode keeps refusing {tool} (outside the capability manifest)",
-                       action="Allow it (another DRIVER_PROFILE, or your own DRIVER_MANIFEST), or tell your agent another "
-                              "way to do the task",
-                       data={"tool": tool, "limit": kind, "count": len(hist)},
-                       debounce=f"bridge{self.pid}:{tool}")
-
-    def bounded_ended(self):
-        """The driver's bounded session is over. Everyone attached now needs to reconnect (the user's step);
-        a client that connects later starts a new driver connection, as each connection used to."""
-        for c in self.active_clients():
-            c.expired = True
-        proc = self.up
-        if proc is not None:
-            self.up, self.ready = None, False    # not connected from now on: the next client's call reconnects
-            self.note("the bounded session ended; its connection closes")
-            try:
-                proc.stdin.close()               # its reader still passes on what the driver already sent
-            except OSError:
-                pass
-
     def observe(self, pend, msg, key):
         rec = self.layout_pending.pop(key, None)
         res = msg.get("result")
@@ -3702,23 +2999,6 @@ class Hub:
             self.note(f"hid {m.sec_n} secret(s) in a message from the driver as handles", kind="secrets")
         # A window newly showing a secret: the driver's own recording stops (whether or not this hub started it).
         m.rec_stopped = bool(m.sec_new) and self.stop_recordings_for_secret()
-        return None
-
-    def step_bounded_result(self, r):
-        res = r.res
-        blob = json.dumps(res.get("content") or [])[:4000]
-        if res.get("isError") and BOUNDED_END_RE.search(blob):
-            hub_notes.add(res, BOUNDED_END, front=False)
-            self.bounded_ended()
-        elif res.get("isError") and self.bounded_mode and BOUNDED_REFUSED_RE.search(blob):
-            self.bounded_refused(r.client, r.tool or "a tool", res)
-        return None
-
-    def step_learn(self, r):
-        tool = r.tool
-        if tool in ("list_windows", "launch_app", "get_window_state", "list_apps", "get_desktop_state", "run_steps"):
-            # also whose element tokens a read handed out (guarded_target)
-            self.learn_apps(r.sc, by_name=tool not in ("get_desktop_state", "run_steps"))
         return None
 
     def step_mpx(self, r):
@@ -3820,11 +3100,6 @@ class Hub:
                 hub_notes.add(msg["result"], secretmask.RECORDING_NOTE, front=True)
             if m.sec_n:
                 hub_notes.add(msg["result"], secretmask.SECRET_NOTE.format(n=m.sec_n), front=True)
-        return None
-
-    def step_tag_ids(self, a):
-        pend, out = a.pend, a.out
-        self.tag_ids(out, pend.get("gen"))   # the hub's runtime-specific ids, never the driver's (same length)
         return None
 
     def step_card_text(self, t):
@@ -4157,30 +3432,6 @@ class Hub:
         finally:
             self.internal.pop(iid, None)
             self.capture_ctx.pop(iid, None)
-
-    def capture_owner_problem(self, client):
-        """Why this client can't capture, or change a shield, now (its bounded session ended, the owner's sitting, the
-        user has the computer, another controller uses it, the claim can't be written), or None once it holds the
-        computer: a capture is the controller's, like an acting call, and so is a shield's end."""
-        if client.expired:
-            return BOUNDED_END
-        try:
-            sitting = owners.open_sitting()
-        except Exception:       # noqa: BLE001  (a check that can't be made lets nothing through)
-            sitting = {"pid": None, "what": "", "unreadable": True}
-        if sitting:
-            return owners.sitting_refusal(sitting)
-        busy = self.check_and_claim(client, "secrets capture")
-        if busy is None:
-            return f"couldn't record that this session is using the computer; check `{CLI} who`, then try again"
-        handoff = next((o for o in busy if o["kind"] == "handoff"), None)
-        if handoff:
-            self.handoff_seen = time.time()
-            return owners.handoff_refusal(handoff)
-        if busy:
-            return ("the virtual computer is in use by another controller (" + owners.describe(busy[0]) + "). Only one "
-                    "session controls it at a time; ask the user before taking over")
-        return None
 
     def window_read(self, window, pid):
         """(the site window shows now, its element list) from one read of the hub's own, now: its whole tree with its
@@ -4567,17 +3818,6 @@ class Hub:
     def busy(self):
         return bool(self.active_clients()) or bool(self.pending)
 
-    def held_for_handoff(self):
-        """True while the driver connection should stay for the user: a handoff is open (ending the connection could
-        close the browser they're working in), or cleanup waits for one to end. Bounded by the handoff's own limit."""
-        with self.deferred_lock:
-            if self.deferred:
-                return True
-        try:
-            return owners.open_handoff() is not None
-        except Exception:
-            return False
-
     def idle_for(self):
         if self.busy() or self.recording_active():
             return 0.0
@@ -4663,9 +3903,6 @@ def _wait_exit_unreaped(proc, timeout):
         return False
 
 
-TARGET_KEYS = ("app", "window", "pid", "window_id", "element_token")
-
-
 def code_digest():
     """sha256 of the checkout's lib/*.py and the hub's guards, lib/hubguards/*.py (names and contents), as this process
     loaded them: `metacomputer update` compares it with the files now there to tell a hub on older code."""
@@ -4682,37 +3919,6 @@ def code_digest():
     except OSError:
         return None
     return h.hexdigest()
-
-
-def window_keys(a):
-    """A call's or step's target keys with a nested `target: {kind: "window", pid, window_id}` folded into pid and
-    window_id, so every guard reads the window it names (a copy when it folds anything; the original isn't changed,
-    and the guards write their changes, such as delivery_mode, to the original)."""
-    t = a.get("target") if isinstance(a, dict) and isinstance(a.get("target"), dict) else None
-    if t is None or t.get("kind") != "window" or all(t.get(k) is None for k in ("pid", "window_id")):
-        return a
-    v = dict(a)
-    for k in ("pid", "window_id"):
-        if v.get(k) is None and t.get(k) is not None:
-            v[k] = t[k]
-    return v
-
-
-def names_target(a):
-    """Does a call or a run_steps step name its own target (else a step runs in the window it inherits)? A nested
-    `target: {kind: "window", ...}` counts."""
-    return isinstance(a, dict) and any(window_keys(a).get(k) not in (None, "") for k in TARGET_KEYS)
-
-
-def target_view(a):
-    """For human pacing: a call's or step's target keys (window_keys); None when it's aimed at the desktop (a desktop
-    target, or scope "desktop" with no window), which pacing leaves alone."""
-    t = a.get("target") if isinstance(a.get("target"), dict) else None
-    if t is not None and t.get("kind") != "window":
-        return None
-    if t is None and a.get("scope") == "desktop" and not names_target(a):
-        return None
-    return window_keys(a)
 
 
 def strictest(verdicts):
@@ -4734,25 +3940,6 @@ def stricter(v1, v2):
 
 
 # --- pixel geometry ------------------------------------------------------------------------
-def steps_of(args):
-    """(tool, args) for each run_steps step, in every step form. The args dict is the one the driver reads, so a
-    change to it (delivery_mode) changes the step; nothing is added to a step that didn't have it."""
-    out = []
-    for st in args.get("steps") or []:
-        if not isinstance(st, dict):
-            continue
-        if "tool" in st:
-            a = st.get("args")
-            out.append((st.get("tool"), a if isinstance(a, dict) else st))
-        else:
-            for k, v in st.items():
-                if k not in ("wait_for", "expect", "timeout_ms") and isinstance(v, dict):
-                    out.append((k, v))
-    return out
-
-
-def _num(v):
-    return isinstance(v, (int, float)) and not isinstance(v, bool)
 
 
 def geometry(b):
