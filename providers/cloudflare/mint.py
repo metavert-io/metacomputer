@@ -14,14 +14,17 @@ What a token may do comes only from a template the owner wrote at setup (`--temp
 `policies`, and optionally its `condition`, as its API takes them). An agent names a template; it never passes a
 permission, a resource or a condition. The token's name and its expiry (the rule's lifetime) are the only fields added.
 
-Requests ({"op": ...}):
-  describe                          the kinds it makes (KINDS), read by the vault at setup
-  check-template {kind, template}   whether a template is one this adapter sends (policies, optional condition, no more)
+Requests ({"op": ...}) and their answers. An answer never holds a vendor's own words: a refusal is one of the fixed codes
+the vault knows (CODES), with the HTTP status where there was one.
+  describe                          {"ok": true, "v": 1, "kinds": KINDS}, read by the vault at setup
+  check-template {kind, template}   {"ok": true}, or {"ok": false, "error": "bad_template", "why": ...} (the adapter's
+                                    own words about the owner's file, shown at setup only)
   create   {kind, credential, settings, target, template, name, lifetime_s}
-           POST /user/tokens (or /accounts/ACCOUNT_ID/tokens with the account_id setting); answers
-           {"ok": true, "key_id": result.id, "value": result.value, "expires": result.expires_on}
+           POST /user/tokens (or /accounts/ACCOUNT_ID/tokens with the account_id setting): {"outcome": "created",
+           "key_id": result.id, "value": result.value, "expires": result.expires_on}, or "not_created" / "unknown"
+           (sent, no usable answer: a token may exist) with {"error": CODE}
   delete   {kind, credential, settings, key_id}
-           DELETE /user/tokens/ID (or the account's); one that's already gone (404) answers {"ok": true, "gone": true}
+           DELETE /user/tokens/ID (or the account's): {"outcome": "deleted"}, "gone" (404), "failed" or "unknown"
 
 The admin token (docs/mint.md "Cloudflare"): Cloudflare has no permission that creates tokens only within limits, so
 the token that mints can make a token with anything its owner may do: "User > API Tokens > Edit" (Cloudflare's "Create
@@ -32,6 +35,7 @@ import datetime
 import json
 import os
 import re
+import socket
 import ssl
 import sys
 import urllib.error
@@ -63,8 +67,16 @@ PERMISSION_ID = re.compile(r"^[0-9a-f]{32}$")
 NAME_MAX = 120                  # Cloudflare's longest token name
 
 
+CODES = ("bad_request", "bad_credential", "bad_target", "bad_template", "endpoint_refused", "unreachable", "no_answer",
+         "bad_answer", "unauthorized", "forbidden", "not_found", "limit", "throttled", "vendor_refused", "vendor_error")
+
+
 class Refused(Exception):
-    """Why a request can't go ahead, in words the owner can act on (never a credential)."""
+    """A request that can't go ahead: CODE (one of CODES), whether it reached the vendor (SENT), the HTTP status."""
+
+    def __init__(self, code, sent=False, http=None):
+        super().__init__(code)
+        self.code, self.sent, self.http = (code if code in CODES else "vendor_refused"), sent, http
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -78,17 +90,30 @@ def _opener():
 
 
 def http(method, url, headers, body):
+    """(status, body); Refused("unreachable") before anything reached Cloudflare, Refused("no_answer", sent=True)
+    for any other failure (it may have acted)."""
     req = urllib.request.Request(url, data=body, method=method, headers=headers)
     try:
         with _opener().open(req, timeout=TIMEOUT) as r:
             status, data = r.status, r.read(MAX_ANSWER + 1)
     except urllib.error.HTTPError as e:
-        status, data = e.code, e.read(MAX_ANSWER + 1)
-    except (urllib.error.URLError, OSError, ValueError) as e:
-        raise Refused("Cloudflare's API couldn't be reached ({})".format(type(e).__name__))
+        try:
+            status, data = e.code, e.read(MAX_ANSWER + 1)
+        except Exception:
+            raise Refused("no_answer", sent=True, http=e.code)
+    except urllib.error.URLError as e:
+        before = isinstance(e.reason, (ConnectionRefusedError, socket.gaierror, ssl.SSLCertVerificationError))
+        raise Refused("unreachable" if before else "no_answer", sent=not before)
+    except Exception:
+        raise Refused("no_answer", sent=True)
     if len(data) > MAX_ANSWER:
-        raise Refused("Cloudflare's answer was larger than any it sends")
+        raise Refused("bad_answer", sent=True, http=status)
     return status, data
+
+
+def status_code(status):
+    return {400: "bad_request", 401: "unauthorized", 403: "forbidden", 404: "not_found", 409: "limit",
+            429: "throttled"}.get(status, "vendor_error" if status >= 500 else "vendor_refused")
 
 
 def check_template(t):
@@ -131,9 +156,9 @@ class API_:
         self.token = credential.get("token") or ""
         acct = (settings or {}).get("account_id")
         if acct is not None and not re.match(KINDS["cloudflare-token"]["settings"][0]["pattern"], str(acct)):
-            raise Refused("the account_id setting isn't an account's ID")
+            raise Refused("bad_request")
         if endpoint is not None and not TEST_ENDPOINT.match(endpoint):
-            raise Refused("an endpoint other than Cloudflare's own is refused")
+            raise Refused("endpoint_refused")
         self.base = (endpoint or API) + ("/accounts/{}/tokens".format(acct) if acct else "/user/tokens")
         self.send = send or http
 
@@ -151,15 +176,6 @@ class API_:
         return status, ans if isinstance(ans, dict) else None
 
 
-def errors_of(ans):
-    errs = (ans or {}).get("errors") or []
-    out = []
-    for e in errs if isinstance(errs, list) else []:
-        if isinstance(e, dict):
-            out.append("{} {}".format(e.get("code", ""), str(e.get("message", ""))[:200]).strip())
-    return "; ".join(out[:3])
-
-
 def expiry(lifetime_s, now=None):
     now = now or datetime.datetime.now(datetime.timezone.utc)
     return (now + datetime.timedelta(seconds=int(lifetime_s))).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -167,74 +183,81 @@ def expiry(lifetime_s, now=None):
 
 def create(req, api, now=None):
     t = req.get("template")
-    why = check_template(t)
-    if why:
-        raise Refused("the template: " + why)
+    if check_template(t):
+        raise Refused("bad_template")
     life = req.get("lifetime_s")
     if not isinstance(life, int) or life < 3600:
-        raise Refused("a token's lifetime is at least an hour")
+        raise Refused("bad_request")
     name = req.get("name")
     if not isinstance(name, str) or not 1 <= len(name) <= NAME_MAX:
-        raise Refused("the token's name is 1 to {} characters".format(NAME_MAX))
+        raise Refused("bad_request")
     body = {"name": name, "policies": t["policies"], "expires_on": expiry(life, now)}
     if "condition" in t:
         body["condition"] = t["condition"]
-    status, ans = api.call("POST", "", body)
-    if status not in (200, 201) or not ans or ans.get("success") is not True:
-        raise Refused("Cloudflare refused the token (HTTP {}{})".format(status, ": " + errors_of(ans) if errors_of(ans) else ""))
-    res = ans.get("result")
+    try:
+        status, ans = api.call("POST", "", body)
+    except Refused as e:
+        return {"outcome": "unknown" if e.sent else "not_created", "error": e.code}
+    if status >= 500 or status == 408:
+        return {"outcome": "unknown", "error": "vendor_error", "http": status}
+    if status not in (200, 201):
+        return {"outcome": "not_created", "error": status_code(status), "http": status}
+    res = ans.get("result") if ans and ans.get("success") is True else None
     if not isinstance(res, dict):
-        raise Refused("Cloudflare's answer had no token")
+        return {"outcome": "unknown", "error": "bad_answer", "http": status}
     kid, value = res.get("id"), res.get("value")
     if not isinstance(kid, str) or not re.match(KINDS["cloudflare-token"]["key_id_pattern"], kid) \
-            or not isinstance(value, str) or not re.match(r"^[\x21-\x7e]{20,200}$", value):
-        raise Refused("Cloudflare's answer wasn't a token")
-    return {"ok": True, "key_id": kid, "value": value, "expires": res.get("expires_on") or body["expires_on"]}
+            or (isinstance(value, str) and (kid in value or value in kid)):
+        return {"outcome": "unknown", "error": "bad_answer", "http": status}
+    if not isinstance(value, str) or not re.match(r"^[\x21-\x7e]{20,200}$", value):
+        return {"outcome": "unknown", "error": "bad_answer", "http": status, "key_id": kid}
+    exp = res.get("expires_on")
+    return {"outcome": "created", "key_id": kid, "value": value,
+            "expires": exp if isinstance(exp, str) else body["expires_on"]}
 
 
 def delete(req, api):
     kid = req.get("key_id")
     if not isinstance(kid, str) or not re.match(KINDS["cloudflare-token"]["key_id_pattern"], kid):
-        raise Refused("the key id isn't a token's id")
-    status, ans = api.call("DELETE", "/" + kid)
+        raise Refused("bad_request")
+    try:
+        status, ans = api.call("DELETE", "/" + kid)
+    except Refused as e:
+        return {"outcome": "unknown" if e.sent else "failed", "error": e.code}
     if status == 404:
-        return {"ok": True, "gone": True}
+        return {"outcome": "gone", "http": 404}
+    if status >= 500 or status == 408:
+        return {"outcome": "unknown", "error": "vendor_error", "http": status}
     if status != 200 or not ans or ans.get("success") is not True:
-        raise Refused("Cloudflare refused to delete the token (HTTP {}{})".format(status, ": " + errors_of(ans) if errors_of(ans) else ""))
-    return {"ok": True, "gone": False}
-
-
-def scrub(text, req):
-    cred = req.get("credential") if isinstance(req, dict) else None
-    for v in (cred or {}).values() if isinstance(cred, dict) else ():
-        if isinstance(v, str) and len(v) >= 8 and v in text:
-            return "the adapter's error (withheld: it held part of the admin credential)"
-    return text[:600]
+        return {"outcome": "failed", "error": status_code(status) if status != 200 else "bad_answer", "http": status}
+    return {"outcome": "deleted"}
 
 
 def handle(req, send=None, now=None):
-    """One request's answer (a dict), never an exception."""
+    """One request's answer (a dict), never an exception, never a vendor's words or a credential."""
     op = req.get("op") if isinstance(req, dict) else None
+    fail = {"create": "not_created", "delete": "failed"}.get(op)
     try:
         if op == "describe":
             return {"ok": True, "v": 1, "kinds": KINDS}
         if req.get("kind") not in KINDS:
-            raise Refused("this adapter doesn't make that kind of key")
+            raise Refused("bad_request")
         if op == "check-template":
             why = check_template(req.get("template"))
-            return {"ok": True} if why is None else {"ok": False, "error": why}
+            return {"ok": True} if why is None else {"ok": False, "error": "bad_template", "why": why}
         if op in ("create", "delete"):
             cred = req.get("credential")
             f = KINDS[req["kind"]]["credential"][0]
             if not isinstance(cred, dict) or not isinstance(cred.get("token"), str) or not re.match(f["pattern"], cred["token"]):
-                raise Refused("the admin credential isn't an API token")
+                raise Refused("bad_credential")
             api = API_(cred, req.get("settings"), endpoint=req.get("endpoint"), send=send)
             return create(req, api, now) if op == "create" else delete(req, api)
-        raise Refused("not a request this adapter takes")
+        raise Refused("bad_request")
     except Refused as e:
-        return {"ok": False, "error": scrub(str(e.args[0]), req)}
-    except Exception as e:
-        return {"ok": False, "error": "the adapter failed ({})".format(type(e).__name__)}
+        out = {"error": e.code, **({"http": e.http} if e.http else {})}
+        return dict(out, outcome=("unknown" if e.sent else fail)) if fail else dict(out, ok=False)
+    except Exception:
+        return {"outcome": "unknown", "error": "bad_answer"} if op in ("create", "delete") else {"ok": False, "error": "bad_answer"}
 
 
 def main(argv):
@@ -254,7 +277,7 @@ def main(argv):
     except ValueError:
         req = None
     del raw
-    out = handle(req) if isinstance(req, dict) else {"ok": False, "error": "the request wasn't one JSON object"}
+    out = handle(req) if isinstance(req, dict) else {"ok": False, "error": "bad_request"}
     sys.stdout.write(json.dumps(out) + "\n")
     sys.stdout.flush()
     return 0

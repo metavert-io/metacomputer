@@ -10,13 +10,16 @@ environment. It is one file on purpose: everything that sees the admin credentia
 is what was pinned. What it answers on its standard output is one JSON object: the new key's id and its secret
 (`create`), or whether the key is gone (`delete`), or why not; never the admin credential.
 
-Requests ({"op": ...}):
-  describe                      the kinds it makes (KINDS), read by the vault at setup
+Requests ({"op": ...}) and their answers. An answer never holds a vendor's own words: a refusal is one of the fixed codes
+the vault knows (CODES), with the HTTP status where there was one.
+  describe                      {"ok": true, "v": 1, "kinds": KINDS}, read by the vault at setup
   create   {kind, credential, target, name, lifetime_s}
            checks the user has room for another key (ListAccessKeys: IAM allows two), then CreateAccessKey for that
-           user; answers {"ok": true, "key_id": AccessKeyId, "value": SecretAccessKey, "expires": null}
+           user. {"outcome": "created", "key_id": AccessKeyId, "value": SecretAccessKey, "expires": null}, or
+           "not_created" (IAM said no, or nothing was sent), or "unknown" (the request went and no usable answer came
+           back: a key may exist), each with {"error": CODE}
   delete   {kind, credential, target, key_id}
-           DeleteAccessKey; a key that's already gone (NoSuchEntity) answers {"ok": true, "gone": true}
+           DeleteAccessKey: {"outcome": "deleted"}, "gone" (NoSuchEntity), "failed" or "unknown", with {"error": CODE}
 
 IAM's Query API, POST to https://iam.amazonaws.com/ (IAM is global: signed for us-east-1, service iam), Version
 2010-05-08, signed with Signature Version 4 by the standard library (no SDK, no `aws` command). Its XML answers are read
@@ -32,6 +35,7 @@ import hmac
 import json
 import os
 import re
+import socket
 import ssl
 import sys
 import urllib.error
@@ -82,8 +86,26 @@ UNRESERVED = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123
 TEST_ENDPOINT = re.compile(r"^http://127\.0\.0\.1:[0-9]{1,5}$")
 
 
+# The only words a refusal carries: the vault writes its own descriptions for these (never a vendor's text).
+CODES = ("bad_request", "bad_credential", "bad_target", "endpoint_refused", "unreachable", "no_answer", "bad_answer",
+         "unauthorized", "forbidden", "not_found", "limit", "throttled", "vendor_refused", "vendor_error")
+
+
 class Refused(Exception):
-    """Why a request can't go ahead, in words the owner can act on (never a credential)."""
+    """A request that can't go ahead: CODE (one of CODES), whether the request reached the vendor (SENT: a create that
+    was sent and got no usable answer may have made a key), and the HTTP status where there was one."""
+
+    def __init__(self, code, sent=False, http=None):
+        super().__init__(code)
+        self.code, self.sent, self.http = (code if code in CODES else "vendor_refused"), sent, http
+
+
+# IAM's error codes the adapter tells apart (a code outside this list is "vendor_refused"); never its message.
+IAM_CODES = {"LimitExceeded": "limit", "NoSuchEntity": "not_found", "AccessDenied": "forbidden",
+             "AccessDeniedException": "forbidden", "InvalidClientTokenId": "unauthorized",
+             "SignatureDoesNotMatch": "unauthorized", "IncompleteSignature": "unauthorized",
+             "ExpiredToken": "unauthorized", "Throttling": "throttled", "ServiceFailure": "vendor_error",
+             "ServiceUnavailable": "vendor_error", "InvalidInput": "bad_request", "ValidationError": "bad_request"}
 
 
 # --- Signature Version 4 ---------------------------------------------------------------------------------------------
@@ -130,7 +152,7 @@ def sign(method, host, path, query, headers, body, access_key, secret, region=RE
 
 # --- IAM's XML answers -----------------------------------------------------------------------------------------------
 def _refuse(*_args):
-    raise Refused("IAM's answer had a document type or an entity")
+    raise Refused("bad_answer", sent=True)
 
 
 def _tag(el):
@@ -149,7 +171,7 @@ def _value(el):
 def parse(data):
     """(root tag, value) of an answer's XML, read by expat with handlers that refuse a document type and any entity."""
     if len(data or b"") > MAX_ANSWER:
-        raise Refused("IAM's answer was larger than any it sends")
+        raise Refused("bad_answer", sent=True)
     tree = ET.TreeBuilder()
     p = expat.ParserCreate(namespace_separator="}")
     p.SetParamEntityParsing(expat.XML_PARAM_ENTITY_PARSING_NEVER)
@@ -165,20 +187,18 @@ def parse(data):
     except (expat.ExpatError, AssertionError):
         root = None
     if root is None:
-        raise Refused("IAM's answer wasn't XML")
+        raise Refused("bad_answer", sent=True)
     return _tag(root), _value(root)
 
 
-def error_of(data):
-    """(code, message) of an <ErrorResponse>, or ("", "")."""
+def error_code(data):
+    """IAM's error code from an <ErrorResponse>, as one of CODES (its message is never read), or ""."""
     try:
         root, v = parse(data)
     except Refused:
-        return "", ""
+        return ""
     e = v.get("Error") if root == "ErrorResponse" and isinstance(v, dict) else None
-    if not isinstance(e, dict):
-        return "", ""
-    return str(e.get("Code") or ""), str(e.get("Message") or "")
+    return IAM_CODES.get(str(e.get("Code") or ""), "") if isinstance(e, dict) else ""
 
 
 # --- HTTP: no redirect, no proxy, a cap on what's read ---------------------------------------------------------------
@@ -193,17 +213,32 @@ def _opener():
 
 
 def http(method, url, headers, body):
+    """(status, body). A failure before anything reached the vendor (refused connection, no such host, a certificate
+    that doesn't verify) is Refused("unreachable"); any other (a timeout, a reset, a cut answer) may come after the
+    vendor acted: Refused("no_answer", sent=True)."""
     req = urllib.request.Request(url, data=body, method=method, headers=headers)
     try:
         with _opener().open(req, timeout=TIMEOUT) as r:
             status, data = r.status, r.read(MAX_ANSWER + 1)
     except urllib.error.HTTPError as e:
-        status, data = e.code, e.read(MAX_ANSWER + 1)
-    except (urllib.error.URLError, OSError, ValueError) as e:
-        raise Refused("IAM couldn't be reached ({})".format(type(e).__name__))
+        try:
+            status, data = e.code, e.read(MAX_ANSWER + 1)
+        except Exception:
+            raise Refused("no_answer", sent=True, http=e.code)
+    except urllib.error.URLError as e:
+        before = isinstance(e.reason, (ConnectionRefusedError, socket.gaierror, ssl.SSLCertVerificationError))
+        raise Refused("unreachable" if before else "no_answer", sent=not before)
+    except Exception:
+        raise Refused("no_answer", sent=True)
     if len(data) > MAX_ANSWER:
-        raise Refused("IAM's answer was larger than any it sends")
+        raise Refused("bad_answer", sent=True, http=status)
     return status, data
+
+
+def status_code(status):
+    """A refusal's code for an HTTP status that isn't IAM's own word."""
+    return {400: "bad_request", 401: "unauthorized", 403: "forbidden", 404: "not_found", 409: "limit",
+            429: "throttled"}.get(status, "vendor_error" if status >= 500 else "vendor_refused")
 
 
 class IAM:
@@ -211,34 +246,31 @@ class IAM:
         self.key_id = credential.get("access_key_id") or ""
         self.secret = credential.get("secret_access_key") or ""
         if endpoint is not None and not TEST_ENDPOINT.match(endpoint):
-            raise Refused("an endpoint other than IAM's own is refused")
+            raise Refused("endpoint_refused")
         self.url = (endpoint + "/") if endpoint else "https://" + HOST + "/"
         self.host = endpoint[len("http://"):] if endpoint else HOST
         self.send = send or http
         self.when = when
 
     def request(self, action, params):
-        """(status, root, value) of one Query API call, or Refused with IAM's error code and message."""
+        """The answer's value for one Query API call, or Refused with a code (IAM's own code, mapped, or the status's).
+        A status of 500 or more, a cut answer or one that isn't IAM's counts as sent with no usable answer."""
         body = form(dict(params, Action=action, Version=VERSION)).encode()
         headers = sign("POST", self.host, "/", "", {"Content-Type": "application/x-www-form-urlencoded; charset=utf-8"},
                        body, self.key_id, self.secret, when=self.when)
         status, data = self.send("POST", self.url, headers, body)
         if status != 200:
-            code, message = error_of(data)
-            raise Refused("IAM refused {} (HTTP {}{})".format(action, status, ": " + code + (" - " + message if message else "")
-                                                               if code else ""), code)
+            raise Refused(error_code(data) or status_code(status), sent=status >= 500 or status == 408, http=status)
         root, v = parse(data)
         if root != action + "Response" or not isinstance(v, dict):
-            raise Refused("IAM's answer to {} wasn't one".format(action))
+            raise Refused("bad_answer", sent=True, http=status)
         return v
 
     def keys_of(self, user):
         v = self.request("ListAccessKeys", {"UserName": user})
         res = v.get(action_result("ListAccessKeys")) or {}
-        if not isinstance(res, dict):
-            raise Refused("IAM's list of access keys wasn't one")
-        if str(res.get("IsTruncated") or "false").lower() == "true":
-            raise Refused("IAM's list of the user's access keys was cut short")
+        if not isinstance(res, dict) or str(res.get("IsTruncated") or "false").lower() == "true":
+            raise Refused("bad_answer")
         meta = res.get("AccessKeyMetadata") or []
         meta = meta if isinstance(meta, list) else []
         return [m.get("AccessKeyId", "") for m in meta if isinstance(m, dict)]
@@ -252,76 +284,71 @@ def action_result(action):
 def _target(req):
     t = req.get("target")
     if not isinstance(t, str) or not re.match(KINDS["aws-access-key"]["target_pattern"], t):
-        raise Refused("the target isn't an IAM user's name")
+        raise Refused("bad_target")
     return t
 
 
 def create(req, iam):
     user = _target(req)
-    have = iam.keys_of(user)
+    try:
+        have = iam.keys_of(user)
+    except Refused as e:
+        raise Refused(e.code, sent=False, http=e.http)      # (a list makes nothing)
     if len(have) >= MAX_KEYS:
-        raise Refused("{} already has {} access keys, IAM's limit ({}): delete one first, or rotate one this vault "
-                      "minted".format(user, len(have), ", ".join(have)))
-    res = iam.request("CreateAccessKey", {"UserName": user}).get(action_result("CreateAccessKey"))
+        raise Refused("limit")              # two keys already, IAM's limit: one must go first (delete it, or revoke it)
+    try:
+        res = iam.request("CreateAccessKey", {"UserName": user}).get(action_result("CreateAccessKey"))
+    except Refused as e:
+        return {"outcome": "unknown" if e.sent else "not_created", "error": e.code, **({"http": e.http} if e.http else {})}
     k = res.get("AccessKey") if isinstance(res, dict) else None
     if not isinstance(k, dict):
-        raise Refused("IAM's answer to CreateAccessKey had no key")
+        return {"outcome": "unknown", "error": "bad_answer"}
     kid, secret = k.get("AccessKeyId") or "", "".join((k.get("SecretAccessKey") or "").split())
-    if not re.match(KINDS["aws-access-key"]["key_id_pattern"], kid) or not re.match(r"^[A-Za-z0-9/+=]{16,128}$", secret):
-        raise Refused("IAM's answer to CreateAccessKey wasn't a key")
-    if k.get("UserName") and k.get("UserName") != user:
-        # Never kept: a key for another user than the one asked for is deleted at once.
-        try:
-            iam.request("DeleteAccessKey", {"UserName": k.get("UserName"), "AccessKeyId": kid})
-        except Refused:
-            pass
-        raise Refused("IAM made the key for another user than the one asked for")
-    return {"ok": True, "key_id": kid, "value": secret, "expires": None}
+    if not re.match(KINDS["aws-access-key"]["key_id_pattern"], kid) or kid in secret:
+        return {"outcome": "unknown", "error": "bad_answer"}
+    if (k.get("UserName") and k.get("UserName") != user) or not re.match(r"^[A-Za-z0-9/+=]{16,128}$", secret):
+        # Made, but not a key the vault keeps: the vault deletes it by its id (and keeps track of it until that's done).
+        return {"outcome": "unknown", "error": "bad_answer", "key_id": kid}
+    return {"outcome": "created", "key_id": kid, "value": secret, "expires": None}
 
 
 def delete(req, iam):
     user = _target(req)
     kid = req.get("key_id")
     if not isinstance(kid, str) or not re.match(KINDS["aws-access-key"]["key_id_pattern"], kid):
-        raise Refused("the key id isn't an access key ID")
+        raise Refused("bad_request")
     try:
         iam.request("DeleteAccessKey", {"UserName": user, "AccessKeyId": kid})
     except Refused as e:
-        if len(e.args) > 1 and e.args[1] == "NoSuchEntity":
-            return {"ok": True, "gone": True}
-        raise
-    return {"ok": True, "gone": False}
+        if e.code == "not_found" and e.http == 404:
+            return {"outcome": "gone"}
+        return {"outcome": "unknown" if e.sent else "failed", "error": e.code, **({"http": e.http} if e.http else {})}
+    return {"outcome": "deleted"}
 
 
 def handle(req, send=None, when=None):
-    """One request's answer (a dict), never an exception."""
+    """One request's answer (a dict), never an exception, never a vendor's words or a credential."""
     op = req.get("op") if isinstance(req, dict) else None
+    fail = {"create": "not_created", "delete": "failed"}.get(op)
     try:
         if op == "describe":
             return {"ok": True, "v": 1, "kinds": KINDS}
         if req.get("kind") not in KINDS:
-            raise Refused("this adapter doesn't make that kind of key")
+            raise Refused("bad_request")
         if op in ("create", "delete"):
             cred = req.get("credential")
             if not isinstance(cred, dict) or not all(isinstance(cred.get(f["name"]), str) and re.match(f["pattern"], cred[f["name"]])
                                                      for f in KINDS[req["kind"]]["credential"]):
-                raise Refused("the admin credential isn't an access key ID and a secret access key")
+                raise Refused("bad_credential")
             iam = IAM(cred, endpoint=req.get("endpoint"), send=send, when=when)
             return create(req, iam) if op == "create" else delete(req, iam)
-        raise Refused("not a request this adapter takes")
+        raise Refused("bad_request")
     except Refused as e:
-        return {"ok": False, "error": scrub(str(e.args[0]), req)}
-    except Exception as e:      # an answer it didn't expect: said, never a trace (which could hold a value)
-        return {"ok": False, "error": "the adapter failed ({})".format(type(e).__name__)}
-
-
-def scrub(text, req):
-    """TEXT with nothing of the admin credential in it (IAM's messages don't hold one; this keeps it so)."""
-    cred = req.get("credential") if isinstance(req, dict) else None
-    for v in (cred or {}).values() if isinstance(cred, dict) else ():
-        if isinstance(v, str) and len(v) >= 8 and v in text:
-            return "the adapter's error (withheld: it held part of the admin credential)"
-    return text[:600]
+        out = {"error": e.code, **({"http": e.http} if e.http else {})}
+        return dict(out, outcome=("unknown" if e.sent else fail)) if fail else dict(out, ok=False)
+    except Exception:           # an answer it didn't expect: a fixed code, never a trace (which could hold a value)
+        return {"outcome": "unknown", "error": "bad_answer"} if op == "create" else \
+            ({"outcome": "unknown", "error": "bad_answer"} if op == "delete" else {"ok": False, "error": "bad_answer"})
 
 
 def main(argv):
@@ -341,7 +368,7 @@ def main(argv):
     except ValueError:
         req = None
     del raw
-    out = handle(req) if isinstance(req, dict) else {"ok": False, "error": "the request wasn't one JSON object"}
+    out = handle(req) if isinstance(req, dict) else {"ok": False, "error": "bad_request"}
     sys.stdout.write(json.dumps(out) + "\n")
     sys.stdout.flush()
     return 0

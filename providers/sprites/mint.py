@@ -17,12 +17,14 @@ source): the app's organization (`app(name:)`), then `createLimitedAccessToken` 
 token can manage and deploy that one app and nothing else. That GraphQL API isn't one Fly documents as stable: a change
 on Fly's side shows as a refusal here, never as a broader token.
 
-Requests ({"op": ...}):
-  describe                      the kinds it makes (KINDS), read by the vault at setup
+Requests ({"op": ...}) and their answers. An answer never holds a vendor's own words: a refusal is one of the fixed codes
+the vault knows (CODES), with the HTTP status where there was one.
+  describe                      {"ok": true, "v": 1, "kinds": KINDS}, read by the vault at setup
   create   {kind, credential, settings, target, name, lifetime_s}
-           answers {"ok": true, "key_id": the token's id, "value": its header ("FlyV1 ..."), "expires": expiresAt}
+           {"outcome": "created", "key_id": the token's id, "value": its header ("FlyV1 ..."), "expires": expiresAt},
+           or "not_created" / "unknown" (sent, no usable answer: a token may exist) with {"error": CODE}
   delete   {kind, credential, key_id}
-           revokes it; one Fly no longer has answers {"ok": true, "gone": true}
+           {"outcome": "deleted"}, "gone" (Fly says it has no such token), "failed" or "unknown"
 
 The admin token (docs/mint.md "Fly.io"): Fly has no token that may only create deploy tokens. The narrowest that can is
 an organization's (`fly tokens create org --expiry ...`), which manages every app in that organization: keep the apps an
@@ -31,6 +33,7 @@ made only for an app in that organization."""
 import json
 import os
 import re
+import socket
 import ssl
 import sys
 import urllib.error
@@ -64,11 +67,24 @@ Q_APP = "query($name: String!) { app(name: $name) { id name organization { id sl
 M_CREATE = ("mutation($input: CreateLimitedAccessTokenInput!) { createLimitedAccessToken(input: $input) "
             "{ limitedAccessToken { id tokenHeader expiresAt } } }")
 M_DELETE = "mutation($input: DeleteLimitedAccessTokenInput!) { deleteLimitedAccessToken(input: $input) { token } }"
-GONE = re.compile(r"not found|could not find|couldn't find|already revoked|no such", re.I)
+GONE = re.compile(r"not found|could not find|couldn't find|already revoked|no such", re.I)   # (the vault takes "gone" as
+#   proof only for a key made with the kind's current setup: the same organization's token)
+
+
+CODES = ("bad_request", "bad_credential", "bad_target", "endpoint_refused", "unreachable", "no_answer", "bad_answer",
+         "unauthorized", "forbidden", "not_found", "limit", "throttled", "vendor_refused", "vendor_error", "scope_mismatch")
+# Fly's GraphQL errors, by their words, told apart into codes (the words themselves are never passed on).
+UNAUTHORIZED = re.compile(r"authenticat|unauthori[sz]ed|not authori[sz]ed", re.I)
+FORBIDDEN = re.compile(r"permission|forbidden|not allowed|access denied", re.I)
 
 
 class Refused(Exception):
-    """Why a request can't go ahead, in words the owner can act on (never a credential)."""
+    """A request that can't go ahead: CODE (one of CODES), whether it reached Fly (SENT), the HTTP status, and for a
+    GraphQL refusal whether Fly said the thing asked for doesn't exist (GONE)."""
+
+    def __init__(self, code, sent=False, http=None, gone=False):
+        super().__init__(code)
+        self.code, self.sent, self.http, self.gone = (code if code in CODES else "vendor_refused"), sent, http, gone
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -82,16 +98,24 @@ def _opener():
 
 
 def http(method, url, headers, body):
+    """(status, body); Refused("unreachable") before anything reached Fly, Refused("no_answer", sent=True) for any
+    other failure (it may have acted)."""
     req = urllib.request.Request(url, data=body, method=method, headers=headers)
     try:
         with _opener().open(req, timeout=TIMEOUT) as r:
             status, data = r.status, r.read(MAX_ANSWER + 1)
     except urllib.error.HTTPError as e:
-        status, data = e.code, e.read(MAX_ANSWER + 1)
-    except (urllib.error.URLError, OSError, ValueError) as e:
-        raise Refused("Fly's API couldn't be reached ({})".format(type(e).__name__))
+        try:
+            status, data = e.code, e.read(MAX_ANSWER + 1)
+        except Exception:
+            raise Refused("no_answer", sent=True, http=e.code)
+    except urllib.error.URLError as e:
+        before = isinstance(e.reason, (ConnectionRefusedError, socket.gaierror, ssl.SSLCertVerificationError))
+        raise Refused("unreachable" if before else "no_answer", sent=not before)
+    except Exception:
+        raise Refused("no_answer", sent=True)
     if len(data) > MAX_ANSWER:
-        raise Refused("Fly's answer was larger than any it sends")
+        raise Refused("bad_answer", sent=True, http=status)
     return status, data
 
 
@@ -120,12 +144,14 @@ def go_duration(seconds):
 class Fly:
     def __init__(self, credential, endpoint=None, send=None):
         if endpoint is not None and not TEST_ENDPOINT.match(endpoint):
-            raise Refused("an endpoint other than Fly's own is refused")
+            raise Refused("endpoint_refused")
         self.url = (endpoint + "/graphql") if endpoint else API
         self.auth = authorization(credential.get("token") or "")
         self.send = send or http
 
     def gql(self, query, variables):
+        """The answer's data, or Refused: a status of 500 or more, or an answer that isn't GraphQL's, counts as sent with
+        no usable answer; GraphQL's own errors (HTTP 200) mean Fly refused it, told apart by their words into a code."""
         body = json.dumps({"query": query, "variables": variables}).encode()
         status, raw = self.send("POST", self.url, {"Authorization": self.auth, "Content-Type": "application/json",
                                                    "Accept": "application/json"}, body)
@@ -133,20 +159,30 @@ class Fly:
             ans = json.loads(raw.decode() or "{}")
         except ValueError:
             ans = None
-        errs = ans.get("errors") if isinstance(ans, dict) else None
-        if status != 200 or not isinstance(ans, dict) or errs:
-            words = "; ".join(str(e.get("message", ""))[:200] for e in (errs or []) if isinstance(e, dict))[:400]
-            raise Refused("Fly refused it (HTTP {}{})".format(status, ": " + words if words else ""), words)
+        if status >= 500 or status == 408:
+            raise Refused("vendor_error", sent=True, http=status)
+        if status != 200:
+            raise Refused({401: "unauthorized", 403: "forbidden", 404: "not_found", 429: "throttled"}.get(status, "vendor_refused"),
+                          http=status)
+        if not isinstance(ans, dict):
+            raise Refused("bad_answer", sent=True, http=status)
+        errs = ans.get("errors")
+        if errs:
+            words = " ".join(str(e.get("message", "")) for e in errs if isinstance(e, dict))[:2000]
+            gone = bool(GONE.search(words))
+            code = "not_found" if gone else ("unauthorized" if UNAUTHORIZED.search(words) else
+                                             ("forbidden" if FORBIDDEN.search(words) else "vendor_refused"))
+            raise Refused(code, http=status, gone=gone)
         data = ans.get("data")
         if not isinstance(data, dict):
-            raise Refused("Fly's answer had no data")
+            raise Refused("bad_answer", sent=True, http=status)
         return data
 
 
 def _target(req):
     t = req.get("target")
     if not isinstance(t, str) or not re.match(KINDS["fly-deploy-token"]["target_pattern"], t):
-        raise Refused("the target isn't a Fly app's name")
+        raise Refused("bad_target")
     return t
 
 
@@ -154,71 +190,74 @@ def create(req, fly):
     app = _target(req)
     life = req.get("lifetime_s")
     if not isinstance(life, int) or not 3600 <= life <= KINDS["fly-deploy-token"]["max_lifetime_s"]:
-        raise Refused("a token's lifetime is an hour to 20 years")
+        raise Refused("bad_request")
     name = req.get("name")
     if not isinstance(name, str) or not 1 <= len(name) <= NAME_MAX:
-        raise Refused("the token's name is 1 to {} characters".format(NAME_MAX))
-    a = fly.gql(Q_APP, {"name": app}).get("app")
+        raise Refused("bad_request")
+    try:
+        a = fly.gql(Q_APP, {"name": app}).get("app")
+    except Refused as e:
+        raise Refused(e.code, http=e.http)          # (a query makes nothing)
     org = a.get("organization") if isinstance(a, dict) else None
     if not isinstance(org, dict) or a.get("name") != app or not isinstance(org.get("id"), str) or not org["id"]:
-        raise Refused("Fly has no app {} this token can see".format(app))
+        raise Refused("not_found")
     want = (req.get("settings") or {}).get("org")
     if want and org.get("slug") != want:
-        raise Refused("the app {} isn't in the organization {} (the kind's org setting)".format(app, want))
-    data = fly.gql(M_CREATE, {"input": {"name": name, "organizationId": org["id"], "profile": "deploy",
-                                        "profileParams": {"app_id": app}, "expiry": go_duration(life)}})
+        raise Refused("scope_mismatch")
+    try:
+        data = fly.gql(M_CREATE, {"input": {"name": name, "organizationId": org["id"], "profile": "deploy",
+                                            "profileParams": {"app_id": app}, "expiry": go_duration(life)}})
+    except Refused as e:
+        return {"outcome": "unknown" if e.sent else "not_created", "error": e.code, **({"http": e.http} if e.http else {})}
     tok = ((data.get("createLimitedAccessToken") or {}).get("limitedAccessToken")
            if isinstance(data.get("createLimitedAccessToken"), dict) else None)
     if not isinstance(tok, dict):
-        raise Refused("Fly's answer had no token")
+        return {"outcome": "unknown", "error": "bad_answer"}
     kid, header = tok.get("id"), tok.get("tokenHeader")
     if not isinstance(kid, str) or not re.match(KINDS["fly-deploy-token"]["key_id_pattern"], kid) \
-            or not isinstance(header, str) or not re.match(r"^FlyV1 [\x21-\x7e]{20,8000}$", header):
-        raise Refused("Fly's answer wasn't a token")
-    return {"ok": True, "key_id": kid, "value": header, "expires": tok.get("expiresAt")}
+            or (isinstance(header, str) and kid in header):
+        return {"outcome": "unknown", "error": "bad_answer"}
+    if not isinstance(header, str) or not re.match(r"^FlyV1 [\x21-\x7e]{20,8000}$", header):
+        return {"outcome": "unknown", "error": "bad_answer", "key_id": kid}
+    exp = tok.get("expiresAt")
+    return {"outcome": "created", "key_id": kid, "value": header, "expires": exp if isinstance(exp, str) else None}
 
 
 def delete(req, fly):
     kid = req.get("key_id")
     if not isinstance(kid, str) or not re.match(KINDS["fly-deploy-token"]["key_id_pattern"], kid):
-        raise Refused("the key id isn't a token's id")
+        raise Refused("bad_request")
     try:
         fly.gql(M_DELETE, {"input": {"id": kid}})
     except Refused as e:
-        if len(e.args) > 1 and e.args[1] and GONE.search(e.args[1]):
-            return {"ok": True, "gone": True}
-        raise
-    return {"ok": True, "gone": False}
-
-
-def scrub(text, req):
-    cred = req.get("credential") if isinstance(req, dict) else None
-    for v in (cred or {}).values() if isinstance(cred, dict) else ():
-        if isinstance(v, str) and len(v) >= 8 and (v in text or any(p in text for p in re.split(r"[ ,]", v) if len(p) >= 16)):
-            return "the adapter's error (withheld: it held part of the admin credential)"
-    return text[:600]
+        if e.gone:
+            return {"outcome": "gone"}
+        return {"outcome": "unknown" if e.sent else "failed", "error": e.code, **({"http": e.http} if e.http else {})}
+    return {"outcome": "deleted"}
 
 
 def handle(req, send=None):
-    """One request's answer (a dict), never an exception."""
+    """One request's answer (a dict), never an exception, never a vendor's words or a credential."""
     op = req.get("op") if isinstance(req, dict) else None
+    fail = {"create": "not_created", "delete": "failed"}.get(op)
     try:
         if op == "describe":
             return {"ok": True, "v": 1, "kinds": KINDS}
         if req.get("kind") not in KINDS:
-            raise Refused("this adapter doesn't make that kind of key")
+            raise Refused("bad_request")
         if op in ("create", "delete"):
             cred = req.get("credential")
             f = KINDS[req["kind"]]["credential"][0]
             if not isinstance(cred, dict) or not isinstance(cred.get("token"), str) or not re.match(f["pattern"], cred["token"]):
-                raise Refused("the admin credential isn't a Fly token")
+                raise Refused("bad_credential")
             fly = Fly(cred, endpoint=req.get("endpoint"), send=send)
             return create(req, fly) if op == "create" else delete(req, fly)
-        raise Refused("not a request this adapter takes")
+        raise Refused("bad_request")
     except Refused as e:
-        return {"ok": False, "error": scrub(str(e.args[0]), req)}
-    except Exception as e:
-        return {"ok": False, "error": "the adapter failed ({})".format(type(e).__name__)}
+        out = {"error": e.code, **({"http": e.http} if e.http else {})}
+        return dict(out, outcome=("unknown" if e.sent else fail)) if fail else dict(out, ok=False)
+    except Exception:
+        return {"outcome": "unknown", "error": "bad_answer"} if op in ("create", "delete") else {"ok": False, "error": "bad_answer"}
 
 
 def main(argv):
@@ -238,7 +277,7 @@ def main(argv):
     except ValueError:
         req = None
     del raw
-    out = handle(req) if isinstance(req, dict) else {"ok": False, "error": "the request wasn't one JSON object"}
+    out = handle(req) if isinstance(req, dict) else {"ok": False, "error": "bad_request"}
     sys.stdout.write(json.dumps(out) + "\n")
     sys.stdout.flush()
     return 0
