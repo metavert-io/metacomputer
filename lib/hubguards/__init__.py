@@ -1,0 +1,168 @@
+"""The hub's guards as a pipeline (lib/mcp_hub.py runs it; SECURITY.md "The hub and its guards").
+
+The hub keeps the transport, its clients, the driver sessions and the dispatch. At a few fixed points of the dispatch it
+runs the steps registry.py lists for that point, in that order, each a callable step(hub, ctx); the hub's own steps are
+in those lists too (HubStep, a method of the hub's), so the whole order is in one place, and tests/test_hubguards.py
+fails when it changes.
+
+    CALL       every tools/call, before it's sent: the owner's sitting, the call as the driver reads it, a bounded
+               session that ended, a status connection, the connection, the hub's snapshot ids, one controller, the
+               driver session
+    ACTING     acting calls only (a tool not in READ_ONLY), after CALL: the guards that read where the input goes
+    EVERY      every call, after ACTING: what a screenshot or a read needs before it goes
+    SEND       acting calls, right before the send: under the dispatch lock (owners.acting: a handoff that opened
+               meanwhile refuses the call) and the hub's send gate, in the same critical section as the send
+    SEND_READ  reads, right before the send, under the send gate
+    MESSAGE    every message from the driver, before anything else sees it (the hub's own reads, the guards, traces,
+               notes, events and every client): the card masks first, the secret masks second
+    RESULT     a call's answer, as the hub learns from it, under the settle lock (also for a call whose client is gone;
+               one try around the whole point, as before)
+    ANSWER     a call's answer on its way to its client: held for a retry, the masks' notes, the hub's own ids
+    TEXT       the hub's own text that carries the VM's words (the relay's closing reason): masked as results are
+
+There's no point per step of a run_steps batch: each guard walks a batch's steps itself, in turn (the coordinate guard
+over all of them, then the bot check, then the Chrome guard), as it always has, so which refusal a batch gets stays the
+same. The model of which window a step runs in is shared code (targets.py), read by every guard that needs it.
+
+At CALL, ACTING, EVERY, SEND and SEND_READ a step returns None to go on, a Refusal (the call is answered with it and
+nothing is sent), or DONE (it answered the call itself). It may change the call's arguments in place (what the driver
+gets) and add a note (Call.notes: they go in front of the answer, in the order they were added). At MESSAGE and ANSWER a
+step returns DONE to end the message there (dropped, or held); at RESULT, TEXT and the others it returns None. A step
+that raises takes the call with it: the hub answers it with an error and sends nothing, as before (a guard fails
+closed). Each guard is one module here: its part of the hub (a class the Hub is made of: registry.PARTS), the steps it
+plugs in, its constants and its words. Adding one: its module, and its line at each point it plugs into.
+
+Works under any python3 (macOS's 3.9 included)."""
+import os
+import re
+
+import owners
+
+MCOMP_CLI = os.path.join(owners.LAB, "bin", "metacomputer")   # the command the hub runs
+CLI = owners.cli()                                            # how the hub's words name it
+
+
+def clean(s, n=60):
+    """Text from the VM (window titles, app names) for a message: no control characters, short."""
+    return re.sub(r"[\x00-\x1f\x7f-\x9f​-‏‪-‮⁦-⁩]", "", str(s or ""))[:n]
+
+
+class Refusal:
+    """A step's answer to a call that isn't passed on: its text, and the structured fields beside it (the text goes in
+    both). log: the action log hears of it too (the hub's refusals); without, only the client does. after: run once the
+    client has its answer (an event)."""
+
+    def __init__(self, text, structured=None, log=True, after=None):
+        self.text, self.structured, self.log, self.after = text, structured, log, after
+
+
+DONE = object()     # a step that answered the call itself (or ended the message): nothing more runs
+
+
+class Call:
+    """A tools/call as the pipeline carries it. args is the dict the driver gets (steps change it in place); notes go
+    in front of its answer, joined by "; ", in the order steps added them."""
+
+    def __init__(self, client, msg, retried=False):
+        self.client, self.msg, self.retried = client, msg, retried
+        self.params = self.name = self.args = None
+        self.retry_msg = None        # the call as the client sent it, for one retry (the hub's permissions retry)
+        self.acting = False          # a tool not in READ_ONLY (set once the call is normalised)
+        self.gen0 = None             # the driver runtime the guards checked it against
+        self.uses_ids = False        # it names the hub's snapshot ids (element tokens)
+        self.sess = None             # the driver session it runs in
+        self.notes = []
+        self.pre = None              # called with the request's id right before it's sent (a screenshot's layout)
+        self.hidden_text = None      # what the hidden-text check takes out of the answer again
+
+    def note(self, text):
+        if text:
+            self.notes.append(text)
+
+    def joined_notes(self):
+        return "; ".join(self.notes) if self.notes else None
+
+
+class Message:
+    """A message from the driver at MESSAGE: msg may be replaced (an answer whose check failed becomes an error); what
+    the masks found, for their notes at ANSWER."""
+
+    def __init__(self, msg):
+        self.msg = msg
+        self.method, self.mid = msg.get("method"), msg.get("id")
+        self.card_n = 0                          # card details hidden
+        # secrets as handles; a window newly showing one; screenshots taken out
+        self.sec_n, self.sec_new, self.shots = 0, False, 0
+        self.rec_stopped = False                 # the driver's recording stopped for a secret
+
+
+class Result:
+    """A call's answer at RESULT: its pending request, the message, the result (a dict), the layout asked for at its
+    screenshot. sc, its structured part, is read once, when a step first asks for it (after the bounded driver's
+    step, as before)."""
+
+    def __init__(self, pend, msg, res, rec):
+        self.pend, self.msg, self.res, self.rec = pend, msg, res, rec
+        self.tool, self.client = pend.get("tool"), pend["client"]
+        self.sess, self.args = pend.get("session"), pend.get("args") or {}
+        self._sc = None
+
+    @property
+    def orphan(self):
+        """Its client has gone (read each time: a client can go while the answer is being looked at)."""
+        return bool(self.pend.get("orphan"))
+
+    @property
+    def sc(self):
+        if self._sc is None:
+            res = self.res
+            self._sc = res.get("structuredContent") if isinstance(res.get("structuredContent"), dict) else {}
+        return self._sc
+
+
+class Answer:
+    """A call's answer at ANSWER, on its way to its client: msg as the driver sent it (masked), out the copy that goes
+    (its id the client's), m the MESSAGE point's findings."""
+
+    def __init__(self, pend, msg, m):
+        self.pend, self.msg, self.m = pend, msg, m
+        self.out = dict(msg)
+        self.out["id"] = pend["id"]
+
+
+class Text:
+    """The hub's own text with the VM's words in it, at TEXT: each step masks text in place."""
+
+    def __init__(self, text):
+        self.text = text
+
+
+class HubStep:
+    """A step of the hub's own (lib/mcp_hub.py: its method step_<name>), listed among the guards so the whole order of a
+    point is in the registry."""
+
+    def __init__(self, name):
+        self.name = name
+
+    def __call__(self, hub, ctx):
+        return getattr(hub, "step_" + self.name)(ctx)
+
+    def __repr__(self):
+        return f"hub.{self.name}"
+
+
+def run(steps, hub, ctx):
+    """The steps of one point, in order, until one returns something (a Refusal or DONE): that, else None."""
+    for step in steps:
+        out = step(hub, ctx)
+        if out is not None:
+            return out
+    return None
+
+
+def name_of(step):
+    """A step's name in the registry's terms ("coordinate.check", "hub.normalise"), for the order test and the docs."""
+    if isinstance(step, HubStep):
+        return repr(step)
+    mod = getattr(step, "__module__", "") or ""
+    return mod.rsplit(".", 1)[-1] + "." + getattr(step, "__name__", "?")

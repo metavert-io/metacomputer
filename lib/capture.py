@@ -183,7 +183,8 @@ def main(argv):
         return usage(err)
     import mcomp_sdk  # noqa: E402  (only once the command line is checked)
     try:
-        # Longer than the hub's own wait for the vault (mcp_hub.CAPTURE_VAULT_S: an approval, then the destinations).
+        # Longer than the hub's own wait for the vault (lib/hubguards/capture_requests.py CAPTURE_VAULT_S: an approval,
+        # then the destinations).
         with mcomp_sdk.Hub(kind="call", timeout=420, env=mcomp_sdk.resolve_env()) as h:
             res = h.request("metacomputer/capture", req, timeout=420) or {}
     except mcomp_sdk.HubError as e:

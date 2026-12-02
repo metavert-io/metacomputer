@@ -1,0 +1,297 @@
+"""The capture requests (`metacomputer secrets capture`, lib/capture.py; SECURITY.md "Keys a site makes (capture)").
+
+Not a step of the pipeline: the hub's answer to metacomputer/capture, under the same rules as an acting call (the
+controller's, capture_owner_problem: not another session's, not during a handoff or the owner's sitting). A handle's
+value, or a field's, the clipboard's or the selection's, is handed only to the vault's socket (lib/mcp_hub.py
+vault_request), which stores it under the owner's rules and destinations; the page's site is read again first, in a
+read of the hub's own. No answer ever holds a value."""
+import json
+import re
+import threading
+import time
+
+import owners
+import secretmask
+from guestkit import manifests as _guest_manifests, registry as _guests
+from hubguards import CLI, clean
+
+# A capture's answer from the vault: an approval may wait 2 minutes (the vault's promptTimeout), then its destinations'
+# checks and deliveries 3 minutes in all (vault/Capture.swift captureDeliveryBudget), then its record and audit.
+CAPTURE_VAULT_S = 360
+CAPTURE_NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}/[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$")   # vault/Capture.swift
+DEST_NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,31}$")
+CAPTURE_ANSWER = ("ok", "status", "reason", "name", "chars", "fingerprint", "capture_id", "kind", "site", "dests", "rule",
+                  "rotated", "previous_kept", "asked", "request_id")
+CLIPBOARD_CLEARED = "[cleared by metacomputer]"   # what the VM's clipboard holds after a capture from it
+_GUEST = _guests.of_env()               # the guest this hub's VM runs (its manifest's copy_keys)
+
+
+class CaptureRequests:
+    """Its part of the hub (registry.PARTS); self is the hub. Its state there: capture_ctx (the hub's own reads for a
+    capture, by request id)."""
+
+    def ask_for_capture(self, tool, args, timeout=15, seen=None):
+        """One read or step of the hub's own for a capture; its answer (or None). Masked like every message (as an
+        answer to this call: its window's), and never passed to a client. seen: a dict that gets what the read showed
+        before it was masked (its site: mask_secrets)."""
+        if self.connect():
+            return None
+        iid = f"mcomp-hub-{next(self.ids)}"
+        ev, box = threading.Event(), []
+        self.capture_ctx[iid] = {"tool": tool, "args": dict(args), "seen": seen}
+        self.internal[iid] = (ev, box, None, self.up_gen)
+        try:
+            if not self.send_up({"jsonrpc": "2.0", "id": iid, "method": "tools/call",
+                                 "params": {"name": tool, "arguments": args}}):
+                return None
+            ev.wait(timeout)
+            return box[0] if box else None
+        finally:
+            self.internal.pop(iid, None)
+            self.capture_ctx.pop(iid, None)
+    def window_read(self, window, pid):
+        """(the site window shows now, its element list) from one read of the hub's own, now: its whole tree with its
+        elements (secretmask.site_of: the browser's own address bar in its toolbar, never its title or the page's
+        text). (None, None) when it can't be read or shows no site; never what an earlier read showed."""
+        pid = pid if isinstance(pid, int) and not isinstance(pid, bool) else self.window_pid.get(window)
+        if not isinstance(pid, int):
+            return None, None
+        # The whole tree (no query), elements and all: the address bar counts only inside the toolbar, before the
+        # page's document. (The read is masked as every message is; a field's value is put back by the hub alone.)
+        seen = {}
+        r = self.ask_for_capture("get_window_state", {"pid": pid, "window_id": window, "include_screenshot": False,
+                                                      "tree_format": "both", "full_output": True}, seen=seen)
+        res = (r or {}).get("result")
+        if not isinstance(res, dict) or res.get("isError"):
+            return None, None
+        sc = res.get("structuredContent") if isinstance(res.get("structuredContent"), dict) else {}
+        els = sc.get("elements") if isinstance(sc.get("elements"), list) else None
+        site = seen.get("site")
+        if not site:
+            # A browser whose address bar has no text in the tree (page mode): the url it reports for the tab, read
+            # now too (a window it can't answer for shows no site).
+            seen2 = {}
+            self.ask_for_capture("get_browser_state", {"pid": pid, "window_id": window, "include_screenshot": False},
+                                 seen=seen2)
+            site = seen2.get("site")
+        return site, els
+    def window_site(self, window, pid):
+        return self.window_read(window, pid)[0]
+    def capture_field(self, els, window, role, label):
+        """(value, None) of the one field among a read's elements whose role and accessible name are these (the
+        vault's fill in reverse: the value is never returned), or (None, why not)."""
+        if els is None:
+            return None, f"window {window} couldn't be read"
+
+        def norm(s):
+            return " ".join(str(s or "").split()).lower()
+        hits = [e for e in els if isinstance(e, dict) and norm(e.get("role")) == norm(role)
+                and norm(e.get("label") or e.get("name")) == norm(label)]
+        if len(hits) != 1:
+            return None, (f"{len(hits)} fields in window {window} are a {clean(role, 40)} named "
+                          f"\"{clean(label, 80)}\"; exactly one must be (read the window to see their names)")
+        value = self.capture.unmask(hits[0].get("value"))
+        if not isinstance(value, str) or not value.strip():
+            return None, "that field is empty"
+        return value, None
+    def clear_clipboard(self, window, pid):
+        """The VM's clipboard overwritten (CLIPBOARD_CLEARED). Whether it was."""
+        w = self.ask_for_capture("clipboard_write", {"text": CLIPBOARD_CLEARED})
+        ok = isinstance((w or {}).get("result"), dict) and not w["result"].get("isError")
+        if not ok:
+            self.note("couldn't clear the VM's clipboard", kind="secrets")
+        return ok
+    def read_clipboard(self):
+        r = self.ask_for_capture("clipboard_read", {"include_text": True})
+        res = (r or {}).get("result")
+        sc = res.get("structuredContent") if isinstance(res, dict) and isinstance(res.get("structuredContent"), dict) else {}
+        return self.capture.unmask(sc.get("text")) if isinstance(sc.get("text"), str) else None
+    def capture_clipboard(self, window, pid, copy):
+        """(value, None) from the VM's clipboard, which is then cleared; or (None, why not). For a selection, the
+        clipboard is cleared first, the guest's own copy chord (its manifest's copy_keys) goes to the window, and only
+        what arrived after counts. Acts on the VM: under the dispatch lock (a handoff refuses)."""
+        if copy:
+            pid = pid if isinstance(pid, int) and not isinstance(pid, bool) else self.window_pid.get(window)
+            if not isinstance(pid, int):
+                return None, f"the hub doesn't know window {window}'s app: read it once (list_windows) or pass --pid"
+            if not self.clear_clipboard(window, pid):
+                return None, "the VM's clipboard couldn't be cleared first, so a copy couldn't be told from what was there"
+            keys = list(_guest_manifests.manifest(_GUEST).get("copy_keys") or ("ctrl", "c"))
+            r = self.ask_for_capture("hotkey", {"keys": keys, "pid": pid, "window_id": window,
+                                                "delivery_mode": "foreground"})
+            if not isinstance((r or {}).get("result"), dict) or r["result"].get("isError"):
+                return None, f"the copy key couldn't be sent to window {window}"
+            time.sleep(0.3)
+        text = self.read_clipboard()
+        cleared = self.clear_clipboard(window, pid)
+        if not text or not text.strip() or text.strip() == CLIPBOARD_CLEARED:
+            return None, ("nothing new arrived on the clipboard: select the key first" if copy else
+                          "the clipboard holds no text") + ("" if cleared else " (and it couldn't be cleared)")
+        return text.strip(), None
+    def on_capture(self, client, msg):
+        """metacomputer/capture (lib/capture.py: `metacomputer secrets capture`; lib/capture_gate.py): a handle's value,
+        or a field's, the clipboard's or the selection's, handed to the vault, which stores it under the owner's rules
+        and destinations (vault/Capture.swift); a --begin shield on or off; the live handles; what the commands outside
+        the hub ask (state: whether a value is held or a shield is on, and its record; mask: text with what the hub
+        holds masked). No answer ever holds a value."""
+        p = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+        action = p.get("action")
+
+        def answer(d):
+            self.capture.scrub(d)                # never a value the hub holds, whatever the answer carries
+            self.reply(client, msg, d)
+
+        def no(status, why, **extra):
+            answer({"ok": False, "status": status, "reason": why, **extra})
+        if action == "status":
+            return answer({"ok": True, "status": "ok", "vm": self.capture.vm, **self.capture.status()})
+        if action == "state":
+            return answer({"ok": True, "status": "ok", **self.capture.state(p.get("since"))})
+        if action == "mask":
+            texts = p.get("texts")
+            if not isinstance(texts, list) or len(texts) > 64 or not all(isinstance(t, str) for t in texts) \
+                    or sum(len(t) for t in texts) > (16 << 20):
+                return no("error", "mask takes texts: up to 64 strings, 16 MB in all")
+            strong = self.capture.any_shield() or self.capture.held()
+            box = list(texts)
+            try:
+                n = self.capture.mask_texts(box, strong=strong)
+            except Exception:       # noqa: BLE001  (text that can't be checked isn't passed back)
+                return no("error", "the text couldn't be checked for secrets")
+            return self.reply(client, msg, {"ok": True, "status": "ok", "texts": box, "hidden": n})
+        if client.kind == "status":
+            return no("error", "a status connection to the metacomputer hub can only read")
+        if action not in ("begin", "end", "handle", "field", "clipboard", "selection"):
+            return no("error", "unknown capture action")
+        why = self.capture_owner_problem(client)
+        if why:
+            return no("denied", why)
+        if action == "end":
+            # Only the controller ends a shield (capture_owner_problem: not another session, not during a handoff).
+            return answer({"ok": True, "status": "ok", "ended": self.capture.end()})
+        w = p.get("window_id")
+        window = w if isinstance(w, int) and not isinstance(w, bool) else None
+        pid = p.get("pid") if isinstance(p.get("pid"), int) and not isinstance(p.get("pid"), bool) else None
+        if action == "begin":
+            want = None
+            if p.get("site") is not None:
+                want = secretmask.origin_of(str(p.get("site")))
+                if not want:
+                    return no("error", "--site: a page's site, like https://console.example.com")
+                if window is None:
+                    return no("error", "--site needs --window-id: the window whose page is checked against it")
+            site = None
+            if window is not None:
+                site = self.window_site(window, pid)
+                if want and site != want:
+                    return no("denied", f"window {window} shows {secretmask.safe_site(site) or 'no site the hub can read'}, "
+                                        f"not {want}: nothing was shielded")
+            stopped = self.stop_recordings_for_secret()
+            shield = self.capture.begin(window, site, p.get("for_s"))
+            # The VM's clipboard is cleared as the shield starts: a --from clipboard capture inside it takes only what
+            # was copied after (lib/capture.py).
+            try:
+                with owners.acting():
+                    cleared = self.clear_clipboard(window, pid)
+            except owners.HandoffOpen as e:
+                self.handoff_seen = time.time()
+                self.capture.end()
+                return no("denied", owners.handoff_refusal(e.rec))
+            except (OSError, TimeoutError) as e:
+                self.note(f"dispatch lock: {e!r}")
+                cleared = False
+            with self.capture.lock:
+                if self.capture.begun:
+                    self.capture.begun["clipboard_cleared"] = cleared
+            return answer({"ok": True, "status": "ok", "shield": shield, "recording_stopped": stopped,
+                           "clipboard_cleared": cleared})
+        name = p.get("name")
+        dests = p.get("dests") if isinstance(p.get("dests"), list) else []
+        if not isinstance(name, str) or not CAPTURE_NAME_RE.match(name):
+            return no("error", "--as NS/NAME: a namespace and a name, letters, digits, '.', '_' and '-' (like "
+                               "myproject/API_KEY)")
+        if len(dests) > 8 or not all(isinstance(d, str) and DEST_NAME_RE.match(d) for d in dests):
+            return no("error", "--to DEST: a destination's name (`metacomputer secrets capture --rules` lists them)")
+        hid = None
+        if action == "handle":
+            h, why = self.capture.take(p.get("handle"), window)
+            if h is None:
+                return no("denied", why)
+            site = h.site
+            if h.window is not None and h.site:
+                # The page's site, checked now: the window's address bar read again, in a read of the hub's own (a read
+                # that shows another site drops the handle; one that shows none, or can't be made, refuses).
+                now = self.window_site(h.window, h.pid)
+                h2, why = self.capture.take(h.hid, window)
+                if h2 is None:
+                    return no("denied", why)
+                if now != h.site:
+                    shows = secretmask.safe_site(now) if now else "no site the hub can read now"
+                    return no("denied", f"window {h.window} doesn't show {h.shown} now (it shows {shows}): nothing "
+                                        "was captured")
+            hid, value, kind, window = h.hid, h.value, h.kind, h.window
+        else:
+            if window is None:
+                return no("error", f"--from {action} needs --window-id: the window whose page the value comes from")
+            if action == "field":
+                # Reads only: the window's address bar and the field, from one read (the same page).
+                role, label = p.get("role"), p.get("label")
+                if not isinstance(role, str) or not isinstance(label, str) or not role or not label:
+                    return no("error", "--from field needs --role and --name (the field's accessible name)")
+                site, els = self.window_read(window, pid)
+                value, why = self.capture_field(els, window, role, label)
+            else:
+                b = self.capture.begun_on(window)
+                if action == "clipboard" and not (b and b.get("clipboard_cleared")):
+                    return no("denied", "--from clipboard works only inside a shield on that window, which clears the "
+                                        "VM's clipboard as it starts: `metacomputer secrets capture --begin --window-id "
+                                        f"{window}` before the key is copied, then copy it, then capture")
+                # The copy key and clearing the clipboard act on the VM: under the dispatch lock, a handoff refuses.
+                try:
+                    with owners.acting():
+                        site = self.window_site(window, pid)
+                        if b and b.get("site") and site != b["site"]:
+                            return no("denied", f"window {window} doesn't show the shield's site now: nothing was "
+                                                "captured")
+                        value, why = self.capture_clipboard(window, pid, copy=action == "selection")
+                except owners.HandoffOpen as e:
+                    self.handoff_seen = time.time()
+                    return no("denied", owners.handoff_refusal(e.rec))
+                except (OSError, TimeoutError) as e:
+                    self.note(f"dispatch lock: {e!r}")
+                    return no("error", f"couldn't check whether the user has the computer; check `{CLI} handoff status`")
+            if value is None:
+                return no("denied", why)
+            if len(value) < secretmask.MIN_REGISTERED:
+                return no("denied", f"that value is shorter than {secretmask.MIN_REGISTERED} characters: not a key a site "
+                                    "made (store it yourself)")
+            kind = secretmask.kind_of(value) or f"a value from the {action}"
+            # Held as a handle from now on, before any further answer could show it: masked wherever it shows, and its
+            # window on display (no screenshot of it) until a whole read of it shows no secret.
+            hid = self.capture.register(value, window, pid, site, kind).hid
+        req = {"op": "capture", "value": value, "name": name, "dests": dests, "site": site or "", "kind": kind,
+               "vm": self.capture.vm, "source": action, "on_behalf_pid": client.peer_pid}
+        if window is not None:
+            req["window_id"] = window
+
+        def last_look():
+            # Right before the value leaves: the user hasn't taken the computer, this client still holds it.
+            why = self.capture_owner_problem(client)
+            return {"ok": False, "status": "denied", "reason": why} if why else None
+        res = self.vault_request(req, CAPTURE_VAULT_S, before_send=last_look)
+        req["value"] = ""
+        # Only the fields a capture answers with, and never one that holds the value (the vault never sends it: a
+        # second check), nor a site that spells a secret.
+        out = {k: res[k] for k in CAPTURE_ANSWER if k in res}
+        if "site" in out:
+            out["site"] = secretmask.safe_site(out["site"] if isinstance(out["site"], str) else "", [value]) or ""
+        if value and value in json.dumps(out):
+            out = {"ok": False, "status": "error", "reason": "the vault's answer was withheld: it held the value"}
+        value = None
+        if out.get("ok") and hid:
+            self.capture.mark_captured(hid, name)
+        out.update({"source": action, "window_id": window})
+        if hid:
+            out["handle"] = hid
+        self.note(f"capture {name} ({action}): {out.get('status')}", kind="secrets")
+        answer(out)
