@@ -3357,7 +3357,10 @@ in the test, so no file holds one whole.
   window, inside a longer token and in `sh`'s output, while its handle would have lived: still masked; in another
   window or inside a `--begin` shield: a handle; around a live key, read from no window: that key renewed and every
   window shielded), a guess a known format or a capture later takes (inside a spent guess's text too), a known
-  format's renewed hold, the bookkeeping bounded, and 10,000 values in one message masked in time;
+  format's renewed hold, the bookkeeping bounded, values in separate fields never matched across them, every longer
+  value with a key inside it held as that key (live ones too), handles made in the order values are met (nested
+  values can't push the live ones out), the hub's brackets in a held value, and 10,000 values in one message masked in
+  time;
 - **masking in each read** through the hub: a window's tree, a page read, a browser state (its tab ids kept), a
   script's result, the clipboard, the hub's notes; `sh` output (best effort; binary output as it is) and the action
   log's records;

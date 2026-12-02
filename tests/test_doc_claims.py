@@ -5077,11 +5077,11 @@ def capture_claims():
         ("SECURITY.md", r"When a guess's time is up, so is the display it put its\s+window on, and the same value found again in that window is still masked \(`\[secret hidden by metacomputer\]`\) but\s+makes no new handle and holds nothing",
          lambda m: secretmask.MASK == "[secret hidden by metacomputer]"
          and "self.spent[(h.window, dg)] = now" in sm and "self._spend(h, now)" in sm
-         and "and kind in GUESS_KINDS and not shielded_here \\\n                        and (home, self._digest(v)) in self.spent:" in sm
+         and "(kind in GUESS_KINDS and not shielded_here\n                                                 and (home, self._digest(v)) in self.spent)" in sm
          and 'if d.get("guess") is not None' in sm),
         ("SECURITY.md", r"inside a `--begin`\s+shield on that window it gets a handle again",
          lambda m: 'shielded_here = bool(begun) and begun["window_id"] in (None, home)' in sm
-         and "and kind in GUESS_KINDS and not shielded_here" in sm),
+         and "(kind in GUESS_KINDS and not shielded_here" in sm),
         ("SECURITY.md", r"A guess is never made from the driver's own ids or the number in a `name=number`\s+pair it writes",
          lambda m: "nv = _NAME_EQ.match(tok)" in sm and "idfield = field is not None and field.lower() in ID_KEYS" in sm
          and "DRIVER_TEXT_KEYS" not in sm),
@@ -5106,8 +5106,9 @@ def capture_claims():
          lambda m: "h.guess, h.kind = False, kind" in sm and "h.seen, h.sticky, h.guess = now, True, False" in sm
          and "(val not in found or (found[val] in GUESS_KINDS and kind not in GUESS_KINDS))" in sm
          and "for h in [h for h in live.values() if h.value in text]:" in sm
-         and "held.setdefault(spans[j][2], kind)" in sm and "for v in sorted(used - set(live)," in sm
-         and sm.index("shown = firm or bool(guesses)") < sm.index("n = replace_values(msg, values, lambda v: texts.get(v, MASK))")),
+         and "m = inner_rx.search(v) if inner_rx is not None and (kind is None or kind in GUESS_KINDS) else None" in sm
+         and sm.index("for h in [h for h in live.values() if h.value in text]:")
+         < sm.index("n = replace_values(msg, values, handle_for) - quiet_n[0]")),
         ("skills/metacomputer/SECRETS.md", r"stays for (\d+) minutes after it was first found, however often you read it",
          lambda m: secretmask.TTL_S == int(m[1]) * 60 and "        if self.guess:\n            return self.made + ttl\n" in sm),
         ("skills/metacomputer/SECRETS.md", r"The value stays in the hub's memory for about (\d+) minutes after it was last read",
