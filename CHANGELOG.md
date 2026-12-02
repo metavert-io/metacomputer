@@ -189,11 +189,16 @@ All notable changes to metacomputer are recorded here. The format follows
   another script's decimal mark: `$1٫2345`). An amount with its cents ends at a space of any kind: "Total $12.34 2
   items" still reads USD 12.34, with a non-breaking space before the count too, and so do "Total $12.34, 2 items" and
   "Total $12.34; 2 items" (a mark and a space after the cents: no grouping follows them), while "$12.34,56" is
-  refused; one without its cents doesn't end at a space before a digit. Every well-formed amount read before reads the same. Tests: the selftest's page totals (each
+  refused. One without its cents ends at a space before other digits unless they could be a group of it (exactly
+  three, digits followed by a separator and a digit, or any after a number grouped with spaces): "Total $12 2 items",
+  "Total JPY 1200 2 items" and "Total ¥1,200 2 items" read as they say. A signed exponent (`$1e+3`, `$1E-3`) and an
+  invisible character inside the number (a zero-width space or joiner, a word joiner, a byte order mark, a soft hyphen)
+  refuse it too. Every well-formed amount read before reads the same. Tests: the selftest's page totals (each
   of those refused; a sentence's full stop, a comma after the amount, a space or a non-breaking space before other
   digits after the cents, and the shapes read before still read) and `tests/test_vault_payments.py` section 15 (an
   agent card at a page showing such a total pays nothing; one with its cents, a non-breaking space and an item count
-  goes ahead, and so does one with a comma or a semicolon and a space after its cents).
+  goes ahead, and so does one with a comma or a semicolon and a space after its cents; T3: a signed exponent and
+  invisible characters refused, "Total $2 2 items" paid as USD 2.00).
 - **A result the hub's checks didn't finish no longer goes out as if checked** (`lib/hubguards/__init__.py` run_each;
   SECURITY.md "The hub and its guards", "Hidden page text"). The steps the hub runs on a call's result shared one try:
   one that raised skipped every step after it, and the answer still went out. A `run_steps` answer whose

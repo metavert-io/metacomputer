@@ -4105,7 +4105,10 @@ a purchase sends one.
    amount is refused, and so is a number that doesn't end at a token boundary (another digit, or a letter, or a
    mark a number could use: any punctuation but a bracket, any space, and a digit, at once or after one more such mark
    or space, right after it: `$1.2345`, `$12.34.56`, `CHF 1'234.50`, `$1 2345.00`, `$1, 234.56`, `$1e3`), never read as
-   the part of it that looks like one; an amount with its cents ends at a space of any kind (`$12.34 2 items`),
+   the part of it that looks like one; so is a signed exponent (`$1e+3`) and an invisible character inside the number
+   (a zero-width space, a word joiner, a soft hyphen); an amount without cents ends at a space before other digits
+   unless they could be a group of it (three digits, digits and then a separator and a digit, or any digits after a
+   number grouped with spaces: `€1 234 56`), so `Total $12 2 items` reads $12; an amount with its cents ends at a space of any kind (`$12.34 2 items`),
    and at a mark followed by a space (`$12.34, 2 items`: no grouping follows the cents), never at a mark followed by a
    digit (`$12.34,56`). Only
    an amount and a currency come out of that text. An explicit currency is kept as written: one this doesn't support is

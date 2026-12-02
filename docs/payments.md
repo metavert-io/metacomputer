@@ -113,7 +113,8 @@ policy ends purchases approved before it, even while a part is under way: the la
 the spending record, is under the vault's lock. A total that's unclear is refused, and the agent hands payment to you:
 several places showing a total (even the same amount), none, zero, a hidden element, a currency the vault doesn't
 support, only a part of the price ("Sub-total", "Sub total", "Items total"), or a number that goes on past an amount
-(`$1.2345`, `$12.34.56`, `$1 2345.00`, `$1e3`: never read as $1.00 or $12.34; `$12.34 2 items` and `$12.34, 2 items` read $12.34, `$12.34,56` is refused). `--total-label` must name the payable
+(`$1.2345`, `$12.34.56`, `$1 2345.00`, `$1e3`, `$1e+3`, an invisible character inside it: never read as $1.00 or $12.34;
+`$12.34 2 items` and `$12.34, 2 items` read $12.34, `$12 2 items` reads $12, `$12.34,56` is refused). `--total-label` must name the payable
 total: it says "total" or "due" and nothing like "sub", "savings", "tax" or "shipping". A drop-down menu
 for the expiry (a `<select>`) can't be filled by the vault: hand that step to the user.
 

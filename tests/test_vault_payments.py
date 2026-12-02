@@ -2915,6 +2915,30 @@ def run(td, procs):
               "$1.12; 2 items) reads as it is and the agent card pays it; and the selftest's shapes ($12.34, 2 items; $12.34; 2 items)",
               all(v[0] == 0 and v[1] == v[3] for v in read2.values())
               and all(f"PASS  page total '{t}'" in st.stdout for t in ("Total $12.34, 2 items", "Total $12.34; 2 items")), read2)
+        # T3 (the second review). A signed exponent or an invisible character inside the number refuses it; a whole amount
+        # followed by a count reads as it says, unless what follows could be a group of it.
+        bad3 = {}
+        for txt in ("Total $1e+3", "Total $1E+3", "Total $1e-3", "Total $1\u200b234.00", "Total $1\u2060234", "Total $1\u00ad234"):
+            sflag("read-text", txt)
+            r3_ = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
+            bad3[ascii(txt)] = (r3_.returncode, js(r3_.stdout).get("reason", "")[:120])
+            if r3_.returncode == 0:
+                client("pay", "--purchase", js(r3_.stdout).get("purchase_id") or "0" * 32, "--done")
+        sflag("read-text", "Total $2 2 items")
+        r3b = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
+        client("pay", "--purchase", js(r3b.stdout).get("purchase_id") or "0" * 32, "--done")
+        sflag("read-text", "Total $1.00")
+        shapes3 = ["Total $1e+3", "Total $1E+3", "Total $1e-3", "Total $1.5e+3", "Total $1\u200b234.00", "Total $1\u200d234",
+                   "Total $1\u2060234", "Total $1\ufeff234", "Total $1\u00ad234", "Total $12.34\u200b5", "Total $12 2 items",
+                   "Total JPY 1200 2 items", "Total \u00a51,200 2 items", "Total $12  3 items", "Total $1 234"]
+        check("T3: an agent card at a page whose total has a signed exponent ($1e+3, $1E+3, $1e-3) or an invisible character "
+              "inside its number (a zero-width space, a word joiner, a soft hyphen) pays nothing: refused, never read as $1.00; "
+              "a whole amount followed by a count reads as it says ($2 2 items: USD 2.00); and the selftest's shapes "
+              "($12 2 items, JPY 1200 2 items, \u00a51,200 2 items read; $1 234 reads USD 1,234.00, a grouped number)",
+              all(v[0] == 2 and "can't be read one way only" in v[1] for v in bad3.values())
+              and r3b.returncode == 0 and js(r3b.stdout).get("total") == "USD 2.00"
+              and all(f"PASS  page total '{t}'" in st.stdout for t in shapes3),
+              (bad3, r3b.stdout[-200:], [ascii(t) for t in shapes3 if f"PASS  page total '{t}'" not in st.stdout]))
         u.send("\x03")
         u.wait(20)
         outputs.append(u.text())
