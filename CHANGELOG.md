@@ -45,7 +45,9 @@ All notable changes to metacomputer are recorded here. The format follows
   text addressing AI agents looked whole and still lifted the mark. A read the check looked at only in part counts as
   unchecked too: past its first 400,000 characters of text or 256 content parts, and one with no text at all (only
   its window id); before, it counted as checked with nothing there. So a marked window whose whole reads are always
-  that large stays marked until a handoff and a read the hub can check, or the mark's 30 minutes. Tests:
+  that large stays marked until a handoff and a read the hub can check, or the mark's 30 minutes. A read whose
+  structured `window_id` is a boolean (an int to Python) no longer hides the call's own `window_id`: the check, and its
+  note when it fails, use the call's window. Tests:
   `tests/test_botcheck.py`,
   `tests/test_hubguards.py` (window 7 marked for reCAPTCHA, then a whole read of it with `"content": {"bad": "shape"}`,
   with the challenge still in its tree and without it; and the reviewers' case through the masks, the result and the

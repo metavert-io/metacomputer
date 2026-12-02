@@ -914,6 +914,30 @@ def audit_case(rh, tree):
           and sc.get("code") == "bot_check" and sc.get("window_id") == 7, (refused, up, got))
 
 
+def bool_window_checks():
+    print("human_checks.py on lib/mcp_hub.py's Hub: a boolean window_id is never a window")
+    rh = RealHub("run-boolwin")
+    hub = rh.hub
+    tree = '- [0] document web "Sign in"\n  - [3] check box "I\'m not a robot" [actions=[press]]'
+    try:
+        res = rh.answer("get_window_state", {"content": [{"type": "text", "text": tree}],
+                                             "structuredContent": {"window_id": True, "pid": 50, "tree_markdown": tree}},
+                        {"pid": 50, "window_id": 7})
+        check("a read whose structured window_id is true, of the call's window 7, showing reCAPTCHA: window 7 is marked "
+              "(the call's window_id is used, not the boolean)", hub.bot_marks.get(7, ("",))[0] == "recaptcha"
+              and first(res).startswith("metacomputer hub: bot check: window 7 shows"), (hub.bot_marks, first(res)))
+        real_bot = hub.mark_bot_check
+        hub.mark_bot_check = secret_boom
+        res = rh.answer("get_window_state", {"content": [{"type": "text", "text": "x"}],
+                                             "structuredContent": {"window_id": False, "pid": 50, "tree_markdown": "x"}},
+                        {"pid": 50, "window_id": 7})
+        hub.mark_bot_check = real_bot
+        check("…and when the step raises, its failure note names window 7 and the mark it keeps",
+              first(res) == botcheck.unchecked_note(7, "recaptcha") and 7 in hub.bot_marks, (first(res), hub.bot_marks))
+    finally:
+        hub.shutdown()
+
+
 def error_text_checks():
     print("lib/mcp_hub.py: an exception inside the hub reaches no client and no log with its text")
     rh = RealHub("run-errors")
@@ -983,6 +1007,7 @@ def main():
     dispatch_checks()
     result_checks()
     bot_unchecked_checks()
+    bool_window_checks()
     error_text_checks()
     print(f"{sum(results)}/{len(results)} passed")
     return 0 if all(results) else 1

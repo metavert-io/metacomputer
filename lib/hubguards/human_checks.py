@@ -29,8 +29,8 @@ class HumanChecks:
         it); a read the check couldn't look at, or one look didn't get to, lifts nothing and says so; when this raises,
         mark's failure step does the same."""
         pend, res, args, sc = r.pend, r.res, r.args, r.sc
-        wid = sc.get("window_id") if isinstance(sc.get("window_id"), int) else args.get("window_id")
-        if not isinstance(wid, int) or isinstance(wid, bool):
+        wid = window_of(sc, args)
+        if wid is None:
             return
         kind, checked = r.bot_scan if r.bot_scan is not None else (None, False)
         now = time.time()
@@ -109,6 +109,15 @@ class HumanChecks:
         return None
 
 
+def window_of(sc, args):
+    """The window a read is of: its structured part's window_id, else the call's; None when neither is one. A boolean
+    is an int to Python, never a window id: one in the structured part doesn't hide the call's."""
+    for wid in (sc.get("window_id"), args.get("window_id")):
+        if isinstance(wid, int) and not isinstance(wid, bool):
+            return wid
+    return None
+
+
 # --- its steps (lib/hubguards/registry.py) --------------------------------------------------------------------------
 def gate(hub, call):
     """ACTING: an acting call that could reach a window marked for a human check is refused."""
@@ -123,8 +132,7 @@ def gate(hub, call):
 
 def mark_failed(hub, r):
     """mark's failure step (run_each): the read says it wasn't checked, and a mark the window has stays."""
-    wid = r.sc.get("window_id") if isinstance(r.sc.get("window_id"), int) else r.args.get("window_id")
-    wid = wid if isinstance(wid, int) and not isinstance(wid, bool) else None
+    wid = window_of(r.sc, r.args)
     held = hub.bot_marks.get(wid) if wid is not None else None
     hub_notes.add(r.res, botcheck.unchecked_note(wid, held[0] if held else None, hub.host_of(r.client)), front=True)
 
