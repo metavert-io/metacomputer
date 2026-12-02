@@ -51,9 +51,10 @@ How what differs on every run is compared (Norm). The old build has no hook for 
     sets are compared, not replaced: what's left of one a moment after it was set (expires_in_s, and a terminal's "N s
     left" and "(N min left)"), and an expiry beside its record's own time, each rounded up (10 seconds, 5 minutes: 600 s
     and 86,400 s, or 600 s and 590 s, compare different). Absolute times (ISO 8601) are compared as their offset from
-    the start of the run they're in (each command, each terminal; rounded to 10 s), and in a record outside a run (the
-    audit log, a file) from the record's own time, or else its earliest; so how they relate survives (ts and until,
-    since and expires, longest_until). Each complete JSON document in an output (a command's answer, a record shown in
+    the start of the run they're in (each command, each terminal; rounded to 10 s; one from before the run started, an
+    earlier step's, as "<before the run>"), and an expiry in a record (until, expires, longest_until) from the record's
+    own time or its since, or else, outside a run (the audit log, a file), from its earliest time; so how they relate
+    survives. Each complete JSON document in an output (a command's answer, a record shown in
     a terminal, pretty-printed or on one line) is parsed first and compared as the value it is. Nothing else.
   - order is compared as it is everywhere. (The purchases one lock or expiry ends are written in the vault's
     dictionary's order, which differs run to run; each lock or expiry in this scenario ends one, and were there two,
@@ -227,7 +228,9 @@ MEASURED_KEYS = {"age_s", "elapsed_ms"}
 # seconds (lifetime()): the moment between (always under LIFETIME_STEP s, always making it shorter) compares the same,
 # and any other lifetime doesn't (600 s against 86,400 s, or against 590 s).
 LIFETIME_KEYS = {"expires_in_s"}
-EXPIRY_FIELDS = {"until", "expires", "expires_at"}
+EXPIRY_FIELDS = {"until", "expires", "expires_at", "longest_until"}
+# What an expiry in the same record is compared from, the first there: the record's own time, or when what it ends began.
+START_FIELDS = ("ts", "since")
 LIFETIME_STEP = 10
 
 
@@ -337,8 +340,10 @@ class Norm:
         t = iso_time(m[0])
         if t is None or self.anchor is None:
             return "<time>"
+        if t - self.anchor < -LIFETIME_STEP / 2:
+            return "<before the run>"           # something that happened earlier in the scenario: when, varies
         off = round((t - self.anchor) / LIFETIME_STEP) * LIFETIME_STEP
-        return f"<run start {'+' if off >= 0 else '-'} {abs(off)} s>"
+        return f"<run start + {off} s>"
 
     def at(self, anchor, v):
         """v, normalised as part of a run that started at `anchor` (Unix seconds; None: no run)."""
@@ -450,21 +455,20 @@ class Norm:
                     out.append(self(x))
             return out
         if isinstance(v, dict):
-            t0 = iso_time(v.get("ts"))
-            # With no record time and no run (a file's record): its times compared from the earliest of them.
+            # An expiry is compared from the record's own time, or when what it ends began (START_FIELDS); with neither,
+            # inside a run, from the run's start (the text rule); in neither (a file's record), from its earliest time.
+            ref = next(((f, iso_time(v.get(f))) for f in START_FIELDS if iso_time(v.get(f)) is not None), (None, None))
             local = None
-            if t0 is None and self.anchor is None:
-                times = [iso_time(x) for x in v.values()]
-                times = [x for x in times if x is not None]
+            if ref[0] is None and self.anchor is None:
+                times = [x for x in (iso_time(y) for y in v.values()) if x is not None]
                 local = min(times) if len(times) >= 2 else None
             out = {}
             for k, x in v.items():
-                t = iso_time(x) if t0 is not None and k in EXPIRY_FIELDS else None
-                tl = iso_time(x) if local is not None else None
-                if t is not None:
-                    out[k] = "<ts + " + lifetime(t - t0)[1:]
-                elif tl is not None:
-                    out[k] = "<earliest + " + lifetime(tl - local)[1:]
+                t = iso_time(x) if k in EXPIRY_FIELDS else None
+                if t is not None and ref[0] is not None:
+                    out[k] = f"<{ref[0]} + " + lifetime(t - ref[1])[1:]
+                elif iso_time(x) is not None and local is not None:
+                    out[k] = "<earliest + " + lifetime(iso_time(x) - local)[1:]
                 else:
                     out[k] = self._field(k, x) if isinstance(x, str) else self(x, key=k)
             return out
