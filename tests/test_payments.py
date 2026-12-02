@@ -56,6 +56,17 @@ def folders_checks():
         check(f"payments/{r}: its docs page ({m['docs']}) is there", os.path.isfile(os.path.join(LAB, page)), m["docs"])
     check("no two rails claim one word, command, route, Swift type, label or metacomputer command",
           not manifests.conflicts(), manifests.conflicts())
+    # The core's own routes are reserved (lib/paykit/manifests.py CORE_ROUTES): every route the core's Swift writes or
+    # decides by, but a rail's (reserveSpend's marker for Shop's completions names Shop's), is one of them.
+    core_text = "\n".join(open(os.path.join(LAB, "vault", f)).read() for f in sorted(os.listdir(os.path.join(LAB, "vault")))
+                          if f.endswith(".swift"))
+    written = set(re.findall(r'\broute(?:: | == )"([a-z0-9]+)"', core_text))
+    written |= {w for lst in re.findall(r'\[((?:"[a-z]+", )*"[a-z]+")\]\.contains\((?:route|r)\)', core_text)
+                for w in re.findall(r'"([a-z]+)"', lst)}
+    rail_routes = {manifests.manifest(r)["route"] for r in registry.RAILS} - {None}
+    check("the core's own routes are reserved: every route the core's Swift writes, or decides a purchase or a fill by, is "
+          "in CORE_ROUTES (card, element, keyboard), and no rail has one", "card" in written and written - rail_routes
+          <= set(manifests.CORE_ROUTES) and not rail_routes & set(manifests.CORE_ROUTES), (sorted(written), rail_routes))
     check("the vault's build takes the rails (lib/paykit/vault.py check: manifests, Swift files, names)",
           not vault.problems(), vault.problems())
     gitignored = subprocess.run(["git", "-C", LAB, "check-ignore", "-q", "payments/shop/vault/ShopRail.swift"]).returncode

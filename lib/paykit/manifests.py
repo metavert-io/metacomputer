@@ -12,7 +12,8 @@ A manifest is a JSON object, checked by check():
                product, never a shop), also as a part of a name written in camelCase (runShop, ShopProxy, shopName)
     signals    the checkout signals it reads, each in a line (docs/payments-rails.md); none for a rail that reads none
     commands   the vault commands it adds (`mcomp-vault COMMAND ...`; its Swift declares and runs them)
-    route      optional: the word its purchases carry as their route (the audit log's `route`, the spending record)
+    route      optional: the word its purchases carry as their route (the audit log's `route`, the spending record);
+               never one of the core's own (CORE_ROUTES)
     vault      optional: its Swift type that conforms to PaymentRail (vault/PaymentRails.swift), declared in one of its
                vault/*.swift files, which scripts/build-vault.sh compiles into mcomp-vault (lib/paykit/vault.py)
     cli        optional, with program: the metacomputer command that runs its Python (`metacomputer shop`)
@@ -36,6 +37,11 @@ COMMAND = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
 ROUTE = re.compile(r"[a-z][a-z0-9]{1,15}")
 SWIFT_TYPE = re.compile(r"[A-Z][A-Za-z0-9]{0,40}Rail")
 PROGRAM = re.compile(r"[a-z][a-z0-9_]{0,31}\.py")
+# The routes the core writes itself, which no rail may take: `card`, a card fill's purchases (the core decides by it:
+# the reusable-card warning, what the hub masks while a purchase is open, how a purchase ends), and `element` and
+# `keyboard`, how a fill typed (the audit log's `route` holds those too). tests/test_payments.py checks the core's
+# Swift names no other.
+CORE_ROUTES = ("card", "element", "keyboard")
 # Each text field's longest: one line of printable characters (lib/gensafe.py text).
 TEXT = {"label": 64, "about": 200}
 SIGNAL_TEXT = 160
@@ -93,6 +99,9 @@ def check(rail):
         bad.append("'commands' isn't a list of different vault command words (lowercase, words joined by -)")
     if "route" in raw and gensafe.matches(raw["route"], ROUTE, "x"):
         bad.append("'route' isn't a lowercase word of 2 to 16 letters and digits")
+    elif "route" in raw and raw["route"] in CORE_ROUTES:
+        bad.append(f"'route' {raw['route']!r} is the core's own (lib/paykit/manifests.py CORE_ROUTES): a rail's purchases "
+                   "carry a word of their own")
     if "vault" in raw and gensafe.matches(raw["vault"], SWIFT_TYPE, "x"):
         bad.append("'vault' isn't a Swift type's name ending in Rail (letters and digits, a capital first)")
     if ("cli" in raw) != ("program" in raw):

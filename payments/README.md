@@ -16,7 +16,8 @@ payments/<rail>/
   manifest.json        what it is (lib/paykit/manifests.py says each field): label, about, docs, owners (CODEOWNERS);
                        words (the words that name it, which no shared code may use); signals (the checkout signals it
                        reads); commands (the vault commands it adds); route (the word its purchases carry in the audit
-                       log and the spending record); vault (its Swift type, conforming to PaymentRail); cli and program
+                       log and the spending record, never one the core writes itself: card, element, keyboard); vault
+                       (its Swift type, conforming to PaymentRail); cli and program
                        (the metacomputer command that runs its Python)
   vault/*.swift        its Swift, compiled into the vault (mcomp-vault) by scripts/build-vault.sh: its commands, the
                        unlock process's requests it serves, and its type (see The interface)

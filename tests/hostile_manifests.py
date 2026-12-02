@@ -772,7 +772,8 @@ def payments(check):
     # words, commands, routes, programs: each a word of its own shape
     for key, value in (("words", [".*"]), ("words", ["shop cli"]), ("words", []), ("words", ["x"]), ("words", ["Shop", "Shop"]),
                        ("commands", ["shop complete"]), ("commands", ["`x`"]), ("commands", ["-x"]),
-                       ("route", "Shop"), ("route", '"shop"; x'), ("program", "../../bin/sh"), ("program", "shop.sh"),
+                       ("route", "Shop"), ("route", '"shop"; x'), ("route", "card"), ("route", "keyboard"),
+                       ("program", "../../bin/sh"), ("program", "shop.sh"),
                        ("cli", "shop; rm -rf"), ("signals", ["two\nlines"]), ("signals", "one")):
         field = repr(key)
         bad = refused("shop", top(key, value), field)
