@@ -236,9 +236,10 @@ def vault_checks(td):
 SHARED = ("vault", "bin", "scripts", "lib", "install.sh", "get.sh", "bench", "providers", "coding-agents", "sinks", "tools",
           "guests", "browsers")
 LINT_FILES = {
-    "vault/Store.swift": "the vault's store, which this refactor leaves as it is (the brief's rule: the store doesn't "
-                         "change): its sealed fields hold the rails' state by these names in every vault (`wba`, "
-                         "`ap2_key`, `shop_cli`, `unresolved`, `spend_key`), and its comments say what each is",
+    "vault/Store.swift": "the vault's store, which this refactor leaves as it is but for one comment's pointer to where "
+                         "Web Bot Auth's key type now lives (the brief's rule: the store doesn't change): its sealed "
+                         "fields hold the rails' state by these names in every vault (`wba`, `ap2_key`, `shop_cli`, "
+                         "`unresolved`, `spend_key`), and its comments say what each is",
     "vault/Approvals.swift": "the vault's approvals, which this refactor leaves as it is (as above): `policy` takes the "
                              "`shop` secret kind's caps, and refuses an agent policy for a card from a Shop spend request",
 }
