@@ -103,6 +103,16 @@ All notable changes to metacomputer are recorded here. The format follows
   the same way. Tests: `payments/merchant-rules/tests/cases.json` (that sentence and close variants: "unclear"), the
   selftest, and `tests/test_vault_payments.py` section 15 (an agent card refused at six such stores before anything is
   read from the page; an asking card's question says "can't tell" and its approval goes ahead).
+- **A malformed amount is refused, never read as the amount it starts with** (`vault/Payments.swift` amountAtStart;
+  SECURITY.md and docs/payments.md, "Paying for things"). The total after "Total" was matched by a pattern that could
+  stop early: `$1.2345` read as USD 1.00, `$12.34.56` as USD 12.34, `CHF 1'234.50` as CHF 1.00, and that prefix could
+  pass the caps and appear in the approval. Now a number followed straight away by another digit, or by a decimal or
+  grouping mark (a point, a comma, an apostrophe, a non-breaking, narrow or thin space) and a digit, is refused as an
+  amount that can't be read one way only. A plain space doesn't count ("Total $12.34 2 items" still reads USD 12.34),
+  and every amount shape read before is read the same. Tests: the selftest's page totals (excess precision, repeated
+  separators, an apostrophe and spaces as grouping refused; a sentence's full stop, a comma after the amount, a space
+  before other digits and the shapes read before still read) and `tests/test_vault_payments.py` section 15 (an agent
+  card at a page showing such a total pays nothing).
 - **A result the hub's checks didn't finish no longer goes out as if checked** (`lib/hubguards/__init__.py` run_each;
   SECURITY.md "The hub and its guards", "Hidden page text"). The steps the hub runs on a call's result shared one try:
   one that raised skipped every step after it, and the answer still went out. A `run_steps` answer whose

@@ -2830,6 +2830,30 @@ def run(td, procs):
               and rc8 == 0 and re.fullmatch(r"[0-9a-f]{32}", res8.get("purchase_id") or ""), (q8[-600:], text8[-300:]))
         srv.agents = OPEN_AGENTS
 
+        # 9. A total whose number goes on past an amount is refused, never read as the part a pattern took.
+        bad9 = {}
+        for txt in ("Total $1.2345", "Total $12.34.56", "Total $1,234.5678", "Total 12.3456 Total $5.00"):
+            sflag("read-text", txt)
+            r9 = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
+            bad9[txt] = (r9.returncode, js(r9.stdout).get("reason", "")[:160])
+            if r9.returncode == 0:
+                client("pay", "--purchase", js(r9.stdout).get("purchase_id") or "0" * 32, "--done")
+        sflag("read-text", "Total $1.00")
+        check("9: an agent card at a page whose total goes on past an amount ($1.2345, $12.34.56, $1,234.5678, or a second "
+              "place after one like it) pays nothing: refused as a total that can't be read one way only, never read as "
+              "USD 1.00, 12.34, 1,234.56 or 5.00", all(v[0] == 2 and "can't be read one way only" in v[1] for v in bad9.values()), bad9)
+        refused9 = ["Total $1.2345", "Total $12.34.56", "Total $1,2345", "Total $1,234.5678", "Total CHF 1'234.50", "Total $1\u2009234.00",
+                    "Total \u20ac1\u00a0234\u00a056", "Total 12.3456 Total $5.00"]
+        read9 = ["Total $12.34.", "Total $1,234.56, tax included", "Total $12.34 2 items", "Total: 1 234,56 \u20ac", "Total 12,5 \u20ac",
+                 "Total $1,234,567.89", "Total \u20ac12,345", "Total 12.34USD", "Total $0.99"]
+        check("9 (selftest): page totals with excess precision, a repeated separator, an apostrophe or a narrow, thin or "
+              "non-breaking space as a grouping mark refused; a full stop, a comma or a space before other digits after the "
+              "amount, and the shapes read before, read as they were", all(f"PASS  page total '{t}'" in st.stdout for t in refused9 + read9),
+              [t for t in refused9 + read9 if f"PASS  page total '{t}'" not in st.stdout])
+        u.send("\x03")
+        u.wait(20)
+        outputs.append(u.text())
+
     # --- no value anywhere -------------------------------------------------------------------------------------------------
     with section('no value anywhere'):
         recs = json.dumps(audit_recs())

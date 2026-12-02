@@ -204,6 +204,15 @@ func pageNumber(_ raw: String, currency: String?) -> Int? {
     return Int(digits + frac)
 }
 
+/// Whether the text right after a number goes on with it: a digit, or a decimal or grouping mark (a point, a comma, an
+/// apostrophe, a non-breaking, narrow or thin space) followed by one. A plain space doesn't count ("Total $12.34 2 items").
+func numberRunsOn(_ after: String) -> Bool {
+    let u = Array(after.unicodeScalars.prefix(2))
+    guard let c = u.first else { return false }
+    if CharacterSet.decimalDigits.contains(c) { return true }
+    return ".,'\u{2019}\u{00A0}\u{202F}\u{2009}".unicodeScalars.contains(c) && u.count == 2 && CharacterSet.decimalDigits.contains(u[1])
+}
+
 /// An amount at the start of `text` (after spaces, ":" or "="): (amount, why not). An explicit currency is kept as written:
 /// one ISO 4217 code that isn't supported is refused, never read as another. A "$" alone is the card's caps currency when
 /// that's a dollar currency, else USD; with no currency at all, the amount has none (caps then refuse it).
@@ -239,6 +248,10 @@ func amountAtStart(_ text: String, cardCurrency: String?) -> (Money?, String?) {
     if g(1) != nil, let after = g(3), after != g(1), !(g(1) == "€" && after == "EUR") {
         return (nil, "it names two currencies")
     }
+    // The number must end where the match does: one that goes on ("$1.2345", "$12.34.56", "CHF 1'234.50") is longer than
+    // any amount, and the part of it the pattern took is never the total.
+    let numEnd = m.range(at: 2).location + m.range(at: 2).length
+    if numberRunsOn(ns.substring(from: numEnd)) { return (nil, "its amount can't be read one way only (its number goes on past it)") }
     // Without a currency, only a number written with a 2-digit fraction counts: "2 items" or "3 of 4" aren't totals.
     if cur == nil && !matches(num, "[.,][0-9]{2}$") { return (nil, "no amount follows it") }
     guard let v = pageNumber(num, currency: cur), v <= 1_000_000_000 else { return (nil, "its amount can't be read one way only") }
@@ -698,7 +711,15 @@ func paymentSelftest(_ check: (String, Bool) -> Void) {
         ("Total CA$5.00", "USD", 500, "CAD"), ("Total USD 1,000", nil, 100000, "USD"), ("Total $7.50", "CAD", 750, "CAD"), ("Total £3", nil, 300, "GBP"),
         ("Total 1.234", "USD", nil, nil), ("Grand total: 42.00 EUR", nil, 4200, "EUR"), ("Total $100.00 Total savings $1.00", nil, 10000, "USD"), ("Sub-total $90.00 Total $100.00", nil, 10000, "USD"),
         ("Sub total $90.00", nil, nil, nil), ("Sub\u{2011}total $90.00", nil, nil, nil), ("Total $5.00 Total $5.00", nil, nil, nil), ("Items total $9.00 Total $9.50", nil, 950, "USD"),
-        ("Total BHD 4.00", "USD", nil, nil), ("Total $0.00", nil, nil, nil), ("Total $5.00 ... Total $6.00", nil, nil, nil), ("Total VAT 12.00", nil, nil, nil)]
+        ("Total BHD 4.00", "USD", nil, nil), ("Total $0.00", nil, nil, nil), ("Total $5.00 ... Total $6.00", nil, nil, nil), ("Total VAT 12.00", nil, nil, nil),
+        // A number that goes on past an amount is refused, never read as the part the pattern took; every shape read
+        // before reads the same.
+        ("Total $1.2345", nil, nil, nil), ("Total $12.34.56", nil, nil, nil), ("Total $1,2345", nil, nil, nil), ("Total $1,234.5678", nil, nil, nil),
+        ("Total CHF 1'234.50", nil, nil, nil), ("Total €1\u{00A0}234\u{00A0}56", nil, nil, nil), ("Total $1\u{2009}234.00", nil, nil, nil),
+        ("Total 12.3456 Total $5.00", "USD", nil, nil),
+        ("Total $12.34.", nil, 1234, "USD"), ("Total $1,234.56, tax included", nil, 123456, "USD"), ("Total $12.34 2 items", nil, 1234, "USD"),
+        ("Total: 1 234,56 €", nil, 123456, "EUR"), ("Total 12,5 €", nil, 1250, "EUR"), ("Total $1,234,567.89", nil, 123456789, "USD"),
+        ("Total €12,345", nil, 1234500, "EUR"), ("Total 12.34USD", nil, 1234, "USD"), ("Total $0.99", nil, 99, "USD"), ("Total: 12,34\u{00A0}€", nil, 1234, "EUR")]
     for (text, cur, want, wantCur) in totals {
         let (m, _) = parsePageTotal([text], cardCurrency: cur)
         check("page total '\(text)'", m?.minor == want && m?.currency == wantCur)
