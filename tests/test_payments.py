@@ -72,6 +72,10 @@ def build_copy(t):
     os.makedirs(os.path.join(root, "scripts"))
     for f in ("build-vault.sh", "strictargs.sh", "safe-rmtree.sh", "lib.sh"):
         shutil.copy2(os.path.join(LAB, "scripts", f), os.path.join(root, "scripts", f))
+    # A checkout's git: what it tracks and ignores is what lib/paykit/vault.py asks about a rail's vault/.
+    shutil.copy2(os.path.join(LAB, ".gitignore"), os.path.join(root, ".gitignore"))
+    subprocess.run(["git", "init", "-q", root], check=True, capture_output=True)
+    subprocess.run(["git", "-C", root, "add", "-A"], check=True, capture_output=True)
     stubs = os.path.join(t, "stubs")
     os.makedirs(stubs)
     rec = os.path.join(t, "swiftc-args")
@@ -121,10 +125,31 @@ def build_checks():
         check("a folder that isn't registered is never compiled, and doesn't change the hash",
               not any("unlisted" in a.lower() for a in args2) and h2 == h1, (h1, h2))
         shutil.rmtree(os.path.join(root, "payments", "unlisted"))
+        # What a Mac or an editor leaves in a rail's vault/, which git doesn't track: passed over (never compiled or hashed).
+        vd = os.path.join(root, "payments", "ap2", "vault")
+        strays = [".DS_Store", ".AP2Rail.swift.swp", "AP2Rail.swift~", "#AP2Rail.swift#", "disk.img"]
+        for n in strays:
+            with open(os.path.join(vd, n), "w") as f:
+                f.write("x\n")
+        r4, args4, h4 = run()
+        check("the build passes over what a Mac or an editor leaves in a rail's vault/ that git doesn't track (.DS_Store, a "
+              "swap file, Foo.swift~, an autosave, a file .gitignore names): never compiled, and the source hash is the same",
+              args4 and h4 == h1 and not any(os.path.basename(a) in strays for a in args4), (h1, h4, r4.stderr[-400:]))
+        for n in strays:
+            os.remove(os.path.join(vd, n))
+
+        def tracked(name):
+            with open(os.path.join(vd, name), "w") as f:
+                f.write("notes\n")
+            subprocess.run(["git", "-C", root, "add", "-f", os.path.join(vd, name)], check=True, capture_output=True)
         # Refusals, each before swiftc runs: a link, a core file's name, a file that isn't Swift, no declared type.
         cases = [("a rail's Swift file that's a link", lambda: os.symlink(os.path.join(root, "vault", "Util.swift"),
                                                                            os.path.join(root, "payments", "ap2", "vault", "Linked.swift")),
-                  "isn't a plain file"),
+                  "is a link"),
+                 ("a link in a rail's vault/ whatever its name (.DS_Store)", lambda: os.symlink(
+                     os.path.join(root, "vault", "Util.swift"), os.path.join(vd, ".DS_Store")), "is a link"),
+                 ("a file git tracks in a rail's vault/ that isn't Swift (notes.txt), or one .gitignore names (.DS_Store)",
+                  lambda: (tracked("notes.txt"), tracked(".DS_Store")), "vault/notes.txt isn't a Swift file"),
                  ("a rail's Swift file named as a core file", lambda: shutil.copy(os.path.join(root, "vault", "Util.swift"),
                                                                                 os.path.join(root, "payments", "ap2", "vault", "Util.swift")),
                   "vault/Util.swift"),
@@ -138,10 +163,12 @@ def build_checks():
             make()
             r, args3, _ = run()
             check(f"the build refuses {what} before it compiles anything, saying why", r.returncode != 0 and not args3
-                  and words in r.stderr, (r.returncode, r.stderr[-400:]))
+                  and words in r.stderr and (".DS_Store" not in what or "vault/.DS_Store" in r.stderr),
+                  (r.returncode, r.stderr[-400:]))
             shutil.rmtree(os.path.join(root, "payments"))
             shutil.copytree(snap, os.path.join(root, "payments"), symlinks=True)
             shutil.rmtree(snap)
+            subprocess.run(["git", "-C", root, "add", "-A", "payments"], check=True, capture_output=True)
     finally:
         shutil.rmtree(t, ignore_errors=True)
     src = open(os.path.join(LAB, "scripts", "build-vault.sh")).read()

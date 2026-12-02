@@ -81,4 +81,6 @@ A manifest's values reach the vault's build (Swift), CODEOWNERS and the docs, so
 (`lib/paykit/manifests.py` check: a Swift type's name, lowercase words, one line of printable text...) and written for
 where it lands (`lib/gensafe.py`). `scripts/gen-payments.py` and `scripts/build-vault.sh` refuse a manifest that fails,
 naming the rail and the field (tests/hostile_manifests.py tries each with what would break out of it), and the build
-compiles only the registered rails' files: never a link, nor a file with a core file's name.
+compiles only the registered rails' files: never a link, nor a file with a core file's name. Anything else in a rail's
+`vault/` stops the build, except what a Mac or an editor leaves there and git doesn't track (`.DS_Store`, `Foo.swift~`,
+a swap file, what .gitignore names), which is never compiled or hashed.

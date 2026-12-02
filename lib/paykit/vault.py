@@ -13,9 +13,12 @@ no folder that isn't registered (lib/paykit/registry.py) does at all.
 Each command checks first and writes nothing when a rail isn't sound (exit 1, saying why on stderr): the build stops
 there. A rail's Swift file is a plain file (never a link) named like a Swift type, and no two files the build compiles
 have the same name (the core's vault/*.swift, every rail's and the ones the build writes): swiftc refuses a name given
-twice, and a rail's file must never take a core file's place. Works under any python3 (macOS's 3.9 included)."""
+twice, and a rail's file must never take a core file's place. Anything else in a rail's vault/ is refused too, unless
+it's what a Mac or an editor leaves there and git doesn't track (stray()): never compiled or hashed, it can't change the
+build. Works under any python3 (macOS's 3.9 included)."""
 import os
 import re
+import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -26,6 +29,39 @@ from paykit import manifests, registry  # noqa: E402
 SWIFT_FILE = re.compile(r"[A-Z][A-Za-z0-9]{0,63}\.swift")
 # The files scripts/build-vault.sh writes for each build, beside the vault's own.
 GENERATED = ("BuildInfo.swift", "Recognition.swift", "SinkDefs.swift", "PaymentRailList.swift")
+
+
+# An editor's leftovers beside a file it edits: a backup (Foo.swift~), an autosave (#Foo.swift#), a swap file
+# (Foo.swift.swp, .swo, .swx; vim's own start with a dot as well).
+LEFTOVER = re.compile(r".+~|#.+#|.+\.sw[opx]")
+
+
+def _git(args, stdin=None):
+    """git's answer about the repository's files (the paths it prints, NUL-separated), or None when there's no git
+    repository here (a copy that isn't a checkout: then nothing is tracked or ignored)."""
+    try:
+        r = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", LAB] + args, input=stdin, capture_output=True,
+                           timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if r.returncode not in (0, 1):          # check-ignore: 1 when nothing is ignored; 128 outside a repository
+        return None
+    return [x for x in r.stdout.decode("utf-8", "surrogateescape").split("\0") if x]
+
+
+def stray(rail, names):
+    """The names in payments/<rail>/vault/ (none of them a Swift file's) that the build leaves alone: what git doesn't
+    track and either ignores (.DS_Store, __pycache__/: .gitignore) or a Mac or an editor leaves there (a dotfile, an
+    editor's leftover). Never compiled or hashed, so they can't change the build. A file git tracks is never one: it
+    goes to every checkout, so a tracked file that isn't Swift is refused (a link is refused before this is asked)."""
+    rel = f"payments/{rail}/vault/"
+    tracked = {p[len(rel):].split("/")[0] for p in (_git(["ls-files", "-z", "--", rel]) or []) if p.startswith(rel)}
+    left = [n for n in names if n not in tracked]
+    ignored = set()
+    if left:
+        out = _git(["check-ignore", "-z", "--stdin"], stdin="".join(rel + n + "\0" for n in left).encode())
+        ignored = {p[len(rel):] for p in (out or []) if p.startswith(rel)}
+    return {n for n in left if n in ignored or n.startswith(".") or n == "__pycache__" or LEFTOVER.fullmatch(n)}
 
 
 def _vault_dir(rail):
@@ -40,11 +76,18 @@ def rail_files(rail):
     if not os.path.isdir(d):
         return [], []
     files, bad = [], []
-    for n in sorted(os.listdir(d)):
+    names = sorted(os.listdir(d))
+    links = {n for n in names if os.path.islink(os.path.join(d, n))}
+    left = stray(rail, [n for n in names if not n.endswith(".swift") and n not in links])
+    for n in names:
         p = os.path.join(d, n)
+        if n in links:
+            bad.append(f"payments/{rail}/vault/{n} is a link (a rail's files are its own, never links)")
+            continue
         if not n.endswith(".swift"):
-            if n != "__pycache__":
-                bad.append(f"payments/{rail}/vault/{n} isn't a Swift file (only *.swift go there)")
+            if n not in left:
+                bad.append(f"payments/{rail}/vault/{n} isn't a Swift file (only *.swift go there; what a Mac or an editor "
+                           "leaves there is passed over unless git tracks it)")
             continue
         if not SWIFT_FILE.fullmatch(n):
             bad.append(f"payments/{rail}/vault/{n}: a Swift file's name is a type's (a capital, then letters and digits)")
