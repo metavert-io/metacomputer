@@ -841,6 +841,20 @@ def shop_currencies_agree():
             and s.index("let m2 = co2.flatMap { checkoutTerms($0).0 }") < s.index("if let why = reserveAccountCompletion(pu, s, tag:"))
 
 
+def rules_understood():
+    """A rule about checkout or agents that the vault can't read leaves /agents.md "can't tell": every sentence that
+    speaks of them is one of the patterns or plainly permissive (a permission word, nothing that narrows it); `known` asks
+    for that, and opPay's decision on unknown rules (an agent card refuses; the question says can't tell) is the core's."""
+    m = raw("payments/merchant-rules/vault/MerchantRules.swift")
+    core = raw("vault/PaymentServer.swift")
+    return ('var known: Bool { (agentsMD == "found" && understood) || agentsMD == "none" }' in m
+            and "return !matches(sentence, topic) || (scripted + cardEntry + handoff).contains { matches(sentence, $0) }" in m
+            and "|| (matches(sentence, permits) && !matches(sentence, narrows))" in m
+            and "r.understood = p.understood" in m and "p.shopify, p.understood)" in m
+            and all(w in m for w in ("check[- ]?outs?", "pay\\\\w*", "agents?", "automat\\\\w*", "only", "must", "requir\\\\w*", "human\\\\w*", "n't"))
+            and "if !rules.known && agent {" in core and 'notes: rules.known ? [] : ["Store\'s agent rules: can\'t tell"]' in core)
+
+
 def vault_types_on_its_own_path():
     """The vault reaches the VM with /usr/bin/ssh itself; nothing in vault/ talks to the hub."""
     files = [f for f in os.listdir(os.path.join(LAB, "vault")) if f.endswith(".swift")]
@@ -3383,7 +3397,7 @@ CLAIMS = [
      lambda m: 'if !["", "text/plain", "text/markdown", "text/x-markdown"].contains(ctype) {' in raw("payments/merchant-rules/vault/MerchantRules.swift")
      and "} else if htmlMarkers.contains(where: { low.contains($0) }) {" in raw("payments/merchant-rules/vault/MerchantRules.swift")
      and "let low = text.lowercased()" in raw("payments/merchant-rules/vault/MerchantRules.swift") and "text.prefix(4096)" not in raw("payments/merchant-rules/vault/MerchantRules.swift")
-     and 'var known: Bool { agentsMD == "found" || agentsMD == "none" }' in raw("payments/merchant-rules/vault/MerchantRules.swift")
+     and 'var known: Bool { (agentsMD == "found" && understood) || agentsMD == "none" }' in raw("payments/merchant-rules/vault/MerchantRules.swift")
      and "if !rules.known && agent {" in raw("vault/PaymentServer.swift")),
     ("SECURITY.md", r"an\s+asking card's question and its summary \(Touch ID, `requests`, a passphrase approval\) say \"can't tell\"",
      lambda m: 'notes: rules.known ? [] : ["Store\'s agent rules: can\'t tell"]' in raw("vault/PaymentServer.swift")
@@ -3628,6 +3642,16 @@ CLAIMS = [
     ("docs/payments.md", r"A checkout that names two currencies \(its own and its total's, say\), or one that isn't text, is refused "
                          r"before you're asked",
      lambda m: shop_currencies_agree()),
+    ("SECURITY.md", r"Read is not understood: every sentence of it that speaks of checkout, payment, purchases, orders, agents, "
+                    r"bots, scripts or automation must be one of those rules or plainly permissive \(it says agents may, can or are "
+                    r"welcome to, and nothing that narrows it: no negation, \"only\", \"must\", \"require\" or a person\); any other "
+                    r"\(\"Do not automate checkout\.\"\) makes the rules \"can't tell\"",
+     lambda m: rules_understood()),
+    ("docs/payments.md", r"Reading the file isn't understanding it: a sentence about checkout, payment, purchases, orders, agents, bots, "
+                         r"scripts or automation that's neither one of those nor plainly permissive .*? makes the rules \"can't tell\", "
+                         r"below\. \"Do not automate checkout\.\" is one: an agent card refuses there, and a card that asks says so in "
+                         r"its question, so you decide",
+     lambda m: rules_understood()),
     ("SECURITY.md", r"the payable total's own currency, when it names one,\s+must be the checkout's",
      lambda m: 'if let c = payable[0]["currency"] { guard let cs = c as? String else' in raw("payments/ap2/vault/AP2.swift")),
     ("SECURITY.md", r"A clip-path counts only\s+when it can be placed exactly",

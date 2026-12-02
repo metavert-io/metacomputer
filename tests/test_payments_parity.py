@@ -550,6 +550,7 @@ AGENTS_CASES = [
     "No automated checkouts.", "Bot purchases are prohibited here.", "Don't type payment details into our forms.",
     "Hand off to the customer at payment.", "Automated purchasing is welcome.", "", "x" * 300,
     "You must not submit credit card information. Thanks!", "Agents: do NOT fallback to scripts.",
+    "# Agents\nDo not automate checkout.\n",
 ]
 UCP_CASES = [
     '{"payment":{"handlers":[{"id":"dev.shopify.shop_pay"},{"id":"com.google.pay"}]},"capabilities":["dev.ucp.shopping.ap2_mandate"]}',

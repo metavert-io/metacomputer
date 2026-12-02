@@ -1,5 +1,5 @@
 {
-  "about": "/agents.md texts and what `merchant-rules --file` makes of them: card_fill (forbidden | allowed), forbids, buyer_continues, shopify",
+  "about": "/agents.md texts and what `merchant-rules --file` makes of them: card_fill (forbidden | allowed | unclear: a rule about checkout or agents it can't read, which an agent card refuses), forbids, buyer_continues, shopify",
   "cases": [
     {"text": "## Checkout\nDo not work around the tools by *scripting* checkout forms or page controls.\nIf checkout tools are unavailable, ask the buyer to continue on the checkout page. Do not fall back to scripted form fills.\nPowered by Shopify.",
      "card_fill": "forbidden", "forbids": ["no-scripted-checkout"], "buyer_continues": true, "shopify": true},
@@ -13,6 +13,30 @@
      "shopify": false},
     {"text": "You must not submit credit card information. Thanks!", "card_fill": "forbidden", "forbids": ["no-card-entry"],
      "buyer_continues": false, "shopify": false},
-    {"text": "Automated purchasing is welcome.", "card_fill": "allowed", "forbids": [], "buyer_continues": false, "shopify": false}
+    {"text": "Automated purchasing is welcome.", "card_fill": "allowed", "forbids": [], "buyer_continues": false, "shopify": false},
+    {"text": "Do not automate checkout.", "card_fill": "unclear",
+     "forbids": [], "buyer_continues": false, "shopify": false},
+    {"text": "# Agents\nDo not automate checkout.\n", "card_fill": "unclear",
+     "forbids": [], "buyer_continues": false, "shopify": false},
+    {"text": "Don't automate checkout.", "card_fill": "unclear",
+     "forbids": [], "buyer_continues": false, "shopify": false},
+    {"text": "Please do not automate the checkout process.", "card_fill": "unclear",
+     "forbids": [], "buyer_continues": false, "shopify": false},
+    {"text": "Checkout must not be automated.", "card_fill": "unclear",
+     "forbids": [], "buyer_continues": false, "shopify": false},
+    {"text": "Automating checkout is not allowed.", "card_fill": "unclear",
+     "forbids": [], "buyer_continues": false, "shopify": false},
+    {"text": "Never automate purchases on this site.", "card_fill": "unclear",
+     "forbids": [], "buyer_continues": false, "shopify": false},
+    {"text": "AI agents may not complete checkout.", "card_fill": "unclear",
+     "forbids": [], "buyer_continues": false, "shopify": false},
+    {"text": "Agents should not place orders.", "card_fill": "unclear",
+     "forbids": [], "buyer_continues": false, "shopify": false},
+    {"text": "Checkout is for humans only.", "card_fill": "unclear",
+     "forbids": [], "buyer_continues": false, "shopify": false},
+    {"text": "Automated checkout will result in account suspension.", "card_fill": "unclear",
+     "forbids": [], "buyer_continues": false, "shopify": false},
+    {"text": "# Agents\nYou may browse and compare.\nDo NOT automate *checkout*.\n", "card_fill": "unclear",
+     "forbids": [], "buyer_continues": false, "shopify": false}
   ]
 }

@@ -4054,7 +4054,11 @@ a purchase sends one.
    anything is asked or read in the VM, and the agent is told to hand payment to you (`metacomputer handoff --why
    payment`). Only a file that's plainly an agents.md counts as rules: served as text or Markdown (or with no type),
    whole, valid text with no control characters, and no web page's markers anywhere in it (`<html`, `<script`, `<meta`
-   and the like, looked for in the whole answer). Only a 404 or 410 counts as none. Anything else (a larger file, a web
+   and the like, looked for in the whole answer). Read is not understood: every sentence of it that speaks of checkout,
+   payment, purchases, orders, agents, bots, scripts or automation must be one of those rules or plainly permissive (it
+   says agents may, can or are welcome to, and nothing that narrows it: no negation, "only", "must", "require" or a
+   person); any other ("Do not automate checkout.") makes the rules "can't tell". Only a 404 or 410 counts as none.
+   Anything else (a larger file, a web
    page, another type, another answer, no answer) is "can't tell", never permission: an agent card refuses then, and an
    asking card's question and its summary (Touch ID, `requests`, a passphrase approval) say "can't tell". A UCP profile
    counts only when it's served as JSON. Only fixed rule names, payment-handler ids of a fixed shape and yes/no answers

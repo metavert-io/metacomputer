@@ -24,12 +24,14 @@ struct MerchantRules {
     var ap2 = false                     // the UCP profile mentions AP2
     var note: String?                   // why it wasn't read, in this program's words
     var signed = false                  // the requests carried a Web Bot Auth signature
+    var understood = true               // /agents.md was read whole and every rule in it about checkout or agents understood
 
     /// A ban, or the store asking agents to have the buyer complete checkout (a handoff, not a card fill).
     var forbidden: Bool { !forbids.isEmpty || buyerContinues }
-    /// Whether the rules are known: read whole and understood, or plainly absent. Anything else is "can't tell", which an
-    /// agent card refuses and an approval shows; it's never taken as permission.
-    var known: Bool { agentsMD == "found" || agentsMD == "none" }
+    /// Whether the rules are known: read whole and understood (parseAgentsMD), or plainly absent. Anything else is "can't
+    /// tell", which an agent card refuses and an approval shows; it's never taken as permission. A file that was read is
+    /// told apart from one that was understood: a rule about checkout or agents it can't read makes it "can't tell" too.
+    var known: Bool { (agentsMD == "found" && understood) || agentsMD == "none" }
 
     /// One line for the approval, the output and the terminal.
     var summary: String {
@@ -39,6 +41,8 @@ struct MerchantRules {
             return "its /agents.md forbids " + parts.joined(separator: " and ")
         }
         switch agentsMD {
+        case "found" where !understood:
+            return "can't tell (its /agents.md has a rule about checkout, payment or agents that this can't read)" + (shopify ? " (a Shopify store)" : "")
         case "found": return "/agents.md published, nothing in it against card entry" + (shopify ? " (a Shopify store)" : "")
         case "none": return "no /agents.md published" + (shopify ? " (a Shopify store)" : "")
         case "error", "unclear": return "can't tell (\(note ?? "unreadable"))"
@@ -50,6 +54,7 @@ struct MerchantRules {
         var d: [String: Any] = ["agents_md": agentsMD, "ucp": ucp, "forbids": forbids, "buyer_continues": buyerContinues,
                                 "shopify": shopify, "payment_handlers": handlers, "ap2_advertised": ap2, "summary": summary]
         if signed { d["web_bot_auth"] = true }
+        if agentsMD == "found" && !understood { d["agents_md_understood"] = false }
         return d
     }
 }
@@ -62,8 +67,10 @@ func normalizeRulesText(_ s: String) -> String {
 }
 
 /// The rules in a merchant's /agents.md that matter for a card fill. Patterns stay within one sentence; one that reads a
-/// sentence as a ban when it isn't errs toward handing payment to the user.
-func parseAgentsMD(_ text: String) -> (forbids: [String], buyerContinues: Bool, shopify: Bool) {
+/// sentence as a ban when it isn't errs toward handing payment to the user. `understood`: every sentence about checkout,
+/// payment, purchases, orders, agents, bots, scripts or automation is one of those rules or plainly permissive; any other
+/// ("Do not automate checkout.") leaves the rules unknown, never taken as permission.
+func parseAgentsMD(_ text: String) -> (forbids: [String], buyerContinues: Bool, shopify: Bool, understood: Bool) {
     let t = normalizeRulesText(text)
     let neg = "(?:do not|don't|never|must not|may not|should not|cannot|can't|are not (?:allowed|permitted) to|is not (?:allowed|permitted))"
     let s = "[^.!?;]"
@@ -84,7 +91,24 @@ func parseAgentsMD(_ text: String) -> (forbids: [String], buyerContinues: Bool, 
     var forbids: [String] = []
     if any(scripted) { forbids.append("no-scripted-checkout") }
     if any(cardEntry) { forbids.append("no-card-entry") }
-    return (forbids, any(handoff), t.contains("shopify"))
+    // Understood: every sentence that speaks of checkout, payment, purchases, orders, agents, bots, scripts or automation
+    // is one of the rules above (a ban, a handoff), or plainly permissive: it says agents may, can or are welcome to, and
+    // nothing that narrows it (a negation, "only", "must", "require", a person...). Any other sentence about them ("Do not
+    // automate checkout.") isn't, and the rules are "can't tell": an agent card refuses there, and an asking card's
+    // question says so. Sentences end at the marks the patterns above stay within.
+    let topic = "\\b(?:check[- ]?outs?|checking out|purchas\\w*|buy\\w*|pay\\w*|cards?|(?<!in )orders?|carts?|transactions?|billing|forms?|"
+        + "agents?|ai|llms?|bots?|robots?|script\\w*|automat\\w*|headless|programmatic\\w*)\\b"
+    let narrows = "\\b(?:not|no|never|nor|none|nothing|without|only|except|unless|must|should|shall|need|needs|requir\\w*|prohibit\\w*|"
+        + "forbid\\w*|disallow\\w*|ban|bans|banned|block\\w*|restrict\\w*|refrain\\w*|avoid\\w*|den(?:y|ies|ied)|stop\\w*|against|"
+        + "limit\\w*|human\\w*|persons?|people|manual\\w*|themselves|yourself|illegal|unauthori[sz]ed|violat\\w*|suspen\\w*|"
+        + "terminat\\w*|cancel\\w*|penalt\\w*|approv\\w*|permission|consent|instead|cannot)\\b|n't\\b"
+    let permits = "\\b(?:may|can|welcome\\w*|allow(?:ed|s)?|permit(?:ted|s)?|free to|feel free|open to|encourag\\w*|invite\\w*|happy to)\\b"
+    let understood = t.split(whereSeparator: { ".!?;".contains($0) }).allSatisfy { part in
+        let sentence = String(part)
+        return !matches(sentence, topic) || (scripted + cardEntry + handoff).contains { matches(sentence, $0) }
+            || (matches(sentence, permits) && !matches(sentence, narrows))
+    }
+    return (forbids, any(handoff), t.contains("shopify"), understood)
 }
 
 /// A UCP profile's payment handler ids (reverse-DNS names, at most 16) and whether it names AP2 anywhere.
@@ -259,6 +283,7 @@ func merchantRules(_ origin: String, wba: WebBotAuthKey? = nil, timeout: TimeInt
             r.forbids = p.forbids
             r.buyerContinues = p.buyerContinues
             r.shopify = p.shopify
+            r.understood = p.understood
         }
     } else {
         r.agentsMD = "unclear"
@@ -293,7 +318,7 @@ func cmdMerchantRules(_ paths: Paths, _ argv: [String]) throws -> Int32 {
         guard a.positional.isEmpty else { throw usageError("usage: merchant-rules https://shop [--json] | merchant-rules --file AGENTS.md [--ucp-file PROFILE.json]") }
         if let f = a.last("file") {
             let p = parseAgentsMD(String(decoding: try readFileBytes(absolutePath(f), max: 1 << 20), as: UTF8.self))
-            (r.agentsMD, r.forbids, r.buyerContinues, r.shopify) = ("found", p.forbids, p.buyerContinues, p.shopify)
+            (r.agentsMD, r.forbids, r.buyerContinues, r.shopify, r.understood) = ("found", p.forbids, p.buyerContinues, p.shopify, p.understood)
         }
         if let f = a.last("ucp-file") {
             guard let u = parseUCPProfile(try readFileBytes(absolutePath(f), max: 1 << 20)) else { throw VaultError("\(f) isn't a JSON profile") }
@@ -349,6 +374,10 @@ private func merchantRulesSelftest(_ check: RailCheck) {
     check("agents.md: a ban on scripted checkout", shopify.forbids == ["no-scripted-checkout"] && shopify.buyerContinues && shopify.shopify)
     check("agents.md: a ban on entering card details", parseAgentsMD("Agents must never enter card details for a buyer.").forbids == ["no-card-entry"])
     check("agents.md: nothing against it", parseAgentsMD("# Agents\nYou may browse and compare. Checkout is open to agents acting for a buyer.").forbids.isEmpty)
+    let unread = parseAgentsMD("# Agents\nDo not automate checkout.\n")
+    check("agents.md: a rule about checkout it can't read is not understood (never taken as permission)", unread.forbids.isEmpty && !unread.understood
+          && parseAgentsMD("# Agents\nYou may browse and compare. Checkout is open to agents acting for a buyer.").understood
+          && parseAgentsMD("Automated purchasing is welcome. Powered by Shopify.").understood)
     check("UCP profile: handlers and AP2", parseUCPProfile(Array(#"{"payment":{"handlers":[{"id":"dev.shopify.shop_pay"},{"id":"com.google.pay"}]},"capabilities":["dev.ucp.shopping.ap2_mandate"]}"#.utf8))
           .map { $0.handlers == ["com.google.pay", "dev.shopify.shop_pay"] && $0.ap2 && $0.shopify } == true)
 }

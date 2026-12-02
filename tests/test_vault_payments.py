@@ -2799,6 +2799,37 @@ def run(td, procs):
               and r4.returncode == 0 and js(r4.stdout).get("outcome") == "completed", (bad4, r4.stdout[-200:]))
         lock2(uv)
 
+        # 8. The main vault again (its cards, the stand-in VM and merchant): an /agents.md whose rule about checkout or
+        # agents isn't one the vault reads is "can't tell", never permission.
+        u = start_unlock()
+        run_state["u"] = u
+        sflag("read-text", "Total $1.00")
+        bad8 = {}
+        n8 = len(calls())
+        for txt in ("# Agents\nDo not automate checkout.\n", "Please don't automate the checkout process.", "Checkout must not be automated.",
+                    "Never automate purchases on this site.", "AI agents may not complete checkout.", "Checkout is for humans only."):
+            srv.agents = txt
+            r8 = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
+            bad8[txt] = (r8.returncode, js(r8.stdout).get("reason", "")[:160], (js(r8.stdout).get("rules") or {}).get("agents_md_understood"))
+            if r8.returncode == 0:
+                client("pay", "--purchase", js(r8.stdout).get("purchase_id") or "0" * 32, "--done")
+        check("8: an agent card at a store whose /agents.md says \"Do not automate checkout.\" (or a close variant: a rule about "
+              "checkout or agents the vault can't read) is refused as \"can't tell\", before anything is read from the page",
+              all(v[0] == 2 and "can't tell" in v[1] and v[2] is False for v in bad8.values()) and len(calls()) == n8
+              and "PASS  agents.md: a rule about checkout it can't read is not understood" in st.stdout, bad8)
+        srv.agents = "# Agents\nDo not automate checkout.\n"
+        t8 = len(u.text())
+        p8 = bg("pay", "visa", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
+        u.expect("Type visa to allow this one purchase", timeout=60)
+        q8 = u.text()[t8:]
+        u.send("visa\n")
+        rc8, res8, text8 = finish(p8)
+        client("pay", "--purchase", res8.get("purchase_id") or "0" * 32, "--done")
+        check("8: ...while a card that asks still asks you there, its question saying the store's rules can't be read, and "
+              "your own answer goes ahead", "Merchant's agent rules: can't tell (its /agents.md has a rule about checkout" in q8
+              and rc8 == 0 and re.fullmatch(r"[0-9a-f]{32}", res8.get("purchase_id") or ""), (q8[-600:], text8[-300:]))
+        srv.agents = OPEN_AGENTS
+
     # --- no value anywhere -------------------------------------------------------------------------------------------------
     with section('no value anywhere'):
         recs = json.dumps(audit_recs())

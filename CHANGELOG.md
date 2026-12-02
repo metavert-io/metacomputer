@@ -90,6 +90,19 @@ All notable changes to metacomputer are recorded here. The format follows
   is asked or approved (one with no currency of its own was refused already). Tests: `tests/test_vault_payments.py`
   section 15 (a payable total in EUR, a currency that's a number or null, a subtotal in EUR, no currency: refused, never
   completed; the same currency in lower case: completed).
+- **An /agents.md rule the vault can't read is "can't tell", never permission**
+  (`payments/merchant-rules/vault/MerchantRules.swift` parseAgentsMD; SECURITY.md and docs/payments.md, "Paying for
+  things"; payments/merchant-rules/README.md). A store's /agents.md that said "Do not automate checkout." matched none
+  of the patterns the vault looks for, so it counted as read and understood with nothing against card entry, and an
+  agent card paid there without asking. Reading the file and understanding it are told apart now: every sentence that
+  speaks of checkout, payment, purchases, orders, agents, bots, scripts or automation must be a ban or a handoff the
+  vault knows, or plainly permissive (agents may, can or are welcome to, with nothing that narrows it: no negation,
+  "only", "must", "require" or a person). Any other such sentence makes the rules "can't tell": an agent card refuses
+  there (hand payment to the user), and an asking card's question and its summary say "can't tell", so your own
+  confirmation still decides. The record says `agents_md_understood: false`. Every rule the vault read before is read
+  the same way. Tests: `payments/merchant-rules/tests/cases.json` (that sentence and close variants: "unclear"), the
+  selftest, and `tests/test_vault_payments.py` section 15 (an agent card refused at six such stores before anything is
+  read from the page; an asking card's question says "can't tell" and its approval goes ahead).
 - **A result the hub's checks didn't finish no longer goes out as if checked** (`lib/hubguards/__init__.py` run_each;
   SECURITY.md "The hub and its guards", "Hidden page text"). The steps the hub runs on a call's result shared one try:
   one that raised skipped every step after it, and the answer still went out. A `run_steps` answer whose
