@@ -289,6 +289,8 @@ if (a[0] === "checkout" && a[1] === "get") {
   if (has("co-currency")) { const c = JSON.parse(val("co-currency")); if (c === "absent") delete co.currency; else co.currency = c; }
   if (has("total-currency")) co.totals[1].currency = JSON.parse(val("total-currency"));
   if (has("subtotal-currency")) co.totals[0].currency = JSON.parse(val("subtotal-currency"));
+  // ...and the payable total's, at the second read only (after the approval): "total-currency-2".
+  if (has("total-currency-2") && n >= 2) co.totals[1].currency = JSON.parse(val("total-currency-2"));
   const body = JSON.stringify({ ok: true, v: 1, data: co });
   // Two integers past what a 64-bit number holds, written as JSON numbers (JavaScript can't hold them, so as text).
   process.stdout.write(body.replace('"__BIG__"', n >= 2 ? "18446744073709551617" : "18446744073709551616").replace('"__IBIG__"', "18446744073709551616") + "\n");
@@ -3120,6 +3122,24 @@ def run(td, procs):
         check("S5: a completion whose answer gives a subtotal in EUR, or a subtotal currency that's a number or null, beside its "
               "USD total isn't taken as verified (completed_unverified): its marker stays, so the entry's next checkout is refused "
               "until it's settled", all(v[0] == "completed_unverified" and v[1] is False and v[2] == 2 and v[3] and v[4] for v in bad5.values()), bad5)
+        lock2(uv)
+
+        # S6. The checkout's currencies are checked at the second read too: one that disagrees only there (after the
+        # approval) is refused before anything is counted or completed. (The release guard's own case is S4's last.)
+        uv = unlock3()
+        shopflag("gets", content="0")
+        shopflag("total-currency-2", content='"EUR"')
+        n6 = len(shop_calls())
+        r6 = complete3("s6a", "--account", "other")
+        shopflag("total-currency-2", on=False)
+        gets6 = [c for c in shop_calls()[n6:] if c.get("argv", [])[:2] == ["checkout", "get"]]
+        c6 = completes_since(n6)
+        r6b = complete3("s6b", "--account", "other")
+        check("S6: a checkout whose payable total turns EUR only at its second read, after the agent entry's policy allowed it, is "
+              "refused there: nothing counted (the entry's next checkout goes ahead) and nothing completed", r6.returncode == 2
+              and "changed" in reason(r6) and js(r6.stdout).get("approval") == "policy:agent" and len(gets6) == 2
+              and not c6 and r6b.returncode == 0 and outcome(r6b) == "completed",
+              (r6.stdout[-300:], len(gets6), r6b.stdout[-200:]))
         lock2(uv)
 
     # --- no value anywhere -------------------------------------------------------------------------------------------------

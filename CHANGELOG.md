@@ -125,7 +125,8 @@ All notable changes to metacomputer are recorded here. The format follows
   checkout are held to); a total in another currency, or a currency that's a number or null is refused before anything
   is asked or approved (one with no currency of its own was refused already). Tests: `tests/test_vault_payments.py`
   section 15 (a payable total in EUR, a currency that's a number or null, a subtotal in EUR, no currency: refused, never
-  completed; the same currency in lower case: completed).
+  completed; the same currency in lower case: completed), and section 16 (S6: a payable total that turns EUR only at the
+  second read, after the approval: refused there, nothing counted or completed).
 - **What a Shop completion says it charged is held to the checkout's currency rule** (`payments/shop/vault/ShopServer.swift`
   shopCurrencies; SECURITY.md and docs/payments.md, "Paying for things"). The check after a completion compared only the
   answer's own currency and its payable total's, so an answer whose subtotal (or another total) named a different

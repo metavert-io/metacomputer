@@ -3543,7 +3543,10 @@ unlock's end, work that expired before its spawn never started (MCOMP_VAULT_TEST
 failed wait before the instrument goes (MCOMP_VAULT_TEST_POLL_FAIL) leaving the CLI unread and uncompleted, and the vault
 locking right at the instrument's release (MCOMP_VAULT_TEST_LOCK_AT_RELEASE): nothing written, failed, the entry's next
 checkout completes; S5, a completion whose answer names a subtotal in EUR, or a subtotal currency that's a number or
-null, beside its USD total: completed_unverified, its marker kept until `spend-resolve`.
+null, beside its USD total: completed_unverified, its marker kept until `spend-resolve`; S6, a checkout whose payable
+total turns EUR only at its second read, after the entry's policy allowed it: refused there, nothing counted or
+completed (it fails with the second read's checks undone; S4's last check is the release guard's own, and fails with the
+release check replaced by one that never refuses).
 Checks named F1-F16, N1-N7 and R1-R42 are the payment audits' findings
 (the re-checks added N1-N7, R1-R7, R8-R13, R14-R19, R20-R26, R27-R29, R30-R35, R36-R39, then R40-R42): each fails on the
 build before that fix. R40-R42: a failed read of the hub's file letting none of 70 held masks go; and in real Chrome, a
