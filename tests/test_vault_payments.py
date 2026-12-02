@@ -2773,12 +2773,13 @@ def run(td, procs):
         rq, nq = short_run("fc2e", extra={"MCOMP_VAULT_TEST_SLOW_HOOK": hook15})
         uv = unlock2()
         rc, out = tty2([BIN, "spend-resolve", "fcagent"], [("Vault passphrase", PASS + "\n")])
-        check("P2: ...a slow step right before the instrument goes to the CLI (the test build's MCOMP_VAULT_TEST_SLOW_HOOK) "
-              "taking it past the unlock's end: the instrument is never written, and the CLI never completes anything",
-              not completed_since(nq) and js(rq.stdout).get("outcome") == "not_confirmed", (completed_since(nq), js(rq.stdout).get("outcome")))
+        stopped = completed_since(nq)
         r2 = complete2("fc2f", "--account", "fcagent")
-        check("P2: ...and in an unlock with time left, the same entry's checkout completes", r2.returncode == 0
-              and js(r2.stdout).get("outcome") == "completed", r2.stdout[-300:])
+        check("P2: ...a slow step right before the instrument goes to the CLI (the test build's MCOMP_VAULT_TEST_SLOW_HOOK) "
+              "taking it past the unlock's end: the instrument is never written, and the CLI never completes anything; once "
+              "that's settled, the entry's next checkout, in an unlock with time left, completes",
+              not stopped and js(rq.stdout).get("outcome") == "not_confirmed" and r2.returncode == 0 and js(r2.stdout).get("outcome") == "completed",
+              (stopped, js(rq.stdout).get("outcome"), r2.stdout[-200:]))
 
         # P4. A checkout whose currencies disagree, or that names one that isn't text, is refused before it's approved (an
         # agent entry, which nobody is asked about), at both reads; one whose currencies agree goes ahead.
