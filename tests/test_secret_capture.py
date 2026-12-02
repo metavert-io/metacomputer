@@ -721,6 +721,156 @@ def misc_checks():
     check("...one no shield touched is left as it is", r.returncode == 0 and os.path.exists(mp4) and not r.stderr, r.stderr)
 
 
+# --- what holds the computer, and the owner's commands (`secrets held`, `secrets release`) -------------------------------
+def owner_hold_checks():
+    print("# what holds the computer, in every refusal; the owner's held and release")
+    import capture as capture_cli
+    import capture_gate
+    base_world()
+    r = Running()
+    renv = dict(r.env)
+    h = mcomp_sdk.Hub(env=renv, kind="sdk", timeout=30).connect()
+    saved_peer = capture_requests.owner_terminal_peer
+    try:
+        g = read(h, "get_window_state", {"pid": 50, "window_id": W_CONSOLE})
+        s_hid, a_hid = handle_in(g.text, "Secret access key"), handle_in(g.text, "Access key ID")
+        check("a read that withholds the screenshot says what holds it: each handle, its kind and rule, its age, when it "
+              "ends, and the owner's commands", "What holds it:" in g.text and f"{s_hid}, a labelled secret (a label "
+              "nearby) found 0 s ago in window" in g.text and "an access key ID (a known format)" in g.text
+              and "unless a read shows it again" in g.text and "metacomputer secrets held" in g.text
+              and "metacomputer secrets release HANDLE" in g.text, g.text[:900])
+        z = read(h, "zoom", {"pid": 50, "window_id": W_CONSOLE, "x1": 0, "y1": 0, "x2": 10, "y2": 10})
+        sc = read(h, "run_script", {"script": "x"})
+        check("...and so do the refusals (a zoom, a script)", z.is_error and sc.is_error and "What holds it:" in z.text
+              and "What holds it:" in sc.text and "metacomputer secrets release" in sc.text, (z.text[-500:], sc.text[-500:]))
+        genv = dict(renv, MCOMP_ACTION_LOG="on", MCOMP_ACTION_LOG_DIR=os.path.join(TD, "actions-gate"),
+                    MCOMP_ACTION_LOG_KEY=os.path.join(TD, "actionkey3", "action-log"))
+        rg = subprocess.run([PY, os.path.join(LAB, "lib", "capture_gate.py"), "check", "--what", "metacomputer get"],
+                            capture_output=True, text=True, env=genv, timeout=60, stdin=subprocess.DEVNULL)
+        outputs.append(rg.stderr)
+        glog = "".join(open(f).read() for f in glob.glob(os.path.join(TD, "actions-gate", "**", "*.jsonl"), recursive=True))
+        check("...and with ACTION_LOG=on it's in the signed action log (capture_refused: what, and what held it)",
+              "capture_refused" in glog and "metacomputer get" in glog and not any(v in glog for v in VALUES), glog[-300:])
+        check("`get`'s refusal (capture_gate check) says what holds it and what the owner can run",
+              rg.returncode == 3 and "What holds it:" in rg.stderr and "a labelled secret (a label nearby)" in rg.stderr
+              and "metacomputer secrets held" in rg.stderr, rg.stderr[-600:])
+        info = {}
+        texts, _n = capture_gate.mask_text([f"out {UNLABELLED} erdos-504-FG-TASK3-claude.zip"], env=renv, info=info)
+        check("`sh`'s masking says when every long random string was masked, and why (for the note under the output)",
+              info.get("strong") is True and "What holds it:" in (info.get("why") or "") and UNLABELLED not in texts[0]
+              and "erdos-504-FG-TASK3-claude.zip" in texts[0], (info, texts))
+        for args in (["--held"], ["--release", s_hid], ["--release-all"]):
+            c = cli(dict(renv), *args, "--json")
+            check(f"`secrets {' '.join(args).lstrip('-').replace('release-all', 'release --all')}` outside the owner's "
+                  "terminal (an agent, a script): refused by the command, nothing changed", c.returncode == 2
+                  and "only the owner" in c.stderr and "secrets capture --status" in c.stderr and r.hub.capture.held(),
+                  (c.returncode, c.stderr[-300:]))
+        with mcomp_sdk.Hub(env=renv, kind="call", timeout=30) as hc:
+            res = hc.request("metacomputer/capture", {"action": "release", "handle": "--all"}, timeout=30) or {}
+        check("...and the hub refuses a release from a process not at the owner's terminal (the CLI's check skipped)",
+              res.get("status") == "denied" and "only the owner" in res.get("reason", "") and r.hub.capture.held(), res)
+        tbl = {500: (400, "python3"), 400: (300, "-zsh"), 300: (1, "login")}
+        peer = capture_requests.owner_terminal_peer
+        check("the hub's owner check: a process at a terminal with no agent above it passes; none without a terminal, "
+              "under an agent session, or whose ancestry can't be read whole",
+              peer(500, tbl, lambda p: "ttys001") and not peer(500, tbl, lambda p: "??")
+              and not peer(500, tbl, lambda p: "")
+              and not peer(500, {500: (400, "python3"), 400: (350, "-zsh"), 350: (300, "claude"), 300: (1, "login")},
+                            lambda p: "ttys001")
+              and not peer(500, {500: (400, "python3"), 400: (300, "-zsh")}, lambda p: "ttys001"))
+        nottty = subprocess.Popen(["sleep", "30"], start_new_session=True, stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            check("the hub's owner check fails closed: a process with no terminal, no process, a bad pid",
+                  not capture_requests.owner_terminal_peer(nottty.pid) and not capture_requests.owner_terminal_peer(None)
+                  and not capture_requests.owner_terminal_peer(True) and not capture_requests.owner_terminal_peer(1)
+                  and not capture_requests.owner_terminal_peer(99999999))
+        finally:
+            nottty.kill()
+            nottty.wait()
+        capture_requests.owner_terminal_peer = lambda pid: True        # (as at the owner's own terminal)
+        with mcomp_sdk.Hub(env=renv, kind="status", timeout=30) as hs:
+            res = hs.request("metacomputer/capture", {"action": "held"}, timeout=30) or {}
+        check("...never over a status connection", res.get("ok") is False, res)
+        with mcomp_sdk.Hub(env=renv, kind="call", timeout=30) as hc:
+            held = hc.request("metacomputer/capture", {"action": "held"}, timeout=30) or {}
+            hs_ = {x.get("handle"): x for x in held.get("handles") or []}
+            check("held (the owner's): each handle with its kind, the rule that found it, its window, age and expiry; never "
+                  "a value", held.get("ok") and hs_.get(s_hid, {}).get("found_by") == "a label nearby"
+                  and hs_.get(a_hid, {}).get("found_by") == "a known format"
+                  and hs_[s_hid].get("renewed_by_reads") is False and hs_[a_hid].get("renewed_by_reads") is True
+                  and all(isinstance(x.get("age_s"), int) and x.get("window_id") == W_CONSOLE for x in hs_.values())
+                  and not any(v in dumps(held) for v in VALUES), held)
+            one = hc.request("metacomputer/capture", {"action": "release", "handle": s_hid}, timeout=30) or {}
+            check("release HANDLE ends that hold now (said with its kind and rule), the others stay",
+                  one.get("ok") and [x.get("handle") for x in one.get("released") or []] == [s_hid]
+                  and one["released"][0].get("found_by") == "a label nearby"
+                  and s_hid not in {x.hid for x in r.hub.capture.handles.values()} and r.hub.capture.held(), one)
+            bad = hc.request("metacomputer/capture", {"action": "release", "handle": "hzzzzzz"}, timeout=30) or {}
+            junk = hc.request("metacomputer/capture", {"action": "release", "handle": "rm -rf"}, timeout=30) or {}
+            check("...a handle that isn't live, or isn't a handle: refused", bad.get("status") == "denied"
+                  and junk.get("status") == "error", (bad, junk))
+            allr = hc.request("metacomputer/capture", {"action": "release", "handle": "--all"}, timeout=30) or {}
+            check("release --all ends every hold and every window's display: nothing is held or shown",
+                  allr.get("ok") and allr.get("held") is False and allr.get("shielded") is False
+                  and not r.hub.capture.held() and not r.hub.capture.any_shield(), allr)
+        rg = subprocess.run([PY, os.path.join(LAB, "lib", "capture_gate.py"), "check", "--what", "metacomputer get"],
+                            capture_output=True, text=True, env=renv, timeout=60, stdin=subprocess.DEVNULL)
+        check("...so `get` goes ahead again", rg.returncode == 0, rg.stderr)
+        g = read(h, "get_window_state", {"pid": 50, "window_id": W_CONSOLE})
+        check("...and a read that shows the labelled value again in that window makes no new hold for it (a known format "
+              "does)", SECRET not in g.text and not any(x.kind == "a labelled secret" for x in r.hub.capture.handles.values()
+                                                        if x.value), [x.kind for x in r.hub.capture.handles.values()])
+        hubtext = "".join(open(f, errors="replace").read() for f in glob.glob(os.path.join(TD, "logs", "*")) if os.path.isfile(f))
+        check("the hub's log records each release (handle, kind, rule, window), never a value",
+              f"released {s_hid} at the owner's terminal: a labelled secret, found by a label nearby" in hubtext
+              and not any(v in hubtext for v in VALUES), hubtext[-400:])
+    finally:
+        capture_requests.owner_terminal_peer = saved_peer
+        h.close()
+        r.stop()
+    saved = {k: os.environ.get(k) for k in ("MCOMP_ACTION_LOG", "MCOMP_ACTION_LOG_DIR", "MCOMP_ACTION_LOG_KEY")}
+    os.environ.update(MCOMP_ACTION_LOG="on", MCOMP_ACTION_LOG_DIR=os.path.join(TD, "actions-hold"),
+                      MCOMP_ACTION_LOG_KEY=os.path.join(TD, "actionkey2", "action-log"))
+    try:
+        capture_cli.log_release({"released": [{"handle": "hk7q2mf", "kind": "a labelled secret",
+                                               "found_by": "a label nearby", "window_id": 7}]})
+        capture_gate.record_refusal("metacomputer get", True, False, "What holds it: hk7q2mf, a labelled secret")
+    finally:
+        for k, x in saved.items():
+            os.environ.pop(k, None) if x is None else os.environ.__setitem__(k, x)
+    logged = "".join(open(f).read() for f in glob.glob(os.path.join(TD, "actions-hold", "**", "*.jsonl"), recursive=True))
+    check("the signed action log records a release (handle, kind, rule, window) and a refusal outside the hub (what, why)",
+          "secrets_release" in logged and "a label nearby" in logged and '"window_id":7' in logged.replace(': ', ':')
+          and "capture_refused" in logged and "metacomputer get" in logged, logged[-600:])
+    import vm_shell as _vs
+    saved_mt, saved_runs = capture_gate.mask_text, mcp_hub.runs_other_code
+
+    def unknown(*_a, **_k):
+        raise capture_gate.Unknown("no answer from the metacomputer hub")
+    try:
+        mcp_hub.runs_other_code = lambda env=None: True
+        words = capture_gate.unknown_words(capture_gate.Unknown("no answer from the hub"))
+        capture_gate.mask_text = unknown
+        out, _n = _vs.masked_streams({}, {"stdout": {"bytes": 3, "sha256": "", "truncated": False, "head": b"abc",
+                                                     "tail": b""}})
+        check("a hub on older code than this install: the refusal (and `sh`'s withheld output) says to run `hub stop`, "
+              "then `hub start`", "metacomputer hub stop" in words and "metacomputer hub start" in words
+              and b"metacomputer hub stop" in out["stdout"] and b"abc" not in out["stdout"], (words, out))
+        mcp_hub.runs_other_code = lambda env=None: False
+        check("...and says nothing of it when the hub runs this code", "hub stop" not in capture_gate.unknown_words(
+            capture_gate.Unknown("x")))
+    finally:
+        capture_gate.mask_text, mcp_hub.runs_other_code = saved_mt, saved_runs
+    check("`metacomputer update` doesn't stop a hub on older code that holds a key a site made (not idle)",
+          mcp_hub.idle_reason({"clients": [], "driver": {"pending": 0, "left_running": 0}, "recordings": 0, "idle_s": 600,
+                               "secrets_held": 1}) and mcp_hub.idle_reason(
+              {"clients": [], "driver": {"pending": 0, "left_running": 0}, "recordings": 0, "idle_s": 600,
+               "secrets_shown": True}) and mcp_hub.idle_reason(
+              {"clients": [], "driver": {"pending": 0, "left_running": 0}, "recordings": 0, "idle_s": 600,
+               "secrets_held": 0, "secrets_shown": False}) is None)
+
+
 # --- the vault: destinations, rules, the unlock ------------------------------------------------------------------------
 class Vault:
     def __init__(self, bin_):
@@ -2174,6 +2324,7 @@ def main():
         capture_checks(v, store, deploy)
         safe("the fixes against the hub and the vault", lambda: fix_checks(v, store, deploy, procs))
         record_cli_fix_checks()
+        safe("what holds the computer, and the owner's commands", owner_hold_checks)
         scan_checks()
     finally:
         for p in procs:

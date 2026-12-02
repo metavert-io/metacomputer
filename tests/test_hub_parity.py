@@ -376,6 +376,7 @@ TIMES = {
     ("out", "result", "quarantined", ANY, "t"): "epoch",  # the capture requests' answers: a folder quarantined,
     ("out", "result", "shield", "until"): "epoch",        # until when a screenshot shield holds,
     ("out", "result", "spans", ANY, ANY): "epoch",        # and when a secret showed
+    ("out", "result", "handles", ANY, "age_s"): "seconds",  # how long ago a held value was found
     ("files", "trace", ANY, "t"): "epoch",                # a trace record's time
 }
 EVENT_IDS = {("events", ANY, "id"): "<event id>", ("events", ANY, "host"): "<host>"}
@@ -384,12 +385,17 @@ LINE_PREFIXES = {
     ("files", "stderr", ANY): re.compile(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d) "),     # the driver's stderr log: its time
 }
 DURATION_FIELDS = {("out", "result", "content", ANY, "text"), ("out", "result", "others", ANY),
-                   ("out", "result", "structuredContent", "metacomputer_note"), ("events", ANY, "message")}
+                   ("out", "result", "structuredContent", "metacomputer_note"), ("events", ANY, "message"),
+                   ("out", "result", "why")}
 _DUR = r"(?:\d+ min )?\d+ s"
 DURATIONS = [re.compile(p) for p in (rf"(?<=last action ){_DUR}(?= ago)",     # another session's last call
                                      rf"(?<=opened ){_DUR}(?= ago)",          # a handoff's start
                                      rf"(?<=, ){_DUR}(?= at most)",           # a handoff's deadline
-                                     rf"(?<=for ){_DUR}(?= more)")]           # an unreadable handoff record's
+                                     rf"(?<=for ){_DUR}(?= more)",            # an unreadable handoff record's
+                                     # what holds the computer (lib/secretmask.py why(): its _span words)
+                                     r"(?<=found )\d+ (?:s|min)(?= ago)", r"(?<=ends in )\d+ (?:s|min)",
+                                     r"(?<=at most )\d+ (?:s|min)(?= more)", r"(?<=ends )\d+ (?:s|min)(?= after reads)",
+                                     r"(?<=\()\d+ (?:s|min)(?= now\))")]
 UUID4 = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
 ISO = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d)?")
 HUBS = []                                                 # every hub this run made, in order (MCP_HUB=off's too)

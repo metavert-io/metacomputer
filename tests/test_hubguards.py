@@ -201,10 +201,12 @@ def order_checks():
     m = hubguards.Message({"jsonrpc": "2.0", "id": "c1.1", "result": {"content": [{"type": "text", "text": "x"}]}})
     m.card_n, m.sec_n, m.shots, m.rec_stopped = 1, 2, 1, True
     a = hubguards.Answer({"id": 9, "gen": 1, "client": None}, m.msg, m)
-    hub = Stand(step_retry=lambda a: None, tag_ids=lambda out, gen: out)
+    hub = Stand(step_retry=lambda a: None, tag_ids=lambda out, gen: out,
+                shield_note=lambda: secretmask.SHIELD_NOTE + " What holds it: (the hub's why())")
     hubguards.run(registry.ANSWER, hub, a)
     texts = [c["text"] for c in a.out["result"]["content"]]
-    want = [secretmask.SECRET_NOTE.format(n=2), secretmask.RECORDING_NOTE, secretmask.SHIELD_NOTE, cards.CARD_NOTE, "x"]
+    want = [secretmask.SECRET_NOTE.format(n=2), secretmask.RECORDING_NOTE,
+            secretmask.SHIELD_NOTE + " What holds it: (the hub's why())", cards.CARD_NOTE, "x"]
     check("ANSWER: the answer reads the secret note, the recording note, the shield note, the card note, then the "
           "driver's words", texts == want and a.out["id"] == 9, texts)
 

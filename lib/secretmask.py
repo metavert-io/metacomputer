@@ -695,12 +695,44 @@ class Handle:
         return (f"{OPEN}secret {self.hid}: {len(self.value)} chars, looks like {self.kind}, "
                 f"{self.shown or 'no site'}{CLOSE}")
 
+    def found_by(self):
+        """Which rule found it, in words (never the value)."""
+        if self.sticky:
+            return "a --from capture"
+        return {LABELLED: "a label nearby", RANDOM: "every long random string (a capture rule's site or a shield)"}.get(
+            self.kind, "a known format")
+
     def listing(self, ttl, now):
         d = {"handle": self.hid, "chars": len(self.value), "kind": self.kind, "site": self.shown,
-             "window_id": self.window, "expires_in_s": max(0, int(self.expires(ttl) - now))}
+             "window_id": self.window, "expires_in_s": max(0, int(self.expires(ttl) - now)),
+             "found_by": self.found_by(), "age_s": max(0, int(now - self.made)), "renewed_by_reads": not self.guess}
         if self.captured:
             d["captured_as"] = self.captured
         return d
+
+    def held_words(self, ttl, now):
+        """One line on what this handle holds, for a refusal: its id, what it looked like, the rule, where and how long
+        ago it was found, and when it ends."""
+        where = f"window {self.window}" if self.window is not None else "no one window"
+        left = _span(self.expires(ttl) - now)
+        if self.guess:
+            ends = f"ends in {left}"
+        elif self.sticky:
+            ends = f"ends {_span(ttl)} after reads stop showing it ({left} now)"
+        else:
+            ends = (f"ends in {left} unless a read shows it again (at most "
+                    f"{_span(self.made + max(ttl, MAX_LIFE_S) - now)} more)")
+        return f"{self.hid}, {self.kind} ({self.found_by()}) found {_span(now - self.made)} ago in {where}, {ends}"
+
+
+def _span(seconds):
+    """A time span in words: '40 s', '4 min'."""
+    s = max(0, int(seconds))
+    return f"{s} s" if s < 60 else f"{(s + 30) // 60} min"
+
+
+OWNER_HINT = ("The owner can list what's held with `metacomputer secrets held` and end a hold with `metacomputer "
+              "secrets release HANDLE` (or `--all`), at their own terminal.")
 
 
 def _new_hid(taken):
@@ -1236,14 +1268,72 @@ class CaptureState:
 
     def state(self, since=None):
         """What the commands outside the hub ask (lib/capture_gate.py): whether a value is held, whether a shield is
-        open, the shields' spans since a time (the hub's own record: it holds when the file couldn't be written), and
-        the quarantined recordings. Never a value."""
+        open, why (what holds it, in words: why()), the shields' spans since a time (the hub's own record: it holds when
+        the file couldn't be written), and the quarantined recordings. Never a value."""
         self.sweep()
         with self.lock:
             lo = float(since) if isinstance(since, (int, float)) and not isinstance(since, bool) else 0.0
             spans = [[sp[2], sp[3]] for sp in self.spans if sp[1] != LIVE_KEY and (sp[3] is None or sp[3] >= lo)]
-            return {"held": any(h.value for h in self.handles.values()), "shielded": bool(self.displays) or bool(self.begun),
-                    "spans": spans, "record_ok": self.record_ok, "quarantined": list(self.quarantined)}
+            held = any(h.value for h in self.handles.values())
+            shielded = bool(self.displays) or bool(self.begun)
+            out = {"held": held, "shielded": shielded, "spans": spans, "record_ok": self.record_ok,
+                   "quarantined": list(self.quarantined)}
+            if held or shielded:
+                out["why"] = self.why()
+            return out
+
+    def why(self):
+        """What holds this computer now, in words for a refusal or a note: each live handle (its id, what it looked
+        like, the rule that found it, where and how long ago, when it ends), the windows still on display, a --begin
+        shield, and what the owner can do (OWNER_HINT). Never a value."""
+        self.sweep()
+        with self.lock:
+            now = self.clock()
+            live = [h for h in self.handles.values() if h.value]
+            parts = [h.held_words(self.ttl, now) for h in live[-4:]]
+            if len(live) > 4:
+                parts.insert(0, f"{len(live) - 4} more handle(s)")
+            held_in = {h.window for h in live}
+            shown = [w for w in self.displays if w not in held_in]
+            if shown:
+                parts.append("still on display (until a whole read of it, no query, shows no secret): "
+                             + ", ".join(f"window {w}" if w is not None else "every window" for w in shown[:8]))
+            if self.begun:
+                w = self.begun["window_id"]
+                parts.append(f"a `secrets capture --begin` shield on {'window ' + str(w) if w is not None else 'every window'}"
+                             f", ends in {_span(self.begun['until'] - now)} (or at `--end`)")
+            if not parts:
+                return "Nothing is held now."
+            return "What holds it: " + "; ".join(parts) + ". " + OWNER_HINT
+
+    def release(self, hid=None):
+        """The owner ends a hold now (`metacomputer secrets release`, at their own terminal: the hub checks): one handle,
+        or every one (hid None). Its value is dropped (a guess's window and digest kept, as at its expiry: found there
+        again, it holds nothing), and the windows it held on display come off unless another live handle was read
+        there; --all takes every window off display (a --begin shield stays: `--end` ends it). Returns
+        [{handle, kind, found_by, window_id}] of what was released (never a value)."""
+        with self.lock:
+            now = self.clock()
+            hs = list(self.handles.values()) if hid is None else [h for h in [self.handles.get(hid)] if h is not None]
+            out = []
+            for h in hs:
+                self.handles.pop(h.hid, None)
+                if h.guess and h.value:
+                    self._spend(h, now)
+                if h.value:
+                    out.append({"handle": h.hid, "kind": h.kind, "found_by": h.found_by(), "window_id": h.window})
+                h.value = ""
+            if hid is None:
+                self.displays.clear()
+            else:
+                for o in out:
+                    w = o["window_id"]
+                    if w in self.displays and not any(x.value and x.window == w for x in self.handles.values()):
+                        self.displays.pop(w)
+                if None in self.displays and not any(x.nowin and x.value for x in self.handles.values()):
+                    self.displays.pop(None)
+            self._sync_shields()
+            return out
 
 
 def _read_shields(path, tail=None):

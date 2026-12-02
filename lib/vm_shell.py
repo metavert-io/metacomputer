@@ -757,6 +757,7 @@ def execute(o, transport, header, script, deadline, base, on_tick, gate=None):
 
 # --- printing ----------------------------------------------------------------------
 WITHHELD = b"[output withheld: metacomputer couldn't check it for secrets a site made]\n"
+MASK_INFO = {}      # the last masking's "strong" and "why" (capture_gate.mask_text), for the note under the output
 
 
 def shown_parts(st):
@@ -777,12 +778,14 @@ def masked_streams(o, streams):
     names = [k for k in ("stdout", "stderr") if streams.get(k)]
     parts = {k: shown_parts(streams[k]) for k in names}
     flat = [p.decode("utf-8", "surrogateescape") for k in names for p in parts[k]]
+    MASK_INFO.clear()
     try:
-        texts, hid = capture_gate.mask_text(flat) if flat else ([], 0)
+        texts, hid = capture_gate.mask_text(flat, info=MASK_INFO) if flat else ([], 0)
         it = iter(t.encode("utf-8", "surrogateescape") for t in texts)
         masked = {k: [next(it) for _ in parts[k]] for k in names}
     except Exception:       # noqa: BLE001  (capture_gate.Unknown, anything else: fail closed)
-        return {k: WITHHELD for k in names}, 1
+        hint = capture_gate.stale_hint()
+        return {k: (WITHHELD[:-1] + f" ({hint})\n".encode() if hint else WITHHELD) for k in names}, 1
     out = {}
     for k in names:
         st = streams[k]
@@ -864,6 +867,9 @@ def finish(o, res, exit_code):
     if hid:
         lines.append(f"hid {hid} secret(s) a site made in the output ({secretmask.MASK} or a handle); capture one in the "
                      "browser with `metacomputer secrets capture`, never by reading it here")
+        if MASK_INFO.get("strong"):
+            lines.append("every long random string in the output is masked while a secret a site made is held or shown "
+                         "on the computer (a file's name, a slug or a version isn't). " + (MASK_INFO.get("why") or ""))
     lines = mask_words(lines)
     for line in lines:   # diagnostics are always escaped: they can carry the VM's words
         sys.stderr.write(f"metacomputer sh: {clean(line)}\n")

@@ -178,6 +178,7 @@
 #           | capture --begin [--window-id W --site S] | --end | --status | --rules   keys a site makes (SECURITY.md)
 #           | rule add capture --site S --names NS/PATTERN --to DEST [--rotate] | dest add|remove|list
 #           | capture-policy --outside-rules refuse|ask | capture rollback NS/NAME   (capture: your own terminal)
+#           | held [--json] | release HANDLE|--all [--json]   what holds the computer, and ending a hold (your own terminal)
 #           | mint KIND --for TARGET --as NS/NAME [--id-as NS/NAME] [--to DEST] [--rotate] [--json] | mint retry NS/NAME
 #           | mint --kinds | --rules   keys made on the Mac through a vendor's API (SECURITY.md); `mint setup KIND`,
 #           | `mint revoke|resolve NS/NAME`, `mint remove KIND` and `rule add mint ...` are yours (your own terminal)
@@ -3352,6 +3353,18 @@ secrets_log() { # KIND: put the result JSON (stdin, metadata only) in the signed
   fi
 }
 do_secrets() { # the vault's commands, with this VM's name, port, keys, host key and gateway filled in
+  # What holds this computer (keys a site made, in its hub) and ending a hold: the owner's own, at their own terminal
+  # (lib/capture.py checks it, and the hub checks the process that asks); no vault involved.
+  case "${1:-}" in
+    held) shift; export_options; exec "$PY" "$LAB_ROOT/lib/capture.py" --held "$@" ;;
+    release)
+      shift
+      case "${1:-}" in
+        --all) shift; export_options; exec "$PY" "$LAB_ROOT/lib/capture.py" --release-all "$@" ;;
+        ""|-*) die "usage: metacomputer secrets release HANDLE|--all [--json]   (your own terminal; \`metacomputer secrets held\` lists them)" ;;
+        *) local h="$1"; shift; export_options; exec "$PY" "$LAB_ROOT/lib/capture.py" --release "$h" "$@" ;;
+      esac ;;
+  esac
   [ -x "$VAULT_BIN" ] || die "the secrets vault isn't installed: run scripts/build-vault.sh (or ./install.sh)"
   case "$("$VAULT_BIN" version --json 2>/dev/null)" in
     *'"build":"release"'*) ;;

@@ -132,7 +132,8 @@ PROGRAMS = {
     "lib/capture.py": P("py", [["hk7q2mf", "--as", "myapp/API_KEY"], ["hk7q2mf", "--as", "myapp/API_KEY", "--to", "keys", "--json"],
                                ["--from", "field", "--role", "entry", "--name", "Secret", "--window-id", "5", "--as", "a/B"],
                                ["--from", "clipboard", "--window-id", "5", "--as", "a/B"], ["--begin", "--window-id", "5"],
-                               ["--end"], ["--status", "--json"]]),
+                               ["--end"], ["--status", "--json"], ["--held"], ["--held", "--json"],
+                               ["--release", "hk7q2mf"], ["--release-all", "--json"]]),
     "lib/mint.py": P("py", [["kinds"], ["kinds", "--json"], ["adapter", "aws-access-key"]]),
     # The mint adapters (keys made on the Mac): the vault runs each as `python3 -I -S -B mint.py run`, the request on stdin.
     "providers/aws/mint.py": P("py", [["run"]]),

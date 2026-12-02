@@ -5093,7 +5093,7 @@ def capture_claims():
         ("SECURITY.md", r"In a command's output outside the hub \(`sh`, `inspect`\) while a\s+value is held or shown, every long random string leaves out a run of words, short numbers and extensions joined by\s+`-`, `_`, `\.` or `/`",
          lambda m: "if strong and entropic(tok, smin, sbits) and not (words_ok and wordy(tok)):" in sm
          and "def mask_texts(self, obj, strong=False, words_ok=True):" in sm
-         and "strong=secretmask.open_shields(run_dir(env)), words_ok=True)" in gate
+         and "_v, n = secretmask.mask_value(box, strong=strong, words_ok=True)" in gate
          and '_PIECE_SEP = re.compile(r"[-_./]")' in sm and not secretmask.wordy("Zq9Xw2Lp7Mn4Bv8Cr3Ty6U")
          and not secretmask.wordy("Cobalt7-River93-Violet28-Bamboo6") and secretmask.wordy("erdos-504-FG-TASK3-claude")),
         ("SECURITY.md", r"Its text stays masked wherever it\s+shows, with a label near or not, in reads and in `sh`'s output, for as long as its handle would have lived before\s+\((\d+) seconds after a read last showed it, at most (\d+) seconds after it was found",
@@ -5107,6 +5107,30 @@ def capture_claims():
          and "(val not in found or (found[val] in GUESS_KINDS and kind not in GUESS_KINDS))" in sm
          and "for h in [h for h in live.values() if h.value in text]:" in sm
          and sm.index("shown = firm or bool(guesses)") < sm.index("n = replace_values(msg, values, lambda v: texts.get(v, MASK))")),
+        ("SECURITY.md", r"Every refusal a hold causes says what holds it: the hub's\s+screenshot note and its refusals \(a zoom, the desktop, `run_script`, a recording\), `get`, `task finish` and `shot`\s+\(through `lib/capture_gate.py`\), and `sh`'s note",
+         lambda m: "return secretmask.SHIELD_REFUSAL.format(what=what, where=where) + extra + \" \" + self.capture.why()" in hub
+         and "return secretmask.SHIELD_NOTE + \" \" + self.capture.why()" in hub
+         and "hub_notes.add(msg[\"result\"], hub.shield_note(), front=True)" in hub
+         and "held, shielded, words = live_why()" in gate and 'out["why"] = self.capture.why()' in hub
+         and 'if MASK_INFO.get("strong"):' in vsh),
+        ("SECURITY.md", r"Both are\s+yours, at your own terminal: the command refuses without one or under an agent session \(`owners.at_user_terminal`, as\s+`handoff done`\)",
+         lambda m: "if not owners.at_user_terminal((0,)):" in raw("lib/capture.py")
+         and 'held) shift; export_options; exec "$PY" "$LAB_ROOT/lib/capture.py" --held "$@" ;;' in cli),
+        ("SECURITY.md", r"the hub refuses a request from a process that has no terminal of its own, whose ancestry can't be\s+read whole or that has an agent session above it, and any over a status connection",
+         lambda m: "if not owners.ancestry_complete(pid, table) or owners.claude_of(pid, table) is not None:" in hub
+         and 'return bool(tty) and tty not in ("??", "?", "-")' in hub and "if not owner_terminal_peer(client.peer_pid):" in hub
+         and hub.index('return no("error", "a status connection to the metacomputer hub can only read")')
+         < hub.index('if action in ("held", "release"):')),
+        ("SECURITY.md", r"\(`secrets_release`: the handle, its kind, the rule, the window; never the value\), and so is a refusal\s+outside the hub \(`capture_refused`: what was refused and what held it\)",
+         lambda m: 'actionlog.record_event("secrets_release", {' in raw("lib/capture.py")
+         and 'actionlog.record_event("capture_refused", {' in gate and "record_refusal(a.what, held, shielded, words)" in gate
+         and '"found_by", "window_id", "what")' in alog),
+        ("SECURITY.md", r"while a known format's value, a\s+`--from` capture's or a guess within its 300 seconds is held, `get` still refuses for the whole computer",
+         lambda m: 'capture_gate check --what "metacomputer get" || gate=$?' in cli and "if held or shielded:" in gate),
+        ("SECURITY.md", r"the refusal says so and to run\s+`metacomputer hub stop`, then `metacomputer hub start`; `metacomputer update` restarts it by itself only when it's idle:\s+no client connected, no call running, no recording, nothing held or shown",
+         lambda m: "run `metacomputer hub stop`, then `metacomputer hub start`" in gate and "if mcp_hub.runs_other_code(env) else" in gate
+         and 'if st.get("secrets_held") or st.get("secrets_shown"):' in hub_src()
+         and '"secrets_held": len(self.capture.held_values()), "secrets_shown": self.capture.any_shield(),' in hub_src()),
         ("skills/metacomputer/SECRETS.md", r"stays for (\d+) minutes after it was first found, however often you read it",
          lambda m: secretmask.TTL_S == int(m[1]) * 60 and "        if self.guess:\n            return self.made + ttl\n" in sm),
         ("skills/metacomputer/SECRETS.md", r"The value stays in the hub's memory for about (\d+) minutes after it was last read",
@@ -5204,7 +5228,7 @@ def capture_claims():
          lambda m: cap.index('if let prob = requiredSinkProblem("capture", ["name": name, "site": recSite')
          < cap.index("for (i, t) in targets.enumerated() {")),
         ("SECURITY.md", r"`metacomputer sh` and `inspect` mask their output with what the hub holds",
-         lambda m: "texts, hid = capture_gate.mask_text(flat) if flat else ([], 0)" in vsh
+         lambda m: "texts, hid = capture_gate.mask_text(flat, info=MASK_INFO) if flat else ([], 0)" in vsh
          and 'out="$(printf \'%s\' "$out" | capture_gate mask)"' in cli),
         ("SECURITY.md", r"the run of key-like\s+characters on each side of a long output's cut withheld",
          lambda m: "head, tail = secretmask.trim_cut(utf8_cut_end(st[\"head\"]), utf8_cut_start(st[\"tail\"]))" in vsh),
