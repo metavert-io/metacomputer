@@ -13,7 +13,7 @@ cloud: the computer can be Ubuntu or macOS on your Mac or another Mac you own, w
 own server or in your account at Amazon EC2, Oracle Cloud, Hetzner Cloud, DigitalOcean, Vultr, Fly Sprites, Vercel
 Sandbox or Cloudflare Containers. It's open source, with no account or subscription of ours, so nothing locks you in.
 
-https://github.com/user-attachments/assets/9465c66c-88fd-4e58-845e-a430c61ddf1a
+https://github.com/user-attachments/assets/074f9149-2774-44c3-99a9-3d701cf1ecde
 
 ## The 5-minute install
 
