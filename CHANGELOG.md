@@ -51,19 +51,38 @@ All notable changes to metacomputer are recorded here. The format follows
   approved or completed, Shop's CLI not run for a card; one that goes down while the approval waits: nothing counted or
   completed; back up: completed, its record acknowledged twice).
 - **Nothing of a Shop purchase outlives the unlock** (`payments/shop/vault/ShopServer.swift`, `vault/PaymentServer.swift`
-  lockingProblem and untilLock; SECURITY.md and docs/payments.md, "Paying for things"). Each run of Shop's CLI had a
+  lockingProblem and lockDeadline; SECURITY.md and docs/payments.md, "Paying for things"). Each run of Shop's CLI had a
   fixed time limit (two minutes for a read, three for the completion) and never looked at when the unlock ends, so a
   checkout approved shortly before then, whose second read was slow, was still counted and completed after the vault's
   time was up; an agent entry's checkout could cross it during its first read too. Now each run ends with the unlock at
-  the latest, nothing is approved, counted or completed once the vault is locking (it was locked, or its time ran out),
-  and the instrument is written to the CLI only while the vault is still unlocked, checked right before it goes; a run
-  the vault stops early (its time up, a refused release) is now ended before its standard input is closed
-  (`vault/Guest.swift` runProcess, for every program the vault runs), so it never reads an empty input it could act on.
-  A completion stopped that way settles nothing (Shop may have done something): its entry waits for `spend-resolve`, as
-  after a timeout. Tests: `tests/test_vault_payments.py` section 15 (20-second unlocks with a slow stand-in: a second
-  read and a first read running past the unlock's end, nothing approved, counted or completed; a completion still
-  running, never taken as completed and its entry blocked until settled; a slow step right before the instrument goes,
-  which is then never written).
+  the latest (an absolute end, fixed before it starts; work that has expired by then is never started) and as soon as
+  the vault starts locking (a `lock`, or its time up, watched on every turn of the run's wait), nothing is approved,
+  counted or completed once the vault is locking (it was locked, or its time ran out), and the instrument is written to
+  the CLI only while the vault is still unlocked, checked right before it goes; a run the vault stops early (its time
+  up, a refused release) is now ended before its standard input is closed (`vault/Guest.swift` runProcess, for every
+  program the vault runs), so it never reads an empty input it could act on. A completion stopped once any of the
+  instrument was written settles nothing (Shop may have done something): its entry waits for `spend-resolve`, as after
+  a timeout. One the vault refused before the CLI started, or stopped before a byte of the instrument went, sent nothing:
+  it's `failed`, and its entry isn't blocked. Tests: `tests/test_vault_payments.py` section 15 (20-second unlocks with a
+  slow stand-in: a second read and a first read running past the unlock's end, nothing approved, counted or completed; a
+  completion still running, never taken as completed and its entry blocked until settled; a slow step right before the
+  instrument goes, which is then never written, the completion failed) and section 16 (S4: a run that expired before its
+  spawn never starts; `lock` during a completion answered at once and the run stopped; the vault locking right at the
+  instrument's release: nothing written, failed, the entry's next checkout completes).
+- **The vault's runner watches each program until it exits, and `lock` is answered while one runs** (`vault/Guest.swift`
+  runProcess, `vault/Server.swift` lockDuringStep; SECURITY.md "Bringing logins in" and "Paying for things"). For every
+  program the vault runs (ssh for a fill, a code or a relay, a mint adapter, a capture destination, Shop's CLI), the wait
+  ended once the program closed its outputs, and a final wait for it had no time limit: a program that closed them and
+  ran on kept the unlock process waiting past its deadline, with nothing stopping it. And a `poll()` failure other than
+  an interruption ended the wait without killing the program, so its input was closed (it could read a cut-off value as
+  whole) and the vault then waited for it with no limit. Now the program is watched until it exits, bound by its deadline
+  (an absolute end fixed before it starts; work already past it is never started), signals and its requester throughout,
+  a failed wait ends the run like a signal (killed before its input closes), and the last wait for it is bounded. And a
+  `secrets lock` sent while the vault waits on a program is answered at once and takes effect (it waited behind the
+  program, and could time out after 15 seconds); a run of Shop's CLI stops there, other programs end their step within
+  their own time limit. Tests: `tests/test_vault_payments.py` section 16 (S4: a stand-in that closes its outputs and runs
+  on, killed at the deadline; a failed wait before the instrument goes, the CLI never reading it; `lock` during a slow run,
+  answered at once).
 - **A Shop purchase with no shop entry stored is counted and settled like any other** (`vault/PaymentServer.swift`
   reserveAccountCompletion, settleAccountCompletion; `payments/shop/vault/ShopCommands.swift` spend-resolve;
   SECURITY.md and docs/payments.md, "Paying for things"). With no `--kind shop` entry, `metacomputer shop complete` holds

@@ -233,6 +233,7 @@ final class UnlockServer {
     var pendingRequests: [String: PendingRequest] = [:]
     var usedRequestIDs: Set<String> = []
     var deferred: [DeferredRequest] = []
+    var heldConnections: [Int32] = []   // accepted while a step ran, unread: served in order once it ends (lockDuringStep)
     // The connection of the fill, sign-in, session or token request being served, and whether its requester has gone
     // away or withdrawn it (requesterGone). Its answer is this process's acknowledgement that the work stopped.
     var requesterFD: Int32 = -1
@@ -543,6 +544,7 @@ final class UnlockServer {
                     : "  (still waiting) Type \(name) to allow (\(name) session / \(name) unlock); anything else refuses: ")
                 promptOpen = true
             }
+            serviceHeldDuringWait()
             var fds = [pollfd(fd: listenFD, events: Int16(POLLIN), revents: 0)]
             if stdinOpen { fds.append(pollfd(fd: 0, events: Int16(POLLIN), revents: 0)) }
             let r = poll(&fds, nfds_t(fds.count), 200)
@@ -659,6 +661,45 @@ final class UnlockServer {
         }
         reply(c, res ?? failed("no answer"))
         close(c)
+    }
+
+    /// Connections that arrived while a step ran, served as if they had just arrived during this wait.
+    func serviceHeldDuringWait() {
+        while !heldConnections.isEmpty { serviceDuringWait(heldConnections.removeFirst()) }
+    }
+
+    /// While a step runs (a program the vault runs, for any request: its wait calls this through waitHook) or a client's
+    /// request is read: new connections are accepted and held, unread (at most 16; the rest wait in the queue), and one
+    /// whose whole request is `lock`, from this user, is answered at once and takes effect (it only restricts), so a
+    /// step that watches the vault's stopping (a payment rail's program) ends there. Every other request waits its turn, served in
+    /// order once the step's request has finished (or by a question's wait), as it would have from the queue.
+    func lockDuringStep() {
+        if listenFD >= 0 {
+            var pfd = pollfd(fd: listenFD, events: Int16(POLLIN), revents: 0)
+            while heldConnections.count < 16, poll(&pfd, 1, 0) > 0, pfd.revents & Int16(POLLIN) != 0 {
+                let c = accept(listenFD, nil, nil)
+                guard c >= 0 else { break }
+                _ = fcntl(c, F_SETFD, FD_CLOEXEC)
+                heldConnections.append(c)
+            }
+        }
+        for c in heldConnections {
+            guard let uid = peerUID(c), uid == getuid() else { continue }      // the main loop refuses and records it
+            var peek = [UInt8](repeating: 0, count: 4096)
+            let n = recv(c, &peek, peek.count, MSG_PEEK | MSG_DONTWAIT)
+            guard n > 0, let nl = peek[0..<n].firstIndex(of: 0x0A), let req = parseJSONObject(Array(peek[0..<nl])),
+                  req["op"] as? String == "lock" else { continue }
+            var line = [UInt8](repeating: 0, count: nl + 1)
+            guard recv(c, &line, nl + 1, MSG_DONTWAIT) == nl + 1 else { continue }
+            heldConnections.removeAll { $0 == c }
+            setTimeouts(c, seconds: 10)
+            let who = Requester.of(peerPID(c))
+            stopReason = "locked with `lock` (from \(who.describe))"
+            hub.lockdown()          // every token ends now, before the answer: nothing is renewed or served after it
+            say("\(clockTime())  `lock` from \(who.describe), while a step ran: it stops where it watches the vault")
+            reply(c, ["ok": true, "status": "ok"])
+            close(c)
+        }
     }
 
     // MARK: requests, approve, deny
@@ -806,6 +847,7 @@ final class UnlockServer {
             checkVault()
             codeExpirySweep()
             if receivedSignal != 0 || stopReason != nil || Date() >= deadline { la.cancel(); break }
+            serviceHeldDuringWait()
             var pfd = pollfd(fd: listenFD, events: Int16(POLLIN), revents: 0)
             if poll(&pfd, 1, 200) > 0, pfd.revents & Int16(POLLIN) != 0 {
                 let c = accept(listenFD, nil, nil)
@@ -1056,8 +1098,12 @@ final class UnlockServer {
         guard let ak = vaultAuditKey(paths, key) else { throw VaultError("cannot read the vault's audit key") }
         auditKey = ak
         hub.recorder = { [unowned self] rec in self.record(rec) }
-        // One-time code requests expire on time (their values wiped) even while a step in the VM runs.
-        waitHook = { [unowned self] in self.codeExpirySweep(duringStep: true) }
+        // One-time code requests expire on time (their values wiped) even while a step in the VM runs, and a `lock` that
+        // arrives meanwhile is answered and takes effect at once (lockDuringStep).
+        waitHook = { [unowned self] in
+            self.codeExpirySweep(duringStep: true)
+            self.lockDuringStep()
+        }
         defer { waitHook = nil }
         hub.preUse = { [unowned self] fields, requester in self.requiredSinkProblem("api", fields, requester: requester) }
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
@@ -1136,6 +1182,13 @@ final class UnlockServer {
                 close(d.fd)
                 continue
             }
+            // Then those that arrived while a step ran, in the order they came.
+            if !heldConnections.isEmpty {
+                let c = heldConnections.removeFirst()
+                handle(c)
+                close(c)
+                continue
+            }
             var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
             let r = poll(&pfd, 1, 500)
             if r < 0 && errno != EINTR { why = "socket error"; break }
@@ -1156,6 +1209,11 @@ final class UnlockServer {
             close(d.fd)
         }
         deferred = []
+        for c in heldConnections {
+            reply(c, ["ok": false, "status": "locked", "reason": "the vault is locked"])
+            close(c)
+        }
+        heldConnections = []
         close(fd)
         listenFD = -1
         unlink(paths.socket)

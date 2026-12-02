@@ -519,8 +519,10 @@ extension UnlockServer {
         stopping ? "the vault is locking (it was locked, or its unlock ran out): nothing more was done for this purchase; unlock again and start it again" : nil
     }
 
-    /// A program's time limit for a purchase's step, cut to the unlock's own end: nothing a purchase runs outlives it.
-    func untilLock(_ timeout: TimeInterval) -> TimeInterval { max(0, min(timeout, expires.timeIntervalSinceNow)) }
+    /// The end every program a purchase's step runs is held to, at the latest: the unlock's own, an absolute time
+    /// (runProcess's deadline, fixed before the program starts: never time left, counted again after the spawn), and
+    /// lockingProblem watched on every turn of its wait: nothing a purchase runs outlives the unlock or a lock.
+    var lockDeadline: Date { expires }
 
     /// A checkout's mandates are signed once: refused when the spending record holds its tag already (the rail's id for
     /// what the checkout is: its merchant, its site, its id), else nil.

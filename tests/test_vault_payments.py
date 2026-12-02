@@ -267,6 +267,14 @@ if (a[0] === "account") say({ ok: true, v: 1, data: { signed_in: true, buyer: { 
 if (a[0] === "checkout" && a[1] === "get") {
   const n = Number(val("gets", "0")) + 1;
   fs.writeFileSync(path.join(d, "gets"), String(n));
+  // A read that closes its outputs and runs on for SECONDS ("close-and-sleep"): only a deadline that watches the
+  // process, not its outputs, ends it before then.
+  if (has("close-and-sleep")) {
+    fs.closeSync(1); fs.closeSync(2);
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(val("close-and-sleep")) * 1000);
+    fs.writeFileSync(path.join(d, "slept-through"), "1");
+    process.exit(0);
+  }
   // A slow read: "N:SECONDS" makes read number N take that long (the unlock may run out meanwhile).
   if (has("slow-get") && Number(val("slow-get").split(":")[0]) === n) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(val("slow-get").split(":")[1]) * 1000);
   let total = Number(val("checkout-total", "1579"));
@@ -2777,9 +2785,9 @@ def run(td, procs):
         stopped = completed_since(nq)
         r2 = complete2("fc2f", "--account", "fcagent")
         check("P2: ...a slow step right before the instrument goes to the CLI (the test build's MCOMP_VAULT_TEST_SLOW_HOOK) "
-              "taking it past the unlock's end: the instrument is never written, and the CLI never completes anything; once "
-              "that's settled, the entry's next checkout, in an unlock with time left, completes",
-              not stopped and js(rq.stdout).get("outcome") == "not_confirmed" and r2.returncode == 0 and js(r2.stdout).get("outcome") == "completed",
+              "taking it past the unlock's end: the instrument is never written, and the CLI never completes anything (nothing "
+              "was sent: failed, S4); the entry's next checkout, in an unlock with time left, completes",
+              not stopped and js(rq.stdout).get("outcome") == "failed" and r2.returncode == 0 and js(r2.stdout).get("outcome") == "completed",
               (stopped, js(rq.stdout).get("outcome"), r2.stdout[-200:]))
 
         # P4. A checkout whose currencies disagree, or that names one that isn't text, is refused before it's approved (an
@@ -3015,6 +3023,85 @@ def run(td, procs):
               held and rcm == 0 and "Settled 1 Shop completion(s) of other, with USD 5.00" in outm
               and res.get("outcome") == "completed_with_a_higher_total" and before is not None and after is not None
               and after - before == 1579 + 500, (held, outm[-200:], res.get("outcome"), before, after))
+        lock2(uv)
+
+        # S4. The runner: no run of Shop's CLI outlives its deadline or the lock (vault/Guest.swift runProcess, watched by
+        # the vault's stopping); a completion the vault stopped before anything reached the CLI is failed, not unknown.
+        def completes_since(n):
+            return [c for c in shop_calls()[n:] if c.get("argv", [])[:2] == ["checkout", "complete"]]
+        shopflag("slept-through", on=False)
+        shopflag("close-and-sleep", content="40")
+        uq = unlock3("20s")
+        t4 = time.time()
+        rq = complete3("s4a", "--account", "other")
+        took = time.time() - t4
+        shopflag("close-and-sleep", on=False)
+        lock2(uq, wait=60)
+        slept = os.path.exists(os.path.join(shopdata, "slept-through"))
+        check("S4: a run of Shop's CLI that closes its outputs and goes on running (40 s) is still ended at its deadline, the "
+              "unlock's end (20 s): killed there, never waited for", rq.returncode == 2 and "unlock ran out" in reason(rq)
+              and took < 35 and not slept, (rq.stdout[-300:], round(took, 1), slept))
+        log4 = os.path.join(td, "spawns-s4")
+        slow4 = os.path.join(td, "slow-spawn-s4")
+        open(slow4, "w").write("25")
+        uq = unlock3("20s", extra={"MCOMP_VAULT_TEST_SLOW_SPAWN": slow4, "MCOMP_VAULT_TEST_SPAWN_LOG": log4})
+        n4 = len(shop_calls())
+        rq = complete3("s4b", "--account", "other")
+        lock2(uq, wait=60)
+        spawned4 = open(log4).read().count("spawned") if os.path.exists(log4) else 0
+        check("S4: work that expired before its spawn (a slow step between the run's last check and the spawn, the test build's "
+              "MCOMP_VAULT_TEST_SLOW_SPAWN, taking it past the unlock's end) is never started", rq.returncode == 2
+              and "unlock ran out" in reason(rq) and spawned4 == 0 and len(shop_calls()) == n4, (rq.stdout[-300:], spawned4))
+        uv = unlock3()
+        shopflag("hold-complete")
+        n4 = len(shop_calls())
+        shopflag("gets", content="0")
+        p16 = bg3("shop-complete", "gid://shopify/Checkout/s4c", "--vm", "pvm", "--shop", "stand-in-store.example", "--instrument", inst2,
+                  "--account", "other")
+        held = tvc.wait_for(lambda: os.path.exists(os.path.join(shopdata, "holding-complete")), 60, 0.1)
+        t4 = time.time()
+        rl = client3("lock", timeout=60)
+        took = time.time() - t4
+        rc, res, text = finish(p16)
+        lock2(uv, wait=30)
+        stopped = os.path.exists(os.path.join(shopdata, "holding-complete"))
+        for f_ in ("hold-complete", "holding-complete", "release-complete"):
+            shopflag(f_, on=False)
+        uv = unlock3()
+        rcs4, outs4 = resolve3("other")
+        check("S4: `secrets lock` while a Shop completion runs is answered at once (not after the run, nor the client's 15 s "
+              "timeout) and stops the run there: the CLI, still holding, is killed; it had the instrument, so what it did isn't "
+              "known (not_confirmed) and the entry waits to be settled", held and rl.returncode == 0 and took < 5 and stopped
+              and res.get("outcome") == "not_confirmed" and "Settled 1" in outs4, (held, rl.stdout[-200:], round(took, 1), stopped,
+                                                                                     res.get("outcome"), outs4[-200:]))
+        lock2(uv)
+        pf4 = os.path.join(td, "poll-fail-s4")
+        open(pf4, "w").write("1")
+        uv = unlock3(extra={"MCOMP_VAULT_TEST_POLL_FAIL": pf4})
+        n4 = len(shop_calls())
+        rq = complete3("s4d", "--account", "other")
+        os.remove(pf4)
+        rcs4, outs4 = resolve3("other")
+        check("S4: a wait that fails (poll() failing before the instrument goes: the test build's MCOMP_VAULT_TEST_POLL_FAIL) "
+              "kills the CLI before its input is closed: it never reads an empty instrument it could act on, never completes, "
+              "and what happened isn't taken as known", not completes_since(n4) and outcome(rq) == "not_confirmed" and rcs4 == 0,
+              (rq.stdout[-300:], completes_since(n4)))
+        lock2(uv)
+        lr4 = os.path.join(td, "lock-at-release-s4")
+        open(lr4, "w").write("1")
+        uv = unlock3(extra={"MCOMP_VAULT_TEST_LOCK_AT_RELEASE": lr4})
+        n4 = len(shop_calls())
+        rq = complete3("s4e", "--account", "other")
+        c4 = completes_since(n4)
+        lock2(uv)
+        os.remove(lr4)
+        uv = unlock3()
+        r5 = complete3("s4f", "--account", "other")
+        check("S4, S6: the vault starting to lock right as the instrument is about to go (the test build's "
+              "MCOMP_VAULT_TEST_LOCK_AT_RELEASE: only the release's own check is left to stop it): nothing is written, the CLI "
+              "never completes, and since nothing reached it the outcome is failed, not unknown: the entry isn't blocked, and "
+              "its next checkout completes", not c4 and outcome(rq) == "failed" and "nothing reached Shop's CLI" in reason(rq)
+              and r5.returncode == 0 and outcome(r5) == "completed", (outcome(rq), c4, r5.stdout[-200:]))
         lock2(uv)
 
     # --- no value anywhere -------------------------------------------------------------------------------------------------

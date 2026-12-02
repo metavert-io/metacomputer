@@ -266,9 +266,11 @@ in your own terminal lists what waits, each with the command that settles it, se
 order in Shop (`spend-resolve NAME --extra 1.21`; the defaults' with `--shop-defaults`, any one with `--reservation ID`),
 or drops what can't be verified (`--discard-pending`). Each completion is settled once: an outcome that comes in after
 you settled it by hand (or the other way round) adds nothing more. Nothing of a Shop purchase outlives the unlock:
-each run of Shop's CLI is stopped when the unlock's time runs out, nothing is approved, counted or completed once the
-vault is locking, and the instrument reaches the CLI only while the vault is still unlocked. A completion stopped that way
-settles nothing: its entry waits for `spend-resolve`. Shop Pay
+each run of Shop's CLI is stopped when the unlock's time runs out or when you lock the vault (`secrets lock` is answered
+at once, even while the CLI runs), nothing is approved, counted or completed once the vault is locking, and the
+instrument reaches the CLI only while the vault is still unlocked. A completion stopped that way settles nothing: its
+entry waits for `spend-resolve`; one stopped before any of the instrument went sent nothing, so it's failed and blocks
+nothing. Shop Pay
 pays from your Shop account; Shop's own approval and
 spending limits (Shop app: Account, Connections, your agent) apply as well. To let Shop checkouts within caps go through
 without metacomputer asking, add a shop entry in your own terminal: `metacomputer secrets set shop --kind shop --pay agent

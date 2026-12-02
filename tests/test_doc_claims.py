@@ -792,26 +792,58 @@ def shop_waits_for_required_sinks():
 
 
 def shop_ends_with_the_unlock():
-    """Every run of Shop's CLI is refused once the vault is locking and limited to the unlock's end; nothing is approved
-    or counted then (checked right before the approval and right before the reservation); the completion's instrument
-    goes only while it's unlocked (its release); a run stopped at the unlock's end is an error, which a completion takes
-    as not confirmed."""
+    """Every run of Shop's CLI is refused once the vault is locking and ends with the unlock at the latest (an absolute
+    deadline, the core's lockDeadline) and once the vault starts locking (the core's lockingProblem as the run's stop);
+    nothing is approved or counted then (checked right before the approval and right before the reservation); the
+    completion's instrument goes only while it's unlocked (its release); a completion stopped once any of it was written
+    is not confirmed, one refused before the CLI started or before a byte went is failed."""
     s = raw("payments/shop/vault/ShopServer.swift")
     core = raw("vault/PaymentServer.swift")
     run = s[s.index("func runShop("):s.index("// MARK: shop-card")]
     before_auth = 'if let why = lockingProblem() { return payFinish("pay", fields, lockedResult(why), who, approval: "-") }'
     before_res = 'if let why = lockingProblem() { return payFinish("pay", fields, lockedResult(why), who, approval: auth.how, requestID: auth.requestID) }'
     return ("func lockingProblem() -> String? {\n        stopping ?" in core
-            and "func untilLock(_ timeout: TimeInterval) -> TimeInterval { max(0, min(timeout, expires.timeIntervalSinceNow)) }" in core
+            and "var lockDeadline: Date { expires }" in core
             and "var stopping: Bool { stopReason != nil || receivedSignal != 0 || Date() >= expires }" in raw("vault/Server.swift")
-            and run.index("if let why = lockingProblem() { return (-1, nil, why) }") < run.index("let r = runProcess(")
-            and "timeout: untilLock(timeout), maxStdout: 1 << 20, cwd: run, release: release)" in run
-            and "if let why = r.refused { return (-1, nil, why) }" in run
+            and run.index("if let why = lockingProblem() { return (-1, nil, why, true) }") < run.index("let r = runProcess(")
+            and "stdin: stdin, timeout: timeout, deadline: lockDeadline, maxStdout: 1 << 20, cwd: run, release: rel,\n                           stop: { [self] in lockingProblem() })" in run
+            and "let unsent = !r.spawned || (r.refused != nil && r.written == 0)" in run
+            and "if let why = r.refused { return (-1, nil, why, unsent) }" in run
             and s.index(before_auth) < s.index("let auth = authorizePurchase(")
             and s.index("let (co2, why2, raw2) = readCheckout()") < s.index(before_res) < s.index("if let why = reserveAccountCompletion(pu, s, tag:")
-            and "timeout: 180,\n                                        release: { [self] in lockingProblem() })" in s
-            and ': (why3 == nil && shopNothingSent(ans3) ? "failed" : "not_confirmed")' in s
+            and "timeout: 180,\n                                                 release: { [self] in lockingProblem() })" in s
+            and ': ((why3 == nil && shopNothingSent(ans3)) || (why3 != nil && unsent3) ? "failed" : "not_confirmed")' in s
+            and runner_watches_the_child()
             and raw("vault/Guest.swift").index("kill(-pid, SIGKILL)") < raw("vault/Guest.swift").index("if inFD >= 0 { close(inFD) }\n    close(outPipe[0])"))
+
+
+def runner_watches_the_child():
+    """vault/Guest.swift runProcess, for every program the vault runs: an end fixed before the spawn (the caller's
+    deadline when it gives one), expired or stopped work never started, the child watched with WNOHANG until it exits (not
+    only until its outputs close), the caller's stop and the deadline checked on every turn, a failed poll() ended like
+    a signal (killed before stdin closes), and the last wait bounded."""
+    g = raw("vault/Guest.swift")
+    f = g[g.index("func runProcess("):g.index("/// A minimal environment for helpers")]
+    return ("let end = min(deadline ?? .distantFuture, Date().addingTimeInterval(timeout))" in f
+            and f.index("if Date() >= end { res.timedOut = true; return res }") < f.index("let rc = posix_spawn(")
+            and f.index("if let why = stop?() { res.refused = why; return res }") < f.index("let rc = posix_spawn(")
+            and "let w = waitpid(pid, &status, WNOHANG)" in f and "while outOpen || errOpen || !reaped() {" in f
+            and "if let why = stop?() { res.refused = why; break }" in f and "if Date() > end { res.timedOut = true; break }" in f
+            and "if r < 0 { if errno == EINTR { continue }; res.interrupted = true; break }" in f
+            and "if res.timedOut || res.interrupted || res.tooLarge || res.cancelled || res.refused != nil {" in f
+            and "while !reaped() && Date() < reapBy { usleep(10_000) }" in f and "waitpid(pid, &status, 0)" not in f)
+
+
+def lock_during_steps():
+    """While the unlock process waits on a program (its wait hook) or reads a request, it accepts connections and answers
+    a whole `lock` from this user at once (stopReason, every token ended), holding the rest unread for their turn."""
+    sv = raw("vault/Server.swift")
+    f = sv[sv.index("func lockDuringStep() {"):sv.index("// MARK: requests, approve, deny")]
+    return ("self.lockDuringStep()" in sv and 'req["op"] as? String == "lock" else { continue }' in f
+            and "guard let uid = peerUID(c), uid == getuid() else { continue }" in f
+            and 'stopReason = "locked with `lock` (from \\(who.describe))"' in f and "hub.lockdown()" in f
+            and "while heldConnections.count < 16, poll(&pfd, 1, 0) > 0" in f
+            and "if !heldConnections.isEmpty {\n                let c = heldConnections.removeFirst()\n                handle(c)" in sv)
 
 
 def defaults_accounted():
@@ -1347,7 +1379,7 @@ CLAIMS = [
     ("SECURITY.md", r"A renewal that was asked about gets the expiry its question named, never a later one",
      lambda m: "hub.renew(id: t.id, vm: t.vm, until: first)" in raw(SERVER)),
     ("SECURITY.md", r"So is `lock`: every token ends when it's accepted, before the unlock process has stopped the proxy",
-     lambda m: raw(SERVER).count("hub.lockdown()          // every token ends now") == 2),
+     lambda m: raw(SERVER).count("hub.lockdown()          // every token ends now") == 3 and lock_during_steps()),
     # The answer: 120 s without a byte, whatever --answer-timeout says; the vault file checked while it streams
     ("SECURITY.md", r"The API must send its first byte, and each next one, within (\d+) seconds, whatever the limit",
      lambda m: f"plainSessionConfig(timeout: {m[1]})" in raw(PROXY) and "cfg.timeoutIntervalForResource = limit + 30" in raw(PROXY)),
@@ -3100,8 +3132,8 @@ CLAIMS = [
      and 'case "$a" in --scope|--vm) skip=1 ;; --*) ;; *) id="$a"; n=$((n + 1)) ;; esac' in raw("bin/metacomputer")),
     ("SECURITY.md", r"or on a step in the VM for another request\s+\(checked several times a second\), or on a client's request arriving: .{0,200}?An expired\s+request's value is wiped within about a second",
      lambda m: "if Thread.isMainThread, let hook = waitHook {" in raw("vault/Guest.swift")
-     and "waitHook = { [unowned self] in self.codeExpirySweep(duringStep: true) }" in raw(SERVER)
-     and "poll(&fds, nfds_t(fds.count), 250)" in raw("vault/Guest.swift")),
+     and "waitHook = { [unowned self] in\n            self.codeExpirySweep(duringStep: true)\n            self.lockDuringStep()" in raw(SERVER)
+     and "var r = poll(&fds, nfds_t(fds.count), outOpen || errOpen ? 250 : 50)" in raw("vault/Guest.swift")),
     ("SECURITY.md", r"\*\*Once the value\s+is sent, the request is used\*\*, whatever the VM answers",
      lambda m: 'chk["mode"] = "check"' in raw(CODES) and "// The value went to the VM: the request is used, whatever came back." in raw(CODES)),
     ("SECURITY.md", r"an approval that came from a rule must still be covered by a live rule",
@@ -3592,7 +3624,7 @@ CLAIMS = [
      lambda m: 'var env = ["PATH=/usr/bin:/bin", "HOME=\\(run)", "TMPDIR=\\(run)/", "LANG=C.UTF-8", "NO_COLOR=1", "OPENSSL_CONF=/dev/null",' in raw("payments/shop/vault/ShopServer.swift")
      and '"SHOP_AUTH_FILE=\\(pin.auth_file ?? "")"]' in raw("payments/shop/vault/ShopServer.swift")
      and 'req["shop_cli"] == nil, req["path"] == nil' in raw("payments/shop/vault/ShopServer.swift")
-     and "if let why = verifyShopPin(pin) { return (-1, nil, why) }" in raw("payments/shop/vault/ShopServer.swift")),
+     and "if let why = verifyShopPin(pin) { return (-1, nil, why, true) }" in raw("payments/shop/vault/ShopServer.swift")),
     ("SECURITY.md", r"`--no-addons`, and a `data:` preload whose module hooks stop the CLI if it resolves a module outside its package",
      lambda m: 'return ["--no-addons", "--import", "data:text/javascript;base64," + Data(js.utf8).base64EncodedString()]' in raw("payments/shop/vault/ShopCommands.swift")
      and "mod.registerHooks({" in raw("payments/shop/vault/ShopCommands.swift")
@@ -3615,7 +3647,7 @@ CLAIMS = [
      and "for sock in all { sock.shut() }" in raw("payments/shop/vault/ShopProxy.swift") and "private var live = [ObjectIdentifier: ProxySocket]()" in raw("payments/shop/vault/ShopProxy.swift")
      and "if !closed { shutdown(fd, SHUT_RDWR) }" in raw("payments/shop/vault/ShopProxy.swift")),
     ("SECURITY.md", r"Without `/usr/bin/sandbox-exec`, or when the profile fails to apply, the vault doesn't\s+run the CLI at all",
-     lambda m: 'return (-1, nil, "Shop\'s CLI wasn\'t run: macOS\'s sandbox-exec isn\'t available here, and the vault doesn\'t run it unconfined")' in raw("payments/shop/vault/ShopServer.swift")
+     lambda m: 'return (-1, nil, "Shop\'s CLI wasn\'t run: macOS\'s sandbox-exec isn\'t available here, and the vault doesn\'t run it unconfined", true)' in raw("payments/shop/vault/ShopServer.swift")
      and 'hasPrefix("sandbox-exec:")' in raw("payments/shop/vault/ShopServer.swift") and 'sbx == "/usr/bin/sandbox-exec" && runPathProblem(sbx) == nil' in raw("payments/shop/vault/ShopServer.swift")),
     ("SECURITY.md", r"every\s+library it loads that isn't the system's .{0,200}\(a link out of the\s+package isn't pinned\)",
      lambda m: "let (libs, lwhy) = dylibClosure(pin.runtime)" in raw("payments/shop/vault/ShopCommands.swift")
@@ -3653,7 +3685,7 @@ CLAIMS = [
     ("SECURITY.md", r"A timeout, an answer that can't be read,\s+one that doesn't say what was charged, and any other failure \(a bare `\{\"ok\": false\}`, a transport or upstream error, a\s+checkout not completed, a code it doesn't know\) settles nothing",
      lambda m: 'let definite = ["completed", "completed_with_a_higher_total", "completed_in_another_currency", "failed"].contains(outcome)' in raw("vault/PaymentServer.swift")
      and 'let shopNothingSentCodes: Set<String> = ["usage", "invalid_input", "auth_required"]' in raw("payments/shop/vault/ShopServer.swift")
-     and ': (why3 == nil && shopNothingSent(ans3) ? "failed" : "not_confirmed")' in raw("payments/shop/vault/ShopServer.swift")
+     and ': ((why3 == nil && shopNothingSent(ans3)) || (why3 != nil && unsent3) ? "failed" : "not_confirmed")' in raw("payments/shop/vault/ShopServer.swift")
      and "} else if let nr = settleCompletion(pu, extras: extras) {" in raw("vault/PaymentServer.swift")
      and "settleAccountCompletion(pu, s, name: name, outcome: outcome, extras: extras, fields: &fields, warning: &warning)" in raw("payments/shop/vault/ShopServer.swift")),
     ("SECURITY.md", r"each record carrying an HMAC under a key only the unlocked vault holds",
@@ -3681,16 +3713,27 @@ CLAIMS = [
     ("docs/guide.md", r"While one can't be reached, fills, purchases \(a Shop checkout's too, before it's approved and again before "
                       r"it's completed\), tokens and session saves and loads are refused",
      lambda m: shop_waits_for_required_sinks()),
-    ("SECURITY.md", r"Nothing of a Shop purchase outlives the unlock: each run of Shop's CLI ends with the unlock at the latest, "
-                    r"nothing is approved, counted or completed once the vault is locking \(it was locked, or its time ran out\), "
-                    r"and the instrument is written to the CLI only while it's still unlocked \(checked right before it goes; a run "
-                    r"stopped early is ended before its input is closed, so it never reads an empty one\); a completion stopped that "
-                    r"way settles nothing",
-     lambda m: shop_ends_with_the_unlock()),
+    ("SECURITY.md", r"Nothing of a Shop purchase outlives the unlock: each run of Shop's CLI ends with the unlock at the latest \(an "
+                    r"end fixed before it starts, and work that has expired by then is never started\), and as soon as the vault "
+                    r"starts locking \(a `lock` is answered while it runs\); the vault watches the CLI's process, not only its "
+                    r"outputs, so one that closes them and runs on is still ended then\. Nothing is approved, counted or completed "
+                    r"once the vault is locking \(it was locked, or its time ran out\), and the instrument is written to the CLI only "
+                    r"while it's still unlocked \(checked right before it goes; a run stopped early, or whose wait fails, is ended "
+                    r"before its input is closed, so it never reads an empty one\)\. A completion stopped once any of the instrument "
+                    r"was written settles nothing, like any other whose outcome isn't known; one refused before the CLI started, or "
+                    r"before a byte of the instrument went, sent nothing: it's failed, and its entry isn't blocked",
+     lambda m: shop_ends_with_the_unlock() and lock_during_steps()),
+    ("SECURITY.md", r"`metacomputer secrets lock` ends the running unlock from any terminal \(anyone may: it only restricts\)\. It's "
+                    r"answered at once, also while the unlock process waits on a program it runs for a request \(ssh for a fill, a "
+                    r"mint adapter, a capture destination, Shop's CLI\): it takes effect then, a run of Shop's CLI stops there, and "
+                    r"the other programs end their step \(each within its own time limit\) before the vault locks",
+     lambda m: lock_during_steps() and runner_watches_the_child()),
     ("docs/payments.md", r"Nothing of a Shop purchase outlives the unlock: each run of Shop's CLI is stopped when the unlock's time "
-                         r"runs out, nothing is approved, counted or completed once the vault is locking, and the instrument reaches "
-                         r"the CLI only while the vault is still unlocked\. A completion stopped that way settles nothing",
-     lambda m: shop_ends_with_the_unlock()),
+                         r"runs out or when you lock the vault \(`secrets lock` is answered at once, even while the CLI runs\), nothing "
+                         r"is approved, counted or completed once the vault is locking, and the instrument reaches the CLI only while "
+                         r"the vault is still unlocked\. A completion stopped that way settles nothing: its entry waits for "
+                         r"`spend-resolve`; one stopped before any of the instrument went sent nothing, so it's failed and blocks nothing",
+     lambda m: shop_ends_with_the_unlock() and lock_during_steps()),
     ("SECURITY.md", r"With no shop entry stored, the defaults hold it \(every checkout asks, no caps\), and it's counted, marked and "
                     r"settled all the same, under an id of the defaults' own \(`spend-resolve --shop-defaults` settles it by hand\)",
      lambda m: defaults_accounted()),

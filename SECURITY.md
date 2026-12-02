@@ -3331,7 +3331,9 @@ stand-in for the Safe Storage password) are required there, and release builds d
 contain them (`tests/test_vault_import.py`).
 
 `metacomputer secrets lock` ends the running unlock from any terminal (anyone may: it only
-restricts). `init --passphrase` and `unlock --passphrase` are accepted as other vaults
+restricts). It's answered at once, also while the unlock process waits on a program it runs for a request (ssh for a
+fill, a mint adapter, a capture destination, Shop's CLI): it takes effect then, a run of Shop's CLI stops there, and the
+other programs end their step (each within its own time limit) before the vault locks. `init --passphrase` and `unlock --passphrase` are accepted as other vaults
 spell them; `--passphrase-stdin` is refused, since a passphrase piped in by a script could
 be piped in by any program running as you.
 
@@ -4287,10 +4289,14 @@ removed (each may have charged the same Shop account) hold it whichever entry it
 hold only that entry. With a required audit sink, every one must have acknowledged the
 checkout's record before it's approved, and again right before it's counted and completed (a spend request's card:
 before Shop's CLI runs); while one can't be reached, nothing is approved, counted or completed. Nothing of a Shop
-purchase outlives the unlock: each run of Shop's CLI ends with the unlock at the latest, nothing is approved, counted or
-completed once the vault is locking (it was locked, or its time ran out), and the instrument is written to the CLI only
-while it's still unlocked (checked right before it goes; a run stopped early is ended before its input is closed, so it
-never reads an empty one); a completion stopped that way settles nothing, like any other whose outcome isn't known.
+purchase outlives the unlock: each run of Shop's CLI ends with the unlock at the latest (an end fixed before it starts,
+and work that has expired by then is never started), and as soon as the vault starts locking (a `lock` is answered while
+it runs); the vault watches the CLI's process, not only its outputs, so one that closes them and runs on is still ended
+then. Nothing is approved, counted or completed once the vault is locking (it was locked, or its time ran out), and the
+instrument is written to the CLI only while it's still unlocked (checked right before it goes; a run stopped early, or
+whose wait fails, is ended before its input is closed, so it never reads an empty one). A completion stopped once any
+of the instrument was written settles nothing, like any other whose outcome isn't known; one refused before the CLI
+started, or before a byte of the instrument went, sent nothing: it's failed, and its entry isn't blocked.
 After it
 completes, what Shop reports charging is checked: one total, every currency the answer
 names the same one and the approved one, at most the approved amount. A higher amount is reported

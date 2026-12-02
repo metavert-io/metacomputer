@@ -3536,7 +3536,13 @@ one with its cents, a non-breaking space and an item count reads (and the selfte
 of its own, the defaults at first), a completion through the defaults whose outcome isn't known still holding purchases
 once an entry named `shop` is stored, until `spend-resolve --shop-defaults`, one of a removed entry holding another
 entry's purchases until `spend-resolve --reservation ID` (the listing names both), and a completion settled by hand
-while the stand-in CLI still held it (`hold-complete`), whose later report adds nothing to the spending.
+while the stand-in CLI still held it (`hold-complete`), whose later report adds nothing to the spending; S4, the runner
+(vault/Guest.swift runProcess): a stand-in that closes its outputs and runs on (`close-and-sleep`) killed at the
+unlock's end, work that expired before its spawn never started (MCOMP_VAULT_TEST_SLOW_SPAWN, MCOMP_VAULT_TEST_SPAWN_LOG),
+`secrets lock` during a held completion answered at once and the run stopped (not_confirmed: the instrument had gone), a
+failed wait before the instrument goes (MCOMP_VAULT_TEST_POLL_FAIL) leaving the CLI unread and uncompleted, and the vault
+locking right at the instrument's release (MCOMP_VAULT_TEST_LOCK_AT_RELEASE): nothing written, failed, the entry's next
+checkout completes.
 Checks named F1-F16, N1-N7 and R1-R42 are the payment audits' findings
 (the re-checks added N1-N7, R1-R7, R8-R13, R14-R19, R20-R26, R27-R29, R30-R35, R36-R39, then R40-R42): each fails on the
 build before that fix. R40-R42: a failed read of the hub's file letting none of 70 held masks go; and in real Chrome, a

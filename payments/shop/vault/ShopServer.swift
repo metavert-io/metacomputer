@@ -20,24 +20,26 @@ extension UnlockServer {
 
     // MARK: Shop's CLI: only the one the user set, checked, with a fixed command and a clean environment
 
-    /// Run the pinned `shop` CLI, confined: (exit status, its JSON answer, why not). The runtime, the libraries it loads
+    /// Run the pinned `shop` CLI, confined: (exit status, its JSON answer, why not, whether nothing of its standard input
+    /// can have reached it: it was never started, or the vault's own word stopped it before a byte was written). The runtime, the libraries it loads
     /// and every file of the package must still be the ones `shop-cli set` pinned. It runs in a fresh folder of the
     /// vault's own (its home, its temporary folder and its working folder, removed afterwards) with a fixed command and
     /// environment: PATH=/usr/bin:/bin, no NODE_OPTIONS, NODE_PATH or npm settings, OpenSSL's configuration off, and of
     /// your home only the sign-in file the user pinned (SHOP_AUTH_FILE). Node's module hooks hold every module it loads to
     /// the package (shopConfinementArgs); `prepare` puts files in the folder first (the output file's name, say).
-    /// Nothing runs once the vault is locking, and no run outlives the unlock: its time limit ends with it at the latest,
-    /// and `release` is asked right before its standard input is written (the core's lockingProblem, untilLock).
+    /// Nothing runs once the vault is locking, and no run outlives the unlock: it ends with it at the latest (an absolute
+    /// end, fixed before it starts), it's stopped as soon as the vault starts locking (a `lock` is served while it runs),
+    /// and `release` is asked right before its standard input is written (the core's lockingProblem, lockDeadline).
     func runShop(_ args: [String], stdin: [UInt8] = [], timeout: TimeInterval, prepare: ((String) -> [String])? = nil,
-                 collect: ((String) -> Void)? = nil, release: (() -> String?)? = nil) -> (Int32, [String: Any]?, String?) {
-        if let why = lockingProblem() { return (-1, nil, why) }
-        guard let p = try? load() else { return (-1, nil, "cannot read the vault") }
+                 collect: ((String) -> Void)? = nil, release: (() -> String?)? = nil) -> (Int32, [String: Any]?, String?, Bool) {
+        if let why = lockingProblem() { return (-1, nil, why, true) }
+        guard let p = try? load() else { return (-1, nil, "cannot read the vault", true) }
         guard let pin = p.shop_cli else {
-            return (-1, nil, "Shop's CLI isn't set up for the vault: the user runs `metacomputer secrets shop-cli set` in their own terminal")
+            return (-1, nil, "Shop's CLI isn't set up for the vault: the user runs `metacomputer secrets shop-cli set` in their own terminal", true)
         }
-        if let why = verifyShopPin(pin) { return (-1, nil, why) }
+        if let why = verifyShopPin(pin) { return (-1, nil, why, true) }
         let run = paths.dir + "/shop-run-" + randomBytes(8).map { String(format: "%02x", $0) }.joined()
-        do { try ensurePrivateDir(run) } catch { return (-1, nil, "cannot make a folder for Shop's CLI") }
+        do { try ensurePrivateDir(run) } catch { return (-1, nil, "cannot make a folder for Shop's CLI", true) }
         defer { removeTree(run) }
         let extra = prepare?(run) ?? []
         var env = ["PATH=/usr/bin:/bin", "HOME=\(run)", "TMPDIR=\(run)/", "LANG=C.UTF-8", "NO_COLOR=1", "OPENSSL_CONF=/dev/null",
@@ -50,7 +52,7 @@ extension UnlockServer {
         sbxOK = sbxOK && sbx == "/usr/bin/sandbox-exec" && runPathProblem(sbx) == nil
         #endif
         guard sbxOK else {
-            return (-1, nil, "Shop's CLI wasn't run: macOS's sandbox-exec isn't available here, and the vault doesn't run it unconfined")
+            return (-1, nil, "Shop's CLI wasn't run: macOS's sandbox-exec isn't available here, and the vault doesn't run it unconfined", true)
         }
         var spy: [String] = []
         var testAllow = Set<String>()
@@ -71,35 +73,47 @@ extension UnlockServer {
         }
         #endif
         // Its only network: a proxy of this run's own that reaches public hosts on 443, nothing local.
-        guard let proxy = ShopProxy(testAllow: testAllow, testOwn: testOwn) else { return (-1, nil, "Shop's CLI wasn't run: its network proxy couldn't be opened") }
+        guard let proxy = ShopProxy(testAllow: testAllow, testOwn: testOwn) else { return (-1, nil, "Shop's CLI wasn't run: its network proxy couldn't be opened", true) }
         proxy.start()
         defer { proxy.stop() }
         env += ["HTTPS_PROXY=\(proxy.url)", "HTTP_PROXY=\(proxy.url)"]
         guard var profile = shopSandboxProfile(pin, run: run, proxyPort: proxy.port, extraRW: spy) else {
-            return (-1, nil, "Shop's CLI wasn't run: a pinned path can't be named in the sandbox's profile (a quote or a control character in it)")
+            return (-1, nil, "Shop's CLI wasn't run: a pinned path can't be named in the sandbox's profile (a quote or a control character in it)", true)
         }
+        var rel = release
         #if MCOMP_VAULT_TESTING
         if let d = spy.first, fileExists(d + "/sandbox-break") { profile += "(this is not a rule" }      // a profile that fails to apply
+        // A stand-in for the vault starting to lock just as the input is about to go (a file there): only the release's
+        // own check is left to stop it.
+        if let given = release, let f = ProcessInfo.processInfo.environment["MCOMP_VAULT_TEST_LOCK_AT_RELEASE"], fileExists(f) {
+            rel = { [self] in
+                if stopReason == nil { stopReason = "locked (the test build's MCOMP_VAULT_TEST_LOCK_AT_RELEASE)" }
+                return given()
+            }
+        }
         #endif
         let r = runProcess(sbx, ["-p", profile, pin.runtime] + shopConfinementArgs(root: pin.root) + [pin.script] + args + extra, env: env,
-                           stdin: stdin, timeout: untilLock(timeout), maxStdout: 1 << 20, cwd: run, release: release)
+                           stdin: stdin, timeout: timeout, deadline: lockDeadline, maxStdout: 1 << 20, cwd: run, release: rel,
+                           stop: { [self] in lockingProblem() })
         collect?(run)
-        if r.cancelled { return (-1, nil, requesterLeftReason) }
-        if let why = r.refused { return (-1, nil, why) }
-        if r.timedOut { return (-1, nil, lockingProblem() == nil ? "Shop's CLI didn't answer in time" : "Shop's CLI was stopped when the vault's unlock ran out") }
+        // Certain that nothing of its input reached it: never started, or stopped by the vault's own word before a byte.
+        let unsent = !r.spawned || (r.refused != nil && r.written == 0)
+        if r.cancelled { return (-1, nil, requesterLeftReason, unsent) }
+        if let why = r.refused { return (-1, nil, why, unsent) }
+        if r.timedOut { return (-1, nil, lockingProblem() == nil ? "Shop's CLI didn't answer in time" : "Shop's CLI was stopped when the vault's unlock ran out", unsent) }
         let err = String(decoding: r.stderr.suffix(4096), as: UTF8.self)
         if r.status != 0 && String(decoding: r.stderr.prefix(64), as: UTF8.self).hasPrefix("sandbox-exec:") {
-            return (-1, nil, "Shop's CLI wasn't run: its sandbox couldn't be applied, and the vault doesn't run it unconfined")
+            return (-1, nil, "Shop's CLI wasn't run: its sandbox couldn't be applied, and the vault doesn't run it unconfined", false)
         }
         if r.status == 97 && err.contains("metacomputer-confinement: no module.registerHooks") {
-            return (-1, nil, "Shop's CLI wasn't run: its Node can't be confined (it needs module.registerHooks, Node 22.15 or newer); update Node, then run `metacomputer secrets shop-cli set` again, in your own terminal")
+            return (-1, nil, "Shop's CLI wasn't run: its Node can't be confined (it needs module.registerHooks, Node 22.15 or newer); update Node, then run `metacomputer secrets shop-cli set` again, in your own terminal", false)
         }
         if r.status == 98 && err.contains("metacomputer-confinement: a module outside the pinned package") {
-            return (-1, nil, "Shop's CLI tried to load code from outside its pinned package, and was stopped: nothing it would have done happened. Check the package (and any package.json or node_modules above it)")
+            return (-1, nil, "Shop's CLI tried to load code from outside its pinned package, and was stopped: nothing it would have done happened. Check the package (and any package.json or node_modules above it)", false)
         }
         let last = String(decoding: r.stdout, as: UTF8.self).split(separator: "\n").last.map { Array($0.utf8) } ?? []
         lastShopRaw = last
-        return (r.status, parseJSONObject(last), nil)
+        return (r.status, parseJSONObject(last), nil, false)
     }
 
     // MARK: shop-card: a Shop spend request's single-use card, straight into the vault
@@ -121,7 +135,7 @@ extension UnlockServer {
         say("\(clockTime())  shop-card \(name): Shop's single-use card for spend request \(sr), waiting up to \(wait) s for your approval in Shop; asked by \(who.describe)")
         var cardBytes: [UInt8]? = nil
         var file = ""
-        let (status, answer, why) = runShop(["spend-request", "get", sr, "--include", "card", "--wait", String(wait)], timeout: TimeInterval(wait + 60),
+        let (status, answer, why, _) = runShop(["spend-request", "get", sr, "--include", "card", "--wait", String(wait)], timeout: TimeInterval(wait + 60),
                                             prepare: { dir in file = dir + "/card.json"; return ["--output-file", file] },
                                             collect: { _ in cardBytes = try? readFileBytes(file, max: 64 << 10); scrubFile(file) })
         defer { if var b = cardBytes { wipe(&b) } }
@@ -243,7 +257,7 @@ extension UnlockServer {
         if let why = pendingSpendProblem(s, name: name, p) { return payFinish("pay", fields, denied(why), who, approval: "-") }
         // 1. The checkout as Shop has it: ready, exactly one total, the instrument one it offers.
         func readCheckout() -> ([String: Any]?, String?, [UInt8]) {
-            let (st, ans, why) = runShop(["checkout", "get", checkout, "--shop", domain], timeout: 120)
+            let (st, ans, why, _) = runShop(["checkout", "get", checkout, "--shop", domain], timeout: 120)
             if let why { return (nil, why, []) }
             guard st == 0, let co = ans?["data"] as? [String: Any], co["id"] as? String == checkout else { return (nil, "Shop didn't return this checkout", []) }
             return (co, nil, lastShopRaw)
@@ -306,14 +320,15 @@ extension UnlockServer {
             return payFinish("pay", fields, denied(why), who, approval: auth.how, requestID: auth.requestID)
         }
         // 4. Completed once, the instrument on the CLI's standard input: written only while the vault is still unlocked
-        // (asked right before it goes), the run ending with the unlock at the latest. Stopped there, it isn't known
-        // whether anything was done: not_confirmed, and the entry waits to be settled.
-        let (st3, ans3, why3) = runShop(["checkout", "complete", checkout, "--shop", domain, "--instrument", "-"], stdin: Array(instText.utf8), timeout: 180,
-                                        release: { [self] in lockingProblem() })
+        // (asked right before it goes), the run ending with the unlock at the latest. Stopped once any of it was written,
+        // it isn't known whether anything was done: not_confirmed, and the entry waits to be settled. Refused before the
+        // CLI started, or before a byte of the instrument went, nothing was sent: failed.
+        let (st3, ans3, why3, unsent3) = runShop(["checkout", "complete", checkout, "--shop", domain, "--instrument", "-"], stdin: Array(instText.utf8), timeout: 180,
+                                                 release: { [self] in lockingProblem() })
         let d3 = ans3?["data"] as? [String: Any] ?? [:]
         let order = d3["order"] as? [String: Any]
         var outcome = why3 == nil && st3 == 0 && d3["status"] as? String == "completed" && order != nil ? "completed"
-            : (why3 == nil && shopNothingSent(ans3) ? "failed" : "not_confirmed")
+            : ((why3 == nil && shopNothingSent(ans3)) || (why3 != nil && unsent3) ? "failed" : "not_confirmed")
         if let l = order?["label"] as? String, l.count <= 40, clean(l, max: 40) == l { fields["order"] = l }
         // What Shop says it charged: one total, its currency. The completion itself can't carry the approved amount (Shop's
         // own approval and spending limits are what hold it), so this is checked afterwards: anything else is reported as
@@ -363,7 +378,10 @@ extension UnlockServer {
             fields["warning"] = w + ": check the order in Shop and tell the user"
             say("          WARNING: \(w)")
         }
-        let res: [String: Any] = outcome.hasPrefix("completed") ? ["ok": true, "status": "ok"] : ["ok": false, "status": "error", "reason": "Shop's checkout outcome: \(outcome); never complete it again: read it with `shop checkout get` and tell the user"]
+        let res: [String: Any] = outcome.hasPrefix("completed") ? ["ok": true, "status": "ok"]
+            : (why3 != nil && unsent3 ? ["ok": false, "status": "error",
+                                          "reason": "\(why3 ?? ""): nothing reached Shop's CLI, so the checkout wasn't completed (start it again)"]
+               : ["ok": false, "status": "error", "reason": "Shop's checkout outcome: \(outcome); never complete it again: read it with `shop checkout get` and tell the user"])
         return payFinish("pay", fields, res, who, approval: auth.how, requestID: auth.requestID)
     }
 
