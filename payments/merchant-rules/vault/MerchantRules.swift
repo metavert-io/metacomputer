@@ -41,7 +41,7 @@ struct MerchantRules {
             return "its /agents.md forbids " + parts.joined(separator: " and ")
         }
         switch agentsMD {
-        case "found" where !understood:
+        case "found" where !understood:     // (a ban or a handoff is said above: it decides first)
             return "can't tell (its /agents.md has a rule about checkout, payment or agents that this can't read)" + (shopify ? " (a Shopify store)" : "")
         case "found": return "/agents.md published, nothing in it against card entry" + (shopify ? " (a Shopify store)" : "")
         case "none": return "no /agents.md published" + (shopify ? " (a Shopify store)" : "")
@@ -54,7 +54,8 @@ struct MerchantRules {
         var d: [String: Any] = ["agents_md": agentsMD, "ucp": ucp, "forbids": forbids, "buyer_continues": buyerContinues,
                                 "shopify": shopify, "payment_handlers": handlers, "ap2_advertised": ap2, "summary": summary]
         if signed { d["web_bot_auth"] = true }
-        if agentsMD == "found" && !understood { d["agents_md_understood"] = false }
+        // Only where it decides (the rules aren't a ban or a handoff already): every other record stays as it was.
+        if agentsMD == "found" && !understood && !forbidden { d["agents_md_understood"] = false }
         return d
     }
 }

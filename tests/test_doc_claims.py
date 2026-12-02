@@ -851,6 +851,7 @@ def rules_understood():
             and "return !matches(sentence, topic) || (scripted + cardEntry + handoff).contains { matches(sentence, $0) }" in m
             and "|| (matches(sentence, permits) && !matches(sentence, narrows))" in m
             and "r.understood = p.understood" in m and "p.shopify, p.understood)" in m
+            and 'if agentsMD == "found" && !understood && !forbidden { d["agents_md_understood"] = false }' in m
             and all(w in m for w in ("check[- ]?outs?", "pay\\\\w*", "agents?", "automat\\\\w*", "only", "must", "requir\\\\w*", "human\\\\w*", "n't"))
             and "if !rules.known && agent {" in core and 'notes: rules.known ? [] : ["Store\'s agent rules: can\'t tell"]' in core)
 
