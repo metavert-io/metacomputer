@@ -3554,7 +3554,8 @@ T1 and on are the second review's: T1 (section 17, the main vault again), `secre
 card part (`hold-check`), answered at once, and no part of the card written after it; T3 (section 15, after S2), totals
 with a signed exponent or an invisible character inside the number refused, "Total $2 2 items" paid as USD 2.00, and the
 selftest's shapes; T7 (section 15, after T3), three and five zero-width spaces inside a number, "$1 2345" and
-"$1 23.45" refused, "Total $1, 2 items" paid as USD 1.00, and the selftest's shapes; T4 (section 16, after S5), a subtotal currency that's a long run of digits,
+"$1 23.45" refused, "Total $1, 2 items" paid as USD 1.00, and the selftest's shapes; T8 (section 15, after T7), two
+U+034F, two U+FE0F or a zero-width space inside an exponent refused, and the selftest's shapes; T4 (section 16, after S5), a subtotal currency that's a long run of digits,
 never in the response, the terminal or the audit log ("an invalid currency"); T5 (section 16), 16 requests held behind a
 running completion (raw socket clients), then `secrets lock`: answered at once, the run stopped; T6 (section 16), the
 shared currency rule alone at the second read (MCOMP_VAULT_TEST_SECOND_READ_CURRENCY gives only that read's parsed

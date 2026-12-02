@@ -231,7 +231,11 @@ All notable changes to metacomputer are recorded here. The format follows
   space) and a digit, at once or after one more such mark or space (`$12..34`, `$1, 234.56`, `$1 2345.00`, `€1 234 56`,
   another script's decimal mark: `$1٫2345`), or a signed exponent (`$1e+3`, `$1E-3`), or an invisible character
   inside the number (a zero-width space or joiner, a word joiner, a byte order mark, a soft hyphen: any number of them).
-  And positive evidence only, conservative by construction: past spaces, invisible characters and at most one mark
+  What may follow the number is an allow-list: the end, a listed space (space, tab, line break, no-break, narrow
+  no-break or thin space) or one listed mark (, ; : . ) ] / |) followed by the end or such a space; anything else
+  refuses it (a letter, so "Total 12.34USD" with the code run on is now refused while "Total 12.34 USD" reads;
+  invisible combining marks like U+034F, variation selectors, an invisible character inside an exponent). And positive
+  evidence only, conservative by construction: past spaces, invisible characters and at most one mark
   followed by a space, a second number means the amount reads only when an item count's word follows that number
   (item, article, product, piece, unit, pcs, qty, x): "Total $12.34 2 items", "Total $12, 2 items", "Total JPY 1200, 2
   items", "Total €1 234 2 items" and "Total ¥1,200 2 items" read as they say; "$1 2345", "$1 23.45", "€1 234 56" and
@@ -241,7 +245,7 @@ All notable changes to metacomputer are recorded here. The format follows
   total pays nothing; one with its cents, a non-breaking space and an item count goes ahead, and so does one with a
   comma or a semicolon and a space after its cents; T3: a signed exponent and invisible characters refused, "Total $2
   2 items" paid as USD 2.00; T7: three and five zero-width spaces, "$1 2345" and "$1 23.45" refused, "Total $1, 2
-  items" paid as USD 1.00).
+  items" paid as USD 1.00; T8: two U+034F, two U+FE0F, and a zero-width space inside an exponent refused).
 - **A result the hub's checks didn't finish no longer goes out as if checked** (`lib/hubguards/__init__.py` run_each;
   SECURITY.md "The hub and its guards", "Hidden page text"). The steps the hub runs on a call's result shared one try:
   one that raised skipped every step after it, and the answer still went out. A `run_steps` answer whose

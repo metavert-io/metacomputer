@@ -2963,6 +2963,24 @@ def run(td, procs):
               and r7b.returncode == 0 and js(r7b.stdout).get("total") == "USD 1.00"
               and all(f"PASS  page total '{t}'" in st.stdout for t in shapes7),
               (bad7, r7b.stdout[-200:], [ascii(t) for t in shapes7 if f"PASS  page total '{t}'" not in st.stdout]))
+        # T8 (the fourth review). An allow-list for what follows the number: invisible combining marks, variation selectors
+        # and an invisible character inside an exponent refuse it, however they're spelled.
+        bad8t = {}
+        for txt in ("Total $1\u034f\u034f234.00", "Total $1\ufe0f\ufe0f234.00", "Total $1e\u200b3"):
+            sflag("read-text", txt)
+            r8_ = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
+            bad8t[ascii(txt)] = (r8_.returncode, js(r8_.stdout).get("reason", "")[:120])
+            if r8_.returncode == 0:
+                client("pay", "--purchase", js(r8_.stdout).get("purchase_id") or "0" * 32, "--done")
+        sflag("read-text", "Total $1.00")
+        shapes8 = ["Total $1\u034f\u034f234.00", "Total $1\ufe0f\ufe0f234.00", "Total $1e\u200b3", "Total $12USD", "Total $1\u0301234.00",
+                   "Total $12.34 2 items\u034f", "Total 12.34USD", "Total $12.34: 2 items", "Total 12.34 USD"]
+        check("T8: an agent card at a page whose total has invisible combining marks or variation selectors inside its number, "
+              "or an invisible character inside an exponent, pays nothing: refused, never read as $1.00; and the selftest's "
+              "shapes ($12USD and 12.34USD refused, 12.34 USD read)",
+              all(v[0] == 2 and "can't be read one way only" in v[1] for v in bad8t.values())
+              and all(f"PASS  page total '{t}'" in st.stdout for t in shapes8),
+              (bad8t, [ascii(t) for t in shapes8 if f"PASS  page total '{t}'" not in st.stdout]))
         u.send("\x03")
         u.wait(20)
         outputs.append(u.text())

@@ -996,13 +996,13 @@ def amount_runs_on():
     return ('if numberRunsOn(ns.substring(from: numEnd)) {\n        return (nil, "its amount can\'t be read one way only (its number goes on past it)")' in f
             and "let numEnd = m.range(at: 2).location + m.range(at: 2).length" in f
             and f.index("if numberRunsOn(") < f.index('if cur == nil && !matches(num, "[.,][0-9]{2}$")')
-            and "if format(0) || digit(0) { return true }" in runs
-            and "if letter(0) { return digit(1) || (sign(1) && digit(2)) }" in runs
-            and "if mark(0) && (digit(1) || (mark(1) && digit(2))) { return true }" in runs
-            and "while blank(i) { i += 1 }" in runs and "guard digit(i) else { return false }" in runs
+            and "if amountMarks.contains(u[0]) {\n        guard u.count == 1 || space(1) else { return true }" in runs
+            and "} else if !space(0) {\n        return true\n    }" in runs
+            and "while space(i) { i += 1 }" in runs and "guard digit(i) else { return false }" in runs
             and "return !itemCountWords.contains(word.lowercased())" in runs
-            and "func blank(_ i: Int) -> Bool { i < u.count && (format(i) || CharacterSet.whitespacesAndNewlines.contains(u[i])) }" in runs
-            and "hasDecimal" not in runs
+            and 'let amountSpaces: Set<Unicode.Scalar> = [" ", "\\t", "\\n", "\\r", "\\u{00A0}", "\\u{202F}", "\\u{2009}"]' in p
+            and 'let amountMarks: Set<Unicode.Scalar> = [",", ";", ":", ".", ")", "]", "/", "|"]' in p
+            and "hasDecimal" not in runs and "CharacterSet.letters" not in runs
             and 'if let mm = money { found.append(mm) } else if let ww = w, ww != "no amount follows it" { why = ww }' in p)
 
 
@@ -3872,15 +3872,18 @@ CLAIMS = [
                     r"`\$1 2345\.00`, `\$1, 234\.56`, `\$1e3`\), never read as the part of it that looks like one",
      lambda m: amount_runs_on()),
     ("SECURITY.md", r"so is a signed exponent \(`\$1e\+3`\) and an invisible character inside the number\s+\(a zero-width space, a word "
-                    r"joiner, a soft hyphen: any number of them\)\. Positive evidence only: past spaces,\s+invisible characters and at "
-                    r"most one mark followed by a space, a second number means the amount reads only when that\s+number is followed "
+                    r"joiner, a soft hyphen: any number of them\)\. It's an allow-list: right after the number\s+comes the end, a "
+                    r"listed space .*? or one listed\s+mark \(, ; : \. \) \] / \|\) followed by the end or such a space; anything else "
+                    r".*? refuses it\. Past the spaces and at most\s+one such mark, a second number means the amount reads only when "
+                    r"that\s+number is followed "
                     r"by an item count's word .*? any other second\s+number refuses it .*? for a decimal, a whole or a grouped amount "
                     r"alike,\s+and so does a mark followed by a digit \(`\$12\.34,56`\)\. More totals are refused this way",
      lambda m: amount_runs_on()),
     ("docs/payments.md", r"or a number that goes on past an amount\s+\(`\$1\.2345`, `\$12\.34\.56`, `\$1 2345\.00`, `\$1e3`, `\$1e\+3`, an "
                          r"invisible character inside it: never read as \$1\.00 or \$12\.34;\s+`\$12\.34 2 items` and `\$12\.34, 2 items` "
                          r"read \$12\.34, `\$12 2 items` reads \$12, `\$12\.34,56` is refused; a second number\s+after the amount "
-                         r"reads only as an item count, so `\$1 2345` and `\$12\.34 2` are refused\)",
+                         r"reads only as an item count, so `\$1 2345` and `\$12\.34 2` are refused; and only a space or one of\s+"
+                         r"`, ; : \. \) \] / \|` may follow the number",
      lambda m: amount_runs_on()),
     ("SECURITY.md", r"the payable total's own currency, when it names one,\s+must be the checkout's",
      lambda m: 'if let c = payable[0]["currency"] { guard let cs = c as? String else' in raw("payments/ap2/vault/AP2.swift")),

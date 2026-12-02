@@ -115,7 +115,8 @@ several places showing a total (even the same amount), none, zero, a hidden elem
 support, only a part of the price ("Sub-total", "Sub total", "Items total"), or a number that goes on past an amount
 (`$1.2345`, `$12.34.56`, `$1 2345.00`, `$1e3`, `$1e+3`, an invisible character inside it: never read as $1.00 or $12.34;
 `$12.34 2 items` and `$12.34, 2 items` read $12.34, `$12 2 items` reads $12, `$12.34,56` is refused; a second number
-after the amount reads only as an item count, so `$1 2345` and `$12.34 2` are refused). `--total-label` must name the payable
+after the amount reads only as an item count, so `$1 2345` and `$12.34 2` are refused; and only a space or one of
+`, ; : . ) ] / |` may follow the number, so a letter or an invisible character right after it refuses it). `--total-label` must name the payable
 total: it says "total" or "due" and nothing like "sub", "savings", "tax" or "shipping". A drop-down menu
 for the expiry (a `<select>`) can't be filled by the vault: hand that step to the user.
 
