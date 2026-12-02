@@ -47,9 +47,11 @@ How what differs on every run is compared (Norm). The old build has no hook for 
     another key) and their 8-digit display, request ids, a card's id, reservation and checkout tags made from a port,
     the audit chain's hashes and MACs, the pinned CLI's tree hash, the CONNECT proxy's token, SSH keys and their
     fingerprints, an audit sink's signing key (shown once), JWK coordinates, nonces and the durations the vault measures (age_s, elapsed_ms). Lifetimes the vault
-    sets are compared, not replaced: what's left of one a moment after it was set (expires_in_s), and an audit
-    record's expiry beside the record's own time, each rounded up to 10 seconds (600 s and 86,400 s, or 600 s and
-    590 s, compare different). Nothing else.
+    sets are compared, not replaced: what's left of one a moment after it was set (expires_in_s, and a terminal's "N s
+    left" and "(N min left)"), and an expiry beside its record's own time, each rounded up (10 seconds, 5 minutes: 600 s
+    and 86,400 s, or 600 s and 590 s, compare different). A line of output that is a JSON object (a command's answer, a
+    record shown in a terminal) is parsed first and compared as the object it is, so its times are related the same way.
+    Nothing else.
   - order is compared as it is everywhere. (The purchases one lock or expiry ends are written in the vault's
     dictionary's order, which differs run to run; each lock or expiry in this scenario ends one, and were there two,
     --twice would show their order as a difference.)
@@ -278,8 +280,9 @@ class Norm:
         # times read from the clock, and what's left of a period
         rule(r"\b\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d)?", lambda m: "<time>")
         rule(r"(?<![\d:])\d\d:\d\d:\d\d(?![\d:])", lambda m: "<clock>")
-        rule(r"\(\d+ min left\)", lambda m: "(<measured> min left)")
-        rule(r"\b\d+ s left\b", lambda m: "<measured> s left")
+        # minutes and seconds left of a lifetime, a moment after it was set: compared rounded up (5 min, 10 s), not erased
+        rule(r"\((\d+) min left\)", lambda m: f"(~{math.ceil(int(m[1]) / 5) * 5} min left)")
+        rule(r"\b(\d+) s left\b", lambda m: f"~{math.ceil(int(m[1]) / LIFETIME_STEP) * LIFETIME_STEP} s left")
         rule(r'("(?:age_s|elapsed_ms)"\s*:\s*)\d+(?:\.\d+)?', lambda m: m[1] + "<measured>")
         rule(r'("expires_in_s"\s*:\s*)(\d+(?:\.\d+)?)', lambda m: m[1] + lifetime(m[2]))
         rule(r"\b(created|expires)=(\d{9,11})\b", self._wba_time)
@@ -337,7 +340,9 @@ class Norm:
         self._exact_rx = None
 
     # -- text --------------------------------------------------------------------------------------------------------
-    def text(self, s):
+    def text(self, s, parse_json=True):
+        if parse_json and "{" in s:
+            s = self.json_lines(s)
         if self.exact:
             if self._exact_rx is None:
                 self._exact_rx = re.compile("|".join(re.escape(k) for k in sorted(self.exact, key=len, reverse=True)))
@@ -350,6 +355,26 @@ class Norm:
         for rx, fn in self.rules:
             s = rx.sub(fn, s)
         return s
+
+    def json_lines(self, s):
+        """Each line of a text that is a JSON object (a command's answer, a record, one shown in a terminal) is parsed and
+        normalised as the object it is (so its times are compared as they relate: an expiry next to its record's own
+        time), then written back compactly; every other line is left for the text rules."""
+        out = []
+        for line in s.split("\n"):
+            core = line.rstrip("\r")
+            body = core.strip()
+            if body.startswith("{") and body.endswith("}"):
+                try:
+                    o = json.loads(body)
+                except ValueError:
+                    o = None
+                if isinstance(o, dict):
+                    lead = core[:len(core) - len(core.lstrip())]
+                    out.append(lead + "<json " + json.dumps(self(o), ensure_ascii=False, separators=(",", ":")) + ">" + line[len(core):])
+                    continue
+            out.append(line)
+        return "\n".join(out)
 
     @staticmethod
     def _b64text(s):
@@ -411,7 +436,7 @@ class Norm:
         if k not in NAMED_FIELDS or '"' in x or "\\" in x:
             return self.text(x)
         try:
-            got = json.loads(self.text(json.dumps({k: x}, ensure_ascii=False)))
+            got = json.loads(self.text(json.dumps({k: x}, ensure_ascii=False), parse_json=False))
             return got[k] if isinstance(got, dict) and list(got) == [k] else self.text(x)
         except ValueError:
             return self.text(x)
@@ -1038,6 +1063,14 @@ def self_test():
             ("an audit record's expiry 600 s and 86,400 s after its own time",
              {"ts": "2026-12-01T22:00:00.250000Z", "until": "2026-12-01T17:10:00-05:00"},
              {"ts": "2026-12-01T22:00:00.250000Z", "until": "2026-12-02T17:00:00-05:00"}),
+            ("an expiry 10 minutes and one a day after a record's own time, in a command's JSON output",
+             '{"ts":"2026-12-01T22:00:00Z","until":"2026-12-01T22:10:00Z","ok":true}\n',
+             '{"ts":"2026-12-01T22:00:00Z","until":"2026-12-02T22:00:00Z","ok":true}\n'),
+            ("...in a JSON line in a terminal's text",
+             'unlocked\r\n  {"ts":"2026-12-01T22:00:00Z","expires":"2026-12-01T22:10:00Z"}\r\nlocked\r\n',
+             'unlocked\r\n  {"ts":"2026-12-01T22:00:00Z","expires":"2026-12-02T22:00:00Z"}\r\nlocked\r\n'),
+            ("a terminal's minutes left: 5 against 25", "request 1d0d3bc8 (5 min left)", "request 1d0d3bc8 (25 min left)"),
+            ("a terminal's seconds left: 30 against 590", "code 30 s left", "code 590 s left"),
             ("a purchase key given back with its last 24 characters changed, against the one the vault gave",
              ['{"purchase_id":"' + "5e288959" + "a" * 24 + '"}', ["pay", "--purchase", "5e288959" + "a" * 24, "--done"]],
              ['{"purchase_id":"' + "5e288959" + "a" * 24 + '"}', ["pay", "--purchase", "5e288959" + "b" * 24, "--done"]])]
@@ -1049,6 +1082,10 @@ def self_test():
             ("a record's process id and measured seconds", {"requester": {"client_pid": 10588}, "expires_in_s": 599},
              {"requester": {"client_pid": 98707}, "expires_in_s": 598}),
             ("a lifetime measured a moment later (599 s, 591 s)", {"expires_in_s": 599}, {"expires_in_s": 591}),
+            ("a command's JSON output: its record's time and expiry both a moment later",
+             '{"ts":"2026-12-01T22:00:00.100Z","until":"2026-12-01T22:10:00Z"}\n', '{"ts":"2026-12-01T22:03:00.900Z","until":"2026-12-01T22:13:00Z"}\n'),
+            ("a terminal's minutes and seconds left, a moment later (30 and 29 min, 600 and 595 s)",
+             "(30 min left) 600 s left", "(29 min left) 595 s left"),
             ("an audit sink's signing key, made at random when it's added",
              "Its signing key (shown once; `audit-sink show s --key` shows it again):\r\n    AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=\r\n",
              "Its signing key (shown once; `audit-sink show s --key` shows it again):\r\n    AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=\r\n"),
