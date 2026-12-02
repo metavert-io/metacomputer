@@ -647,9 +647,9 @@ def allocate_in_zones(api, size, zones, op, region, rec):
     in one zone while another has one. Only a capacity refusal (InsufficientHostCapacity) moves on to the next zone,
     and only after the operation's tag, looked for as after a lost answer (found_host: EC2 sends that refusal as a
     500, which proves nothing, and DescribeHosts can lag an allocation), shows no host: one EC2 did allocate is used,
-    never a second. A look that fails stops there, the capacity refusal said and no other zone asked (a second
-    allocation is worse than a retry later; a host EC2 made after all carries metacomputer's tag, which `cloud status
-    aws` lists and releases once it's due). Any other answer ends it as before: a quota or definite refusal is said; a
+    never a second. A look that fails stops there: no other zone is asked (a second allocation is worse than a
+    retry later), and the allocation stays unresolved in the record ("sent", no host), as after a lost answer, until
+    its tag shows what it made; the capacity refusal is said. Any other answer ends it as before: a quota or definite refusal is said; a
     lost or unsure answer is resolved by the tag. Every zone full: Capacity naming the region and its zones. Each
     zone's request carries its own ClientToken (the adapter's), so a request for the next zone is never taken as a
     repeat of the last. Its id."""
@@ -664,8 +664,7 @@ def allocate_in_zones(api, size, zones, op, region, rec):
             try:
                 hid = found_host(api, op)
             except AdapterError:
-                rec["host_state"] = "refused"
-                raise e from None
+                raise e from None           # unsure what it made: host_state stays "sent" (unresolved)
             if hid is not None:
                 return hid
             full.append(zone)

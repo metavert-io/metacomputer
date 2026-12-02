@@ -2097,7 +2097,8 @@ def mac_host_zones(td):
         al = h.params("AllocateHosts")
         check("...EC2's listing showing it only on a later look: looked for again before another zone, that host used, "
               "one host", rc == 0 and len(al) == 1 and len(h.hosts) == 1, (rc, al, err[-400:]))
-    # A capacity refusal whose look by the tag fails: stopped there, no other zone, the refusal said, the record refused
+    # A capacity refusal whose look by the tag fails: stopped there, no other zone, the refusal said, and the allocation
+    # kept unresolved in the record (a 500 proves nothing: a host may have been allocated), as after a lost answer
     h = StandIn()
     h.full_zones = {ZONES[0]}
     with mac_world(os.path.join(td, "z5"), h, FakeMac()) as (R, H, api, on):
@@ -2108,9 +2109,10 @@ def mac_host_zones(td):
         al = h.params("AllocateHosts")
         recs = [R.read_state(os.path.join(R.LAB, ".run-hosts", n)) for n in os.listdir(os.path.join(R.LAB, ".run-hosts"))] \
             if os.path.isdir(os.path.join(R.LAB, ".run-hosts")) else []
-        check("a capacity refusal whose look by the tag fails: no other zone asked, the capacity refusal said, nothing "
-              "allocated, no record left 'sent'", rc != 0 and len(al) == 1 and "InsufficientHostCapacity" in err
-              and not h.hosts and not any(r.get("host_state") == "sent" for r in recs), (rc, al, recs, err[-400:]))
+        check("a capacity refusal whose look by the tag fails: no other zone asked, the capacity refusal said, the "
+              "allocation kept unresolved in the record ('sent', no host), never taken for nothing", rc != 0
+              and len(al) == 1 and "InsufficientHostCapacity" in err and not h.hosts
+              and any(r.get("host_state") == "sent" and not r.get("host") for r in recs), (rc, al, recs, err[-400:]))
 
 
 def mac_host_setup(td):
