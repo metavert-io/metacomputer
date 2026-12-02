@@ -30,8 +30,8 @@ gets) and add a note (Call.notes: they go in front of the answer, in the order t
 step returns DONE to end the message there (dropped, or held); at RESULT, TEXT and the others it returns None. A step
 that raises takes the call with it: the hub answers it with an error and sends nothing, as before (a guard fails
 closed). At RESULT a step that raises is logged (its name and the exception's type) and the next one runs; a check
-there (hidden page text, the virtual-device route: fails_closed) has its own failure step, which says on the
-answer that it wasn't checked (or, for the devices, counts them as used), and when that fails too the answer is
+there (hidden page text, the bot check, the virtual-device route: fails_closed) has its own failure step, which says
+on the answer that it wasn't checked (or, for the devices, counts them as used), and when that fails too the answer is
 withheld (Result.withhold). Each guard is one module here: its part of the hub (a class the Hub is made of:
 registry.PARTS), the steps it plugs in, its constants and its words. Adding one: its module, and its line at each point
 it plugs into.

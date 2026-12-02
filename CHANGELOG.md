@@ -35,6 +35,13 @@ All notable changes to metacomputer are recorded here. The format follows
   the window keeps its mark; when the virtual-device step fails, the devices count as used. If even that note can't be
   added, the answer is withheld (the hub's words only, as an error). Tests: `tests/test_hubguards.py` (the malformed
   state beside instruction-like text, a step that raises at RESULT, each check's step failing, the answer withheld).
+- **A window read the bot check couldn't look at no longer lifts the window's mark** (`lib/botcheck.py` scan;
+  SECURITY.md "Human checks on screen"). The check said "none" both when it found none and when it couldn't look
+  (content that isn't a list, say), and a whole read of a marked window then lifted the mark, so acting calls aimed
+  there were allowed again. The two are told apart now: a check found in the parts it could read still counts;
+  otherwise the read gets the hub's note that its check of the read failed, and the mark stays. Tests:
+  `tests/test_botcheck.py`, `tests/test_hubguards.py` (window 7 marked for reCAPTCHA, then a whole read of it with
+  `"content": {"bad": "shape"}`, with the challenge still in its tree and without it).
 
 ## [0.8.0] - 2026-12-01
 

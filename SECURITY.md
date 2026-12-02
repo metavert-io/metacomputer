@@ -497,8 +497,8 @@ before the send) and of each message from the VM (every message, a call's result
 the order `lib/hubguards/registry.py` lists. That order is the one this document describes; it's fixed, and tested:
 `tests/test_hubguards.py` fails when it changes, and `tests/test_hub_parity.py` replays a recorded corpus of every
 guard's allowing and refusing calls through the hub. At a call's result each step runs on its own: one that fails is
-logged by its name and the exception's type and the rest still run, and the checks there fail closed (hidden page text,
-below: the answer says it wasn't checked, and is withheld if even that can't be said).
+logged by its name and the exception's type and the rest still run, and the checks there fail closed (hidden page text
+and human checks, below: the answer says it wasn't checked, and is withheld if even that can't be said).
 
 **The socket.** `RUN_DIR/hub/sock`, in a folder only you can open (0700), the
 socket itself 0600 (when that path is too long for a Unix socket, the same in a
@@ -1117,9 +1117,12 @@ handoff --why captcha`, `needs_you.captcha` goes out (once per window in 10 minu
 with the kind only, never page text), and acting calls aimed at that window (by window,
 element token, pid, or an app or title that could resolve to it) are refused with
 `bot_check` until a whole read of it (no `query`, no `since`) no longer shows the check,
-or any read does after a handoff opened. Reads still work. A page that only talks
-about CAPTCHAs carries none of the marks it looks for. `BOT_CHECK=note` keeps the note
-and the event without refusing; `off` turns both off.
+or any read does after a handoff opened. Reads still work. A read the check can't look
+at (a part of it that isn't in a read's shape, such as content that isn't a list, or the
+check failing) lifts no mark: it gets the hub's note that its check of the read failed,
+and the window stays marked; a check found in the parts it could read still counts. A page
+that only talks about CAPTCHAs carries none of the marks it looks for. `BOT_CHECK=note`
+keeps the note and the event without refusing; `off` turns both off.
 
 This is for the agent's sake (no flailing at a check it mustn't pass), not a boundary:
 a page can hide the marks, or fake them to stop Claude in that window, and the hub sees

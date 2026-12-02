@@ -9,7 +9,7 @@ import time
 
 import botcheck
 import hub_notes
-from hubguards import Refusal
+from hubguards import Refusal, fails_closed
 from hubguards.targets import INPUT_TOOLS, TOKEN_RE, names_target, window_keys
 
 BOT_MARK_MAX_S = 1800              # a human check's mark lasts at most this long (BOT_CHECK)
@@ -24,35 +24,39 @@ class HumanChecks:
         """A window read that shows a human check (a CAPTCHA, Cloudflare's interstitial): a note telling Claude to hand
         it to the user, needs_you.captcha (once per window per 10 min), and with BOT_CHECK=on the window is marked, so
         acting calls aimed at it are refused (bot_target). A whole read of it without the check (no query, no since)
-        lifts the mark, as does any read without it after a handoff opened. Never raises."""
-        try:
-            wid = sc.get("window_id") if isinstance(sc.get("window_id"), int) else args.get("window_id")
-            if not isinstance(wid, int) or isinstance(wid, bool):
-                return
-            kind = botcheck.detect(res)
-            now = time.time()
-            if kind:
-                pid = args.get("pid") if isinstance(args.get("pid"), int) else self.window_pid.get(wid)
-                if self.bot_mode == "on":
-                    self._remember(self.bot_marks, wid, (kind, pid, now), 64)
-                hub_notes.add(res, botcheck.note(kind, wid, self.bot_mode == "on", self.host_of(pend.get("client"))),
-                              front=True)
-                self.note(f"human check in window {wid}: {kind}", kind="bot check")
-                if now - self.bot_events.get(wid, 0.0) > 600:
-                    self._remember(self.bot_events, wid, now, 64)
-                    message, data = botcheck.event_of(kind)
-                    self.event(pend.get("client"), "needs_you", "captcha", message, "warn",
-                               action="Open the live view (metacomputer view --open), complete the check, then tell "
-                                      "your agent (or run `metacomputer handoff done` if it handed you the computer)",
-                               data=data, debounce=f"botcheck{wid}")
-            elif wid in self.bot_marks:
-                whole = (args.get("query") in (None, "") and args.get("since") in (None, "")
-                         and args.get("include_accessibility_tree", True) is not False and not res.get("isError"))
-                if whole or (self.handoff_seen > self.bot_marks[wid][2] and not res.get("isError")):
-                    self.bot_marks.pop(wid, None)
-                    self.note(f"human check gone from window {wid}", kind="bot check")
-        except Exception as e:                           # never let the check break a read
-            self.note(f"bot check skipped: {type(e).__name__}", kind="bot check failed")
+        lifts the mark, as does any read without it after a handoff opened. A read the check couldn't look at
+        (botcheck.scan) lifts nothing and says so; when this raises, mark's failure step does the same."""
+        wid = sc.get("window_id") if isinstance(sc.get("window_id"), int) else args.get("window_id")
+        if not isinstance(wid, int) or isinstance(wid, bool):
+            return
+        kind, checked = botcheck.scan(res)
+        now = time.time()
+        if not checked and not kind:
+            held = self.bot_marks.get(wid)
+            hub_notes.add(res, botcheck.unchecked_note(wid, held[0] if held else None,
+                                                       self.host_of(pend.get("client"))), front=True)
+            self.note(f"bot check: a read of window {wid} couldn't be checked" + ("; its mark stays" if held else ""),
+                      kind="bot check failed")
+        elif kind:
+            pid = args.get("pid") if isinstance(args.get("pid"), int) else self.window_pid.get(wid)
+            if self.bot_mode == "on":
+                self._remember(self.bot_marks, wid, (kind, pid, now), 64)
+            hub_notes.add(res, botcheck.note(kind, wid, self.bot_mode == "on", self.host_of(pend.get("client"))),
+                          front=True)
+            self.note(f"human check in window {wid}: {kind}", kind="bot check")
+            if now - self.bot_events.get(wid, 0.0) > 600:
+                self._remember(self.bot_events, wid, now, 64)
+                message, data = botcheck.event_of(kind)
+                self.event(pend.get("client"), "needs_you", "captcha", message, "warn",
+                           action="Open the live view (metacomputer view --open), complete the check, then tell "
+                                  "your agent (or run `metacomputer handoff done` if it handed you the computer)",
+                           data=data, debounce=f"botcheck{wid}")
+        elif wid in self.bot_marks:
+            whole = (args.get("query") in (None, "") and args.get("since") in (None, "")
+                     and args.get("include_accessibility_tree", True) is not False and not res.get("isError"))
+            if whole or (self.handoff_seen > self.bot_marks[wid][2] and not res.get("isError")):
+                self.bot_marks.pop(wid, None)
+                self.note(f"human check gone from window {wid}", kind="bot check")
     def bot_target(self, name, args):
         """(window id, kind) of a marked window (mark_bot_check) an acting call could reach, else None: a window_id, an
         element token's window, a pid with a marked window, or an app or title that could resolve to one (every match,
@@ -114,6 +118,15 @@ def gate(hub, call):
     return None
 
 
+def mark_failed(hub, r):
+    """mark's failure step (run_each): the read says it wasn't checked, and a mark the window has stays."""
+    wid = r.sc.get("window_id") if isinstance(r.sc.get("window_id"), int) else r.args.get("window_id")
+    wid = wid if isinstance(wid, int) and not isinstance(wid, bool) else None
+    held = hub.bot_marks.get(wid) if wid is not None else None
+    hub_notes.add(r.res, botcheck.unchecked_note(wid, held[0] if held else None, hub.host_of(r.client)), front=True)
+
+
+@fails_closed(mark_failed)
 def mark(hub, r):
     """RESULT: a window read that shows a human check: the note, the event, the mark (or the mark lifted)."""
     if hub.bot_mode != "off" and r.tool == "get_window_state" and not r.orphan:

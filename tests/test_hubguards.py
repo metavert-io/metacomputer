@@ -24,6 +24,7 @@ os.environ.update(MCOMP_RUN_DIR=os.path.join(TD, "run"), MCOMP_LOG_DIR=os.path.j
 for k in ("MCOMP_CONFIG", "MCOMP_DIRECT_BRIDGE", "MCOMP_HUB_PID", "MCOMP_HOST", "MCOMP_BACKGROUND_INPUT"):
     os.environ.pop(k, None)
 sys.path.insert(0, os.path.join(LAB, "lib"))
+import botcheck  # noqa: E402
 import cardmask  # noqa: E402
 import hidden_text  # noqa: E402
 import hub_notes  # noqa: E402
@@ -803,6 +804,43 @@ def result_checks():
         hub.shutdown()
 
 
+def bot_unchecked_checks():
+    print("human_checks.py on lib/mcp_hub.py's Hub: a read the bot check couldn't look at keeps the window's mark")
+    rh = RealHub("run-bot")
+    hub = rh.hub
+    tree = '- [0] document web "Sign in"\n  - [3] check box "I\'m not a robot" [actions=[press]]'
+    clean_tree = '- [0] document web "Sign in"\n  - [3] push button "Continue" [actions=[press]]'
+    whole = {"pid": 50, "window_id": 7}
+
+    def read7(content, tree_md):
+        return {"content": content, "structuredContent": {"window_id": 7, "pid": 50, "tree_markdown": tree_md}}
+    try:
+        rh.answer("get_window_state", read7([{"type": "text", "text": tree}], tree), whole)
+        check("a read of window 7 showing reCAPTCHA marks it", hub.bot_marks.get(7, ("",))[0] == "recaptcha",
+              hub.bot_marks)
+        res = rh.answer("get_window_state", read7({"bad": "shape"}, tree), whole)
+        check("the audit's case: a whole read of window 7 with content {\"bad\": \"shape\"} and the tree still "
+              "showing the challenge keeps the mark (the tree is still read), and says it shows one",
+              7 in hub.bot_marks and first(res).startswith("metacomputer hub: bot check: window 7 shows"),
+              (res, hub.bot_marks))
+        res = rh.answer("get_window_state", read7({"bad": "shape"}, clean_tree), whole)
+        check("…and with the challenge gone from the tree but content still unreadable: the mark stays, and the read "
+              "says it wasn't checked", 7 in hub.bot_marks and first(res) == botcheck.unchecked_note(7, "recaptcha")
+              and "stay refused" in first(res), (res, hub.bot_marks))
+        real_bot = hub.mark_bot_check
+        hub.mark_bot_check = secret_boom
+        res = rh.answer("get_window_state", read7([{"type": "text", "text": clean_tree}], clean_tree), whole)
+        hub.mark_bot_check = real_bot
+        check("the bot-check step raises: the mark stays, and the read says it wasn't checked",
+              7 in hub.bot_marks and first(res) == botcheck.unchecked_note(7, "recaptcha")
+              and not leaked(rh.logged), (res, hub.bot_marks, rh.logged))
+        res = rh.answer("get_window_state", read7([{"type": "text", "text": clean_tree}], clean_tree), whole)
+        check("a whole read it can check, without the challenge, still lifts the mark", 7 not in hub.bot_marks
+              and not first(res).startswith("metacomputer hub"), (res, hub.bot_marks))
+    finally:
+        hub.shutdown()
+
+
 def main():
     order_checks()
     targets_checks()
@@ -820,6 +858,7 @@ def main():
     capture_requests_checks()
     dispatch_checks()
     result_checks()
+    bot_unchecked_checks()
     print(f"{sum(results)}/{len(results)} passed")
     return 0 if all(results) else 1
 

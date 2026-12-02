@@ -47,18 +47,36 @@ LABEL["cloudflare_title"] = "Cloudflare's \"Just a moment\" page"
 
 
 def _texts(res):
-    """The text a window read hands back: the text parts, and the structured tree (markdown or a diff)."""
-    out = []
+    """(texts, whole): the text a window read hands back (the text parts, and the structured tree, markdown or a diff),
+    and whether every part that holds it is in a read's shape. whole is False for content that isn't a list, an item
+    of it that isn't an object or a text part without text, a structured part that isn't an object, or a tree or title
+    that isn't text: what such a part holds can't be looked at."""
+    out, whole = [], True
     if not isinstance(res, dict):
-        return out
-    for c in (res.get("content") or [])[:256]:
-        if isinstance(c, dict) and c.get("type") == "text" and isinstance(c.get("text"), str):
-            out.append(c["text"])
-    sc = res.get("structuredContent") if isinstance(res.get("structuredContent"), dict) else {}
-    for k in ("tree_markdown", "tree_diff"):
-        if isinstance(sc.get(k), str):
-            out.append(sc[k])
-    return out
+        return out, False
+    content = res.get("content")
+    if isinstance(content, list):
+        for c in content[:256]:
+            if not isinstance(c, dict):
+                whole = False
+            elif c.get("type") == "text":
+                if isinstance(c.get("text"), str):
+                    out.append(c["text"])
+                else:
+                    whole = False
+    elif content is not None:
+        whole = False
+    sc = res.get("structuredContent")
+    if isinstance(sc, dict):
+        for k in ("tree_markdown", "tree_diff", "window_title"):
+            if isinstance(sc.get(k), str):
+                if k != "window_title":
+                    out.append(sc[k])
+            elif sc.get(k) is not None:
+                whole = False
+    elif sc is not None:
+        whole = False
+    return out, whole
 
 
 def title_of(res):
@@ -67,25 +85,37 @@ def title_of(res):
     return t[:500] if isinstance(t, str) else ""
 
 
-def detect(res):
-    """The kind of human check a window read shows, or None. Never raises."""
+def scan(res):
+    """(kind, checked): the kind of human check a window read shows, or None, and whether the read could be looked at.
+    checked is False when a part that holds its text isn't in a read's shape (_texts) or the scan failed: then None
+    means "couldn't tell", never "nothing there" (a kind found in a part that could be read still counts). An error
+    result is checked and shows none. Never raises."""
     try:
-        if not isinstance(res, dict) or res.get("isError"):
-            return None
+        if not isinstance(res, dict):
+            return None, False
+        if res.get("isError"):
+            return None, True
+        texts, whole = _texts(res)
         if TITLE_RX.search(title_of(res)):
-            return "cloudflare_title"
+            return "cloudflare_title", whole
         budget = MAX_SCAN
-        for t in _texts(res):
+        for t in texts:
             chunk = t[:budget]
             budget -= len(chunk)
             for kind, _label, rx in _RX:
                 if rx.search(chunk):
-                    return kind
+                    return kind, whole
             if budget <= 0:
                 break
+        return None, whole
     except Exception:
-        return None
-    return None
+        return None, False
+
+
+def detect(res):
+    """The kind of human check a window read shows, or None (also when it couldn't be checked: scan tells the two
+    apart). Never raises."""
+    return scan(res)[0]
 
 
 # For a client whose agent has no shell on the Mac (the hub's host "no-shell": lib/mcp_hub.py words_for): the same
@@ -106,6 +136,21 @@ def note(kind, window_id, refusing, host="shell"):
     return (f"metacomputer hub: bot check: {where} shows {what}. Don't try to pass it, retry it or switch browsers, "
             "modes or profiles to get around it: hand it to the user now with `metacomputer handoff --why captcha "
             "--say \"<what to do, and where>\"` (SKILL.md, \"When a step is the user's\")." + tail)
+
+
+def unchecked_note(window_id, held=None, host="shell"):
+    """The note on a window read the bot check couldn't look at (scan: checked False). held: the kind window_id is
+    still marked for (BOT_CHECK=on): its mark stays."""
+    where = f"window {window_id}" if isinstance(window_id, int) else "this window"
+    step = (NO_SHELL_STEP if host == "no-shell" else
+            "hand it to the user with `metacomputer handoff --why captcha --say \"<what to do, and where>\"`")
+    text = ("metacomputer hub: the hub's check of this read for a human check (a CAPTCHA or bot check) failed, so it "
+            f"wasn't checked. If {where} shows one, it's the user's: {step}.")
+    if held:
+        text += (f" {where[0].upper() + where[1:]} still counts as showing {LABEL.get(held, 'a human check')} "
+                 "(BOT_CHECK=on): acting calls aimed there stay refused until a whole read of it that the hub can "
+                 "check no longer shows it.")
+    return text
 
 
 REFUSED = ("Refused by the metacomputer hub (bot check): {where} showed {what} at its last read. A person has to do "
