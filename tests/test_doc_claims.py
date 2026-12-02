@@ -949,14 +949,16 @@ def rules_understood():
     can't tell) is the core's."""
     m = raw("payments/merchant-rules/vault/MerchantRules.swift")
     core = raw("vault/PaymentServer.swift")
-    sent = m[m.index("func rulesSentences("):m.index("let permissiveClauses")]
+    sent = m[m.index("func rulesBlocks("):m.index("let permissiveClauses")]
     clauses = m[m.index("let permissiveClauses"):m.index("let rulesTitleWords")]
     return ('var known: Bool { (agentsMD == "found" && understood) || agentsMD == "none" }' in m
-            and "for sentence in rulesSentences(text) {" in m
-            and "if (onTopic || titled) && !(scripted + cardEntry + handoff).contains(where: { matches(sentence, $0) })" in m
-            and "&& !permissiveClauses.contains(where: { matches(sentence, $0) }) {\n            understood = false" in m
-            and "for line in t.split(whereSeparator: { $0 == \"\\n\" || $0 == \"\\r\" }) {" in sent
-            and 'l = l.replacingOccurrences(of: "([.!?;])(?=\\\\s|$)", with: "$1\\n", options: .regularExpression)' in sent
+            and "for block in rulesBlocks(text) {" in m
+            and "if block.sentences.contains(where: { (titled || matches($0, topic)) && !rule($0) && !permissive($0) }) { understood = false }" in m
+            and "if block.sentences.contains(where: permissive) && !block.sentences.allSatisfy({ rule($0) || permissive($0) }) {\n            understood = false" in m
+            and 'if line.trimmingCharacters(in: .whitespaces).isEmpty { open = false; continue }' in sent
+            and 'replacingOccurrences(of: "\\r\\n", with: "\\n")' in sent
+            and "blocks[blocks.count - 1].text += \" \" + line" in sent
+            and 'x = x.replacingOccurrences(of: "([.!?;])(?=\\\\s|$)", with: "$1\\n", options: .regularExpression)' in sent
             and '"\\\\bhttps?://[^\\\\s<>()\\\\[\\\\]]+", with: "url"' in sent and '"\\\\b(e\\\\.g|i\\\\.e)\\\\.", with: "$1"' in sent
             and clauses.count('"^\\(') == 3 and all(c.endswith('$",') or c.endswith('$"]') for c in re.findall(r'"\^\\\(.*?\$"[,\]]', clauses))
             and "r.understood = p.understood" in m and "p.shopify, p.understood)" in m
@@ -3821,10 +3823,12 @@ CLAIMS = [
                     r"bots, scripts or automation must be one of those rules, a heading that only names them, or plainly "
                     r"permissive as a whole: one of a few fixed forms .*?, with nothing after it\. Any other makes the rules "
                     r"\"can't tell\": \"Do not automate checkout\.\", and a permission with a condition, a limit, another channel "
-                    r"or a contrast after it .*? Sentences end at every line break \(each list item and each heading is one of its "
-                    r"own; .*?\) and at a full stop, question mark, exclamation mark or semicolon followed by a space \(a web "
-                    r"address, a domain or \"e\.g\.\" never ends one\)\. So rules the vault can't read in full are \"can't tell\" "
-                    r"for an agent card",
+                    r"or a contrast after it .*? A\s+permission counts only when nothing in its block qualifies it: every other "
+                    r"sentence there, about checkout or not,\s+must be one of those rules or permissive too .*? Blocks end at a blank "
+                    r"line, and each heading and each list item is one of its own .*? the lines of a paragraph or a list item "
+                    r"wrapped onto the next line are\s+read as one .*? Within a block,\s+sentences end at a full stop, question "
+                    r"mark, exclamation mark or semicolon followed by a space \(a web address, a\s+domain or \"e\.g\.\" never ends "
+                    r"one\)\. So rules the vault can't read in full are \"can't tell\" for an agent card",
      lambda m: rules_understood()),
     ("docs/payments.md", r"Reading the file isn't understanding it: a sentence about checkout, payment, purchases, orders, agents, bots, "
                          r"scripts or automation that's neither one of those nor plainly permissive .*? makes the rules \"can't tell\", "

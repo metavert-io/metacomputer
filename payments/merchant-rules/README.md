@@ -10,8 +10,9 @@ Before a card goes into a checkout, the vault reads what the merchant publishes 
   on), the parsers (`parseAgentsMD`, `parseUCPProfile`: only fixed rule names, handler ids of a fixed shape and yes/no
   answers come out, never the page's words; `understood` tells a file read from rules understood: a sentence about
   checkout, payment or agents that's neither a rule it knows nor plainly permissive as a whole (`permissiveClauses`, a
-  few fixed forms with nothing after them; sentences split by `rulesSentences`, each line on its own) makes them "can't
-  tell"), `mcomp-vault merchant-rules` (anyone, no unlock: a site, or saved copies with
+  few fixed forms with nothing after them, and nothing else beside them in their block; blocks and sentences by
+  `rulesBlocks`: a blank line, a heading or a list item starts a block, a wrapped line carries its sentence on) makes them
+  "can't tell"), `mcomp-vault merchant-rules` (anyone, no unlock: a site, or saved copies with
   `--file` and `--ucp-file`), and its selftest checks.
 - `manifest.json`: what it is and reads, its command, its words (lib/paykit/manifests.py).
 - `tests/checks.py`: `merchant-rules --file` on the cases in `tests/cases.json` (bans, handoffs, permission, and rules it

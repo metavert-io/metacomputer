@@ -60,9 +60,15 @@
      "forbids": [], "buyer_continues": false, "shopify": false},
     {"text": "# Agents\n\nAI agents are welcome here.\n\n- Agents may browse, compare and buy products for a buyer who asked them to.\n- Checkout is open to agents.\n", "card_fill": "allowed",
      "forbids": [], "buyer_continues": false, "shopify": false},
-    {"text": "## Checkout for AI agents\nAgents may check out on behalf of the customer. See https://shop.example.com/checkout/help for details, e.g. returns.\n", "card_fill": "allowed",
+    {"text": "## Checkout for AI agents\nAgents may check out on behalf of the customer.\n\nSee https://shop.example.com/checkout/help for details, e.g. returns.\n", "card_fill": "allowed",
      "forbids": [], "buyer_continues": false, "shopify": false},
     {"text": "Automated checkout is allowed; agents may place orders for a user.\n", "card_fill": "allowed",
+     "forbids": [], "buyer_continues": false, "shopify": false},
+    {"text": "Agents may complete checkout\nonly if a human confirms.", "card_fill": "unclear",
+     "forbids": [], "buyer_continues": false, "shopify": false},
+    {"text": "Agents may buy\nonly with prior written consent.", "card_fill": "unclear",
+     "forbids": [], "buyer_continues": false, "shopify": false},
+    {"text": "Agents may check out; only with prior written consent.", "card_fill": "unclear",
      "forbids": [], "buyer_continues": false, "shopify": false}
   ]
 }

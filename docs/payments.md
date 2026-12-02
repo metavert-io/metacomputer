@@ -196,8 +196,10 @@ Before a card fill, the vault reads two files from the merchant's site, from you
   forms, like "Agents may browse, compare and buy for a buyer." or "Checkout is open to agents.", with nothing after
   them: no condition, limit, other channel or "but") makes the rules "can't tell", below. "Do not automate checkout."
   is one: an agent card refuses there, and a card that asks says so in its question, so you decide. So are "Agents can
-  purchase up to $50." and "Agents may browse, but checkout is reserved for customers.", and each line of a list is a
-  sentence of its own: rules the vault can't read in full are "can't tell" for an agent card.
+  purchase up to $50." and "Agents may browse, but checkout is reserved for customers.", and so is a permission with
+  anything else in its paragraph or list item that isn't one of those ("Agents may check out; only with prior written
+  consent.", or a condition wrapped onto the next line): each list item is read on its own, a paragraph's lines
+  together, and rules the vault can't read in full are "can't tell" for an agent card.
 - `/.well-known/ucp`: the store's Universal Commerce Protocol profile, for its payment handler ids (like
   `dev.shopify.shop_pay`) and whether it mentions AP2.
 

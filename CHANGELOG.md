@@ -145,6 +145,17 @@ All notable changes to metacomputer are recorded here. The format follows
   the same one. A completion that fails it is `completed_unverified`, and its entry buys nothing until it's settled.
   Tests: `tests/test_vault_payments.py` section 16 (S5: a subtotal in EUR, or a subtotal currency that's a number or
   null, beside a USD total).
+- **A permission in /agents.md counts only with nothing qualifying it in its block** (`payments/merchant-rules/vault/
+  MerchantRules.swift` rulesBlocks, parseAgentsMD; SECURITY.md and docs/payments.md, "Paying for things";
+  payments/merchant-rules/README.md). Every line was read as a sentence of its own, and a sentence with no topic word
+  didn't count, so a condition wrapped onto the next line or after a semicolon fell away: "Agents may complete
+  checkout" then "only if a human confirms." read as plain permission, and so did "Agents may check out; only with
+  prior written consent.". Now a blank line, a heading or a list item starts a block, the lines of a paragraph or a list
+  item are read together, and a permission counts only when every other sentence in its block is a rule the vault
+  knows or permissive too: anything else there makes the rules "can't tell". Tests: `payments/merchant-rules/tests/
+  cases.json` (those three: "unclear"; the permissive file with a help link now has the link in a paragraph of its
+  own, since a sentence beside a permission now makes it "can't tell"), the selftest (the same, a list item's wrapped
+  line, Windows line ends).
 - **An /agents.md rule the vault can't read is "can't tell", never permission**
   (`payments/merchant-rules/vault/MerchantRules.swift` parseAgentsMD; SECURITY.md and docs/payments.md, "Paying for
   things"; payments/merchant-rules/README.md). A store's /agents.md that said "Do not automate checkout." matched none
@@ -155,10 +166,10 @@ All notable changes to metacomputer are recorded here. The format follows
   browse, compare and buy for a buyer.", "Checkout is open to agents.", "Automated purchasing is welcome.") with nothing
   after it. A permission word alone doesn't make a sentence permission: "Agents can purchase up to $50.", "Agents may
   complete checkout if the buyer is present.", "Agents may complete checkout via our API." and "Agents may browse, but
-  checkout is reserved for customers." are "can't tell". Sentences end at every line break (a list whose items have no
-  full stops was one sentence, so "Agents may browse products" hid the next item's "Automated checkout is disabled")
-  and at a full stop, question mark, exclamation mark or semicolon followed by a space (a web address, a domain or
-  "e.g." no longer splits one). Any other such sentence makes the rules "can't tell": an agent card refuses there (hand
+  checkout is reserved for customers." are "can't tell". Each list item and each heading is read on its own (a list
+  whose items have no full stops was one sentence, so "Agents may browse products" hid the next item's "Automated
+  checkout is disabled"), and sentences end at a full stop, question mark, exclamation mark or semicolon followed by a
+  space (a web address, a domain or "e.g." no longer splits one). Any other such sentence makes the rules "can't tell": an agent card refuses there (hand
   payment to the user), and an asking card's question and its summary say "can't tell", so your own confirmation still
   decides. Its record says `agents_md_understood: false` then (only then: a ban's or a handoff's record is as it was).
   Bans and handoffs are found as before; but rules the vault can't read in full are now "can't tell" for agent cards,

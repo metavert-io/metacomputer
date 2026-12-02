@@ -4064,11 +4064,15 @@ a purchase sends one.
    compare, buy or check out, for the buyer at most; checkout or purchasing is open to agents, welcome or allowed; agents
    are welcome), with nothing after it. Any other makes the rules "can't tell": "Do not automate checkout.", and a
    permission with a condition, a limit, another channel or a contrast after it ("Agents can purchase up to $50.",
-   "Agents may complete checkout via our API.", "Agents may browse, but checkout is reserved for customers."). Sentences
-   end at every line break (each list item and each heading is one of its own; the sentence right after a heading that
-   names the topic speaks of it) and at a full stop, question mark, exclamation mark or semicolon followed by a space (a
-   web address, a domain or "e.g." never ends one). So rules the vault can't read in full are "can't tell" for an agent
-   card, which then hands payment to you. Only a 404 or 410 counts as none.
+   "Agents may complete checkout via our API.", "Agents may browse, but checkout is reserved for customers."). A
+   permission counts only when nothing in its block qualifies it: every other sentence there, about checkout or not,
+   must be one of those rules or permissive too ("Agents may check out; only with prior written consent." is "can't
+   tell"). Blocks end at a blank line, and each heading and each list item is one of its own (the block right after a
+   heading that names the topic speaks of it); the lines of a paragraph or a list item wrapped onto the next line are
+   read as one ("Agents may complete checkout" then "only if a human confirms." is one sentence). Within a block,
+   sentences end at a full stop, question mark, exclamation mark or semicolon followed by a space (a web address, a
+   domain or "e.g." never ends one). So rules the vault can't read in full are "can't tell" for an agent card, which then
+   hands payment to you. Only a 404 or 410 counts as none.
    Anything else (a larger file, a web
    page, another type, another answer, no answer) is "can't tell", never permission: an agent card refuses then, and an
    asking card's question and its summary (Touch ID, `requests`, a passphrase approval) say "can't tell". A UCP profile

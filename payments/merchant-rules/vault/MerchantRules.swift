@@ -67,26 +67,45 @@ func normalizeRulesText(_ s: String) -> String {
     return t.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
 }
 
-/// The sentences of an /agents.md, as the understood check reads them: lower-cased, emphasis and code marks dropped, a
-/// web address as the word "url"; split at every line break (so a list item or a heading is one of its own, its marker
-/// taken off) and, within a line, at a . ! ? or ; followed by a space or the end (never inside a web address, a domain
-/// or "e.g."); spaces folded, the closing mark taken off.
-func rulesSentences(_ s: String) -> [String] {
-    var t = String(s.prefix(256 << 10)).lowercased()
-    for ch in ["*", "`", "_", "\u{2019}"] { t = t.replacingOccurrences(of: ch, with: ch == "\u{2019}" ? "'" : "") }
+/// The blocks of an /agents.md and their sentences, as the understood check reads them: lower-cased, emphasis and code
+/// marks dropped, a web address as the word "url". A block ends at a blank line, and a heading or a list item is a block
+/// of its own (its marker taken off); the lines of a paragraph or a list item wrapped onto the next line are joined
+/// first, so a sentence carried over a line break stays one sentence ("Agents may complete checkout" then "only if a
+/// human confirms."). Within a block, sentences end at a . ! ? or ; followed by a space or the end (never inside a web
+/// address, a domain or "e.g."); spaces folded, the closing mark taken off.
+func rulesBlocks(_ s: String) -> [(heading: Bool, sentences: [String])] {
+    var t = String(s.prefix(256 << 10)).lowercased().replacingOccurrences(of: "\r\n", with: "\n")
     t = t.replacingOccurrences(of: "\\bhttps?://[^\\s<>()\\[\\]]+", with: "url", options: .regularExpression)
     t = t.replacingOccurrences(of: "\\b(e\\.g|i\\.e)\\.", with: "$1", options: .regularExpression)
-    var out: [String] = []
-    for line in t.split(whereSeparator: { $0 == "\n" || $0 == "\r" }) {
-        var l = String(line).replacingOccurrences(of: "^\\s*(?:(?:#{1,6}|>|[-+•]|\\d{1,3}[.)])\\s+)*", with: "", options: .regularExpression)
-        l = l.replacingOccurrences(of: "([.!?;])(?=\\s|$)", with: "$1\n", options: .regularExpression)
-        for part in l.split(separator: "\n") {
-            let words = part.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
-            let bare = words.replacingOccurrences(of: "[\\s.!?;:,]+$", with: "", options: .regularExpression)
-            if !bare.isEmpty { out.append(bare) }
+    var blocks: [(heading: Bool, text: String)] = []
+    var open = false                    // a paragraph or a list item that the next plain line carries on
+    for raw in t.components(separatedBy: CharacterSet.newlines) {
+        var line = raw.replacingOccurrences(of: "^\\s*(?:>\\s?)*", with: "", options: .regularExpression)
+        if line.trimmingCharacters(in: .whitespaces).isEmpty { open = false; continue }
+        let heading = matches(line, "^#{1,6}(?:\\s|$)")
+        let item = !heading && matches(line, "^(?:[-+*\u{2022}]|\\d{1,3}[.)])\\s+")
+        if heading || item { line = line.replacingOccurrences(of: "^(?:#{1,6}|[-+*\u{2022}]|\\d{1,3}[.)])\\s*", with: "", options: .regularExpression) }
+        if heading {
+            blocks.append((true, line))
+            open = false
+        } else if item || !open {
+            blocks.append((false, line))
+            open = true
+        } else {
+            blocks[blocks.count - 1].text += " " + line
         }
     }
-    return out
+    return blocks.map { b in
+        var x = b.text
+        for ch in ["*", "`", "_", "\u{2019}"] { x = x.replacingOccurrences(of: ch, with: ch == "\u{2019}" ? "'" : "") }
+        x = x.replacingOccurrences(of: "([.!?;])(?=\\s|$)", with: "$1\n", options: .regularExpression)
+        let sentences = x.split(separator: "\n").compactMap { part -> String? in
+            let words = part.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+            let bare = words.replacingOccurrences(of: "[\\s.!?;:,]+$", with: "", options: .regularExpression)
+            return bare.isEmpty ? nil : bare
+        }
+        return (b.heading, sentences)
+    }
 }
 
 /// What agents.md's understood check takes as plainly permissive: a whole sentence (anchored, nothing after it) in one of
@@ -145,22 +164,28 @@ func parseAgentsMD(_ text: String) -> (forbids: [String], buyerContinues: Bool, 
     if any(cardEntry) { forbids.append("no-card-entry") }
     // Understood: every sentence that speaks of checkout, payment, purchases, orders, agents, bots, scripts or automation
     // is one of the rules above (a ban, a handoff: those decide first), a heading or label that only names the topic, or
-    // plainly permissive as a whole (permissiveClauses). Any other sentence about them, a mixed or qualified one too ("Do
-    // not automate checkout.", "Agents can purchase up to $50."), isn't, and the rules are "can't tell": an agent card
-    // refuses there, and an asking card's question says so. Sentences end at line breaks (each list item, each heading)
-    // and at marks followed by a space (rulesSentences); the sentence right after a heading or label that names the topic
-    // speaks of it too ("## Automated checkout" then "Disabled.").
+    // plainly permissive as a whole (permissiveClauses); and a permissive sentence counts only when nothing in its block
+    // qualifies it: every other sentence there, on the topic or not, is one of those rules or permissive too ("Agents may
+    // check out; only with prior written consent." isn't). Any other sentence about them, a mixed or qualified one, a
+    // mixed block ("Do not automate checkout.", "Agents can purchase up to $50.") leaves the rules "can't tell": an agent
+    // card refuses there, and an asking card's question says so. Blocks and sentences: rulesBlocks (a soft-wrapped line
+    // carries its sentence on); the block right after a heading or label that names the topic speaks of it too
+    // ("## Automated checkout" then "Disabled.").
     let topic = "\\b(?:check[- ]?outs?|checking out|purchas\\w*|buy\\w*|pay\\w*|cards?|(?<!in )orders?|carts?|transactions?|billing|forms?|"
         + "agents?|ai|llms?|bots?|robots?|script\\w*|automat\\w*|headless|programmatic\\w*)\\b"
+    func rule(_ x: String) -> Bool { (scripted + cardEntry + handoff).contains(where: { matches(x, $0) }) }
+    func permissive(_ x: String) -> Bool { permissiveClauses.contains(where: { matches(x, $0) }) }
     var understood = true, titled = false
-    for sentence in rulesSentences(text) {
-        let onTopic = matches(sentence, topic)
-        if sentence.split(separator: " ").allSatisfy({ rulesTitleWords.contains(String($0)) }) {
+    for block in rulesBlocks(text) {
+        let onTopic = block.sentences.contains { matches($0, topic) }
+        if block.sentences.count == 1, block.sentences[0].split(separator: " ").allSatisfy({ rulesTitleWords.contains(String($0)) }) {
             titled = onTopic                // a heading or label: what comes next speaks of its topic
             continue
         }
-        if (onTopic || titled) && !(scripted + cardEntry + handoff).contains(where: { matches(sentence, $0) })
-            && !permissiveClauses.contains(where: { matches(sentence, $0) }) {
+        if block.heading && !onTopic { titled = false; continue }
+        if block.sentences.contains(where: { (titled || matches($0, topic)) && !rule($0) && !permissive($0) }) { understood = false }
+        // A permission with anything else beside it in its block (a condition carried on, a fragment after a ";") is mixed.
+        if block.sentences.contains(where: permissive) && !block.sentences.allSatisfy({ rule($0) || permissive($0) }) {
             understood = false
         }
         titled = false
@@ -434,13 +459,19 @@ private func merchantRulesSelftest(_ check: RailCheck) {
     let unread = parseAgentsMD("# Agents\nDo not automate checkout.\n")
     check("agents.md: a rule about checkout it can't read is not understood (never taken as permission)", unread.forbids.isEmpty && !unread.understood
           && parseAgentsMD("# Agents\nYou may browse and compare. Checkout is open to agents acting for a buyer.").understood
-          && parseAgentsMD("Automated purchasing is welcome. Powered by Shopify.").understood)
+          && parseAgentsMD("Automated purchasing is welcome.\n\nPowered by Shopify.").understood)
     let qualified = ["Agents may browse, but checkout is reserved for customers.", "Agents may complete checkout if the buyer is present.",
                      "Agents can purchase up to $50.", "Agents may complete checkout via our API.", "# Agents\n- Agents may browse products\n- Automated checkout is disabled\n"]
     check("agents.md: permission only from a whole permissive sentence (a restriction after it, a condition, a limit, another channel, "
           + "or the next list item's rule is can't tell)", qualified.allSatisfy { !parseAgentsMD($0).understood && parseAgentsMD($0).forbids.isEmpty }
           && parseAgentsMD("# Agents\n- Agents may browse, compare and buy products for a buyer who asked them to.\n- Checkout is open to agents.\n"
-                           + "See https://shop.example.com/checkout/help, e.g. for returns.\n").understood)
+                           + "\nSee https://shop.example.com/checkout/help, e.g. for returns.\n").understood)
+    let carried = ["Agents may complete checkout\nonly if a human confirms.", "Agents may buy\nonly with prior written consent.",
+                   "Agents may check out; only with prior written consent.", "Agents may complete checkout\r\nonly if a human confirms.",
+                   "# Agents\n- Agents may buy products\n  only with prior written consent.\n"]
+    check("agents.md: a permission's block is read whole (a condition on the next line, after a ';', or in the list item's "
+          + "next line is can't tell)", carried.allSatisfy { !parseAgentsMD($0).understood && parseAgentsMD($0).forbids.isEmpty }
+          && parseAgentsMD("Agents may check out.\n\nShipping takes three days.\n").understood)
     check("UCP profile: handlers and AP2", parseUCPProfile(Array(#"{"payment":{"handlers":[{"id":"dev.shopify.shop_pay"},{"id":"com.google.pay"}]},"capabilities":["dev.ucp.shopping.ap2_mandate"]}"#.utf8))
           .map { $0.handlers == ["com.google.pay", "dev.shopify.shop_pay"] && $0.ap2 && $0.shopify } == true)
 }
