@@ -2852,6 +2852,14 @@ update the row with the doc's new wording. What it pins:
   setting), the hub and coordinate guard on, `VM_SHELL=auto` off while bounded,
   `SHELL_LOG=auto` logging when `ACTION_LOG=on` (called, not read), the 5-minute
   certificate;
+- the hub's checks on a call's result: each step on its own (a stand-in step that raises is logged by its name and
+  type, and the next runs), the checks' failure steps (hidden page text, the bot check, the virtual devices), a check
+  and its failure step both failing withholding the answer, a withheld or malformed answer made anew, a check that
+  decided before it raised keeping its word, the bot check looking at a read before any step reshapes it and counting
+  a read it couldn't look at in full as unchecked (400,000 characters, 256 content parts, no text, a part out of
+  shape), exception text by its type only (no `{e}`, `{e!r}`, `str(e)` in the hub's code but the two whose text is the
+  hub's own words, and serve's hooks for an uncaught one), and the code digest's folders, settings files and the
+  files it lists on this checkout, the same in both copies;
 - the hub's limits (frame, write deadline, JSON depth and size, unusable messages,
   client message and backlog, tools refresh, windows per layout, stderr tail, the
   activity window and the kill grace, the socket's modes), the coordinate guard's codes and

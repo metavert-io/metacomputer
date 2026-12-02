@@ -1443,7 +1443,24 @@ CLAIMS = [
      lambda m: digest_covers(m)),
     ("SECURITY.md", r"If the check itself fails, the result gets a note saying so",
      lambda m: hidden_text.FAILED_NOTE.startswith(hidden_text.NOTE_PREFIX)
-     and "hub_notes.add(res, hidden_text.FAILED_NOTE" in hub_src()),
+     and hub_fn("mark_hidden_text").count("hub_notes.add(res, hidden_text.FAILED_NOTE") == 1
+     and "hub_notes.add(r.res, hidden_text.FAILED_NOTE, front=True)" in step_src("hidden_marks.mark_failed")),
+    # The hub's checks on a result fail closed (lib/hubguards/__init__.py run_each, fails_closed, withhold)
+    ("SECURITY.md", r"At a call's result each step runs on its own: one that fails is logged by its name and the "
+                    r"exception's type and the rest still run",
+     lambda m: "hubguards.run_each(pipeline.RESULT, self, r)" in hub_fn("observe") and run_each_isolates()),
+    ("SECURITY.md", r"the checks there fail closed \(hidden page text and human checks, below: the answer says it wasn't "
+                    r"checked, and is withheld if even that can't be said\)",
+     lambda m: checks_fail_closed()),
+    ("SECURITY.md", r"That holds when its step fails outside the check too, and another of the hub's steps failing first "
+                    r"doesn't skip it: each step on a result runs on its own \(\"The hub and its guards\"\)\. If even that "
+                    r"note can't be added, the result is withheld: the client gets only the hub's words, as an error",
+     lambda m: checks_fail_closed() and run_each_isolates()
+     and pipeline("RESULT").index("hidden_marks.mark") < pipeline("RESULT").index("hub.call_note")),
+    ("SECURITY.md", r"A withheld answer is made anew: the call's id and the hub's words, nothing of the driver's message "
+                    r"\(an error or any other field beside its result\)",
+     lambda m: "instead = hubguards.WITHHELD" in hub_fn("on_upstream") and malformed_answers()
+     and "self.withheld = True" in raw("lib/hubguards/__init__.py")),
     ("SECURITY.md", r"a refusal from the coordinate guard or the Chrome guard, the end of a bounded session, \"answer too "
                     r"complex\", the Chrome guard's and bounded mode's notes, under `(metacomputer_note)`",
      lambda m: m[1] == hub_notes.NOTE_KEY and all(s in hub_src() for s in (
@@ -4335,6 +4352,51 @@ def digest_covers(m):
                  "coding-agents/codex/manifest.json", "sinks/webhook/sink.py", "browsers/chrome/manifest.json",
                  "guests/ubuntu/manifest.json", m[5], m[6]} <= set(files)
             and not [f for f in files if "/tests/" in f or f.endswith("README.md") or "__pycache__" in f])
+
+
+def run_each_isolates():
+    """hubguards.run_each on stand-in steps: one that raises (its text holding a dummy key) is logged by its name and
+    type only, and the step after it runs."""
+    import hubguards
+    notes, ran = [], []
+
+    class Hub:
+        def note(self, text, kind=None):
+            notes.append(text)
+
+    def boom(hub, r):
+        raise RuntimeError("dummy-key-0123456789")
+
+    def after(hub, r):
+        ran.append(1)
+    r = hubguards.Result({"client": None, "tool": "x"}, {}, {"content": []}, None)
+    hubguards.run_each((boom, after), Hub(), r)
+    return ran == [1] and notes == [f"{hubguards.name_of(boom)} failed (RuntimeError); the steps after it still run"]
+
+
+def checks_fail_closed():
+    """The checks at RESULT have failure steps (hidden page text: its failure note; the bot check: its unchecked note,
+    the mark kept; the virtual devices: counted as used), and a check whose failure step raises too gets its answer
+    withheld: the hub's words only, as an error."""
+    import hubguards
+    from hubguards import chrome_guard, hidden_marks, human_checks
+
+    class Hub:
+        def note(self, text, kind=None):
+            pass
+
+    def boom(hub, r):
+        raise RuntimeError("x")
+    check_step = hubguards.fails_closed(boom)(lambda hub, r: boom(hub, r))
+    res = {"content": [{"type": "text", "text": "the VM's words"}], "structuredContent": {"x": 1}}
+    r = hubguards.Result({"client": None, "tool": "x"}, {}, res, None)
+    hubguards.run_each((check_step,), Hub(), r)
+    return (hidden_marks.mark.on_failure is hidden_marks.mark_failed
+            and human_checks.mark.on_failure is human_checks.mark_failed
+            and chrome_guard.devices_used.on_failure is chrome_guard.devices_used_failed
+            and "botcheck.unchecked_note(" in step_src("human_checks.mark_failed")
+            and "hub.mpx_dirty = True" in step_src("chrome_guard.devices_used_failed")
+            and r.withheld and res == {"content": [{"type": "text", "text": hubguards.WITHHELD}], "isError": True})
 
 
 def bot_limits(m):

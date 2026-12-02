@@ -38,7 +38,9 @@ All notable changes to metacomputer are recorded here. The format follows
   would contradict what it found (`Result.decided`). Tests: `tests/test_hubguards.py` (the malformed state beside
   instruction-like text, a step that raises at RESULT, each check's step failing, the answer withheld; the bot check's
   note, its unchecked note and a mark it lifted, and the hidden-text marks, each followed by a log line, a limiter or an
-  event that raises: no failure note).
+  event that raises: no failure note); `tests/test_doc_claims.py` pins SECURITY.md's words for each step on its own,
+  the checks' failure steps, the withheld answer and the hidden-text check's note (rows that run `run_each` on stand-in
+  steps, and read each check's failure step).
 - **A window read the bot check couldn't look at no longer lifts the window's mark** (`lib/botcheck.py` scan;
   SECURITY.md "Human checks on screen"). The check said "none" both when it found none and when it couldn't look
   (content that isn't a list, say), and a whole read of a marked window then lifted the mark, so acting calls aimed
