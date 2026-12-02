@@ -985,21 +985,22 @@ def rules_understood():
 def amount_runs_on():
     """A number that doesn't end at a token boundary is refused (amountAtStart: numberRunsOn on the text right after the
     number's group, before anything is read from it), with a reason other than "no amount follows it" (so parsePageTotal
-    refuses the total instead of passing over that place): a digit; a letter and a digit; a mark a number could use (any
-    punctuation but a bracket, a modifier symbol) or any space, and a digit, at once or after one more of them; an
-    amount with its decimal part ends at a space, and at a mark followed by a space (never a mark and a digit)."""
+    refuses the total instead of passing over that place). Positive evidence only: an invisible character right after it,
+    a digit, a letter and a digit or a sign, a mark and a digit refuse it; past spaces, invisible characters and one mark
+    and a space, a second number reads only when an item count's word follows it."""
     p = raw("vault/Payments.swift")
     f = p[p.index("func amountAtStart("):p.index("let nonPayableTotalWords")]
     runs = p[p.index("func numberRunsOn("):p.index("func amountAtStart(")]
-    return ('if numberRunsOn(ns.substring(from: numEnd), hasDecimal: matches(num, "[.,][0-9]{1,2}$"), spaceGrouped: matches(num, "[\\\\u00A0\\\\u202F ]")) {\n        return (nil, "its amount can\'t be read one way only (its number goes on past it)")' in f
+    return ('if numberRunsOn(ns.substring(from: numEnd)) {\n        return (nil, "its amount can\'t be read one way only (its number goes on past it)")' in f
             and "let numEnd = m.range(at: 2).location + m.range(at: 2).length" in f
             and f.index("if numberRunsOn(") < f.index('if cur == nil && !matches(num, "[.,][0-9]{2}$")')
-            and "if digit(0) { return true }" in runs
-            and "return n > 0 && (spaceGrouped || n == 3 || ((mark(i + n) || space(i + n)) && digit(i + n + 1)))" in runs
-            and "if CharacterSet.letters.contains(u[0]) { return digit(1) || (sign(1) && digit(2)) }" in runs
-            and "func space(_ i: Int) -> Bool { i < u.count && !format(i) && CharacterSet.whitespacesAndNewlines.contains(u[i]) }" in runs
-            and "if mark(0) { return digit(1) || ((mark(1) || (space(1) && !hasDecimal)) && digit(2)) }" in runs
-            and "case .otherPunctuation, .dashPunctuation, .connectorPunctuation, .initialPunctuation, .finalPunctuation, .modifierSymbol,\n             .format, .control: return true" in runs
+            and "if format(0) || digit(0) { return true }" in runs
+            and "if letter(0) { return digit(1) || (sign(1) && digit(2)) }" in runs
+            and "if mark(0) && (digit(1) || (mark(1) && digit(2))) { return true }" in runs
+            and "while blank(i) { i += 1 }" in runs and "guard digit(i) else { return false }" in runs
+            and "return !itemCountWords.contains(word.lowercased())" in runs
+            and "func blank(_ i: Int) -> Bool { i < u.count && (format(i) || CharacterSet.whitespacesAndNewlines.contains(u[i])) }" in runs
+            and "hasDecimal" not in runs
             and 'if let mm = money { found.append(mm) } else if let ww = w, ww != "no amount follows it" { why = ww }' in p)
 
 
@@ -3860,19 +3861,18 @@ CLAIMS = [
     ("SECURITY.md", r"A zero amount is refused, and so is a number that doesn't end at a token boundary \(another digit, or a "
                     r"letter, or a mark a number could use: any punctuation but a bracket, any space, and a digit, at once or "
                     r"after one more such mark or space, right after it: `\$1\.2345`, `\$12\.34\.56`, `CHF 1'234\.50`, "
-                    r"`\$1 2345\.00`, `\$1, 234\.56`, `\$1e3`\), never read as the part of it that looks like one; .*? an amount with "
-                    r"its cents ends at a space of any kind",
+                    r"`\$1 2345\.00`, `\$1, 234\.56`, `\$1e3`\), never read as the part of it that looks like one",
      lambda m: amount_runs_on()),
     ("SECURITY.md", r"so is a signed exponent \(`\$1e\+3`\) and an invisible character inside the number\s+\(a zero-width space, a word "
-                    r"joiner, a soft hyphen\); an amount without cents ends at a space before other digits\s+unless they could be a "
-                    r"group of it",
-     lambda m: amount_runs_on()),
-    ("SECURITY.md", r"and at a mark followed by a space \(`\$12\.34, 2 items`: no grouping follows the cents\), never at a mark "
-                    r"followed by a digit \(`\$12\.34,56`\)",
+                    r"joiner, a soft hyphen: any number of them\)\. Positive evidence only: past spaces,\s+invisible characters and at "
+                    r"most one mark followed by a space, a second number means the amount reads only when that\s+number is followed "
+                    r"by an item count's word .*? any other second\s+number refuses it .*? for a decimal, a whole or a grouped amount "
+                    r"alike,\s+and so does a mark followed by a digit \(`\$12\.34,56`\)\. More totals are refused this way",
      lambda m: amount_runs_on()),
     ("docs/payments.md", r"or a number that goes on past an amount\s+\(`\$1\.2345`, `\$12\.34\.56`, `\$1 2345\.00`, `\$1e3`, `\$1e\+3`, an "
                          r"invisible character inside it: never read as \$1\.00 or \$12\.34;\s+`\$12\.34 2 items` and `\$12\.34, 2 items` "
-                         r"read \$12\.34, `\$12 2 items` reads \$12, `\$12\.34,56` is refused\)",
+                         r"read \$12\.34, `\$12 2 items` reads \$12, `\$12\.34,56` is refused; a second number\s+after the amount "
+                         r"reads only as an item count, so `\$1 2345` and `\$12\.34 2` are refused\)",
      lambda m: amount_runs_on()),
     ("SECURITY.md", r"the payable total's own currency, when it names one,\s+must be the checkout's",
      lambda m: 'if let c = payable[0]["currency"] { guard let cs = c as? String else' in raw("payments/ap2/vault/AP2.swift")),

@@ -212,19 +212,19 @@ All notable changes to metacomputer are recorded here. The format follows
   total is refused as an amount that can't be read one way only: not another digit, a letter and a digit (`$1e3`, a
   modifier letter as an apostrophe: `CHF 1ʼ234.50`), or a mark a number could use (any punctuation but a bracket, any
   space) and a digit, at once or after one more such mark or space (`$12..34`, `$1, 234.56`, `$1 2345.00`, `€1 234 56`,
-  another script's decimal mark: `$1٫2345`). An amount with its cents ends at a space of any kind: "Total $12.34 2
-  items" still reads USD 12.34, with a non-breaking space before the count too, and so do "Total $12.34, 2 items" and
-  "Total $12.34; 2 items" (a mark and a space after the cents: no grouping follows them), while "$12.34,56" is
-  refused. One without its cents ends at a space before other digits unless they could be a group of it (exactly
-  three, digits followed by a separator and a digit, or any after a number grouped with spaces): "Total $12 2 items",
-  "Total JPY 1200 2 items" and "Total ¥1,200 2 items" read as they say. A signed exponent (`$1e+3`, `$1E-3`) and an
-  invisible character inside the number (a zero-width space or joiner, a word joiner, a byte order mark, a soft hyphen)
-  refuse it too. Every well-formed amount read before reads the same. Tests: the selftest's page totals (each
-  of those refused; a sentence's full stop, a comma after the amount, a space or a non-breaking space before other
-  digits after the cents, and the shapes read before still read) and `tests/test_vault_payments.py` section 15 (an
-  agent card at a page showing such a total pays nothing; one with its cents, a non-breaking space and an item count
-  goes ahead, and so does one with a comma or a semicolon and a space after its cents; T3: a signed exponent and
-  invisible characters refused, "Total $2 2 items" paid as USD 2.00).
+  another script's decimal mark: `$1٫2345`), or a signed exponent (`$1e+3`, `$1E-3`), or an invisible character
+  inside the number (a zero-width space or joiner, a word joiner, a byte order mark, a soft hyphen: any number of them).
+  And positive evidence only, conservative by construction: past spaces, invisible characters and at most one mark
+  followed by a space, a second number means the amount reads only when an item count's word follows that number
+  (item, article, product, piece, unit, pcs, qty, x): "Total $12.34 2 items", "Total $12, 2 items", "Total JPY 1200, 2
+  items", "Total €1 234 2 items" and "Total ¥1,200 2 items" read as they say; "$1 2345", "$1 23.45", "€1 234 56" and
+  "$12.34 2" are refused, for a decimal, a whole or a grouped amount alike. More totals are refused than before (the
+  agent hands payment to you): the accepted cost of never reading part of a number as the total. Tests: the selftest's
+  page totals (each of those) and `tests/test_vault_payments.py` section 15 (an agent card at a page showing such a
+  total pays nothing; one with its cents, a non-breaking space and an item count goes ahead, and so does one with a
+  comma or a semicolon and a space after its cents; T3: a signed exponent and invisible characters refused, "Total $2
+  2 items" paid as USD 2.00; T7: three and five zero-width spaces, "$1 2345" and "$1 23.45" refused, "Total $1, 2
+  items" paid as USD 1.00).
 - **A result the hub's checks didn't finish no longer goes out as if checked** (`lib/hubguards/__init__.py` run_each;
   SECURITY.md "The hub and its guards", "Hidden page text"). The steps the hub runs on a call's result shared one try:
   one that raised skipped every step after it, and the answer still went out. A `run_steps` answer whose

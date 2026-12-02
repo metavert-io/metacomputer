@@ -2939,6 +2939,30 @@ def run(td, procs):
               and r3b.returncode == 0 and js(r3b.stdout).get("total") == "USD 2.00"
               and all(f"PASS  page total '{t}'" in st.stdout for t in shapes3),
               (bad3, r3b.stdout[-200:], [ascii(t) for t in shapes3 if f"PASS  page total '{t}'" not in st.stdout]))
+        # T7 (the third review). Positive evidence only: invisible characters refuse a number however many there are, and a
+        # second number after the amount reads only as an item count.
+        bad7 = {}
+        for txt in ("Total $1\u200b\u200b\u200b234.00", "Total $1\u200b\u200b\u200b\u200b\u200b234.00", "Total $1 2345", "Total $1 23.45"):
+            sflag("read-text", txt)
+            r7_ = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
+            bad7[ascii(txt)] = (r7_.returncode, js(r7_.stdout).get("reason", "")[:120])
+            if r7_.returncode == 0:
+                client("pay", "--purchase", js(r7_.stdout).get("purchase_id") or "0" * 32, "--done")
+        sflag("read-text", "Total $1, 2 items")
+        r7b = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
+        client("pay", "--purchase", js(r7b.stdout).get("purchase_id") or "0" * 32, "--done")
+        sflag("read-text", "Total $1.00")
+        shapes7 = ["Total $1\u200b\u200b234.00", "Total $1\u200b\u200b\u200b234.00", "Total $1\u200b\u200b\u200b\u200b234.00",
+                   "Total $1\u200b\u200b\u200b\u200b\u200b234.00", "Total $1 2345", "Total $12.34 2", "Total $12 2 boxes",
+                   "Total $12, 2 items", "Total JPY 1200, 2 items", "Total \u20ac1 234 2 items", "Total $12.34 2 items.",
+                   "Total $12.34 (2 items)"]
+        check("T7: an agent card at a page whose total has three or five zero-width spaces inside its number, or a second number "
+              "that isn't an item count ($1 2345, $1 23.45), pays nothing; \"Total $1, 2 items\" is paid as USD 1.00; and the "
+              "selftest's shapes ($12, 2 items; JPY 1200, 2 items; \u20ac1 234 2 items read; $12.34 2 and $12 2 boxes refused)",
+              all(v[0] == 2 and "can't be read one way only" in v[1] for v in bad7.values())
+              and r7b.returncode == 0 and js(r7b.stdout).get("total") == "USD 1.00"
+              and all(f"PASS  page total '{t}'" in st.stdout for t in shapes7),
+              (bad7, r7b.stdout[-200:], [ascii(t) for t in shapes7 if f"PASS  page total '{t}'" not in st.stdout]))
         u.send("\x03")
         u.wait(20)
         outputs.append(u.text())
