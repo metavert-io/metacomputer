@@ -93,7 +93,7 @@ All notable changes to metacomputer are recorded here. The format follows
   (`[secret hidden by metacomputer]`) wherever it shows, label or not, for as long as its handle would have lived
   (300 seconds after a read last showed it, at most 900 after it was found), and in that window whenever a guess finds
   it again (a keyed digest the hub keeps, never the value). A value a known format finds too, then or later, holds as a known format's, as does one a `--from` capture
-  took; known formats keep their hold as before. **Weaker, said so:** a key only a guess found, still on screen in its
+  took and a longer value with a known format inside it; known formats keep their hold as before. **Weaker, said so:** a key only a guess found, still on screen in its
   window after its 300 seconds, no longer withholds screenshots of that window or holds `get` (`--begin` first keeps
   it held), and a key made of words (a passphrase) in `sh`'s output while a value is held is masked only next to a
   label. Tests: `tests/test_secret_capture.py` (a must-mask table and a must-not-mask table in three modes, a read, a

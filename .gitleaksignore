@@ -1,0 +1,3 @@
+# Findings reviewed as not secrets (gitleaks reads this file; one fingerprint per line: commit:file:rule:line).
+# A dummy value of tests/test_secret_capture.py, joined from two pieces there so no file holds it whole (SHORTKEY).
+a20cdfc275d8c35659db2c69d3af995f5adf6e0e:tests/test_secret_capture.py:generic-api-key:350

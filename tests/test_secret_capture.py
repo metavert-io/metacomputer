@@ -532,6 +532,23 @@ def false_positive_checks():
     check("a live key inside a spent guess's text (masked with it, as one), read from no window (a script): renewed, "
           "and it shields every window", AKID not in dumps(m) and st9.held() and st9.shielded(9) and st9.shielded(7),
           st9.status())
+    outer = "token=" + "-".join("AK" + "IA" + format(i, "016d") for i in range(64))
+    st11 = secretmask.CaptureState("t", None, None, ttl=300)
+    st11.mask_message({"result": {"content": [{"type": "text", "text": f"Secret access key {SHORTKEY}"}]}}, 7, 1, None)
+    st11.mask_message({"result": {"content": [{"type": "text", "text": AKID}]}}, None, 1, None)
+    st11.mask_message({"result": {"content": [{"type": "text", "text": outer}]}}, 7, 1, None)
+    m = {"result": {"content": [{"type": "text", "text": f"x={SHORTKEY}"}]}}
+    st11.mask_message(m, 7, 1, None)
+    check("a message of nested values makes handles only for what it masks: the live ones stay (and keep every window "
+          "shielded)", SHORTKEY not in dumps(m) and len(st11.handles) < 8 and st11.shielded(9)
+          and any(h.value == AKID for h in st11.handles.values()), len(st11.handles))
+    st12 = secretmask.CaptureState("t", None, None, ttl=300)
+    val = "abcdefgh" + "[ijkl]"
+    st12.mask_message({"result": {"content": [{"type": "text", "text": "token=" + val}]}}, 7, 1, None)
+    m = {"result": {"content": [{"type": "text", "text": "abcdefgh" + secretmask.OPEN + "ijkl" + secretmask.CLOSE}]}}
+    st12.mask_message(m, 7, 1, None, whole=True)
+    check("a held value the page spells with the hub's brackets (taken out first) is masked, its window kept on display",
+          val not in dumps(m) and st12.shielded(7), dumps(m))
     big = {"result": {"content": [{"type": "text", "text": "\n".join(f"token={SHORTKEY}{i}" for i in range(10000))}]}}
     st10 = secretmask.CaptureState("t", None, None, ttl=300)
     t0_ = time.time()

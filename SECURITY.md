@@ -3674,8 +3674,10 @@ What is out of scope, and isn't engineered around:
    (300 seconds after a read last showed it, at most 900 seconds after it was found: the hub keeps the value in memory
    that long, as it kept the handle's), and in that window whenever a guess finds it again (by a keyed digest the hub
    keeps, never the value). A value a known format finds too, then or later, holds as a known format's, and so does one
-   a `--from` capture took; what a read shows is decided before anything is replaced, so a live key inside a longer
-   masked string still keeps its window on display and its hold. A driver that repeats the same
+   a `--from` capture took, and so does a longer value with a known format inside it (masked as one with it); what a
+   read shows is decided before anything is replaced, so a live key inside a longer masked string still keeps its
+   window on display and its hold, and only what is masked gets a handle (a message of nested values can't push the
+   live handles out). A driver that repeats the same
    text in every read can't hold the computer that way. When the hub ends, every value goes with it, and it never
    leaves a core file (its core limit is 0, hard, before it holds a value).
 3. **`metacomputer secrets capture HANDLE --as NS/NAME [--to DEST]`** (`lib/capture.py`) asks the hub, which

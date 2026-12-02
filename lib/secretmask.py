@@ -44,6 +44,7 @@ the same detection, with a fixed mask and no handle; it keeps no free text of th
 """
 import base64
 import binascii
+import bisect
 import collections
 import hashlib
 import hmac
@@ -1058,9 +1059,31 @@ class CaptureState:
         with self.lock:
             live = {h.value: h for h in self.handles.values() if h.value}
             # What the message shows is decided before anything is replaced (a value inside a longer one masked with it
-            # still counts): each live handle's value present, each value found, each spent guess's value present.
-            text = "\0".join(k if where == "key" else holder[k] for where, holder, k, _f, _c in _walk_strings(msg))
-            texts, quiet, guesses, firm = {}, set(), set(), False
+            # still counts), on its text as the replacement sees it (the VM's handle brackets taken out): each live
+            # handle's value present, each value found, each spent guess's value present.
+            text = "\0".join(neutral(k if where == "key" else holder[k])
+                              for where, holder, k, _f, _c in _walk_strings(msg))
+            texts, quiet, guesses, firm = {h.value: h.text() for h in live.values()}, set(), set(), False
+            # Only a value the replacement will use (not one inside a longer one) gets a handle of its own, so a message
+            # of nested values can't push the live handles out (MAX_HANDLES). A known format found inside a longer value
+            # makes that value hold as a known format's (it's masked as one with it): `held` below.
+            cands = sorted(set(found) | set(live) | set(self.quiet), key=len, reverse=True)
+            spans = ([(m.start(), m.end(), m.group()) for m in
+                      re.finditer("|".join(re.escape(x) for x in cands), text)] if cands else [])
+            used = {g for _a, _b, g in spans}
+            starts = [a for a, _b, _g in spans]
+            held = {}                       # a used value -> the known format found inside it
+            for v, kind in found.items():
+                if v in used or kind in GUESS_KINDS or (v in live and v not in text):
+                    continue
+                i = text.find(v)
+                j = bisect.bisect_right(starts, i) - 1
+                if i >= 0 and j >= 0 and spans[j][0] <= i < spans[j][1]:
+                    held.setdefault(spans[j][2], kind)
+
+            def firm_kind(v):
+                k = found.get(v)
+                return k if k is not None and k not in GUESS_KINDS else held.get(v)
             for h in [h for h in live.values() if h.value in text]:
                 h.seen = now
                 h.nowin = h.nowin or window is None
@@ -1068,9 +1091,10 @@ class CaptureState:
                     # A value first read where no page was known, now read in a window whose page is: bound to it.
                     h.window, h.pid, h.site = window, pid, site
                     h.shown = safe_site(site, live)
-                kind = found.get(h.value)
-                if h.guess and kind is not None and kind not in GUESS_KINDS:
-                    # A known format found it now: it holds as one from here on (renewed, its displays kept).
+                kind = firm_kind(h.value)
+                if h.guess and kind is not None:
+                    # A known format found it (or one inside it) now: it holds as one from here on (renewed, its
+                    # displays kept).
                     h.guess, h.kind = False, kind
                     self._firm(h.hid)
                 if h.guess:
@@ -1078,17 +1102,20 @@ class CaptureState:
                 else:
                     firm = True
                 texts[h.value] = h.text()
-            for v, kind in found.items():
-                if v in live:
-                    continue
-                if kind in GUESS_KINDS and not shielded_here and (home, self._digest(v)) in self.spent:
+            for v in sorted(used - set(live), key=lambda x: (x not in held, x)):
+                kind = found.get(v)
+                if kind is None and v not in held:
+                    continue                # a spent guess's text (below)
+                if v not in held and kind in GUESS_KINDS and not shielded_here \
+                        and (home, self._digest(v)) in self.spent:
                     quiet.add(v)            # a guess whose hold in this window ended: masked, and holds nothing
                     continue
                 if len(v) > MAX_VALUE:
                     firm = True
                     texts[v] = MASK
                     continue
-                h = Handle(_new_hid(self.handles), v, home, pid, site, kind or "a secret", now, held=live)
+                h = Handle(_new_hid(self.handles), v, home, pid, site, firm_kind(v) or kind or "a secret", now,
+                           held=live)
                 h.nowin = window is None
                 while len(self.handles) >= MAX_HANDLES:
                     self.handles.popitem(last=False)[1].value = ""
@@ -1101,11 +1128,12 @@ class CaptureState:
                     firm = True
                 texts[v] = h.text()
             for v, q in self.quiet.items():
-                if v in text and v not in texts:
+                if v in text and v not in live:
                     q["seen"] = now         # a spent guess's text, masked while reads keep showing it (holds nothing)
                     quiet.add(v)
             shown = firm or bool(guesses)
             values = dict.fromkeys(texts)
+            values.update(dict.fromkeys(found))
             values.update(dict.fromkeys(quiet))
             n = replace_values(msg, values, lambda v: texts.get(v, MASK))
             if shown:
