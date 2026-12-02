@@ -20,16 +20,19 @@ class HumanChecks:
     """Its part of the hub (registry.PARTS); self is the hub. Its state there: bot_mode, bot_marks (cleared for a new
     driver runtime), bot_events."""
 
-    def mark_bot_check(self, pend, res, args, sc):
-        """A window read that shows a human check (a CAPTCHA, Cloudflare's interstitial): a note telling Claude to hand
-        it to the user, needs_you.captcha (once per window per 10 min), and with BOT_CHECK=on the window is marked, so
-        acting calls aimed at it are refused (bot_target). A whole read of it without the check (no query, no since)
-        lifts the mark, as does any read without it after a handoff opened. A read the check couldn't look at
-        (botcheck.scan) lifts nothing and says so; when this raises, mark's failure step does the same."""
+    def mark_bot_check(self, r):
+        """A window read (r, the RESULT point's context) that shows a human check (a CAPTCHA, Cloudflare's
+        interstitial): a note telling Claude to hand it to the user, needs_you.captcha (once per window per 10 min), and
+        with BOT_CHECK=on the window is marked, so acting calls aimed at it are refused (bot_target). A whole read of it
+        without the check (no query, no since) lifts the mark, as does any read without it after a handoff opened. The
+        decision is taken on what look saw (r.bot_scan: the read as the VM sent it, before any RESULT step reshaped
+        it); a read the check couldn't look at, or one look didn't get to, lifts nothing and says so; when this raises,
+        mark's failure step does the same."""
+        pend, res, args, sc = r.pend, r.res, r.args, r.sc
         wid = sc.get("window_id") if isinstance(sc.get("window_id"), int) else args.get("window_id")
         if not isinstance(wid, int) or isinstance(wid, bool):
             return
-        kind, checked = botcheck.scan(res)
+        kind, checked = r.bot_scan if r.bot_scan is not None else (None, False)
         now = time.time()
         if not checked and not kind:
             held = self.bot_marks.get(wid)
@@ -126,9 +129,20 @@ def mark_failed(hub, r):
     hub_notes.add(r.res, botcheck.unchecked_note(wid, held[0] if held else None, hub.host_of(r.client)), front=True)
 
 
+def look(hub, r):
+    """RESULT, first: the bot check looks at a window read as the VM sent it (masked at MESSAGE), before any step
+    reshapes it: the hidden-text marks and the hub's notes put a list where the VM's content wasn't one, which would
+    look like a read the check could read. mark decides on what this saw (r.bot_scan: botcheck.scan's (kind,
+    checked)); when this doesn't run or fails, mark counts the read as unchecked."""
+    if hub.bot_mode != "off" and r.tool == "get_window_state" and not r.orphan:
+        r.bot_scan = botcheck.scan(r.res)
+    return None
+
+
 @fails_closed(mark_failed)
 def mark(hub, r):
-    """RESULT: a window read that shows a human check: the note, the event, the mark (or the mark lifted)."""
+    """RESULT: a window read that shows a human check: the note, the event, the mark (or the mark lifted), as look saw
+    the read."""
     if hub.bot_mode != "off" and r.tool == "get_window_state" and not r.orphan:
-        hub.mark_bot_check(r.pend, r.res, r.args, r.sc)
+        hub.mark_bot_check(r)
     return None

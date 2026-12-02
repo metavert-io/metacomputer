@@ -96,9 +96,11 @@ ORDER = {
     "SEND": ["controller.one_controller_again", "devices.renew"],
     "SEND_READ": ["runtime_ids.stale"],
     "MESSAGE": ["cards.mask", "site_secrets.mask"],
-    "RESULT": ["bounded.result", "targets.learn", "chrome_guard.devices_used", "hub.sessions", "coordinate.keep_layout",
-               "hidden_marks.mark", "human_checks.mark", "tracing.record_result", "hub.call_note", "hub.approvals",
-               "hub.health"],
+    # human_checks.look, first, only reads (the bot check's look at a read before a step reshapes it): the corpus is the
+    # same byte for byte, recorded again or not.
+    "RESULT": ["human_checks.look", "bounded.result", "targets.learn", "chrome_guard.devices_used", "hub.sessions",
+               "coordinate.keep_layout", "hidden_marks.mark", "human_checks.mark", "tracing.record_result",
+               "hub.call_note", "hub.approvals", "hub.health"],
     "ANSWER": ["hub.retry", "cards.note", "site_secrets.notes", "runtime_ids.tag"],
     "TEXT": ["cards.mask_text", "site_secrets.mask_text"],
 }
@@ -839,8 +841,64 @@ def bot_unchecked_checks():
         res = rh.answer("get_window_state", read7([{"type": "text", "text": clean_tree}], clean_tree), whole)
         check("a whole read it can check, without the challenge, still lifts the mark", 7 not in hub.bot_marks
               and not first(res).startswith("metacomputer hub"), (res, hub.bot_marks))
+        audit_case(rh, tree)
     finally:
         hub.shutdown()
+
+
+def audit_case(rh, tree):
+    """The audit's reproduction, through MESSAGE, RESULT and ANSWER on the real Hub: window 7 marked for reCAPTCHA,
+    then a whole read of it whose content is {"bad": "shape"}, with a tree that no longer shows the challenge and an
+    element whose label addresses AI agents. The hidden-text step marks the element and puts its note in a content
+    list; the bot check must decide on the read as the VM sent it, not on that list."""
+    hub, client = rh.hub, rh.client
+    up, answers = [], []
+    hub.send_up = lambda *msgs: up.extend(msgs) or True
+    hub.connect = lambda: None
+    client.send = lambda m: answers.append(m) or True
+    hub.bot_marks[7] = ("recaptcha", 50, __import__("time").time())
+
+    def read(rid, result, args):
+        call = hubguards.Call(client, {"jsonrpc": "2.0", "id": rid, "method": "tools/call",
+                                       "params": {"name": "get_window_state", "arguments": args}})
+        call.name, call.args, call.acting = "get_window_state", args, False
+        hub.run_point(registry.EVERY, call)              # (hidden_marks.prepare asks for the element list too)
+        del up[:]
+        hub.dispatch(call)
+        out = [m for m in up if m.get("method") == "tools/call"]
+        if out:
+            hub.on_upstream({"jsonrpc": "2.0", "id": out[0]["id"], "result": result})
+        return next((a for a in reversed(answers) if a.get("id") == rid), {}), out
+
+    els = [{"element_index": 0, "role": "document web", "frame": {"x": 0, "y": 0, "w": 1000, "h": 800}, "depth": 0},
+           {"element_index": 1, "role": "paragraph", "label": INSTRUCTIONS, "in_web_content": True,
+            "parent_index": 0, "frame": {"x": 10, "y": 10, "w": 500, "h": 20}, "depth": 1}]
+    md = '- [0] document web "Sign in"\n  - [1] paragraph "%s" [actions=[]]' % INSTRUCTIONS
+    got, out = read("audit-1", {"content": {"bad": "shape"},
+                                "structuredContent": {"window_id": 7, "pid": 50, "snapshot_id": "s00000007",
+                                                      "elements": els, "tree_markdown": md, "tree_format": "both",
+                                                      "window_bounds": {"x": 0, "y": 0, "width": 1000,
+                                                                        "height": 900}, "bounds_complete": True}},
+                    {"pid": 50, "window_id": 7, "include_screenshot": False})
+    res = got.get("result") or {}
+    texts = [c.get("text", "") for c in res.get("content") or [] if isinstance(c, dict)]
+    check("the audit's case through MESSAGE, RESULT and ANSWER: the element addressing AI agents is marked (the "
+          "hidden-text note is in the answer)", out and any(t.startswith(hidden_text.NOTE_PREFIX) for t in texts),
+          (out, got))
+    check("…and the bot check decided on the read as the VM sent it: window 7 keeps its mark, and the answer says "
+          "the read wasn't checked", 7 in hub.bot_marks and botcheck.unchecked_note(7, "recaptcha") in texts,
+          (hub.bot_marks, texts))
+    del answers[:]
+    click = {"jsonrpc": "2.0", "id": "audit-2", "method": "tools/call",
+             "params": {"name": "click", "arguments": {"window_id": 7, "pid": 50, "x": 5, "y": 5}}}
+    call = hubguards.Call(client, click)
+    call.name, call.args, call.acting = "click", click["params"]["arguments"], True
+    del up[:]
+    refused = hub.run_point(registry.ACTING, call)
+    got = answers[-1] if answers else {}
+    sc = (got.get("result") or {}).get("structuredContent") or {}
+    check("…and the next click on window 7 is refused (bot_check), nothing sent", refused and not up
+          and sc.get("code") == "bot_check" and sc.get("window_id") == 7, (refused, up, got))
 
 
 def error_text_checks():

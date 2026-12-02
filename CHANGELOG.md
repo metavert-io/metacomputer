@@ -39,9 +39,13 @@ All notable changes to metacomputer are recorded here. The format follows
   SECURITY.md "Human checks on screen"). The check said "none" both when it found none and when it couldn't look
   (content that isn't a list, say), and a whole read of a marked window then lifted the mark, so acting calls aimed
   there were allowed again. The two are told apart now: a check found in the parts it could read still counts;
-  otherwise the read gets the hub's note that its check of the read failed, and the mark stays. Tests:
-  `tests/test_botcheck.py`, `tests/test_hubguards.py` (window 7 marked for reCAPTCHA, then a whole read of it with
-  `"content": {"bad": "shape"}`, with the challenge still in its tree and without it).
+  otherwise the read gets the hub's note that its check of the read failed, and the mark stays. The check now looks
+  at the read as the VM sent it (masked), first among the steps on a result (`human_checks.look`): it ran after the
+  hidden-text marks, which put their note in a list where the content had been something else, so such a read beside
+  text addressing AI agents looked whole and still lifted the mark. Tests: `tests/test_botcheck.py`,
+  `tests/test_hubguards.py` (window 7 marked for reCAPTCHA, then a whole read of it with `"content": {"bad": "shape"}`,
+  with the challenge still in its tree and without it; and the reviewers' case through the masks, the result and the
+  answer: the read beside an element addressing AI agents keeps the mark, and the next click there is refused).
 - **An exception inside the hub no longer reaches a client, or `hub.log`, with its text** (`lib/mcp_hub.py`;
   SECURITY.md "The hub and its guards"). When handling a client's request raised (a guard's step, say), the client's
   JSON-RPC error carried the exception's own text and `hub.log` its repr, neither masked, and that text can hold a

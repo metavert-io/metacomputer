@@ -2990,6 +2990,13 @@ CLAIMS = [
     ("SECURITY.md", r"until a whole read of it \(no `query`, no `since`\) no longer shows the check,\s+or any read does after a handoff opened",
      lambda m: 'whole = (args.get("query") in (None, "") and args.get("since") in (None, "")' in hub_src()
      and "self.handoff_seen > self.bot_marks[wid][2]" in hub_src()),
+    ("SECURITY.md", r"The check looks at a read as the VM sent it \(masked\), before any other step on the result changes "
+                    r"it, so the hidden-text marks and the hub's notes, which put a list where the content wasn't one, "
+                    r"can't make a read it couldn't look at seem whole",
+     lambda m: pipeline("RESULT")[0] == "human_checks.look" and masks_first()
+     and "r.bot_scan = botcheck.scan(r.res)" in step_src("human_checks.look")
+     and "kind, checked = r.bot_scan if r.bot_scan is not None else (None, False)" in hub_fn("mark_bot_check")
+     and "botcheck.scan(" not in hub_fn("mark_bot_check")),
     ("SECURITY.md", r"with the kind only, never page text",
      lambda m: 'return (f"Claude is stopped at {LABEL.get(kind, \'a human check\')}: it needs you to complete it",' in raw("lib/botcheck.py")
      and '{"kind": kind if kind in KINDS else "generic"})' in raw("lib/botcheck.py")),

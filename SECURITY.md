@@ -1122,7 +1122,10 @@ element token, pid, or an app or title that could resolve to it) are refused wit
 or any read does after a handoff opened. Reads still work. A read the check can't look
 at (a part of it that isn't in a read's shape, such as content that isn't a list, or the
 check failing) lifts no mark: it gets the hub's note that its check of the read failed,
-and the window stays marked; a check found in the parts it could read still counts. A page
+and the window stays marked; a check found in the parts it could read still counts. The
+check looks at a read as the VM sent it (masked), before any other step on the result
+changes it, so the hidden-text marks and the hub's notes, which put a list where the
+content wasn't one, can't make a read it couldn't look at seem whole. A page
 that only talks about CAPTCHAs carries none of the marks it looks for. `BOT_CHECK=note`
 keeps the note and the event without refusing; `off` turns both off.
 

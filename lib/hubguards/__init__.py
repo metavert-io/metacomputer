@@ -115,6 +115,8 @@ class Result:
         self.tool, self.client = pend.get("tool"), pend["client"]
         self.sess, self.args = pend.get("session"), pend.get("args") or {}
         self._sc = None
+        # The bot check's look at a window read before any step reshaped it (human_checks.look): (kind, checked).
+        self.bot_scan = None
 
     @property
     def orphan(self):
