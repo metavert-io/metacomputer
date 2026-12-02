@@ -1457,6 +1457,15 @@ CLAIMS = [
                     r"note can't be added, the result is withheld: the client gets only the hub's words, as an error",
      lambda m: checks_fail_closed() and run_each_isolates()
      and pipeline("RESULT").index("hidden_marks.mark") < pipeline("RESULT").index("hub.call_note")),
+    ("README.md", r"The checks on what comes back fail closed: a result the\s+hidden-text or bot check couldn't finish "
+                  r"says it wasn't checked, or is withheld",
+     lambda m: checks_fail_closed() and run_each_isolates()),
+    ("README.md", r"Each provider, coding agent, browser, guest OS, event sink and payment rail is a folder of its own .{0,200}"
+                  r"with its kind's framework in `lib/` \(`lib/cloud/`, `lib/agentkit/`, `lib/browserkit/`, "
+                  r"`lib/guestkit/`, `lib/sinkkit/`, `lib/paykit/`\), and shared code never names one: a test fails when "
+                  r"it does\. The hub's guards are modules in `lib/hubguards/`, run in the order "
+                  r"`lib/hubguards/registry.py` lists",
+     lambda m: folders_linted()),
     ("SECURITY.md", r"A withheld answer is made anew: the call's id and the hub's words, nothing of the driver's message "
                     r"\(an error or any other field beside its result\)",
      lambda m: "instead = hubguards.WITHHELD" in hub_fn("on_upstream") and malformed_answers()
@@ -4402,6 +4411,21 @@ def checks_fail_closed():
             and "botcheck.unchecked_note(" in step_src("human_checks.mark_failed")
             and "hub.mpx_dirty = True" in step_src("chrome_guard.devices_used_failed")
             and r.withheld and res == {"content": [{"type": "text", "text": hubguards.WITHHELD}], "isError": True})
+
+
+def folders_linted():
+    """The README's contributors' line: each kind of package's folder has its README, its framework's test lints shared
+    code for its names, and the hub's guards run in lib/hubguards/registry.py's explicit lists."""
+    lints = {"providers": ("test_cloud_adapters", "LINT_ALLOW = ["), "coding-agents": ("test_agents", "LINT_ALLOW = ["),
+             "browsers": ("test_browsers", "LINT_ALLOW = ["), "guests": ("test_guests", "LINT_ALLOW = ["),
+             "sinks": ("test_events", "SINK_LINT_ALLOW = ["), "payments": ("test_payments", "LINT_ALLOW = [")}
+    reg = raw("lib/hubguards/registry.py")
+    kits = ("cloud", "agentkit", "browserkit", "guestkit", "sinkkit", "paykit")
+    return (all(os.path.isfile(os.path.join(LAB, d, "README.md")) and f"\n{text}" in raw(f"tests/{t}.py")
+                for d, (t, text) in lints.items())
+            and all(os.path.isfile(os.path.join(LAB, "lib", k, "registry.py")) for k in kits)
+            and all(f"\n{p} = (" in reg for p in ("CALL", "ACTING", "EVERY", "SEND", "MESSAGE", "RESULT", "ANSWER", "TEXT"))
+            and all(os.path.isfile(os.path.join(LAB, "tests", t)) for t in ("test_hub_parity.py", "test_payments_parity.py")))
 
 
 def bot_limits(m):
