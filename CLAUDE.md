@@ -105,7 +105,8 @@ project; its [DESKTOP.md](skills/metacomputer/DESKTOP.md) holds the desktop rule
   explicit list; the manifests; `vault.py`, what the build compiles in) and `vault/PaymentRails.swift` the interface the
   core calls (the PaymentRail protocol: a rail's commands, requests, help and selftest, reached only where the core has
   no word of its own). What a purchase decides stays in the core, even where it names a rail (the merchants' rules step,
-  a Shop completion's marker and settling): never move a decision into a rail's folder. Shared code never names a rail:
+  which cards may sign a mandate, the entry a Shop purchase is held to, a Shop completion's marker and settling): a rail
+  calls it, and a decision never moves into a rail's folder. Shared code never names a rail:
   `tests/test_payments.py` fails on a line that does (its allowlist says why each exception is there). After changing a
   manifest or the registry, run `python3 scripts/gen-payments.py` (docs/payments-rails.md, CODEOWNERS).
 - Keys a site makes (`metacomputer secrets capture`; SECURITY.md "Keys a site makes (capture)", whose threat model

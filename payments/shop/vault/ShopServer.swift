@@ -217,21 +217,10 @@ extension UnlockServer {
         reconcilePendingSpend()
         let p: Payload
         do { p = try load() } catch { return payFinish("pay", fields, failed("cannot read the vault"), who, approval: "-") }
-        // The shop entry named, else the first one, else the defaults: every purchase asks, no caps.
-        var name = req["name"] as? String ?? ""
-        var s: Secret
-        if !name.isEmpty {
-            guard let x = p.secrets[name], x.kind == "shop" else { return payFinish("pay", fields, denied("\(name) isn't a shop entry (secrets set NAME --kind shop)"), who, approval: "-") }
-            s = x
-        } else if let first = p.secrets.keys.sorted().first(where: { p.secrets[$0]?.kind == "shop" }) {
-            name = first
-            s = p.secrets[first]!
-        } else {
-            name = "shop"
-            s = Secret(kind: "shop", value: "", username: nil, origins: [], approval: "each", created: isoTime(), rotated: nil, last_used: nil, uses: 0,
-                       projects: nil, api_host: nil, api_header: nil, api_path_prefix: nil, id: "shop-default")
-            s.card_label = "your Shop account"
-        }
+        // The entry whose policy and caps hold it: the core's (vault/PaymentServer.swift accountEntry).
+        let (entry, refusal) = accountEntry(p, named: req["name"] as? String ?? "")
+        guard let e = entry else { return payFinish("pay", fields, denied(refusal ?? "no shop entry"), who, approval: "-") }
+        let name = e.name, s = e.s
         fields["name"] = name
         fields["label"] = s.card_label ?? name
         if let why = projectProblem(name, s, who) { return payFinish("pay", fields, denied(why), who, approval: "-") }
@@ -286,7 +275,7 @@ extension UnlockServer {
         }
         let pu = Purchase(name: name, s: s, vm: vm, origin: origin, frameOrigins: [], human: false, profile: nil, browserPID: nil, windowID: nil,
                           money: money, approval: auth.how, requestID: auth.requestID, who: who, route: "shop", expires: Date())
-        if s.id != "shop-default", let why = reserveSpend(pu, tag: fields["checkout"] as? String ?? "shop") {
+        if let why = reserveAccountCompletion(pu, s, tag: fields["checkout"] as? String ?? "shop") {
             return payFinish("pay", fields, denied(why), who, approval: auth.how, requestID: auth.requestID)
         }
         // 4. Completed once, the instrument on the CLI's standard input.
@@ -337,21 +326,8 @@ extension UnlockServer {
                 warning = "Shop's answer doesn't say plainly what it charged (one total and its currency)"
             }
         }
-        // Settled now, whatever the outcome: the reservation stays counted, anything beyond it is added, and the entry's
-        // marker goes. If the vault can't be written, the entry stays blocked (durably) until it is.
-        // A definite outcome only: Shop completed it and said plainly what it charged, or said plainly it failed. A timeout,
-        // an answer that can't be read or one that doesn't say what was charged settles nothing: the entry stays blocked
-        // until a definite outcome is recorded or the user settles it (spend-resolve, after checking the order in Shop).
-        let definite = ["completed", "completed_with_a_higher_total", "completed_in_another_currency", "failed"].contains(outcome)
-        if s.id != "shop-default" {
-            if !definite {
-                fields["settled"] = false
-                warning = (warning.map { $0 + "; " } ?? "") + "what Shop charged isn't known, so \(s.card_label ?? name) buys nothing until you settle it (`metacomputer secrets spend-resolve \(name)`, your own terminal, after checking the order in Shop)"
-            } else if let nr = settleCompletion(pu, extras: extras) {
-                fields["spending_recorded"] = false
-                warning = (warning.map { $0 + "; " } ?? "") + "the outcome " + nr
-            }
-        }
+        // What the outcome does to the spending record: the core's (vault/PaymentServer.swift settleAccountCompletion).
+        settleAccountCompletion(pu, s, name: name, outcome: outcome, extras: extras, fields: &fields, warning: &warning)
         fields["outcome"] = outcome
         if let w = warning {
             fields["warning"] = w + ": check the order in Shop and tell the user"

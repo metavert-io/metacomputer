@@ -3431,13 +3431,16 @@ CLAIMS = [
      and 'if r.status == 97 && err.contains("metacomputer-confinement: no module.registerHooks") {' in raw("payments/shop/vault/ShopServer.swift")),
     ("SECURITY.md", r"the payment mandate\s+says so \(`risk_data\.checkout_signature_verified: false`\), the question and its summary say so, and an agent card refuses\s+to sign",
      lambda m: '"risk_data": ["checkout_signature_verified": false, "approved_by": approvedBy]' in raw("payments/ap2/vault/AP2.swift")
-     and "is an agent card: it signs AP2 mandates only for a checkout whose merchant signature is verified" in raw("payments/ap2/vault/AP2Rail.swift")
+     and "is an agent card: it signs AP2 mandates only for a checkout whose merchant signature is verified" in raw("vault/PaymentServer.swift")
+     and 'if let why = mandateCardProblem(name, s, origin: origin) { return payFinish("ap2_sign", fields, denied(why), who, approval: "-") }' in raw("payments/ap2/vault/AP2Rail.swift")
      and "notes: [\"AP2 mandates; the merchant's signature on the checkout isn't verified\"]" in raw("payments/ap2/vault/AP2Rail.swift")),
     ("SECURITY.md", r"no field given twice at any depth \(checked on\s+the raw JSON, before it's read\)",
      lambda m: "guard jsonKeysUnique(pb) == true, jsonKeysUnique(hb) == true else {" in raw("payments/ap2/vault/AP2.swift")
      and raw("payments/ap2/vault/AP2.swift").index("guard jsonKeysUnique(pb) == true") < raw("payments/ap2/vault/AP2.swift").index('if let c = obj["currency"]')),
     ("SECURITY.md", r"Each checkout \(its merchant and its id, however the JWT is written or signed\) is signed once",
-     lambda m: 'let tag = "ap2:" + String(sha256Hex(Array((claim.merchantID + "\\u{0}" + claim.website + "\\u{0}" + claim.checkoutID).utf8)).prefix(16))' in raw("payments/ap2/vault/AP2Rail.swift")),
+     lambda m: 'let tag = "ap2:" + String(sha256Hex(Array((claim.merchantID + "\\u{0}" + claim.website + "\\u{0}" + claim.checkoutID).utf8)).prefix(16))' in raw("payments/ap2/vault/AP2Rail.swift")
+     and 'if let why = signedOnceProblem(p, tag: tag) { return payFinish("ap2_sign", fields, denied(why), who, approval: "-") }' in raw("payments/ap2/vault/AP2Rail.swift")
+     and 'if (p.spend ?? []).contains(where: { $0.purchase == tag }) {' in raw("vault/PaymentServer.swift")),
     ("SECURITY.md", r"completed only when the whole checkout is the same, compared as the CLI wrote it, every\s+number by its exact text, never converted",
      lambda m: "guard let again = co2, checkoutFingerprint(raw: raw2) == fp, m2?.minor == money.minor, m2?.currency == cur, offers(raw2) else {" in raw("payments/shop/vault/ShopServer.swift")
      and "return sha256Hex(Array(lexCanonical(.obj(fields.filter { !drop.contains($0.0) })).utf8))" in raw("payments/shop/vault/ShopServer.swift")
@@ -3452,12 +3455,14 @@ CLAIMS = [
     ("SECURITY.md", r"its reservation writes a marker, with an id of its own, into the\s+vault's sealed state before the CLI completes it",
      lambda m: 'let rid = "res:" + randomBytes(16)' in raw("vault/PaymentServer.swift")
      and "guard pu.cardID != \"shop-default\", let tag = pu.reservation else { return nil }" in raw("vault/PaymentServer.swift")
-     and raw("payments/shop/vault/ShopServer.swift").index("if s.id != \"shop-default\", let why = reserveSpend(pu, tag:") < raw("payments/shop/vault/ShopServer.swift").index('runShop(["checkout", "complete", checkout')),
+     and "if s.id == \"shop-default\" { return nil }\n        return reserveSpend(pu, tag: tag)" in raw("vault/PaymentServer.swift")
+     and raw("payments/shop/vault/ShopServer.swift").index("if let why = reserveAccountCompletion(pu, s, tag:") < raw("payments/shop/vault/ShopServer.swift").index('runShop(["checkout", "complete", checkout')),
     ("SECURITY.md", r"A timeout, an answer that can't be read,\s+one that doesn't say what was charged, and any other failure \(a bare `\{\"ok\": false\}`, a transport or upstream error, a\s+checkout not completed, a code it doesn't know\) settles nothing",
-     lambda m: 'let definite = ["completed", "completed_with_a_higher_total", "completed_in_another_currency", "failed"].contains(outcome)' in raw("payments/shop/vault/ShopServer.swift")
+     lambda m: 'let definite = ["completed", "completed_with_a_higher_total", "completed_in_another_currency", "failed"].contains(outcome)' in raw("vault/PaymentServer.swift")
      and 'let shopNothingSentCodes: Set<String> = ["usage", "invalid_input", "auth_required"]' in raw("payments/shop/vault/ShopServer.swift")
      and ': (why3 == nil && shopNothingSent(ans3) ? "failed" : "not_confirmed")' in raw("payments/shop/vault/ShopServer.swift")
-     and "} else if let nr = settleCompletion(pu, extras: extras) {" in raw("payments/shop/vault/ShopServer.swift")),
+     and "} else if let nr = settleCompletion(pu, extras: extras) {" in raw("vault/PaymentServer.swift")
+     and "settleAccountCompletion(pu, s, name: name, outcome: outcome, extras: extras, fields: &fields, warning: &warning)" in raw("payments/shop/vault/ShopServer.swift")),
     ("SECURITY.md", r"each record carrying an HMAC under a key only the unlocked vault holds",
      lambda m: "constantTimeEqual(r.mac, pendingMAC(r, key: key))" in raw("vault/PaymentServer.swift")
      and "var spend_key: String? = nil" in raw("vault/Store.swift")

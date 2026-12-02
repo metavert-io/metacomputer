@@ -36,22 +36,13 @@ extension UnlockServer {
         guard claim.website == origin else {
             return payFinish("ap2_sign", fields, denied("the checkout names the merchant site \(claim.website), not \(origin): refused"), who, approval: "-")
         }
-        // The merchant's signature on the checkout can't be verified here (no merchant key is known), so only a person
-        // approves one: an agent card, which nobody would see, refuses. The mandate says it wasn't verified (risk_data).
-        if s.pay == "agent" && !confirmEach {
-            return payFinish("ap2_sign", fields, denied("\(name) is an agent card: it signs AP2 mandates only for a checkout whose merchant signature is verified, which this vault can't do yet. Use a card that asks"), who, approval: "-")
-        }
-        if !s.origins.isEmpty && !s.origins.contains(origin) {
-            return payFinish("ap2_sign", fields, denied("\(name) pays only at \(s.origins.joined(separator: ", ")), not \(origin)"), who, approval: "-")
-        }
-        if s.single_use == true { return payFinish("ap2_sign", fields, denied("\(name) is a single-use card for a card form, not for AP2"), who, approval: "-") }
+        // Which cards may sign one, and how often: the core's (vault/PaymentServer.swift mandateCardProblem, signedOnceProblem).
+        if let why = mandateCardProblem(name, s, origin: origin) { return payFinish("ap2_sign", fields, denied(why), who, approval: "-") }
         if let why = projectProblem(name, s, who) { return payFinish("ap2_sign", fields, denied(why), who, approval: "-") }
         if let why = requiredSinkProblem("ap2_sign", fields, who) { return payFinish("ap2_sign", fields, denied(why), who, approval: "-") }
         // One signature per checkout, by what it is (the merchant, its site, the checkout's id), not by how it's written.
         let tag = "ap2:" + String(sha256Hex(Array((claim.merchantID + "\u{0}" + claim.website + "\u{0}" + claim.checkoutID).utf8)).prefix(16))
-        if (p.spend ?? []).contains(where: { $0.purchase == tag }) {
-            return payFinish("ap2_sign", fields, denied("mandates for this checkout were signed already: one checkout, one signature"), who, approval: "-")
-        }
+        if let why = signedOnceProblem(p, tag: tag) { return payFinish("ap2_sign", fields, denied(why), who, approval: "-") }
         let money = Money(minor: claim.minor, currency: claim.currency)
         let total = formatMoney(claim.minor, claim.currency)
         fields["total"] = total

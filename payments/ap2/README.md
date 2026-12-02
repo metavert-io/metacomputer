@@ -18,9 +18,12 @@ with a P-256 key that never leaves the vault, once the purchase is approved. Peo
   words (lib/paykit/manifests.py).
 - `tests/checks.py`: its selftest lines, and its commands' refusals with no vault (tests/test_payments.py runs it).
 
-What a signing decides with the core's parts stays the core's (vault/PaymentServer.swift): the card's caps and policy
-(`authorizePurchase`: an agent card refuses, since the merchant's signature can't be verified here), and the spending
-record (`reserveSpend`: counted before anything is signed, one signature per checkout).
+What a signing decides stays the core's (vault/PaymentServer.swift), and this folder calls it: which cards may sign
+(`mandateCardProblem`: an agent card refuses, since the merchant's signature can't be verified here, and so do a card
+limited to other sites and a single-use card), one signature per checkout (`signedOnceProblem`: a checkout whose tag
+the spending record holds already is refused), the card's caps and the question (`authorizePurchase`), and the
+spending record (`reserveSpend`: counted before anything is signed). This folder reads the checkout (its claim, its
+site, its validity, its tag: the merchant, its site and the checkout's id) and makes and signs the mandates.
 
 ## Its tests
 

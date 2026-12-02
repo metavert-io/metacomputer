@@ -25,10 +25,13 @@ vault in your own terminal. People's docs: [docs/payments.md](../../docs/payment
 - `tests/checks.py`: `shop.py`'s own checks with a stand-in Shop CLI and a stand-in `metacomputer secrets`
   (tests/test_payments.py runs it).
 
-What a Shop purchase decides with the core stays the core's (vault/PaymentServer.swift): the shop entry's policy and
-caps (`authorizePurchase`; a `shop` entry is a kind of the vault's own secrets), the spending record (`reserveSpend`,
-before the CLI completes anything, and the completion's unresolved marker), and settling what Shop charged
-(`settleCompletion`, `spend-pending.jsonl`, `pendingSpendProblem`, which blocks a purchase while one isn't settled).
+What a Shop purchase decides stays the core's (vault/PaymentServer.swift), and this folder calls it: which shop
+entry's policy and caps hold it (`accountEntry`: the one named, the first, or the defaults, where every purchase asks;
+a `shop` entry is a kind of the vault's own secrets), the approval (`authorizePurchase`), the spending record
+(`reserveAccountCompletion` and `reserveSpend`, before the CLI completes anything, with the completion's unresolved
+marker), and settling what Shop charged (`settleAccountCompletion`: which outcomes settle and which keep the entry
+blocked; `settleCompletion`, `spend-pending.jsonl`, `pendingSpendProblem`, which blocks a purchase while one isn't
+settled). This folder reads the checkout and what Shop says it charged.
 
 ## Its tests
 

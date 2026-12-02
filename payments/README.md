@@ -31,12 +31,14 @@ payments/<rail>/
 The framework is `lib/paykit/` (the registry, the manifests, and `vault.py`, what the vault's build compiles in) and
 `vault/PaymentRails.swift` (the interface the core calls, and the dispatch through the registry).
 
-The core is the vault's own and stays there: vault/Payments.swift and vault/PaymentServer.swift hold the cards, the caps
-and the spending record, the approval of each purchase (`authorizePurchase`), the agent card, and typing a card into a
-checkout (`pay`). A rail's purchase goes through them: `authorizePurchase` asks (or an agent card's policy allows),
-`reserveSpend` counts it before anything leaves the vault, `payFinish` records it. Where a decision of the core's names a
-rail (the merchants' rules as the card fill's first step, a Shop completion's unresolved marker and its settling), it
-stays in the core: a rail's folder never decides what a purchase is allowed.
+The core is the vault's own and stays there: vault/Payments.swift and vault/PaymentServer.swift hold the cards, the
+caps and the spending record, the approval of each purchase (`authorizePurchase`), the agent card, and typing a card
+into a checkout (`pay`). A rail's purchase goes through them: `authorizePurchase` asks (or an agent card's policy
+allows), `reserveSpend` counts it before anything leaves the vault, `payFinish` records it. Where a decision of the
+core's names a rail (the merchants' rules as the card fill's first step, which cards may sign a mandate and how often:
+`mandateCardProblem`, `signedOnceProblem`; the entry a Shop purchase is held to, its completion's unresolved marker
+and its settling: `accountEntry`, `reserveAccountCompletion`, `settleAccountCompletion`), it stays in the core and the
+rail calls it: a rail's folder never decides what a purchase is allowed.
 
 ## Adding a rail
 

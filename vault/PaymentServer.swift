@@ -485,6 +485,78 @@ extension UnlockServer {
         return PurchaseAuth(ok: o.yes, how: o.how, requestID: o.requestID, why: o.why)
     }
 
+    // MARK: what a rail's purchase is held to
+
+    /// Which cards may sign a mandate for a checkout whose merchant signature this vault can't verify (a mandate for a
+    /// signed checkout, made for a rail): nil when this one may, else why not. No merchant key is known here, so only a
+    /// person approves one: an agent card, which nobody would see, refuses (the mandate says it wasn't verified, in its
+    /// risk_data). A card limited to other sites refuses, and so does a single-use card (it's for a card form).
+    func mandateCardProblem(_ name: String, _ s: Secret, origin: String) -> String? {
+        if s.pay == "agent" && !confirmEach {
+            return "\(name) is an agent card: it signs AP2 mandates only for a checkout whose merchant signature is verified, which this vault can't do yet. Use a card that asks"
+        }
+        if !s.origins.isEmpty && !s.origins.contains(origin) {
+            return "\(name) pays only at \(s.origins.joined(separator: ", ")), not \(origin)"
+        }
+        if s.single_use == true { return "\(name) is a single-use card for a card form, not for AP2" }
+        return nil
+    }
+
+    /// A checkout's mandates are signed once: refused when the spending record holds its tag already (the rail's id for
+    /// what the checkout is: its merchant, its site, its id), else nil.
+    func signedOnceProblem(_ p: Payload, tag: String) -> String? {
+        if (p.spend ?? []).contains(where: { $0.purchase == tag }) {
+            return "mandates for this checkout were signed already: one checkout, one signature"
+        }
+        return nil
+    }
+
+    /// The entry a purchase through the user's own account is held to (`--kind shop`: its policy and caps): the one
+    /// named, which must be of that kind; else the first; else the defaults (every purchase asks, no caps), for which
+    /// nothing is reserved or settled (reserveAccountCompletion, settleAccountCompletion). ((name, entry), nil) or
+    /// (nil, the refusal).
+    func accountEntry(_ p: Payload, named: String) -> ((name: String, s: Secret)?, String?) {
+        if !named.isEmpty {
+            guard let x = p.secrets[named], x.kind == "shop" else { return (nil, "\(named) isn't a shop entry (secrets set NAME --kind shop)") }
+            return ((named, x), nil)
+        }
+        if let first = p.secrets.keys.sorted().first(where: { p.secrets[$0]?.kind == "shop" }) {
+            return ((first, p.secrets[first]!), nil)
+        }
+        var s = Secret(kind: "shop", value: "", username: nil, origins: [], approval: "each", created: isoTime(), rotated: nil, last_used: nil, uses: 0,
+                       projects: nil, api_host: nil, api_header: nil, api_path_prefix: nil, id: "shop-default")
+        s.card_label = "your Shop account"
+        return (("shop", s), nil)
+    }
+
+    /// A completion through the user's own account is counted before it runs (reserveSpend, under its entry's caps,
+    /// with its unresolved marker), except with the defaults: nothing is reserved for them. nil when it may go on.
+    func reserveAccountCompletion(_ pu: Purchase, _ s: Secret, tag: String) -> String? {
+        if s.id == "shop-default" { return nil }
+        return reserveSpend(pu, tag: tag)
+    }
+
+    /// What a completion's outcome does to the spending record, settled now whatever it is: the reservation stays
+    /// counted, anything beyond it is added, and the entry's marker goes; if the vault can't be written, the entry stays
+    /// blocked (durably) until it is. A definite outcome only: the completion finished and the answer says plainly what
+    /// it charged, or says plainly it failed. A timeout, an answer that can't be read or one that doesn't say what was
+    /// charged settles nothing: the entry stays blocked until a definite outcome is recorded or the user settles it
+    /// (spend-resolve, after checking the order). The defaults reserved nothing and settle nothing. Adds to the
+    /// record's fields and the warning.
+    func settleAccountCompletion(_ pu: Purchase, _ s: Secret, name: String, outcome: String, extras: [SpendEntry],
+                                 fields: inout [String: Any], warning: inout String?) {
+        let definite = ["completed", "completed_with_a_higher_total", "completed_in_another_currency", "failed"].contains(outcome)
+        if s.id != "shop-default" {
+            if !definite {
+                fields["settled"] = false
+                warning = (warning.map { $0 + "; " } ?? "") + "what Shop charged isn't known, so \(s.card_label ?? name) buys nothing until you settle it (`metacomputer secrets spend-resolve \(name)`, your own terminal, after checking the order in Shop)"
+            } else if let nr = settleCompletion(pu, extras: extras) {
+                fields["spending_recorded"] = false
+                warning = (warning.map { $0 + "; " } ?? "") + "the outcome " + nr
+            }
+        }
+    }
+
     // MARK: reading the total
 
     /// The page's total, from the tab on `origin`: in page mode the shown element `selector` names (its rendered text, held
