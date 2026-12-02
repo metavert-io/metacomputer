@@ -433,6 +433,46 @@ git("update-index", "--assume-unchanged", "install.sh", cwd=link_co)
 rc, out, calls = upd(link_co, "update")
 check("an install.sh that's a link out of the checkout isn't run", rc == 3 and "isn't a file of this checkout" in out
       and not calls, (rc, out, calls))
+
+# The code digest a hub records (lib/mcp_hub.py) and the one update compares it with (lib/update.py): the same recipe,
+# over every .py under lib/ (browserkit, guestkit and the other packages too) and each browser's and guest's manifest
+# and modules, so an update that changes only those still finds an idle hub on older code.
+dig = os.path.join(TD, "digest-co")
+for sub in ("lib", "browsers", "guests"):
+    shutil.copytree(os.path.join(LAB, sub), os.path.join(dig, sub), ignore=shutil.ignore_patterns("__pycache__"))
+DIGESTS = ("import json, sys; sys.path.insert(0, sys.argv[1]); import mcp_hub, update; "
+           "print(json.dumps([mcp_hub.code_digest(sys.argv[2]), update.code_digest(sys.argv[2]), "
+           "mcp_hub.code_digest() == update.code_digest()]))")
+
+
+def digests():
+    r = subprocess.run([sys.executable, "-c", DIGESTS, os.path.join(LAB, "lib"), dig], capture_output=True, text=True,
+                       env=dict(GENV, MCOMP_RUN_DIR=os.path.join(TD, "run-digest")), stdin=subprocess.DEVNULL,
+                       timeout=120)
+    try:
+        return json.loads(r.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        return [None, r.stderr[-500:], False]
+
+
+d0 = digests()
+check("the code digest: the hub's copy and update's agree, on this checkout and on another", d0[0] and d0[0] == d0[1]
+      and d0[2] is True, d0)
+seen = [d0[0]]
+for what, rel in (("a browserkit file", "lib/browserkit/manifests.py"),
+                  ("a browser's manifest", "browsers/chrome/manifest.json"),
+                  ("a browser's module", "browsers/chrome/browser.py"),
+                  ("a guest's manifest", "guests/ubuntu/manifest.json"),
+                  ("a guestkit file", "lib/guestkit/registry.py"), ("a hub guard", "lib/hubguards/registry.py")):
+    with open(os.path.join(dig, rel), "a") as f:
+        f.write("\n")
+    d = digests()
+    check(f"changing {what} ({rel}) changes the digest, and both copies agree",
+          d[0] and d[0] == d[1] and d[0] not in seen, (d, seen))
+    seen.append(d[0])
+with open(os.path.join(dig, "guests", "ubuntu", "README.md"), "a") as f:
+    f.write("\n")
+check("…a guest's README, which the hub doesn't read, doesn't", digests()[0] == seen[-1])
 shutil.rmtree(TD, ignore_errors=True)
 print(f"\n{sum(results)}/{len(results)} passed")
 sys.exit(0 if all(results) else 1)

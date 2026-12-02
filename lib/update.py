@@ -321,18 +321,26 @@ def mc(vm, *args, timeout=600, expect=None):
 BIND_REMIND_S = 30 * 86400
 
 
-def code_digest():
-    """The digest a hub records of the code it loaded (lib/mcp_hub.py code_digest: the same recipe)."""
+def code_digest(root=None):
+    """The digest a hub records of the code it loaded (lib/mcp_hub.py code_digest: the same recipe, kept the same:
+    tests/test_update.py), of this checkout or root."""
+    root = root or LAB
     h = hashlib.sha256()
-    d = os.path.join(LAB, "lib")
+    files = []
     try:
-        for sub in ("", "hubguards"):            # lib/*.py, then the hub's guards (lib/hubguards/*.py), when there
-            if sub and not os.path.isdir(os.path.join(d, sub)):
-                continue                             # (a checkout from before them: the digest it always had)
-            for f in sorted(os.listdir(os.path.join(d, sub))):
-                if f.endswith(".py"):
-                    with open(os.path.join(d, sub, f), "rb") as fh:
-                        h.update(os.path.join(sub, f).encode() + b"\0" + hashlib.sha256(fh.read()).digest())
+        for d, dirs, names in os.walk(os.path.join(root, "lib")):
+            dirs[:] = [x for x in dirs if x != "__pycache__" and not x.startswith(".")]
+            files += [os.path.join(d, f) for f in names if f.endswith(".py")]
+        for top in ("browsers", "guests"):         # each one's manifest.json and modules (browserkit, guestkit)
+            base = os.path.join(root, top)
+            for name in sorted(os.listdir(base)) if os.path.isdir(base) else []:
+                folder = os.path.join(base, name)
+                if os.path.isdir(folder):
+                    files += [os.path.join(folder, f) for f in os.listdir(folder)
+                              if f == "manifest.json" or f.endswith(".py")]
+        for rel, p in sorted((os.path.relpath(p, root), p) for p in files):
+            with open(p, "rb") as fh:
+                h.update(rel.encode() + b"\0" + hashlib.sha256(fh.read()).digest())
     except OSError:
         return None
     return h.hexdigest()

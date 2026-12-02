@@ -50,6 +50,12 @@ All notable changes to metacomputer are recorded here. The format follows
   a callback of its own request. Tests: `tests/test_hubguards.py` (exceptions whose text holds a card number and a dummy
   key, at each of those places). A permission retry's failure and the driver reader's end log the type too (not under
   test).
+- **`metacomputer update` now finds an idle hub whose browser or guest code or data changed** (`code_digest` in
+  `lib/mcp_hub.py` and `lib/update.py`, the same recipe). The code digest a hub records covered `lib/*.py` and
+  `lib/hubguards/` only, so an update that changed only `lib/browserkit/`, `lib/guestkit/` or a browser's or guest's
+  manifest left an idle hub running with the old guard data. It now covers every `.py` under `lib/` and each browser's
+  and guest's `manifest.json` and modules (`browsers/<name>/`, `guests/<name>/`). Tests: `tests/test_update.py` (a
+  change to each changes the digest, and both copies agree).
 
 ## [0.8.0] - 2026-12-01
 
