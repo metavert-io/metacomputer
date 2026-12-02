@@ -4094,10 +4094,12 @@ a purchase sends one.
    "sub", "savings", "tax" or "shipping"), isn't a part of the price ("Sub-total", "Sub total", "Items total": the word
    right before it), and is followed directly by the amount ("Total savings $1.00" isn't). Exactly one place may count:
    none, or several (even showing the same amount), is unclear and refused, and the agent hands payment to you. A zero
-   amount is refused, and so is a number that goes on past an amount (another digit, or a decimal or grouping mark
-   and a digit, right after it: `$1.2345`, `$12.34.56`, `CHF 1'234.50`), never read as the part of it that looks like
-   one. Only an amount and a currency come out of that text. An explicit currency is kept as written: one
-   this doesn't support is refused, never read as the card's; with no currency at all the amount has none, which a card
+   amount is refused, and so is a number that doesn't end at a token boundary (another digit, or a letter, or a
+   mark a number could use: any punctuation but a bracket, any space, and a digit, at once or after one more such mark
+   or space, right after it: `$1.2345`, `$12.34.56`, `CHF 1'234.50`, `$1 2345.00`, `$1, 234.56`, `$1e3`), never read as
+   the part of it that looks like one; an amount with its cents ends at a space of any kind (`$12.34 2 items`). Only
+   an amount and a currency come out of that text. An explicit currency is kept as written: one this doesn't support is
+   refused, never read as the card's; with no currency at all the amount has none, which a card
    with caps refuses.
 3. **The caps.** Per purchase, per rolling period and per merchant, checked against what the card spent in each period
    (kept in the vault) plus the purchases still open. A purchase over a cap, a total the vault couldn't read, or a total

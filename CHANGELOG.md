@@ -116,13 +116,17 @@ All notable changes to metacomputer are recorded here. The format follows
 - **A malformed amount is refused, never read as the amount it starts with** (`vault/Payments.swift` amountAtStart;
   SECURITY.md and docs/payments.md, "Paying for things"). The total after "Total" was matched by a pattern that could
   stop early: `$1.2345` read as USD 1.00, `$12.34.56` as USD 12.34, `CHF 1'234.50` as CHF 1.00, and that prefix could
-  pass the caps and appear in the approval. Now a number followed straight away by another digit, or by a decimal or
-  grouping mark (a point, a comma, an apostrophe, a non-breaking, narrow or thin space) and a digit, is refused as an
-  amount that can't be read one way only. A plain space doesn't count ("Total $12.34 2 items" still reads USD 12.34),
-  and every amount shape read before is read the same. Tests: the selftest's page totals (excess precision, repeated
-  separators, an apostrophe and spaces as grouping refused; a sentence's full stop, a comma after the amount, a space
-  before other digits and the shapes read before still read) and `tests/test_vault_payments.py` section 15 (an agent
-  card at a page showing such a total pays nothing).
+  pass the caps and appear in the approval. Now the number has to end at a token boundary, or the
+  total is refused as an amount that can't be read one way only: not another digit, a letter and a digit (`$1e3`, a
+  modifier letter as an apostrophe: `CHF 1ʼ234.50`), or a mark a number could use (any punctuation but a bracket, any
+  space) and a digit, at once or after one more such mark or space (`$12..34`, `$1, 234.56`, `$1 2345.00`, `€1 234 56`,
+  another script's decimal mark: `$1٫2345`). An amount with its cents ends at a space of any kind: "Total $12.34 2
+  items" still reads USD 12.34, with a non-breaking space before the count too; one without its cents doesn't end at
+  a space before a digit. Every well-formed amount read before reads the same. Tests: the selftest's page totals (each
+  of those refused; a sentence's full stop, a comma after the amount, a space or a non-breaking space before other
+  digits after the cents, and the shapes read before still read) and `tests/test_vault_payments.py` section 15 (an
+  agent card at a page showing such a total pays nothing; one with its cents, a non-breaking space and an item count
+  goes ahead).
 - **A result the hub's checks didn't finish no longer goes out as if checked** (`lib/hubguards/__init__.py` run_each;
   SECURITY.md "The hub and its guards", "Hidden page text"). The steps the hub runs on a call's result shared one try:
   one that raised skipped every step after it, and the answer still went out. A `run_steps` answer whose

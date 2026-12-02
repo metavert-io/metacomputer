@@ -2867,6 +2867,29 @@ def run(td, procs):
               "non-breaking space as a grouping mark refused; a full stop, a comma or a space before other digits after the "
               "amount, and the shapes read before, read as they were", all(f"PASS  page total '{t}'" in st.stdout for t in refused9 + read9),
               [t for t in refused9 + read9 if f"PASS  page total '{t}'" not in st.stdout])
+        # S2. The number has to end at a token boundary: a space and more digits, a separator twice or with a space, an
+        # exponent, a modifier letter or another script's decimal mark refuse it; a decimal amount ends at any space.
+        bad2 = {}
+        for txt in ("Total $1 2345.00", "Total $1, 234.56", "Total $12..34", "Total €1 234 56", "Total $1e3", "Total CHF 1ʼ234.50",
+                    "Total $1٫2345"):
+            sflag("read-text", txt)
+            r2_ = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
+            bad2[txt] = (r2_.returncode, js(r2_.stdout).get("reason", "")[:160])
+            if r2_.returncode == 0:
+                client("pay", "--purchase", js(r2_.stdout).get("purchase_id") or "0" * 32, "--done")
+        sflag("read-text", "Total $12.34 2 items")
+        r2_ = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
+        client("pay", "--purchase", js(r2_.stdout).get("purchase_id") or "0" * 32, "--done")
+        sflag("read-text", "Total $1.00")
+        refused2 = ["Total $1 2345.00", "Total $1 23.45", "Total $1, 234.56", "Total $12..34", "Total $12,,34", "Total €1 234 56",
+                    "Total $1e3", "Total CHF 1ʼ234.50", "Total $1٫2345"]
+        check("S2: an agent card at a page whose total doesn't end at a token boundary ($1 2345.00, $1, 234.56, $12..34, "
+              "€1 234 56, $1e3, CHF 1ʼ234.50, $1٫2345) pays nothing: refused, never read as its first part; a total "
+              "with its cents followed by a non-breaking space and an item count reads as it is (USD 12.34); and the selftest's "
+              "shapes", all(v[0] == 2 and "can't be read one way only" in v[1] for v in bad2.values())
+              and r2_.returncode == 0 and js(r2_.stdout).get("total") == "USD 12.34"
+              and all(f"PASS  page total '{t}'" in st.stdout for t in refused2 + ["Total $12.34 2 items", "Total $12.34 2 items"]),
+              (bad2, r2_.stdout[-200:], [t for t in refused2 if f"PASS  page total '{t}'" not in st.stdout]))
         u.send("\x03")
         u.wait(20)
         outputs.append(u.text())

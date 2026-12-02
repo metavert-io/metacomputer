@@ -866,17 +866,23 @@ def rules_understood():
 
 
 def amount_runs_on():
-    """A number that goes on past what the amount pattern took is refused (amountAtStart: numberRunsOn on the text right
-    after the number's group, before anything is read from it), with a reason other than "no amount follows it" (so
-    parsePageTotal refuses the total instead of passing over that place)."""
+    """A number that doesn't end at a token boundary is refused (amountAtStart: numberRunsOn on the text right after the
+    number's group, before anything is read from it), with a reason other than "no amount follows it" (so parsePageTotal
+    refuses the total instead of passing over that place): a digit; a letter and a digit; a mark a number could use (any
+    punctuation but a bracket, a modifier symbol) or any space, and a digit, at once or after one more of them; an
+    amount with its decimal part ends at a space."""
     p = raw("vault/Payments.swift")
     f = p[p.index("func amountAtStart("):p.index("let nonPayableTotalWords")]
     runs = p[p.index("func numberRunsOn("):p.index("func amountAtStart(")]
-    return ('if numberRunsOn(ns.substring(from: numEnd)) { return (nil, "its amount can\'t be read one way only (its number goes on past it)") }' in f
+    return ('if numberRunsOn(ns.substring(from: numEnd), hasDecimal: matches(num, "[.,][0-9]{1,2}$")) {\n        return (nil, "its amount can\'t be read one way only (its number goes on past it)")' in f
             and "let numEnd = m.range(at: 2).location + m.range(at: 2).length" in f
             and f.index("if numberRunsOn(") < f.index('if cur == nil && !matches(num, "[.,][0-9]{2}$")')
-            and "if CharacterSet.decimalDigits.contains(c) { return true }" in runs
-            and '".,\'\\u{2019}\\u{00A0}\\u{202F}\\u{2009}".unicodeScalars.contains(c) && u.count == 2 && CharacterSet.decimalDigits.contains(u[1])' in runs
+            and "if digit(0) { return true }" in runs
+            and "if CharacterSet.letters.contains(u[0]) { return digit(1) }" in runs
+            and "if space(0) { return !hasDecimal && (digit(1) || ((mark(1) || space(1)) && digit(2))) }" in runs
+            and "if mark(0) { return digit(1) || ((mark(1) || space(1)) && digit(2)) }" in runs
+            and "case .otherPunctuation, .dashPunctuation, .connectorPunctuation, .initialPunctuation, .finalPunctuation, .modifierSymbol: return true" in runs
+            and "func space(_ i: Int) -> Bool { i < u.count && CharacterSet.whitespacesAndNewlines.contains(u[i]) }" in runs
             and 'if let mm = money { found.append(mm) } else if let ww = w, ww != "no amount follows it" { why = ww }' in p)
 
 
@@ -3681,11 +3687,14 @@ CLAIMS = [
                          r"below\. \"Do not automate checkout\.\" is one: an agent card refuses there, and a card that asks says so in "
                          r"its question, so you decide",
      lambda m: rules_understood()),
-    ("SECURITY.md", r"A zero amount is refused, and so is a number that goes on past an amount \(another digit, or a decimal or "
-                    r"grouping mark and a digit, right after it: `\$1\.2345`, `\$12\.34\.56`, `CHF 1'234\.50`\), never read as the "
-                    r"part of it that looks like one",
+    ("SECURITY.md", r"A zero amount is refused, and so is a number that doesn't end at a token boundary \(another digit, or a "
+                    r"letter, or a mark a number could use: any punctuation but a bracket, any space, and a digit, at once or "
+                    r"after one more such mark or space, right after it: `\$1\.2345`, `\$12\.34\.56`, `CHF 1'234\.50`, "
+                    r"`\$1 2345\.00`, `\$1, 234\.56`, `\$1e3`\), never read as the part of it that looks like one; an amount with "
+                    r"its cents ends at a space of any kind",
      lambda m: amount_runs_on()),
-    ("docs/payments.md", r"or a number that goes on past an amount \(`\$1\.2345`, `\$12\.34\.56`: never read as \$1\.00 or \$12\.34\)",
+    ("docs/payments.md", r"or a number that goes on past an amount \(`\$1\.2345`, `\$12\.34\.56`, `\$1 2345\.00`, `\$1e3`: never "
+                         r"read as \$1\.00 or \$12\.34; `\$12\.34 2 items` reads \$12\.34\)",
      lambda m: amount_runs_on()),
     ("SECURITY.md", r"the payable total's own currency, when it names one,\s+must be the checkout's",
      lambda m: 'if let c = payable[0]["currency"] { guard let cs = c as? String else' in raw("payments/ap2/vault/AP2.swift")),
