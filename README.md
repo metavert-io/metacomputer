@@ -1030,13 +1030,14 @@ Issues and pull requests are welcome. Before you change code:
 - Read [architecture.md](architecture.md) and [CLAUDE.md](CLAUDE.md), which describes the repository's conventions.
 - Settings belong in `config/defaults.env` and `config/local.env`. Don't hard-code a machine's names, paths or hosts.
 - The optional hardening stays off by default, so metacomputer behaves like Cua Driver out of the box.
-- Each provider, coding agent, browser, guest OS, event sink and payment rail is a folder of its own (`providers/`,
-  `coding-agents/`, `browsers/`, `guests/`, `sinks/`, `payments/`, each with a README for contributors), with its
-  kind's framework in `lib/` (`lib/cloud/`, `lib/agentkit/`, `lib/browserkit/`, `lib/guestkit/`, `lib/sinkkit/`,
-  `lib/paykit/`), and shared code never names one: a test fails when it does. The hub's guards are modules in
-  `lib/hubguards/`, run in the order `lib/hubguards/registry.py` lists; when you move hub or payment code,
-  `tests/test_hub_parity.py` and `tests/test_payments_parity.py` check that what the hub and the vault answer stays
-  the same.
+- Each cloud provider, coding agent, browser, guest OS, event sink and payment rail is a folder of its own
+  (`providers/`, `coding-agents/`, `browsers/`, `guests/`, `sinks/`, `payments/`, each with a README for
+  contributors), with its kind's framework in `lib/` (`lib/cloud/`, `lib/agentkit/`, `lib/browserkit/`,
+  `lib/guestkit/`, `lib/sinkkit/`, `lib/paykit/`; this Mac and your own server are built into `lib/cloud/`). Shared
+  code names one only on the lines its test allows: a test fails when it names one anywhere else. The hub's guards
+  are modules in `lib/hubguards/`, run in the order `lib/hubguards/registry.py` lists; when you move hub or payment
+  code, `tests/test_hub_parity.py` and `tests/test_payments_parity.py --old-ref <base>` check that what the hub and
+  the vault answer stays the same.
 - Run the tests in [TESTING.md](TESTING.md) that cover your change, and `scripts/check-public.sh -a`, which checks the tree and history for anything personal. For a change to how the agent works the desktop, the benchmark shows whether it helps.
 
 Report security problems privately, as [SECURITY.md](SECURITY.md#reporting-a-vulnerability)
