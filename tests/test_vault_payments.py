@@ -9,7 +9,8 @@ No VM needed; the approach of tests/test_vault_codes.py: a TEST build of mcomp-v
 script), every passphrase and card part typed into a pseudo-terminal, approvals typed at the unlock terminal (never a
 Touch ID dialog: a test build has none). Card numbers are test numbers only (4242 4242 4242 4242, 4000 0566 5566 5556,
 5555 5555 5555 4444); the merchants are a server on this Mac's loopback (MCOMP_VAULT_TEST_FETCH_LOOPBACK, test builds
-only) and a stand-in for Shopify's `shop` CLI. The checks named "F1" to "F16" are the fixes for the audit's findings.
+only) and a stand-in for Shopify's `shop` CLI. The checks named "F1" to "F16" are the fixes for the audit's findings
+(and P1-P4, P8, P9, in section 15, those of the payment rails' audit).
 
 Optional: MCOMP_AP2_SDK_PYTHON (a Python with AP2's SDK dependencies) and MCOMP_AP2_SDK_PATH (a checkout of
 google-agentic-commerce/AP2's code/sdk/python) also verify the AP2 mandates with AP2's own verifier.
@@ -2647,7 +2648,7 @@ def run(td, procs):
         rc2, out2 = tty2([BIN, "shop-cli", "set", "--cli", cli2, "--runtime", runtime2], [("Vault passphrase", PASS + "\n")])
         check("a vault of its own, with a fresh copy of the stand-in Shop CLI pinned", rc == 0 and rc2 == 0 and "Pinned." in out2, (out[-200:], out2[-300:]))
 
-        # 3. With no shop entry stored (the documented setup: every purchase asks), a Shop purchase is counted, marked and
+        # P3. With no shop entry stored (the documented setup: every purchase asks), a Shop purchase is counted, marked and
         # settled like a stored entry's (as `shop`).
         uv = unlock2(extra={"MCOMP_VAULT_TEST_LEDGER_MAX": "1"})
         shopflag("gets", content="0")
@@ -2656,7 +2657,7 @@ def run(td, procs):
         uv.send("shop\n")
         rc, res, text = finish(p3)
         r2 = complete2("fc3b")
-        check("3: with no shop entry stored (every purchase asks), a completed checkout goes in the spending record: with room for "
+        check("P3: with no shop entry stored (every purchase asks), a completed checkout goes in the spending record: with room for "
               "one entry there (MCOMP_VAULT_TEST_LEDGER_MAX), the next is refused before anything is asked", rc == 0
               and res.get("outcome") == "completed" and r2.returncode == 2 and "spending record is full" in js(r2.stdout).get("reason", ""),
               (text[-300:], r2.stdout[-300:]))
@@ -2680,7 +2681,7 @@ def run(td, procs):
         uv.expect("Type shop to allow this one purchase", timeout=60)
         uv.send("shop\n")
         rc3, res3, text3 = finish(p3)
-        check("3: ...one whose completion timed out (still running when the unlock ran out) leaves its marker sealed in the vault: "
+        check("P3: ...one whose completion timed out (still running when the unlock ran out) leaves its marker sealed in the vault: "
               "after a new unlock the next is refused before anything is asked, until `spend-resolve shop` (your terminal; the "
               "listing names it) settles it, and then it goes ahead", res.get("outcome") == "not_confirmed"
               and "your Shop account buys nothing until you settle it" in res.get("warning", "")
@@ -2694,7 +2695,7 @@ def run(td, procs):
                             "--max-per", "1000/7d"], [("Vault passphrase", PASS + "\n")])
         uv = unlock2()
 
-        # 1. Every required audit sink must have a Shop purchase's record before it's approved, again before it's counted and
+        # P1. Every required audit sink must have a Shop purchase's record before it's approved, again before it's counted and
         # completed, and a spend request's card's before the CLI runs; while one is down, nothing goes ahead.
         rx15 = tvo.http_server(tvo.Receiver)
         procs.append(rx15)
@@ -2703,12 +2704,12 @@ def run(td, procs):
         rx15.down.add("/req15")
         n15 = len(shop_calls())
         r1 = complete2("fc1a", "--account", "fcagent")
-        check("a Shop checkout with a required audit sink that can't be reached: refused before it's approved (exit 2), and "
+        check("P1: a Shop checkout with a required audit sink that can't be reached: refused before it's approved (exit 2), and "
               "never completed", rc == 0 and r1.returncode == 2 and "required audit sink" in js(r1.stdout).get("reason", "")
               and not completed_since(n15), (out[-200:], r1.stdout[-300:]))
         n15 = len(shop_calls())
         r1 = client2("shop-card", "fccard", "--spend-request", "0198e63b-1234-7ab1", "--wait", "1")
-        check("...and a spend request's card isn't read while it's down: refused before Shop's CLI runs", r1.returncode == 2
+        check("P1: ...and a spend request's card isn't read while it's down: refused before Shop's CLI runs", r1.returncode == 2
               and "required audit sink" in js(r1.stdout).get("reason", "") and len(shop_calls()) == n15, r1.stdout[-300:])
         rx15.down.discard("/req15")
         n15 = len(shop_calls())
@@ -2719,7 +2720,7 @@ def run(td, procs):
         rx15.down.add("/req15")
         uv.send("fcask\n")
         rc, res, text = finish(p15)
-        check("...a sink that goes down while the approval waits: the approved checkout is refused before it's counted and "
+        check("P1: ...a sink that goes down while the approval waits: the approved checkout is refused before it's counted and "
               "completed", rc == 2 and "required audit sink" in res.get("reason", "") and not completed_since(n15), text[-300:])
         rx15.down.discard("/req15")
         n15, nrx = len(shop_calls()), len(rx15.got)
@@ -2727,13 +2728,13 @@ def run(td, procs):
         tag15 = "checkout:" + hashlib.sha256(b"gid://shopify/Checkout/fc1c").hexdigest()[:16]
         begins15 = [json.loads(x["body"]).get("data", {}) for x in rx15.got[nrx:]]          # (with the earlier ones' backlog)
         begins15 = [b for b in begins15 if b.get("op") == "begin" and b.get("use") == "shop_complete" and b.get("checkout") == tag15]
-        check("...and once it's back, the checkout is completed, after the sink acknowledged its record twice (before the "
+        check("P1: ...and once it's back, the checkout is completed, after the sink acknowledged its record twice (before the "
               "approval, and before the spending record and the completion)", r1.returncode == 0 and js(r1.stdout).get("outcome") == "completed"
               and len(completed_since(n15)) == 1 and len(begins15) == 2, (r1.stdout[-300:], begins15))
         tty2([BIN, "audit-sink", "remove", "req15"], [("Vault passphrase", PASS + "\n")])
         lock2(uv)
 
-        # 2. Nothing of a Shop purchase outlives the unlock: each run of Shop's CLI ends with it at the latest, and nothing
+        # P2. Nothing of a Shop purchase outlives the unlock: each run of Shop's CLI ends with it at the latest, and nothing
         # is approved, counted or completed once the vault is locking (unlocks of 20 s, a slow stand-in, the agent entry).
         def short_run(ck, flag=None, extra=None):
             """A checkout in an unlock that runs out meanwhile: (its answer, the stand-in's calls since)."""
@@ -2748,11 +2749,11 @@ def run(td, procs):
             return rq, nq
 
         rq, nq = short_run("fc2a", ("slow-get", "2:40"))
-        check("2: a Shop checkout whose second read is still running when the unlock runs out: the read is stopped there, and "
+        check("P2: a Shop checkout whose second read is still running when the unlock runs out: the read is stopped there, and "
               "nothing is counted or completed", rq.returncode == 2 and "unlock ran out" in js(rq.stdout).get("reason", "")
               and not completed_since(nq), rq.stdout[-300:])
         rq, nq = short_run("fc2b", ("slow-get", "1:40"))
-        check("2: ...one whose first read runs into the unlock's end (an agent entry, which nobody is asked about): stopped "
+        check("P2: ...one whose first read runs into the unlock's end (an agent entry, which nobody is asked about): stopped "
               "there, nothing approved or completed", rq.returncode == 2 and "unlock ran out" in js(rq.stdout).get("reason", "")
               and not completed_since(nq) and js(rq.stdout).get("approval") is None, rq.stdout[-300:])
         rq, nq = short_run("fc2c", ("hold-complete", ""))
@@ -2762,7 +2763,7 @@ def run(td, procs):
         uv = unlock2()
         r2 = complete2("fc2d", "--account", "fcagent")
         rc, out = tty2([BIN, "spend-resolve", "fcagent"], [("Vault passphrase", PASS + "\n")])
-        check("2: ...a completion still running when the unlock runs out: stopped there and never taken as completed; what it "
+        check("P2: ...a completion still running when the unlock runs out: stopped there and never taken as completed; what it "
               "did isn't known, so the entry buys nothing until it's settled (spend-resolve)", jq.get("outcome") == "not_confirmed"
               and "buys nothing until you settle it" in jq.get("warning", "") and r2.returncode == 2 and "isn't settled yet" in js(r2.stdout).get("reason", "") and rc == 0,
               (jq.get("outcome"), jq.get("warning", "")[:120], r2.returncode, js(r2.stdout).get("reason", "")[:200], rc, out[-200:]))
@@ -2772,14 +2773,14 @@ def run(td, procs):
         rq, nq = short_run("fc2e", extra={"MCOMP_VAULT_TEST_SLOW_HOOK": hook15})
         uv = unlock2()
         rc, out = tty2([BIN, "spend-resolve", "fcagent"], [("Vault passphrase", PASS + "\n")])
-        check("2: ...a slow step right before the instrument goes to the CLI (the test build's MCOMP_VAULT_TEST_SLOW_HOOK) "
+        check("P2: ...a slow step right before the instrument goes to the CLI (the test build's MCOMP_VAULT_TEST_SLOW_HOOK) "
               "taking it past the unlock's end: the instrument is never written, and the CLI never completes anything",
               not completed_since(nq) and js(rq.stdout).get("outcome") == "not_confirmed", (completed_since(nq), js(rq.stdout).get("outcome")))
         r2 = complete2("fc2f", "--account", "fcagent")
-        check("2: ...and in an unlock with time left, the same entry's checkout completes", r2.returncode == 0
+        check("P2: ...and in an unlock with time left, the same entry's checkout completes", r2.returncode == 0
               and js(r2.stdout).get("outcome") == "completed", r2.stdout[-300:])
 
-        # 4. A checkout whose currencies disagree, or that names one that isn't text, is refused before it's approved (an
+        # P4. A checkout whose currencies disagree, or that names one that isn't text, is refused before it's approved (an
         # agent entry, which nobody is asked about), at both reads; one whose currencies agree goes ahead.
         bad4 = {}
         for nm, flag, content in (("eur", "total-currency", '"EUR"'), ("number", "total-currency", "840"), ("null", "total-currency", "null"),
@@ -2792,14 +2793,14 @@ def run(td, procs):
         shopflag("total-currency", content='"usd"')
         r4 = complete2("fc4same", "--account", "fcagent")
         shopflag("total-currency", on=False)
-        check("4: a Shop checkout that says USD with its payable total in EUR, a total's currency that's a number or null, or a "
+        check("P4: a Shop checkout that says USD with its payable total in EUR, a total's currency that's a number or null, or a "
               "subtotal in EUR is refused before it's approved and never completed (as is one with no currency of its own); "
               "one whose total names the same currency (in lower case) is completed", all(v[0] == 2 and not v[2] and v[3] is None for v in bad4.values())
               and all("conflicting currencies" in bad4[k][1] for k in ("eur", "number", "null", "subtotal"))
               and r4.returncode == 0 and js(r4.stdout).get("outcome") == "completed", (bad4, r4.stdout[-200:]))
         lock2(uv)
 
-        # 8. The main vault again (its cards, the stand-in VM and merchant): an /agents.md whose rule about checkout or
+        # P8. The main vault again (its cards, the stand-in VM and merchant): an /agents.md whose rule about checkout or
         # agents isn't one the vault reads is "can't tell", never permission.
         u = start_unlock()
         run_state["u"] = u
@@ -2813,7 +2814,7 @@ def run(td, procs):
             bad8[txt] = (r8.returncode, js(r8.stdout).get("reason", "")[:160], (js(r8.stdout).get("rules") or {}).get("agents_md_understood"))
             if r8.returncode == 0:
                 client("pay", "--purchase", js(r8.stdout).get("purchase_id") or "0" * 32, "--done")
-        check("8: an agent card at a store whose /agents.md says \"Do not automate checkout.\" (or a close variant: a rule about "
+        check("P8: an agent card at a store whose /agents.md says \"Do not automate checkout.\" (or a close variant: a rule about "
               "checkout or agents the vault can't read) is refused as \"can't tell\", before anything is read from the page",
               all(v[0] == 2 and "can't tell" in v[1] and v[2] is False for v in bad8.values()) and len(calls()) == n8
               and "PASS  agents.md: a rule about checkout it can't read is not understood" in st.stdout, bad8)
@@ -2825,12 +2826,12 @@ def run(td, procs):
         u.send("visa\n")
         rc8, res8, text8 = finish(p8)
         client("pay", "--purchase", res8.get("purchase_id") or "0" * 32, "--done")
-        check("8: ...while a card that asks still asks you there, its question saying the store's rules can't be read, and "
+        check("P8: ...while a card that asks still asks you there, its question saying the store's rules can't be read, and "
               "your own answer goes ahead", "Merchant's agent rules: can't tell (its /agents.md has a rule about checkout" in q8
               and rc8 == 0 and re.fullmatch(r"[0-9a-f]{32}", res8.get("purchase_id") or ""), (q8[-600:], text8[-300:]))
         srv.agents = OPEN_AGENTS
 
-        # 9. A total whose number goes on past an amount is refused, never read as the part a pattern took.
+        # P9. A total whose number goes on past an amount is refused, never read as the part a pattern took.
         bad9 = {}
         for txt in ("Total $1.2345", "Total $12.34.56", "Total $1,234.5678", "Total 12.3456 Total $5.00"):
             sflag("read-text", txt)
@@ -2839,14 +2840,14 @@ def run(td, procs):
             if r9.returncode == 0:
                 client("pay", "--purchase", js(r9.stdout).get("purchase_id") or "0" * 32, "--done")
         sflag("read-text", "Total $1.00")
-        check("9: an agent card at a page whose total goes on past an amount ($1.2345, $12.34.56, $1,234.5678, or a second "
+        check("P9: an agent card at a page whose total goes on past an amount ($1.2345, $12.34.56, $1,234.5678, or a second "
               "place after one like it) pays nothing: refused as a total that can't be read one way only, never read as "
               "USD 1.00, 12.34, 1,234.56 or 5.00", all(v[0] == 2 and "can't be read one way only" in v[1] for v in bad9.values()), bad9)
         refused9 = ["Total $1.2345", "Total $12.34.56", "Total $1,2345", "Total $1,234.5678", "Total CHF 1'234.50", "Total $1\u2009234.00",
                     "Total \u20ac1\u00a0234\u00a056", "Total 12.3456 Total $5.00"]
         read9 = ["Total $12.34.", "Total $1,234.56, tax included", "Total $12.34 2 items", "Total: 1 234,56 \u20ac", "Total 12,5 \u20ac",
                  "Total $1,234,567.89", "Total \u20ac12,345", "Total 12.34USD", "Total $0.99"]
-        check("9 (selftest): page totals with excess precision, a repeated separator, an apostrophe or a narrow, thin or "
+        check("P9 (selftest): page totals with excess precision, a repeated separator, an apostrophe or a narrow, thin or "
               "non-breaking space as a grouping mark refused; a full stop, a comma or a space before other digits after the "
               "amount, and the shapes read before, read as they were", all(f"PASS  page total '{t}'" in st.stdout for t in refused9 + read9),
               [t for t in refused9 + read9 if f"PASS  page total '{t}'" not in st.stdout])

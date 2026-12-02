@@ -3486,7 +3486,7 @@ manual steps below.
 
 ### Paying for things: `tests/test_vault_payments.py`, `tests/test_payments_vm.py`
 
-`python3 tests/test_vault_payments.py` (194 checks, 195 with the AP2 SDK, 196 with `MCOMP_TEST_PUBLIC_NET=1` too; about 4 minutes with its build; no VM) runs itself inside a
+`python3 tests/test_vault_payments.py` (211 checks, 212 with the AP2 SDK, 213 with `MCOMP_TEST_PUBLIC_NET=1` too; about 7 minutes with its build; no VM) runs itself inside a
 stand-in agent session (a process named `claude`), so it doesn't matter what runs it. It uses a TEST build of the vault, an ssh stub
 for the VM, a stand-in merchant on this Mac's loopback (its `/agents.md` and UCP profile, served as the check says; the
 test build fetches loopback origins only with `MCOMP_VAULT_TEST_FETCH_LOOPBACK=1`) and a stand-in for Shopify's `shop`
@@ -3517,7 +3517,18 @@ refused, an agent card refusing an unverified checkout, one signature per checko
 merchant gets the signature headers; the directory's signed headers); locking ending purchases; the hub's masks (card
 numbers with any separators, split across strings, as JSON numbers and in every message type; an open purchase's expiry,
 code, postal code and name; a message too large to check withheld; the mask before the hub's own tracing); and no card
-part in any output, the unlock terminal or the audit log. Checks named F1-F16, N1-N7 and R1-R42 are the payment audits' findings
+part in any output, the unlock terminal or the audit log. P1-P4, P8 and P9 (section 15, a vault of its own with a fresh
+copy of the stand-in Shop CLI and its Node, then the first vault again) are the payment rails' audit's findings, each
+failing on the build before its fix: P1, a required audit sink that's down, or goes down while an approval waits, stops a
+Shop checkout before it's approved and again before it's counted and completed, and a spend request's card before the CLI
+runs; P2, 20-second unlocks with a slow stand-in (`slow-get`, `hold-complete`, MCOMP_VAULT_TEST_SLOW_HOOK): nothing
+approved, counted or completed after the unlock's end, and a completion still running then blocks its entry until it's
+settled; P3, with no shop entry stored, a completed checkout fills a spending record with room for one
+(MCOMP_VAULT_TEST_LEDGER_MAX=1) and one that timed out blocks the next, after a new unlock too, until `spend-resolve shop`;
+P4, a checkout whose currencies disagree (or with a currency that isn't text) refused before approval; P8, an agent card refused at
+stores whose /agents.md has a rule it can't read ("Do not automate checkout.") while an asking card's question says
+"can't tell"; P9, totals whose number goes on past an amount (`$1.2345`, `$12.34.56`) refused, and the selftest's shapes.
+Checks named F1-F16, N1-N7 and R1-R42 are the payment audits' findings
 (the re-checks added N1-N7, R1-R7, R8-R13, R14-R19, R20-R26, R27-R29, R30-R35, R36-R39, then R40-R42): each fails on the
 build before that fix. R40-R42: a failed read of the hub's file letting none of 70 held masks go; and in real Chrome, a
 total with a hidden or invisible numeric span still shown (only digits that render are hit-tested) while one covered by
@@ -3617,7 +3628,8 @@ with its test build of the vault, or `MCOMP_VAULT_TEST_BIN`; no VM) checks:
   are its dispatch's switch and lib/paykit's CORE_REQUESTS, each rail's requests and commands are its manifest's and
   none is the core's, its withdrawable requests and success events are among its own, and a probe rail that declares
   `lock`, `pay` and `status` as its own takes none of them (served, withdrawn or given an event); and each rail's
-  own checks run (`payments/<rail>/tests/checks.py`: merchant-rules' `--file` cases, Web Bot
+  own checks run (`payments/<rail>/tests/checks.py`: merchant-rules' `--file` cases (bans, handoffs, permission, and
+  rules it can't read, "unclear"), Web Bot
   Auth's and AP2's selftest lines and refusals with no vault, `metacomputer shop`'s program with stand-ins).
 
 `python3 tests/test_payments_parity.py --old-ref REF` (not a no-VM suite: it needs the checkout it compares with;
