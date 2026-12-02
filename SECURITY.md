@@ -500,7 +500,8 @@ guard's allowing and refusing calls through the hub. At a call's result each ste
 logged by its name and the exception's type and the rest still run, and the checks there fail closed (hidden page text
 and human checks, below: the answer says it wasn't checked, and is withheld if even that can't be said). A check that
 had already put its word on the answer and in the hub's marks when something after it failed (its log line, its event)
-keeps it, and the answer gets no note saying it wasn't checked. When handling
+keeps it, and the answer gets no note saying it wasn't checked. A withheld answer is made anew: the call's id and the
+hub's words, nothing of the driver's message (an error or any other field beside its result). When handling
 a client's request raises inside the hub, the client's error is fixed words with the exception's type, and `hub.log`
 gets the type: an exception's own text, which can hold a call's arguments or the VM's words, reaches neither.
 
@@ -528,8 +529,10 @@ text full of commas is fine; strings are skipped in one linear pass, and the
 depth check's memory follows the depth, not the width). When such a line's
 top-level `id` is one of the hub's calls, that call gets an error at once
 (`answer_too_complex`); ids anywhere else in it (a page's element ids, say)
-never count, and a line without one completes no call. A driver that keeps sending messages the hub
-can't use (not JSON, or ids, methods and params of the wrong type) is hung up on
+never count, and a line without one completes no call. An answer that holds both a result and an
+error, or a result that isn't an object, is malformed: none of it reaches a client or the hub's own requests, no step
+learns from it, and the call's client gets only the hub's words that it was malformed. A driver that keeps sending
+messages the hub can't use (not JSON, ids, methods and params of the wrong type, malformed answers) is hung up on
 after 50 in a minute on one connection, like an oversized line; `hub.log` is
 rotated at 5 MB while the hub runs (one old copy), and the same kind of note is
 written at most five times a minute, the rest counted in a summary line when the

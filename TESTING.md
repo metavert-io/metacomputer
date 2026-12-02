@@ -2671,7 +2671,7 @@ The hub's guards are modules in `lib/hubguards/` (one per guard; `targets.py` is
 share), run by `lib/mcp_hub.py` at fixed points in the order `lib/hubguards/registry.py` lists (CLAUDE.md, the hub's
 bullet; architecture.md, "The hub").
 
-`python3 tests/test_hubguards.py` needs no VM and no driver (132 checks, a few seconds). It checks:
+`python3 tests/test_hubguards.py` needs no VM and no driver (138 checks, a few seconds). It checks:
 - the order: every point's steps, by name, in the order the hub ran its guards before they were modules (ORDER: a change
   here is a change of the guards' behaviour); every hub step a method of the hub's, every other a guard module's
   function; class `Hub` made of exactly the registry's parts, no two of them defining one method, none overridden by
@@ -2704,6 +2704,11 @@ bullet; architecture.md, "The hub").
 - a check that made its decision and then raised (the bot check's note, its unchecked note, a mark it lifted, and the
   hidden-text marks, each followed by a log line, a limiter or an event that raises): the answer keeps the check's
   word and gets no note saying it wasn't checked;
+- an answer from the driver with both a result and an error (the error addressing AI agents), or a result that isn't an
+  object: the client gets only the hub's words, made anew, and the message counts as unusable; one with only a result
+  or only an error goes as before; a withheld answer (observe raising, a check and its failure step both raising)
+  beside another field of the driver's is made anew from the call's id and the hub's words; the hub's own request
+  answered with both gets the hub's failure;
 - an exception whose text holds a card number and a dummy key, in a guard step at CALL, a step at MESSAGE or a
   callback of the hub's own request, reaches neither the client (fixed words and the exception's type) nor any log.
 

@@ -1335,6 +1335,10 @@ CLAIMS = [
      lambda m: int(m[1]) == mcp_hub.WRITE_TIMEOUT_S),
     ("SECURITY.md", r"JSON nested more than (\d+) levels deep", lambda m: int(m[1]) == wirelimits.MAX_JSON_DEPTH),
     ("SECURITY.md", r"a line with more than a million values", lambda m: wirelimits.MAX_JSON_NODES == 1_000_000),
+    ("SECURITY.md", r"An answer that holds both a result and an error, or a result that isn't an object, is malformed: none "
+                    r"of it reaches a client or the hub's own requests, no step learns from it, and the call's client "
+                    r"gets only the hub's words that it was malformed",
+     lambda m: malformed_answers()),
     ("SECURITY.md", r"is hung up on after (\d+) in a minute",
      lambda m: int(m[1]) == mcp_hub.BAD_UPSTREAM_MAX and mcp_hub.BAD_UPSTREAM_WINDOW_S == 60),
     ("SECURITY.md", r"A client's message is limited to (\d+) MB, and at most (\d+) MB or (\d+) messages may wait",
@@ -4280,6 +4284,23 @@ def decided_before_logs():
         for part in body.split(dec)[1:]:
             ok = ok and part.lstrip().startswith(("self.note(", "if not summary:"))
     return ok and hidden.index("hub_notes.add(res, hidden_text.FAILED_NOTE") < hidden.index(dec)
+
+
+def malformed_answers():
+    """hubguards.answer_ok refuses both a result and an error, and a result that isn't an object; on_upstream checks it
+    before the hub's own requests get the message and before observe, sends the call's client withheld_answer's fresh
+    answer with MALFORMED, and returns it as unusable."""
+    import hubguards
+    up = hub_fn("on_upstream")
+    i = [up.find(x) for x in ("ok = hubguards.answer_ok(msg)", "slot = self.internal.pop(key, None)",
+                              "msg = hubguards.malformed_error(mid)", "instead = None if ok else hubguards.MALFORMED",
+                              "if self.observe(pend, msg, key):",
+                              'pend["client"].send(hubguards.withheld_answer(pend["id"], instead))')]
+    return (all(x >= 0 for x in i) and i == sorted(i) and "return ok" in up
+            and not hubguards.answer_ok({"id": 1, "result": {}, "error": {}})
+            and not hubguards.answer_ok({"id": 1, "result": "text"})
+            and hubguards.answer_ok({"id": 1, "result": {}}) and hubguards.answer_ok({"id": 1, "error": {}})
+            and set(hubguards.withheld_answer(1, hubguards.MALFORMED)) == {"jsonrpc", "id", "result"})
 
 
 def bot_limits(m):

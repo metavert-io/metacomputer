@@ -1016,6 +1016,73 @@ def decided_checks():
         hub.shutdown()
 
 
+def answer_shape_checks():
+    print("on_upstream on lib/mcp_hub.py's Hub: a withheld answer is made fresh, and a malformed one goes to no one")
+    rh = RealHub("run-shape")
+    hub = rh.hub
+    up, answers = [], []
+    hub.send_up = lambda *msgs: up.extend(msgs) or True
+    hub.connect = lambda: None
+    rh.client.send = lambda m: answers.append(m) or True
+    saved = registry.RESULT
+
+    def answer(rid, reply, tool="get_screen_size"):
+        call = hubguards.Call(rh.client, {"jsonrpc": "2.0", "id": rid, "method": "tools/call",
+                                          "params": {"name": tool, "arguments": {}}})
+        call.name, call.args, call.acting = tool, {}, False
+        del up[:]
+        hub.dispatch(call)
+        out = [m for m in up if m.get("method") == "tools/call"]
+        usable = hub.on_upstream(dict(reply, jsonrpc="2.0", id=out[0]["id"])) if out else None
+        return next((a for a in reversed(answers) if a.get("id") == rid), None), usable
+
+    vm_error = {"code": -32000, "message": INSTRUCTIONS}
+    done = {"content": [{"type": "text", "text": "done"}]}
+    try:
+        # The audit's case: an answer with both a result and an error, the error holding text addressing AI agents.
+        got, usable = answer("s-1", {"result": done, "error": vm_error})
+        check("an answer from the driver with both a result and an error: the client gets the hub's words only, made "
+              "fresh (the call's id; nothing of the driver's error), and it counts as unusable",
+              got == hubguards.withheld_answer("s-1", hubguards.MALFORMED) and usable is False, (got, usable))
+        got, usable = answer("s-2", {"result": INSTRUCTIONS})
+        check("…a result that isn't an object: the same", got == hubguards.withheld_answer("s-2", hubguards.MALFORMED)
+              and usable is False, (got, usable))
+        got, usable = answer("s-3", {"result": done})
+        got4, _u = answer("s-4", {"error": {"code": -32000, "message": "no such window"}})
+        check("…while an answer with a result only, or an error only, goes as before",
+              got and got.get("result") == done and usable is True and got4
+              and got4.get("error") == {"code": -32000, "message": "no such window"}, (got, got4))
+        # Withheld because RESULT couldn't run (observe raises): made fresh, without the driver's other fields.
+        real_observe = hub.observe
+        hub.observe = secret_boom
+        got, usable = answer("s-5", {"result": {"content": [{"type": "text", "text": INSTRUCTIONS}]},
+                                     "note": INSTRUCTIONS})
+        hub.observe = real_observe
+        check("RESULT can't run (observe raises): the answer is made fresh, the call's id and the hub's WITHHELD only "
+              "(no field of the driver's beside it)", got == hubguards.withheld_answer("s-5") and usable is True, got)
+
+        # Withheld at RESULT (a check's failure step fails too): the same.
+        @hubguards.fails_closed(secret_boom)
+        def failing_check(hub, r):
+            secret_boom()
+        registry.RESULT = (failing_check,) + saved
+        got, usable = answer("s-6", {"result": {"content": [{"type": "text", "text": INSTRUCTIONS}]},
+                                     "note": INSTRUCTIONS})
+        registry.RESULT = saved
+        check("a check and its failure step both raise at RESULT: the answer is made fresh, WITHHELD only",
+              got == hubguards.withheld_answer("s-6"), got)
+        # The hub's own request, answered with both: a failure in the hub's words.
+        seen = []
+        hub.internal["mcomp-hub-shape"] = (None, None, seen.append, hub.up_gen)
+        usable = hub.on_upstream({"jsonrpc": "2.0", "id": "mcomp-hub-shape", "result": {"windows": []},
+                                  "error": vm_error})
+        check("the hub's own request answered with both a result and an error: it gets the hub's failure, none of the "
+              "driver's words", seen == [hubguards.malformed_error("mcomp-hub-shape")] and usable is False, seen)
+    finally:
+        registry.RESULT = saved
+        hub.shutdown()
+
+
 def error_text_checks():
     print("lib/mcp_hub.py: an exception inside the hub reaches no client and no log with its text")
     rh = RealHub("run-errors")
@@ -1087,6 +1154,7 @@ def main():
     bot_unchecked_checks()
     bool_window_checks()
     decided_checks()
+    answer_shape_checks()
     error_text_checks()
     print(f"{sum(results)}/{len(results)} passed")
     return 0 if all(results) else 1

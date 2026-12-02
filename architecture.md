@@ -227,7 +227,9 @@ changes it (`human_checks.look`, which only reads; SECURITY.md, "Human checks on
   strings never count, and two ids or anything but one complete object give
   none), that request is answered at once with an error (`answer_too_complex`);
   otherwise it's a bad line, skipped, and no request is touched. So is a
-  message of the wrong shape (an id, method or params of the wrong type); past
+  message of the wrong shape (an id, method or params of the wrong type), and an
+  answer with both a result and an error, or a result that isn't an object
+  (`hubguards.answer_ok`: its call's client gets the hub's words instead); past
   50 bad lines in a minute on one driver connection (each counted on its own)
   the hub closes it like an oversized one. What
   the driver can make the hub keep is capped regardless of message size: a tool

@@ -1927,7 +1927,13 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
             if not isinstance(mid, (str, int)) or isinstance(mid, bool):
                 return False
             key = mid if isinstance(mid, str) else json.dumps(mid)
+            ok = hubguards.answer_ok(msg)
+            if not ok:
+                self.note("the driver's answer to a request was malformed (both a result and an error, or a result that "
+                          "isn't an object): none of it is passed on", kind="driver answer malformed")
             slot = self.internal.pop(key, None)
+            if slot and not ok:
+                msg = hubguards.malformed_error(mid)  # the hub's own request: a failure, none of the driver's words
             if slot:
                 if slot[0] is not None:
                     slot[1].append(msg)
@@ -1937,7 +1943,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
                         slot[2](msg)
                     except Exception as e:
                         self.note(f"internal callback failed: {type(e).__name__}", kind="internal callback failed")
-                return True
+                return ok
             # A call's end and its bookkeeping (a recording started, a browser launched) are one step for a renewal
             # deciding whether anything would end with the connection (renew_after_reset).
             with self.settle_lock:
@@ -1947,14 +1953,25 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
                     return True
                 self._pend_finished(key, pend)
                 added = self.reserve_names(msg)      # first: nothing from the VM may speak in the hub's name
-                try:
-                    self.observe(pend, msg, key)
-                except Exception as e:  # never let bookkeeping break the relay; unchecked, the answer doesn't go
-                    self.note(f"observe failed ({type(e).__name__}): the answer is withheld", kind="result step failed")
-                    if isinstance(msg.get("result"), dict):
-                        hubguards.withhold(msg["result"])
-            if pend.get("orphan"):
-                return True
+                # What goes instead of the driver's answer, in the hub's words only: a malformed one (no RESULT step
+                # runs on it: nothing is learnt from it, no mark is lifted), or one whose result is withheld.
+                instead = None if ok else hubguards.MALFORMED
+                if ok:
+                    try:
+                        if self.observe(pend, msg, key):
+                            instead = hubguards.WITHHELD
+                    except Exception as e:  # never let bookkeeping break the relay; unchecked, the answer doesn't go
+                        self.note(f"observe failed ({type(e).__name__}): the answer is withheld",
+                                  kind="result step failed")
+                        instead = hubguards.WITHHELD
+                else:
+                    self.layout_pending.pop(key, None)   # (what observe would have taken)
+            if not pend.get("orphan") and instead is not None:
+                # Made fresh: the call's id and the hub's words; nothing of the driver's message (an error beside the
+                # result, any other field) goes, and no ANSWER step adds to it.
+                pend["client"].send(hubguards.withheld_answer(pend["id"], instead))
+            if pend.get("orphan") or instead is not None:
+                return ok                            # (a malformed answer counts as unusable: the reader's count)
             a = hubguards.Answer(pend, msg, m)           # the ANSWER point: a retry, the masks' notes, the hub's ids
             if hubguards.run(pipeline.ANSWER, self, a) is not None:
                 return True
@@ -2320,11 +2337,15 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
 
     # --- a call's result and answer ----------------------------------------------------------------------------------
     def observe(self, pend, msg, key):
+        """The RESULT point for a call's answer. True when its result was withheld (Result.withhold): the client then
+        gets a fresh answer in the hub's words (on_upstream)."""
         rec = self.layout_pending.pop(key, None)
         res = msg.get("result")
         if not isinstance(res, dict):
-            return
-        hubguards.run_each(pipeline.RESULT, self, hubguards.Result(pend, msg, res, rec))   # the RESULT point
+            return False
+        r = hubguards.Result(pend, msg, res, rec)
+        hubguards.run_each(pipeline.RESULT, self, r)   # the RESULT point
+        return r.withheld
 
     # --- the hub's own steps at RESULT and ANSWER (lib/hubguards/registry.py: hub.NAME is step_NAME) ------------------
     def step_sessions(self, r):

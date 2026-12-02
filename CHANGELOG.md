@@ -56,6 +56,17 @@ All notable changes to metacomputer are recorded here. The format follows
   `tests/test_hubguards.py` (window 7 marked for reCAPTCHA, then a whole read of it with `"content": {"bad": "shape"}`,
   with the challenge still in its tree and without it; and the reviewers' case through the masks, the result and the
   answer: the read beside an element addressing AI agents keeps the mark, and the next click there is refused).
+- **A withheld answer carries nothing of the driver's message, and a malformed answer goes to no one**
+  (`lib/mcp_hub.py` on_upstream, `lib/hubguards/__init__.py` answer_ok, withheld_answer; SECURITY.md "The hub and its
+  guards", "What the VM can send"). When the hub withheld a call's result, it replaced the result and passed the rest of
+  the driver's message on: an answer that also held an `error` (which JSON-RPC forbids) kept the VM's words there,
+  unmarked, and a client reading the error first showed them. A withheld answer is now made anew from the call's id and
+  the hub's words. An answer from the driver with both a result and an error, or a result that isn't an object (which
+  also skipped every step on a result), is now malformed: its call's client gets the hub's words that it was, the
+  hub's own request a failure, no step learns from it, and it counts toward hanging up on a driver that keeps sending
+  messages the hub can't use. Tests: `tests/test_hubguards.py` (both kinds of malformed answer, the error holding text
+  addressing AI agents; a withheld answer beside another field of the driver's, when observe raises and when a check
+  and its failure step do; the hub's own request answered with both).
 - **An exception inside the hub no longer reaches a client, or `hub.log`, with its text** (`lib/mcp_hub.py`;
   SECURITY.md "The hub and its guards"). When handling a client's request raised (a guard's step, say), the client's
   JSON-RPC error carried the exception's own text and `hub.log` its repr, neither masked, and that text can hold a
