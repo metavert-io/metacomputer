@@ -752,20 +752,24 @@ def owner_hold_checks():
     import capture as capture_cli
     import capture_gate
     base_world()
-    r = Running()
+    # (a vault folder of its own, with no capture rule: the console's reads aren't masked at full strength here)
+    r = Running(MCOMP_VAULT_DIR=os.path.join(TD, "v-none"))
     renv = dict(r.env)
     h = mcomp_sdk.Hub(env=renv, kind="sdk", timeout=30).connect()
     saved_peer = capture_requests.owner_terminal_peer
     try:
-        g = read(h, "get_window_state", {"pid": 50, "window_id": W_CONSOLE})
+        g = h.call("get_window_state", {"pid": 50, "window_id": W_CONSOLE})
         s_hid, a_hid = handle_in(g.text, "Secret access key"), handle_in(g.text, "Access key ID")
+        # (these reads aren't in `outputs`: off a rule's site the console's unlabelled string isn't a key, by design)
+        check("the console's key and labelled value are handles in the read", SECRET not in g.text and AKID not in g.text
+              and s_hid and a_hid, g.text[:300])
         check("a read that withholds the screenshot says what holds it: each handle, its kind and rule, its age, when it "
               "ends, and the owner's commands", "What holds it:" in g.text and f"{s_hid}, a labelled secret (a label "
               "nearby) found 0 s ago in window" in g.text and "an access key ID (a known format)" in g.text
               and "unless a read shows it again" in g.text and "metacomputer secrets held" in g.text
               and "metacomputer secrets release HANDLE" in g.text, g.text[:900])
-        z = read(h, "zoom", {"pid": 50, "window_id": W_CONSOLE, "x1": 0, "y1": 0, "x2": 10, "y2": 10})
-        sc = read(h, "run_script", {"script": "x"})
+        z = h.call("zoom", {"pid": 50, "window_id": W_CONSOLE, "x1": 0, "y1": 0, "x2": 10, "y2": 10})
+        sc = h.call("run_script", {"script": "x"})
         check("...and so do the refusals (a zoom, a script)", z.is_error and sc.is_error and "What holds it:" in z.text
               and "What holds it:" in sc.text and "metacomputer secrets release" in sc.text, (z.text[-500:], sc.text[-500:]))
         genv = dict(renv, MCOMP_ACTION_LOG="on", MCOMP_ACTION_LOG_DIR=os.path.join(TD, "actions-gate"),
@@ -842,7 +846,7 @@ def owner_hold_checks():
         rg = subprocess.run([PY, os.path.join(LAB, "lib", "capture_gate.py"), "check", "--what", "metacomputer get"],
                             capture_output=True, text=True, env=renv, timeout=60, stdin=subprocess.DEVNULL)
         check("...so `get` goes ahead again", rg.returncode == 0, rg.stderr)
-        g = read(h, "get_window_state", {"pid": 50, "window_id": W_CONSOLE})
+        g = h.call("get_window_state", {"pid": 50, "window_id": W_CONSOLE})
         check("...and a read that shows the labelled value again in that window makes no new hold for it (a known format "
               "does)", SECRET not in g.text and not any(x.kind == "a labelled secret" for x in r.hub.capture.handles.values()
                                                         if x.value), [x.kind for x in r.hub.capture.handles.values()])
