@@ -6,7 +6,38 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **`metacomputer secrets held` and `metacomputer secrets release HANDLE|--all`: what holds the computer, and ending a
+  hold now** (`lib/capture.py`, `lib/hubguards/capture_requests.py`, `lib/secretmask.py`; SECURITY.md "Keys a site
+  makes (capture)", the skill's SECRETS.md). `held` lists each live handle (what it looked like, the rule that found it,
+  its window, its age, when it ends; never a value), the windows still on display and a `--begin` shield; `release`
+  drops a handle's value and takes the window it was read in off display (`--all`: every handle and every window).
+  Both are the owner's, at their own terminal: the command refuses without one or under an agent session, and the hub
+  refuses a request from a process with no terminal, whose ancestry can't be read whole or that has an agent session
+  above it (`owner_terminal_peer`), and any over a status connection; neither is an MCP tool. A release is recorded in
+  `hub.log` and, with `ACTION_LOG=on`, in the signed action log (`secrets_release`: handle, kind, rule, window). Tests:
+  `tests/test_secret_capture.py` (refused outside the owner's terminal at the command and at the hub, fails closed on a
+  process with no terminal, a missing one or a bad pid; never over a status connection; `held`'s fields; one release
+  and `--all`, `get` going ahead after; the records), `tests/test_session_guard.py`, `tests/entrypoints.py`.
+
 ### Changed
+
+- **A refusal caused by a key a site made says what holds the computer and what to do** (`lib/secretmask.py` why(),
+  `lib/hubguards/site_secrets.py`, `lib/capture_gate.py`, `lib/vm_shell.py`). The hub's screenshot note and its
+  refusals (a zoom, the desktop, `run_script`, a recording), `get`, `task finish` and `shot`, and `sh`'s note when
+  every long random string in its output was masked now name each live handle, what it looked like, the rule that
+  found it, its window, how long ago and when it ends ("hk7q2mf, a labelled secret (a label nearby) found 4 min ago in
+  window 7, ends in 1 min"), the windows still on display and a `--begin` shield, and say the owner can run
+  `metacomputer secrets held` / `secrets release` at their own terminal. When the hub runs older code than this
+  install and can't answer, the refusal (and `sh`'s withheld output) says so and to run `metacomputer hub stop`, then
+  `metacomputer hub start`, instead of only "no answer from the hub". `metacomputer update` no longer stops a hub on
+  older code while it holds a key a site made or a window shows one (the hub's status now says `secrets_held` and
+  `secrets_shown`): it says so instead, as for a hub in use. `get` still refuses for the whole computer while a value is
+  held (a script in the VM could write it to a file in another form). The hub parity corpus changes only in these
+  words and fields, in eleven steps (`tests/fixtures/hub_parity/corpus.json`, recorded again and checked line by line:
+  every other step is as it was; the ages and ends in them are normalised like the hub's other durations, and two runs
+  give it byte for byte).
 
 - **The hub's guards are modules in a pipeline, for contributors; nothing they decide changed** (`lib/hubguards/`;
   CLAUDE.md, TESTING.md). Each guard is a module: `controller.py` (one controller, the user's handoff, the owner's
@@ -40,6 +71,11 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ### Fixed
 
+- **A refusal outside the hub for a key a site made is in the signed action log** (`lib/capture_gate.py`). With
+  `ACTION_LOG=on`, the hub's refusals of tool calls were recorded (the relay's `refused` notes), but `get`, `task
+  finish` and `shot` refused by `capture_gate check` left no record; now each is a `capture_refused` event (what was
+  refused and what held it, never a value). With `ACTION_LOG=off`, the default, nothing is recorded, as before:
+  `metacomputer actions show latest` shows the last file a run with it on wrote.
 - **Keys a site makes: fewer false alarms, and a false one no longer holds the computer** (`lib/secretmask.py`,
   `lib/capture_gate.py`; SECURITY.md "Keys a site makes (capture)", the skill's SECRETS.md). The driver's own text
   after a page that said "Keys" (its popup follow-up, `call get_window_state(pid=1482, window_id=12345678)`) was taken

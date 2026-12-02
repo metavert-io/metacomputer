@@ -3827,6 +3827,28 @@ action-log relay, which sees the connection before the hub, masks with the same 
 value or a window is on display, keeps none of the VM's free text (an error's words, a result's text with
 `ACTION_LOG_TEXT=keep`): a fixed sentence instead.
 
+**What holds the computer, and ending a hold (yours).** Every refusal a hold causes says what holds it: the hub's
+screenshot note and its refusals (a zoom, the desktop, `run_script`, a recording), `get`, `task finish` and `shot`
+(through `lib/capture_gate.py`), and `sh`'s note when every long random string in its output was masked. It names each
+live handle by its id, what it looked like, the rule that found it (a known format, a label nearby, every long random
+string, a `--from` capture), its window, how long ago and when it ends, the windows still on display and a `--begin`
+shield, never a value. `metacomputer secrets held` lists the same, and `metacomputer secrets release HANDLE|--all` ends a
+hold now: the value dropped, the window it was read in off display unless another live handle was read there (`--all`:
+every window; a `--begin` shield stays until `--end`), and a guess's value then treated as at its expiry. Both are
+yours, at your own terminal: the command refuses without one or under an agent session (`owners.at_user_terminal`, as
+`handoff done`), and the hub refuses a request from a process that has no terminal of its own, whose ancestry can't be
+read whole or that has an agent session above it, and any over a status connection; neither is an MCP tool, so neither
+is reachable through `metacomputer call`. (Like every check against your own account, this stops an agent from
+passing by accident, not a program set on it.) A release is in `hub.log` and, with `ACTION_LOG=on`, in the signed
+action log (`secrets_release`: the handle, its kind, the rule, the window; never the value), and so is a refusal
+outside the hub (`capture_refused`: what was refused and what held it). A known format released while it's still on
+screen gets a new handle at the next read that shows it. **What stays as it was:** while a known format's value, a
+`--from` capture's or a guess within its 300 seconds is held, `get` still refuses for the whole computer: a script in
+the VM could write the key to a file in a transformed form, so checking the file isn't enough. When the hub runs older
+code than this install (started before an update or a pull) and can't answer, the refusal says so and to run
+`metacomputer hub stop`, then `metacomputer hub start`; `metacomputer update` restarts it by itself only when it's idle:
+no client connected, no call running, no recording, nothing held or shown.
+
 **Its limits, plainly.**
 - **Detection is a heuristic.** Known formats (`lib/secret_formats.json`), labelled values and, on a rule's site or in
   a shield, every long random string. A guess is never made from the driver's own ids or the number in a `name=number`
