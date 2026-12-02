@@ -784,7 +784,7 @@ def shop_waits_for_required_sinks():
     card = 'if let why = requiredSinkProblem("shop_card", fields, who) { return payFinish("shop_card", fields, denied(why), who, approval: "-") }'
     return (s.count('requiredSinkProblem("shop_complete"') == 2 and first in s and again in s and card in s
             and s.index(first) < s.index("let auth = authorizePurchase(")
-            and s.index("let (co2, why2, raw2) = readCheckout()") < s.index(again) < s.index("if let why = reserveAccountCompletion(pu, s, tag:")
+            and s.index("var (co2, why2, raw2) = readCheckout()") < s.index(again) < s.index("if let why = reserveAccountCompletion(pu, s, tag:")
             < s.index('runShop(["checkout", "complete", checkout')
             and s.index(card) < s.index('runShop(["spend-request", "get", sr')
             and 'if let why = requiredSinkProblem("pay", fields, who) { return payFinish("pay", fields, denied(why), who, approval: "-") }' in raw("vault/PaymentServer.swift")
@@ -810,7 +810,7 @@ def shop_ends_with_the_unlock():
             and "let unsent = !r.spawned || (r.refused != nil && r.written == 0)" in run
             and "if let why = r.refused { return (-1, nil, why, unsent) }" in run
             and s.index(before_auth) < s.index("let auth = authorizePurchase(")
-            and s.index("let (co2, why2, raw2) = readCheckout()") < s.index(before_res) < s.index("if let why = reserveAccountCompletion(pu, s, tag:")
+            and s.index("var (co2, why2, raw2) = readCheckout()") < s.index(before_res) < s.index("if let why = reserveAccountCompletion(pu, s, tag:")
             and "timeout: 180,\n                                                 release: { [self] in lockingProblem() })" in s
             and ': ((why3 == nil && shopNothingSent(ans3)) || (why3 != nil && unsent3) ? "failed" : "not_confirmed")' in s
             and runner_watches_the_child()

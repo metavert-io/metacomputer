@@ -143,7 +143,8 @@ All notable changes to metacomputer are recorded here. The format follows
   is asked or approved (one with no currency of its own was refused already). Tests: `tests/test_vault_payments.py`
   section 15 (a payable total in EUR, a currency that's a number or null, a subtotal in EUR, no currency: refused, never
   completed; the same currency in lower case: completed), and section 16 (S6: a payable total that turns EUR only at the
-  second read, after the approval: refused there, nothing counted or completed).
+  second read, after the approval: refused there, nothing counted or completed; T6: only that read's parsed currency
+  changed, through the test build's MCOMP_VAULT_TEST_SECOND_READ_CURRENCY, so its own currency check is what refuses).
 - **A Shop answer's odd currency field is never echoed** (`payments/shop/vault/ShopServer.swift` shopCurrencies;
   SECURITY.md and docs/payments.md, "Paying for things"). The warning for a completion whose currencies disagree named
   every currency string in Shop's answer, so a subtotal's `currency` holding anything (a card number or an

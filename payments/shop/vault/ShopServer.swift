@@ -312,7 +312,15 @@ extension UnlockServer {
         fields["approval"] = auth.how
         // 3. The same checkout, read again right before it's completed: anything different is refused.
         // Checked on its own as well as compared: the same terms, read the same way, and the instrument still offered.
-        let (co2, why2, raw2) = readCheckout()
+        var (co2, why2, raw2) = readCheckout()
+        #if MCOMP_VAULT_TESTING
+        // A stand-in for a second read whose currency alone differs (its parsed terms, not the bytes compared below), so a
+        // test reaches this read's own currency check: the code, from a file.
+        if let f = ProcessInfo.processInfo.environment["MCOMP_VAULT_TEST_SECOND_READ_CURRENCY"], let b = try? readFileBytes(f, max: 16), var c = co2 {
+            c["currency"] = String(decoding: b, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            co2 = c
+        }
+        #endif
         let m2 = co2.flatMap { checkoutTerms($0).0 }
         guard let again = co2, checkoutFingerprint(raw: raw2) == fp, m2?.minor == money.minor, m2?.currency == cur, offers(raw2) else {
             return payFinish("pay", fields, denied("the checkout changed (or couldn't be read again) after it was approved: nothing was completed. \(why2 ?? "")"), who, approval: auth.how, requestID: auth.requestID)

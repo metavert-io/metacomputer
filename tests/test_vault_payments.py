@@ -3237,6 +3237,22 @@ def run(td, procs):
               and res5.get("outcome") == "not_confirmed" and answered5 == 16 and "Settled 1" in outs5,
               (held5, rl5.stdout[-200:], round(took5, 1), res5.get("outcome"), answered5, outs5[-200:]))
 
+        # T6 (the second review). The second read's own currency check, on its own: the test build changes only the parsed
+        # currency of that read (MCOMP_VAULT_TEST_SECOND_READ_CURRENCY), never the bytes compared with the first read.
+        cur6 = os.path.join(td, "second-read-currency")
+        open(cur6, "w").write("EUR")
+        uv = unlock3(extra={"MCOMP_VAULT_TEST_SECOND_READ_CURRENCY": cur6})
+        n6t = len(shop_calls())
+        r6t = complete3("t6", "--account", "other")
+        c6t = completes_since(n6t)
+        os.remove(cur6)
+        r6u = complete3("t6b", "--account", "other")
+        lock2(uv)
+        check("T6: a checkout whose second read alone names another currency (the bytes compared with the first read the same) "
+              "is refused by that read's own currency check: nothing counted or completed, and the entry's next checkout goes "
+              "ahead", r6t.returncode == 2 and "changed" in reason(r6t) and js(r6t.stdout).get("approval") == "policy:agent"
+              and not c6t and r6u.returncode == 0 and outcome(r6u) == "completed", (r6t.stdout[-300:], len(c6t), r6u.stdout[-200:]))
+
     # --- 17. The review's second round: the main vault again (its cards, the stand-in VM and merchant) ------------------------
     with section("17. Payments: the second review's fixes"):
         # T1. A lock answered while a step runs stops everything after it: the card part that step was checking for is
