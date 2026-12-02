@@ -50,6 +50,20 @@ All notable changes to metacomputer are recorded here. The format follows
   only after they have its record. Tests: `tests/test_vault_payments.py` section 15 (a sink that's down: nothing
   approved or completed, Shop's CLI not run for a card; one that goes down while the approval waits: nothing counted or
   completed; back up: completed, its record acknowledged twice).
+- **Nothing of a Shop purchase outlives the unlock** (`payments/shop/vault/ShopServer.swift`, `vault/PaymentServer.swift`
+  lockingProblem and untilLock; SECURITY.md and docs/payments.md, "Paying for things"). Each run of Shop's CLI had a
+  fixed time limit (two minutes for a read, three for the completion) and never looked at when the unlock ends, so a
+  checkout approved shortly before then, whose second read was slow, was still counted and completed after the vault's
+  time was up; an agent entry's checkout could cross it during its first read too. Now each run ends with the unlock at
+  the latest, nothing is approved, counted or completed once the vault is locking (it was locked, or its time ran out),
+  and the instrument is written to the CLI only while the vault is still unlocked, checked right before it goes; a run
+  the vault stops early (its time up, a refused release) is now ended before its standard input is closed
+  (`vault/Guest.swift` runProcess, for every program the vault runs), so it never reads an empty input it could act on.
+  A completion stopped that way settles nothing (Shop may have done something): its entry waits for `spend-resolve`, as
+  after a timeout. Tests: `tests/test_vault_payments.py` section 15 (20-second unlocks with a slow stand-in: a second
+  read and a first read running past the unlock's end, nothing approved, counted or completed; a completion still
+  running, never taken as completed and its entry blocked until settled; a slow step right before the instrument goes,
+  which is then never written).
 - **A result the hub's checks didn't finish no longer goes out as if checked** (`lib/hubguards/__init__.py` run_each;
   SECURITY.md "The hub and its guards", "Hidden page text"). The steps the hub runs on a call's result shared one try:
   one that raised skipped every step after it, and the answer still went out. A `run_steps` answer whose

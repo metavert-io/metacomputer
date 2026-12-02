@@ -502,6 +502,17 @@ extension UnlockServer {
         return nil
     }
 
+    /// Why a purchase's next step may not start now: the vault is locking (`lock`, a signal, or its unlock's time is up).
+    /// A rail asks before each step that decides or runs something (its approval, its reservation, each program it runs)
+    /// and right before a purchase's input leaves for that program (its release): nothing of a purchase starts once the
+    /// vault is locking. nil while it's unlocked.
+    func lockingProblem() -> String? {
+        stopping ? "the vault is locking (it was locked, or its unlock ran out): nothing more was done for this purchase; unlock again and start it again" : nil
+    }
+
+    /// A program's time limit for a purchase's step, cut to the unlock's own end: nothing a purchase runs outlives it.
+    func untilLock(_ timeout: TimeInterval) -> TimeInterval { max(0, min(timeout, expires.timeIntervalSinceNow)) }
+
     /// A checkout's mandates are signed once: refused when the spending record holds its tag already (the rail's id for
     /// what the checkout is: its merchant, its site, its id), else nil.
     func signedOnceProblem(_ p: Payload, tag: String) -> String? {

@@ -791,6 +791,29 @@ def shop_waits_for_required_sinks():
             and 'if let why = requiredSinkProblem("ap2_sign", fields, who)' in raw("payments/ap2/vault/AP2Rail.swift"))
 
 
+def shop_ends_with_the_unlock():
+    """Every run of Shop's CLI is refused once the vault is locking and limited to the unlock's end; nothing is approved
+    or counted then (checked right before the approval and right before the reservation); the completion's instrument
+    goes only while it's unlocked (its release); a run stopped at the unlock's end is an error, which a completion takes
+    as not confirmed."""
+    s = raw("payments/shop/vault/ShopServer.swift")
+    core = raw("vault/PaymentServer.swift")
+    run = s[s.index("func runShop("):s.index("// MARK: shop-card")]
+    before_auth = 'if let why = lockingProblem() { return payFinish("pay", fields, lockedResult(why), who, approval: "-") }'
+    before_res = 'if let why = lockingProblem() { return payFinish("pay", fields, lockedResult(why), who, approval: auth.how, requestID: auth.requestID) }'
+    return ("func lockingProblem() -> String? {\n        stopping ?" in core
+            and "func untilLock(_ timeout: TimeInterval) -> TimeInterval { max(0, min(timeout, expires.timeIntervalSinceNow)) }" in core
+            and "var stopping: Bool { stopReason != nil || receivedSignal != 0 || Date() >= expires }" in raw("vault/Server.swift")
+            and run.index("if let why = lockingProblem() { return (-1, nil, why) }") < run.index("let r = runProcess(")
+            and "timeout: untilLock(timeout), maxStdout: 1 << 20, cwd: run, release: release)" in run
+            and "if let why = r.refused { return (-1, nil, why) }" in run
+            and s.index(before_auth) < s.index("let auth = authorizePurchase(")
+            and s.index("let (co2, why2, raw2) = readCheckout()") < s.index(before_res) < s.index("if let why = reserveAccountCompletion(pu, s, tag:")
+            and "timeout: 180,\n                                        release: { [self] in lockingProblem() })" in s
+            and ': (why3 == nil && shopNothingSent(ans3) ? "failed" : "not_confirmed")' in s
+            and raw("vault/Guest.swift").index("kill(-pid, SIGKILL)") < raw("vault/Guest.swift").index("if inFD >= 0 { close(inFD) }\n    close(outPipe[0])"))
+
+
 def vault_types_on_its_own_path():
     """The vault reaches the VM with /usr/bin/ssh itself; nothing in vault/ talks to the hub."""
     files = [f for f in os.listdir(os.path.join(LAB, "vault")) if f.endswith(".swift")]
@@ -3553,6 +3576,16 @@ CLAIMS = [
     ("docs/guide.md", r"While one can't be reached, fills, purchases \(a Shop checkout's too, before it's approved and again before "
                       r"it's completed\), tokens and session saves and loads are refused",
      lambda m: shop_waits_for_required_sinks()),
+    ("SECURITY.md", r"Nothing of a Shop purchase outlives the unlock: each run of Shop's CLI ends with the unlock at the latest, "
+                    r"nothing is approved, counted or completed once the vault is locking \(it was locked, or its time ran out\), "
+                    r"and the instrument is written to the CLI only while it's still unlocked \(checked right before it goes; a run "
+                    r"stopped early is ended before its input is closed, so it never reads an empty one\); a completion stopped that "
+                    r"way settles nothing",
+     lambda m: shop_ends_with_the_unlock()),
+    ("docs/payments.md", r"Nothing of a Shop purchase outlives the unlock: each run of Shop's CLI is stopped when the unlock's time "
+                         r"runs out, nothing is approved, counted or completed once the vault is locking, and the instrument reaches "
+                         r"the CLI only while the vault is still unlocked\. A completion stopped that way settles nothing",
+     lambda m: shop_ends_with_the_unlock()),
     ("SECURITY.md", r"the payable total's own currency, when it names one,\s+must be the checkout's",
      lambda m: 'if let c = payable[0]["currency"] { guard let cs = c as? String else' in raw("payments/ap2/vault/AP2.swift")),
     ("SECURITY.md", r"A clip-path counts only\s+when it can be placed exactly",

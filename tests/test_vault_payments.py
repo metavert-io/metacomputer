@@ -266,6 +266,8 @@ if (a[0] === "account") say({ ok: true, v: 1, data: { signed_in: true, buyer: { 
 if (a[0] === "checkout" && a[1] === "get") {
   const n = Number(val("gets", "0")) + 1;
   fs.writeFileSync(path.join(d, "gets"), String(n));
+  // A slow read: "N:SECONDS" makes read number N take that long (the unlock may run out meanwhile).
+  if (has("slow-get") && Number(val("slow-get").split(":")[0]) === n) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(val("slow-get").split(":")[1]) * 1000);
   let total = Number(val("checkout-total", "1579"));
   if (n >= 2 && has("reprice-after-first")) total += 500;          // the merchant repriced it while the user was being asked
   const quantity = has("requantity-after-first") ? (n >= 2 ? 1.9 : 1.1) : (has("requantity-big") ? "__BIG__" : 1);
@@ -2639,6 +2641,7 @@ def run(td, procs):
         rc, out = tty2([BIN, "init", "--no-enclave"], [("New vault passphrase", PASS + "\n"), ("same passphrase again", PASS + "\n")])
         rc2, out2 = tty2([BIN, "shop-cli", "set", "--cli", cli2, "--runtime", runtime2], [("Vault passphrase", PASS + "\n")])
         check("a vault of its own, with a fresh copy of the stand-in Shop CLI pinned", rc == 0 and rc2 == 0 and "Pinned." in out2, (out[-200:], out2[-300:]))
+
         for nm, more in (("fcagent", ["--pay", "agent"]), ("fcask", [])):
             rc, out = tty2([BIN, "set", nm, "--kind", "shop", "--label", nm.upper(), *more, "--currency", "USD", "--max-purchase", "100",
                             "--max-per", "1000/7d"], [("Vault passphrase", PASS + "\n")])
@@ -2681,6 +2684,53 @@ def run(td, procs):
               "approval, and before the spending record and the completion)", r1.returncode == 0 and js(r1.stdout).get("outcome") == "completed"
               and len(completed_since(n15)) == 1 and len(begins15) == 2, (r1.stdout[-300:], begins15))
         tty2([BIN, "audit-sink", "remove", "req15"], [("Vault passphrase", PASS + "\n")])
+        lock2(uv)
+
+        # 2. Nothing of a Shop purchase outlives the unlock: each run of Shop's CLI ends with it at the latest, and nothing
+        # is approved, counted or completed once the vault is locking (unlocks of 20 s, a slow stand-in, the agent entry).
+        def short_run(ck, flag=None, extra=None):
+            """A checkout in an unlock that runs out meanwhile: (its answer, the stand-in's calls since)."""
+            if flag:
+                shopflag(flag[0], content=flag[1])
+            uq = unlock2("20s", extra=extra)
+            nq = len(shop_calls())
+            rq = complete2(ck, "--account", "fcagent")
+            if flag:
+                shopflag(flag[0], on=False)
+            lock2(uq, wait=60)
+            return rq, nq
+
+        rq, nq = short_run("fc2a", ("slow-get", "2:40"))
+        check("2: a Shop checkout whose second read is still running when the unlock runs out: the read is stopped there, and "
+              "nothing is counted or completed", rq.returncode == 2 and "unlock ran out" in js(rq.stdout).get("reason", "")
+              and not completed_since(nq), rq.stdout[-300:])
+        rq, nq = short_run("fc2b", ("slow-get", "1:40"))
+        check("2: ...one whose first read runs into the unlock's end (an agent entry, which nobody is asked about): stopped "
+              "there, nothing approved or completed", rq.returncode == 2 and "unlock ran out" in js(rq.stdout).get("reason", "")
+              and not completed_since(nq) and js(rq.stdout).get("approval") is None, rq.stdout[-300:])
+        rq, nq = short_run("fc2c", ("hold-complete", ""))
+        for f_ in ("holding-complete", "release-complete"):
+            shopflag(f_, on=False)
+        jq = js(rq.stdout)
+        uv = unlock2()
+        r2 = complete2("fc2d", "--account", "fcagent")
+        rc, out = tty2([BIN, "spend-resolve", "fcagent"], [("Vault passphrase", PASS + "\n")])
+        check("2: ...a completion still running when the unlock runs out: stopped there and never taken as completed; what it "
+              "did isn't known, so the entry buys nothing until it's settled (spend-resolve)", jq.get("outcome") == "not_confirmed"
+              and "buys nothing until you settle it" in jq.get("warning", "") and r2.returncode == 2 and "isn't settled yet" in js(r2.stdout).get("reason", "") and rc == 0,
+              (jq.get("outcome"), jq.get("warning", "")[:120], r2.returncode, js(r2.stdout).get("reason", "")[:200], rc, out[-200:]))
+        lock2(uv)
+        hook15 = os.path.join(td, "slow-hook-15")
+        open(hook15, "w").write("25")
+        rq, nq = short_run("fc2e", extra={"MCOMP_VAULT_TEST_SLOW_HOOK": hook15})
+        uv = unlock2()
+        rc, out = tty2([BIN, "spend-resolve", "fcagent"], [("Vault passphrase", PASS + "\n")])
+        check("2: ...a slow step right before the instrument goes to the CLI (the test build's MCOMP_VAULT_TEST_SLOW_HOOK) "
+              "taking it past the unlock's end: the instrument is never written, and the CLI never completes anything",
+              not completed_since(nq) and js(rq.stdout).get("outcome") == "not_confirmed", (completed_since(nq), js(rq.stdout).get("outcome")))
+        r2 = complete2("fc2f", "--account", "fcagent")
+        check("2: ...and in an unlock with time left, the same entry's checkout completes", r2.returncode == 0
+              and js(r2.stdout).get("outcome") == "completed", r2.stdout[-300:])
         lock2(uv)
 
     # --- no value anywhere -------------------------------------------------------------------------------------------------

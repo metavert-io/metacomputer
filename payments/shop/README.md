@@ -29,7 +29,9 @@ What a Shop purchase decides stays the core's (vault/PaymentServer.swift), and t
 entry's policy and caps hold it (`accountEntry`: the one named, the first, or the defaults, where every purchase asks;
 a `shop` entry is a kind of the vault's own secrets), the required audit sinks (`requiredSinkProblem`, vault/Server.swift:
 before the approval, again right before the spending record and the completion, and before a spend request's card is
-read), the approval (`authorizePurchase`), the spending record
+read), the unlock's own time (`lockingProblem`, `untilLock`: nothing approved, counted or completed once the vault is
+locking, every run of the CLI ending with the unlock at the latest, the instrument written only while it's unlocked),
+the approval (`authorizePurchase`), the spending record
 (`reserveAccountCompletion` and `reserveSpend`, before the CLI completes anything, with the completion's unresolved
 marker), and settling what Shop charged (`settleAccountCompletion`: which outcomes settle and which keep the entry
 blocked; `settleCompletion`, `spend-pending.jsonl`, `pendingSpendProblem`, which blocks a purchase while one isn't

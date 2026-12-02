@@ -26,8 +26,11 @@ extension UnlockServer {
     /// environment: PATH=/usr/bin:/bin, no NODE_OPTIONS, NODE_PATH or npm settings, OpenSSL's configuration off, and of
     /// your home only the sign-in file the user pinned (SHOP_AUTH_FILE). Node's module hooks hold every module it loads to
     /// the package (shopConfinementArgs); `prepare` puts files in the folder first (the output file's name, say).
+    /// Nothing runs once the vault is locking, and no run outlives the unlock: its time limit ends with it at the latest,
+    /// and `release` is asked right before its standard input is written (the core's lockingProblem, untilLock).
     func runShop(_ args: [String], stdin: [UInt8] = [], timeout: TimeInterval, prepare: ((String) -> [String])? = nil,
-                 collect: ((String) -> Void)? = nil) -> (Int32, [String: Any]?, String?) {
+                 collect: ((String) -> Void)? = nil, release: (() -> String?)? = nil) -> (Int32, [String: Any]?, String?) {
+        if let why = lockingProblem() { return (-1, nil, why) }
         guard let p = try? load() else { return (-1, nil, "cannot read the vault") }
         guard let pin = p.shop_cli else {
             return (-1, nil, "Shop's CLI isn't set up for the vault: the user runs `metacomputer secrets shop-cli set` in their own terminal")
@@ -79,10 +82,11 @@ extension UnlockServer {
         if let d = spy.first, fileExists(d + "/sandbox-break") { profile += "(this is not a rule" }      // a profile that fails to apply
         #endif
         let r = runProcess(sbx, ["-p", profile, pin.runtime] + shopConfinementArgs(root: pin.root) + [pin.script] + args + extra, env: env,
-                           stdin: stdin, timeout: timeout, maxStdout: 1 << 20, cwd: run)
+                           stdin: stdin, timeout: untilLock(timeout), maxStdout: 1 << 20, cwd: run, release: release)
         collect?(run)
         if r.cancelled { return (-1, nil, requesterLeftReason) }
-        if r.timedOut { return (-1, nil, "Shop's CLI didn't answer in time") }
+        if let why = r.refused { return (-1, nil, why) }
+        if r.timedOut { return (-1, nil, lockingProblem() == nil ? "Shop's CLI didn't answer in time" : "Shop's CLI was stopped when the vault's unlock ran out") }
         let err = String(decoding: r.stderr.suffix(4096), as: UTF8.self)
         if r.status != 0 && String(decoding: r.stderr.prefix(64), as: UTF8.self).hasPrefix("sandbox-exec:") {
             return (-1, nil, "Shop's CLI wasn't run: its sandbox couldn't be applied, and the vault doesn't run it unconfined")
@@ -263,6 +267,8 @@ extension UnlockServer {
         // Every required audit sink has this purchase's record before it's approved, and again before it's counted and
         // completed (the core's: vault/Server.swift requiredSinkProblem, as for a card purchase and an AP2 signature).
         if let why = requiredSinkProblem("shop_complete", fields, who) { return payFinish("pay", fields, denied(why), who, approval: "-") }
+        // Nothing is approved once the vault is locking (a read that ran into the unlock's end, say): the core's lockingProblem.
+        if let why = lockingProblem() { return payFinish("pay", fields, lockedResult(why), who, approval: "-") }
         // 2. metacomputer's approval (the shop entry's policy and caps).
         let auth = authorizePurchase(s, p, name: name, origin: origin, money: money, vm: vm, who: who, route: "shop",
                                      lines: ["  The total is \(total), as Shop's checkout gives it; the checkout is completed only if it's still exactly this one.",
@@ -282,13 +288,18 @@ extension UnlockServer {
         if let why = requiredSinkProblem("shop_complete", fields, who) {
             return payFinish("pay", fields, denied(why), who, approval: auth.how, requestID: auth.requestID)
         }
+        // ...and nothing is counted or completed once the vault is locking (an approval or a read that ran into its end).
+        if let why = lockingProblem() { return payFinish("pay", fields, lockedResult(why), who, approval: auth.how, requestID: auth.requestID) }
         let pu = Purchase(name: name, s: s, vm: vm, origin: origin, frameOrigins: [], human: false, profile: nil, browserPID: nil, windowID: nil,
                           money: money, approval: auth.how, requestID: auth.requestID, who: who, route: "shop", expires: Date())
         if let why = reserveAccountCompletion(pu, s, tag: fields["checkout"] as? String ?? "shop") {
             return payFinish("pay", fields, denied(why), who, approval: auth.how, requestID: auth.requestID)
         }
-        // 4. Completed once, the instrument on the CLI's standard input.
-        let (st3, ans3, why3) = runShop(["checkout", "complete", checkout, "--shop", domain, "--instrument", "-"], stdin: Array(instText.utf8), timeout: 180)
+        // 4. Completed once, the instrument on the CLI's standard input: written only while the vault is still unlocked
+        // (asked right before it goes), the run ending with the unlock at the latest. Stopped there, it isn't known
+        // whether anything was done: not_confirmed, and the entry waits to be settled.
+        let (st3, ans3, why3) = runShop(["checkout", "complete", checkout, "--shop", domain, "--instrument", "-"], stdin: Array(instText.utf8), timeout: 180,
+                                        release: { [self] in lockingProblem() })
         let d3 = ans3?["data"] as? [String: Any] ?? [:]
         let order = d3["order"] as? [String: Any]
         var outcome = why3 == nil && st3 == 0 && d3["status"] as? String == "completed" && order != nil ? "completed"

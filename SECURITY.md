@@ -4264,7 +4264,12 @@ number by its exact text, never converted (only fields about the read itself, li
 its terms read the same way again, and the instrument one it offers; the reservation checks the entry's policy and caps
 under the vault's lock. With a required audit sink, every one must have acknowledged the checkout's record before it's
 approved, and again right before it's counted and completed (a spend request's card: before Shop's CLI runs); while one
-can't be reached, nothing is approved, counted or completed. After it completes, what Shop reports charging is checked: one total, every currency the answer
+can't be reached, nothing is approved, counted or completed. Nothing of a Shop purchase outlives the unlock: each run of
+Shop's CLI ends with the unlock at the latest, nothing is approved, counted or completed once the vault is locking (it was
+locked, or its time ran out), and the instrument is written to the CLI only while it's still unlocked (checked right
+before it goes; a run stopped early is ended before its input is closed, so it never reads an empty one); a completion
+stopped that way settles nothing, like any other whose outcome isn't known. After it
+completes, what Shop reports charging is checked: one total, every currency the answer
 names the same one and the approved one, at most the approved amount. A higher amount is reported
 (`completed_with_a_higher_total`) and the difference goes in the spending record; another currency is reported
 (`completed_in_another_currency`) and stops that entry's purchases until it ages out of the caps' period; currencies

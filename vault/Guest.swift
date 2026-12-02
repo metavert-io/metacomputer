@@ -130,13 +130,15 @@ func runProcess(_ path: String, _ args: [String], env: [String], stdin input: [U
         }
         if res.refused != nil { break }
     }
-    if inFD >= 0 { close(inFD) }
-    close(outPipe[0]); close(errPipe[0])
-    wipe(&buf)
+    // A run ended early is killed before its standard input closes: it never reads an end of input it could act on (an
+    // empty value, after a release refused or the time ran out).
     if res.timedOut || res.interrupted || res.tooLarge || res.cancelled || res.refused != nil {
         kill(-pid, SIGKILL)         // its own process group (ssh and anything it started), then the child itself
         kill(pid, SIGKILL)
     }
+    if inFD >= 0 { close(inFD) }
+    close(outPipe[0]); close(errPipe[0])
+    wipe(&buf)
     var status: Int32 = 0
     while waitpid(pid, &status, 0) < 0 && errno == EINTR {}
     if (status & 0x7F) == 0 { res.status = (status >> 8) & 0xFF } else { res.status = 128 + (status & 0x7F) }

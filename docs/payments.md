@@ -255,7 +255,10 @@ sending; `auth_required`, refused for want of a valid sign-in) stays unsettled u
 (MAC'd, in `spend-pending.jsonl`) for the next purchase or unlock (`spending_recorded: false` says so); a record there
 the vault can't verify is never imported and stops every purchase until you look: `metacomputer secrets spend-resolve`
 in your own terminal lists what waits, settles an entry by hand after you checked the order in Shop (`spend-resolve NAME
---extra 1.21`), or drops what can't be verified (`--discard-pending`). Shop Pay
+--extra 1.21`), or drops what can't be verified (`--discard-pending`). Nothing of a Shop purchase outlives the unlock:
+each run of Shop's CLI is stopped when the unlock's time runs out, nothing is approved, counted or completed once the
+vault is locking, and the instrument reaches the CLI only while the vault is still unlocked. A completion stopped that way
+settles nothing: its entry waits for `spend-resolve`. Shop Pay
 pays from your Shop account; Shop's own approval and
 spending limits (Shop app: Account, Connections, your agent) apply as well. To let Shop checkouts within caps go through
 without metacomputer asking, add a shop entry in your own terminal: `metacomputer secrets set shop --kind shop --pay agent
