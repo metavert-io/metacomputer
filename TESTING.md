@@ -3538,7 +3538,7 @@ the hub's mask instead of the number.
 
 The generic card fill is the vault's own (vault/Payments.swift, vault/PaymentServer.swift); each payment rail is a
 folder, `payments/<rail>/` (`shop`, `ap2`, `web-bot-auth`, `merchant-rules`; payments/README.md), with the framework in
-`lib/paykit/` and `vault/PaymentRails.swift`. `python3 tests/test_payments.py` (139 checks, about three minutes
+`lib/paykit/` and `vault/PaymentRails.swift`. `python3 tests/test_payments.py` (140 checks, about three minutes
 with its test build of the vault, or `MCOMP_VAULT_TEST_BIN`; no VM) checks:
 - the folders: every registered rail is a folder with its manifest, its page and its own checks (`tests/checks.py`),
   every folder that holds something git keeps is registered (one left with only ignored files, `__pycache__/` after a
