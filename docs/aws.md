@@ -442,6 +442,11 @@ macOS included: see the metavert.io [Terms of Service](https://www.metavert.io/t
   there is let go of and that host is ended there and then (its instance terminated; its dedicated host kept until its
   24 hours are over, then released), and said; unless another create was given a place on it meanwhile: then it's
   kept for that one, and said. A create that fails on a host that was there already only lets go of its place. (`--from` isn't taken with `--on aws`: name the host its approved VM is on, `--on ec2-mac-N`.)
+- **No host free in a zone:** EC2 often has no Mac host free in one zone while another has one. A new host is asked
+  for in each zone of the region that offers its size, in turn, moving on only when EC2 answers that it had none
+  (`InsufficientHostCapacity`: nothing allocated) and a look by the operation's tag finds no host; each zone's
+  request carries its own idempotency token. With every zone full, it says so, naming them: try again later, or
+  another region where your quota allows (the Mac host quota is per region).
 - **Up to 2 VMs a host** (a macOS VM takes about 10.4 GB of its 24 GB, and macOS runs at most 2 macOS VMs at once on a
   Mac). A third VM needs another host, so `--allocate-host` again. They're counted one pick at a time, with the place a
   pick gave a VM whose settings aren't written yet (kept for 20 minutes), so two creates at once never put three there.
@@ -472,7 +477,7 @@ macOS included: see the metavert.io [Terms of Service](https://www.metavert.io/t
   the next command that asks EC2 there, or `host remove NAME` ends what it made, as for a setup that failed. While it
   runs, or when your Mac can't tell (another Mac's record), they leave it alone.
 - **What got no answer stays unresolved.** An allocation or a launch whose answer was lost (each carries its operation
-  as its ClientToken, so sending it again never makes a second) is looked for by its operation's tags; one that doesn't
+  in its ClientToken, so sending it again never makes a second) is looked for by its operation's tags; one that doesn't
   show stays in the record, with its region, said as what it is (a dedicated host that may have been allocated, and bill;
   an instance that may be on the host), and listed by `cloud status aws`. The next command that asks EC2 there, and
   `cloud teardown aws`, look again: a host found is recorded (and released once its 24 hours are over), an instance found
@@ -490,8 +495,8 @@ macOS included: see the metavert.io [Terms of Service](https://www.metavert.io/t
 ### What it makes, in order
 
 1. **The host**: a `mac-m4.metal` dedicated host in a zone of the region that offers it (auto-placement and host
-   recovery off), allocated with the operation as its ClientToken (a lost answer is sent again and gets the same
-   host; one never answered is looked for by its tag), tagged `metacomputer=dedicated-host`, the operation and its claim
+   recovery off), allocated with the operation and the zone as its ClientToken (a lost answer is sent again and gets the
+   same host; one never answered is looked for by its tag), tagged `metacomputer=dedicated-host`, the operation and its claim
    as it's allocated; or one of metacomputer's that's free, claimed (above) and read by its id again first. Its name,
    `ec2-mac-N`, is chosen under a lock, right before its record is written: never one any record here has, in any
    region.
