@@ -2669,7 +2669,7 @@ The hub's guards are modules in `lib/hubguards/` (one per guard; `targets.py` is
 share), run by `lib/mcp_hub.py` at fixed points in the order `lib/hubguards/registry.py` lists (CLAUDE.md, the hub's
 bullet; architecture.md, "The hub").
 
-`python3 tests/test_hubguards.py` needs no VM and no driver (114 checks, a few seconds). It checks:
+`python3 tests/test_hubguards.py` needs no VM and no driver (117 checks, a few seconds). It checks:
 - the order: every point's steps, by name, in the order the hub ran its guards before they were modules (ORDER: a change
   here is a change of the guards' behaviour); every hub step a method of the hub's, every other a guard module's
   function; class `Hub` made of exactly the registry's parts, no two of them defining one method, none overridden by
@@ -2694,7 +2694,9 @@ bullet; architecture.md, "The hub").
   virtual-device step failing counts the devices as used; observe failing withholds the answer;
 - the bot check on the real Hub: window 7's reCAPTCHA mark stays through a whole read whose content is
   `{"bad": "shape"}` (the challenge still in the tree: the note that it shows one; gone from the tree: the note that
-  the read wasn't checked) and through its own step failing, and a whole read it can check still lifts it.
+  the read wasn't checked) and through its own step failing, and a whole read it can check still lifts it;
+- an exception whose text holds a card number and a dummy key, in a guard step at CALL, a step at MESSAGE or a
+  callback of the hub's own request, reaches neither the client (fixed words and the exception's type) nor any log.
 
 `python3 tests/test_hub_parity.py` needs no VM (22 checks over 218 steps, about a minute). It replays a corpus recorded
 against v0.8.0's hub, before its guards were modules (`tests/fixtures/hub_parity/corpus.json`), through the hub and a

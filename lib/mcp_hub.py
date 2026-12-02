@@ -138,6 +138,13 @@ DROPPED_MSG = (
     "Check `~/.local/bin/metacomputer status`; after a restart, element tokens from earlier reads are stale."
 )
 IDENTITY, OFF_MSG, DROPPED_MSG = (m.replace("~/.local/bin/metacomputer", CLI) for m in (IDENTITY, OFF_MSG, DROPPED_MSG))
+
+
+def internal_error(e):
+    """A client's answer when handling its request raised: fixed words and the exception's type, never its text (which
+    can hold the call's arguments or the VM's words: a card number, a key)."""
+    return (f"the metacomputer hub failed while handling this request ({type(e).__name__}); hub.log has a line for it. "
+            "The call may or may not have reached the virtual computer: read its state before you try again.")
 # A task started with a contract (`task start --expect`): its verdict, not the agent's own word, says whether it's done.
 _VERIFY_HABIT = ("- A task with a contract (`metacomputer task start --expect`): run `metacomputer task verify NAME` "
                  "before you say it's done, and report its result as it is.\n")
@@ -714,9 +721,13 @@ class Client:
                 try:
                     self.hub.handle(self, msg)
                 except Exception as e:  # never let one message take the hub down
-                    self.hub.note(f"client {self.cid}: error handling {msg.get('method')}: {e!r}")
+                    # The exception's type only: its text can hold a call's arguments or the VM's words (a card number,
+                    # a key), and neither hub.log nor the client gets them unmasked.
+                    self.hub.note(f"client {self.cid}: error handling {clean(msg.get('method'), 80)}: "
+                                  f"{type(e).__name__}", kind="client message error")
                     if msg.get("id") is not None and msg.get("method"):
-                        self.send({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32603, "message": str(e)}})
+                        self.send({"jsonrpc": "2.0", "id": msg["id"], "error": {
+                            "code": -32603, "message": internal_error(e)}})
         finally:
             self.close(self.close_reason or "closed")
             try:
@@ -1771,7 +1782,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
                         bad = None if usable else "the wrong shape"
                     except Exception as e:
                         bad = f"an error handling it: {type(e).__name__}"
-                        self.note(f"error handling a message from the driver: {e!r}"[:300],
+                        self.note(f"error handling a message from the driver: {type(e).__name__}",
                                   kind=f"driver message error ({type(e).__name__})")
                 elif msg is not None:
                     bad = "not a JSON object"
@@ -1782,7 +1793,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
                     break
         except Exception as e:  # whatever ends the reading, the connection is closed and its calls fail
             if not isinstance(e, (OSError, ValueError)):
-                self.note(f"the driver connection's reader stopped: {e!r}"[:300])
+                self.note(f"the driver connection's reader stopped: {type(e).__name__}")
         finally:
             proc.mcomp_eof = True                    # (connected() looks here, never at the process itself)
             self._upstream_closed(proc, gen, why)
@@ -1925,7 +1936,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
                     try:
                         slot[2](msg)
                     except Exception as e:
-                        self.note(f"internal callback failed: {e!r}"[:300], kind="internal callback failed")
+                        self.note(f"internal callback failed: {type(e).__name__}", kind="internal callback failed")
                 return True
             # A call's end and its bookkeeping (a recording started, a browser launched) are one step for a renewal
             # deciding whether anything would end with the connection (renew_after_reset).
@@ -2178,7 +2189,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
                 try:
                     self.on_tools_call(client, again, retried=True)
                 except Exception as e:      # never leave the client without an answer
-                    self.note(f"retry failed: {e!r}"[:300], kind="permissions pending")
+                    self.note(f"retry failed: {type(e).__name__}", kind="permissions pending")
                     self.tool_error(client, again, DROPPED_MSG)
         t = threading.Timer(PERM_RETRY_S, again_now)
         t.daemon = True

@@ -498,7 +498,9 @@ the order `lib/hubguards/registry.py` lists. That order is the one this document
 `tests/test_hubguards.py` fails when it changes, and `tests/test_hub_parity.py` replays a recorded corpus of every
 guard's allowing and refusing calls through the hub. At a call's result each step runs on its own: one that fails is
 logged by its name and the exception's type and the rest still run, and the checks there fail closed (hidden page text
-and human checks, below: the answer says it wasn't checked, and is withheld if even that can't be said).
+and human checks, below: the answer says it wasn't checked, and is withheld if even that can't be said). When handling
+a client's request raises inside the hub, the client's error is fixed words with the exception's type, and `hub.log`
+gets the type: an exception's own text, which can hold a call's arguments or the VM's words, reaches neither.
 
 **The socket.** `RUN_DIR/hub/sock`, in a folder only you can open (0700), the
 socket itself 0600 (when that path is too long for a Unix socket, the same in a

@@ -8,8 +8,10 @@ this pins the order and tests the modules one by one.
     python3 tests/test_hubguards.py
 """
 import collections
+import io
 import json
 import os
+import socket
 import sys
 import tempfile
 import threading
@@ -841,6 +843,57 @@ def bot_unchecked_checks():
         hub.shutdown()
 
 
+def error_text_checks():
+    print("lib/mcp_hub.py: an exception inside the hub reaches no client and no log with its text")
+    rh = RealHub("run-errors")
+    hub, logged = rh.hub, rh.logged
+    saved_call, saved_message, real_end = registry.CALL, registry.MESSAGE, hub._end_transport
+    try:
+        # A guard step's exception while the hub handles a client's request: the client gets fixed words and the
+        # exception's type, and hub.log the type; neither gets its text.
+        registry.CALL = (secret_boom,)
+        a, b = socket.socketpair()
+        c = mcp_hub.Client(hub, a, os.getpid())
+        c.kind, c.hello, c.cwd = "sdk", True, TD
+        c.start()
+        b.sendall(json.dumps({"jsonrpc": "2.0", "id": 9, "method": "tools/call",
+                              "params": {"name": "click", "arguments": {"x": 1, "y": 1}}}).encode() + b"\n")
+        b.settimeout(10)
+        reply = b.makefile("rb").readline()
+        registry.CALL = saved_call
+        b.close()
+        err = (json.loads(reply) if reply else {}).get("error") or {}
+        check("a guard step's exception, its text holding a card number and a key: the client's error is the hub's "
+              "fixed words with the exception's type", err.get("code") == -32603
+              and err.get("message") == mcp_hub.internal_error(RuntimeError()) and not leaked([reply.decode()]), reply)
+
+        # The same on the driver's side: a callback of the hub's own request that raises, and a step at MESSAGE that
+        # does, are logged by type only.
+        hub._end_transport = lambda *a, **k: None          # (a stand-in connection: nothing to end)
+        hub.internal["mcomp-hub-cb"] = (None, None, secret_boom, -7)
+        line = (json.dumps({"jsonrpc": "2.0", "id": "mcomp-hub-cb", "result": {}}) + "\n").encode()
+        hub._reader(type("Proc", (), {"stdout": io.BytesIO(line)})(), -7)
+        registry.MESSAGE = (secret_boom,)
+        note_line = b'{"jsonrpc": "2.0", "method": "notifications/x"}\n'
+        hub._reader(type("Proc", (), {"stdout": io.BytesIO(note_line)})(), -7)
+        registry.MESSAGE = saved_message
+        check("a callback of the hub's own request, and a step at MESSAGE, that raise with a card number and a key: "
+              "logged by the exception's type only", any(x == "internal callback failed: RuntimeError" for x in logged)
+              and any(x == "error handling a message from the driver: RuntimeError" for x in logged)
+              and not leaked(logged), logged)
+        logs = ""
+        for root, _d, files in os.walk(TD):
+            for f in files:
+                if f.endswith(".log"):
+                    with open(os.path.join(root, f), errors="replace") as fh:
+                        logs += fh.read()
+        check("…and no log the hub wrote holds the card number or the key (hub.log has the exception's type)",
+              "error handling tools/call: RuntimeError" in logs and not leaked([logs]))
+    finally:
+        registry.CALL, registry.MESSAGE, hub._end_transport = saved_call, saved_message, real_end
+        hub.shutdown()
+
+
 def main():
     order_checks()
     targets_checks()
@@ -859,6 +912,7 @@ def main():
     dispatch_checks()
     result_checks()
     bot_unchecked_checks()
+    error_text_checks()
     print(f"{sum(results)}/{len(results)} passed")
     return 0 if all(results) else 1
 

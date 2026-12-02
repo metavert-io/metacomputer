@@ -42,6 +42,14 @@ All notable changes to metacomputer are recorded here. The format follows
   otherwise the read gets the hub's note that its check of the read failed, and the mark stays. Tests:
   `tests/test_botcheck.py`, `tests/test_hubguards.py` (window 7 marked for reCAPTCHA, then a whole read of it with
   `"content": {"bad": "shape"}`, with the challenge still in its tree and without it).
+- **An exception inside the hub no longer reaches a client, or `hub.log`, with its text** (`lib/mcp_hub.py`;
+  SECURITY.md "The hub and its guards"). When handling a client's request raised (a guard's step, say), the client's
+  JSON-RPC error carried the exception's own text and `hub.log` its repr, neither masked, and that text can hold a
+  call's arguments or the VM's words (a card number, a key). Now the client gets fixed words with the exception's type,
+  and `hub.log` the type, there and where the hub logs a failure on a call's result, on a message from the driver or in
+  a callback of its own request. Tests: `tests/test_hubguards.py` (exceptions whose text holds a card number and a dummy
+  key, at each of those places). A permission retry's failure and the driver reader's end log the type too (not under
+  test).
 
 ## [0.8.0] - 2026-12-01
 
