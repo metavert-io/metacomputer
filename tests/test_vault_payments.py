@@ -2642,6 +2642,48 @@ def run(td, procs):
         rc2, out2 = tty2([BIN, "shop-cli", "set", "--cli", cli2, "--runtime", runtime2], [("Vault passphrase", PASS + "\n")])
         check("a vault of its own, with a fresh copy of the stand-in Shop CLI pinned", rc == 0 and rc2 == 0 and "Pinned." in out2, (out[-200:], out2[-300:]))
 
+        # 3. With no shop entry stored (the documented setup: every purchase asks), a Shop purchase is counted, marked and
+        # settled like a stored entry's (as `shop`).
+        uv = unlock2(extra={"MCOMP_VAULT_TEST_LEDGER_MAX": "1"})
+        shopflag("gets", content="0")
+        p3 = bg2("shop-complete", "gid://shopify/Checkout/fc3a", "--vm", "pvm", "--shop", "stand-in-store.example", "--instrument", inst2)
+        uv.expect("Type shop to allow this one purchase", timeout=60)
+        uv.send("shop\n")
+        rc, res, text = finish(p3)
+        r2 = complete2("fc3b")
+        check("3: with no shop entry stored (every purchase asks), a completed checkout goes in the spending record: with room for "
+              "one entry there (MCOMP_VAULT_TEST_LEDGER_MAX), the next is refused before anything is asked", rc == 0
+              and res.get("outcome") == "completed" and r2.returncode == 2 and "spending record is full" in js(r2.stdout).get("reason", ""),
+              (text[-300:], r2.stdout[-300:]))
+        lock2(uv)
+        shopflag("hold-complete")
+        uv = unlock2("25s")
+        shopflag("gets", content="0")
+        p3 = bg2("shop-complete", "gid://shopify/Checkout/fc3c", "--vm", "pvm", "--shop", "stand-in-store.example", "--instrument", inst2)
+        uv.expect("Type shop to allow this one purchase", timeout=60)
+        uv.send("shop\n")
+        rc, res, text = finish(p3)
+        for f_ in ("hold-complete", "holding-complete", "release-complete"):
+            shopflag(f_, on=False)
+        lock2(uv, wait=60)
+        uv = unlock2()
+        r2 = complete2("fc3d")
+        rcl, outl = tty2([BIN, "spend-resolve"], [("Vault passphrase", PASS + "\n")])
+        rcs, outs = tty2([BIN, "spend-resolve", "shop"], [("Vault passphrase", PASS + "\n")])
+        shopflag("gets", content="0")
+        p3 = bg2("shop-complete", "gid://shopify/Checkout/fc3e", "--vm", "pvm", "--shop", "stand-in-store.example", "--instrument", inst2)
+        uv.expect("Type shop to allow this one purchase", timeout=60)
+        uv.send("shop\n")
+        rc3, res3, text3 = finish(p3)
+        check("3: ...one whose completion timed out (still running when the unlock ran out) leaves its marker sealed in the vault: "
+              "after a new unlock the next is refused before anything is asked, until `spend-resolve shop` (your terminal; the "
+              "listing names it) settles it, and then it goes ahead", res.get("outcome") == "not_confirmed"
+              and "your Shop account buys nothing until you settle it" in res.get("warning", "")
+              and r2.returncode == 2 and "isn't settled yet" in js(r2.stdout).get("reason", "") and "spend-resolve shop" in js(r2.stdout).get("reason", "")
+              and rcl == 0 and "shop (your Shop account, no shop entry)" in outl and rcs == 0 and "Settled 1 Shop completion(s) of shop" in outs
+              and rc3 == 0 and res3.get("outcome") == "completed", (text[-300:], r2.stdout[-300:], outl[-300:], outs[-200:], text3[-200:]))
+        lock2(uv)
+
         for nm, more in (("fcagent", ["--pay", "agent"]), ("fcask", [])):
             rc, out = tty2([BIN, "set", nm, "--kind", "shop", "--label", nm.upper(), *more, "--currency", "USD", "--max-purchase", "100",
                             "--max-per", "1000/7d"], [("Vault passphrase", PASS + "\n")])

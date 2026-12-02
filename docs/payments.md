@@ -262,7 +262,9 @@ settles nothing: its entry waits for `spend-resolve`. Shop Pay
 pays from your Shop account; Shop's own approval and
 spending limits (Shop app: Account, Connections, your agent) apply as well. To let Shop checkouts within caps go through
 without metacomputer asking, add a shop entry in your own terminal: `metacomputer secrets set shop --kind shop --pay agent
---max-purchase 50`.
+--max-purchase 50`. With no shop entry, every Shop checkout asks you, and it's counted and settled all the same, as `shop`:
+it goes in the spending record, and one whose outcome isn't known blocks the next until you settle it (`spend-resolve
+shop`), also after a lock or a restart.
 
 Honest limits: metacomputer can't stop an agent on your Mac from running Shopify's CLI itself, past its approval; there,
 Shop's own approval and limits are what hold. The completion can't carry the approved amount or a checkout version (the

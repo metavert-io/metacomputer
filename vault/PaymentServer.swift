@@ -206,11 +206,13 @@ extension UnlockServer {
     /// fails afterwards may still have handed a part over. A single-use card is spent from then on. nil when it's recorded
     /// (or was already); otherwise why not, and nothing may be sent. Only entries older than the longest period a cap can
     /// have are dropped.
-    func reserveSpend(_ pu: Purchase, tag: String? = nil) -> String? {
+    /// `entryNow` finds the entry the purchase is held to as the vault has it now, when that isn't the secret of its name
+    /// (accountEntry's defaults: reserveAccountCompletion); nil from it refuses.
+    func reserveSpend(_ pu: Purchase, tag: String? = nil, entryNow: ((Payload) -> Secret?)? = nil) -> String? {
         // The card (or shop entry) and its policy as they are now, read under the vault's lock with the reservation: a
         // policy changed since the approval, a single-use card spent meanwhile, or caps it would now exceed refuse here.
         func stillAuthorized(_ p: Payload) -> String? {
-            guard let s = p.secrets[pu.name], (s.id ?? pu.name) == pu.cardID, secretGen(s) == pu.gen else {
+            guard let s = entryNow.map({ $0(p) }) ?? p.secrets[pu.name], (s.id ?? pu.name) == pu.cardID, secretGen(s) == pu.gen else {
                 return "\(pu.name) or its policy changed after the purchase was approved: nothing was sent; start another"
             }
             if !pu.counted, pu.singleUse, s.spent == true { return "\(pu.name) is a single-use card and was spent meanwhile" }
@@ -295,7 +297,7 @@ extension UnlockServer {
     /// unlock to record; the marker, sealed in the vault since the reservation, keeps the entry blocked meanwhile, across a
     /// lock or a restart. nil when recorded, else what to tell the user.
     func settleCompletion(_ pu: Purchase, extras: [SpendEntry]) -> String? {
-        guard pu.cardID != "shop-default", let tag = pu.reservation else { return nil }
+        guard let tag = pu.reservation else { return nil }
         let now = Date().timeIntervalSince1970
         do {
             try updateVault(paths, key) { p in
@@ -523,9 +525,9 @@ extension UnlockServer {
     }
 
     /// The entry a purchase through the user's own account is held to (`--kind shop`: its policy and caps): the one
-    /// named, which must be of that kind; else the first; else the defaults (every purchase asks, no caps), for which
-    /// nothing is reserved or settled (reserveAccountCompletion, settleAccountCompletion). ((name, entry), nil) or
-    /// (nil, the refusal).
+    /// named, which must be of that kind; else the first; else the defaults (every purchase asks, no caps), which are
+    /// counted, marked and settled like a stored entry, by their own id (reserveAccountCompletion, settleAccountCompletion,
+    /// pendingSpendProblem). ((name, entry), nil) or (nil, the refusal).
     func accountEntry(_ p: Payload, named: String) -> ((name: String, s: Secret)?, String?) {
         if !named.isEmpty {
             guard let x = p.secrets[named], x.kind == "shop" else { return (nil, "\(named) isn't a shop entry (secrets set NAME --kind shop)") }
@@ -541,10 +543,11 @@ extension UnlockServer {
     }
 
     /// A completion through the user's own account is counted before it runs (reserveSpend, under its entry's caps,
-    /// with its unresolved marker), except with the defaults: nothing is reserved for them. nil when it may go on.
+    /// with its unresolved marker sealed in the vault), the defaults' too: they hold it while no entry is stored (one
+    /// stored meanwhile would hold it to another policy, so the reservation is refused). nil when it may go on.
     func reserveAccountCompletion(_ pu: Purchase, _ s: Secret, tag: String) -> String? {
-        if s.id == "shop-default" { return nil }
-        return reserveSpend(pu, tag: tag)
+        guard s.id == "shop-default" else { return reserveSpend(pu, tag: tag) }
+        return reserveSpend(pu, tag: tag, entryNow: { [self] p in accountEntry(p, named: "").0?.s.id == "shop-default" ? s : nil })
     }
 
     /// What a completion's outcome does to the spending record, settled now whatever it is: the reservation stays
@@ -552,19 +555,17 @@ extension UnlockServer {
     /// blocked (durably) until it is. A definite outcome only: the completion finished and the answer says plainly what
     /// it charged, or says plainly it failed. A timeout, an answer that can't be read or one that doesn't say what was
     /// charged settles nothing: the entry stays blocked until a definite outcome is recorded or the user settles it
-    /// (spend-resolve, after checking the order). The defaults reserved nothing and settle nothing. Adds to the
-    /// record's fields and the warning.
+    /// (spend-resolve, after checking the order). The defaults' completions too (by their own id). Adds to the record's
+    /// fields and the warning.
     func settleAccountCompletion(_ pu: Purchase, _ s: Secret, name: String, outcome: String, extras: [SpendEntry],
                                  fields: inout [String: Any], warning: inout String?) {
         let definite = ["completed", "completed_with_a_higher_total", "completed_in_another_currency", "failed"].contains(outcome)
-        if s.id != "shop-default" {
-            if !definite {
-                fields["settled"] = false
-                warning = (warning.map { $0 + "; " } ?? "") + "what Shop charged isn't known, so \(s.card_label ?? name) buys nothing until you settle it (`metacomputer secrets spend-resolve \(name)`, your own terminal, after checking the order in Shop)"
-            } else if let nr = settleCompletion(pu, extras: extras) {
-                fields["spending_recorded"] = false
-                warning = (warning.map { $0 + "; " } ?? "") + "the outcome " + nr
-            }
+        if !definite {
+            fields["settled"] = false
+            warning = (warning.map { $0 + "; " } ?? "") + "what Shop charged isn't known, so \(s.card_label ?? name) buys nothing until you settle it (`metacomputer secrets spend-resolve \(name)`, your own terminal, after checking the order in Shop)"
+        } else if let nr = settleCompletion(pu, extras: extras) {
+            fields["spending_recorded"] = false
+            warning = (warning.map { $0 + "; " } ?? "") + "the outcome " + nr
         }
     }
 

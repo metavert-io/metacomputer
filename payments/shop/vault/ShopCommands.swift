@@ -394,6 +394,8 @@ func cmdShopCLI(_ paths: Paths, _ argv: [String]) throws -> Int32 {
 /// verify (those block every purchase). `NAME [--extra AMOUNT]`: settle NAME's, recording AMOUNT (what Shop charged
 /// beyond what was reserved, in its caps' currency; default 0) after you checked the order in Shop; its records in the
 /// pending file go too. `--discard-pending`: remove spend-pending.jsonl after you checked it (nothing in it is imported).
+/// The defaults (no shop entry stored: every purchase asks; vault/PaymentServer.swift accountEntry) are counted under
+/// their own id and settled by the name their purchases carry, `shop`, while no shop entry is stored under that name.
 func cmdSpendResolve(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     let usage = "usage: spend-resolve [NAME [--extra AMOUNT] | --discard-pending]   (your own terminal)"
     let a = try parseArgs(argv, command: "spend-resolve")
@@ -406,11 +408,12 @@ func cmdSpendResolve(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     defer { key.wipeKey() }
     let journal = paths.dir + "/spend-pending.jsonl"
     let names = Dictionary(p.secrets.map { (($0.value.id ?? $0.key), $0.key) }, uniquingKeysWith: { a, _ in a })
+    let defaultsID = "shop-default"
     if a.positional.isEmpty && !a.has("discard-pending") {
         let open = p.unresolved ?? []
         if open.isEmpty { oprint("No Shop completion is waiting to be settled.") }
         for m in open {
-            oprint("  \(names[m.card] ?? "(a removed entry)"): a Shop completion reserved \(formatMoney(m.amount, m.currency)) at \(m.origin), \(isoTime(Date(timeIntervalSince1970: m.t))); what Shop charged isn't recorded")
+            oprint("  \(names[m.card] ?? (m.card == defaultsID ? "shop (your Shop account, no shop entry)" : "(a removed entry)")): a Shop completion reserved \(formatMoney(m.amount, m.currency)) at \(m.origin), \(isoTime(Date(timeIntervalSince1970: m.t))); what Shop charged isn't recorded")
         }
         if fileExists(journal) { oprint("spend-pending.jsonl is there: the unlocked vault records what in it it can verify; anything else blocks every purchase until you run `spend-resolve --discard-pending`.") }
         return Exit.ok
@@ -424,11 +427,13 @@ func cmdSpendResolve(_ paths: Paths, _ argv: [String]) throws -> Int32 {
         return Exit.ok
     }
     let name = a.positional[0]
-    guard let s = p.secrets[name] else { throw VaultError("no secret named \(name)") }
-    let id = s.id ?? name
+    let defaults = name == "shop" && p.secrets[name]?.kind != "shop"
+    let s = p.secrets[name]
+    guard defaults || s != nil else { throw VaultError("no secret named \(name)") }
+    let id = defaults ? defaultsID : (s?.id ?? name)
     let mine = (p.unresolved ?? []).filter { $0.card == id }
     guard !mine.isEmpty else { oprint("Nothing of \(name)'s is waiting to be settled."); return Exit.ok }
-    let cur = s.caps?.currency ?? mine[0].currency
+    let cur = (defaults ? nil : s?.caps?.currency) ?? mine[0].currency
     var extra = 0
     if let x = a.last("extra") {
         guard let v = parseMajorAmount(x, currency: cur), v >= 0, v <= 1_000_000_000 else { throw usageError("--extra: an amount in \(cur), 0 or more") }
@@ -451,7 +456,7 @@ func cmdSpendResolve(_ paths: Paths, _ argv: [String]) throws -> Int32 {
         }
         if keep.isEmpty { unlink(journal) } else { try? writeFileAtomic(journal, Array((keep.joined(separator: "\n") + "\n").utf8)) }
     }
-    audit(paths, ["op": "spend_resolve", "result": "ok", "name": name, "label": s.card_label ?? name, "settled": mine.count,
+    audit(paths, ["op": "spend_resolve", "result": "ok", "name": name, "label": defaults ? "your Shop account" : (s?.card_label ?? name), "settled": mine.count,
                   "extra": formatMoney(extra, cur), "event": "payment.resolved"], macKey: vaultAuditKey(paths, key))
     oprint("Settled \(mine.count) Shop completion(s) of \(name)" + (extra > 0 ? ", with \(formatMoney(extra, cur)) recorded beyond what was reserved." : ", with nothing beyond what was reserved."))
     return Exit.ok

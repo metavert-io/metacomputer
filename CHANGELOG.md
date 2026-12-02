@@ -64,6 +64,23 @@ All notable changes to metacomputer are recorded here. The format follows
   read and a first read running past the unlock's end, nothing approved, counted or completed; a completion still
   running, never taken as completed and its entry blocked until settled; a slow step right before the instrument goes,
   which is then never written).
+- **A Shop purchase with no shop entry stored is counted and settled like any other** (`vault/PaymentServer.swift`
+  reserveAccountCompletion, settleAccountCompletion; `payments/shop/vault/ShopCommands.swift` spend-resolve;
+  SECURITY.md and docs/payments.md, "Paying for things"). With no `--kind shop` entry, `metacomputer shop complete` holds
+  a checkout to the defaults (every purchase asks you, no caps): the documented setup after `shop-cli set` and `shop
+  login`. Those purchases skipped the spending record entirely, so a successful one never reached it, and a completion
+  that timed out after Shop may have charged left no marker: the next purchase went ahead, after a restart too. Now the
+  defaults are counted, marked and settled exactly like a stored entry, under an id of their own: the reservation and
+  its unresolved marker are sealed in the vault before the CLI completes anything, a definite outcome settles it, and
+  one that isn't known blocks the next purchase through the defaults until you settle it with `spend-resolve shop` (the
+  name those purchases carry; `spend-resolve` lists it as `shop (your Shop account, no shop entry)`). Of the two ways
+  to close this, requiring a stored shop entry before any Shop purchase would have broken that documented setup, so
+  the defaults keep working and get the same accounting instead; a shop entry stored while a purchase through the
+  defaults waits for its approval refuses that purchase's reservation (it would now be held to another policy). Tests:
+  `tests/test_vault_payments.py` section 15 (a vault with no shop entry: a completed checkout fills a spending record
+  with room for one entry, so the next is refused before anything is asked; a completion still running when the unlock
+  ran out blocks the next purchase after a new unlock until `spend-resolve shop`, which the listing names, and then it
+  goes ahead).
 - **A result the hub's checks didn't finish no longer goes out as if checked** (`lib/hubguards/__init__.py` run_each;
   SECURITY.md "The hub and its guards", "Hidden page text"). The steps the hub runs on a call's result shared one try:
   one that raised skipped every step after it, and the answer still went out. A `run_steps` answer whose

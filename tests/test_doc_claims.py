@@ -814,6 +814,22 @@ def shop_ends_with_the_unlock():
             and raw("vault/Guest.swift").index("kill(-pid, SIGKILL)") < raw("vault/Guest.swift").index("if inFD >= 0 { close(inFD) }\n    close(outPipe[0])"))
 
 
+def defaults_accounted():
+    """With no shop entry stored, a Shop purchase is held to the defaults and still reserved (its marker with it), settled
+    and blocked like a stored entry's, under the defaults' own id; spend-resolve settles it by the name `shop`."""
+    core = raw("vault/PaymentServer.swift")
+    settle = core[core.index("func settleAccountCompletion("):core.index("// MARK: reading the total")]
+    cmds = raw("payments/shop/vault/ShopCommands.swift")
+    return ('guard s.id == "shop-default" else { return reserveSpend(pu, tag: tag) }' in core
+            and 'return reserveSpend(pu, tag: tag, entryNow: { [self] p in accountEntry(p, named: "").0?.s.id == "shop-default" ? s : nil })' in core
+            and "guard let s = entryNow.map({ $0(p) }) ?? p.secrets[pu.name], (s.id ?? pu.name) == pu.cardID, secretGen(s) == pu.gen else {" in core
+            and "func settleCompletion(_ pu: Purchase, extras: [SpendEntry]) -> String? {\n        guard let tag = pu.reservation else { return nil }" in core
+            and '"shop-default"' not in settle and "if !definite {" in settle
+            and "if let m = (p.unresolved ?? []).first(where: { $0.card == id }) {" in core
+            and 'let defaults = name == "shop" && p.secrets[name]?.kind != "shop"' in cmds
+            and "let id = defaults ? defaultsID : (s?.id ?? name)" in cmds)
+
+
 def vault_types_on_its_own_path():
     """The vault reaches the VM with /usr/bin/ssh itself; nothing in vault/ talks to the hub."""
     files = [f for f in os.listdir(os.path.join(LAB, "vault")) if f.endswith(".swift")]
@@ -3542,8 +3558,7 @@ CLAIMS = [
      lambda m: "let c3: String? = declared.count == named.count && !declared.isEmpty && Set(declared).count == 1 ? declared[0] : nil" in raw("payments/shop/vault/ShopServer.swift")),
     ("SECURITY.md", r"its reservation writes a marker, with an id of its own, into the\s+vault's sealed state before the CLI completes it",
      lambda m: 'let rid = "res:" + randomBytes(16)' in raw("vault/PaymentServer.swift")
-     and "guard pu.cardID != \"shop-default\", let tag = pu.reservation else { return nil }" in raw("vault/PaymentServer.swift")
-     and "if s.id == \"shop-default\" { return nil }\n        return reserveSpend(pu, tag: tag)" in raw("vault/PaymentServer.swift")
+     and defaults_accounted()
      and raw("payments/shop/vault/ShopServer.swift").index("if let why = reserveAccountCompletion(pu, s, tag:") < raw("payments/shop/vault/ShopServer.swift").index('runShop(["checkout", "complete", checkout')),
     ("SECURITY.md", r"A timeout, an answer that can't be read,\s+one that doesn't say what was charged, and any other failure \(a bare `\{\"ok\": false\}`, a transport or upstream error, a\s+checkout not completed, a code it doesn't know\) settles nothing",
      lambda m: 'let definite = ["completed", "completed_with_a_higher_total", "completed_in_another_currency", "failed"].contains(outcome)' in raw("vault/PaymentServer.swift")
@@ -3586,6 +3601,15 @@ CLAIMS = [
                          r"runs out, nothing is approved, counted or completed once the vault is locking, and the instrument reaches "
                          r"the CLI only while the vault is still unlocked\. A completion stopped that way settles nothing",
      lambda m: shop_ends_with_the_unlock()),
+    ("SECURITY.md", r"With no shop entry stored, the defaults hold it \(every checkout asks, no caps\), and it's counted, marked and "
+                    r"settled all the same, under an id of the defaults' own, as `shop`",
+     lambda m: defaults_accounted()),
+    ("docs/payments.md", r"With no shop entry, every Shop checkout asks you, and it's counted and settled all the same, as `shop`: it "
+                         r"goes in the spending record, and one whose outcome isn't known blocks the next until you settle it "
+                         r"\(`spend-resolve shop`\), also after a lock or a restart",
+     lambda m: defaults_accounted()),
+    ("payments/shop/README.md", r"or the defaults, where every purchase asks, counted, marked and settled like a stored entry",
+     lambda m: defaults_accounted()),
     ("SECURITY.md", r"the payable total's own currency, when it names one,\s+must be the checkout's",
      lambda m: 'if let c = payable[0]["currency"] { guard let cs = c as? String else' in raw("payments/ap2/vault/AP2.swift")),
     ("SECURITY.md", r"A clip-path counts only\s+when it can be placed exactly",
