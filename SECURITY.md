@@ -4262,7 +4262,9 @@ shop-complete`, which `metacomputer shop complete` uses) is read, approved under
 before it's completed and completed only when the whole checkout is the same, compared as the CLI wrote it, every
 number by its exact text, never converted (only fields about the read itself, like its link and expiry, are left out),
 its terms read the same way again, and the instrument one it offers; the reservation checks the entry's policy and caps
-under the vault's lock. After it completes, what Shop reports charging is checked: one total, every currency the answer
+under the vault's lock. With a required audit sink, every one must have acknowledged the checkout's record before it's
+approved, and again right before it's counted and completed (a spend request's card: before Shop's CLI runs); while one
+can't be reached, nothing is approved, counted or completed. After it completes, what Shop reports charging is checked: one total, every currency the answer
 names the same one and the approved one, at most the approved amount. A higher amount is reported
 (`completed_with_a_higher_total`) and the difference goes in the spending record; another currency is reported
 (`completed_in_another_currency`) and stops that entry's purchases until it ages out of the caps' period; currencies
@@ -4491,7 +4493,9 @@ metacomputer secrets audit-sink add hec --kind webhook --url https://splunk.exam
   bytes left this Mac, and ntfy keeps no record, so `--required` is refused for both.
   Delivery works in bounded rounds (a few seconds at a time between requests, 20
   seconds for a use's own record), so a slow or flooded sink can't hold the unlock
-  terminal or Ctrl-C. While one can't be reached, fills, tokens and session saves
+  terminal or Ctrl-C. While one can't be reached, fills, purchases (a card's, an AP2
+  signature, a Shop checkout before it's approved and again before it's counted and
+  completed, a Shop spend request's card before Shop's CLI runs), tokens and session saves
   and loads are refused (exit 2) and each proxied request gets 503. If the audit log
   itself can't be written (a full disk, changed permissions), uses are refused too
   while a sink is required, and the terminal warns either way. Optional sinks never

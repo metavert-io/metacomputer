@@ -351,6 +351,11 @@ Each record's `event` field names it:
 | `payment.end` | the purchase ended (`done`, `expired`, `locked`, `card_changed`, or a Shop checkout's outcome) |
 | `payment.mandate` | AP2 mandates were signed |
 
+With a required audit sink (`secrets audit-sink add NAME ... --required`, [SECURITY.md](../SECURITY.md)), nothing goes
+ahead until every required sink has acknowledged that step's record: a card purchase before it asks you, an AP2 signature
+before it asks, a Shop checkout before it's approved and again right before it's counted and completed, a Shop spend
+request's card before Shop's CLI runs. While one can't be reached, those are refused.
+
 ## Commands
 
 | Who | Command |

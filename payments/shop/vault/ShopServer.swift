@@ -110,6 +110,8 @@ extension UnlockServer {
         let p: Payload
         do { p = try load() } catch { return payFinish("shop_card", fields, failed("cannot read the vault"), who, approval: "-") }
         guard p.secrets[name] == nil else { return payFinish("shop_card", fields, denied("a secret named \(name) exists already: choose another name"), who, approval: "-") }
+        // Every required audit sink has this use's record before the CLI runs (the core's: vault/Server.swift).
+        if let why = requiredSinkProblem("shop_card", fields, who) { return payFinish("shop_card", fields, denied(why), who, approval: "-") }
         // Into the CLI's own folder (the vault's, removed afterwards): the CLI writes the card there (0600, never over a
         // file) and this process reads it before the folder goes. Its standard output names the file instead of the card.
         say("\(clockTime())  shop-card \(name): Shop's single-use card for spend request \(sr), waiting up to \(wait) s for your approval in Shop; asked by \(who.describe)")
@@ -258,6 +260,9 @@ extension UnlockServer {
         let total = formatMoney(money.minor, cur)
         fields["total"] = total
         say("\(clockTime())  a Shop checkout at \(origin) for \(total), asked by \(who.describe)")
+        // Every required audit sink has this purchase's record before it's approved, and again before it's counted and
+        // completed (the core's: vault/Server.swift requiredSinkProblem, as for a card purchase and an AP2 signature).
+        if let why = requiredSinkProblem("shop_complete", fields, who) { return payFinish("pay", fields, denied(why), who, approval: "-") }
         // 2. metacomputer's approval (the shop entry's policy and caps).
         let auth = authorizePurchase(s, p, name: name, origin: origin, money: money, vm: vm, who: who, route: "shop",
                                      lines: ["  The total is \(total), as Shop's checkout gives it; the checkout is completed only if it's still exactly this one.",
@@ -272,6 +277,10 @@ extension UnlockServer {
         let m2 = co2.flatMap { checkoutTerms($0).0 }
         guard let again = co2, checkoutFingerprint(raw: raw2) == fp, m2?.minor == money.minor, m2?.currency == cur, offers(raw2) else {
             return payFinish("pay", fields, denied("the checkout changed (or couldn't be read again) after it was approved: nothing was completed. \(why2 ?? "")"), who, approval: auth.how, requestID: auth.requestID)
+        }
+        // The required audit sinks again, right before the spending record and the completion (nothing slow between them).
+        if let why = requiredSinkProblem("shop_complete", fields, who) {
+            return payFinish("pay", fields, denied(why), who, approval: auth.how, requestID: auth.requestID)
         }
         let pu = Purchase(name: name, s: s, vm: vm, origin: origin, frameOrigins: [], human: false, profile: nil, browserPID: nil, windowID: nil,
                           money: money, approval: auth.how, requestID: auth.requestID, who: who, route: "shop", expires: Date())

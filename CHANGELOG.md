@@ -40,6 +40,16 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ### Fixed
 
+- **A Shop purchase waits for the required audit sinks, as a card purchase does** (`payments/shop/vault/ShopServer.swift`;
+  SECURITY.md "The audit log, and sending it off this Mac" and "Paying for things", docs/payments.md "The audit trail").
+  With a required audit sink (`secrets audit-sink add NAME ... --required`) every use must reach it before it goes ahead,
+  and card purchases and AP2 signatures did; a Shop checkout (`metacomputer shop complete`) and a spend request's card
+  (`metacomputer shop card`) never asked the sinks, so a checkout could be approved and completed while the required sink
+  was down, with no record reaching it first. Now a Shop checkout is refused unless every required sink has acknowledged
+  its record before it's approved and again right before it's counted and completed, and a spend request's card is read
+  only after they have its record. Tests: `tests/test_vault_payments.py` section 15 (a sink that's down: nothing
+  approved or completed, Shop's CLI not run for a card; one that goes down while the approval waits: nothing counted or
+  completed; back up: completed, its record acknowledged twice).
 - **A result the hub's checks didn't finish no longer goes out as if checked** (`lib/hubguards/__init__.py` run_each;
   SECURITY.md "The hub and its guards", "Hidden page text"). The steps the hub runs on a call's result shared one try:
   one that raised skipped every step after it, and the answer still went out. A `run_steps` answer whose

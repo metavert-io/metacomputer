@@ -27,7 +27,9 @@ vault in your own terminal. People's docs: [docs/payments.md](../../docs/payment
 
 What a Shop purchase decides stays the core's (vault/PaymentServer.swift), and this folder calls it: which shop
 entry's policy and caps hold it (`accountEntry`: the one named, the first, or the defaults, where every purchase asks;
-a `shop` entry is a kind of the vault's own secrets), the approval (`authorizePurchase`), the spending record
+a `shop` entry is a kind of the vault's own secrets), the required audit sinks (`requiredSinkProblem`, vault/Server.swift:
+before the approval, again right before the spending record and the completion, and before a spend request's card is
+read), the approval (`authorizePurchase`), the spending record
 (`reserveAccountCompletion` and `reserveSpend`, before the CLI completes anything, with the completion's unresolved
 marker), and settling what Shop charged (`settleAccountCompletion`: which outcomes settle and which keep the entry
 blocked; `settleCompletion`, `spend-pending.jsonl`, `pendingSpendProblem`, which blocks a purchase while one isn't

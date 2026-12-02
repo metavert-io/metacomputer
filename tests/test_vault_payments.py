@@ -2568,6 +2568,121 @@ def run(td, procs):
         u2.wait(20)
         outputs.append(u2.text())
 
+    # --- 15. Shop purchases fail closed: a vault of their own (with no shop entry at first: the defaults), a fresh copy of
+    # the stand-in CLI and its Node (section 10 changed the first after pinning it), a required audit sink -----------------
+    with section('15. Shop purchases fail closed'):
+        if not runtime:
+            raise RuntimeError("no Node for the stand-in Shop CLI")
+        v2 = os.path.join(td, "v2")
+        env2 = {"MCOMP_VAULT_DIR": v2}
+        node2 = os.path.join(td, "node2")
+        os.makedirs(os.path.join(node2, "bin"))
+        os.makedirs(os.path.join(node2, "lib"))
+        runtime2 = os.path.join(node2, "bin", "node")
+        shutil.copy2(os.path.realpath(node_src), runtime2)
+        for lib in glob.glob(os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(node_src))), "lib", "libnode*.dylib")):
+            shutil.copy2(lib, os.path.join(node2, "lib", os.path.basename(lib)))
+        for f in glob.glob(os.path.join(node2, "*", "*")):
+            os.chmod(f, 0o755)
+        pkg2 = os.path.join(td, "shopcli2", "pkg")
+        os.makedirs(os.path.join(pkg2, "bin"))
+        open(os.path.join(pkg2, "package.json"), "w").write(json.dumps({"name": "@stand-in/shop", "version": "0.0.0", "type": "module"}))
+        cli2 = os.path.join(pkg2, "bin", "shop.mjs")
+        open(cli2, "w").write(SHOP_STUB.replace("__DIR__", json.dumps(shopdata)).replace("__NUMBER__", json.dumps(SHOP_NUMBER))
+                              .replace("__HOLDER__", json.dumps(SHOP_HOLDER)).replace("__ZIP__", json.dumps("SH0 P11")))
+        os.chmod(cli2, 0o755)
+        inst2 = os.path.join(td, "instrument2.json")
+        open(inst2, "w").write(json.dumps({"id": "instrument-a", "handler_id": "shop_pay", "type": "shop_pay"}))
+        for f_ in ("hold-complete", "complete-total", "complete-currency", "complete-no-total", "checkout-total", "checkout-status"):
+            shopflag(f_, on=False)
+
+        def client2(*args, extra=None, timeout=240):
+            return client(*args, extra=dict(env2, **(extra or {})), timeout=timeout)
+
+        def tty2(argv, answers, extra=None):
+            return tty(argv, answers, extra=dict(env2, **(extra or {})))
+
+        def unlock2(for_="30m", extra=None):
+            pu2 = ts.Pty([BIN, "unlock", "--for", for_, *allow], dict(env, **env2, **(extra or {})))
+            procs.append(pu2)
+            pu2.expect("Vault passphrase: ")
+            pu2.send(PASS + "\n")
+            pu2.expect("unlocked until")
+            tvc.wait_for(lambda: os.path.exists(os.path.join(v2, "vault.sock")), 5, 0.05)
+            run_state["u"] = pu2
+            return pu2
+
+        def lock2(pu2, wait=20):
+            """Locks an unlock (Ctrl-C), or reaps one that ended by itself (its time ran out)."""
+            if pu2.status is None:
+                try:
+                    pu2.send("\x03")
+                except OSError:
+                    pass
+                pu2.wait(wait)
+            outputs.append(pu2.text())
+
+        def complete2(ck, *more, extra=None):
+            shopflag("gets", content="0")
+            return client2("shop-complete", "gid://shopify/Checkout/" + ck, "--vm", "pvm", "--shop", "stand-in-store.example",
+                           "--instrument", inst2, *more, extra=extra)
+
+        def bg2(*args):
+            pb = subprocess.Popen([BIN, *args], env=dict(env, **env2), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                  stdin=subprocess.DEVNULL)
+            bgs.append(pb)
+            return pb
+
+        def completed_since(n):
+            return [c for c in shop_calls()[n:] if c.get("argv", [])[:2] == ["checkout", "complete"]]
+
+        rc, out = tty2([BIN, "init", "--no-enclave"], [("New vault passphrase", PASS + "\n"), ("same passphrase again", PASS + "\n")])
+        rc2, out2 = tty2([BIN, "shop-cli", "set", "--cli", cli2, "--runtime", runtime2], [("Vault passphrase", PASS + "\n")])
+        check("a vault of its own, with a fresh copy of the stand-in Shop CLI pinned", rc == 0 and rc2 == 0 and "Pinned." in out2, (out[-200:], out2[-300:]))
+        for nm, more in (("fcagent", ["--pay", "agent"]), ("fcask", [])):
+            rc, out = tty2([BIN, "set", nm, "--kind", "shop", "--label", nm.upper(), *more, "--currency", "USD", "--max-purchase", "100",
+                            "--max-per", "1000/7d"], [("Vault passphrase", PASS + "\n")])
+        uv = unlock2()
+
+        # 1. Every required audit sink must have a Shop purchase's record before it's approved, again before it's counted and
+        # completed, and a spend request's card's before the CLI runs; while one is down, nothing goes ahead.
+        rx15 = tvo.http_server(tvo.Receiver)
+        procs.append(rx15)
+        rc, out = tty2([BIN, "audit-sink", "add", "req15", "--kind", "webhook", "--url", f"http://127.0.0.1:{rx15.server_address[1]}/req15",
+                        "--required"], [("Vault passphrase", PASS + "\n")])
+        rx15.down.add("/req15")
+        n15 = len(shop_calls())
+        r1 = complete2("fc1a", "--account", "fcagent")
+        check("a Shop checkout with a required audit sink that can't be reached: refused before it's approved (exit 2), and "
+              "never completed", rc == 0 and r1.returncode == 2 and "required audit sink" in js(r1.stdout).get("reason", "")
+              and not completed_since(n15), (out[-200:], r1.stdout[-300:]))
+        n15 = len(shop_calls())
+        r1 = client2("shop-card", "fccard", "--spend-request", "0198e63b-1234-7ab1", "--wait", "1")
+        check("...and a spend request's card isn't read while it's down: refused before Shop's CLI runs", r1.returncode == 2
+              and "required audit sink" in js(r1.stdout).get("reason", "") and len(shop_calls()) == n15, r1.stdout[-300:])
+        rx15.down.discard("/req15")
+        n15 = len(shop_calls())
+        shopflag("gets", content="0")
+        p15 = bg2("shop-complete", "gid://shopify/Checkout/fc1b", "--vm", "pvm", "--shop", "stand-in-store.example", "--instrument", inst2,
+                  "--account", "fcask")
+        uv.expect("Type fcask to allow this one purchase", timeout=60)
+        rx15.down.add("/req15")
+        uv.send("fcask\n")
+        rc, res, text = finish(p15)
+        check("...a sink that goes down while the approval waits: the approved checkout is refused before it's counted and "
+              "completed", rc == 2 and "required audit sink" in res.get("reason", "") and not completed_since(n15), text[-300:])
+        rx15.down.discard("/req15")
+        n15, nrx = len(shop_calls()), len(rx15.got)
+        r1 = complete2("fc1c", "--account", "fcagent")
+        tag15 = "checkout:" + hashlib.sha256(b"gid://shopify/Checkout/fc1c").hexdigest()[:16]
+        begins15 = [json.loads(x["body"]).get("data", {}) for x in rx15.got[nrx:]]          # (with the earlier ones' backlog)
+        begins15 = [b for b in begins15 if b.get("op") == "begin" and b.get("use") == "shop_complete" and b.get("checkout") == tag15]
+        check("...and once it's back, the checkout is completed, after the sink acknowledged its record twice (before the "
+              "approval, and before the spending record and the completion)", r1.returncode == 0 and js(r1.stdout).get("outcome") == "completed"
+              and len(completed_since(n15)) == 1 and len(begins15) == 2, (r1.stdout[-300:], begins15))
+        tty2([BIN, "audit-sink", "remove", "req15"], [("Vault passphrase", PASS + "\n")])
+        lock2(uv)
+
     # --- no value anywhere -------------------------------------------------------------------------------------------------
     with section('no value anywhere'):
         recs = json.dumps(audit_recs())

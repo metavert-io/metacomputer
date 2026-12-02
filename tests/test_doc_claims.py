@@ -774,6 +774,23 @@ def replaces_only_unchanged():
             and "os.O_NOFOLLOW" in function_src("lib/agent_setup.py", "_nofollow"))
 
 
+def shop_waits_for_required_sinks():
+    """A Shop checkout asks the required audit sinks before its approval and again between its second read and its
+    reservation (the completion follows that directly); a spend request's card before Shop's CLI runs; a card purchase
+    and an AP2 signature as before."""
+    s = raw("payments/shop/vault/ShopServer.swift")
+    first = 'if let why = requiredSinkProblem("shop_complete", fields, who) { return payFinish("pay", fields, denied(why), who, approval: "-") }'
+    again = 'if let why = requiredSinkProblem("shop_complete", fields, who) {\n            return payFinish("pay", fields, denied(why), who, approval: auth.how, requestID: auth.requestID)'
+    card = 'if let why = requiredSinkProblem("shop_card", fields, who) { return payFinish("shop_card", fields, denied(why), who, approval: "-") }'
+    return (s.count('requiredSinkProblem("shop_complete"') == 2 and first in s and again in s and card in s
+            and s.index(first) < s.index("let auth = authorizePurchase(")
+            and s.index("let (co2, why2, raw2) = readCheckout()") < s.index(again) < s.index("if let why = reserveAccountCompletion(pu, s, tag:")
+            < s.index('runShop(["checkout", "complete", checkout')
+            and s.index(card) < s.index('runShop(["spend-request", "get", sr')
+            and 'if let why = requiredSinkProblem("pay", fields, who) { return payFinish("pay", fields, denied(why), who, approval: "-") }' in raw("vault/PaymentServer.swift")
+            and 'if let why = requiredSinkProblem("ap2_sign", fields, who)' in raw("payments/ap2/vault/AP2Rail.swift"))
+
+
 def vault_types_on_its_own_path():
     """The vault reaches the VM with /usr/bin/ssh itself; nothing in vault/ talks to the hub."""
     files = [f for f in os.listdir(os.path.join(LAB, "vault")) if f.endswith(".swift")]
@@ -3519,6 +3536,23 @@ CLAIMS = [
      lambda m: '"event": "payment.pending_rejected"' in raw("vault/PaymentServer.swift")
      and "if !pendingJournal(p).1.isEmpty {" in raw("vault/PaymentServer.swift")
      and 'try requireTTY("spend-resolve")' in raw("payments/shop/vault/ShopCommands.swift")),
+    # Payments that fail closed: the required audit sinks for Shop's purchases too
+    ("SECURITY.md", r"While one can't be reached, fills, purchases \(a card's, an AP2 signature, a Shop checkout before it's "
+                    r"approved and again before it's counted and completed, a Shop spend request's card before Shop's CLI runs\), "
+                    r"tokens and session saves and loads are refused \(exit 2\)",
+     lambda m: shop_waits_for_required_sinks()),
+    ("SECURITY.md", r"With a required audit sink, every one must have acknowledged the checkout's record before it's approved, and "
+                    r"again right before it's counted and completed \(a spend request's card: before Shop's CLI runs\)",
+     lambda m: shop_waits_for_required_sinks()),
+    ("docs/payments.md", r"nothing goes ahead until every required sink has acknowledged that step's record: a card purchase before "
+                         r"it asks you, an AP2 signature before it asks, a Shop checkout before it's approved and again right before "
+                         r"it's counted and completed, a Shop spend request's card before Shop's CLI runs",
+     lambda m: shop_waits_for_required_sinks()
+     and raw("vault/PaymentServer.swift").index('requiredSinkProblem("pay", fields, who)') < raw("vault/PaymentServer.swift").index("let auth = authorizePurchase(s, p, name: name, origin: origin, frames: frames")
+     and raw("payments/ap2/vault/AP2Rail.swift").index('requiredSinkProblem("ap2_sign"') < raw("payments/ap2/vault/AP2Rail.swift").index("let auth = authorizePurchase(")),
+    ("docs/guide.md", r"While one can't be reached, fills, purchases \(a Shop checkout's too, before it's approved and again before "
+                      r"it's completed\), tokens and session saves and loads are refused",
+     lambda m: shop_waits_for_required_sinks()),
     ("SECURITY.md", r"the payable total's own currency, when it names one,\s+must be the checkout's",
      lambda m: 'if let c = payable[0]["currency"] { guard let cs = c as? String else' in raw("payments/ap2/vault/AP2.swift")),
     ("SECURITY.md", r"A clip-path counts only\s+when it can be placed exactly",
