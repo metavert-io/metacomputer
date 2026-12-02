@@ -17,7 +17,7 @@ import re
 import input_reset
 import owners
 from browserkit import manifests as browsers  # (browsers/<name>/manifest.json: which windows get which guard)
-from hubguards import CLI, MCOMP_CLI, Refusal
+from hubguards import CLI, MCOMP_CLI, Refusal, fails_closed
 from hubguards.targets import INPUT_TOOLS, KEY_TOOLS, names_target
 
 MPX_RE = re.compile(r"mpx_(?:uinput|pointer)|click_type_mpx|virtual master (?:keyboard|pointer)")
@@ -203,6 +203,13 @@ def check(hub, call):
     return None
 
 
+def devices_used_failed(hub, r):
+    """devices_used's failure step (run_each): whether the route was used can't be told, so it counts as used (the
+    guarded browser's next keyboard input gets an input reset first)."""
+    hub.mpx_dirty = True
+
+
+@fails_closed(devices_used_failed)
 def devices_used(hub, r):
     """RESULT: an answer showing the driver's virtual-device route marks the devices as used."""
     tool = r.tool

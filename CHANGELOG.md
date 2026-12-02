@@ -22,6 +22,20 @@ All notable changes to metacomputer are recorded here. The format follows
   driver message, event and note is byte for byte the same. The code digest a hub records (`metacomputer update`
   compares it) covers `lib/hubguards/` too. `lib/mcp_hub.py` went from 5,440 lines to 3,068.
 
+### Fixed
+
+- **A result the hub's checks didn't finish no longer goes out as if checked** (`lib/hubguards/__init__.py` run_each;
+  SECURITY.md "The hub and its guards", "Hidden page text"). The steps the hub runs on a call's result shared one try:
+  one that raised skipped every step after it, and the answer still went out. A `run_steps` answer whose
+  `observation.state` was a truthy non-object (`[1]`) made the coordinate guard's layout step raise, so instruction-like
+  or hidden page text beside it went out unmarked. The layout step now reads each part only in its shape, and each step
+  on a result runs on its own: one that raises is logged (its name and the exception's type) and the rest still run.
+  When the hidden-text step itself fails, the answer gets the hub's note that its check failed (what SECURITY.md
+  already promised for a failure inside the check); when the bot-check step fails, the read says it wasn't checked and
+  the window keeps its mark; when the virtual-device step fails, the devices count as used. If even that note can't be
+  added, the answer is withheld (the hub's words only, as an error). Tests: `tests/test_hubguards.py` (the malformed
+  state beside instruction-like text, a step that raises at RESULT, each check's step failing, the answer withheld).
+
 ## [0.8.0] - 2026-12-01
 
 ### Added

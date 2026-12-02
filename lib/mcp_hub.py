@@ -1938,8 +1938,10 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
                 added = self.reserve_names(msg)      # first: nothing from the VM may speak in the hub's name
                 try:
                     self.observe(pend, msg, key)
-                except Exception as e:  # never let bookkeeping break the relay
-                    self.note(f"observe failed: {e!r}")
+                except Exception as e:  # never let bookkeeping break the relay; unchecked, the answer doesn't go
+                    self.note(f"observe failed ({type(e).__name__}): the answer is withheld", kind="result step failed")
+                    if isinstance(msg.get("result"), dict):
+                        hubguards.withhold(msg["result"])
             if pend.get("orphan"):
                 return True
             a = hubguards.Answer(pend, msg, m)           # the ANSWER point: a retry, the masks' notes, the hub's ids
@@ -2311,7 +2313,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
         res = msg.get("result")
         if not isinstance(res, dict):
             return
-        hubguards.run(pipeline.RESULT, self, hubguards.Result(pend, msg, res, rec))   # the RESULT point
+        hubguards.run_each(pipeline.RESULT, self, hubguards.Result(pend, msg, res, rec))   # the RESULT point
 
     # --- the hub's own steps at RESULT and ANSWER (lib/hubguards/registry.py: hub.NAME is step_NAME) ------------------
     def step_sessions(self, r):

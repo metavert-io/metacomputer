@@ -7,7 +7,7 @@ removes, blocks or follows; when the check fails the result says so. The event (
 and the site's host only."""
 import hidden_text
 import hub_notes
-from hubguards import clean
+from hubguards import clean, fails_closed
 
 class HiddenMarks:
     """Its part of the hub (registry.PARTS); self is the hub. Its state there: hidden_on, hidden_events (the events'
@@ -50,6 +50,14 @@ def prepare(hub, call):
     return None
 
 
+def mark_failed(hub, r):
+    """mark's failure step (run_each): what prepare() added comes out, and the answer says the check failed, as when the
+    check itself fails inside (mark_hidden_text): never passed on as checked."""
+    hidden_text.restore(r.tool, r.res, r.pend.get("hidden_text"))
+    hub_notes.add(r.res, hidden_text.FAILED_NOTE, front=True)
+
+
+@fails_closed(mark_failed)
 def mark(hub, r):
     """RESULT: hidden page text marked (the VM's own words, before the hub's notes)."""
     if hub.hidden_on and not r.orphan:
