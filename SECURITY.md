@@ -3669,7 +3669,10 @@ What is out of scope, and isn't engineered around:
    read of that window showing another site drops its handles. When a guess's time is up, so is the display it put its
    window on, and the same value found again in that window is still masked (`[secret hidden by metacomputer]`) but
    makes no new handle and holds nothing: no screenshot is withheld and nothing is refused for it (inside a `--begin`
-   shield on that window it gets a handle again; in another window, one of its own). A driver that repeats the same
+   shield on that window it gets a handle again; in another window, one of its own). Its text stays masked wherever it
+   shows, with a label near or not, in reads and in `sh`'s output (the hub keeps a keyed digest of it, never the value).
+   A value a known format finds too, then or later, holds as a known format's, and so does one a `--from` capture took;
+   a guess's value that holds a live key inside it keeps that key's window on display. A driver that repeats the same
    text in every read can't hold the computer that way. When the hub ends, every value goes with it, and it never
    leaves a core file (its core limit is 0, hard, before it holds a value).
 3. **`metacomputer secrets capture HANDLE --as NS/NAME [--to DEST]`** (`lib/capture.py`) asks the hub, which
@@ -3823,12 +3826,15 @@ value or a window is on display, keeps none of the VM's free text (an error's wo
 
 **Its limits, plainly.**
 - **Detection is a heuristic.** Known formats (`lib/secret_formats.json`), labelled values and, on a rule's site or in
-  a shield, every long random string. A guess is never made from the driver's own words: its follow-up and next-call
-  hints (`follow_up`, `next_call`, `hint`), its ids, or the number in a `name=number` pair it writes
-  (`window_id=12345678`): a `name=value` pair is judged on its value alone, and digits alone are never a labelled
-  secret (a known format is still masked everywhere). Every long random string leaves out a run of words, short numbers
-  and extensions joined by `-`, `_`, `.` or `/` (a file's name, a slug, a version), judged by its pieces: a hex id, a
-  hash, base64, a code in groups and a key's shape are still masked. A key in an unknown format shown away from any
+  a shield, every long random string. A guess is never made from the driver's own ids or the number in a `name=number`
+  pair it writes (`window_id=12345678`, in its follow-up and next-call hints too): a `name=value` pair whose name is
+  lowercase words (`window_id`, `element_index`) is judged on its value alone, and digits alone are never a labelled
+  secret (a known format is still masked everywhere). In a command's output outside the hub (`sh`, `inspect`) while a
+  value is held or shown, every long random string leaves out a run of words, short numbers and extensions joined by
+  `-`, `_`, `.` or `/` (a file's name, a slug, a version), judged by its pieces: a hex id, a hash, base64, a code in
+  groups, words each with a number and a key's shape are still masked, while a key made of words (a passphrase) is
+  masked there only when a label is near; in the hub's reads on a rule's site or in a shield, such a run is masked as
+  before. A key in an unknown format shown away from any
   label on a site no rule names isn't caught; neither is one split across elements, shown as a picture, cut short on
   screen (a prefix shows), or spelled out by a page that means to hide it. `--begin` before the key appears closes
   most of that. It can also mask a long id that isn't secret; a window where only a guess showed comes off display once

@@ -40,25 +40,30 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ### Fixed
 
-- **Keys a site makes: fewer false alarms, and a false one no longer holds the computer** (`lib/secretmask.py`;
-  SECURITY.md "Keys a site makes (capture)", the skill's SECRETS.md). The driver's own text after a page that said
-  "Keys" (its popup follow-up, `call get_window_state(pid=1482, window_id=12345678)`) was taken for a labelled secret,
-  and since the driver repeats it in every read, the hub held it for good: screenshots withheld, `run_script` and
-  `metacomputer get` refused, `sh` output masked strongly, until the hub was restarted. Now: a guess is never made from
-  the driver's own words (its `follow_up`, `next_call` and `hint` fields, its ids); a `name=value` token is judged on
-  its value alone, and a value of digits alone is never a labelled secret (known formats still match everywhere).
-  Every long random string (a capture rule's site, a `--begin` shield, `sh` while a value is held) is judged by its
-  pieces: a file's name, a slug, a version or a date joined by `-`, `_`, `.` or `/` (`erdos-504-FG-TASK3-claude.zip`)
-  is no longer masked, while hex ids, hashes, base64, codes in groups and a key's shape still are. A value found only by
-  a guess (a label nearby, or a long random string) now holds for 300 seconds after it was found, never renewed by
-  being read again, and so does the display it put its window on; found again in the same window after that, it's
-  still masked (`[secret hidden by metacomputer]`) but makes no new handle and holds nothing (inside a `--begin` shield
-  on that window it gets a handle again). Known formats keep their hold as before. **Weaker, said so:** a key only a
-  guess found, still on screen in its window after its 300 seconds, no longer withholds screenshots of that window or
-  holds `get` (`--begin` first keeps it held). Tests: `tests/test_secret_capture.py` (a must-mask table and a
-  must-not-mask table: the driver's words and ids, research files' names, slugs, versions, dates, hashes and hex ids
-  without a label; a guess's hold ending, found again in its window and another, inside a shield, a known format's
-  renewed hold); `tests/test_doc_claims.py` pins SECURITY.md's and SECRETS.md's new words.
+- **Keys a site makes: fewer false alarms, and a false one no longer holds the computer** (`lib/secretmask.py`,
+  `lib/capture_gate.py`; SECURITY.md "Keys a site makes (capture)", the skill's SECRETS.md). The driver's own text
+  after a page that said "Keys" (its popup follow-up, `call get_window_state(pid=1482, window_id=12345678)`) was taken
+  for a labelled secret, and since the driver repeats it in every read, the hub held it for good: screenshots withheld,
+  `run_script` and `metacomputer get` refused, `sh` output masked strongly, until the hub was restarted. Now a
+  `name=value` token whose name is lowercase words (`window_id`, `element_index`) is judged on its value alone, and a
+  value of digits alone is never a labelled secret (known formats still match everywhere). In a command's output
+  outside the hub (`sh`, `inspect`) while a value is held or shown, every long random string is judged by its pieces:
+  a file's name, a slug, a version or a date joined by `-`, `_`, `.` or `/` (`erdos-504-FG-TASK3-claude.zip`) is no
+  longer masked, while hex ids, hashes, base64, codes in groups, words each with a number and a key's shape still are
+  (the hub's reads on a rule's site or in a shield mask such a run as before). A value found only by a guess (a label
+  nearby, or a long random string) now holds for 300 seconds after it was found, never renewed by being read again,
+  and so does the display it put its window on; found again in the same window after that, it makes no new handle and
+  holds nothing (inside a `--begin` shield on that window it gets a handle again), and its text stays masked
+  (`[secret hidden by metacomputer]`) wherever it shows, label or not, by a keyed digest the hub keeps (never the
+  value). A value a known format finds too, then or later, holds as a known format's, as does one a `--from` capture
+  took; known formats keep their hold as before. **Weaker, said so:** a key only a guess found, still on screen in its
+  window after its 300 seconds, no longer withholds screenshots of that window or holds `get` (`--begin` first keeps
+  it held), and a key made of words (a passphrase) in `sh`'s output while a value is held is masked only next to a
+  label. Tests: `tests/test_secret_capture.py` (a must-mask table and a must-not-mask table in three modes, a read, a
+  read on a rule's site or in a shield, a command's output: the driver's words and ids, research files' names, slugs,
+  versions, dates, hashes and hex ids without a label; a guess's hold ending, found again in its window and another,
+  with no label, around a live key, inside a shield; a guess a known format or a capture later takes; a known format's
+  renewed hold; the bookkeeping bounded); `tests/test_doc_claims.py` pins SECURITY.md's and SECRETS.md's new words.
 - **A result the hub's checks didn't finish no longer goes out as if checked** (`lib/hubguards/__init__.py` run_each;
   SECURITY.md "The hub and its guards", "Hidden page text"). The steps the hub runs on a call's result shared one try:
   one that raised skipped every step after it, and the answer still went out. A `run_steps` answer whose

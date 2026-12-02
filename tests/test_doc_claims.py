@@ -5076,23 +5076,33 @@ def capture_claims():
          and 'GUESS_KINDS = (LABELLED, RANDOM)' in sm),
         ("SECURITY.md", r"When a guess's time is up, so is the display it put its\s+window on, and the same value found again in that window is still masked \(`\[secret hidden by metacomputer\]`\) but\s+makes no new handle and holds nothing",
          lambda m: secretmask.MASK == "[secret hidden by metacomputer]"
-         and "self.spent[(h.window, self._digest(h.value))] = now" in sm
-         and "and (home, self._digest(v)) in self.spent:" in sm
+         and "self.spent[(h.window, dg)] = now" in sm and "self._spend(h, now)" in sm
+         and "and (home, self._digest(v)) in self.spent)):" in sm
          and "n = replace_values(msg, values, handle_for) - quiet[0]" in sm
          and 'if d.get("guess") is not None' in sm),
         ("SECURITY.md", r"inside a `--begin`\s+shield on that window it gets a handle again",
          lambda m: 'shielded_here = bool(begun) and begun["window_id"] in (None, home)' in sm
-         and "if h is None and values.get(v) in GUESS_KINDS and not shielded_here" in sm),
-        ("SECURITY.md", r"A guess is never made from the driver's own words: its follow-up and next-call\s+hints \(`follow_up`, `next_call`, `hint`\), its ids",
-         lambda m: {"follow_up", "next_call", "hint"} <= secretmask.DRIVER_TEXT_KEYS and "labelled=not drv)" in sm
-         and 'drv or str(key).lower() in DRIVER_TEXT_KEYS))' in sm and "idfield = field is not None and field.lower() in ID_KEYS" in sm),
-        ("SECURITY.md", r"a `name=value` pair is judged on its value alone, and digits alone are never a labelled\s+secret \(a known format is still masked everywhere\)",
-         lambda m: "tok, start = tok[nv.end():], start + nv.end()" in sm and "elif labelled and not tok.isdigit() and entropic(" in sm
+         and "(values.get(v) in GUESS_KINDS and not shielded_here" in sm),
+        ("SECURITY.md", r"A guess is never made from the driver's own ids or the number in a `name=number`\s+pair it writes",
+         lambda m: "nv = _NAME_EQ.match(tok)" in sm and "idfield = field is not None and field.lower() in ID_KEYS" in sm
+         and "DRIVER_TEXT_KEYS" not in sm),
+        ("SECURITY.md", r"a `name=value` pair whose name is\s+lowercase words \(`window_id`, `element_index`\) is judged on its value alone, and digits alone are never a labelled\s+secret \(a known format is still masked everywhere\)",
+         lambda m: "tok, start = tok[nv.end():], start + nv.end()" in sm and "elif not tok.isdigit() and entropic(" in sm
+         and 'if nv and all(_word_piece(p) for p in nv.group(1).split("_") if p):' in sm
+         and '_NAME_EQ = re.compile(r"([a-z][a-z_]{0,40})=(?=[^=])")' in sm
          and sm.index("out = self.known(text)") < sm.index("nv = _NAME_EQ.match(tok)")),
-        ("SECURITY.md", r"Every long random string leaves out a run of words, short numbers\s+and extensions joined by `-`, `_`, `\.` or `/` \(a file's name, a slug, a version\), judged by its pieces",
-         lambda m: "if strong and entropic(tok, smin, sbits) and not wordy(tok):" in sm
+        ("SECURITY.md", r"In a command's output outside the hub \(`sh`, `inspect`\) while a\s+value is held or shown, every long random string leaves out a run of words, short numbers and extensions joined by\s+`-`, `_`, `\.` or `/`",
+         lambda m: "if strong and entropic(tok, smin, sbits) and not (words_ok and wordy(tok)):" in sm
+         and "def mask_texts(self, obj, strong=False, words_ok=True):" in sm
+         and "strong=secretmask.open_shields(run_dir(env)), words_ok=True)" in gate
          and '_PIECE_SEP = re.compile(r"[-_./]")' in sm and not secretmask.wordy("Zq9Xw2Lp7Mn4Bv8Cr3Ty6U")
-         and secretmask.wordy("erdos-504-FG-TASK3-claude")),
+         and not secretmask.wordy("Cobalt7-River93-Violet28-Bamboo6") and secretmask.wordy("erdos-504-FG-TASK3-claude")),
+        ("SECURITY.md", r"Its text stays masked wherever it\s+shows, with a label near or not, in reads and in `sh`'s output \(the hub keeps a keyed digest of it, never the value\)",
+         lambda m: "for v in self.spent_in(msg):" in sm and "values.update(dict.fromkeys(self.spent_in(obj), SPENT))" in sm
+         and "self.spent_any[dg] = now" in sm and "hmac.new(self._spent_key, value.encode(" in sm),
+        ("SECURITY.md", r"A value a known format finds too, then or later, holds as a known format's, and so does one a `--from` capture took",
+         lambda m: "h.guess, h.kind = False, values[v]" in sm and "h.seen, h.sticky, h.guess = now, True, False" in sm
+         and "(val not in found or (found[val] in GUESS_KINDS and kind not in GUESS_KINDS))" in sm),
         ("skills/metacomputer/SECRETS.md", r"stays for (\d+) minutes after it was first found, however often you read it",
          lambda m: secretmask.TTL_S == int(m[1]) * 60 and "        if self.guess:\n            return self.made + ttl\n" in sm),
         ("skills/metacomputer/SECRETS.md", r"The value stays in the hub's memory for about (\d+) minutes after it was last read",

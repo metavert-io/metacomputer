@@ -12,7 +12,7 @@ and the value stays in the hub's memory (CaptureState), for TTL_S seconds after 
 computer, the window and the site the read came from. A value found only by a guess (a label nearby, or every long random
 string: GUESS_KINDS) holds for TTL_S seconds after it was found, never renewed: when it ends, the same value found again
 in the same window is still masked (MASK), but makes no new handle and holds nothing (no screenshot withheld, nothing
-refused) outside a `--begin` shield on that window. `metacomputer secrets capture HANDLE --as NS/NAME` then has the
+refused) outside a `--begin` shield on that window; its text stays masked anywhere, label or not (spent_in). `metacomputer secrets capture HANDLE --as NS/NAME` then has the
 hub hand the value to the vault (vault/Capture.swift), which stores it under the owner's rules; the agent never holds
 it.
 
@@ -21,11 +21,12 @@ What counts as a credential is data (lib/secret_formats.json), never code:
 - a long, high-entropy string next to a label that names a key, secret, token or password (the same line or the two
   lines before it, an accessibility node whose name says so, or one of the two rows before it);
 - on a capture rule's site (the vault's capture-sites.json) and inside a `secrets capture --begin` shield: every long,
-  high-entropy string, known format or not, but a run of words, short numbers and file extensions joined by hyphens,
+  high-entropy string, known format or not; in a command's output outside the hub (`sh`, `inspect`: words_ok) while
+  a value is held or shown, the same but a run of words, short numbers and file extensions joined by hyphens,
   underscores, dots or slashes (a file's name, a slug, a version: wordy());
-and never by a guess (a label nearby) in the driver's own words: its follow-up and next-call hints (DRIVER_TEXT_KEYS),
-its ids (ID_KEYS), or the number in a `name=number` pair it writes (window_id=12345678): a `name=value` token is judged
-on its value alone, and a value of digits alone is never a labelled secret.
+and never by a guess (a label nearby) in the driver's own ids (ID_KEYS, _DRIVER_ID) or the number in a `name=number`
+pair it writes (window_id=12345678): a `name=value` token whose name is a word or words (window_id, element_index) is
+judged on its value alone, and a value of digits alone is never a labelled secret.
 It is a heuristic: a key in a format nobody listed, shown away from any label on a site no rule names, isn't caught
 (`secrets capture --begin` first covers that). A value, once found, is hidden wherever it appears in that message and
 in every later message from that computer while its handle lives. No field is left out because of its name: only an
@@ -98,10 +99,6 @@ SECRET_NOTE = ("metacomputer hid {n} secret(s) in this result as handles (⟦sec
 ID_KEYS = {"element_token", "snapshot_id", "element_index", "parent_index", "tab_id", "target_id", "ref", "session", "capture_id", "window_id", "pid",
            "app_name", "bundle_id", "continuation", "role", "node", "frame", "mode", "status", "code", "tree_format",
            "coordinate_frame", "jsonrpc", "id", "type", "mimeType", "mime_type", "snapshot", "invalidated_snapshot_ids"}
-# The driver's own words about what to do next (a popup's follow-up sentence, a refusal's hint and next call, the frame
-# note): never searched for a labelled secret, whatever label is near (a known format still is, and so is every long
-# random string where those are masked). Their whole value, nested fields too.
-DRIVER_TEXT_KEYS = {"follow_up", "next_call", "hint", "frame_note"}
 CUE_KEYS = {"name", "label", "title", "description", "placeholder", "aria_label", "arialabel", "help", "role_description"}
 VALUE_KEYS = {"value", "text", "content", "current_value", "valuetext", "value_text"}
 SCREEN_KEYS = ("screenshot", "screenshot_base64", "image_base64", "png", "jpeg", "jpg", "webp", "thumbnail",
@@ -124,17 +121,18 @@ PAGE_OWNED_ROLES = DOC_ROLES + ("dialog", "alert", "alert dialog", "file chooser
 # One row of the driver's markdown tree: its indent, index, role, name and (when it has one) value.
 _ROW = re.compile(r'^( *)- \[(\d{1,7})\] ([a-z][a-z ]{0,40}?) "((?:[^"\\\n]|\\.){0,400})"(?: value="((?:[^"\\\n]|\\.){0,4096})")?')
 _TOKEN = re.compile(r"[A-Za-z0-9+/=_-]{16,}")
-# A token that is a name, '=' and a value (window_id=12345678, pid=1482): judged on its value alone. The name is letters
-# and underscores (never a random string's own '=' padding, which ends a token).
-_NAME_EQ = re.compile(r"[A-Za-z][A-Za-z_]{0,40}=(?=[^=])")
+# A token that is a name, '=' and a value (window_id=12345678, pid=1482): judged on its value alone when the name is
+# lowercase words joined by underscores (each a word: _word_piece), never a random string's own '=' padding.
+_NAME_EQ = re.compile(r"([a-z][a-z_]{0,40})=(?=[^=])")
 # The pieces of a joined token (wordy()), and what a piece that reads as a word, a short number or an extension is.
 _PIECE_SEP = re.compile(r"[-_./]")
-_WORD_PIECE = re.compile(r"\d{0,4}([A-Za-z]{2,24})\d{0,4}")
+_WORD_PIECE = re.compile(r"\d{0,4}([A-Za-z]{2,12})\d{0,4}")
 _HEX_PIECE = re.compile(r"[0-9a-fA-F]{8,}")
 _TIME_PIECE = re.compile(r"\d{1,4}T\d{1,4}|\d{1,4}Z")      # a date's and a time's joint, a time's zone (02T14, 22Z)
 _CONSONANTS4 = re.compile(r"[b-df-hj-np-tv-xz]{4}", re.I)
 LABELLED, RANDOM = "a labelled secret", "a long random string"
 GUESS_KINDS = (LABELLED, RANDOM)          # what only a guess finds (not a known format): its hold isn't renewed
+SPENT = "a guess whose hold ended"        # (mask_message: a value found only because its digest is a spent guess's)
 _DRIVER_ID = re.compile(r"^(?:s[0-9a-f]{8}(?::\d+)?|p\d+(?::\d+)?|(?:tab|bt)-[0-9a-f-]{36})$")
 _B64 = re.compile(r"[A-Za-z0-9+/]*={0,2}")
 _DATA_URL = re.compile(r"data:(image|audio|video)/[a-z0-9.+-]{1,40};base64,", re.I)
@@ -174,11 +172,11 @@ class Detector:
             w = w[cut[-3] + 1:]
         return bool(self.labels.search(w))
 
-    def spans(self, text, strong=False, cue=False, labelled=True):
+    def spans(self, text, strong=False, cue=False, words_ok=False):
         """[(start, end, kind)]: known formats; a long high-entropy token after a label (or anywhere when cue: the
-        object or a row before it is labelled so; never when not labelled: the driver's own words); with strong, every
-        long high-entropy token that isn't a run of words (wordy). A `name=value` token is judged on its value alone,
-        and a value of digits alone is never a labelled secret."""
+        object or a row before it is labelled so); with strong, every long high-entropy token (but, with words_ok, a run
+        of words: wordy). A `name=value` token whose name is words is judged on its value alone, and a value of digits
+        alone is never a labelled secret."""
         out = self.known(text)
         lmin, lbits = self.labelled
         smin, sbits = self.site_wide
@@ -187,16 +185,16 @@ class Detector:
             if _DRIVER_ID.match(tok) or "//" in tok:
                 continue
             nv = _NAME_EQ.match(tok)
-            if nv:
+            if nv and all(_word_piece(p) for p in nv.group(1).split("_") if p):
                 tok, start = tok[nv.end():], start + nv.end()
                 if _DRIVER_ID.match(tok):
                     continue
             if any(s <= start < e for s, e, _k in out):
                 continue
             end = start + len(tok)
-            if strong and entropic(tok, smin, sbits) and not wordy(tok):
+            if strong and entropic(tok, smin, sbits) and not (words_ok and wordy(tok)):
                 out.append((start, end, RANDOM))
-            elif labelled and not tok.isdigit() and entropic(tok, lmin, lbits) and (cue or self.cue_before(text, start)):
+            elif not tok.isdigit() and entropic(tok, lmin, lbits) and (cue or self.cue_before(text, start)):
                 out.append((start, end, LABELLED))
         return out
 
@@ -248,6 +246,11 @@ def wordy(tok):
         return False
     words = [p for p in pieces if _word_piece(p)]
     if not any(not p.isdigit() for p in words) or 3 * len(words) < 2 * len(pieces):
+        return False
+    # Most of its words have no digit in them (claude, distance): generated pieces each with a number (Cobalt7-River93)
+    # aren't a file's name.
+    lettered = [p for p in words if not p.isdigit() and not _TIME_PIECE.fullmatch(p)]
+    if 2 * sum(1 for p in lettered if not any(c.isdigit() for c in p)) < len(lettered):
         return False
     return all(len(p) <= 3 for p in pieces if not _word_piece(p))
 
@@ -473,14 +476,13 @@ def _binary(d):
 
 def _walk_strings(value):
     """Every string in a JSON value (keys too), with whether it's a key, its field's name, whether its object or a row
-    before it is labelled as a secret, whether it's in the driver's own words (a field of DRIVER_TEXT_KEYS, at any
-    depth), and how to put a new one in its place. Bounded, without recursion."""
+    before it is labelled as a secret, and how to put a new one in its place. Bounded, without recursion."""
     det = detector()
     root = [value]
-    stack = [(root, 0, None, False, False)]
+    stack = [(root, 0, None, False)]
     seen = 0
     while stack:
-        holder, k, field, cue, drv = stack.pop()
+        holder, k, field, cue = stack.pop()
         v = holder[k]
         seen += 1
         if seen > MAX_NODES:
@@ -491,16 +493,15 @@ def _walk_strings(value):
                            for kk, x in v.items())
             for key in list(v.keys()):
                 if isinstance(key, str):
-                    yield ("key", v, key, None, False, False)
+                    yield ("key", v, key, None, False)
                 if key in skip:
                     continue
-                stack.append((v, key, str(key), cue or (labelled and str(key).lower() in VALUE_KEYS),
-                              drv or str(key).lower() in DRIVER_TEXT_KEYS))
+                stack.append((v, key, str(key), cue or (labelled and str(key).lower() in VALUE_KEYS)))
         elif isinstance(v, list):
             prev = collections.deque(maxlen=2)
             for i, x in enumerate(v):
                 row_cue = cue or any(prev)
-                stack.append((v, i, field, row_cue, drv))
+                stack.append((v, i, field, row_cue))
                 if isinstance(x, dict):
                     words = " ".join(str(y) for kk, y in x.items() if isinstance(y, str) and len(y) <= 200
                                      and str(kk).lower() in CUE_KEYS | VALUE_KEYS)
@@ -510,24 +511,25 @@ def _walk_strings(value):
                 else:
                     prev.append(False)
         elif isinstance(v, str):
-            yield ("value", holder, k, field, cue, drv)
+            yield ("value", holder, k, field, cue)
     return root[0]
 
 
-def find_values(value, strong=False):
-    """{secret value: kind} in a JSON value (keys and strings at any depth)."""
+def find_values(value, strong=False, words_ok=False):
+    """{secret value: kind} in a JSON value (keys and strings at any depth). A value found by a known format anywhere
+    is that format's, whatever a guess elsewhere in it said."""
     det = detector()
     found = {}
-    for where, holder, k, field, cue, drv in list(_walk_strings(value)):
+    for where, holder, k, field, cue in list(_walk_strings(value)):
         s = k if where == "key" else holder[k]
         if not s or len(s) < 8:
             continue
         idfield = field is not None and field.lower() in ID_KEYS
         spans = det.known(s) if idfield else det.spans(s, strong=strong, cue=cue and (field or "").lower() in VALUE_KEYS,
-                                                       labelled=not drv)
+                                                       words_ok=words_ok)
         for a, b, kind in spans:
             val = s[a:b]
-            if val and val not in found:
+            if val and (val not in found or (found[val] in GUESS_KINDS and kind not in GUESS_KINDS)):
                 found[val] = kind
     return found
 
@@ -574,31 +576,31 @@ def replace_values(value, values, replace, neutralize=True):
     return count[0]
 
 
-def mask_value(value, strong=False, extra=()):
+def mask_value(value, strong=False, extra=(), words_ok=False):
     """The stateless form (the action-log relay, sh, the CLI): every secret found, and each of extra (values the hub
-    holds), replaced by MASK, in place. (value, count)."""
-    found = find_values(value, strong=strong)
+    holds), replaced by MASK, in place. words_ok: a command's output (wordy runs aren't random). (value, count)."""
+    found = find_values(value, strong=strong, words_ok=words_ok)
     found.update((v, None) for v in extra if isinstance(v, str) and v)
     n = replace_values(value, found, lambda _v: MASK)
     return value, n
 
 
-def mask_text(text, strong=False, extra=()):
+def mask_text(text, strong=False, extra=(), words_ok=False):
     """Plain text with every secret found replaced by MASK; never raises (text that can't be checked is withheld)."""
     try:
         box = [text]
-        mask_value(box, strong=strong, extra=extra)
+        mask_value(box, strong=strong, extra=extra, words_ok=words_ok)
         return box[0]
     except Exception:
         return "[text withheld: metacomputer couldn't check it for secrets]"
 
 
-def mask_bytes(data, strong=False, extra=()):
+def mask_bytes(data, strong=False, extra=(), words_ok=False):
     """Bytes (a program's output) with every secret masked, whatever they hold: bytes that aren't UTF-8 stay as they
     are around what's masked (they are read as stand-ins, never a reason to skip the check). (bytes, count)."""
     text = data.decode("utf-8", "surrogateescape")
     box = [text]
-    _v, n = mask_value(box, strong=strong, extra=extra)
+    _v, n = mask_value(box, strong=strong, extra=extra, words_ok=words_ok)
     return (box[0].encode("utf-8", "surrogateescape") if n or box[0] != text else data), n
 
 
@@ -753,9 +755,11 @@ class CaptureState:
         self._last_beat = 0.0
         self._sites = (None, frozenset())            # (the sites file's mtime and size, its sites)
         # A guess whose hold ended, by the window it was read in and a keyed digest of its value (never the value): found
-        # there again, it's masked and makes no new handle (outside a --begin shield on that window).
+        # there again, it's masked and makes no new handle (outside a --begin shield on that window); and by its digest
+        # alone, so its text is still masked wherever it shows, label or not (spent_in).
         self._spent_key = secrets.token_bytes(32)
         self.spent = collections.OrderedDict()      # (window, digest) -> when its hold ended
+        self.spent_any = collections.OrderedDict()  # digest -> when its hold ended
 
     # -- the shields' record, for recordings (lib/recording.py blank) and the commands outside the hub --
     def _write(self, rec):
@@ -861,10 +865,42 @@ class CaptureState:
     def _digest(self, value):
         return hmac.new(self._spent_key, value.encode("utf-8", "surrogateescape"), hashlib.sha256).digest()
 
-    def spent_here(self, window, value):
-        """Whether value, a guess, was read in window and its hold there ended (it holds nothing there again)."""
-        with self.lock:
-            return (window, self._digest(value)) in self.spent
+    def _spend(self, h, now):
+        """A guess's hold ended (its expiry): its window and digest kept (never the value), bounded."""
+        dg = self._digest(h.value)
+        self.spent[(h.window, dg)] = now
+        self.spent_any[dg] = now
+        self.spent.move_to_end((h.window, dg))
+        self.spent_any.move_to_end(dg)
+        while len(self.spent) > MAX_SPENT:
+            self.spent.popitem(last=False)
+        while len(self.spent_any) > MAX_SPENT:
+            self.spent_any.popitem(last=False)
+
+    def spent_in(self, value):
+        """The strings in a JSON value that are a spent guess's value (by digest: each long token, and a name=value
+        token's value): still masked, with no label near, after its hold ended."""
+        out = set()
+        if not self.spent_any:
+            return out
+        for where, holder, k, _f, _c in _walk_strings(value):
+            s = k if where == "key" else holder[k]
+            if not isinstance(s, str) or len(s) < 16:
+                continue
+            for m in _TOKEN.finditer(s):
+                tok = m.group()
+                nv = _NAME_EQ.match(tok)
+                for t in (tok, tok[nv.end():] if nv else None):
+                    if t and len(t) >= 8 and self._digest(t) in self.spent_any:
+                        out.add(t)
+        return out
+
+    def _firm(self, hid):
+        """A handle that is no longer a guess's alone (a known format found it, a capture took it): every display it
+        showed in counts as firm (kept until a whole read shows none)."""
+        for d in self.displays.values():
+            if d.get("guess") is not None and hid in d["guess"]:
+                d["guess"] = None
 
     # -- state --
     def sweep(self):
@@ -876,15 +912,15 @@ class CaptureState:
             for hid in [h for h, x in self.handles.items() if x.expires(self.ttl) <= now]:
                 h = self.handles.pop(hid)
                 if h.guess and h.value:
-                    self.spent[(h.window, self._digest(h.value))] = now
-                    while len(self.spent) > MAX_SPENT:
-                        self.spent.popitem(last=False)
+                    self._spend(h, now)
                 h.value = ""
             if self.begun and self.begun["until"] <= now:
                 self.begun = None
-            for w in [w for w, d in self.displays.items() if d.get("guess") is not None
-                      and not any(self.handles.get(x) is not None and self.handles[x].value for x in d["guess"])]:
-                self.displays.pop(w)
+            for w, d in list(self.displays.items()):
+                if d.get("guess") is not None:
+                    d["guess"] = {x for x in d["guess"] if self.handles.get(x) is not None and self.handles[x].value}
+                    if not d["guess"]:
+                        self.displays.pop(w)
             if None in self.displays and not any(h.nowin and h.value for h in self.handles.values()):
                 self.displays.pop(None)
             self._sync_shields()
@@ -999,15 +1035,38 @@ class CaptureState:
             live = {h.value: h for h in self.handles.values() if h.value}
             values = dict.fromkeys(live, None)
             values.update(found)
+            for v in self.spent_in(msg):
+                values.setdefault(v, SPENT)
             quiet, guesses, firm = [0], set(), [False]
+
+            def is_firm(x):
+                """A value that holds as a known format or a capture's (not a guess's alone)."""
+                h = live.get(x)
+                return (not h.guess) if h is not None else values.get(x) not in (None, SPENT) + GUESS_KINDS
+
+            def inner_firm(v):
+                """A firm value inside v (masked with it, as one): it keeps its window on display, and its hold."""
+                hit = False
+                for x in values:
+                    if x != v and len(x) < len(v) and x in v and is_firm(x):
+                        hit = True
+                        if x in live:
+                            live[x].seen = now
+                return hit
 
             def handle_for(v):
                 h = live.get(v)
-                if h is None and values.get(v) in GUESS_KINDS and not shielded_here \
-                        and (home, self._digest(v)) in self.spent:
-                    # A guess whose hold in this window ended: masked, and holds nothing (no handle, no display).
-                    quiet[0] += 1
+                if h is None and (values.get(v) == SPENT or (values.get(v) in GUESS_KINDS and not shielded_here
+                                                            and (home, self._digest(v)) in self.spent)):
+                    # A guess whose hold ended (in this window; or its digest alone, label or not): masked, and holds
+                    # nothing (no handle, no display), unless a firm value is inside it.
+                    if inner_firm(v):
+                        firm[0] = True
+                    else:
+                        quiet[0] += 1
                     return MASK
+                if inner_firm(v):
+                    firm[0] = True
                 if h is not None:
                     h.seen = now
                     h.nowin = h.nowin or window is None
@@ -1015,6 +1074,10 @@ class CaptureState:
                         # A value first read where no page was known, now read in a window whose page is: bound to it.
                         h.window, h.pid, h.site = window, pid, site
                         h.shown = safe_site(site, live)
+                    if h.guess and values.get(v) not in (None, SPENT) + GUESS_KINDS:
+                        # A known format found it now: it holds as one from here on (renewed, its displays kept).
+                        h.guess, h.kind = False, values[v]
+                        self._firm(h.hid)
                     if h.guess:
                         guesses.add(h.hid)
                     else:
@@ -1053,7 +1116,8 @@ class CaptureState:
         with self.lock:
             for h in self.handles.values():
                 if h.value == value:
-                    h.seen, h.sticky = now, True
+                    h.seen, h.sticky, h.guess = now, True, False
+                    self._firm(h.hid)
                     break
             else:
                 h = Handle(_new_hid(self.handles), value, window, pid, site, kind, now,
@@ -1112,14 +1176,16 @@ class CaptureState:
                 return 0
             return replace_values(obj, live, lambda v: live[v].text(), neutralize=False)
 
-    def mask_texts(self, obj, strong=False):
+    def mask_texts(self, obj, strong=False, words_ok=True):
         """Text a command outside the hub was given by the VM (`metacomputer sh`'s output, `inspect`'s): every value the
-        hub holds as its handle, every other secret the detectors find as MASK; in place (no new handle, no window on
-        display). Returns how many."""
-        found = find_values(obj, strong=strong)
+        hub holds as its handle, every other secret the detectors find (with words_ok: a run of words isn't a random
+        string, a command's output being full of files' names) and every spent guess's value as MASK; in place (no new
+        handle, no window on display). Returns how many."""
+        found = find_values(obj, strong=strong, words_ok=words_ok)
         with self.lock:
             live = {h.value: h for h in self.handles.values() if h.value}
             values = dict(found)
+            values.update(dict.fromkeys(self.spent_in(obj), SPENT))
             values.update(dict.fromkeys(live, None))
             return replace_values(obj, values, lambda v: live[v].text() if v in live else MASK)
 
