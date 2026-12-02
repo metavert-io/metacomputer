@@ -3338,7 +3338,7 @@ only), so no dialog is ever shown:
   about 10 s while requests expire on time;
 - no value in any output, the audit log or the events, and none of the test switches in a release build.
 
-`python3 tests/test_secret_capture.py` (about 330 checks, about 5 minutes; no VM, no network, no real key or account)
+`python3 tests/test_secret_capture.py` (about 370 checks, about 5 minutes; no VM, no network, no real key or account)
 covers keys a site makes (`secrets capture`; SECURITY.md "Keys a site makes (capture)"): a TEST build of the vault in a
 folder of its own, every passphrase and approval typed into a pseudo-terminal, the hub served from a thread with a
 stand-in driver (a console page that shows keys, a hostile page, a terminal, the clipboard), and stand-in destination
@@ -3363,7 +3363,10 @@ in the test, so no file holds one whole.
   format's renewed hold, the bookkeeping bounded, values in separate fields never matched across them, every longer
   value with a key inside it held as that key (live ones too), handles made in the order values are met (nested
   values can't push the live ones out), the hub's brackets in a held value, and 10,000 values in one message masked in
-  time;
+  time; and the review's round: a guess's display kept until its time when its handle was pushed out or its window
+  moved on, a spent guess's text given a handle in a shield, control characters never in a handle's value nor matched
+  across fields, the inner search charged by the keys' length, the `name=value` examples masked again, the action log
+  while a spent guess's text is masked, and a `--from field` capture of a spent guess refused;
 - **masking in each read** through the hub: a window's tree, a page read, a browser state (its tab ids kept), a
   script's result, the clipboard, the hub's notes; `sh` output (best effort; binary output as it is) and the action
   log's records;

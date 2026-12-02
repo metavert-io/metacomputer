@@ -124,6 +124,7 @@ PAGE_OWNED_ROLES = DOC_ROLES + ("dialog", "alert", "alert dialog", "file chooser
 # One row of the driver's markdown tree: its indent, index, role, name and (when it has one) value.
 _ROW = re.compile(r'^( *)- \[(\d{1,7})\] ([a-z][a-z ]{0,40}?) "((?:[^"\\\n]|\\.){0,400})"(?: value="((?:[^"\\\n]|\\.){0,4096})")?')
 _TOKEN = re.compile(r"[A-Za-z0-9+/=_-]{16,}")
+_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")   # never in a handle's value (a PEM's line breaks are)
 # A token that is a name, '=' and a value (window_id=12345678, pid=1482): judged on its value alone when the name is
 # lowercase words joined by underscores (each a word: _word_piece), never a random string's own '=' padding.
 _NAME_EQ = re.compile(r"([a-z][a-z_]{0,40})=(?=[^=])")
@@ -177,28 +178,39 @@ class Detector:
     def spans(self, text, strong=False, cue=False, words_ok=False):
         """[(start, end, kind)]: known formats; a long high-entropy token after a label (or anywhere when cue: the
         object or a row before it is labelled so); with strong, every long high-entropy token (but, with words_ok, a run
-        of words: wordy). A `name=value` token whose name is words is judged on its value alone, and a value of digits
-        alone is never a labelled secret."""
+        of words: wordy). A `name=value` token whose name is words is masked when either the whole token or its value
+        qualifies (the value alone when it does), and passed over only when its value is digits alone or a driver id
+        (window_id=12345678): the name is never stripped to judge less."""
         out = self.known(text)
-        lmin, lbits = self.labelled
-        smin, sbits = self.site_wide
         for m in _TOKEN.finditer(text):
             tok, start = m.group(), m.start()
             if _DRIVER_ID.match(tok) or "//" in tok:
                 continue
             nv = _NAME_EQ.match(tok)
+            cands = [(tok, start)]
             if nv and all(_word_piece(p) for p in nv.group(1).split("_") if p):
-                tok, start = tok[nv.end():], start + nv.end()
-                if _DRIVER_ID.match(tok):
-                    continue
-            if any(s <= start < e for s, e, _k in out):
-                continue
-            end = start + len(tok)
-            if strong and entropic(tok, smin, sbits) and not (words_ok and wordy(tok)):
-                out.append((start, end, RANDOM))
-            elif not tok.isdigit() and entropic(tok, lmin, lbits) and (cue or self.cue_before(text, start)):
-                out.append((start, end, LABELLED))
+                val = tok[nv.end():]
+                if val.isdigit() or _DRIVER_ID.match(val):
+                    continue            # the driver's name=number or name=id (window_id=12345678): no guess
+                cands.insert(0, (val, start + nv.end()))     # the value alone first, then the whole token
+            if any(s <= at < e for _t, at in cands for s, e, _k in out):
+                continue                # (a known format already masks it, or its value)
+            for t, at in cands:
+                kind = self._guess(text, t, at, strong, cue, words_ok)
+                if kind:
+                    out.append((at, at + len(t), kind))
+                    break
         return out
+
+    def _guess(self, text, tok, start, strong, cue, words_ok):
+        """RANDOM or LABELLED when tok (at start in text) is a long random string to mask, else None."""
+        lmin, lbits = self.labelled
+        smin, sbits = self.site_wide
+        if strong and entropic(tok, smin, sbits) and not (words_ok and wordy(tok)):
+            return RANDOM
+        if not tok.isdigit() and entropic(tok, lmin, lbits) and (cue or self.cue_before(text, start)):
+            return LABELLED
+        return None
 
 
 def entropic(tok, min_len, min_bits):
@@ -855,8 +867,10 @@ class CaptureState:
             want[w] = d["since"]
         if self.begun:
             want.setdefault(self.begun["window_id"], self.begun["since"])
-        if any(h.value for h in self.handles.values()):
-            want[LIVE_KEY] = min(h.made for h in self.handles.values())
+        if any(h.value for h in self.handles.values()) or self.quiet:
+            # (a spent guess's text too: the action-log relay, which can't ask what the hub masks, keeps none of the
+            # VM's free text while this is open)
+            want[LIVE_KEY] = min([h.made for h in self.handles.values()] + [q["made"] for q in self.quiet.values()])
         return want
 
     def _sync_shields(self):
@@ -886,24 +900,34 @@ class CaptureState:
                          "pid": os.getpid()})
 
     def _display_on(self, window, since, strong, guesses=None):
-        """window on display. guesses: the handles of guesses alone that showed in it (None: something else did, a
-        known format or a value a capture took): a window only guesses put on display goes off when they've all
-        ended."""
+        """window on display. guesses: {handle id: when its hold ends} of the guesses alone that showed in it (None:
+        something else did, a known format or a value a capture took): a window only guesses put on display goes off
+        when the last of those times has passed (or at a whole read that shows none), whatever became of the handles
+        (one pushed out at MAX_HANDLES, or dropped when its own window moved on, still counts until its time)."""
         d = self.displays.get(window)
         if d is None:
             self.displays[window] = {"since": since, "strong": bool(strong),
-                                     "guess": set(guesses) if guesses is not None else None}
+                                     "guess": dict(guesses) if guesses is not None else None}
         else:
             d["strong"] = d["strong"] or bool(strong)
             if d.get("guess") is not None:
-                d["guess"] = d["guess"] | set(guesses) if guesses is not None else None
+                if guesses is None:
+                    d["guess"] = None
+                else:
+                    for hid, until in guesses.items():
+                        d["guess"][hid] = max(until, d["guess"].get(hid, 0))
+        d = self.displays[window]
+        if d.get("guess") is not None and len(d["guess"]) > MAX_SPENT:
+            d["guess"] = None           # (more than it keeps track of: held until a whole read shows none)
 
     def _digest(self, value):
         return hmac.new(self._spent_key, value.encode("utf-8", "surrogateescape"), hashlib.sha256).digest()
 
     def _spend(self, h, now):
-        """A guess's hold ended (its expiry, or the owner's release): its window and digest kept (bounded), and its value
-        kept for masking only while its handle would have lived (quiet: no hold, no display, no capture)."""
+        """A guess's hold ended at its expiry (sweep) or by the owner's release (release()); a handle pushed out at
+        MAX_HANDLES, dropped when its window moved on or when the hub ends isn't spent: its window and digest kept
+        (bounded), and its value kept for masking only while its handle would have lived (quiet: no hold, no display,
+        no capture)."""
         dg = self._digest(h.value)
         self.spent[(h.window, dg)] = now
         self.spent.move_to_end((h.window, dg))
@@ -945,7 +969,7 @@ class CaptureState:
                 self.begun = None
             for w, d in list(self.displays.items()):
                 if d.get("guess") is not None:
-                    d["guess"] = {x for x in d["guess"] if self.handles.get(x) is not None and self.handles[x].value}
+                    d["guess"] = {x: until for x, until in d["guess"].items() if until > now}
                     if not d["guess"]:
                         self.displays.pop(w)
             if None in self.displays and not any(h.nowin and h.value for h in self.handles.values()):
@@ -1063,14 +1087,17 @@ class CaptureState:
             # Each live handle's value the message shows (on its text as the replacement sees it, the VM's handle
             # brackets taken out; at most MAX_HANDLES searches), even inside a longer value masked with it: renewed,
             # bound, promoted when a known format finds it now, and it keeps its window on display.
-            text = "\0".join(neutral(k if where == "key" else holder[k])
-                              for where, holder, k, _f, _c in _walk_strings(msg))
-            guesses, firm, quiet_n, made = set(), False, [0], []
+            strings = [neutral(k if where == "key" else holder[k]) for where, holder, k, _f, _c in _walk_strings(msg)]
+
+            def shows(v):
+                return any(v in x for x in strings)       # each string on its own, as the replacement matches
+            guesses, firm, quiet_n, made = {}, False, [0], []
             # A known format anywhere in the message puts its window on display, masked on its own or inside a longer
             # value; a longer value with one inside it holds as a known format's (live below, new in handle_for).
             known = sorted((v for v, k in found.items() if k not in GUESS_KINDS), key=len, reverse=True)
             firm = bool(known)
             inner_rx = re.compile("|".join(re.escape(v) for v in known)) if known else None
+            known_chars = sum(len(v) for v in known)
             work = [0]
 
             def inner_kind(v):
@@ -1078,13 +1105,13 @@ class CaptureState:
                 guess counts as holding one (it can't be told cheaply, so it holds: never less)."""
                 if inner_rx is None:
                     return None
-                work[0] += len(v) * len(known)
+                work[0] += len(v) * known_chars     # (the alternation tries every key at each position)
                 if work[0] > INNER_WORK:
                     self.unchecked += 1
                     return "a secret (not checked for a key inside it)"
                 m = inner_rx.search(v)
                 return found[m.group()] if m else None
-            for h in [h for h in live.values() if h.value in text]:
+            for h in [h for h in live.values() if shows(h.value)]:
                 h.seen = now
                 h.nowin = h.nowin or window is None
                 if window is not None and site and not h.site:
@@ -1099,12 +1126,12 @@ class CaptureState:
                     h.guess, h.kind = False, kind if kind is not None and kind not in GUESS_KINDS else inner
                     self._firm(h.hid)
                 if h.guess:
-                    guesses.add(h.hid)
+                    guesses[h.hid] = h.expires(self.ttl)
                 else:
                     firm = True
             quiet = set()
             for v, q in self.quiet.items():
-                if v in text and v not in live:
+                if v not in live and shows(v):
                     q["seen"] = now         # a spent guess's text, masked while reads keep showing it (holds nothing)
                     quiet.add(v)
             values = dict.fromkeys(live, None)
@@ -1121,12 +1148,12 @@ class CaptureState:
                     return h.text()
                 kind = values.get(v)
                 m = inner_kind(v) if kind is None or kind in GUESS_KINDS else None
-                if m is None and ((kind is None and v in quiet) or (kind in GUESS_KINDS and not shielded_here
-                                                 and (home, self._digest(v)) in self.spent)):
-                    quiet_n[0] += 1         # a guess whose hold ended: masked, and holds nothing
+                if m is None and not shielded_here and ((kind is None and v in quiet) or (
+                        kind in GUESS_KINDS and (home, self._digest(v)) in self.spent)):
+                    quiet_n[0] += 1         # a guess whose hold ended: masked, and holds nothing (in a shield: a handle)
                     return MASK
-                if len(v) > MAX_VALUE:
-                    firm_box[0] = True
+                if len(v) > MAX_VALUE or _CONTROL.search(v):
+                    firm_box[0] = True      # (a value no handle takes: too long, or a control character in it)
                     return MASK
                 h = Handle(_new_hid(self.handles), v, home, pid, site, m or kind or "a secret", now, held=live)
                 h.nowin = window is None
@@ -1136,7 +1163,7 @@ class CaptureState:
                 live[v] = h
                 made.append(h)
                 if h.guess:
-                    guesses.add(h.hid)
+                    guesses[h.hid] = h.expires(self.ttl)
                 else:
                     firm_box[0] = True
                 return h.text()

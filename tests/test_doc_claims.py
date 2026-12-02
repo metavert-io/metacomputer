@@ -5077,19 +5077,28 @@ def capture_claims():
         ("SECURITY.md", r"When a guess's time is up, so is the display it put its\s+window on, and the same value found again in that window is still masked \(`\[secret hidden by metacomputer\]`\) but\s+makes no new handle and holds nothing",
          lambda m: secretmask.MASK == "[secret hidden by metacomputer]"
          and "self.spent[(h.window, dg)] = now" in sm and "self._spend(h, now)" in sm
-         and "(kind in GUESS_KINDS and not shielded_here\n                                                 and (home, self._digest(v)) in self.spent)" in sm
+         and "if m is None and not shielded_here and ((kind is None and v in quiet) or (" in sm
+         and "kind in GUESS_KINDS and (home, self._digest(v)) in self.spent)):" in sm
          and 'if d.get("guess") is not None' in sm),
         ("SECURITY.md", r"inside a `--begin`\s+shield on that window it gets a handle again",
          lambda m: 'shielded_here = bool(begun) and begun["window_id"] in (None, home)' in sm
-         and "(kind in GUESS_KINDS and not shielded_here" in sm),
+         and "if m is None and not shielded_here and ((kind is None and v in quiet) or (" in sm),
         ("SECURITY.md", r"A guess is never made from the driver's own ids or the number in a `name=number`\s+pair it writes",
          lambda m: "nv = _NAME_EQ.match(tok)" in sm and "idfield = field is not None and field.lower() in ID_KEYS" in sm
          and "DRIVER_TEXT_KEYS" not in sm),
-        ("SECURITY.md", r"a `name=value` pair whose name is\s+lowercase words \(`window_id`, `element_index`\) is judged on its value alone, and digits alone are never a labelled\s+secret \(a known format is still masked everywhere\)",
-         lambda m: "tok, start = tok[nv.end():], start + nv.end()" in sm and "elif not tok.isdigit() and entropic(" in sm
+        ("SECURITY.md", r"a `name=value` pair whose name is\s+lowercase words \(`window_id`, `element_index`\) is passed over only when its value is digits alone or a driver's id,\s+and otherwise masked when either the whole pair or its value qualifies \(the name is never stripped to judge less\)",
+         lambda m: "if val.isdigit() or _DRIVER_ID.match(val):" in sm
+         and "cands.insert(0, (val, start + nv.end()))" in sm and "for t, at in cands:" in sm
          and 'if nv and all(_word_piece(p) for p in nv.group(1).split("_") if p):' in sm
          and '_NAME_EQ = re.compile(r"([a-z][a-z_]{0,40})=(?=[^=])")' in sm
+         and "if not tok.isdigit() and entropic(tok, lmin, lbits)" in sm
          and sm.index("out = self.known(text)") < sm.index("nv = _NAME_EQ.match(tok)")),
+        ("CLAUDE.md", r"a value only a guess found, a label nearby or a long random string, holds for its first\s+TTL_S only, never renewed, and its display ends then too",
+         lambda m: "        if self.guess:\n            return self.made + ttl\n" in sm
+         and 'd["guess"] = {x: until for x, until in d["guess"].items() if until > now}' in sm),
+        ("SECURITY.md", r"while the hub holds a\s+value, a window is on display or a spent guess's text is still masked, keeps none of the VM's free text",
+         lambda m: "if any(h.value for h in self.handles.values()) or self.quiet:" in sm and "if held and not own:" in alog
+         and 'rec["result"]["text"] = HELD_TEXT' in alog),
         ("SECURITY.md", r"In a command's output outside the hub \(`sh`, `inspect`\) while a\s+value is held or shown, every long random string leaves out a run of words, short numbers and extensions joined by\s+`-`, `_`, `\.` or `/`",
          lambda m: "if strong and entropic(tok, smin, sbits) and not (words_ok and wordy(tok)):" in sm
          and "def mask_texts(self, obj, strong=False, words_ok=True):" in sm
@@ -5099,16 +5108,17 @@ def capture_claims():
         ("SECURITY.md", r"Its text stays masked wherever it\s+shows, with a label near or not, in reads and in `sh`'s output, for as long as its handle would have lived before\s+\((\d+) seconds after a read last showed it, at most (\d+) seconds after it was found",
          lambda m: secretmask.TTL_S == int(m[1]) and secretmask.MAX_LIFE_S == int(m[2])
          and 'return min(q["seen"] + self.ttl, q["made"] + max(self.ttl, MAX_LIFE_S))' in sm
-         and "for v, q in self.quiet.items():\n                if v in text and v not in live:" in sm
+         and "for v, q in self.quiet.items():\n                if v not in live and shows(v):" in sm
          and "values.update(dict.fromkeys(self.quiet))" in sm and "extra=self.capture.masked_values())" in hub
          and "self.quiet.clear()" in sm and "hmac.new(self._spent_key, value.encode(" in sm),
         ("SECURITY.md", r"A value a known format finds too, then or later, holds as a known format's, and so does one\s+a `--from` capture took, and so does a longer value with a known format inside it \(masked as one with it; the search\s+for one is bounded per message, and past the bound a guess holds as a known format's, never less\); what a\s+read shows is decided before anything is replaced",
          lambda m: "h.guess, h.kind = False, kind" in sm and "h.seen, h.sticky, h.guess = now, True, False" in sm
          and "(val not in found or (found[val] in GUESS_KINDS and kind not in GUESS_KINDS))" in sm
-         and "for h in [h for h in live.values() if h.value in text]:" in sm
+         and "for h in [h for h in live.values() if shows(h.value)]:" in sm
+         and "return any(v in x for x in strings)" in sm and "work[0] += len(v) * known_chars" in sm
          and "m = inner_kind(v) if kind is None or kind in GUESS_KINDS else None" in sm
          and "if work[0] > INNER_WORK:" in sm and 'return "a secret (not checked for a key inside it)"' in sm
-         and sm.index("for h in [h for h in live.values() if h.value in text]:")
+         and sm.index("for h in [h for h in live.values() if shows(h.value)]:")
          < sm.index("n = replace_values(msg, values, handle_for) - quiet_n[0]")),
         ("SECURITY.md", r"Every refusal a hold causes says what holds it: the hub's\s+screenshot note and its refusals \(a zoom, the desktop, `run_script`, a recording\), `get`, `task finish` and `shot`\s+\(through `lib/capture_gate.py`\), and `sh`'s note",
          lambda m: "return secretmask.SHIELD_REFUSAL.format(what=what, where=where) + extra + \" \" + self.capture.why()" in hub
@@ -5235,8 +5245,6 @@ def capture_claims():
          and 'out="$(printf \'%s\' "$out" | capture_gate mask)"' in cli),
         ("SECURITY.md", r"the run of key-like\s+characters on each side of a long output's cut withheld",
          lambda m: "head, tail = secretmask.trim_cut(utf8_cut_end(st[\"head\"]), utf8_cut_start(st[\"tail\"]))" in vsh),
-        ("SECURITY.md", r"while the hub holds a\s+value or a window is on display, keeps none of the VM's free text",
-         lambda m: "if held and not own:" in alog and 'rec["result"]["text"] = HELD_TEXT' in alog),
         ("SECURITY.md", r"`metacomputer get` and `task finish` refuse while the hub holds a value or a window is on display",
          lambda m: 'capture_gate check --what "metacomputer get" || gate=$?' in cli
          and 'capture_gate check --what "metacomputer task finish' in cli and "def live(env=None):" in gate),

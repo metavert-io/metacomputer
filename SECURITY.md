@@ -3827,8 +3827,8 @@ characters on each side of a long output's cut withheld (a key that crosses it c
 every field of `sh --json` (the VM's message, notes, warnings) too; output that can't be checked is withheld. They ask
 the hub over its socket, as a status connection, and never start it: no hub running means no value is held. The
 action-log relay, which sees the connection before the hub, masks with the same detectors and, while the hub holds a
-value or a window is on display, keeps none of the VM's free text (an error's words, a result's text with
-`ACTION_LOG_TEXT=keep`): a fixed sentence instead.
+value, a window is on display or a spent guess's text is still masked, keeps none of the VM's free text (an error's
+words, a result's text with `ACTION_LOG_TEXT=keep`): a fixed sentence instead.
 
 **What holds the computer, and ending a hold (yours).** Every refusal a hold causes says what holds it: the hub's
 screenshot note and its refusals (a zoom, the desktop, `run_script`, a recording), `get`, `task finish` and `shot`
@@ -3856,8 +3856,9 @@ no client connected, no call running, no recording, nothing held or shown.
 - **Detection is a heuristic.** Known formats (`lib/secret_formats.json`), labelled values and, on a rule's site or in
   a shield, every long random string. A guess is never made from the driver's own ids or the number in a `name=number`
   pair it writes (`window_id=12345678`, in its follow-up and next-call hints too): a `name=value` pair whose name is
-  lowercase words (`window_id`, `element_index`) is judged on its value alone, and digits alone are never a labelled
-  secret (a known format is still masked everywhere). In a command's output outside the hub (`sh`, `inspect`) while a
+  lowercase words (`window_id`, `element_index`) is passed over only when its value is digits alone or a driver's id,
+  and otherwise masked when either the whole pair or its value qualifies (the name is never stripped to judge less);
+  digits alone are never a labelled secret, and a known format is still masked everywhere. In a command's output outside the hub (`sh`, `inspect`) while a
   value is held or shown, every long random string leaves out a run of words, short numbers and extensions joined by
   `-`, `_`, `.` or `/` (a file's name, a slug, a version), judged by its pieces: a hex id, a hash, base64, a code in
   groups, words each with a number and a key's shape are still masked, while a key made of words (a passphrase) is

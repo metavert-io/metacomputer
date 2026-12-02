@@ -84,8 +84,9 @@ All notable changes to metacomputer are recorded here. The format follows
   after a page that said "Keys" (its popup follow-up, `call get_window_state(pid=1482, window_id=12345678)`) was taken
   for a labelled secret, and since the driver repeats it in every read, the hub held it for good: screenshots withheld,
   `run_script` and `metacomputer get` refused, `sh` output masked strongly, until the hub was restarted. Now a
-  `name=value` token whose name is lowercase words (`window_id`, `element_index`) is judged on its value alone, and a
-  value of digits alone is never a labelled secret (known formats still match everywhere). In a command's output
+  `name=value` token whose name is lowercase words (`window_id`, `element_index`) is passed over when its value is
+  digits alone or a driver's id, and otherwise masked when either the whole token or its value qualifies (as before);
+  a value of digits alone is never a labelled secret (known formats still match everywhere). In a command's output
   outside the hub (`sh`, `inspect`) while a value is held or shown, every long random string is judged by its pieces:
   a file's name, a slug, a version or a date joined by `-`, `_`, `.` or `/` (`erdos-504-FG-TASK3-claude.zip`) is no
   longer masked, while hex ids, hashes, base64, codes in groups, words each with a number and a key's shape still are
@@ -96,7 +97,12 @@ All notable changes to metacomputer are recorded here. The format follows
   (`[secret hidden by metacomputer]`) wherever it shows, label or not, for as long as its handle would have lived
   (300 seconds after a read last showed it, at most 900 after it was found), and in that window whenever a guess finds
   it again (a keyed digest the hub keeps, never the value). A value a known format finds too, then or later, holds as a known format's, as does one a `--from` capture
-  took and a longer value with a known format inside it; known formats keep their hold as before. **Weaker, said so:** a key only a guess found, still on screen in its
+  took and a longer value with a known format inside it; known formats keep their hold as before. A window a guess
+  put on display stays on it until that guess's time is up (or a whole read shows none), even when the handle itself
+  was pushed out or dropped as its own window moved on. A capture whose value is the mask's own words (a spent guess
+  the hub's own read masked, or a page that shows them) is refused, never stored; inside a `--begin` shield a spent
+  guess's text gets a handle again; a value with a control character in it is masked but never a handle's; and while
+  a spent guess's text is still masked, the action log keeps none of the VM's free text. **Weaker, said so:** a key only a guess found, still on screen in its
   window after its 300 seconds, no longer withholds screenshots of that window or holds `get` (`--begin` first keeps
   it held), and a key made of words (a passphrase) in `sh`'s output while a value is held is masked only next to a
   label. Tests: `tests/test_secret_capture.py` (a must-mask table and a must-not-mask table in three modes, a read, a

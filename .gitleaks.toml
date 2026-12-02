@@ -5,4 +5,7 @@ useDefault = true
 [allowlist]
 description = "Public signing-key fingerprints for the Ubuntu, Mozilla and Google package repositories (published values, not secrets)"
 regexTarget = "line"
-regexes = ['''_KEY_FPR=[0-9A-F]{40}''']
+regexes = ['''_KEY_FPR=[0-9A-F]{40}''',
+  # A dummy value of tests/test_secret_capture.py as an earlier commit of its history named it (joined from two pieces,
+  # so no file holds it whole); the file names it SHORT22 now, which no rule flags.
+  '''SHORTKEY = "Zq9Xw2Lp7Mn4" \+ "Bv8Cr3Ty6U"''']
