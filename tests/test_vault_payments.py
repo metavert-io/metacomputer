@@ -2830,6 +2830,21 @@ def run(td, procs):
         check("P8: ...while a card that asks still asks you there, its question saying the store's rules can't be read, and "
               "your own answer goes ahead", "Merchant's agent rules: can't tell (its /agents.md has a rule about checkout" in q8
               and rc8 == 0 and re.fullmatch(r"[0-9a-f]{32}", res8.get("purchase_id") or ""), (q8[-600:], text8[-300:]))
+        # S1. Permission only from a whole permissive sentence: a limit or a "but" after it, or a restriction on a list's
+        # next item, is "can't tell" too.
+        bad1 = {}
+        n1 = len(calls())
+        for txt in ("Agents can purchase up to $50.", "Agents may browse, but checkout is reserved for customers.",
+                    "# Agents\n- Agents may browse products\n- Automated checkout is disabled\n"):
+            srv.agents = txt
+            r1 = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
+            bad1[txt] = (r1.returncode, js(r1.stdout).get("reason", "")[:160])
+            if r1.returncode == 0:
+                client("pay", "--purchase", js(r1.stdout).get("purchase_id") or "0" * 32, "--done")
+        check("S1: an agent card at a store whose /agents.md gives permission with a limit or a \"but\" after it, or whose "
+              "list's next item restricts what the one before allows, is refused as \"can't tell\", before anything is read "
+              "from the page", all(v[0] == 2 and "can't tell" in v[1] for v in bad1.values()) and len(calls()) == n1
+              and "PASS  agents.md: permission only from a whole permissive sentence" in st.stdout, bad1)
         srv.agents = OPEN_AGENTS
 
         # P9. A total whose number goes on past an amount is refused, never read as the part a pattern took.

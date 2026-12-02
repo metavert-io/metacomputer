@@ -192,9 +192,12 @@ Before a card fill, the vault reads two files from the merchant's site, from you
   looks for sentences that forbid scripted checkout or entering card details, or that ask agents to have the buyer
   complete checkout; where it finds one, `pay` refuses and says to hand payment to you. A sentence it misreads errs
   toward handing payment to you. Reading the file isn't understanding it: a sentence about checkout, payment, purchases,
-  orders, agents, bots, scripts or automation that's neither one of those nor plainly permissive (agents may, can or are
-  welcome to, with no "not", "only", "must" or the like) makes the rules "can't tell", below. "Do not automate
-  checkout." is one: an agent card refuses there, and a card that asks says so in its question, so you decide.
+  orders, agents, bots, scripts or automation that's neither one of those nor plainly permissive as a whole (a few fixed
+  forms, like "Agents may browse, compare and buy for a buyer." or "Checkout is open to agents.", with nothing after
+  them: no condition, limit, other channel or "but") makes the rules "can't tell", below. "Do not automate checkout."
+  is one: an agent card refuses there, and a card that asks says so in its question, so you decide. So are "Agents can
+  purchase up to $50." and "Agents may browse, but checkout is reserved for customers.", and each line of a list is a
+  sentence of its own: rules the vault can't read in full are "can't tell" for an agent card.
 - `/.well-known/ucp`: the store's Universal Commerce Protocol profile, for its payment handler ids (like
   `dev.shopify.shop_pay`) and whether it mentions AP2.
 

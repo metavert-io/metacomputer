@@ -96,14 +96,23 @@ All notable changes to metacomputer are recorded here. The format follows
   of the patterns the vault looks for, so it counted as read and understood with nothing against card entry, and an
   agent card paid there without asking. Reading the file and understanding it are told apart now: every sentence that
   speaks of checkout, payment, purchases, orders, agents, bots, scripts or automation must be a ban or a handoff the
-  vault knows, or plainly permissive (agents may, can or are welcome to, with nothing that narrows it: no negation,
-  "only", "must", "require" or a person). Any other such sentence makes the rules "can't tell": an agent card refuses
-  there (hand payment to the user), and an asking card's question and its summary say "can't tell", so your own
-  confirmation still decides. Its record says `agents_md_understood: false` then (only then: a ban's or a handoff's
-  record is as it was). Every rule the vault read before is read the same way. Tests:
-  `payments/merchant-rules/tests/cases.json` (that sentence and close variants: "unclear"), the selftest, and
-  `tests/test_vault_payments.py` section 15 (an agent card refused at six such stores before anything is read from the
-  page; an asking card's question says "can't tell" and its approval goes ahead).
+  vault knows, a heading that only names them, or plainly permissive as a whole: one of a few fixed forms ("Agents may
+  browse, compare and buy for a buyer.", "Checkout is open to agents.", "Automated purchasing is welcome.") with nothing
+  after it. A permission word alone doesn't make a sentence permission: "Agents can purchase up to $50.", "Agents may
+  complete checkout if the buyer is present.", "Agents may complete checkout via our API." and "Agents may browse, but
+  checkout is reserved for customers." are "can't tell". Sentences end at every line break (a list whose items have no
+  full stops was one sentence, so "Agents may browse products" hid the next item's "Automated checkout is disabled")
+  and at a full stop, question mark, exclamation mark or semicolon followed by a space (a web address, a domain or
+  "e.g." no longer splits one). Any other such sentence makes the rules "can't tell": an agent card refuses there (hand
+  payment to the user), and an asking card's question and its summary say "can't tell", so your own confirmation still
+  decides. Its record says `agents_md_understood: false` then (only then: a ban's or a handoff's record is as it was).
+  Bans and handoffs are found as before; but rules the vault can't read in full are now "can't tell" for agent cards,
+  so some stores whose rules read as permission before (a sentence with "may" or "can" in it) now hand payment to you.
+  Tests: `payments/merchant-rules/tests/cases.json` (that sentence and close variants, permissions with a condition, a
+  limit, another channel or a "but", and list items without full stops: "unclear"; permissive files, with a web address
+  and "e.g.": still "allowed"), the selftest, and `tests/test_vault_payments.py` section 15 (an agent card refused at
+  six such stores before anything is read from the page; an asking card's question says "can't tell" and its approval
+  goes ahead).
 - **A malformed amount is refused, never read as the amount it starts with** (`vault/Payments.swift` amountAtStart;
   SECURITY.md and docs/payments.md, "Paying for things"). The total after "Total" was matched by a pattern that could
   stop early: `$1.2345` read as USD 1.00, `$12.34.56` as USD 12.34, `CHF 1'234.50` as CHF 1.00, and that prefix could

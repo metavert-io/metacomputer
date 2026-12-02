@@ -3528,6 +3528,9 @@ settled; P3, with no shop entry stored, a completed checkout fills a spending re
 P4, a checkout whose currencies disagree (or with a currency that isn't text) refused before approval; P8, an agent card refused at
 stores whose /agents.md has a rule it can't read ("Do not automate checkout.") while an asking card's question says
 "can't tell"; P9, totals whose number goes on past an amount (`$1.2345`, `$12.34.56`) refused, and the selftest's shapes.
+S1-S6 are the review of those fixes, each failing on the build before its own: S1, an agent card refused at stores whose
+/agents.md gives permission with a limit or a "but" after it, or whose list's next item restricts the one before
+(and the selftest's line).
 Checks named F1-F16, N1-N7 and R1-R42 are the payment audits' findings
 (the re-checks added N1-N7, R1-R7, R8-R13, R14-R19, R20-R26, R27-R29, R30-R35, R36-R39, then R40-R42): each fails on the
 build before that fix. R40-R42: a failed read of the hub's file letting none of 70 held masks go; and in real Chrome, a
@@ -3629,7 +3632,7 @@ with its test build of the vault, or `MCOMP_VAULT_TEST_BIN`; no VM) checks:
   none is the core's, its withdrawable requests and success events are among its own, and a probe rail that declares
   `lock`, `pay` and `status` as its own takes none of them (served, withdrawn or given an event); and each rail's
   own checks run (`payments/<rail>/tests/checks.py`: merchant-rules' `--file` cases (bans, handoffs, permission, and
-  rules it can't read, "unclear"), Web Bot
+  rules it can't read, "unclear": a permission with a condition or a "but" after it, a list's restricting item), Web Bot
   Auth's and AP2's selftest lines and refusals with no vault, `metacomputer shop`'s program with stand-ins).
 
 `python3 tests/test_payments_parity.py --old-ref REF` (not a no-VM suite: it needs the checkout it compares with;

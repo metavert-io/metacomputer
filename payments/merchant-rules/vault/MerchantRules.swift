@@ -67,10 +67,61 @@ func normalizeRulesText(_ s: String) -> String {
     return t.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
 }
 
+/// The sentences of an /agents.md, as the understood check reads them: lower-cased, emphasis and code marks dropped, a
+/// web address as the word "url"; split at every line break (so a list item or a heading is one of its own, its marker
+/// taken off) and, within a line, at a . ! ? or ; followed by a space or the end (never inside a web address, a domain
+/// or "e.g."); spaces folded, the closing mark taken off.
+func rulesSentences(_ s: String) -> [String] {
+    var t = String(s.prefix(256 << 10)).lowercased()
+    for ch in ["*", "`", "_", "\u{2019}"] { t = t.replacingOccurrences(of: ch, with: ch == "\u{2019}" ? "'" : "") }
+    t = t.replacingOccurrences(of: "\\bhttps?://[^\\s<>()\\[\\]]+", with: "url", options: .regularExpression)
+    t = t.replacingOccurrences(of: "\\b(e\\.g|i\\.e)\\.", with: "$1", options: .regularExpression)
+    var out: [String] = []
+    for line in t.split(whereSeparator: { $0 == "\n" || $0 == "\r" }) {
+        var l = String(line).replacingOccurrences(of: "^\\s*(?:(?:#{1,6}|>|[-+•]|\\d{1,3}[.)])\\s+)*", with: "", options: .regularExpression)
+        l = l.replacingOccurrences(of: "([.!?;])(?=\\s|$)", with: "$1\n", options: .regularExpression)
+        for part in l.split(separator: "\n") {
+            let words = part.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+            let bare = words.replacingOccurrences(of: "[\\s.!?;:,]+$", with: "", options: .regularExpression)
+            if !bare.isEmpty { out.append(bare) }
+        }
+    }
+    return out
+}
+
+/// What agents.md's understood check takes as plainly permissive: a whole sentence (anchored, nothing after it) in one of
+/// a few fixed forms: someone acting for the buyer may, can or is welcome to browse, buy or check out ("You may browse,
+/// compare and buy for a buyer who asked you to."); checkout or purchasing is open to agents, welcome or allowed ("Checkout
+/// is open to agents acting for a buyer.", "Automated purchasing is welcome."); agents are welcome. A condition, a limit, a
+/// channel, a contrast or any other words after it ("Agents may complete checkout if the buyer is present.", "Agents can
+/// purchase up to $50.", "Agents may browse, but checkout is reserved for customers.") isn't one of them.
+let permissiveClauses: [String] = {
+    let actor = "(?:(?:ai |shopping |automated |autonomous |software )?(?:agents?|assistants?|bots?)|llms?)"
+    let who = "(?:you|\(actor))"
+    let verb = "(?:browse|compare|search|shop|buy|purchase|order|pay|check ?out|checkout|complete (?:the |a |your )?(?:checkout|purchases?|orders?)"
+        + "|place (?:an? |your )?orders?|make (?:a )?purchases?|add (?:items|products) to (?:the |a |your )?cart|use (?:the |our )?checkout)"
+    let thing = "(?: (?:(?:the|our|this) )?(?:products?|items?|catalog(?:ue)?|store|shop|site|prices?))?"
+    let verbs = "\(verb)\(thing)(?:(?:,| and|, and| or|, or) \(verb)\(thing))*"
+    let buyer = "(?:a|the|your|their) (?:buyer|user|customer|shopper|person)"
+    let forWhom = "(?: (?:for|on behalf of) \(buyer)(?: who (?:asked|asks) (?:you|them|it)(?: to)?)?)?"
+    let here = "(?: (?:here|on this (?:site|store|shop)|in this (?:store|shop)))?"
+    let act = "(?:(?:automated|agentic|ai|agent|bot|scripted|programmatic) )?(?:check ?out|checkouts|purchasing|purchases|ordering|orders|buying|shopping)"
+    return ["^\(who) (?:may|can|(?:is|are) (?:welcome|allowed|permitted|free|invited|encouraged) to) (?:also )?\(verbs)\(here)\(forWhom)\(here)$",
+            "^\(act) (?:is|are) (?:open to \(actor)(?: acting (?:for|on behalf of) \(buyer))?|welcome|allowed|permitted)\(here)$",
+            "^\(actor) (?:is|are) (?:welcome|allowed|permitted)\(here)$"]
+}()
+
+/// A heading or label made only of these words names a topic, not a rule ("# Agents", "## Checkout for AI agents").
+let rulesTitleWords: Set<String> = ["agents", "agent", "ai", "bots", "bot", "llm", "llms", "robots", "automated", "automation", "agentic",
+                                    "assistants", "checkout", "checkouts", "check-out", "purchasing", "purchases", "payments", "payment",
+                                    "orders", "ordering", "shopping", "commerce", "for", "and", "&", "the", "a", "an", "of", "to", "about",
+                                    "rules", "rule", "policy", "policies", "guidelines", "guide", "instructions", "notes", "information"]
+
 /// The rules in a merchant's /agents.md that matter for a card fill. Patterns stay within one sentence; one that reads a
 /// sentence as a ban when it isn't errs toward handing payment to the user. `understood`: every sentence about checkout,
-/// payment, purchases, orders, agents, bots, scripts or automation is one of those rules or plainly permissive; any other
-/// ("Do not automate checkout.") leaves the rules unknown, never taken as permission.
+/// payment, purchases, orders, agents, bots, scripts or automation is one of those rules, or plainly permissive as a whole
+/// (permissiveClauses); any other ("Do not automate checkout.", "Agents may browse, but leave checkout to the buyer") leaves
+/// the rules unknown, never taken as permission.
 func parseAgentsMD(_ text: String) -> (forbids: [String], buyerContinues: Bool, shopify: Bool, understood: Bool) {
     let t = normalizeRulesText(text)
     let neg = "(?:do not|don't|never|must not|may not|should not|cannot|can't|are not (?:allowed|permitted) to|is not (?:allowed|permitted))"
@@ -93,21 +144,26 @@ func parseAgentsMD(_ text: String) -> (forbids: [String], buyerContinues: Bool, 
     if any(scripted) { forbids.append("no-scripted-checkout") }
     if any(cardEntry) { forbids.append("no-card-entry") }
     // Understood: every sentence that speaks of checkout, payment, purchases, orders, agents, bots, scripts or automation
-    // is one of the rules above (a ban, a handoff), or plainly permissive: it says agents may, can or are welcome to, and
-    // nothing that narrows it (a negation, "only", "must", "require", a person...). Any other sentence about them ("Do not
-    // automate checkout.") isn't, and the rules are "can't tell": an agent card refuses there, and an asking card's
-    // question says so. Sentences end at the marks the patterns above stay within.
+    // is one of the rules above (a ban, a handoff: those decide first), a heading or label that only names the topic, or
+    // plainly permissive as a whole (permissiveClauses). Any other sentence about them, a mixed or qualified one too ("Do
+    // not automate checkout.", "Agents can purchase up to $50."), isn't, and the rules are "can't tell": an agent card
+    // refuses there, and an asking card's question says so. Sentences end at line breaks (each list item, each heading)
+    // and at marks followed by a space (rulesSentences); the sentence right after a heading or label that names the topic
+    // speaks of it too ("## Automated checkout" then "Disabled.").
     let topic = "\\b(?:check[- ]?outs?|checking out|purchas\\w*|buy\\w*|pay\\w*|cards?|(?<!in )orders?|carts?|transactions?|billing|forms?|"
         + "agents?|ai|llms?|bots?|robots?|script\\w*|automat\\w*|headless|programmatic\\w*)\\b"
-    let narrows = "\\b(?:not|no|never|nor|none|nothing|without|only|except|unless|must|should|shall|need|needs|requir\\w*|prohibit\\w*|"
-        + "forbid\\w*|disallow\\w*|ban|bans|banned|block\\w*|restrict\\w*|refrain\\w*|avoid\\w*|den(?:y|ies|ied)|stop\\w*|against|"
-        + "limit\\w*|human\\w*|persons?|people|manual\\w*|themselves|yourself|illegal|unauthori[sz]ed|violat\\w*|suspen\\w*|"
-        + "terminat\\w*|cancel\\w*|penalt\\w*|approv\\w*|permission|consent|instead|cannot)\\b|n't\\b"
-    let permits = "\\b(?:may|can|welcome\\w*|allow(?:ed|s)?|permit(?:ted|s)?|free to|feel free|open to|encourag\\w*|invite\\w*|happy to)\\b"
-    let understood = t.split(whereSeparator: { ".!?;".contains($0) }).allSatisfy { part in
-        let sentence = String(part)
-        return !matches(sentence, topic) || (scripted + cardEntry + handoff).contains { matches(sentence, $0) }
-            || (matches(sentence, permits) && !matches(sentence, narrows))
+    var understood = true, titled = false
+    for sentence in rulesSentences(text) {
+        let onTopic = matches(sentence, topic)
+        if sentence.split(separator: " ").allSatisfy({ rulesTitleWords.contains(String($0)) }) {
+            titled = onTopic                // a heading or label: what comes next speaks of its topic
+            continue
+        }
+        if (onTopic || titled) && !(scripted + cardEntry + handoff).contains(where: { matches(sentence, $0) })
+            && !permissiveClauses.contains(where: { matches(sentence, $0) }) {
+            understood = false
+        }
+        titled = false
     }
     return (forbids, any(handoff), t.contains("shopify"), understood)
 }
@@ -379,6 +435,12 @@ private func merchantRulesSelftest(_ check: RailCheck) {
     check("agents.md: a rule about checkout it can't read is not understood (never taken as permission)", unread.forbids.isEmpty && !unread.understood
           && parseAgentsMD("# Agents\nYou may browse and compare. Checkout is open to agents acting for a buyer.").understood
           && parseAgentsMD("Automated purchasing is welcome. Powered by Shopify.").understood)
+    let qualified = ["Agents may browse, but checkout is reserved for customers.", "Agents may complete checkout if the buyer is present.",
+                     "Agents can purchase up to $50.", "Agents may complete checkout via our API.", "# Agents\n- Agents may browse products\n- Automated checkout is disabled\n"]
+    check("agents.md: permission only from a whole permissive sentence (a restriction after it, a condition, a limit, another channel, "
+          + "or the next list item's rule is can't tell)", qualified.allSatisfy { !parseAgentsMD($0).understood && parseAgentsMD($0).forbids.isEmpty }
+          && parseAgentsMD("# Agents\n- Agents may browse, compare and buy products for a buyer who asked them to.\n- Checkout is open to agents.\n"
+                           + "See https://shop.example.com/checkout/help, e.g. for returns.\n").understood)
     check("UCP profile: handlers and AP2", parseUCPProfile(Array(#"{"payment":{"handlers":[{"id":"dev.shopify.shop_pay"},{"id":"com.google.pay"}]},"capabilities":["dev.ucp.shopping.ap2_mandate"]}"#.utf8))
           .map { $0.handlers == ["com.google.pay", "dev.shopify.shop_pay"] && $0.ap2 && $0.shopify } == true)
 }

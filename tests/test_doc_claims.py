@@ -843,16 +843,25 @@ def shop_currencies_agree():
 
 def rules_understood():
     """A rule about checkout or agents that the vault can't read leaves /agents.md "can't tell": every sentence that
-    speaks of them is one of the patterns or plainly permissive (a permission word, nothing that narrows it); `known` asks
-    for that, and opPay's decision on unknown rules (an agent card refuses; the question says can't tell) is the core's."""
+    speaks of them is one of the patterns, a heading that only names them, or one of a few whole permissive sentences
+    (anchored: nothing after them); sentences end at line breaks and at marks followed by a space (never in a web address
+    or "e.g."); `known` asks for that, and opPay's decision on unknown rules (an agent card refuses; the question says
+    can't tell) is the core's."""
     m = raw("payments/merchant-rules/vault/MerchantRules.swift")
     core = raw("vault/PaymentServer.swift")
+    sent = m[m.index("func rulesSentences("):m.index("let permissiveClauses")]
+    clauses = m[m.index("let permissiveClauses"):m.index("let rulesTitleWords")]
     return ('var known: Bool { (agentsMD == "found" && understood) || agentsMD == "none" }' in m
-            and "return !matches(sentence, topic) || (scripted + cardEntry + handoff).contains { matches(sentence, $0) }" in m
-            and "|| (matches(sentence, permits) && !matches(sentence, narrows))" in m
+            and "for sentence in rulesSentences(text) {" in m
+            and "if (onTopic || titled) && !(scripted + cardEntry + handoff).contains(where: { matches(sentence, $0) })" in m
+            and "&& !permissiveClauses.contains(where: { matches(sentence, $0) }) {\n            understood = false" in m
+            and "for line in t.split(whereSeparator: { $0 == \"\\n\" || $0 == \"\\r\" }) {" in sent
+            and 'l = l.replacingOccurrences(of: "([.!?;])(?=\\\\s|$)", with: "$1\\n", options: .regularExpression)' in sent
+            and '"\\\\bhttps?://[^\\\\s<>()\\\\[\\\\]]+", with: "url"' in sent and '"\\\\b(e\\\\.g|i\\\\.e)\\\\.", with: "$1"' in sent
+            and clauses.count('"^\\(') == 3 and all(c.endswith('$",') or c.endswith('$"]') for c in re.findall(r'"\^\\\(.*?\$"[,\]]', clauses))
             and "r.understood = p.understood" in m and "p.shopify, p.understood)" in m
             and 'if agentsMD == "found" && !understood && !forbidden { d["agents_md_understood"] = false }' in m
-            and all(w in m for w in ("check[- ]?outs?", "pay\\\\w*", "agents?", "automat\\\\w*", "only", "must", "requir\\\\w*", "human\\\\w*", "n't"))
+            and all(w in m for w in ("check[- ]?outs?", "pay\\\\w*", "agents?", "automat\\\\w*"))
             and "if !rules.known && agent {" in core and 'notes: rules.known ? [] : ["Store\'s agent rules: can\'t tell"]' in core)
 
 
@@ -3659,9 +3668,13 @@ CLAIMS = [
                          r"before you're asked",
      lambda m: shop_currencies_agree()),
     ("SECURITY.md", r"Read is not understood: every sentence of it that speaks of checkout, payment, purchases, orders, agents, "
-                    r"bots, scripts or automation must be one of those rules or plainly permissive \(it says agents may, can or are "
-                    r"welcome to, and nothing that narrows it: no negation, \"only\", \"must\", \"require\" or a person\); any other "
-                    r"\(\"Do not automate checkout\.\"\) makes the rules \"can't tell\"",
+                    r"bots, scripts or automation must be one of those rules, a heading that only names them, or plainly "
+                    r"permissive as a whole: one of a few fixed forms .*?, with nothing after it\. Any other makes the rules "
+                    r"\"can't tell\": \"Do not automate checkout\.\", and a permission with a condition, a limit, another channel "
+                    r"or a contrast after it .*? Sentences end at every line break \(each list item and each heading is one of its "
+                    r"own; .*?\) and at a full stop, question mark, exclamation mark or semicolon followed by a space \(a web "
+                    r"address, a domain or \"e\.g\.\" never ends one\)\. So rules the vault can't read in full are \"can't tell\" "
+                    r"for an agent card",
      lambda m: rules_understood()),
     ("docs/payments.md", r"Reading the file isn't understanding it: a sentence about checkout, payment, purchases, orders, agents, bots, "
                          r"scripts or automation that's neither one of those nor plainly permissive .*? makes the rules \"can't tell\", "

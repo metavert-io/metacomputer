@@ -4055,9 +4055,16 @@ a purchase sends one.
    payment`). Only a file that's plainly an agents.md counts as rules: served as text or Markdown (or with no type),
    whole, valid text with no control characters, and no web page's markers anywhere in it (`<html`, `<script`, `<meta`
    and the like, looked for in the whole answer). Read is not understood: every sentence of it that speaks of checkout,
-   payment, purchases, orders, agents, bots, scripts or automation must be one of those rules or plainly permissive (it
-   says agents may, can or are welcome to, and nothing that narrows it: no negation, "only", "must", "require" or a
-   person); any other ("Do not automate checkout.") makes the rules "can't tell". Only a 404 or 410 counts as none.
+   payment, purchases, orders, agents, bots, scripts or automation must be one of those rules, a heading that only names
+   them, or plainly permissive as a whole: one of a few fixed forms (agents, or you, may, can or are welcome to browse,
+   compare, buy or check out, for the buyer at most; checkout or purchasing is open to agents, welcome or allowed; agents
+   are welcome), with nothing after it. Any other makes the rules "can't tell": "Do not automate checkout.", and a
+   permission with a condition, a limit, another channel or a contrast after it ("Agents can purchase up to $50.",
+   "Agents may complete checkout via our API.", "Agents may browse, but checkout is reserved for customers."). Sentences
+   end at every line break (each list item and each heading is one of its own; the sentence right after a heading that
+   names the topic speaks of it) and at a full stop, question mark, exclamation mark or semicolon followed by a space (a
+   web address, a domain or "e.g." never ends one). So rules the vault can't read in full are "can't tell" for an agent
+   card, which then hands payment to you. Only a 404 or 410 counts as none.
    Anything else (a larger file, a web
    page, another type, another answer, no answer) is "can't tell", never permission: an agent card refuses then, and an
    asking card's question and its summary (Touch ID, `requests`, a passphrase approval) say "can't tell". A UCP profile
