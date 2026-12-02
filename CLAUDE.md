@@ -160,7 +160,8 @@ project; its [DESKTOP.md](skills/metacomputer/DESKTOP.md) holds the desktop rule
   behaviour: never change it without SECURITY.md's word, a new parity corpus and `tests/test_hubguards.py`'s ORDER.
   A step that fails must refuse or mask, never pass (a step that raises takes its call with it). At RESULT each step
   runs on its own (`run_each`): a check there gets a failure step (`fails_closed`) that says on the answer it wasn't
-  checked, and the answer is withheld if that fails too; log and answer an exception by its type, never its text.
+  checked (not once its decision is on the answer: `Result.decided`), and the answer is withheld if that fails too;
+  log and answer an exception by its type, never its text.
   The VM is untrusted: keep the hub's frame limits,
   per-client backlogs and caps on what the driver can make it keep, parse wire
   JSON and drain stderr with `lib/wirelimits.py`, and escape the VM's text on a

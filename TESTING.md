@@ -2671,7 +2671,7 @@ The hub's guards are modules in `lib/hubguards/` (one per guard; `targets.py` is
 share), run by `lib/mcp_hub.py` at fixed points in the order `lib/hubguards/registry.py` lists (CLAUDE.md, the hub's
 bullet; architecture.md, "The hub").
 
-`python3 tests/test_hubguards.py` needs no VM and no driver (125 checks, a few seconds). It checks:
+`python3 tests/test_hubguards.py` needs no VM and no driver (132 checks, a few seconds). It checks:
 - the order: every point's steps, by name, in the order the hub ran its guards before they were modules (ORDER: a change
   here is a change of the guards' behaviour); every hub step a method of the hub's, every other a guard module's
   function; class `Hub` made of exactly the registry's parts, no two of them defining one method, none overridden by
@@ -2701,6 +2701,9 @@ bullet; architecture.md, "The hub").
   reviewers' case through MESSAGE, RESULT and ANSWER (that read with a clean tree and an element addressing AI agents,
   which the hidden-text marks put in a content list) keeps the mark, and the next click there is refused; a read whose
   structured `window_id` is a boolean marks the call's window, and its failure note names it;
+- a check that made its decision and then raised (the bot check's note, its unchecked note, a mark it lifted, and the
+  hidden-text marks, each followed by a log line, a limiter or an event that raises): the answer keeps the check's
+  word and gets no note saying it wasn't checked;
 - an exception whose text holds a card number and a dummy key, in a guard step at CALL, a step at MESSAGE or a
   callback of the hub's own request, reaches neither the client (fixed words and the exception's type) nor any log.
 

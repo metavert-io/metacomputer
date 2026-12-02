@@ -938,6 +938,84 @@ def bool_window_checks():
         hub.shutdown()
 
 
+def decided_checks():
+    print("RESULT on lib/mcp_hub.py's Hub: a check that made its decision and then raised gets no 'not checked' note")
+    rh = RealHub("run-decided")
+    hub = rh.hub
+    logging = hub.note
+    tree = '- [0] document web "Sign in"\n  - [3] check box "I\'m not a robot" [actions=[press]]'
+    clean_tree = '- [0] document web "Sign in"\n  - [3] push button "Continue" [actions=[press]]'
+    whole = {"pid": 50, "window_id": 7}
+
+    def read7(content, md):
+        return {"content": content, "structuredContent": {"window_id": 7, "pid": 50, "tree_markdown": md}}
+
+    def failing_log(prefix):
+        def note(text, kind=None):
+            if text.startswith(prefix):
+                secret_boom()
+            return logging(text, kind=kind)
+        return note
+
+    def texts(res):
+        return [c.get("text", "") for c in res.get("content") or [] if isinstance(c, dict)]
+    try:
+        # The bot check found the challenge, put its note on the answer and marked the window; then its log line raised.
+        hub.note = failing_log("human check in window")
+        res = rh.answer("get_window_state", read7([{"type": "text", "text": tree}], tree), whole)
+        hub.note = logging
+        t = texts(res)
+        check("the bot check marks window 7 and then its log line raises: the answer has its note only, not the "
+              "failure note's 'not checked'", 7 in hub.bot_marks and t[0].startswith("metacomputer hub: bot check: "
+                                                                                  "window 7 shows")
+              and not any(x.startswith("metacomputer hub: the hub couldn't check") for x in t)
+              and any("human_checks.mark failed (RuntimeError) after its check was made" in x for x in rh.logged)
+              and not leaked(rh.logged), (t, rh.logged))
+        # …its event raises after the same: the same.
+        real_event, real_events = hub.event, dict(hub.bot_events)
+        hub.event, hub.bot_events = secret_boom, {}
+        res = rh.answer("get_window_state", read7([{"type": "text", "text": tree}], tree), whole)
+        hub.event = real_event
+        hub.bot_events.update(real_events)
+        t = texts(res)
+        check("…and when its event raises after that: the same", 7 in hub.bot_marks
+              and t[0].startswith("metacomputer hub: bot check: window 7 shows")
+              and not any(x.startswith("metacomputer hub: the hub couldn't check") for x in t), t)
+        # A read it couldn't check: one note saying so, not two.
+        hub.note = failing_log("bot check: a read of window")
+        res = rh.answer("get_window_state", read7({"bad": "shape"}, clean_tree), whole)
+        hub.note = logging
+        t = texts(res)
+        check("a read it couldn't check whose log line raises: the 'not checked' note once, and the mark stays",
+              t.count(botcheck.unchecked_note(7, "recaptcha")) == 1 and 7 in hub.bot_marks, t)
+        # The mark lifted by a whole read it could check; then its log line raised: no note that contradicts the lift.
+        hub.note = failing_log("human check gone")
+        res = rh.answer("get_window_state", read7([{"type": "text", "text": clean_tree}], clean_tree), whole)
+        hub.note = logging
+        t = texts(res)
+        check("a whole read lifts window 7's mark and then its log line raises: lifted, and no 'not checked' note",
+              7 not in hub.bot_marks and not any(x.startswith("metacomputer hub") for x in t), (t, hub.bot_marks))
+
+        # Hidden text: marked, then its log line, its limiter or its event raised: the marks stand, no failure note.
+        def batch():
+            return {"content": [{"type": "text", "text": INSTRUCTIONS}],
+                    "structuredContent": {"observation": {"state": {}}}}
+        for what, undo in (("its log line", lambda: setattr(hub, "note", failing_log("marked page text"))),
+                           ("its events' limiter", lambda: setattr(hub.hidden_events, "allow", secret_boom)),
+                           ("its event", lambda: setattr(hub, "event", secret_boom))):
+            saved = (hub.note, hub.event, hub.hidden_events.__dict__.get("allow"))
+            undo()
+            res = rh.answer("run_steps", batch())
+            hub.note, hub.event = saved[0], saved[1]
+            hub.hidden_events.__dict__.pop("allow", None)
+            t = texts(res)
+            check(f"the hidden-text marks are made and then {what} raises: the marks stand, and no 'check failed' note",
+                  t and t[0].startswith(hidden_text.NOTE_PREFIX) and hidden_text.FAILED_NOTE not in t, t)
+    finally:
+        hub.note = logging
+        hub.shutdown()
+
+
 def error_text_checks():
     print("lib/mcp_hub.py: an exception inside the hub reaches no client and no log with its text")
     rh = RealHub("run-errors")
@@ -1008,6 +1086,7 @@ def main():
     result_checks()
     bot_unchecked_checks()
     bool_window_checks()
+    decided_checks()
     error_text_checks()
     print(f"{sum(results)}/{len(results)} passed")
     return 0 if all(results) else 1

@@ -1424,6 +1424,10 @@ CLAIMS = [
                                      r"result's `(metacomputer_note)` or `(metacomputer_hidden_text)` key, which only "
                                      r"the hub writes",
      lambda m: (m[1], m[2]) == (hub_notes.NOTE_KEY, hidden_text.FIELD) and reserved_names_hold()),
+    ("SECURITY.md", r"A check that had already put its word on the answer and in the hub's marks when something after it "
+                    r"failed \(its log line, its event\) keeps it, and the answer gets no note saying it wasn't checked",
+     lambda m: "if failed is None or decided:" in raw("lib/hubguards/__init__.py")
+     and "decided = name_of(step) in r.decided" in raw("lib/hubguards/__init__.py") and decided_before_logs()),
     ("SECURITY.md", r"If the check itself fails, the result gets a note saying so",
      lambda m: hidden_text.FAILED_NOTE.startswith(hidden_text.NOTE_PREFIX)
      and "hub_notes.add(res, hidden_text.FAILED_NOTE" in hub_src()),
@@ -4264,6 +4268,18 @@ def step_src(name):
         return hub_fn("step_" + fn)
     m = re.search(r"^def %s\(.*?\n(.*?)(?=^\S|\Z)" % re.escape(fn), raw(f"lib/hubguards/{mod}.py"), re.S | re.M)
     return m.group(1) if m else ""
+
+
+def decided_before_logs():
+    """Each check marks itself decided (r.decided) right after its word is on the answer, before its log line: the bot
+    check in each of its three branches, the hidden-text check after apply() and after its failure note."""
+    bot, hidden = hub_fn("mark_bot_check"), hub_fn("mark_hidden_text")
+    dec = "r.decided.add(name_of(mark))"
+    ok = bot.count(dec) == 3 and hidden.count(dec) == 2
+    for body in (bot, hidden):
+        for part in body.split(dec)[1:]:
+            ok = ok and part.lstrip().startswith(("self.note(", "if not summary:"))
+    return ok and hidden.index("hub_notes.add(res, hidden_text.FAILED_NOTE") < hidden.index(dec)
 
 
 def bot_limits(m):

@@ -117,6 +117,9 @@ class Result:
         self._sc = None
         # The bot check's look at a window read before any step reshaped it (human_checks.look): (kind, checked).
         self.bot_scan = None
+        # The checks (their steps' names) whose decision is on the answer and in the hub's state: one that raises after
+        # that (its log line, its event) is logged, and its failure step doesn't run (run_each).
+        self.decided = set()
 
     @property
     def orphan(self):
@@ -184,7 +187,9 @@ def run(steps, hub, ctx):
 
 def fails_closed(on_failure):
     """A RESULT step that is a check: on_failure(hub, r) runs in its place when it raises (run_each), and says on the
-    answer that it wasn't checked."""
+    answer that it wasn't checked. A check that has put its decision on the answer adds its name to r.decided before
+    anything else it does (a log line, an event): a failure after that is only logged, so the answer never carries both
+    the check's word and a note saying it wasn't checked."""
     def mark(step):
         step.on_failure = on_failure
         return step
@@ -194,15 +199,17 @@ def fails_closed(on_failure):
 def run_each(steps, hub, r):
     """RESULT: every step, each on its own. One that raises is logged by its name and the exception's type only (never
     its text, which can hold the VM's words), and the next one runs. A check's own failure step (fails_closed) runs in
-    its place; when that raises too, the answer is withheld (Result.withhold)."""
+    its place, unless the check had made its decision (r.decided); when that raises too, the answer is withheld
+    (Result.withhold)."""
     for step in steps:
         try:
             step(hub, r)
         except Exception as e:
-            hub.note(f"{name_of(step)} failed ({type(e).__name__}); the steps after it still run",
-                     kind="result step failed")
+            decided = name_of(step) in r.decided
+            hub.note(f"{name_of(step)} failed ({type(e).__name__})" + (" after its check was made" if decided else "")
+                     + "; the steps after it still run", kind="result step failed")
             failed = getattr(step, "on_failure", None)
-            if failed is None:
+            if failed is None or decided:
                 continue
             try:
                 failed(hub, r)

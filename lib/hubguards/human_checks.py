@@ -9,7 +9,7 @@ import time
 
 import botcheck
 import hub_notes
-from hubguards import Refusal, fails_closed
+from hubguards import Refusal, fails_closed, name_of
 from hubguards.targets import INPUT_TOOLS, TOKEN_RE, names_target, window_keys
 
 BOT_MARK_MAX_S = 1800              # a human check's mark lasts at most this long (BOT_CHECK)
@@ -27,7 +27,7 @@ class HumanChecks:
         without the check (no query, no since) lifts the mark, as does any read without it after a handoff opened. The
         decision is taken on what look saw (r.bot_scan: the read as the VM sent it, before any RESULT step reshaped
         it); a read the check couldn't look at, or one look didn't get to, lifts nothing and says so; when this raises,
-        mark's failure step does the same."""
+        mark's failure step does the same, unless the decision was made (r.decided) before it raised."""
         pend, res, args, sc = r.pend, r.res, r.args, r.sc
         wid = window_of(sc, args)
         if wid is None:
@@ -38,6 +38,7 @@ class HumanChecks:
             held = self.bot_marks.get(wid)
             hub_notes.add(res, botcheck.unchecked_note(wid, held[0] if held else None,
                                                        self.host_of(pend.get("client"))), front=True)
+            r.decided.add(name_of(mark))
             self.note(f"bot check: a read of window {wid} couldn't be checked" + ("; its mark stays" if held else ""),
                       kind="bot check failed")
         elif kind:
@@ -46,6 +47,7 @@ class HumanChecks:
                 self._remember(self.bot_marks, wid, (kind, pid, now), 64)
             hub_notes.add(res, botcheck.note(kind, wid, self.bot_mode == "on", self.host_of(pend.get("client"))),
                           front=True)
+            r.decided.add(name_of(mark))
             self.note(f"human check in window {wid}: {kind}", kind="bot check")
             if now - self.bot_events.get(wid, 0.0) > 600:
                 self._remember(self.bot_events, wid, now, 64)
@@ -59,6 +61,7 @@ class HumanChecks:
                      and args.get("include_accessibility_tree", True) is not False and not res.get("isError"))
             if whole or (self.handoff_seen > self.bot_marks[wid][2] and not res.get("isError")):
                 self.bot_marks.pop(wid, None)
+                r.decided.add(name_of(mark))
                 self.note(f"human check gone from window {wid}", kind="bot check")
     def bot_target(self, name, args):
         """(window id, kind) of a marked window (mark_bot_check) an acting call could reach, else None: a window_id, an

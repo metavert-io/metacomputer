@@ -7,7 +7,7 @@ removes, blocks or follows; when the check fails the result says so. The event (
 and the site's host only."""
 import hidden_text
 import hub_notes
-from hubguards import clean, fails_closed
+from hubguards import clean, fails_closed, name_of
 
 class HiddenMarks:
     """Its part of the hub (registry.PARTS); self is the hub. Its state there: hidden_on, hidden_events (the events'
@@ -21,17 +21,22 @@ class HiddenMarks:
         if not app and isinstance(args.get("app"), str):
             app = args["app"]
         return hidden_text.prepare(name, args, app)
-    def mark_hidden_text(self, pend, res):
-        """Text in a result that a person likely can't see, or that addresses AI agents, is marked for the client: a
-        note in front, a tag on each row, a structured field. Nothing is removed or followed. The event carries
-        counts and the site's host only, at most once per host per 5 minutes and 10 in 10 minutes."""
+    def mark_hidden_text(self, r):
+        """Text in a result (r, the RESULT point's context) that a person likely can't see, or that addresses AI agents,
+        is marked for the client: a note in front, a tag on each row, a structured field. Nothing is removed or
+        followed. The event carries counts and the site's host only, at most once per host per 5 minutes and 10 in 10
+        minutes. Once the answer carries the check's word (its marks, nothing found, or the failure note), the check is
+        decided (r.decided): its log line and event failing after that don't add the failure note."""
+        pend, res = r.pend, r.res
         try:
             summary = hidden_text.apply(pend.get("tool"), res, pend.get("hidden_text"))
         except Exception as e:                       # never pass a page on as checked when the check failed
-            self.note(f"hidden-text check failed: {type(e).__name__}", kind="hidden text failed")
             hidden_text.restore(pend.get("tool"), res, pend.get("hidden_text"))
             hub_notes.add(res, hidden_text.FAILED_NOTE, front=True)
+            r.decided.add(name_of(mark))
+            self.note(f"hidden-text check failed: {type(e).__name__}", kind="hidden text failed")
             return
+        r.decided.add(name_of(mark))
         if not summary:
             return
         self.note(f"marked page text in a {clean(summary['tool'], 40)} result: {summary['hidden']} hidden, "
@@ -51,8 +56,9 @@ def prepare(hub, call):
 
 
 def mark_failed(hub, r):
-    """mark's failure step (run_each): what prepare() added comes out, and the answer says the check failed, as when the
-    check itself fails inside (mark_hidden_text): never passed on as checked."""
+    """mark's failure step (run_each), when the check raised before its decision was on the answer: what prepare()
+    added comes out, and the answer says the check failed, as when the check itself fails inside (mark_hidden_text):
+    never passed on as checked."""
     hidden_text.restore(r.tool, r.res, r.pend.get("hidden_text"))
     hub_notes.add(r.res, hidden_text.FAILED_NOTE, front=True)
 
@@ -61,5 +67,5 @@ def mark_failed(hub, r):
 def mark(hub, r):
     """RESULT: hidden page text marked (the VM's own words, before the hub's notes)."""
     if hub.hidden_on and not r.orphan:
-        hub.mark_hidden_text(r.pend, r.res)     # the VM's own words only: before the hub adds its notes
+        hub.mark_hidden_text(r)                 # the VM's own words only: before the hub adds its notes
     return None

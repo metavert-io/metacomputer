@@ -33,8 +33,12 @@ All notable changes to metacomputer are recorded here. The format follows
   When the hidden-text step itself fails, the answer gets the hub's note that its check failed (what SECURITY.md
   already promised for a failure inside the check); when the bot-check step fails, the read says it wasn't checked and
   the window keeps its mark; when the virtual-device step fails, the devices count as used. If even that note can't be
-  added, the answer is withheld (the hub's words only, as an error). Tests: `tests/test_hubguards.py` (the malformed
-  state beside instruction-like text, a step that raises at RESULT, each check's step failing, the answer withheld).
+  added, the answer is withheld (the hub's words only, as an error). A check that has put its decision on the answer
+  and in the hub's marks before something after it raises (its log line, its event) is only logged: its failure note
+  would contradict what it found (`Result.decided`). Tests: `tests/test_hubguards.py` (the malformed state beside
+  instruction-like text, a step that raises at RESULT, each check's step failing, the answer withheld; the bot check's
+  note, its unchecked note and a mark it lifted, and the hidden-text marks, each followed by a log line, a limiter or an
+  event that raises: no failure note).
 - **A window read the bot check couldn't look at no longer lifts the window's mark** (`lib/botcheck.py` scan;
   SECURITY.md "Human checks on screen"). The check said "none" both when it found none and when it couldn't look
   (content that isn't a list, say), and a whole read of a marked window then lifted the mark, so acting calls aimed
