@@ -3354,9 +3354,10 @@ in the test, so no file holds one whole.
   and snapshot ids, research files' names and paths, slugs, versions, a snake_case name, dates and times in a command's
   output, nor a sha256 prefix, a hex id or a UUID with no label; a guess's hold (its first TTL, never renewed, the
   display it caused ending with it; found again in its window: masked, no handle, nothing held; with no label, in any
-  window and in `sh`'s output: still masked; in another window or inside a `--begin` shield: a handle; around a live
-  key: that key's display kept), a guess a known format or a capture later takes, a known format's renewed hold, and
-  the bookkeeping bounded;
+  window, inside a longer token and in `sh`'s output, while its handle would have lived: still masked; in another
+  window or inside a `--begin` shield: a handle; around a live key, read from no window: that key renewed and every
+  window shielded), a guess a known format or a capture later takes (inside a spent guess's text too), a known
+  format's renewed hold, the bookkeeping bounded, and 10,000 values in one message masked in time;
 - **masking in each read** through the hub: a window's tree, a page read, a browser state (its tab ids kept), a
   script's result, the clipboard, the hub's notes; `sh` output (best effort; binary output as it is) and the action
   log's records;

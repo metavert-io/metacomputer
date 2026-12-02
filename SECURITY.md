@@ -3670,9 +3670,12 @@ What is out of scope, and isn't engineered around:
    window on, and the same value found again in that window is still masked (`[secret hidden by metacomputer]`) but
    makes no new handle and holds nothing: no screenshot is withheld and nothing is refused for it (inside a `--begin`
    shield on that window it gets a handle again; in another window, one of its own). Its text stays masked wherever it
-   shows, with a label near or not, in reads and in `sh`'s output (the hub keeps a keyed digest of it, never the value).
-   A value a known format finds too, then or later, holds as a known format's, and so does one a `--from` capture took;
-   a guess's value that holds a live key inside it keeps that key's window on display. A driver that repeats the same
+   shows, with a label near or not, in reads and in `sh`'s output, for as long as its handle would have lived before
+   (300 seconds after a read last showed it, at most 900 seconds after it was found: the hub keeps the value in memory
+   that long, as it kept the handle's), and in that window whenever a guess finds it again (by a keyed digest the hub
+   keeps, never the value). A value a known format finds too, then or later, holds as a known format's, and so does one
+   a `--from` capture took; what a read shows is decided before anything is replaced, so a live key inside a longer
+   masked string still keeps its window on display and its hold. A driver that repeats the same
    text in every read can't hold the computer that way. When the hub ends, every value goes with it, and it never
    leaves a core file (its core limit is 0, hard, before it holds a value).
 3. **`metacomputer secrets capture HANDLE --as NS/NAME [--to DEST]`** (`lib/capture.py`) asks the hub, which

@@ -12,7 +12,8 @@ and the value stays in the hub's memory (CaptureState), for TTL_S seconds after 
 computer, the window and the site the read came from. A value found only by a guess (a label nearby, or every long random
 string: GUESS_KINDS) holds for TTL_S seconds after it was found, never renewed: when it ends, the same value found again
 in the same window is still masked (MASK), but makes no new handle and holds nothing (no screenshot withheld, nothing
-refused) outside a `--begin` shield on that window; its text stays masked anywhere, label or not (spent_in). `metacomputer secrets capture HANDLE --as NS/NAME` then has the
+refused) outside a `--begin` shield on that window; its text stays masked wherever it shows, label or not, for as long as
+its handle's would have been kept (while reads show it, at most MAX_LIFE_S after it was found: CaptureState.quiet). `metacomputer secrets capture HANDLE --as NS/NAME` then has the
 hub hand the value to the vault (vault/Capture.swift), which stores it under the owner's rules; the agent never holds
 it.
 
@@ -132,7 +133,6 @@ _TIME_PIECE = re.compile(r"\d{1,4}T\d{1,4}|\d{1,4}Z")      # a date's and a time
 _CONSONANTS4 = re.compile(r"[b-df-hj-np-tv-xz]{4}", re.I)
 LABELLED, RANDOM = "a labelled secret", "a long random string"
 GUESS_KINDS = (LABELLED, RANDOM)          # what only a guess finds (not a known format): its hold isn't renewed
-SPENT = "a guess whose hold ended"        # (mask_message: a value found only because its digest is a spent guess's)
 _DRIVER_ID = re.compile(r"^(?:s[0-9a-f]{8}(?::\d+)?|p\d+(?::\d+)?|(?:tab|bt)-[0-9a-f-]{36})$")
 _B64 = re.compile(r"[A-Za-z0-9+/]*={0,2}")
 _DATA_URL = re.compile(r"data:(image|audio|video)/[a-z0-9.+-]{1,40};base64,", re.I)
@@ -755,11 +755,12 @@ class CaptureState:
         self._last_beat = 0.0
         self._sites = (None, frozenset())            # (the sites file's mtime and size, its sites)
         # A guess whose hold ended, by the window it was read in and a keyed digest of its value (never the value): found
-        # there again, it's masked and makes no new handle (outside a --begin shield on that window); and by its digest
-        # alone, so its text is still masked wherever it shows, label or not (spent_in).
+        # there again, it's masked and makes no new handle (outside a --begin shield on that window).
+        # The value itself, as a handle's, while its handle would have lived (TTL_S after the last read that shows it, at
+        # most MAX_LIFE_S after it was found): its text is masked wherever it shows, label or not, holding nothing.
         self._spent_key = secrets.token_bytes(32)
         self.spent = collections.OrderedDict()      # (window, digest) -> when its hold ended
-        self.spent_any = collections.OrderedDict()  # digest -> when its hold ended
+        self.quiet = collections.OrderedDict()      # value -> {"made", "seen"}: a spent guess's text, still masked
 
     # -- the shields' record, for recordings (lib/recording.py blank) and the commands outside the hub --
     def _write(self, rec):
@@ -866,34 +867,23 @@ class CaptureState:
         return hmac.new(self._spent_key, value.encode("utf-8", "surrogateescape"), hashlib.sha256).digest()
 
     def _spend(self, h, now):
-        """A guess's hold ended (its expiry): its window and digest kept (never the value), bounded."""
+        """A guess's hold ended (its expiry, or the owner's release): its window and digest kept (bounded), and its value
+        kept for masking only while its handle would have lived (quiet: no hold, no display, no capture)."""
         dg = self._digest(h.value)
         self.spent[(h.window, dg)] = now
-        self.spent_any[dg] = now
         self.spent.move_to_end((h.window, dg))
-        self.spent_any.move_to_end(dg)
         while len(self.spent) > MAX_SPENT:
             self.spent.popitem(last=False)
-        while len(self.spent_any) > MAX_SPENT:
-            self.spent_any.popitem(last=False)
+        if self.quiet_ends({"made": h.made, "seen": h.seen}) > now:
+            self.quiet[h.value] = {"made": h.made, "seen": h.seen}
+            self.quiet.move_to_end(h.value)
+            while len(self.quiet) > MAX_HANDLES:
+                self.quiet.popitem(last=False)
 
-    def spent_in(self, value):
-        """The strings in a JSON value that are a spent guess's value (by digest: each long token, and a name=value
-        token's value): still masked, with no label near, after its hold ended."""
-        out = set()
-        if not self.spent_any:
-            return out
-        for where, holder, k, _f, _c in _walk_strings(value):
-            s = k if where == "key" else holder[k]
-            if not isinstance(s, str) or len(s) < 16:
-                continue
-            for m in _TOKEN.finditer(s):
-                tok = m.group()
-                nv = _NAME_EQ.match(tok)
-                for t in (tok, tok[nv.end():] if nv else None):
-                    if t and len(t) >= 8 and self._digest(t) in self.spent_any:
-                        out.add(t)
-        return out
+    def quiet_ends(self, q):
+        """When a spent guess's text stops being masked: as a handle's would (TTL after the last read that showed it,
+        at most MAX_LIFE_S after it was found)."""
+        return min(q["seen"] + self.ttl, q["made"] + max(self.ttl, MAX_LIFE_S))
 
     def _firm(self, hid):
         """A handle that is no longer a guess's alone (a known format found it, a capture took it): every display it
@@ -914,6 +904,8 @@ class CaptureState:
                 if h.guess and h.value:
                     self._spend(h, now)
                 h.value = ""
+            for v in [v for v, q in self.quiet.items() if self.quiet_ends(q) <= now]:
+                del self.quiet[v]
             if self.begun and self.begun["until"] <= now:
                 self.begun = None
             for w, d in list(self.displays.items()):
@@ -1033,60 +1025,38 @@ class CaptureState:
         shielded_here = bool(begun) and begun["window_id"] in (None, home) and begun["until"] > now
         with self.lock:
             live = {h.value: h for h in self.handles.values() if h.value}
-            values = dict.fromkeys(live, None)
-            values.update(found)
-            for v in self.spent_in(msg):
-                values.setdefault(v, SPENT)
-            quiet, guesses, firm = [0], set(), [False]
-
-            def is_firm(x):
-                """A value that holds as a known format or a capture's (not a guess's alone)."""
-                h = live.get(x)
-                return (not h.guess) if h is not None else values.get(x) not in (None, SPENT) + GUESS_KINDS
-
-            def inner_firm(v):
-                """A firm value inside v (masked with it, as one): it keeps its window on display, and its hold."""
-                hit = False
-                for x in values:
-                    if x != v and len(x) < len(v) and x in v and is_firm(x):
-                        hit = True
-                        if x in live:
-                            live[x].seen = now
-                return hit
-
-            def handle_for(v):
-                h = live.get(v)
-                if h is None and (values.get(v) == SPENT or (values.get(v) in GUESS_KINDS and not shielded_here
-                                                            and (home, self._digest(v)) in self.spent)):
-                    # A guess whose hold ended (in this window; or its digest alone, label or not): masked, and holds
-                    # nothing (no handle, no display), unless a firm value is inside it.
-                    if inner_firm(v):
-                        firm[0] = True
-                    else:
-                        quiet[0] += 1
-                    return MASK
-                if inner_firm(v):
-                    firm[0] = True
-                if h is not None:
-                    h.seen = now
-                    h.nowin = h.nowin or window is None
-                    if window is not None and site and not h.site:
-                        # A value first read where no page was known, now read in a window whose page is: bound to it.
-                        h.window, h.pid, h.site = window, pid, site
-                        h.shown = safe_site(site, live)
-                    if h.guess and values.get(v) not in (None, SPENT) + GUESS_KINDS:
-                        # A known format found it now: it holds as one from here on (renewed, its displays kept).
-                        h.guess, h.kind = False, values[v]
-                        self._firm(h.hid)
-                    if h.guess:
-                        guesses.add(h.hid)
-                    else:
-                        firm[0] = True
-                    return h.text()
+            # What the message shows is decided before anything is replaced (a value inside a longer one masked with it
+            # still counts): each live handle's value present, each value found, each spent guess's value present.
+            text = "\0".join(k if where == "key" else holder[k] for where, holder, k, _f, _c in _walk_strings(msg))
+            texts, quiet, guesses, firm = {}, set(), set(), False
+            for h in [h for h in live.values() if h.value in text]:
+                h.seen = now
+                h.nowin = h.nowin or window is None
+                if window is not None and site and not h.site:
+                    # A value first read where no page was known, now read in a window whose page is: bound to it.
+                    h.window, h.pid, h.site = window, pid, site
+                    h.shown = safe_site(site, live)
+                kind = found.get(h.value)
+                if h.guess and kind is not None and kind not in GUESS_KINDS:
+                    # A known format found it now: it holds as one from here on (renewed, its displays kept).
+                    h.guess, h.kind = False, kind
+                    self._firm(h.hid)
+                if h.guess:
+                    guesses.add(h.hid)
+                else:
+                    firm = True
+                texts[h.value] = h.text()
+            for v, kind in found.items():
+                if v in live:
+                    continue
+                if kind in GUESS_KINDS and not shielded_here and (home, self._digest(v)) in self.spent:
+                    quiet.add(v)            # a guess whose hold in this window ended: masked, and holds nothing
+                    continue
                 if len(v) > MAX_VALUE:
-                    firm[0] = True
-                    return MASK
-                h = Handle(_new_hid(self.handles), v, home, pid, site, values.get(v) or "a secret", now, held=live)
+                    firm = True
+                    texts[v] = MASK
+                    continue
+                h = Handle(_new_hid(self.handles), v, home, pid, site, kind or "a secret", now, held=live)
                 h.nowin = window is None
                 while len(self.handles) >= MAX_HANDLES:
                     self.handles.popitem(last=False)[1].value = ""
@@ -1096,17 +1066,24 @@ class CaptureState:
                 if h.guess:
                     guesses.add(h.hid)
                 else:
-                    firm[0] = True
-                return h.text()
-            n = replace_values(msg, values, handle_for) - quiet[0]
-            if n:
-                self._display_on(window, now - PREROLL_S, strong, None if firm[0] else guesses)
+                    firm = True
+                texts[v] = h.text()
+            for v, q in self.quiet.items():
+                if v in text and v not in texts:
+                    q["seen"] = now         # a spent guess's text, masked while reads keep showing it (holds nothing)
+                    quiet.add(v)
+            shown = firm or bool(guesses)
+            values = dict.fromkeys(texts)
+            values.update(dict.fromkeys(quiet))
+            n = replace_values(msg, values, lambda v: texts.get(v, MASK))
+            if shown:
+                self._display_on(window, now - PREROLL_S, strong, None if firm else guesses)
             elif whole and window is not None and window in self.displays:
                 # Off display only when this read, at the strength the window went on display with, shows nothing.
                 if not (self.displays[window]["strong"] and not strong and find_values(msg, strong=True)):
                     self.displays.pop(window)
             self._sync_shields()
-        return n, bool(made)
+        return (n if shown else 0), bool(made)
 
     def register(self, value, window, pid, site, kind):
         """A value a --from capture took (a field, the clipboard, the selection), which no detector may find again:
@@ -1185,13 +1162,18 @@ class CaptureState:
         with self.lock:
             live = {h.value: h for h in self.handles.values() if h.value}
             values = dict(found)
-            values.update(dict.fromkeys(self.spent_in(obj), SPENT))
+            values.update(dict.fromkeys(self.quiet))
             values.update(dict.fromkeys(live, None))
             return replace_values(obj, values, lambda v: live[v].text() if v in live else MASK)
 
     def held_values(self):
         with self.lock:
             return [h.value for h in self.handles.values() if h.value]
+
+    def masked_values(self):
+        """Every value the hub masks in text without finding it: its live handles' and its spent guesses' (quiet)."""
+        with self.lock:
+            return self.held_values() + list(self.quiet)
 
     def begin(self, window, site, seconds):
         with self.lock:
@@ -1236,6 +1218,7 @@ class CaptureState:
             for h in self.handles.values():
                 h.value = ""
             self.handles.clear()
+            self.quiet.clear()
             self.begun = None
             self.displays.clear()
             self._sync_shields()

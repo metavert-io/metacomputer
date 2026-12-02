@@ -54,8 +54,9 @@ All notable changes to metacomputer are recorded here. The format follows
   nearby, or a long random string) now holds for 300 seconds after it was found, never renewed by being read again,
   and so does the display it put its window on; found again in the same window after that, it makes no new handle and
   holds nothing (inside a `--begin` shield on that window it gets a handle again), and its text stays masked
-  (`[secret hidden by metacomputer]`) wherever it shows, label or not, by a keyed digest the hub keeps (never the
-  value). A value a known format finds too, then or later, holds as a known format's, as does one a `--from` capture
+  (`[secret hidden by metacomputer]`) wherever it shows, label or not, for as long as its handle would have lived
+  (300 seconds after a read last showed it, at most 900 after it was found), and in that window whenever a guess finds
+  it again (a keyed digest the hub keeps, never the value). A value a known format finds too, then or later, holds as a known format's, as does one a `--from` capture
   took; known formats keep their hold as before. **Weaker, said so:** a key only a guess found, still on screen in its
   window after its 300 seconds, no longer withholds screenshots of that window or holds `get` (`--begin` first keeps
   it held), and a key made of words (a passphrase) in `sh`'s output while a value is held is masked only next to a

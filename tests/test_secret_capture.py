@@ -483,8 +483,11 @@ def false_positive_checks():
     t3[0] = 301.0
     _n, _m, s2 = read3(f"plain {SHORTKEY}")
     _n, _m, s3 = read3(f"plain {SHORTKEY}", window=9)
-    check("a guess's value stays masked after its hold ended, with no label near, in any window (nothing held)",
-          SHORTKEY not in s1 + s2 + s3 and secretmask.MASK in s2 and secretmask.MASK in s3 and not st3.held(), (s2, s3))
+    _n, _m, s4 = read3(f"x={SHORTKEY} /{SHORTKEY} -{SHORTKEY} {SHORTKEY}= q{SHORTKEY}q")
+    check("a guess's value stays masked after its hold ended, with no label near, in any window, inside a longer token "
+          "(nothing held, nothing on display)", SHORTKEY not in s1 + s2 + s3 + s4 and secretmask.MASK in s2
+          and secretmask.MASK in s3 and s4.count(secretmask.MASK) == 5 and not st3.held() and not st3.any_shield(),
+          (s2, s3, s4))
     box = [f"ls: {SHORTKEY}"]
     st3.mask_texts(box)
     check("...and in a command's output (sh)", SHORTKEY not in box[0], box)
@@ -499,6 +502,43 @@ def false_positive_checks():
     st4.mask_message(m, 7, 1, None, whole=True)
     check("a spent guess around a live known format (masked as one) keeps its window on display",
           st4.held() and st4.shielded(7) and AKID not in dumps(m), (st4.status(), dumps(m)))
+    t8 = [0.0]
+    st8 = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: t8[0])
+    st8.mask_message({"result": {"content": [{"type": "text", "text": f"Secret access key prefix-token={SHORTKEY}"}]}},
+                     7, 1, None)
+    t8[0] = 301.0
+    st8.sweep()
+    st8.mask_message({"result": {"content": [{"type": "text", "text": f"Secret access key {SHORTKEY}"}]}}, 7, 1, None)
+    t8[0] = 302.0
+    m = {"result": {"content": [{"type": "text", "text": f"prefix-token={SHORTKEY}"}]}}
+    st8.mask_message(m, 7, 1, None, whole=True)
+    t8[0] = 590.0
+    st8.mask_message({"result": {"content": [{"type": "text", "text": f"prefix-token={SHORTKEY}"}]}}, 7, 1, None,
+                     whole=True)
+    t8[0] = 700.0
+    check("a live guess a known format finds inside a spent guess's text: promoted, renewed, its window on display",
+          SHORTKEY not in dumps(m) and st8.held() and st8.shielded(7), st8.status())
+    t9 = [0.0]
+    st9 = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: t9[0])
+    for t in (0.0, 250.0):
+        t9[0] = t
+        st9.mask_message({"result": {"content": [{"type": "text", "text": f"Secret access key prefix-{AKID}-suffix"}]}},
+                         7, 1, None)
+    t9[0] = 301.0
+    st9.sweep()
+    m = {"result": {"content": [{"type": "text", "text": f"prefix-{AKID}-suffix"}]}}
+    st9.mask_message(m, None, 1, None, bind=None)
+    t9[0] = 560.0
+    check("a live key inside a spent guess's text (masked with it, as one), read from no window (a script): renewed, "
+          "and it shields every window", AKID not in dumps(m) and st9.held() and st9.shielded(9) and st9.shielded(7),
+          st9.status())
+    big = {"result": {"content": [{"type": "text", "text": "\n".join(f"token={SHORTKEY}{i}" for i in range(10000))}]}}
+    st10 = secretmask.CaptureState("t", None, None, ttl=300)
+    t0_ = time.time()
+    st10.mask_message(big, 7, 1, None)
+    took = time.time() - t0_
+    check("a message of 10,000 values is masked in time (no work per pair of values)", took < 20 and SHORTKEY not in
+          dumps(big), took)
     t5 = [0.0]
     st5 = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: t5[0])
     st5.mask_message({"result": {"content": [{"type": "text", "text": f"Secret access key {SECRET}"}]}}, 7, 1, None)

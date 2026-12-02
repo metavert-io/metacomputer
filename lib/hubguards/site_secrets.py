@@ -91,7 +91,7 @@ class SiteSecrets:
         try:
             box = [text]
             self.capture.scrub(box)
-            return secretmask.mask_text(box[0], extra=self.capture.held_values())
+            return secretmask.mask_text(box[0], extra=self.capture.masked_values())
         except Exception:      # noqa: BLE001
             return "[withheld]"
     def _capture_sweep_run(self):
