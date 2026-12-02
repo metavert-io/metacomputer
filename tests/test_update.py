@@ -445,8 +445,9 @@ DIGESTS = ("import json, sys; sys.path.insert(0, sys.argv[1]); import mcp_hub, u
            "mcp_hub.code_digest() == update.code_digest()]))")
 
 
-def digests():
-    r = subprocess.run([sys.executable, "-c", DIGESTS, os.path.join(LAB, "lib"), dig], capture_output=True, text=True,
+def digests(root=None):
+    r = subprocess.run([sys.executable, "-c", DIGESTS, os.path.join(LAB, "lib"), root or dig], capture_output=True,
+                       text=True,
                        env=dict(GENV, MCOMP_RUN_DIR=os.path.join(TD, "run-digest")), stdin=subprocess.DEVNULL,
                        timeout=120)
     try:
@@ -473,6 +474,18 @@ for what, rel in (("a browserkit file", "lib/browserkit/manifests.py"),
 with open(os.path.join(dig, "guests", "ubuntu", "README.md"), "a") as f:
     f.write("\n")
 check("…a guest's README, which the hub doesn't read, doesn't", digests()[0] == seen[-1])
+# A digest that can't be had is None from both copies, never a digest of less (os.walk skips what it can't read unless
+# told): a root that isn't there (its lib/ missing), and a folder under lib/ that can't be read.
+d = digests(os.path.join(TD, "no-such-checkout"))
+check("a root that isn't there: None from both copies, never the digest of nothing", d[:2] == [None, None], d)
+locked = os.path.join(dig, "lib", "hubguards")
+os.chmod(locked, 0)
+try:
+    d = digests()
+finally:
+    os.chmod(locked, 0o755)
+check("a folder under lib/ that can't be read: None from both copies", d[:2] == [None, None], d)
+check("…and once it can be read again, the digest it had", digests()[0] == seen[-1])
 shutil.rmtree(TD, ignore_errors=True)
 print(f"\n{sum(results)}/{len(results)} passed")
 sys.exit(0 if all(results) else 1)

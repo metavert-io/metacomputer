@@ -2568,13 +2568,16 @@ def code_digest(root=None):
     root = root or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     h = hashlib.sha256()
     files = []
+
+    def fail(e):                                   # a folder that can't be walked (lib/ missing too): no digest
+        raise e
     try:
-        for d, dirs, names in os.walk(os.path.join(root, "lib")):
+        for d, dirs, names in os.walk(os.path.join(root, "lib"), onerror=fail):
             dirs[:] = [x for x in dirs if x != "__pycache__" and not x.startswith(".")]
             files += [os.path.join(d, f) for f in names if f.endswith(".py")]
         for top in ("browsers", "guests"):         # each one's manifest.json and modules (browserkit, guestkit)
             base = os.path.join(root, top)
-            for name in sorted(os.listdir(base)) if os.path.isdir(base) else []:
+            for name in sorted(os.listdir(base)) if os.path.lexists(base) else []:
                 folder = os.path.join(base, name)
                 if os.path.isdir(folder):
                     files += [os.path.join(folder, f) for f in os.listdir(folder)
