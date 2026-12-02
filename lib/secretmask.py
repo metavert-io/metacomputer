@@ -220,7 +220,7 @@ def entropic(tok, min_len, min_bits):
 
 def _word_piece(p):
     """Whether one piece of a joined token reads as a word (letters with a vowel, in one case or capitalised, at most a
-    few digits before or after: claude, TASK3, cliff1, Notes), a short number (504, 2026, a time's 02T14) or an
+    few digits before or after: erdos, TASK3, cliff1, Notes), a short number (504, 2026, a time's 02T14) or an
     extension (zip)."""
     if p.isdigit():
         return len(p) <= 8
@@ -249,7 +249,7 @@ def wordy(tok):
     words = [p for p in pieces if _word_piece(p)]
     if not any(not p.isdigit() for p in words) or 3 * len(words) < 2 * len(pieces):
         return False
-    # Most of its words have no digit in them (claude, distance): generated pieces each with a number (Cobalt7-River93)
+    # Most of its words have no digit in them (erdos, distance): generated pieces each with a number (Cobalt7-River93)
     # aren't a file's name.
     lettered = [p for p in words if not p.isdigit() and not _TIME_PIECE.fullmatch(p)]
     if 2 * sum(1 for p in lettered if not any(c.isdigit() for c in p)) < len(lettered):
