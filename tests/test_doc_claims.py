@@ -5068,9 +5068,33 @@ def capture_claims():
         ("SECURITY.md", r"No field is passed over for its name, its type or a MIME type beside it: only an\s+image or a sound whose bytes are one \(checked\) is",
          lambda m: 'return {k for k, v in d.items() if isinstance(v, str) and len(v) >= 64 and media_bytes(v)}' in sm
          and '"blob"' not in sm.split("def _binary")[1].split("def ")[0]),
-        ("SECURITY.md", r"The hub keeps the value in memory only\*\*, for (\d+) seconds after it was last seen in a read \(at most (\d+) seconds after it was found\)",
-         lambda m: secretmask.TTL_S == int(m[1]) and secretmask.MAX_LIFE_S == int(m[2])
-         and "return min(self.seen + ttl, self.made + max(ttl, MAX_LIFE_S))" in sm),
+        ("SECURITY.md", r"The hub keeps the value in memory only\*\*, for (\d+) seconds after it was last seen in a read \(at most (\d+) seconds\s+after it was found; a value only a guess found, a label nearby or every long random string, (\d+) seconds after it was\s+found, never renewed\)",
+         lambda m: secretmask.TTL_S == int(m[1]) == int(m[3]) and secretmask.MAX_LIFE_S == int(m[2])
+         and "return min(self.seen + ttl, self.made + max(ttl, MAX_LIFE_S))" in sm
+         and "        if self.guess:\n            return self.made + ttl\n" in sm
+         and 'self.guess = not sticky and kind in GUESS_KINDS' in sm
+         and 'GUESS_KINDS = (LABELLED, RANDOM)' in sm),
+        ("SECURITY.md", r"When a guess's time is up, so is the display it put its\s+window on, and the same value found again in that window is still masked \(`\[secret hidden by metacomputer\]`\) but\s+makes no new handle and holds nothing",
+         lambda m: secretmask.MASK == "[secret hidden by metacomputer]"
+         and "self.spent[(h.window, self._digest(h.value))] = now" in sm
+         and "and (home, self._digest(v)) in self.spent:" in sm
+         and "n = replace_values(msg, values, handle_for) - quiet[0]" in sm
+         and 'if d.get("guess") is not None' in sm),
+        ("SECURITY.md", r"inside a `--begin`\s+shield on that window it gets a handle again",
+         lambda m: 'shielded_here = bool(begun) and begun["window_id"] in (None, home)' in sm
+         and "if h is None and values.get(v) in GUESS_KINDS and not shielded_here" in sm),
+        ("SECURITY.md", r"A guess is never made from the driver's own words: its follow-up and next-call\s+hints \(`follow_up`, `next_call`, `hint`\), its ids",
+         lambda m: {"follow_up", "next_call", "hint"} <= secretmask.DRIVER_TEXT_KEYS and "labelled=not drv)" in sm
+         and 'drv or str(key).lower() in DRIVER_TEXT_KEYS))' in sm and "idfield = field is not None and field.lower() in ID_KEYS" in sm),
+        ("SECURITY.md", r"a `name=value` pair is judged on its value alone, and digits alone are never a labelled\s+secret \(a known format is still masked everywhere\)",
+         lambda m: "tok, start = tok[nv.end():], start + nv.end()" in sm and "elif labelled and not tok.isdigit() and entropic(" in sm
+         and sm.index("out = self.known(text)") < sm.index("nv = _NAME_EQ.match(tok)")),
+        ("SECURITY.md", r"Every long random string leaves out a run of words, short numbers\s+and extensions joined by `-`, `_`, `\.` or `/` \(a file's name, a slug, a version\), judged by its pieces",
+         lambda m: "if strong and entropic(tok, smin, sbits) and not wordy(tok):" in sm
+         and '_PIECE_SEP = re.compile(r"[-_./]")' in sm and not secretmask.wordy("Zq9Xw2Lp7Mn4Bv8Cr3Ty6U")
+         and secretmask.wordy("erdos-504-FG-TASK3-claude")),
+        ("skills/metacomputer/SECRETS.md", r"stays for (\d+) minutes after it was first found, however often you read it",
+         lambda m: secretmask.TTL_S == int(m[1]) * 60 and "        if self.guess:\n            return self.made + ttl\n" in sm),
         ("skills/metacomputer/SECRETS.md", r"The value stays in the hub's memory for about (\d+) minutes after it was last read",
          lambda m: secretmask.TTL_S == int(m[1]) * 60),
         ("SECURITY.md", r"inside\s+the browser's toolbar, before the page's document and inside no document or dialog",

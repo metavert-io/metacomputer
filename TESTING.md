@@ -3335,7 +3335,7 @@ only), so no dialog is ever shown:
   about 10 s while requests expire on time;
 - no value in any output, the audit log or the events, and none of the test switches in a release build.
 
-`python3 tests/test_secret_capture.py` (about 230 checks, about 4 minutes; no VM, no network, no real key or account)
+`python3 tests/test_secret_capture.py` (about 290 checks, about 4 minutes; no VM, no network, no real key or account)
 covers keys a site makes (`secrets capture`; SECURITY.md "Keys a site makes (capture)"): a TEST build of the vault in a
 folder of its own, every passphrase and approval typed into a pseudo-terminal, the hub served from a thread with a
 stand-in driver (a console page that shows keys, a hostile page, a terminal, the clipboard), and stand-in destination
@@ -3345,6 +3345,14 @@ in the test, so no file holds one whole.
   the rows before, an accessibility node), every long random string only on a rule's site or in a shield, the
   driver's own ids and ordinary text left alone, a page's fake handle neutralised, sites only from a page's url and the
   address bar;
+- **what must be masked and what must not** (`MUST_MASK`, `MUST_MASK_GUESSES`, `MUST_NOT_MASK`): known formats
+  anywhere, a labelled value (written `name=value` too: its value), a known format in the driver's hint or an id field,
+  and in strong mode a random string, a hex id, a UUID, base64, a key's shape and a code in groups; never the driver's
+  follow-up and `name=number` pairs below a label, its element and snapshot ids, its `follow_up`, `hint` and
+  `next_call` fields, research files' names and paths, slugs, versions, a snake_case name, dates and times (normal and
+  strong), nor a sha256 prefix, a hex id or a UUID with no label (normal); a guess's hold (its first TTL, never
+  renewed, the display it caused ending with it; found again in its window: masked, no handle, nothing held; in
+  another window or inside a `--begin` shield: a handle) and a known format's renewed hold;
 - **masking in each read** through the hub: a window's tree, a page read, a browser state (its tab ids kept), a
   script's result, the clipboard, the hub's notes; `sh` output (best effort; binary output as it is) and the action
   log's records;
