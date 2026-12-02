@@ -1749,7 +1749,8 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   `incomplete`; `update` then runs install.sh again at the same release (and doesn't when the record is complete),
   and `version` says so. The code digest (`code_digest`, in `lib/mcp_hub.py` and `lib/update.py`): both copies agree,
   and a change to a browserkit or guestkit file, a hub guard, or a browser's or guest's manifest or module changes it;
-  a root that isn't there, or a folder under `lib/` that can't be read, gives no digest (None) from either copy.
+  a root that isn't there, or a folder under `lib/` that can't be read, gives no digest (None) from either copy, and
+  `update` stops an idle hub that recorded none in a checkout whose own can't be had.
 - `python3 tests/test_traces.py`: the trace recorder (on only while a trace is active, one session or all, capped,
   0600) and the Playwright export: tokens resolve through the rows of reads, clicks/fills/keys/checks/navigations
   translate, other apps are left out, and page text written to break out of the code (quotes, newlines,

@@ -377,7 +377,8 @@ def after_install(restart="ask", quiet=False):
         started = info.get("gateway_started") or {}
         old_gw = bool(gw) and info.get("state") == "running" and (
             started.get("sha256") != now_gw["sha"] or os.path.realpath(started.get("bin") or "") != os.path.realpath(netgw))
-        if hub and hub.get("code") != code_now and not old_gw:
+        # A digest that can't be had (None, here or in the hub's record) counts as other code, as runs_other_code says.
+        if hub and (code_now is None or hub.get("code") != code_now) and not old_gw:
             # Only an idle hub is stopped: one with clients is left (it exits by itself after HUB_IDLE with none, and
             # the next call starts it on the new code). A VM restart below stops it after its own owners check.
             # The check and the stop are one command (`hub stop --if-idle`, the hub's own status report): exit 3 = in use.

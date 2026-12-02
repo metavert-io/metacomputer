@@ -88,9 +88,10 @@ All notable changes to metacomputer are recorded here. The format follows
   manifest left an idle hub running with the old guard data. It now covers every `.py` under `lib/` and each browser's
   and guest's `manifest.json` and modules (`browsers/<name>/`, `guests/<name>/`). A digest that can't be had is none:
   `os.walk` skipped a folder it couldn't read, and a checkout without `lib/` gave the digest of nothing, which a hub
-  could record and match; both now give no digest, which counts as other code. Tests: `tests/test_update.py` (a change
+  could record and match; both now give no digest, which counts as other code (`metacomputer update` now stops an
+  idle hub when either digest is missing, as the handoff's check already did). Tests: `tests/test_update.py` (a change
   to each changes the digest, and both copies agree; a root that isn't there and a folder under `lib/` that can't be
-  read give none from both).
+  read give none from both; a hub that recorded none, in a checkout whose own can't be had, is stopped when idle).
 - **EC2 Mac: a new dedicated host is asked for in each zone that offers its size**, not only the first: EC2 often
   has no Mac host free in one zone while another has one. A zone is left only on EC2's "no capacity" answer, after
   a look by the operation's tag finds nothing allocated; each zone's request has its own idempotency token, and a

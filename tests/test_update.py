@@ -335,6 +335,23 @@ check("the next run, everything current: nothing restarted, but the bind reminde
       "stop" not in calls and "hub stop" not in calls and "hub stop --if-idle" not in calls
       and res.get("bind_pending") == ["main"]
       and any("secrets bind" in t for t in res.get("todo", [])), (calls, res))
+# A digest that can't be had counts as other code: a hub that recorded none, and a checkout whose own can't be had
+# either (a file under lib/ it can't read), is stopped when idle, not taken for the same code.
+runinfo("main", state="running", vms=["b"], vault_exists=True, netgw_bin=NETGW,
+        gateway={"pid": 1, "started": time.time(), "command": NETGW + " -config /x/gw.json"},
+        gateway_started={"bin": NETGW, "sha256": GW_SHA}, hub={"pid": 2, "started": time.time(), "command": "x", "code": None})
+unreadable = os.path.join(co, "lib", "zz_unreadable.py")
+write(unreadable, "x\n")
+os.chmod(unreadable, 0)
+try:
+    out, calls, res = after(co, "no")
+finally:
+    os.remove(unreadable)
+check("a hub that recorded no digest, in a checkout whose digest can't be had: stopped when idle (no digest is other "
+      "code)", "hub stop --if-idle" in calls, (calls, res))      # (main's: b's is "--vm b hub stop --if-idle")
+runinfo("main", state="running", vms=["b"], vault_exists=True, netgw_bin=NETGW,
+        gateway={"pid": 1, "started": time.time(), "command": NETGW + " -config /x/gw.json"},
+        gateway_started={"bin": NETGW, "sha256": GW_SHA}, hub={"pid": 2, "started": time.time(), "command": "x", "code": CODE})
 st = json.load(open(stamp))
 st["bind_pending"] = {"main": time.time() - 31 * 86400}
 write(stamp, json.dumps(st))
