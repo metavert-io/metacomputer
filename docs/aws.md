@@ -491,6 +491,11 @@ macOS included: see the metavert.io [Terms of Service](https://www.metavert.io/t
 - New AWS accounts can allocate no Mac host at all until they ask: Service Quotas > Amazon EC2 > **Running Dedicated
   mac-m4 Hosts**, in the region (a support case; it can take hours). Until then `vm create` says the quota is used up,
   and nothing is allocated.
+- An account AWS made as a *project* in an organization it manages, with a hard monthly spend limit, can't allocate
+  one even with the quota: the organization's service control policy that keeps the limit
+  (`DenyReservedInstanceAndCapacityPurchases`) denies `ec2:AllocateHosts`, so EC2 refuses the allocation and nothing is
+  allocated. Allowing it is the organization's, at AWS's console: its full features turned on (which ends the hard
+  limit, for good) and `ec2:AllocateHosts` taken out of that policy. An AWS Budgets alert can stand in for the limit.
 
 ### What it makes, in order
 

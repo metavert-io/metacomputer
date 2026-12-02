@@ -240,4 +240,5 @@ passes `plutil -lint`.
 - `desktop-restart`: `metacomputer restart` restarts the whole computer instead.
 - `browser profiles --new` and `--delete`: Safari's own profile is the one there is (`browser profiles` lists it).
 - `metacomputer shot`: `metacomputer call get_desktop_state` saves Cua Driver's screenshot instead (in screenshots/).
-- macOS computers in a cloud. Another Mac of yours can keep them for this one: [hosts.md](hosts.md).
+- macOS computers in a cloud other than Amazon EC2's Mac hosts ([aws.md](aws.md#macos-an-ec2-mac-host); not yet
+  tested live). Another Mac of yours can keep them for this one: [hosts.md](hosts.md).
