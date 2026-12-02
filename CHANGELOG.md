@@ -36,7 +36,8 @@ All notable changes to metacomputer are recorded here. The format follows
   `tests/test_payments.py` (new, no VM) checks the folders, the build, the generated files, the rails' requests as the
   vault evaluates them and that no shared code names a rail; `tests/test_payments_parity.py` compares the vault's and
   the CLI's outputs, the audit log and the AP2 mandates with another checkout's, replacing only what differs on every
-  run and verifying every signature first. Nothing a person or an agent sees changes.
+  run and verifying every signature first (lifetimes the vault sets are compared, rounded up to 10 seconds, and a
+  purchase key as the whole value it is). Nothing a person or an agent sees changes.
 
 ### Fixed
 

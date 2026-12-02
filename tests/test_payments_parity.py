@@ -43,10 +43,13 @@ How what differs on every run is compared (Norm). The old build has no hook for 
     vault folder's listing is sorted again once they're replaced), the Shop rail's program (lib/shop.py, now
     payments/shop/shop.py: what this move changed), the build's source hash (`version`), loopback ports and the
     stand-in VM's ssh port, ISO times and clock times, minutes and seconds left (read from the clock), process ids,
-    UUIDs, purchase ids (and their 8-digit display), request ids, a card's id, reservation and checkout tags made from
-    a port, the audit chain's hashes and MACs, the pinned CLI's tree hash, the CONNECT proxy's token, SSH keys and
-    their fingerprints, JWK coordinates, nonces and the durations the vault measures (expires_in_s, age_s). Nothing
-    else.
+    UUIDs, purchase keys (each whole key, named with the 8-digit public id it gives: one with any digit changed is
+    another key) and their 8-digit display, request ids, a card's id, reservation and checkout tags made from a port,
+    the audit chain's hashes and MACs, the pinned CLI's tree hash, the CONNECT proxy's token, SSH keys and their
+    fingerprints, JWK coordinates, nonces and the durations the vault measures (age_s, elapsed_ms). Lifetimes the vault
+    sets are compared, not replaced: what's left of one a moment after it was set (expires_in_s), and an audit
+    record's expiry beside the record's own time, each rounded up to 10 seconds (600 s and 86,400 s, or 600 s and
+    590 s, compare different). Nothing else.
   - order is compared as it is everywhere. (The purchases one lock or expiry ends are written in the vault's
     dictionary's order, which differs run to run; each lock or expiry in this scenario ends one, and were there two,
     --twice would show their order as a difference.)
@@ -54,9 +57,11 @@ How what differs on every run is compared (Norm). The old build has no hook for 
 import argparse
 import base64
 import binascii
+import datetime
 import difflib
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -210,7 +215,28 @@ JS_DATA = re.compile(r"(data:text/javascript;base64,)([A-Za-z0-9+/]+={0,2})")
 # The kinds of number a JSON field holds that differ on every run: process ids, ports, durations the vault measures.
 PID_KEYS = {"pid", "peer_pid", "client_pid", "claude_pid", "host_pid", "on_behalf_pid", "ppid"}
 PORT_KEYS = {"port", "ssh_port"}
-MEASURED_KEYS = {"expires_in_s", "age_s", "elapsed_ms"}
+MEASURED_KEYS = {"age_s", "elapsed_ms"}
+# Lifetimes: what's left of one the vault set, a moment after it set it (expires_in_s), and an expiry beside the record's
+# own time (an audit record's "ts": its until, expires). Compared as the lifetime rounded up to the next LIFETIME_STEP
+# seconds (lifetime()): the moment between (always under LIFETIME_STEP s, always making it shorter) compares the same,
+# and any other lifetime doesn't (600 s against 86,400 s, or against 590 s).
+LIFETIME_KEYS = {"expires_in_s"}
+EXPIRY_FIELDS = {"until", "expires", "expires_at"}
+LIFETIME_STEP = 10
+
+
+def lifetime(seconds):
+    return f"<lifetime ~{math.ceil(float(seconds) / LIFETIME_STEP) * LIFETIME_STEP} s>"
+
+
+def iso_time(s):
+    """An ISO 8601 time with its zone (as the vault and the audit log write them) in Unix seconds, or None."""
+    if not isinstance(s, str) or not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d)", s):
+        return None
+    try:
+        return datetime.datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
 # The fields whose text the rules know by the field's name (Norm's `"name":"..."` rules).
 NAMED_FIELDS = {"purchase_id", "purchase", "request_id", "id", "hash", "prev", "mac", "tree", "x", "y"}
 
@@ -254,14 +280,15 @@ class Norm:
         rule(r"(?<![\d:])\d\d:\d\d:\d\d(?![\d:])", lambda m: "<clock>")
         rule(r"\(\d+ min left\)", lambda m: "(<measured> min left)")
         rule(r"\b\d+ s left\b", lambda m: "<measured> s left")
-        rule(r'("(?:expires_in_s|age_s|elapsed_ms)"\s*:\s*)\d+(?:\.\d+)?', lambda m: m[1] + "<measured>")
+        rule(r'("(?:age_s|elapsed_ms)"\s*:\s*)\d+(?:\.\d+)?', lambda m: m[1] + "<measured>")
+        rule(r'("expires_in_s"\s*:\s*)(\d+(?:\.\d+)?)', lambda m: m[1] + lifetime(m[2]))
         rule(r"\b(created|expires)=(\d{9,11})\b", self._wba_time)
         # process ids
         rule(r"\b(pid|PID|process) (\d+)\b", lambda m: m[1] + " " + self.id("pid", m[2]))
         rule(r'("(?:' + "|".join(sorted(PID_KEYS)) + r')"\s*:\s*)(\d+)\b', lambda m: m[1] + self.id("pid", m[2]))
         # ids the vault makes at random
         rule(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", lambda m: self.id("uuid", m[0]))
-        rule(r'("purchase_id"\s*:\s*")([0-9a-f]{32})"', lambda m: m[1] + self.id("purchase", m[2][:8]) + ' (in full)"')
+        rule(r'("purchase_id"\s*:\s*")([0-9a-f]{32})"', lambda m: m[1] + self.key(m[2]) + '"')
         rule(r'("purchase"\s*:\s*")([0-9a-f]{8})"', lambda m: m[1] + self.id("purchase", m[2]) + '"')
         rule(r"\b([Pp]urchase) ([0-9a-f]{8})\b", lambda m: m[1] + " " + self.id("purchase", m[2]))
         rule(r"\bres:([0-9a-f]{32})\b", lambda m: "res:" + self.id("reservation", m[1]))
@@ -286,6 +313,12 @@ class Norm:
         if value not in d:
             d[value] = len(d) + 1
         return f"<{kind}#{d[value]}>"
+
+    def key(self, k):
+        """A purchase's key (32 hex digits) as the whole value it is, with the public id it gives (the first 8 hex digits
+        of its SHA-256, what the vault's records and terminal show): a key with any digit changed is another key, with
+        another id, never the same placeholder."""
+        return self.id("purchase-key", k)[:-1] + " of " + self.id("purchase", hashlib.sha256(k.encode()).hexdigest()[:8]) + ">"
 
     def _wba_time(self, m):
         """A signature's created time, and its expiry as created plus the seconds it lasts (compared as they are)."""
@@ -346,6 +379,8 @@ class Norm:
                 return self.id("port", str(v))
             if key in MEASURED_KEYS:
                 return "<measured>"
+            if key in LIFETIME_KEYS:
+                return lifetime(v)
             return v
         if isinstance(v, list):
             out = []
@@ -354,12 +389,17 @@ class Norm:
                 if prev == "--port" and isinstance(x, str) and x.isdigit():
                     out.append(self.id("port", x))
                 elif prev == "--purchase" and isinstance(x, str) and re.fullmatch(r"[0-9a-f]{8}(?:[0-9a-f]{24})?", x):
-                    out.append(self.id("purchase", x[:8]) + (" (in full)" if len(x) == 32 else ""))
+                    out.append(self.key(x) if len(x) == 32 else self.id("purchase", x))
                 else:
                     out.append(self(x))
             return out
         if isinstance(v, dict):
-            return {k: self._field(k, x) if isinstance(x, str) else self(x, key=k) for k, x in v.items()}
+            t0 = iso_time(v.get("ts"))
+            out = {}
+            for k, x in v.items():
+                t = iso_time(x) if t0 is not None and k in EXPIRY_FIELDS else None
+                out[k] = ("<ts + " + lifetime(t - t0)[1:]) if t is not None else (self._field(k, x) if isinstance(x, str) else self(x, key=k))
+            return out
         return v
 
     def _field(self, k, x):
@@ -988,14 +1028,30 @@ def self_test():
             ("one purchase id where the other run has two", "purchase aaaaaaaa then purchase bbbbbbbb",
              "purchase cccccccc then purchase cccccccc"),
             ("two ports where the other run has one", "http://127.0.0.1:50001 and 127.0.0.1:50002",
-             "http://127.0.0.1:60001 and 127.0.0.1:60001")]
+             "http://127.0.0.1:60001 and 127.0.0.1:60001"),
+            ("a lifetime of 600 s and one of 86,400 s (expires_in_s)", {"expires_in_s": 600}, {"expires_in_s": 86400}),
+            ("...in a command's JSON output", '{"expires_in_s":599,"ok":true}', '{"expires_in_s":86399,"ok":true}'),
+            ("...and 600 s against 590 s", {"expires_in_s": 600}, {"expires_in_s": 590}),
+            ("an audit record's expiry 600 s and 86,400 s after its own time",
+             {"ts": "2026-12-01T22:00:00.250000Z", "until": "2026-12-01T17:10:00-05:00"},
+             {"ts": "2026-12-01T22:00:00.250000Z", "until": "2026-12-02T17:00:00-05:00"}),
+            ("a purchase key given back with its last 24 characters changed, against the one the vault gave",
+             ['{"purchase_id":"' + "5e288959" + "a" * 24 + '"}', ["pay", "--purchase", "5e288959" + "a" * 24, "--done"]],
+             ['{"purchase_id":"' + "5e288959" + "a" * 24 + '"}', ["pay", "--purchase", "5e288959" + "b" * 24, "--done"]])]
     for name, a, b in diff:
         t(f"{name} compares DIFFERENT", m(a) != m(b))
     same = [("times, a clock, a pid, a purchase, a request, a port, a temporary folder",
              "2026-12-01T22:02:38-05:00 21:02:40  purchase 5e288959 (pid 7056) request 1d0d3bc8 http://127.0.0.1:50298 /tmp/mcvp-s6r17eps/v",
              "2026-12-01T22:00:24-05:00 21:00:26  purchase 9cb9bac9 (pid 95733) request fab6fe85 http://127.0.0.1:65096 /tmp/mcvp-zvccwhq0/v"),
             ("a record's process id and measured seconds", {"requester": {"client_pid": 10588}, "expires_in_s": 599},
-             {"requester": {"client_pid": 98707}, "expires_in_s": 598})]
+             {"requester": {"client_pid": 98707}, "expires_in_s": 598}),
+            ("a lifetime measured a moment later (599 s, 591 s)", {"expires_in_s": 599}, {"expires_in_s": 591}),
+            ("an audit record's expiry, its own time a moment later",
+             {"ts": "2026-12-01T22:00:00.100000Z", "until": "2026-12-01T17:30:00-05:00"},
+             {"ts": "2026-12-01T22:00:00.900000Z", "until": "2026-12-01T17:30:00-05:00"}),
+            ("a purchase key (a new one every run), given back as it was given",
+             ['{"purchase_id":"' + "5e288959" + "a" * 24 + '"}', ["pay", "--purchase", "5e288959" + "a" * 24, "--done"]],
+             ['{"purchase_id":"' + "9cb9bac9" + "c" * 24 + '"}', ["pay", "--purchase", "9cb9bac9" + "c" * 24, "--done"]])]
     for name, a, b in same:
         t(f"{name}, different on every run: the same", m(a) == m(b))
     # mandates: verified, then compared decoded (two signings of one checkout are the same; anything else isn't)

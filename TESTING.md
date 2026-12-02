@@ -3659,15 +3659,18 @@ tests/test_vault_payments.py's whole scenario against each, recording every vaul
 terminal, the audit log, the stand-ins' calls and the AP2 mandates (header, payload and disclosures byte for byte).
 Only what differs on every run by its nature is replaced, each kind named (temporary folders, ports, clock times,
 process ids, the vault's random ids, the audit chain's hashes, keys), by its kind and a number in order of first
-appearance, so one value is one placeholder and two never share one; amounts, texts, field names, durations the vault
-sets, deterministic hashes and order are compared as they are. What's signed is verified before it's replaced: each
+appearance, so one value is one placeholder and two never share one (a purchase key is replaced whole, named with the
+public id it gives, so one given back with any digit changed is another); amounts, texts, field names, durations the
+vault sets, deterministic hashes and order are compared as they are, and a lifetime the vault sets as it's left a moment
+later (`expires_in_s`, an audit record's expiry beside its own time) rounded up to 10 seconds. What's signed is verified before it's replaced: each
 mandate's ES256 signature with the vault's key (its kid the key's thumbprint), its digests as its disclosures', its
 checkout hash as the SHA-256 of the checkout JWT it carries; each Web Bot Auth signature (Ed25519) over the signature
 base rebuilt from its headers; one that doesn't verify stays as it is and compares different. `--twice` runs REF's
 scenario twice to show what's left is the same run to run, and `--self-test` (run first every time, and by
 tests/test_payments.py) checks the harness itself: the verifiers on RFC 6979's and RFC 8032's vectors, and pairs that
 must compare different (amounts, long field names, `valid_s`, a mandate's checkout hash, a bad signature, records in
-another order) or the same. It exits 0 when everything compared is the same.
+another order, a 600-second lifetime against an 86,400-second one, a purchase key with its last 24 characters changed)
+or the same. It exits 0 when everything compared is the same.
 
 ### In the VM (manual)
 
