@@ -857,10 +857,13 @@ def lock_during_steps():
     a whole `lock` from this user at once (stopReason, every token ended), holding the rest unread for their turn."""
     sv = raw("vault/Server.swift")
     f = sv[sv.index("func lockDuringStep() {"):sv.index("// MARK: requests, approve, deny")]
-    return ("self.lockDuringStep()" in sv and 'req["op"] as? String == "lock" else { continue }' in f
-            and "guard let uid = peerUID(c), uid == getuid() else { continue }" in f
+    return ("self.lockDuringStep()" in sv and '["lock", "revoke", "disconnect"].contains(op) else {' in f
+            and "guard let uid = peerUID(c), uid == getuid() else { return .other }" in f
             and 'stopReason = "locked with `lock` (from \\(who.describe))"' in f and "hub.lockdown()" in f
-            and "while heldConnections.count < 16, poll(&pfd, 1, 0) > 0" in f
+            and "while heldConnections.count + controlOnly.count < 32, poll(&pfd, 1, 0) > 0" in f
+            and "if heldConnections.count < 16 { heldConnections.append(c) } else { controlOnly.append((c, Date())) }" in f
+            and "if seen == .other || Date().timeIntervalSince(since) > 2 {" in f
+            and "for c in heldConnections where controlDuringStep(c) == .answered {" in f
             and "if !heldConnections.isEmpty {\n                let c = heldConnections.removeFirst()\n                handle(c)" in sv)
 
 
@@ -3792,7 +3795,8 @@ CLAIMS = [
      lambda m: shop_ends_with_the_unlock() and lock_during_steps()),
     ("SECURITY.md", r"`metacomputer secrets lock` ends the running unlock from any terminal \(anyone may: it only restricts\)\. It's "
                     r"answered at once, also while the unlock process waits on a program it runs for a request \(ssh for a fill, a "
-                    r"mint adapter, a capture destination, Shop's CLI\): it takes effect then, and the program stops there\. From "
+                    r"mint adapter, a capture destination, Shop's CLI\), even with 16 requests already waiting behind it .*?: it "
+                    r"takes effect then, and the program stops there\. From "
                     r"then on nothing more goes out: every program the vault runs for a request is held to its locking and its end "
                     r"\(none starts, and none is given any more of its input\), and every check before a value, a card part or a "
                     r"signed mandate leaves the vault refuses",

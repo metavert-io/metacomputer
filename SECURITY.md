@@ -3332,7 +3332,9 @@ contain them (`tests/test_vault_import.py`).
 
 `metacomputer secrets lock` ends the running unlock from any terminal (anyone may: it only
 restricts). It's answered at once, also while the unlock process waits on a program it runs for a request (ssh for a
-fill, a mint adapter, a capture destination, Shop's CLI): it takes effect then, and the program stops there. From then on
+fill, a mint adapter, a capture destination, Shop's CLI), even with 16 requests already waiting behind it (past those,
+a connection is taken only to look for a control request: `lock`, `revoke`, `disconnect`; anything else is told the vault
+is busy): it takes effect then, and the program stops there. From then on
 nothing more goes out: every program the vault runs for a request is held to its locking and its end (none starts, and
 none is given any more of its input), and every check before a value, a card part or a signed mandate leaves the vault
 refuses (a card part a check was being made for is never typed). `init --passphrase` and `unlock --passphrase` are accepted as other vaults

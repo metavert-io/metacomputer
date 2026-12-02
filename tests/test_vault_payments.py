@@ -3191,6 +3191,52 @@ def run(td, procs):
               (r6.stdout[-300:], len(gets6), r6b.stdout[-200:]))
         lock2(uv)
 
+        # T5 (the second review). With 16 requests already held behind a running step (the most it holds), `secrets lock`
+        # is still answered at once: past them, connections are taken only to look for a control request.
+        uv = unlock3()
+        shopflag("hold-complete")
+        shopflag("gets", content="0")
+        p5 = bg3("shop-complete", "gid://shopify/Checkout/t5", "--vm", "pvm", "--shop", "stand-in-store.example", "--instrument", inst2,
+                 "--account", "other")
+        held5 = tvc.wait_for(lambda: os.path.exists(os.path.join(shopdata, "holding-complete")), 60, 0.1)
+        socks5 = []
+        for _ in range(16):
+            for _try in range(50):          # (the listen queue is short: one at a time, as the step's wait takes them)
+                sk = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                try:
+                    sk.connect(os.path.join(v3, "vault.sock"))
+                    break
+                except OSError:
+                    sk.close()
+                    time.sleep(0.1)
+            sk.sendall(b'{"op":"status"}\n')
+            socks5.append(sk)
+            time.sleep(0.05)
+        time.sleep(1.5)                     # taken and held by the step's wait
+        t5 = time.time()
+        rl5 = client3("lock", timeout=60)
+        took5 = time.time() - t5
+        rc5_, res5, text5 = finish(p5)
+        lock2(uv, wait=30)
+        answered5 = 0
+        for sk in socks5:
+            sk.settimeout(10)
+            try:
+                got = sk.recv(4096)
+                answered5 += bool(got.strip())
+            except OSError:
+                pass
+            sk.close()
+        for f_ in ("hold-complete", "holding-complete", "release-complete"):
+            shopflag(f_, on=False)
+        uv = unlock3()
+        rcs5, outs5 = resolve3("other")
+        lock2(uv)
+        check("T5: `secrets lock` while a Shop completion runs and 16 requests already wait behind it is answered at once, and "
+              "the run stopped; the 16 get their answer when the vault locks", held5 and rl5.returncode == 0 and took5 < 5
+              and res5.get("outcome") == "not_confirmed" and answered5 == 16 and "Settled 1" in outs5,
+              (held5, rl5.stdout[-200:], round(took5, 1), res5.get("outcome"), answered5, outs5[-200:]))
+
     # --- 17. The review's second round: the main vault again (its cards, the stand-in VM and merchant) ------------------------
     with section("17. Payments: the second review's fixes"):
         # T1. A lock answered while a step runs stops everything after it: the card part that step was checking for is

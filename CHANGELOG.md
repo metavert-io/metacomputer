@@ -70,6 +70,13 @@ All notable changes to metacomputer are recorded here. The format follows
   instrument goes, which is then never written, the completion failed) and section 16 (S4: a run that expired before its
   spawn never starts; `lock` during a completion answered at once and the run stopped; the vault locking right at the
   instrument's release: nothing written, failed, the entry's next checkout completes).
+- **`lock` is answered while a program runs even when 16 requests already wait** (`vault/Server.swift`
+  lockDuringStep; SECURITY.md "Bringing logins in"). While the vault waited on a program it held at most 16 waiting
+  connections and stopped taking more, so with 16 requests queued behind a slow step a `lock` waited behind the step
+  again (and could time out). Now, past the 16, a connection is taken only to look for a control request (`lock`,
+  `revoke`, `disconnect`, each only restricting), answered at once; anything else there is told the vault is busy.
+  Tests: `tests/test_vault_payments.py` section 16 (T5: 16 requests held behind a Shop completion, then `lock`:
+  answered at once, the run stopped, the 16 answered when the vault locks).
 - **Nothing goes out after a `lock` is answered** (`vault/Guest.swift` runProcess, `vault/Server.swift`,
   `vault/PaymentServer.swift`, `vault/Codes.swift`, `vault/Capture.swift`, `vault/Mint.swift`; SECURITY.md "Bringing
   logins in"). A `lock` answered while the vault waited on a program (the page check before a card part, say) set the
