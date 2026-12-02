@@ -184,17 +184,24 @@ def static_runs(tree, binpath, work):
         head = [cmd] + sub + pick
         lines = [("bare", head), ("bogus", head + ["--bogus"]), ("help", head + ["--help"]), ("hx", head + ["-hx"]),
                  ("words+1", head + ["w"] * (min(s["max"], 4) + 1))]
+        # The option that picks the form is in head already: its own cases put it there once (without its value, or
+        # with an option for one), and "twice" is head's plus one more.
         for v in s["values"][:6]:
-            lines += [(f"--{v} last", head + [f"--{v}"]), (f"--{v} --x", head + [f"--{v}", "--x"]),
-                      (f"--{v} twice", head + [f"--{v}", "a", f"--{v}", "b"])]
+            if f"--{v}" in pick:
+                lines += [(f"--{v} last", [cmd] + sub + [f"--{v}"]), (f"--{v} --x", [cmd] + sub + [f"--{v}", "--x"]),
+                          (f"--{v} twice", head + [f"--{v}", "b"])]
+            else:
+                lines += [(f"--{v} last", head + [f"--{v}"]), (f"--{v} --x", head + [f"--{v}", "--x"]),
+                          (f"--{v} twice", head + [f"--{v}", "a", f"--{v}", "b"])]
         for f in s["flags"][:6]:
-            lines.append((f"--{f} twice", head + [f"--{f}", f"--{f}"]))
+            lines.append((f"--{f} twice", head + [f"--{f}"] if f"--{f}" in pick else head + [f"--{f}", f"--{f}"]))
         valid = head + ["w"] * s["min"]
         for v in s["values"]:
             if f"--{v}" not in pick:
                 valid += [f"--{v}", "1"]
         for f in s["flags"]:
-            valid.append(f"--{f}")
+            if f"--{f}" not in pick:
+                valid.append(f"--{f}")
         for label, argv in lines:
             runs.append((f"form {form}: {label}", argv, base, ""))
         runs.append((f"form {form}: parse-only", valid, dict(base, MCOMP_PARSE_ONLY="1"), ""))
