@@ -22,6 +22,9 @@ CAPTURE_NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}/[A-Za-z0-9_][A-
 DEST_NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,31}$")
 CAPTURE_ANSWER = ("ok", "status", "reason", "name", "chars", "fingerprint", "capture_id", "kind", "site", "dests", "rule",
                   "rotated", "previous_kept", "asked", "request_id")
+MASKED_VALUE = ("that value is metacomputer's mask, not a key ([secret hidden by metacomputer]: a key whose hold ended, "
+                "or a page's text that reads so): nothing was captured. Start `metacomputer secrets capture --begin "
+                "--window-id {w}`, read the window again for a fresh handle, and capture that")
 CLIPBOARD_CLEARED = "[cleared by metacomputer]"   # what the VM's clipboard holds after a capture from it
 _GUEST = _guests.of_env()               # the guest this hub's VM runs (its manifest's copy_keys)
 
@@ -230,6 +233,8 @@ class CaptureRequests:
                     return no("denied", f"window {h.window} doesn't show {h.shown} now (it shows {shows}): nothing "
                                         "was captured")
             hid, value, kind, window = h.hid, h.value, h.kind, h.window
+            if secretmask.MASK in value:
+                return no("denied", MASKED_VALUE.format(w=window if window is not None else "W"))
         else:
             if window is None:
                 return no("error", f"--from {action} needs --window-id: the window whose page the value comes from")
@@ -262,6 +267,10 @@ class CaptureRequests:
                     return no("error", f"couldn't check whether the user has the computer; check `{CLI} handoff status`")
             if value is None:
                 return no("denied", why)
+            if secretmask.MASK in value:
+                # The hub's own read masked it as a spent guess (no handle to put back) or the page shows the mask's
+                # words: never stored as if it were the key.
+                return no("denied", MASKED_VALUE.format(w=window))
             if len(value) < secretmask.MIN_REGISTERED:
                 return no("denied", f"that value is shorter than {secretmask.MIN_REGISTERED} characters: not a key a site "
                                     "made (store it yourself)")
