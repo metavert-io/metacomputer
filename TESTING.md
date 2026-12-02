@@ -3538,16 +3538,25 @@ the hub's mask instead of the number.
 
 The generic card fill is the vault's own (vault/Payments.swift, vault/PaymentServer.swift); each payment rail is a
 folder, `payments/<rail>/` (`shop`, `ap2`, `web-bot-auth`, `merchant-rules`; payments/README.md), with the framework in
-`lib/paykit/` and `vault/PaymentRails.swift`. `python3 tests/test_payments.py` (102 checks, about three minutes
+`lib/paykit/` and `vault/PaymentRails.swift`. `python3 tests/test_payments.py` (139 checks, about three minutes
 with its test build of the vault, or `MCOMP_VAULT_TEST_BIN`; no VM) checks:
 - the folders: every registered rail is a folder with its manifest, its page and its own checks (`tests/checks.py`),
-  every folder is registered, the folder's name isn't one Gemini CLI loads as part of the extension, the manifests pass
-  their checks and no two rails claim one word, command, route or type;
-- the vault's build, in a copy with a stand-in swiftc: it compiles every registered rail's `vault/*.swift` and the
-  registry it writes; a changed rail file changes the source hash (what `metacomputer update` compares); a folder that
-  isn't registered is never compiled and changes nothing; a rail file that's a link, takes a core file's name or isn't
-  Swift, and a manifest whose Swift type no file declares, are refused before anything is compiled;
-- what's made from the manifests is current (`scripts/gen-payments.py --check`: docs/payments-rails.md, CODEOWNERS);
+  every folder that holds something git keeps is registered (one left with only ignored files, `__pycache__/` after a
+  branch switch, isn't counted: tried in a small checkout of its own), the folder's name isn't one Gemini CLI loads as
+  part of the extension, the manifests pass their checks, no two rails claim one word, command, request, route or type,
+  and no rail has a route the core writes itself (`card`, `element`, `keyboard`: every route the core's Swift names);
+  the rails the vault can't be built without (lib/paykit/registry.py NEEDED) are those the core's Swift uses by name,
+  and those they use, worked out from the Swift;
+- the vault's build, in a copy (a git checkout) with a stand-in swiftc: it compiles every registered rail's
+  `vault/*.swift` and the registry it writes; a changed rail file changes the source hash (what `metacomputer update`
+  compares); a folder that isn't registered is never compiled and changes nothing; what a Mac or an editor leaves in a
+  rail's `vault/` that git doesn't track (.DS_Store, a swap file, `Foo.swift~`, an autosave, what .gitignore names) is
+  passed over, the hash unchanged; refused before anything is compiled: a link anywhere on a rail's way (payments/, the
+  rail's folder, its manifest, a file in `vault/` whatever its name), a file git tracks there that isn't Swift, a rail
+  file that takes a core file's name or isn't Swift, a manifest whose Swift type no file declares, and a registry
+  without a rail the core needs (web-bot-auth, merchant-rules); a registry without ap2 builds without its files;
+- what's made from the manifests is current (`scripts/gen-payments.py --check`: docs/payments-rails.md, CODEOWNERS),
+  and the parity harness's own checks pass (`tests/test_payments_parity.py --self-test`);
 - no shared code names a rail outside its folder: each rail's words (its manifest's, in any case and in camelCase, or
   in their case for a capitalized one, like `Shop`), its route quoted and its folder's path, against vault/, bin/,
   scripts/, lib/ and the other packages' folders, with an allowlist where each line gives its reason (LINT_FILES,
