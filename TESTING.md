@@ -3564,14 +3564,23 @@ with its test build of the vault, or `MCOMP_VAULT_TEST_BIN`; no VM) checks:
   own checks run (`payments/<rail>/tests/checks.py`: merchant-rules' `--file` cases, Web Bot
   Auth's and AP2's selftest lines and refusals with no vault, `metacomputer shop`'s program with stand-ins).
 
-`python3 tests/test_payments_parity.py --old-ref REF` (not a no-VM suite: it needs the checkout it compares with; about
-fifteen minutes) builds REF's and this checkout's test vaults and drives the same sequences through both: `help`,
-`selftest`, `_argspecs`, every form's refusals and its parse-only line, the payment commands with no vault,
+`python3 tests/test_payments_parity.py --old-ref REF` (not a no-VM suite: it needs the checkout it compares with;
+about fifteen minutes) builds REF's and this checkout's test vaults and drives the same sequences through both:
+`help`, `selftest`, `_argspecs`, every form's refusals and its parse-only line, the payment commands with no vault,
 `merchant-rules --file` on a set of rules; `metacomputer shop`'s program with stand-ins and its help; and
 tests/test_vault_payments.py's whole scenario against each, recording every vault command line and answer, the unlock
-terminal, the audit log, the stand-ins' calls and the AP2 mandates (header, payload and disclosures byte for byte, with
-the salts, digests and signatures masked). Times, ports, process ids and random ids are masked; `--twice` runs REF's
-scenario twice to show what's left is the same run to run. It exits 0 when everything compared is the same.
+terminal, the audit log, the stand-ins' calls and the AP2 mandates (header, payload and disclosures byte for byte).
+Only what differs on every run by its nature is replaced, each kind named (temporary folders, ports, clock times,
+process ids, the vault's random ids, the audit chain's hashes, keys), by its kind and a number in order of first
+appearance, so one value is one placeholder and two never share one; amounts, texts, field names, durations the vault
+sets, deterministic hashes and order are compared as they are. What's signed is verified before it's replaced: each
+mandate's ES256 signature with the vault's key (its kid the key's thumbprint), its digests as its disclosures', its
+checkout hash as the SHA-256 of the checkout JWT it carries; each Web Bot Auth signature (Ed25519) over the signature
+base rebuilt from its headers; one that doesn't verify stays as it is and compares different. `--twice` runs REF's
+scenario twice to show what's left is the same run to run, and `--self-test` (run first every time, and by
+tests/test_payments.py) checks the harness itself: the verifiers on RFC 6979's and RFC 8032's vectors, and pairs that
+must compare different (amounts, long field names, `valid_s`, a mandate's checkout hash, a bad signature, records in
+another order) or the same. It exits 0 when everything compared is the same.
 
 ### In the VM (manual)
 

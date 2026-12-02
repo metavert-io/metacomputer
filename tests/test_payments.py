@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """The payment rails as packages (payments/<rail>/; payments/README.md): every registered rail's folder, its manifest and
-its own checks; what the vault's build compiles in (each registered rail's Swift, the registry as Swift) and the source
-hash that `metacomputer update` compares (a changed rail file is a changed source); the generated files being current
-(scripts/gen-payments.py: docs/payments-rails.md, CODEOWNERS); a test build's help, forms and selftest carrying every
-rail's; hostile manifests refused (tests/hostile_manifests.py payments); and no shared code naming a rail outside its
-folder and the framework (rail_words, against shared_files: what's allowed is LINT_FILES, LINT_PREFIXES, PRINTED,
-LINT_WORDS and LINT_ALLOW, each for its reason).
+its own checks; what the vault's build compiles in (each registered rail's Swift, the registry as Swift) and the
+source hash that `metacomputer update` compares (a changed rail file is a changed source); the generated files being
+current (scripts/gen-payments.py: docs/payments-rails.md, CODEOWNERS) and the parity harness's self-test; a test
+build's help, forms and selftest carrying every rail's; hostile manifests refused (tests/hostile_manifests.py
+payments); and no shared code naming a rail outside its folder and the framework (rail_words, against shared_files:
+what's allowed is LINT_FILES, LINT_PREFIXES, PRINTED, LINT_WORDS and LINT_ALLOW, each for its reason).
 
 A test build of the vault is made once (about two minutes), or MCOMP_VAULT_TEST_BIN names one. No VM, no network.
 
@@ -370,6 +370,12 @@ def generated_checks():
           r.returncode == 0, r.stdout + r.stderr)
     owners = open(os.path.join(LAB, ".github", "CODEOWNERS")).read()
     check("CODEOWNERS has a line for each rail's folder", all(f"/payments/{r}/ " in owners for r in registry.RAILS))
+    # The parity harness's own checks (no build): its normalising keeps amounts, field names, durations it doesn't
+    # measure, order and every hash it can't verify, and verifies what's signed before comparing it.
+    r = subprocess.run([PY, os.path.join(TESTS, "test_payments_parity.py"), "--self-test"], capture_output=True, text=True,
+                       timeout=300)
+    check("tests/test_payments_parity.py --self-test: what differs compares different, what's signed is verified",
+          r.returncode == 0 and "self-test:" in r.stdout and "FAIL" not in r.stdout, (r.stdout + r.stderr)[-1500:])
 
 
 # --- a test build: help, forms, selftest, each rail's own checks ------------------------------------------------------
