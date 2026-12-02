@@ -52,9 +52,11 @@ How what differs on every run is compared (Norm). The old build has no hook for 
     left" and "(N min left)"), and an expiry beside its record's own time, each rounded up (10 seconds, 5 minutes: 600 s
     and 86,400 s, or 600 s and 590 s, compare different). Absolute times (ISO 8601) are compared as their offset from
     the start of the run they're in when they're ends it names (more than a minute ahead; rounded to 10 s; any other is
-    when something happened, which varies, as <time>), and an expiry in a record (until, expires, longest_until) from the record's
-    own time or its since, or else, outside a run (the audit log, a file), from its earliest time; so how they relate
-    survives. Each complete JSON document in an output (a command's answer, a record shown in
+    when something happened, which varies, as <time>). An expiry in a record (EXPIRY_FIELDS: until, expires,
+    longest_until, ...) is never erased: a signed offset (rounded to 10 s) from the record's own time or its since, or
+    else from its run's start, or else, outside a run (the audit log, a file), from the record's earliest time; only
+    named event times (EVENT_FIELDS: ts, created, bound, ...) are erased. So how they relate survives, and one already
+    past compares different from one ahead. Each complete JSON document in an output (a command's answer, a record shown in
     a terminal, pretty-printed or on one line) is parsed first and compared as the value it is. Nothing else.
   - order is compared as it is everywhere. (The purchases one lock or expiry ends are written in the vault's
     dictionary's order, which differs run to run; each lock or expiry in this scenario ends one, and were there two,
@@ -228,13 +230,22 @@ MEASURED_KEYS = {"age_s", "elapsed_ms"}
 # seconds (lifetime()): the moment between (always under LIFETIME_STEP s, always making it shorter) compares the same,
 # and any other lifetime doesn't (600 s against 86,400 s, or against 590 s).
 LIFETIME_KEYS = {"expires_in_s"}
-EXPIRY_FIELDS = {"until", "expires", "expires_at", "longest_until"}
+EXPIRY_FIELDS = {"until", "expires", "expires_at", "longest_until", "expiry", "valid_until", "not_after"}
+# Times of events, named: erased (<time>) wherever they are. An expiry is never one of them.
+EVENT_FIELDS = {"ts", "since", "created", "bound", "updated", "started", "issued", "at", "time", "last_used", "renewed",
+                "revoked", "settled", "reserved"}
 # What an expiry in the same record is compared from, the first there: the record's own time, or when what it ends began.
 START_FIELDS = ("ts", "since")
 LIFETIME_STEP = 10
 # A time up to this long after its run started is when something happened (the run's own steps take that long at most),
 # not an end it names: compared as <time>. Later ones are compared as how far ahead of the run's start they are.
 EVENT_WINDOW = 60
+
+
+def signed(seconds):
+    """A signed offset in seconds, rounded to LIFETIME_STEP: "+ ~600 s", "- ~86400 s"."""
+    r = round(float(seconds) / LIFETIME_STEP) * LIFETIME_STEP
+    return f"{'+' if r >= 0 else '-'} ~{abs(r)} s"
 
 
 def lifetime(seconds):
@@ -467,11 +478,21 @@ class Norm:
                 local = min(times) if len(times) >= 2 else None
             out = {}
             for k, x in v.items():
-                t = iso_time(x) if k in EXPIRY_FIELDS else None
-                if t is not None and ref[0] is not None:
-                    out[k] = f"<{ref[0]} + " + lifetime(t - ref[1])[1:]
-                elif iso_time(x) is not None and local is not None:
-                    out[k] = "<earliest + " + lifetime(iso_time(x) - local)[1:]
+                t = iso_time(x)
+                if t is not None and k in EXPIRY_FIELDS:
+                    # An expiry: a signed offset, never erased (one already past compares different from one ahead).
+                    if ref[0] is not None:
+                        out[k] = f"<{ref[0]} {signed(t - ref[1])}>"
+                    elif self.anchor is not None:
+                        out[k] = f"<run start {signed(t - self.anchor)}>"
+                    elif local is not None:
+                        out[k] = f"<earliest {signed(t - local)}>"
+                    else:
+                        out[k] = "<time>"
+                elif t is not None and k in EVENT_FIELDS:
+                    out[k] = "<time>"
+                elif t is not None and local is not None:
+                    out[k] = f"<earliest {signed(t - local)}>"
                 else:
                     out[k] = self._field(k, x) if isinstance(x, str) else self(x, key=k)
             return out
@@ -1168,6 +1189,13 @@ def self_test():
         ("a run's text naming an end 10 minutes against a day after the run started",
          lambda: ma("2026-12-01T22:00:00Z", "unlocked until 2026-12-01T22:10:00Z"),
          lambda: ma("2026-12-01T22:00:00Z", "unlocked until 2026-12-02T22:00:00Z"))]
+    timed_diff += [
+        ("a run's longest_until 10 s against 60 s ahead, its expires_in_s the same (inside the event window)",
+         lambda: ma("2026-12-02T12:00:00Z", '{"longest_until":"2026-12-02T12:00:10Z","expires_in_s":10}\n'),
+         lambda: ma("2026-12-02T12:00:00Z", '{"longest_until":"2026-12-02T12:01:00Z","expires_in_s":10}\n')),
+        ("a run's expiry a day ago against 30 s ahead (expired against still valid)",
+         lambda: ma("2026-12-02T12:00:00Z", '{"expires":"2026-12-01T12:00:00Z"}\n'),
+         lambda: ma("2026-12-02T12:00:00Z", '{"expires":"2026-12-02T12:00:30Z"}\n'))]
     for name, a, b in timed_diff:
         t(f"{name} compares DIFFERENT", a() != b())
     timed_same = [
