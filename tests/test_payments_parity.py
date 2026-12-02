@@ -51,11 +51,11 @@ How what differs on every run is compared (Norm). The old build has no hook for 
     sets are compared, not replaced: what's left of one a moment after it was set (expires_in_s, and a terminal's "N s
     left" and "(N min left)"), and an expiry beside its record's own time, each rounded up (10 seconds, 5 minutes: 600 s
     and 86,400 s, or 600 s and 590 s, compare different). Absolute times (ISO 8601) are compared as their offset from
-    the start of the run they're in when they're ends it names (more than a minute ahead; rounded to 10 s; any other is
-    when something happened, which varies, as <time>). An expiry in a record (EXPIRY_FIELDS: until, expires,
-    longest_until, ...) is never erased: a signed offset (rounded to 10 s) from the record's own time or its since, or
-    else from its run's start, or else, outside a run (the audit log, a file), from the record's earliest time; only
-    named event times (EVENT_FIELDS: ts, created, bound, ...) are erased. So how they relate survives, and one already
+    the start of the run they're in, signed (the sign of the offset itself, so one 4 s before and one 4 s after differ)
+    and rounded to 10 s; in text too ("unlocked until ..."). An expiry in a record (EXPIRY_FIELDS: until, expires,
+    longest_until, ...) is never erased: a signed offset from the record's own time or its since, or else from its run's
+    start, or else, outside a run (the audit log, a file), from the record's earliest time, or else kept as it is; only
+    named event times in a record (EVENT_FIELDS: ts, created, bound, ...) are erased. So how they relate survives, and one already
     past compares different from one ahead. Each complete JSON document in an output (a command's answer, a record shown in
     a terminal, pretty-printed or on one line) is parsed first and compared as the value it is. Nothing else.
   - order is compared as it is everywhere. (The purchases one lock or expiry ends are written in the vault's
@@ -237,15 +237,12 @@ EVENT_FIELDS = {"ts", "since", "created", "bound", "updated", "started", "issued
 # What an expiry in the same record is compared from, the first there: the record's own time, or when what it ends began.
 START_FIELDS = ("ts", "since")
 LIFETIME_STEP = 10
-# A time up to this long after its run started is when something happened (the run's own steps take that long at most),
-# not an end it names: compared as <time>. Later ones are compared as how far ahead of the run's start they are.
-EVENT_WINDOW = 60
 
 
 def signed(seconds):
     """A signed offset in seconds, rounded to LIFETIME_STEP: "+ ~600 s", "- ~86400 s"."""
-    r = round(float(seconds) / LIFETIME_STEP) * LIFETIME_STEP
-    return f"{'+' if r >= 0 else '-'} ~{abs(r)} s"
+    r = round(abs(float(seconds)) / LIFETIME_STEP) * LIFETIME_STEP
+    return f"{'+' if float(seconds) >= 0 else '-'} ~{r} s"         # the sign of the offset itself: expired or not
 
 
 def lifetime(seconds):
@@ -354,10 +351,7 @@ class Norm:
         t = iso_time(m[0])
         if t is None or self.anchor is None:
             return "<time>"
-        if t - self.anchor <= EVENT_WINDOW:
-            return "<time>"             # when something happened (earlier in the scenario, or in this run): it varies
-        off = round((t - self.anchor) / LIFETIME_STEP) * LIFETIME_STEP
-        return f"<run start + {off} s>"     # an end the run names: how far ahead
+        return f"<run start {signed(t - self.anchor)}>"     # never erased: how far ahead, or behind
 
     def at(self, anchor, v):
         """v, normalised as part of a run that started at `anchor` (Unix seconds; None: no run)."""
@@ -488,7 +482,7 @@ class Norm:
                     elif local is not None:
                         out[k] = f"<earliest {signed(t - local)}>"
                     else:
-                        out[k] = "<time>"
+                        out[k] = x          # no reference at all: kept as it is, so it still compares
                 elif t is not None and k in EVENT_FIELDS:
                     out[k] = "<time>"
                 elif t is not None and local is not None:
@@ -1196,6 +1190,15 @@ def self_test():
         ("a run's expiry a day ago against 30 s ahead (expired against still valid)",
          lambda: ma("2026-12-02T12:00:00Z", '{"expires":"2026-12-01T12:00:00Z"}\n'),
          lambda: ma("2026-12-02T12:00:00Z", '{"expires":"2026-12-02T12:00:30Z"}\n'))]
+    timed_diff += [
+        ("a run's text naming an end a day before against 30 s after the run started",
+         lambda: ma("2026-12-02T12:00:00Z", "unlocked until 2026-12-01T12:00:00Z"),
+         lambda: ma("2026-12-02T12:00:00Z", "unlocked until 2026-12-02T12:00:30Z")),
+        ("a standalone expiry (no run, no record time) days apart",
+         lambda: m({"expires": "2026-12-01T12:00:00Z"}), lambda: m({"expires": "2026-12-05T12:00:00Z"})),
+        ("a run's expiry 4 s before against 4 s after its start (expired against still valid)",
+         lambda: ma("2026-12-02T12:00:00Z", '{"expires":"2026-12-02T11:59:56Z"}\n'),
+         lambda: ma("2026-12-02T12:00:00Z", '{"expires":"2026-12-02T12:00:04Z"}\n'))]
     for name, a, b in timed_diff:
         t(f"{name} compares DIFFERENT", a() != b())
     timed_same = [

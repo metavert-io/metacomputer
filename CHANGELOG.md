@@ -38,8 +38,9 @@ All notable changes to metacomputer are recorded here. The format follows
   the CLI's outputs, the audit log and the AP2 mandates with another checkout's, replacing only what differs on every
   run and verifying every signature first (lifetimes the vault sets are compared, rounded; every complete JSON
   document in an output, pretty-printed too, parsed first; absolute times compared as their offset from the start of
-  the run they're in, or in a record outside a run from its own time, so how they relate survives; an expiry always as
-  a signed offset, never erased; and a purchase key
+  the run they're in, signed and in text too, or in a record outside a run from its own time, so how they relate
+  survives; an expiry always as a signed offset, never erased; only named event times in a record erased; and a
+  purchase key
   as the whole value it is). Nothing a person or an agent sees changes.
 
 ### Fixed

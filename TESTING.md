@@ -3683,8 +3683,9 @@ public id it gives, so one given back with any digit changed is another); amount
 vault sets, deterministic hashes and order are compared as they are, and a lifetime the vault sets as it's left a moment
 later (`expires_in_s`, a terminal's seconds and minutes left, an expiry beside its record's own time) rounded up (10
 seconds, 5 minutes); absolute times are compared as their offset from the start of the run they're in (each command,
-each terminal; rounded to 10 s), and an expiry in a record always as a signed offset (from the record's own time, its
-since, its run's start, or else its earliest), never erased; each complete JSON
+each terminal; signed, rounded to 10 s; in text too), and an expiry in a record always as a signed offset (from the
+record's own time, its since, its run's start, or else its earliest, or else kept as it is), never erased; only named
+event times in a record are erased; each complete JSON
 document in an output, pretty-printed or not, is parsed and compared as one. What's signed is verified before it's
 replaced: each
 mandate's ES256 signature with the vault's key (its kid the key's thumbprint), its digests as its disclosures', its
