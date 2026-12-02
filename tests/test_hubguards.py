@@ -831,6 +831,19 @@ def bot_unchecked_checks():
         check("…and with the challenge gone from the tree but content still unreadable: the mark stays, and the read "
               "says it wasn't checked", 7 in hub.bot_marks and first(res) == botcheck.unchecked_note(7, "recaptcha")
               and "stay refused" in first(res), (res, hub.bot_marks))
+        # Reads it looked at only in part, or that held no text: the mark stays, and each says it wasn't checked.
+        past = "x" * botcheck.MAX_SCAN + '\ncheck box "I am not a robot"'
+        plain = {"type": "text", "text": clean_tree}
+        for label, res in (("text past MAX_SCAN characters, the challenge after it",
+                            read7([{"type": "text", "text": past}], clean_tree)),
+                           ("content past MAX_BLOCKS parts, the challenge in the next one",
+                            read7([plain] * botcheck.MAX_BLOCKS + [{"type": "text", "text": tree}], clean_tree)),
+                           ("no read text at all (only its window id)", {"structuredContent": {"window_id": 7}})):
+            res = rh.answer("get_window_state", res, whole)
+            texts = [c.get("text", "") for c in res.get("content") or [] if isinstance(c, dict)]
+            check(f"a whole read of window 7 with {label}: the mark stays, and the read says it wasn't checked",
+                  7 in hub.bot_marks and botcheck.unchecked_note(7, "recaptcha") in texts,
+                  (hub.bot_marks, [t[:120] for t in texts]))
         real_bot = hub.mark_bot_check
         hub.mark_bot_check = secret_boom
         res = rh.answer("get_window_state", read7([{"type": "text", "text": clean_tree}], clean_tree), whole)

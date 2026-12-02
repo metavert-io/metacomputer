@@ -2997,6 +2997,13 @@ CLAIMS = [
      and "r.bot_scan = botcheck.scan(r.res)" in step_src("human_checks.look")
      and "kind, checked = r.bot_scan if r.bot_scan is not None else (None, False)" in hub_fn("mark_bot_check")
      and "botcheck.scan(" not in hub_fn("mark_bot_check")),
+    ("SECURITY.md", r"A read the check can't look at in full lifts no mark: a part of it that isn't in a read's shape "
+                    r"\(content that isn't a list, say\), more than ([\d,]+) characters of text or (\d+) content parts "
+                    r"\(it doesn't look past those\), no text at all, or the check failing",
+     lambda m: bot_limits(m) and unchecked_reads()),
+    ("SECURITY.md", r"the hub's own look stops after a read's first ([\d,]+) characters of text and (\d+) content parts, "
+                    r"and a read longer than that lifts no mark",
+     lambda m: bot_limits(m) and unchecked_reads()),
     ("SECURITY.md", r"with the kind only, never page text",
      lambda m: 'return (f"Claude is stopped at {LABEL.get(kind, \'a human check\')}: it needs you to complete it",' in raw("lib/botcheck.py")
      and '{"kind": kind if kind in KINDS else "generic"})' in raw("lib/botcheck.py")),
@@ -4257,6 +4264,29 @@ def step_src(name):
         return hub_fn("step_" + fn)
     m = re.search(r"^def %s\(.*?\n(.*?)(?=^\S|\Z)" % re.escape(fn), raw(f"lib/hubguards/{mod}.py"), re.S | re.M)
     return m.group(1) if m else ""
+
+
+def bot_limits(m):
+    """A phrase's two numbers are the bot check's: the characters of a read's text it looks at, and its content parts."""
+    import botcheck
+    return int(m[1].replace(",", "")) == botcheck.MAX_SCAN and int(m[2]) == botcheck.MAX_BLOCKS
+
+
+def unchecked_reads():
+    """botcheck.scan says it couldn't check a read it didn't look at in full (past MAX_SCAN characters, past MAX_BLOCKS
+    content parts, no text at all, a part not in a read's shape), and the hub lifts no mark on such a read: the
+    unchecked branch comes before the one that lifts."""
+    import botcheck
+    challenge = '- [3] check box "I\'m not a robot"'
+    plain = {"type": "text", "text": "- [1] text \"hello\""}
+    reads = ({"content": [{"type": "text", "text": "x" * botcheck.MAX_SCAN + "\n" + challenge}]},
+             {"content": [plain] * botcheck.MAX_BLOCKS + [{"type": "text", "text": challenge}]},
+             {"structuredContent": {"window_id": 7}},
+             {"content": {"bad": "shape"}, "structuredContent": {"tree_markdown": "- [1] text \"hello\""}})
+    body = hub_fn("mark_bot_check")
+    return (all(botcheck.scan(r) == (None, False) for r in reads)
+            and botcheck.scan({"content": [plain]}) == (None, True)
+            and 0 <= body.find("if not checked and not kind:") < body.find("self.bot_marks.pop(wid, None)"))
 
 
 def masks_first():

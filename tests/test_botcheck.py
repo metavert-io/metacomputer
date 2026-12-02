@@ -83,9 +83,27 @@ for label, res in (("content that isn't a list",
 check("scan: content it can't read beside a tree that shows a check: the check counts (kind, unchecked)",
       botcheck.scan({"content": {"bad": "shape"}, "structuredContent": {"tree_markdown": tree}})
       == ("recaptcha", False))
+# What it didn't look at in full isn't checked either: a read whose text runs past MAX_SCAN, content with more than
+# MAX_BLOCKS parts (the challenge just past each limit), and a read with no text at all (only its window id).
+past = "x" * botcheck.MAX_SCAN + '\ncheck box "I am not a robot"'
+check("scan: a read whose text runs past MAX_SCAN, the challenge after it: unchecked, never 'nothing there'",
+      botcheck.scan({"content": [{"type": "text", "text": past}]}) == (None, False))
+check("…the same when the budget runs out in one part and the challenge is in the next",
+      botcheck.scan({"content": [{"type": "text", "text": "x" * botcheck.MAX_SCAN}], "structuredContent":
+                     {"tree_markdown": tree}}) == (None, False))
+plain = {"type": "text", "text": '- [1] text "hello"'}
+check("scan: content past MAX_BLOCKS parts, the challenge in the next one: unchecked",
+      botcheck.scan({"content": [plain] * botcheck.MAX_BLOCKS + [{"type": "text", "text": tree}]}) == (None, False))
+check("scan: a read with no text at all (only its window id): unchecked",
+      botcheck.scan({"structuredContent": {"window_id": 7}}) == (None, False)
+      and botcheck.scan({"content": [], "structuredContent": {"window_id": 7, "tree_markdown": ""}}) == (None, False))
+check("…and a read right at those limits, not past them, is checked",
+      botcheck.scan({"content": [{"type": "text", "text": "x" * botcheck.MAX_SCAN}]}) == (None, True)
+      and botcheck.scan({"content": [plain] * botcheck.MAX_BLOCKS}) == (None, True))
 u = botcheck.unchecked_note(7, "recaptcha")
-check("the unchecked note says the check failed, names the handoff, and that the window's mark stays",
-      u.startswith("metacomputer hub: the hub's check of this read for a human check") and "failed" in u
+check("the unchecked note says the check couldn't look at all of the read, names the handoff, and that the window's "
+      "mark stays", u.startswith("metacomputer hub: the hub couldn't check all of this read for a human check")
+      and "too large" in u and "failed" in u
       and "metacomputer handoff --why captcha" in u and "Window 7 still counts as showing a reCAPTCHA check" in u
       and not u.startswith("metacomputer hub: bot check:"), u)
 check("…without a mark it says nothing of one, and a host without a shell gets the live view instead",

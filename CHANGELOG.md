@@ -42,7 +42,11 @@ All notable changes to metacomputer are recorded here. The format follows
   otherwise the read gets the hub's note that its check of the read failed, and the mark stays. The check now looks
   at the read as the VM sent it (masked), first among the steps on a result (`human_checks.look`): it ran after the
   hidden-text marks, which put their note in a list where the content had been something else, so such a read beside
-  text addressing AI agents looked whole and still lifted the mark. Tests: `tests/test_botcheck.py`,
+  text addressing AI agents looked whole and still lifted the mark. A read the check looked at only in part counts as
+  unchecked too: past its first 400,000 characters of text or 256 content parts, and one with no text at all (only
+  its window id); before, it counted as checked with nothing there. So a marked window whose whole reads are always
+  that large stays marked until a handoff and a read the hub can check, or the mark's 30 minutes. Tests:
+  `tests/test_botcheck.py`,
   `tests/test_hubguards.py` (window 7 marked for reCAPTCHA, then a whole read of it with `"content": {"bad": "shape"}`,
   with the challenge still in its tree and without it; and the reviewers' case through the masks, the result and the
   answer: the read beside an element addressing AI agents keeps the mark, and the next click there is refused).

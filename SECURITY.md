@@ -1120,9 +1120,11 @@ with the kind only, never page text), and acting calls aimed at that window (by 
 element token, pid, or an app or title that could resolve to it) are refused with
 `bot_check` until a whole read of it (no `query`, no `since`) no longer shows the check,
 or any read does after a handoff opened. Reads still work. A read the check can't look
-at (a part of it that isn't in a read's shape, such as content that isn't a list, or the
-check failing) lifts no mark: it gets the hub's note that its check of the read failed,
-and the window stays marked; a check found in the parts it could read still counts. The
+at in full lifts no mark: a part of it that isn't in a read's shape (content that isn't
+a list, say), more than 400,000 characters of text or 256 content parts (it doesn't look
+past those), no text at all, or the check failing. Such a read gets the hub's note that
+it couldn't check all of it, and the window stays marked; a check found in what it
+looked at still counts. The
 check looks at a read as the VM sent it (masked), before any other step on the result
 changes it, so the hidden-text marks and the hub's notes, which put a list where the
 content wasn't one, can't make a read it couldn't look at seem whole. A page
@@ -1132,7 +1134,9 @@ keeps the note and the event without refusing; `off` turns both off.
 This is for the agent's sake (no flailing at a check it mustn't pass), not a boundary:
 a page can hide the marks, or fake them to stop Claude in that window, and the hub sees
 only what the accessibility tree and the title say in that read (a check drawn only in
-pixels isn't seen, nor one past where a read was cut short or outside its `query`). Page-mode tools addressed by `target_id` aren't matched to the window.
+pixels isn't seen, nor one past where the driver cut a read short or outside its `query`;
+the hub's own look stops after a read's first 400,000 characters of text and 256 content
+parts, and a read longer than that lifts no mark). Page-mode tools addressed by `target_id` aren't matched to the window.
 
 ## Browsers of their own (`metacomputer web gpu|debug|read|page`) and traces
 

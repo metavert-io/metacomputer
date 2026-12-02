@@ -1765,9 +1765,10 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
 - `python3 tests/test_botcheck.py`: `lib/botcheck.py`: each common human check (reCAPTCHA, hCaptcha, Cloudflare's
   widget, wording and "Just a moment..." title, press-and-hold, DataDome, Arkose, Google's "unusual traffic" page)
   is recognised from a window read, pages that only talk about CAPTCHAs aren't, a huge tree is read only so far, and
-  the event carries the kind only; a read it can't look at (content that isn't a list, a tree or title that isn't text,
-  and other shapes) is told apart from one with nothing in it, a check found in the parts it could read still counts,
-  and the note on an unchecked read says a window's mark stays. The hub's note and refusal are in `test_hub.py`
+  the event carries the kind only; a read it can't look at in full (content that isn't a list, a tree or title that
+  isn't text and other shapes; text past `MAX_SCAN` characters or content past `MAX_BLOCKS` parts, the challenge just
+  past the limit; no text at all) is told apart from one with nothing in it, a read right at the limits is checked, a
+  check found in the parts it could read still counts, and the note on an unchecked read says a window's mark stays. The hub's note and refusal are in `test_hub.py`
   ("human checks on screen").
 - `python3 tests/test_netpolicy.py`: network allowlists (`lib/netpolicy.py`, `metacomputer net`) against a
   temporary run folder: names (subdomains, `--exact`, wildcards; addresses and malformed names refused), starting
@@ -2670,7 +2671,7 @@ The hub's guards are modules in `lib/hubguards/` (one per guard; `targets.py` is
 share), run by `lib/mcp_hub.py` at fixed points in the order `lib/hubguards/registry.py` lists (CLAUDE.md, the hub's
 bullet; architecture.md, "The hub").
 
-`python3 tests/test_hubguards.py` needs no VM and no driver (120 checks, a few seconds). It checks:
+`python3 tests/test_hubguards.py` needs no VM and no driver (123 checks, a few seconds). It checks:
 - the order: every point's steps, by name, in the order the hub ran its guards before they were modules (ORDER: a change
   here is a change of the guards' behaviour); every hub step a method of the hub's, every other a guard module's
   function; class `Hub` made of exactly the registry's parts, no two of them defining one method, none overridden by
@@ -2695,7 +2696,8 @@ bullet; architecture.md, "The hub").
   virtual-device step failing counts the devices as used; observe failing withholds the answer;
 - the bot check on the real Hub: window 7's reCAPTCHA mark stays through a whole read whose content is
   `{"bad": "shape"}` (the challenge still in the tree: the note that it shows one; gone from the tree: the note that
-  the read wasn't checked) and through its own step failing, and a whole read it can check still lifts it; the
+  the read wasn't checked), through reads it looked at only in part (text past 400,000 characters, content past 256
+  parts) or that hold no text, and through its own step failing, and a whole read it can check still lifts it; the
   reviewers' case through MESSAGE, RESULT and ANSWER (that read with a clean tree and an element addressing AI agents,
   which the hidden-text marks put in a content list) keeps the mark, and the next click there is refused;
 - an exception whose text holds a card number and a dummy key, in a guard step at CALL, a step at MESSAGE or a
