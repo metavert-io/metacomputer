@@ -1028,6 +1028,16 @@ def build(tree, out):
     return out
 
 
+def given_bin(src, out):
+    """A build the caller gave (--old-bin/--new-bin), copied to `out` so both builds run under one name."""
+    if not os.path.isfile(src):
+        raise SystemExit(f"{src}: no such build")
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    if os.path.realpath(src) != os.path.realpath(out):
+        shutil.copy2(src, out)
+    return out
+
+
 def main(argv):
     if argv[:1] == ["_record"]:
         return record(*argv[1:4])
@@ -1063,8 +1073,10 @@ def main(argv):
     new = a.new_tree
     # Each build under the same name, in a folder of its own (the unlock terminal names the program that asked).
     ob, nb = os.path.join(work, "old", "mcomp-vault-test"), os.path.join(work, "new", "mcomp-vault-test")
-    old_bin = a.old_bin or (ob if a.reuse else build(old, ob))
-    new_bin = a.new_bin or (nb if a.reuse else build(new, nb))
+    # A build given with --old-bin/--new-bin is copied there too, so it runs under the same name as the other: the
+    # program's name reaches the audit log (requester.client) and the unlock terminal, and isn't normalised away.
+    old_bin = given_bin(a.old_bin, ob) if a.old_bin else (ob if a.reuse else build(old, ob))
+    new_bin = given_bin(a.new_bin, nb) if a.new_bin else (nb if a.reuse else build(new, nb))
     parts = a.parts.split(",")
     report, same = [], True
     if "static" in parts:
