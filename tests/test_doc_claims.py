@@ -3740,6 +3740,10 @@ CLAIMS = [
      and 'extra(a - money.minor, c, ":extra", unaccounted: false)' in raw("payments/shop/vault/ShopServer.swift")
      and 'outcome = "completed_in_another_currency"' in raw("payments/shop/vault/ShopServer.swift")
      and "if let odd = (p.spend ?? []).first(where: { $0.card == id && $0.unaccounted == true" in raw("vault/PaymentServer.swift")),
+    ("SECURITY.md", r"a create the vault's locking stopped before any of its\s+request reached the adapter too\): the earlier record "
+                    r"is back",
+     lambda m: 'if let why = r.refused { return MintAnswer(outcome: r.written == 0 ? refusedOutcome : lost, code: "no_answer", why: why) }'
+     in raw("vault/Mint.swift") and 'if made.outcome == "not_created" {\n            _ = restoreOld()' in raw("vault/Mint.swift")),
     ("SECURITY.md", r"currencies\s+that disagree are never verified \(`completed_unverified`\)",
      lambda m: completion_currencies_checked()),
     ("SECURITY.md", r"the warning names only currency\s+codes, three letters: anything else in those fields is \"an invalid "

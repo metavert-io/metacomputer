@@ -3406,7 +3406,9 @@ run time.
   key, a vendor that fails that delete (said, retried); an adapter that doesn't answer in time (kept as interrupted,
   cleared by `mint revoke`); revoke naming the destinations; asking once outside the rules, never for a rotation;
 - **what the vault runs:** a spy adapter sees `-I -S -B ... run` from `/`, the fixed environment and the credential only
-  on its standard input; an adapter changed since setup is refused; a locked vault is exit 3;
+  on its standard input; an adapter changed since setup is refused; a locked vault is exit 3; a create the vault's
+  locking stops before the adapter runs (MCOMP_VAULT_TEST_LOCK_BEFORE_MINT) is not made, leaves no record, and the same
+  mint goes ahead after a new unlock;
 - no minted value and no admin credential in any output, the unlock terminal, the audit log, the events or any file the
   run made outside the owner's stores.
 

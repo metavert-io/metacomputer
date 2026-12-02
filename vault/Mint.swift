@@ -353,12 +353,17 @@ func runMintAdapter(_ kind: String, _ k: MintKind, op: String, _ extra: [String:
     var input = Array((jsonLine(req) + "\n").utf8)
     req["credential"] = nil
     defer { wipe(&input) }
+    #if MCOMP_VAULT_TESTING
+    // A stand-in for the vault starting to lock right before the adapter runs (a lock answered during an earlier step).
+    if let f = ProcessInfo.processInfo.environment["MCOMP_VAULT_TEST_LOCK_BEFORE_MINT"], fileExists(f) { testLockNow?() }
+    #endif
     var r = runProcess(k.python, ["-I", "-S", "-B", "-c", src, "run"], env: helperEnv(), stdin: input, timeout: timeout,
                        maxStdout: 1 << 20, cwd: "/")
     defer { wipe(&r.stdout); wipe(&r.stderr) }
     let lost = acting ? "unknown" : "error"
-    // Stopped by the vault's locking (runProcess): before any of the request went, the adapter had nothing to act on.
-    if let why = r.refused { return MintAnswer(outcome: r.written == 0 ? "error" : lost, code: "no_answer", why: why) }
+    // Stopped by the vault's locking (runProcess) before any of the request went: the adapter had nothing to act on, so
+    // it's the refused outcome (a create not_created: its reservation is restored), never an unknown key.
+    if let why = r.refused { return MintAnswer(outcome: r.written == 0 ? refusedOutcome : lost, code: "no_answer", why: why) }
     if r.timedOut { return MintAnswer(outcome: lost, code: "no_answer", why: "the adapter didn't answer within \(Int(timeout)) s (the vendor may or may not have acted)") }
     if r.interrupted { return MintAnswer(outcome: lost, code: "no_answer", why: "the vault was stopped while the adapter ran (the vendor may or may not have acted)") }
     if r.tooLarge { return MintAnswer(outcome: lost, code: "bad_answer", why: "the adapter wrote more than 1 MiB") }

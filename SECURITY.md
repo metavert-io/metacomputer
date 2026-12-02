@@ -3956,8 +3956,8 @@ before the vendor is asked; the adapter answers with an outcome:
   at once (the value until delivered); every destination is checked against the value's form; then the destinations,
   the first one first (it must take every part before any other gets one), with their own 180 seconds from the
   vendor's answer;
-- **not created** (the vendor said no, or nothing was sent): the earlier record is back, and the vault says why in its
-  own words;
+- **not created** (the vendor said no, or nothing was sent: a create the vault's locking stopped before any of its
+  request reached the adapter too): the earlier record is back, and the vault says why in its own words;
 - **unknown** (the request went and no usable answer came back: a timeout, a cut connection, a vendor error, an answer
   that isn't a key the vault keeps): a key may exist, so it's kept: a first mint's record stays as `unknown`; on a
   rotation the earlier key stays the current one and the possible key is listed with it. When the answer had a usable

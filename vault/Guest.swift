@@ -29,6 +29,10 @@ func requesterLeft() -> Bool {
 /// program the vault runs for a request starts, or is given any more of its input, once the vault is locking.
 nonisolated(unsafe) var vaultStop: (() -> String?)? = nil
 nonisolated(unsafe) var vaultDeadline: (() -> Date)? = nil
+#if MCOMP_VAULT_TESTING
+/// Test builds: start the vault locking now, as a `lock` would (set by the unlock process while it serves).
+nonisolated(unsafe) var testLockNow: (() -> Void)? = nil
+#endif
 
 /// Run a program with the given stdin bytes, collecting stdout and stderr. The child
 /// gets only fds 0-2, default signal handling and its own process group (so Ctrl-C

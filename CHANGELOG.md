@@ -84,8 +84,12 @@ All notable changes to metacomputer are recorded here. The format follows
   the card part was typed after the lock had said it was done. Only a run of Shop's CLI watched the lock. Now every
   program the vault runs for a request is held to the vault's locking and its end (none starts, and none is given any
   more of its input), and every check before a value, a card part or a code goes out, and every reservation (so nothing
-  is signed or completed), refuses once the vault is locking. Tests: `tests/test_vault_payments.py` section 17 (T1:
-  `lock` during the page check before a card part: answered at once, and no part of the card written).
+  is signed or completed), refuses once the vault is locking. A mint the locking stops before any of its request
+  reached the adapter is "not created" (its reservation restored), never an unknown key the owner has to resolve.
+  Tests: `tests/test_vault_payments.py` section 17 (T1: `lock` during the page check before a card part: answered at
+  once, and no part of the card written); `tests/test_secret_mint.py` (M3: a create the vault's locking stops before
+  the adapter runs, the test build's MCOMP_VAULT_TEST_LOCK_BEFORE_MINT: not made, no record, the same mint goes ahead
+  after a new unlock).
 - **The vault's runner watches each program until it exits, and `lock` is answered while one runs** (`vault/Guest.swift`
   runProcess, `vault/Server.swift` lockDuringStep; SECURITY.md "Bringing logins in" and "Paying for things"). For every
   program the vault runs (ssh for a fill, a code or a relay, a mint adapter, a capture destination, Shop's CLI), the wait

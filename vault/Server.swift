@@ -1204,6 +1204,9 @@ final class UnlockServer {
         // runProcess), not only a payment rail's: a lock answered while one runs stops it, and nothing more goes in.
         vaultStop = { [unowned self] in self.stopProblem() }
         vaultDeadline = { [unowned self] in self.expires }
+        #if MCOMP_VAULT_TESTING
+        testLockNow = { [unowned self] in self.stopReason = "locked with `lock` (a test build's stand-in)" }
+        #endif
         var why = "locked"
         while true {
             if receivedSignal != 0 {
