@@ -8,6 +8,9 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ### Changed
 
+- **A new tagline: "Give your agents a computer of their own."** (`coding-agents/listing.json`, synced into the plugin
+  marketplaces and `server.json`; the other listings take it at the next release). The README's introduction now leads
+  with where the computer runs and what it's for.
 - **The hub's guards are modules in a pipeline, for contributors; nothing they decide changed** (`lib/hubguards/`;
   CLAUDE.md, TESTING.md). Each guard is a module: `controller.py` (one controller, the user's handoff, the owner's
   sitting), `runtime_ids.py` (the hub's snapshot ids), `bounded.py`, `coordinate.py`, `human_checks.py` (the bot-check
