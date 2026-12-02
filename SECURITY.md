@@ -487,6 +487,17 @@ so an MCP client registered with the older command gets the hub too. With
 `MCP_HUB=off` each client runs the same guards in its own process, on its own
 connection.
 
+**Where the guards live, and their order.** Each guard is a module in `lib/hubguards/`: `controller.py` (one
+controller, the user's handoff, the owner's sitting), `runtime_ids.py` (the hub's own snapshot ids), `bounded.py`,
+`coordinate.py`, `human_checks.py` (the bot check), `chrome_guard.py`, `devices.py` (foreground-only input, the
+driver after an input reset), `human_pacing.py`, `tracing.py`, `hidden_marks.py`, `cards.py` (card masking),
+`site_secrets.py` and `capture_requests.py` (keys a site makes), and `targets.py`, the model of where a call's input
+goes that they all read. `lib/mcp_hub.py` runs them at fixed points of each call (every call, acting calls, right
+before the send) and of each message from the VM (every message, a call's result, its answer, the hub's own text), in
+the order `lib/hubguards/registry.py` lists. That order is the one this document describes; it's fixed, and tested:
+`tests/test_hubguards.py` fails when it changes, and `tests/test_hub_parity.py` replays a recorded corpus of every
+guard's allowing and refusing calls through the hub.
+
 **The socket.** `RUN_DIR/hub/sock`, in a folder only you can open (0700), the
 socket itself 0600 (when that path is too long for a Unix socket, the same in a
 folder in your own temporary folder, `/var/folders/.../T`, never the shared
@@ -3613,8 +3624,8 @@ What is out of scope, and isn't engineered around:
 
 **What happens.**
 1. **The hub masks it.** Every message from the driver passes through `lib/secretmask.py` in the hub
-   (`lib/mcp_hub.py`, `on_upstream`), right after the card masks and before anything else sees it: the hub's own
-   guards and notes, traces, events and every client. Each credential found is replaced by a handle,
+   (`lib/hubguards/site_secrets.py`, run in `on_upstream`), right after the card masks and before anything else sees
+   it: the hub's own guards and notes, traces, events and every client. Each credential found is replaced by a handle,
    `⟦secret h7kq2mf: 40 chars, looks like an access key ID, https://console.example.com⟧`, in accessibility text,
    page reads, browser states, script results and clipboard reads alike. Once found, a value is masked wherever it
    shows in that message and in every later one from that computer while its handle lives, so the hub's notes and a
@@ -4109,7 +4120,8 @@ a purchase sends one.
    exact form skip the checks a fill gets (this VM's handoff and the computer it acts on).
 
 **Card details in what the agent reads.** The hub masks every message the driver sends first thing in `on_upstream`,
-before its guards, traces, notes, events and every client get it (`lib/cardmask.py`). The action-log relay, which sees
+before its guards, traces, notes, events and every client get it (`lib/cardmask.py`; the hub's step:
+`lib/hubguards/cards.py`). The action-log relay, which sees
 the connection before the hub, masks each record the same way before it's written (a call's arguments, a result's text,
 an error's message), and fingerprints a result only after masking it, with an HMAC under a per-install secret beside
 the log's signing key, so a short value (a security code, a postal code) can't be found from the log by trying every

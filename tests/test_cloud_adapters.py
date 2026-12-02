@@ -538,8 +538,9 @@ LINT_ALLOW = [
      "a website's bot check, as above"),
     ('lib/botcheck.py', 'return "cloudflare_title"',
      "a website's bot check, as above"),
-    ('lib/mcp_hub.py', '"""A window read that shows a human check (a CAPTCHA, Cloudflare\'s interstitial): a note telling Claude to hand',
-     "the hub's note about a website's bot check, left unchanged by the provider packages"),
+    ('lib/hubguards/human_checks.py', '"""A window read that shows a human check (a CAPTCHA, Cloudflare\'s interstitial): a note telling Claude to hand',
+     "the hub's note about a website's bot check, left unchanged by the provider packages (the bot check's own "
+     "module since item 28)"),
     ('lib/storage.py', 'return "Cloudflare"',
      'Cloudflare R2 named as an S3-compatible store for a storage folder, not the provider'),
     # Amazon named where it isn't the EC2 provider (S3 as a storage folder's store, a credentials file the hub's hidden
@@ -554,10 +555,10 @@ LINT_ALLOW = [
      "the publish check looks for any Fly.io app's machine ids in any repository: not the Sprites provider"),
     ("scripts/check-public.sh", "# A Fly.io machine id has letters; fourteen digits alone are a number",
      "the publish check, as above"),
-    ("lib/mcp_hub.py", '"/dev/uinput, as on Fly Sprites; keys and typing always go in the foreground there, clicks on an "',
+    ("lib/hubguards/devices.py", '"/dev/uinput, as on Fly Sprites; keys and typing always go in the foreground there, clicks on an "',
      "the hub's note to the agent (user-facing text): making it from the manifests would load the provider registry "
-     "into the hub, which the provider packages leave unchanged"),
-    ("lib/mcp_hub.py", '"""On a computer without the driver\'s background input (Fly Sprites): input that would need its virtual devices is',
+     "into the hub, which the provider packages leave unchanged (foreground-only input's own module since item 28)"),
+    ("lib/hubguards/devices.py", '"""On a computer without the driver\'s background input (Fly Sprites): input that would need its virtual devices is',
      "the hub, left unchanged by the provider packages (as above)"),
     ("lib/mcp_hub.py", "# A computer without the driver's background input (no /dev/uinput: Fly Sprites; its provider's manifest says",
      "the hub, left unchanged by the provider packages (as above)"),

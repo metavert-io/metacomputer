@@ -320,8 +320,9 @@ LINT_ALLOW = [
      "systems as the listing's words do (lib/agentkit/listing.py KEPT)"),
     ("lib/hidden_text.py", 'NO_WEB_APP_RE = re.compile(r"libreoffice|soffice|calculator|mousepad|thunar|xfce|xfdesktop|inkscape|audacity|"',
      "the hub's hidden-text guard's apps that hold no web pages: a guard, unchanged by the guest packages"),
-    ("lib/mcp_hub.py", "# foreground press or an AT-SPI hit, and desktop pixels aren't checked at all. So",
-     "the hub's Chrome guard (browser code, plan item 15b's): unchanged by the guest packages"),
+    ("lib/hubguards/coordinate.py", "foreground press or an AT-SPI hit, and desktop pixels aren't checked at all. So",
+     "the hub's coordinate guard (its module's docstring since item 28; before, a comment in lib/mcp_hub.py): "
+     "unchanged by the guest packages"),
     ("lib/browser_tools.py", 'ATSPI_ROLE = {"push button": "button", "toggle button": "button", "link": "link", "entry": "textbox",',
      "browser code (plan item 15b's): its table of the accessibility tree's roles, unchanged by the guest packages (Firefox's "
      "reading of it is in browsers/firefox/browser.py now)"),

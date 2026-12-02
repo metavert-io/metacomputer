@@ -46,6 +46,7 @@ import events  # noqa: E402
 import hidden_text  # noqa: E402
 import mcomp_sdk  # noqa: E402
 import mcp_hub  # noqa: E402
+from hubguards import chrome_guard, coordinate  # noqa: E402  (the hub's guards: lib/hubguards/)
 import wirelimits  # noqa: E402
 
 PY = sys.executable
@@ -422,13 +423,13 @@ def forged_checks():
 def structured_note_checks():
     print("the hub's full explanation in the structured part (what Claude Code shows the model)")
     hub = mcp_hub.Hub(env=dict(os.environ, MCOMP_RUN_DIR=os.path.join(TD, "run-notes")))
-    cases = [("coordinate guard: windows changed", mcp_hub.coord_refusal(
+    cases = [("coordinate guard: windows changed", coordinate.coord_refusal(
                 {"detail": "window 11 was resized from 800x600 to 600x400", "kind": "resized"}, 11, None, "click",
                 {"pid": 50}, "s1")),
-             ("coordinate guard: too many windows", mcp_hub.incomplete_refusal(11, None, "click")),
-             ("coordinate guard: pixels after a window change", mcp_hub.batch_refusal(
+             ("coordinate guard: too many windows", coordinate.incomplete_refusal(11, None, "click")),
+             ("coordinate guard: pixels after a window change", coordinate.batch_refusal(
                  (0, "hotkey", "alt+f10 can maximize a window"), 1, "click", "s1"))]
-    for code, (text, code_name) in mcp_hub.UNKNOWN_TARGET.items():
+    for code, (text, code_name) in chrome_guard.UNKNOWN_TARGET.items():
         cases.append((f"Chrome guard: {code}", (text, {"code": code_name, "effect": "refused",
                                                        "hint": "read the window again and use its pid, window_id and tokens"})))
     for name, (text, sc) in cases:

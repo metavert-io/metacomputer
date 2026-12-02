@@ -326,10 +326,13 @@ def code_digest():
     h = hashlib.sha256()
     d = os.path.join(LAB, "lib")
     try:
-        for f in sorted(os.listdir(d)):
-            if f.endswith(".py"):
-                with open(os.path.join(d, f), "rb") as fh:
-                    h.update(f.encode() + b"\0" + hashlib.sha256(fh.read()).digest())
+        for sub in ("", "hubguards"):            # lib/*.py, then the hub's guards (lib/hubguards/*.py), when there
+            if sub and not os.path.isdir(os.path.join(d, sub)):
+                continue                             # (a checkout from before them: the digest it always had)
+            for f in sorted(os.listdir(os.path.join(d, sub))):
+                if f.endswith(".py"):
+                    with open(os.path.join(d, sub, f), "rb") as fh:
+                        h.update(os.path.join(sub, f).encode() + b"\0" + hashlib.sha256(fh.read()).digest())
     except OSError:
         return None
     return h.hexdigest()

@@ -131,6 +131,28 @@ the status probe and scripts (`lib/mcomp_sdk.py`). The idea comes from
 Microsoft's Hybrid Computer Use study: one daemon per desktop that the MCP
 server, the CLI and an SDK share, so references and state carry over.
 
+Its guards are modules in `lib/hubguards/`, one per guard (`controller.py`,
+`runtime_ids.py`, `bounded.py`, `coordinate.py`, `human_checks.py`,
+`chrome_guard.py`, `devices.py`, `human_pacing.py`, `tracing.py`,
+`hidden_marks.py`, `cards.py`, `site_secrets.py`, `capture_requests.py`, with
+`targets.py`, the model of where input goes that they share). The hub keeps the
+transport, the clients, the driver sessions and the dispatch, and runs the
+guards' steps at fixed points, in the order `lib/hubguards/registry.py` lists:
+
+```
+tools/call ─▶ CALL (every call) ─▶ ACTING (acting calls) ─▶ EVERY ─▶ SEND (acting:  ─▶ the driver
+             sitting, normalise,   bounded launch, coordinate,  screens,  dispatch lock,
+             bounded, status,      bot check, Chrome guard,     layout,   one controller,
+             connect, ids, claim,  foreground-only, pacing,     hidden    input reset)
+             session               trace                        text      SEND_READ (reads)
+driver ─▶ MESSAGE (every message: card masks, then secret masks) ─▶ RESULT (what the hub learns,
+          marks, notes) ─▶ ANSWER (a retry, the masks' notes, the hub's ids) ─▶ the client
+          TEXT: the hub's own text with the VM's words (the relay's closing reason), masked as results are
+```
+
+That order is the one the guards had in one file, fixed and tested
+(`tests/test_hubguards.py`, `tests/test_hub_parity.py`).
+
 - **Where it listens.** A Unix socket, `RUN_DIR/hub/sock`: the folder is 0700 and
   the socket 0600. When that path is too long for a Unix socket (about 104 bytes
   on macOS), the socket goes in a folder named after RUN_DIR inside this user's
