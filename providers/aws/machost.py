@@ -642,6 +642,45 @@ def found_host(api, op):
     return None
 
 
+def allocate_in_zones(api, size, zones, op, region, rec):
+    """A dedicated host of `size` for operation `op`, tried in each of `zones` in turn: EC2 often has no Mac host free
+    in one zone while another has one. Only a capacity refusal (InsufficientHostCapacity: nothing was allocated) moves
+    on to the next zone, and only after a look by the operation's tag finds no host (one that EC2 did allocate is used,
+    never a second). Any other answer ends it as before: a quota or definite refusal is said; a lost or unsure answer
+    is resolved by the tag. Every zone full: Capacity naming them. Each zone's request carries its own ClientToken
+    (the adapter's), so a request for the next zone is never taken as a repeat of the last. Its id."""
+    full = []
+    for zone in zones:
+        try:
+            return api.allocate_host(size, zone, op)
+        except A.NotAllocated:
+            rec["host_state"] = "refused"
+            raise
+        except Capacity as e:
+            found = api.hosts_of_op(op)     # it said nothing was allocated; the tag is checked before another zone
+            if found:
+                return found[0]["id"]
+            full.append(zone)
+            last = e
+        except ProviderError as e:
+            if e.definitive:
+                rec["host_state"] = "refused"
+                raise
+            hid = found_host(api, op)       # EC2 said nothing sure: what it allocated shows by its tag, if anything
+            if hid is None:
+                raise
+            return hid
+        except AdapterError:
+            hid = found_host(api, op)       # no answer: the same
+            if hid is None:
+                raise
+            return hid
+    rec["host_state"] = "refused"
+    raise Capacity("Amazon EC2", last.status, last.code,
+                   f"no {size} host free in {', '.join(full)} now: try again later, or another region (--region). "
+                   "Nothing was allocated")
+
+
 # --- the setup ------------------------------------------------------------------------------------------------------
 def setup(R, ad, region, size, reuse, vm=""):
     """A host made (module docstring), named under LOCK. The record is written before anything is sent and after each
@@ -667,22 +706,7 @@ def setup(R, ad, region, size, reuse, vm=""):
                 raise Refused(f"no availability zone in {region} offers {size}")
             rec["host_state"] = "sent"
             write_rec(R, name, rec)
-            try:
-                hid = api.allocate_host(size, zones[0], op)
-            except (A.NotAllocated, Capacity):
-                rec["host_state"] = "refused"
-                raise
-            except ProviderError as e:
-                if e.definitive:
-                    rec["host_state"] = "refused"
-                    raise
-                hid = found_host(api, op)       # EC2 said nothing sure: what it allocated shows by its tag, if anything
-                if hid is None:
-                    raise
-            except AdapterError:
-                hid = found_host(api, op)       # no answer: the same
-                if hid is None:
-                    raise
+            hid = allocate_in_zones(api, size, zones, op, region, rec)
             rec.update(host=hid, host_state="allocated", allocated_here=True)
         else:
             # Claimed first (a tag every Mac reads), so no other setup takes it and no sweep releases it meanwhile.

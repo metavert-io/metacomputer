@@ -6,6 +6,13 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **EC2 Mac: a new dedicated host is asked for in each zone that offers its size**, not only the first: EC2 often
+  has no Mac host free in one zone while another has one. A zone is left only on EC2's "no capacity" answer, after
+  a look by the operation's tag finds nothing allocated; each zone's request has its own idempotency token, and a
+  refusal with every zone full names them ([docs/aws.md](docs/aws.md), "No host free in a zone").
+
 ## [0.8.0] - 2026-12-01
 
 ### Added

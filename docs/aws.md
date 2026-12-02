@@ -442,6 +442,11 @@ macOS included: see the metavert.io [Terms of Service](https://www.metavert.io/t
   there is let go of and that host is ended there and then (its instance terminated; its dedicated host kept until its
   24 hours are over, then released), and said; unless another create was given a place on it meanwhile: then it's
   kept for that one, and said. A create that fails on a host that was there already only lets go of its place. (`--from` isn't taken with `--on aws`: name the host its approved VM is on, `--on ec2-mac-N`.)
+- **No host free in a zone:** EC2 often has no Mac host free in one zone while another has one. A new host is asked
+  for in each zone of the region that offers its size, in turn, moving on only when EC2 answers that it had none
+  (`InsufficientHostCapacity`: nothing allocated) and a look by the operation's tag finds no host; each zone's
+  request carries its own idempotency token. With every zone full, it says so, naming them: try again later, or
+  another region where your quota allows (the Mac host quota is per region).
 - **Up to 2 VMs a host** (a macOS VM takes about 10.4 GB of its 24 GB, and macOS runs at most 2 macOS VMs at once on a
   Mac). A third VM needs another host, so `--allocate-host` again. They're counted one pick at a time, with the place a
   pick gave a VM whose settings aren't written yet (kept for 20 minutes), so two creates at once never put three there.

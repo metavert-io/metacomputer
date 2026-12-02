@@ -139,6 +139,8 @@ class StandIn:
         self.hosts, self.host_tokens = {}, {}
         self.host_quota = 1
         self.host_capacity = True
+        self.full_zones = set()         # zones with no Mac host free now (InsufficientHostCapacity)
+        self.made_then_full = 0         # this many allocations make the host and still answer InsufficientHostCapacity
         self.mac_pending_reads = 3
         self.scrub_reads = 2
         self.now = datetime.datetime(2026, 12, 1, 0, 0, tzinfo=datetime.timezone.utc)
@@ -723,12 +725,15 @@ class StandIn:
             raise Err("InvalidParameterValue", "no such host type")
         if len([h for h in self.hosts.values() if h["state"] != "released"]) >= self.host_quota:
             raise Err("HostLimitExceeded", "You've reached the limit on the number of Dedicated Hosts")
-        if not self.host_capacity:
+        if not self.host_capacity or p["AvailabilityZone"] in self.full_zones:
             raise Err("InsufficientHostCapacity", "There is not enough capacity", 500)
         hid = self.nid("h")
         self.hosts[hid] = {"id": hid, "state": "available", "type": p["InstanceType"], "zone": p["AvailabilityZone"],
                            "allocated": self.now, "instances": [], "tags": self.specs(p, "dedicated-host"), "scrub": 0}
         self.host_tokens[tok] = hid
+        if self.made_then_full:
+            self.made_then_full -= 1
+            raise Err("InsufficientHostCapacity", "There is not enough capacity", 500)
         return {"hostIdSet": [hid]}
 
     def _host_view(self, h):
@@ -1885,8 +1890,9 @@ def dedicated_hosts():
     h.lose["AllocateHosts"] = 1
     hid = api.allocate_host("mac-m4.metal", ZONES[0], OP1)
     al = h.params("AllocateHosts")
-    check("allocated with the operation as its ClientToken: a lost answer sent again gives the same host, one host",
-          len(h.hosts) == 1 and hid in h.hosts and len(al) >= 2 and all(x["ClientToken"] == OP1 for x in al))
+    check("allocated with the operation and the zone as its ClientToken: a lost answer sent again gives the same "
+          "host, one host", len(h.hosts) == 1 and hid in h.hosts and len(al) >= 2
+          and all(x["ClientToken"] == f"{OP1}-{ZONES[0]}" for x in al))
     check("...tagged metacomputer=dedicated-host and the operation, auto-placement and host recovery off, one host",
           h.hosts[hid]["tags"].get("metacomputer") == "dedicated-host" and h.hosts[hid]["tags"].get("metacomputer-op")
           == OP1 and al[-1]["AutoPlacement"] == "off" and al[-1]["HostRecovery"] == "off" and al[-1]["Quantity"] == "1")
@@ -2039,6 +2045,43 @@ def pick(R, **kw):
     except (ValueError, IndexError):
         ans = None
     return rc, ans, err.getvalue()
+
+
+def mac_host_zones(td):
+    print("\nEC2 Mac: no host free in one zone, so the next zone that offers the size (InsufficientHostCapacity)")
+    # One zone full: the host is allocated in the next, the instance and its subnet there too
+    h = StandIn()
+    h.full_zones = {ZONES[0]}
+    with mac_world(os.path.join(td, "z1"), h, FakeMac()) as (R, H, api, on):
+        rc, ans, err = pick(R, allocate_host=True)
+        al = h.params("AllocateHosts")
+        hid = next(iter(h.hosts), None)
+        rec = R.read_state(os.path.join(R.LAB, ".run-hosts", "ec2-mac-1"))
+        ins = h.ins.get(rec.get("instance") or "", {})
+        check("first zone full: asked there, then in the next zone, each with a ClientToken of its own; one host, "
+              "in the second zone", rc == 0 and [x["AvailabilityZone"] for x in al] == [ZONES[0], ZONES[1]]
+              and len({x["ClientToken"] for x in al}) == 2 and len(h.hosts) == 1
+              and h.hosts[hid]["zone"] == ZONES[1], (rc, al, err[-400:]))
+        check("...the instance and its subnet in the host's zone", ins.get("zone") == ZONES[1]
+              and rec.get("zone") == ZONES[1], (ins.get("zone"), rec.get("zone")))
+    # Every zone that offers the size full: Capacity naming them, nothing allocated or launched
+    h = StandIn()
+    h.full_zones = set(ZONES)
+    with mac_world(os.path.join(td, "z2"), h, FakeMac()) as (R, H, api, on):
+        rc, ans, err = pick(R, allocate_host=True)
+        al = h.params("AllocateHosts")
+        check("every zone that offers it full: refused, each zone asked once, the message naming them, nothing "
+              "allocated or launched", rc != 0 and [x["AvailabilityZone"] for x in al] == list(h.offers["mac-m4.metal"])
+              and all(z in err for z in h.offers["mac-m4.metal"]) and "Nothing was allocated" in err
+              and not h.hosts and not h.ins, (rc, al, err[-500:]))
+    # A capacity refusal after EC2 did allocate: the host found by its tag is used, never a second one
+    h = StandIn()
+    h.made_then_full = 1
+    with mac_world(os.path.join(td, "z3"), h, FakeMac()) as (R, H, api, on):
+        rc, ans, err = pick(R, allocate_host=True)
+        al = h.params("AllocateHosts")
+        check("a capacity refusal where the operation's tag shows a host: that host is used, no request in another "
+              "zone, one host", rc == 0 and len(al) == 1 and len(h.hosts) == 1, (rc, al, err[-400:]))
 
 
 def mac_host_setup(td):
@@ -3104,6 +3147,7 @@ def main():
         refusals()
         build_step()
         dedicated_hosts()
+        mac_host_zones(td)
         mac_host_setup(td)
         mac_host_script(td)
         mac_host_recovery(td)
