@@ -63,8 +63,90 @@ def rail_folders(lab):
     return out
 
 
+SWIFT_DECL = re.compile(r"^(?:(?:public|internal|nonisolated) )*(?:final )?(?:struct|enum|class|actor|protocol|typealias|func|let|"
+                        r"var) ([A-Za-z_][A-Za-z0-9_]*)", re.M)
+SWIFT_MEMBER = re.compile(r"^    (?:(?:static|nonisolated|@discardableResult) )*(?:func|var|let) ([A-Za-z_][A-Za-z0-9_]*)")
+
+
+def swift_code(text):
+    """Swift source without its comments (a // inside a string literal isn't one)."""
+    out, i, n, in_str = [], 0, len(text), False
+    while i < n:
+        c = text[i]
+        if in_str:
+            out.append(c)
+            if c == "\\" and i + 1 < n:
+                out.append(text[i + 1])
+                i += 2
+                continue
+            if c == '"' or c == "\n":
+                in_str = False
+        elif text.startswith("//", i):
+            j = text.find("\n", i)
+            i = n if j < 0 else j
+            continue
+        elif text.startswith("/*", i):
+            j = text.find("*/", i)
+            i = n if j < 0 else j + 2
+            continue
+        else:
+            out.append(c)
+            in_str = c == '"'
+        i += 1
+    return "".join(out)
+
+
+def swift_names(text):
+    """The names a Swift file declares for others to use: at the top level, and in an extension of another type (the
+    unlock process's requests, say); a private one isn't."""
+    names = set(SWIFT_DECL.findall(text))
+    ext = False
+    for line in text.split("\n"):
+        if line.startswith("extension "):
+            ext = True
+        elif line[:1] not in ("", " ", "}"):
+            ext = False
+        m = SWIFT_MEMBER.match(line) if ext else None
+        if m and "private" not in line.split("(")[0]:
+            names.add(m[1])
+    return names
+
+
+def swift_needs(lab=LAB):
+    """{who: the rails whose Swift it uses by name}: who is "core" (vault/*.swift) or a rail, each rail's names being
+    what it declares (swift_names) and nothing the core declares too."""
+    def read(paths):
+        return {p: open(p, encoding="utf-8").read() for p in paths}
+    core = read(sorted(os.path.join(lab, "vault", f) for f in os.listdir(os.path.join(lab, "vault")) if f.endswith(".swift")))
+    rails = {r: read(sorted(os.path.join(lab, "payments", r, "vault", f) for f in os.listdir(os.path.join(lab, "payments", r, "vault"))
+                            if f.endswith(".swift"))) for r in registry.RAILS if os.path.isdir(os.path.join(lab, "payments", r, "vault"))}
+    core_names = set().union(*[swift_names(t) for t in core.values()])
+    declared = {r: set().union(*[swift_names(t) for t in fs.values()]) - core_names for r, fs in rails.items()}
+    out = {}
+    for who, texts in [("core", core)] + list(rails.items()):
+        code = swift_code("\n".join(texts.values()))
+        used = set(re.findall(r"(?<![A-Za-z0-9_.])[A-Za-z_][A-Za-z0-9_]*(?![A-Za-z0-9_])", code))
+        out[who] = sorted(r for r, names in declared.items() if r != who and names & used)
+    return out
+
+
 def folders_checks():
     print("every rail's folder: its manifest, its page, its Swift, its own checks")
+    # The rails the vault can't be built without (lib/paykit/registry.py NEEDED) are the ones the core's Swift uses by
+    # name, and the ones a rail it needs uses: worked out from the Swift, so the list can't go stale.
+    needs = swift_needs()
+    needed = set(needs.get("core", []))
+    while True:
+        more = needed | {x for r in needed for x in needs.get(r, [])}
+        if more == needed:
+            break
+        needed = more
+    check("the rails the vault can't be built without (registry.NEEDED: " + ", ".join(sorted(registry.NEEDED)) + ") are those "
+          "the core's Swift uses by name, and those they use in turn", set(registry.NEEDED) == needed and needs.get("core"),
+          (needs, sorted(registry.NEEDED)))
+    check("...and every other rail's own Swift uses only rails the vault can't be built without (so taking any rail out of "
+          "the registry that the build allows leaves nothing it uses missing)",
+          all(set(v) <= set(registry.NEEDED) for k, v in needs.items() if k != "core"), needs)
     top = os.path.join(LAB, "payments")
     folders = rail_folders(LAB)
     check("every folder in payments/ that holds something is a registered rail, and every rail has its folder (an "
@@ -220,7 +302,19 @@ def build_checks():
                  ("a rail's manifest that's a link (payments/merchant-rules/manifest.json)",
                   lambda: moved_out("payments/merchant-rules/manifest.json"), "payments/merchant-rules/manifest.json is a link"),
                  ("payments/ that's a link (to a copy outside the repository)", lambda: moved_out("payments"),
-                  "payments is a link")]
+                  "payments is a link"),
+                 # a rail the core needs, taken out of the registry: a clear refusal, never a Swift compiler's error
+                 ("a registry without web-bot-auth, which the core needs (Store.swift's `wba` is a WebBotAuthKey)",
+                  lambda: unregistered("web-bot-auth"), "the core needs the web-bot-auth rail"),
+                 ("a registry without merchant-rules, which the core needs (opPay's first step)",
+                  lambda: unregistered("merchant-rules"), "the core needs the merchant-rules rail")]
+
+        def unregistered(rail):
+            reg = os.path.join(root, "lib", "paykit", "registry.py")
+            with open(reg) as f:
+                text = f.read()
+            with open(reg, "w") as f:
+                f.write(text.replace(f'    "{rail}",\n', "", 1))
 
         def moved_out(rel, extra=None):
             """rel moved outside the repository (with an extra Swift file in it), and a link to it in its place."""
@@ -246,7 +340,15 @@ def build_checks():
             shutil.copytree(snap, os.path.join(root, "payments"), symlinks=True)
             shutil.rmtree(snap)
             shutil.rmtree(os.path.join(t, "outside"), ignore_errors=True)
+            shutil.copy2(os.path.join(LAB, "lib", "paykit", "registry.py"), os.path.join(root, "lib", "paykit", "registry.py"))
             subprocess.run(["git", "-C", root, "add", "-A", "payments"], check=True, capture_output=True)
+        # A rail the core doesn't need (ap2), taken out of the registry: the build goes on to swiftc without its files.
+        unregistered("ap2")
+        r5, args5, _ = run()
+        shutil.copy2(os.path.join(LAB, "lib", "paykit", "registry.py"), os.path.join(root, "lib", "paykit", "registry.py"))
+        check("a registry without ap2 (which nothing else needs) builds: swiftc gets every other rail's files and none of ap2's",
+              args5 and not any("/payments/ap2/" in a for a in args5) and any("/payments/shop/" in a for a in args5),
+              (r5.stderr[-400:], [a for a in args5 if "/payments/" in a]))
         # The same, asked of lib/paykit directly: a manifest is never read through a link, nor a file outside its folder.
         check("lib/paykit: a rail's paths are its own only with no link on the way and inside payments/<rail>/ "
               "(registry.path_problem)", registry.path_problem("ap2", "vault", "AP2.swift") is None

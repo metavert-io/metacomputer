@@ -51,7 +51,12 @@ rail calls it: a rail's folder never decides what a purchase is allowed.
 4. A line in the CHANGELOG.
 
 A rail that needs state sealed in the vault needs a field in the vault's store (vault/Store.swift) first: that's a
-reviewed change to the core, as `wba`, `ap2_key` and `shop_cli` were.
+reviewed change to the core, as `wba`, `ap2_key` and `shop_cli` were. When the core's Swift uses a rail's by name (the
+store's `wba` is a WebBotAuthKey, `shop_cli` a ShopCLIPin; the card fill's first step calls `merchantRules`), the vault
+can't be built without that rail: it's listed in `lib/paykit/registry.py` NEEDED with its reason, and the build refuses
+a registry without it, saying so, before the compiler would stop on a name it can't find (tests/test_payments.py works
+out from the Swift what the core and each rail use, and fails when NEEDED says otherwise). Every other rail can be taken
+out of the registry and the vault still builds.
 
 ## The interface
 

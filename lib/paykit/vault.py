@@ -107,10 +107,16 @@ def problems():
     bad = []
     if len(set(registry.RAILS)) != len(registry.RAILS):
         bad.append("lib/paykit/registry.py names a rail twice")
+    for r, why in registry.NEEDED.items():
+        if r not in registry.RAILS:
+            bad.append(f"the core needs the {r} rail, which lib/paykit/registry.py doesn't list: {why}")
     for r in registry.RAILS:
         bad += [f"payments/{r}: {p}" for p in manifests.check(r)]
     if bad:
         return bad
+    for r in registry.RAILS:
+        if r in registry.NEEDED and not manifests.manifest(r)["vault"]:
+            bad.append(f"payments/{r}: the core needs its Swift ({registry.NEEDED[r]}), but its manifest names no 'vault' type")
     bad += manifests.conflicts()
     core = {n.lower(): "vault/" + n for n in os.listdir(os.path.join(LAB, "vault")) if n.endswith(".swift")}
     taken = dict(core)

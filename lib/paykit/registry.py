@@ -20,6 +20,18 @@ RAILS = (
     "merchant-rules",
 )
 
+# The rails the vault can't be built without, each for its reason: the core's own Swift uses theirs by name, or a rail
+# the core needs does. lib/paykit/vault.py refuses a registry without one, naming it and why, before swiftc would stop
+# on a name it can't find. tests/test_payments.py works out from the Swift what the core and the rails use, and fails
+# when this says otherwise. Any other rail can be taken out of RAILS and the vault still builds.
+NEEDED = {
+    "shop": "vault/Store.swift's sealed `shop_cli` field is a ShopCLIPin (payments/shop/vault/ShopCommands.swift)",
+    "web-bot-auth": "vault/Store.swift's sealed `wba` field is a WebBotAuthKey, and the merchants' rules sign their requests "
+                    "with its headers (payments/web-bot-auth/vault/WebBotAuth.swift)",
+    "merchant-rules": "the card fill's first step reads the merchant's rules for agents (vault/PaymentServer.swift opPay: "
+                      "merchantRules, payments/merchant-rules/vault/MerchantRules.swift)",
+}
+
 LAB = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 ROOT = os.path.join(LAB, "payments")
 _JSON = {}
