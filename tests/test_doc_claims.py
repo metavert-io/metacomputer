@@ -933,6 +933,16 @@ def shop_currency_rule():
             and "let agree = own != nil && given.allSatisfy { ($0 as? String)?.uppercased() == own }" in s)
 
 
+def currency_names_checked():
+    """What the vault says about a Shop answer's currencies names only values shaped like a code; any other is "an
+    invalid currency", never echoed."""
+    s = raw("payments/shop/vault/ShopServer.swift")
+    return ('let codes = given.compactMap { ($0 as? String).flatMap { matches($0, "^[A-Za-z]{3}$") ? $0.uppercased() : nil } }' in s
+            and "return (own, agree, Array(Set(codes)).sorted(), codes.count != given.count)" in s
+            and 'let named = cur3.named + (cur3.invalid ? ["an invalid currency"] : [])' in s
+            and "cur3.named.joined" not in s)
+
+
 def completion_currencies_checked():
     """What a completion says it charged is verified only when its currencies pass that same rule; disagreeing ones
     leave it completed_unverified."""
@@ -3726,6 +3736,9 @@ CLAIMS = [
      and "if let odd = (p.spend ?? []).first(where: { $0.card == id && $0.unaccounted == true" in raw("vault/PaymentServer.swift")),
     ("SECURITY.md", r"currencies\s+that disagree are never verified \(`completed_unverified`\)",
      lambda m: completion_currencies_checked()),
+    ("SECURITY.md", r"the warning names only currency\s+codes, three letters: anything else in those fields is \"an invalid "
+                    r"currency\", never its value",
+     lambda m: currency_names_checked()),
     ("SECURITY.md", r"what Shop reports charging is checked: one total, every currency the answer\s+names \(its own and every total's, "
                     r"of any kind, as text, the rule both reads of the checkout hold\) the same one",
      lambda m: completion_currencies_checked() and shop_currencies_agree()),

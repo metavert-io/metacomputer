@@ -229,13 +229,16 @@ extension UnlockServer {
 
     /// A Shop answer's currencies, held to one rule wherever the vault reads one (both reads of a checkout, and what a
     /// completion says it charged): its own currency (upper-cased, nil when it names none as text), and whether every
-    /// currency it and its totals name, every kind of total, is text and that same one.
-    func shopCurrencies(_ d: [String: Any]) -> (own: String?, agree: Bool, named: [String]) {
+    /// currency it and its totals name, every kind of total, is text and that same one. For what the vault says about
+    /// them: only those shaped like a currency code (three letters), upper-cased, and whether any other was there (never
+    /// its value: a field Shop's CLI fills could hold anything, a card number too).
+    func shopCurrencies(_ d: [String: Any]) -> (own: String?, agree: Bool, named: [String], invalid: Bool) {
         let own = (d["currency"] as? String)?.uppercased()
         let all = (d["totals"] as? [Any] ?? []).compactMap { $0 as? [String: Any] }
         let given = ([d["currency"]] + all.map { $0["currency"] }).compactMap { $0 }
         let agree = own != nil && given.allSatisfy { ($0 as? String)?.uppercased() == own }
-        return (own, agree, Array(Set(given.compactMap { ($0 as? String)?.uppercased() })).sorted())
+        let codes = given.compactMap { ($0 as? String).flatMap { matches($0, "^[A-Za-z]{3}$") ? $0.uppercased() : nil } }
+        return (own, agree, Array(Set(codes)).sorted(), codes.count != given.count)
     }
 
     func opShopComplete(_ req: [String: Any], _ who: Requester) -> [String: Any] {
@@ -370,7 +373,9 @@ extension UnlockServer {
                 }
             } else if cur3.own != nil && !cur3.agree {
                 outcome = "completed_unverified"
-                warning = "Shop's answer names conflicting currencies for what it charged (\(cur3.named.joined(separator: ", ")))"
+                // Only currency codes are named: anything else is "an invalid currency", never its value.
+                let named = cur3.named + (cur3.invalid ? ["an invalid currency"] : [])
+                warning = "Shop's answer names conflicting currencies for what it charged (\(named.joined(separator: ", ")))"
             } else {
                 outcome = "completed_unverified"
                 warning = "Shop's answer doesn't say plainly what it charged (one total and its currency)"

@@ -258,7 +258,8 @@ refused before you're asked. After it completes, what Shop reports charging is c
 answer names (its own and every total's, of any kind, as text: the rule both reads of the checkout hold) the same one
 and the approved one, at most the approved amount. A higher one is reported
 (`completed_with_a_higher_total`, with `charged`) and the difference goes in the spending record; another currency is
-reported (`completed_in_another_currency`), and so are currencies that disagree (`completed_unverified`): both stop
+reported (`completed_in_another_currency`), and so are currencies that disagree (`completed_unverified`, naming only
+currency codes: anything else is "an invalid currency"): both stop
 that entry's purchases until the spending ages out of its caps' period. An answer that doesn't say plainly what was
 charged is `completed_unverified`. Each completion is settled in the vault, by its reservation's own id: until a definite
 outcome is recorded its entry buys nothing, even after a lock or a restart; a timeout, an answer that doesn't say what

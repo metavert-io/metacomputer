@@ -137,6 +137,13 @@ All notable changes to metacomputer are recorded here. The format follows
   section 15 (a payable total in EUR, a currency that's a number or null, a subtotal in EUR, no currency: refused, never
   completed; the same currency in lower case: completed), and section 16 (S6: a payable total that turns EUR only at the
   second read, after the approval: refused there, nothing counted or completed).
+- **A Shop answer's odd currency field is never echoed** (`payments/shop/vault/ShopServer.swift` shopCurrencies;
+  SECURITY.md and docs/payments.md, "Paying for things"). The warning for a completion whose currencies disagree named
+  every currency string in Shop's answer, so a subtotal's `currency` holding anything (a card number or an
+  instrument's token echoed back) went to the response, the unlock terminal and the audit record. Now it names only
+  values shaped like a currency code (three letters), and says "an invalid currency" for anything else. Tests:
+  `tests/test_vault_payments.py` section 16 (T4: a subtotal currency that's a long run of digits, in none of the
+  response, the terminal or the audit log).
 - **What a Shop completion says it charged is held to the checkout's currency rule** (`payments/shop/vault/ShopServer.swift`
   shopCurrencies; SECURITY.md and docs/payments.md, "Paying for things"). The check after a completion compared only the
   answer's own currency and its payable total's, so an answer whose subtotal (or another total) named a different

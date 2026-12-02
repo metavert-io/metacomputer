@@ -3158,6 +3158,19 @@ def run(td, procs):
         check("S5: a completion whose answer gives a subtotal in EUR, or a subtotal currency that's a number or null, beside its "
               "USD total isn't taken as verified (completed_unverified): its marker stays, so the entry's next checkout is refused "
               "until it's settled", all(v[0] == "completed_unverified" and v[1] is False and v[2] == 2 and v[3] and v[4] for v in bad5.values()), bad5)
+        # T4 (the second review). What the vault says about those currencies names only currency codes: a subtotal's
+        # "currency" holding anything else (a long run of digits here) is "an invalid currency", never echoed.
+        odd4 = "9876543210987654321"
+        shopflag("complete-subtotal-currency", content=json.dumps(odd4))
+        r4t = complete3("t4", "--account", "other")
+        shopflag("complete-subtotal-currency", on=False)
+        rc4t, out4t = resolve3("other")
+        seen4 = [w for w, t in (("response", r4t.stdout + r4t.stderr), ("terminal", uv.text()),
+                                ("audit log", open(os.path.join(v3, "audit.jsonl")).read())) if odd4 in t]
+        check("T4: a completion whose subtotal's currency is a long run of digits is completed_unverified, and its warning "
+              "says \"an invalid currency\": the value is in none of the response, the unlock terminal or the audit log",
+              outcome(r4t) == "completed_unverified" and "an invalid currency" in js(r4t.stdout).get("warning", "") and not seen4
+              and "Settled 1" in out4t, (r4t.stdout[-300:], seen4))
         lock2(uv)
 
         # S6. The checkout's currencies are checked at the second read too: one that disagrees only there (after the

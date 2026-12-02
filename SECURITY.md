@@ -4314,7 +4314,8 @@ names (its own and every total's, of any kind, as text, the rule both reads of t
 the approved one, at most the approved amount. A higher amount is reported
 (`completed_with_a_higher_total`) and the difference goes in the spending record; another currency is reported
 (`completed_in_another_currency`) and stops that entry's purchases until it ages out of the caps' period; currencies
-that disagree are never verified (`completed_unverified`) and stop it the same way; no clear total is reported as
+that disagree are never verified (`completed_unverified`) and stop it the same way (the warning names only currency
+codes, three letters: anything else in those fields is "an invalid currency", never its value); no clear total is reported as
 unverified. A completion is settled in the vault: its reservation writes a marker, with an id of its own, into the
 vault's sealed state before the CLI completes it, and that marker goes only in the same write that records what Shop
 charged beyond it, once (a write that finds it gone, settled by hand or by the other side meanwhile, adds nothing), and
