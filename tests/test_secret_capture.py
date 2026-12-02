@@ -335,15 +335,122 @@ def handle_in(text, near=None):
 
 
 # --- the detectors, alone -------------------------------------------------------------------------------------------
-def detector_checks():
-    print("# the detectors (lib/secret_formats.json, lib/secretmask.py)")
-    cases = [(AKID, "an access key ID"), (GHP, "a personal access token"), (SKLIVE, "a secret API key"),
+# What must be masked: known formats, anywhere in any text (detector_checks).
+MUST_MASK = [(AKID, "an access key ID"), (GHP, "a personal access token"), (SKLIVE, "a secret API key"),
              ("wh" + "sec_" + "DummySigningSecretForTests12345", "a signing secret"),
              ("xo" + "xb-" + "1234567890-dummybottoken", "a chat app token"),
              ("sk-" + "ant-" + "dummyAnthropicStyleKey0123456789abcdefXYZ", "an AI API key"),
              ("-----BEGIN " + "PRIVATE KEY-----\nMIIEdummyKeyMaterialForTestsOnly1234567890\n-----END PRIVATE KEY-----", "a private key (PEM)"),
              ("postgres://app:" + "dummyPassw0rd9@db.example.com:5432/app", "a connection string")]
-    for v, kind in cases:
+# ...and what the guesses must still mask (false_positive_checks): (what, the message, the value, the modes it's masked
+# in: "normal" (a label nearby), "strong" (a capture rule's site, a --begin shield, `sh` while one is held)).
+HEX40 = "da39a3ee5e6b4b0d" + "3255bfef95601890afd80709"
+UUID = "4ce86a3b-9f66-4f66" + "-8bfc-78e0bf9796e5"
+B64 = "dGhpcyBpcyBhIHRlc3Qg" + "b2YgYmFzZTY0IGVuY29kaW5n"
+MUST_MASK_GUESSES = [
+    ("a labelled value", f"Secret access key\n{SECRET}", SECRET, ("normal", "strong")),
+    ("a labelled value written name=value: the value", f"Client secret\nclient_value={SECRET}", SECRET, ("normal", "strong")),
+    ("a known format in the driver's own words (a hint)", {"hint": f"read the key field: {GHP}"}, GHP, ("normal", "strong")),
+    ("a known format in an id field", {"window_id": AKID}, AKID, ("normal", "strong")),
+    ("an unlabelled random string", f"x {UNLABELLED} y", UNLABELLED, ("strong",)),
+    ("a hex id (a hash)", f"commit {HEX40}", HEX40, ("strong",)),
+    ("a UUID", f"request {UUID} done", UUID, ("strong",)),
+    ("base64", f"blob {B64}", B64, ("strong",)),
+    ("a key's shape: a word prefix and a random body", "mc_live_" + "Zq9Xw2Lp7Mn4Bv8Cr3Ty6U", "mc_live_" + "Zq9Xw2Lp7Mn4Bv8Cr3Ty6U",
+     ("strong",)),
+    ("a code in groups", "K7QX-PL2M-" + "9RTA-ZW4B-HJ8C-NV3D", "K7QX-PL2M-" + "9RTA-ZW4B-HJ8C-NV3D", ("strong",)),
+]
+# What must not be masked (false_positive_checks): (what, the message, the modes). The driver's own words and ids, files'
+# names, slugs, versions and dates are not keys; a hash or a hex id isn't masked by a guess where no label is.
+MUST_NOT_MASK = [
+    ("the driver's follow-up below a label (window_id=…, pid=…)",
+     "Keys and witnesses\npopup (window_id 12345678, title x) is open: call get_window_state(pid=1482, window_id=12345678)",
+     ("normal", "strong")),
+    ("name=number pairs below a label", "API keys\nwindow_id=123456789012 pid=48213 element_index=1234567890123",
+     ("normal", "strong")),
+    ("an element token and a snapshot id below a label", "Secret key\nelement s1a2b3c4d:17 of snapshot_id=s1a2b3c4d",
+     ("normal", "strong")),
+    ("a popup's follow-up field in a labelled read", {"popups": [{"window_id": 12345678, "title": "API keys", "follow_up":
+     "API keys popup is open: call get_window_state(pid=1482, window_id=12345678, ref=r1a2b3c4d5e6f7a8b9c0)"}]},
+     ("normal",)),
+    ("a refusal's hint and next call in a labelled read", {"label": "Secret access key", "hint":
+     "Secret field: read again, then use element s0a1b2c3d:5 (ref r1a2b3c4d5e6f7a8b9c0)", "next_call":
+     {"tool": "get_window_state", "arguments": {"window_id": 12345678, "query": "Secret r1a2b3c4d5e6f7a8b9c0"}}},
+     ("normal",)),
+    ("a research file's name", "-rw-r--r-- 1 u u 1024 Dec  2 erdos-504-FG-TASK3-claude.zip", ("normal", "strong")),
+    ("another", "consult5-cliff1-distance-three.zip", ("normal", "strong")),
+    ("a path to one", "work/results/erdos-504-FG-TASK3-claude/notes.md", ("normal", "strong")),
+    ("a hyphenated slug", "project-alpha-notes-2026-12-02", ("normal", "strong")),
+    ("another", "2026-12-02-weekly-sync-notes-v2-final", ("normal", "strong")),
+    ("a version string", "ubuntu-24.04-desktop-arm64-minimal-build3.iso", ("normal", "strong")),
+    ("another", "metacomputer-0.8.0-darwin-arm64-installer.pkg", ("normal", "strong")),
+    ("a snake_case name", "get_window_state_with_screenshot_v2", ("normal", "strong")),
+    ("a date and time", "2026-12-02T14:03:22.123456789+00:00", ("normal", "strong")),
+    ("a backup's dated name", "backup-2026-12-02T14-03-22Z.tar.gz", ("normal", "strong")),
+    ("a sha256 prefix", "sha256:9f86d081884c7d659a2feaa0c55ad015" + "a3bf4f1b2b0b822cd15d6c15b0f00a08", ("normal",)),
+    ("a hex id", f"commit {HEX40}", ("normal",)),
+    ("a UUID", f"request {UUID} done", ("normal",)),
+]
+
+
+def false_positive_checks():
+    print("# what must be masked and what must not (lib/secretmask.py's guesses)")
+    for what, msg, value, modes in MUST_MASK_GUESSES:
+        for mode in modes:
+            box = [json.loads(json.dumps(msg))]
+            secretmask.mask_value(box, strong=mode == "strong")
+            check(f"must mask ({mode}): {what}", value not in dumps(box), dumps(box)[:300])
+    for what, msg, modes in MUST_NOT_MASK:
+        for mode in modes:
+            found = secretmask.find_values([msg], strong=mode == "strong")
+            check(f"must not mask ({mode}): {what}", not found, found)
+    box = [f"Client secret\nclient_value={SECRET}"]
+    secretmask.mask_value(box)
+    check("...a name=value pair's name stays, only its value is masked", "client_value=" + secretmask.MASK in box[0], box)
+
+    print("# a guess's hold: its first TTL, never renewed; found again in its window, it holds nothing")
+    t = [1000.0]
+    st = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: t[0])
+
+    def read(v, window=7, whole=True):
+        m = {"result": {"content": [{"type": "text", "text": f'- [0] text "Secret access key" value="{v}"'}],
+                        "structuredContent": {}}}
+        n, made = st.mask_message(m, window, 1, None, whole=whole)
+        return n, made, dumps(m)
+    n, made, _s = read(SECRET)
+    check("a labelled value makes a handle; its window goes on display", n == 1 and made and st.held() and st.shielded(7))
+    t[0] = 1250.0
+    n, made, _s = read(SECRET, whole=False)
+    t[0] = 1301.0
+    check("found again in its window, it isn't renewed: it ends at its first TTL (and the display it caused with it)",
+          not st.held() and not st.any_shield() and not st.state()["held"] and not st.state()["shielded"],
+          (st.status(), st.state()))
+    n, made, s = read(SECRET, whole=False)
+    check("...then found again in that window: masked, but no new handle, nothing held, nothing on display",
+          n == 0 and not made and SECRET not in s and secretmask.MASK in s and not st.held() and not st.any_shield(), s)
+    n, made, s = read(SECRET, window=8)
+    check("...found in another window: a handle of its own", n == 1 and made and st.held() and st.shielded(8), s)
+    t[0] = 1700.0
+    st.sweep()
+    st.begin(7, None, 600)
+    n, made, s = read(SECRET)
+    check("...and inside a --begin shield on its window: a handle again (the owner's capture)", n == 1 and made and st.held(), s)
+    st.end()
+    t2 = [0.0]
+    st2 = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: t2[0])
+    m = {"result": {"content": [{"type": "text", "text": f"key {AKID}"}]}}
+    st2.mask_message(m, 7, 1, None)
+    t2[0] = 250.0
+    st2.mask_message({"result": {"content": [{"type": "text", "text": f"key {AKID}"}]}}, 7, 1, None)
+    t2[0] = 400.0
+    check("a known format keeps today's hold: renewed while seen (300 s after the last read)", st2.held() and st2.shielded(7))
+    t2[0] = 551.0
+    check("...and ends 300 s after it was last read", not st2.held())
+
+
+def detector_checks():
+    print("# the detectors (lib/secret_formats.json, lib/secretmask.py)")
+    for v, kind in MUST_MASK:
         box = [f"look: {v} here"]
         _x, n = secretmask.mask_value(box)
         check(f"a known format is masked anywhere: {kind}", n >= 1 and v not in box[0] and secretmask.kind_of(v) == kind,
@@ -1033,8 +1140,9 @@ def unit_fix_checks():
         print("# every window a secret shows in, and for as long as it shows (review F3, F11; audit 11, 12)")
         clock = [1000.0]
         st = secretmask.CaptureState("t", None, None, ttl=10, clock=lambda: clock[0])
-        st.mask_message({"result": {"content": [{"type": "text", "text": f"key: {SECRET}"}]}}, 7, 1, CONSOLE)
-        st.mask_message({"result": {"content": [{"type": "text", "text": f"again {SECRET}"}]}}, 8, 1, None)
+        # (a known format: a guess's display ends with its hold, false_positive_checks)
+        st.mask_message({"result": {"content": [{"type": "text", "text": f"key: {AKID}"}]}}, 7, 1, CONSOLE)
+        st.mask_message({"result": {"content": [{"type": "text", "text": f"again {AKID}"}]}}, 8, 1, None)
         check("a value shown again in a second window: that window's screenshots are withheld too", st.shielded(8) and st.shielded(7))
         clock[0] += 3600
         st.sweep()
@@ -1920,6 +2028,7 @@ def main():
     procs = []
     try:
         detector_checks()
+        safe("what must be masked and what must not", false_positive_checks)
         misc_checks()
         unit_fix_checks()
         bin_ = os.environ.get("MCOMP_VAULT_TEST_BIN")
