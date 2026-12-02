@@ -1105,7 +1105,7 @@ def error_text_checks():
         err = (json.loads(reply) if reply else {}).get("error") or {}
         check("a guard step's exception, its text holding a card number and a key: the client's error is the hub's "
               "fixed words with the exception's type", err.get("code") == -32603
-              and err.get("message") == mcp_hub.internal_error(RuntimeError()) and not leaked([reply.decode()]), reply)
+              and err.get("message") == mcp_hub.internal_error(RuntimeError) and not leaked([reply.decode()]), reply)
 
         # The same on the driver's side: a callback of the hub's own request that raises, and a step at MESSAGE that
         # does, are logged by type only.
@@ -1129,9 +1129,123 @@ def error_text_checks():
                         logs += fh.read()
         check("…and no log the hub wrote holds the card number or the key (hub.log has the exception's type)",
               "error handling tools/call: RuntimeError" in logs and not leaked([logs]))
+
+        # The hub's other handlers: the dispatch lock, a step at SEND, an event, the tools refresh, a thread's end.
+        up, answers = [], []
+        hub.send_up = lambda *msgs: up.extend(msgs) or True
+        hub.connect = lambda: None
+        rh.client.send = lambda m: answers.append(m) or True
+
+        def os_boom(*a, **k):
+            raise OSError(f"the lock failed on card {CARD} and key {KEY}")
+
+        def click(rid):
+            call = hubguards.Call(rh.client, {"jsonrpc": "2.0", "id": rid, "method": "tools/call",
+                                              "params": {"name": "click", "arguments": {"x": 1, "y": 1}}})
+            call.name, call.args, call.acting = "click", call.msg["params"]["arguments"], True
+            del logged[:], up[:], answers[:]
+            hub.dispatch(call)
+            return answers[-1] if answers else {}
+        real_acting = owners.acting
+        owners.acting = os_boom
+        try:
+            got = click("e-1")
+        finally:
+            owners.acting = real_acting
+        check("the dispatch lock fails with an OSError whose text holds a card number and a key: the call is refused in "
+              "the hub's words, hub.log gets the type only", not [m for m in up if m.get("method") == "tools/call"]
+              and "dispatch lock: OSError" in logged and not leaked(logged + [json.dumps(got)]), (logged, got))
+        saved_send = registry.SEND
+        registry.SEND = (os_boom,)
+        try:
+            got = click("e-2")
+        finally:
+            registry.SEND = saved_send
+        check("…and a step at SEND raising that OSError (the audit's case): the same",
+              not [m for m in up if m.get("method") == "tools/call"] and "dispatch lock: OSError" in logged
+              and not leaked(logged + [json.dumps(got)]), (logged, got))
+        real_emit = mcp_hub.events.emit_async
+        mcp_hub.events.emit_async = secret_boom
+        try:
+            del logged[:]
+            hub.event(None, "security", "test", "a test event")
+        finally:
+            mcp_hub.events.emit_async = real_emit
+        check("an event that fails, its exception's text holding a card number and a key: hub.log gets the type only",
+              logged == ["event failed: RuntimeError"], logged)
+        real_refresh = hub.refresh_cache
+        hub.refresh_cache = secret_boom
+        try:
+            del logged[:]
+            hub._refresh_last, hub._refresh_again, hub._refreshing = 0.0, False, True
+            hub._refresh_worker()
+        finally:
+            hub.refresh_cache = real_refresh
+        check("the tools refresh failing: the type only", logged == ["tools refresh failed: RuntimeError"], logged)
+        saved_hooks = (threading.excepthook, sys.excepthook)
+        try:
+            mcp_hub.type_only_tracebacks(hub)
+            del logged[:]
+            t = threading.Thread(target=secret_boom)
+            t.start()
+            t.join()
+        finally:
+            threading.excepthook, sys.excepthook = saved_hooks
+        check("a thread of the hub's that ends with an exception nothing caught: the type only, never the traceback "
+              "(serve's hooks)", logged == ["a thread of the hub's stopped: RuntimeError"], logged)
     finally:
         registry.CALL, registry.MESSAGE, hub._end_transport = saved_call, saved_message, real_end
         hub.shutdown()
+
+
+# Where an exception's text could reach hub.log or a client: an `except ... as NAME` in the hub's code (lib/mcp_hub.py,
+# lib/hubguards/) that uses NAME other than by its type. Allowed: type(NAME), isinstance(NAME, ...), NAME.rec (a
+# handoff's record: owners.HandoffOpen's, the hub's own), `raise NAME` and `x = NAME` (kept to be raised later).
+# EXC_TEXT_ALLOW: exceptions whose text is the hub's own words, never an exception's, and why.
+HUB_CODE = ["lib/mcp_hub.py"] + sorted(f"lib/hubguards/{f}" for f in os.listdir(os.path.join(LAB, "lib", "hubguards"))
+                                       if f.endswith(".py"))
+EXC_TEXT_ALLOW = {
+    "Refused": "lib/batch_steps.py's refusals: the hub's own words about a call's arguments, raised by the hub",
+    "HubError": "the hub's own words (its socket, its start), printed by `metacomputer hub start` at the terminal",
+}
+
+
+def exception_text_sites(sources):
+    """[(file, line)] of every use of a caught exception other than by its type, in {file: source}."""
+    import ast
+    bad = []
+    for rel, src in sources.items():
+        tree = ast.parse(src)
+        parent = {c: n for n in ast.walk(tree) for c in ast.iter_child_nodes(n)}
+        for h in ast.walk(tree):
+            if not isinstance(h, ast.ExceptHandler) or not h.name:
+                continue
+            types = h.type.elts if isinstance(h.type, ast.Tuple) else [h.type]
+            if any((t.attr if isinstance(t, ast.Attribute) else getattr(t, "id", "")) in EXC_TEXT_ALLOW for t in types):
+                continue
+            for stmt in h.body:
+                for n in ast.walk(stmt):
+                    if not (isinstance(n, ast.Name) and n.id == h.name and isinstance(n.ctx, ast.Load)):
+                        continue
+                    p = parent.get(n)
+                    if ((isinstance(p, ast.Call) and isinstance(p.func, ast.Name) and p.func.id in ("type", "isinstance")
+                         and p.args and p.args[0] is n) or (isinstance(p, ast.Attribute) and p.attr == "rec")
+                            or isinstance(p, ast.Raise) or (isinstance(p, ast.Assign) and p.value is n)):
+                        continue
+                    bad.append((rel, n.lineno))
+    return bad
+
+
+def exception_text_lint():
+    print("lib/mcp_hub.py and lib/hubguards/: a caught exception is used by its type only (the lint)")
+    sources = {rel: open(os.path.join(LAB, rel)).read() for rel in HUB_CODE}
+    check("no `except ... as e` in the hub's code puts e's text anywhere (only type(e), isinstance, e.rec, raise)",
+          not exception_text_sites(sources), exception_text_sites(sources))
+    planted = {"x.py": "try:\n    pass\nexcept OSError as e:\n    hub.note(f'dispatch lock: {e!r}')\n"
+                       "try:\n    pass\nexcept Exception as err:\n    hub.note('failed: ' + str(err))\n"
+                       "try:\n    pass\nexcept Exception as e:\n    print(e.strerror)\n"}
+    check("…and it finds one planted: {e!r}, str(err), e.strerror", len(exception_text_sites(planted)) == 3,
+          exception_text_sites(planted))
 
 
 def main():
@@ -1156,6 +1270,7 @@ def main():
     decided_checks()
     answer_shape_checks()
     error_text_checks()
+    exception_text_lint()
     print(f"{sum(results)}/{len(results)} passed")
     return 0 if all(results) else 1
 

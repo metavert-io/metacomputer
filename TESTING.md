@@ -2671,7 +2671,7 @@ The hub's guards are modules in `lib/hubguards/` (one per guard; `targets.py` is
 share), run by `lib/mcp_hub.py` at fixed points in the order `lib/hubguards/registry.py` lists (CLAUDE.md, the hub's
 bullet; architecture.md, "The hub").
 
-`python3 tests/test_hubguards.py` needs no VM and no driver (138 checks, a few seconds). It checks:
+`python3 tests/test_hubguards.py` needs no VM and no driver (145 checks, a few seconds). It checks:
 - the order: every point's steps, by name, in the order the hub ran its guards before they were modules (ORDER: a change
   here is a change of the guards' behaviour); every hub step a method of the hub's, every other a guard module's
   function; class `Hub` made of exactly the registry's parts, no two of them defining one method, none overridden by
@@ -2710,13 +2710,19 @@ bullet; architecture.md, "The hub").
   beside another field of the driver's is made anew from the call's id and the hub's words; the hub's own request
   answered with both gets the hub's failure;
 - an exception whose text holds a card number and a dummy key, in a guard step at CALL, a step at MESSAGE or a
-  callback of the hub's own request, reaches neither the client (fixed words and the exception's type) nor any log.
+  callback of the hub's own request, reaches neither the client (fixed words and the exception's type) nor any log;
+  nor does one from the dispatch lock or a step at SEND (an `OSError`: the call is refused in the hub's words), an
+  event, the tools refresh, or a thread of the hub's that ends with it (serve's hooks log its type);
+- a lint: no `except ... as e` in `lib/mcp_hub.py` or `lib/hubguards/` uses `e` other than as `type(e)`,
+  `isinstance(e, ...)`, `e.rec` (a handoff's record), `raise e` or `x = e`; `EXC_TEXT_ALLOW` names the two exceptions
+  whose text is the hub's own words (`batch_steps.Refused`, `HubError`) and why; it finds one planted in each form.
 
 `python3 tests/test_hub_parity.py` needs no VM (22 checks over 218 steps, about a minute). It replays a corpus recorded
-against v0.8.0's hub, before its guards were modules (`tests/fixtures/hub_parity/corpus.json`), through the hub and a
-stand-in driver, in 8 scenarios (standard; bounded mode; a computer without background input; the coordinate guard,
-hidden text and pacing off; the bot check off; the action log on; a guest's owner approvals; a client with other
-settings), and compares every step byte for byte: the answer (or the error) whole, every message the driver got (the
+against v0.8.0's hub, before its guards were modules (`tests/fixtures/hub_parity/corpus.json`; since then, two steps'
+hub.log line, a claim that can't be recorded, carries the exception's type only, as the hub now logs it), through the
+hub and a stand-in driver, in 8 scenarios (standard; bounded mode; a computer without background input; the
+coordinate guard, hidden text and pacing off; the bot check off; the action log on; a guest's owner approvals; a client
+with other settings), and compares every step byte for byte: the answer (or the error) whole, every message the driver got (the
 call as the guards left it, the hub's own reads, the action log's notes), the events, hub.log's lines, and for a few
 steps a trace and the driver's stderr log. Only what a run makes of its own is normalised, each by name: the times in
 named fields (an event's time, a trace record's, the capture requests' and the shields'), an event's id and host, the

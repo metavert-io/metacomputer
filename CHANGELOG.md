@@ -67,14 +67,21 @@ All notable changes to metacomputer are recorded here. The format follows
   messages the hub can't use. Tests: `tests/test_hubguards.py` (both kinds of malformed answer, the error holding text
   addressing AI agents; a withheld answer beside another field of the driver's, when observe raises and when a check
   and its failure step do; the hub's own request answered with both).
-- **An exception inside the hub no longer reaches a client, or `hub.log`, with its text** (`lib/mcp_hub.py`;
-  SECURITY.md "The hub and its guards"). When handling a client's request raised (a guard's step, say), the client's
-  JSON-RPC error carried the exception's own text and `hub.log` its repr, neither masked, and that text can hold a
-  call's arguments or the VM's words (a card number, a key). Now the client gets fixed words with the exception's type,
-  and `hub.log` the type, there and where the hub logs a failure on a call's result, on a message from the driver or in
-  a callback of its own request. Tests: `tests/test_hubguards.py` (exceptions whose text holds a card number and a dummy
-  key, at each of those places). A permission retry's failure and the driver reader's end log the type too (not under
-  test).
+- **An exception inside the hub no longer reaches a client, or `hub.log`, with its text** (`lib/mcp_hub.py`,
+  `lib/hubguards/`; SECURITY.md "The hub and its guards"). When handling a client's request raised (a guard's step,
+  say), the client's JSON-RPC error carried the exception's own text and `hub.log` its repr, neither masked, and that
+  text can hold a call's arguments or the VM's words (a card number, a key). Now the client gets fixed words with the
+  exception's type, and `hub.log` the type, there and everywhere else the hub logs or answers with an exception: a
+  failure on a call's result, on a message from the driver or in a callback of its own request, the dispatch lock (a
+  step at SEND raising an `OSError` among them), a claim, a claim's hand-over, the lease, an event, the tools refresh,
+  the handshake cache, the connection's start, the Chrome guard's look for leftover devices, the capture requests'
+  dispatch lock and `hub stop`. In the hub's own process an exception nothing caught, in any thread, is logged by its
+  type too, not as Python's traceback. Two steps of the parity corpus changed with it, each in one `hub.log` line only:
+  a claim that can't be recorded now logs `claim failed: OSError`, without the exception's text (a fresh recording
+  gives the same corpus). Tests: `tests/test_hubguards.py` (exceptions whose text holds a card number and a dummy key,
+  at a guard step at CALL, a step at MESSAGE, a callback, the dispatch lock, a step at SEND, an event, the tools
+  refresh and a thread's end; and a lint that fails on any `except ... as e` in `lib/mcp_hub.py` or `lib/hubguards/`
+  using `e` other than by its type, with the two exceptions whose text is the hub's own words named and why).
 - **`metacomputer update` now finds an idle hub whose browser or guest code or data changed** (`code_digest` in
   `lib/mcp_hub.py` and `lib/update.py`, the same recipe). The code digest a hub records covered `lib/*.py` and
   `lib/hubguards/` only, so an update that changed only `lib/browserkit/`, `lib/guestkit/` or a browser's or guest's

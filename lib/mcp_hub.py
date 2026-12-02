@@ -140,10 +140,11 @@ DROPPED_MSG = (
 IDENTITY, OFF_MSG, DROPPED_MSG = (m.replace("~/.local/bin/metacomputer", CLI) for m in (IDENTITY, OFF_MSG, DROPPED_MSG))
 
 
-def internal_error(e):
-    """A client's answer when handling its request raised: fixed words and the exception's type, never its text (which
-    can hold the call's arguments or the VM's words: a card number, a key)."""
-    return (f"the metacomputer hub failed while handling this request ({type(e).__name__}); hub.log has a line for it. "
+def internal_error(kind):
+    """A client's answer when handling its request raised: fixed words and the exception's type (kind), never its text
+    (which can hold the call's arguments or the VM's words: a card number, a key). Given the type, not the exception, so
+    nothing here can reach its text."""
+    return (f"the metacomputer hub failed while handling this request ({kind.__name__}); hub.log has a line for it. "
             "The call may or may not have reached the virtual computer: read its state before you try again.")
 # A task started with a contract (`task start --expect`): its verdict, not the agent's own word, says whether it's done.
 _VERIFY_HABIT = ("- A task with a contract (`metacomputer task start --expect`): run `metacomputer task verify NAME` "
@@ -727,7 +728,7 @@ class Client:
                                   f"{type(e).__name__}", kind="client message error")
                     if msg.get("id") is not None and msg.get("method"):
                         self.send({"jsonrpc": "2.0", "id": msg["id"], "error": {
-                            "code": -32603, "message": internal_error(e)}})
+                            "code": -32603, "message": internal_error(type(e))}})
         finally:
             self.close(self.close_reason or "closed")
             try:
@@ -985,7 +986,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
                               project=(client.cwd if client else None) or os.getcwd(), debounce=debounce,
                               origin="bridge")
         except Exception as e:
-            self.note(f"event failed: {e!r}")
+            self.note(f"event failed: {type(e).__name__}")
 
     def tool_schemas(self):
         """{tool: input schema} from the driver's tool list (live, else the cached handshake), for lib/batch_steps.py."""
@@ -1255,7 +1256,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
                 with owners.lock():
                     swap()
             except (OSError, TimeoutError) as e:
-                self.note(f"claim hand-over without the owners lock: {e!r}")
+                self.note(f"claim hand-over without the owners lock: {type(e).__name__}")
                 swap()
         if lease:
             self.note(f"client {client.cid} left {len(lease['keys'])} acting call(s) running ({lease['tool']}); "
@@ -1273,7 +1274,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
             lease["written"], lease["refreshed"] = True, time.monotonic()
         except OSError as e:
             lease["written"] = False             # the keeper tries again; a claim it would replace stays
-            self.note(f"could not write the lease: {e!r}", kind="lease write failed")
+            self.note(f"could not write the lease: {type(e).__name__}", kind="lease write failed")
         return lease["written"]
 
     def _start_browser_keeper(self):
@@ -1603,7 +1604,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
             try:
                 proc = self.spawn()
             except OSError as e:
-                return f"Could not start the connection to the virtual computer ({e})."
+                return f"Could not start the connection to the virtual computer ({type(e).__name__})."
             proc.mcomp_lock, proc.mcomp_eof, proc.mcomp_ended = threading.Lock(), False, False
             try:
                 os.set_blocking(proc.stdin.fileno(), False)    # send_up writes with a deadline
@@ -1662,7 +1663,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
             try:
                 self.refresh_cache(DEFAULT_INIT)
             except Exception as e:  # never let it take the hub down
-                self.note(f"tools refresh failed: {e!r}")
+                self.note(f"tools refresh failed: {type(e).__name__}")
             with self.refresh_lock:
                 if not self._refresh_again:
                     self._refreshing = False
@@ -1714,7 +1715,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
                 json.dump(cache, f)
             os.replace(tmp, self.paths["cache"])
         except OSError as e:
-            self.note(f"could not save the handshake cache: {e}")
+            self.note(f"could not save the handshake cache: {type(e).__name__}")
         self.cache = cache
         self.live_tools = tools
         self.session_tools = self._session_tools()
@@ -2282,7 +2283,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
             self.handoff_seen = time.time()
             self.refuse(client, msg, owners.handoff_refusal(e.rec), HANDOFF_REFUSED)
         except (OSError, TimeoutError) as e:
-            self.note(f"dispatch lock: {e!r}")
+            self.note(f"dispatch lock: {type(e).__name__}")
             self.refuse(client, msg, "The metacomputer bridge couldn't check whether the user has the computer (a "
                                      "handoff being opened?), so it didn't pass the call on. Check "
                                      f"`{CLI} handoff status`, then call again.")
@@ -2584,6 +2585,26 @@ def code_digest(root=None):
     except OSError:
         return None
     return h.hexdigest()
+
+
+def type_only_tracebacks(hub):
+    """In the hub's own process (serve): an exception nothing caught, in any thread, is logged by its type only.
+    Python's default hooks print the whole traceback, the exception's text with it, to stderr, which is hub.log."""
+    def thread_hook(args):
+        if args.exc_type is SystemExit:
+            return
+        try:
+            hub.note(f"a thread of the hub's stopped: {args.exc_type.__name__}", kind="thread stopped")
+        except Exception:      # noqa: BLE001  (nothing more to say, and never the text)
+            pass
+
+    def main_hook(exc_type, _exc, _tb):
+        try:
+            hub.note(f"the hub stopped: {exc_type.__name__}")
+        except Exception:      # noqa: BLE001
+            pass
+    threading.excepthook = thread_hook
+    sys.excepthook = main_hook
 
 
 # --- the server -------------------------------------------------------------------------
@@ -2960,7 +2981,7 @@ def stop_if_idle(env=None):
             if hub_pid(env) != pid or not _signal_hub(pid):
                 return 3, "hub not stopped: it changed while it was being checked"
     except (OSError, TimeoutError) as e:
-        return 3, f"hub not stopped: an action is on its way ({e})"
+        return 3, f"hub not stopped: an action is on its way ({type(e).__name__})"
     _wait_gone(pid)
     return 0, "hub stopped"
 
@@ -3067,6 +3088,7 @@ def main(argv):
         if mode() == "off":
             print("metacomputer hub: MCP_HUB=off in this VM's config; clients connect directly", file=sys.stderr)
         hub = Hub()
+        type_only_tracebacks(hub)
         return Server(hub, duration_s(os.environ.get("MCOMP_HUB_IDLE"), 600)).run()
     if cmd == "start":
         try:

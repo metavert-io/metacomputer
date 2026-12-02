@@ -1432,6 +1432,10 @@ CLAIMS = [
                     r"failed \(its log line, its event\) keeps it, and the answer gets no note saying it wasn't checked",
      lambda m: "if failed is None or decided:" in raw("lib/hubguards/__init__.py")
      and "decided = name_of(step) in r.decided" in raw("lib/hubguards/__init__.py") and decided_before_logs()),
+    ("SECURITY.md", r"an exception's own text, which can hold a call's arguments or the VM's words, reaches neither. The "
+                    r"same holds wherever else the hub logs or answers with an exception .{0,120} and for one nothing "
+                    r"caught, in any of the hub's threads: its type is logged, not Python's traceback",
+     lambda m: type_only_exceptions()),
     ("SECURITY.md", r"If the check itself fails, the result gets a note saying so",
      lambda m: hidden_text.FAILED_NOTE.startswith(hidden_text.NOTE_PREFIX)
      and "hub_notes.add(res, hidden_text.FAILED_NOTE" in hub_src()),
@@ -4301,6 +4305,17 @@ def malformed_answers():
             and not hubguards.answer_ok({"id": 1, "result": "text"})
             and hubguards.answer_ok({"id": 1, "result": {}}) and hubguards.answer_ok({"id": 1, "error": {}})
             and set(hubguards.withheld_answer(1, hubguards.MALFORMED)) == {"jsonrpc", "id", "result"})
+
+
+def type_only_exceptions():
+    """The hub's code puts no exception's text in a message: no {e}, {e!r}, str(e) or repr(e) but the two whose text is
+    the hub's own words (batch_steps.Refused's refusal, HubError at `hub start`'s terminal; test_hubguards's lint checks
+    every use of a caught exception), a client's error gets the type, and serve logs an uncaught one by its type."""
+    hits = [ln.strip() for ln in hub_src().splitlines() if re.search(r"\{e2?(![rs])?\}|\b(str|repr)\(e2?\)", ln)]
+    return (hits == ['return Refusal(f"Refused by the metacomputer hub: {name}: {e}. Nothing was sent.", log=False)',
+                     'print(f"metacomputer: {e}", file=sys.stderr)']
+            and '"message": internal_error(type(e))' in hub_src() and "threading.excepthook = thread_hook" in hub_src()
+            and "type_only_tracebacks(hub)" in hub_fn("main") + raw("lib/mcp_hub.py").split("def main", 1)[-1])
 
 
 def bot_limits(m):

@@ -109,7 +109,7 @@ class ChromeGuard:
                     n, why = input_reset.reset_now([MCOMP_CLI, "ssh", "ops"],
                                                    env=self.cli_env(MCOMP_HUB_PID=str(self.pid)), capture_err=True)
         except (OSError, TimeoutError) as e:
-            return f"could not check for leftover virtual input devices ({e}); {later}."
+            return f"could not check for leftover virtual input devices ({type(e).__name__}); {later}."
         if n is None:
             return f"could not remove leftover virtual input devices ({why}); {later}."
         self.mpx_dirty = False

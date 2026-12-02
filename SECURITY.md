@@ -503,7 +503,10 @@ had already put its word on the answer and in the hub's marks when something aft
 keeps it, and the answer gets no note saying it wasn't checked. A withheld answer is made anew: the call's id and the
 hub's words, nothing of the driver's message (an error or any other field beside its result). When handling
 a client's request raises inside the hub, the client's error is fixed words with the exception's type, and `hub.log`
-gets the type: an exception's own text, which can hold a call's arguments or the VM's words, reaches neither.
+gets the type: an exception's own text, which can hold a call's arguments or the VM's words, reaches neither. The same
+holds wherever else the hub logs or answers with an exception (the dispatch lock, a claim, the lease, an event, the
+tools refresh, its other failures), and for one nothing caught, in any of the hub's threads: its type is logged, not
+Python's traceback.
 
 **The socket.** `RUN_DIR/hub/sock`, in a folder only you can open (0700), the
 socket itself 0600 (when that path is too long for a Unix socket, the same in a
