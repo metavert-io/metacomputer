@@ -3678,15 +3678,19 @@ appearance, so one value is one placeholder and two never share one (a purchase 
 public id it gives, so one given back with any digit changed is another); amounts, texts, field names, durations the
 vault sets, deterministic hashes and order are compared as they are, and a lifetime the vault sets as it's left a moment
 later (`expires_in_s`, a terminal's seconds and minutes left, an expiry beside its record's own time) rounded up (10
-seconds, 5 minutes); a line that is a JSON object (an answer, a record in a terminal) is parsed and compared as one. What's signed is verified before it's replaced: each
+seconds, 5 minutes); absolute times are compared as their offset from the start of the run they're in (each command,
+each terminal; rounded to 10 s), or, in a record outside a run, from its own time or its earliest; each complete JSON
+document in an output, pretty-printed or not, is parsed and compared as one. What's signed is verified before it's
+replaced: each
 mandate's ES256 signature with the vault's key (its kid the key's thumbprint), its digests as its disclosures', its
 checkout hash as the SHA-256 of the checkout JWT it carries; each Web Bot Auth signature (Ed25519) over the signature
 base rebuilt from its headers; one that doesn't verify stays as it is and compares different. `--twice` runs REF's
 scenario twice to show what's left is the same run to run, and `--self-test` (run first every time, and by
 tests/test_payments.py) checks the harness itself: the verifiers on RFC 6979's and RFC 8032's vectors, and pairs that
 must compare different (amounts, long field names, `valid_s`, a mandate's checkout hash, a bad signature, records in
-another order, a 600-second lifetime against an 86,400-second one, the same as JSON text and in a terminal's line, 5
-against 25 minutes left, a purchase key with its last 24 characters changed) or the same. It exits 0 when everything compared is the same.
+another order, a 600-second lifetime against an 86,400-second one, the same as JSON text, pretty-printed and in a
+terminal's line, a file's since and expires, a run's longest_until, 5 against 25 minutes left, a purchase key with its
+last 24 characters changed) or the same. It exits 0 when everything compared is the same.
 
 ### In the VM (manual)
 

@@ -42,16 +42,19 @@ How what differs on every run is compared (Norm). The old build has no hook for 
   - the kinds: temporary folders (/tmp/mcvp-*, macOS's /var/folders), the Shop CLI's run folders (shop-run-*; the
     vault folder's listing is sorted again once they're replaced), the Shop rail's program (lib/shop.py, now
     payments/shop/shop.py: what this move changed), the build's source hash (`version`), loopback ports and the
-    stand-in VM's ssh port, ISO times and clock times, minutes and seconds left (read from the clock), process ids,
+    stand-in VM's ssh port, clock times (the moment a terminal line was written), minutes and seconds left (read from
+    the clock), process ids,
     UUIDs, purchase keys (each whole key, named with the 8-digit public id it gives: one with any digit changed is
     another key) and their 8-digit display, request ids, a card's id, reservation and checkout tags made from a port,
     the audit chain's hashes and MACs, the pinned CLI's tree hash, the CONNECT proxy's token, SSH keys and their
     fingerprints, an audit sink's signing key (shown once), JWK coordinates, nonces and the durations the vault measures (age_s, elapsed_ms). Lifetimes the vault
     sets are compared, not replaced: what's left of one a moment after it was set (expires_in_s, and a terminal's "N s
     left" and "(N min left)"), and an expiry beside its record's own time, each rounded up (10 seconds, 5 minutes: 600 s
-    and 86,400 s, or 600 s and 590 s, compare different). A line of output that is a JSON object (a command's answer, a
-    record shown in a terminal) is parsed first and compared as the object it is, so its times are related the same way.
-    Nothing else.
+    and 86,400 s, or 600 s and 590 s, compare different). Absolute times (ISO 8601) are compared as their offset from
+    the start of the run they're in (each command, each terminal; rounded to 10 s), and in a record outside a run (the
+    audit log, a file) from the record's own time, or else its earliest; so how they relate survives (ts and until,
+    since and expires, longest_until). Each complete JSON document in an output (a command's answer, a record shown in
+    a terminal, pretty-printed or on one line) is parsed first and compared as the value it is. Nothing else.
   - order is compared as it is everywhere. (The purchases one lock or expiry ends are written in the vault's
     dictionary's order, which differs run to run; each lock or expiry in this scenario ends one, and were there two,
     --twice would show their order as a difference.)
@@ -71,6 +74,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from urllib.parse import urlsplit
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -248,6 +252,7 @@ class Norm:
     kind's values (`<port#2>`) are this run's; build one for each run (each build's) and compare their results."""
 
     def __init__(self, tree=None, binpath=None, work=None):
+        self.anchor = None          # the start of the run being normalised (Unix seconds): times are compared from it
         self.n = {}
         self.exact = {}             # a value verified or decoded already -> what it's compared as
         self.mandates = []          # each AP2 mandate, decoded and verified (mandate())
@@ -278,7 +283,7 @@ class Norm:
         rule(r"\b(127\.0\.0\.1|localhost):(\d{2,5})\b", lambda m: m[1] + ":" + self.id("port", m[2]))
         rule(r'("(?:port|ssh_port)"\s*:\s*)(\d{2,5})\b', lambda m: m[1] + self.id("port", m[2]))
         # times read from the clock, and what's left of a period
-        rule(r"\b\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d)?", lambda m: "<time>")
+        rule(r"\b\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d)?", self._iso)
         rule(r"(?<![\d:])\d\d:\d\d:\d\d(?![\d:])", lambda m: "<clock>")
         # minutes and seconds left of a lifetime, a moment after it was set: compared rounded up (5 min, 10 s), not erased
         rule(r"\((\d+) min left\)", lambda m: f"(~{math.ceil(int(m[1]) / 5) * 5} min left)")
@@ -326,6 +331,23 @@ class Norm:
         another id, never the same placeholder."""
         return self.id("purchase-key", k)[:-1] + " of " + self.id("purchase", hashlib.sha256(k.encode()).hexdigest()[:8]) + ">"
 
+    def _iso(self, m):
+        """An absolute time: its offset from the start of the run it's in (rounded to 10 s), so how times relate survives
+        (an expiry 10 minutes or a day on); "<time>" only where there's no run (a time with no zone, a file)."""
+        t = iso_time(m[0])
+        if t is None or self.anchor is None:
+            return "<time>"
+        off = round((t - self.anchor) / LIFETIME_STEP) * LIFETIME_STEP
+        return f"<run start {'+' if off >= 0 else '-'} {abs(off)} s>"
+
+    def at(self, anchor, v):
+        """v, normalised as part of a run that started at `anchor` (Unix seconds; None: no run)."""
+        before, self.anchor = self.anchor, anchor
+        try:
+            return self(v)
+        finally:
+            self.anchor = before
+
     def _wba_time(self, m):
         """A signature's created time, and its expiry as created plus the seconds it lasts (compared as they are)."""
         if m[1] == "created":
@@ -341,8 +363,8 @@ class Norm:
 
     # -- text --------------------------------------------------------------------------------------------------------
     def text(self, s, parse_json=True):
-        if parse_json and "{" in s:
-            s = self.json_lines(s)
+        if parse_json and ("{" in s or "[" in s):
+            s = self.json_docs(s)
         if self.exact:
             if self._exact_rx is None:
                 self._exact_rx = re.compile("|".join(re.escape(k) for k in sorted(self.exact, key=len, reverse=True)))
@@ -356,25 +378,31 @@ class Norm:
             s = rx.sub(fn, s)
         return s
 
-    def json_lines(self, s):
-        """Each line of a text that is a JSON object (a command's answer, a record, one shown in a terminal) is parsed and
-        normalised as the object it is (so its times are compared as they relate: an expiry next to its record's own
-        time), then written back compactly; every other line is left for the text rules."""
-        out = []
-        for line in s.split("\n"):
-            core = line.rstrip("\r")
-            body = core.strip()
-            if body.startswith("{") and body.endswith("}"):
+    def json_docs(self, s):
+        """Each complete JSON document in a text (a command's answer, a record shown in a terminal, pretty-printed or on
+        one line), starting a line and ending one, is parsed and normalised as the value it is (so its times are compared
+        as they relate), then written back compactly; everything else is left for the text rules."""
+        dec = json.JSONDecoder()
+        out, pos, n = [], 0, len(s)
+        while pos < n:
+            nl = s.find("\n", pos)
+            line_end = n if nl < 0 else nl
+            first = pos + (len(s[pos:line_end]) - len(s[pos:line_end].lstrip(" \t")))
+            if first < line_end and s[first] in "{[":
                 try:
-                    o = json.loads(body)
+                    obj, end = dec.raw_decode(s, first)
                 except ValueError:
-                    o = None
-                if isinstance(o, dict):
-                    lead = core[:len(core) - len(core.lstrip())]
-                    out.append(lead + "<json " + json.dumps(self(o), ensure_ascii=False, separators=(",", ":")) + ">" + line[len(core):])
-                    continue
-            out.append(line)
-        return "\n".join(out)
+                    obj, end = None, -1
+                if isinstance(obj, (dict, list)):
+                    tail_end = s.find("\n", end)
+                    tail_end = n if tail_end < 0 else tail_end
+                    if not s[end:tail_end].strip():
+                        out.append(s[pos:first] + "<json " + json.dumps(self(obj), ensure_ascii=False, separators=(",", ":")) + ">")
+                        pos = end
+                        continue
+            out.append(s[pos:line_end + 1])
+            pos = line_end + 1
+        return "".join(out)
 
     @staticmethod
     def _b64text(s):
@@ -423,10 +451,22 @@ class Norm:
             return out
         if isinstance(v, dict):
             t0 = iso_time(v.get("ts"))
+            # With no record time and no run (a file's record): its times compared from the earliest of them.
+            local = None
+            if t0 is None and self.anchor is None:
+                times = [iso_time(x) for x in v.values()]
+                times = [x for x in times if x is not None]
+                local = min(times) if len(times) >= 2 else None
             out = {}
             for k, x in v.items():
                 t = iso_time(x) if t0 is not None and k in EXPIRY_FIELDS else None
-                out[k] = ("<ts + " + lifetime(t - t0)[1:]) if t is not None else (self._field(k, x) if isinstance(x, str) else self(x, key=k))
+                tl = iso_time(x) if local is not None else None
+                if t is not None:
+                    out[k] = "<ts + " + lifetime(t - t0)[1:]
+                elif tl is not None:
+                    out[k] = "<earliest + " + lifetime(tl - local)[1:]
+                else:
+                    out[k] = self._field(k, x) if isinstance(x, str) else self(x, key=k)
             return out
         return v
 
@@ -722,10 +762,11 @@ def run_static(tree, binpath, work):
     out = {}
     os.makedirs(work, exist_ok=True)
     for label, argv, extra, stdin in static_runs(tree, binpath, work):
+        t0 = time.time()
         r = subprocess.run([binpath] + argv, capture_output=True, text=True, input=stdin, timeout=60,
                            env=dict(os.environ, HOME=os.path.join(work, "home"), **extra))
         rec = {"argv": argv, "rc": r.returncode, "out": r.stdout, "err": r.stderr}
-        out[label] = Norm(tree, binpath, work)(rec)
+        out[label] = Norm(tree, binpath, work).at(t0, rec)
     return out
 
 
@@ -793,20 +834,22 @@ def run_cli(tree, binpath, work):
     for label, argv, extra in cases:
         if os.path.exists(log):
             os.remove(log)
+        t0 = time.time()
         r = subprocess.run([sys.executable, prog] + argv, capture_output=True, text=True, timeout=60,
                            input='{"id": "instrument-b"}', env=dict(env, **extra))
         rec = {"argv": argv, "rc": r.returncode, "out": r.stdout, "err": r.stderr,
                "standin": open(log).read() if os.path.exists(log) else ""}
-        out[label] = Norm(tree, binpath, work)(rec)
+        out[label] = Norm(tree, binpath, work).at(t0, rec)
     # `metacomputer help shop` and its subcommands (bin/metacomputer runs the rail's program for them).
     for label, argv in (("mc help shop", ["help", "shop"]), ("mc help shop complete", ["help", "shop", "complete"]),
                         ("mc shop --help", ["shop", "--help"]), ("mc shop complete --help", ["shop", "complete", "--help"]),
                         ("mc shop card --help", ["shop", "card", "--help"]), ("mc shop status --help", ["shop", "status", "--help"]),
                         ("mc help secrets", ["help", "secrets"])):
+        t0 = time.time()
         r = subprocess.run([os.path.join(tree, "bin", "metacomputer")] + argv, capture_output=True, text=True, timeout=60,
                            env=dict(os.environ, HOME=home, MCOMP_SESSIONS_DIR=os.path.join(work, "sessions")),
                            stdin=subprocess.DEVNULL)
-        out[label] = Norm(tree, binpath, work)({"argv": argv, "rc": r.returncode, "out": r.stdout, "err": r.stderr})
+        out[label] = Norm(tree, binpath, work).at(t0, {"argv": argv, "rc": r.returncode, "out": r.stdout, "err": r.stderr})
     return out
 
 
@@ -831,6 +874,7 @@ def record(tree, binpath, outfile):
 
     def run(*a, **k):
         local.inner = True
+        t0 = time.time()
         try:
             r = real_run(*a, **k)
         finally:
@@ -839,7 +883,7 @@ def record(tree, binpath, outfile):
         if ours(argv):
             with lock:
                 rec["runs"].append({"argv": [str(x) for x in argv], "input": text(k.get("input")), "rc": r.returncode,
-                                    "out": text(r.stdout), "err": text(r.stderr)})
+                                    "out": text(r.stdout), "err": text(r.stderr), "t0": t0})
         return r
 
     class Popen(real_popen):
@@ -847,7 +891,7 @@ def record(tree, binpath, outfile):
             super().__init__(args, *a, **k)
             self._rec = None
             if ours(args) and not getattr(local, "inner", False):
-                self._rec = {"argv": [str(x) for x in args], "bg": True}
+                self._rec = {"argv": [str(x) for x in args], "bg": True, "t0": time.time()}
                 with lock:
                     rec["runs"].append(self._rec)
 
@@ -860,9 +904,10 @@ def record(tree, binpath, outfile):
     real_init = ts.Pty.__init__
 
     def pty_init(self, argv, env):
+        t0 = time.time()
         real_init(self, argv, env)
         with lock:
-            rec["ptys"].append((list(argv), self))
+            rec["ptys"].append((list(argv), self, t0))
 
     def rmtree(path, *a, **k):
         p = str(path)
@@ -888,7 +933,7 @@ def record(tree, binpath, outfile):
     finally:
         subprocess.run, subprocess.Popen, shutil.rmtree = real_run, real_popen, real_rmtree
     rec["rc"] = rc
-    rec["ptys"] = [{"argv": a, "out": p.buf.decode(errors="replace")} for a, p in rec["ptys"]]
+    rec["ptys"] = [{"argv": a, "out": p.buf.decode(errors="replace"), "t0": t0} for a, p, t0 in rec["ptys"]]
     with open(outfile, "w") as f:
         json.dump(rec, f)
     return 0
@@ -916,7 +961,9 @@ def digest(tree, binpath, raw):
     outs = [(x.get("argv") or [], x.get(k) or "") for x in raw["runs"] for k in ("out", "err")]
     outs += [(p.get("argv") or [], p.get("out") or "") for p in raw["ptys"]]
     norm.learn(outs)
-    d = {"rc": raw["rc"], "checks": norm(raw["checks"]), "runs": norm(raw["runs"]), "ptys": norm(raw["ptys"]),
+    def each(xs):           # each run or terminal from its own start (a recording without starts: no run)
+        return [norm.at(x.get("t0"), {k: y for k, y in x.items() if k != "t0"}) for x in xs]
+    d = {"rc": raw["rc"], "checks": norm(raw["checks"]), "runs": each(raw["runs"]), "ptys": each(raw["ptys"]),
          "files": norm(raw["files"]),
          "audit": [norm(json.loads(ln)) for ln in raw["files"].get("v/audit.jsonl", "").splitlines() if ln.strip()]}
     if isinstance(d["files"].get("v/ (names)"), list):    # the vault folder's names, sorted: by the random ones, too
@@ -1097,6 +1144,33 @@ def self_test():
              ['{"purchase_id":"' + "9cb9bac9" + "c" * 24 + '"}', ["pay", "--purchase", "9cb9bac9" + "c" * 24, "--done"]])]
     for name, a, b in same:
         t(f"{name}, different on every run: the same", m(a) == m(b))
+    # times: complete JSON documents (pretty-printed too) parsed first; every absolute time compared from its run's start
+    # (rounded to 10 s), and in a record with no time of its own outside a run, from its earliest time
+    def ma(anchor, v):
+        return Norm().at(datetime.datetime.fromisoformat(anchor.replace("Z", "+00:00")).timestamp(), v)
+    pretty = lambda until: json.dumps({"ts": "2026-12-01T22:00:00Z", "until": until, "ok": True}, indent=2) + "\n"
+    timed_diff = [
+        ("a pretty-printed record's expiry 10 minutes and one a day after its time",
+         lambda: m(pretty("2026-12-01T22:10:00Z")), lambda: m(pretty("2026-12-02T22:00:00Z"))),
+        ("a file's record (no time of its own): since and expires 10 minutes and a day apart",
+         lambda: m({"since": "2026-12-01T22:00:00Z", "expires": "2026-12-01T22:10:00Z"}),
+         lambda: m({"since": "2026-12-01T22:00:00Z", "expires": "2026-12-02T22:00:00Z"})),
+        ("a run's longest_until 10 minutes against a day on, its expires_in_s the same",
+         lambda: ma("2026-12-01T22:00:00Z", '{"longest_until":"2026-12-01T22:10:00Z","expires_in_s":600}\n'),
+         lambda: ma("2026-12-01T22:00:00Z", '{"longest_until":"2026-12-02T22:00:00Z","expires_in_s":600}\n')),
+        ("a run's text naming an end 10 minutes against a day after the run started",
+         lambda: ma("2026-12-01T22:00:00Z", "unlocked until 2026-12-01T22:10:00Z"),
+         lambda: ma("2026-12-01T22:00:00Z", "unlocked until 2026-12-02T22:00:00Z"))]
+    for name, a, b in timed_diff:
+        t(f"{name} compares DIFFERENT", a() != b())
+    timed_same = [
+        ("two runs an hour apart, each naming an end 10 minutes after it started",
+         lambda: ma("2026-12-01T22:00:00.300Z", '{"since":"2026-12-01T22:00:00Z","expires":"2026-12-01T22:10:00Z"}\n'),
+         lambda: ma("2026-12-01T23:00:00.700Z", '{"since":"2026-12-01T23:00:01Z","expires":"2026-12-01T23:10:01Z"}\n')),
+        ("a pretty-printed record and the same on one line",
+         lambda: m(pretty("2026-12-01T22:10:00Z")), lambda: m(json.dumps({"ts": "2026-12-01T22:00:00Z", "until": "2026-12-01T22:10:00Z", "ok": True}) + "\n"))]
+    for name, a, b in timed_same:
+        t(f"{name}: the same", a() == b())
     # mandates: verified, then compared decoded (two signings of one checkout are the same; anything else isn't)
     d, d2 = 0x51A7E1D5C0FFEE, 0xBADC0DE
     salt1, salt2 = bytes(range(32)), bytes(range(100, 132))
