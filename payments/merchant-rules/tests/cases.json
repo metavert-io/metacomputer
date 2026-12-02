@@ -1,0 +1,18 @@
+{
+  "about": "/agents.md texts and what `merchant-rules --file` makes of them: card_fill (forbidden | allowed), forbids, buyer_continues, shopify",
+  "cases": [
+    {"text": "## Checkout\nDo not work around the tools by *scripting* checkout forms or page controls.\nIf checkout tools are unavailable, ask the buyer to continue on the checkout page. Do not fall back to scripted form fills.\nPowered by Shopify.",
+     "card_fill": "forbidden", "forbids": ["no-scripted-checkout"], "buyer_continues": true, "shopify": true},
+    {"text": "Agents must never enter card details for a buyer.", "card_fill": "forbidden", "forbids": ["no-card-entry"],
+     "buyer_continues": false, "shopify": false},
+    {"text": "# Agents\nYou may browse and compare. Checkout is open to agents acting for a buyer.", "card_fill": "allowed",
+     "forbids": [], "buyer_continues": false, "shopify": false},
+    {"text": "# Agents\nWhen you reach checkout, ask the buyer to complete checkout themselves.\n", "card_fill": "forbidden",
+     "forbids": [], "buyer_continues": true, "shopify": false},
+    {"text": "No automated checkouts.", "card_fill": "forbidden", "forbids": ["no-scripted-checkout"], "buyer_continues": false,
+     "shopify": false},
+    {"text": "You must not submit credit card information. Thanks!", "card_fill": "forbidden", "forbids": ["no-card-entry"],
+     "buyer_continues": false, "shopify": false},
+    {"text": "Automated purchasing is welcome.", "card_fill": "allowed", "forbids": [], "buyer_continues": false, "shopify": false}
+  ]
+}

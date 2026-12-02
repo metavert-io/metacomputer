@@ -92,6 +92,7 @@ PROGRAMS = {
     "scripts/gen-sinks.py": NONE,                          # files of this checkout, made from the sinks' manifests
     "scripts/gen-guests.py": NONE,                         # files of this checkout, made from the guests' manifests
     "scripts/gen-browsers.py": NONE,                       # files of this checkout, made from the browsers' manifests
+    "scripts/gen-payments.py": NONE,                       # files of this checkout, made from the payment rails' manifests
     "scripts/build-openai-plugin.py": NONE,
     "scripts/build-mcpb.py": NONE,                         # a file of this checkout's (results/mcpb/), uploaded by no one here
     "scripts/vendor-driver-skill.py": NONE,
@@ -107,6 +108,7 @@ PROGRAMS = {
     "lib/actionlog.py": NONE,
     "lib/agentkit/recognition.py": NONE,                  # the agents' recognition tables, printed
     "lib/sinkkit/vault.py": NONE,                         # what the vault's audit sinks share with the stream, printed
+    "lib/paykit/vault.py": NONE,                          # the payment rails the vault's build compiles in, printed
     "lib/agent_setup.py": NONE,
     "lib/agents.py": NONE,
     "coding-agents/codex/setup.py": NONE,                 # Codex's MCP server, read (codex mcp get)
@@ -190,7 +192,7 @@ PROGRAMS = {
         "mac-host": lambda row: SHARED if "pick" in row else NONE},
     "lib/safedelete.py": NONE,
     "lib/sessionvm.py": NONE,
-    "lib/shop.py": NONE,
+    "payments/shop/shop.py": NONE,
     "lib/storage.py": {
         "volume create": NONE, "volume keys": NONE, "volume test": NONE, "volume list": NONE,
         "volume delete": SHARED,                            # the snapshots computers' checkpoints keep of it

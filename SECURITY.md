@@ -4011,6 +4011,11 @@ the kind's is recorded as "not a target of this kind").
 
 ### Paying for things (`secrets pay`)
 
+Where the code is: the vault's generic card fill (cards, caps and the spending record, approval per purchase, the
+agent card, typing into a checkout) is vault/Payments.swift and vault/PaymentServer.swift; each payment rail (Shop, AP2
+mandates, Web Bot Auth, merchants' rules for agents) is a folder of its own, payments/<rail>/ (payments/README.md),
+whose Swift scripts/build-vault.sh compiles into the vault; the hub's card masks are lib/cardmask.py.
+
 **Approval gates disclosure, not the charge.** What you approve is the vault handing a card's details to a site. Once a
 reusable card's number, expiry and code have reached a site, that site (and anything in the VM that saw them) can charge
 it again, for any amount, as often as it likes; no approval, cap or later step of the vault can take them back. For a

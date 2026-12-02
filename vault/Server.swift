@@ -193,9 +193,20 @@ struct ApprovalOutcome {
 
 /// Why a request stopped when the program that asked went away (or withdrew it) while it was being served.
 let requesterLeftReason = "stopped: the program that asked went away or withdrew the request, so nothing further was done (a step in progress was ended)"
-/// The requests whose requester may withdraw them while they run (Commands.swift, request(): cancellable).
-let withdrawableOps: Set<String> = ["fill", "login", "session_save", "session_load", "token", "renew", "code_give", "code_put", "code_relay",
-                                     "code_fill", "pay", "pay_fill", "shop_complete", "shop_card", "ap2_sign", "capture"]
+/// The requests whose requester may withdraw them while they run (Commands.swift, request(): cancellable): the core's,
+/// then the payment rails' (vault/PaymentRails.swift).
+let withdrawableOps: Set<String> = coreWithdrawableOps.union(railWithdrawableOps())
+let coreWithdrawableOps: Set<String> = ["fill", "login", "session_save", "session_load", "token", "renew", "code_give", "code_put",
+                                        "code_relay", "code_fill", "pay", "pay_fill", "capture"]
+/// Every request the unlock process serves itself (dispatch()'s switch; serviceDuringWait's are among them): never a
+/// payment rail's, whatever a rail declares, so no rail serves one, makes one withdrawable or names its audit event
+/// (vault/PaymentRails.swift). tests/test_payments.py checks it against the switch and lib/paykit/manifests.py
+/// CORE_REQUESTS (a rail's manifest may never name one).
+let coreOps: Set<String> = ["status", "list", "fill", "login", "session_save", "session_load", "token", "renew", "tokens", "revoke",
+                            "disconnect", "sinks", "sink_flush", "audit_verify", "requests", "approve", "deny", "rule_add",
+                            "rule_list", "rule_remove", "capture", "capture_info", "mint", "mint_info", "mint_retry", "code_ask",
+                            "code_status", "code_give", "code_put", "code_relay", "code_fill", "pay", "pay_fill", "pay_end",
+                            "settle", "lock"]
 
 /// A connection read while the unlock process waited for an answer, served once it's free.
 struct DeferredRequest {
@@ -233,9 +244,9 @@ final class UnlockServer {
     var endedPurchases: [Purchase] = []              // ended ones whose card details the hub still masks (maskUntil)
     var inheritedMasks: [[String: Any]] = []         // an earlier unlock's entries still in their window (importActivePurchases)
     var activeFileProblem: String? = nil             // purchases-active.json there but unreadable: no purchase, no rewrite
-    var pendingSettle: [PendingSpendRecord] = []     // Shop completions settled while the vault couldn't be written
+    var pendingSettle: [PendingSpendRecord] = []     // completions settled while the vault couldn't be written
     var pendingBadSeen = ""                          // the unverifiable spend-pending.jsonl lines last reported
-    var lastShopRaw: [UInt8] = []                    // the pinned Shop CLI's last answer, as it wrote it (exact comparisons)
+    var railState: [String: Any] = [:]               // what a payment rail keeps while unlocked, under its own keys (its Swift's)
     let interactivePrompts: Bool        // INTERACTIVE_PROMPTS=on at unlock: `ask` also shows a dialog on this Mac
     lazy var hub = ProxyHub(paths: paths, key: key, sshPath: runner.sshPath)
     // The audit log and its sinks. The audit key (from the vault) MACs every record this
@@ -1075,7 +1086,7 @@ final class UnlockServer {
         say("metacomputer secrets: unlocked until \(clockTime(expires))" + (mins > 0 ? " (\(mins) min)" : "")
             + (confirmEach ? "; every use asks here first" : "; secrets and sessions set to 'each' ask here first"))
         say("  Requests and their outcomes appear here (never values). Ctrl-C locks the vault.")
-        reconcilePendingSpend()                 // Shop completions a locked or stopped vault couldn't record (PaymentServer.swift)
+        reconcilePendingSpend()                 // completions a locked or stopped vault couldn't record (PaymentServer.swift)
         if let m = multiplexer {
             say("  WARNING: this terminal runs inside \(m). Any program of yours can type into it (for example")
             say("  `tmux send-keys` or `screen -X stuff`), including the answer to a confirmation.")
@@ -1249,11 +1260,6 @@ final class UnlockServer {
         case "pay": res = opPay(req, who)
         case "pay_fill": res = opPayFill(req, who)
         case "pay_end": res = opPayEnd(req, who)
-        case "shop_complete": res = opShopComplete(req, who)
-        case "shop_card": res = opShopCard(req, who)
-        case "ap2_key": res = opAP2Key()
-        case "ap2_sign": res = opAP2Sign(req, who)
-        case "wba": res = opWBA(req, who)
         case "settle":
             // Answered only here, in order: every request that reached this process before it has finished (requests
             // that arrive during a question wait behind it). A requester that couldn't confirm its own request stopped
@@ -1265,7 +1271,9 @@ final class UnlockServer {
             hub.lockdown()          // every token ends now, before the answer: nothing is renewed or served after it
             say("\(clockTime())  `lock` from \(who.describe)")
             res = ["ok": true, "status": "ok"]
-        default: res = ["ok": false, "status": "error", "reason": "unknown request \(clean(op, max: 40))"]
+        default:
+            // A payment rail's request (vault/PaymentRails.swift): only a name the core hasn't taken.
+            res = serveRail(op, req, who) ?? ["ok": false, "status": "error", "reason": "unknown request \(clean(op, max: 40))"]
         }
         setTimeouts(c, seconds: 10)
         reply(c, res)

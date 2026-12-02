@@ -1,0 +1,11 @@
+{
+  "label": "Merchants' rules for agents",
+  "about": "What a merchant publishes for agents, read from this Mac before a card goes into its checkout: a ban or a handoff stops the card fill",
+  "docs": "docs/payments.md#merchants-rules-for-agents",
+  "owners": ["@jonradoff"],
+  "words": ["merchant-rules", "agents-md", "ucp"],
+  "signals": ["the merchant's /agents.md: a ban on scripted checkout or on entering card details, or a request to hand checkout to the buyer",
+              "its UCP profile (/.well-known/ucp): payment handler ids, and whether it mentions AP2"],
+  "commands": ["merchant-rules"],
+  "vault": "MerchantRulesRail"
+}

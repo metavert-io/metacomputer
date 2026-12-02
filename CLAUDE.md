@@ -80,8 +80,8 @@ project; its [DESKTOP.md](skills/metacomputer/DESKTOP.md) holds the desktop rule
   `import-passwords`, `import-session` and `audit-sink add|remove` (`approve` and `rule add`
   show a Touch ID dialog: never trigger it). Tests never read the real Chrome profile or its
   "Chrome Safe Storage" Keychain item: they use synthetic profiles and the test build's stand-ins.
-- Paying for things (docs/payments.md; `vault/Payments.swift`, `PaymentServer.swift`, `Merchant.swift`, `AP2.swift`,
-  `lib/shop.py`, `lib/cardmask.py`): only the user adds a card (`secrets set NAME --kind card`) or changes its
+- Paying for things (docs/payments.md; the core in `vault/Payments.swift` and `PaymentServer.swift`, the rails in
+  `payments/<rail>/`, `lib/cardmask.py`): only the user adds a card (`secrets set NAME --kind card`) or changes its
   `policy --pay`/caps, `shop-cli set` (the only `shop` the vault runs, with its runtime's libraries and sign-in file, always
   under sandbox-exec's Seatbelt profile: never a path or program a request names, never unconfined),
   `ap2 init` and `wba init|on|off`. Approval gates disclosure, not the charge: keep the warnings for reusable cards and
@@ -95,7 +95,20 @@ project; its [DESKTOP.md](skills/metacomputer/DESKTOP.md) holds the desktop rule
   MESSAGE point (`lib/hubguards/registry.py`, run first thing in `on_upstream`); the action log, driver
   stderr and the hub's own error text mask too. Every approval summary names every recipient in full, or nothing is asked. No real card numbers or
   purchases in tests: test numbers (4242 4242 4242 4242) and stand-in merchants only. Tests:
-  `python3 tests/test_vault_payments.py` (no VM), `tests/test_payments_vm.py` (test VM only: `MCOMP_CONFIG`).
+  `python3 tests/test_vault_payments.py` and `tests/test_payments.py` (no VM), `tests/test_payments_vm.py` (test VM
+  only: `MCOMP_CONFIG`); `tests/test_payments_parity.py --old-ref REF` when payment code moves.
+  The generic card fill stays the vault's own (`vault/Payments.swift`, `PaymentServer.swift`: cards, caps and the spending
+  record, approval per purchase, the agent card, typing into a checkout). Each payment rail lives in its own folder,
+  `payments/<rail>/` (payments/README.md; `shop`, `ap2`, `web-bot-auth`, `merchant-rules`): its manifest, its Swift
+  (`vault/*.swift`, compiled into the vault by scripts/build-vault.sh, whose source hash covers it), its Python if any
+  (`shop.py`: `metacomputer shop`), its page and its own checks. `lib/paykit/` is the framework (the registry, an
+  explicit list; the manifests; `vault.py`, what the build compiles in) and `vault/PaymentRails.swift` the interface the
+  core calls (the PaymentRail protocol: a rail's commands, requests, help and selftest, reached only where the core has
+  no word of its own). What a purchase decides stays in the core, even where it names a rail (the merchants' rules step,
+  which cards may sign a mandate, the entry a Shop purchase is held to, a Shop completion's marker and settling): a rail
+  calls it, and a decision never moves into a rail's folder. Shared code never names a rail:
+  `tests/test_payments.py` fails on a line that does (its allowlist says why each exception is there). After changing a
+  manifest or the registry, run `python3 scripts/gen-payments.py` (docs/payments-rails.md, CODEOWNERS).
 - Keys a site makes (`metacomputer secrets capture`; SECURITY.md "Keys a site makes (capture)", whose threat model
   says what must hold and what's out of scope; `lib/secretmask.py`, `lib/secret_formats.json`, `lib/capture.py`,
   `lib/capture_gate.py`, `vault/Capture.swift`): the hub masks credentials in every driver message right after the card
@@ -691,7 +704,7 @@ metacomputer learn report | review | approve ID | list   # lessons from your own
   `python3 tests/test_vault_ops.py`, `python3 tests/test_vault_tokens.py`, `python3 tests/test_vault_approvals.py`, `python3 tests/test_vault_import.py`, `python3 tests/test_secret_fill.py`, `python3 tests/test_vault_payments.py`, and the boundary checks
   `test_guest_import`, `test_termsafe`, `test_key_pinning`, `test_build_refusals`, `test_owners`,
   `test_bench_workdir`, `test_bench_checks`, `test_vm_runner`, `test_vm_stop`, `test_reset_sync`, `test_plugin`, `test_mcpb`, `test_learn`, `test_storage`,
-  `test_install`, `test_events`, `test_doc_claims`, `test_release`, `test_handoff`, `test_tasks`, `test_hidden_text`, `test_multi_vm`, `test_vault_codes`, `test_secret_capture`, `test_secret_mint`, `test_guest_profiles`, `test_guests`, `test_macos`, `test_netpolicy`, `test_botcheck`, `test_browsers`, `test_traces`, `test_page_guest`, `test_update`, `test_agents`, `test_cloud_adapters`, `test_session_guard`, `test_remote`, `test_sprites`, `test_agent_setup`, `test_vault_payments`, `test_help`, `test_acting`, `test_vercel`, `test_cloudflare`, `test_hosts`, `test_aws` (no VM;
+  `test_install`, `test_events`, `test_doc_claims`, `test_release`, `test_handoff`, `test_tasks`, `test_hidden_text`, `test_multi_vm`, `test_vault_codes`, `test_secret_capture`, `test_secret_mint`, `test_guest_profiles`, `test_guests`, `test_macos`, `test_netpolicy`, `test_botcheck`, `test_browsers`, `test_traces`, `test_page_guest`, `test_update`, `test_agents`, `test_cloud_adapters`, `test_session_guard`, `test_remote`, `test_sprites`, `test_payments`, `test_agent_setup`, `test_vault_payments`, `test_help`, `test_acting`, `test_vercel`, `test_cloudflare`, `test_hosts`, `test_aws` (no VM;
   `scripts/release.sh` runs exactly these; the multi-VM one uses a fake runner, never this Mac's VMs),
   `tests/test_options.py` (test VM only; it switches the VM's SSH and driver settings),
   `tests/test_storage_vm.py` (test VM only; it stops, starts and resets it), and

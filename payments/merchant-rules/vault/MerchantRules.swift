@@ -1,16 +1,16 @@
-// mcomp-vault: a merchant's published rules for agents, and Web Bot Auth (SECURITY.md, "Paying for things").
+// mcomp-vault, the merchants' rules rail (payments/merchant-rules/; README.md there): a merchant's published rules for
+// agents (SECURITY.md, "Paying for things").
 //
 // Before a card goes into a checkout, the unlock process reads the merchant's /agents.md and its UCP profile
 // (/.well-known/ucp) from this Mac. Where /agents.md says not to script checkout forms or enter card details (Shopify's
 // stores say so, for one), the purchase is refused and the agent hands payment to the user (`metacomputer handoff`).
 // What's read is untrusted: only fixed rule names, a few payment-handler ids of a fixed shape and yes/no answers come
-// out of it, never its words.
-//
-// Web Bot Auth (an IETF draft: HTTP Message Signatures, RFC 9421, with an Ed25519 key whose directory the user hosts) is
-// off unless the user turns it on: then these requests, and `wba sign`'s, carry a signature naming that directory.
+// out of it, never its words. The purchase's own decision on them stays in the core (PaymentServer.swift opPay); with
+// Web Bot Auth on (payments/web-bot-auth/), these requests carry its signature.
 import CryptoKit
 import Darwin
 import Foundation
+
 
 // MARK: - the rules
 
@@ -207,11 +207,6 @@ func mediaType(_ h: String?) -> String {
     (h ?? "").lowercased().split(separator: ";").first.map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
 }
 
-/// Whether an origin is the VM's own loopback (a page served inside the VM, which this Mac can't reach).
-func isLoopbackOrigin(_ origin: String) -> Bool {
-    origin.hasPrefix("http://127.0.0.1:") || origin.hasPrefix("http://localhost:")
-}
-
 /// The merchant's rules, read now from this Mac (each request signed with Web Bot Auth when that's on).
 func merchantRules(_ origin: String, wba: WebBotAuthKey? = nil, timeout: TimeInterval = 6) -> MerchantRules {
     var r = MerchantRules()
@@ -287,11 +282,6 @@ func merchantRules(_ origin: String, wba: WebBotAuthKey? = nil, timeout: TimeInt
     return r
 }
 
-/// host[:port] of an origin, as HTTP's @authority.
-func originAuthority(_ origin: String) -> String {
-    guard let r = origin.range(of: "://") else { return origin }
-    return String(origin[r.upperBound...])
-}
 
 /// `merchant-rules https://shop [--json]` (anyone, no unlock): what a merchant publishes for agents, read now.
 /// `--file PATH` / `--ucp-file PATH` read saved copies instead.
@@ -335,114 +325,30 @@ func cmdMerchantRules(_ paths: Paths, _ argv: [String]) throws -> Int32 {
     return Exit.ok
 }
 
-// MARK: - Web Bot Auth
+// MARK: - the rail
 
-struct WebBotAuthKey: Codable {
-    var key: String                     // base64: the Ed25519 private key (raw, 32 bytes)
-    var agent: String                   // https://host[/path]: where the user hosts the key directory (the Signature-Agent)
-    var on: Bool                        // signing on (off until `wba on`)
-    var created: String
-}
-
-/// The JWK thumbprint (RFC 7638, SHA-256, base64url) of an Ed25519 public key: its keyid.
-func ed25519Thumbprint(_ pub: [UInt8]) -> String {
-    base64url(Array(SHA256.hash(data: Array("{\"crv\":\"Ed25519\",\"kty\":\"OKP\",\"x\":\"\(base64url(pub))\"}".utf8))))
-}
-
-/// An RFC 9421 signature base: each covered component on its line, then @signature-params.
-func signatureBase(_ components: [(String, String)], params: String) -> String {
-    components.map { "\"\($0.0)\": \($0.1)" }.joined(separator: "\n") + "\n\"@signature-params\": " + params
-}
-
-/// The three headers a request to `authority` carries: Signature-Agent, Signature-Input and Signature (tag web-bot-auth,
-/// covering @authority and signature-agent, valid `ttl` seconds), or nil when the key is damaged.
-func wbaSignatureHeaders(_ k: WebBotAuthKey, authority: String, now: Date = Date(), ttl: Int = 60, tag: String = "web-bot-auth") -> [String: String]? {
-    guard let raw = Data(base64Encoded: k.key), let sk = try? Curve25519.Signing.PrivateKey(rawRepresentation: raw) else { return nil }
-    let created = Int(now.timeIntervalSince1970)
-    let kid = ed25519Thumbprint(Array(sk.publicKey.rawRepresentation))
-    let agent = "\"\(k.agent)\""
-    let covered = tag == "web-bot-auth" ? "(\"@authority\" \"signature-agent\")" : "(\"@authority\")"
-    let params = covered + ";created=\(created);keyid=\"\(kid)\";alg=\"ed25519\";expires=\(created + ttl);nonce=\"\(base64url(randomBytes(32)))\";tag=\"\(tag)\""
-    var comps = [("@authority", authority.lowercased())]
-    if tag == "web-bot-auth" { comps.append(("signature-agent", agent)) }
-    guard let sig = try? sk.signature(for: Array(signatureBase(comps, params: params).utf8)) else { return nil }
-    var h = ["Signature-Input": "sig1=" + params, "Signature": "sig1=:" + Data(sig).base64EncodedString() + ":"]
-    if tag == "web-bot-auth" { h["Signature-Agent"] = agent }
-    return h
-}
-
-/// The key directory the user hosts at their agent URL's /.well-known/http-message-signatures-directory.
-func wbaDirectory(_ k: WebBotAuthKey) -> [String: Any]? {
-    guard let raw = Data(base64Encoded: k.key), let sk = try? Curve25519.Signing.PrivateKey(rawRepresentation: raw) else { return nil }
-    return ["keys": [["kty": "OKP", "crv": "Ed25519", "x": base64url(Array(sk.publicKey.rawRepresentation))]]]
-}
-
-/// `wba init --agent https://… [--replace] | on | off` (the user, in their own terminal) and `wba status | directory [--headers] | sign URL`
-/// (anyone, while the vault is unlocked).
-func cmdWebBotAuth(_ paths: Paths, _ argv: [String]) throws -> Int32 {
-    let usage = "usage: wba init --agent https://your.site [--replace] | wba on | wba off   (your own terminal)\n"
-        + "       wba status | wba directory [--headers] | wba sign https://site   (while unlocked)"
-    guard let sub = argv.first else { throw usageError(usage) }
-    let a = try parseArgs(Array(argv.dropFirst()), command: "wba")
-    switch sub {
-    case "init", "on", "off":
-        guard a.positional.isEmpty else { throw usageError(usage) }
-        var agent: String?
-        if sub == "init" {
-            guard let ag = a.last("agent"), let u = URL(string: ag), u.scheme == "https", let h = u.host, !h.isEmpty, u.query == nil, u.fragment == nil,
-                  ag.count <= 200, clean(ag, max: 200) == ag, !ag.contains("\""), !ag.contains("\\") else {
-                throw usageError("--agent: the https:// address of the site where you'll host the key directory, like https://agent.example.com")
-            }
-            agent = ag.hasSuffix("/") ? String(ag.dropLast()) : ag
-        }
-        try requireTTY("wba \(sub)")
-        installPromptSignalHandlers()
-        let (key, existing) = try unlockKey(paths)
-        defer { key.wipeKey() }
-        if sub == "init" {
-            if existing.wba != nil && !a.has("replace") { throw VaultError("there's a Web Bot Auth key already: add --replace to make a new one (sites that registered the old one must get the new one)") }
-            var sk = Curve25519.Signing.PrivateKey().rawRepresentation
-            defer { wipe(&sk) }
-            let k = WebBotAuthKey(key: sk.base64EncodedString(), agent: agent!, on: false, created: isoTime())
-            try updateVault(paths, key) { p in p.wba = k }
-            let pub = Array((try? Curve25519.Signing.PrivateKey(rawRepresentation: sk))?.publicKey.rawRepresentation ?? Data())
-            audit(paths, ["op": "wba", "result": "ok", "change": existing.wba == nil ? "init" : "replace", "keyid": ed25519Thumbprint(pub), "agent": agent!],
-                  macKey: vaultAuditKey(paths, key))
-            oprint("Made a Web Bot Auth key (keyid \(ed25519Thumbprint(pub))). It's off until `metacomputer secrets wba on`.")
-            oprint("Host its directory at \(agent!)/.well-known/http-message-signatures-directory (`metacomputer secrets wba directory --headers`")
-            oprint("prints it while the vault is unlocked), then register that address with the sites that ask for it (docs/payments.md).")
-            return Exit.ok
-        }
-        guard existing.wba != nil else { throw VaultError("no Web Bot Auth key yet: `metacomputer secrets wba init --agent https://your.site` first") }
-        try updateVault(paths, key) { p in p.wba?.on = sub == "on" }
-        audit(paths, ["op": "wba", "result": "ok", "change": sub], macKey: vaultAuditKey(paths, key))
-        oprint(sub == "on" ? "Web Bot Auth is on: the vault's requests to merchants, and `wba sign`, carry a signature naming \(existing.wba!.agent)."
-               : "Web Bot Auth is off: nothing is signed.")
-        return Exit.ok
-    case "status", "directory", "sign":
-        var req: [String: Any] = ["op": "wba", "what": sub]
-        if sub == "sign" {
-            guard a.positional.count == 1, let u = URL(string: a.positional[0]), let s = u.scheme, ["https", "http"].contains(s), let h = u.host,
-                  let o = canonicalOrigin("\(s)://\(h)" + (u.port.map { ":\($0)" } ?? "")) else { throw usageError("usage: wba sign https://site/path") }
-            req["origin"] = o
-        } else if a.last("days") != nil && !a.has("headers") {
-            throw usageError("--days goes with --headers (how long the directory's signature lasts)")
-        } else if a.has("headers") {
-            req["headers"] = true
-            let days = Int(a.last("days") ?? "30") ?? 0
-            guard days >= 1, days <= 90 else { throw usageError("--days: 1-90") }
-            req["days"] = days
-        }
-        let res: [String: Any]
-        do { res = try request(paths, req, timeout: 15) } catch ClientError.locked {
-            eprint("mcomp-vault: \(lockedHint(paths))")
-            return Exit.locked
-        }
-        if a.has("json") || sub != "status" { oprint(jsonPretty((cleanAll(res, max: 2000) as? [String: Any]) ?? [:])); return exitFor(res) }
-        oprint(clean("Web Bot Auth: \(res["state"] ?? "?")" + ((res["keyid"] as? String).map { ", keyid \($0)" } ?? "")
-                     + ((res["agent"] as? String).map { ", directory at \($0)/.well-known/http-message-signatures-directory" } ?? ""), max: 400))
-        return exitFor(res)
-    default:
-        throw usageError(usage)
+enum MerchantRulesRail: PaymentRail {
+    static var name: String { "merchant-rules" }
+    static var argSpecs: [String: ArgSpec] {
+        ["merchant-rules": ArgSpec(values: ["file", "ucp-file"], flags: ["json"], words: 0...1)]
     }
+    static func run(_ cmd: String, _ paths: Paths, _ argv: [String]) throws -> Int32? {
+        cmd == "merchant-rules" ? try cmdMerchantRules(paths, argv) : nil
+    }
+    static var help: [RailHelp] {
+        [RailHelp(section: .anywhere, order: 40,
+                  text: "  merchant-rules https://shop [--json]   what a merchant publishes for agents (/agents.md, UCP profile); no unlock needed\n")]
+    }
+    static var selftests: [(order: Int, run: (RailCheck) -> Void)] { [(100, merchantRulesSelftest)] }
+}
+
+/// Merchants' agent rules: what /agents.md and a UCP profile say.
+private func merchantRulesSelftest(_ check: RailCheck) {
+    let shopify = parseAgentsMD("## Checkout\nDo not work around the tools by *scripting* checkout forms or page controls.\n"
+                                + "If checkout tools are unavailable, ask the buyer to continue on the checkout page. Do not fall back to scripted form fills.\nPowered by Shopify.")
+    check("agents.md: a ban on scripted checkout", shopify.forbids == ["no-scripted-checkout"] && shopify.buyerContinues && shopify.shopify)
+    check("agents.md: a ban on entering card details", parseAgentsMD("Agents must never enter card details for a buyer.").forbids == ["no-card-entry"])
+    check("agents.md: nothing against it", parseAgentsMD("# Agents\nYou may browse and compare. Checkout is open to agents acting for a buyer.").forbids.isEmpty)
+    check("UCP profile: handlers and AP2", parseUCPProfile(Array(#"{"payment":{"handlers":[{"id":"dev.shopify.shop_pay"},{"id":"com.google.pay"}]},"capabilities":["dev.ucp.shopping.ap2_mandate"]}"#.utf8))
+          .map { $0.handlers == ["com.google.pay", "dev.shopify.shop_pay"] && $0.ap2 && $0.shopify } == true)
 }

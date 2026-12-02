@@ -1,4 +1,5 @@
-// mcomp-vault: AP2 mandates, the buyer's side (SECURITY.md, "Paying for things"; docs/payments.md).
+// mcomp-vault, the AP2 rail (payments/ap2/; README.md there): AP2 mandates, the buyer's side (SECURITY.md, "Paying for
+// things"; docs/payments.md).
 //
 // The Agent Payments Protocol (google-agentic-commerce/AP2, v0.2) has a merchant give the shopping agent a signed
 // Checkout JWT; a "Trusted Surface" shows it to the user, gets their approval, and signs two closed mandates with the
@@ -29,13 +30,6 @@ func ap2PublicJWK(_ k: P256.Signing.PublicKey) -> [String: Any] {
 /// Compact JSON (keys sorted), as a disclosure or a JWT part carries it.
 func compactJSON(_ v: Any) -> [UInt8] {
     (try? JSONSerialization.data(withJSONObject: v, options: [.sortedKeys, .withoutEscapingSlashes])).map(Array.init) ?? []
-}
-
-func base64urlDecode(_ s: String) -> [UInt8]? {
-    guard matches(s, "^[A-Za-z0-9_-]*$") else { return nil }
-    var t = s.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
-    while t.count % 4 != 0 { t += "=" }
-    return Data(base64Encoded: t).map(Array.init)
 }
 
 /// A disclosure (RFC 9901 section 4.2): base64url of the JSON array, and its digest (sha-256 over that text, base64url).
@@ -203,12 +197,6 @@ func parseCheckoutJWT(_ jwt: String, audience: String? = nil, now: Date = Date()
         return (nil, "the checkout has no id of its own (id or order_id)")
     }
     return (CheckoutClaim(minor: m, currency: cur, merchantID: mid, merchantName: mname, website: site, checkoutID: cid, alg: alg), nil)
-}
-
-/// The origin of a URL ("https://shop.example/about" -> "https://shop.example"), nil when it has none.
-func canonicalOriginOfURL(_ s: String) -> String? {
-    guard s.count <= 2048, let u = URL(string: s), let sc = u.scheme, let h = u.host, u.user == nil, u.password == nil else { return nil }
-    return canonicalOrigin("\(sc)://\(h)" + (u.port.map { ":\($0)" } ?? ""))
 }
 
 /// The two closed mandates for an approved checkout: (checkout mandate, payment mandate, checkout hash, kid).

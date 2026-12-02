@@ -3581,6 +3581,63 @@ page shows only lengths and whether the number passes the card check). A second 
 is refused with nothing typed; a third goes through the VM's Firefox (human mode), where a window read afterwards shows
 the hub's mask instead of the number.
 
+### Payment rails: `tests/test_payments.py`, `tests/test_payments_parity.py`
+
+The generic card fill is the vault's own (vault/Payments.swift, vault/PaymentServer.swift); each payment rail is a
+folder, `payments/<rail>/` (`shop`, `ap2`, `web-bot-auth`, `merchant-rules`; payments/README.md), with the framework in
+`lib/paykit/` and `vault/PaymentRails.swift`. `python3 tests/test_payments.py` (140 checks, about three minutes
+with its test build of the vault, or `MCOMP_VAULT_TEST_BIN`; no VM) checks:
+- the folders: every registered rail is a folder with its manifest, its page and its own checks (`tests/checks.py`),
+  every folder that holds something git keeps is registered (one left with only ignored files, `__pycache__/` after a
+  branch switch, isn't counted: tried in a small checkout of its own), the folder's name isn't one Gemini CLI loads as
+  part of the extension, the manifests pass their checks, no two rails claim one word, command, request, route or type,
+  and no rail has a route the core writes itself (`card`, `element`, `keyboard`: every route the core's Swift names);
+  the rails the vault can't be built without (lib/paykit/registry.py NEEDED) are those the core's Swift uses by name,
+  and those they use, worked out from the Swift;
+- the vault's build, in a copy (a git checkout) with a stand-in swiftc: it compiles every registered rail's
+  `vault/*.swift` and the registry it writes; a changed rail file changes the source hash (what `metacomputer update`
+  compares); a folder that isn't registered is never compiled and changes nothing; what a Mac or an editor leaves in a
+  rail's `vault/` that git doesn't track (.DS_Store, a swap file, `Foo.swift~`, an autosave, what .gitignore names) is
+  passed over, the hash unchanged; refused before anything is compiled: a link anywhere on a rail's way (payments/, the
+  rail's folder, its manifest, a file in `vault/` whatever its name), a file git tracks there that isn't Swift, a rail
+  file that takes a core file's name or isn't Swift, a manifest whose Swift type no file declares, and a registry
+  without a rail the core needs (web-bot-auth, merchant-rules); a registry without ap2 builds without its files;
+- what's made from the manifests is current (`scripts/gen-payments.py --check`: docs/payments-rails.md, CODEOWNERS),
+  and the parity harness's own checks pass (`tests/test_payments_parity.py --self-test`);
+- no shared code names a rail outside its folder: each rail's words (its manifest's, in any case and in camelCase, or
+  in their case for a capitalized one, like `Shop`), its route quoted and its folder's path, against vault/, bin/,
+  scripts/, lib/ and the other packages' folders, with an allowlist where each line gives its reason (LINT_FILES,
+  LINT_PREFIXES, PRINTED, LINT_WORDS, LINT_ALLOW: mostly the core's decisions kept where they were, and text people read
+  word for word); every allowance must still be needed, and an allowed line with more rail logic on it is flagged;
+- hostile manifests (tests/hostile_manifests.py payments): a Swift type that would end the registry's line, words,
+  commands, requests, routes, programs, owners and docs values that would break out of where they land, a core request
+  or route, and two rails naming one request, are refused by the check, by gen-payments and by the vault's build;
+- a test build: every rail's commands are the vault's forms and in its help, the selftest passes with every rail's
+  checks; what the rails declare as the vault evaluates it (`_payment_rails`, test builds only): the core's requests
+  are its dispatch's switch and lib/paykit's CORE_REQUESTS, each rail's requests and commands are its manifest's and
+  none is the core's, its withdrawable requests and success events are among its own, and a probe rail that declares
+  `lock`, `pay` and `status` as its own takes none of them (served, withdrawn or given an event); and each rail's
+  own checks run (`payments/<rail>/tests/checks.py`: merchant-rules' `--file` cases, Web Bot
+  Auth's and AP2's selftest lines and refusals with no vault, `metacomputer shop`'s program with stand-ins).
+
+`python3 tests/test_payments_parity.py --old-ref REF` (not a no-VM suite: it needs the checkout it compares with;
+about fifteen minutes) builds REF's and this checkout's test vaults and drives the same sequences through both:
+`help`, `selftest`, `_argspecs`, every form's refusals and its parse-only line, the payment commands with no vault,
+`merchant-rules --file` on a set of rules; `metacomputer shop`'s program with stand-ins and its help; and
+tests/test_vault_payments.py's whole scenario against each, recording every vault command line and answer, the unlock
+terminal, the audit log, the stand-ins' calls and the AP2 mandates (header, payload and disclosures byte for byte).
+Only what differs on every run by its nature is replaced, each kind named (temporary folders, ports, clock times,
+process ids, the vault's random ids, the audit chain's hashes, keys), by its kind and a number in order of first
+appearance, so one value is one placeholder and two never share one; amounts, texts, field names, durations the vault
+sets, deterministic hashes and order are compared as they are. What's signed is verified before it's replaced: each
+mandate's ES256 signature with the vault's key (its kid the key's thumbprint), its digests as its disclosures', its
+checkout hash as the SHA-256 of the checkout JWT it carries; each Web Bot Auth signature (Ed25519) over the signature
+base rebuilt from its headers; one that doesn't verify stays as it is and compares different. `--twice` runs REF's
+scenario twice to show what's left is the same run to run, and `--self-test` (run first every time, and by
+tests/test_payments.py) checks the harness itself: the verifiers on RFC 6979's and RFC 8032's vectors, and pairs that
+must compare different (amounts, long field names, `valid_s`, a mandate's checkout hash, a bad signature, records in
+another order) or the same. It exits 0 when everything compared is the same.
+
 ### In the VM (manual)
 
 1. Build and install the vault (`scripts/build-vault.sh`), and build a VM with this

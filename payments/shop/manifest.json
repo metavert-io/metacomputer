@@ -1,0 +1,16 @@
+{
+  "label": "Shop",
+  "about": "Shopify stores through the user's own Shop account: a checkout the vault completes with the Shop CLI the user pinned, and a spend request's single-use card for any other store",
+  "docs": "docs/payments.md#shopify-stores-your-own-shop-account",
+  "owners": ["@jonradoff"],
+  "words": ["Shop", "shopify", "shop-cli", "shop-complete", "shop-card", "spend-request"],
+  "signals": ["Shop's checkout, read twice through the pinned shop CLI: ready to complete, one total and currency, the instruments offered, its fingerprint",
+              "what Shop says it charged once it completed (one total, one currency)",
+              "a spend request's card file: its request, its state (consumed), the store's site, the approved limit and its currency"],
+  "commands": ["shop-complete", "shop-card", "shop-cli", "spend-resolve"],
+  "requests": ["shop_complete", "shop_card"],
+  "route": "shop",
+  "vault": "ShopRail",
+  "cli": "shop",
+  "program": "shop.py"
+}

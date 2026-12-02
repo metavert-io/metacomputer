@@ -547,6 +547,7 @@ def argparse_options():
     import argparse
     import contextlib
     import importlib
+    import importlib.util
     import io
     sys.path.insert(0, os.path.join(LAB, "lib"))
     seen, subs = {}, {}
@@ -570,10 +571,15 @@ def argparse_options():
         os.environ["HOME"] = tempfile.mkdtemp(prefix="mchelp-parse-")
         for mod, argvs in (("events", [["--help"]]), ("handoff", [["--help"]] + [[s, "--help"] for s in ("done", "cancel",
                                                                                                         "wait", "status")]),
-                           ("learn", [["--help"]]), ("agents", [["--help"]]), ("shop", [["--help"]]),
+                           ("learn", [["--help"]]), ("agents", [["--help"]]), ("payments/shop/shop.py", [["--help"]]),
                            ("browser_tools", [["--help"]]), ("traces", [["--help"]]), ("update", [["version", "--help"]]),
                            ("storage", [["--help"]]), ("netpolicy", [["--help"]]), ("remote", [["--help"]])):
-            m = importlib.import_module(mod)
+            if "/" in mod:              # a package's program (a payment rail's), by its path in the checkout
+                spec = importlib.util.spec_from_file_location("mchelp_" + re.sub(r"\W", "_", mod), os.path.join(LAB, mod))
+                m = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(m)
+            else:
+                m = importlib.import_module(mod)
             for argv in argvs:
                 with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                     try:
@@ -609,8 +615,11 @@ def hand_parsed(rel, pattern):
 
 
 def vault_values():
-    """The vault's options that take a value (one, or a list), from its declarations (vault/ArgSpecs.swift)."""
-    src = open(os.path.join(LAB, "vault", "ArgSpecs.swift")).read()
+    """The vault's options that take a value (one, or a list), from its declarations (vault/ArgSpecs.swift, and each
+    payment rail's: the Swift files lib/paykit/vault.py says the vault's build compiles)."""
+    rails = subprocess.run([PY, "-B", os.path.join(LAB, "lib", "paykit", "vault.py"), "files"], capture_output=True,
+                           text=True, check=True).stdout.split()
+    src = "\n".join(open(os.path.join(LAB, f)).read() for f in [os.path.join("vault", "ArgSpecs.swift")] + rails)
     consts = {m.group(1): re.findall(r'"([a-z][a-z0-9-]*)"', m.group(2))
               for m in re.finditer(r"let (\w+)\s*(?::\s*Set<String>)?\s*=\s*(?:Set\()?\[([^\]]*)\]", src)}
     vals = set()

@@ -172,7 +172,7 @@ struct Payload: Codable {
     var biometry_seen: String? = nil        // when an unlock first found Touch ID enrolled: presence mode then stays on by default
     var spend: [SpendEntry]? = nil          // purchases that filled a card, for the period caps (Payments.swift); pruned by age
     var ap2_key: String? = nil              // base64: the P-256 key that signs AP2 mandates (AP2.swift); made by `ap2 init`
-    var wba: WebBotAuthKey? = nil           // Web Bot Auth (Merchant.swift): an Ed25519 key and where its directory is; off unless set
+    var wba: WebBotAuthKey? = nil           // Web Bot Auth (payments/web-bot-auth/): an Ed25519 key and where its directory is; off unless set
     var shop_cli: ShopCLIPin? = nil         // Shopify's shop CLI as the user set it (`shop-cli set`): the only one the vault runs
     var unresolved: [UnresolvedSpend]? = nil // Shop completions whose final spending isn't recorded yet: they block their entry
     var spend_key: String? = nil            // base64, 32 bytes: the MAC on spend-pending.jsonl's records (PaymentServer.swift)

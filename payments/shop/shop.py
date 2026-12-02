@@ -35,7 +35,8 @@ SPEND_RE = re.compile(r"^[A-Za-z0-9_-]{8,80}$")
 NAME_RE = re.compile(r"^[A-Za-z0-9._][A-Za-z0-9._-]{0,63}$")
 
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+LAB = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))      # the checkout: payments/shop/../..
+sys.path.insert(0, os.path.join(LAB, "lib"))
 import strictargs  # noqa: E402  (argparse that refuses what a command wouldn't use)
 
 
@@ -81,7 +82,7 @@ def error_code(ans):
 
 
 def self_cmd():
-    return os.environ.get("MCOMP_SELF") or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin", "metacomputer")
+    return os.environ.get("MCOMP_SELF") or os.path.join(LAB, "bin", "metacomputer")
 
 
 def secrets(*args, stdin=None, timeout=400):

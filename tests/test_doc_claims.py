@@ -857,9 +857,9 @@ CLAIMS = [
      and raw("bin/metacomputer").index('mc_strict "$@"') < raw("bin/metacomputer").index('. "$LIB"')
      and 'throw usageError("--\\(name) given twice")' in raw("vault/ArgSpecs.swift")
      and 'self.register("action", "store", _Once)' in raw("lib/strictargs.py")
-     and all("strictargs.Parser(" in raw(f"lib/{m_}.py") and "argparse.ArgumentParser(" not in raw(f"lib/{m_}.py")
-             for m_ in ("events", "handoff", "learn", "agents", "shop", "browser_tools", "traces", "update", "storage",
-                        "netpolicy", "remote"))
+     and all("strictargs.Parser(" in raw(f) and "argparse.ArgumentParser(" not in raw(f)
+             for f in [f"lib/{m_}.py" for m_ in ("events", "handoff", "learn", "agents", "browser_tools", "traces", "update",
+                                                  "storage", "netpolicy", "remote")] + ["payments/shop/shop.py"])
      and 'elif a.startswith("-") and a != "-":' in raw("lib/guest_put.py")      # put: ./-name for such a file
      and "def strict_forms():" in raw("tests/test_help.py")),
     ("docs/commands.md", r"and `--vm`, `--on` or `--os` given twice or with an\s+option for its value \(`--vm --help --vm NAME`\)\. The vault "
@@ -3282,7 +3282,7 @@ CLAIMS = [
      and 'mc_background_input() { mc_pv "${PROVIDER:-local-lume}" background_input || printf on; }' in raw("scripts/lib.sh")
      and "sprites:background_input) printf '%s' 'off'" in raw("lib/cloud/providers.sh")
      and 'input={"background": False' in raw("providers/sprites/manifest.py")),
-    # Paying for things (vault/Payments.swift, PaymentServer.swift, Merchant.swift, AP2.swift; lib/cardmask.py, lib/mcp_hub.py,
+    # Paying for things (vault/Payments.swift, PaymentServer.swift; payments/<rail>/vault/*.swift; lib/cardmask.py, lib/mcp_hub.py,
     # lib/actionlog.py, lib/wirelimits.py; the guest's secret-fill)
     ("SECURITY.md", r"No grant or unattended rule covers a card \(`rule add --secret` refuses one\), and a `session` or `unlock` answer doesn't widen it",
      lambda m: "no rule covers purchases" in raw("vault/Approvals.swift")
@@ -3311,18 +3311,18 @@ CLAIMS = [
      lambda m: int(m[1]) * 60 == swift_num("vault/Payments.swift", r"let purchaseSeconds = ([^\n]+)")
      and int(m[2]) == swift_num("vault/Payments.swift", r"let purchasePartTries = ([^\n]+)")),
     ("SECURITY.md", r"at most (\d+) KiB, a few seconds each",
-     lambda m: f"let f = SiteFetch(origin: origin, maxBytes: {m[1]} << 10)" in raw("vault/Merchant.swift")),
+     lambda m: f"let f = SiteFetch(origin: origin, maxBytes: {m[1]} << 10)" in raw("payments/merchant-rules/vault/MerchantRules.swift")),
     ("SECURITY.md", r"Only a file that's plainly an agents\.md counts as rules: served as text or Markdown \(or with no type\),\s+whole, valid text with no control characters, and no web page's markers anywhere in it",
-     lambda m: 'if !["", "text/plain", "text/markdown", "text/x-markdown"].contains(ctype) {' in raw("vault/Merchant.swift")
-     and "} else if htmlMarkers.contains(where: { low.contains($0) }) {" in raw("vault/Merchant.swift")
-     and "let low = text.lowercased()" in raw("vault/Merchant.swift") and "text.prefix(4096)" not in raw("vault/Merchant.swift")
-     and 'var known: Bool { agentsMD == "found" || agentsMD == "none" }' in raw("vault/Merchant.swift")
+     lambda m: 'if !["", "text/plain", "text/markdown", "text/x-markdown"].contains(ctype) {' in raw("payments/merchant-rules/vault/MerchantRules.swift")
+     and "} else if htmlMarkers.contains(where: { low.contains($0) }) {" in raw("payments/merchant-rules/vault/MerchantRules.swift")
+     and "let low = text.lowercased()" in raw("payments/merchant-rules/vault/MerchantRules.swift") and "text.prefix(4096)" not in raw("payments/merchant-rules/vault/MerchantRules.swift")
+     and 'var known: Bool { agentsMD == "found" || agentsMD == "none" }' in raw("payments/merchant-rules/vault/MerchantRules.swift")
      and "if !rules.known && agent {" in raw("vault/PaymentServer.swift")),
     ("SECURITY.md", r"an\s+asking card's question and its summary \(Touch ID, `requests`, a passphrase approval\) say \"can't tell\"",
      lambda m: 'notes: rules.known ? [] : ["Store\'s agent rules: can\'t tell"]' in raw("vault/PaymentServer.swift")
      and 'for n in notes { summary += " " + n + "." }' in raw("vault/PaymentServer.swift")),
     ("SECURITY.md", r"Where `/agents.md` forbids scripted\s+checkout or entering card details, or asks agents to have the buyer complete checkout, the purchase is refused before\s+anything is asked or read in the VM",
-     lambda m: "var forbidden: Bool { !forbids.isEmpty || buyerContinues }" in raw("vault/Merchant.swift")
+     lambda m: "var forbidden: Bool { !forbids.isEmpty || buyerContinues }" in raw("payments/merchant-rules/vault/MerchantRules.swift")
      and raw("vault/PaymentServer.swift").index("if rules.forbidden {") < raw("vault/PaymentServer.swift").index("let (moneyOpt, mwhy) = readTotal(")
      < raw("vault/PaymentServer.swift").index("let auth = authorizePurchase(s, p, name: name, origin: origin, frames: frames")),
     ("SECURITY.md", r"Exactly one place may count:\s+none, or several \(even showing the same amount\), is unclear and refused",
@@ -3443,69 +3443,74 @@ CLAIMS = [
      and '"under": "the Claude desktop app",\n      "always": true' in raw("coding-agents/claude-code/recognition.json")
      and "guard let s = sharedAgentKinds[kind] else { return nil }" in raw("vault/Util.swift")),
     ("SECURITY.md", r"Node runs with a fixed command and only `PATH=/usr/bin:/bin`,\s+`LANG`, `NO_COLOR`, `OPENSSL_CONF=/dev/null` and `SHOP_AUTH_FILE`",
-     lambda m: 'var env = ["PATH=/usr/bin:/bin", "HOME=\\(run)", "TMPDIR=\\(run)/", "LANG=C.UTF-8", "NO_COLOR=1", "OPENSSL_CONF=/dev/null",' in raw("vault/PaymentServer.swift")
-     and '"SHOP_AUTH_FILE=\\(pin.auth_file ?? "")"]' in raw("vault/PaymentServer.swift")
-     and 'req["shop_cli"] == nil, req["path"] == nil' in raw("vault/PaymentServer.swift")
-     and "if let why = verifyShopPin(pin) { return (-1, nil, why) }" in raw("vault/PaymentServer.swift")),
+     lambda m: 'var env = ["PATH=/usr/bin:/bin", "HOME=\\(run)", "TMPDIR=\\(run)/", "LANG=C.UTF-8", "NO_COLOR=1", "OPENSSL_CONF=/dev/null",' in raw("payments/shop/vault/ShopServer.swift")
+     and '"SHOP_AUTH_FILE=\\(pin.auth_file ?? "")"]' in raw("payments/shop/vault/ShopServer.swift")
+     and 'req["shop_cli"] == nil, req["path"] == nil' in raw("payments/shop/vault/ShopServer.swift")
+     and "if let why = verifyShopPin(pin) { return (-1, nil, why) }" in raw("payments/shop/vault/ShopServer.swift")),
     ("SECURITY.md", r"`--no-addons`, and a `data:` preload whose module hooks stop the CLI if it resolves a module outside its package",
-     lambda m: 'return ["--no-addons", "--import", "data:text/javascript;base64," + Data(js.utf8).base64EncodedString()]' in raw("vault/Payments.swift")
-     and "mod.registerHooks({" in raw("vault/Payments.swift")
-     and 'let r = runProcess(sbx, ["-p", profile, pin.runtime] + shopConfinementArgs(root: pin.root) + [pin.script] + args + extra, env: env,' in raw("vault/PaymentServer.swift")),
+     lambda m: 'return ["--no-addons", "--import", "data:text/javascript;base64," + Data(js.utf8).base64EncodedString()]' in raw("payments/shop/vault/ShopCommands.swift")
+     and "mod.registerHooks({" in raw("payments/shop/vault/ShopCommands.swift")
+     and 'let r = runProcess(sbx, ["-p", profile, pin.runtime] + shopConfinementArgs(root: pin.root) + [pin.script] + args + extra, env: env,' in raw("payments/shop/vault/ShopServer.swift")),
     ("SECURITY.md", r"\*\*The OS confines it:\*\* the\s+vault runs it through macOS's `sandbox-exec` with a Seatbelt profile it writes for that run \(given inline",
-     lambda m: "(deny default)" in raw("vault/Payments.swift") and '(allow process-exec (literal \\(rtS)))' in raw("vault/Payments.swift")
-     and "(allow file-read* file-write* (subpath \\(runS)))" in raw("vault/Payments.swift")
-     and '(allow network-outbound (remote tcp "localhost:\\(proxyPort)"))' in raw("vault/Payments.swift")
-     and "(allow network-outbound)" not in raw("vault/Payments.swift")),
+     lambda m: "(deny default)" in raw("payments/shop/vault/ShopCommands.swift") and '(allow process-exec (literal \\(rtS)))' in raw("payments/shop/vault/ShopCommands.swift")
+     and "(allow file-read* file-write* (subpath \\(runS)))" in raw("payments/shop/vault/ShopCommands.swift")
+     and '(allow network-outbound (remote tcp "localhost:\\(proxyPort)"))' in raw("payments/shop/vault/ShopCommands.swift")
+     and "(allow network-outbound)" not in raw("payments/shop/vault/ShopCommands.swift")),
     ("SECURITY.md", r"The proxy tunnels only to port 443 of public addresses: it resolves\s+names itself, refuses loopback, private, link-local, shared and other special ranges and this Mac's own addresses",
-     lambda m: 'guard port == 443 || testAllowed else { refuse("403 Forbidden"); return }' in raw("vault/PaymentServer.swift")
-     and "guard testAllowed || proxyDestinationAllowed(bytes, own: own) else { continue }" in raw("vault/PaymentServer.swift")
-     and "let c = canonicalAddress(bytes)" in raw("vault/PaymentServer.swift")
-     and "case (172, let x, _) where x & 0xF0 == 16: return false" in raw("vault/PaymentServer.swift")
-     and 'env += ["HTTPS_PROXY=\\(proxy.url)", "HTTP_PROXY=\\(proxy.url)"]' in raw("vault/PaymentServer.swift")),
+     lambda m: 'guard port == 443 || testAllowed else { refuse("403 Forbidden"); return }' in raw("payments/shop/vault/ShopProxy.swift")
+     and "guard testAllowed || proxyDestinationAllowed(bytes, own: own) else { continue }" in raw("payments/shop/vault/ShopProxy.swift")
+     and "let c = canonicalAddress(bytes)" in raw("payments/shop/vault/ShopProxy.swift")
+     and "case (172, let x, _) where x & 0xF0 == 16: return false" in raw("payments/shop/vault/ShopProxy.swift")
+     and 'env += ["HTTPS_PROXY=\\(proxy.url)", "HTTP_PROXY=\\(proxy.url)"]' in raw("payments/shop/vault/ShopServer.swift")),
     ("SECURITY.md", r"without it the proxy\s+answers 407",
-     lambda m: 'guard constantTimeEqual(given, want) else { refuse("407 Proxy Authentication Required"' in raw("vault/PaymentServer.swift")),
+     lambda m: 'guard constantTimeEqual(given, want) else { refuse("407 Proxy Authentication Required"' in raw("payments/shop/vault/ShopProxy.swift")),
     ("SECURITY.md", r"It serves at most (\d+) connections at once, (\d+) MiB each way per\s+connection",
-     lambda m: f"static let maxConnections = {m[1]}" in raw("vault/PaymentServer.swift") and f"static let maxBytes = {m[2]} << 20" in raw("vault/PaymentServer.swift")
-     and "for sock in all { sock.shut() }" in raw("vault/PaymentServer.swift") and "private var live = [ObjectIdentifier: ProxySocket]()" in raw("vault/PaymentServer.swift")
-     and "if !closed { shutdown(fd, SHUT_RDWR) }" in raw("vault/PaymentServer.swift")),
+     lambda m: f"static let maxConnections = {m[1]}" in raw("payments/shop/vault/ShopProxy.swift") and f"static let maxBytes = {m[2]} << 20" in raw("payments/shop/vault/ShopProxy.swift")
+     and "for sock in all { sock.shut() }" in raw("payments/shop/vault/ShopProxy.swift") and "private var live = [ObjectIdentifier: ProxySocket]()" in raw("payments/shop/vault/ShopProxy.swift")
+     and "if !closed { shutdown(fd, SHUT_RDWR) }" in raw("payments/shop/vault/ShopProxy.swift")),
     ("SECURITY.md", r"Without `/usr/bin/sandbox-exec`, or when the profile fails to apply, the vault doesn't\s+run the CLI at all",
-     lambda m: 'return (-1, nil, "Shop\'s CLI wasn\'t run: macOS\'s sandbox-exec isn\'t available here, and the vault doesn\'t run it unconfined")' in raw("vault/PaymentServer.swift")
-     and 'hasPrefix("sandbox-exec:")' in raw("vault/PaymentServer.swift") and 'sbx == "/usr/bin/sandbox-exec" && runPathProblem(sbx) == nil' in raw("vault/PaymentServer.swift")),
+     lambda m: 'return (-1, nil, "Shop\'s CLI wasn\'t run: macOS\'s sandbox-exec isn\'t available here, and the vault doesn\'t run it unconfined")' in raw("payments/shop/vault/ShopServer.swift")
+     and 'hasPrefix("sandbox-exec:")' in raw("payments/shop/vault/ShopServer.swift") and 'sbx == "/usr/bin/sandbox-exec" && runPathProblem(sbx) == nil' in raw("payments/shop/vault/ShopServer.swift")),
     ("SECURITY.md", r"every\s+library it loads that isn't the system's .{0,200}\(a link out of the\s+package isn't pinned\)",
-     lambda m: "let (libs, lwhy) = dylibClosure(pin.runtime)" in raw("vault/Payments.swift")
-     and "guard let real = realPath(full), real == realRoot || real.hasPrefix(realRoot + \"/\") else {" in raw("vault/Payments.swift")),
+     lambda m: "let (libs, lwhy) = dylibClosure(pin.runtime)" in raw("payments/shop/vault/ShopCommands.swift")
+     and "guard let real = realPath(full), real == realRoot || real.hasPrefix(realRoot + \"/\") else {" in raw("payments/shop/vault/ShopCommands.swift")),
     ("SECURITY.md", r"A\s+Node without the hooks \(older than 22\.15\) is refused too",
-     lambda m: 'if (typeof mod.registerHooks !== "function") {' in raw("vault/Payments.swift")
-     and 'if r.status == 97 && err.contains("metacomputer-confinement: no module.registerHooks") {' in raw("vault/PaymentServer.swift")),
+     lambda m: 'if (typeof mod.registerHooks !== "function") {' in raw("payments/shop/vault/ShopCommands.swift")
+     and 'if r.status == 97 && err.contains("metacomputer-confinement: no module.registerHooks") {' in raw("payments/shop/vault/ShopServer.swift")),
     ("SECURITY.md", r"the payment mandate\s+says so \(`risk_data\.checkout_signature_verified: false`\), the question and its summary say so, and an agent card refuses\s+to sign",
-     lambda m: '"risk_data": ["checkout_signature_verified": false, "approved_by": approvedBy]' in raw("vault/AP2.swift")
+     lambda m: '"risk_data": ["checkout_signature_verified": false, "approved_by": approvedBy]' in raw("payments/ap2/vault/AP2.swift")
      and "is an agent card: it signs AP2 mandates only for a checkout whose merchant signature is verified" in raw("vault/PaymentServer.swift")
-     and "notes: [\"AP2 mandates; the merchant's signature on the checkout isn't verified\"]" in raw("vault/PaymentServer.swift")),
+     and 'if let why = mandateCardProblem(name, s, origin: origin) { return payFinish("ap2_sign", fields, denied(why), who, approval: "-") }' in raw("payments/ap2/vault/AP2Rail.swift")
+     and "notes: [\"AP2 mandates; the merchant's signature on the checkout isn't verified\"]" in raw("payments/ap2/vault/AP2Rail.swift")),
     ("SECURITY.md", r"no field given twice at any depth \(checked on\s+the raw JSON, before it's read\)",
-     lambda m: "guard jsonKeysUnique(pb) == true, jsonKeysUnique(hb) == true else {" in raw("vault/AP2.swift")
-     and raw("vault/AP2.swift").index("guard jsonKeysUnique(pb) == true") < raw("vault/AP2.swift").index('if let c = obj["currency"]')),
+     lambda m: "guard jsonKeysUnique(pb) == true, jsonKeysUnique(hb) == true else {" in raw("payments/ap2/vault/AP2.swift")
+     and raw("payments/ap2/vault/AP2.swift").index("guard jsonKeysUnique(pb) == true") < raw("payments/ap2/vault/AP2.swift").index('if let c = obj["currency"]')),
     ("SECURITY.md", r"Each checkout \(its merchant and its id, however the JWT is written or signed\) is signed once",
-     lambda m: 'let tag = "ap2:" + String(sha256Hex(Array((claim.merchantID + "\\u{0}" + claim.website + "\\u{0}" + claim.checkoutID).utf8)).prefix(16))' in raw("vault/PaymentServer.swift")),
+     lambda m: 'let tag = "ap2:" + String(sha256Hex(Array((claim.merchantID + "\\u{0}" + claim.website + "\\u{0}" + claim.checkoutID).utf8)).prefix(16))' in raw("payments/ap2/vault/AP2Rail.swift")
+     and 'if let why = signedOnceProblem(p, tag: tag) { return payFinish("ap2_sign", fields, denied(why), who, approval: "-") }' in raw("payments/ap2/vault/AP2Rail.swift")
+     and 'if (p.spend ?? []).contains(where: { $0.purchase == tag }) {' in raw("vault/PaymentServer.swift")),
     ("SECURITY.md", r"completed only when the whole checkout is the same, compared as the CLI wrote it, every\s+number by its exact text, never converted",
-     lambda m: "guard let again = co2, checkoutFingerprint(raw: raw2) == fp, m2?.minor == money.minor, m2?.currency == cur, offers(raw2) else {" in raw("vault/PaymentServer.swift")
-     and "return sha256Hex(Array(lexCanonical(.obj(fields.filter { !drop.contains($0.0) })).utf8))" in raw("vault/PaymentServer.swift")
+     lambda m: "guard let again = co2, checkoutFingerprint(raw: raw2) == fp, m2?.minor == money.minor, m2?.currency == cur, offers(raw2) else {" in raw("payments/shop/vault/ShopServer.swift")
+     and "return sha256Hex(Array(lexCanonical(.obj(fields.filter { !drop.contains($0.0) })).utf8))" in raw("payments/shop/vault/ShopServer.swift")
      and "case .num(let n): return n" in raw("vault/Util.swift") and "func exactJSON" not in raw("vault/Util.swift")),
     ("SECURITY.md", r"A higher amount is reported\s+\(`completed_with_a_higher_total`\) and the difference goes in the spending record; another currency is reported\s+\(`completed_in_another_currency`\)",
-     lambda m: 'outcome = "completed_with_a_higher_total"' in raw("vault/PaymentServer.swift")
-     and 'extra(a - money.minor, c, ":extra", unaccounted: false)' in raw("vault/PaymentServer.swift")
-     and 'outcome = "completed_in_another_currency"' in raw("vault/PaymentServer.swift")
+     lambda m: 'outcome = "completed_with_a_higher_total"' in raw("payments/shop/vault/ShopServer.swift")
+     and 'extra(a - money.minor, c, ":extra", unaccounted: false)' in raw("payments/shop/vault/ShopServer.swift")
+     and 'outcome = "completed_in_another_currency"' in raw("payments/shop/vault/ShopServer.swift")
      and "if let odd = (p.spend ?? []).first(where: { $0.card == id && $0.unaccounted == true" in raw("vault/PaymentServer.swift")),
     ("SECURITY.md", r"currencies\s+that disagree are never verified \(`completed_unverified`\)",
-     lambda m: "let c3: String? = declared.count == named.count && !declared.isEmpty && Set(declared).count == 1 ? declared[0] : nil" in raw("vault/PaymentServer.swift")),
+     lambda m: "let c3: String? = declared.count == named.count && !declared.isEmpty && Set(declared).count == 1 ? declared[0] : nil" in raw("payments/shop/vault/ShopServer.swift")),
     ("SECURITY.md", r"its reservation writes a marker, with an id of its own, into the\s+vault's sealed state before the CLI completes it",
      lambda m: 'let rid = "res:" + randomBytes(16)' in raw("vault/PaymentServer.swift")
      and "guard pu.cardID != \"shop-default\", let tag = pu.reservation else { return nil }" in raw("vault/PaymentServer.swift")
-     and raw("vault/PaymentServer.swift").index("if s.id != \"shop-default\", let why = reserveSpend(pu, tag:") < raw("vault/PaymentServer.swift").index('runShop(["checkout", "complete", checkout')),
+     and "if s.id == \"shop-default\" { return nil }\n        return reserveSpend(pu, tag: tag)" in raw("vault/PaymentServer.swift")
+     and raw("payments/shop/vault/ShopServer.swift").index("if let why = reserveAccountCompletion(pu, s, tag:") < raw("payments/shop/vault/ShopServer.swift").index('runShop(["checkout", "complete", checkout')),
     ("SECURITY.md", r"A timeout, an answer that can't be read,\s+one that doesn't say what was charged, and any other failure \(a bare `\{\"ok\": false\}`, a transport or upstream error, a\s+checkout not completed, a code it doesn't know\) settles nothing",
      lambda m: 'let definite = ["completed", "completed_with_a_higher_total", "completed_in_another_currency", "failed"].contains(outcome)' in raw("vault/PaymentServer.swift")
-     and 'let shopNothingSentCodes: Set<String> = ["usage", "invalid_input", "auth_required"]' in raw("vault/PaymentServer.swift")
-     and ': (why3 == nil && shopNothingSent(ans3) ? "failed" : "not_confirmed")' in raw("vault/PaymentServer.swift")
-     and "} else if let nr = settleCompletion(pu, extras: extras) {" in raw("vault/PaymentServer.swift")),
+     and 'let shopNothingSentCodes: Set<String> = ["usage", "invalid_input", "auth_required"]' in raw("payments/shop/vault/ShopServer.swift")
+     and ': (why3 == nil && shopNothingSent(ans3) ? "failed" : "not_confirmed")' in raw("payments/shop/vault/ShopServer.swift")
+     and "} else if let nr = settleCompletion(pu, extras: extras) {" in raw("vault/PaymentServer.swift")
+     and "settleAccountCompletion(pu, s, name: name, outcome: outcome, extras: extras, fields: &fields, warning: &warning)" in raw("payments/shop/vault/ShopServer.swift")),
     ("SECURITY.md", r"each record carrying an HMAC under a key only the unlocked vault holds",
      lambda m: "constantTimeEqual(r.mac, pendingMAC(r, key: key))" in raw("vault/PaymentServer.swift")
      and "var spend_key: String? = nil" in raw("vault/Store.swift")
@@ -3513,9 +3518,9 @@ CLAIMS = [
     ("SECURITY.md", r"anything else in that file is never imported: it's reported in the audit log \(`payment.pending_rejected`\) and stops every\s+purchase until you look",
      lambda m: '"event": "payment.pending_rejected"' in raw("vault/PaymentServer.swift")
      and "if !pendingJournal(p).1.isEmpty {" in raw("vault/PaymentServer.swift")
-     and 'try requireTTY("spend-resolve")' in raw("vault/Payments.swift")),
+     and 'try requireTTY("spend-resolve")' in raw("payments/shop/vault/ShopCommands.swift")),
     ("SECURITY.md", r"the payable total's own currency, when it names one,\s+must be the checkout's",
-     lambda m: 'if let c = payable[0]["currency"] { guard let cs = c as? String else' in raw("vault/AP2.swift")),
+     lambda m: 'if let c = payable[0]["currency"] { guard let cs = c as? String else' in raw("payments/ap2/vault/AP2.swift")),
     ("SECURITY.md", r"A clip-path counts only\s+when it can be placed exactly",
      lambda m: "if ((clips && !ident) || (overflows && !aligned)) return false;" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")
      and "if (!(a >= 4 && a / perim(V) >= 0.5)) return false;" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")
@@ -3547,14 +3552,14 @@ CLAIMS = [
      lambda m: "if sum(len(g[2]) for g in groups[i:j + 1]) >= 12:" in raw("lib/cardmask.py")
      and "text, n = _replace(text, _active_card_spans(text, groups), CARD_MASK)" in raw("lib/cardmask.py")),
     ("SECURITY.md", r"must be valid, when it's read and again right before it's signed",
-     lambda m: 'denied("the checkout is no longer valid (it expired while it asked): nothing was signed")' in raw("vault/PaymentServer.swift")
-     and raw("vault/PaymentServer.swift").index("the checkout is no longer valid") < raw("vault/PaymentServer.swift").index("if let why = reserveSpend(pu, tag: tag)")),
+     lambda m: 'denied("the checkout is no longer valid (it expired while it asked): nothing was signed")' in raw("payments/ap2/vault/AP2Rail.swift")
+     and raw("payments/ap2/vault/AP2Rail.swift").index("the checkout is no longer valid") < raw("payments/ap2/vault/AP2Rail.swift").index("if let why = reserveSpend(pu, tag: tag)")),
     ("SECURITY.md", r"\*\*Web Bot Auth\*\* is off until you run `secrets wba init` and `wba on` in your own terminal",
-     lambda m: "WebBotAuthKey(key: sk.base64EncodedString(), agent: agent!, on: false" in raw("vault/Merchant.swift")
-     and 'guard let k = wba, k.on, let h = wbaSignatureHeaders' in raw("vault/Merchant.swift")
-     and 'try requireTTY("wba \\(sub)")' in raw("vault/Merchant.swift")),
+     lambda m: "WebBotAuthKey(key: sk.base64EncodedString(), agent: agent!, on: false" in raw("payments/web-bot-auth/vault/WebBotAuth.swift")
+     and 'guard let k = wba, k.on, let h = wbaSignatureHeaders' in raw("payments/merchant-rules/vault/MerchantRules.swift")
+     and 'try requireTTY("wba \\(sub)")' in raw("payments/web-bot-auth/vault/WebBotAuth.swift")),
     ("docs/payments.md", r"gives signed headers for a request of your agent's own \(valid (\d+) s\)",
-     lambda m: f"ttl: Int = {m[1]}," in raw("vault/Merchant.swift") and f'"valid_s": {m[1]}' in raw("vault/PaymentServer.swift")),
+     lambda m: f"ttl: Int = {m[1]}," in raw("payments/web-bot-auth/vault/WebBotAuth.swift") and f'"valid_s": {m[1]}' in raw("payments/web-bot-auth/vault/WebBotAuth.swift")),
     ("docs/payments.md", r"Only you can add a card: the command needs your own terminal",
      lambda m: 'try requireTTY("set")' in raw("vault/Commands.swift") and 'value = Array(try readCardFromTerminal(name).encoded().utf8)' in raw("vault/Commands.swift")),
     # learn reads OpenClaw's and Hermes Agent's SQLite databases (lib/session_dbs.py) without a write or a lock: their

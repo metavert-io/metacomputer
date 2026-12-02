@@ -17,13 +17,18 @@ struct ArgSpec: Sendable {
     var options: Set<String> { values.union(lists).union(flags) }
 }
 
-private let useOpts: Set<String> = ["request-id", "on-behalf-pid"]
+/// The options every use takes (a payment rail's uses too: vault/PaymentRails.swift).
+let useOpts: Set<String> = ["request-id", "on-behalf-pid"]
 private let cardValues: Set<String> = ["pay", "label", "currency", "max-purchase", "max-per"]
 private let cardLists: Set<String> = ["merchant-max", "allow-frame"]
 private let cardFlags: Set<String> = ["no-caps", "single-use", "merchant-locked", "no-frames"]
 
-/// Every form, by its name: the command, then its subcommand or the option that picks the form.
-let argSpecs: [String: ArgSpec] = [
+/// Every form, by its name: the command, then its subcommand or the option that picks the form: the core's, then the
+/// payment rails' (vault/PaymentRails.swift: never a form of a command the core has).
+let argSpecs: [String: ArgSpec] = coreArgSpecs.merging(railArgSpecs()) { core, _ in core }
+
+/// The core's own forms.
+let coreArgSpecs: [String: ArgSpec] = [
     "init": ArgSpec(flags: ["enclave", "no-enclave", "passphrase"]),     // --passphrase: other vaults' word; it always asks
     "rekey": ArgSpec(flags: ["enclave", "no-enclave"]),
     "recover": ArgSpec(flags: ["no-enclave"]),
@@ -55,21 +60,6 @@ let argSpecs: [String: ArgSpec] = [
                    lists: ["frame-origin", "fill"], flags: ["human"], words: 1...1),
     "pay --purchase": ArgSpec(values: ["purchase", "vm", "field", "selector"], flags: ["human"]),
     "pay --done": ArgSpec(values: ["purchase", "vm"], flags: ["done"]),
-    "shop-complete": ArgSpec(values: Set(["vm", "shop", "instrument", "account"]).union(useOpts), words: 1...1),
-    "shop-card": ArgSpec(values: Set(["spend-request", "wait"]).union(useOpts), words: 1...1),
-    "shop-cli set": ArgSpec(values: ["cli", "runtime", "auth-file"]),
-    "shop-cli show": ArgSpec(),
-    "spend-resolve": ArgSpec(values: ["extra"], flags: ["discard-pending"], words: 0...1),
-    "ap2 init": ArgSpec(flags: ["replace"]),
-    "ap2 key": ArgSpec(flags: ["json"]),
-    "ap2 sign": ArgSpec(values: Set(["vm", "origin", "checkout-jwt", "ttl"]).union(useOpts), words: 1...1),
-    "wba init": ArgSpec(values: ["agent"], flags: ["replace"]),
-    "wba on": ArgSpec(),
-    "wba off": ArgSpec(),
-    "wba status": ArgSpec(flags: ["json"]),
-    "wba directory": ArgSpec(values: ["days"], flags: ["headers"]),
-    "wba sign": ArgSpec(words: 1...1),
-    "merchant-rules": ArgSpec(values: ["file", "ucp-file"], flags: ["json"], words: 0...1),
     "requests": ArgSpec(flags: ["json"]),
     "settle": ArgSpec(values: ["timeout"]),
     "approve": ArgSpec(values: ["scope", "vm"], flags: ["passphrase", "json"], words: 1...1),
@@ -123,8 +113,10 @@ let argSpecs: [String: ArgSpec] = [
     "--help": ArgSpec(),
 ]
 
-/// The commands whose first word is a subcommand (`rule add ...`): its form is "COMMAND SUB".
-let subcommandCommands: Set<String> = ["ap2", "wba", "rule", "session", "audit-sink", "shop-cli", "dest"]
+/// The commands whose first word is a subcommand (`rule add ...`): its form is "COMMAND SUB". The core's, then the
+/// payment rails'.
+let subcommandCommands: Set<String> = coreSubcommandCommands.union(railSubcommandCommands())
+let coreSubcommandCommands: Set<String> = ["rule", "session", "audit-sink", "dest"]
 
 /// Commands that don't take arguments of their own: ssh's ProxyCommand for a provider's tunnel passes them on whole.
 let passThroughCommands: Set<String> = ["_tunnel"]

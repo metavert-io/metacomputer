@@ -14,6 +14,7 @@ writes it inert (a shell word, a comment, a Swift literal, Markdown text or code
     providers(check)   tests/test_cloud_adapters.py
     agents(check)      tests/test_agents.py
     browsers(check)    tests/test_browsers.py
+    payments(check)    tests/test_payments.py (the payment rails: the vault's build, CODEOWNERS, docs)
 check is the suite's own (name, condition, detail). Nothing here touches the network; the shell it runs is the
 generated text, in an empty temporary folder, and a hostile value's commands only ever create a marker file there."""
 import contextlib
@@ -159,7 +160,7 @@ def build_root(edit):
     t = tempfile.mkdtemp(prefix="mcomp-hostile-build-")
     try:
         root = os.path.join(t, "lab")
-        for d in ("lib", "sinks", "coding-agents", "vault", "config"):
+        for d in ("lib", "sinks", "coding-agents", "vault", "payments", "config"):
             shutil.copytree(os.path.join(LAB, d), os.path.join(root, d), ignore=shutil.ignore_patterns("__pycache__"))
         os.makedirs(os.path.join(root, "scripts"))
         for f in ("build-vault.sh", "strictargs.sh", "safe-rmtree.sh", "lib.sh"):    # lib.sh: safe-rmtree's own checks
@@ -725,3 +726,89 @@ def browsers(check):
     text = gen.shell()
     _out, ran = sh_run(text, calls=(':',))
     check("lib/browserkit/browsers.sh as gen-browsers writes it sets variables only, and runs nothing", not ran)
+
+
+# --- the payment rails (lib/paykit; scripts/gen-payments.py, lib/paykit/vault.py) -----------------------------------
+def payments(check):
+    print("hostile payment-rail manifests (every value that reaches the vault's build as Swift, CODEOWNERS, docs)")
+    from paykit import manifests, registry, vault
+    gen = script("gen-payments")
+    real = registry.data
+
+    @contextlib.contextmanager
+    def patched(name, change):
+        raw = copy.deepcopy(real(name))
+        change(raw)
+        registry.data = lambda n: raw if n == name else real(n)
+        try:
+            yield
+        finally:
+            registry.data = real
+
+    def top(key, value):
+        return lambda raw: raw.__setitem__(key, value)
+
+    def refused(name, change, field):
+        """(the check's problems, gen-payments' outcome, the build's Swift's outcome, whether all three refuse it naming
+        the folder and the field)."""
+        with patched(name, change):
+            bad = manifests.check(name)
+            made = outcome(gen.wanted)
+            swift = outcome(lambda: vault.problems() or vault.swift())
+        return bad, made, swift, named(bad, field) and made[0] == "refused" and f"payments/{name}" in made[1] \
+            and field in made[1] and (swift[0] == "refused" or isinstance(swift[1], list) and named(swift[1], field))
+
+    # the vault's build: the registry as Swift holds each rail's type, by name
+    for t in ('ShopRail.self] }\nlet x = 1 //Rail', 'Shop"Rail', "shopRail", "Shop", "Shop Rail", "", "S" * 50 + "Rail"):
+        bad, made, swift, ok = refused("shop", top("vault", t), "'vault'")
+        check(f"a Swift type {t[:24]!r} is refused by the check, by gen-payments and by the vault's build, naming the "
+              "folder and 'vault'", ok, (bad, made, swift))
+    with patched("shop", top("vault", "ShopRail.self] }\nlet x = 1 //Rail")):
+        made = outcome(vault.swift)
+    check("...and lib/paykit/vault.py's Swift writer, handed one past the check, refuses it (no line of its own)",
+          made[0] == "refused", made)
+    build_refuses(check, "a rail whose Swift type would end the registry's line", "payments/ap2/manifest.json",
+                  lambda d: d.__setitem__("vault", "AP2Rail.self] }\nlet x = 1 //Rail"), ["payments/ap2", "'vault'"])
+    # words, commands, routes, programs: each a word of its own shape
+    for key, value in (("words", [".*"]), ("words", ["shop cli"]), ("words", []), ("words", ["x"]), ("words", ["Shop", "Shop"]),
+                       ("commands", ["shop complete"]), ("commands", ["`x`"]), ("commands", ["-x"]),
+                       ("requests", ["pay"]), ("requests", ["lock", "shop_card"]), ("requests", ["shop-card"]),
+                       ("requests", "shop_card"), ("requests", ["shop_card", "shop_card"]),
+                       ("route", "Shop"), ("route", '"shop"; x'), ("route", "card"), ("route", "keyboard"),
+                       ("program", "../../bin/sh"), ("program", "shop.sh"),
+                       ("cli", "shop; rm -rf"), ("signals", ["two\nlines"]), ("signals", "one")):
+        field = repr(key)
+        bad = refused("shop", top(key, value), field)
+        check(f"{key} {str(value)[:24]!r} is refused, naming {field}", named(bad[0], field) and bad[1][0] == "refused", bad[:2])
+    check("cli without program (or program without cli) is refused", refused("shop", lambda raw: raw.pop("program"), "'cli'")[1][0]
+          == "refused")
+    # two rails naming one request: the vault would serve it from the first only, so the build refuses both
+    with patched("shop", lambda raw: raw.__setitem__("requests", ["shop_complete", "ap2_sign"])):
+        clash = manifests.conflicts()
+        swift = outcome(lambda: vault.problems() or vault.swift())
+    check("two rails that name one request (shop and ap2: ap2_sign) are refused by conflicts() and the vault's build",
+          any("request 'ap2_sign'" in c for c in clash) and (swift[0] == "refused" or isinstance(swift[1], list)
+                                                              and any("request 'ap2_sign'" in c for c in swift[1])), (clash, swift))
+    # CODEOWNERS
+    for owners in (["@x\n* @attacker"], ["@x /"], ["jon"], ["@x\r@y"], []):
+        check(f"owners {owners!r} are refused, naming 'owners'", refused("ap2", top("owners", owners), "'owners'")[3]
+              or refused("ap2", top("owners", owners), "'owners'")[1][0] == "refused")
+    with patched("ap2", top("owners", ["@x\n* @attacker"])):
+        block = outcome(gen.codeowners_block)
+    check("...and gen-payments' CODEOWNERS writer, handed one past the check, adds no line for another path (it refuses)",
+          not codeowners_problems(block, "/payments/ap2/"), block)
+    # the docs: a line break, a cell, HTML, a link
+    for key in ("about", "label"):
+        check(f"a {key} with a line break is refused, naming {key!r}",
+              named(refused("web-bot-auth", top(key, "Web\n## Injected\n| a | b |"), repr(key))[0], repr(key)))
+    check("a docs link that isn't a page of docs/ or the rail's own README.md is refused, naming its docs",
+          named(refused("web-bot-auth", top("docs", "javascript:alert(1)"), "docs")[0], "its docs"))
+    orig_md = gen.read("docs/payments-rails.md")
+    for key, value, why in (("about", "signs | <img src=x onerror=alert(1)> [x](javascript:alert(1)) `c` \\ end",
+                             "| HTML, a link, a backtick and a backslash, on one line (the check takes it: it's text)"),
+                            ("about", "x\n## Injected\n| a | b |", "a line break, past the check"),
+                            ("signals", ["a | b <script>", "[x](https://evil.example)"], "a cell, HTML and a link in its signals")):
+        with patched("web-bot-auth", top(key, value)):
+            md = outcome(gen.docs_index)
+        check(f"gen-payments' docs/payments-rails.md, with {why}, keeps its table: no line, no cell, no HTML or link added",
+              md[0] == "ok" and not md_problems(md[1], orig_md), md if md[0] != "ok" else md_problems(md[1], orig_md))
