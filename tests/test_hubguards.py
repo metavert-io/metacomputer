@@ -592,7 +592,7 @@ def dispatch_checks():
     hub.tool_error = lambda client, msg, text, sc=None: replies.append(("error", text, sc))
     client = mcp_hub.Client(hub, None, os.getpid())     # (a client as the hub keeps one; no socket: nothing is read)
     client.kind, client.hello, client.cwd = "sdk", True, TD
-    saved = {p: getattr(registry, p) for p in ("CALL", "ACTING", "EVERY", "SEND")}
+    saved = {p: getattr(registry, p) for p in ("CALL", "ACTING", "EVERY", "SEND", "SEND_READ")}
     real_acting = owners.acting
 
     def boom(hub, call):
@@ -637,6 +637,35 @@ def dispatch_checks():
         except RuntimeError:
             raised = True
         check("a step at SEND that raises: the call raises and nothing is sent", raised and not sent)
+
+        # A note a step adds at SEND or SEND_READ reaches the answer: what the hub keeps of the call is made after
+        # those points run, right before the send. The real forward this time, the driver's side replaced.
+        def at_send(hub, call):
+            call.note("a note added at SEND")
+
+        def at_send_read(hub, call):
+            call.note("a note added at SEND_READ")
+        registry.SEND, registry.SEND_READ = (at_send,), (at_send_read,)
+        del hub.forward
+        up, answers = [], []
+        hub.send_up = lambda *msgs: up.extend(msgs) or True
+        client.send = lambda m: answers.append(m) or True
+        for name, acting, point in (("click", True, "SEND"), ("get_screen_size", False, "SEND_READ")):
+            call = hubguards.Call(client, {"jsonrpc": "2.0", "id": f"n-{point}", "method": "tools/call",
+                                           "params": {"name": name, "arguments": {}}})
+            call.name, call.args, call.acting = name, {}, acting
+            call.note("a note from before")
+            del up[:], answers[:]
+            hub.dispatch(call)
+            out = [m for m in up if m.get("method") == "tools/call"]
+            if out:
+                hub.on_upstream({"jsonrpc": "2.0", "id": out[0]["id"],
+                                 "result": {"content": [{"type": "text", "text": "done"}]}})
+            res = answers[-1].get("result") if answers and answers[-1].get("id") == f"n-{point}" else None
+            first = (res or {}).get("content", [{}])[0].get("text", "")
+            check(f"a note a step adds at {point} reaches the answer, after the notes from before it",
+                  len(out) == 1 and "a note from before; a note added at " + point in first
+                  and res["content"][-1] == {"type": "text", "text": "done"}, (up, answers))
     finally:
         owners.acting = real_acting
         for p, v in saved.items():

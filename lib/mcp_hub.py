@@ -2219,16 +2219,22 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
                 out.after()
         return True
 
+    @staticmethod
+    def pending_of(call):
+        """What the hub keeps of a call while the driver runs it (its pending record, beside the client and its id):
+        made right before the send, after every point, so a step at SEND or SEND_READ adds to it too."""
+        return {"tool": call.name, "args": call.args, "session": call.sess, "note": call.joined_notes(),
+                "acting": call.acting, "hidden_text": call.hidden_text, "retry_msg": call.retry_msg,
+                "retried": call.retried}
+
     def dispatch(self, call):
         """The call to the driver, once every guard has passed it."""
         client, msg = call.client, call.msg
-        extra = {"tool": call.name, "args": call.args, "session": call.sess, "note": call.joined_notes(),
-                 "acting": call.acting, "hidden_text": call.hidden_text, "retry_msg": call.retry_msg,
-                 "retried": call.retried}
         if not call.acting:
             with self.send_gate:
                 if self.run_point(pipeline.SEND_READ, call):
                     return
+                extra = self.pending_of(call)       # after the point: what its steps added goes too
                 self.forward(client, msg, extra, pre=call.pre)
             return
         # The guards above can wait on the VM (window lists, an input reset), and a handoff can open meanwhile: look
@@ -2240,6 +2246,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
                 # critical section as the send.
                 if self.run_point(pipeline.SEND, call):
                     return
+                extra = self.pending_of(call)       # after the point: what its steps added goes too
                 self.forward(client, msg, extra, pre=call.pre)
         except owners.HandoffOpen as e:
             self.handoff_seen = time.time()

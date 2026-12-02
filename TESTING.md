@@ -2666,7 +2666,7 @@ The hub's guards are modules in `lib/hubguards/` (one per guard; `targets.py` is
 share), run by `lib/mcp_hub.py` at fixed points in the order `lib/hubguards/registry.py` lists (CLAUDE.md, the hub's
 bullet; architecture.md, "The hub").
 
-`python3 tests/test_hubguards.py` needs no VM and no driver (95 checks, a few seconds). It checks:
+`python3 tests/test_hubguards.py` needs no VM and no driver (97 checks, a few seconds). It checks:
 - the order: every point's steps, by name, in the order the hub ran its guards before they were modules (ORDER: a change
   here is a change of the guards' behaviour); every hub step a method of the hub's, every other a guard module's
   function; class `Hub` made of exactly the registry's parts, no two of them defining one method, none overridden by
@@ -2682,7 +2682,8 @@ bullet; architecture.md, "The hub").
   so in front), card masking and the secret masks (a message they can't finish is dropped or becomes an error), the
   capture requests' names;
 - the dispatch on the real Hub: a step that raises at CALL, ACTING, EVERY or SEND takes the call with it (nothing is
-  sent); the dispatch lock that can't be had refuses; a handoff open at the send refuses with `user_has_computer`.
+  sent); the dispatch lock that can't be had refuses; a handoff open at the send refuses with `user_has_computer`; a
+  note a step adds at SEND or SEND_READ reaches the answer (what the hub keeps of a call is made after those points).
 
 `python3 tests/test_hub_parity.py` needs no VM (18 checks over 218 steps, about a minute). It replays a corpus recorded
 against v0.8.0's hub, before its guards were modules (`tests/fixtures/hub_parity/corpus.json`), through the hub and a
