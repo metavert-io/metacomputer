@@ -116,7 +116,8 @@ project; its [DESKTOP.md](skills/metacomputer/DESKTOP.md) holds the desktop rule
   computer, window and site (the browser's own: a page tool's url or the address bar in its toolbar, read from the
   driver's structure; never page text, a title or a script's result; read again fresh before a capture), withholds
   screenshots of a window from the read that showed a key until a whole read of it shows none (any route: batch steps,
-  scripts, files, the desktop), stops and quarantines the driver's recording, and hands a value only to the vault's
+  scripts, files, the desktop; a value only a guess found, a label nearby or a long random string, holds for its first
+  TTL_S only, never renewed, and its display ends then too: `lib/secretmask.py` GUESS_KINDS), stops and quarantines the driver's recording, and hands a value only to the vault's
   socket. No field is passed over for its name. Commands that reach the computer outside the hub (`sh`, `inspect`,
   `shot`, `get`, `task finish`, `record stop`, the copies) ask the hub through `lib/capture_gate.py` and fail closed.
   Detectors are data: a new format is an entry in `lib/secret_formats.json` with a case, never a code path or a vendor's
