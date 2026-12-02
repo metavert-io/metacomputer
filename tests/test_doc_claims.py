@@ -1436,6 +1436,11 @@ CLAIMS = [
                     r"same holds wherever else the hub logs or answers with an exception .{0,120} and for one nothing "
                     r"caught, in any of the hub's threads: its type is logged, not Python's traceback",
      lambda m: type_only_exceptions()),
+    ("CHANGELOG.md", r"It now covers every file under `lib/` \(its packages and its data, such as `lib/secret_formats.json`\); "
+                     r"every `.json` and `.py` file at the top of each folder in `(browsers)/`, `(guests)/`, "
+                     r"`(coding-agents)/` and `(sinks)/` .{0,140} and the committed settings a hub reads at start, "
+                     r"`(config/defaults.env)` and `(config/driver-mcp-cache.json)`",
+     lambda m: digest_covers(m)),
     ("SECURITY.md", r"If the check itself fails, the result gets a note saying so",
      lambda m: hidden_text.FAILED_NOTE.startswith(hidden_text.NOTE_PREFIX)
      and "hub_notes.add(res, hidden_text.FAILED_NOTE" in hub_src()),
@@ -4316,6 +4321,20 @@ def type_only_exceptions():
                      'print(f"metacomputer: {e}", file=sys.stderr)']
             and '"message": internal_error(type(e))' in hub_src() and "threading.excepthook = thread_hook" in hub_src()
             and "type_only_tracebacks(hub)" in hub_fn("main") + raw("lib/mcp_hub.py").split("def main", 1)[-1])
+
+
+def digest_covers(m):
+    """The code digest's recipe is what the CHANGELOG says, the same in both copies: its folders and settings files,
+    and on this checkout the files it lists hold the data the hub loads and none of the folders' tests or READMEs."""
+    import update
+    files = [rel for rel, _p in update.code_files(LAB)]
+    return (update.DIGEST_FOLDERS == mcp_hub.DIGEST_FOLDERS == (m[1], m[2], m[3], m[4])
+            and update.DIGEST_FILES == mcp_hub.DIGEST_FILES == (m[5], m[6])
+            and files == [rel for rel, _p in mcp_hub.code_files(LAB)] and update.code_digest() == mcp_hub.code_digest()
+            and {"lib/secret_formats.json", "lib/hubguards/registry.py", "coding-agents/claude-code/recognition.json",
+                 "coding-agents/codex/manifest.json", "sinks/webhook/sink.py", "browsers/chrome/manifest.json",
+                 "guests/ubuntu/manifest.json", m[5], m[6]} <= set(files)
+            and not [f for f in files if "/tests/" in f or f.endswith("README.md") or "__pycache__" in f])
 
 
 def bot_limits(m):

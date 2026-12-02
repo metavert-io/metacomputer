@@ -82,16 +82,24 @@ All notable changes to metacomputer are recorded here. The format follows
   at a guard step at CALL, a step at MESSAGE, a callback, the dispatch lock, a step at SEND, an event, the tools
   refresh and a thread's end; and a lint that fails on any `except ... as e` in `lib/mcp_hub.py` or `lib/hubguards/`
   using `e` other than by its type, with the two exceptions whose text is the hub's own words named and why).
-- **`metacomputer update` now finds an idle hub whose browser or guest code or data changed** (`code_digest` in
-  `lib/mcp_hub.py` and `lib/update.py`, the same recipe). The code digest a hub records covered `lib/*.py` and
-  `lib/hubguards/` only, so an update that changed only `lib/browserkit/`, `lib/guestkit/` or a browser's or guest's
-  manifest left an idle hub running with the old guard data. It now covers every `.py` under `lib/` and each browser's
-  and guest's `manifest.json` and modules (`browsers/<name>/`, `guests/<name>/`). A digest that can't be had is none:
+- **`metacomputer update` now finds an idle hub whose code or the data it loaded changed** (`code_digest` and
+  `code_files` in `lib/mcp_hub.py` and `lib/update.py`, one recipe in the same words). The code digest a hub records
+  covered `lib/*.py` and `lib/hubguards/` only, so an update that changed only `lib/browserkit/`, `lib/guestkit/`, a
+  browser's or guest's manifest, the secret formats, a coding agent's recognition tables or a sink left an idle hub
+  running with the old code or data. It now covers every file under `lib/` (its packages and its data, such as
+  `lib/secret_formats.json`); every `.json` and `.py` file at the top of each folder in `browsers/`, `guests/`,
+  `coding-agents/` and `sinks/` (manifests, `recognition.json`, the modules their frameworks load, such as `sink.py`;
+  not their tests or other subfolders); and the committed settings a hub reads at start, `config/defaults.env` and
+  `config/driver-mcp-cache.json`. This Mac's own settings stay out: the hub compares a client's settings with its own.
+  A digest that can't be had is none:
   `os.walk` skipped a folder it couldn't read, and a checkout without `lib/` gave the digest of nothing, which a hub
   could record and match; both now give no digest, which counts as other code (`metacomputer update` now stops an
   idle hub when either digest is missing, as the handoff's check already did). Tests: `tests/test_update.py` (a change
-  to each changes the digest, and both copies agree; a root that isn't there and a folder under `lib/` that can't be
-  read give none from both; a hub that recorded none, in a checkout whose own can't be had, is stopped when idle).
+  to each kind of file changes the digest, and both copies agree; a README, test cases or a bash hook don't; the two
+  copies of the recipe are the same text; every file a hub opens or imports under the checkout, with its secret
+  formats, sinks and agents' tables loaded, is one the recipe lists; a root that isn't there and a folder under `lib/`
+  that can't be read give none from both; a hub that recorded none, in a checkout whose own can't be had, is stopped
+  when idle).
 - **EC2 Mac: a new dedicated host is asked for in each zone that offers its size**, not only the first: EC2 often
   has no Mac host free in one zone while another has one. A zone is left only on EC2's "no capacity" answer, after
   a look by the operation's tag finds nothing allocated; each zone's request has its own idempotency token, and a

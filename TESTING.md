@@ -1747,8 +1747,12 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   guest files gets a rebuild note, what's installed is recorded, and status's update line comes from a daily check.
   An install whose Claude Code step didn't finish (`MCOMP_INSTALL_INCOMPLETE=claude` from install.sh) is recorded as
   `incomplete`; `update` then runs install.sh again at the same release (and doesn't when the record is complete),
-  and `version` says so. The code digest (`code_digest`, in `lib/mcp_hub.py` and `lib/update.py`): both copies agree,
-  and a change to a browserkit or guestkit file, a hub guard, or a browser's or guest's manifest or module changes it;
+  and `version` says so. The code digest (`code_digest`, in `lib/mcp_hub.py` and `lib/update.py`): both copies agree
+  and are the same text; a change to a file under `lib/` (a framework's, a hub guard, the secret formats, other data),
+  a browser's, guest's, coding agent's or sink's manifest, table or module, or the committed settings a hub reads
+  changes it, and a README, test cases or a bash hook don't; every file a hub opens or imports under the checkout (in a
+  process of its own, under Python's audit hook, its secret formats, sinks and agents' tables loaded) is one the
+  recipe lists, this Mac's own settings aside;
   a root that isn't there, or a folder under `lib/` that can't be read, gives no digest (None) from either copy, and
   `update` stops an idle hub that recorded none in a checkout whose own can't be had.
 - `python3 tests/test_traces.py`: the trace recorder (on only while a trace is active, one session or all, capped,

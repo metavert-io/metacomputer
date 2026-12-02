@@ -2559,30 +2559,50 @@ def _wait_exit_unreaped(proc, timeout):
         return False
 
 
-def code_digest(root=None):
-    """sha256 of the code a hub runs, as this process loaded it (root: this checkout): every .py under lib/, its
-    packages included (the hub's guards, browserkit, guestkit and the rest), and each browser's and guest's
-    manifest.json and modules (browsers/<name>/, guests/<name>/), by path and contents. `metacomputer update` compares
-    it with the files now there to tell a hub on older code (lib/update.py code_digest: the same recipe, kept the same:
-    tests/test_update.py)."""
-    root = root or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    h = hashlib.sha256()
-    files = []
+# The code digest (code_digest): besides every file under lib/, what a hub loads from the repository and keeps. Each
+# folder of a framework's registry, by its <name>/ folders: their manifests, tables and modules (browserkit, guestkit,
+# agentkit: coding-agents/<name>/recognition.json and manifest.json, which lib/owners.py reads once at import; sinkkit:
+# sinks/<kind>/manifest.json and sink.py, which the event worker loads into the hub's process). And the committed
+# settings it reads at start: the pins (config/defaults.env) and the driver's tools it starts from before the driver
+# answers (config/driver-mcp-cache.json). This Mac's own settings (config/local.env, default-vm, vms/) aren't code: the
+# hub compares a client's settings with its own instead (settings_of).
+DIGEST_FOLDERS = ("browsers", "guests", "coding-agents", "sinks")
+DIGEST_FILES = ("config/defaults.env", "config/driver-mcp-cache.json")
 
-    def fail(e):                                   # a folder that can't be walked (lib/ missing too): no digest
+
+def code_files(root):
+    """[(path from root, path)], sorted: the files code_digest covers under root. Raises OSError when any of it can't
+    be read: lib/ missing, or a folder that can't be walked or listed (never a shorter list)."""
+    def fail(e):
         raise e
+    files = []
+    for d, dirs, names in os.walk(os.path.join(root, "lib"), onerror=fail):
+        dirs[:] = [x for x in dirs if x != "__pycache__" and not x.startswith(".")]
+        files += [os.path.join(d, f) for f in names if not f.startswith(".")]
+    for top in DIGEST_FOLDERS:
+        base = os.path.join(root, top)
+        for name in sorted(os.listdir(base)) if os.path.lexists(base) else []:
+            folder = os.path.join(base, name)
+            if not name.startswith(".") and os.path.isdir(folder):
+                files += [os.path.join(folder, f) for f in os.listdir(folder)
+                          if f.endswith((".json", ".py")) and not f.startswith(".")
+                          and os.path.isfile(os.path.join(folder, f))]
+    files += [os.path.join(root, f) for f in DIGEST_FILES if os.path.lexists(os.path.join(root, f))]
+    return sorted((os.path.relpath(p, root), p) for p in files)
+
+
+def code_digest(root=None):
+    """sha256 of the code and data a hub runs with, as this process loaded it (root: this checkout), by path and
+    contents (code_files): every file under lib/ (its packages and its data, lib/secret_formats.json among them; not
+    __pycache__ or a dot name); in each folder of DIGEST_FOLDERS, every <name>/ folder's own .json and .py files (a
+    browser's, guest's, coding agent's or sink's manifest, tables and the modules its framework loads; not their
+    tests/ or other subfolders); and DIGEST_FILES. `metacomputer update` compares it with the files now there to tell
+    a hub on older code (lib/update.py and lib/mcp_hub.py: the same recipe, kept the same: tests/test_update.py). None
+    when any of it can't be read, never a digest of less."""
+    root = root or LAB
+    h = hashlib.sha256()
     try:
-        for d, dirs, names in os.walk(os.path.join(root, "lib"), onerror=fail):
-            dirs[:] = [x for x in dirs if x != "__pycache__" and not x.startswith(".")]
-            files += [os.path.join(d, f) for f in names if f.endswith(".py")]
-        for top in ("browsers", "guests"):         # each one's manifest.json and modules (browserkit, guestkit)
-            base = os.path.join(root, top)
-            for name in sorted(os.listdir(base)) if os.path.lexists(base) else []:
-                folder = os.path.join(base, name)
-                if os.path.isdir(folder):
-                    files += [os.path.join(folder, f) for f in os.listdir(folder)
-                              if f == "manifest.json" or f.endswith(".py")]
-        for rel, p in sorted((os.path.relpath(p, root), p) for p in files):
+        for rel, p in code_files(root):
             with open(p, "rb") as fh:
                 h.update(rel.encode() + b"\0" + hashlib.sha256(fh.read()).digest())
     except OSError:
