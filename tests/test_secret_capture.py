@@ -557,6 +557,42 @@ def false_positive_checks():
     st12.mask_message(m, 7, 1, None, whole=True)
     check("a held value the page spells with the hub's brackets (taken out first) is masked, its window kept on display",
           val not in dumps(m) and st12.shielded(7), dumps(m))
+    st13 = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+    st13.mask_message({"result": {"structuredContent": {"rows": [AKID, "foo", "token=foo\0" + AKID]}}}, 7, 1, None)
+    m = {"result": {"content": [{"type": "text", "text": "q" + AKID + "q"}]}}
+    st13.mask_message(m, 7, 1, None, whole=True)
+    check("values in separate fields are matched each in its own (none across two): the key's handle is made and kept",
+          AKID not in dumps(m) and st13.shielded(7), dumps(m))
+    t14 = [0.0]
+    st14 = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: t14[0])
+    va, vb = "prefix-" + AKID + "-suffix", "prefix" + AKID + "suffix"
+    st14.mask_message({"result": {"content": [{"type": "text", "text": f"Secret access key {va} {vb}"}]}}, 7, 1, None)
+    for t in (1.0, 299.0):
+        t14[0] = t
+        st14.mask_message({"result": {"content": [{"type": "text", "text": vb}]}}, 8, 1, None)
+    t14[0] = 2.0
+    st14.mask_message({"result": {"content": [{"type": "text", "text": "clean"}]}}, 7, 1, None, whole=True)
+    t14[0] = 301.0
+    check("every longer value with a known format inside it holds as one (not only the first that holds it)",
+          st14.held() and st14.shielded(8), st14.status())
+    t16 = [0.0]
+    st16 = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: t16[0])
+    st16.mask_message({"result": {"content": [{"type": "text", "text": f"Secret access key {vb}"}]}}, 8, 1, None)
+    t16[0] = 250.0
+    m = {"result": {"content": [{"type": "text", "text": f"key {AKID} and {vb}"}]}}
+    st16.mask_message(m, 8, 1, None, whole=True)
+    t16[0] = 400.0
+    check("a live guess that a key a known format finds later is inside of holds as that key (renewed, its window kept)",
+          AKID not in dumps(m) and st16.held() and st16.shielded(8)
+          and any(h.kind == "an access key ID" and h.value == vb for h in st16.handles.values()), st16.status())
+    vv = "Ab3dE5fG" + "7hJ9kL2m"
+    rows = ["token=" + vv] + ["token=Z" + str(i).zfill(3) + "bC5dE7fG9hJ2kL4m" for i in range(64)]
+    st15 = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+    st15.mask_message({"result": {"structuredContent": {"rows": rows}}}, 7, 1, None)
+    m = {"result": {"content": [{"type": "text", "text": "x=" + vv}]}}
+    st15.mask_message(m, 7, 1, None)
+    check("handles are made in the order the values are met (the 64 newest live on, as before)",
+          vv not in dumps(m), (dumps(m), len(st15.handles)))
     big = {"result": {"content": [{"type": "text", "text": "\n".join(f"token={SHORTKEY}{i}" for i in range(10000))}]}}
     st10 = secretmask.CaptureState("t", None, None, ttl=300)
     t0_ = time.time()
