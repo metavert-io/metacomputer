@@ -167,6 +167,16 @@ All notable changes to metacomputer are recorded here. The format follows
   the same one. A completion that fails it is `completed_unverified`, and its entry buys nothing until it's settled.
   Tests: `tests/test_vault_payments.py` section 16 (S5: a subtotal in EUR, or a subtotal currency that's a number or
   null, beside a USD total).
+- **A permission in /agents.md counts only in a file the vault can read in full** (`payments/merchant-rules/vault/
+  MerchantRules.swift` parseAgentsMD, rulesNeutralLines; SECURITY.md and docs/payments.md, "Paying for things"). A
+  condition with none of the restricting words ("Agents may buy." then "After obtaining written authorization.", "With
+  written permission.", "Exclusively via our API.") still read as permission. Now, in a file that grants permission,
+  every other sentence, fragment and heading must be recognised: a ban, a handoff, a permissive form, a title that only
+  names the topic, a thank-you, or a contact line that's only a web or email address; anything else makes it "can't
+  tell". A file without a permission is read as before. More stores read "can't tell" (one with API documentation
+  beside its permission, say): the accepted cost. Tests: `payments/merchant-rules/tests/cases.json` (those three, two
+  files with API documentation beside a permission: "unclear"; the permissive file with a "See https://... for details,
+  e.g. returns." line is now "unclear" too, and a copy with only "Help: https://..." is "allowed"), the selftest.
 - **A permission in /agents.md counts only in a file with nothing restrictive left over** (`payments/merchant-rules/
   vault/MerchantRules.swift` parseAgentsMD, rulesRestrictiveWords; SECURITY.md and docs/payments.md, "Paying for
   things"). A qualification in another paragraph, list item or heading still fell away: "Agents may buy." then "Only

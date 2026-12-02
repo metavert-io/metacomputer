@@ -965,10 +965,12 @@ def rules_understood():
     sent = m[m.index("func rulesBlocks("):m.index("let permissiveClauses")]
     clauses = m[m.index("let permissiveClauses"):m.index("let rulesTitleWords")]
     return ('var known: Bool { (agentsMD == "found" && understood) || agentsMD == "none" }' in m
-            and m.count("for block in rulesBlocks(text) {") == 2
+            and "for block in rulesBlocks(text) {" in m and "let blocks = rulesBlocks(text)" in m
             and "if block.sentences.contains(where: { !rule($0) && !permissive($0) && matches($0, rulesRestrictiveWords) }) { understood = false }" in m
             and all(w in m for w in ("only|unless|if|", "|not|no|never|", "consent", "disabled?", "limit"))
-            and "if block.sentences.contains(where: { (titled || matches($0, topic)) && !rule($0) && !permissive($0) }) { understood = false }" in m
+            and "if blocks.contains(where: { $0.sentences.contains(where: permissive) }) {" in m
+            and "for x in block.sentences where !rule(x) && !permissive(x) && !rulesNeutral(x) { understood = false }" in m
+            and "if block.sentences.contains(where: { (titled || matches($0, topic)) && !rule($0) && !permissive($0) && !rulesNeutral($0) }) { understood = false }" in m
             and "if block.sentences.contains(where: permissive) && !block.sentences.allSatisfy({ rule($0) || permissive($0) }) {\n            understood = false" in m
             and 'if line.trimmingCharacters(in: .whitespaces).isEmpty { open = false; continue }' in sent
             and 'replacingOccurrences(of: "\\r\\n", with: "\\n")' in sent
@@ -3854,8 +3856,10 @@ CLAIMS = [
                     r"mark, exclamation mark or semicolon followed by a space \(a web address, a\s+domain or \"e\.g\.\" never ends "
                     r"one\)\. And, conservative by construction: a word that restricts or qualifies .*? anywhere in the file outside "
                     r"a rule\s+the vault knows or a permissive form, in any paragraph, list item or heading, makes the whole file "
-                    r"\"can't tell\" .*? that's the accepted\s+cost of never reading a restriction as permission\. So rules the "
-                    r"vault can't read in full are \"can't tell\" for an\s+agent card",
+                    r"\"can't tell\" .*? that's the accepted\s+cost of never reading a restriction as permission\. And where it "
+                    r"matters most, an allow-list: in a file that grants\s+permission, every other sentence, fragment and heading "
+                    r"must be recognised too .*? a permission counts only in a file the vault can read in full\. So rules the "
+                    r"vault can't read in full are\s+\"can't tell\" for an agent card",
      lambda m: rules_understood()),
     ("docs/payments.md", r"Reading the file isn't understanding it: a sentence about checkout, payment, purchases, orders, agents, bots, "
                          r"scripts or automation that's neither one of those nor plainly permissive .*? makes the rules \"can't tell\", "
