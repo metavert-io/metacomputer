@@ -204,25 +204,20 @@ func pageNumber(_ raw: String, currency: String?) -> Int? {
     return Int(digits + frac)
 }
 
-/// Whether the text right after a number goes on with it, or might: then the amount isn't read. An allow-list: right
-/// after the number comes the end of the text, a listed space (amountSpaces: a space, a tab, a line break, a no-break,
-/// narrow no-break or thin space) or one listed mark (amountMarks: , ; : . ) ] / |) that is itself followed by the end or
-/// a listed space. Anything else refuses it: a digit, a letter, a combining or invisible character of any kind, a
-/// variation selector, another symbol ("$1e3", "$12USD", "$1\u{034F}\u{034F}234.00", "$1e\u{200B}3", "$12.34,56"). Past
-/// the spaces, a digit means a second number: the amount reads only when that number is followed by a listed space and
-/// an item count's word ("Total $12.34 2 items", "Total $12, 2 items", "Total €1 234 2 items"); anything else ("$1
-/// 2345", "$1 23.45", "€1 234 56", "$12.34 2") is refused. The same for a decimal, a whole or a grouped amount.
+/// Whether the text right after a number goes on with it, or might: then the amount isn't read. (The amount's text holds
+/// only printable ASCII, the listed spaces and known currency symbols by then: amountTextScalar.) An allow-list: right
+/// after the number comes the end, a listed space (amountSpaces) or one listed mark (amountMarks: , ; : . ) ] / |)
+/// followed by the end or a listed space; anything else refuses it ("$1e3", "$12USD", "$12.34,56"). A run of spaces is
+/// one separator; past it comes the end, a word (a currency code is checked for a second currency by amountAtStart), a
+/// currency symbol (likewise), or a second number, which reads only when an item count's word follows it ("Total $12.34
+/// 2 items", "Total $12, 2 items", "Total €1 234 2 items"); punctuation there ("$1 , 2345.00", "$12.34 (2 items)") or any
+/// other second number ("$1 2345", "$1 23.45", "€1 234 56", "$12.34 2") is refused. The same for a decimal, a whole or a
+/// grouped amount.
 func numberRunsOn(_ after: String) -> Bool {
     let u = Array(after.unicodeScalars.prefix(200))
     func space(_ i: Int) -> Bool { i < u.count && amountSpaces.contains(u[i]) }
-    func digit(_ i: Int) -> Bool { i < u.count && u[i].properties.generalCategory == .decimalNumber }
-    func plainLetter(_ i: Int) -> Bool {
-        guard i < u.count else { return false }
-        switch u[i].properties.generalCategory {
-        case .uppercaseLetter, .lowercaseLetter, .titlecaseLetter, .otherLetter: return true
-        default: return false
-        }
-    }
+    func digit(_ i: Int) -> Bool { i < u.count && u[i].isASCII && u[i].properties.numericType == .decimal }
+    func letter(_ i: Int) -> Bool { i < u.count && u[i].isASCII && u[i].properties.isAlphabetic }
     guard !u.isEmpty else { return false }
     var i = 0
     if amountMarks.contains(u[0]) {
@@ -232,16 +227,25 @@ func numberRunsOn(_ after: String) -> Bool {
         return true
     }
     while space(i) { i += 1 }
-    guard digit(i) else { return false }
+    if i >= u.count { return false }                    // the end
+    if letter(i) || amountCurrencySymbols.contains(u[i]) { return false }    // a word or a currency (checked by the caller)
+    guard digit(i) else { return true }                 // punctuation after the spaces
     // A second number: only an item count ends the amount.
     while digit(i) { i += 1 }
     guard space(i) else { return true }
     while space(i) { i += 1 }
     var word = ""
-    while plainLetter(i) { word.unicodeScalars.append(u[i]); i += 1 }
-    if i < u.count && !space(i) && !amountMarks.contains(u[i]) && u[i] != "(" { return true }   // a word that goes on
+    while letter(i) { word.unicodeScalars.append(u[i]); i += 1 }
+    if i < u.count && !space(i) && !amountMarks.contains(u[i]) { return true }    // a word that goes on
     return !itemCountWords.contains(word.lowercased())
 }
+
+/// The characters an amount's text may hold: printable ASCII, the listed spaces, the currency symbols this reads.
+func amountTextScalar(_ c: Unicode.Scalar) -> Bool {
+    (c.value >= 0x20 && c.value <= 0x7E) || amountSpaces.contains(c) || amountCurrencySymbols.contains(c)
+}
+
+let amountCurrencySymbols: Set<Unicode.Scalar> = ["$", "€", "£", "¥", "₹"]
 
 /// What may come right after an amount's number: these spaces, or one of these marks followed by the end or a space.
 let amountSpaces: Set<Unicode.Scalar> = [" ", "\t", "\n", "\r", "\u{00A0}", "\u{202F}", "\u{2009}"]
@@ -256,9 +260,18 @@ let itemCountWords: Set<String> = ["item", "items", "article", "articles", "prod
 /// that's a dollar currency, else USD; with no currency at all, the amount has none (caps then refuse it).
 func amountAtStart(_ text: String, cardCurrency: String?) -> (Money?, String?) {
     let symbols = "US\\$|CA\\$|C\\$|A\\$|AU\\$|NZ\\$|HK\\$|S\\$|\\$|€|£|¥|₹"
-    let pattern = "^[\\s:=\\u00A0-]{0,6}(?:(\(symbols)|[A-Z]{3}(?![A-Za-z]))\\s?)?(\\d{1,3}(?:[,.\\u00A0\\u202F ]\\d{3})+(?:[.,]\\d{1,3})?|\\d+(?:[.,]\\d{1,3})?)(?![\\d])(?:\\s?(€|[A-Z]{3}(?![A-Za-z])))?"
+    // A run of the listed spaces is one separator wherever the grammar has one (after the currency, before a code).
+    let ws = "[ \\t\\n\\r\\u00A0\\u202F\\u2009]*"
+    let pattern = "^[\\s:=\\u00A0-]{0,6}(?:(\(symbols)|[A-Z]{3}(?![A-Za-z]))\(ws))?(\\d{1,3}(?:[,.\\u00A0\\u202F ]\\d{3})+(?:[.,]\\d{1,3})?|\\d+(?:[.,]\\d{1,3})?)(?![\\d])(?:\(ws)(€|[A-Z]{3}(?![A-Za-z])))?"
     guard let rx = try? NSRegularExpression(pattern: pattern) else { return (nil, "internal error") }
     let t = String(text.prefix(200))
+    // At the input: the amount's text (to the end of its line) may hold only printable ASCII, the listed spaces and the
+    // currency symbols this reads. Anything else anywhere in it (an invisible or default-ignorable character, a
+    // combining mark, a variation selector, another symbol, a look-alike digit) refuses the total, wherever it is.
+    let line = t.prefix(while: { $0 != "\n" && $0 != "\r" })
+    if line.unicodeScalars.contains(where: { !amountTextScalar($0) }) {
+        return (nil, "its amount can't be read one way only (its text has a character this doesn't read)")
+    }
     let ns = t as NSString
     guard let m = rx.firstMatch(in: t, range: NSRange(location: 0, length: ns.length)) else { return (nil, "no amount follows it") }
     func g(_ i: Int) -> String? { m.range(at: i).location == NSNotFound ? nil : ns.substring(with: m.range(at: i)) }
@@ -284,6 +297,17 @@ func amountAtStart(_ text: String, cardCurrency: String?) -> (Money?, String?) {
     default: cur = nil
     }
     if g(1) != nil, let after = g(3), after != g(1), !(g(1) == "€" && after == "EUR") {
+        return (nil, "it names two currencies")
+    }
+    // A currency after the amount (past any spaces) that the match didn't take is a second one: refused like the first.
+    let tail = ns.substring(from: m.range.location + m.range.length)
+    if matches(tail, "^[ \\t\\n\\r\\u00A0\\u202F\\u2009]*(?:US\\$|CA\\$|C\\$|A\\$|AU\\$|NZ\\$|HK\\$|S\\$|\\$|€|£|¥|₹)"),
+       g(1) != nil || g(3) != nil {
+        return (nil, "it names two currencies")
+    }
+    let tailCode = tail.drop(while: { $0.unicodeScalars.allSatisfy { amountSpaces.contains($0) } }).prefix(4)
+    if tailCode.count >= 3, matches(String(tailCode), "^[A-Z]{3}(?![A-Za-z])"), iso4217Codes.contains(String(tailCode.prefix(3))),
+       g(1) != nil || g(3) != nil {
         return (nil, "it names two currencies")
     }
     // The number must end where the match does, at a token boundary: one that goes on ("$1.2345", "$12.34.56", "CHF
@@ -778,12 +802,19 @@ func paymentSelftest(_ check: (String, Bool) -> Void) {
         ("Total $1\u{200B}\u{200B}\u{200B}\u{200B}234.00", nil, nil, nil), ("Total $1\u{200B}\u{200B}\u{200B}\u{200B}\u{200B}234.00", nil, nil, nil),
         ("Total $1 2345", nil, nil, nil), ("Total $12.34 2", nil, nil, nil), ("Total $12 2 boxes", nil, nil, nil),
         ("Total $12, 2 items", nil, 1200, "USD"), ("Total JPY 1200, 2 items", nil, 1200, "JPY"), ("Total \u{20AC}1 234 2 items", nil, 123400, "EUR"),
-        ("Total $12.34 2 items.", nil, 1234, "USD"), ("Total $12.34 (2 items)", nil, 1234, "USD"),
+        ("Total $12.34 2 items.", nil, 1234, "USD"), ("Total $12.34 (2 items)", nil, nil, nil),
         // ...an allow-list for what follows the number: a combining or invisible character of any kind, a variation
         // selector, a letter right after it, refuse it.
         ("Total $1\u{034F}\u{034F}234.00", nil, nil, nil), ("Total $1\u{FE0F}\u{FE0F}234.00", nil, nil, nil), ("Total $1e\u{200B}3", nil, nil, nil),
         ("Total $12USD", nil, nil, nil), ("Total $1\u{0301}234.00", nil, nil, nil), ("Total $12.34 2 items\u{034F}", nil, nil, nil),
-        ("Total $12.34: 2 items", nil, 1234, "USD"), ("Total $12.34 | 2 items", nil, 1234, "USD"), ("Total 12.34 USD", nil, 1234, "USD"),
+        ("Total $12.34: 2 items", nil, 1234, "USD"),
+        // ...and at the input: any character outside printable ASCII, the listed spaces and the known currency symbols
+        // refuses the total; a run of spaces is one separator (a second currency past two spaces is still a second one);
+        // punctuation after the spaces refuses it.
+        ("Total $1 \u{200B}234.00", nil, nil, nil), ("Total $1\u{2009}\u{200B}234.00", nil, nil, nil), ("Total $1 , 2345.00", nil, nil, nil),
+        ("Total USD 12.34  EUR", nil, nil, nil), ("Total $12.34  GBP", nil, nil, nil), ("Total $12.34 \u{00A3}", nil, nil, nil),
+        ("Total \u{FF11}2.34 USD", nil, nil, nil), ("Total $12.34 \u{2713}", nil, nil, nil),
+        ("Total 12.34  USD", nil, 1234, "USD"), ("Total $12.34 incl. VAT", nil, 1234, "USD"), ("Total \u{20AC}12.34  EUR", nil, 1234, "EUR"), ("Total $12.34 | 2 items", nil, nil, nil), ("Total 12.34 USD", nil, 1234, "USD"),
         ("Total: 1 234,56 €", nil, 123456, "EUR"), ("Total 12,5 €", nil, 1250, "EUR"), ("Total $1,234,567.89", nil, 123456789, "USD"),
         ("Total €12,345", nil, 1234500, "EUR"), ("Total 12.34USD", nil, nil, nil), ("Total $0.99", nil, 99, "USD"), ("Total: 12,34\u{00A0}€", nil, 1234, "EUR")]
     for (text, cur, want, wantCur) in totals {

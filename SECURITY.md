@@ -4125,8 +4125,13 @@ a purchase sends one.
    one such mark, a second number means the amount reads only when that
    number is followed by an item count's word (`$12.34 2 items`, `$12, 2 items`, `€1 234 2 items`); any other second
    number refuses it (`$1 2345`, `$1 23.45`, `€1 234 56`, `$12.34 2`), for a decimal, a whole or a grouped amount alike,
-   and so does a mark followed by a digit (`$12.34,56`). More totals are refused this way and the agent hands payment to
-   you: the accepted cost of never reading part of a number as the total. Only
+   and so does a mark followed by a digit (`$12.34,56`) or punctuation after the spaces (`$1 , 2345.00`, `$12.34 (2
+   items)`). And at the input, before any of that: the amount's text (to the end of its line) may hold only printable
+   ASCII, the listed spaces and the currency symbols the vault reads (€ £ ¥ ₹); any other character anywhere in it (an
+   invisible or default-ignorable one, a combining mark, a variation selector, another symbol, a look-alike digit)
+   refuses the total. A run of spaces is one separator everywhere, so a second currency is still a second one however
+   many spaces come before it (`USD 12.34  EUR`, `$12.34  GBP`). More totals are refused this way and the agent hands
+   payment to you: the accepted cost of never reading part of a number as the total. Only
    an amount and a currency come out of that text. An explicit currency is kept as written: one this doesn't support is
    refused, never read as the card's; with no currency at all the amount has none, which a card
    with caps refuses.

@@ -2981,6 +2981,27 @@ def run(td, procs):
               all(v[0] == 2 and "can't be read one way only" in v[1] for v in bad8t.values())
               and all(f"PASS  page total '{t}'" in st.stdout for t in shapes8),
               (bad8t, [ascii(t) for t in shapes8 if f"PASS  page total '{t}'" not in st.stdout]))
+        # T9 (the fifth review). At the input: a character outside printable ASCII, the listed spaces and the known currency
+        # symbols refuses the total wherever it is; a run of spaces is one separator, so a second currency two spaces on is
+        # still a second one; punctuation after the spaces refuses it.
+        bad9t = {}
+        for txt in ("Total $1 \u200b234.00", "Total $1\u2009\u200b234.00", "Total $1 , 2345.00", "Total USD 12.34  EUR", "Total $12.34  GBP"):
+            sflag("read-text", txt)
+            r9_ = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
+            bad9t[ascii(txt)] = (r9_.returncode, js(r9_.stdout).get("reason", "")[:140])
+            if r9_.returncode == 0:
+                client("pay", "--purchase", js(r9_.stdout).get("purchase_id") or "0" * 32, "--done")
+        sflag("read-text", "Total $1.00")
+        shapes9 = ["Total $1 \u200b234.00", "Total $1\u2009\u200b234.00", "Total $1 , 2345.00", "Total USD 12.34  EUR", "Total $12.34  GBP",
+                   "Total $12.34 \u00a3", "Total \uff112.34 USD", "Total $12.34 \u2713", "Total 12.34  USD", "Total $12.34 incl. VAT",
+                   "Total $12.34 (2 items)", "Total $12.34 | 2 items"]
+        check("T9: an agent card at a page whose total has an invisible character after a space, punctuation after the spaces, "
+              "or a second currency two spaces on, pays nothing (refused: can't be read one way only, or two currencies); and "
+              "the selftest's shapes (any character outside printable ASCII and the known symbols refused; 12.34  USD and "
+              "$12.34 incl. VAT read)",
+              all(v[0] == 2 and ("can't be read one way only" in v[1] or "two currencies" in v[1]) for v in bad9t.values())
+              and all(f"PASS  page total '{t}'" in st.stdout for t in shapes9),
+              (bad9t, [ascii(t) for t in shapes9 if f"PASS  page total '{t}'" not in st.stdout]))
         u.send("\x03")
         u.wait(20)
         outputs.append(u.text())

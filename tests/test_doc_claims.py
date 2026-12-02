@@ -998,7 +998,11 @@ def amount_runs_on():
             and f.index("if numberRunsOn(") < f.index('if cur == nil && !matches(num, "[.,][0-9]{2}$")')
             and "if amountMarks.contains(u[0]) {\n        guard u.count == 1 || space(1) else { return true }" in runs
             and "} else if !space(0) {\n        return true\n    }" in runs
-            and "while space(i) { i += 1 }" in runs and "guard digit(i) else { return false }" in runs
+            and "while space(i) { i += 1 }" in runs and "guard digit(i) else { return true }                 // punctuation after the spaces" in runs
+            and "if line.unicodeScalars.contains(where: { !amountTextScalar($0) }) {" in f
+            and f.index("if line.unicodeScalars.contains(where: { !amountTextScalar($0) }) {") < f.index("guard let m = rx.firstMatch(")
+            and "(c.value >= 0x20 && c.value <= 0x7E) || amountSpaces.contains(c) || amountCurrencySymbols.contains(c)" in p
+            and 'let ws = "[ \\\\t\\\\n\\\\r\\\\u00A0\\\\u202F\\\\u2009]*"' in f
             and "return !itemCountWords.contains(word.lowercased())" in runs
             and 'let amountSpaces: Set<Unicode.Scalar> = [" ", "\\t", "\\n", "\\r", "\\u{00A0}", "\\u{202F}", "\\u{2009}"]' in p
             and 'let amountMarks: Set<Unicode.Scalar> = [",", ";", ":", ".", ")", "]", "/", "|"]' in p
@@ -3871,13 +3875,18 @@ CLAIMS = [
                     r"after one more such mark or space, right after it: `\$1\.2345`, `\$12\.34\.56`, `CHF 1'234\.50`, "
                     r"`\$1 2345\.00`, `\$1, 234\.56`, `\$1e3`\), never read as the part of it that looks like one",
      lambda m: amount_runs_on()),
+    ("SECURITY.md", r"And at the input, before any of that: the amount's text \(to the end of its line\) may hold only printable\s+"
+                    r"ASCII, the listed spaces and the currency symbols the vault reads \(€ £ ¥ ₹\); any other character anywhere in "
+                    r"it .*? refuses the total\. A run of spaces is one separator everywhere, so a second currency is still a second "
+                    r"one however\s+many spaces come before it",
+     lambda m: amount_runs_on()),
     ("SECURITY.md", r"so is a signed exponent \(`\$1e\+3`\) and an invisible character inside the number\s+\(a zero-width space, a word "
                     r"joiner, a soft hyphen: any number of them\)\. It's an allow-list: right after the number\s+comes the end, a "
                     r"listed space .*? or one listed\s+mark \(, ; : \. \) \] / \|\) followed by the end or such a space; anything else "
                     r".*? refuses it\. Past the spaces and at most\s+one such mark, a second number means the amount reads only when "
                     r"that\s+number is followed "
                     r"by an item count's word .*? any other second\s+number refuses it .*? for a decimal, a whole or a grouped amount "
-                    r"alike,\s+and so does a mark followed by a digit \(`\$12\.34,56`\)\. More totals are refused this way",
+                    r"alike,\s+and so does a mark followed by a digit \(`\$12\.34,56`\) or punctuation after the spaces",
      lambda m: amount_runs_on()),
     ("docs/payments.md", r"or a number that goes on past an amount\s+\(`\$1\.2345`, `\$12\.34\.56`, `\$1 2345\.00`, `\$1e3`, `\$1e\+3`, an "
                          r"invisible character inside it: never read as \$1\.00 or \$12\.34;\s+`\$12\.34 2 items` and `\$12\.34, 2 items` "
