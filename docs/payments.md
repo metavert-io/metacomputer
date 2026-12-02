@@ -252,7 +252,8 @@ compared as Shop's CLI wrote it (every number by its exact text; only fields abo
 expiry, are left out), its total and currency read the same way again, the entry's policy and caps unchanged, and the
 instrument one it offers. A checkout that names two currencies (its own and its total's, say), or one that isn't text, is
 refused before you're asked. After it completes, what Shop reports charging is checked: one total, every currency the
-answer names the same one and the approved one, at most the approved amount. A higher one is reported
+answer names (its own and every total's, of any kind, as text: the rule both reads of the checkout hold) the same one
+and the approved one, at most the approved amount. A higher one is reported
 (`completed_with_a_higher_total`, with `charged`) and the difference goes in the spending record; another currency is
 reported (`completed_in_another_currency`), and so are currencies that disagree (`completed_unverified`): both stop
 that entry's purchases until the spending ages out of its caps' period. An answer that doesn't say plainly what was

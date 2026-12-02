@@ -901,10 +901,26 @@ def shop_currencies_agree():
     the first read's refusal comes before the approval, the second's before the reservation."""
     s = raw("payments/shop/vault/ShopServer.swift")
     terms = s[s.index("func checkoutTerms("):s.index("func opShopComplete(")]
-    return ("for t in all {\n            if let c = t[\"currency\"] {\n                guard let cs = c as? String, cs.uppercased() == cur else {" in terms
-            and 'let all = (co["totals"] as? [Any] ?? []).compactMap { $0 as? [String: Any] }' in terms
+    return ("guard shopCurrencies(co).agree else {" in terms and shop_currency_rule()
             and s.index("let (moneyOpt, twhy) = checkoutTerms(co)") < s.index("let auth = authorizePurchase(")
             and s.index("let m2 = co2.flatMap { checkoutTerms($0).0 }") < s.index("if let why = reserveAccountCompletion(pu, s, tag:"))
+
+
+def shop_currency_rule():
+    """One rule for a Shop answer's currencies: its own, as text, and every currency it and any of its totals (every kind)
+    name, as text and the same one."""
+    s = raw("payments/shop/vault/ShopServer.swift")
+    return ('let all = (d["totals"] as? [Any] ?? []).compactMap { $0 as? [String: Any] }' in s
+            and 'let given = ([d["currency"]] + all.map { $0["currency"] }).compactMap { $0 }' in s
+            and "let agree = own != nil && given.allSatisfy { ($0 as? String)?.uppercased() == own }" in s)
+
+
+def completion_currencies_checked():
+    """What a completion says it charged is verified only when its currencies pass that same rule; disagreeing ones
+    leave it completed_unverified."""
+    s = raw("payments/shop/vault/ShopServer.swift")
+    return (shop_currency_rule() and "let cur3 = shopCurrencies(d3)" in s and "let c3: String? = cur3.agree ? cur3.own : nil" in s
+            and "} else if cur3.own != nil && !cur3.agree {" in s and "declared.count" not in s)
 
 
 def rules_understood():
@@ -3677,7 +3693,13 @@ CLAIMS = [
      and 'outcome = "completed_in_another_currency"' in raw("payments/shop/vault/ShopServer.swift")
      and "if let odd = (p.spend ?? []).first(where: { $0.card == id && $0.unaccounted == true" in raw("vault/PaymentServer.swift")),
     ("SECURITY.md", r"currencies\s+that disagree are never verified \(`completed_unverified`\)",
-     lambda m: "let c3: String? = declared.count == named.count && !declared.isEmpty && Set(declared).count == 1 ? declared[0] : nil" in raw("payments/shop/vault/ShopServer.swift")),
+     lambda m: completion_currencies_checked()),
+    ("SECURITY.md", r"what Shop reports charging is checked: one total, every currency the answer\s+names \(its own and every total's, "
+                    r"of any kind, as text, the rule both reads of the checkout hold\) the same one",
+     lambda m: completion_currencies_checked() and shop_currencies_agree()),
+    ("docs/payments.md", r"every currency the\s+answer names \(its own and every total's, of any kind, as text: the rule both reads "
+                         r"of the checkout hold\) the same one",
+     lambda m: completion_currencies_checked() and shop_currencies_agree()),
     ("SECURITY.md", r"its reservation writes a marker, with an id of its own, into the\s+vault's sealed state before the CLI completes it",
      lambda m: 'let rid = "res:" + randomBytes(16)' in raw("vault/PaymentServer.swift")
      and defaults_accounted()

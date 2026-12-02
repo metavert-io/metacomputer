@@ -4299,7 +4299,8 @@ of the instrument was written settles nothing, like any other whose outcome isn'
 started, or before a byte of the instrument went, sent nothing: it's failed, and its entry isn't blocked.
 After it
 completes, what Shop reports charging is checked: one total, every currency the answer
-names the same one and the approved one, at most the approved amount. A higher amount is reported
+names (its own and every total's, of any kind, as text, the rule both reads of the checkout hold) the same one and
+the approved one, at most the approved amount. A higher amount is reported
 (`completed_with_a_higher_total`) and the difference goes in the spending record; another currency is reported
 (`completed_in_another_currency`) and stops that entry's purchases until it ages out of the caps' period; currencies
 that disagree are never verified (`completed_unverified`) and stop it the same way; no clear total is reported as

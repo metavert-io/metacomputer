@@ -216,20 +216,26 @@ extension UnlockServer {
     /// text, makes it unclear what would be charged. (money, why not)
     func checkoutTerms(_ co: [String: Any]) -> (Money?, String?) {
         guard co["status"] as? String == "ready_for_complete" else { return (nil, "the checkout isn't ready to complete") }
-        let all = (co["totals"] as? [Any] ?? []).compactMap { $0 as? [String: Any] }
-        let totals = all.filter { $0["type"] as? String == "total" }
+        let totals = (co["totals"] as? [Any] ?? []).compactMap { $0 as? [String: Any] }.filter { $0["type"] as? String == "total" }
         guard totals.count == 1, let an = totals[0]["amount"] as? NSNumber, CFGetTypeID(an) != CFBooleanGetTypeID(), !CFNumberIsFloatType(an),
               an.int64Value > 0, an.int64Value <= 1_000_000_000, let cur = (co["currency"] as? String)?.uppercased(), knownCurrencies.contains(cur) else {
             return (nil, "the checkout has no single total in whole minor units of a supported currency")
         }
-        for t in all {
-            if let c = t["currency"] {
-                guard let cs = c as? String, cs.uppercased() == cur else {
-                    return (nil, "the checkout names conflicting currencies (its own \(cur), and another or one that isn't text on its totals): it's unclear what would be charged")
-                }
-            }
+        guard shopCurrencies(co).agree else {
+            return (nil, "the checkout names conflicting currencies (its own \(cur), and another or one that isn't text on its totals): it's unclear what would be charged")
         }
         return (Money(minor: Int(an.int64Value), currency: cur), nil)
+    }
+
+    /// A Shop answer's currencies, held to one rule wherever the vault reads one (both reads of a checkout, and what a
+    /// completion says it charged): its own currency (upper-cased, nil when it names none as text), and whether every
+    /// currency it and its totals name, every kind of total, is text and that same one.
+    func shopCurrencies(_ d: [String: Any]) -> (own: String?, agree: Bool, named: [String]) {
+        let own = (d["currency"] as? String)?.uppercased()
+        let all = (d["totals"] as? [Any] ?? []).compactMap { $0 as? [String: Any] }
+        let given = ([d["currency"]] + all.map { $0["currency"] }).compactMap { $0 }
+        let agree = own != nil && given.allSatisfy { ($0 as? String)?.uppercased() == own }
+        return (own, agree, Array(Set(given.compactMap { ($0 as? String)?.uppercased() })).sorted())
     }
 
     func opShopComplete(_ req: [String: Any], _ who: Requester) -> [String: Any] {
@@ -344,11 +350,10 @@ extension UnlockServer {
         if outcome == "completed" {
             let t3 = (d3["totals"] as? [Any] ?? []).compactMap { $0 as? [String: Any] }.filter { $0["type"] as? String == "total" }
             let a3 = t3.count == 1 ? (t3[0]["amount"] as? NSNumber).flatMap { CFGetTypeID($0) != CFBooleanGetTypeID() && !CFNumberIsFloatType($0) && $0.int64Value > 0 && $0.int64Value <= 1_000_000_000 ? Int($0.int64Value) : nil } : nil
-            // Every currency the answer names (its own, the total's) must be the same one: two never verify, whichever
-            // comes first.
-            let named = [d3["currency"], t3.first?["currency"]].compactMap { $0 }
-            let declared = named.compactMap { ($0 as? String)?.uppercased() }
-            let c3: String? = declared.count == named.count && !declared.isEmpty && Set(declared).count == 1 ? declared[0] : nil
+            // Every currency the answer names (its own, and every total's, of any kind) must be text and the same one,
+            // the rule both checkout reads hold (shopCurrencies): before the charge counts as known and its marker goes.
+            let cur3 = shopCurrencies(d3)
+            let c3: String? = cur3.agree ? cur3.own : nil
             fields["verified"] = false
             if let a = a3, let c = c3, iso4217Codes.contains(c) {
                 fields["charged"] = formatMoney(a, c)
@@ -363,9 +368,9 @@ extension UnlockServer {
                 } else {
                     fields["verified"] = true
                 }
-            } else if Set(declared).count > 1 || declared.count != named.count {
+            } else if cur3.own != nil && !cur3.agree {
                 outcome = "completed_unverified"
-                warning = "Shop's answer names conflicting currencies for what it charged (\(Set(declared).sorted().joined(separator: ", ")))"
+                warning = "Shop's answer names conflicting currencies for what it charged (\(cur3.named.joined(separator: ", ")))"
             } else {
                 outcome = "completed_unverified"
                 warning = "Shop's answer doesn't say plainly what it charged (one total and its currency)"

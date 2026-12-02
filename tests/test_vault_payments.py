@@ -308,6 +308,8 @@ if (a[0] === "checkout" && a[1] === "complete") {
     data.totals = [{ type: "total", amount: Number(val("complete-total", val("checkout-total", "1579"))) }];
     data.currency = val("complete-currency", "USD");
     if (has("complete-total-currency")) data.totals[0].currency = val("complete-total-currency");
+    // Another total in the answer (a subtotal) and its currency, as JSON (a code, a number, null).
+    if (has("complete-subtotal-currency")) data.totals.push({ type: "subtotal", amount: data.totals[0].amount - 129, currency: JSON.parse(val("complete-subtotal-currency")) });
   }
   say({ ok: true, v: 1, data });
 }
@@ -3102,6 +3104,22 @@ def run(td, procs):
               "never completes, and since nothing reached it the outcome is failed, not unknown: the entry isn't blocked, and "
               "its next checkout completes", not c4 and outcome(rq) == "failed" and "nothing reached Shop's CLI" in reason(rq)
               and r5.returncode == 0 and outcome(r5) == "completed", (outcome(rq), c4, r5.stdout[-200:]))
+        lock2(uv)
+
+        # S5. What a completion says it charged is held to the checkout reads' rule: every currency it names, any total's,
+        # text and its own; otherwise the charge isn't known, its marker stays and the entry waits to be settled.
+        uv = unlock3()
+        bad5 = {}
+        for nm, content in (("EUR", '"EUR"'), ("number", "978"), ("null", "null")):
+            shopflag("complete-subtotal-currency", content=content)
+            r5a = complete3("s5" + nm, "--account", "other")
+            shopflag("complete-subtotal-currency", on=False)
+            r5b = complete3("s5b" + nm, "--account", "other")
+            rc5, out5 = resolve3("other")
+            bad5[nm] = (outcome(r5a), js(r5a.stdout).get("verified"), r5b.returncode, "isn't settled yet" in reason(r5b), "Settled 1" in out5)
+        check("S5: a completion whose answer gives a subtotal in EUR, or a subtotal currency that's a number or null, beside its "
+              "USD total isn't taken as verified (completed_unverified): its marker stays, so the entry's next checkout is refused "
+              "until it's settled", all(v[0] == "completed_unverified" and v[1] is False and v[2] == 2 and v[3] and v[4] for v in bad5.values()), bad5)
         lock2(uv)
 
     # --- no value anywhere -------------------------------------------------------------------------------------------------

@@ -126,6 +126,14 @@ All notable changes to metacomputer are recorded here. The format follows
   is asked or approved (one with no currency of its own was refused already). Tests: `tests/test_vault_payments.py`
   section 15 (a payable total in EUR, a currency that's a number or null, a subtotal in EUR, no currency: refused, never
   completed; the same currency in lower case: completed).
+- **What a Shop completion says it charged is held to the checkout's currency rule** (`payments/shop/vault/ShopServer.swift`
+  shopCurrencies; SECURITY.md and docs/payments.md, "Paying for things"). The check after a completion compared only the
+  answer's own currency and its payable total's, so an answer whose subtotal (or another total) named a different
+  currency, or one that's a number or null, still counted as verified and its marker went. Now one function holds every
+  read of a Shop answer to the same rule: its own currency, as text, and every currency it and any of its totals name
+  the same one. A completion that fails it is `completed_unverified`, and its entry buys nothing until it's settled.
+  Tests: `tests/test_vault_payments.py` section 16 (S5: a subtotal in EUR, or a subtotal currency that's a number or
+  null, beside a USD total).
 - **An /agents.md rule the vault can't read is "can't tell", never permission**
   (`payments/merchant-rules/vault/MerchantRules.swift` parseAgentsMD; SECURITY.md and docs/payments.md, "Paying for
   things"; payments/merchant-rules/README.md). A store's /agents.md that said "Do not automate checkout." matched none
