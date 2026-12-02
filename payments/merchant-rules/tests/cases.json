@@ -91,6 +91,18 @@
     {"text": "Automated purchasing is welcome.\n\n## Notifications\nWe send order.created and order.paid events to the URL you register, signed with your shared secret. Retries back off for a day.\n", "card_fill": "unclear",
      "forbids": [], "buyer_continues": false, "shopify": false},
     {"text": "# Store API\n\nUse GET /v1/products to list products. Each product has an id, a title and a price in minor units.\n\n## Rate limits\nRequests are counted per key.\n", "card_fill": "unclear",
+     "forbids": [], "buyer_continues": false, "shopify": false},
+    {"text": "Agents may buy.\n\n> No automated\n> checkout.", "card_fill": "forbidden",
+     "forbids": ["no-scripted-checkout"], "buyer_continues": false, "shopify": false},
+    {"text": "Agents may buy.\n\n> Ask the buyer to\n> complete checkout.", "card_fill": "forbidden",
+     "forbids": [], "buyer_continues": true, "shopify": false},
+    {"text": "Agents may buy.\n\n- No automated\n  checkout.\n", "card_fill": "forbidden",
+     "forbids": ["no-scripted-checkout"], "buyer_continues": false, "shopify": false},
+    {"text": "Agents may buy.\n\n- Ask the buyer to\n  complete checkout.\n", "card_fill": "forbidden",
+     "forbids": [], "buyer_continues": true, "shopify": false},
+    {"text": "Agents may buy.\n\n1. Agents must never enter card\n   details for a buyer.\n", "card_fill": "forbidden",
+     "forbids": ["no-card-entry"], "buyer_continues": false, "shopify": false},
+    {"text": "# Agents may buy\n## No automated\ncheckout.\n", "card_fill": "unclear",
      "forbids": [], "buyer_continues": false, "shopify": false}
   ]
 }

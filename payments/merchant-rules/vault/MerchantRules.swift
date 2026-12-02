@@ -174,7 +174,10 @@ func parseAgentsMD(_ text: String) -> (forbids: [String], buyerContinues: Bool, 
         "\\bask the (?:buyer|user|customer|shopper|human) to (?:continue|complete|finish|pay)\\b",
         "\\bhand (?:off|over)\\b\(s){0,40}\\b(?:buyer|user|customer|shopper|human)\\b",
     ]
-    func any(_ ps: [String]) -> Bool { ps.contains { matches(t, $0) } }
+    // One parse decides everything: bans and handoffs are found in the same blocks and sentences the understood check
+    // reads (rulesBlocks: blockquote markers stripped, wrapped lines joined), so a rule it recognises is always enforced.
+    let blocks = rulesBlocks(text)
+    func any(_ ps: [String]) -> Bool { blocks.contains { b in b.sentences.contains { x in ps.contains { matches(x, $0) } } } }
     var forbids: [String] = []
     if any(scripted) { forbids.append("no-scripted-checkout") }
     if any(cardEntry) { forbids.append("no-card-entry") }
@@ -192,7 +195,7 @@ func parseAgentsMD(_ text: String) -> (forbids: [String], buyerContinues: Bool, 
     func rule(_ x: String) -> Bool { (scripted + cardEntry + handoff).contains(where: { matches(x, $0) }) }
     func permissive(_ x: String) -> Bool { permissiveClauses.contains(where: { matches(x, $0) }) }
     var understood = true, titled = false
-    for block in rulesBlocks(text) {
+    for block in blocks {
         let onTopic = block.sentences.contains { matches($0, topic) }
         if block.sentences.count == 1, block.sentences[0].split(separator: " ").allSatisfy({ rulesTitleWords.contains(String($0)) }) {
             titled = onTopic                // a heading or label: what comes next speaks of its topic
@@ -210,7 +213,6 @@ func parseAgentsMD(_ text: String) -> (forbids: [String], buyerContinues: Bool, 
     // anywhere outside a ban, a handoff or a permissive form the vault knows, in any block, heading or list item, with a
     // topic word or without, leaves the rules "can't tell" ("Agents may buy." then "Only with prior written consent.", or
     // "## Automated checkout" then "### Disabled"): a permission survives only with nothing restrictive left over.
-    let blocks = rulesBlocks(text)
     for block in blocks {
         if block.sentences.contains(where: { !rule($0) && !permissive($0) && matches($0, rulesRestrictiveWords) }) { understood = false }
     }
@@ -517,6 +519,11 @@ private func merchantRulesSelftest(_ check: RailCheck) {
     check("agents.md: with a permission, every other line must be recognised (a rule, a title, a thank-you, a contact line)",
           unrecognised.allSatisfy { !parseAgentsMD($0).understood && parseAgentsMD($0).forbids.isEmpty }
           && parseAgentsMD("Shipping takes three days.\n").understood)
+    let quoted = parseAgentsMD("Agents may buy.\n\n> No automated\n> checkout.")
+    let quotedHandoff = parseAgentsMD("Agents may buy.\n\n> Ask the buyer to\n> complete checkout.")
+    check("agents.md: one parse decides what's recognised and what's enforced (a quoted, wrapped ban or handoff is one)",
+          quoted.forbids == ["no-scripted-checkout"] && quotedHandoff.buyerContinues
+          && parseAgentsMD("Agents may buy.\n\n- Ask the buyer to\n  complete checkout.\n").buyerContinues)
     check("UCP profile: handlers and AP2", parseUCPProfile(Array(#"{"payment":{"handlers":[{"id":"dev.shopify.shop_pay"},{"id":"com.google.pay"}]},"capabilities":["dev.ucp.shopping.ap2_mandate"]}"#.utf8))
           .map { $0.handlers == ["com.google.pay", "dev.shopify.shop_pay"] && $0.ap2 && $0.shopify } == true)
 }

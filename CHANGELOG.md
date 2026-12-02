@@ -168,6 +168,15 @@ All notable changes to metacomputer are recorded here. The format follows
   the same one. A completion that fails it is `completed_unverified`, and its entry buys nothing until it's settled.
   Tests: `tests/test_vault_payments.py` section 16 (S5: a subtotal in EUR, or a subtotal currency that's a number or
   null, beside a USD total).
+- **A ban or a handoff in /agents.md is found where it's recognised** (`payments/merchant-rules/vault/MerchantRules.swift`
+  parseAgentsMD; SECURITY.md, "Paying for things"). The understood check read the file's blocks (blockquote markers
+  stripped, wrapped lines joined), but the bans and handoffs were looked for in the whole file as one text, markers and
+  all: "> No automated" / "> checkout." and "> Ask the buyer to" / "> complete checkout." beside a permission were
+  recognised as rules but enforced as neither, so an agent card paid. Now one parse decides both: bans and handoffs are
+  found in the same blocks and sentences. Tests: `payments/merchant-rules/tests/cases.json` (those two, a ban and a
+  handoff, and their wrapped list-item variants: forbidden; a numbered item's wrapped card-entry ban: forbidden; a ban
+  split across two headings and a paragraph is now "unclear", where the whole-file text read it as a ban: never
+  allowed either way), the selftest.
 - **A permission in /agents.md counts only in a file the vault can read in full** (`payments/merchant-rules/vault/
   MerchantRules.swift` parseAgentsMD, rulesNeutralLines; SECURITY.md and docs/payments.md, "Paying for things"). A
   condition with none of the restricting words ("Agents may buy." then "After obtaining written authorization.", "With

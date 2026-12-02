@@ -4083,8 +4083,10 @@ a purchase sends one.
    permission, every other sentence, fragment and heading must be recognised too (a ban, a handoff, a permissive form, a
    title that only names the topic, a thank-you, or a contact line that's only a web or email address); anything else
    ("After obtaining written authorization.", "Exclusively via our API.", pages of API documentation) makes it "can't
-   tell": a permission counts only in a file the vault can read in full. So rules the vault can't read in full are
-   "can't tell" for an agent card, which then hands payment to you. Only a 404 or 410 counts as none.
+   tell": a permission counts only in a file the vault can read in full. One parse decides all of it: the bans and the
+   handoffs are found in the same blocks and sentences (blockquote markers stripped, wrapped lines joined), so a rule
+   the vault recognises is always enforced (a quoted, wrapped "No automated checkout." is a ban). So rules the vault
+   can't read in full are "can't tell" for an agent card, which then hands payment to you. Only a 404 or 410 counts as none.
    Anything else (a larger file, a web
    page, another type, another answer, no answer) is "can't tell", never permission: an agent card refuses then, and an
    asking card's question and its summary (Touch ID, `requests`, a passphrase approval) say "can't tell". A UCP profile
