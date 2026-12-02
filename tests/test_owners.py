@@ -210,6 +210,11 @@ def procinfo_checks():
                 diff["command"].append((pid, v["command"][:60], k["command"][:60]))
         if k["exe"] != owners_exe(pid):
             diff["exe"].append(pid)
+    # The executable outside is read after `after`, so a process that ended (or whose pid was reused) since then reads
+    # differently: as above, only what ps still lists the same way, read once more, is compared.
+    if diff["exe"]:
+        later = ps_snapshot()
+        diff["exe"] = [p for p in diff["exe"] if later.get(p) == stable[p]]
     check(f"...the same pids as ps (all but those started or ended between the reads): {len(stable)} compared",
           len(stable) > 50 and len(set(before) & set(after) - set(kern)) <= 3, sorted(set(before) & set(after) - set(kern))[:5])
     check("...each one's parent the same as ps's", stable and not diff["ppid"], diff["ppid"][:5])
