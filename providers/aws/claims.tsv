@@ -44,7 +44,7 @@ docs/aws.md	A host is released only with no instance on it and once its 24 hours
 docs/aws.md	A host is released only with no instance on it and once its 24 hours are over, by its id after reading it again	adapter.py	        if h["instances"]:
 docs/aws.md	A host is released only with no instance on it and once its 24 hours are over, by its id after reading it again	adapter.py	        if after is None or self._wall() < after:
 docs/aws.md	tagged `metacomputer=dedicated-host`, the operation and its claim as it's allocated	adapter.py	HOST_TAG = "dedicated-host"
-docs/aws.md	tagged `metacomputer=dedicated-host`, the operation and its claim as it's allocated	adapter.py	"ClientToken": op,\n
+docs/aws.md	tagged `metacomputer=dedicated-host`, the operation and its claim as it's allocated	adapter.py	"ClientToken": f"{op}-{zone}",
 docs/aws.md	\*\*no key pair\*\* \(ec2-macos-init doesn't need one	machost.py	!KeyName
 docs/aws.md	\*\*no key pair\*\* \(ec2-macos-init doesn't need one	adapter.py	!KeyName
 docs/aws.md	\*\*The metadata service turned off\*\* at the instance	machost.py	        api.metadata_off(iid)
