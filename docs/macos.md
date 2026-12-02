@@ -1,7 +1,8 @@
 # macOS computers
 
 A macOS computer is a macOS virtual machine on this Mac (or on another Mac of yours that keeps VMs for this one:
-[hosts.md](hosts.md)) that your agent drives the way it drives an Ubuntu one:
+[hosts.md](hosts.md), such as an EC2 Mac that metacomputer rents in your AWS account: [aws.md](aws.md#macos-an-ec2-mac-host),
+not yet tested live) that your agent drives the way it drives an Ubuntu one:
 through Cua Driver inside the VM, with every hub guard, on the same isolated network. It's for developing and testing
 on macOS: your apps and installers, sites in Safari, documents in TextEdit, scripts.
 
@@ -240,4 +241,5 @@ passes `plutil -lint`.
 - `desktop-restart`: `metacomputer restart` restarts the whole computer instead.
 - `browser profiles --new` and `--delete`: Safari's own profile is the one there is (`browser profiles` lists it).
 - `metacomputer shot`: `metacomputer call get_desktop_state` saves Cua Driver's screenshot instead (in screenshots/).
-- macOS computers in a cloud. Another Mac of yours can keep them for this one: [hosts.md](hosts.md).
+- macOS computers in a cloud other than Amazon EC2's Mac hosts ([aws.md](aws.md#macos-an-ec2-mac-host); not yet
+  tested live). Another Mac of yours can keep them for this one: [hosts.md](hosts.md).

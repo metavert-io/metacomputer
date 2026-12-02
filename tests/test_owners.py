@@ -178,9 +178,14 @@ def procinfo_checks():
     # Every process of this Mac, as ps lists it and as the kernel gives it where ps can't start: the same answers. A
     # process that changed between the reads (one that renames itself, one started or ended meanwhile) is left out:
     # ps is read before and after, and only what it says twice the same way is compared.
+    # Executables likewise: each read from outside before and after the inside read, with the kernel's exact start time
+    # (so a reused pid is another process), and compared only where the two outside reads agree and the inside read
+    # saw the same process (a program whose file was replaced or that ended meanwhile is left out).
     before = ps_snapshot()
+    exe_before = {p: owners_ident(p) for p in before}
     r = run([sys.executable, "-c", DUMP, lib])
     after = ps_snapshot()
+    exe_after = {p: owners_ident(p) for p in after}
     try:
         got = json.loads(r.stdout)
         kern = {int(k): v for k, v in got["procs"].items()}
@@ -191,7 +196,7 @@ def procinfo_checks():
     stable = {p: v for p, v in before.items() if after.get(p) == v and p in kern}
     me = os.getuid()
     diff = {"ppid": [], "lstart": [], "comm": [], "command": [], "exe": [], "start": []}
-    exact = own = 0
+    exact = own = exes = 0
     for pid, v in stable.items():
         k = kern[pid]
         if k["ppid"] != v["ppid"]:
@@ -208,8 +213,11 @@ def procinfo_checks():
             own += 1
             if k["command"].strip() != v["command"]:
                 diff["command"].append((pid, v["command"][:60], k["command"][:60]))
-        if k["exe"] != owners_exe(pid):
-            diff["exe"].append(pid)
+        ident = exe_after.get(pid)
+        if ident and ident[1] is not None and exe_before.get(pid) == ident and k["start"] == ident[1]:
+            exes += 1
+            if k["exe"] != ident[0]:
+                diff["exe"].append(pid)
     check(f"...the same pids as ps (all but those started or ended between the reads): {len(stable)} compared",
           len(stable) > 50 and len(set(before) & set(after) - set(kern)) <= 3, sorted(set(before) & set(after) - set(kern))[:5])
     check("...each one's parent the same as ps's", stable and not diff["ppid"], diff["ppid"][:5])
@@ -219,8 +227,8 @@ def procinfo_checks():
           "the same", exact > 20 and not diff["comm"], diff["comm"][:3])
     check(f"...and its command line (ps command=), for every one the kernel can render exactly: {own} the same",
           own > 20 and not diff["command"], diff["command"][:3])
-    check("...and its executable (its text image, which recognition reads) the same inside as outside",
-          stable and not diff["exe"], diff["exe"][:5])
+    check(f"...and its executable (its text image, which recognition reads) the same inside as outside: {exes} compared",
+          exes > 50 and not diff["exe"], diff["exe"][:5])
     others_ = [p for p, v in kern.items() if p in stable and v["inexact"]]
     check("...and every name it can't tell (another account's process: only setuid-root ps reads those) marked so",
           kern.get(1, {}).get("inexact") is True and others_ and all(kern[p]["command"] is None for p in others_),
@@ -459,13 +467,14 @@ def forged_row_checks():
           == "M^@\\240M-i\\011\\012^?", (k.kname, getattr(procinfo, "vis_c", None)))
 
 
-def owners_exe(pid):
+def owners_ident(pid):
+    """A process's executable and the kernel's exact start time, read from outside (lib/procinfo.py)."""
     sys.path.insert(0, os.path.join(LAB, "lib"))
     try:
         import procinfo
-        return procinfo.exe(pid)
+        return procinfo.exe(pid), procinfo.start(pid)
     except ImportError:
-        return "no lib/procinfo.py"
+        return "no lib/procinfo.py", None
 
 
 def main():

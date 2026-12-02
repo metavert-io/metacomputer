@@ -196,6 +196,10 @@ All notable changes to metacomputer are recorded here. The format follows
   has no Mac host free in one zone while another has one. A zone is left only on EC2's "no capacity" answer, after
   a look by the operation's tag finds nothing allocated; each zone's request has its own idempotency token, and a
   refusal with every zone full names them ([docs/aws.md](docs/aws.md), "No host free in a zone").
+- **docs/macos.md no longer lists every macOS computer in a cloud as unsupported**: Amazon EC2's Mac hosts are the
+  exception ([docs/aws.md](docs/aws.md), "macOS: an EC2 Mac host"; not yet tested live), there and in its opening
+  paragraph. docs/aws.md also says why an AWS *project* account can't allocate a Mac host (its plan's service control
+  policy denies `ec2:AllocateHosts`) and what lifting that takes, citing AWS's pages.
 
 ## [0.8.0] - 2026-12-01
 
