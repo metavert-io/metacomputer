@@ -2884,7 +2884,7 @@ def run(td, procs):
         # exponent, a modifier letter or another script's decimal mark refuse it; a decimal amount ends at any space.
         bad2 = {}
         for txt in ("Total $1 2345.00", "Total $1, 234.56", "Total $12..34", "Total €1 234 56", "Total $1e3", "Total CHF 1ʼ234.50",
-                    "Total $1٫2345"):
+                    "Total $1٫2345", "Total $12.34,56"):
             sflag("read-text", txt)
             r2_ = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
             bad2[txt] = (r2_.returncode, js(r2_.stdout).get("reason", "")[:160])
@@ -2894,16 +2894,27 @@ def run(td, procs):
         sflag("read-text", "Total $1.23 2 items")
         r2_ = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
         client("pay", "--purchase", js(r2_.stdout).get("purchase_id") or "0" * 32, "--done")
+        # A comma or a semicolon and a space after the cents end the amount too (no grouping follows a decimal part).
+        read2 = {}
+        for txt, want in (("Total $1.11, 2 items", "USD 1.11"), ("Total $1.12; 2 items", "USD 1.12")):
+            sflag("read-text", txt)
+            r2b = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
+            read2[txt] = (r2b.returncode, js(r2b.stdout).get("total"), js(r2b.stdout).get("reason", "")[:160], want)
+            client("pay", "--purchase", js(r2b.stdout).get("purchase_id") or "0" * 32, "--done")
         sflag("read-text", "Total $1.00")
         refused2 = ["Total $1 2345.00", "Total $1 23.45", "Total $1, 234.56", "Total $12..34", "Total $12,,34", "Total €1 234 56",
-                    "Total $1e3", "Total CHF 1ʼ234.50", "Total $1٫2345"]
+                    "Total $1e3", "Total CHF 1ʼ234.50", "Total $1٫2345", "Total $12.34,56"]
         check("S2: an agent card at a page whose total doesn't end at a token boundary ($1 2345.00, $1, 234.56, $12..34, "
-              "€1 234 56, $1e3, CHF 1ʼ234.50, $1٫2345) pays nothing: refused, never read as its first part; a total "
+              "€1 234 56, $1e3, CHF 1ʼ234.50, $1٫2345, $12.34,56) pays nothing: refused, never read as its first part; a total "
               "with its cents followed by a non-breaking space and an item count reads as it is (USD 1.23); and the selftest's "
               "shapes", all(v[0] == 2 and "can't be read one way only" in v[1] for v in bad2.values())
               and r2_.returncode == 0 and js(r2_.stdout).get("total") == "USD 1.23"
               and all(f"PASS  page total '{t}'" in st.stdout for t in refused2 + ["Total $12.34 2 items", "Total $12.34 2 items"]),
               (bad2, r2_.stdout[-200:], [t for t in refused2 if f"PASS  page total '{t}'" not in st.stdout]))
+        check("S2: a total with its cents followed by a comma or a semicolon, a space and an item count ($1.11, 2 items; "
+              "$1.12; 2 items) reads as it is and the agent card pays it; and the selftest's shapes ($12.34, 2 items; $12.34; 2 items)",
+              all(v[0] == 0 and v[1] == v[3] for v in read2.values())
+              and all(f"PASS  page total '{t}'" in st.stdout for t in ("Total $12.34, 2 items", "Total $12.34; 2 items")), read2)
         u.send("\x03")
         u.wait(20)
         outputs.append(u.text())

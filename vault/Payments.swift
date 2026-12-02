@@ -208,7 +208,9 @@ func pageNumber(_ raw: String, currency: String?) -> Int? {
 /// then a digit ("1e3", "1ʼ234": a modifier letter); a mark a number could use (any punctuation but a bracket, a
 /// modifier symbol, any space) followed by a digit, at once or after one more such mark or space ("1.2345", "12..34",
 /// "1, 234.56", "1 2345.00", "€1 234 56", "1٫2345"). A number that has its decimal part already ends at a space of any
-/// kind ("Total $12.34 2 items", with a non-breaking space too); one without it doesn't end at a space before a digit.
+/// kind ("Total $12.34 2 items", with a non-breaking space too), and at a mark followed by a space ("Total $12.34, 2
+/// items": no grouping follows a decimal part), though not at a mark followed by a digit ("$12.34,56"); one without it
+/// doesn't end at a space before a digit.
 func numberRunsOn(_ after: String, hasDecimal: Bool) -> Bool {
     let u = Array(after.unicodeScalars.prefix(3))
     func digit(_ i: Int) -> Bool { i < u.count && u[i].properties.generalCategory == .decimalNumber }
@@ -224,7 +226,7 @@ func numberRunsOn(_ after: String, hasDecimal: Bool) -> Bool {
     if digit(0) { return true }
     if CharacterSet.letters.contains(u[0]) { return digit(1) }
     if space(0) { return !hasDecimal && (digit(1) || ((mark(1) || space(1)) && digit(2))) }
-    if mark(0) { return digit(1) || ((mark(1) || space(1)) && digit(2)) }
+    if mark(0) { return digit(1) || ((mark(1) || (space(1) && !hasDecimal)) && digit(2)) }
     return false
 }
 
@@ -740,7 +742,8 @@ func paymentSelftest(_ check: (String, Bool) -> Void) {
         ("Total $12,,34", nil, nil, nil), ("Total €1 234 56", nil, nil, nil), ("Total $1e3", nil, nil, nil), ("Total CHF 1\u{02BC}234.50", nil, nil, nil),
         ("Total $1\u{066B}2345", nil, nil, nil),
         ("Total $12.34.", nil, 1234, "USD"), ("Total $1,234.56, tax included", nil, 123456, "USD"), ("Total $12.34 2 items", nil, 1234, "USD"),
-        ("Total $12.34\u{00A0}2 items", nil, 1234, "USD"),
+        ("Total $12.34\u{00A0}2 items", nil, 1234, "USD"), ("Total $12.34, 2 items", nil, 1234, "USD"), ("Total $12.34; 2 items", nil, 1234, "USD"),
+        ("Total $12.34,56", nil, nil, nil),
         ("Total: 1 234,56 €", nil, 123456, "EUR"), ("Total 12,5 €", nil, 1250, "EUR"), ("Total $1,234,567.89", nil, 123456789, "USD"),
         ("Total €12,345", nil, 1234500, "EUR"), ("Total 12.34USD", nil, 1234, "USD"), ("Total $0.99", nil, 99, "USD"), ("Total: 12,34\u{00A0}€", nil, 1234, "EUR")]
     for (text, cur, want, wantCur) in totals {

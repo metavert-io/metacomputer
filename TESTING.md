@@ -3486,7 +3486,7 @@ manual steps below.
 
 ### Paying for things: `tests/test_vault_payments.py`, `tests/test_payments_vm.py`
 
-`python3 tests/test_vault_payments.py` (224 checks, 225 with the AP2 SDK, 226 with `MCOMP_TEST_PUBLIC_NET=1` too; about 7 minutes with its build; no VM) runs itself inside a
+`python3 tests/test_vault_payments.py` (225 checks, 226 with the AP2 SDK, 227 with `MCOMP_TEST_PUBLIC_NET=1` too; about 7 minutes with its build; no VM) runs itself inside a
 stand-in agent session (a process named `claude`), so it doesn't matter what runs it. It uses a TEST build of the vault, an ssh stub
 for the VM, a stand-in merchant on this Mac's loopback (its `/agents.md` and UCP profile, served as the check says; the
 test build fetches loopback origins only with `MCOMP_VAULT_TEST_FETCH_LOOPBACK=1`) and a stand-in for Shopify's `shop`
@@ -3532,7 +3532,8 @@ S1-S6 are the review of those fixes, each failing on the build before its own: S
 /agents.md gives permission with a limit or a "but" after it, or whose list's next item restricts the one before
 (and the selftest's line); S2, totals whose number doesn't end at a token boundary refused (a space and more digits, a
 separator twice or with a space, an exponent, a modifier letter or another script's decimal mark as a separator) while
-one with its cents, a non-breaking space and an item count reads (and the selftest's shapes); S3 (section 16, a vault
+one with its cents, a non-breaking space and an item count reads, and one with a comma or a semicolon and a space
+after its cents (and the selftest's shapes, `$12.34,56` refused); S3 (section 16, a vault
 of its own, the defaults at first), a completion through the defaults whose outcome isn't known still holding purchases
 once an entry named `shop` is stored, until `spend-resolve --shop-defaults`, one of a removed entry holding another
 entry's purchases until `spend-resolve --reservation ID` (the listing names both), and a completion settled by hand
