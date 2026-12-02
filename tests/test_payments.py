@@ -315,22 +315,42 @@ def vault_checks(td):
         except Exception as e:  # noqa: BLE001
             check(f"{r}: its own checks (payments/{r}/tests/checks.py) ran", False, f"{type(e).__name__}: {e}")
         check(f"{r}: its own checks (payments/{r}/tests/checks.py) made at least one check", len(results) > before)
-    # A rail's requests are its own: none is one the core's dispatch serves (Server.swift), so a rail's withdrawableOps
-    # can't make a core request withdrawable, and every withdrawable one is among its ops.
+    # What the rails declare, as the vault evaluates it (`_payment_rails`, test builds only), never as their source is
+    # written: each rail's requests are its manifest's and its own, none is the core's, and the core's requests stay the
+    # core's whatever a rail declares (a probe rail that names lock, pay and status as its own takes none of them).
+    ev = json.loads(subprocess.run([b, "_payment_rails"], capture_output=True, text=True, env=nov).stdout or "{}")
     server = open(os.path.join(LAB, "vault", "Server.swift")).read()
-    core_ops = set(re.findall(r'^\s+case "([a-z_]+)":(?: res =|\n)', server, re.M))
-    clash, stray = [], []
+    body = server[server.index("    func dispatch("):server.index("res = serveRail(op, req, who)")]
+    switch = set(re.findall(r'^\s+case "([a-z_]+)":', body, re.M))
+    core_ops = set(ev.get("core_ops", []))
+    check("the core's requests (Server.swift coreOps, evaluated) are its dispatch's switch, and lib/paykit/manifests.py "
+          "CORE_REQUESTS", len(core_ops) > 30 and core_ops == switch == set(manifests.CORE_REQUESTS),
+          (sorted(core_ops ^ switch), sorted(core_ops ^ set(manifests.CORE_REQUESTS))))
+    rails = {x["name"]: x for x in ev.get("rails", [])}
+    check("the vault's rails are the registry's, in its order", [x["name"] for x in ev.get("rails", [])] == list(registry.RAILS),
+          list(rails))
     for r in registry.RAILS:
-        text = "\n".join(open(os.path.join(LAB, f)).read() for f in vault.rail_files(r)[0])
-
-        def literal(name):
-            m = re.search(rf"static var {name}: Set<String> {{ \[([^\]]*)\] }}", text)
-            return set(re.findall(r'"([a-z0-9_]+)"', m.group(1))) if m else set()
-        ops, wd = literal("ops"), literal("withdrawableOps")
-        clash += [(r, o) for o in ops | wd if o in core_ops]
-        stray += [(r, o) for o in wd - ops]
-    check("no rail's request is one the core's dispatch serves (nor marked withdrawable there), and each withdrawable "
-          "request is among its rail's own", len(core_ops) > 30 and not clash and not stray, (sorted(core_ops)[:5], clash, stray))
+        m, x = manifests.manifest(r), rails.get(r, {})
+        ops, wd, se = set(x.get("ops", [])), set(x.get("withdrawable", [])), set(x.get("success_events", {}))
+        check(f"{r}: its requests, as the vault evaluates them, are its manifest's ({', '.join(m['requests']) or 'none'}), "
+              "none is the core's, and each is served by it", ops == set(m["requests"]) and not ops & core_ops
+              and all(ev.get("served", {}).get(o) == r for o in ops), (sorted(ops), m["requests"], ev.get("served")))
+        check(f"{r}: what it may have withdrawn and its success events are among its own requests", wd <= ops and se <= ops,
+              (sorted(wd), sorted(se), sorted(ops)))
+        check(f"{r}: its commands, as the vault evaluates them, are its manifest's, and none is the core's",
+              set(x.get("commands", [])) == set(m["commands"]) and not set(m["commands"]) & set(ev.get("core_commands", [])),
+              (x.get("commands"), m["commands"]))
+    rail_wd = set().union(*[set(x.get("withdrawable", [])) for x in rails.values()]) if rails else set()
+    check("the requests a requester may withdraw are the core's own list and the rails' own (Server.swift withdrawableOps)",
+          set(ev.get("withdrawable", [])) == set(ev.get("core_withdrawable", [])) | rail_wd == set(ev.get("core_withdrawable", []))
+          | set(ev.get("rail_withdrawable", [])) and not rail_wd & core_ops, (ev.get("withdrawable"), sorted(rail_wd)))
+    pr = ev.get("probe", {})
+    check("a rail that declares core requests as its own (lock, pay, status: serve, withdraw, a success event) takes none "
+          "of them: the core serves them, they're withdrawable only as the core says, their events are the core's; its own "
+          "request (probe_op) is its", all(pr.get("served", {}).get(o) == "" and pr.get("success_events", {}).get(o) == ""
+                                           and o not in pr.get("rail_withdrawable", []) for o in ("lock", "pay", "status"))
+          and pr.get("served", {}).get("probe_op") == "core-ops-probe" and "probe_op" in pr.get("rail_withdrawable", [])
+          and pr.get("success_events", {}).get("probe_op") == "probe.op", pr)
     # A rail's word is reached only where the core has none: the core's forms and requests are its own.
     core = subprocess.run(["git", "-C", LAB, "show", "HEAD:vault/ArgSpecs.swift"], capture_output=True, text=True).stdout
     src = open(os.path.join(LAB, "vault", "PaymentRails.swift")).read()

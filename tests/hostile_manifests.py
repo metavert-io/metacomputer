@@ -772,6 +772,8 @@ def payments(check):
     # words, commands, routes, programs: each a word of its own shape
     for key, value in (("words", [".*"]), ("words", ["shop cli"]), ("words", []), ("words", ["x"]), ("words", ["Shop", "Shop"]),
                        ("commands", ["shop complete"]), ("commands", ["`x`"]), ("commands", ["-x"]),
+                       ("requests", ["pay"]), ("requests", ["lock", "shop_card"]), ("requests", ["shop-card"]),
+                       ("requests", "shop_card"), ("requests", ["shop_card", "shop_card"]),
                        ("route", "Shop"), ("route", '"shop"; x'), ("route", "card"), ("route", "keyboard"),
                        ("program", "../../bin/sh"), ("program", "shop.sh"),
                        ("cli", "shop; rm -rf"), ("signals", ["two\nlines"]), ("signals", "one")):
@@ -780,6 +782,13 @@ def payments(check):
         check(f"{key} {str(value)[:24]!r} is refused, naming {field}", named(bad[0], field) and bad[1][0] == "refused", bad[:2])
     check("cli without program (or program without cli) is refused", refused("shop", lambda raw: raw.pop("program"), "'cli'")[1][0]
           == "refused")
+    # two rails naming one request: the vault would serve it from the first only, so the build refuses both
+    with patched("shop", lambda raw: raw.__setitem__("requests", ["shop_complete", "ap2_sign"])):
+        clash = manifests.conflicts()
+        swift = outcome(lambda: vault.problems() or vault.swift())
+    check("two rails that name one request (shop and ap2: ap2_sign) are refused by conflicts() and the vault's build",
+          any("request 'ap2_sign'" in c for c in clash) and (swift[0] == "refused" or isinstance(swift[1], list)
+                                                              and any("request 'ap2_sign'" in c for c in swift[1])), (clash, swift))
     # CODEOWNERS
     for owners in (["@x\n* @attacker"], ["@x /"], ["jon"], ["@x\r@y"], []):
         check(f"owners {owners!r} are refused, naming 'owners'", refused("ap2", top("owners", owners), "'owners'")[3]

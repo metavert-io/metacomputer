@@ -181,6 +181,7 @@ func runMain(_ argv: [String]) -> Int32 {
         // The command line against its form's declaration (vault/ArgSpecs.swift), before anything runs.
         #if MCOMP_VAULT_TESTING
         if cmd == "_argspecs" { return cmdArgSpecs() }
+        if cmd == "_payment_rails" { return cmdPaymentRails() }
         if !["test-legacy-totp-link", "test-agent-kind", "test-sink-cases", "test-mint-record"].contains(cmd) { try checkArgs(cmd, rest) }
         // Test builds: MCOMP_PARSE_ONLY=1 ends a command line its declaration took (tests/test_vault_ops.py's valid rows),
         // with 99 ("parse only: nothing was done"), never success.

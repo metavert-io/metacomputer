@@ -3554,10 +3554,13 @@ with its test build of the vault, or `MCOMP_VAULT_TEST_BIN`; no VM) checks:
   LINT_PREFIXES, PRINTED, LINT_WORDS, LINT_ALLOW: mostly the core's decisions kept where they were, and text people read
   word for word); every allowance must still be needed, and an allowed line with more rail logic on it is flagged;
 - hostile manifests (tests/hostile_manifests.py payments): a Swift type that would end the registry's line, words,
-  commands, routes, programs, owners and docs values that would break out of where they land are refused by the
-  check, by gen-payments and by the vault's build;
+  commands, requests, routes, programs, owners and docs values that would break out of where they land, a core request
+  or route, and two rails naming one request, are refused by the check, by gen-payments and by the vault's build;
 - a test build: every rail's commands are the vault's forms and in its help, the selftest passes with every rail's
-  checks, no rail's request is one the core's dispatch serves (nor a withdrawable one outside its own), and each rail's
+  checks; what the rails declare as the vault evaluates it (`_payment_rails`, test builds only): the core's requests
+  are its dispatch's switch and lib/paykit's CORE_REQUESTS, each rail's requests and commands are its manifest's and
+  none is the core's, its withdrawable requests and success events are among its own, and a probe rail that declares
+  `lock`, `pay` and `status` as its own takes none of them (served, withdrawn or given an event); and each rail's
   own checks run (`payments/<rail>/tests/checks.py`: merchant-rules' `--file` cases, Web Bot
   Auth's and AP2's selftest lines and refusals with no vault, `metacomputer shop`'s program with stand-ins).
 

@@ -198,6 +198,15 @@ let requesterLeftReason = "stopped: the program that asked went away or withdrew
 let withdrawableOps: Set<String> = coreWithdrawableOps.union(railWithdrawableOps())
 let coreWithdrawableOps: Set<String> = ["fill", "login", "session_save", "session_load", "token", "renew", "code_give", "code_put",
                                         "code_relay", "code_fill", "pay", "pay_fill", "capture"]
+/// Every request the unlock process serves itself (dispatch()'s switch; serviceDuringWait's are among them): never a
+/// payment rail's, whatever a rail declares, so no rail serves one, makes one withdrawable or names its audit event
+/// (vault/PaymentRails.swift). tests/test_payments.py checks it against the switch and lib/paykit/manifests.py
+/// CORE_REQUESTS (a rail's manifest may never name one).
+let coreOps: Set<String> = ["status", "list", "fill", "login", "session_save", "session_load", "token", "renew", "tokens", "revoke",
+                            "disconnect", "sinks", "sink_flush", "audit_verify", "requests", "approve", "deny", "rule_add",
+                            "rule_list", "rule_remove", "capture", "capture_info", "mint", "mint_info", "mint_retry", "code_ask",
+                            "code_status", "code_give", "code_put", "code_relay", "code_fill", "pay", "pay_fill", "pay_end",
+                            "settle", "lock"]
 
 /// A connection read while the unlock process waited for an answer, served once it's free.
 struct DeferredRequest {

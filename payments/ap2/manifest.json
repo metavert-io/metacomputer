@@ -6,6 +6,7 @@
   "words": ["ap2", "sd-jwt"],
   "signals": ["the merchant's checkout JWT: its merchant (id, name, website), its id, one payable total and its currency, exp, nbf and aud"],
   "commands": ["ap2"],
+  "requests": ["ap2_key", "ap2_sign"],
   "route": "ap2",
   "vault": "AP2Rail"
 }

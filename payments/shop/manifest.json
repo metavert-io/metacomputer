@@ -8,6 +8,7 @@
               "what Shop says it charged once it completed (one total, one currency)",
               "a spend request's card file: its request, its state (consumed), the store's site, the approved limit and its currency"],
   "commands": ["shop-complete", "shop-card", "shop-cli", "spend-resolve"],
+  "requests": ["shop_complete", "shop_card"],
   "route": "shop",
   "vault": "ShopRail",
   "cli": "shop",

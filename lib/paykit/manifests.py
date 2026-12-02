@@ -12,6 +12,8 @@ A manifest is a JSON object, checked by check():
                product, never a shop), also as a part of a name written in camelCase (runShop, ShopProxy, shopName)
     signals    the checkout signals it reads, each in a line (docs/payments-rails.md); none for a rail that reads none
     commands   the vault commands it adds (`mcomp-vault COMMAND ...`; its Swift declares and runs them)
+    requests   the unlock process's requests it serves (its Swift's `ops`), never one of the core's own (CORE_REQUESTS):
+               no two rails may name one, and tests/test_payments.py compares them with what the vault evaluates
     route      optional: the word its purchases carry as their route (the audit log's `route`, the spending record);
                never one of the core's own (CORE_ROUTES)
     vault      optional: its Swift type that conforms to PaymentRail (vault/PaymentRails.swift), declared in one of its
@@ -27,13 +29,14 @@ import re
 
 from . import registry
 
-KEYS = {"label", "about", "docs", "owners", "words", "signals", "commands", "route", "vault", "cli", "program"}
+KEYS = {"label", "about", "docs", "owners", "words", "signals", "commands", "requests", "route", "vault", "cli", "program"}
 REQUIRED = ("label", "about", "docs", "owners", "words")
 RAIL = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*")            # a rail's name (its folder, its registry line)
 # A word that names a rail: lowercase (any case, - for a separator, . as itself), or one capitalized word (that case).
 LOWER_WORD = re.compile(r"[a-z0-9]+(?:[-.][a-z0-9]+)*")
 CAPITAL_WORD = re.compile(r"[A-Z][a-z0-9]+")
 COMMAND = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
+REQUEST = re.compile(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)*")
 ROUTE = re.compile(r"[a-z][a-z0-9]{1,15}")
 SWIFT_TYPE = re.compile(r"[A-Z][A-Za-z0-9]{0,40}Rail")
 PROGRAM = re.compile(r"[a-z][a-z0-9_]{0,31}\.py")
@@ -42,6 +45,13 @@ PROGRAM = re.compile(r"[a-z][a-z0-9_]{0,31}\.py")
 # `keyboard`, how a fill typed (the audit log's `route` holds those too). tests/test_payments.py checks the core's
 # Swift names no other.
 CORE_ROUTES = ("card", "element", "keyboard")
+# The unlock process's own requests (vault/Server.swift coreOps, its dispatch's), which no rail may name: the vault never
+# lets a rail serve one, make one withdrawable or name its audit event, and a manifest that names one is refused before
+# anything is built. tests/test_payments.py checks this list against the vault's set and its dispatch.
+CORE_REQUESTS = ("approve", "audit_verify", "capture", "capture_info", "code_ask", "code_fill", "code_give", "code_put",
+                 "code_relay", "code_status", "deny", "disconnect", "fill", "list", "lock", "login", "mint", "mint_info",
+                 "mint_retry", "pay", "pay_end", "pay_fill", "renew", "requests", "revoke", "rule_add", "rule_list",
+                 "rule_remove", "session_load", "session_save", "settle", "sink_flush", "sinks", "status", "token", "tokens")
 # Each text field's longest: one line of printable characters (lib/gensafe.py text).
 TEXT = {"label": 64, "about": 200}
 SIGNAL_TEXT = 160
@@ -55,6 +65,7 @@ def manifest(rail):
     out["words"] = tuple(raw.get("words") or ())
     out["signals"] = tuple(raw.get("signals") or ())
     out["commands"] = tuple(raw.get("commands") or ())
+    out["requests"] = tuple(raw.get("requests") or ())
     for k in ("route", "vault", "cli", "program"):
         out[k] = raw.get(k)
     return out
@@ -97,6 +108,13 @@ def check(rail):
     if not (isinstance(cmds, list) and len(cmds) <= 16 and len(set(map(str, cmds))) == len(cmds)
             and all(isinstance(c, str) and len(c) <= 32 and COMMAND.fullmatch(c) for c in cmds)):
         bad.append("'commands' isn't a list of different vault command words (lowercase, words joined by -)")
+    reqs = raw.get("requests", [])
+    if not (isinstance(reqs, list) and len(reqs) <= 16 and len(set(map(str, reqs))) == len(reqs)
+            and all(isinstance(q, str) and len(q) <= 32 and REQUEST.fullmatch(q) for q in reqs)):
+        bad.append("'requests' isn't a list of different request names (lowercase, words joined by _)")
+    elif set(reqs) & set(CORE_REQUESTS):
+        bad.append(f"'requests' names the core's own {sorted(set(reqs) & set(CORE_REQUESTS))} (lib/paykit/manifests.py "
+                   "CORE_REQUESTS): a rail serves requests of its own")
     if "route" in raw and gensafe.matches(raw["route"], ROUTE, "x"):
         bad.append("'route' isn't a lowercase word of 2 to 16 letters and digits")
     elif "route" in raw and raw["route"] in CORE_ROUTES:
@@ -117,6 +135,8 @@ def check(rail):
         bad.append(f"payments/{rail}/README.md is missing, or isn't a plain file of its own")
     if "vault" not in raw and cmds:
         bad.append("'commands' are the vault's: a rail without 'vault' has none")
+    if "vault" not in raw and reqs:
+        bad.append("'requests' are the vault's: a rail without 'vault' has none")
     return bad
 
 
@@ -126,12 +146,13 @@ def _plain_file(rail, name):
 
 
 def conflicts():
-    """What two rails both claim (a word, a command, a route, a Swift type, a label, a cli command): [str]."""
+    """What two rails both claim (a word, a command, a request, a route, a Swift type, a label, a cli command): [str]."""
     out, seen = [], {}
     for r in registry.RAILS:
         m = manifest(r)
         claims = ([("label", str(m.get("label")).lower())] + [("word", str(w).lower()) for w in m["words"]]
-                  + [("command", c) for c in m["commands"]] + [("route", m["route"])] * bool(m["route"])
+                  + [("command", c) for c in m["commands"]] + [("request", q) for q in m["requests"]]
+                  + [("route", m["route"])] * bool(m["route"])
                   + [("vault", m["vault"])] * bool(m["vault"]) + [("cli", m["cli"])] * bool(m["cli"]))
         for v in claims:
             if v in seen and seen[v] != r:

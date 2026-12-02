@@ -15,7 +15,8 @@ SECURITY.md, "Paying for things".
 payments/<rail>/
   manifest.json        what it is (lib/paykit/manifests.py says each field): label, about, docs, owners (CODEOWNERS);
                        words (the words that name it, which no shared code may use); signals (the checkout signals it
-                       reads); commands (the vault commands it adds); route (the word its purchases carry in the audit
+                       reads); commands (the vault commands it adds); requests (the unlock process's requests its Swift
+                       serves, never one of the core's); route (the word its purchases carry in the audit
                        log and the spending record, never one the core writes itself: card, element, keyboard); vault
                        (its Swift type, conforming to PaymentRail); cli and program
                        (the metacomputer command that runs its Python)
@@ -57,15 +58,18 @@ manifest's `vault`), and the core finds what it brings through the registry, nev
 
 - `argSpecs`: its commands' forms, as vault/ArgSpecs.swift declares them (`COMMAND`, `COMMAND SUB`), and
   `subcommandCommands`; `run(cmd, paths, argv)`: runs one, after runMain has checked the command line against its form.
-- `ops` and `serve(server, op, req, who)`: the unlock process's requests it serves; `withdrawableOps`: those a requester
-  may withdraw while they run; `successEvents`: the audit event a successful one records (`ap2_sign`:
-  `payment.mandate`).
+- `ops` and `serve(server, op, req, who)`: the unlock process's requests it serves (its manifest's `requests`);
+  `withdrawableOps`: those a requester may withdraw while they run; `successEvents`: the audit event a successful one
+  records (`ap2_sign`: `payment.mandate`).
 - `help`: its lines in `mcomp-vault help`, each in one of two places (your own terminal's commands, or those that work
   from anywhere while unlocked) with an order that places it among every rail's.
 - `selftests`: its selftest checks, in groups, each with an order that places it in the payments' listing.
 
-A rail's word is reached only where the core has none: a command or request the core has is the core's, and a form
-whose command is the core's is never taken. A rail's Swift is the vault's code all the same (it runs in the unlock
+A rail's word is reached only where the core has none: a command or request the core has is the core's, a form whose
+command is the core's is never taken, and a request the core serves (vault/Server.swift `coreOps`) is never a rail's to
+serve, to make withdrawable or to give an event, whatever it declares; the build refuses a manifest that names one, or
+two rails that name one request. tests/test_payments.py compares each rail's commands and requests, as the vault
+evaluates them (a test build's `_payment_rails`), with its manifest's. A rail's Swift is the vault's code all the same (it runs in the unlock
 process, with the unlocked vault): the vault's reviewers review it, whoever owns its folder.
 
 Rails may use the core's helpers (vault/Payments.swift's shared ones: `canonicalOriginOfURL`, `isLoopbackOrigin`,

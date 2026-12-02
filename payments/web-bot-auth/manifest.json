@@ -6,5 +6,6 @@
   "words": ["wba", "web-bot-auth", "signature-agent", "http-message-signatures"],
   "signals": [],
   "commands": ["wba"],
+  "requests": ["wba"],
   "vault": "WebBotAuthRail"
 }
