@@ -20,7 +20,8 @@ RAILS = (
     "merchant-rules",
 )
 
-ROOT = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "payments")
+LAB = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+ROOT = os.path.join(LAB, "payments")
 _JSON = {}
 
 
@@ -31,9 +32,34 @@ def folder(rail):
     return os.path.join(ROOT, rail)
 
 
+def path_problem(rail, *parts):
+    """Why payments/<rail>/<parts> isn't the rail's own, or None: a link anywhere on its way from the repository
+    (payments/, the rail's folder, every folder below it, the file itself), or a place outside the repository's
+    payments/<rail>/ once every link is followed. Asked before anything of a rail's is read, hashed or compiled
+    (manifests.py, vault.py): a rail's folder and files are its own, never links."""
+    folder(rail)
+    steps = ["payments", rail] + list(parts)
+    p = LAB
+    for i, s in enumerate(steps):
+        p = os.path.join(p, s)
+        if os.path.islink(p):
+            return f"{'/'.join(steps[:i + 1])} is a link (a rail's folder and files are its own, never links)"
+    if os.path.realpath(p) != os.path.join(os.path.realpath(LAB), *steps):
+        return f"{'/'.join(steps)} isn't inside the repository's payments/{rail}/ (once its links are followed)"
+    return None
+
+
+class NotOwn(ValueError):
+    """A rail's path that path_problem refuses."""
+
+
 def data(rail):
-    """payments/<rail>/manifest.json, read once."""
+    """payments/<rail>/manifest.json, read once: never through a link (NotOwn, saying why)."""
     if rail not in _JSON:
-        with open(os.path.join(folder(rail), "manifest.json"), encoding="utf-8") as f:
+        why = path_problem(rail, "manifest.json")
+        if why:
+            raise NotOwn(why)
+        fd = os.open(os.path.join(folder(rail), "manifest.json"), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        with os.fdopen(fd, encoding="utf-8") as f:
             _JSON[rail] = json.load(f)
     return _JSON[rail]

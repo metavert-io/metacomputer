@@ -156,7 +156,25 @@ def build_checks():
                  ("another file in a rail's vault/", lambda: open(os.path.join(root, "payments", "ap2", "vault", "x.sh"), "w").close(),
                   "isn't a Swift file"),
                  ("a rail whose Swift doesn't declare its manifest's type", lambda: hostile_manifests.edit_json(
-                     root, "payments/ap2/manifest.json", lambda d: d.__setitem__("vault", "OtherRail")), "OtherRail")]
+                     root, "payments/ap2/manifest.json", lambda d: d.__setitem__("vault", "OtherRail")), "OtherRail"),
+                 # Links on the way to a rail's files: its folder, its manifest, payments/ itself (each would bring in
+                 # what's outside the repository under a registered rail's name).
+                 ("a rail's folder that's a link (payments/ap2, to a copy outside with one more Swift file)",
+                  lambda: moved_out("payments/ap2", extra="vault/Injected.swift"), "payments/ap2 is a link"),
+                 ("a rail's manifest that's a link (payments/merchant-rules/manifest.json)",
+                  lambda: moved_out("payments/merchant-rules/manifest.json"), "payments/merchant-rules/manifest.json is a link"),
+                 ("payments/ that's a link (to a copy outside the repository)", lambda: moved_out("payments"),
+                  "payments is a link")]
+
+        def moved_out(rel, extra=None):
+            """rel moved outside the repository (with an extra Swift file in it), and a link to it in its place."""
+            out = os.path.join(t, "outside", rel.replace("/", "_"))
+            os.makedirs(os.path.dirname(out), exist_ok=True)
+            shutil.move(os.path.join(root, rel), out)
+            if extra:
+                with open(os.path.join(out, extra), "w") as f:
+                    f.write("let injected = 1\n")
+            os.symlink(out, os.path.join(root, rel))
         for what, make, words in cases:
             snap = os.path.join(t, "snap")
             shutil.copytree(os.path.join(root, "payments"), snap, symlinks=True)
@@ -165,10 +183,19 @@ def build_checks():
             check(f"the build refuses {what} before it compiles anything, saying why", r.returncode != 0 and not args3
                   and words in r.stderr and (".DS_Store" not in what or "vault/.DS_Store" in r.stderr),
                   (r.returncode, r.stderr[-400:]))
-            shutil.rmtree(os.path.join(root, "payments"))
+            if os.path.islink(os.path.join(root, "payments")):
+                os.unlink(os.path.join(root, "payments"))
+            else:
+                shutil.rmtree(os.path.join(root, "payments"))
             shutil.copytree(snap, os.path.join(root, "payments"), symlinks=True)
             shutil.rmtree(snap)
+            shutil.rmtree(os.path.join(t, "outside"), ignore_errors=True)
             subprocess.run(["git", "-C", root, "add", "-A", "payments"], check=True, capture_output=True)
+        # The same, asked of lib/paykit directly: a manifest is never read through a link, nor a file outside its folder.
+        check("lib/paykit: a rail's paths are its own only with no link on the way and inside payments/<rail>/ "
+              "(registry.path_problem)", registry.path_problem("ap2", "vault", "AP2.swift") is None
+              and "isn't inside" in (registry.path_problem("ap2", "..", "shop", "manifest.json") or ""),
+              registry.path_problem("ap2", "..", "shop", "manifest.json"))
     finally:
         shutil.rmtree(t, ignore_errors=True)
     src = open(os.path.join(LAB, "scripts", "build-vault.sh")).read()

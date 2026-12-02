@@ -61,6 +61,8 @@ def check(rail):
         return [f"the rail's name {rail!r} isn't a lowercase word (letters and digits, words joined by -)"]
     try:
         raw = registry.data(rail)
+    except registry.NotOwn as e:
+        return [str(e)]
     except (OSError, ValueError) as e:
         return [f"payments/{rail}/manifest.json can't be read ({type(e).__name__})"]
     if not isinstance(raw, dict):
@@ -100,17 +102,18 @@ def check(rail):
     if "program" in raw:
         if gensafe.matches(raw["program"], PROGRAM, "x"):
             bad.append("'program' isn't a Python file's name in its folder (lowercase, ending in .py)")
-        elif not _plain_file(os.path.join(registry.folder(rail), raw["program"])):
-            bad.append(f"payments/{rail}/{raw['program']} (its program) is missing, or isn't a plain file")
-    if not _plain_file(os.path.join(registry.folder(rail), "README.md")):
-        bad.append(f"payments/{rail}/README.md is missing")
+        elif not _plain_file(rail, raw["program"]):
+            bad.append(f"payments/{rail}/{raw['program']} (its program) is missing, or isn't a plain file of its own")
+    if not _plain_file(rail, "README.md"):
+        bad.append(f"payments/{rail}/README.md is missing, or isn't a plain file of its own")
     if "vault" not in raw and cmds:
         bad.append("'commands' are the vault's: a rail without 'vault' has none")
     return bad
 
 
-def _plain_file(path):
-    return os.path.isfile(path) and not os.path.islink(path)
+def _plain_file(rail, name):
+    """payments/<rail>/<name> is a file of the rail's own: no link on its way, inside its folder (registry.path_problem)."""
+    return registry.path_problem(rail, name) is None and os.path.isfile(os.path.join(registry.folder(rail), name))
 
 
 def conflicts():

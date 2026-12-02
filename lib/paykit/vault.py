@@ -11,11 +11,12 @@ no folder that isn't registered (lib/paykit/registry.py) does at all.
                                          rail's PaymentRail type in the registry's order
 
 Each command checks first and writes nothing when a rail isn't sound (exit 1, saying why on stderr): the build stops
-there. A rail's Swift file is a plain file (never a link) named like a Swift type, and no two files the build compiles
-have the same name (the core's vault/*.swift, every rail's and the ones the build writes): swiftc refuses a name given
-twice, and a rail's file must never take a core file's place. Anything else in a rail's vault/ is refused too, unless
-it's what a Mac or an editor leaves there and git doesn't track (stray()): never compiled or hashed, it can't change the
-build. Works under any python3 (macOS's 3.9 included)."""
+there. A rail's Swift file is a plain file named like a Swift type, with no link on its way (payments/, the rail's
+folder, vault/, the file: registry.path_problem, also asked before a manifest is read), and no two files the build
+compiles have the same name (the core's vault/*.swift, every rail's and the ones the build writes): swiftc refuses a
+name given twice, and a rail's file must never take a core file's place. Anything else in a rail's vault/ is refused
+too, unless it's what a Mac or an editor leaves there and git doesn't track (stray()): never compiled or hashed, it
+can't change the build. Works under any python3 (macOS's 3.9 included)."""
 import os
 import re
 import subprocess
@@ -71,8 +72,9 @@ def _vault_dir(rail):
 def rail_files(rail):
     """(the rail's Swift files, relative to the repository, sorted; [problems])."""
     d = _vault_dir(rail)
-    if os.path.islink(d):
-        return [], [f"payments/{rail}/vault is a link"]
+    why = registry.path_problem(rail, "vault")
+    if why:
+        return [], [why]
     if not os.path.isdir(d):
         return [], []
     files, bad = [], []
@@ -91,8 +93,10 @@ def rail_files(rail):
             continue
         if not SWIFT_FILE.fullmatch(n):
             bad.append(f"payments/{rail}/vault/{n}: a Swift file's name is a type's (a capital, then letters and digits)")
-        elif os.path.islink(p) or not os.path.isfile(p):
-            bad.append(f"payments/{rail}/vault/{n} isn't a plain file (a link, or a folder)")
+        elif registry.path_problem(rail, "vault", n):
+            bad.append(registry.path_problem(rail, "vault", n))
+        elif not os.path.isfile(p):
+            bad.append(f"payments/{rail}/vault/{n} isn't a plain file (a folder)")
         else:
             files.append(os.path.relpath(p, LAB))
     return files, bad

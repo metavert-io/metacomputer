@@ -77,10 +77,12 @@ and no rail named in shared code), then the rail's own suites (its README says w
 `python3 tests/test_payments_parity.py --old-ref REF` compares the vault's and the CLI's outputs, the audit log and the
 AP2 mandates with REF's, byte for byte.
 
-A manifest's values reach the vault's build (Swift), CODEOWNERS and the docs, so each is held to a whitelist of its own
-(`lib/paykit/manifests.py` check: a Swift type's name, lowercase words, one line of printable text...) and written for
-where it lands (`lib/gensafe.py`). `scripts/gen-payments.py` and `scripts/build-vault.sh` refuse a manifest that fails,
-naming the rail and the field (tests/hostile_manifests.py tries each with what would break out of it), and the build
-compiles only the registered rails' files: never a link, nor a file with a core file's name. Anything else in a rail's
-`vault/` stops the build, except what a Mac or an editor leaves there and git doesn't track (`.DS_Store`, `Foo.swift~`,
-a swap file, what .gitignore names), which is never compiled or hashed.
+A manifest's values reach the vault's build (Swift), CODEOWNERS and the docs, so each is held to a whitelist of its
+own (`lib/paykit/manifests.py` check: a Swift type's name, lowercase words, one line of printable text...) and written
+for where it lands (`lib/gensafe.py`). `scripts/gen-payments.py` and `scripts/build-vault.sh` refuse a manifest that
+fails, naming the rail and the field (tests/hostile_manifests.py tries each with what would break out of it), and the
+build compiles only the registered rails' files: never through a link (`payments/`, a rail's folder, its manifest, its
+`vault/` and each file are the repository's own, inside `payments/<rail>/`, before anything is read, hashed or
+compiled), nor a file with a core file's name. Anything else in a rail's `vault/` stops the build, except what a Mac
+or an editor leaves there and git doesn't track (`.DS_Store`, `Foo.swift~`, a swap file, what .gitignore names), which
+is never compiled or hashed.
