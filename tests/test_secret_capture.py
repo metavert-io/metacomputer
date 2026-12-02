@@ -349,6 +349,8 @@ HEX40 = "da39a3ee5e6b4b0d" + "3255bfef95601890afd80709"
 MIXED = "QwErTyUiOpAsDfGh" + "JkLzXcVbNmRaStUv"
 SHORTKEY = "Zq9Xw2Lp7Mn4" + "Bv8Cr3Ty6U"
 LOWER = "xkqzvbnmwr" + "tplkjhgfdsq"
+DIALOG_FOLLOW_UP = ('dialog "File Upload - x" (window_id 44048302, transient of window 44048251, modal) is open over this '
+                    'window: call get_window_state(pid=1482, window_id=44048302) to index it')
 UUID = "4ce86a3b-9f66-4f66" + "-8bfc-78e0bf9796e5"
 B64 = "dGhpcyBpcyBhIHRlc3Qg" + "b2YgYmFzZTY0IGVuY29kaW5n"
 MUST_MASK_GUESSES = [
@@ -389,6 +391,12 @@ MUST_NOT_MASK = [
      ("normal", "strong")),
     ("a popup's follow-up field in a labelled read", {"popups": [{"window_id": 12345678, "title": "API keys", "follow_up":
      "popup (window_id 12345678, title API keys) is open: call get_window_state(pid=1482, window_id=12345678)"}]},
+     ("normal", "strong")),
+    ("a dialog's follow-up (a second live case) below a page that names keys, in the text and in `dialogs`",
+     {"content": [{"type": "text", "text": "- [7] text \"API keys and secrets\"\n" + DIALOG_FOLLOW_UP}],
+      "structuredContent": {"elements": [{"label": "Secret key", "role": "heading"}],
+                            "dialogs": [{"window_id": 44048302, "title": "File Upload - x", "transient_for": 44048251,
+                                         "modal": True, "follow_up": DIALOG_FOLLOW_UP}]}},
      ("normal", "strong")),
     ("a refusal's hint and next call in a labelled read", {"label": "Secret access key", "hint":
      "Secret field: read it again with get_window_state(pid=1482, window_id=12345678), then element s0a1b2c3d:5",
