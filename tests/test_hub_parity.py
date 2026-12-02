@@ -6,14 +6,17 @@ plan item 28) and compared with what the hub gives now. No VM, no network, no ac
 Each scenario is a hub of its own (its settings in the environment, as a client's hello carries them), served from a
 thread of this process, with a stand-in for Cua Driver (DRIVER below) that answers from a world this file writes
 (windows, their trees, canned answers) and logs every message it gets. For every step the corpus holds, after
-normalising what changes from run to run (temporary folders, process ids, the hub's own snapshot ids and a secret's
-handle, by first appearance; times):
+normalising only what a run makes of its own, each by name (the times in named fields, an event's id and host; the
+temporary folder, process ids, the snapshot ids a hub issued and a secret's handle, by their exact values: Norm):
   - out:     what the client got back, whole (the JSON-RPC answer: text, structured part, isError, or the error);
   - driver:  every message the driver got meanwhile, in order (the call as the guards left it, the hub's own reads,
              the action log's notes);
-  - events:  the events the hub emitted (lib/events.py), without their ids and times;
+  - events:  the events the hub emitted (lib/events.py);
   - log:     the lines the hub wrote to hub.log;
   - files:   for a few steps, a file the hub writes (a trace, the driver connection's stderr log).
+The dummy secrets and card numbers are looked for in everything captured, as it came, before any normalising (every
+message a client got, the driver's messages, events, hub.log, the trace, the stderr log, every file the hub wrote), and
+a self-test shows the normalising can't hide a changed value (a secret in an event's data.t, a window_id).
 The guards covered, each allowing and refusing: one controller (another session's claim, a status connection, the
 claim request, the owners lock failing), the owner's sitting, a handoff (and one opening while the guards run), the
 normalised call, the hub's snapshot ids (a token from another driver runtime), the bounded driver (launch rewrite,
@@ -91,7 +94,7 @@ FIX = os.path.join(TESTS, "fixtures", "hidden_text")
 results = []
 
 # Dummy values, joined from pieces here so that no file holds one whole (the hub masks them before anything else sees
-# them, so the corpus never holds them either: checked before it's written).
+# them: checked on everything captured, before any normalising, so the corpus never holds them either).
 GHP = "gh" + "p_" + "ParityDummyToken0123456789abcdefABCD"
 CARD = "4242 4242 " + "4242 4242"
 VALUES = [GHP, CARD, CARD.replace(" ", "")]
@@ -359,13 +362,77 @@ def setup_driver():
 
 
 # --- normalising what changes from run to run ---------------------------------------------------------------------------
+# Only what a run makes of its own, each named, so that nothing else can be normalised away (a target's id, a window's,
+# a value in a field that happens to be called "t"): a time by its field and path in the step (TIMES, and only while it
+# still is a time), an event's own id and host (EVENT_IDS), the time and the hub's pid that start each hub.log and
+# stderr-log line (LINE_PREFIXES), the durations the hub writes from a time in a few named text fields (DURATIONS), and
+# values this run generated, by their exact value: the temporary folder and the checkout, the process ids it started
+# (where a process id is written), the snapshot ids each hub issued (counted from that hub's base) and a secret's handle
+# (where the hub writes one). The dummy secrets are looked for in what was captured before any of this (RAW).
+ANY = "[]"                                                # any item of a list, in a path
+TIMES = {
+    ("events", ANY, "time"): "iso",                       # an event's time (lib/events.py)
+    ("events", ANY, "data", "others", ANY, "idle_s"): "seconds",   # how long another client has been idle
+    ("out", "result", "quarantined", ANY, "t"): "epoch",  # the capture requests' answers: a folder quarantined,
+    ("out", "result", "shield", "until"): "epoch",        # until when a screenshot shield holds,
+    ("out", "result", "spans", ANY, ANY): "epoch",        # and when a secret showed
+    ("files", "trace", ANY, "t"): "epoch",                # a trace record's time
+}
+EVENT_IDS = {("events", ANY, "id"): "<event id>", ("events", ANY, "host"): "<host>"}
+LINE_PREFIXES = {
+    ("log", ANY): re.compile(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d) \[hub (\d+)\] "),  # hub.log: its time, the hub's pid
+    ("files", "stderr", ANY): re.compile(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d) "),     # the driver's stderr log: its time
+}
+DURATION_FIELDS = {("out", "result", "content", ANY, "text"), ("out", "result", "others", ANY),
+                   ("out", "result", "structuredContent", "metacomputer_note"), ("events", ANY, "message")}
+_DUR = r"(?:\d+ min )?\d+ s"
+DURATIONS = [re.compile(p) for p in (rf"(?<=last action ){_DUR}(?= ago)",     # another session's last call
+                                     rf"(?<=opened ){_DUR}(?= ago)",          # a handoff's start
+                                     rf"(?<=, ){_DUR}(?= at most)",           # a handoff's deadline
+                                     rf"(?<=for ){_DUR}(?= more)")]           # an unreadable handoff record's
+UUID4 = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
+ISO = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d)?")
+HUBS = []                                                 # every hub this run made, in order (MCP_HUB=off's too)
+RAW = []                                                  # everything captured, as it came (the leak check reads this)
+RAW_STEPS = {}                                            # each scenario's steps before normalising (the self-test's)
+
+
+def _hub_init(real):
+    def init(self, *a, **kw):
+        real(self, *a, **kw)
+        HUBS.append(self)
+    return init
+
+
+mcp_hub.Hub.__init__ = _hub_init(mcp_hub.Hub.__init__)
+
+
+def raw(*vs):
+    """Keep what was captured, as it came, for the leak check."""
+    for v in vs:
+        RAW.append(v if isinstance(v, str) else json.dumps(v, ensure_ascii=False, default=repr))
+
+
+def leaks(texts):
+    """The dummy secrets and card numbers in texts (what was captured, before any normalising)."""
+    return sorted({v for v in VALUES for t in texts if v in t})
+
+
+def is_time(v, kind):
+    if kind == "iso":
+        return isinstance(v, str) and ISO.fullmatch(v) is not None
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return False
+    if kind == "seconds":
+        return 0 <= v < 86400
+    return abs(v - time.time()) < 7 * 86400              # epoch: a time this run wrote (within a week of now)
+
+
 class Norm:
-    """Replaces, everywhere in a recorded value: the temporary folder, process ids (where a process id is written: after
-    "pid", "driver", "claude", "mcp-", and in fields named *pid), the hub's own snapshot ids, a secret's handle and the
-    12-digit ids of shields and records (each by first appearance in the whole run), and times."""
+    """Normalises a recorded step: the named fields above, and the values this run generated, by exact value."""
 
     def __init__(self):
-        self.maps = {"S": {}, "H": {}, "I": {}}
+        self.handles = {}
         self.pids = {os.getpid(): "<PID>", os.getppid(): "<PARENT>"}
 
     def pid(self, p, kind="P"):
@@ -374,17 +441,30 @@ class Norm:
             self.pids[p] = f"<{kind}{n + 1}>"
         return self.pids[p]
 
-    def _id(self, kind, v):
-        m = self.maps[kind]
-        if v not in m:
-            m[v] = f"<{kind}{len(m) + 1}>"
-        return m[v]
-
     def _pid(self, m):
         n = int(m.group(2))
         return m.group(1) + self.pids[n] if n in self.pids else m.group(0)
 
-    def text(self, s):
+    @staticmethod
+    def _snapshot(m):
+        """A snapshot id a hub of this run issued (its base plus how many it had issued), by its number; any other
+        stays as it is (the stand-in driver's own, or one no hub issued)."""
+        v = int(m.group(1), 16)
+        for i, hub in enumerate(reversed(HUBS)):
+            n = (v - hub.sid_base) & 0xffffffff
+            if 1 <= n <= hub.sid_next:
+                return f"<S{n}>" if i == 0 else f"<S{len(HUBS) - i}.{n}>"
+        return m.group(0)
+
+    def text(self, s, path=()):
+        prefix = LINE_PREFIXES.get(path)
+        if prefix:
+            m = prefix.match(s)
+            if m and (len(m.groups()) < 2 or int(m.group(2)) in self.pids):
+                s = s[m.end():]
+        if path in DURATION_FIELDS:
+            for d in DURATIONS:
+                s = d.sub("<duration>", s)
         home = os.path.expanduser("~")
         for t, name in ((mcp_hub.CLI, "<CLI>"), (mcp_hub.MCOMP_CLI, "<CLI>"), (LAB, "<LAB>")):
             s = s.replace(t, name)
@@ -392,48 +472,36 @@ class Norm:
             s = s.replace(t, "<TD>")
             if t.startswith(home + "/"):
                 s = s.replace("~" + t[len(home):], "<TD>")
-        s = re.sub(r"(?<![A-Za-z0-9_])s([0-9a-f]{8})(?![0-9a-f])",
-                   lambda m: self._id("S", m.group(0)) if int(m.group(1), 16) >= 0x10000000 else m.group(0), s)
+        s = re.sub(r"(?<![A-Za-z0-9_])s([0-9a-f]{8})(?![0-9a-f])", self._snapshot, s)
         for m in re.finditer(r"⟦secret (h[a-z2-7]{6}):", s):
-            self._id("H", m.group(1))
-        for h in list(self.maps["H"]):
-            s = re.sub(r"(?<![A-Za-z0-9_])%s(?![A-Za-z0-9_])" % h, self.maps["H"][h], s)
-        s = re.sub(r"(?<![0-9a-f])[0-9a-f]{12}(?![0-9a-f])", lambda m: self._id("I", m.group(0)), s)
-        s = re.sub(r"(pid[\"']?\s{0,2}[:=]?\s{0,2}|pid |driver |claude |mcp-|\[hub |hub )(\d{1,7})(?![0-9])", self._pid, s)
-        s = re.sub(r"\b\d+ min \d+ s\b", "N min N s", s)
-        s = re.sub(r"\b\d+ s ago\b", "N s ago", s)
-        s = re.sub(r"\b20\d\d-\d\d-\d\dT[0-9:.+-]+Z?", "<TIME>", s)
-        return s
+            if m.group(1) not in self.handles:
+                self.handles[m.group(1)] = f"<H{len(self.handles) + 1}>"
+        for h, name in self.handles.items():
+            s = re.sub(r"(?<![A-Za-z0-9_])%s(?![A-Za-z0-9_])" % h, name, s)
+        return re.sub(r"(pid[\"']?\s{0,2}[:=]?\s{0,2}|pid |driver |claude |mcp-|\[hub |hub )(\d{1,7})(?![0-9])",
+                      self._pid, s)
 
-    def value(self, v, key=""):
+    def value(self, v, path=()):
+        kind = TIMES.get(path)
+        if kind and is_time(v, kind):
+            return "<time>"
+        ev = EVENT_IDS.get(path)
+        if ev and isinstance(v, str) and (UUID4.fullmatch(v) if ev == "<event id>" else v == events.host_name()):
+            return ev
         if isinstance(v, str):
-            return self.text(v)
+            return self.text(v, path)
         if isinstance(v, bool):
             return v
-        if isinstance(v, int) and str(key).endswith("pid") and v in self.pids:
+        if isinstance(v, int) and path and str(path[-1]).endswith("pid") and v in self.pids:
             return self.pids[v]
-        if isinstance(v, (int, float)) and 1.5e9 <= v <= 2.5e9:
-            return "<epoch>"                     # a time this run wrote (a shield's span, a quarantine's)
         if isinstance(v, dict):
-            return {self.text(k): self.value(x, k) for k, x in v.items()}
+            return {self.text(k): self.value(x, path + (k,)) for k, x in v.items()}
         if isinstance(v, list):
-            return [self.value(x, key) for x in v]
+            return [self.value(x, path + (ANY,)) for x in v]
         return v
 
 
 NORM = Norm()
-TIME_KEYS = ("time", "started", "last_call", "opened", "deadline", "until", "since", "t0", "when", "idle_s",
-             "connected_s", "uptime_s")
-
-
-def strip_times(v):
-    """Times out (a run's own): "ts" and "t" dropped, the others' values replaced."""
-    if isinstance(v, dict):
-        return {k: ("<time>" if k in TIME_KEYS and isinstance(x, (int, float)) and not isinstance(x, bool)
-                    else strip_times(x)) for k, x in v.items() if k not in ("ts", "t")}
-    if isinstance(v, list):
-        return [strip_times(x) for x in v]
-    return v
 
 
 # --- one scenario's hub and clients --------------------------------------------------------------------------------------
@@ -455,7 +523,7 @@ class Scenario:
         end = time.time() + 10
         while time.time() < end and not (os.path.exists(sock) and self.hub.log and self._serving()):
             time.sleep(0.02)
-        self.steps = []
+        self.steps, self.raw_steps = [], []
         self.marks = self._marks()
         self.clients = {}
 
@@ -514,20 +582,27 @@ class Scenario:
 
     def record(self, label, out, files=None):
         self.settle()
+        lines = {k: self._since(k) for k in ("driver", "log", "events")}
+        raw(out, *lines["driver"], *lines["log"], *lines["events"])
         driver = []
-        for line in self._since("driver"):
+        for line in lines["driver"]:
             d = json.loads(line)
             NORM.pid(d["pid"], "D")
             driver.append(d["msg"])
-        log = [re.sub(r"^\S+ \[hub \d+\] ", "", x) for x in self._since("log")]
-        evs = [strip_times({k: v for k, v in json.loads(x).items() if k not in ("id", "ts", "host", "project")})
-               for x in self._since("events")]
-        step = {"step": label, "out": out, "driver": driver, "events": evs, "log": log}
+        step = {"step": label, "out": out, "driver": driver, "events": [json.loads(x) for x in lines["events"]],
+                "log": lines["log"]}
         if files:
             step["files"] = files
+        self.raw_steps.append(json.loads(json.dumps(step)))
         self.steps.append(NORM.value(step))
         self.marks = self._marks()
         return out
+
+    def attach(self, key, v):
+        """Add to the last step what was captured after it (an answer the SDK raised, a file the hub wrote)."""
+        raw(v)
+        self.raw_steps[-1][key] = json.loads(json.dumps(v))
+        self.steps[-1][key] = NORM.value(v, (key,))
 
     def connect(self, name, kind="sdk", session=None, host=None, env=None):
         e = dict(env or self.env)
@@ -537,13 +612,14 @@ class Scenario:
         box = {"msgs": [], "cv": threading.Condition()}
 
         def got(m):
+            raw(m)                                    # every message a client got, as it came
             with box["cv"]:
                 box["msgs"].append(m)
                 box["cv"].notify_all()
         conn.on_message = got
         conn.start()
         self.clients[name] = (conn, box, [0])
-        self.record(f"hello {name} ({kind}{', ' + host if host else ''})", strip_times(dict(conn.info)))
+        self.record(f"hello {name} ({kind}{', ' + host if host else ''})", dict(conn.info))
         return conn
 
     def rpc(self, name, method, params=None, label=None, timeout=30):
@@ -590,6 +666,15 @@ class Scenario:
         self.settle()
         self.marks = self._marks()
         clear_records()
+        # Every file the hub wrote for this scenario, whole and as it is (hub.log, the events, the driver's stderr log,
+        # traces, the owners' records): for the leak check.
+        for root, _dirs, files in os.walk(self.dir):
+            for f in files:
+                p = os.path.join(root, f)
+                if os.path.isfile(p) and not os.path.islink(p):
+                    with open(p, "rb") as fh:
+                        raw(fh.read().decode("utf-8", "replace"))
+        RAW_STEPS[self.name] = self.raw_steps
         return self.steps
 
 
@@ -803,7 +888,7 @@ def scenario_main():
         except OSError:
             err = ""
         time.sleep(0.05)
-    s.steps[-1]["files"] = NORM.value({"stderr": [re.sub(r"^\S+ ", "", x) for x in err.splitlines()]})
+    s.attach("files", {"stderr": err.splitlines()})
 
     # a driver recording when an input reset was recorded
     s.call("A", "type_text", {"pid": 50, "window_id": MP, "text": "bg2"}, label="A: background typing (the devices)")
@@ -1003,9 +1088,9 @@ def scenario_main():
     s.call("A", "click", {"pid": 50, "window_id": MP, "element_token": token(mp, 1)})
     s.call("A", "type_text", {"pid": 88, "window_id": FF, "text": "traced"})
     os.remove(os.path.join(tdir, "active.json"))
-    trace = [strip_times(json.loads(x)) for x in open(os.path.join(tdir, "parity.jsonl"))]
+    trace = [json.loads(x) for x in open(os.path.join(tdir, "parity.jsonl"))]
     s.act("the trace's records", None)
-    s.steps[-1]["files"] = NORM.value({"trace": trace})
+    s.attach("files", {"trace": trace})
 
     # the relay's closing reason, and the driver's stderr
     s.call("A", "closing", {"key": "closing"}, label="A: the relay closes, its reason holding a card number")
@@ -1132,7 +1217,7 @@ def scenario_hello():
     except mcomp_sdk.HubError as e:
         out = str(e)
     s.act("a client with other settings during a handoff", None)
-    s.steps[-1]["out"] = NORM.value(out)
+    s.attach("out", out)
     handoff.end(rec["id"], "done", "process")
     os.remove(owners.handoff_path())
     s.connect("A", "sdk")
@@ -1143,7 +1228,7 @@ def scenario_hello():
     except mcomp_sdk.HubError as e:
         out = str(e)
     s.act("a client with other settings while others use the hub", None)
-    s.steps[-1]["out"] = NORM.value(out)
+    s.attach("out", out)
     return s.stop()
 
 
@@ -1164,6 +1249,8 @@ def run_corpus():
             out[name] = fn()
             set_windows(base_windows())
             print(f"  {name}: {len(out[name])} steps ({time.time() - t0:.1f} s)", flush=True)
+        with open(os.path.join(STATE, "calls.jsonl"), "rb") as f:     # every message the driver got, whole
+            raw(f.read().decode("utf-8", "replace"))
         return {"v": 1, "scenarios": out}
     finally:
         input_reset.run_guest = real_run
@@ -1192,6 +1279,35 @@ def first_difference(a, b, path="$"):
     return None if a == b else (path, a, b)
 
 
+def self_test():
+    """The comparison can't be blinded by its own normalising: a dummy secret put in an event's data.t, and a window_id
+    changed from 1600000000 to 1700000000, each make it fail. (The rules before dropped every "t" at any depth and took
+    any number between 1.5e9 and 2.5e9 for a time.)"""
+    steps = RAW_STEPS.get("main") or []
+    ev = next((st for st in steps if st["events"]), None)
+    win = next((st for st in steps if isinstance(st["out"], dict) and isinstance(st["out"].get("result"), dict)
+                and isinstance(st["out"]["result"].get("structuredContent"), dict)
+                and "window_id" in st["out"]["result"]["structuredContent"]), None)
+    check("the self-test has a step with an event and one whose answer names a window", ev and win)
+    if not (ev and win):
+        return
+    seeded = json.loads(json.dumps(ev))
+    first = seeded["events"][0]
+    first["data"] = dict(first["data"]) if isinstance(first.get("data"), dict) else {}
+    first["data"]["t"] = GHP
+    norm_seeded = NORM.value(seeded)
+    check("self-test: a dummy secret in an event's data.t is found by the leak check (on what was captured)",
+          leaks([json.dumps(seeded, ensure_ascii=False)]) == [GHP])
+    check("self-test: ...and kept by the normalising, so the comparison fails on it",
+          GHP in json.dumps(norm_seeded, ensure_ascii=False) and first_difference(norm_seeded, NORM.value(ev)))
+    a, b = json.loads(json.dumps(win)), json.loads(json.dumps(win))
+    a["out"]["result"]["structuredContent"]["window_id"] = 1600000000
+    b["out"]["result"]["structuredContent"]["window_id"] = 1700000000
+    d = first_difference(NORM.value(b), NORM.value(a))
+    check("self-test: a window_id changed from 1600000000 to 1700000000 makes the comparison fail",
+          d and d[0].endswith(".structuredContent.window_id") and (d[1], d[2]) == (1700000000, 1600000000), d)
+
+
 def main(argv):
     record = "--record" in argv
     out_file = argv[argv.index("--out") + 1] if "--out" in argv else None
@@ -1200,16 +1316,17 @@ def main(argv):
     got = run_corpus()
     print(f"  ran in {time.time() - t0:.1f} s")
     blob = json.dumps(got, ensure_ascii=False, indent=1, sort_keys=True)
-    leaked = [v for v in VALUES if v in blob]
-    check("no card number or key the stand-in driver showed is in anything the hub passed on, logged or emitted",
-          not leaked, leaked)
+    leaked = leaks(RAW)
+    check("no card number or key the stand-in driver showed is in anything the hub passed on, logged, emitted or "
+          f"wrote (the {len(RAW)} captures as they came, before any normalising)", RAW and not leaked, leaked)
+    self_test()
     if out_file:
         with open(out_file, "w") as f:
             f.write(blob + "\n")
     steps = sum(len(v) for v in got["scenarios"].values())
     if record:
-        if leaked:
-            print("not recorded: a value leaked")
+        if not all(results):
+            print("not recorded: a value leaked, or the self-test failed")
             return 1
         os.makedirs(os.path.dirname(CORPUS), exist_ok=True)
         with open(CORPUS, "w") as f:

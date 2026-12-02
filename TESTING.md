@@ -2685,15 +2685,18 @@ bullet; architecture.md, "The hub").
   sent); the dispatch lock that can't be had refuses; a handoff open at the send refuses with `user_has_computer`; a
   note a step adds at SEND or SEND_READ reaches the answer (what the hub keeps of a call is made after those points).
 
-`python3 tests/test_hub_parity.py` needs no VM (18 checks over 218 steps, about a minute). It replays a corpus recorded
+`python3 tests/test_hub_parity.py` needs no VM (22 checks over 218 steps, about a minute). It replays a corpus recorded
 against v0.8.0's hub, before its guards were modules (`tests/fixtures/hub_parity/corpus.json`), through the hub and a
 stand-in driver, in 8 scenarios (standard; bounded mode; a computer without background input; the coordinate guard,
 hidden text and pacing off; the bot check off; the action log on; a guest's owner approvals; a client with other
 settings), and compares every step byte for byte: the answer (or the error) whole, every message the driver got (the
 call as the guards left it, the hub's own reads, the action log's notes), the events, hub.log's lines, and for a few
-steps a trace and the driver's stderr log. What changes from run to run is normalised by first appearance (temporary
-folders, process ids, the hub's snapshot ids, a secret's handle, times) and every random draw is seeded; the tool
-list is compared by its digest. It covers each guard allowing and refusing: one controller (another session's claim, a
+steps a trace and the driver's stderr log. Only what a run makes of its own is normalised, each by name: the times in
+named fields (an event's time, a trace record's, the capture requests' and the shields'), an event's id and host, the
+time and pid that start a log line, the durations the hub writes in a few named text fields, and by exact value the
+temporary folder, the process ids the run started, the snapshot ids each hub issued (counted from its base) and a
+secret's handle; target and window ids and every other value are compared as they came. Every random draw is seeded;
+the tool list is compared by its digest. It covers each guard allowing and refusing: one controller (another session's claim, a
 status connection, the claim request, the owners lock failing), the owner's sitting (and its check failing), a handoff
 (and one opening while the guards run), the normalised call, stale snapshot ids, the bounded driver, the coordinate
 guard (resized, covered, the desktop, a batch's window-changing step, an unclear window, too many windows, a zoom), the
@@ -2702,7 +2705,10 @@ conflicts, batches, named and nested targets), foreground-only input, pacing, pa
 failing), card numbers (results, errors, an open purchase's parts, the relay's closing reason, the driver's stderr),
 keys a site makes (handles, the shields, the recording stopped, the capture requests, the check failing), the input
 reset's fresh driver (and its refusal while a recording runs), traces and a guest's owner approvals. No card number or
-key the stand-in shows is in anything recorded (checked). `--record` writes the corpus again: only to record a change
+key the stand-in shows is in anything captured, looked for before any normalising: every message a client got, the
+driver's messages, the events, hub.log, the trace, the stderr log and every file the hub wrote. A self-test shows the
+normalising can't hide a change: a dummy key put in an event's `data.t`, and a `window_id` changed from 1600000000 to
+1700000000, each make the comparison fail. `--record` writes the corpus again: only to record a change
 of behaviour on purpose, with its review.
 
 ## Hidden page text: `tests/test_hidden_text.py`, `tests/test_hidden_text_vm.py`
