@@ -160,6 +160,17 @@ All notable changes to metacomputer are recorded here. The format follows
   the same one. A completion that fails it is `completed_unverified`, and its entry buys nothing until it's settled.
   Tests: `tests/test_vault_payments.py` section 16 (S5: a subtotal in EUR, or a subtotal currency that's a number or
   null, beside a USD total).
+- **A permission in /agents.md counts only in a file with nothing restrictive left over** (`payments/merchant-rules/
+  vault/MerchantRules.swift` parseAgentsMD, rulesRestrictiveWords; SECURITY.md and docs/payments.md, "Paying for
+  things"). A qualification in another paragraph, list item or heading still fell away: "Agents may buy." then "Only
+  with prior written consent." as two paragraphs or two list items, and "## Automated checkout" then "### Disabled",
+  read as permission. Fixing such cases one at a time kept leaving the next, so the rule is now conservative by
+  construction: a word that restricts or qualifies (a short fixed list: only, unless, if, but, must, require, prior,
+  consent, approval, confirm, human, buyer, customer, not, no, never, disabled, prohibited, reserved, restricted, limit,
+  up to, suspend, ban, block and their forms) anywhere in the file outside a rule the vault knows or a permissive form
+  makes the whole file "can't tell". More stores read "can't tell" for agent cards (they hand payment to you; an asking
+  card's question says so): that's the accepted cost. Tests: `payments/merchant-rules/tests/cases.json` (those cases
+  and one with a "human" under another heading: "unclear"; every permissive file still "allowed"), the selftest.
 - **A permission in /agents.md counts only with nothing qualifying it in its block** (`payments/merchant-rules/vault/
   MerchantRules.swift` rulesBlocks, parseAgentsMD; SECURITY.md and docs/payments.md, "Paying for things";
   payments/merchant-rules/README.md). Every line was read as a sentence of its own, and a sentence with no topic word

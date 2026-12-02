@@ -136,6 +136,12 @@ let rulesTitleWords: Set<String> = ["agents", "agent", "ai", "bots", "bot", "llm
                                     "orders", "ordering", "shopping", "commerce", "for", "and", "&", "the", "a", "an", "of", "to", "about",
                                     "rules", "rule", "policy", "policies", "guidelines", "guide", "instructions", "notes", "information"]
 
+/// Words that restrict or qualify: any of them outside a rule the vault knows or a permissive form makes the rules "can't
+/// tell" (parseAgentsMD), wherever it is in the file. Whole words, case already folded.
+let rulesRestrictiveWords = "\\b(?:only|unless|if|except\\w*|provided|subject|but|however|must|requir\\w*|prior|consent\\w*|"
+    + "approv\\w*|confirm\\w*|humans?|buyers?|customers?|present|not|no|never|cannot|disabled?|disallow\\w*|prohibit\\w*|"
+    + "forbid\\w*|reserved|restrict\\w*|limit\\w*|up to|max|maximum|may lead|closures?|suspen\\w*|bans?|banned|block\\w*)\\b|n't\\b"
+
 /// The rules in a merchant's /agents.md that matter for a card fill. Patterns stay within one sentence; one that reads a
 /// sentence as a ban when it isn't errs toward handing payment to the user. `understood`: every sentence about checkout,
 /// payment, purchases, orders, agents, bots, scripts or automation is one of those rules, or plainly permissive as a whole
@@ -182,13 +188,20 @@ func parseAgentsMD(_ text: String) -> (forbids: [String], buyerContinues: Bool, 
             titled = onTopic                // a heading or label: what comes next speaks of its topic
             continue
         }
-        if block.heading && !onTopic { titled = false; continue }
+        if block.heading && !onTopic && !titled { continue }
         if block.sentences.contains(where: { (titled || matches($0, topic)) && !rule($0) && !permissive($0) }) { understood = false }
         // A permission with anything else beside it in its block (a condition carried on, a fragment after a ";") is mixed.
         if block.sentences.contains(where: permissive) && !block.sentences.allSatisfy({ rule($0) || permissive($0) }) {
             understood = false
         }
         titled = false
+    }
+    // Conservative by construction, across the whole file: a word that restricts or qualifies (rulesRestrictiveWords)
+    // anywhere outside a ban, a handoff or a permissive form the vault knows, in any block, heading or list item, with a
+    // topic word or without, leaves the rules "can't tell" ("Agents may buy." then "Only with prior written consent.", or
+    // "## Automated checkout" then "### Disabled"): a permission survives only with nothing restrictive left over.
+    for block in rulesBlocks(text) {
+        if block.sentences.contains(where: { !rule($0) && !permissive($0) && matches($0, rulesRestrictiveWords) }) { understood = false }
     }
     return (forbids, any(handoff), t.contains("shopify"), understood)
 }
@@ -472,6 +485,11 @@ private func merchantRulesSelftest(_ check: RailCheck) {
     check("agents.md: a permission's block is read whole (a condition on the next line, after a ';', or in the list item's "
           + "next line is can't tell)", carried.allSatisfy { !parseAgentsMD($0).understood && parseAgentsMD($0).forbids.isEmpty }
           && parseAgentsMD("Agents may check out.\n\nShipping takes three days.\n").understood)
+    let apart = ["## Automated checkout\n### Disabled\n", "Agents may buy.\n\nOnly with prior written consent.",
+                 "- Agents may buy.\n- Only with prior written consent.\n", "# Agents\nAgents may browse and buy.\n\n## Payment\nA human confirms every order.\n"]
+    check("agents.md: a restricting word anywhere outside a rule it knows (another paragraph, list item or heading) is can't tell",
+          apart.allSatisfy { !parseAgentsMD($0).understood && parseAgentsMD($0).forbids.isEmpty }
+          && parseAgentsMD("# Agents\nAgents may browse and buy.\n\n## Shipping\nParcels ship in three days.\n").understood)
     check("UCP profile: handlers and AP2", parseUCPProfile(Array(#"{"payment":{"handlers":[{"id":"dev.shopify.shop_pay"},{"id":"com.google.pay"}]},"capabilities":["dev.ucp.shopping.ap2_mandate"]}"#.utf8))
           .map { $0.handlers == ["com.google.pay", "dev.shopify.shop_pay"] && $0.ap2 && $0.shopify } == true)
 }

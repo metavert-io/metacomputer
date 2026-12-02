@@ -69,6 +69,14 @@
     {"text": "Agents may buy\nonly with prior written consent.", "card_fill": "unclear",
      "forbids": [], "buyer_continues": false, "shopify": false},
     {"text": "Agents may check out; only with prior written consent.", "card_fill": "unclear",
+     "forbids": [], "buyer_continues": false, "shopify": false},
+    {"text": "## Automated checkout\n### Disabled\n", "card_fill": "unclear",
+     "forbids": [], "buyer_continues": false, "shopify": false},
+    {"text": "Agents may buy.\n\nOnly with prior written consent.", "card_fill": "unclear",
+     "forbids": [], "buyer_continues": false, "shopify": false},
+    {"text": "- Agents may buy.\n- Only with prior written consent.\n", "card_fill": "unclear",
+     "forbids": [], "buyer_continues": false, "shopify": false},
+    {"text": "# Agents\nAgents may browse and buy.\n\n## Payment\nA human confirms every order.\n", "card_fill": "unclear",
      "forbids": [], "buyer_continues": false, "shopify": false}
   ]
 }

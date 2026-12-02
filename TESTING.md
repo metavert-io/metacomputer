@@ -3658,7 +3658,8 @@ with its test build of the vault, or `MCOMP_VAULT_TEST_BIN`; no VM) checks:
   `lock`, `pay` and `status` as its own takes none of them (served, withdrawn or given an event); and each rail's
   own checks run (`payments/<rail>/tests/checks.py`: merchant-rules' `--file` cases (bans, handoffs, permission, and
   rules it can't read, "unclear": a permission with a condition or a "but" after it, a list's restricting item, a
-  condition wrapped onto the next line or after a ";"), Web Bot
+  condition wrapped onto the next line or after a ";", a restricting word in another paragraph, list item or
+  heading), Web Bot
   Auth's and AP2's selftest lines and refusals with no vault, `metacomputer shop`'s program with stand-ins).
 
 `python3 tests/test_payments_parity.py --old-ref REF` (not a no-VM suite: it needs the checkout it compares with;

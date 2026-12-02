@@ -4073,8 +4073,14 @@ a purchase sends one.
    heading that names the topic speaks of it); the lines of a paragraph or a list item wrapped onto the next line are
    read as one ("Agents may complete checkout" then "only if a human confirms." is one sentence). Within a block,
    sentences end at a full stop, question mark, exclamation mark or semicolon followed by a space (a web address, a
-   domain or "e.g." never ends one). So rules the vault can't read in full are "can't tell" for an agent card, which then
-   hands payment to you. Only a 404 or 410 counts as none.
+   domain or "e.g." never ends one). And, conservative by construction: a word that restricts or qualifies (only,
+   unless, if, but, must, require, prior, consent, approval, confirm, human, buyer, customer, not, no, never, disabled,
+   prohibited, reserved, restricted, limit, up to, suspend, ban, block and the like) anywhere in the file outside a rule
+   the vault knows or a permissive form, in any paragraph, list item or heading, makes the whole file "can't tell"
+   ("Agents may buy." then, in another paragraph, "Only with prior written consent."; "## Automated checkout" then "###
+   Disabled"). More stores read "can't tell" this way, and agent cards hand payment to you there: that's the accepted
+   cost of never reading a restriction as permission. So rules the vault can't read in full are "can't tell" for an
+   agent card, which then hands payment to you. Only a 404 or 410 counts as none.
    Anything else (a larger file, a web
    page, another type, another answer, no answer) is "can't tell", never permission: an agent card refuses then, and an
    asking card's question and its summary (Touch ID, `requests`, a passphrase approval) say "can't tell". A UCP profile
