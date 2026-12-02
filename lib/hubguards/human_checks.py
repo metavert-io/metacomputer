@@ -21,11 +21,11 @@ class HumanChecks:
     driver runtime), bot_events."""
 
     def mark_bot_check(self, r):
-        """A window read (r, the RESULT point's context) that shows a human check (a CAPTCHA, Cloudflare's
-        interstitial): a note telling Claude to hand it to the user, needs_you.captcha (once per window per 10 min), and
-        with BOT_CHECK=on the window is marked, so acting calls aimed at it are refused (bot_target). A whole read of it
-        without the check (no query, no since) lifts the mark, as does any read without it after a handoff opened. The
-        decision is taken on what look saw (r.bot_scan: the read as the VM sent it, before any RESULT step reshaped
+        """A window read (r, the RESULT point's context) that shows a human check (a CAPTCHA, a site's "verify you are
+        human" page): a note telling the agent to hand it to the user, needs_you.captcha (once per window per 10 min),
+        and with BOT_CHECK=on the window is marked, so acting calls aimed at it are refused (bot_target). A whole read
+        of it without the check (no query, no since) lifts the mark, as does any read without it after a handoff opened.
+        The decision is taken on what look saw (r.bot_scan: the read as the VM sent it, before any RESULT step reshaped
         it); a read the check couldn't look at, or one look didn't get to, lifts nothing and says so; when this raises,
         mark's failure step does the same, unless the decision was made (r.decided) before it raised."""
         pend, res, args, sc = r.pend, r.res, r.args, r.sc

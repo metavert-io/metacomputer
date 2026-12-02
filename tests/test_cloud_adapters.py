@@ -538,9 +538,6 @@ LINT_ALLOW = [
      "a website's bot check, as above"),
     ('lib/botcheck.py', 'return "cloudflare_title"',
      "a website's bot check, as above"),
-    ('lib/hubguards/human_checks.py', '"""A window read that shows a human check (a CAPTCHA, Cloudflare\'s interstitial): a note telling Claude to hand',
-     "the hub's note about a website's bot check, left unchanged by the provider packages (the bot check's own "
-     "module since item 28)"),
     ('lib/storage.py', 'return "Cloudflare"',
      'Cloudflare R2 named as an S3-compatible store for a storage folder, not the provider'),
     # Amazon named where it isn't the EC2 provider (S3 as a storage folder's store, a credentials file the hub's hidden

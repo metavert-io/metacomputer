@@ -312,8 +312,6 @@ LINT_ALLOW = [
      "an agent"),
     ("lib/hubguards/coordinate.py", "# moves only the agent-cursor overlay, not input",
      "the coordinate guard, as above"),
-    ("lib/hubguards/human_checks.py", '"""A window read that shows a human check (a CAPTCHA, Cloudflare\'s interstitial): a note telling Claude to hand',
-     "the bot check's docstring: the model its note is for, as the hub's words for the agent in lib/mcp_hub.py"),
     # The MCP Bundle format's own key (scripts/build-mcpb.py --check mirrors its strict 0.3 schema, every key in it)
     ("scripts/build-mcpb.py", '"compatibility": ({"claude_desktop": str,',
      "a key of the MCP Bundle format's 0.3 schema itself (compatibility.claude_desktop, a host's version range), which "
