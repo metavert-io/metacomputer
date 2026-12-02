@@ -197,13 +197,23 @@ extension UnlockServer {
     }
 
     /// A Shop checkout's terms, checked the same way at every read: ready to complete, exactly one total (type total) in
-    /// whole minor units, a supported currency. (money, why not)
+    /// whole minor units, a supported currency of its own, and every currency its totals name that same one, as text (as
+    /// the completion's answer and an AP2 checkout are held to): a total in another currency, or a currency that isn't
+    /// text, makes it unclear what would be charged. (money, why not)
     func checkoutTerms(_ co: [String: Any]) -> (Money?, String?) {
         guard co["status"] as? String == "ready_for_complete" else { return (nil, "the checkout isn't ready to complete") }
-        let totals = (co["totals"] as? [Any] ?? []).compactMap { $0 as? [String: Any] }.filter { $0["type"] as? String == "total" }
+        let all = (co["totals"] as? [Any] ?? []).compactMap { $0 as? [String: Any] }
+        let totals = all.filter { $0["type"] as? String == "total" }
         guard totals.count == 1, let an = totals[0]["amount"] as? NSNumber, CFGetTypeID(an) != CFBooleanGetTypeID(), !CFNumberIsFloatType(an),
               an.int64Value > 0, an.int64Value <= 1_000_000_000, let cur = (co["currency"] as? String)?.uppercased(), knownCurrencies.contains(cur) else {
             return (nil, "the checkout has no single total in whole minor units of a supported currency")
+        }
+        for t in all {
+            if let c = t["currency"] {
+                guard let cs = c as? String, cs.uppercased() == cur else {
+                    return (nil, "the checkout names conflicting currencies (its own \(cur), and another or one that isn't text on its totals): it's unclear what would be charged")
+                }
+            }
         }
         return (Money(minor: Int(an.int64Value), currency: cur), nil)
     }

@@ -81,6 +81,15 @@ All notable changes to metacomputer are recorded here. The format follows
   with room for one entry, so the next is refused before anything is asked; a completion still running when the unlock
   ran out blocks the next purchase after a new unlock until `spend-resolve shop`, which the listing names, and then it
   goes ahead).
+- **A Shop checkout whose currencies disagree is refused before it's approved** (`payments/shop/vault/ShopServer.swift`
+  checkoutTerms; SECURITY.md and docs/payments.md, "Paying for things"). The vault read a checkout's own currency and
+  ignored the one its payable total names, so a checkout saying USD with its total in EUR was approved against USD caps
+  and completed; only the check of what Shop says it charged noticed, after the charge. Now, at both reads, every
+  currency the checkout's totals name must be text and the checkout's own (as the completion's answer and an AP2
+  checkout are held to); a total in another currency, or a currency that's a number or null is refused before anything
+  is asked or approved (one with no currency of its own was refused already). Tests: `tests/test_vault_payments.py`
+  section 15 (a payable total in EUR, a currency that's a number or null, a subtotal in EUR, no currency: refused, never
+  completed; the same currency in lower case: completed).
 - **A result the hub's checks didn't finish no longer goes out as if checked** (`lib/hubguards/__init__.py` run_each;
   SECURITY.md "The hub and its guards", "Hidden page text"). The steps the hub runs on a call's result shared one try:
   one that raised skipped every step after it, and the answer still went out. A `run_steps` answer whose

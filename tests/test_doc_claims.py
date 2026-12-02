@@ -830,6 +830,17 @@ def defaults_accounted():
             and "let id = defaults ? defaultsID : (s?.id ?? name)" in cmds)
 
 
+def shop_currencies_agree():
+    """A Shop checkout's terms, at both reads: its own currency, and every currency its totals name the same one, as text;
+    the first read's refusal comes before the approval, the second's before the reservation."""
+    s = raw("payments/shop/vault/ShopServer.swift")
+    terms = s[s.index("func checkoutTerms("):s.index("func opShopComplete(")]
+    return ("for t in all {\n            if let c = t[\"currency\"] {\n                guard let cs = c as? String, cs.uppercased() == cur else {" in terms
+            and 'let all = (co["totals"] as? [Any] ?? []).compactMap { $0 as? [String: Any] }' in terms
+            and s.index("let (moneyOpt, twhy) = checkoutTerms(co)") < s.index("let auth = authorizePurchase(")
+            and s.index("let m2 = co2.flatMap { checkoutTerms($0).0 }") < s.index("if let why = reserveAccountCompletion(pu, s, tag:"))
+
+
 def vault_types_on_its_own_path():
     """The vault reaches the VM with /usr/bin/ssh itself; nothing in vault/ talks to the hub."""
     files = [f for f in os.listdir(os.path.join(LAB, "vault")) if f.endswith(".swift")]
@@ -3610,6 +3621,13 @@ CLAIMS = [
      lambda m: defaults_accounted()),
     ("payments/shop/README.md", r"or the defaults, where every purchase asks, counted, marked and settled like a stored entry",
      lambda m: defaults_accounted()),
+    ("SECURITY.md", r"Its terms, at each read: ready to complete, exactly one payable total in whole minor units, and one supported "
+                    r"currency of its own, which every currency its totals name must be, as text; a total in another currency, or a "
+                    r"currency that isn't text, is refused before anything is approved",
+     lambda m: shop_currencies_agree()),
+    ("docs/payments.md", r"A checkout that names two currencies \(its own and its total's, say\), or one that isn't text, is refused "
+                         r"before you're asked",
+     lambda m: shop_currencies_agree()),
     ("SECURITY.md", r"the payable total's own currency, when it names one,\s+must be the checkout's",
      lambda m: 'if let c = payable[0]["currency"] { guard let cs = c as? String else' in raw("payments/ap2/vault/AP2.swift")),
     ("SECURITY.md", r"A clip-path counts only\s+when it can be placed exactly",

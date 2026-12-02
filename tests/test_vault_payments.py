@@ -271,11 +271,16 @@ if (a[0] === "checkout" && a[1] === "get") {
   let total = Number(val("checkout-total", "1579"));
   if (n >= 2 && has("reprice-after-first")) total += 500;          // the merchant repriced it while the user was being asked
   const quantity = has("requantity-after-first") ? (n >= 2 ? 1.9 : 1.1) : (has("requantity-big") ? "__BIG__" : 1);
-  const body = JSON.stringify({ ok: true, v: 1, data: { id: a[2], status: val("checkout-status", "ready_for_complete"), currency: "USD",
+  const co = { id: a[2], status: val("checkout-status", "ready_for_complete"), currency: "USD",
     buyer: { email: "never-print@example.com" }, line_items: [{ id: "line-a", quantity }],
     totals: [{ type: "subtotal", amount: total - 129 }, { type: "total", amount: total }],
     payment: { instruments: [has("instrument-big") ? { id: "instrument-a", handler_id: "shop_pay", type: "shop_pay", n: "__IBIG__" } : { id: "instrument-a", handler_id: "shop_pay", type: "shop_pay" }] },
-    continue_url: "https://stand-in-store.example/checkouts/x" } });
+    continue_url: "https://stand-in-store.example/checkouts/x" };
+  // Currencies as the test sets them (JSON values): the checkout's own ("absent": none), its total's, its subtotal's.
+  if (has("co-currency")) { const c = JSON.parse(val("co-currency")); if (c === "absent") delete co.currency; else co.currency = c; }
+  if (has("total-currency")) co.totals[1].currency = JSON.parse(val("total-currency"));
+  if (has("subtotal-currency")) co.totals[0].currency = JSON.parse(val("subtotal-currency"));
+  const body = JSON.stringify({ ok: true, v: 1, data: co });
   // Two integers past what a 64-bit number holds, written as JSON numbers (JavaScript can't hold them, so as text).
   process.stdout.write(body.replace('"__BIG__"', n >= 2 ? "18446744073709551617" : "18446744073709551616").replace('"__IBIG__"', "18446744073709551616") + "\n");
   process.exit(0);
@@ -2773,6 +2778,25 @@ def run(td, procs):
         r2 = complete2("fc2f", "--account", "fcagent")
         check("2: ...and in an unlock with time left, the same entry's checkout completes", r2.returncode == 0
               and js(r2.stdout).get("outcome") == "completed", r2.stdout[-300:])
+
+        # 4. A checkout whose currencies disagree, or that names one that isn't text, is refused before it's approved (an
+        # agent entry, which nobody is asked about), at both reads; one whose currencies agree goes ahead.
+        bad4 = {}
+        for nm, flag, content in (("eur", "total-currency", '"EUR"'), ("number", "total-currency", "840"), ("null", "total-currency", "null"),
+                                  ("subtotal", "subtotal-currency", '"EUR"'), ("own", "co-currency", '"absent"')):
+            shopflag(flag, content=content)
+            n4 = len(shop_calls())
+            r4 = complete2("fc4" + nm, "--account", "fcagent")
+            shopflag(flag, on=False)
+            bad4[nm] = (r4.returncode, js(r4.stdout).get("reason", "")[:100], bool(completed_since(n4)), js(r4.stdout).get("approval"))
+        shopflag("total-currency", content='"usd"')
+        r4 = complete2("fc4same", "--account", "fcagent")
+        shopflag("total-currency", on=False)
+        check("4: a Shop checkout that says USD with its payable total in EUR, a total's currency that's a number or null, or a "
+              "subtotal in EUR is refused before it's approved and never completed (as is one with no currency of its own); "
+              "one whose total names the same currency (in lower case) is completed", all(v[0] == 2 and not v[2] and v[3] is None for v in bad4.values())
+              and all("conflicting currencies" in bad4[k][1] for k in ("eur", "number", "null", "subtotal"))
+              and r4.returncode == 0 and js(r4.stdout).get("outcome") == "completed", (bad4, r4.stdout[-200:]))
         lock2(uv)
 
     # --- no value anywhere -------------------------------------------------------------------------------------------------

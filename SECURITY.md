@@ -4262,7 +4262,9 @@ shop-complete`, which `metacomputer shop complete` uses) is read, approved under
 before it's completed and completed only when the whole checkout is the same, compared as the CLI wrote it, every
 number by its exact text, never converted (only fields about the read itself, like its link and expiry, are left out),
 its terms read the same way again, and the instrument one it offers; the reservation checks the entry's policy and caps
-under the vault's lock. With no shop entry stored, the defaults hold it (every checkout asks, no caps), and it's counted,
+under the vault's lock. Its terms, at each read: ready to complete, exactly one payable total in whole minor units, and
+one supported currency of its own, which every currency its totals name must be, as text; a total in another currency,
+or a currency that isn't text, is refused before anything is approved (and at the second read, before it's completed). With no shop entry stored, the defaults hold it (every checkout asks, no caps), and it's counted,
 marked and settled all the same, under an id of the defaults' own, as `shop`. With a required audit sink, every one must have acknowledged the checkout's record before it's
 approved, and again right before it's counted and completed (a spend request's card: before Shop's CLI runs); while one
 can't be reached, nothing is approved, counted or completed. Nothing of a Shop purchase outlives the unlock: each run of

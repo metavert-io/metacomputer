@@ -243,7 +243,8 @@ The vault reads the checkout from Shop, asks for your approval of its total at t
 purchase), reads it again right before completing it, and completes it once, only if the whole checkout is the same,
 compared as Shop's CLI wrote it (every number by its exact text; only fields about the read itself, like its link and
 expiry, are left out), its total and currency read the same way again, the entry's policy and caps unchanged, and the
-instrument one it offers. After it completes, what Shop reports charging is checked: one total, every currency the
+instrument one it offers. A checkout that names two currencies (its own and its total's, say), or one that isn't text, is
+refused before you're asked. After it completes, what Shop reports charging is checked: one total, every currency the
 answer names the same one and the approved one, at most the approved amount. A higher one is reported
 (`completed_with_a_higher_total`, with `charged`) and the difference goes in the spending record; another currency is
 reported (`completed_in_another_currency`), and so are currencies that disagree (`completed_unverified`): both stop

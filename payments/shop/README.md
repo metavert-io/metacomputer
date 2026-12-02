@@ -16,7 +16,7 @@ vault in your own terminal. People's docs: [docs/payments.md](../../docs/payment
     SHA-256, and the one sign-in file the CLI may use; Node's module hooks and the Seatbelt profile that confine it.
   - `ShopServer.swift`: the unlock process's `shop_complete` and `shop_card` requests: the pinned CLI run confined, a
     checkout read, approved, read again and completed only if it's still the one approved (its whole fingerprint, its
-    terms, the instrument offered), what Shop says it charged checked afterwards; a spend request's card read from the
+    terms: one payable total, one currency wherever it names one; the instrument offered), what Shop says it charged checked afterwards; a spend request's card read from the
     CLI's file straight into the vault.
   - `ShopProxy.swift`: the CLI's only network, a CONNECT proxy of the run's own to public hosts on 443.
   - `ShopRail.swift`: the rail's type (its forms, requests, help lines) and its selftest checks.
