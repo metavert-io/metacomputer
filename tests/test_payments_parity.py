@@ -46,7 +46,7 @@ How what differs on every run is compared (Norm). The old build has no hook for 
     UUIDs, purchase keys (each whole key, named with the 8-digit public id it gives: one with any digit changed is
     another key) and their 8-digit display, request ids, a card's id, reservation and checkout tags made from a port,
     the audit chain's hashes and MACs, the pinned CLI's tree hash, the CONNECT proxy's token, SSH keys and their
-    fingerprints, JWK coordinates, nonces and the durations the vault measures (age_s, elapsed_ms). Lifetimes the vault
+    fingerprints, an audit sink's signing key (shown once), JWK coordinates, nonces and the durations the vault measures (age_s, elapsed_ms). Lifetimes the vault
     sets are compared, not replaced: what's left of one a moment after it was set (expires_in_s), and an audit
     record's expiry beside the record's own time, each rounded up to 10 seconds (600 s and 86,400 s, or 600 s and
     590 s, compare different). Nothing else.
@@ -305,6 +305,9 @@ class Norm:
         rule(r"\b(ssh-ed25519|ecdsa-sha2-nistp256|ssh-rsa) (AAAA[A-Za-z0-9+/]+={0,2})", lambda m: m[1] + " " + self.id("ssh-key", m[2]))
         rule(r'("(x|y)"\s*:\s*")(' + B64U + r'{43})"', lambda m: m[1] + self.id("key-" + m[2], m[3]) + '"')
         rule(r'(nonce=\\?")(' + B64U + r'{43})(\\?")', lambda m: m[1] + self.id("nonce", m[2]) + m[3])
+        # an audit sink's signing key, printed once when it's added (32 random bytes, base64): only one of that length
+        rule(r"(Its signing key \(shown once;[^\n]*\n[ \t]*)([A-Za-z0-9+/]{43}=)",
+             lambda m: m[1] + (self.id("sink-key", m[2]) if len(base64.b64decode(m[2])) == 32 else m[2]))
         self.rules = r
         self._wba_created = None
 
@@ -1046,6 +1049,9 @@ def self_test():
             ("a record's process id and measured seconds", {"requester": {"client_pid": 10588}, "expires_in_s": 599},
              {"requester": {"client_pid": 98707}, "expires_in_s": 598}),
             ("a lifetime measured a moment later (599 s, 591 s)", {"expires_in_s": 599}, {"expires_in_s": 591}),
+            ("an audit sink's signing key, made at random when it's added",
+             "Its signing key (shown once; `audit-sink show s --key` shows it again):\r\n    AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=\r\n",
+             "Its signing key (shown once; `audit-sink show s --key` shows it again):\r\n    AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=\r\n"),
             ("an audit record's expiry, its own time a moment later",
              {"ts": "2026-12-01T22:00:00.100000Z", "until": "2026-12-01T17:30:00-05:00"},
              {"ts": "2026-12-01T22:00:00.900000Z", "until": "2026-12-01T17:30:00-05:00"}),
