@@ -4281,7 +4281,10 @@ under the vault's lock. Its terms, at each read: ready to complete, exactly one 
 one supported currency of its own, which every currency its totals name must be, as text; a total in another currency,
 or a currency that isn't text, is refused before anything is approved (and at the second read, before it's completed).
 With no shop entry stored, the defaults hold it (every checkout asks, no caps), and it's counted, marked and settled all
-the same, under an id of the defaults' own, as `shop`. With a required audit sink, every one must have acknowledged the
+the same, under an id of the defaults' own (`spend-resolve --shop-defaults` settles it by hand). Which unsettled
+completions hold a Shop purchase is the core's: the entry's own, the defaults' and those of an entry that's since been
+removed (each may have charged the same Shop account) hold it whichever entry it goes through; another stored entry's
+hold only that entry. With a required audit sink, every one must have acknowledged the
 checkout's record before it's approved, and again right before it's counted and completed (a spend request's card:
 before Shop's CLI runs); while one can't be reached, nothing is approved, counted or completed. Nothing of a Shop
 purchase outlives the unlock: each run of Shop's CLI ends with the unlock at the latest, nothing is approved, counted or
@@ -4296,7 +4299,8 @@ names the same one and the approved one, at most the approved amount. A higher a
 that disagree are never verified (`completed_unverified`) and stop it the same way; no clear total is reported as
 unverified. A completion is settled in the vault: its reservation writes a marker, with an id of its own, into the
 vault's sealed state before the CLI completes it, and that marker goes only in the same write that records what Shop
-charged beyond it, and only for a definite outcome (Shop completed it and said plainly what it charged, or Shop's CLI
+charged beyond it, once (a write that finds it gone, settled by hand or by the other side meanwhile, adds nothing), and
+only for a definite outcome (Shop completed it and said plainly what it charged, or Shop's CLI
 said nothing was done: its own refusal of the arguments before sending, `usage` or `invalid_input`, or `auth_required`,
 Shop refusing the request for want of a valid sign-in). A timeout, an answer that can't be read,
 one that doesn't say what was charged, and any other failure (a bare `{"ok": false}`, a transport or upstream error, a
@@ -4306,8 +4310,9 @@ buys nothing until you settle it (`spend-resolve`), across a lock or a restart. 
 records what checks out (the right MAC, naming the very reservation still waiting, the same entry, positive amounts,
 sane times; a record of an earlier attempt can't settle a later one), and
 anything else in that file is never imported: it's reported in the audit log (`payment.pending_rejected`) and stops every
-purchase until you look (`secrets spend-resolve`, your own terminal: settle an entry by hand with `--extra AMOUNT`, or
-drop what can't be verified with `--discard-pending`). Spending is never undercounted and a record can't lower it. The
+purchase until you look (`secrets spend-resolve`, your own terminal, lists each with the command that settles it: by
+the entry's name, `--shop-defaults` or `--reservation ID`, with `--extra AMOUNT`; or drop what can't be verified with
+`--discard-pending`). Spending is never undercounted and a record can't lower it. The
 completion can't carry an amount (the accepted limit above).
 
 **AP2.** After a purchase is approved by you, `secrets ap2 sign` signs AP2 v0.2 Checkout and Payment Mandates (SD-JWTs,

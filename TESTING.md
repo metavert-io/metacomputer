@@ -3532,7 +3532,11 @@ S1-S6 are the review of those fixes, each failing on the build before its own: S
 /agents.md gives permission with a limit or a "but" after it, or whose list's next item restricts the one before
 (and the selftest's line); S2, totals whose number doesn't end at a token boundary refused (a space and more digits, a
 separator twice or with a space, an exponent, a modifier letter or another script's decimal mark as a separator) while
-one with its cents, a non-breaking space and an item count reads (and the selftest's shapes).
+one with its cents, a non-breaking space and an item count reads (and the selftest's shapes); S3 (section 16, a vault
+of its own, the defaults at first), a completion through the defaults whose outcome isn't known still holding purchases
+once an entry named `shop` is stored, until `spend-resolve --shop-defaults`, one of a removed entry holding another
+entry's purchases until `spend-resolve --reservation ID` (the listing names both), and a completion settled by hand
+while the stand-in CLI still held it (`hold-complete`), whose later report adds nothing to the spending.
 Checks named F1-F16, N1-N7 and R1-R42 are the payment audits' findings
 (the re-checks added N1-N7, R1-R7, R8-R13, R14-R19, R20-R26, R27-R29, R30-R35, R36-R39, then R40-R42): each fails on the
 build before that fix. R40-R42: a failed read of the hub's file letting none of 70 held masks go; and in real Chrome, a

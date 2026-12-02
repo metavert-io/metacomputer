@@ -816,18 +816,52 @@ def shop_ends_with_the_unlock():
 
 def defaults_accounted():
     """With no shop entry stored, a Shop purchase is held to the defaults and still reserved (its marker with it), settled
-    and blocked like a stored entry's, under the defaults' own id; spend-resolve settles it by the name `shop`."""
+    and blocked like a stored entry's, under the defaults' own id; spend-resolve settles it with --shop-defaults, a
+    selector the core decides (accountMarkerSelection), never a name the rail interprets."""
     core = raw("vault/PaymentServer.swift")
     settle = core[core.index("func settleAccountCompletion("):core.index("// MARK: reading the total")]
     cmds = raw("payments/shop/vault/ShopCommands.swift")
-    return ('guard s.id == "shop-default" else { return reserveSpend(pu, tag: tag) }' in core
-            and 'return reserveSpend(pu, tag: tag, entryNow: { [self] p in accountEntry(p, named: "").0?.s.id == "shop-default" ? s : nil })' in core
+    return ('guard s.id == UnlockServer.accountDefaultsID else { return reserveSpend(pu, tag: tag) }' in core
+            and 'return reserveSpend(pu, tag: tag, entryNow: { [self] p in accountEntry(p, named: "").0?.s.id == UnlockServer.accountDefaultsID ? s : nil })' in core
+            and 'static let accountDefaultsID = "shop-default"' in core
             and "guard let s = entryNow.map({ $0(p) }) ?? p.secrets[pu.name], (s.id ?? pu.name) == pu.cardID, secretGen(s) == pu.gen else {" in core
             and "func settleCompletion(_ pu: Purchase, extras: [SpendEntry]) -> String? {\n        guard let tag = pu.reservation else { return nil }" in core
             and '"shop-default"' not in settle and "if !definite {" in settle
-            and "if let m = (p.unresolved ?? []).first(where: { $0.card == id }) {" in core
-            and 'let defaults = name == "shop" && p.secrets[name]?.kind != "shop"' in cmds
-            and "let id = defaults ? defaultsID : (s?.id ?? name)" in cmds)
+            and 'entryID == accountDefaultsID ? "metacomputer secrets spend-resolve --shop-defaults"' in core
+            and '"shop-default"' not in cmds and 'name == "shop"' not in cmds
+            and 'let sel = UnlockServer.accountMarkerSelection(p, name: a.positional.first, defaults: a.has("shop-defaults"), reservation: a.last("reservation"))' in cmds)
+
+
+def account_markers_hold():
+    """A Shop purchase is held by its entry's own unsettled completions, the defaults' and a removed entry's (the core's
+    accountMarkers, which pendingSpendProblem asks for a shop entry, and so the caps at the approval and the reservation);
+    another stored entry's hold only it. spend-resolve settles by a name, --shop-defaults or a reservation's id, and lists
+    each with that command; it settles only what's still open as the vault is written, and the extra amount goes in
+    only with it."""
+    core = raw("vault/PaymentServer.swift")
+    cmds = raw("payments/shop/vault/ShopCommands.swift")
+    marks = core[core.index("static func accountMarkers("):core.index("static func accountMarkerOwner(")]
+    pend = core[core.index("func pendingSpendProblem("):core.index("// MARK: what the hub masks while a purchase is open")]
+    return ("return (p.unresolved ?? []).filter { $0.card == entryID || $0.card == accountDefaultsID || !stored.contains($0.card) }" in marks
+            and "let stored = Set(p.secrets.map { $0.value.id ?? $0.key })" in marks
+            and 'let open = s.kind == "shop" ? UnlockServer.accountMarkers(p, entryID: id) : (p.unresolved ?? []).filter { $0.card == id }' in pend
+            and "if let why = pendingSpendProblem(s, name: name, p) { return why }" in core
+            and 'return "metacomputer secrets spend-resolve --reservation \\(m.purchase)"' not in core
+            and ': "metacomputer secrets spend-resolve --reservation \\(m.purchase)"' in core
+            and "UnlockServer.accountResolveCommand(p, m)) [--extra AMOUNT]" in cmds
+            and "mine = (q.unresolved ?? []).filter { tags.contains($0.purchase) }\n        guard let first = mine.first else { return }" in cmds)
+
+
+def settled_once():
+    """A completion's outcome goes in only in the write that ends its marker: settleCompletion adds its extras only while
+    the marker is still there, and so do the pending records' replay and spend-resolve."""
+    core = raw("vault/PaymentServer.swift")
+    settle = core[core.index("func settleCompletion("):core.index("func reconcilePendingSpend(")]
+    rec = core[core.index("func reconcilePendingSpend("):core.index("func pendingSpendProblem(")]
+    return ('guard (p.unresolved ?? []).contains(where: { $0.purchase == tag }) else { return }' in settle
+            and settle.index("guard (p.unresolved ?? []).contains(where: { $0.purchase == tag })") < settle.index("+ extras")
+            and "for r in apply where (q.unresolved ?? []).contains(where: { $0.purchase == r.purchase }) {" in rec
+            and account_markers_hold())
 
 
 def shop_currencies_agree():
@@ -3658,12 +3692,25 @@ CLAIMS = [
                          r"the CLI only while the vault is still unlocked\. A completion stopped that way settles nothing",
      lambda m: shop_ends_with_the_unlock()),
     ("SECURITY.md", r"With no shop entry stored, the defaults hold it \(every checkout asks, no caps\), and it's counted, marked and "
-                    r"settled all the same, under an id of the defaults' own, as `shop`",
+                    r"settled all the same, under an id of the defaults' own \(`spend-resolve --shop-defaults` settles it by hand\)",
      lambda m: defaults_accounted()),
-    ("docs/payments.md", r"With no shop entry, every Shop checkout asks you, and it's counted and settled all the same, as `shop`: it "
-                         r"goes in the spending record, and one whose outcome isn't known blocks the next until you settle it "
-                         r"\(`spend-resolve shop`\), also after a lock or a restart",
-     lambda m: defaults_accounted()),
+    ("SECURITY.md", r"Which unsettled completions hold a Shop purchase is the core's: the entry's own, the defaults' and those of "
+                    r"an entry that's since been removed \(each may have charged the same Shop account\) hold it whichever entry it "
+                    r"goes through; another stored entry's hold only that entry",
+     lambda m: account_markers_hold()),
+    ("SECURITY.md", r"that marker goes only in the same write that records what Shop charged beyond it, once \(a write that finds it "
+                    r"gone, settled by hand or by the other side meanwhile, adds nothing\)",
+     lambda m: settled_once()),
+    ("docs/payments.md", r"With no shop entry, every Shop checkout asks you, and it's counted and settled all the same, under an id of "
+                         r"its own: it goes in the spending record, and one whose outcome isn't known blocks the next until you "
+                         r"settle it \(`spend-resolve --shop-defaults`\), also after a lock or a restart, and also once you've added a "
+                         r"shop entry\. So does one of a shop entry you've since removed \(`spend-resolve` lists it with `--reservation "
+                         r"ID`, its own id\): either may have charged your Shop account, so it holds every Shop purchase; another "
+                         r"entry's holds only that entry",
+     lambda m: defaults_accounted() and account_markers_hold()),
+    ("docs/payments.md", r"Each completion is settled once: an outcome that comes in after you settled it by hand \(or the other way "
+                         r"round\) adds nothing more",
+     lambda m: settled_once()),
     ("payments/shop/README.md", r"or the defaults, where every purchase asks, counted, marked and settled like a stored entry",
      lambda m: defaults_accounted()),
     ("SECURITY.md", r"Its terms, at each read: ready to complete, exactly one payable total in whole minor units, and one supported "

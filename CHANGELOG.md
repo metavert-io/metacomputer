@@ -72,15 +72,32 @@ All notable changes to metacomputer are recorded here. The format follows
   that timed out after Shop may have charged left no marker: the next purchase went ahead, after a restart too. Now the
   defaults are counted, marked and settled exactly like a stored entry, under an id of their own: the reservation and
   its unresolved marker are sealed in the vault before the CLI completes anything, a definite outcome settles it, and
-  one that isn't known blocks the next purchase through the defaults until you settle it with `spend-resolve shop` (the
-  name those purchases carry; `spend-resolve` lists it as `shop (your Shop account, no shop entry)`). Of the two ways
-  to close this, requiring a stored shop entry before any Shop purchase would have broken that documented setup, so
-  the defaults keep working and get the same accounting instead; a shop entry stored while a purchase through the
-  defaults waits for its approval refuses that purchase's reservation (it would now be held to another policy). Tests:
-  `tests/test_vault_payments.py` section 15 (a vault with no shop entry: a completed checkout fills a spending record
-  with room for one entry, so the next is refused before anything is asked; a completion still running when the unlock
-  ran out blocks the next purchase after a new unlock until `spend-resolve shop`, which the listing names, and then it
-  goes ahead).
+  one that isn't known blocks the next Shop purchase until you settle it with `spend-resolve --shop-defaults` (the
+  listing names it `your Shop account (no shop entry)`, with that command), also after you add a shop entry. Of the
+  two ways to close this, requiring a stored shop entry before any Shop purchase would have broken that documented
+  setup, so the defaults keep working and get the same accounting instead; a shop entry stored while a purchase through
+  the defaults waits for its approval refuses that purchase's reservation (it would now be held to another policy).
+  Tests: `tests/test_vault_payments.py` section 15 (a vault with no shop entry: a completed checkout fills a spending
+  record with room for one entry, so the next is refused before anything is asked; a completion still running when the
+  unlock ran out blocks the next purchase after a new unlock until `spend-resolve --shop-defaults`, which the listing
+  names, and then it goes ahead).
+- **Which unsettled Shop completions hold a purchase is decided in the vault's core, and each is settled once**
+  (`vault/PaymentServer.swift` accountMarkers, accountMarkerSelection, pendingSpendProblem, settleCompletion;
+  `payments/shop/vault/ShopCommands.swift` spend-resolve; SECURITY.md and docs/payments.md, "Paying for things"). A
+  purchase was held only by its own entry's unsettled completions, so storing a shop entry let purchases go ahead past
+  an unsettled one through the defaults (with no entry stored), and removing an entry did the same past its own; a
+  stored entry named `shop` (the name the docs suggest) made the defaults' unreachable by `spend-resolve shop`, whose
+  meaning was decided in the rail's folder. Now the core decides: a Shop purchase is held by its entry's own, the
+  defaults' and a removed entry's unsettled completions (each may have charged the same Shop account), while another
+  stored entry's hold only that entry; `spend-resolve` settles a stored entry's by its name, the defaults' with
+  `--shop-defaults` and any one by its reservation's id (`--reservation ID`), and its listing gives each one's exact
+  command. And an outcome that arrived after you settled a completion by hand (`spend-resolve NAME --extra 5` while
+  Shop's CLI was still answering), or the other way round, added its extra amount a second time and could exhaust a cap:
+  a completion is now settled once, by its reservation's id, and an extra amount goes in only in the write that ends its
+  marker. Tests: `tests/test_vault_payments.py` section 16 (a defaults' completion still holding purchases after an
+  entry named `shop` is stored, settled with `--shop-defaults`; a removed entry's holding another entry's purchases,
+  settled by its reservation id; a completion settled by hand while the CLI was still answering, its later report adding
+  nothing).
 - **A Shop checkout whose currencies disagree is refused before it's approved** (`payments/shop/vault/ShopServer.swift`
   checkoutTerms; SECURITY.md and docs/payments.md, "Paying for things"). The vault read a checkout's own currency and
   ignored the one its payable total names, so a checkout saying USD with its total in EUR was approved against USD caps

@@ -341,7 +341,7 @@ mc_value_options() { # CMD
       --instrument --into --kind --label --length --lifetime --link-host --max-per --max-purchase --merchant-max --name \
       --names --on-behalf-pid --ops-key --ops-user --origin --outside-rules --pass-env --password-selector \
       --pattern --pay --port --profile --project --proxy-key --proxy-port --proxy-user --purchase --python \
-      --request --request-id --run --runtime --scope --secret --selector --session --setting --shop --site \
+      --request --request-id --reservation --run --runtime --scope --secret --selector --session --setting --shop --site \
       --spend-request --stdin --tail --targets --template --timeout --to --to-profile --total-label --total-selector \
       --ttl --tunnel --tunnel-arg --tunnel-check-arg --tunnel-id --ucp-file --url --username --username-selector --vm \
       --wait --why --window-id" ;;

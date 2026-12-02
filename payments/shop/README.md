@@ -34,8 +34,11 @@ approved, counted or completed once the vault is locking, every run of the CLI e
 instrument written only while it's unlocked), the approval (`authorizePurchase`), the spending record
 (`reserveAccountCompletion` and `reserveSpend`, before the CLI completes anything, with the completion's unresolved
 marker), and settling what Shop charged (`settleAccountCompletion`: which outcomes settle and which keep the entry
-blocked; `settleCompletion`, `spend-pending.jsonl`, `pendingSpendProblem`, which blocks a purchase while one isn't
-settled). This folder reads the checkout and what Shop says it charged.
+blocked; `settleCompletion`, once per reservation; `spend-pending.jsonl`; `pendingSpendProblem` and `accountMarkers`,
+which completions block a purchase while they aren't settled: the entry's own, the defaults' and a removed entry's;
+`accountMarkerSelection` and `accountResolveCommand`, what `spend-resolve` settles: a name, `--shop-defaults` or
+`--reservation ID`). This folder reads the checkout and what Shop says it charged, and `spend-resolve` only asks the
+core which completions it settles.
 
 ## Its tests
 

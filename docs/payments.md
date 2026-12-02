@@ -262,17 +262,21 @@ was charged, or a failure other than the CLI saying nothing was done (`usage` or
 sending; `auth_required`, refused for want of a valid sign-in) stays unsettled until you settle it (`spend-resolve NAME`, after checking the order in Shop). If the vault can't be written right then, the outcome waits
 (MAC'd, in `spend-pending.jsonl`) for the next purchase or unlock (`spending_recorded: false` says so); a record there
 the vault can't verify is never imported and stops every purchase until you look: `metacomputer secrets spend-resolve`
-in your own terminal lists what waits, settles an entry by hand after you checked the order in Shop (`spend-resolve NAME
---extra 1.21`), or drops what can't be verified (`--discard-pending`). Nothing of a Shop purchase outlives the unlock:
+in your own terminal lists what waits, each with the command that settles it, settles it by hand after you checked the
+order in Shop (`spend-resolve NAME --extra 1.21`; the defaults' with `--shop-defaults`, any one with `--reservation ID`),
+or drops what can't be verified (`--discard-pending`). Each completion is settled once: an outcome that comes in after
+you settled it by hand (or the other way round) adds nothing more. Nothing of a Shop purchase outlives the unlock:
 each run of Shop's CLI is stopped when the unlock's time runs out, nothing is approved, counted or completed once the
 vault is locking, and the instrument reaches the CLI only while the vault is still unlocked. A completion stopped that way
 settles nothing: its entry waits for `spend-resolve`. Shop Pay
 pays from your Shop account; Shop's own approval and
 spending limits (Shop app: Account, Connections, your agent) apply as well. To let Shop checkouts within caps go through
 without metacomputer asking, add a shop entry in your own terminal: `metacomputer secrets set shop --kind shop --pay agent
---max-purchase 50`. With no shop entry, every Shop checkout asks you, and it's counted and settled all the same, as `shop`:
-it goes in the spending record, and one whose outcome isn't known blocks the next until you settle it (`spend-resolve
-shop`), also after a lock or a restart.
+--max-purchase 50`. With no shop entry, every Shop checkout asks you, and it's counted and settled all the same, under
+an id of its own: it goes in the spending record, and one whose outcome isn't known blocks the next until you settle it
+(`spend-resolve --shop-defaults`), also after a lock or a restart, and also once you've added a shop entry. So does one
+of a shop entry you've since removed (`spend-resolve` lists it with `--reservation ID`, its own id): either may have
+charged your Shop account, so it holds every Shop purchase; another entry's holds only that entry.
 
 Honest limits: metacomputer can't stop an agent on your Mac from running Shopify's CLI itself, past its approval; there,
 Shop's own approval and limits are what hold. The completion can't carry the approved amount or a checkout version (the

@@ -296,11 +296,14 @@ extension UnlockServer {
     /// vault can't be written, the outcome is kept, MAC'd, in memory and in spend-pending.jsonl for the next purchase or
     /// unlock to record; the marker, sealed in the vault since the reservation, keeps the entry blocked meanwhile, across a
     /// lock or a restart. nil when recorded, else what to tell the user.
+    /// Once per reservation: the extras go in only in the write that ends its marker, so an outcome that arrives after the
+    /// user settled it by hand (spend-resolve), or the other way round, adds nothing more.
     func settleCompletion(_ pu: Purchase, extras: [SpendEntry]) -> String? {
         guard let tag = pu.reservation else { return nil }
         let now = Date().timeIntervalSince1970
         do {
             try updateVault(paths, key) { p in
+                guard (p.unresolved ?? []).contains(where: { $0.purchase == tag }) else { return }      // settled already
                 p.unresolved = (p.unresolved ?? []).filter { $0.purchase != tag }
                 p.spend = (p.spend ?? []).filter { $0.t >= now - Double(maxCapPeriod) } + extras
             }
@@ -315,7 +318,7 @@ extension UnlockServer {
             if fd >= 0 { kept = writeAll(fd, Array(line) + [0x0A]) && fsync(fd) == 0; close(fd) }
         }
         say("          WARNING: what Shop charged couldn't be recorded in the vault yet" + (kept ? " (kept in spend-pending.jsonl)" : "") + ": \(pu.label) buys nothing until it is")
-        return "couldn't be recorded in the vault yet, so \(pu.label)'s purchases are refused until it is (the vault retries with every purchase and unlock; `metacomputer secrets spend-resolve \(pu.name)` in your own terminal settles it by hand)"
+        return "couldn't be recorded in the vault yet, so \(pu.label)'s purchases are refused until it is (the vault retries with every purchase and unlock; `\(UnlockServer.accountResolveCommand(entryID: pu.cardID, name: pu.name))` in your own terminal settles it by hand)"
     }
 
     /// Records what's waiting (this process's settlements, and verified records in spend-pending.jsonl), once each; the file
@@ -353,12 +356,16 @@ extension UnlockServer {
         }
     }
 
-    /// Why a card or shop entry can't be used now: a completion of its own that isn't settled (sealed in the vault), or a
-    /// spend-pending.jsonl the vault can't verify (it blocks every purchase). nil when neither.
+    /// Why a card or shop entry can't be used now: a completion that isn't settled (sealed in the vault) of its own, or,
+    /// for a purchase through the user's own account, any that may have charged that account (accountMarkers: the
+    /// defaults', an entry's that's gone); or a spend-pending.jsonl the vault can't verify (it blocks every purchase). nil
+    /// when none.
     func pendingSpendProblem(_ s: Secret, name: String, _ p: Payload) -> String? {
         let id = s.id ?? name
-        if let m = (p.unresolved ?? []).first(where: { $0.card == id }) {
-            return "a Shop completion with \(s.card_label ?? name) (reserved \(formatMoney(m.amount, m.currency))) isn't settled yet (what Shop charged isn't recorded): no purchase with it until it is (the vault retries with every purchase; `metacomputer secrets spend-resolve \(name)` in your own terminal settles it by hand)"
+        let open = s.kind == "shop" ? UnlockServer.accountMarkers(p, entryID: id) : (p.unresolved ?? []).filter { $0.card == id }
+        if let m = open.first(where: { $0.card == id }) ?? open.first {
+            let whose = m.card == id ? (s.card_label ?? name) : UnlockServer.accountMarkerOwner(p, m), until = m.card == id ? "it" : (s.card_label ?? name)
+            return "a Shop completion with \(whose) (reserved \(formatMoney(m.amount, m.currency))) isn't settled yet (what Shop charged isn't recorded): no purchase with \(until) until it is (the vault retries with every purchase; `\(UnlockServer.accountResolveCommand(p, m))` in your own terminal settles it by hand)"
         }
         if !pendingJournal(p).1.isEmpty {
             return "spend-pending.jsonl holds records the vault can't verify, so no purchase is allowed until you check it (`metacomputer secrets spend-resolve`, your own terminal)"
@@ -537,17 +544,78 @@ extension UnlockServer {
             return ((first, p.secrets[first]!), nil)
         }
         var s = Secret(kind: "shop", value: "", username: nil, origins: [], approval: "each", created: isoTime(), rotated: nil, last_used: nil, uses: 0,
-                       projects: nil, api_host: nil, api_header: nil, api_path_prefix: nil, id: "shop-default")
+                       projects: nil, api_host: nil, api_header: nil, api_path_prefix: nil, id: UnlockServer.accountDefaultsID)
         s.card_label = "your Shop account"
         return (("shop", s), nil)
+    }
+
+    /// The defaults' own id: what a purchase through the user's own account with no entry stored is counted, marked and
+    /// settled under (accountEntry).
+    static let accountDefaultsID = "shop-default"
+    /// What the defaults are called where their completions are listed and settled.
+    static let accountDefaultsOwner = "your Shop account (no shop entry)"
+
+    /// The open completion markers that hold a purchase through the user's own account under `entryID` (a stored entry's
+    /// id, or the defaults'): its own; the defaults', whichever entry holds the purchase now (what a completion through
+    /// them charged isn't known, and it's the same account); and those of entries no longer stored (removed or replaced
+    /// since: the same reason). Another stored entry's markers hold only that entry. The core's decision (pendingSpendProblem,
+    /// and so the caps and the reservation of every purchase through that account); a rail only asks.
+    static func accountMarkers(_ p: Payload, entryID: String) -> [UnresolvedSpend] {
+        let stored = Set(p.secrets.map { $0.value.id ?? $0.key })
+        return (p.unresolved ?? []).filter { $0.card == entryID || $0.card == accountDefaultsID || !stored.contains($0.card) }
+    }
+
+    /// Whose an open marker is, in words: a stored entry's name, the defaults', or an entry that's gone.
+    static func accountMarkerOwner(_ p: Payload, _ m: UnresolvedSpend) -> String {
+        if m.card == accountDefaultsID { return accountDefaultsOwner }
+        if let n = p.secrets.keys.sorted().first(where: { (p.secrets[$0]?.id ?? $0) == m.card }) { return n }
+        return "a shop entry that has been removed"
+    }
+
+    /// The exact command that settles one open marker, after the user checked the order: a stored entry's by its name,
+    /// the defaults' by `--shop-defaults`, any other (an entry that's gone) by its reservation's own id.
+    static func accountResolveCommand(_ p: Payload, _ m: UnresolvedSpend) -> String {
+        if let n = p.secrets.keys.sorted().first(where: { (p.secrets[$0]?.id ?? $0) == m.card }) { return accountResolveCommand(entryID: m.card, name: n) }
+        return m.card == accountDefaultsID ? accountResolveCommand(entryID: m.card, name: "") : "metacomputer secrets spend-resolve --reservation \(m.purchase)"
+    }
+
+    /// The command that settles an entry's own completions (the defaults' by `--shop-defaults`).
+    static func accountResolveCommand(entryID: String, name: String) -> String {
+        entryID == accountDefaultsID ? "metacomputer secrets spend-resolve --shop-defaults" : "metacomputer secrets spend-resolve \(name)"
+    }
+
+    /// What `spend-resolve` settles (the user, at their own terminal, after checking the order), decided here: NAME, a
+    /// stored entry's own markers; `--shop-defaults`, the defaults'; `--reservation ID`, that one marker, whoever's it is
+    /// (an entry that's gone included). Exactly one of them. (the markers' reservation ids, what to call them, the
+    /// currency an extra amount is in) or (nil, nil, nil, why not).
+    static func accountMarkerSelection(_ p: Payload, name: String?, defaults: Bool, reservation: String?)
+        -> (ids: [String]?, label: String?, currency: String?, why: String?) {
+        let open = p.unresolved ?? []
+        if let r = reservation {
+            guard name == nil, !defaults else { return (nil, nil, nil, "name one of NAME, --shop-defaults or --reservation ID") }
+            guard let m = open.first(where: { $0.purchase == r }) else { return ([], r, nil, nil) }
+            let s = p.secrets.values.first(where: { ($0.id ?? "") == m.card })
+            return ([r], "reservation \(r) (\(accountMarkerOwner(p, m)))", s?.caps?.currency ?? m.currency, nil)
+        }
+        if defaults {
+            guard name == nil else { return (nil, nil, nil, "name one of NAME, --shop-defaults or --reservation ID") }
+            let mine = open.filter { $0.card == accountDefaultsID }
+            return (mine.map { $0.purchase }, accountDefaultsOwner, mine.first?.currency, nil)
+        }
+        guard let n = name else { return (nil, nil, nil, "name one of NAME, --shop-defaults or --reservation ID") }
+        guard let s = p.secrets[n] else {
+            return (nil, nil, nil, "no secret named \(n) (the defaults, with no shop entry, are --shop-defaults; a removed entry's completion is --reservation ID: `spend-resolve` lists them)")
+        }
+        let mine = open.filter { $0.card == (s.id ?? n) }
+        return (mine.map { $0.purchase }, n, s.caps?.currency ?? mine.first?.currency, nil)
     }
 
     /// A completion through the user's own account is counted before it runs (reserveSpend, under its entry's caps,
     /// with its unresolved marker sealed in the vault), the defaults' too: they hold it while no entry is stored (one
     /// stored meanwhile would hold it to another policy, so the reservation is refused). nil when it may go on.
     func reserveAccountCompletion(_ pu: Purchase, _ s: Secret, tag: String) -> String? {
-        guard s.id == "shop-default" else { return reserveSpend(pu, tag: tag) }
-        return reserveSpend(pu, tag: tag, entryNow: { [self] p in accountEntry(p, named: "").0?.s.id == "shop-default" ? s : nil })
+        guard s.id == UnlockServer.accountDefaultsID else { return reserveSpend(pu, tag: tag) }
+        return reserveSpend(pu, tag: tag, entryNow: { [self] p in accountEntry(p, named: "").0?.s.id == UnlockServer.accountDefaultsID ? s : nil })
     }
 
     /// What a completion's outcome does to the spending record, settled now whatever it is: the reservation stays
@@ -562,7 +630,7 @@ extension UnlockServer {
         let definite = ["completed", "completed_with_a_higher_total", "completed_in_another_currency", "failed"].contains(outcome)
         if !definite {
             fields["settled"] = false
-            warning = (warning.map { $0 + "; " } ?? "") + "what Shop charged isn't known, so \(s.card_label ?? name) buys nothing until you settle it (`metacomputer secrets spend-resolve \(name)`, your own terminal, after checking the order in Shop)"
+            warning = (warning.map { $0 + "; " } ?? "") + "what Shop charged isn't known, so \(s.card_label ?? name) buys nothing until you settle it (`\(UnlockServer.accountResolveCommand(entryID: s.id ?? name, name: name))`, your own terminal, after checking the order in Shop)"
         } else if let nr = settleCompletion(pu, extras: extras) {
             fields["spending_recorded"] = false
             warning = (warning.map { $0 + "; " } ?? "") + "the outcome " + nr

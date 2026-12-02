@@ -2675,18 +2675,19 @@ def run(td, procs):
         uv = unlock2()
         r2 = complete2("fc3d")
         rcl, outl = tty2([BIN, "spend-resolve"], [("Vault passphrase", PASS + "\n")])
-        rcs, outs = tty2([BIN, "spend-resolve", "shop"], [("Vault passphrase", PASS + "\n")])
+        rcs, outs = tty2([BIN, "spend-resolve", "--shop-defaults"], [("Vault passphrase", PASS + "\n")])
         shopflag("gets", content="0")
         p3 = bg2("shop-complete", "gid://shopify/Checkout/fc3e", "--vm", "pvm", "--shop", "stand-in-store.example", "--instrument", inst2)
         uv.expect("Type shop to allow this one purchase", timeout=60)
         uv.send("shop\n")
         rc3, res3, text3 = finish(p3)
         check("P3: ...one whose completion timed out (still running when the unlock ran out) leaves its marker sealed in the vault: "
-              "after a new unlock the next is refused before anything is asked, until `spend-resolve shop` (your terminal; the "
-              "listing names it) settles it, and then it goes ahead", res.get("outcome") == "not_confirmed"
+              "after a new unlock the next is refused before anything is asked, until `spend-resolve --shop-defaults` (your "
+              "terminal; the listing names it, with that command) settles it, and then it goes ahead", res.get("outcome") == "not_confirmed"
               and "your Shop account buys nothing until you settle it" in res.get("warning", "")
-              and r2.returncode == 2 and "isn't settled yet" in js(r2.stdout).get("reason", "") and "spend-resolve shop" in js(r2.stdout).get("reason", "")
-              and rcl == 0 and "shop (your Shop account, no shop entry)" in outl and rcs == 0 and "Settled 1 Shop completion(s) of shop" in outs
+              and r2.returncode == 2 and "isn't settled yet" in js(r2.stdout).get("reason", "") and "spend-resolve --shop-defaults" in js(r2.stdout).get("reason", "")
+              and rcl == 0 and "your Shop account (no shop entry)" in outl and "spend-resolve --shop-defaults" in outl and rcs == 0
+              and "Settled 1 Shop completion(s) of your Shop account (no shop entry)" in outs
               and rc3 == 0 and res3.get("outcome") == "completed", (text[-300:], r2.stdout[-300:], outl[-300:], outs[-200:], text3[-200:]))
         lock2(uv)
 
@@ -2893,6 +2894,128 @@ def run(td, procs):
         u.send("\x03")
         u.wait(20)
         outputs.append(u.text())
+
+    # --- 16. The review of those fixes: a vault of its own (no shop entry at first: the defaults), section 15's stand-in
+    # CLI and Node pinned again ------------------------------------------------------------------------------------------
+    with section('16. Shop purchases: the review of those fixes'):
+        if not runtime:
+            raise RuntimeError("no Node for the stand-in Shop CLI")
+        v3 = os.path.join(td, "v3")
+        env3 = {"MCOMP_VAULT_DIR": v3}
+
+        def client3(*args, extra=None, timeout=240):
+            return client(*args, extra=dict(env3, **(extra or {})), timeout=timeout)
+
+        def tty3(argv, answers, extra=None):
+            return tty(argv, answers, extra=dict(env3, **(extra or {})))
+
+        def unlock3(for_="30m", extra=None):
+            pu3 = ts.Pty([BIN, "unlock", "--for", for_, *allow], dict(env, **env3, **(extra or {})))
+            procs.append(pu3)
+            pu3.expect("Vault passphrase: ")
+            pu3.send(PASS + "\n")
+            pu3.expect("unlocked until")
+            tvc.wait_for(lambda: os.path.exists(os.path.join(v3, "vault.sock")), 5, 0.05)
+            run_state["u"] = pu3
+            return pu3
+
+        def complete3(ck, *more, extra=None):
+            shopflag("gets", content="0")
+            return client3("shop-complete", "gid://shopify/Checkout/" + ck, "--vm", "pvm", "--shop", "stand-in-store.example",
+                           "--instrument", inst2, *more, extra=extra)
+
+        def bg3(*args):
+            pb = subprocess.Popen([BIN, *args], env=dict(env, **env3), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                  stdin=subprocess.DEVNULL)
+            bgs.append(pb)
+            return pb
+
+        def resolve3(*args):
+            return tty3([BIN, "spend-resolve", *args], [("Vault passphrase", PASS + "\n")])
+
+        def entry3(nm):
+            return tty3([BIN, "set", nm, "--kind", "shop", "--label", nm.upper(), "--pay", "agent", "--currency", "USD", "--max-purchase",
+                         "100", "--max-per", "1000/7d"], [("Vault passphrase", PASS + "\n")])
+
+        def spent3(nm):
+            v = {s["name"]: s for s in json.loads(client3("list", "--json").stdout or "{}").get("secrets", [])}.get(nm, {}).get("spent_in_period")
+            return int(round(float(v.split()[-1]) * 100)) if v else None
+
+        def reason(r):
+            return js(r.stdout).get("reason", "")
+
+        def outcome(r):
+            return js(r.stdout).get("outcome")
+
+        rc, out = tty3([BIN, "init", "--no-enclave"], [("New vault passphrase", PASS + "\n"), ("same passphrase again", PASS + "\n")])
+        rc2, out2 = tty3([BIN, "shop-cli", "set", "--cli", cli2, "--runtime", runtime2], [("Vault passphrase", PASS + "\n")])
+        check("a third vault, with section 15's stand-in Shop CLI pinned", rc == 0 and rc2 == 0 and "Pinned." in out2, (out[-200:], out2[-300:]))
+        unknown = json.dumps({"ok": False, "v": 1, "error": {"code": "upstream_error"}})
+
+        # S3. Which open completions hold a purchase through the user's own account is the core's: the defaults' and a
+        # removed entry's hold every such purchase, a stored entry's only that entry; spend-resolve reaches each by a
+        # selector of its own; and a completion is settled once.
+        uv = unlock3()
+        shopflag("complete-envelope", content=unknown)
+        shopflag("gets", content="0")
+        p16 = bg3("shop-complete", "gid://shopify/Checkout/s3a", "--vm", "pvm", "--shop", "stand-in-store.example", "--instrument", inst2)
+        uv.expect("Type shop to allow this one purchase", timeout=60)
+        uv.send("shop\n")
+        rc, res, text = finish(p16)
+        shopflag("complete-envelope", on=False)
+        rce, oute = entry3("shop")
+        r1 = complete3("s3b", "--account", "shop")
+        rcl, outl = resolve3()
+        rcn, outn = resolve3("shop")
+        r2 = complete3("s3c", "--account", "shop")
+        rcd, outd = resolve3("--shop-defaults")
+        r3 = complete3("s3d", "--account", "shop")
+        check("S3: a completion through the defaults (no shop entry stored) whose outcome isn't known still holds purchases once an "
+              "entry named shop is stored: refused, naming `spend-resolve --shop-defaults`; `spend-resolve shop` settles only that "
+              "entry's own (none), and `--shop-defaults` (which the listing names) the defaults', and then the purchase goes ahead",
+              res.get("outcome") == "not_confirmed" and rce == 0 and r1.returncode == 2 and "isn't settled yet" in reason(r1)
+              and "spend-resolve --shop-defaults" in reason(r1) and rcl == 0 and "your Shop account (no shop entry)" in outl
+              and "spend-resolve --shop-defaults" in outl and rcn == 0 and "Nothing of shop's is waiting" in outn and r2.returncode == 2
+              and rcd == 0 and "Settled 1 Shop completion(s)" in outd and r3.returncode == 0 and outcome(r3) == "completed",
+              (text[-200:], r1.stdout[-300:], outl[-300:], outn[-200:], r2.stdout[-200:], outd[-200:], r3.stdout[-200:]))
+        entry3("gone")
+        entry3("other")
+        shopflag("complete-envelope", content=unknown)
+        rg = complete3("s3e", "--account", "gone")
+        shopflag("complete-envelope", on=False)
+        ro = complete3("s3f", "--account", "other")
+        rcx, outx = tty3([BIN, "delete", "gone"], [("Vault passphrase", PASS + "\n")])
+        r4 = complete3("s3g", "--account", "other")
+        rcl, outl = resolve3()
+        rid = re.search(r"spend-resolve --reservation (res:[0-9a-f]{32})", outl)
+        rcr, outr = resolve3("--reservation", rid[1] if rid else "res:" + "0" * 32)
+        r5 = complete3("s3h", "--account", "other")
+        check("S3: ...one of an entry that's since been removed holds every purchase through the account too (while that entry was "
+              "stored, its completion held only it: another entry's checkout went ahead); the listing names it with `spend-resolve "
+              "--reservation ID`, which settles it, and then purchases go ahead", outcome(rg) == "not_confirmed"
+              and ro.returncode == 0 and outcome(ro) == "completed" and rcx == 0 and r4.returncode == 2
+              and "a shop entry that has been removed" in reason(r4) and "spend-resolve --reservation res:" in reason(r4) and rid is not None
+              and rcr == 0 and "Settled 1 Shop completion(s)" in outr and r5.returncode == 0 and outcome(r5) == "completed",
+              (rg.stdout[-200:], ro.stdout[-200:], outx[-200:], r4.stdout[-300:], outl[-300:], outr[-200:], r5.stdout[-200:]))
+        before = spent3("other")
+        shopflag("hold-complete")
+        shopflag("complete-total", content=str(1579 + 500))
+        shopflag("gets", content="0")
+        p16 = bg3("shop-complete", "gid://shopify/Checkout/s3i", "--vm", "pvm", "--shop", "stand-in-store.example", "--instrument", inst2,
+                  "--account", "other")
+        held = tvc.wait_for(lambda: os.path.exists(os.path.join(shopdata, "holding-complete")), 60, 0.1)
+        rcm, outm = resolve3("other", "--extra", "5")
+        shopflag("release-complete")
+        rc, res, text = finish(p16)
+        for f_ in ("hold-complete", "holding-complete", "release-complete", "complete-total"):
+            shopflag(f_, on=False)
+        after = spent3("other")
+        check("S3: a completion settled by hand (spend-resolve other --extra 5) while Shop's CLI was still completing it: what the CLI "
+              "then reports (USD 5.00 over what was approved) adds nothing more, so the spending is the reservation and USD 5.00, once",
+              held and rcm == 0 and "Settled 1 Shop completion(s) of other, with USD 5.00" in outm
+              and res.get("outcome") == "completed_with_a_higher_total" and before is not None and after is not None
+              and after - before == 1579 + 500, (held, outm[-200:], res.get("outcome"), before, after))
+        lock2(uv)
 
     # --- no value anywhere -------------------------------------------------------------------------------------------------
     with section('no value anywhere'):
