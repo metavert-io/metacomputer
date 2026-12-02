@@ -171,7 +171,10 @@ project; its [DESKTOP.md](skills/metacomputer/DESKTOP.md) holds the desktop rule
   ANSWER, TEXT) in the order `lib/hubguards/registry.py` lists, an explicit list: a new guard is its module and its
   line at each point it plugs into (its part in PARTS when it keeps methods on the hub). The order is the guards'
   behaviour: never change it without SECURITY.md's word, a new parity corpus and `tests/test_hubguards.py`'s ORDER.
-  A step that fails must refuse or mask, never pass (a step that raises takes its call with it).
+  A step that fails must refuse or mask, never pass (a step that raises takes its call with it). At RESULT each step
+  runs on its own (`run_each`): a check there gets a failure step (`fails_closed`) that says on the answer it wasn't
+  checked (not once its decision is on the answer: `Result.decided`), and the answer is withheld if that fails too;
+  log and answer an exception by its type, never its text.
   The VM is untrusted: keep the hub's frame limits,
   per-client backlogs and caps on what the driver can make it keep, parse wire
   JSON and drain stderr with `lib/wirelimits.py`, and escape the VM's text on a

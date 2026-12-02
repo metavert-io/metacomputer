@@ -1335,6 +1335,10 @@ CLAIMS = [
      lambda m: int(m[1]) == mcp_hub.WRITE_TIMEOUT_S),
     ("SECURITY.md", r"JSON nested more than (\d+) levels deep", lambda m: int(m[1]) == wirelimits.MAX_JSON_DEPTH),
     ("SECURITY.md", r"a line with more than a million values", lambda m: wirelimits.MAX_JSON_NODES == 1_000_000),
+    ("SECURITY.md", r"An answer that holds both a result and an error, or a result that isn't an object, is malformed: none "
+                    r"of it reaches a client or the hub's own requests, no step learns from it, and the call's client "
+                    r"gets only the hub's words that it was malformed",
+     lambda m: malformed_answers()),
     ("SECURITY.md", r"is hung up on after (\d+) in a minute",
      lambda m: int(m[1]) == mcp_hub.BAD_UPSTREAM_MAX and mcp_hub.BAD_UPSTREAM_WINDOW_S == 60),
     ("SECURITY.md", r"A client's message is limited to (\d+) MB, and at most (\d+) MB or (\d+) messages may wait",
@@ -1424,9 +1428,39 @@ CLAIMS = [
                                      r"result's `(metacomputer_note)` or `(metacomputer_hidden_text)` key, which only "
                                      r"the hub writes",
      lambda m: (m[1], m[2]) == (hub_notes.NOTE_KEY, hidden_text.FIELD) and reserved_names_hold()),
+    ("SECURITY.md", r"A check that had already put its word on the answer and in the hub's marks when something after it "
+                    r"failed \(its log line, its event\) keeps it, and the answer gets no note saying it wasn't checked",
+     lambda m: "if failed is None or decided:" in raw("lib/hubguards/__init__.py")
+     and "decided = name_of(step) in r.decided" in raw("lib/hubguards/__init__.py") and decided_before_logs()),
+    ("SECURITY.md", r"an exception's own text, which can hold a call's arguments or the VM's words, reaches neither. The "
+                    r"same holds wherever else the hub logs or answers with an exception .{0,120} and for one nothing "
+                    r"caught, in any of the hub's threads: its type is logged, not Python's traceback",
+     lambda m: type_only_exceptions()),
+    ("CHANGELOG.md", r"It now covers every file under `lib/` \(its packages and its data, such as `lib/secret_formats.json`\); "
+                     r"every `.json` and `.py` file at the top of each folder in `(browsers)/`, `(guests)/`, "
+                     r"`(coding-agents)/` and `(sinks)/` .{0,140} and the committed settings a hub reads at start, "
+                     r"`(config/defaults.env)` and `(config/driver-mcp-cache.json)`",
+     lambda m: digest_covers(m)),
     ("SECURITY.md", r"If the check itself fails, the result gets a note saying so",
      lambda m: hidden_text.FAILED_NOTE.startswith(hidden_text.NOTE_PREFIX)
-     and "hub_notes.add(res, hidden_text.FAILED_NOTE" in hub_src()),
+     and hub_fn("mark_hidden_text").count("hub_notes.add(res, hidden_text.FAILED_NOTE") == 1
+     and "hub_notes.add(r.res, hidden_text.FAILED_NOTE, front=True)" in step_src("hidden_marks.mark_failed")),
+    # The hub's checks on a result fail closed (lib/hubguards/__init__.py run_each, fails_closed, withhold)
+    ("SECURITY.md", r"At a call's result each step runs on its own: one that fails is logged by its name and the "
+                    r"exception's type and the rest still run",
+     lambda m: "hubguards.run_each(pipeline.RESULT, self, r)" in hub_fn("observe") and run_each_isolates()),
+    ("SECURITY.md", r"the checks there fail closed \(hidden page text and human checks, below: the answer says it wasn't "
+                    r"checked, and is withheld if even that can't be said\)",
+     lambda m: checks_fail_closed()),
+    ("SECURITY.md", r"That holds when its step fails outside the check too, and another of the hub's steps failing first "
+                    r"doesn't skip it: each step on a result runs on its own \(\"The hub and its guards\"\)\. If even that "
+                    r"note can't be added, the result is withheld: the client gets only the hub's words, as an error",
+     lambda m: checks_fail_closed() and run_each_isolates()
+     and pipeline("RESULT").index("hidden_marks.mark") < pipeline("RESULT").index("hub.call_note")),
+    ("SECURITY.md", r"A withheld answer is made anew: the call's id and the hub's words, nothing of the driver's message "
+                    r"\(an error or any other field beside its result\)",
+     lambda m: "instead = hubguards.WITHHELD" in hub_fn("on_upstream") and malformed_answers()
+     and "self.withheld = True" in raw("lib/hubguards/__init__.py")),
     ("SECURITY.md", r"a refusal from the coordinate guard or the Chrome guard, the end of a bounded session, \"answer too "
                     r"complex\", the Chrome guard's and bounded mode's notes, under `(metacomputer_note)`",
      lambda m: m[1] == hub_notes.NOTE_KEY and all(s in hub_src() for s in (
@@ -2990,6 +3024,20 @@ CLAIMS = [
     ("SECURITY.md", r"until a whole read of it \(no `query`, no `since`\) no longer shows the check,\s+or any read does after a handoff opened",
      lambda m: 'whole = (args.get("query") in (None, "") and args.get("since") in (None, "")' in hub_src()
      and "self.handoff_seen > self.bot_marks[wid][2]" in hub_src()),
+    ("SECURITY.md", r"The check looks at a read as the VM sent it \(masked\), before any other step on the result changes "
+                    r"it, so the hidden-text marks and the hub's notes, which put a list where the content wasn't one, "
+                    r"can't make a read it couldn't look at seem whole",
+     lambda m: pipeline("RESULT")[0] == "human_checks.look" and masks_first()
+     and "r.bot_scan = botcheck.scan(r.res)" in step_src("human_checks.look")
+     and "kind, checked = r.bot_scan if r.bot_scan is not None else (None, False)" in hub_fn("mark_bot_check")
+     and "botcheck.scan(" not in hub_fn("mark_bot_check")),
+    ("SECURITY.md", r"A read the check can't look at in full lifts no mark: a part of it that isn't in a read's shape "
+                    r"\(content that isn't a list, say\), more than ([\d,]+) characters of text or (\d+) content parts "
+                    r"\(it doesn't look past those\), no text at all, or the check failing",
+     lambda m: bot_limits(m) and unchecked_reads()),
+    ("SECURITY.md", r"the hub's own look stops after a read's first ([\d,]+) characters of text and (\d+) content parts, "
+                    r"and a read longer than that lifts no mark",
+     lambda m: bot_limits(m) and unchecked_reads()),
     ("SECURITY.md", r"with the kind only, never page text",
      lambda m: 'return (f"Claude is stopped at {LABEL.get(kind, \'a human check\')}: it needs you to complete it",' in raw("lib/botcheck.py")
      and '{"kind": kind if kind in KINDS else "generic"})' in raw("lib/botcheck.py")),
@@ -4255,6 +4303,128 @@ def step_src(name):
         return hub_fn("step_" + fn)
     m = re.search(r"^def %s\(.*?\n(.*?)(?=^\S|\Z)" % re.escape(fn), raw(f"lib/hubguards/{mod}.py"), re.S | re.M)
     return m.group(1) if m else ""
+
+
+def decided_before_logs():
+    """Each check marks itself decided (r.decided) right after its word is on the answer, before its log line: the bot
+    check in each of its three branches, the hidden-text check after apply() and after its failure note."""
+    bot, hidden = hub_fn("mark_bot_check"), hub_fn("mark_hidden_text")
+    dec = "r.decided.add(name_of(mark))"
+    ok = bot.count(dec) == 3 and hidden.count(dec) == 2
+    for body in (bot, hidden):
+        for part in body.split(dec)[1:]:
+            ok = ok and part.lstrip().startswith(("self.note(", "if not summary:"))
+    return ok and hidden.index("hub_notes.add(res, hidden_text.FAILED_NOTE") < hidden.index(dec)
+
+
+def malformed_answers():
+    """hubguards.answer_ok refuses both a result and an error, and a result that isn't an object; on_upstream checks it
+    before the hub's own requests get the message and before observe, sends the call's client withheld_answer's fresh
+    answer with MALFORMED, and returns it as unusable."""
+    import hubguards
+    up = hub_fn("on_upstream")
+    i = [up.find(x) for x in ("ok = hubguards.answer_ok(msg)", "slot = self.internal.pop(key, None)",
+                              "msg = hubguards.malformed_error(mid)", "instead = None if ok else hubguards.MALFORMED",
+                              "if self.observe(pend, msg, key):",
+                              'pend["client"].send(hubguards.withheld_answer(pend["id"], instead))')]
+    return (all(x >= 0 for x in i) and i == sorted(i) and "return ok" in up
+            and not hubguards.answer_ok({"id": 1, "result": {}, "error": {}})
+            and not hubguards.answer_ok({"id": 1, "result": "text"})
+            and hubguards.answer_ok({"id": 1, "result": {}}) and hubguards.answer_ok({"id": 1, "error": {}})
+            and set(hubguards.withheld_answer(1, hubguards.MALFORMED)) == {"jsonrpc", "id", "result"})
+
+
+def type_only_exceptions():
+    """The hub's code puts no exception's text in a message: no {e}, {e!r}, str(e) or repr(e) but the two whose text is
+    the hub's own words (batch_steps.Refused's refusal, HubError at `hub start`'s terminal; test_hubguards's lint checks
+    every use of a caught exception), a client's error gets the type, and serve logs an uncaught one by its type."""
+    hits = [ln.strip() for ln in hub_src().splitlines() if re.search(r"\{e2?(![rs])?\}|\b(str|repr)\(e2?\)", ln)]
+    return (hits == ['return Refusal(f"Refused by the metacomputer hub: {name}: {e}. Nothing was sent.", log=False)',
+                     'print(f"metacomputer: {e}", file=sys.stderr)']
+            and '"message": internal_error(type(e))' in hub_src() and "threading.excepthook = thread_hook" in hub_src()
+            and "type_only_tracebacks(hub)" in hub_fn("main") + raw("lib/mcp_hub.py").split("def main", 1)[-1])
+
+
+def digest_covers(m):
+    """The code digest's recipe is what the CHANGELOG says, the same in both copies: its folders and settings files,
+    and on this checkout the files it lists hold the data the hub loads and none of the folders' tests or READMEs."""
+    import update
+    files = [rel for rel, _p in update.code_files(LAB)]
+    return (update.DIGEST_FOLDERS == mcp_hub.DIGEST_FOLDERS == (m[1], m[2], m[3], m[4])
+            and update.DIGEST_FILES == mcp_hub.DIGEST_FILES == (m[5], m[6])
+            and files == [rel for rel, _p in mcp_hub.code_files(LAB)] and update.code_digest() == mcp_hub.code_digest()
+            and {"lib/secret_formats.json", "lib/hubguards/registry.py", "coding-agents/claude-code/recognition.json",
+                 "coding-agents/codex/manifest.json", "sinks/webhook/sink.py", "browsers/chrome/manifest.json",
+                 "guests/ubuntu/manifest.json", m[5], m[6]} <= set(files)
+            and not [f for f in files if "/tests/" in f or f.endswith("README.md") or "__pycache__" in f])
+
+
+def run_each_isolates():
+    """hubguards.run_each on stand-in steps: one that raises (its text holding a dummy key) is logged by its name and
+    type only, and the step after it runs."""
+    import hubguards
+    notes, ran = [], []
+
+    class Hub:
+        def note(self, text, kind=None):
+            notes.append(text)
+
+    def boom(hub, r):
+        raise RuntimeError("dummy-key-0123456789")
+
+    def after(hub, r):
+        ran.append(1)
+    r = hubguards.Result({"client": None, "tool": "x"}, {}, {"content": []}, None)
+    hubguards.run_each((boom, after), Hub(), r)
+    return ran == [1] and notes == [f"{hubguards.name_of(boom)} failed (RuntimeError); the steps after it still run"]
+
+
+def checks_fail_closed():
+    """The checks at RESULT have failure steps (hidden page text: its failure note; the bot check: its unchecked note,
+    the mark kept; the virtual devices: counted as used), and a check whose failure step raises too gets its answer
+    withheld: the hub's words only, as an error."""
+    import hubguards
+    from hubguards import chrome_guard, hidden_marks, human_checks
+
+    class Hub:
+        def note(self, text, kind=None):
+            pass
+
+    def boom(hub, r):
+        raise RuntimeError("x")
+    check_step = hubguards.fails_closed(boom)(lambda hub, r: boom(hub, r))
+    res = {"content": [{"type": "text", "text": "the VM's words"}], "structuredContent": {"x": 1}}
+    r = hubguards.Result({"client": None, "tool": "x"}, {}, res, None)
+    hubguards.run_each((check_step,), Hub(), r)
+    return (hidden_marks.mark.on_failure is hidden_marks.mark_failed
+            and human_checks.mark.on_failure is human_checks.mark_failed
+            and chrome_guard.devices_used.on_failure is chrome_guard.devices_used_failed
+            and "botcheck.unchecked_note(" in step_src("human_checks.mark_failed")
+            and "hub.mpx_dirty = True" in step_src("chrome_guard.devices_used_failed")
+            and r.withheld and res == {"content": [{"type": "text", "text": hubguards.WITHHELD}], "isError": True})
+
+
+def bot_limits(m):
+    """A phrase's two numbers are the bot check's: the characters of a read's text it looks at, and its content parts."""
+    import botcheck
+    return int(m[1].replace(",", "")) == botcheck.MAX_SCAN and int(m[2]) == botcheck.MAX_BLOCKS
+
+
+def unchecked_reads():
+    """botcheck.scan says it couldn't check a read it didn't look at in full (past MAX_SCAN characters, past MAX_BLOCKS
+    content parts, no text at all, a part not in a read's shape), and the hub lifts no mark on such a read: the
+    unchecked branch comes before the one that lifts."""
+    import botcheck
+    challenge = '- [3] check box "I\'m not a robot"'
+    plain = {"type": "text", "text": "- [1] text \"hello\""}
+    reads = ({"content": [{"type": "text", "text": "x" * botcheck.MAX_SCAN + "\n" + challenge}]},
+             {"content": [plain] * botcheck.MAX_BLOCKS + [{"type": "text", "text": challenge}]},
+             {"structuredContent": {"window_id": 7}},
+             {"content": {"bad": "shape"}, "structuredContent": {"tree_markdown": "- [1] text \"hello\""}})
+    body = hub_fn("mark_bot_check")
+    return (all(botcheck.scan(r) == (None, False) for r in reads)
+            and botcheck.scan({"content": [plain]}) == (None, True)
+            and 0 <= body.find("if not checked and not kind:") < body.find("self.bot_marks.pop(wid, None)"))
 
 
 def masks_first():

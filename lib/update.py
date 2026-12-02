@@ -321,18 +321,52 @@ def mc(vm, *args, timeout=600, expect=None):
 BIND_REMIND_S = 30 * 86400
 
 
-def code_digest():
-    """The digest a hub records of the code it loaded (lib/mcp_hub.py code_digest: the same recipe)."""
+# The code digest (code_digest): besides every file under lib/, what a hub loads from the repository and keeps. Each
+# folder of a framework's registry, by its <name>/ folders: their manifests, tables and modules (browserkit, guestkit,
+# agentkit: coding-agents/<name>/recognition.json and manifest.json, which lib/owners.py reads once at import; sinkkit:
+# sinks/<kind>/manifest.json and sink.py, which the event worker loads into the hub's process). And the committed
+# settings it reads at start: the pins (config/defaults.env) and the driver's tools it starts from before the driver
+# answers (config/driver-mcp-cache.json). This Mac's own settings (config/local.env, default-vm, vms/) aren't code: the
+# hub compares a client's settings with its own instead (settings_of).
+DIGEST_FOLDERS = ("browsers", "guests", "coding-agents", "sinks")
+DIGEST_FILES = ("config/defaults.env", "config/driver-mcp-cache.json")
+
+
+def code_files(root):
+    """[(path from root, path)], sorted: the files code_digest covers under root. Raises OSError when any of it can't
+    be read: lib/ missing, or a folder that can't be walked or listed (never a shorter list)."""
+    def fail(e):
+        raise e
+    files = []
+    for d, dirs, names in os.walk(os.path.join(root, "lib"), onerror=fail):
+        dirs[:] = [x for x in dirs if x != "__pycache__" and not x.startswith(".")]
+        files += [os.path.join(d, f) for f in names if not f.startswith(".")]
+    for top in DIGEST_FOLDERS:
+        base = os.path.join(root, top)
+        for name in sorted(os.listdir(base)) if os.path.lexists(base) else []:
+            folder = os.path.join(base, name)
+            if not name.startswith(".") and os.path.isdir(folder):
+                files += [os.path.join(folder, f) for f in os.listdir(folder)
+                          if f.endswith((".json", ".py")) and not f.startswith(".")
+                          and os.path.isfile(os.path.join(folder, f))]
+    files += [os.path.join(root, f) for f in DIGEST_FILES if os.path.lexists(os.path.join(root, f))]
+    return sorted((os.path.relpath(p, root), p) for p in files)
+
+
+def code_digest(root=None):
+    """sha256 of the code and data a hub runs with, as this process loaded it (root: this checkout), by path and
+    contents (code_files): every file under lib/ (its packages and its data, lib/secret_formats.json among them; not
+    __pycache__ or a dot name); in each folder of DIGEST_FOLDERS, every <name>/ folder's own .json and .py files (a
+    browser's, guest's, coding agent's or sink's manifest, tables and the modules its framework loads; not their
+    tests/ or other subfolders); and DIGEST_FILES. `metacomputer update` compares it with the files now there to tell
+    a hub on older code (lib/update.py and lib/mcp_hub.py: the same recipe, kept the same: tests/test_update.py). None
+    when any of it can't be read, never a digest of less."""
+    root = root or LAB
     h = hashlib.sha256()
-    d = os.path.join(LAB, "lib")
     try:
-        for sub in ("", "hubguards"):            # lib/*.py, then the hub's guards (lib/hubguards/*.py), when there
-            if sub and not os.path.isdir(os.path.join(d, sub)):
-                continue                             # (a checkout from before them: the digest it always had)
-            for f in sorted(os.listdir(os.path.join(d, sub))):
-                if f.endswith(".py"):
-                    with open(os.path.join(d, sub, f), "rb") as fh:
-                        h.update(os.path.join(sub, f).encode() + b"\0" + hashlib.sha256(fh.read()).digest())
+        for rel, p in code_files(root):
+            with open(p, "rb") as fh:
+                h.update(rel.encode() + b"\0" + hashlib.sha256(fh.read()).digest())
     except OSError:
         return None
     return h.hexdigest()
@@ -366,7 +400,8 @@ def after_install(restart="ask", quiet=False):
         started = info.get("gateway_started") or {}
         old_gw = bool(gw) and info.get("state") == "running" and (
             started.get("sha256") != now_gw["sha"] or os.path.realpath(started.get("bin") or "") != os.path.realpath(netgw))
-        if hub and hub.get("code") != code_now and not old_gw:
+        # A digest that can't be had (None, here or in the hub's record) counts as other code, as runs_other_code says.
+        if hub and (code_now is None or hub.get("code") != code_now) and not old_gw:
             # Only an idle hub is stopped: one with clients is left (it exits by itself after HUB_IDLE with none, and
             # the next call starts it on the new code). A VM restart below stops it after its own owners check.
             # The check and the stop are one command (`hub stop --if-idle`, the hub's own status report): exit 3 = in use.

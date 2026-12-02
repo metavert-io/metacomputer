@@ -38,6 +38,91 @@ All notable changes to metacomputer are recorded here. The format follows
   the CLI's outputs, the audit log and the AP2 mandates with another checkout's, replacing only what differs on every
   run and verifying every signature first. Nothing a person or an agent sees changes.
 
+### Fixed
+
+- **A result the hub's checks didn't finish no longer goes out as if checked** (`lib/hubguards/__init__.py` run_each;
+  SECURITY.md "The hub and its guards", "Hidden page text"). The steps the hub runs on a call's result shared one try:
+  one that raised skipped every step after it, and the answer still went out. A `run_steps` answer whose
+  `observation.state` was a truthy non-object (`[1]`) made the coordinate guard's layout step raise, so instruction-like
+  or hidden page text beside it went out unmarked. The layout step now reads each part only in its shape, and each step
+  on a result runs on its own: one that raises is logged (its name and the exception's type) and the rest still run.
+  When the hidden-text step itself fails, the answer gets the hub's note that its check failed (what SECURITY.md
+  already promised for a failure inside the check); when the bot-check step fails, the read says it wasn't checked and
+  the window keeps its mark; when the virtual-device step fails, the devices count as used. If even that note can't be
+  added, the answer is withheld (the hub's words only, as an error). A check that has put its decision on the answer
+  and in the hub's marks before something after it raises (its log line, its event) is only logged: its failure note
+  would contradict what it found (`Result.decided`). Tests: `tests/test_hubguards.py` (the malformed state beside
+  instruction-like text, a step that raises at RESULT, each check's step failing, the answer withheld; the bot check's
+  note, its unchecked note and a mark it lifted, and the hidden-text marks, each followed by a log line, a limiter or an
+  event that raises: no failure note); `tests/test_doc_claims.py` pins SECURITY.md's words for each step on its own,
+  the checks' failure steps, the withheld answer and the hidden-text check's note (rows that run `run_each` on stand-in
+  steps, and read each check's failure step).
+- **A window read the bot check couldn't look at no longer lifts the window's mark** (`lib/botcheck.py` scan;
+  SECURITY.md "Human checks on screen"). The check said "none" both when it found none and when it couldn't look
+  (content that isn't a list, say), and a whole read of a marked window then lifted the mark, so acting calls aimed
+  there were allowed again. The two are told apart now: a check found in the parts it could read still counts;
+  otherwise the read gets the hub's note that its check of the read failed, and the mark stays. The check now looks
+  at the read as the VM sent it (masked), first among the steps on a result (`human_checks.look`): it ran after the
+  hidden-text marks, which put their note in a list where the content had been something else, so such a read beside
+  text addressing AI agents looked whole and still lifted the mark. A read the check looked at only in part counts as
+  unchecked too: past its first 400,000 characters of text or 256 content parts, and one with no text at all (only
+  its window id); before, it counted as checked with nothing there. So a marked window whose whole reads are always
+  that large stays marked until a handoff and a read the hub can check, or the mark's 30 minutes. A read whose
+  structured `window_id` is a boolean (an int to Python) no longer hides the call's own `window_id`: the check, and its
+  note when it fails, use the call's window. Tests:
+  `tests/test_botcheck.py`,
+  `tests/test_hubguards.py` (window 7 marked for reCAPTCHA, then a whole read of it with `"content": {"bad": "shape"}`,
+  with the challenge still in its tree and without it; and the reviewers' case through the masks, the result and the
+  answer: the read beside an element addressing AI agents keeps the mark, and the next click there is refused).
+- **A withheld answer carries nothing of the driver's message, and a malformed answer goes to no one**
+  (`lib/mcp_hub.py` on_upstream, `lib/hubguards/__init__.py` answer_ok, withheld_answer; SECURITY.md "The hub and its
+  guards", "What the VM can send"). When the hub withheld a call's result, it replaced the result and passed the rest of
+  the driver's message on: an answer that also held an `error` (which JSON-RPC forbids) kept the VM's words there,
+  unmarked, and a client reading the error first showed them. A withheld answer is now made anew from the call's id and
+  the hub's words. An answer from the driver with both a result and an error, or a result that isn't an object (which
+  also skipped every step on a result), is now malformed: its call's client gets the hub's words that it was, the
+  hub's own request a failure, no step learns from it, and it counts toward hanging up on a driver that keeps sending
+  messages the hub can't use. Tests: `tests/test_hubguards.py` (both kinds of malformed answer, the error holding text
+  addressing AI agents; a withheld answer beside another field of the driver's, when observe raises and when a check
+  and its failure step do; the hub's own request answered with both).
+- **An exception inside the hub no longer reaches a client, or `hub.log`, with its text** (`lib/mcp_hub.py`,
+  `lib/hubguards/`; SECURITY.md "The hub and its guards"). When handling a client's request raised (a guard's step,
+  say), the client's JSON-RPC error carried the exception's own text and `hub.log` its repr, neither masked, and that
+  text can hold a call's arguments or the VM's words (a card number, a key). Now the client gets fixed words with the
+  exception's type, and `hub.log` the type, there and everywhere else the hub logs or answers with an exception: a
+  failure on a call's result, on a message from the driver or in a callback of its own request, the dispatch lock (a
+  step at SEND raising an `OSError` among them), a claim, a claim's hand-over, the lease, an event, the tools refresh,
+  the handshake cache, the connection's start, the Chrome guard's look for leftover devices, the capture requests'
+  dispatch lock and `hub stop`. In the hub's own process an exception nothing caught, in any thread, is logged by its
+  type too, not as Python's traceback. Two steps of the parity corpus changed with it, each in one `hub.log` line only:
+  a claim that can't be recorded now logs `claim failed: OSError`, without the exception's text (a fresh recording
+  gives the same corpus). Tests: `tests/test_hubguards.py` (exceptions whose text holds a card number and a dummy key,
+  at a guard step at CALL, a step at MESSAGE, a callback, the dispatch lock, a step at SEND, an event, the tools
+  refresh and a thread's end; and a lint that fails on any `except ... as e` in `lib/mcp_hub.py` or `lib/hubguards/`
+  using `e` other than by its type, with the two exceptions whose text is the hub's own words named and why).
+- **`metacomputer update` now finds an idle hub whose code or the data it loaded changed** (`code_digest` and
+  `code_files` in `lib/mcp_hub.py` and `lib/update.py`, one recipe in the same words). The code digest a hub records
+  covered `lib/*.py` and `lib/hubguards/` only, so an update that changed only `lib/browserkit/`, `lib/guestkit/`, a
+  browser's or guest's manifest, the secret formats, a coding agent's recognition tables or a sink left an idle hub
+  running with the old code or data. It now covers every file under `lib/` (its packages and its data, such as
+  `lib/secret_formats.json`); every `.json` and `.py` file at the top of each folder in `browsers/`, `guests/`,
+  `coding-agents/` and `sinks/` (manifests, `recognition.json`, the modules their frameworks load, such as `sink.py`;
+  not their tests or other subfolders); and the committed settings a hub reads at start, `config/defaults.env` and
+  `config/driver-mcp-cache.json`. This Mac's own settings stay out: the hub compares a client's settings with its own.
+  A digest that can't be had is none:
+  `os.walk` skipped a folder it couldn't read, and a checkout without `lib/` gave the digest of nothing, which a hub
+  could record and match; both now give no digest, which counts as other code (`metacomputer update` now stops an
+  idle hub when either digest is missing, as the handoff's check already did). Tests: `tests/test_update.py` (a change
+  to each kind of file changes the digest, and both copies agree; a README, test cases or a bash hook don't; the two
+  copies of the recipe are the same text; every file a hub opens or imports under the checkout, with its secret
+  formats, sinks and agents' tables loaded, is one the recipe lists; a root that isn't there and a folder under `lib/`
+  that can't be read give none from both; a hub that recorded none, in a checkout whose own can't be had, is stopped
+  when idle).
+- **EC2 Mac: a new dedicated host is asked for in each zone that offers its size**, not only the first: EC2 often
+  has no Mac host free in one zone while another has one. A zone is left only on EC2's "no capacity" answer, after
+  a look by the operation's tag finds nothing allocated; each zone's request has its own idempotency token, and a
+  refusal with every zone full names them ([docs/aws.md](docs/aws.md), "No host free in a zone").
+
 ## [0.8.0] - 2026-12-01
 
 ### Added

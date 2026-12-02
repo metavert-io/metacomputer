@@ -17,7 +17,7 @@ import re
 import input_reset
 import owners
 from browserkit import manifests as browsers  # (browsers/<name>/manifest.json: which windows get which guard)
-from hubguards import CLI, MCOMP_CLI, Refusal
+from hubguards import CLI, MCOMP_CLI, Refusal, fails_closed
 from hubguards.targets import INPUT_TOOLS, KEY_TOOLS, names_target
 
 MPX_RE = re.compile(r"mpx_(?:uinput|pointer)|click_type_mpx|virtual master (?:keyboard|pointer)")
@@ -109,7 +109,7 @@ class ChromeGuard:
                     n, why = input_reset.reset_now([MCOMP_CLI, "ssh", "ops"],
                                                    env=self.cli_env(MCOMP_HUB_PID=str(self.pid)), capture_err=True)
         except (OSError, TimeoutError) as e:
-            return f"could not check for leftover virtual input devices ({e}); {later}."
+            return f"could not check for leftover virtual input devices ({type(e).__name__}); {later}."
         if n is None:
             return f"could not remove leftover virtual input devices ({why}); {later}."
         self.mpx_dirty = False
@@ -203,6 +203,13 @@ def check(hub, call):
     return None
 
 
+def devices_used_failed(hub, r):
+    """devices_used's failure step (run_each): whether the route was used can't be told, so it counts as used (the
+    guarded browser's next keyboard input gets an input reset first)."""
+    hub.mpx_dirty = True
+
+
+@fails_closed(devices_used_failed)
 def devices_used(hub, r):
     """RESULT: an answer showing the driver's virtual-device route marks the devices as used."""
     tool = r.tool

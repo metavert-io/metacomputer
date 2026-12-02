@@ -16,7 +16,7 @@ fails when it changes.
     MESSAGE    every message from the driver, before anything else sees it (the hub's own reads, the guards, traces,
                notes, events and every client): the card masks first, the secret masks second
     RESULT     a call's answer, as the hub learns from it, under the settle lock (also for a call whose client is gone;
-               one try around the whole point, as before)
+               each step on its own: one that raises doesn't keep the later ones from running, run_each)
     ANSWER     a call's answer on its way to its client: held for a retry, the masks' notes, the hub's own ids
     TEXT       the hub's own text that carries the VM's words (the relay's closing reason): masked as results are
 
@@ -29,8 +29,12 @@ nothing is sent), or DONE (it answered the call itself). It may change the call'
 gets) and add a note (Call.notes: they go in front of the answer, in the order they were added). At MESSAGE and ANSWER a
 step returns DONE to end the message there (dropped, or held); at RESULT, TEXT and the others it returns None. A step
 that raises takes the call with it: the hub answers it with an error and sends nothing, as before (a guard fails
-closed). Each guard is one module here: its part of the hub (a class the Hub is made of: registry.PARTS), the steps it
-plugs in, its constants and its words. Adding one: its module, and its line at each point it plugs into.
+closed). At RESULT a step that raises is logged (its name and the exception's type) and the next one runs; a check
+there (hidden page text, the bot check, the virtual-device route: fails_closed) has its own failure step, which says
+on the answer that it wasn't checked (or, for the devices, counts them as used), and when that fails too the answer is
+withheld (Result.withhold). Each guard is one module here: its part of the hub (a class the Hub is made of:
+registry.PARTS), the steps it plugs in, its constants and its words. Adding one: its module, and its line at each point
+it plugs into.
 
 Works under any python3 (macOS's 3.9 included)."""
 import os
@@ -57,6 +61,37 @@ class Refusal:
 
 
 DONE = object()     # a step that answered the call itself (or ended the message): nothing more runs
+
+# The answer that goes when the hub's checks of a result couldn't run or say so (Result.withhold): none of the VM's
+# words.
+WITHHELD = ("metacomputer hub: the hub couldn't check this result, so it isn't passed on (nothing of it is shown). "
+            "The call itself was sent and may have acted: read the window again to see where things stand.")
+# The answer that goes when the driver's answer to a call was malformed (answer_ok): none of the VM's words.
+MALFORMED = ("metacomputer hub: the virtual computer's answer to this call was malformed (both a result and an error, or "
+             "a result that isn't an object), so the hub passed none of it on. The call itself was sent and may have "
+             "acted: read the window again to see where things stand.")
+
+
+def answer_ok(msg):
+    """The driver's answer to a request (a message with an id and no method) holds a result or an error, never both
+    (JSON-RPC), and a result is an object (every MCP result is). One that doesn't is passed on to no one: its call's
+    client gets MALFORMED (withheld_answer), the hub's own request a failure (malformed_error)."""
+    if "result" in msg and "error" in msg:
+        return False
+    return "result" not in msg or isinstance(msg["result"], dict)
+
+
+def withheld_answer(rid, text=WITHHELD):
+    """The answer that goes to a client when its call's result is withheld or was malformed: made fresh, the call's
+    id (the client's own) and the hub's words as an error result; nothing of the driver's message (its result, an
+    error beside it, any other field)."""
+    return {"jsonrpc": "2.0", "id": rid, "result": {"content": [{"type": "text", "text": text}], "isError": True}}
+
+
+def malformed_error(mid):
+    """What the hub's own request gets for a malformed answer: a failure in the hub's words."""
+    return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32603, "message": "the virtual computer's answer was "
+                                                                               "malformed"}}
 
 
 class Call:
@@ -106,6 +141,12 @@ class Result:
         self.tool, self.client = pend.get("tool"), pend["client"]
         self.sess, self.args = pend.get("session"), pend.get("args") or {}
         self._sc = None
+        # The bot check's look at a window read before any step reshaped it (human_checks.look): (kind, checked).
+        self.bot_scan = None
+        # The checks (their steps' names) whose decision is on the answer and in the hub's state: one that raises after
+        # that (its log line, its event) is logged, and its failure step doesn't run (run_each).
+        self.decided = set()
+        self.withheld = False        # withhold() ran: the client gets a fresh answer in the hub's words only
 
     @property
     def orphan(self):
@@ -118,6 +159,19 @@ class Result:
             res = self.res
             self._sc = res.get("structuredContent") if isinstance(res.get("structuredContent"), dict) else {}
         return self._sc
+
+    def withhold(self):
+        """The answer's words out and the hub's own in, as an error (WITHHELD): a check that has to pass, or say that it
+        didn't, could do neither. The answer that goes is made fresh (withheld_answer): nothing of the driver's
+        message beside its result goes either."""
+        withhold(self.res)
+        self.withheld = True
+
+
+def withhold(res):
+    """A result (a dict, in place) emptied of the VM's words: only the hub's WITHHELD note, as an error."""
+    res.clear()
+    res.update({"content": [{"type": "text", "text": WITHHELD}], "isError": True})
 
 
 class Answer:
@@ -158,6 +212,40 @@ def run(steps, hub, ctx):
         if out is not None:
             return out
     return None
+
+
+def fails_closed(on_failure):
+    """A RESULT step that is a check: on_failure(hub, r) runs in its place when it raises (run_each), and says on the
+    answer that it wasn't checked. A check that has put its decision on the answer adds its name to r.decided before
+    anything else it does (a log line, an event): a failure after that is only logged, so the answer never carries both
+    the check's word and a note saying it wasn't checked."""
+    def mark(step):
+        step.on_failure = on_failure
+        return step
+    return mark
+
+
+def run_each(steps, hub, r):
+    """RESULT: every step, each on its own. One that raises is logged by its name and the exception's type only (never
+    its text, which can hold the VM's words), and the next one runs. A check's own failure step (fails_closed) runs in
+    its place, unless the check had made its decision (r.decided); when that raises too, the answer is withheld
+    (Result.withhold)."""
+    for step in steps:
+        try:
+            step(hub, r)
+        except Exception as e:
+            decided = name_of(step) in r.decided
+            hub.note(f"{name_of(step)} failed ({type(e).__name__})" + (" after its check was made" if decided else "")
+                     + "; the steps after it still run", kind="result step failed")
+            failed = getattr(step, "on_failure", None)
+            if failed is None or decided:
+                continue
+            try:
+                failed(hub, r)
+            except Exception as e2:
+                hub.note(f"{name_of(step)}: saying it wasn't checked failed too ({type(e2).__name__}): the answer is "
+                         "withheld", kind="result step failed")
+                r.withhold()
 
 
 def name_of(step):

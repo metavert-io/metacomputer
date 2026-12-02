@@ -501,7 +501,10 @@ class Coordinate:
                 return coord_refusal(change, wid, i, t, args, sess)
         return None
     def note_layout(self, tool, res, sc, sess, args, rec):
-        has_image = any(isinstance(c, dict) and c.get("type") == "image" for c in res.get("content") or [])
+        """A screenshot's layout (and a zoom's region), kept for the guard. Every part of the answer is read only in
+        the shape it should have (content a list, observation and its state objects): any other shape is no layout."""
+        content = res.get("content") if isinstance(res.get("content"), list) else []
+        has_image = any(isinstance(c, dict) and c.get("type") == "image" for c in content)
         if tool == "get_window_state" and rec is not None:
             wid = sc.get("window_id")
             if (res.get("isError") or not (has_image or sc.get("screenshot_file_path")) or not isinstance(wid, int)
@@ -520,7 +523,8 @@ class Coordinate:
             self._remember(self.layouts, (sess, "desktop"), r, MAX_LAYOUTS)
             self._trim_layouts()
         elif tool == "run_steps":
-            state = ((sc.get("observation") or {}).get("state") or {}) if isinstance(sc.get("observation"), dict) else {}
+            obs = sc.get("observation") if isinstance(sc.get("observation"), dict) else {}
+            state = obs.get("state") if isinstance(obs.get("state"), dict) else {}
             wid = state.get("window_id")
             bounds = geometry(state.get("window_bounds"))
             if has_image and isinstance(wid, int) and state.get("screenshot_frame_valid") and bounds:
