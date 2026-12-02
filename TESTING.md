@@ -3548,6 +3548,8 @@ null, beside its USD total: completed_unverified, its marker kept until `spend-r
 total turns EUR only at its second read, after the entry's policy allowed it: refused there, nothing counted or
 completed (it fails with the second read's checks undone; S4's last check is the release guard's own, and fails with the
 release check replaced by one that never refuses).
+T1 and on (section 17, the main vault again) are the second review's: T1, `secrets lock` during the page check before a
+card part (`hold-check`), answered at once, and no part of the card written after it.
 Checks named F1-F16, N1-N7 and R1-R42 are the payment audits' findings
 (the re-checks added N1-N7, R1-R7, R8-R13, R14-R19, R20-R26, R27-R29, R30-R35, R36-R39, then R40-R42): each fails on the
 build before that fix. R40-R42: a failed read of the hub's file letting none of 70 held masks go; and in real Chrome, a

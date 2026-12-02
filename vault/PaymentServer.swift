@@ -209,6 +209,9 @@ extension UnlockServer {
     /// `entryNow` finds the entry the purchase is held to as the vault has it now, when that isn't the secret of its name
     /// (accountEntry's defaults: reserveAccountCompletion); nil from it refuses.
     func reserveSpend(_ pu: Purchase, tag: String? = nil, entryNow: ((Payload) -> Secret?)? = nil) -> String? {
+        // Nothing is counted (and so nothing signed or sent) once the vault is locking: a lock answered while an earlier
+        // step ran (Server.swift lockDuringStep) ends the purchase here.
+        if let why = lockingProblem() { return why }
         // The card (or shop entry) and its policy as they are now, read under the vault's lock with the reservation: a
         // policy changed since the approval, a single-use card spent meanwhile, or caps it would now exceed refuse here.
         func stillAuthorized(_ p: Payload) -> String? {
@@ -770,7 +773,7 @@ extension UnlockServer {
                                      notes: rules.known ? [] : ["Store's agent rules: can't tell"], proposedID: req["request_id"] as? String)
         if let c = s.caps, !c.isEmpty { fields["caps"] = c.words }
         guard auth.ok else { return payFinish("pay", fields, denied(auth.why), who, approval: auth.how, requestID: auth.requestID) }
-        guard Date() < expires, receivedSignal == 0 else {
+        guard !stopping else {
             return payFinish("pay", fields, lockedResult("the vault locked before the purchase started"), who, approval: auth.how, requestID: auth.requestID)
         }
         // The card and its policy as they are now: a change while it asked (a new value, a tighter policy) ends it here.
@@ -869,7 +872,7 @@ extension UnlockServer {
         // (the provider's check of a computer elsewhere included), right before they're written (Guest.ssh's release).
         let release: () -> String? = { [self] in
             if Date() >= pu.expires { return "purchase \(pu.id) expired before its part was sent: nothing was typed; start another (it asks again)" }
-            if Date() >= expires || receivedSignal != 0 { return "the vault locked before the value was sent: nothing was typed" }
+            if stopping { return "the vault locked before the value was sent: nothing was typed" }
             return nil
         }
         func guest(_ rq: [String: Any], _ value: [UInt8]?) -> [String: Any] {
@@ -889,7 +892,7 @@ extension UnlockServer {
         if !pu.human && c["top_checked"] as? Bool != true {
             return payFinish("pay_fill", fields, denied("this VM's fill helper is older than purchases need (it can't hold the tab to the shop): rebuild the VM; nothing was typed"), who, approval: pu.approval)
         }
-        guard Date() < expires, receivedSignal == 0, !requesterGone() else {
+        guard !stopping, !requesterGone() else {
             return payFinish("pay_fill", fields, lockedResult("the vault locked (or the request was withdrawn) before the value was sent"), who, approval: pu.approval)
         }
         // The hub's masks cover the whole fill and a settle margin after it, whenever the purchase ends meanwhile: the ack

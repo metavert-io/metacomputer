@@ -824,14 +824,32 @@ def runner_watches_the_child():
     a signal (killed before stdin closes), and the last wait bounded."""
     g = raw("vault/Guest.swift")
     f = g[g.index("func runProcess("):g.index("/// A minimal environment for helpers")]
-    return ("let end = min(deadline ?? .distantFuture, Date().addingTimeInterval(timeout))" in f
+    return ("let end = min(deadline ?? .distantFuture, (Thread.isMainThread ? vaultDeadline?() : nil) ?? .distantFuture," in f
             and f.index("if Date() >= end { res.timedOut = true; return res }") < f.index("let rc = posix_spawn(")
-            and f.index("if let why = stop?() { res.refused = why; return res }") < f.index("let rc = posix_spawn(")
+            and f.index("if let why = halt?() { res.refused = why; return res }") < f.index("let rc = posix_spawn(")
             and "let w = waitpid(pid, &status, WNOHANG)" in f and "while outOpen || errOpen || !reaped() {" in f
-            and "if let why = stop?() { res.refused = why; break }" in f and "if Date() > end { res.timedOut = true; break }" in f
+            and "if let why = halt?() { res.refused = why; break }" in f and "if Date() > end { res.timedOut = true; break }" in f
             and "if r < 0 { if errno == EINTR { continue }; res.interrupted = true; break }" in f
             and "if res.timedOut || res.interrupted || res.tooLarge || res.cancelled || res.refused != nil {" in f
             and "while !reaped() && Date() < reapBy { usleep(10_000) }" in f and "waitpid(pid, &status, 0)" not in f)
+
+
+def nothing_after_lock():
+    """Once the vault is locking (stopping: a lock, a signal, its time up), every program it runs for a request is held to
+    that (vaultStop and vaultDeadline, set for the serving loop, read by runProcess before the spawn, on every turn and
+    before each write of its input), and the checks before a value goes refuse: a fill's, a login's, a session's, a code's,
+    a card part's (its release too), and every reservation (so nothing is signed or completed)."""
+    g, sv = raw("vault/Guest.swift"), raw("vault/Server.swift")
+    ps, cd = raw("vault/PaymentServer.swift"), raw("vault/Codes.swift")
+    f = g[g.index("func runProcess("):g.index("/// A minimal environment for helpers")]
+    return ("let own = Thread.isMainThread ? vaultStop : nil" in f and "let halt: (() -> String?)? = stop == nil && own == nil ? nil : { stop?() ?? own?() }" in f
+            and "(Thread.isMainThread ? vaultDeadline?() : nil) ?? .distantFuture" in f
+            and "if let why = halt?() ?? release?() { res.refused = why; break }" in f
+            and "vaultStop = { [unowned self] in self.stopProblem() }" in sv and "vaultDeadline = { [unowned self] in self.expires }" in sv
+            and sv.count("guard !stopping else {") >= 3 and "Date() < expires, receivedSignal == 0" not in sv + ps + cd
+            and "guard !stopping, !requesterGone() else {" in ps and "if stopping { return \"the vault locked before the value was sent: nothing was typed\" }" in ps
+            and "guard !stopping else {" in cd
+            and ps.index("if let why = lockingProblem() { return why }") < ps.index("func stillAuthorized("))
 
 
 def lock_during_steps():
@@ -3596,8 +3614,8 @@ CLAIMS = [
      and "let list: [[String: Any]] = inheritedMasks + all.map" in raw("vault/PaymentServer.swift")),
     ("SECURITY.md", r"once more after every slow step on the way, the provider's check\s+of a computer elsewhere included, and last inside the step that writes to ssh, after its own housekeeping and right\s+before the part's bytes are written",
      lambda m: "if let why = release() { throw VaultError(why, code: Exit.denied) }" in raw("vault/Guest.swift")
-     and "if let why = release?() { res.refused = why; break }" in raw("vault/Guest.swift")
-     and raw("vault/Guest.swift").index("hook()\n") < raw("vault/Guest.swift").index("if let why = release?() { res.refused = why; break }")
+     and "if let why = halt?() ?? release?() { res.refused = why; break }" in raw("vault/Guest.swift")
+     and raw("vault/Guest.swift").index("hook()\n") < raw("vault/Guest.swift").index("if let why = halt?() ?? release?() { res.refused = why; break }")
      < raw("vault/Guest.swift").index("let n = input.withUnsafeBytes { p in write(inFD")
      and raw("vault/Guest.swift").index("if let problem = providerProblem(b) {") < raw("vault/Guest.swift").index("if let why = release() {")
      < raw("vault/Guest.swift").index("let r = runProcess(sshPath, args, env: helperEnv(), stdin: input, timeout: max(1, timeout), maxStdout: maxStdout, release: release)")
@@ -3759,9 +3777,11 @@ CLAIMS = [
      lambda m: shop_ends_with_the_unlock() and lock_during_steps()),
     ("SECURITY.md", r"`metacomputer secrets lock` ends the running unlock from any terminal \(anyone may: it only restricts\)\. It's "
                     r"answered at once, also while the unlock process waits on a program it runs for a request \(ssh for a fill, a "
-                    r"mint adapter, a capture destination, Shop's CLI\): it takes effect then, a run of Shop's CLI stops there, and "
-                    r"the other programs end their step \(each within its own time limit\) before the vault locks",
-     lambda m: lock_during_steps() and runner_watches_the_child()),
+                    r"mint adapter, a capture destination, Shop's CLI\): it takes effect then, and the program stops there\. From "
+                    r"then on nothing more goes out: every program the vault runs for a request is held to its locking and its end "
+                    r"\(none starts, and none is given any more of its input\), and every check before a value, a card part or a "
+                    r"signed mandate leaves the vault refuses",
+     lambda m: lock_during_steps() and runner_watches_the_child() and nothing_after_lock()),
     ("docs/payments.md", r"Nothing of a Shop purchase outlives the unlock: each run of Shop's CLI is stopped when the unlock's time "
                          r"runs out or when you lock the vault \(`secrets lock` is answered at once, even while the CLI runs\), nothing "
                          r"is approved, counted or completed once the vault is locking, and the instrument reaches the CLI only while "

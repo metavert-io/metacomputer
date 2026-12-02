@@ -70,6 +70,15 @@ All notable changes to metacomputer are recorded here. The format follows
   instrument goes, which is then never written, the completion failed) and section 16 (S4: a run that expired before its
   spawn never starts; `lock` during a completion answered at once and the run stopped; the vault locking right at the
   instrument's release: nothing written, failed, the entry's next checkout completes).
+- **Nothing goes out after a `lock` is answered** (`vault/Guest.swift` runProcess, `vault/Server.swift`,
+  `vault/PaymentServer.swift`, `vault/Codes.swift`, `vault/Capture.swift`, `vault/Mint.swift`; SECURITY.md "Bringing
+  logins in"). A `lock` answered while the vault waited on a program (the page check before a card part, say) set the
+  vault locking, but the checks that came after it looked only at the unlock's time and signals: the step went on and
+  the card part was typed after the lock had said it was done. Only a run of Shop's CLI watched the lock. Now every
+  program the vault runs for a request is held to the vault's locking and its end (none starts, and none is given any
+  more of its input), and every check before a value, a card part or a code goes out, and every reservation (so nothing
+  is signed or completed), refuses once the vault is locking. Tests: `tests/test_vault_payments.py` section 17 (T1:
+  `lock` during the page check before a card part: answered at once, and no part of the card written).
 - **The vault's runner watches each program until it exits, and `lock` is answered while one runs** (`vault/Guest.swift`
   runProcess, `vault/Server.swift` lockDuringStep; SECURITY.md "Bringing logins in" and "Paying for things"). For every
   program the vault runs (ssh for a fill, a code or a relay, a mint adapter, a capture destination, Shop's CLI), the wait

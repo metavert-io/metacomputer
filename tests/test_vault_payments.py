@@ -3154,6 +3154,37 @@ def run(td, procs):
               (r6.stdout[-300:], len(gets6), r6b.stdout[-200:]))
         lock2(uv)
 
+    # --- 17. The review's second round: the main vault again (its cards, the stand-in VM and merchant) ------------------------
+    with section("17. Payments: the second review's fixes"):
+        # T1. A lock answered while a step runs stops everything after it: the card part that step was checking for is
+        # never written (every runner and every disclosure check watches the vault's stopping, not only a rail's).
+        if u.status is None:                # (an unlock left from before: locked first)
+            u.send("\x03")
+            u.wait(20)
+        u = start_unlock()
+        run_state["u"] = u
+        srv.agents = OPEN_AGENTS
+        sflag("read-text", "Total $1.00")
+        r = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
+        k1 = js(r.stdout).get("purchase_id") or "0" * 32
+        sflag("hold-check")
+        n1 = len(calls())
+        p1 = bg("pay", "--purchase", k1, "--vm", "pvm", "--field", "number", "--selector", "#cc")
+        held1 = tvc.wait_for(lambda: os.path.exists(os.path.join(stubdir, "holding")), 60, 0.1)
+        t1 = time.time()
+        rl1 = client("lock", timeout=60)
+        took1 = time.time() - t1
+        sflag("release")
+        rc1, res1, text1 = finish(p1)
+        u.wait(30)
+        outputs.append(u.text())
+        after1 = calls()[n1:]
+        check("T1: `secrets lock` while the page check before a card part runs is answered at once, and no part of the card "
+              "is written after it (the stand-in VM's log has the total's read and the check only): the fill is refused as locked", r.returncode == 0
+              and held1 and rl1.returncode == 0 and took1 < 10 and rc1 != 0 and not any(c["has_value"] for c in after1)
+              and "check" in [c["mode"] for c in after1] and all(c["mode"] in ("read", "check") for c in after1),
+              ([(c["mode"], c["has_value"]) for c in after1], held1, round(took1, 1), rc1, text1[-300:], rl1.stdout[-100:], r.stdout[-100:]))
+
     # --- no value anywhere -------------------------------------------------------------------------------------------------
     with section('no value anywhere'):
         recs = json.dumps(audit_recs())

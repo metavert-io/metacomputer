@@ -357,6 +357,8 @@ func runMintAdapter(_ kind: String, _ k: MintKind, op: String, _ extra: [String:
                        maxStdout: 1 << 20, cwd: "/")
     defer { wipe(&r.stdout); wipe(&r.stderr) }
     let lost = acting ? "unknown" : "error"
+    // Stopped by the vault's locking (runProcess): before any of the request went, the adapter had nothing to act on.
+    if let why = r.refused { return MintAnswer(outcome: r.written == 0 ? "error" : lost, code: "no_answer", why: why) }
     if r.timedOut { return MintAnswer(outcome: lost, code: "no_answer", why: "the adapter didn't answer within \(Int(timeout)) s (the vendor may or may not have acted)") }
     if r.interrupted { return MintAnswer(outcome: lost, code: "no_answer", why: "the vault was stopped while the adapter ran (the vendor may or may not have acted)") }
     if r.tooLarge { return MintAnswer(outcome: lost, code: "bad_answer", why: "the adapter wrote more than 1 MiB") }

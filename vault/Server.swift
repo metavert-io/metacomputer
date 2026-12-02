@@ -301,6 +301,10 @@ final class UnlockServer {
 
     /// The vault is on its way to locking: `lock`, a signal, or its time is up. Nothing more is handed out or renewed.
     var stopping: Bool { stopReason != nil || receivedSignal != 0 || Date() >= expires }
+    /// Why nothing more goes out (no value, no part, no program's input): the vault is locking. nil while it isn't.
+    func stopProblem() -> String? {
+        stopping ? "the vault is locking (it was locked, or its unlock ran out): nothing more was sent; unlock again and start again" : nil
+    }
 
     /// The vault file, checked for changes (a stat; a read only on a change), from the main loop and while a question
     /// waits: a secret replaced or deleted ends its tokens; a vault this unlock can no longer open and verify (a rekey, a
@@ -1165,6 +1169,10 @@ final class UnlockServer {
         record(unlockRec)
         flushSinks(force: true)
 
+        // Every program run for a request from here on is held to the vault's stopping and its end (Guest.swift
+        // runProcess), not only a payment rail's: a lock answered while one runs stops it, and nothing more goes in.
+        vaultStop = { [unowned self] in self.stopProblem() }
+        vaultDeadline = { [unowned self] in self.expires }
         var why = "locked"
         while true {
             if receivedSignal != 0 {
@@ -1204,6 +1212,8 @@ final class UnlockServer {
             codeTick()                      // one-time code requests: expiries, and answers from a dialog
             checkVault()                    // a secret replaced or deleted meanwhile ends its tokens (and their answers)
         }
+        vaultStop = nil
+        vaultDeadline = nil
         for d in deferred {
             reply(d.fd, ["ok": false, "status": "locked", "reason": "the vault is locked"])
             close(d.fd)
@@ -1657,7 +1667,7 @@ final class UnlockServer {
         default: value = Array(s.value.utf8)
         }
         defer { wipe(&value) }
-        guard Date() < expires, receivedSignal == 0 else {
+        guard !stopping else {
             return finish("fill", fields, lockedResult("the vault locked before the value was sent"), who, approval: approval, requestID: requestID)
         }
         var req2 = base
@@ -1775,7 +1785,7 @@ final class UnlockServer {
                 return finish("login", fields, problem.denied ? denied(problem.reason) : failed(problem.reason), who, approval: approval, requestID: requestID)
             }
         }
-        guard Date() < expires, receivedSignal == 0 else {
+        guard !stopping else {
             return finish("login", fields, lockedResult("the vault locked before the value was sent"), who, approval: approval, requestID: requestID)
         }
         // Only the site that was checked (and approved), for both fields.
@@ -2380,7 +2390,7 @@ final class UnlockServer {
             archive = input
             wipe(&input)
         }
-        guard Date() < expires, receivedSignal == 0 else {
+        guard !stopping else {
             return finish("session_load", fields, lockedResult("the vault locked before the session was sent"), who, approval: approval)
         }
         let r: ProcResult
