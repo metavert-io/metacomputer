@@ -246,6 +246,8 @@ LINT_FILES = {
     "lib/vm_claude_guest.sh": "the guest's half of `metacomputer claude` (as above)",
     "lib/mcp_hub.py": "the hub and its guards, which this refactor leaves unchanged (its words for the agent, and "
                       "owners.claude_of and the claim fields it calls by name)",
+    "lib/hubguards/controller.py": "the hub's one-controller rule, moved from lib/mcp_hub.py unchanged (as above: the "
+                                   "claim fields owners.py names for an agent session, and its words for one)",
     "get.sh": "plugin/get.sh is its byte copy (plugin/ stays byte for byte), and it runs before a checkout exists, so "
               "it can't read the manifests",
 }
@@ -304,6 +306,14 @@ LINT_WORDS = [
 # Lines allowed, by file and a piece of the line, each for its reason. An entry that matches nothing fails, so a line
 # that's gone doesn't keep its permission.
 LINT_ALLOW = [
+    # The hub's guards, moved from lib/mcp_hub.py (whole-file allowed above) into lib/hubguards/ unchanged (item 28)
+    ("lib/hubguards/coordinate.py", 'None for anything else (element tokens, role/name targets, keys, the cursor overlay)."""',
+     "the coordinate guard's pixel_target: the driver's agent-cursor overlay (its own pointer on the VM's screen), not "
+     "an agent"),
+    ("lib/hubguards/coordinate.py", "# moves only the agent-cursor overlay, not input",
+     "the coordinate guard, as above"),
+    ("lib/hubguards/human_checks.py", '"""A window read that shows a human check (a CAPTCHA, Cloudflare\'s interstitial): a note telling Claude to hand',
+     "the bot check's docstring: the model its note is for, as the hub's words for the agent in lib/mcp_hub.py"),
     # The MCP Bundle format's own key (scripts/build-mcpb.py --check mirrors its strict 0.3 schema, every key in it)
     ("scripts/build-mcpb.py", '"compatibility": ({"claude_desktop": str,',
      "a key of the MCP Bundle format's 0.3 schema itself (compatibility.claude_desktop, a host's version range), which "

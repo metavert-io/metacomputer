@@ -38,6 +38,7 @@ sys.path.insert(0, os.path.join(LAB, "lib"))
 sys.path.insert(0, TESTS)
 import cloud  # noqa: E402
 import mcp_hub  # noqa: E402
+from hubguards import devices  # noqa: E402  (the hub's guards: lib/hubguards/)
 import remote  # noqa: E402
 from cloud import capabilities as caps  # noqa: E402
 from cloud import transport  # noqa: E402
@@ -472,7 +473,7 @@ def journal(td):
 
 def hub_guard():
     print("\nthe hub on a computer without background input")
-    fo = mcp_hub.foreground_only
+    fo = devices.foreground_only
     a = {"x": 10, "y": 20}
     check("a pixel click: sent in the foreground, with a note", fo("click", a) and a["delivery_mode"] == "foreground")
     a = {"keys": ["ctrl", "l"]}

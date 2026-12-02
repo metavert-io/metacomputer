@@ -54,7 +54,9 @@ for k in ("MCOMP_CONFIG", "MCOMP_DIRECT_BRIDGE", "MCOMP_HUB_PID"):
     os.environ.pop(k, None)
 sys.path.insert(0, os.path.join(LAB, "lib"))
 import mcp_client  # noqa: E402
+import input_reset  # noqa: E402
 import mcp_hub  # noqa: E402
+from hubguards import coordinate, devices, human_checks, runtime_ids, targets  # noqa: E402  (the hub's guards)
 import mcomp_sdk  # noqa: E402
 import owners  # noqa: E402
 import termsafe  # noqa: E402
@@ -976,8 +978,8 @@ def handoff_checks():
 
         # The Chrome guard's input reset acts on the desktop: not while the user has the computer.
         ran = []
-        real_run = mcp_hub.input_reset.run_guest
-        mcp_hub.input_reset.run_guest = lambda *a, **kw: ran.append(a) or (0, None)
+        real_run = input_reset.run_guest
+        input_reset.run_guest = lambda *a, **kw: ran.append(a) or (0, None)
         try:
             handoff.write_record({**later, "id": "h-111111111111", "status": "open", "ended": None})
             note = r.hub.input_reset()
@@ -985,7 +987,7 @@ def handoff_checks():
             handoff.end("h-111111111111", "done", "process")
             r.hub.input_reset()
         finally:
-            mcp_hub.input_reset.run_guest = real_run
+            input_reset.run_guest = real_run
         check("the hub's input reset doesn't run while the user has the computer, and does after",
               note is None and not during and len(ran) == 1, (note, during, ran))
     finally:
@@ -1539,13 +1541,16 @@ def host_checks():
           and mcp_hub.host_of({"MCOMP_HOST": "No-Shell"}) == "shell")
     check("the host isn't one of the hub's settings (two hosts share one hub)",
           mcp_hub.settings_of(dict(os.environ, MCOMP_HOST="no-shell")) == mcp_hub.settings_of(dict(os.environ, MCOMP_HOST="shell")))
-    # Nothing but the words reads the host: in the hub, only the reply paths; in mcp-lazy, only its messages.
-    for rel, allowed in (("lib/mcp_hub.py", {"host_of"}),
-                         ("lib/mcp_lazy.py", {"connect", "hub_closed", "forward", "handle", "list_computers",
-                                              "select_computer", "from_hub"})):
-        tree = ast.parse(open(os.path.join(LAB, rel)).read())
+    # Nothing but the words reads the host: in the hub (lib/mcp_hub.py and its guards, lib/hubguards/), only the reply
+    # paths; in mcp-lazy, only its messages.
+    guards = sorted(os.path.join("lib", "hubguards", f) for f in os.listdir(os.path.join(LAB, "lib", "hubguards"))
+                    if f.endswith(".py"))
+    for rels, allowed in ((["lib/mcp_hub.py"] + guards, {"host_of"}),
+                          (["lib/mcp_lazy.py"], {"connect", "hub_closed", "forward", "handle", "list_computers",
+                                                 "select_computer", "from_hub"})):
+        rel = rels[0]
         users = set()
-        for f in ast.walk(tree):
+        for f in (f for r in rels for f in ast.walk(ast.parse(open(os.path.join(LAB, r)).read()))):
             if isinstance(f, ast.FunctionDef):
                 if any((isinstance(n, ast.Attribute) and n.attr == "host" and isinstance(n.ctx, ast.Load))
                        or (isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "getattr"
@@ -1554,14 +1559,17 @@ def host_checks():
                     users.add(f.name)
         check(f"{rel}: only its message paths read a client's host ({', '.join(sorted(users))})",
               users and users <= allowed, sorted(users - allowed))
-    tree = ast.parse(open(os.path.join(LAB, "lib", "mcp_hub.py")).read())
-    callers = {f.name for f in ast.walk(tree) if isinstance(f, ast.FunctionDef)
+    callers = {f.name for r in ["lib/mcp_hub.py"] + guards for f in ast.walk(ast.parse(open(os.path.join(LAB, r)).read()))
+               if isinstance(f, ast.FunctionDef)
                for n in ast.walk(f) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
-               and n.func.attr in ("words", "host_of") and isinstance(n.func.value, ast.Name) and n.func.value.id == "self"}
-    # observe adds the owner-consent and permission notes to the reply it is about to send.
-    check(f"lib/mcp_hub.py: the hub's words for a host are used only where it replies ({', '.join(sorted(callers))})",
+               and n.func.attr in ("words", "host_of") and isinstance(n.func.value, ast.Name)
+               and n.func.value.id in ("self", "hub")}
+    # The bot check's refusal and its note, and the owner-consent and permission notes, are in the replies they go with
+    # (the pipeline's steps: lib/hubguards/registry.py).
+    check(f"lib/mcp_hub.py and lib/hubguards/: the hub's words for a host are used only where it replies "
+          f"({', '.join(sorted(callers))})",
           callers and callers <= {"handle", "tool_error", "_answer_refused", "_upstream_closed", "_forward", "words",
-                                  "on_tools_call", "mark_bot_check", "observe"},
+                                  "gate", "mark_bot_check", "step_approvals"},
           sorted(callers))
     # A live hub: two clients, one of each host
     clear_claims()
@@ -2137,7 +2145,7 @@ def input_reset_checks():
                                                                                "delivery_mode": "BACKGROUND"}}]}, True),
              ("run_steps", {"delivery_mode": "FOREGROUND", "steps": [{"click": {"x": 1, "y": 1}}]}, False),
              ("run_steps", {"steps": [{"tool": "get_window_state", "args": {}}]}, False)]
-    got = [(n, mcp_hub.may_use_devices(n, a)) for n, a, _ in cases]
+    got = [(n, devices.may_use_devices(n, a)) for n, a, _ in cases]
     check("may_use_devices: input that isn't all in the foreground, each step by its effective mode as the driver reads "
           "it (BACKGROUND under a foreground batch counts), run_script and the raw mouse tools always",
           got == [(n, w) for n, _, w in cases], [(g, w) for g, (_, _, w) in zip(got, cases) if g[1] != w])
@@ -2249,8 +2257,8 @@ def input_reset_checks():
     h.call("type_text", typed)                      # renews (the recording ended)
 
     # Never cut a running call off: one still running after the wait means no reconnect and a refusal.
-    real_wait = mcp_hub.RENEW_WAIT_S
-    mcp_hub.RENEW_WAIT_S = 0.5
+    real_wait = devices.RENEW_WAIT_S
+    devices.RENEW_WAIT_S = 0.5
     try:
         reset()
         h.call("list_windows", {})                  # (the guards then know the windows without asking the driver,
@@ -2272,7 +2280,7 @@ def input_reset_checks():
                                                                      box.get("r") and box["r"].text[:120]))
         h.call("type_text", typed)                  # now nothing runs: it renews
     finally:
-        mcp_hub.RENEW_WAIT_S = real_wait
+        devices.RENEW_WAIT_S = real_wait
 
     # The reset decision is made under the dispatch lock: a reset made while a call waits for it is seen.
     g = r.hub.up_gen
@@ -2494,7 +2502,7 @@ def input_reset_checks():
         saved = (collections.OrderedDict(r.hub.sid_out), collections.OrderedDict(r.hub.sid_in))
         r.hub.sid_out.clear()
         r.hub.sid_in.clear()
-        for i in range(mcp_hub.SID_MAP_MAX):
+        for i in range(runtime_ids.SID_MAP_MAX):
             r.hub._hub_sid(gen, "s%08x" % (0x70000000 + i))
     old_ids = ["s%08x" % (0x70000000 + i) for i in range(100)]          # the 100 oldest
     new_ids = ["s%08x" % (0x7f000000 + i) for i in range(100)]
@@ -2529,7 +2537,7 @@ def input_reset_checks():
 
     # The hub's own (Chrome guard) reset: as every reset is made.
     seen = []
-    real = mcp_hub.input_reset.run_guest
+    real = input_reset.run_guest
 
     def guest(t, check=False, timeout=None, env=None, capture_err=False):
         fd = os.open(owners.dispatch_path(), os.O_RDWR | os.O_CREAT, 0o600)
@@ -2542,7 +2550,7 @@ def input_reset_checks():
             os.close(fd)
         seen.append((held, owners.input_reset_at(), list(t)))
         return (None, "the connection dropped")
-    mcp_hub.input_reset.run_guest = guest
+    input_reset.run_guest = guest
     try:
         before = owners.input_reset_at()
         note = r.hub.input_reset()
@@ -2560,7 +2568,7 @@ def input_reset_checks():
         local_note = r.hub.input_reset()
         r.hub.local = False
     finally:
-        mcp_hub.input_reset.run_guest = real
+        input_reset.run_guest = real
     check("the hub's own reset: under the dispatch lock held exclusively, recorded before the guest is asked, and a "
           "lost answer leaves it recorded (the next background input renews)", len(seen) >= 1 and seen[0][0]
           and seen[0][1] > before and after > before and "could not remove" in (note or "")
@@ -3142,7 +3150,7 @@ def coord_model_checks():
     res = h.call("run_steps", {"pid": 50, "window_id": W, "steps": [
         {"wait_for": {"pid": 90, "window_id": B, "text": "x"}}, {"click": {"x": 10, "y": 10}}]})
     check("a pixel click after a check-only wait_for that moved to another window is checked against that window "
-          "(resized since its screenshot: refused)", res.is_error and res.structured.get("code") == mcp_hub.COORD_CODE
+          "(resized since its screenshot: refused)", res.is_error and res.structured.get("code") == coordinate.COORD_CODE
           and f"window {B}" in res.text and not sent_args("run_steps", n0), res.text[:200])
     shots(B)
     n0 = len(calls())
@@ -3151,14 +3159,14 @@ def coord_model_checks():
         {"get_window_state": {"pid": 50, "window_id": W}},
         {"click": {"x": 10, "y": 10}}]})
     check("a pixel click after a skipped read is checked against the window the step before it named (the read "
-          "changes nothing): refused", res.is_error and res.structured.get("code") == mcp_hub.COORD_CODE
+          "changes nothing): refused", res.is_error and res.structured.get("code") == coordinate.COORD_CODE
           and f"window {B}" in res.text and not sent_args("run_steps", n0), res.text[:200])
     shots(W)
     n0 = len(calls())
     nested = {"click": {"target": {"kind": "window", "pid": 90, "window_id": B}, "x": 10, "y": 10}}
     res = h.call("run_steps", {"pid": 50, "window_id": W, "steps": [json.loads(json.dumps(nested))]})
     check("a nested-target pixel click with an inherited window beside it must hold for both: the inherited window "
-          "was resized, so it's refused", res.is_error and res.structured.get("code") == mcp_hub.COORD_CODE
+          "was resized, so it's refused", res.is_error and res.structured.get("code") == coordinate.COORD_CODE
           and f"window {W}" in res.text and not sent_args("run_steps", n0), res.text[:200])
     res = h.call("run_steps", {"steps": [json.loads(json.dumps(nested))]})
     check("…and with no inherited window it's checked against its own target only (unchanged: passed on)",
@@ -3177,12 +3185,12 @@ def coord_model_checks():
     res = h.call("run_steps", {"app": "No-such-app", "steps": [json.loads(json.dumps(nested))]})
     check("a pixel step that could be in several windows, one the hub can't put an id to (inherited by an app name "
           "no window has), is refused: it can't check them all", res.is_error
-          and res.structured.get("code") == mcp_hub.UNCLEAR_CODE and not sent_args("run_steps", n0), res.text[:200])
+          and res.structured.get("code") == coordinate.UNCLEAR_CODE and not sent_args("run_steps", n0), res.text[:200])
     shots(W)
     n0 = len(calls())
     res = h.call("run_steps", {"app": "mousepad", "steps": [{"click": {"x": 10, "y": 10}}]})
     check("a pixel step in a window named by app is checked against the window the driver picks (Mousepad, resized: "
-          "refused)", res.is_error and res.structured.get("code") == mcp_hub.COORD_CODE and f"window {W}" in res.text
+          "refused)", res.is_error and res.structured.get("code") == coordinate.COORD_CODE and f"window {W}" in res.text
           and not sent_args("run_steps", n0), res.text[:200])
     h.close()
     clear_claims()
@@ -3245,7 +3253,7 @@ def named_target_checks():
     n0 = len(calls())
     res = h.call("run_steps", {"window": "Inbox", "steps": [{"click": {"x": 10, "y": 10}}]})
     check("…and a pixel click in that window is refused as unclear (the driver may pick the window the hub saw only "
-          "part of)", res.is_error and res.structured.get("code") == mcp_hub.UNCLEAR_CODE
+          "part of)", res.is_error and res.structured.get("code") == coordinate.UNCLEAR_CODE
           and not sent_args("run_steps", n0), res.text[:200])
     set_windows([win(1, 10, "Xfdesktop", 0, 0, 1920, 1080), win(W, 50, "Mousepad", 100, 100, 800, 600),
                  win(31, 60, "M" * 401, 0, 0, 10, 10), win(2, 11, "Xfce4-panel", 0, 0, 1920, 27)])
@@ -3270,7 +3278,7 @@ def named_target_checks():
     res = h.call("run_steps", {"app": "Mousepad", "steps": [{"click": {"x": 10, "y": 10}}]})
     os.unlink(os.path.join(STATE, "list_fail"))
     check("a pixel click in a window named by app while the window list can't be read is refused as unclear",
-          res.is_error and res.structured.get("code") == mcp_hub.UNCLEAR_CODE and not sent_args("run_steps", n0),
+          res.is_error and res.structured.get("code") == coordinate.UNCLEAR_CODE and not sent_args("run_steps", n0),
           res.text[:200])
     set_windows([win(1, 10, "Xfdesktop", 0, 0, 1920, 1080), win(W, 50, "Mousepad", 100, 100, 800, 600, "Untitled"),
                  win(2, 11, "Xfce4-panel", 0, 0, 1920, 27)])
@@ -3352,7 +3360,7 @@ def bot_check_checks():
     res = h.call("press_key", {"pid": 50, "window_id": 12, "key": "Return"})
     check("a marked window that has gone (closed, or a new runtime reusing its pid) no longer blocks the pid's new "
           "window", not res.is_error and sent_args("press_key", n0), res.text[:160])
-    r.hub.bot_marks[W] = ("recaptcha", 50, time.time() - mcp_hub.BOT_MARK_MAX_S - 1)
+    r.hub.bot_marks[W] = ("recaptcha", 50, time.time() - human_checks.BOT_MARK_MAX_S - 1)
     set_windows([win(1, 10, "Xfdesktop", 0, 0, 1920, 1080), robot2, win(2, 11, "Xfce4-panel", 0, 0, 1920, 27)])
     n0 = len(calls())
     res = h.call("press_key", {"pid": 50, "window_id": W, "key": "Return"})
@@ -4181,11 +4189,11 @@ def token_checks():
     check("a token the hub never handed out is refused before any guard looks at it (code element_token_stale)",
           unknown.is_error and unknown.structured.get("code") == "element_token_stale" and unknown2.is_error
           and len([p for p in sent if p["name"] == "click"]) == 2, (unknown.text[:120], unknown2.text[:80]))
-    for i in range(mcp_hub.MAX_SNAPSHOTS + 50):
+    for i in range(targets.MAX_SNAPSHOTS + 50):
         r.hub.learn_apps({"snapshot_id": f"s{i:08x}", "pid": 1000 + i, "window_id": i, "app_name": "x"})
     check("what the hub remembers from results is capped (snapshots, windows, apps)",
-          len(r.hub.snapshots) == mcp_hub.MAX_SNAPSHOTS and len(r.hub.window_pid) <= mcp_hub.MAX_WINDOW_PIDS
-          and len(r.hub.app_of) <= mcp_hub.MAX_APPS, (len(r.hub.snapshots), len(r.hub.app_of)))
+          len(r.hub.snapshots) == targets.MAX_SNAPSHOTS and len(r.hub.window_pid) <= targets.MAX_WINDOW_PIDS
+          and len(r.hub.app_of) <= targets.MAX_APPS, (len(r.hub.snapshots), len(r.hub.app_of)))
     r.hub.learn_apps({"steps": [{"pid": 4242, "name": "Reserve"}]}, by_name=False)
     check("an element's name in a batch result is never taken for its app's name", 4242 not in r.hub.app_of)
     st = mcomp_sdk.Hub(env=r.env, kind="status", timeout=20).connect()
@@ -4305,7 +4313,7 @@ def memory_checks():
     keys = {k for r in hub.layouts.values() for w in (r["windows"] or []) for k in w}
     names = {len(w["app_name"]) for r in hub.layouts.values() for w in (r["windows"] or [])}
     check("screenshot layouts keep only checked geometry, at most 256 windows each and 32,768 in all",
-          max(per) <= mcp_hub.MAX_LAYOUT_WINDOWS and sum(per) <= mcp_hub.MAX_LAYOUT_WINDOWS_TOTAL
+          max(per) <= coordinate.MAX_LAYOUT_WINDOWS and sum(per) <= coordinate.MAX_LAYOUT_WINDOWS_TOTAL
           and keys <= {"window_id", "z_index", "bounds", "is_on_screen", "minimized", "app_name"} and max(names) <= 40,
           (max(per), sum(per), keys))
     hub.note_layout("get_desktop_state", {"content": []}, {"windows": [{"window_id": 1, "bounds": {"x": "a"}}],
