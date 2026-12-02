@@ -1651,6 +1651,18 @@ CLAIMS = [
                     r"note can't be added, the result is withheld: the client gets only the hub's words, as an error",
      lambda m: checks_fail_closed() and run_each_isolates()
      and pipeline("RESULT").index("hidden_marks.mark") < pipeline("RESULT").index("hub.call_note")),
+    ("README.md", r"The checks on what comes back fail closed: a result the\s+hidden-text or bot check couldn't finish "
+                  r"says it wasn't checked, or is withheld",
+     lambda m: checks_fail_closed() and run_each_isolates()),
+    ("README.md", r"Each cloud provider, coding agent, browser, guest OS, event sink and payment rail is a folder of its "
+                  r"own .{0,200}with its kind's framework in `lib/` \(`lib/cloud/`, `lib/agentkit/`, `lib/browserkit/`, "
+                  r"`lib/guestkit/`, `lib/sinkkit/`, `lib/paykit/`; this Mac and your own server are built into "
+                  r"`lib/cloud/`\)\. Shared code names one only on the lines its test allows: a test fails when it names "
+                  r"one anywhere else\. The hub's guards are modules in `lib/hubguards/`, run in the order "
+                  r"`lib/hubguards/registry\.py` lists; when you move hub or payment code, `tests/test_hub_parity\.py` "
+                  r"and `tests/test_payments_parity\.py --old-ref <base>` check that what the hub and the vault answer "
+                  r"stays the same",
+     lambda m: folders_linted()),
     ("SECURITY.md", r"A withheld answer is made anew: the call's id and the hub's words, nothing of the driver's message "
                     r"\(an error or any other field beside its result\)",
      lambda m: "instead = hubguards.WITHHELD" in hub_fn("on_upstream") and malformed_answers()
@@ -4694,6 +4706,27 @@ def checks_fail_closed():
             and "botcheck.unchecked_note(" in step_src("human_checks.mark_failed")
             and "hub.mpx_dirty = True" in step_src("chrome_guard.devices_used_failed")
             and r.withheld and res == {"content": [{"type": "text", "text": hubguards.WITHHELD}], "isError": True})
+
+
+def folders_linted():
+    """The README's contributors' line: each kind of package's folder has its README, its framework's test lints shared
+    code for its names, and the hub's guards run in lib/hubguards/registry.py's explicit lists."""
+    lints = {"providers": ("test_cloud_adapters", "LINT_ALLOW", "a provider"),
+             "coding-agents": ("test_agents", "LINT_ALLOW", "an agent"),
+             "browsers": ("test_browsers", "LINT_ALLOW", "a browser"),
+             "guests": ("test_guests", "LINT_ALLOW", "a guest operating system"),
+             "sinks": ("test_events", "SINK_LINT_ALLOW", "a kind of sink"),
+             "payments": ("test_payments", "LINT_ALLOW", "a rail")}
+    from hubguards import registry
+    kits = ("cloud", "agentkit", "browserkit", "guestkit", "sinkkit", "paykit")
+    return (all(os.path.isfile(os.path.join(LAB, d, "README.md")) and f"\n{allow} = [" in raw(f"tests/{t}.py")
+                and f'check("no shared code names {what} outside its folder' in raw(f"tests/{t}.py")
+                for d, (t, allow, what) in lints.items())
+            and all(os.path.isfile(os.path.join(LAB, "lib", k, "registry.py")) for k in kits)
+            and len(registry.POINTS) >= 9 and all(isinstance(getattr(registry, p, None), tuple) and getattr(registry, p)
+                                                  for p in registry.POINTS)
+            and "--old-ref" in raw("tests/test_payments_parity.py")
+            and all(os.path.isfile(os.path.join(LAB, "tests", t)) for t in ("test_hub_parity.py", "test_payments_parity.py")))
 
 
 def bot_limits(m):

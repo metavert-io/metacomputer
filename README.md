@@ -726,7 +726,8 @@ through the vault rather than the chat.
   The coordinate guard refuses a pixel click after certain window-layout changes
   since its screenshot (the window resized, or covered by a dialog or another
   app); it compares window geometry, not content. A refusal is reported to you,
-  never worked around.
+  never worked around. The checks on what comes back fail closed: a result the
+  hidden-text or bot check couldn't finish says it wasn't checked, or is withheld.
 - **Hidden text marked.** Page text a person likely can't see (tiny, off the page,
   no size on screen) or that addresses AI agents is marked in what the agent reads,
   so it tells you about it; a label, not a filter: colour and opacity aren't
@@ -904,7 +905,7 @@ metacomputer vm create cloudbox --on cloudflare                            # wit
 
 Or an Amazon EC2 instance in your own AWS account, Ubuntu on Graviton or x86, with its own security group, network ACL
 and subnet, and its instance metadata service turned off once its first boot answers ([docs/aws.md](docs/aws.md), with
-a least-privilege IAM policy; Ubuntu tested live, macOS on an EC2 Mac host not yet):
+a least-privilege IAM policy; Ubuntu tested live on Graviton, the x86 sizes and macOS on an EC2 Mac host not yet):
 
 ```bash
 metacomputer vm create ec2box --on aws                                     # with AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY
@@ -997,7 +998,8 @@ sinks and volumes stay until you delete them
 - [docs/remote.md](docs/remote.md), [docs/sprites.md](docs/sprites.md), [docs/vercel.md](docs/vercel.md),
   [docs/cloudflare.md](docs/cloudflare.md): a computer elsewhere: your own server, Oracle Cloud, Hetzner Cloud,
   DigitalOcean, Vultr, Fly Sprites, Vercel Sandbox and Cloudflare Containers; [docs/aws.md](docs/aws.md): Amazon EC2
-  (new: Ubuntu tested live, EC2 Mac hosts not yet); [docs/providers.md](docs/providers.md) compares the providers.
+  (new: Ubuntu tested live on Graviton, the x86 sizes and EC2 Mac hosts not yet); [docs/providers.md](docs/providers.md)
+  compares the providers.
 - [docs/storage.md](docs/storage.md): volumes, folders, S3 and reference disks.
 - [docs/shell.md](docs/shell.md): `metacomputer sh` and how it treats the VM.
 - [docs/payments.md](docs/payments.md): paying for things: cards in the vault, approvals, caps, Shopify through your Shop account, AP2, Web Bot Auth.
@@ -1028,6 +1030,14 @@ Issues and pull requests are welcome. Before you change code:
 - Read [architecture.md](architecture.md) and [CLAUDE.md](CLAUDE.md), which describes the repository's conventions.
 - Settings belong in `config/defaults.env` and `config/local.env`. Don't hard-code a machine's names, paths or hosts.
 - The optional hardening stays off by default, so metacomputer behaves like Cua Driver out of the box.
+- Each cloud provider, coding agent, browser, guest OS, event sink and payment rail is a folder of its own
+  (`providers/`, `coding-agents/`, `browsers/`, `guests/`, `sinks/`, `payments/`, each with a README for
+  contributors), with its kind's framework in `lib/` (`lib/cloud/`, `lib/agentkit/`, `lib/browserkit/`,
+  `lib/guestkit/`, `lib/sinkkit/`, `lib/paykit/`; this Mac and your own server are built into `lib/cloud/`). Shared
+  code names one only on the lines its test allows: a test fails when it names one anywhere else. The hub's guards
+  are modules in `lib/hubguards/`, run in the order `lib/hubguards/registry.py` lists; when you move hub or payment
+  code, `tests/test_hub_parity.py` and `tests/test_payments_parity.py --old-ref <base>` check that what the hub and
+  the vault answer stays the same.
 - Run the tests in [TESTING.md](TESTING.md) that cover your change, and `scripts/check-public.sh -a`, which checks the tree and history for anything personal. For a change to how the agent works the desktop, the benchmark shows whether it helps.
 
 Report security problems privately, as [SECURITY.md](SECURITY.md#reporting-a-vulnerability)
