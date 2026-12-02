@@ -314,10 +314,16 @@ extension UnlockServer {
         // Checked on its own as well as compared: the same terms, read the same way, and the instrument still offered.
         var (co2, why2, raw2) = readCheckout()
         #if MCOMP_VAULT_TESTING
-        // A stand-in for a second read whose currency alone differs (its parsed terms, not the bytes compared below), so a
-        // test reaches this read's own currency check: the code, from a file.
+        // A stand-in for a second read whose subtotal alone names another currency (its parsed terms only: never its own
+        // currency, its payable total or the bytes compared below), so a test reaches the shared currency rule
+        // (shopCurrencies, in checkoutTerms) at this read: the code, from a file.
         if let f = ProcessInfo.processInfo.environment["MCOMP_VAULT_TEST_SECOND_READ_CURRENCY"], let b = try? readFileBytes(f, max: 16), var c = co2 {
-            c["currency"] = String(decoding: b, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            let code = String(decoding: b, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            c["totals"] = (c["totals"] as? [Any] ?? []).map { t -> Any in
+                guard var d = t as? [String: Any], d["type"] as? String != "total" else { return t }
+                d["currency"] = code
+                return d
+            }
             co2 = c
         }
         #endif

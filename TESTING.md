@@ -3557,8 +3557,9 @@ selftest's shapes; T7 (section 15, after T3), three and five zero-width spaces i
 "$1 23.45" refused, "Total $1, 2 items" paid as USD 1.00, and the selftest's shapes; T4 (section 16, after S5), a subtotal currency that's a long run of digits,
 never in the response, the terminal or the audit log ("an invalid currency"); T5 (section 16), 16 requests held behind a
 running completion (raw socket clients), then `secrets lock`: answered at once, the run stopped; T6 (section 16), the
-second read's own currency check alone (MCOMP_VAULT_TEST_SECOND_READ_CURRENCY changes only that read's parsed currency,
-not the bytes compared with the first): refused, nothing counted or completed; it fails with that check removed.
+shared currency rule alone at the second read (MCOMP_VAULT_TEST_SECOND_READ_CURRENCY gives only that read's parsed
+subtotal another currency: not its own currency, its total or the bytes compared with the first): refused, nothing
+counted or completed; it fails with `shopCurrencies(co).agree` removed from checkoutTerms.
 Checks named F1-F16, N1-N7 and R1-R42 are the payment audits' findings
 (the re-checks added N1-N7, R1-R7, R8-R13, R14-R19, R20-R26, R27-R29, R30-R35, R36-R39, then R40-R42): each fails on the
 build before that fix. R40-R42: a failed read of the hub's file letting none of 70 held masks go; and in real Chrome, a
