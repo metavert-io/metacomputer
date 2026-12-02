@@ -19,7 +19,7 @@ live (docs/aws.md, "Not yet tested live").
 
 A record is written before anything is sent, with the setup's process (its pid, when it started, and this Mac): a setup
 cut off (a dropped terminal, a kill) leaves it "making", and pick, sweep and end take one whose process is gone for
-abandoned. What got no answer (AllocateHosts, RunInstances: each carries the operation as its ClientToken and its tags) is
+abandoned. What got no answer (AllocateHosts, RunInstances: each carries the operation in its ClientToken and its tags) is
 never taken for nothing: it stays unresolved in the record, which keeps its region, until its tags show what it made (or,
 for a launch, its dedicated host is gone: an instance on a host keeps it from being released). A dedicated host is claimed
 before it's launched on (adapter.py CLAIM_TAG), so two setups, here or on two Macs, never take one, and no sweep releases
@@ -644,11 +644,15 @@ def found_host(api, op):
 
 def allocate_in_zones(api, size, zones, op, region, rec):
     """A dedicated host of `size` for operation `op`, tried in each of `zones` in turn: EC2 often has no Mac host free
-    in one zone while another has one. Only a capacity refusal (InsufficientHostCapacity: nothing was allocated) moves
-    on to the next zone, and only after a look by the operation's tag finds no host (one that EC2 did allocate is used,
-    never a second). Any other answer ends it as before: a quota or definite refusal is said; a lost or unsure answer
-    is resolved by the tag. Every zone full: Capacity naming them. Each zone's request carries its own ClientToken
-    (the adapter's), so a request for the next zone is never taken as a repeat of the last. Its id."""
+    in one zone while another has one. Only a capacity refusal (InsufficientHostCapacity) moves on to the next zone,
+    and only after the operation's tag, looked for as after a lost answer (found_host: EC2 sends that refusal as a
+    500, which proves nothing, and DescribeHosts can lag an allocation), shows no host: one EC2 did allocate is used,
+    never a second. A look that fails stops there, the capacity refusal said and no other zone asked (a second
+    allocation is worse than a retry later; a host EC2 made after all carries metacomputer's tag, which `cloud status
+    aws` lists and releases once it's due). Any other answer ends it as before: a quota or definite refusal is said; a
+    lost or unsure answer is resolved by the tag. Every zone full: Capacity naming the region and its zones. Each
+    zone's request carries its own ClientToken (the adapter's), so a request for the next zone is never taken as a
+    repeat of the last. Its id."""
     full = []
     for zone in zones:
         try:
@@ -657,9 +661,13 @@ def allocate_in_zones(api, size, zones, op, region, rec):
             rec["host_state"] = "refused"
             raise
         except Capacity as e:
-            found = api.hosts_of_op(op)     # it said nothing was allocated; the tag is checked before another zone
-            if found:
-                return found[0]["id"]
+            try:
+                hid = found_host(api, op)
+            except AdapterError:
+                rec["host_state"] = "refused"
+                raise e from None
+            if hid is not None:
+                return hid
             full.append(zone)
             last = e
         except ProviderError as e:
@@ -677,8 +685,8 @@ def allocate_in_zones(api, size, zones, op, region, rec):
             return hid
     rec["host_state"] = "refused"
     raise Capacity("Amazon EC2", last.status, last.code,
-                   f"no {size} host free in {', '.join(full)} now: try again later, or another region (--region). "
-                   "Nothing was allocated")
+                   f"no {size} host free in {region} ({', '.join(full)}) now: try again later, or another region "
+                   "(--region). Nothing was allocated")
 
 
 # --- the setup ------------------------------------------------------------------------------------------------------

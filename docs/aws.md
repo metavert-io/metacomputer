@@ -477,7 +477,7 @@ macOS included: see the metavert.io [Terms of Service](https://www.metavert.io/t
   the next command that asks EC2 there, or `host remove NAME` ends what it made, as for a setup that failed. While it
   runs, or when your Mac can't tell (another Mac's record), they leave it alone.
 - **What got no answer stays unresolved.** An allocation or a launch whose answer was lost (each carries its operation
-  as its ClientToken, so sending it again never makes a second) is looked for by its operation's tags; one that doesn't
+  in its ClientToken, so sending it again never makes a second) is looked for by its operation's tags; one that doesn't
   show stays in the record, with its region, said as what it is (a dedicated host that may have been allocated, and bill;
   an instance that may be on the host), and listed by `cloud status aws`. The next command that asks EC2 there, and
   `cloud teardown aws`, look again: a host found is recorded (and released once its 24 hours are over), an instance found
@@ -495,8 +495,8 @@ macOS included: see the metavert.io [Terms of Service](https://www.metavert.io/t
 ### What it makes, in order
 
 1. **The host**: a `mac-m4.metal` dedicated host in a zone of the region that offers it (auto-placement and host
-   recovery off), allocated with the operation as its ClientToken (a lost answer is sent again and gets the same
-   host; one never answered is looked for by its tag), tagged `metacomputer=dedicated-host`, the operation and its claim
+   recovery off), allocated with the operation and the zone as its ClientToken (a lost answer is sent again and gets the
+   same host; one never answered is looked for by its tag), tagged `metacomputer=dedicated-host`, the operation and its claim
    as it's allocated; or one of metacomputer's that's free, claimed (above) and read by its id again first. Its name,
    `ec2-mac-N`, is chosen under a lock, right before its record is written: never one any record here has, in any
    region.

@@ -141,6 +141,8 @@ class StandIn:
         self.host_capacity = True
         self.full_zones = set()         # zones with no Mac host free now (InsufficientHostCapacity)
         self.made_then_full = 0         # this many allocations make the host and still answer InsufficientHostCapacity
+        self.hosts_lag = 0              # a listing by tag (no HostId) misses new hosts this many more times
+        self.on_full = None             # called when an allocation is refused for capacity (a test's hook)
         self.mac_pending_reads = 3
         self.scrub_reads = 2
         self.now = datetime.datetime(2026, 12, 1, 0, 0, tzinfo=datetime.timezone.utc)
@@ -726,6 +728,8 @@ class StandIn:
         if len([h for h in self.hosts.values() if h["state"] != "released"]) >= self.host_quota:
             raise Err("HostLimitExceeded", "You've reached the limit on the number of Dedicated Hosts")
         if not self.host_capacity or p["AvailabilityZone"] in self.full_zones:
+            if self.on_full:
+                self.on_full()
             raise Err("InsufficientHostCapacity", "There is not enough capacity", 500)
         hid = self.nid("h")
         self.hosts[hid] = {"id": hid, "state": "available", "type": p["InstanceType"], "zone": p["AvailabilityZone"],
@@ -754,6 +758,9 @@ class StandIn:
             if h is None:
                 raise Err("InvalidHostID.NotFound")
             return {"hostSet": [self._host_view(h)]}
+        if self.hosts_lag > 0:
+            self.hosts_lag -= 1
+            return {"hostSet": []}
         return {"hostSet": [self._host_view(h) for h in self.hosts.values()
                             if self.match(lambda n, h=h: self.tag_fv(h["tags"], n) or [], f)]}
 
@@ -2082,6 +2089,28 @@ def mac_host_zones(td):
         al = h.params("AllocateHosts")
         check("a capacity refusal where the operation's tag shows a host: that host is used, no request in another "
               "zone, one host", rc == 0 and len(al) == 1 and len(h.hosts) == 1, (rc, al, err[-400:]))
+    # ...the same, with EC2's listing lagging the allocation (a 500 proves nothing): looked for again, never a second
+    h = StandIn()
+    h.made_then_full, h.hosts_lag = 1, 3
+    with mac_world(os.path.join(td, "z4"), h, FakeMac()) as (R, H, api, on):
+        rc, ans, err = pick(R, allocate_host=True)
+        al = h.params("AllocateHosts")
+        check("...EC2's listing showing it only on a later look: looked for again before another zone, that host used, "
+              "one host", rc == 0 and len(al) == 1 and len(h.hosts) == 1, (rc, al, err[-400:]))
+    # A capacity refusal whose look by the tag fails: stopped there, no other zone, the refusal said, the record refused
+    h = StandIn()
+    h.full_zones = {ZONES[0]}
+    with mac_world(os.path.join(td, "z5"), h, FakeMac()) as (R, H, api, on):
+        h.on_full = lambda: h.fail.__setitem__("DescribeHosts", (500, "InternalError", 1000))
+        rc, ans, err = pick(R, allocate_host=True)
+        h.fail.pop("DescribeHosts", None)
+        h.on_full = None
+        al = h.params("AllocateHosts")
+        recs = [R.read_state(os.path.join(R.LAB, ".run-hosts", n)) for n in os.listdir(os.path.join(R.LAB, ".run-hosts"))] \
+            if os.path.isdir(os.path.join(R.LAB, ".run-hosts")) else []
+        check("a capacity refusal whose look by the tag fails: no other zone asked, the capacity refusal said, nothing "
+              "allocated, no record left 'sent'", rc != 0 and len(al) == 1 and "InsufficientHostCapacity" in err
+              and not h.hosts and not any(r.get("host_state") == "sent" for r in recs), (rc, al, recs, err[-400:]))
 
 
 def mac_host_setup(td):
@@ -2109,7 +2138,7 @@ def mac_host_setup(td):
         rec = R.read_state(os.path.join(R.LAB, ".run-hosts", "ec2-mac-1"))
         ins = h.ins.get(rec.get("instance") or "", {})
         p = ins.get("params") or {}
-        check("...one dedicated host allocated (its operation the token), the instance on it (Tenancy host), in the "
+        check("...one dedicated host allocated (its operation and zone the token), the instance on it (Tenancy host), in the "
               "host's zone, from Amazon's macOS image, a 300 GB encrypted disk",
               len(h.hosts) == 1 and p.get("Placement.Tenancy") == "host" and p.get("Placement.HostId") == hid
               and ins.get("zone") == h.hosts[hid]["zone"] and p.get("ImageId") == "ami-mac15"

@@ -1144,8 +1144,8 @@ class AWSAPI(API):
         return [h for h in self.hosts() if h["op"] == op]
 
     def allocate_host(self, size, zone, op):
-        """A new dedicated host for `size` in `zone`, with the operation and the zone as its ClientToken (a lost answer is
-        sent again and EC2 answers with the host the first sending allocated; a request for another zone, after
+        """A new dedicated host for `size` in `zone`, with the operation and the zone as its ClientToken (a lost answer
+        is sent again and EC2 answers with the host the first sending allocated; a request for another zone, after
         InsufficientHostCapacity, is a request of its own, never taken as a repeat with other parameters), tagged metacomputer=dedicated-host and the
         operation, auto-placement and host recovery off. Billed 24 hours at least from now: only ever called after the
         person's own --allocate-host. Its id."""
@@ -1155,7 +1155,8 @@ class AWSAPI(API):
             raise NotAllocated("a dedicated host is allocated for one operation: its id is 32 hex digits")
         try:
             d = self.call("AllocateHosts", {"InstanceType": size, "AvailabilityZone": zone, "Quantity": "1",
-                                            "AutoPlacement": "off", "HostRecovery": "off", "ClientToken": f"{op}-{zone}",
+                                            "AutoPlacement": "off", "HostRecovery": "off",
+                                            "ClientToken": f"{op}-{zone}",
                                             **ec2.tag_spec(1, "dedicated-host", {TAG: HOST_TAG, OP_TAG: op,
                                                                                  CLAIM_TAG: f"{op} {self.now_tag()}",
                                                                                  "Name": "metacomputer"})},
