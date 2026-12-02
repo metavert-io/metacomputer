@@ -3674,7 +3674,8 @@ What is out of scope, and isn't engineered around:
    (300 seconds after a read last showed it, at most 900 seconds after it was found: the hub keeps the value in memory
    that long, as it kept the handle's), and in that window whenever a guess finds it again (by a keyed digest the hub
    keeps, never the value). A value a known format finds too, then or later, holds as a known format's, and so does one
-   a `--from` capture took, and so does a longer value with a known format inside it (masked as one with it); what a
+   a `--from` capture took, and so does a longer value with a known format inside it (masked as one with it; the search
+   for one is bounded per message, and past the bound a guess holds as a known format's, never less); what a
    read shows is decided before anything is replaced, so a live key inside a longer masked string still keeps its
    window on display and its hold, and only what is masked gets a handle (a message of nested values can't push the
    live handles out). A driver that repeats the same

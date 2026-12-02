@@ -66,6 +66,8 @@ MASK = "[secret hidden by metacomputer]"  # the stateless form (the action log):
 TTL_S = 300                               # a handle lives this long after its value was last seen in a read
 MAX_LIFE_S = 900                          # ...and never longer than this after it was made (one a read finds)
 MAX_HANDLES = 64                          # live handles per computer: past it, the oldest go first
+INNER_WORK = 20_000_000                  # one message's search for known keys inside guesses (chars x keys): past it, a
+                                          # guess counts as holding one (fails closed: it holds as a known format's)
 MAX_SPENT = 4096                          # guesses whose hold ended, remembered (keyed digests) per computer
 PREROLL_S = 15                            # a handle found in a read: the key was on screen before the hub saw it
 BEGIN_MAX_S = 1800                        # a --begin shield lasts at most this long (default BEGIN_DEFAULT_S)
@@ -793,6 +795,7 @@ class CaptureState:
         self._spent_key = secrets.token_bytes(32)
         self.spent = collections.OrderedDict()      # (window, digest) -> when its hold ended
         self.quiet = collections.OrderedDict()      # value -> {"made", "seen"}: a spent guess's text, still masked
+        self.unchecked = 0                          # guesses held as a key's past INNER_WORK (not searched)
 
     # -- the shields' record, for recordings (lib/recording.py blank) and the commands outside the hub --
     def _write(self, rec):
@@ -1068,6 +1071,19 @@ class CaptureState:
             known = sorted((v for v, k in found.items() if k not in GUESS_KINDS), key=len, reverse=True)
             firm = bool(known)
             inner_rx = re.compile("|".join(re.escape(v) for v in known)) if known else None
+            work = [0]
+
+            def inner_kind(v):
+                """The known format found inside v (a guess's value), or None; past INNER_WORK for this message, any
+                guess counts as holding one (it can't be told cheaply, so it holds: never less)."""
+                if inner_rx is None:
+                    return None
+                work[0] += len(v) * len(known)
+                if work[0] > INNER_WORK:
+                    self.unchecked += 1
+                    return "a secret (not checked for a key inside it)"
+                m = inner_rx.search(v)
+                return found[m.group()] if m else None
             for h in [h for h in live.values() if h.value in text]:
                 h.seen = now
                 h.nowin = h.nowin or window is None
@@ -1076,11 +1092,11 @@ class CaptureState:
                     h.window, h.pid, h.site = window, pid, site
                     h.shown = safe_site(site, live)
                 kind = found.get(h.value)
-                inner = inner_rx.search(h.value) if inner_rx is not None and h.guess else None
+                inner = inner_kind(h.value) if h.guess else None
                 if h.guess and ((kind is not None and kind not in GUESS_KINDS) or inner):
                     # A known format found it (or one inside it) now: it holds as one from here on (renewed, its
                     # displays kept).
-                    h.guess, h.kind = False, kind if kind is not None and kind not in GUESS_KINDS else found[inner.group()]
+                    h.guess, h.kind = False, kind if kind is not None and kind not in GUESS_KINDS else inner
                     self._firm(h.hid)
                 if h.guess:
                     guesses.add(h.hid)
@@ -1104,7 +1120,7 @@ class CaptureState:
                 if h is not None:
                     return h.text()
                 kind = values.get(v)
-                m = inner_rx.search(v) if inner_rx is not None and (kind is None or kind in GUESS_KINDS) else None
+                m = inner_kind(v) if kind is None or kind in GUESS_KINDS else None
                 if m is None and ((kind is None and v in quiet) or (kind in GUESS_KINDS and not shielded_here
                                                  and (home, self._digest(v)) in self.spent)):
                     quiet_n[0] += 1         # a guess whose hold ended: masked, and holds nothing
@@ -1112,8 +1128,7 @@ class CaptureState:
                 if len(v) > MAX_VALUE:
                     firm_box[0] = True
                     return MASK
-                h = Handle(_new_hid(self.handles), v, home, pid, site, (found[m.group()] if m else kind) or "a secret",
-                           now, held=live)
+                h = Handle(_new_hid(self.handles), v, home, pid, site, m or kind or "a secret", now, held=live)
                 h.nowin = window is None
                 while len(self.handles) >= MAX_HANDLES:
                     self.handles.popitem(last=False)[1].value = ""
