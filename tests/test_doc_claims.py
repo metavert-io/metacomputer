@@ -5102,11 +5102,12 @@ def capture_claims():
          and "for v, q in self.quiet.items():\n                if v in text and v not in live:" in sm
          and "values.update(dict.fromkeys(self.quiet))" in sm and "extra=self.capture.masked_values())" in hub
          and "self.quiet.clear()" in sm and "hmac.new(self._spent_key, value.encode(" in sm),
-        ("SECURITY.md", r"A value a known format finds too, then or later, holds as a known format's, and so does one\s+a `--from` capture took, and so does a longer value with a known format inside it \(masked as one with it\); what a\s+read shows is decided before anything is replaced",
+        ("SECURITY.md", r"A value a known format finds too, then or later, holds as a known format's, and so does one\s+a `--from` capture took, and so does a longer value with a known format inside it \(masked as one with it; the search\s+for one is bounded per message, and past the bound a guess holds as a known format's, never less\); what a\s+read shows is decided before anything is replaced",
          lambda m: "h.guess, h.kind = False, kind" in sm and "h.seen, h.sticky, h.guess = now, True, False" in sm
          and "(val not in found or (found[val] in GUESS_KINDS and kind not in GUESS_KINDS))" in sm
          and "for h in [h for h in live.values() if h.value in text]:" in sm
-         and "m = inner_rx.search(v) if inner_rx is not None and (kind is None or kind in GUESS_KINDS) else None" in sm
+         and "m = inner_kind(v) if kind is None or kind in GUESS_KINDS else None" in sm
+         and "if work[0] > INNER_WORK:" in sm and 'return "a secret (not checked for a key inside it)"' in sm
          and sm.index("for h in [h for h in live.values() if h.value in text]:")
          < sm.index("n = replace_values(msg, values, handle_for) - quiet_n[0]")),
         ("skills/metacomputer/SECRETS.md", r"stays for (\d+) minutes after it was first found, however often you read it",

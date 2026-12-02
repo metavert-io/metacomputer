@@ -593,6 +593,16 @@ def false_positive_checks():
     st15.mask_message(m, 7, 1, None)
     check("handles are made in the order the values are met (the 64 newest live on, as before)",
           vv not in dumps(m), (dumps(m), len(st15.handles)))
+    keys = ["AK" + "IA0123456789AB" + format(i, "04d") for i in range(8000)]
+    guesses = ["Secret " + format(i, "08x") + "_" + ("AK" + "IA0123456789AB499x") * 400 for i in range(400)]
+    st17 = secretmask.CaptureState("t", None, None, ttl=300)
+    t0_ = time.time()
+    m = {"result": {"structuredContent": {"rows": keys + guesses}}}
+    st17.mask_message(m, 7, 1, None)
+    took = time.time() - t0_
+    check("thousands of keys and long guesses in one message: the search for a key inside each guess is bounded (past "
+          "it, a guess holds as a key's: never less)", took < 20 and not any(k in dumps(m) for k in keys[:50])
+          and st17.unchecked > 0, (took, st17.unchecked))
     big = {"result": {"content": [{"type": "text", "text": "\n".join(f"token={SHORTKEY}{i}" for i in range(10000))}]}}
     st10 = secretmask.CaptureState("t", None, None, ttl=300)
     t0_ = time.time()
