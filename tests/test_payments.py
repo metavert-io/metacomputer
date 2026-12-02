@@ -37,12 +37,57 @@ def check(name, cond, detail=""):
 
 
 # --- the folders ---------------------------------------------------------------------------------------------------
+def rail_folders(lab):
+    """The folders in lab's payments/ that hold something: a file git tracks, or one it doesn't ignore. A folder left
+    with only what git ignores (payments/<old>/__pycache__/ after a branch switch or a rename) holds nothing; outside a
+    git checkout, only __pycache__/ is passed over."""
+    top = os.path.join(lab, "payments")
+    out = []
+    for d in sorted(os.listdir(top)):
+        if not os.path.isdir(os.path.join(top, d)) or d == "__pycache__":
+            continue
+        rel = f"payments/{d}"
+        ls = subprocess.run(["git", "-C", lab, "ls-files", "-z", "--", rel], capture_output=True)
+        if ls.returncode == 0 and ls.stdout:
+            out.append(d)
+            continue
+        files = []
+        for base, ds, fs in os.walk(os.path.join(top, d)):
+            ds[:] = [x for x in ds if ls.returncode == 0 or x != "__pycache__"]
+            files += [os.path.relpath(os.path.join(base, f), lab) for f in fs]
+        ign = subprocess.run(["git", "-C", lab, "check-ignore", "-z", "--stdin"], input="".join(f + "\0" for f in files).encode(),
+                             capture_output=True) if files and ls.returncode == 0 else None
+        ignored = set(ign.stdout.decode().split("\0")) if ign is not None and ign.returncode in (0, 1) else set()
+        if any(f not in ignored for f in files):
+            out.append(d)
+    return out
+
+
 def folders_checks():
     print("every rail's folder: its manifest, its page, its Swift, its own checks")
     top = os.path.join(LAB, "payments")
-    folders = sorted(d for d in os.listdir(top) if os.path.isdir(os.path.join(top, d)) and d != "__pycache__")
-    check("every folder in payments/ is a registered rail, and every rail has its folder (an unregistered folder's Swift "
-          "is never built)", folders == sorted(registry.RAILS), (folders, registry.RAILS))
+    folders = rail_folders(LAB)
+    check("every folder in payments/ that holds something is a registered rail, and every rail has its folder (an "
+          "unregistered folder's Swift is never built)", folders == sorted(registry.RAILS), (folders, registry.RAILS))
+    # ...counted by what git keeps: a folder left with only ignored files (payments/<old>/__pycache__/) isn't a rail's;
+    # one with a file git tracks, or doesn't ignore, is.
+    t = tempfile.mkdtemp(prefix="mcpay-folders-")
+    try:
+        g = lambda *a: subprocess.run(["git", "-C", t] + list(a), check=True, capture_output=True)  # noqa: E731
+        g("init", "-q")
+        for rel, text in ((".gitignore", "__pycache__/\n.DS_Store\n"), ("payments/tracked/manifest.json", "{}"),
+                          ("payments/leftover/__pycache__/checks.cpython-39.pyc", "x"), ("payments/leftover/.DS_Store", "x"),
+                          ("payments/untracked/README.md", "# new"), ("payments/empty/vault/.keep-not", "")):
+            os.makedirs(os.path.dirname(os.path.join(t, rel)), exist_ok=True)
+            with open(os.path.join(t, rel), "w") as f:
+                f.write(text)
+        os.remove(os.path.join(t, "payments/empty/vault/.keep-not"))
+        g("add", ".gitignore", "payments/tracked")
+        got = rail_folders(t)
+        check("...a folder holding only what git ignores (__pycache__/, .DS_Store) or nothing isn't counted; one with a "
+              "tracked file, or a file git doesn't ignore, is", got == ["tracked", "untracked"], got)
+    finally:
+        shutil.rmtree(t, ignore_errors=True)
     check("the registry names each rail once", len(set(registry.RAILS)) == len(registry.RAILS), registry.RAILS)
     check("the folder isn't one Gemini CLI loads as part of the extension (gemini-extension.json is at the root)",
           os.path.basename(top) not in ("commands", "hooks", "agents", "policies", "skills", "contexts", "extensions"))
