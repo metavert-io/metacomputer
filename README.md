@@ -1,17 +1,24 @@
 # metacomputer
 
-**Give your agents a computer with a web browser.**
+**Give your agents a computer of their own.**
 
-metacomputer gives your coding agent a disposable computer of its own, with a web browser and desktop apps it uses the
-way a person would: it reads the screen through the accessibility tree, clicks and types in Firefox and Chrome (Safari
-on macOS), and records video of what it did. It also works there the way a programmer would, with a shell, Python,
-LibreOffice, ImageMagick and ffmpeg. The computer is kept away from your files, your accounts, your Mac and your
-network, and what the agent does there can be logged, limited and approved.
+metacomputer gives your AI agents a computer of their own: an Ubuntu or macOS desktop in a virtual machine on your Mac
+or another Mac you own, with no cloud needed, or Ubuntu on your own server or in your own cloud account. Your agent
+uses it the way a person would: it reads the screen through the accessibility tree, clicks and types in Firefox and
+Chrome (Safari on macOS) and in desktop apps, and records video of what it did. It also works there the way a
+programmer would, with a shell, Python, LibreOffice, ImageMagick and ffmpeg. The computer is kept away from your files,
+your accounts, your Mac and your network, and what the agent does there can be logged, limited and approved.
 
-Any agent: Claude Code, Codex, OpenClaw, Hermes Agent, Gemini CLI, Antigravity CLI or Cursor. Your own Mac, or a
-cloud: the computer can be Ubuntu or macOS on your Mac or another Mac you own, with no cloud needed, or Ubuntu on your
-own server or in your account at Amazon EC2, Oracle Cloud, Hetzner Cloud, DigitalOcean, Vultr, Fly Sprites, Vercel
-Sandbox or Cloudflare Containers. It's open source, with no account or subscription of ours, so nothing locks you in.
+It's for the multi-step chores that otherwise make you the courier between your agent and a dozen browser tabs:
+signing up for services and getting their keys into your app, portals with no API, testing your site in more than one
+browser. On Ubuntu, sign-ins come from a vault on your Mac without the agent seeing the values; a CAPTCHA, a 2FA
+prompt or a checkout that's yours is handed to you in a live view; and it learns from its own sessions, with you
+deciding which lessons it keeps.
+
+Any agent: Claude Code, Codex, OpenClaw, Hermes Agent, Gemini CLI, Antigravity CLI or Cursor. Anywhere you run it:
+Ubuntu or macOS on your Macs, or Ubuntu on your own server or in your account at Amazon EC2, Oracle Cloud, Hetzner
+Cloud, DigitalOcean, Vultr, Fly Sprites, Vercel Sandbox or Cloudflare Containers. It's open source, with no account or
+subscription of ours, so nothing locks you in.
 
 https://github.com/user-attachments/assets/074f9149-2774-44c3-99a9-3d701cf1ecde
 
