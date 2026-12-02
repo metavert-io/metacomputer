@@ -138,6 +138,14 @@ DROPPED_MSG = (
     "Check `~/.local/bin/metacomputer status`; after a restart, element tokens from earlier reads are stale."
 )
 IDENTITY, OFF_MSG, DROPPED_MSG = (m.replace("~/.local/bin/metacomputer", CLI) for m in (IDENTITY, OFF_MSG, DROPPED_MSG))
+
+
+def internal_error(kind):
+    """A client's answer when handling its request raised: fixed words and the exception's type (kind), never its text
+    (which can hold the call's arguments or the VM's words: a card number, a key). Given the type, not the exception, so
+    nothing here can reach its text."""
+    return (f"the metacomputer hub failed while handling this request ({kind.__name__}); hub.log has a line for it. "
+            "The call may or may not have reached the virtual computer: read its state before you try again.")
 # A task started with a contract (`task start --expect`): its verdict, not the agent's own word, says whether it's done.
 _VERIFY_HABIT = ("- A task with a contract (`metacomputer task start --expect`): run `metacomputer task verify NAME` "
                  "before you say it's done, and report its result as it is.\n")
@@ -714,9 +722,13 @@ class Client:
                 try:
                     self.hub.handle(self, msg)
                 except Exception as e:  # never let one message take the hub down
-                    self.hub.note(f"client {self.cid}: error handling {msg.get('method')}: {e!r}")
+                    # The exception's type only: its text can hold a call's arguments or the VM's words (a card number,
+                    # a key), and neither hub.log nor the client gets them unmasked.
+                    self.hub.note(f"client {self.cid}: error handling {clean(msg.get('method'), 80)}: "
+                                  f"{type(e).__name__}", kind="client message error")
                     if msg.get("id") is not None and msg.get("method"):
-                        self.send({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32603, "message": str(e)}})
+                        self.send({"jsonrpc": "2.0", "id": msg["id"], "error": {
+                            "code": -32603, "message": internal_error(type(e))}})
         finally:
             self.close(self.close_reason or "closed")
             try:
@@ -974,7 +986,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
                               project=(client.cwd if client else None) or os.getcwd(), debounce=debounce,
                               origin="bridge")
         except Exception as e:
-            self.note(f"event failed: {e!r}")
+            self.note(f"event failed: {type(e).__name__}")
 
     def tool_schemas(self):
         """{tool: input schema} from the driver's tool list (live, else the cached handshake), for lib/batch_steps.py."""
@@ -1244,7 +1256,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
                 with owners.lock():
                     swap()
             except (OSError, TimeoutError) as e:
-                self.note(f"claim hand-over without the owners lock: {e!r}")
+                self.note(f"claim hand-over without the owners lock: {type(e).__name__}")
                 swap()
         if lease:
             self.note(f"client {client.cid} left {len(lease['keys'])} acting call(s) running ({lease['tool']}); "
@@ -1262,7 +1274,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
             lease["written"], lease["refreshed"] = True, time.monotonic()
         except OSError as e:
             lease["written"] = False             # the keeper tries again; a claim it would replace stays
-            self.note(f"could not write the lease: {e!r}", kind="lease write failed")
+            self.note(f"could not write the lease: {type(e).__name__}", kind="lease write failed")
         return lease["written"]
 
     def _start_browser_keeper(self):
@@ -1592,7 +1604,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
             try:
                 proc = self.spawn()
             except OSError as e:
-                return f"Could not start the connection to the virtual computer ({e})."
+                return f"Could not start the connection to the virtual computer ({type(e).__name__})."
             proc.mcomp_lock, proc.mcomp_eof, proc.mcomp_ended = threading.Lock(), False, False
             try:
                 os.set_blocking(proc.stdin.fileno(), False)    # send_up writes with a deadline
@@ -1651,7 +1663,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
             try:
                 self.refresh_cache(DEFAULT_INIT)
             except Exception as e:  # never let it take the hub down
-                self.note(f"tools refresh failed: {e!r}")
+                self.note(f"tools refresh failed: {type(e).__name__}")
             with self.refresh_lock:
                 if not self._refresh_again:
                     self._refreshing = False
@@ -1703,7 +1715,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
                 json.dump(cache, f)
             os.replace(tmp, self.paths["cache"])
         except OSError as e:
-            self.note(f"could not save the handshake cache: {e}")
+            self.note(f"could not save the handshake cache: {type(e).__name__}")
         self.cache = cache
         self.live_tools = tools
         self.session_tools = self._session_tools()
@@ -1771,7 +1783,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
                         bad = None if usable else "the wrong shape"
                     except Exception as e:
                         bad = f"an error handling it: {type(e).__name__}"
-                        self.note(f"error handling a message from the driver: {e!r}"[:300],
+                        self.note(f"error handling a message from the driver: {type(e).__name__}",
                                   kind=f"driver message error ({type(e).__name__})")
                 elif msg is not None:
                     bad = "not a JSON object"
@@ -1782,7 +1794,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
                     break
         except Exception as e:  # whatever ends the reading, the connection is closed and its calls fail
             if not isinstance(e, (OSError, ValueError)):
-                self.note(f"the driver connection's reader stopped: {e!r}"[:300])
+                self.note(f"the driver connection's reader stopped: {type(e).__name__}")
         finally:
             proc.mcomp_eof = True                    # (connected() looks here, never at the process itself)
             self._upstream_closed(proc, gen, why)
@@ -1916,7 +1928,13 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
             if not isinstance(mid, (str, int)) or isinstance(mid, bool):
                 return False
             key = mid if isinstance(mid, str) else json.dumps(mid)
+            ok = hubguards.answer_ok(msg)
+            if not ok:
+                self.note("the driver's answer to a request was malformed (both a result and an error, or a result that "
+                          "isn't an object): none of it is passed on", kind="driver answer malformed")
             slot = self.internal.pop(key, None)
+            if slot and not ok:
+                msg = hubguards.malformed_error(mid)  # the hub's own request: a failure, none of the driver's words
             if slot:
                 if slot[0] is not None:
                     slot[1].append(msg)
@@ -1925,8 +1943,8 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
                     try:
                         slot[2](msg)
                     except Exception as e:
-                        self.note(f"internal callback failed: {e!r}"[:300], kind="internal callback failed")
-                return True
+                        self.note(f"internal callback failed: {type(e).__name__}", kind="internal callback failed")
+                return ok
             # A call's end and its bookkeeping (a recording started, a browser launched) are one step for a renewal
             # deciding whether anything would end with the connection (renew_after_reset).
             with self.settle_lock:
@@ -1936,12 +1954,25 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
                     return True
                 self._pend_finished(key, pend)
                 added = self.reserve_names(msg)      # first: nothing from the VM may speak in the hub's name
-                try:
-                    self.observe(pend, msg, key)
-                except Exception as e:  # never let bookkeeping break the relay
-                    self.note(f"observe failed: {e!r}")
-            if pend.get("orphan"):
-                return True
+                # What goes instead of the driver's answer, in the hub's words only: a malformed one (no RESULT step
+                # runs on it: nothing is learnt from it, no mark is lifted), or one whose result is withheld.
+                instead = None if ok else hubguards.MALFORMED
+                if ok:
+                    try:
+                        if self.observe(pend, msg, key):
+                            instead = hubguards.WITHHELD
+                    except Exception as e:  # never let bookkeeping break the relay; unchecked, the answer doesn't go
+                        self.note(f"observe failed ({type(e).__name__}): the answer is withheld",
+                                  kind="result step failed")
+                        instead = hubguards.WITHHELD
+                else:
+                    self.layout_pending.pop(key, None)   # (what observe would have taken)
+            if not pend.get("orphan") and instead is not None:
+                # Made fresh: the call's id and the hub's words; nothing of the driver's message (an error beside the
+                # result, any other field) goes, and no ANSWER step adds to it.
+                pend["client"].send(hubguards.withheld_answer(pend["id"], instead))
+            if pend.get("orphan") or instead is not None:
+                return ok                            # (a malformed answer counts as unusable: the reader's count)
             a = hubguards.Answer(pend, msg, m)           # the ANSWER point: a retry, the masks' notes, the hub's ids
             if hubguards.run(pipeline.ANSWER, self, a) is not None:
                 return True
@@ -2176,7 +2207,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
                 try:
                     self.on_tools_call(client, again, retried=True)
                 except Exception as e:      # never leave the client without an answer
-                    self.note(f"retry failed: {e!r}"[:300], kind="permissions pending")
+                    self.note(f"retry failed: {type(e).__name__}", kind="permissions pending")
                     self.tool_error(client, again, DROPPED_MSG)
         t = threading.Timer(PERM_RETRY_S, again_now)
         t.daemon = True
@@ -2252,7 +2283,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
             self.handoff_seen = time.time()
             self.refuse(client, msg, owners.handoff_refusal(e.rec), HANDOFF_REFUSED)
         except (OSError, TimeoutError) as e:
-            self.note(f"dispatch lock: {e!r}")
+            self.note(f"dispatch lock: {type(e).__name__}")
             self.refuse(client, msg, "The metacomputer bridge couldn't check whether the user has the computer (a "
                                      "handoff being opened?), so it didn't pass the call on. Check "
                                      f"`{CLI} handoff status`, then call again.")
@@ -2307,11 +2338,15 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
 
     # --- a call's result and answer ----------------------------------------------------------------------------------
     def observe(self, pend, msg, key):
+        """The RESULT point for a call's answer. True when its result was withheld (Result.withhold): the client then
+        gets a fresh answer in the hub's words (on_upstream)."""
         rec = self.layout_pending.pop(key, None)
         res = msg.get("result")
         if not isinstance(res, dict):
-            return
-        hubguards.run(pipeline.RESULT, self, hubguards.Result(pend, msg, res, rec))   # the RESULT point
+            return False
+        r = hubguards.Result(pend, msg, res, rec)
+        hubguards.run_each(pipeline.RESULT, self, r)   # the RESULT point
+        return r.withheld
 
     # --- the hub's own steps at RESULT and ANSWER (lib/hubguards/registry.py: hub.NAME is step_NAME) ------------------
     def step_sessions(self, r):
@@ -2524,22 +2559,75 @@ def _wait_exit_unreaped(proc, timeout):
         return False
 
 
-def code_digest():
-    """sha256 of the checkout's lib/*.py and the hub's guards, lib/hubguards/*.py (names and contents), as this process
-    loaded them: `metacomputer update` compares it with the files now there to tell a hub on older code."""
+# The code digest (code_digest): besides every file under lib/, what a hub loads from the repository and keeps. Each
+# folder of a framework's registry, by its <name>/ folders: their manifests, tables and modules (browserkit, guestkit,
+# agentkit: coding-agents/<name>/recognition.json and manifest.json, which lib/owners.py reads once at import; sinkkit:
+# sinks/<kind>/manifest.json and sink.py, which the event worker loads into the hub's process). And the committed
+# settings it reads at start: the pins (config/defaults.env) and the driver's tools it starts from before the driver
+# answers (config/driver-mcp-cache.json). This Mac's own settings (config/local.env, default-vm, vms/) aren't code: the
+# hub compares a client's settings with its own instead (settings_of).
+DIGEST_FOLDERS = ("browsers", "guests", "coding-agents", "sinks")
+DIGEST_FILES = ("config/defaults.env", "config/driver-mcp-cache.json")
+
+
+def code_files(root):
+    """[(path from root, path)], sorted: the files code_digest covers under root. Raises OSError when any of it can't
+    be read: lib/ missing, or a folder that can't be walked or listed (never a shorter list)."""
+    def fail(e):
+        raise e
+    files = []
+    for d, dirs, names in os.walk(os.path.join(root, "lib"), onerror=fail):
+        dirs[:] = [x for x in dirs if x != "__pycache__" and not x.startswith(".")]
+        files += [os.path.join(d, f) for f in names if not f.startswith(".")]
+    for top in DIGEST_FOLDERS:
+        base = os.path.join(root, top)
+        for name in sorted(os.listdir(base)) if os.path.lexists(base) else []:
+            folder = os.path.join(base, name)
+            if not name.startswith(".") and os.path.isdir(folder):
+                files += [os.path.join(folder, f) for f in os.listdir(folder)
+                          if f.endswith((".json", ".py")) and not f.startswith(".")
+                          and os.path.isfile(os.path.join(folder, f))]
+    files += [os.path.join(root, f) for f in DIGEST_FILES if os.path.lexists(os.path.join(root, f))]
+    return sorted((os.path.relpath(p, root), p) for p in files)
+
+
+def code_digest(root=None):
+    """sha256 of the code and data a hub runs with, as this process loaded it (root: this checkout), by path and
+    contents (code_files): every file under lib/ (its packages and its data, lib/secret_formats.json among them; not
+    __pycache__ or a dot name); in each folder of DIGEST_FOLDERS, every <name>/ folder's own .json and .py files (a
+    browser's, guest's, coding agent's or sink's manifest, tables and the modules its framework loads; not their
+    tests/ or other subfolders); and DIGEST_FILES. `metacomputer update` compares it with the files now there to tell
+    a hub on older code (lib/update.py and lib/mcp_hub.py: the same recipe, kept the same: tests/test_update.py). None
+    when any of it can't be read, never a digest of less."""
+    root = root or LAB
     h = hashlib.sha256()
-    d = os.path.dirname(os.path.abspath(__file__))
     try:
-        for sub in ("", "hubguards"):            # lib/*.py, then the hub's guards (lib/hubguards/*.py), when there
-            if sub and not os.path.isdir(os.path.join(d, sub)):
-                continue                             # (a checkout from before them: the digest it always had)
-            for f in sorted(os.listdir(os.path.join(d, sub))):
-                if f.endswith(".py"):
-                    with open(os.path.join(d, sub, f), "rb") as fh:
-                        h.update(os.path.join(sub, f).encode() + b"\0" + hashlib.sha256(fh.read()).digest())
+        for rel, p in code_files(root):
+            with open(p, "rb") as fh:
+                h.update(rel.encode() + b"\0" + hashlib.sha256(fh.read()).digest())
     except OSError:
         return None
     return h.hexdigest()
+
+
+def type_only_tracebacks(hub):
+    """In the hub's own process (serve): an exception nothing caught, in any thread, is logged by its type only.
+    Python's default hooks print the whole traceback, the exception's text with it, to stderr, which is hub.log."""
+    def thread_hook(args):
+        if args.exc_type is SystemExit:
+            return
+        try:
+            hub.note(f"a thread of the hub's stopped: {args.exc_type.__name__}", kind="thread stopped")
+        except Exception:      # noqa: BLE001  (nothing more to say, and never the text)
+            pass
+
+    def main_hook(exc_type, _exc, _tb):
+        try:
+            hub.note(f"the hub stopped: {exc_type.__name__}")
+        except Exception:      # noqa: BLE001
+            pass
+    threading.excepthook = thread_hook
+    sys.excepthook = main_hook
 
 
 # --- the server -------------------------------------------------------------------------
@@ -2916,7 +3004,7 @@ def stop_if_idle(env=None):
             if hub_pid(env) != pid or not _signal_hub(pid):
                 return 3, "hub not stopped: it changed while it was being checked"
     except (OSError, TimeoutError) as e:
-        return 3, f"hub not stopped: an action is on its way ({e})"
+        return 3, f"hub not stopped: an action is on its way ({type(e).__name__})"
     _wait_gone(pid)
     return 0, "hub stopped"
 
@@ -3023,6 +3111,7 @@ def main(argv):
         if mode() == "off":
             print("metacomputer hub: MCP_HUB=off in this VM's config; clients connect directly", file=sys.stderr)
         hub = Hub()
+        type_only_tracebacks(hub)
         return Server(hub, duration_s(os.environ.get("MCOMP_HUB_IDLE"), 600)).run()
     if cmd == "start":
         try:

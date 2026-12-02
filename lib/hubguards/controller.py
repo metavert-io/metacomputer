@@ -118,7 +118,7 @@ class Controller:
                     self.claim(client, tool)
                     return []
             except (OSError, TimeoutError) as e:
-                self.note(f"claim failed: {e!r}")
+                self.note(f"claim failed: {type(e).__name__}")
                 return None
     def claim(self, client, tool):
         path = owners.claim_path(client.holder)

@@ -145,13 +145,15 @@ tools/call ─▶ CALL (every call) ─▶ ACTING (acting calls) ─▶ EVERY �
              bounded, status,      bot check, Chrome guard,     layout,   one controller,
              connect, ids, claim,  foreground-only, pacing,     hidden    input reset)
              session               trace                        text      SEND_READ (reads)
-driver ─▶ MESSAGE (every message: card masks, then secret masks) ─▶ RESULT (what the hub learns,
-          marks, notes) ─▶ ANSWER (a retry, the masks' notes, the hub's ids) ─▶ the client
+driver ─▶ MESSAGE (every message: card masks, then secret masks) ─▶ RESULT (the bot check's look,
+          what the hub learns, marks, notes) ─▶ ANSWER (a retry, the masks' notes, the hub's ids) ─▶ the client
           TEXT: the hub's own text with the VM's words (the relay's closing reason), masked as results are
 ```
 
 That order is the one the guards had in one file, fixed and tested
-(`tests/test_hubguards.py`, `tests/test_hub_parity.py`).
+(`tests/test_hubguards.py`, `tests/test_hub_parity.py`), with one step since: at a
+call's result the bot check first looks at the read as the VM sent it, before any step
+changes it (`human_checks.look`, which only reads; SECURITY.md, "Human checks on screen").
 
 - **Where it listens.** A Unix socket, `RUN_DIR/hub/sock`: the folder is 0700 and
   the socket 0600. When that path is too long for a Unix socket (about 104 bytes
@@ -225,7 +227,9 @@ That order is the one the guards had in one file, fixed and tested
   strings never count, and two ids or anything but one complete object give
   none), that request is answered at once with an error (`answer_too_complex`);
   otherwise it's a bad line, skipped, and no request is touched. So is a
-  message of the wrong shape (an id, method or params of the wrong type); past
+  message of the wrong shape (an id, method or params of the wrong type), and an
+  answer with both a result and an error, or a result that isn't an object
+  (`hubguards.answer_ok`: its call's client gets the hub's words instead); past
   50 bad lines in a minute on one driver connection (each counted on its own)
   the hub closes it like an oversized one. What
   the driver can make the hub keep is capped regardless of message size: a tool

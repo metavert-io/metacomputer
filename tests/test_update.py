@@ -335,6 +335,23 @@ check("the next run, everything current: nothing restarted, but the bind reminde
       "stop" not in calls and "hub stop" not in calls and "hub stop --if-idle" not in calls
       and res.get("bind_pending") == ["main"]
       and any("secrets bind" in t for t in res.get("todo", [])), (calls, res))
+# A digest that can't be had counts as other code: a hub that recorded none, and a checkout whose own can't be had
+# either (a file under lib/ it can't read), is stopped when idle, not taken for the same code.
+runinfo("main", state="running", vms=["b"], vault_exists=True, netgw_bin=NETGW,
+        gateway={"pid": 1, "started": time.time(), "command": NETGW + " -config /x/gw.json"},
+        gateway_started={"bin": NETGW, "sha256": GW_SHA}, hub={"pid": 2, "started": time.time(), "command": "x", "code": None})
+unreadable = os.path.join(co, "lib", "zz_unreadable.py")
+write(unreadable, "x\n")
+os.chmod(unreadable, 0)
+try:
+    out, calls, res = after(co, "no")
+finally:
+    os.remove(unreadable)
+check("a hub that recorded no digest, in a checkout whose digest can't be had: stopped when idle (no digest is other "
+      "code)", "hub stop --if-idle" in calls, (calls, res))      # (main's: b's is "--vm b hub stop --if-idle")
+runinfo("main", state="running", vms=["b"], vault_exists=True, netgw_bin=NETGW,
+        gateway={"pid": 1, "started": time.time(), "command": NETGW + " -config /x/gw.json"},
+        gateway_started={"bin": NETGW, "sha256": GW_SHA}, hub={"pid": 2, "started": time.time(), "command": "x", "code": CODE})
 st = json.load(open(stamp))
 st["bind_pending"] = {"main": time.time() - 31 * 86400}
 write(stamp, json.dumps(st))
@@ -433,6 +450,141 @@ git("update-index", "--assume-unchanged", "install.sh", cwd=link_co)
 rc, out, calls = upd(link_co, "update")
 check("an install.sh that's a link out of the checkout isn't run", rc == 3 and "isn't a file of this checkout" in out
       and not calls, (rc, out, calls))
+
+# The code digest a hub records (lib/mcp_hub.py) and the one update compares it with (lib/update.py): the same recipe,
+# over every file under lib/ (its packages and data), each registered folder's own manifests, tables and modules
+# (browsers/, guests/, coding-agents/, sinks/) and the committed settings a hub reads at start, so an update that
+# changes only those still finds an idle hub on older code.
+dig = os.path.join(TD, "digest-co")
+for sub in ("lib", "browsers", "guests", "coding-agents", "sinks"):
+    shutil.copytree(os.path.join(LAB, sub), os.path.join(dig, sub), ignore=shutil.ignore_patterns("__pycache__"))
+os.makedirs(os.path.join(dig, "config"))
+for f in ("defaults.env", "driver-mcp-cache.json"):
+    shutil.copy(os.path.join(LAB, "config", f), os.path.join(dig, "config", f))
+DIGESTS = ("import json, sys; sys.path.insert(0, sys.argv[1]); import mcp_hub, update; "
+           "print(json.dumps([mcp_hub.code_digest(sys.argv[2]), update.code_digest(sys.argv[2]), "
+           "mcp_hub.code_digest() == update.code_digest()]))")
+
+
+def digests(root=None):
+    r = subprocess.run([sys.executable, "-c", DIGESTS, os.path.join(LAB, "lib"), root or dig], capture_output=True,
+                       text=True,
+                       env=dict(GENV, MCOMP_RUN_DIR=os.path.join(TD, "run-digest")), stdin=subprocess.DEVNULL,
+                       timeout=120)
+    try:
+        return json.loads(r.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        return [None, r.stderr[-500:], False]
+
+
+d0 = digests()
+check("the code digest: the hub's copy and update's agree, on this checkout and on another", d0[0] and d0[0] == d0[1]
+      and d0[2] is True, d0)
+seen = [d0[0]]
+for what, rel in (("a browserkit file", "lib/browserkit/manifests.py"),
+                  ("a browser's manifest", "browsers/chrome/manifest.json"),
+                  ("a browser's module", "browsers/chrome/browser.py"),
+                  ("a guest's manifest", "guests/ubuntu/manifest.json"),
+                  ("a guestkit file", "lib/guestkit/registry.py"), ("a hub guard", "lib/hubguards/registry.py"),
+                  ("the secret formats the hub masks with (data under lib/)", "lib/secret_formats.json"),
+                  ("another data file under lib/", "lib/handback_panel.js"),
+                  ("an agentkit file", "lib/agentkit/recognition.py"),
+                  ("a coding agent's recognition table", "coding-agents/claude-code/recognition.json"),
+                  ("a coding agent's manifest", "coding-agents/codex/manifest.json"),
+                  ("a coding agent's module", "coding-agents/codex/sessions.py"),
+                  ("a sinkkit file", "lib/sinkkit/registry.py"),
+                  ("a sink's manifest", "sinks/webhook/manifest.json"), ("a sink's module", "sinks/webhook/sink.py"),
+                  ("the settings' pins", "config/defaults.env"),
+                  ("the driver's tools the hub starts from", "config/driver-mcp-cache.json")):
+    with open(os.path.join(dig, rel), "a") as f:
+        f.write("\n")
+    d = digests()
+    check(f"changing {what} ({rel}) changes the digest, and both copies agree",
+          d[0] and d[0] == d[1] and d[0] not in seen, (d, seen))
+    seen.append(d[0])
+with open(os.path.join(dig, "guests", "ubuntu", "README.md"), "a") as f:
+    f.write("\n")
+for what, rel in (("a guest's README", "guests/ubuntu/README.md"), ("a sink's README", "sinks/webhook/README.md"),
+                  ("a coding agent's test cases", "coding-agents/claude-code/tests/recognition_cases.json"),
+                  ("a sink's test cases", "sinks/webhook/tests/vault_cases.json"),
+                  ("a coding agent's install hook (bash)", "coding-agents/codex/setup.sh")):
+    with open(os.path.join(dig, rel), "a") as f:
+        f.write("\n")
+    check(f"…{what} ({rel}), which the hub doesn't read, doesn't", digests()[0] == seen[-1])
+
+# One recipe: the two copies' text is the same, from the constants to the digest.
+RECIPE_START, RECIPE_END = "# The code digest (code_digest): besides every file under lib/", "    return h.hexdigest()\n"
+
+
+def recipe(rel):
+    src = open(os.path.join(LAB, rel)).read()
+    i = src.find(RECIPE_START)
+    return src[i:src.index(RECIPE_END, i) + len(RECIPE_END)] if i >= 0 else None
+
+
+check("the recipe's text in lib/mcp_hub.py and lib/update.py is the same (constants, code_files, code_digest)",
+      recipe("lib/mcp_hub.py") and recipe("lib/mcp_hub.py") == recipe("lib/update.py"))
+
+# What a hub loads from the repository is all in the recipe: a hub made in a process of its own, with the data its
+# guards and its event worker load (the secret formats, each sink's manifest and module, each agent's tables), every
+# file it opens or imports under the checkout (Python's audit hook, its modules) is one code_files lists, or this Mac's
+# own settings.
+LOADS = r"""
+import json, os, sys
+lab = os.path.realpath(sys.argv[1])
+seen = set()
+def hook(ev, args):
+    if ev == "open" and args and isinstance(args[0], (str, bytes)):
+        p = os.path.realpath(os.fsdecode(args[0]))
+        if p.startswith(lab + os.sep) and "__pycache__" not in p:
+            seen.add(os.path.relpath(p, lab))
+sys.addaudithook(hook)
+sys.path.insert(0, os.path.join(lab, "lib"))
+import mcp_hub, secretmask, events
+from sinkkit import registry as sinks
+from agentkit import registry as agents
+hub = mcp_hub.Hub(env=dict(os.environ), inject_sessions=False)
+secretmask.detector()
+for kind in sinks.SINKS:
+    sinks.data(kind), sinks.hooks(kind)
+for name in agents.AGENTS:
+    agents.data(name, "manifest"), agents.data(name, "recognition")
+hub.shutdown()
+for m in list(sys.modules.values()):       # (a module read from its cached bytecode opens no source: its file counts)
+    f = os.path.realpath(getattr(m, "__file__", None) or "")
+    if f.startswith(lab + os.sep) and "__pycache__" not in f:
+        seen.add(os.path.relpath(f, lab))
+print(json.dumps({"opened": sorted(seen), "covered": [rel for rel, _p in mcp_hub.code_files(lab)]}))
+"""
+run = os.path.join(TD, "loads-run")
+r = subprocess.run([sys.executable, "-c", LOADS, LAB], capture_output=True, text=True, timeout=120,
+                   stdin=subprocess.DEVNULL,
+                   env=dict(GENV, MCOMP_RUN_DIR=run, MCOMP_LOG_DIR=os.path.join(run, "logs"),
+                            MCOMP_EVENTS_DIR=os.path.join(run, "events"), MCOMP_EVENTS_SPOOL=os.path.join(run, "spool"),
+                            MCOMP_SESSIONS_DIR=os.path.join(run, "sessions"), MCOMP_VAULT_DIR=os.path.join(run, "vault"),
+                            MCOMP_VM_NAME="digesttest", MCOMP_SSH_PORT="1", MCOMP_LESSONS="off", MCOMP_ACTION_LOG="off"))
+try:
+    loads = json.loads(r.stdout.strip().splitlines()[-1])
+except (ValueError, IndexError):
+    loads = {"opened": [], "covered": [], "error": r.stderr[-800:]}
+LOCAL = ("config/local.env", "config/default-vm", "config/vms/", "config/hosts/")
+left = [p for p in loads["opened"] if p not in loads["covered"] and not p.startswith(LOCAL)]
+check("every file a hub opens under the checkout is in the digest's recipe (this Mac's own settings aside)",
+      loads["opened"] and not left and {"lib/secret_formats.json", "sinks/webhook/sink.py",
+                                        "coding-agents/claude-code/recognition.json"} <= set(loads["opened"]),
+      left or loads)
+# A digest that can't be had is None from both copies, never a digest of less (os.walk skips what it can't read unless
+# told): a root that isn't there (its lib/ missing), and a folder under lib/ that can't be read.
+d = digests(os.path.join(TD, "no-such-checkout"))
+check("a root that isn't there: None from both copies, never the digest of nothing", d[:2] == [None, None], d)
+locked = os.path.join(dig, "lib", "hubguards")
+os.chmod(locked, 0)
+try:
+    d = digests()
+finally:
+    os.chmod(locked, 0o755)
+check("a folder under lib/ that can't be read: None from both copies", d[:2] == [None, None], d)
+check("…and once it can be read again, the digest it had", digests()[0] == seen[-1])
 shutil.rmtree(TD, ignore_errors=True)
 print(f"\n{sum(results)}/{len(results)} passed")
 sys.exit(0 if all(results) else 1)

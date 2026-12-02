@@ -74,6 +74,7 @@ MESSAGE = (
 
 # A call's answer, as the hub learns from it (under the settle lock; also when its client has gone).
 RESULT = (
+    human_checks.look,              # the bot check's look at a window read as the VM sent it, before a step reshapes it
     bounded.result,                 # bounded mode's refusals and the session's end
     targets.learn,                  # apps, windows and whose element tokens a read handed out
     chrome_guard.devices_used,      # the driver's virtual-device route was used

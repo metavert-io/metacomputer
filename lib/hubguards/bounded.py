@@ -84,7 +84,8 @@ def launch(hub, call):
 
 
 def result(hub, r):
-    """RESULT, first: the driver's bounded-mode refusals (an event once they repeat) and the session's end."""
+    """RESULT, right after the bot check's look: the driver's bounded-mode refusals (an event once they repeat) and the
+    session's end."""
     res = r.res
     blob = json.dumps(res.get("content") or [])[:4000]
     if res.get("isError") and BOUNDED_END_RE.search(blob):

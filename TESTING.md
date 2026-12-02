@@ -1747,7 +1747,14 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   guest files gets a rebuild note, what's installed is recorded, and status's update line comes from a daily check.
   An install whose Claude Code step didn't finish (`MCOMP_INSTALL_INCOMPLETE=claude` from install.sh) is recorded as
   `incomplete`; `update` then runs install.sh again at the same release (and doesn't when the record is complete),
-  and `version` says so.
+  and `version` says so. The code digest (`code_digest`, in `lib/mcp_hub.py` and `lib/update.py`): both copies agree
+  and are the same text; a change to a file under `lib/` (a framework's, a hub guard, the secret formats, other data),
+  a browser's, guest's, coding agent's or sink's manifest, table or module, or the committed settings a hub reads
+  changes it, and a README, test cases or a bash hook don't; every file a hub opens or imports under the checkout (in a
+  process of its own, under Python's audit hook, its secret formats, sinks and agents' tables loaded) is one the
+  recipe lists, this Mac's own settings aside;
+  a root that isn't there, or a folder under `lib/` that can't be read, gives no digest (None) from either copy, and
+  `update` stops an idle hub that recorded none in a checkout whose own can't be had.
 - `python3 tests/test_traces.py`: the trace recorder (on only while a trace is active, one session or all, capped,
   0600) and the Playwright export: tokens resolve through the rows of reads, clicks/fills/keys/checks/navigations
   translate, other apps are left out, and page text written to break out of the code (quotes, newlines,
@@ -1764,7 +1771,11 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
 - `python3 tests/test_botcheck.py`: `lib/botcheck.py`: each common human check (reCAPTCHA, hCaptcha, Cloudflare's
   widget, wording and "Just a moment..." title, press-and-hold, DataDome, Arkose, Google's "unusual traffic" page)
   is recognised from a window read, pages that only talk about CAPTCHAs aren't, a huge tree is read only so far, and
-  the event carries the kind only. The hub's note and refusal are in `test_hub.py` ("human checks on screen").
+  the event carries the kind only; a read it can't look at in full (content that isn't a list, a tree or title that
+  isn't text and other shapes; text past `MAX_SCAN` characters or content past `MAX_BLOCKS` parts, the challenge just
+  past the limit; no text at all) is told apart from one with nothing in it, a read right at the limits is checked, a
+  check found in the parts it could read still counts, and the note on an unchecked read says a window's mark stays. The hub's note and refusal are in `test_hub.py`
+  ("human checks on screen").
 - `python3 tests/test_netpolicy.py`: network allowlists (`lib/netpolicy.py`, `metacomputer net`) against a
   temporary run folder: names (subdomains, `--exact`, wildcards; addresses and malformed names refused), starting
   and narrowing a list without a terminal, widening it and lifting it early refused without one and accepted at a
@@ -2666,7 +2677,7 @@ The hub's guards are modules in `lib/hubguards/` (one per guard; `targets.py` is
 share), run by `lib/mcp_hub.py` at fixed points in the order `lib/hubguards/registry.py` lists (CLAUDE.md, the hub's
 bullet; architecture.md, "The hub").
 
-`python3 tests/test_hubguards.py` needs no VM and no driver (97 checks, a few seconds). It checks:
+`python3 tests/test_hubguards.py` needs no VM and no driver (145 checks, a few seconds). It checks:
 - the order: every point's steps, by name, in the order the hub ran its guards before they were modules (ORDER: a change
   here is a change of the guards' behaviour); every hub step a method of the hub's, every other a guard module's
   function; class `Hub` made of exactly the registry's parts, no two of them defining one method, none overridden by
@@ -2683,13 +2694,41 @@ bullet; architecture.md, "The hub").
   capture requests' names;
 - the dispatch on the real Hub: a step that raises at CALL, ACTING, EVERY or SEND takes the call with it (nothing is
   sent); the dispatch lock that can't be had refuses; a handoff open at the send refuses with `user_has_computer`; a
-  note a step adds at SEND or SEND_READ reaches the answer (what the hub keeps of a call is made after those points).
+  note a step adds at SEND or SEND_READ reaches the answer (what the hub keeps of a call is made after those points);
+- a call's result on the real Hub, each step on its own: a `run_steps` answer whose `observation.state` isn't an object
+  (`[1]`, a string, a number, a list) beside instruction-like text still gets the hidden-text marks; a step that raises
+  at RESULT is logged by its name and the exception's type (never its text) and the later steps run; the hidden-text
+  step failing gives the "check failed" note, and its failure step failing too withholds the answer; the
+  virtual-device step failing counts the devices as used; observe failing withholds the answer;
+- the bot check on the real Hub: window 7's reCAPTCHA mark stays through a whole read whose content is
+  `{"bad": "shape"}` (the challenge still in the tree: the note that it shows one; gone from the tree: the note that
+  the read wasn't checked), through reads it looked at only in part (text past 400,000 characters, content past 256
+  parts) or that hold no text, and through its own step failing, and a whole read it can check still lifts it; the
+  reviewers' case through MESSAGE, RESULT and ANSWER (that read with a clean tree and an element addressing AI agents,
+  which the hidden-text marks put in a content list) keeps the mark, and the next click there is refused; a read whose
+  structured `window_id` is a boolean marks the call's window, and its failure note names it;
+- a check that made its decision and then raised (the bot check's note, its unchecked note, a mark it lifted, and the
+  hidden-text marks, each followed by a log line, a limiter or an event that raises): the answer keeps the check's
+  word and gets no note saying it wasn't checked;
+- an answer from the driver with both a result and an error (the error addressing AI agents), or a result that isn't an
+  object: the client gets only the hub's words, made anew, and the message counts as unusable; one with only a result
+  or only an error goes as before; a withheld answer (observe raising, a check and its failure step both raising)
+  beside another field of the driver's is made anew from the call's id and the hub's words; the hub's own request
+  answered with both gets the hub's failure;
+- an exception whose text holds a card number and a dummy key, in a guard step at CALL, a step at MESSAGE or a
+  callback of the hub's own request, reaches neither the client (fixed words and the exception's type) nor any log;
+  nor does one from the dispatch lock or a step at SEND (an `OSError`: the call is refused in the hub's words), an
+  event, the tools refresh, or a thread of the hub's that ends with it (serve's hooks log its type);
+- a lint: no `except ... as e` in `lib/mcp_hub.py` or `lib/hubguards/` uses `e` other than as `type(e)`,
+  `isinstance(e, ...)`, `e.rec` (a handoff's record), `raise e` or `x = e`; `EXC_TEXT_ALLOW` names the two exceptions
+  whose text is the hub's own words (`batch_steps.Refused`, `HubError`) and why; it finds one planted in each form.
 
 `python3 tests/test_hub_parity.py` needs no VM (22 checks over 218 steps, about a minute). It replays a corpus recorded
-against v0.8.0's hub, before its guards were modules (`tests/fixtures/hub_parity/corpus.json`), through the hub and a
-stand-in driver, in 8 scenarios (standard; bounded mode; a computer without background input; the coordinate guard,
-hidden text and pacing off; the bot check off; the action log on; a guest's owner approvals; a client with other
-settings), and compares every step byte for byte: the answer (or the error) whole, every message the driver got (the
+against v0.8.0's hub, before its guards were modules (`tests/fixtures/hub_parity/corpus.json`; since then, two steps'
+hub.log line, a claim that can't be recorded, carries the exception's type only, as the hub now logs it), through the
+hub and a stand-in driver, in 8 scenarios (standard; bounded mode; a computer without background input; the
+coordinate guard, hidden text and pacing off; the bot check off; the action log on; a guest's owner approvals; a client
+with other settings), and compares every step byte for byte: the answer (or the error) whole, every message the driver got (the
 call as the guards left it, the hub's own reads, the action log's notes), the events, hub.log's lines, and for a few
 steps a trace and the driver's stderr log. Only what a run makes of its own is normalised, each by name: the times in
 named fields (an event's time, a trace record's, the capture requests' and the shields'), an event's id and host, the
@@ -2813,6 +2852,14 @@ update the row with the doc's new wording. What it pins:
   setting), the hub and coordinate guard on, `VM_SHELL=auto` off while bounded,
   `SHELL_LOG=auto` logging when `ACTION_LOG=on` (called, not read), the 5-minute
   certificate;
+- the hub's checks on a call's result: each step on its own (a stand-in step that raises is logged by its name and
+  type, and the next runs), the checks' failure steps (hidden page text, the bot check, the virtual devices), a check
+  and its failure step both failing withholding the answer, a withheld or malformed answer made anew, a check that
+  decided before it raised keeping its word, the bot check looking at a read before any step reshapes it and counting
+  a read it couldn't look at in full as unchecked (400,000 characters, 256 content parts, no text, a part out of
+  shape), exception text by its type only (no `{e}`, `{e!r}`, `str(e)` in the hub's code but the two whose text is the
+  hub's own words, and serve's hooks for an uncaught one), and the code digest's folders, settings files and the
+  files it lists on this checkout, the same in both copies;
 - the hub's limits (frame, write deadline, JSON depth and size, unusable messages,
   client message and backlog, tools refresh, windows per layout, stderr tail, the
   activity window and the kill grace, the socket's modes), the coordinate guard's codes and

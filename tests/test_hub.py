@@ -1564,12 +1564,12 @@ def host_checks():
                for n in ast.walk(f) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
                and n.func.attr in ("words", "host_of") and isinstance(n.func.value, ast.Name)
                and n.func.value.id in ("self", "hub")}
-    # The bot check's refusal and its note, and the owner-consent and permission notes, are in the replies they go with
-    # (the pipeline's steps: lib/hubguards/registry.py).
+    # The bot check's refusal and its notes (mark_failed: a read it couldn't check), and the owner-consent and
+    # permission notes, are in the replies they go with (the pipeline's steps: lib/hubguards/registry.py).
     check(f"lib/mcp_hub.py and lib/hubguards/: the hub's words for a host are used only where it replies "
           f"({', '.join(sorted(callers))})",
           callers and callers <= {"handle", "tool_error", "_answer_refused", "_upstream_closed", "_forward", "words",
-                                  "gate", "mark_bot_check", "step_approvals"},
+                                  "gate", "mark_bot_check", "mark_failed", "step_approvals"},
           sorted(callers))
     # A live hub: two clients, one of each host
     clear_claims()

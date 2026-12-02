@@ -198,7 +198,7 @@ class CaptureRequests:
                 self.capture.end()
                 return no("denied", owners.handoff_refusal(e.rec))
             except (OSError, TimeoutError) as e:
-                self.note(f"dispatch lock: {e!r}")
+                self.note(f"dispatch lock: {type(e).__name__}")
                 cleared = False
             with self.capture.lock:
                 if self.capture.begun:
@@ -258,7 +258,7 @@ class CaptureRequests:
                     self.handoff_seen = time.time()
                     return no("denied", owners.handoff_refusal(e.rec))
                 except (OSError, TimeoutError) as e:
-                    self.note(f"dispatch lock: {e!r}")
+                    self.note(f"dispatch lock: {type(e).__name__}")
                     return no("error", f"couldn't check whether the user has the computer; check `{CLI} handoff status`")
             if value is None:
                 return no("denied", why)
