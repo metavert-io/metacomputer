@@ -3491,7 +3491,7 @@ manual steps below.
 
 ### Paying for things: `tests/test_vault_payments.py`, `tests/test_payments_vm.py`
 
-`python3 tests/test_vault_payments.py` (238 checks, 239 with the AP2 SDK, 240 with `MCOMP_TEST_PUBLIC_NET=1` too; about 7 minutes with its build; no VM) runs itself inside a
+`python3 tests/test_vault_payments.py` (239 checks, 240 with the AP2 SDK, 241 with `MCOMP_TEST_PUBLIC_NET=1` too; about 7 minutes with its build; no VM) runs itself inside a
 stand-in agent session (a process named `claude`), so it doesn't matter what runs it. It uses a TEST build of the vault, an ssh stub
 for the VM, a stand-in merchant on this Mac's loopback (its `/agents.md` and UCP profile, served as the check says; the
 test build fetches loopback origins only with `MCOMP_VAULT_TEST_FETCH_LOOPBACK=1`) and a stand-in for Shopify's `shop`
@@ -3572,6 +3572,13 @@ last one read, "Total 1000" or "Total $" above "1000.00" beside a second, a next
 $990.00 tax", "billed in GBP", "kilo" or "BTC", 51 places, "Sub\u00adtotal", and in human mode a place cut in its amount's
 line or a cut page: refused; "Total summary" then a Total, "Continue to payment" and a human-mode place cut after "Place
 order" paid; the human-mode script's per-place and page cuts (a node at 4,096, the page at 65,536, the depth limit);
+each case keyed on its own; T14 (section 15, before T9), recognised, not deny-listed: a "Total" passed over with
+"NET USD", "DUE EUR" or "usd" on its line, or "due", "(incl. VAT)", "to pay" or "amount" above "$1000.00", or an
+unusual line break near it, beside a second; a line after the amount that isn't ordinary checkout words ("British
+pounds", "Pay BTC", "Swedish kr", "charged per item", "every month", ...); "Sub" hidden by 38 or 40 invisible
+characters; in human mode 40 spaces before the label and a second "Order Total" spaced by a no-break space or two
+spaces: refused; "Total summary" then a Total, "Back to cart", "I agree to the terms" and "Order total" above its
+amount paid; the human-mode script finding "Order Total" however it's spaced;
 T4 (section 16, after S5), a subtotal currency that's a long run of digits,
 never in the response, the terminal or the audit log ("an invalid currency"); T5 (section 16), 16 requests held behind a
 running completion (raw socket clients), then `secrets lock`: answered at once, the run stopped; T6 (section 16), the

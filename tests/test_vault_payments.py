@@ -1933,7 +1933,7 @@ def run(td, procs):
         sunflag("total-visible")
         check("F12: a total element that isn't shown on the page is refused (hidden text isn't a total)", r.returncode == 2
               and "isn't shown" in js(r.stdout).get("reason", ""), r.stdout[-300:])
-        sflag("read-text", "Total $12.00\nDiscount applied\nTotal $5.00")    # (the line right after an amount may hold no amount)
+        sflag("read-text", "Total $12.00\nApply discount\nTotal $5.00")      # (the line right after an amount: ordinary checkout words)
         r = client("pay", "visa", "--vm", "pvm", "--origin", SITE, "--total-selector", "#totals")
         check("F12: two different amounts after \"Total\": unclear, refused, and the agent is told to hand payment over", r.returncode == 2
               and "different amounts" in js(r.stdout).get("reason", "") and "handoff" in js(r.stdout), r.stdout[-300:])
@@ -3112,7 +3112,7 @@ def run(td, procs):
                 sflag("read-cut", flag13)
             r13 = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
             sunflag("read-cut")
-            bad13["cut " + ascii(txt[-30:]) + (" (says cut)" if flag13 else "")] = (r13.returncode, js(r13.stdout).get("reason", "")[:140])
+            bad13["%d cut " % len(bad13) + ascii(txt[-30:]) + (" (says cut)" if flag13 else "")] = (r13.returncode, js(r13.stdout).get("reason", "")[:140])
             if r13.returncode == 0:
                 client("pay", "--purchase", js(r13.stdout).get("purchase_id") or "0" * 32, "--done")
         lines13 = ["Total" + " " * 1024 + "$1000.00\nTotal $0.01", "Total:" + "\n" * 1024 + "$1000.00\nTotal $0.01",
@@ -3124,7 +3124,7 @@ def run(td, procs):
         for txt in lines13:
             sflag("read-text", txt)
             r13 = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
-            bad13[ascii(txt[:24]) + "..." + ascii(txt[-12:])] = (r13.returncode, js(r13.stdout).get("reason", "")[:140])
+            bad13["%d " % len(bad13) + ascii(txt[:24]) + "..." + ascii(txt[-12:])] = (r13.returncode, js(r13.stdout).get("reason", "")[:140])
             if r13.returncode == 0:
                 client("pay", "--purchase", js(r13.stdout).get("purchase_id") or "0" * 32, "--done")
         # Human mode: a place's 120 characters that end in the amount's line, or a page cut where it was read, refuse.
@@ -3134,7 +3134,7 @@ def run(td, procs):
             sflag("human-cuts", json.dumps(cuts13))
             sflag("human-cut", pagecut13)
             r13 = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--human")
-            bad13["human " + ascii(texts13[0][:14]) + " cuts=%s cut=%s" % (cuts13, pagecut13)] = (r13.returncode, js(r13.stdout).get("reason", "")[:140])
+            bad13["%d human " % len(bad13) + ascii(texts13[0][:14]) + " cuts=%s cut=%s" % (cuts13, pagecut13)] = (r13.returncode, js(r13.stdout).get("reason", "")[:140])
             if r13.returncode == 0:
                 client("pay", "--purchase", js(r13.stdout).get("purchase_id") or "0" * 32, "--done")
         good13 = {}
@@ -3161,9 +3161,69 @@ def run(td, procs):
               "billed in GBP, kilo, BTC), more places than are read (51), or a soft hyphen in \"Sub\u00adtotal\"; nor in human mode "
               "at a place whose 120 characters end in its amount's line or a page cut where it was read; \"Total summary\" then a "
               "Total, \"Continue to payment\" after the amount and a human-mode place cut after \"Place order\" are paid",
-              all(v[0] == 2 for v in bad13.values())
+              all(v[0] == 2 for v in bad13.values()) and len(bad13) == len(cut13) + len(lines13) + 3     # (one key per case)
               and [v[:2] for v in good13.values()] == [(0, "USD 0.10"), (0, "USD 0.20"), (0, "USD 0.30")],
               ({k: v for k, v in bad13.items() if v[0] != 2}, good13))
+        # T14 (the ninth review). Recognised, not deny-listed: a place is passed over only when nothing near it could be its
+        # amount (its line, and the next non-empty line, hold no digit, currency symbol or code in any case at any position;
+        # no unusual line break near it); the line after an amount holds only ordinary checkout words; an invisible
+        # character right before the label, or a human-mode slice of separators, refuses the place.
+        bad14, good14 = [], []
+        page14 = ["Total: NET USD\n1000.00\nTotal $0.01", "Total DUE EUR\n1000.00\nTotal $0.01", "Total usd\n1000.00\nTotal $0.01",
+                  "Total due\n$1000.00\nTotal $0.01", "Total (incl. VAT)\n$1000.00\nTotal $0.01", "Total to pay\n$1000.00\nTotal $0.01",
+                  "Total amount\n$1000.00\nTotal $0.01", "Total due\u000b$1000.00\nTotal $0.01", "Total due\u0085$1000.00\nTotal $0.01",
+                  "Total due\u2028$1000.00\nTotal $0.01", "Total due\u2029$1000.00\nTotal $0.01",
+                  "Total $0.34\nBritish pounds", "Total $0.34\nSwiss francs", "Total $0.34\nCanadian dollars", "Total $0.34\nCharged in euros",
+                  "Total $0.34\nPay BTC", "Total $0.34\nPay USDT", "Total $0.34\nSwiss Fr.", "Total $0.34\nSwedish kr", "Total $0.34\nUS dollars",
+                  "Total $0.10\ncharged per item", "Total $0.10\nprice per unit", "Total $0.10\npaid per month", "Total $0.10\nevery month",
+                  "Total $0.10\nquarterly subscription", "Sub" + "\u00ad" * 40 + "total $0.10", "Sub" + "\u200b" * 38 + "total $0.10",
+                  "Sub" + "\u200b" * 40 + "total $0.10"]
+        for i14, txt in enumerate(page14):
+            sflag("read-text", txt)
+            r14 = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
+            bad14.append((i14, ascii(txt[:30]), r14.returncode, js(r14.stdout).get("reason", "")[:120]))
+            if r14.returncode == 0:
+                client("pay", "--purchase", js(r14.stdout).get("purchase_id") or "0" * 32, "--done")
+        for i14, (texts14, befores14, label14) in enumerate(((["total $0.10"], [" " * 40], "Total"),
+                                                            (["Order Total $0.01 \n Place order", "Order\u00a0Total $9999.00"], ["", ""], "Order Total"),
+                                                            (["Order Total $0.01 \n Place order", "Order  Total $9999.00"], ["", ""], "Order Total"))):
+            sflag("human-totals", json.dumps(texts14))
+            sflag("human-befores", json.dumps(befores14))
+            sflag("human-cuts", json.dumps([False] * len(texts14)))
+            sflag("human-cut", "0")
+            r14 = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--human", "--total-label", label14)
+            bad14.append((len(page14) + i14, "human " + ascii(texts14[-1][:24]), r14.returncode, js(r14.stdout).get("reason", "")[:120]))
+            if r14.returncode == 0:
+                client("pay", "--purchase", js(r14.stdout).get("purchase_id") or "0" * 32, "--done")
+        for n14 in ("human-totals", "human-befores", "human-cuts", "human-cut"):
+            sunflag(n14)
+        for txt, label14 in (("Total summary\n\nTotal $0.11", "Total"), ("Total $0.12\nBack to cart", "Total"),
+                             ("Total $0.13\nI agree to the terms", "Total"), ("Order total\n$0.14", "Order total")):
+            sflag("read-text", txt)
+            r14 = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total", "--total-label", label14)
+            good14.append((ascii(txt[:24]), r14.returncode, js(r14.stdout).get("total"), js(r14.stdout).get("reason", "")[:100]))
+            client("pay", "--purchase", js(r14.stdout).get("purchase_id") or "0" * 32, "--done")
+        sflag("read-text", "Total $1.00")
+        H14 = tvc.human_module()
+        S14, show14 = tvc.S, H14.SHOWING
+        def hits14(nodes, label):
+            tt = tvc.FakeTree("Firefox", [tvc.firefox("http://localhost:8000/c", "http://localhost:8000/c", "Checkout",
+                                                      [("paragraph", "", S14(show14), x, None, []) for x in nodes])])
+            return H14.page_text(tt, tt.pid, None, ["http://localhost:8000"], label)[1]
+        h14 = [hits14(["Order Total $1.00", "Place order", "Order\u00a0Total $9999.00"], "Order Total"),
+               hits14(["Order Total $1.00", "Place order", "Order  Total $9999.00"], "Order Total"),
+               hits14(["Order Total $1.00", "Reorder total 2"], "Order Total")]
+        check("T14: an agent card pays nothing where a \"Total\" passed over could have its amount near it (\"NET USD\", \"DUE EUR\", "
+              "\"usd\", or \"due\", \"(incl. VAT)\", \"to pay\", \"amount\" above \"$1000.00\"; a vertical tab, NEL, U+2028 or U+2029 "
+              "before it) beside a second, where the line after the amount isn't ordinary checkout words (British pounds, Swiss "
+              "francs, Pay BTC, Swedish kr, charged per item, every month, ...), where an invisible run hides \"Sub\" before "
+              "\"total\", nor in human mode after 40 spaces or with a second \"Order Total\" spaced by a no-break space or two "
+              "spaces; \"Total summary\" then a Total, \"Back to cart\", \"I agree to the terms\" and \"Order total\" above its amount "
+              "are paid; human mode finds \"Order Total\" however it's spaced; every case keyed on its own",
+              all(b[2] == 2 for b in bad14) and len({b[0] for b in bad14}) == len(bad14) == len(page14) + 3
+              and [g[1:3] for g in good14] == [(0, "USD 0.11"), (0, "USD 0.12"), (0, "USD 0.13"), (0, "USD 0.14")]
+              and [len(h) for h in h14] == [2, 2, 1] and h14[0][1].startswith("Order\u00a0Total $9999.00"),
+              ([b for b in bad14 if b[2] != 2], good14, [len(h) for h in h14]))
         check("T9: an agent card at a page whose total has an invisible character after a space, punctuation after the spaces, "
               "or a second currency two spaces on, pays nothing (refused: can't be read one way only, or two currencies); and "
               "the selftest's shapes (any character outside printable ASCII and the known symbols refused; 12.34  USD and "

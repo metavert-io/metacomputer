@@ -235,7 +235,10 @@ def page_text(tree, pid, title, origins, label, geom=None):
     if origin not in origins:
         raise Refused("the human-mode site is " + origin + ", which isn't allowed here")
     whole = " \n ".join(texts)
-    hits = [m.start() for m in re.finditer(r"(?<![A-Za-z])" + re.escape(label) + r"(?![A-Za-z])", whole, re.I)]
+    # The label as the vault matches it (Payments.swift parsePageTotal): its spaces as any run of the spaces a total's line
+    # may hold, and letters and digits of any script as its boundaries ("Order\u00a0Total" and "Order  Total" are places).
+    pattern = "[ \t\u00a0\u202f\u2009]+".join(re.escape(w) for w in label.split())
+    hits = [m.start() for m in re.finditer(r"(?<![^\W_])" + pattern + r"(?![^\W_])", whole, re.I)]
     if not hits:
         raise Refused("the page shows no \"" + label + "\"")
     if len(hits) > 10:

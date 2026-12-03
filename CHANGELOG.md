@@ -298,7 +298,16 @@ All notable changes to metacomputer are recorded here. The format follows
   rather than truncate; the whole next line is read (a digit, a currency symbol, an operator, a currency code in any
   case or a scale word anywhere, "CA$", "(USD)", a single word other than a few ordinary page words: "BTC", "pesos");
   any invisible character or space before the label is skipped ("Sub\u00adtotal"). Changed: "Total $100.00" then
-  "Total savings $1.00" on the next line is refused. Test: T13.
+  "Total savings $1.00" on the next line is refused. Test: T13. Round nine recognises what's around the amount
+  instead of deny-listing it: the line after an amount must hold only ordinary checkout words ("Place order", "Pay
+  now.", "Continue to payment", "Back to cart", "I agree to the terms"), so "British pounds", "Pay BTC", "charged per
+  item", "every month" and any line with a word the vault doesn't know refuse the total ("Shipping calculated at next
+  step" too: the accepted cost); a place is passed over only when its line and the next non-empty one hold no digit,
+  currency symbol or currency code as any word in any case, no unusual line break is near it and neither goes on past
+  what's read ("Total DUE EUR", "Total usd", "Total due" above "$1000.00" refuse); the word before the label is read
+  from all the text before it, an invisible character right before the label refuses the place, and in human mode 40
+  characters of spaces before it do too; human mode matches the label as the vault does ("Order\u00a0Total" is a
+  second place). Test: T14.
 - **A result the hub's checks didn't finish no longer goes out as if checked** (`lib/hubguards/__init__.py` run_each;
   SECURITY.md "The hub and its guards", "Hidden page text"). The steps the hub runs on a call's result shared one try:
   one that raised skipped every step after it, and the answer still went out. A `run_steps` answer whose
