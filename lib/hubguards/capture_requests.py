@@ -22,10 +22,17 @@ CAPTURE_NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}/[A-Za-z0-9_][A-
 DEST_NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,31}$")
 CAPTURE_ANSWER = ("ok", "status", "reason", "name", "chars", "fingerprint", "capture_id", "kind", "site", "dests", "rule",
                   "rotated", "previous_kept", "asked", "request_id")
-MASKED_VALUE = ("that value is metacomputer's mask, not a key ([secret hidden by metacomputer]: a key whose hold ended, "
-                "or a page's text that reads so): nothing was captured. Start `metacomputer secrets capture --begin "
-                "--window-id {w}`, read the window again for a fresh handle, and capture that")
-CLIPBOARD_CLEARED = "[cleared by metacomputer]"   # what the VM's clipboard holds after a capture from it
+PLACEHOLDER = ("that value holds metacomputer's own words, not a key ([secret hidden by metacomputer], a handle "
+               "⟦secret …⟧, or its brackets): nothing was captured. Read the window again for a fresh handle and capture "
+               "that")
+CLIPBOARD_CLEARED = "[cleared by metacomputer]"
+
+
+def placeholder(value):
+    """Whether a value a capture would store holds the hub's own words: the mask, a handle (one the hub couldn't put
+    back), or its brackets (which the VM's own text never holds: secretmask.neutral)."""
+    return (secretmask.MASK in value or secretmask.HANDLE_RE.search(value) is not None or secretmask.OPEN in value
+            or secretmask.CLOSE in value)   # what the VM's clipboard holds after a capture from it
 _GUEST = _guests.of_env()               # the guest this hub's VM runs (its manifest's copy_keys)
 
 
@@ -93,7 +100,11 @@ class CaptureRequests:
         if len(hits) != 1:
             return None, (f"{len(hits)} fields in window {window} are a {clean(role, 40)} named "
                           f"\"{clean(label, 80)}\"; exactly one must be (read the window to see their names)")
-        value = self.capture.unmask(hits[0].get("value"))
+        raw = hits[0].get("value")
+        value = self.capture.unmask(raw, strict=True)
+        if value is None:
+            return None, (f"that field in window {window} shows a handle the hub no longer holds (pushed out by others, "
+                          "or its page moved on): read the window again for a fresh handle and capture that")
         if not isinstance(value, str) or not value.strip():
             return None, "that field is empty"
         return value, None
@@ -108,7 +119,10 @@ class CaptureRequests:
         r = self.ask_for_capture("clipboard_read", {"include_text": True})
         res = (r or {}).get("result")
         sc = res.get("structuredContent") if isinstance(res, dict) and isinstance(res.get("structuredContent"), dict) else {}
-        return self.capture.unmask(sc.get("text")) if isinstance(sc.get("text"), str) else None
+        if not isinstance(sc.get("text"), str):
+            return None
+        text = self.capture.unmask(sc["text"], strict=True)
+        return sc["text"] if text is None else text     # (a handle it couldn't put back stays: placeholder() refuses)
     def capture_clipboard(self, window, pid, copy):
         """(value, None) from the VM's clipboard, which is then cleared; or (None, why not). For a selection, the
         clipboard is cleared first, the guest's own copy chord (its manifest's copy_keys) goes to the window, and only
@@ -233,8 +247,8 @@ class CaptureRequests:
                     return no("denied", f"window {h.window} doesn't show {h.shown} now (it shows {shows}): nothing "
                                         "was captured")
             hid, value, kind, window = h.hid, h.value, h.kind, h.window
-            if secretmask.MASK in value:
-                return no("denied", MASKED_VALUE.format(w=window if window is not None else "W"))
+            if placeholder(value):
+                return no("denied", PLACEHOLDER)
         else:
             if window is None:
                 return no("error", f"--from {action} needs --window-id: the window whose page the value comes from")
@@ -267,10 +281,10 @@ class CaptureRequests:
                     return no("error", f"couldn't check whether the user has the computer; check `{CLI} handoff status`")
             if value is None:
                 return no("denied", why)
-            if secretmask.MASK in value:
-                # The hub's own read masked it as a spent guess (no handle to put back) or the page shows the mask's
-                # words: never stored as if it were the key.
-                return no("denied", MASKED_VALUE.format(w=window))
+            if placeholder(value):
+                # The hub's own read couldn't put a handle back, or the page shows the hub's words: never stored as if
+                # it were the key.
+                return no("denied", PLACEHOLDER)
             if len(value) < secretmask.MIN_REGISTERED:
                 return no("denied", f"that value is shorter than {secretmask.MIN_REGISTERED} characters: not a key a site "
                                     "made (store it yourself)")
