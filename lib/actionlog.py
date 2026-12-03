@@ -92,6 +92,31 @@ def _secret_strong():
         return True
 
 
+_RULE_SITES = {}            # vault folder -> a CaptureState that only reads its capture-sites.json (cached by mtime)
+_RULE_LOCK = threading.Lock()
+
+
+def _rule_site_read(msg, tool):
+    """Whether a result is a read of a capture rule's site (the vault's capture-sites.json): masked as strongly as the
+    hub masks it, and its free text not kept, from the first read (the relay sees it before the hub does). A check
+    that fails counts as one."""
+    try:
+        res = msg.get("result") if isinstance(msg, dict) else None
+        if not isinstance(res, dict):
+            return False
+        site = secretmask.site_of(res, tool)
+        if not site:
+            return False
+        vd = cardmask.vault_dir_for(os.environ)
+        with _RULE_LOCK:
+            st = _RULE_SITES.get(vd)
+            if st is None:
+                st = _RULE_SITES[vd] = secretmask.CaptureState("", None, vd)
+            return site in st.rule_sites()
+    except Exception:
+        return True
+
+
 def mask_record(rec):
     """A record with card details and secrets a site made masked (every key and value, the call's arguments, a
     result's text and an error's message alike) before it's written, the hash chain computed over that; one that can't
@@ -294,7 +319,7 @@ class ActionLog:
         try:
             if cardmask is None or secretmask is None:
                 raise RuntimeError("no masker")
-            held = _secret_strong()
+            held = _secret_strong() or _rule_site_read(msg, tool)
             msg = copy.deepcopy(msg)
             cardmask.mask_value(msg, _card_hints())
             secretmask.mask_value(msg, strong=held)

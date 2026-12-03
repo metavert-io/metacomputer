@@ -3666,7 +3666,9 @@ What is out of scope, and isn't engineered around:
    the browser's toolbar, before the page's document and inside no document or dialog, from the driver's element list,
    or from its markdown tree only when that's a whole one (rows `[0]`, `[1]`, `[2]`... each once, in order). Never the
    page's text, its title, a script's or a batch's result, or an element of its own named like an address bar. A later
-   read of that window showing another site drops its handles. When the hub ends, every value goes with it, and it
+   read of that window showing another site drops its handles. It holds at most 64 handles that reads found and 16
+   values a `--from` capture took, each kind losing its least recently seen first (a handle seen again counts as new):
+   a key a read found never pushes out one you captured. When the hub ends, every value goes with it, and it
    never leaves a core file (its core limit is 0, hard, before it holds a value).
 3. **`metacomputer secrets capture HANDLE --as NS/NAME [--to DEST]`** (`lib/capture.py`) asks the hub, which
    checks that the client is the computer's controller (not another session's, not during a handoff or the owner's
@@ -3751,10 +3753,16 @@ for tokens through the proxy). A vault destination stores `NS/NAME` as `NS.NAME`
 **Pixels and recordings.** Pixels can't be masked. A window is on display from the read that showed a key in it (a
 handle's value, found or held, in any window it shows in) until a whole read of that window (no query, nothing cut)
 shows none (a whole read: no query, diff, depth cap or element cap below the window's whole tree, and every element in
-it: the driver's returned count equal to its total), or a list of every window no longer has it; a handle's expiry or capture doesn't end it. A key read from
-no window (a script's result, the clipboard) puts every window on display while a handle read so lives, and at least
-300 seconds after the last such read that showed one: a handle pushed out by others or dropped as a window moved on,
-or a key too long for a handle, doesn't end it sooner. While one is
+it: the driver's returned count equal to its total), or a list of every window no longer has it; a handle's expiry,
+its being pushed out or a capture doesn't end it. A read of a window on display is checked at the strength it went on
+display with (every long random string, after a `--begin` shield or on a rule's site), so a key that keeps it on
+display is masked in the text too. A key read from no one window (a script's result, the clipboard, a batch) puts
+every window on display, and each window the call names (a batch's own, its steps' and its observation's) on display
+itself. Every window's display ends on reads alone, never on a clock: only once a list of every window (`list_windows`
+with no filter) was seen after the last such read, and each window it listed has had a whole read that shows none
+since that list (or is gone from a later one). Until then screenshots stay withheld and the desktop recording blanked
+(fail-closed): a handle pushed out by others, dropped as its window moved on or past its time, or a key too long for a
+handle, doesn't end it. While one is
 (or a `--begin` shield is on):
 - a read of that window goes to the driver without a screenshot (`include_screenshot: false`), and a screenshot in
   any result about it (the read that found the key included), or in any batch's or script's result, is taken out, with
@@ -3789,9 +3797,10 @@ the desktop recording blanked from then, and the VM's clipboard cleared, until `
 another session's, not during a handoff), the page navigates away, or the time passes (at most 30 minutes). With
 `--site`, it refuses unless the window shows that site.
 
-A capture never stores the hub's own words: a value holding the mask (`[secret hidden by metacomputer]`), a handle
-(one the hub couldn't put back, its value pushed out or its page moved on) or a handle's brackets is refused, whatever
-the route. A result that showed a key loses its own screenshots, even when nothing stays on display after it (a key too
+A capture never stores the hub's own words: a value holding the mask (`[secret hidden by metacomputer]`), a card mask
+(`[card number hidden by metacomputer]` and the others: they run first, so a key, a field or the clipboard can hold
+one), the cleared clipboard's words, a handle (one the hub couldn't put back, its value pushed out or its page moved
+on) or a handle's brackets is refused, whatever the route. A result that showed a key loses its own screenshots, even when nothing stays on display after it (a key too
 long for a handle, read from no one window).
 
 When detection misses a key, the fallbacks take it without returning it, each with `--window-id`, whose site is the
@@ -3820,8 +3829,9 @@ characters on each side of a long output's cut withheld (a key that crosses it c
 every field of `sh --json` (the VM's message, notes, warnings) too; output that can't be checked is withheld. They ask
 the hub over its socket, as a status connection, and never start it: no hub running means no value is held. The
 action-log relay, which sees the connection before the hub, masks with the same detectors and, while the hub holds a
-value or a window is on display, keeps none of the VM's free text (an error's words, a result's text with
-`ACTION_LOG_TEXT=keep`): a fixed sentence instead.
+value or a window is on display, or for a read of a capture rule's site (its first read too), masks every long random
+string and keeps none of the VM's free text (an error's words, a result's text with `ACTION_LOG_TEXT=keep`): a fixed
+sentence instead.
 
 **What holds the computer, and ending a hold (yours).** Every refusal a hold causes says what holds it: the hub's
 screenshot note and its refusals (a zoom, the desktop, `run_script`, a recording), `get`, `task finish` and `shot`
@@ -3860,7 +3870,8 @@ no client connected, no call running, no recording, nothing held or shown.
   labelled secret, and a known format is still masked everywhere. In a command's output outside the hub (`sh`,
   `inspect`) while a value is held or shown, every long random string leaves out a run of words, short numbers and
   extensions joined by `-`, `_`, `.` or `/` (a file's name, a slug, a version, also after a `name=`), judged by its
-  pieces: a hex id, a hash, base64, a code in groups or of several long numbers, words each with a number and a key's
+  pieces: a hex id, a hash, base64, a code in groups or of several long numbers (or of more than three numbers, or
+  more than ten digits in its numbers), words each with a number and a key's
   shape are still masked (and a `name=` pair next to a label is still a labelled secret, a run of words or not),
   while a key made of words (a passphrase) is masked there only when a label is near; in the hub's reads on a rule's
   site or in a shield, such a run is masked as before. A key in an unknown format shown away from any label on a site

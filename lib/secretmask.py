@@ -56,13 +56,21 @@ import urllib.parse
 HERE = os.path.dirname(os.path.abspath(__file__))
 FORMATS_FILE = os.path.join(HERE, "secret_formats.json")
 OPEN, CLOSE = "⟦", "⟧"                    # a handle's brackets: never left in the VM's own text (neutral())
-HANDLE_RE = re.compile(r"⟦secret (h[a-z2-7]{6}): [^⟦⟧\n]{1,300}⟧")
+# The longest body Handle.text() writes: a length of up to 8 digits (a message is at most 64 MiB), " chars, looks
+# like ", the longest kind (28: "a key in a connection string") and the longest site (https:// with a 253-character
+# host and a port: 267), with the commas: 324 (tests/test_secret_capture.py computes it). Room above that.
+HANDLE_BODY_MAX = 400
+HANDLE_RE = re.compile(r"⟦secret (h[a-z2-7]{6}): [^⟦⟧\n]{1,%d}⟧" % HANDLE_BODY_MAX)
 HANDLE_ID_RE = re.compile(r"^h[a-z2-7]{6}$")
 MASK = "[secret hidden by metacomputer]"  # the stateless form (the action log): no handle, no value
 TTL_S = 300                               # a handle lives this long after its value was last seen in a read
 MAX_LIFE_S = 900                          # ...and never longer than this after it was made (one a read finds)
-MAX_HANDLES = 64                          # live handles per computer: past it, the oldest go first
+MAX_HANDLES = 64                          # live handles a read found, per computer: past it, the least recently seen go
+MAX_STICKY = 16                           # ...and values a --from capture took, a bound of their own (never pushed out
+                                          # by found ones)
 MAX_RELEASED = 256                        # values the owner released, per computer, for the hub's life (then refused)
+MEMO_MAX = 65536                          # one spans() call remembers this many answers (tokens, labels' windows)...
+MEMO_TOKEN_MAX = 256                      # ...for tokens up to this long
 PREROLL_S = 15                            # a handle found in a read: the key was on screen before the hub saw it
 BEGIN_MAX_S = 1800                        # a --begin shield lasts at most this long (default BEGIN_DEFAULT_S)
 BEGIN_DEFAULT_S = 600
@@ -169,7 +177,7 @@ class Detector:
         cut = [i for i, c in enumerate(w) if c == "\n"]
         v = w[cut[-3] + 1:] if len(cut) >= 3 else w
         out = bool(self.labels.search(v))
-        if memo is not None and len(memo) < 65536:
+        if memo is not None and len(memo) < MEMO_MAX:
             memo[w] = out
         return out
 
@@ -188,7 +196,7 @@ class Detector:
             far = max(far, e)
             reach.append(far)
 
-        memo = {}
+        memo, cues = {}, {}         # (each bounded: MEMO_MAX)
 
         def covered(a, b):
             i = bisect.bisect_right(starts, a) - 1
@@ -210,34 +218,40 @@ class Detector:
             if any(covered(at, at + len(t)) for t, at, _r in cands):
                 continue                # (a known format already masks it, or its whole value)
             for t, at, random_ok in cands:
-                kind = self._guess(text, t, at, strong and random_ok, cue, words_ok, memo)
+                kind = self._guess(text, t, at, strong and random_ok, cue, words_ok, memo, cues)
                 if kind:
                     out.append((at, at + len(t), kind))
                     break
         return out
 
-    def _guess(self, text, tok, start, strong, cue, words_ok, memo=None):
+    def _guess(self, text, tok, start, strong, cue, words_ok, memo=None, cues=None):
         """RANDOM or LABELLED when tok (at start in text) is a long random string to mask, else None. A value of digits
-        alone is never a labelled secret. memo: one spans() call's answers for a token, and for a label's window (a
-        message that repeats itself costs what its distinct parts do)."""
-        memo = {} if memo is None else memo
+        alone is never a labelled secret. memo, cues: one spans() call's answers for a token (up to MEMO_TOKEN_MAX
+        characters) and for a label's window, each at most MEMO_MAX of them (a message that repeats itself costs what
+        its distinct parts do; one of many distinct parts costs no more memory than MEMO_MAX answers)."""
         key = (tok, strong, words_ok)
-        if key not in memo:
+        got = memo.get(key) if memo is not None else None
+        if got is None:
             lmin, lbits = self.labelled
             smin, sbits = self.site_wide
-            memo[key] = (RANDOM if strong and entropic(tok, smin, sbits) and not (words_ok and wordy(tok)) else
-                         None, not tok.isdigit() and entropic(tok, lmin, lbits))
-        rnd, lab = memo[key]
+            got = (RANDOM if strong and entropic(tok, smin, sbits) and not (words_ok and wordy(tok)) else
+                   None, not tok.isdigit() and entropic(tok, lmin, lbits))
+            if memo is not None and len(tok) <= MEMO_TOKEN_MAX and len(memo) < MEMO_MAX:
+                memo[key] = got
+        rnd, lab = got
         if rnd:
             return rnd
-        if lab and (cue or self.cue_before(text, start, memo.setdefault("cue", {}))):
+        if lab and (cue or self.cue_before(text, start, cues)):
             return LABELLED
         return None
 
 
 def entropic(tok, min_len, min_bits):
     """A long string that looks random: at least min_len characters and min_bits of Shannon entropy per character,
-    with letters and digits both (or 32+ characters of mixed case at 4 bits)."""
+    with letters and digits both (or 32+ characters of mixed case at 4 bits). Never one longer than MAX_VALUE, padding
+    included (a token of a key and 60 MB of "=" isn't one)."""
+    if len(tok) > MAX_VALUE:
+        return False
     t = tok.strip("=")
     if len(t) < min_len or len(t) > MAX_VALUE:
         return False
@@ -282,6 +296,9 @@ def wordy(tok):
         return False
     if sum(1 for p in pieces if p.isdigit() and len(p) >= 4) > 1:
         return False                # (more than one long number: an account's or a recovery code's groups, not a date)
+    numbers = [p for p in pieces if p.isdigit()]
+    if len(numbers) > 3 or sum(len(p) for p in numbers) > 10:
+        return False                # (a code of many short numbers: a date has three, of eight digits; a version three)
     words = [p for p in pieces if _word_piece(p)]
     if not any(not p.isdigit() for p in words) or 3 * len(words) < 2 * len(pieces):
         return False
@@ -802,9 +819,12 @@ class CaptureState:
 
     A window is on display (displays) from a read that showed a secret in it (a handle's value, found or held) until a
     whole read of that window (no query, nothing cut; the hub says which: mask_message's whole) shows none, or a list
-    of every window no longer has it; a handle's expiry doesn't end it. A value read from no window (a script's result,
-    the clipboard) puts every window on display while a handle that was read so lives. Screenshots of a window on
-    display (and of the desktop while any is) are withheld, and its time is recorded for the desktop recording."""
+    of every window no longer has it; a handle's expiry or its being pushed out doesn't end it. A value read from no
+    window (a script's result, the clipboard, a batch) puts every window on display, and each window its call names
+    too: every window's display ends only once a list of every window was seen after the last such read, and each
+    window it listed has since had a whole read that shows none (or is gone from a later list). Screenshots of a
+    window on display (and of the desktop while any is) are withheld, and its time is recorded for the desktop
+    recording."""
 
     def __init__(self, vm, run_dir, vault_dir, ttl=TTL_S, clock=time.time):
         self.vm, self.run_dir, self.vault_dir, self.ttl, self.clock = vm, run_dir, vault_dir, ttl, clock
@@ -920,23 +940,25 @@ class CaptureState:
         else:
             d["strong"] = d["strong"] or bool(strong)
 
+    def _make_room(self, sticky, keep=None):
+        """Room for one more handle in its pool: the values a --from capture took (sticky: MAX_STICKY) or those reads
+        found (MAX_HANDLES), each pool losing its least recently seen first (a handle seen again moves to the end); a
+        found value never pushes out a captured one. A dropped handle's window stays on display as it was."""
+        cap = MAX_STICKY if sticky else MAX_HANDLES
+        pool = [hid for hid, x in self.handles.items() if bool(x.sticky) == bool(sticky) and hid != keep]
+        while len(pool) >= cap:
+            self.handles.pop(pool.pop(0)).value = ""
+
     # -- state --
     def sweep(self):
-        """Expired handles go (their values dropped), a --begin shield past its time ends, every window goes off display
-        once no handle read from no window is left and TTL has passed since the last read from no window that showed
-        one, the record says what's open."""
+        """Expired handles go (their values dropped), a --begin shield past its time ends, the record says what's open.
+        No display ends on a clock: each ends only on what reads showed (mask_message, windows_listed)."""
         with self.lock:
             now = self.clock()
             for hid in [h for h, x in self.handles.items() if x.expires(self.ttl) <= now]:
                 self.handles.pop(hid).value = ""
             if self.begun and self.begun["until"] <= now:
                 self.begun = None
-            # Every window's display (a value read from no one window) lasts while a handle read so lives, and at least
-            # TTL after the last such read that showed one: a handle pushed out, or dropped as a window moved on, or a
-            # value too long for a handle doesn't end it sooner.
-            d = self.displays.get(None)
-            if d is not None and d.get("until", 0) <= now and not any(h.nowin and h.value for h in self.handles.values()):
-                self.displays.pop(None)
             self._sync_shields()
             self._beat()
 
@@ -1016,28 +1038,31 @@ class CaptureState:
             s = self.window_sites.get(window)
             return s[0] if s else None
 
-    def displayed(self, sweep=True):
-        """The windows on display now (None: every window), read under the lock (after a sweep, with sweep)."""
-        if sweep:
-            self.sweep()
-        with self.lock:
-            return set(self.displays)
-
     def windows_listed(self, ids):
         """A list of every window (list_windows with no filter) without some on display: they're gone, and so is what
-        they showed."""
+        they showed. While every window is on display, the windows this list names are the ones still to be read
+        whole and clean before it ends (a later list starts that again; none listed: it ends)."""
         with self.lock:
             for w in [w for w in self.displays if isinstance(w, int) and w not in ids]:
                 self.displays.pop(w)
+            d = self.displays.get(None)
+            if d is not None:
+                d["unread"] = {w for w in ids if isinstance(w, int) and not isinstance(w, bool)}
+                if not d["unread"]:
+                    self.displays.pop(None)
             self._sync_shields()
 
-    def mask_message(self, msg, window=None, pid=None, site=None, whole=False, bind=None, tool_answer=True):
+    def mask_message(self, msg, window=None, pid=None, site=None, whole=False, bind=None, tool_answer=True, shows=()):
         """A message from the driver with every secret found (and every live handle's value) replaced by its handle,
         in place. window: the one window the message is about (None: it may be any window's, like a batch's or a
-        script's result); bind: the window a new handle is bound to when window is None (a batch's own window). The
-        window is put on display when it showed a secret, or taken off when this is a whole read of it (whole: no
-        query, nothing cut) that shows none. Returns (how many, whether a new handle was made). Raises Unfinished when
-        it can't finish. tool_answer: the message answers a tool call (not the driver's handshake or its tool list,
+        script's result); bind: the window a new handle is bound to when window is None (a batch's own window); shows:
+        the windows a message from no one window is about (every window its call names: a batch's own, its steps' and
+        its observation's), each put on display with every window when it shows a secret. The window is put on display
+        when it showed a secret, or taken off when this is a whole read of it (whole: no query, nothing cut) that shows
+        none. A read of a window on display (or while every window is) is checked at the strength it went on display
+        with: what keeps it on display is masked in the text too. Returns (how many, whether a new handle was made,
+        whether this message put a window on display that wasn't: judged under the lock, as it does). Raises Unfinished
+        when it can't finish. tool_answer: the message answers a tool call (not the driver's handshake or its tool list,
         where every long random string isn't masked: they're the driver's own words)."""
         self.sweep()
         home = window if window is not None else bind
@@ -1045,9 +1070,10 @@ class CaptureState:
             site = self.site_for(home)
         with self.lock:
             begun = self.begun
+            shown_strong = any(self.displays.get(w, {}).get("strong") for w in {home, None})
         if site is None and begun and begun["window_id"] in (None, home):
             site = begun["site"]
-        strong = tool_answer and self.strong(home, site)
+        strong = tool_answer and (shown_strong or self.strong(home, site))
         found = find_values(msg, strong=strong)
         now = self.clock()
         made = []
@@ -1072,6 +1098,8 @@ class CaptureState:
                 if h is not None:
                     h.seen = now
                     h.nowin = h.nowin or window is None
+                    if h.hid in self.handles:
+                        self.handles.move_to_end(h.hid)
                     if window is not None and site and not h.site:
                         # A value first read where no page was known, now read in a window whose page is: bound to it.
                         h.window, h.pid, h.site = window, pid, site
@@ -1081,24 +1109,37 @@ class CaptureState:
                     return MASK
                 h = Handle(_new_hid(self.handles), v, home, pid, site, values.get(v) or "a secret", now, held=live)
                 h.nowin = window is None
-                while len(self.handles) >= MAX_HANDLES:
-                    self.handles.popitem(last=False)[1].value = ""
+                self._make_room(False)
                 self.handles[h.hid] = h
                 live[v] = h
                 made.append(h)
                 return h.text()
             n = replace_values(msg, values, handle_for) - quiet[0]
+            newly = False
+            every = self.displays.get(None)
             if n:
-                self._display_on(window, now - PREROLL_S, strong)
+                on = [window] if window is not None else [None] + sorted(
+                    {w for w in shows if isinstance(w, int) and not isinstance(w, bool)})
+                newly = any(w not in self.displays for w in on)
+                for w in on:
+                    self._display_on(w, now - PREROLL_S, strong)
                 if window is None:
-                    d = self.displays[None]
-                    d["until"] = max(d.get("until", 0), now + self.ttl)
-            elif whole and window is not None and window in self.displays:
-                # Off display only when this read, at the strength the window went on display with, shows nothing.
-                if not (self.displays[window]["strong"] and not strong and find_values(msg, strong=True)):
-                    self.displays.pop(window)
+                    # Every window's display starts again: it ends only after a list of every window seen from now on,
+                    # and a whole clean read of each window in it after that list.
+                    self.displays[None]["unread"] = None
+                elif every is not None and every.get("unread") is not None:
+                    every["unread"].add(window)
+            elif whole and window is not None and (strong or not any(
+                    self.displays.get(w, {}).get("strong") for w in (window, None))):
+                # A whole read that shows nothing, at the strength the window (and every window) went on display with
+                # (one that went on display more strongly meanwhile isn't judged by a weaker read).
+                self.displays.pop(window, None)
+                if every is not None and every.get("unread") is not None:
+                    every["unread"].discard(window)
+                    if not every["unread"]:
+                        self.displays.pop(None)
             self._sync_shields()
-        return n, bool(made)
+        return n, bool(made), newly
 
     def register(self, value, window, pid, site, kind):
         """A value a --from capture took (a field, the clipboard, the selection), which no detector may find again:
@@ -1106,15 +1147,15 @@ class CaptureState:
         display. Returns the handle."""
         now = self.clock()
         with self.lock:
-            for h in self.handles.values():
-                if h.value == value:
-                    h.seen, h.sticky = now, True
-                    break
+            h = next((x for x in self.handles.values() if x.value == value), None)
+            if h is not None:
+                h.seen, h.sticky = now, True
+                self.handles.move_to_end(h.hid)
+                self._make_room(True, keep=h.hid)
             else:
                 h = Handle(_new_hid(self.handles), value, window, pid, site, kind, now,
                            held=[x.value for x in self.handles.values()], sticky=True)
-                while len(self.handles) >= MAX_HANDLES:
-                    self.handles.popitem(last=False)[1].value = ""
+                self._make_room(True)
                 self.handles[h.hid] = h
             self._display_on(window, now - PREROLL_S, True)
             self._sync_shields()
