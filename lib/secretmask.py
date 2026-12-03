@@ -9,11 +9,7 @@ result, the clipboard, the hub's own notes) would hand it to the agent, and into
     ⟦secret h7kq2mf: 40 chars, looks like an access key ID, https://console.example.com⟧
 
 and the value stays in the hub's memory (CaptureState), for TTL_S seconds after it was last seen, bound to the
-computer, the window and the site the read came from. A value found only by a guess (a label nearby, or every long random
-string: GUESS_KINDS) holds for TTL_S seconds after it was found, never renewed: when it ends, the same value found again
-in the same window is still masked (MASK), but makes no new handle and holds nothing (no screenshot withheld, nothing
-refused) outside a `--begin` shield on that window; its text stays masked wherever it shows, label or not, for as long as
-its handle's would have been kept (while reads show it, at most MAX_LIFE_S after it was found: CaptureState.quiet). `metacomputer secrets capture HANDLE --as NS/NAME` then has the
+computer, the window and the site the read came from. `metacomputer secrets capture HANDLE --as NS/NAME` then has the
 hub hand the value to the vault (vault/Capture.swift), which stores it under the owner's rules; the agent never holds
 it.
 
@@ -26,18 +22,17 @@ What counts as a credential is data (lib/secret_formats.json), never code:
   a value is held or shown, the same but a run of words, short numbers and file extensions joined by hyphens,
   underscores, dots or slashes (a file's name, a slug, a version: wordy());
 and never by a guess (a label nearby) in the driver's own ids (ID_KEYS, _DRIVER_ID) or the number in a `name=number`
-pair it writes (window_id=12345678): a `name=value` token whose name is a word or words (window_id, element_index) is
-judged on its value alone, and a value of digits alone is never a labelled secret.
+pair it writes (window_id=12345678): a `name=value` token whose name is lowercase words is passed over only when its
+value is digits alone or a driver id, and otherwise masked when either its value or the whole token qualifies.
 It is a heuristic: a key in a format nobody listed, shown away from any label on a site no rule names, isn't caught
 (`secrets capture --begin` first covers that). A value, once found, is hidden wherever it appears in that message and
 in every later message from that computer while its handle lives. No field is left out because of its name: only an
 image or a sound whose bytes are one (checked) is passed over.
 
 Pixels can't be masked: a window a secret was shown in is "on display" (CaptureState.displays) from the read that found
-it until a whole read of that window shows none (its handle's expiry doesn't end it, but for a window only guesses put
-on display: their expiry does); meanwhile the hub withholds screenshots of that window and of the whole desktop, and
-the desktop recording's time range is blanked when it's saved (lib/recording.py blank, from
-RUN_DIR/capture-shields.jsonl and the hub's own record).
+it until a whole read of that window shows none (its handle's expiry doesn't end it); meanwhile the hub withholds
+screenshots of that window and of the whole desktop, and the desktop recording's time range is blanked when it's saved
+(lib/recording.py blank, from RUN_DIR/capture-shields.jsonl and the hub's own record).
 
 The action-log relay (lib/actionlog.py), a separate process, uses the stateless form (mask_value with no state):
 the same detection, with a fixed mask and no handle; it keeps no free text of the VM's while the hub holds a value.
@@ -66,9 +61,7 @@ MASK = "[secret hidden by metacomputer]"  # the stateless form (the action log):
 TTL_S = 300                               # a handle lives this long after its value was last seen in a read
 MAX_LIFE_S = 900                          # ...and never longer than this after it was made (one a read finds)
 MAX_HANDLES = 64                          # live handles per computer: past it, the oldest go first
-INNER_WORK = 20_000_000                  # one message's search for known keys inside guesses (chars x keys): past it, a
-                                          # guess counts as holding one (fails closed: it holds as a known format's)
-MAX_SPENT = 4096                          # guesses whose hold ended, remembered (keyed digests) per computer
+MAX_RELEASED = 256                        # values the owner released, per computer, for the hub's life (then refused)
 PREROLL_S = 15                            # a handle found in a read: the key was on screen before the hub saw it
 BEGIN_MAX_S = 1800                        # a --begin shield lasts at most this long (default BEGIN_DEFAULT_S)
 BEGIN_DEFAULT_S = 600
@@ -124,9 +117,9 @@ PAGE_OWNED_ROLES = DOC_ROLES + ("dialog", "alert", "alert dialog", "file chooser
 # One row of the driver's markdown tree: its indent, index, role, name and (when it has one) value.
 _ROW = re.compile(r'^( *)- \[(\d{1,7})\] ([a-z][a-z ]{0,40}?) "((?:[^"\\\n]|\\.){0,400})"(?: value="((?:[^"\\\n]|\\.){0,4096})")?')
 _TOKEN = re.compile(r"[A-Za-z0-9+/=_-]{16,}")
-_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")   # never in a handle's value (a PEM's line breaks are)
-# A token that is a name, '=' and a value (window_id=12345678, pid=1482): judged on its value alone when the name is
-# lowercase words joined by underscores (each a word: _word_piece), never a random string's own '=' padding.
+# A token that is a name, '=' and a value (window_id=12345678, pid=1482): when the name is lowercase words joined by
+# underscores (each a word: _word_piece), its value is judged first, then the whole token; a value of digits alone or
+# a driver id is passed over. Never a random string's own '=' padding.
 _NAME_EQ = re.compile(r"([a-z][a-z_]{0,40})=(?=[^=])")
 # The pieces of a joined token (wordy()), and what a piece that reads as a word, a short number or an extension is.
 _PIECE_SEP = re.compile(r"[-_./]")
@@ -135,7 +128,7 @@ _HEX_PIECE = re.compile(r"[0-9a-fA-F]{8,}")
 _TIME_PIECE = re.compile(r"\d{1,4}T\d{1,4}|\d{1,4}Z")      # a date's and a time's joint, a time's zone (02T14, 22Z)
 _CONSONANTS4 = re.compile(r"[b-df-hj-np-tv-xz]{4}", re.I)
 LABELLED, RANDOM = "a labelled secret", "a long random string"
-GUESS_KINDS = (LABELLED, RANDOM)          # what only a guess finds (not a known format): its hold isn't renewed
+GUESS_KINDS = (LABELLED, RANDOM)          # what only a guess finds (not a known format)
 _DRIVER_ID = re.compile(r"^(?:s[0-9a-f]{8}(?::\d+)?|p\d+(?::\d+)?|(?:tab|bt)-[0-9a-f-]{36})$")
 _B64 = re.compile(r"[A-Za-z0-9+/]*={0,2}")
 _DATA_URL = re.compile(r"data:(image|audio|video)/[a-z0-9.+-]{1,40};base64,", re.I)
@@ -178,9 +171,10 @@ class Detector:
     def spans(self, text, strong=False, cue=False, words_ok=False):
         """[(start, end, kind)]: known formats; a long high-entropy token after a label (or anywhere when cue: the
         object or a row before it is labelled so); with strong, every long high-entropy token (but, with words_ok, a run
-        of words: wordy). A `name=value` token whose name is words is masked when either the whole token or its value
+        of words: wordy). A `name=value` token whose name is words is masked when either its value or the whole token
         qualifies (the value alone when it does), and passed over only when its value is digits alone or a driver id
-        (window_id=12345678): the name is never stripped to judge less."""
+        (window_id=12345678): the name is never stripped to judge less. A token a known format covers whole (or whose
+        value it covers whole) is the known format's; one it covers only in part is still judged."""
         out = self.known(text)
         for m in _TOKEN.finditer(text):
             tok, start = m.group(), m.start()
@@ -192,9 +186,11 @@ class Detector:
                 val = tok[nv.end():]
                 if val.isdigit() or _DRIVER_ID.match(val):
                     continue            # the driver's name=number or name=id (window_id=12345678): no guess
-                cands.insert(0, (val, start + nv.end()))     # the value alone first, then the whole token
-            if any(s <= at < e for _t, at in cands for s, e, _k in out):
-                continue                # (a known format already masks it, or its value)
+                # The value alone first, then the whole token (not when the value is a run of words in a command's
+                # output: the name before it doesn't make it random).
+                cands = [(val, start + nv.end())] + ([] if words_ok and wordy(val) else cands)
+            if any(s <= at and at + len(t) <= e for t, at in cands for s, e, _k in out):
+                continue                # (a known format already masks it, or its whole value)
             for t, at in cands:
                 kind = self._guess(text, t, at, strong, cue, words_ok)
                 if kind:
@@ -203,7 +199,8 @@ class Detector:
         return out
 
     def _guess(self, text, tok, start, strong, cue, words_ok):
-        """RANDOM or LABELLED when tok (at start in text) is a long random string to mask, else None."""
+        """RANDOM or LABELLED when tok (at start in text) is a long random string to mask, else None. A value of digits
+        alone is never a labelled secret."""
         lmin, lbits = self.labelled
         smin, sbits = self.site_wide
         if strong and entropic(tok, smin, sbits) and not (words_ok and wordy(tok)):
@@ -686,8 +683,7 @@ def strip_screens(res):
 
 # --- the hub's own state: handles, what's on display, shields, sites -------------------------------------------------
 class Handle:
-    __slots__ = ("hid", "value", "window", "pid", "site", "shown", "kind", "made", "seen", "captured", "sticky", "nowin",
-                 "guess")
+    __slots__ = ("hid", "value", "window", "pid", "site", "shown", "kind", "made", "seen", "captured", "sticky", "nowin")
 
     def __init__(self, hid, value, window, pid, site, kind, now, held=(), sticky=False):
         self.hid, self.value, self.window, self.pid, self.site, self.kind = hid, value, window, pid, site, kind
@@ -696,13 +692,10 @@ class Handle:
         self.captured = None
         self.sticky = sticky        # a value a --from capture took: no detector finds it again, so it lives while seen
         self.nowin = window is None
-        self.guess = not sticky and kind in GUESS_KINDS   # found only by a guess: its first TTL, never renewed
 
     def expires(self, ttl):
         if self.sticky:
             return self.seen + ttl
-        if self.guess:
-            return self.made + ttl
         return min(self.seen + ttl, self.made + max(ttl, MAX_LIFE_S))
 
     def text(self):
@@ -719,24 +712,21 @@ class Handle:
     def listing(self, ttl, now):
         d = {"handle": self.hid, "chars": len(self.value), "kind": self.kind, "site": self.shown,
              "window_id": self.window, "expires_in_s": max(0, int(self.expires(ttl) - now)),
-             "found_by": self.found_by(), "age_s": max(0, int(now - self.made)), "renewed_by_reads": not self.guess}
+             "found_by": self.found_by(), "age_s": max(0, int(now - self.made))}
         if self.captured:
             d["captured_as"] = self.captured
         return d
 
     def held_words(self, ttl, now):
         """One line on what this handle holds, for a refusal: its id, what it looked like, the rule, where and how long
-        ago it was found, and when it ends."""
+        ago it was found, and that it's held while reads show it (never a value)."""
         where = f"window {self.window}" if self.window is not None else "no one window"
-        left = _span(self.expires(ttl) - now)
-        if self.guess:
-            ends = f"ends in {left}"
-        elif self.sticky:
-            ends = f"ends {_span(ttl)} after reads stop showing it ({left} now)"
+        if self.sticky:
+            how = f"held while reads show it (until {_span(ttl)} after the last one)"
         else:
-            ends = (f"ends in {left} unless a read shows it again (at most "
-                    f"{_span(self.made + max(ttl, MAX_LIFE_S) - now)} more)")
-        return f"{self.hid}, {self.kind} ({self.found_by()}) found {_span(now - self.made)} ago in {where}, {ends}"
+            how = (f"held while reads show it (until {_span(ttl)} after the last one, at most "
+                   f"{_span(self.made + max(ttl, MAX_LIFE_S) - now)} more)")
+        return f"{self.hid}, {self.kind} ({self.found_by()}) found {_span(now - self.made)} ago in {where}, {how}"
 
 
 def _span(seconds):
@@ -746,7 +736,8 @@ def _span(seconds):
 
 
 OWNER_HINT = ("The owner can list what's held with `metacomputer secrets held` and end a hold with `metacomputer "
-              "secrets release HANDLE` (or `--all`), at their own terminal.")
+              "secrets release HANDLE` (or `--all`) in their own terminal; otherwise it ends as reads stop showing it, "
+              "or a whole read of its window shows none.")
 
 
 def _new_hid(taken):
@@ -793,21 +784,18 @@ class CaptureState:
         self.handles = collections.OrderedDict()     # handle id -> Handle
         self.window_sites = collections.OrderedDict()  # window id -> (site, when): the last read that showed one
         self.begun = None                            # a --begin shield: {"id", "window_id", "site", "until", "since"}
-        self.displays = collections.OrderedDict()    # window (None: every window) -> {"since", "strong", "guess"}
+        self.displays = collections.OrderedDict()    # window (None: every window) -> {"since", "strong"}
         self.open_shields = {}                       # key (a window, None, LIVE_KEY) -> shield id, in SHIELDS_FILE
         self.spans = collections.deque(maxlen=4096)  # [id, key, from, to|None]: the hub's own record (recordings)
         self.record_ok = True                        # False once the shields' record couldn't be written
         self.quarantined = []                        # the driver recordings a shield stopped (QUARANTINE_FILE too)
         self._last_beat = 0.0
         self._sites = (None, frozenset())            # (the sites file's mtime and size, its sites)
-        # A guess whose hold ended, by the window it was read in and a keyed digest of its value (never the value): found
-        # there again, it's masked and makes no new handle (outside a --begin shield on that window).
-        # The value itself, as a handle's, while its handle would have lived (TTL_S after the last read that shows it, at
-        # most MAX_LIFE_S after it was found): its text is masked wherever it shows, label or not, holding nothing.
-        self._spent_key = secrets.token_bytes(32)
-        self.spent = collections.OrderedDict()      # (window, digest) -> when its hold ended
-        self.quiet = collections.OrderedDict()      # value -> {"made", "seen"}: a spent guess's text, still masked
-        self.unchecked = 0                          # guesses held as a key's past INNER_WORK (not searched)
+        # What the owner released (`metacomputer secrets release`), by the window it was read in and a keyed digest of
+        # its value (never the value), for the hub's life: read again in that window, it's masked but makes no new
+        # hold or display. Only release() adds to it (a page can't); full, further releases are refused.
+        self._released_key = secrets.token_bytes(32)
+        self.released = set()
 
     # -- the shields' record, for recordings (lib/recording.py blank) and the commands outside the hub --
     def _write(self, rec):
@@ -867,10 +855,8 @@ class CaptureState:
             want[w] = d["since"]
         if self.begun:
             want.setdefault(self.begun["window_id"], self.begun["since"])
-        if any(h.value for h in self.handles.values()) or self.quiet:
-            # (a spent guess's text too: the action-log relay, which can't ask what the hub masks, keeps none of the
-            # VM's free text while this is open)
-            want[LIVE_KEY] = min([h.made for h in self.handles.values()] + [q["made"] for q in self.quiet.values()])
+        if any(h.value for h in self.handles.values()):
+            want[LIVE_KEY] = min(h.made for h in self.handles.values())
         return want
 
     def _sync_shields(self):
@@ -899,79 +885,23 @@ class CaptureState:
             self._write({"event": "beat", "ids": sorted(self.open_shields.values()), "t": round(now, 3),
                          "pid": os.getpid()})
 
-    def _display_on(self, window, since, strong, guesses=None):
-        """window on display. guesses: {handle id: when its hold ends} of the guesses alone that showed in it (None:
-        something else did, a known format or a value a capture took): a window only guesses put on display goes off
-        when the last of those times has passed (or at a whole read that shows none), whatever became of the handles
-        (one pushed out at MAX_HANDLES, or dropped when its own window moved on, still counts until its time)."""
+    def _display_on(self, window, since, strong):
         d = self.displays.get(window)
         if d is None:
-            self.displays[window] = {"since": since, "strong": bool(strong),
-                                     "guess": dict(guesses) if guesses is not None else None}
+            self.displays[window] = {"since": since, "strong": bool(strong)}
         else:
             d["strong"] = d["strong"] or bool(strong)
-            if d.get("guess") is not None:
-                if guesses is None:
-                    d["guess"] = None
-                else:
-                    for hid, until in guesses.items():
-                        d["guess"][hid] = max(until, d["guess"].get(hid, 0))
-        d = self.displays[window]
-        if d.get("guess") is not None and len(d["guess"]) > MAX_SPENT:
-            d["guess"] = None           # (more than it keeps track of: held until a whole read shows none)
-
-    def _digest(self, value):
-        return hmac.new(self._spent_key, value.encode("utf-8", "surrogateescape"), hashlib.sha256).digest()
-
-    def _spend(self, h, now):
-        """A guess's hold ended at its expiry (sweep) or by the owner's release (release()); a handle pushed out at
-        MAX_HANDLES, dropped when its window moved on or when the hub ends isn't spent: its window and digest kept
-        (bounded), and its value kept for masking only while its handle would have lived (quiet: no hold, no display,
-        no capture)."""
-        dg = self._digest(h.value)
-        self.spent[(h.window, dg)] = now
-        self.spent.move_to_end((h.window, dg))
-        while len(self.spent) > MAX_SPENT:
-            self.spent.popitem(last=False)
-        if self.quiet_ends({"made": h.made, "seen": h.seen}) > now:
-            self.quiet[h.value] = {"made": h.made, "seen": h.seen}
-            self.quiet.move_to_end(h.value)
-            while len(self.quiet) > MAX_HANDLES:
-                self.quiet.popitem(last=False)
-
-    def quiet_ends(self, q):
-        """When a spent guess's text stops being masked: as a handle's would (TTL after the last read that showed it,
-        at most MAX_LIFE_S after it was found)."""
-        return min(q["seen"] + self.ttl, q["made"] + max(self.ttl, MAX_LIFE_S))
-
-    def _firm(self, hid):
-        """A handle that is no longer a guess's alone (a known format found it, a capture took it): every display it
-        showed in counts as firm (kept until a whole read shows none)."""
-        for d in self.displays.values():
-            if d.get("guess") is not None and hid in d["guess"]:
-                d["guess"] = None
 
     # -- state --
     def sweep(self):
-        """Expired handles go (their values dropped; a guess's window and digest kept, so it holds nothing there again),
-        a --begin shield past its time ends, a window only guesses put on display goes off once they've all ended,
-        every window goes off display once no handle read from no window is left, the record says what's open."""
+        """Expired handles go (their values dropped), a --begin shield past its time ends, every window goes off display
+        once no handle read from no window is left, the record says what's open."""
         with self.lock:
             now = self.clock()
             for hid in [h for h, x in self.handles.items() if x.expires(self.ttl) <= now]:
-                h = self.handles.pop(hid)
-                if h.guess and h.value:
-                    self._spend(h, now)
-                h.value = ""
-            for v in [v for v, q in self.quiet.items() if self.quiet_ends(q) <= now]:
-                del self.quiet[v]
+                self.handles.pop(hid).value = ""
             if self.begun and self.begun["until"] <= now:
                 self.begun = None
-            for w, d in list(self.displays.items()):
-                if d.get("guess") is not None:
-                    d["guess"] = {x: until for x, until in d["guess"].items() if until > now}
-                    if not d["guess"]:
-                        self.displays.pop(w)
             if None in self.displays and not any(h.nowin and h.value for h in self.handles.values()):
                 self.displays.pop(None)
             self._sync_shields()
@@ -1081,103 +1011,51 @@ class CaptureState:
         found = find_values(msg, strong=strong)
         now = self.clock()
         made = []
-        shielded_here = bool(begun) and begun["window_id"] in (None, home) and begun["until"] > now
         with self.lock:
             live = {h.value: h for h in self.handles.values() if h.value}
-            # Each live handle's value the message shows (on its text as the replacement sees it, the VM's handle
-            # brackets taken out; at most MAX_HANDLES searches), even inside a longer value masked with it: renewed,
-            # bound, promoted when a known format finds it now, and it keeps its window on display.
-            strings = [neutral(k if where == "key" else holder[k]) for where, holder, k, _f, _c in _walk_strings(msg)]
-
-            def shows(v):
-                return any(v in x for x in strings)       # each string on its own, as the replacement matches
-            guesses, firm, quiet_n, made = {}, False, [0], []
-            # A known format anywhere in the message puts its window on display, masked on its own or inside a longer
-            # value; a longer value with one inside it holds as a known format's (live below, new in handle_for).
-            known = sorted((v for v, k in found.items() if k not in GUESS_KINDS), key=len, reverse=True)
-            firm = bool(known)
-            inner_rx = re.compile("|".join(re.escape(v) for v in known)) if known else None
-            known_chars = sum(len(v) for v in known)
-            work = [0]
-
-            def inner_kind(v):
-                """The known format found inside v (a guess's value), or None; past INNER_WORK for this message, any
-                guess counts as holding one (it can't be told cheaply, so it holds: never less)."""
-                if inner_rx is None:
-                    return None
-                work[0] += len(v) * known_chars     # (the alternation tries every key at each position)
-                if work[0] > INNER_WORK:
-                    self.unchecked += 1
-                    return "a secret (not checked for a key inside it)"
-                m = inner_rx.search(v)
-                return found[m.group()] if m else None
-            for h in [h for h in live.values() if shows(h.value)]:
-                h.seen = now
-                h.nowin = h.nowin or window is None
-                if window is not None and site and not h.site:
-                    # A value first read where no page was known, now read in a window whose page is: bound to it.
-                    h.window, h.pid, h.site = window, pid, site
-                    h.shown = safe_site(site, live)
-                kind = found.get(h.value)
-                inner = inner_kind(h.value) if h.guess else None
-                if h.guess and ((kind is not None and kind not in GUESS_KINDS) or inner):
-                    # A known format found it (or one inside it) now: it holds as one from here on (renewed, its
-                    # displays kept).
-                    h.guess, h.kind = False, kind if kind is not None and kind not in GUESS_KINDS else inner
-                    self._firm(h.hid)
-                if h.guess:
-                    guesses[h.hid] = h.expires(self.ttl)
-                else:
-                    firm = True
-            quiet = set()
-            for v, q in self.quiet.items():
-                if v not in live and shows(v):
-                    q["seen"] = now         # a spent guess's text, masked while reads keep showing it (holds nothing)
-                    quiet.add(v)
             values = dict.fromkeys(live, None)
             values.update(found)
-            for v in quiet:
-                values.setdefault(v, None)
-            firm_box = [firm]
+            quiet, decided = [0], {}
+
+            def released_here(v):
+                if not self.released:
+                    return False
+                if v not in decided:        # (once per distinct value in a message)
+                    decided[v] = (home, self._digest(v)) in self.released
+                return decided[v]
 
             def handle_for(v):
-                # Each value as the replacement meets it, string by string, in order (as before: a handle is made
-                # only for what is masked, so nested values can't push the live ones out).
                 h = live.get(v)
+                if h is None and released_here(v):
+                    quiet[0] += 1           # the owner released it in this window: masked, no new hold or display
+                    return MASK
                 if h is not None:
+                    h.seen = now
+                    h.nowin = h.nowin or window is None
+                    if window is not None and site and not h.site:
+                        # A value first read where no page was known, now read in a window whose page is: bound to it.
+                        h.window, h.pid, h.site = window, pid, site
+                        h.shown = safe_site(site, live)
                     return h.text()
-                kind = values.get(v)
-                m = inner_kind(v) if kind is None or kind in GUESS_KINDS else None
-                if m is None and not shielded_here and ((kind is None and v in quiet) or (
-                        kind in GUESS_KINDS and (home, self._digest(v)) in self.spent)):
-                    quiet_n[0] += 1         # a guess whose hold ended: masked, and holds nothing (in a shield: a handle)
+                if len(v) > MAX_VALUE:
                     return MASK
-                if len(v) > MAX_VALUE or _CONTROL.search(v):
-                    firm_box[0] = True      # (a value no handle takes: too long, or a control character in it)
-                    return MASK
-                h = Handle(_new_hid(self.handles), v, home, pid, site, m or kind or "a secret", now, held=live)
+                h = Handle(_new_hid(self.handles), v, home, pid, site, values.get(v) or "a secret", now, held=live)
                 h.nowin = window is None
                 while len(self.handles) >= MAX_HANDLES:
                     self.handles.popitem(last=False)[1].value = ""
                 self.handles[h.hid] = h
                 live[v] = h
                 made.append(h)
-                if h.guess:
-                    guesses[h.hid] = h.expires(self.ttl)
-                else:
-                    firm_box[0] = True
                 return h.text()
-            n = replace_values(msg, values, handle_for) - quiet_n[0]
-            firm = firm_box[0]
-            shown = firm or bool(guesses)
-            if shown:
-                self._display_on(window, now - PREROLL_S, strong, None if firm else guesses)
+            n = replace_values(msg, values, handle_for) - quiet[0]
+            if n:
+                self._display_on(window, now - PREROLL_S, strong)
             elif whole and window is not None and window in self.displays:
                 # Off display only when this read, at the strength the window went on display with, shows nothing.
                 if not (self.displays[window]["strong"] and not strong and find_values(msg, strong=True)):
                     self.displays.pop(window)
             self._sync_shields()
-        return (n if shown else 0), bool(made)
+        return n, bool(made)
 
     def register(self, value, window, pid, site, kind):
         """A value a --from capture took (a field, the clipboard, the selection), which no detector may find again:
@@ -1187,8 +1065,7 @@ class CaptureState:
         with self.lock:
             for h in self.handles.values():
                 if h.value == value:
-                    h.seen, h.sticky, h.guess = now, True, False
-                    self._firm(h.hid)
+                    h.seen, h.sticky = now, True
                     break
             else:
                 h = Handle(_new_hid(self.handles), value, window, pid, site, kind, now,
@@ -1210,10 +1087,8 @@ class CaptureState:
             h = self.handles.get(hid)
             if h is None or not h.value:
                 return None, (f"no live handle {hid} on computer {self.vm}: it expired (a handle lives {self.ttl} s "
-                              f"after its value was last read; one only a guess found, {self.ttl} s after it was found), "
-                              "was read on another computer, or the page moved on. Read the page again for a fresh one "
-                              "(a guess's value read again in its window is masked without a handle: `metacomputer "
-                              "secrets capture --begin --window-id W` first, then read it)")
+                              "after its value was last read), was read on another computer, or the page moved on. "
+                              "Read the page again for a fresh one")
             if window is not None and h.window is not None and h.window != window:
                 return None, f"handle {hid} was read in window {h.window}, not window {window}"
             now_site = self.window_sites.get(h.window, (None, 0))[0] if h.window is not None else None
@@ -1227,16 +1102,24 @@ class CaptureState:
             if h is not None:
                 h.captured = name
 
-    def unmask(self, text):
+    def unmask(self, text, strict=False):
         """Text the hub itself masked, with its live handles' values put back (the hub's own reads only: a field or the
-        clipboard read for a capture, never anything an agent gets)."""
+        clipboard read for a capture, never anything an agent gets). strict: None when a handle in it is no longer live
+        (pushed out, or its page moved on), so it can't be put back: the caller refuses, never takes the handle's text
+        for a value."""
         if not isinstance(text, str):
             return text
         with self.lock:
+            lost = []
+
             def back(m):
                 h = self.handles.get(m.group(1))
-                return h.value if h is not None and h.value else m.group()
-            return HANDLE_RE.sub(back, text)
+                if h is not None and h.value:
+                    return h.value
+                lost.append(m.group(1))
+                return m.group()
+            out = HANDLE_RE.sub(back, text)
+            return None if strict and lost else out
 
     def scrub(self, obj):
         """An answer of the hub's own, with every value it holds replaced by that value's handle, in place (its own
@@ -1249,25 +1132,19 @@ class CaptureState:
 
     def mask_texts(self, obj, strong=False, words_ok=True):
         """Text a command outside the hub was given by the VM (`metacomputer sh`'s output, `inspect`'s): every value the
-        hub holds as its handle, every other secret the detectors find (with words_ok: a run of words isn't a random
-        string, a command's output being full of files' names) and every spent guess's value as MASK; in place (no new
-        handle, no window on display). Returns how many."""
+        hub holds as its handle, every other secret the detectors find as MASK (with words_ok: a run of words isn't a
+        random string, a command's output being full of files' names); in place (no new handle, no window on display).
+        Returns how many."""
         found = find_values(obj, strong=strong, words_ok=words_ok)
         with self.lock:
             live = {h.value: h for h in self.handles.values() if h.value}
             values = dict(found)
-            values.update(dict.fromkeys(self.quiet))
             values.update(dict.fromkeys(live, None))
             return replace_values(obj, values, lambda v: live[v].text() if v in live else MASK)
 
     def held_values(self):
         with self.lock:
             return [h.value for h in self.handles.values() if h.value]
-
-    def masked_values(self):
-        """Every value the hub masks in text without finding it: its live handles' and its spent guesses' (quiet)."""
-        with self.lock:
-            return self.held_values() + list(self.quiet)
 
     def begin(self, window, site, seconds):
         with self.lock:
@@ -1312,7 +1189,6 @@ class CaptureState:
             for h in self.handles.values():
                 h.value = ""
             self.handles.clear()
-            self.quiet.clear()
             self.begun = None
             self.displays.clear()
             self._sync_shields()
@@ -1346,8 +1222,8 @@ class CaptureState:
 
     def why(self):
         """What holds this computer now, in words for a refusal or a note: each live handle (its id, what it looked
-        like, the rule that found it, where and how long ago, when it ends), the windows still on display, a --begin
-        shield, and what the owner can do (OWNER_HINT). Never a value."""
+        like, the rule that found it, where and how long ago, that it's held while reads show it), the windows still on
+        display, a --begin shield, and what the owner can do (OWNER_HINT). Never a value."""
         self.sweep()
         with self.lock:
             now = self.clock()
@@ -1368,22 +1244,29 @@ class CaptureState:
                 return "Nothing is held now."
             return "What holds it: " + "; ".join(parts) + ". " + OWNER_HINT
 
+    def _digest(self, value):
+        return hmac.new(self._released_key, value.encode("utf-8", "surrogateescape"), hashlib.sha256).digest()
+
     def release(self, hid=None):
         """The owner ends a hold now (`metacomputer secrets release`, at their own terminal: the hub checks): one handle,
-        or every one (hid None). Its value is dropped (a guess's window and digest kept, as at its expiry: found there
-        again, it holds nothing), and the windows it held on display come off unless another live handle was read
-        there; --all takes every window off display (a --begin shield stays: `--end` ends it). Returns
-        [{handle, kind, found_by, window_id}] of what was released (never a value)."""
+        or every one (hid None). Its value is dropped and remembered by (its window, a keyed digest) for the hub's life
+        (released: read again in that window, it's masked but makes no new hold or display; in another window it holds
+        as before); the window it was read in comes off display unless another live handle was read there; --all takes
+        every window off display (a --begin shield stays: `--end` ends it). (released list, None), or ([], why not)
+        when that would hold more than MAX_RELEASED values (nothing released then: never one evicted)."""
         with self.lock:
-            now = self.clock()
-            hs = list(self.handles.values()) if hid is None else [h for h in [self.handles.get(hid)] if h is not None]
+            hs = [h for h in (list(self.handles.values()) if hid is None else [self.handles.get(hid)])
+                  if h is not None and h.value]
+            keys = {(h.window, self._digest(h.value)) for h in hs}
+            if len(self.released | keys) > MAX_RELEASED:
+                return [], (f"the hub already keeps {len(self.released)} released values (at most {MAX_RELEASED}, for "
+                            "its life): nothing was released. Restart the hub (`metacomputer hub stop`, then `metacomputer "
+                            "hub start`), which drops every value it holds and what it released")
+            self.released |= keys
             out = []
             for h in hs:
                 self.handles.pop(h.hid, None)
-                if h.guess and h.value:
-                    self._spend(h, now)
-                if h.value:
-                    out.append({"handle": h.hid, "kind": h.kind, "found_by": h.found_by(), "window_id": h.window})
+                out.append({"handle": h.hid, "kind": h.kind, "found_by": h.found_by(), "window_id": h.window})
                 h.value = ""
             if hid is None:
                 self.displays.clear()
@@ -1395,7 +1278,7 @@ class CaptureState:
                 if None in self.displays and not any(x.nowin and x.value for x in self.handles.values()):
                     self.displays.pop(None)
             self._sync_shields()
-            return out
+            return out, None
 
 
 def _read_shields(path, tail=None):

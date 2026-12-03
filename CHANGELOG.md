@@ -12,14 +12,18 @@ All notable changes to metacomputer are recorded here. The format follows
   hold now** (`lib/capture.py`, `lib/hubguards/capture_requests.py`, `lib/secretmask.py`; SECURITY.md "Keys a site
   makes (capture)", the skill's SECRETS.md). `held` lists each live handle (what it looked like, the rule that found it,
   its window, its age, when it ends; never a value), the windows still on display and a `--begin` shield; `release`
-  drops a handle's value and takes the window it was read in off display (`--all`: every handle and every window).
+  drops a handle's value and takes the window it was read in off display (`--all`: every handle and every window), and
+  remembers it for the hub's life by its window and a keyed digest: read again in that window it's masked but makes no
+  new hold or display (another window, or a restarted hub, holds it as before); at most 256 values, then a release is
+  refused. This is how a false positive that keeps showing ends.
   Both are the owner's, at their own terminal: the command refuses without one or under an agent session, and the hub
   refuses a request from a process with no terminal, whose ancestry can't be read whole or that has an agent session
   above it (`owner_terminal_peer`), and any over a status connection; neither is an MCP tool. A release is recorded in
   `hub.log` and, with `ACTION_LOG=on`, in the signed action log (`secrets_release`: handle, kind, rule, window). Tests:
   `tests/test_secret_capture.py` (refused outside the owner's terminal at the command and at the hub, fails closed on a
   process with no terminal, a missing one or a bad pid; never over a status connection; `held`'s fields; one release
-  and `--all`, `get` going ahead after; the records), `tests/test_session_guard.py`, `tests/entrypoints.py`.
+  and `--all`, `get` going ahead after; a released value read again in its window, in another window, after a
+  restart, the cap; the records), `tests/test_session_guard.py`, `tests/entrypoints.py`.
 
 ### Changed
 
@@ -27,18 +31,17 @@ All notable changes to metacomputer are recorded here. The format follows
   `lib/hubguards/site_secrets.py`, `lib/capture_gate.py`, `lib/vm_shell.py`). The hub's screenshot note and its
   refusals (a zoom, the desktop, `run_script`, a recording), `get`, `task finish` and `shot`, and `sh`'s note when
   every long random string in its output was masked now name each live handle, what it looked like, the rule that
-  found it, its window, how long ago and when it ends ("hk7q2mf, a labelled secret (a label nearby) found 4 min ago in
-  window 7, ends in 1 min"), the windows still on display and a `--begin` shield, and say the owner can run
-  `metacomputer secrets held` / `secrets release` at their own terminal. When the hub runs older code than this
+  found it, its window and how long ago ("hk7q2mf, a labelled secret (a label nearby) found 4 min ago in window 7, held
+  while reads show it"), the windows still on display and a `--begin` shield, and say the owner can run `metacomputer
+  secrets held` / `secrets release` in their own terminal (or wait for the hold's end, as before). When the hub runs older code than this
   install and can't answer, the refusal (and `sh`'s withheld output) says so and to run `metacomputer hub stop`, then
   `metacomputer hub start`, instead of only "no answer from the hub". `metacomputer update` no longer stops a hub on
   older code while it holds a key a site made or a window shows one (the hub's status now says `secrets_held` and
   `secrets_shown`): it says so instead, as for a hub in use. `get` still refuses for the whole computer while a value is
   held (a script in the VM could write it to a file in another form). The hub parity corpus changes only in these
   words and fields, in eleven steps (`tests/fixtures/hub_parity/corpus.json`, recorded again and checked line by line:
-  every other step is as it was; the ages and ends in them are normalised like the hub's other durations, and two runs
-  give it byte for byte).
-
+  every other step is as it was; the ages in them are normalised like the hub's other durations, and two runs give it
+  byte for byte).
 - **A new tagline: "Give your agents a computer of their own."** (`coding-agents/listing.json`, synced into the plugin
   marketplaces and `server.json`; the other listings take it at the next release). The README's introduction now leads
   with where the computer runs and what it's for.
@@ -79,37 +82,34 @@ All notable changes to metacomputer are recorded here. The format follows
   finish` and `shot` refused by `capture_gate check` left no record; now each is a `capture_refused` event (what was
   refused and what held it, never a value). With `ACTION_LOG=off`, the default, nothing is recorded, as before:
   `metacomputer actions show latest` shows the last file a run with it on wrote.
-- **Keys a site makes: fewer false alarms, and a false one no longer holds the computer** (`lib/secretmask.py`,
-  `lib/capture_gate.py`; SECURITY.md "Keys a site makes (capture)", the skill's SECRETS.md). The driver's own text
-  after a page that said "Keys" (its popup follow-up, `call get_window_state(pid=1482, window_id=12345678)`) was taken
-  for a labelled secret, and since the driver repeats it in every read, the hub held it for good: screenshots withheld,
-  `run_script` and `metacomputer get` refused, `sh` output masked strongly, until the hub was restarted. Now a
-  `name=value` token whose name is lowercase words (`window_id`, `element_index`) is passed over when its value is
-  digits alone or a driver's id, and otherwise masked when either the whole token or its value qualifies (as before);
-  a value of digits alone is never a labelled secret (known formats still match everywhere). In a command's output
-  outside the hub (`sh`, `inspect`) while a value is held or shown, every long random string is judged by its pieces:
-  a file's name, a slug, a version or a date joined by `-`, `_`, `.` or `/` (`erdos-504-FG-TASK3-claude.zip`) is no
-  longer masked, while hex ids, hashes, base64, codes in groups, words each with a number and a key's shape still are
-  (the hub's reads on a rule's site or in a shield mask such a run as before). A value found only by a guess (a label
-  nearby, or a long random string) now holds for 300 seconds after it was found, never renewed by being read again,
-  and so does the display it put its window on; found again in the same window after that, it makes no new handle and
-  holds nothing (inside a `--begin` shield on that window it gets a handle again), and its text stays masked
-  (`[secret hidden by metacomputer]`) wherever it shows, label or not, for as long as its handle would have lived
-  (300 seconds after a read last showed it, at most 900 after it was found), and in that window whenever a guess finds
-  it again (a keyed digest the hub keeps, never the value). A value a known format finds too, then or later, holds as a known format's, as does one a `--from` capture
-  took and a longer value with a known format inside it; known formats keep their hold as before. A window a guess
-  put on display stays on it until that guess's time is up (or a whole read shows none), even when the handle itself
-  was pushed out or dropped as its own window moved on. A capture whose value is the mask's own words (a spent guess
-  the hub's own read masked, or a page that shows them) is refused, never stored; inside a `--begin` shield a spent
-  guess's text gets a handle again; a value with a control character in it is masked but never a handle's; and while
-  a spent guess's text is still masked, the action log keeps none of the VM's free text. **Weaker, said so:** a key only a guess found, still on screen in its
-  window after its 300 seconds, no longer withholds screenshots of that window or holds `get` (`--begin` first keeps
-  it held), and a key made of words (a passphrase) in `sh`'s output while a value is held is masked only next to a
-  label. Tests: `tests/test_secret_capture.py` (a must-mask table and a must-not-mask table in three modes, a read, a
-  read on a rule's site or in a shield, a command's output: the driver's words and ids, research files' names, slugs,
-  versions, dates, hashes and hex ids without a label; a guess's hold ending, found again in its window and another,
-  with no label, around a live key, inside a shield; a guess a known format or a capture later takes; a known format's
-  renewed hold; the bookkeeping bounded); `tests/test_doc_claims.py` pins SECURITY.md's and SECRETS.md's new words.
+- **Keys a site makes: fewer false alarms** (`lib/secretmask.py`, `lib/capture_gate.py`; SECURITY.md "Keys a site
+  makes (capture)"). The driver's own text after a page that said "Keys" (its popup or dialog follow-up, `call
+  get_window_state(pid=1482, window_id=12345678)`) was taken for a labelled secret, and since the driver repeats it in
+  every read, the hub held it for good: screenshots withheld, `run_script` and `metacomputer get` refused, `sh` output
+  masked strongly, until the hub was restarted. Now a `name=value` token whose name is lowercase words (`window_id`,
+  `element_index`) is passed over when its value is digits alone or a driver's id, and otherwise masked when either the
+  whole token or its value qualifies (as before; a known format covering only the start of the value leaves the rest
+  judged too); a value of digits alone is never a labelled secret (known formats still match everywhere). In a
+  command's output outside the hub (`sh`, `inspect`) while a value is held or shown, every long random string is
+  judged by its pieces: a file's name, a slug, a version or a date joined by `-`, `_`, `.` or `/`
+  (`erdos-504-FG-TASK3-claude.zip`, also after a `name=`) is no longer masked, while hex ids, hashes, base64, codes in
+  groups, words each with a number and a key's shape still are (the hub's reads on a rule's site or in a shield mask
+  such a run as before). **Weaker, said so:** a key made of words (a passphrase) in `sh`'s output while a value is held
+  is masked only next to a label. A held value that still shows after a false positive ends at the owner's
+  `metacomputer secrets release` (or as before: a whole read that shows none). Tests: `tests/test_secret_capture.py` (a
+  must-mask table and a must-not-mask table in three modes, a read, a read on a rule's site or in a shield, a
+  command's output: the driver's words and ids, research files' names, slugs, versions, dates, hashes and hex ids
+  without a label; a known format covering only part of a value; nested values, separate fields, the hub's brackets,
+  10,000 values in one message); `tests/test_doc_claims.py` pins SECURITY.md's new words.
+- **A capture never stores the hub's own words, and a result that showed a key loses its own screenshots**
+  (`lib/hubguards/capture_requests.py`, `lib/secretmask.py` unmask, `lib/hubguards/site_secrets.py`). A `--from
+  field|clipboard|selection` capture whose value held the mask's words or a handle the hub couldn't put back (its value
+  pushed out by 64 others in the same read, or its page moved on) went to the vault as if it were the key; a value
+  holding the mask, a handle or a handle's brackets is now refused, whatever the route, and `unmask` says when a handle
+  in a text isn't live. A result from no one window that showed a key too long for a handle kept its screenshot, since
+  nothing stayed on display after it; such a result now loses its own screenshots too. Tests:
+  `tests/test_secret_capture.py` (a page that shows the mask's words, a handle pushed out in the same read, a long
+  key's result with a screenshot, `unmask`'s strict form).
 - **A result the hub's checks didn't finish no longer goes out as if checked** (`lib/hubguards/__init__.py` run_each;
   SECURITY.md "The hub and its guards", "Hidden page text"). The steps the hub runs on a call's result shared one try:
   one that raised skipped every step after it, and the answer still went out. A `run_steps` answer whose

@@ -351,6 +351,9 @@ SHORT22 = "Zq9Xw2Lp7Mn4" + "Bv8Cr3Ty6U"
 LOWER = "xkqzvbnmwr" + "tplkjhgfdsq"
 R20 = "Q7xLm2Pz9W" + "k4Rt8Yh5Nc"
 R15 = "Ab3dE5fG" + "7hJ9kLm"
+TAIL31 = "wJalrXUtnF" + "EMI_K7MDENG_bPxRfiCY"
+TAIL20 = "MyExtraSe" + "cretPart99x"
+TAIL16 = "Xy7Zw9Pq" + "3Mn5Rt8V"
 DIALOG_FOLLOW_UP = ('dialog "File Upload - x" (window_id 44048302, transient of window 44048251, modal) is open over this '
                     'window: call get_window_state(pid=1482, window_id=44048302) to index it')
 UUID = "4ce86a3b-9f66-4f66" + "-8bfc-78e0bf9796e5"
@@ -367,6 +370,10 @@ MUST_MASK_GUESSES = [
      ("strong", "output")),
     ("...a session id", "session_id=" + R20, R20, ("strong", "output")),
     ("...a ref", "ref=" + R20, R20, ("strong", "output")),
+    ("a key a known format matches only the start of (the rest after it masked too)",
+     "Secret: auth=" + AKID + "/" + TAIL31, TAIL31, ("normal",)),
+    ("...after a secret API key's shape", "cred=" + SKLIVE + "-" + TAIL20, TAIL20, ("strong", "output")),
+    ("...after an access key ID's", "cred=" + AKID + "-" + TAIL16, TAIL16, ("strong", "output")),
     ("a known format in the driver's own words (a hint)", {"hint": f"read the key field: {GHP}"}, GHP, ("normal", "strong")),
     ("a labelled value nested in a driver's field (a next call's arguments)",
      {"next_call": {"arguments": {"content": {"label": "Secret access key", "value": SHORT22}}}}, SHORT22, ("normal",)),
@@ -418,6 +425,7 @@ MUST_NOT_MASK = [
     ("a version string", "ubuntu-24.04-desktop-arm64-minimal-build3.iso", ("normal", "output")),
     ("another", "metacomputer-0.8.0-darwin-arm64-installer.pkg", ("normal", "output")),
     ("a snake_case name", "get_window_state_with_screenshot_v2", ("normal", "output")),
+    ("a name and a file's name (name=<a run of words>)", "file=erdos-504-FG-TASK3-claude", ("output",)),
     ("a date and time", "2026-12-02T14:03:22.123456789+00:00", ("normal", "strong", "output")),
     ("a backup's dated name", "backup-2026-12-02T14-03-22Z.tar.gz", ("normal", "output")),
     ("a sha256 prefix", "sha256:9f86d081884c7d659a2feaa0c55ad015" + "a3bf4f1b2b0b822cd15d6c15b0f00a08", ("normal",)),
@@ -446,117 +454,7 @@ def false_positive_checks():
     secretmask.mask_value(box)
     check("...a name=value pair's name stays, only its value is masked", "client_value=" + secretmask.MASK in box[0], box)
 
-    print("# a guess's hold: its first TTL, never renewed; found again in its window, it holds nothing")
-    t = [1000.0]
-    st = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: t[0])
-
-    def read(v, window=7, whole=True):
-        m = {"result": {"content": [{"type": "text", "text": f'- [0] text "Secret access key" value="{v}"'}],
-                        "structuredContent": {}}}
-        n, made = st.mask_message(m, window, 1, None, whole=whole)
-        return n, made, dumps(m)
-    n, made, _s = read(SECRET)
-    check("a labelled value makes a handle; its window goes on display", n == 1 and made and st.held() and st.shielded(7))
-    t[0] = 1250.0
-    n, made, _s = read(SECRET, whole=False)
-    t[0] = 1301.0
-    check("found again in its window, it isn't renewed: it ends at its first TTL (and the display it caused with it)",
-          not st.held() and not st.any_shield() and not st.state()["held"] and not st.state()["shielded"],
-          (st.status(), st.state()))
-    n, made, s = read(SECRET, whole=False)
-    check("...then found again in that window: masked, but no new handle, nothing held, nothing on display",
-          n == 0 and not made and SECRET not in s and secretmask.MASK in s and not st.held() and not st.any_shield(), s)
-    n, made, s = read(SECRET, window=8)
-    check("...found in another window: a handle of its own", n == 1 and made and st.held() and st.shielded(8), s)
-    t[0] = 1700.0
-    st.sweep()
-    st.begin(7, None, 600)
-    n, made, s = read(SECRET)
-    check("...and inside a --begin shield on its window: a handle again (the owner's capture)", n == 1 and made and st.held(), s)
-    st.end()
-    t2 = [0.0]
-    st2 = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: t2[0])
-    m = {"result": {"content": [{"type": "text", "text": f"key {AKID}"}]}}
-    st2.mask_message(m, 7, 1, None)
-    t2[0] = 250.0
-    st2.mask_message({"result": {"content": [{"type": "text", "text": f"key {AKID}"}]}}, 7, 1, None)
-    t2[0] = 400.0
-    check("a known format keeps today's hold: renewed while seen (300 s after the last read)", st2.held() and st2.shielded(7))
-    t2[0] = 551.0
-    check("...and ends 300 s after it was last read", not st2.held())
-
-    print("# a guess's hold: what must still hold (the audit's sequences)")
-    t3 = [0.0]
-    st3 = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: t3[0])
-
-    def read3(text, window=7, whole=True):
-        m = {"result": {"content": [{"type": "text", "text": text}]}}
-        n, made = st3.mask_message(m, window, 1, None, whole=whole)
-        return n, made, dumps(m)
-    read3(f"Secret access key {SHORT22}")
-    t3[0] = 299.0
-    _n, _m, s1 = read3(f"plain {SHORT22}")
-    t3[0] = 301.0
-    _n, _m, s2 = read3(f"plain {SHORT22}")
-    _n, _m, s3 = read3(f"plain {SHORT22}", window=9)
-    _n, _m, s4 = read3(f"x={SHORT22} /{SHORT22} -{SHORT22} {SHORT22}= q{SHORT22}q")
-    check("a guess's value stays masked after its hold ended, with no label near, in any window, inside a longer token "
-          "(nothing held, nothing on display)", SHORT22 not in s1 + s2 + s3 + s4 and secretmask.MASK in s2
-          and secretmask.MASK in s3 and s4.count(secretmask.MASK) == 5 and not st3.held() and not st3.any_shield(),
-          (s2, s3, s4))
-    box = [f"ls: {SHORT22}"]
-    st3.mask_texts(box)
-    check("...and in a command's output (sh)", SHORT22 not in box[0], box)
-    inner = "prefix" + AKID + "suffix"
-    t4 = [0.0]
-    st4 = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: t4[0])
-    st4.mask_message({"result": {"content": [{"type": "text", "text": f"Secret access key {inner}"}]}}, 7, 1, None)
-    t4[0] = 400.0
-    st4.sweep()
-    st4.mask_message({"result": {"content": [{"type": "text", "text": f"key: {AKID}"}]}}, 7, 1, None)
-    m = {"result": {"content": [{"type": "text", "text": f"Secret access key {inner}"}]}}
-    st4.mask_message(m, 7, 1, None, whole=True)
-    check("a spent guess around a live known format (masked as one) keeps its window on display",
-          st4.held() and st4.shielded(7) and AKID not in dumps(m), (st4.status(), dumps(m)))
-    # (each of these two makes a spent guess first, a guess's text with no known format in it, and says so)
-    t8 = [0.0]
-    st8 = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: t8[0])
-    outer8 = "prefix-tok=" + SHORT22
-    for t in (0.0, 250.0):
-        t8[0] = t
-        st8.mask_message({"result": {"content": [{"type": "text", "text": f"Secret access key {outer8}"}]}}, 7, 1, None)
-    t8[0] = 301.0
-    st8.sweep()
-    spent8 = outer8 in st8.quiet and len(st8.spent) == 1 and not st8.held()
-    t8[0] = 302.0
-    st8.mask_message({"result": {"content": [{"type": "text", "text": f"Secret access key {SHORT22}"}]}}, 7, 1, None)
-    t8[0] = 303.0
-    m = {"result": {"content": [{"type": "text", "text": f"{outer8} token={SHORT22}"}]}}
-    st8.mask_message(m, 7, 1, None, whole=True)
-    t8[0] = 590.0
-    st8.mask_message({"result": {"content": [{"type": "text", "text": f"token={SHORT22}"}]}}, 7, 1, None, whole=True)
-    t8[0] = 700.0
-    check("a live guess a known format finds beside a spent guess's text (the spent guess made first): promoted, "
-          "renewed, its window on display", spent8 and SHORT22 not in dumps(m) and st8.held() and st8.shielded(7),
-          (spent8, st8.status()))
-    t9 = [0.0]
-    st9 = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: t9[0])
-    outer9 = "prefix" + AKID + "suffix"           # (no known format matches inside it: the key is glued to letters)
-    for t in (0.0, 250.0):
-        t9[0] = t
-        st9.mask_message({"result": {"content": [{"type": "text", "text": f"Secret access key {outer9}"}]}}, 7, 1, None)
-    t9[0] = 290.0
-    st9.mask_message({"result": {"content": [{"type": "text", "text": f"key {AKID}"}]}}, 7, 1, None)
-    t9[0] = 301.0
-    st9.sweep()
-    spent9 = outer9 in st9.quiet and len(st9.spent) == 1
-    t9[0] = 302.0
-    m = {"result": {"content": [{"type": "text", "text": outer9}]}}
-    st9.mask_message(m, None, 1, None, bind=None)
-    t9[0] = 595.0
-    check("a live key inside a spent guess's text (masked with it, as one), read from no window (a script): renewed, "
-          "and it shields every window", spent9 and AKID not in dumps(m) and st9.held() and st9.shielded(9)
-          and st9.shielded(7), (spent9, st9.status()))
+    print("# a held value, wherever and however a message shows it (as on main)")
     outer = "token=" + "-".join("AK" + "IA" + format(i, "016d") for i in range(64))
     st11 = secretmask.CaptureState("t", None, None, ttl=300)
     st11.mask_message({"result": {"content": [{"type": "text", "text": f"Secret access key {SHORT22}"}]}}, 7, 1, None)
@@ -580,28 +478,6 @@ def false_positive_checks():
     st13.mask_message(m, 7, 1, None, whole=True)
     check("values in separate fields are matched each in its own (none across two): the key's handle is made and kept",
           AKID not in dumps(m) and st13.shielded(7), dumps(m))
-    t14 = [0.0]
-    st14 = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: t14[0])
-    va, vb = "prefix-" + AKID + "-suffix", "prefix" + AKID + "suffix"
-    st14.mask_message({"result": {"content": [{"type": "text", "text": f"Secret access key {va} {vb}"}]}}, 7, 1, None)
-    for t in (1.0, 299.0):
-        t14[0] = t
-        st14.mask_message({"result": {"content": [{"type": "text", "text": vb}]}}, 8, 1, None)
-    t14[0] = 2.0
-    st14.mask_message({"result": {"content": [{"type": "text", "text": "clean"}]}}, 7, 1, None, whole=True)
-    t14[0] = 301.0
-    check("every longer value with a known format inside it holds as one (not only the first that holds it)",
-          st14.held() and st14.shielded(8), st14.status())
-    t16 = [0.0]
-    st16 = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: t16[0])
-    st16.mask_message({"result": {"content": [{"type": "text", "text": f"Secret access key {vb}"}]}}, 8, 1, None)
-    t16[0] = 250.0
-    m = {"result": {"content": [{"type": "text", "text": f"key {AKID} and {vb}"}]}}
-    st16.mask_message(m, 8, 1, None, whole=True)
-    t16[0] = 400.0
-    check("a live guess that a key a known format finds later is inside of holds as that key (renewed, its window kept)",
-          AKID not in dumps(m) and st16.held() and st16.shielded(8)
-          and any(h.kind == "an access key ID" and h.value == vb for h in st16.handles.values()), st16.status())
     vv = "Ab3dE5fG" + "7hJ9kL2m"
     rows = ["token=" + vv] + ["token=Z" + str(i).zfill(3) + "bC5dE7fG9hJ2kL4m" for i in range(64)]
     st15 = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
@@ -610,76 +486,18 @@ def false_positive_checks():
     st15.mask_message(m, 7, 1, None)
     check("handles are made in the order the values are met (the 64 newest live on, as before)",
           vv not in dumps(m), (dumps(m), len(st15.handles)))
-    keys = ["AK" + "IA0123456789AB" + format(i, "04d") for i in range(8000)]
-    guesses = ["Secret " + format(i, "08x") + "_" + ("AK" + "IA0123456789AB499x") * 400 for i in range(400)]
-    st17 = secretmask.CaptureState("t", None, None, ttl=300)
-    t0_ = time.time()
-    m = {"result": {"structuredContent": {"rows": keys + guesses}}}
-    st17.mask_message(m, 7, 1, None)
-    took = time.time() - t0_
-    check("thousands of keys and long guesses in one message: the search for a key inside each guess is bounded (past "
-          "it, a guess holds as a key's: never less)", took < 20 and not any(k in dumps(m) for k in keys[:50])
-          and st17.unchecked > 0, (took, st17.unchecked))
-    print("# review fixes, round 1: the hold's display, a shield, control characters, the inner search's cost")
-    t18 = [0.0]
-    st18 = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: t18[0])
-    st18.mask_message({"result": {"content": [{"type": "text", "text": f"Secret access key {SECRET}"}]}}, 7, 1, None)
-    t18[0] = 10.0
-    many = " ".join("AK" + "IA" + format(i, "016d") for i in range(70))
-    st18.mask_message({"result": {"content": [{"type": "text", "text": many}]}}, 8, 1, None)
-    t18[0] = 20.0
-    evicted = not any(h.value == SECRET for h in st18.handles.values())
-    on20 = st18.shielded(7)
-    t18[0] = 301.0
-    check("a guess's window stays on display until its time, even when its handle was pushed out (MAX_HANDLES); then "
-          "it ends", evicted and on20 and not st18.shielded(7), (evicted, on20, st18.status()))
-    t19 = [0.0]
-    st19 = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: t19[0])
-    st19.mask_message({"result": {"content": [{"type": "text", "text": f"Secret access key {SECRET}"}]}}, 7, 1, CONSOLE)
-    st19.mask_message({"result": {"content": [{"type": "text", "text": f"again {SECRET}"}]}}, 8, 1, None)
-    t19[0] = 5.0
-    st19.saw_site(7, OTHER_SITE)
-    t19[0] = 20.0
-    on20 = st19.shielded(8)
-    t19[0] = 301.0
-    check("...and when its own window moved on (another window showing it keeps its display until then)",
-          on20 and not st19.shielded(8) and not any(h.value == SECRET for h in st19.handles.values()),
-          (on20, st19.status()))
-    t20 = [0.0]
-    st20 = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: t20[0])
-    for t in (0.0, 250.0):
-        t20[0] = t
-        st20.mask_message({"result": {"content": [{"type": "text", "text": f"Secret access key {SHORT22}"}]}}, 7, 1, None)
-    t20[0] = 301.0
-    st20.sweep()
-    quiet20 = SHORT22 in st20.quiet and not st20.held()
-    st20.begin(7, None, 600)
-    m = {"result": {"content": [{"type": "text", "text": f"plain {SHORT22}"}]}}
-    st20.mask_message(m, 7, 1, None)
-    check("inside a --begin shield on its window, a spent guess's text read with no label gets a handle (the recovery "
-          "path)", quiet20 and SHORT22 not in dumps(m) and secretmask.HANDLE_RE.search(dumps(m)) and st20.held(),
-          (quiet20, dumps(m)))
     st21 = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
     m = {"result": {"content": [{"type": "text", "text": "password=content\0type"}]}}
     st21.mask_message(m, 7, 1, None)
-    st21.mask_message({"result": {"structuredContent": {"rows": ["content", "type"]}}}, 9, 1, None)
-    check("a value with a control character in it is masked but never a handle's (it can't match across fields later)",
-          "content\\u0000type" not in dumps(m) and not st21.held() and not st21.shielded(9), (dumps(m), st21.status()))
+    st21.mask_message({"result": {"structuredContent": {"rows": ["content", "type", "content"]}}}, 9, 1, None)
+    check("a value with a control character in it is masked (a handle, as on main) and never matched across fields",
+          "content\\u0000type" not in dumps(m) and st21.held() and not st21.shielded(9), (dumps(m), st21.status()))
     st22 = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
     h22 = secretmask.Handle("hzzzzzz", "content\0type", 7, 1, None, "a key in a connection string", 0.0)
     st22.handles[h22.hid] = h22
     st22.mask_message({"result": {"structuredContent": {"rows": ["content", "type", "content"]}}}, None, 1, None)
     check("...and a live handle's value is looked for in each string on its own, never across two", not h22.nowin
           and not st22.shielded(9), st22.status())
-    block = "Q7xLm2Pz9Wk4Rt8Y"
-    keys23 = ["password=" + chr(65 + i % 26) + format(i, "02d") + block * 500 for i in range(99)]
-    guesses23 = ["Secret key " + format(i, "04x") + block * 490 for i in range(40)]
-    st23 = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
-    t0_ = time.time()
-    st23.mask_message({"result": {"structuredContent": {"rows": keys23 + guesses23}}}, 7, 1, None)
-    took = time.time() - t0_
-    check("the search for a key inside a guess is charged by the keys' length: long keys stop it at once (every guess "
-          "holds as a key's, never less)", st23.unchecked >= len(guesses23) and took < 20, (st23.unchecked, took))
     big = {"result": {"content": [{"type": "text", "text": "\n".join(f"token={SHORT22}{i}" for i in range(10000))}]}}
     st10 = secretmask.CaptureState("t", None, None, ttl=300)
     t0_ = time.time()
@@ -687,38 +505,17 @@ def false_positive_checks():
     took = time.time() - t0_
     check("a message of 10,000 values is masked in time (no work per pair of values)", took < 20 and SHORT22 not in
           dumps(big), took)
-    t5 = [0.0]
-    st5 = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: t5[0])
-    st5.mask_message({"result": {"content": [{"type": "text", "text": f"Secret access key {SECRET}"}]}}, 7, 1, None)
-    t5[0] = 250.0
-    st5.mask_message({"result": {"content": [{"type": "text", "text": f"token={SECRET}"}]}}, 7, 1, None)
-    t5[0] = 400.0
-    check("a guess a known format later finds holds as one (renewed, its display kept)", st5.held() and st5.shielded(7),
-          st5.status())
     found = secretmask.find_values({"a": f"token={SECRET}", "b": f"Secret access key {SECRET}"})
     check("...and a value both find is the known format's, whatever comes first", found.get(SECRET) == "a key in a connection string",
           found)
-    t6 = [0.0]
-    st6 = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: t6[0])
-    st6.mask_message({"result": {"content": [{"type": "text", "text": f"Secret access key {SECRET}"}]}}, 7, 1, None)
-    st6.register(SECRET, 7, 1, None, "a value from the field")
-    t6[0] = 400.0
-    st6.sweep()
-    t6[0] = 800.0
-    st6.mask_message({"result": {"content": [{"type": "text", "text": f"Secret access key {SECRET}"}]}}, 7, 1, None,
-                     whole=True)
-    check("a guess a --from capture took is the capture's: its display stays, and a read finds it again as a handle",
-          st6.shielded(7) and st6.held(), st6.status())
-    t7 = [0.0]
-    st7 = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: t7[0])
-    for i in range(300):
-        t7[0] = i * 10.0
-        v = "dummyGuess" + format(i, "04d") + "Kq7Zp2Lm5Nx8Vb"
-        st7.mask_message({"result": {"content": [{"type": "text", "text": f"Secret access key {v}"}]}}, 7, 1, None)
-    st7.sweep()
-    check("a window's record of the guesses shown in it keeps only live ones (bounded)",
-          len(st7.displays[7]["guess"]) <= secretmask.MAX_HANDLES and len(st7.spent) <= secretmask.MAX_SPENT,
-          len(st7.displays[7]["guess"]))
+    st24 = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+    st24.mask_message({"result": {"content": [{"type": "text", "text": f"key {AKID}"}]}}, 7, 1, None)
+    hid24 = next(iter(st24.handles))
+    gone = "x ⟦secret hzzzzzz: 20 chars, looks like an access key ID, no site⟧"
+    check("unmask puts a live handle's value back; strict, it says when one in the text isn't live (None), never "
+          "passing its text on as a value", st24.unmask(st24.handles[hid24].text()) == AKID
+          and st24.unmask(gone) == gone and st24.unmask(gone, strict=True) is None
+          and st24.unmask(st24.handles[hid24].text(), strict=True) == AKID)
 
 
 def detector_checks():
@@ -889,7 +686,7 @@ def owner_hold_checks():
         check("a read that withholds the screenshot says what holds it: each handle, its kind and rule, its age, when it "
               "ends, and the owner's commands", "What holds it:" in g.text and f"{s_hid}, a labelled secret (a label "
               "nearby) found 0 s ago in window" in g.text and "an access key ID (a known format)" in g.text
-              and "unless a read shows it again" in g.text and "metacomputer secrets held" in g.text
+              and "held while reads show it" in g.text and "metacomputer secrets held" in g.text
               and "metacomputer secrets release HANDLE" in g.text, g.text[:900])
         z = h.call("zoom", {"pid": 50, "window_id": W_CONSOLE, "x1": 0, "y1": 0, "x2": 10, "y2": 10})
         sc = h.call("run_script", {"script": "x"})
@@ -950,7 +747,6 @@ def owner_hold_checks():
             check("held (the owner's): each handle with its kind, the rule that found it, its window, age and expiry; never "
                   "a value", held.get("ok") and hs_.get(s_hid, {}).get("found_by") == "a label nearby"
                   and hs_.get(a_hid, {}).get("found_by") == "a known format"
-                  and hs_[s_hid].get("renewed_by_reads") is False and hs_[a_hid].get("renewed_by_reads") is True
                   and all(isinstance(x.get("age_s"), int) and x.get("window_id") == W_CONSOLE for x in hs_.values())
                   and not any(v in dumps(held) for v in VALUES), held)
             one = hc.request("metacomputer/capture", {"action": "release", "handle": s_hid}, timeout=30) or {}
@@ -970,9 +766,9 @@ def owner_hold_checks():
                             capture_output=True, text=True, env=renv, timeout=60, stdin=subprocess.DEVNULL)
         check("...so `get` goes ahead again", rg.returncode == 0, rg.stderr)
         g = h.call("get_window_state", {"pid": 50, "window_id": W_CONSOLE})
-        check("...and a read that shows the labelled value again in that window makes no new hold for it (a known format "
-              "does)", SECRET not in g.text and not any(x.kind == "a labelled secret" for x in r.hub.capture.handles.values()
-                                                        if x.value), [x.kind for x in r.hub.capture.handles.values()])
+        check("...and a read that shows the released values again in that window masks them but makes no new hold or "
+              "display", SECRET not in g.text and AKID not in g.text and not r.hub.capture.held()
+              and not r.hub.capture.any_shield(), [x.kind for x in r.hub.capture.handles.values() if x.value])
         hubtext = "".join(open(f, errors="replace").read() for f in glob.glob(os.path.join(TD, "logs", "*")) if os.path.isfile(f))
         check("the hub's log records each release (handle, kind, rule, window), never a value",
               f"released {s_hid} at the owner's terminal: a labelled secret, found by a label nearby" in hubtext
@@ -981,6 +777,33 @@ def owner_hold_checks():
         capture_requests.owner_terminal_peer = saved_peer
         h.close()
         r.stop()
+    print("# a release: read again in its window it holds nothing; another window, a new hub, the cap")
+    st = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+    st.mask_message({"result": {"content": [{"type": "text", "text": f"Secret access key {SECRET} and {AKID}"}]}}, 7, 1,
+                    None)
+    gone, full = st.release(None)
+    m = {"result": {"content": [{"type": "text", "text": f"Secret access key {SECRET} and {AKID}"}]}}
+    n, made = st.mask_message(m, 7, 1, None, whole=True)
+    check("a released value read again in its window: masked, no new hold, no display", len(gone) == 2 and not full
+          and SECRET not in dumps(m) and AKID not in dumps(m) and n == 0 and not made and not st.held()
+          and not st.any_shield(), (gone, dumps(m), st.status()))
+    m = {"result": {"content": [{"type": "text", "text": f"Secret access key {SECRET}"}]}}
+    n, made = st.mask_message(m, 8, 1, None)
+    check("...in another window it holds as before", n == 1 and made and st.held() and st.shielded(8), st.status())
+    st2 = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+    _n, made = st2.mask_message({"result": {"content": [{"type": "text", "text": f"key {AKID}"}]}}, 7, 1, None)
+    check("...and a new hub (a restart) holds it again: the releases live only in the hub's memory", made
+          and st2.held() and not st2.released)
+    st3 = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+    for i in range(secretmask.MAX_RELEASED // 32):
+        st3.mask_message({"result": {"content": [{"type": "text", "text": " ".join(
+            "AK" + "IA" + format(i * 32 + k, "016d") for k in range(32))}]}}, 7, 1, None)
+        st3.release(None)
+    st3.mask_message({"result": {"content": [{"type": "text", "text": "key AK" + "IA" + "X" * 16}]}}, 7, 1, None)
+    gone, full = st3.release(None)
+    check("...the releases are capped: past MAX_RELEASED a release is refused, nothing evicted or released",
+          len(st3.released) == secretmask.MAX_RELEASED and not gone and full and "nothing was released" in full
+          and st3.held(), (len(st3.released), full))
     saved = {k: os.environ.get(k) for k in ("MCOMP_ACTION_LOG", "MCOMP_ACTION_LOG_DIR", "MCOMP_ACTION_LOG_KEY")}
     os.environ.update(MCOMP_ACTION_LOG="on", MCOMP_ACTION_LOG_DIR=os.path.join(TD, "actions-hold"),
                       MCOMP_ACTION_LOG_KEY=os.path.join(TD, "actionkey2", "action-log"))
@@ -1023,58 +846,51 @@ def owner_hold_checks():
                "secrets_held": 0, "secrets_shown": False}) is None)
 
 
-# --- review fixes, round 1: the action log and the hub's own capture reads after a guess's hold ended ------------------
-def fix1_checks():
-    print("# review fixes, round 1: a spent guess in the action log and in a --from field capture")
-    runq = os.path.join(TD, "run-quiet")
-    base, off = time.time(), [0.0]
-    st = secretmask.CaptureState("t", runq, None, ttl=2, clock=lambda: base + off[0])
-    st.mask_message({"result": {"content": [{"type": "text", "text": f"Secret access key {SHORT22}"}]}}, 7, 1, None)
-    off[0] = 1.5
-    st.mask_message({"result": {"content": [{"type": "text", "text": f"Secret access key {SHORT22}"}]}}, 7, 1, None)
-    off[0] = 2.1
-    st.sweep()
-    quiet = SHORT22 in st.quiet and not st.held()
-    saved = {k: os.environ.get(k) for k in ("MCOMP_RUN_DIR", "MCOMP_ACTION_LOG_DIR", "MCOMP_ACTION_LOG_KEY",
-                                            "MCOMP_ACTION_LOG_TEXT")}
-    os.environ.update(MCOMP_RUN_DIR=runq, MCOMP_ACTION_LOG_DIR=os.path.join(TD, "actions-quiet"),
-                      MCOMP_ACTION_LOG_KEY=os.path.join(TD, "actionkey4", "action-log"), MCOMP_ACTION_LOG_TEXT="keep")
-    try:
-        log = actionlog.ActionLog({"bridge_pid": 1}, cfg=actionlog.settings())
-        log.call("q1", "get_window_state", {})
-        log.result("q1", "get_window_state", {"result": {"content": [{"type": "text", "text": f"value {SHORT22}"}]}})
-        log.close()
-        off[0] = 10.0
-        st.sweep()
-        ended = not secretmask.open_shields(runq)
-    finally:
-        for k, x in saved.items():
-            os.environ.pop(k, None) if x is None else os.environ.__setitem__(k, x)
-    text = "".join(open(f).read() for f in glob.glob(os.path.join(TD, "actions-quiet", "**", "*.jsonl"), recursive=True))
-    check("while a spent guess's text is still masked, the action log (ACTION_LOG_TEXT=keep) keeps none of the VM's "
-          "text; the record closes when it ends", quiet and SHORT22 not in text and actionlog.HELD_TEXT in text and ended,
-          (quiet, ended, text[-300:]))
+# --- review fixes, round 2: placeholders are never captured; a message's own screenshots -------------------------------
+W_PH, W_EV = 19, 20
 
+
+def fix2_checks():
+    print("# review fixes, round 2: the hub's own words never captured as a key; a message that showed a key loses its "
+          "screenshots")
     base_world()
-    r = Running(MCOMP_CAPTURE_TTL_S="2", MCOMP_VAULT_DIR=os.path.join(TD, "v-none2"))
+    ws = json.load(open(os.path.join(STATE, "world.json")))["windows"]
+    ws[str(W_PH)] = {"pid": 56, "app": "browser", "title": "Copied", "url": CONSOLE + "/copied", "selection": None,
+                     "rows": [("text", "API key", secretmask.MASK)]}
+    ws[str(W_EV)] = {"pid": 57, "app": "browser", "title": "Many keys", "url": CONSOLE + "/many", "selection": None,
+                     "rows": [("text", f"Key {i}", "AK" + "IA" + format(i, "016d")) for i in range(70)]
+                     + [("text", "Secret access key", SECRET)]}
+    world(windows=ws)
+    r = Running(MCOMP_VAULT_DIR=os.path.join(TD, "v-none3"))
     renv = dict(r.env)
-    h = mcomp_sdk.Hub(env=renv, kind="sdk", timeout=30).connect()
     try:
-        h.call("get_window_state", {"pid": 50, "window_id": W_CONSOLE})
-        time.sleep(1.2)
-        h.call("get_window_state", {"pid": 50, "window_id": W_CONSOLE})
-        time.sleep(1.2)
-        r.hub.capture.sweep()
-        quiet = SECRET in r.hub.capture.quiet
-        res = cli(dict(renv), "--from", "field", "--role", "text", "--name", "Secret access key", "--window-id",
-                  str(W_CONSOLE), "--as", "proj/FIELD_KEY", "--json")
+        # (first, while nothing is on display: this message's own screenshot goes because it showed a key)
+        pem = "-----BEGIN " + "PRIVATE KEY-----\n" + "MIIE" + "A" * 9000 + "\n-----END PRIVATE KEY-----"
+        msg = {"jsonrpc": "2.0", "id": "fix2-1", "result": {"content": [
+            {"type": "text", "text": pem}, {"type": "image", "data": "iVBORw0KGgo=", "mimeType": "image/png"}]}}
+        n, _newly, shots = r.hub.mask_secrets(msg)
+        check("a result from no one window that showed a key too long for a handle loses its own screenshot (nothing "
+              "stays on display after it)", n >= 1 and shots == 1 and "BEGIN PRIVATE KEY" not in dumps(msg)
+              and not any(c.get("type") == "image" for c in msg["result"]["content"]), (n, shots))
+        res = cli(dict(renv), "--from", "field", "--role", "text", "--name", "API key", "--window-id", str(W_PH),
+                  "--pid", "56", "--as", "proj/PH_KEY", "--json")
         j = jres(res)
-        check("a --from field capture of a spent guess (the hub's own read masks it, no handle to put back) is refused, "
-              "never stored as the mask's words", quiet and res.returncode == 2 and "metacomputer's mask" in
-              j.get("reason", ""), (quiet, res.returncode, j))
+        check("a --from field capture whose value is the hub's own mask (the page shows its words) is refused, never "
+              "stored", res.returncode == 2 and "metacomputer's own words" in j.get("reason", ""), (res.returncode, j))
+        res = cli(dict(renv), "--from", "field", "--role", "text", "--name", "Secret access key", "--window-id",
+                  str(W_EV), "--pid", "57", "--as", "proj/EV_KEY", "--json")
+        j = jres(res)
+        check("...and one whose handle was pushed out in the same read (70 other keys) is refused, never its handle's "
+              "text", res.returncode == 2 and "a handle the hub no longer holds" in j.get("reason", ""),
+              (res.returncode, j))
+        check("...and the capture request's own check refuses the hub's words, a handle or its brackets in any value",
+              all(capture_requests.placeholder(v) for v in (secretmask.MASK, "x " + secretmask.MASK,
+                                                            "⟦secret habcdef2: 20 chars, looks like a key, no site⟧",
+                                                            "a⟦b", "c⟧d"))
+              and not capture_requests.placeholder(SECRET))
     finally:
-        h.close()
         r.stop()
+        base_world()
 
 
 # --- the vault: destinations, rules, the unlock ------------------------------------------------------------------------
@@ -1621,9 +1437,8 @@ def unit_fix_checks():
         print("# every window a secret shows in, and for as long as it shows (review F3, F11; audit 11, 12)")
         clock = [1000.0]
         st = secretmask.CaptureState("t", None, None, ttl=10, clock=lambda: clock[0])
-        # (a known format: a guess's display ends with its hold, false_positive_checks)
-        st.mask_message({"result": {"content": [{"type": "text", "text": f"key: {AKID}"}]}}, 7, 1, CONSOLE)
-        st.mask_message({"result": {"content": [{"type": "text", "text": f"again {AKID}"}]}}, 8, 1, None)
+        st.mask_message({"result": {"content": [{"type": "text", "text": f"key: {SECRET}"}]}}, 7, 1, CONSOLE)
+        st.mask_message({"result": {"content": [{"type": "text", "text": f"again {SECRET}"}]}}, 8, 1, None)
         check("a value shown again in a second window: that window's screenshots are withheld too", st.shielded(8) and st.shielded(7))
         clock[0] += 3600
         st.sweep()
@@ -2531,8 +2346,7 @@ def main():
         safe("the fixes against the hub and the vault", lambda: fix_checks(v, store, deploy, procs))
         record_cli_fix_checks()
         safe("what holds the computer, and the owner's commands", owner_hold_checks)
-
-        safe("review fixes, round 1 (the action log, a field capture)", fix1_checks)
+        safe("review fixes, round 2 (placeholders, a message's own screenshots)", fix2_checks)
         scan_checks()
     finally:
         for p in procs:

@@ -59,7 +59,9 @@ class SiteSecrets:
                                              bind=wid, tool_answer=bool(tool))
         newly = bool(set(self.capture.displays) - before)
         shots = 0
-        if res is not None and (self.capture.shielded(wid) if one and wid is not None else self.capture.any_shield()):
+        # A message that showed a secret loses its own screenshots whatever is on display after it (a value no handle
+        # holds, too long for one, puts no window on display for long); and any while a window is.
+        if res is not None and (n or (self.capture.shielded(wid) if one and wid is not None else self.capture.any_shield())):
             shots = secretmask.strip_screens(res)
         return n, newly, shots
     @staticmethod
@@ -91,7 +93,7 @@ class SiteSecrets:
         try:
             box = [text]
             self.capture.scrub(box)
-            return secretmask.mask_text(box[0], extra=self.capture.masked_values())
+            return secretmask.mask_text(box[0], extra=self.capture.held_values())
         except Exception:      # noqa: BLE001
             return "[withheld]"
     def _capture_sweep_run(self):
