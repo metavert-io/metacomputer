@@ -170,6 +170,11 @@ All notable changes to metacomputer are recorded here. The format follows
   the same one. A completion that fails it is `completed_unverified`, and its entry buys nothing until it's settled.
   Tests: `tests/test_vault_payments.py` section 16 (S5: a subtotal in EUR, or a subtotal currency that's a number or
   null, beside a USD total).
+- **In /agents.md, a spaced ellipsis or a stray mark isn't dropped** (`payments/merchant-rules/vault/MerchantRules.swift`
+  rulesBlocks). "Agents may buy. . .", "Agents may buy; ." or "Agents may buy. !" read as the permission alone: the
+  parts after it were empty once their mark was off, and dropped. Now such a part is kept as it is, which no rule
+  recognises, so the file is "can't tell". Tests: `payments/merchant-rules/tests/cases.json` (three "unclear"; every
+  earlier decision the same) and the selftest.
 - **In /agents.md, an ellipsis or a closing ";" isn't a permission** (`payments/merchant-rules/vault/MerchantRules.swift`
   rulesBlocks; docs/payments.md "Paying for things"). "Agents may buy..." or "Agents may buy;" before a documentation
   link read as permission (the marks were taken off). Now only one closing full stop or exclamation mark is taken off,

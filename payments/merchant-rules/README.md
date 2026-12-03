@@ -16,7 +16,8 @@ Before a card goes into a checkout, the vault reads what the merchant publishes 
   permissive form, any line that isn't a rule, a permissive form or one of `rulesNeutralLines`, an invisible character
   or a letter outside ASCII; and permissions that don't name buying, ordering, paying or checkout, `rulesCheckoutWords`,
   aren't checkout permission; a non-empty file needs one to read as allowed, and a question, a sentence ending in
-  ":", ",", "...", "…" or a block-final ";", or "check out" with a thing after it is never one; past 256 KiB a file is "can't tell"),
+  ":", ",", "...", "…" or a block-final ";", or "check out" with a thing after it is never one, and a part that
+  is only punctuation once its mark is off (". . .") is kept, so the file is "can't tell"; past 256 KiB a file is "can't tell"),
   `mcomp-vault merchant-rules` (anyone, no unlock: a site, or saved copies with
   `--file` and `--ucp-file`), and its selftest checks.
 - `manifest.json`: what it is and reads, its command, its words (lib/paykit/manifests.py).

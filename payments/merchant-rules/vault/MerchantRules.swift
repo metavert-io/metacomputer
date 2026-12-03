@@ -113,7 +113,10 @@ func rulesBlocks(_ s: String) -> [(heading: Bool, sentences: [String])] {
                 bare.removeLast()
             }
             bare = bare.trimmingCharacters(in: .whitespaces)
-            return bare.isEmpty ? nil : bare
+            // A part that is empty once its mark is off, or only punctuation ("Agents may buy. . .", "Agents may buy; ."),
+            // is kept as it was: it's no rule this knows, so the file is "can't tell", never read as the sentence before.
+            if bare.isEmpty || !bare.contains(where: { $0.isLetter || $0.isNumber }) { return words }
+            return bare
         }
         return (b.heading, sentences)
     }
@@ -583,6 +586,10 @@ private func merchantRulesSelftest(_ check: RailCheck) {
           ["Agents may buy...\n\nDocs: https://shop.example/r\n", "Agents may buy;\n\nDocs: https://shop.example/r\n", "Agents may buy\u{2026}\n",
            "## Agents may buy;\n", "Agents may buy..\n"].allSatisfy { !parseAgentsMD($0).understood }
           && parseAgentsMD("Agents may buy!\n").understood && parseAgentsMD("Agents may buy; agents may check out.\n").understood)
+    check("agents.md: a part that is empty or only punctuation once its mark is off (a spaced ellipsis, \"; .\", \". !\") "
+          + "leaves the file can't tell, never dropped",
+          ["Agents may buy. . .\n", "Agents may buy; .\n", "Agents may buy. !\n"].allSatisfy { !parseAgentsMD($0).understood }
+          && parseAgentsMD("Agents may buy.\n").understood)
     check("UCP profile: handlers and AP2", parseUCPProfile(Array(#"{"payment":{"handlers":[{"id":"dev.shopify.shop_pay"},{"id":"com.google.pay"}]},"capabilities":["dev.ucp.shopping.ap2_mandate"]}"#.utf8))
           .map { $0.handlers == ["com.google.pay", "dev.shopify.shop_pay"] && $0.ap2 && $0.shopify } == true)
 }

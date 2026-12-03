@@ -3943,7 +3943,7 @@ CLAIMS = [
      and 'r"(?<![^\\W_])" + pattern + r"(?![^\\W_])"' in raw(HUMAN)),
     ("docs/payments.md", r"\"Agents may check out our catalog\.\" is looking, not\s+buying: \"check out\" counts only on its own\)\. .*? "
                          r"one that asks it as a question \(\"Agents may buy\?\"\) or leads on to something else \(\"Agents\s+may buy:\", "
-                         r"\"Agents may buy\.\.\.\", a closing \";\"\), or a file past 256 KiB, is \"can't tell\" too",
+                         r"\"Agents may buy\.\.\.\", \"Agents may buy\. \. \.\", a closing \";\"\), or a file past 256 KiB, is \"can't tell\" too",
      lambda m: rules_understood()),
     ("docs/payments.md", r"or an amount whose line holds anything\s+but `\[currency\] number \[currency\]` and one phrase .*? the "
                          r"whole line must\s+match",

@@ -215,7 +215,7 @@ Before a card fill, the vault reads two files from the merchant's site, from you
   compare, search or fill a cart isn't permission to check out ("Agents may check out our catalog." is looking, not
   buying: "check out" counts only on its own). A non-empty file with no explicit checkout permission (only a title or a
   documentation link, say), one that asks it as a question ("Agents may buy?") or leads on to something else ("Agents
-  may buy:", "Agents may buy...", a closing ";"), or a file past 256 KiB, is "can't tell" too.
+  may buy:", "Agents may buy...", "Agents may buy. . .", a closing ";"), or a file past 256 KiB, is "can't tell" too.
 - `/.well-known/ucp`: the store's Universal Commerce Protocol profile, for its payment handler ids (like
   `dev.shopify.shop_pay`) and whether it mentions AP2.
 
