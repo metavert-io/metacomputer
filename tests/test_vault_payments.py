@@ -1933,7 +1933,7 @@ def run(td, procs):
         sunflag("total-visible")
         check("F12: a total element that isn't shown on the page is refused (hidden text isn't a total)", r.returncode == 2
               and "isn't shown" in js(r.stdout).get("reason", ""), r.stdout[-300:])
-        sflag("read-text", "Total $12.00\nApply discount\nTotal $5.00")      # (the line right after an amount: ordinary checkout words)
+        sflag("read-text", "Total $12.00\nPlace order\nTotal $5.00")         # (the line right after an amount: ordinary checkout words)
         r = client("pay", "visa", "--vm", "pvm", "--origin", SITE, "--total-selector", "#totals")
         check("F12: two different amounts after \"Total\": unclear, refused, and the agent is told to hand payment over", r.returncode == 2
               and "different amounts" in js(r.stdout).get("reason", "") and "handoff" in js(r.stdout), r.stdout[-300:])
