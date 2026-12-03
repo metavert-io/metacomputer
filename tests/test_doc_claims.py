@@ -1008,12 +1008,32 @@ def amount_runs_on():
             and "if amountLineBreaks.contains(c) { lines.append(\"\") }" in pt
             and "let (money, w) = amountLine(amountText, cardCurrency: cardCurrency)" not in pt and "var (money, w) = amountLine(amountText, cardCurrency: cardCurrency)" in pt
             and "numberRunsOn" not in p and "amountMagnitudeWords" not in p
-            and "if money != nil, lastCut, at >= lines.count - 1 || nextAt == nil || nextAt == lines.count - 1 {" in pt
+            and "if lastCut, at >= lines.count - 1 || (money != nil && (nextAt == nil || nextAt == lines.count - 1)) {" in pt
             and "if money != nil, let n = nextAt, amountContinues(lines[n]) {" in pt
-            and 'if !matches(t, "[0-9]") { return (nil, "no amount follows it") }' in f
+            and f.count('"no amount follows it"') == 1 and 'if !matches(t, "[0-9]") {' in f
+            and f.index('if !matches(t, "[0-9]") {') < f.index('"no amount follows it"') < f.index('if !matches(t, "^(?:')
+            and '"its amount can\'t be read one way only (its amount has no currency and no cents)"' in f
             and 'if let count = g(4) ?? g(5), count.count == 3, !matches(num, "[.,][0-9]{1,2}$") {' in f
-            and "let textCut = cut || text.count > relayTextMax" in pt
+            and "let textCut = cuts.map { i >= $0.count || $0[i] } ?? false" in pt
+            and "if cut || texts.contains(where: { reachesCap($0, relayTextMax) }) {" in pt
+            and "if texts.count > 20 {" in pt and "if places.count > 50 {" in pt and ".prefix(50)" not in pt and ".prefix(20)" not in pt
             and 'if let mm = money { found.append(mm) } else if let ww = w, ww != "no amount follows it" { why = ww }' in p)
+
+
+def nothing_cut_read_as_whole():
+    """Round eight: the helper says when it cut a text (cut: true, at READ_MAX in the page's script and in Python); the vault
+    counts a text cut when the helper says so or it reaches relayTextMax in characters, UTF-16 units or scalars, and a cut
+    total element refuses outright; human mode reports each place's 120-character slice and the page's own cut, and
+    readTotal passes both on."""
+    fill, guest, human, ps = raw(FILL), raw("vault/Guest.swift"), raw(HUMAN), raw("vault/PaymentServer.swift")
+    return (fill.count('cut: t.length > " + str(READ_MAX) + "') == 2
+            and '"cut": got.get("cut") is True or (isinstance(text, str) and len(text) > READ_MAX)' in fill
+            and "|| reachesCap(s, relayTextMax)" in guest
+            and "s.count >= cap || s.utf16.count >= cap || s.unicodeScalars.count >= cap" in raw("vault/Payments.swift")
+            and '[len(whole) > h + 120 for h in hits]' in human and '"cuts": cuts, "cut": cut}' in human
+            and "let cuts = zip(texts, cs).map { flag($0.1) == true || reachesCap($0.0, 120) }" in human
+            and "parsePageTotal(tx, befores: bs, cardCurrency: currency, label: label, cut: h.cut, cuts: h.cuts)" in ps
+            and "parsePageTotal([read.text], cardCurrency: currency, label: label, cut: read.cut)" in ps)
 
 
 def vault_types_on_its_own_path():
@@ -3882,11 +3902,19 @@ CLAIMS = [
                     r"one phrase .*? Any other word, number, symbol, punctuation, currency, or a\s+character outside printable ASCII, "
                     r"the listed spaces .*? and those\s+symbols refuses it",
      lambda m: amount_runs_on()),
-    ("SECURITY.md", r"That next non-empty line can't carry the amount on either: .*? Nothing is read past what's read after the "
-                    r"label \(1,024\s+characters\) or past the end of a page's text cut at 8,192: .*? A line with a digit is an amount or "
-                    r"a refusal, never passed over .*? An item count is 1 to 9999 with no leading zero",
-     lambda m: amount_runs_on() and "relayTextMax = 8192" in raw("vault/Codes.swift") and ".prefix(1024)" in raw("vault/Payments.swift")
-     and "gr.cut = cut" in raw("vault/Guest.swift") and "cut: read.cut)" in raw("vault/PaymentServer.swift")),
+    ("SECURITY.md", r"That whole next non-empty line can't carry the amount on either: a digit, a currency symbol .*? an operator .*? "
+                    r"a currency code in any case or a word that scales or operates on an amount .*? anywhere on it refuses the total, "
+                    r".*? a single word other than a few ordinary page words .*? Nothing cut off is ever read as whole: a total element "
+                    r"whose text the VM's\s+helper cut at 8,192 \(it says so; from an older helper that doesn't, a text that reaches "
+                    r"8,192 in characters, UTF-16\s+units or scalars counts as cut\) is refused outright, .*? and so is a\s+human-mode "
+                    r"page whose text was cut where it was read .*? Past the 1,024 characters read after the label, or past the end of "
+                    r"human mode's 120 characters\s+from each place, .*? a place whose amount's\s+line is the last one read refuses it "
+                    r"whatever that line holds\. More places than are read \(50 in a text, 20 texts\)\s+refuse it too, never truncated\. "
+                    r"A line with a digit or a currency is an amount or a refusal, never passed over .*? An item count is 1 to 9999",
+     lambda m: amount_runs_on() and nothing_cut_read_as_whole() and "relayTextMax = 8192" in raw("vault/Codes.swift")
+     and ".prefix(1024)" in raw("vault/Payments.swift") and "gr.cut = cut" in raw("vault/Guest.swift")
+     and all(w in raw("vault/Payments.swift") for w in ('"excl"', '"monthly"', '"approx"', '"billed"', '"each"'))
+     and "let amountLoneWords: Set<String> = [\"continue\"" in raw("vault/Payments.swift")),
     ("docs/payments.md", r"or an amount whose line holds anything\s+but `\[currency\] number \[currency\]` and one phrase .*? the "
                          r"whole line must\s+match",
      lambda m: amount_runs_on()),

@@ -459,7 +459,13 @@ final class GuestRunner {
         let origin = (o["origin"] as? String).flatMap { v in allowed.first { $0 == v } }
         var text = ""
         var cut = false
-        if let tx = o["text"] { guard let s = tx as? String else { return GuestRead(ok: false, origin: nil, text: "", links: [], reason: "the VM side answered in an unexpected form") }; text = String(s.prefix(relayTextMax)); cut = s.count > relayTextMax }
+        if let tx = o["text"] {
+            guard let s = tx as? String else { return GuestRead(ok: false, origin: nil, text: "", links: [], reason: "the VM side answered in an unexpected form") }
+            text = String(s.prefix(relayTextMax))
+            // Cut where it was read: the helper says so (it slices at READ_MAX), or, from a helper that doesn't, the text
+            // reaches relayTextMax in any unit it may have been sliced in (JavaScript's UTF-16 units, Python's scalars).
+            cut = (o["cut"] as? NSNumber).map { CFGetTypeID($0) == CFBooleanGetTypeID() && $0.boolValue } == true || reachesCap(s, relayTextMax)
+        }
         var links: [String] = []
         if let ls = o["links"] {
             guard let arr = ls as? [Any], arr.count <= 20, arr.allSatisfy({ ($0 as? String).map { $0.count <= codeLinkMax } ?? false }) else {
@@ -484,7 +490,7 @@ struct GuestRead {
     var reason: String?
     var visible: Bool? = nil        // a total's element is shown (what=total), as the VM's helper says
     var topChecked = false          // the helper held the tab itself to top_origins
-    var cut = false                 // the page's text was longer than relayTextMax: what's here ends at a cut, not its end
+    var cut = false                 // the text was cut where it was read (the helper says so, or it reaches relayTextMax)
 }
 
 /// Why a fill or a check failed, in this process's words: the reasons secret-fill gives, matched by what they say,

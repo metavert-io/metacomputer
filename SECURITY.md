@@ -4132,16 +4132,26 @@ a purchase sends one.
    character outside printable ASCII, the listed spaces (space, tab, no-break, narrow no-break, thin space) and those
    symbols refuses it (`$1.2345`, `$12.34.56`, `CHF 1'234.50`, `$1 2345.00`, `$1e3`, `1 USD million`, `1 € 234.00`,
    `$5 hundred`, `$10 x 100`, `$12.34, GBP`, `$12.34 in EUR`), and so does such a character on the line right after the
-   amount's. That next non-empty line can't carry the amount on either: it must start with a word, and not a single
-   letter, a currency code in any case, or a word that scales or operates on it (`$1.5` then `million`, `K`, `GBP`,
-   `+ $990`, `234.00`: refused; `Place order`, `Pay now`: fine). Nothing is read past what's read after the label (1,024
-   characters) or past the end of a page's text cut at 8,192: an amount's line, or the next, that goes on past it is
-   refused. A line with a digit is an amount or a refusal, never passed over (`Total MX$1000.00` beside a second
-   `Total $1.00` refuses the total); only a place whose next word names a part of the price (`Total savings`) or whose
-   line holds no digit doesn't count. An item count is 1 to 9999 with no leading zero, and three digits right after a
-   number with no cents refuse it (`$1 500 items` could be $1,500). So `Total $12.34`, `Total: USD 12.34`, `Total 12.34 EUR`, `Total €1 234,56`, `Total JPY 1200`, `Total
-   $12.34 incl. VAT` and `Total $12 2 items` read; `Total $100.00 Total savings $1.00` on one line doesn't (on two
-   lines, the first reads). More totals are refused this way and the agent hands payment to you: the accepted cost of
+   amount's. That whole next non-empty line can't carry the amount on either: a digit, a currency symbol (`MX$`, `£`),
+   an operator (+ - * / = × ÷ %), a currency code in any case or a word that scales or operates on an amount
+   (`million`, `K`, `x`, `each`, `monthly`, `excl.`, `approx`, `billed`) anywhere on it refuses the total, as do a
+   first token that isn't plain letters (`CA$`, `(USD)`), a first word that is a single letter or a connective (`in`,
+   `to`, `per`), and a single word other than a few ordinary page words (`BTC`, `pesos`: refused; `Place order`, `Pay
+   now.`, `Continue to payment`: fine). Nothing cut off is ever read as whole: a total element whose text the VM's
+   helper cut at 8,192 (it says so; from an older helper that doesn't, a text that reaches 8,192 in characters, UTF-16
+   units or scalars counts as cut) is refused outright, so a second `Total` can't hide past the cut, and so is a
+   human-mode page whose text was cut where it was read (a node's 4,096 characters, the page's 65,536, or the walk's
+   node or depth limit). Past the 1,024 characters read after the label, or past the end of human mode's 120 characters
+   from each place, an amount's line or the next that goes on past it refuses the total, and a place whose amount's
+   line is the last one read refuses it whatever that line holds. More places than are read (50 in a text, 20 texts)
+   refuse it too, never truncated. A line with a digit or a currency is an amount or a refusal, never passed over
+   (`Total MX$1000.00`, `Total 1000` with no currency and no cents, or `Total $` with its amount on the line below,
+   beside a second `Total $1.00`, refuses the total); only a place whose next word names a part of the price (`Total
+   savings`) or whose line holds no digit and no currency (`Total summary`) doesn't count. An item count is 1 to 9999
+   with no leading zero, and three digits right after a number with no cents refuse it (`$1 500 items` could be
+   $1,500). Any invisible character or space between a word and the label is skipped (`Sub\u00adtotal` is a subtotal). So `Total $12.34`, `Total: USD 12.34`, `Total 12.34 EUR`, `Total €1 234,56`, `Total JPY 1200`, `Total
+   $12.34 incl. VAT` and `Total $12 2 items` read; `Total $100.00 Total savings $1.00` doesn't, on one line or two
+   (the line right after an amount may hold no amount). More totals are refused this way and the agent hands payment to you: the accepted cost of
    never reading part of a number as the total. Only
    an amount and a currency come out of that text. An explicit currency is kept as written: one this doesn't support is
    refused, never read as the card's; with no currency at all the amount has none, which a card

@@ -92,7 +92,8 @@ if rec["human"]:
     origin = val("human-origin", origins[0])
     if req.get("mode") == "total":
         texts = json.loads(val("human-totals", '["Total $9.99"]'))
-        out = {{"ok": True, "mode": "total", "origin": origin, "texts": texts, "befores": json.loads(val("human-befores", json.dumps([""] * len(texts))))}}
+        out = {{"ok": True, "mode": "total", "origin": origin, "texts": texts, "befores": json.loads(val("human-befores", json.dumps([""] * len(texts)))),
+               "cuts": json.loads(val("human-cuts", json.dumps([False] * len(texts)))), "cut": val("human-cut", "0") == "1"}}
     elif origin not in origins:
         out = {{"ok": False, "denied": True, "reason": "the human-mode site is " + origin + ", which isn't allowed here"}}
     elif req.get("mode") == "check":
@@ -109,6 +110,8 @@ elif user == "mcfill":
         out = {{"ok": False, "denied": True, "reason": "no open tab on " + ", ".join(tops) + " in the driver's Chrome; open the site first"}}
     elif mode == "read":
         out = {{"ok": True, "mode": "read", "origin": origin, "text": val("read-text", "Total $12.34")}}
+        if os.path.exists(os.path.join(d, "read-cut")):
+            out["cut"] = val("read-cut") == "1"     # what the helper says (an older helper says nothing)
         if req.get("what") == "total":
             out["visible"] = val("total-visible", "1") == "1"
     elif flag("swap-next"):
@@ -923,12 +926,30 @@ def offline_human():
             ("paragraph", "", S(show), "Total $10.80", None, []), ("paragraph", "", S(show), "Total savings $1.00", None, []),
             ("entry", "Card number", S(show, ed), "", None, [])]
     t = tvc.FakeTree("Firefox", [tvc.firefox("http://localhost:8000/checkout.html", "http://localhost:8000/checkout.html", "Checkout", page)])
-    got = H.page_text(t, t.pid, None, ["http://localhost:8000"], "Total")
-    o, texts, befores = tuple(got) + (None,) * (3 - len(got))           # an older helper gives no befores
+    o, texts, befores, cuts, cut = H.page_text(t, t.pid, None, ["http://localhost:8000"], "Total")
     check("human mode: every place \"Total\" is (not \"Subtotal\") on the site the address bar names comes back for the vault to read, "
-          "with the words before it (F12: so \"Sub-total\" isn't taken for the total)",
+          "with the words before it (F12: so \"Sub-total\" isn't taken for the total), and nothing cut on a short page",
           o == "http://localhost:8000" and len(texts) == 3 and texts[1].startswith("Total $10.80") and texts[2].startswith("Total savings")
-          and befores is not None and len(befores) == 3 and befores[0].endswith("Sub-"), (o, texts, befores))
+          and befores is not None and len(befores) == 3 and befores[0].endswith("Sub-") and cuts == [False] * 3 and cut is False,
+          (o, texts, befores, cuts, cut))
+    # T13 (the eighth review): what was cut is said. Each place's 120 characters say whether they stopped short of the
+    # page's text; the page says whether its own text was cut where it was read (a node at 4,096, the page at 65,536, the
+    # walk at its node limit).
+    def human_read(nodes):
+        tt = tvc.FakeTree("Firefox", [tvc.firefox("http://localhost:8000/c", "http://localhost:8000/c", "Checkout", nodes)])
+        return H.page_text(tt, tt.pid, None, ["http://localhost:8000"], "Total")
+    para = lambda x: ("paragraph", "", S(show), x, None, [])
+    one = human_read([para("Total $1.5" + " " * 115 + "million")])
+    long_node = human_read([para("Total $12.34"), para("Place order"), para("x" * 5000)])
+    many = human_read([para("Total $12.34"), para("Place order")] + [para("y" * 4000) for _ in range(18)])
+    deep = (lambda f: f(f, 70))(lambda f, n: ("section", "", S(show), "", None, [f(f, n - 1)] if n else [para("Total $9.00")]))
+    walk_cut = human_read([para("Total $12.34"), para("Place order"), deep])
+    check("T13: human mode: a place whose 120 characters stop short of the page's text says so (\"Total $1.5\", 115 spaces, "
+          "\"million\" in one node), and the page says it was cut when a node's text reaches 4,096, the page's 65,536, or the "
+          "walk its depth limit; a short page says neither",
+          one[3] == [True] and len(one[1][0]) == 120 and one[4] is False and long_node[4] is True and many[4] is True
+          and walk_cut[4] is True and cuts == [False] * 3 and cut is False,
+          (one[3:], long_node[3:], many[3:], walk_cut[3:]))
     try:
         H.page_text(t, t.pid, None, ["https://shop.example"], "Total")
         ok = False
@@ -1899,7 +1920,7 @@ def run(td, procs):
         r = client("pay", "visa", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total", "--total-label", "Total savings")
         check("F12: --total-label can't name a part of the price (\"Total savings\"): refused before anything is read or asked",
               r.returncode == 2 and "part of the price" in js(r.stdout).get("reason", "") and "Type visa" not in u.text()[t12a:], r.stdout[-300:])
-        sflag("read-text", "Total $100.00\nTotal savings $1.00")
+        sflag("read-text", "Total $100.00\nPlace order\nTotal savings $1.00")   # (the line right after an amount may hold no amount)
         p = bg("pay", "visa", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
         u.expect("Type visa to allow this one purchase", timeout=60)
         t12 = u.text()
@@ -1912,7 +1933,7 @@ def run(td, procs):
         sunflag("total-visible")
         check("F12: a total element that isn't shown on the page is refused (hidden text isn't a total)", r.returncode == 2
               and "isn't shown" in js(r.stdout).get("reason", ""), r.stdout[-300:])
-        sflag("read-text", "Total $12.00\nDiscount -$7.00\nTotal $5.00")
+        sflag("read-text", "Total $12.00\nDiscount applied\nTotal $5.00")    # (the line right after an amount may hold no amount)
         r = client("pay", "visa", "--vm", "pvm", "--origin", SITE, "--total-selector", "#totals")
         check("F12: two different amounts after \"Total\": unclear, refused, and the agent is told to hand payment over", r.returncode == 2
               and "different amounts" in js(r.stdout).get("reason", "") and "handoff" in js(r.stdout), r.stdout[-300:])
@@ -3070,8 +3091,78 @@ def run(td, procs):
               and r12b.returncode == 0 and js(r12b.stdout).get("total") == "USD 0.40"
               and all(f"PASS  page total '{t}'" in st.stdout for t in shapes12)
               and "PASS  page totals: an amount's line, or the next, that goes on past the window" in st.stdout
-              and "PASS  page totals: a page's text cut at relayTextMax" in st.stdout,
+              and "PASS  page totals: a page's text that was cut where it was read" in st.stdout,
               (bad12, r12b.stdout[-200:], [ascii(t) for t in shapes12 if f"PASS  page total '{t}'" not in st.stdout]))
+        # T13 (the eighth review). Nothing cut is read as whole: a text the helper cut at 8192 (it says so; an older
+        # helper's is caught by its length in any unit: ASCII, CRLF, emoji) refuses outright, as does a cut page in human
+        # mode; a "Total" whose amount's line is the last one read refuses whatever it holds; a number with no currency and
+        # no cents, a currency apart from its amount, or more places than are read refuse rather than let another "Total"
+        # win; the whole next line is read.
+        def js_slice(x, n=8192):                 # the helper's page script: String.slice counts UTF-16 units
+            u = x.encode("utf-16-le")[:2 * n]
+            return u.decode("utf-16-le", "ignore")
+        cut13 = [("x" * 8180 + "Total $12.34\nmillion", None), ("x" * 8180 + "Total $12.34\nmillion", "1"),
+                 ("\r\n" * 4090 + "Total $12.34\nmillion", None), ("\U0001F600" * 4090 + "Total $12.34\nmillion", None),
+                 ("Total $12.34\nPay now\n" + "x" * 8180 + "\nTotal $9999.00", None), ("Total $12.34\nPay now", "1")]
+        bad13 = {}
+        for txt, flag13 in cut13:
+            sflag("read-text", js_slice(txt))
+            if flag13:
+                sflag("read-cut", flag13)
+            r13 = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
+            sunflag("read-cut")
+            bad13["cut " + ascii(txt[-30:]) + (" (says cut)" if flag13 else "")] = (r13.returncode, js(r13.stdout).get("reason", "")[:140])
+            if r13.returncode == 0:
+                client("pay", "--purchase", js(r13.stdout).get("purchase_id") or "0" * 32, "--done")
+        lines13 = ["Total" + " " * 1024 + "$1000.00\nTotal $1.00", "Total:" + "\n" * 1024 + "$1000.00\nTotal $1.00",
+                   "Total" + " " * 1023 + "$1000.00\nTotal $1.00", "Total 1000\nTotal $1.00", "Total 1,000\nTotal $1.00",
+                   "Total 12.5\nTotal $1.00", "Total 1000 incl. VAT\nTotal $1.00", "Total:\n$12.34\nMX$", "Total:\n$12.34\nCA$",
+                   "Total:\n$12.34\nHK$5", "Total $10.00\nexcl. $990.00 tax", "Total $12.34\nbilled in GBP", "Total $1.5\nkilo",
+                   "Total $12.34\nBTC", "Total $1.00\n" + "Sub total $0.00\n" * 49 + "Total $9999.00", "Total $\n1000.00\nTotal $1.00",
+                   "Total USD\n1000.00\nTotal $1.00", "Sub\u00adtotal $1.00"]
+        for txt in lines13:
+            sflag("read-text", txt)
+            r13 = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
+            bad13[ascii(txt[:24]) + "..." + ascii(txt[-12:])] = (r13.returncode, js(r13.stdout).get("reason", "")[:140])
+            if r13.returncode == 0:
+                client("pay", "--purchase", js(r13.stdout).get("purchase_id") or "0" * 32, "--done")
+        # Human mode: a place's 120 characters that end in the amount's line, or a page cut where it was read, refuse.
+        for texts13, cuts13, pagecut13 in ((["Total $1.5" + " " * 110], [True], "0"), (["Total $1.5" + " " * 110], [False], "0"),
+                                           (["Total $9.99 \n Pay now"], [False], "1")):
+            sflag("human-totals", json.dumps(texts13))
+            sflag("human-cuts", json.dumps(cuts13))
+            sflag("human-cut", pagecut13)
+            r13 = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--human")
+            bad13["human " + ascii(texts13[0][:14]) + " cuts=%s cut=%s" % (cuts13, pagecut13)] = (r13.returncode, js(r13.stdout).get("reason", "")[:140])
+            if r13.returncode == 0:
+                client("pay", "--purchase", js(r13.stdout).get("purchase_id") or "0" * 32, "--done")
+        good13 = {}
+        for kind, txt in (("page", "Total summary\nTotal $0.10"), ("page", "Total $0.20\nContinue to payment"),
+                          ("human", "Total $0.30 \n Place order \n " + "x" * 100)):
+            if kind == "page":
+                sflag("read-text", txt)
+                r13 = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
+            else:
+                sflag("human-totals", json.dumps([txt[:120]]))
+                sflag("human-cuts", json.dumps([True]))
+                sflag("human-cut", "0")
+                r13 = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--human")
+            good13[ascii(txt[:30])] = (r13.returncode, js(r13.stdout).get("total"), js(r13.stdout).get("reason", "")[:120])
+            client("pay", "--purchase", js(r13.stdout).get("purchase_id") or "0" * 32, "--done")
+        for n13 in ("human-totals", "human-cuts", "human-cut"):
+            sunflag(n13)
+        sflag("read-text", "Total $1.00")
+        check("T13: an agent card pays nothing at a page whose total's text was cut where it was read (8,180 characters then "
+              "\"Total $12.34\" and \"million\" past the cut, the helper saying so or not, after ASCII, CRLFs or emoji; a second "
+              "\"Total\" past the cut), whose \"Total\" has its amount on the last line read (1,023 or 1,024 spaces) beside a second, "
+              "a number with no currency and no cents (1000, 1,000, 12.5) or a currency apart from its amount ($, USD) beside a "
+              "second, a next line that holds a currency, a code, an operator or a scale word (MX$, CA$, excl. $990.00 tax, "
+              "billed in GBP, kilo, BTC), more places than are read (51), or a soft hyphen in \"Sub\u00adtotal\"; nor in human mode "
+              "at a place whose 120 characters end in its amount's line or a page cut where it was read; \"Total summary\" then a "
+              "Total, \"Continue to payment\" after the amount and a human-mode place cut after \"Place order\" are paid",
+              all(v[0] == 2 for v in bad13.values())
+              and [v[:2] for v in good13.values()] == [(0, "USD 0.10"), (0, "USD 0.20"), (0, "USD 0.30")],
+              (bad13, good13))
         check("T9: an agent card at a page whose total has an invisible character after a space, punctuation after the spaces, "
               "or a second currency two spaces on, pays nothing (refused: can't be read one way only, or two currencies); and "
               "the selftest's shapes (any character outside printable ASCII and the known symbols refused; 12.34  USD and "

@@ -650,9 +650,9 @@ extension UnlockServer {
                    windowID: Int?, currency: String?) -> (Money?, String?) {
         let to = TimeInterval(min(60, remaining()))
         if human {
-            let (o, texts, befores, why) = runner.humanTotal(t, origins: [origin], label: label, windowID: windowID, timeout: to)
-            guard o == origin, let tx = texts, let bs = befores else { return (nil, why ?? "the page isn't on \(origin)") }
-            return parsePageTotal(tx, befores: bs, cardCurrency: currency, label: label)
+            let h = runner.humanTotal(t, origins: [origin], label: label, windowID: windowID, timeout: to)
+            guard h.origin == origin, let tx = h.texts, let bs = h.befores else { return (nil, h.why ?? "the page isn't on \(origin)") }
+            return parsePageTotal(tx, befores: bs, cardCurrency: currency, label: label, cut: h.cut, cuts: h.cuts)
         }
         var rq: [String: Any] = ["mode": "read", "what": "total", "origins": [origin], "top_origins": [origin], "selector": selector ?? "", "field": "text"]
         if let pr = profile { rq["profile"] = pr }

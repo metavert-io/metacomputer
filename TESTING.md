@@ -3447,7 +3447,8 @@ only, the test's ssh stand-in runs this repository's secret-fill as the desktop 
   - no known desktop user (nothing filled), and a hung browser (the deadline);
   - a purchase's `top_origins`: the tab held to the shop while a card field is in a payment form's frame (the fill says
     `top_checked`), a tab on the payment form's own site refused, `top_origins` outside `origins` refused; and
-    `what: total`, the shown element's text, with a hidden one reported as not shown;
+    `what: total`, the shown element's text, with a hidden one reported as not shown, and whether it was cut: a text
+    past 8,192 cut here, the page script's own `cut`, a short one not cut;
   - open mode (a one-time sign-in link), with the fake's `Fetch` interception: a link that lands on the site; a server
     redirect to another site, a hop through another site and back, and the page's own move soon after it loads and two
     seconds later, each stopped before the tab visits it (unnamed); a protocol error while it watches with a move to
@@ -3468,6 +3469,8 @@ only, the test's ssh stand-in runs this repository's secret-fill as the desktop 
     a total below an `overflow-x:clip` box or in a sticky order summary hanging below one is shown, as is one in a
     sideways-scrolling table and a summary further down a page whose body has `overflow-x:hidden`, while one scrolled out
     of that table or below an `overflow-y:clip` box is hidden;
+  - says when a read cut an element's text at 8,192 UTF-16 units (an emoji-filled text, 4,096 characters after the cut,
+    and one of many short lines: `cut: true`; a short one `cut: false`), for a total and a relay's text alike;
   - finds the profile from the browser's own command line, with no `/proc`;
   - checks a page that redefines `type`, `activeElement` and `self.origin` in its own
     world.
@@ -3488,7 +3491,7 @@ manual steps below.
 
 ### Paying for things: `tests/test_vault_payments.py`, `tests/test_payments_vm.py`
 
-`python3 tests/test_vault_payments.py` (236 checks, 237 with the AP2 SDK, 238 with `MCOMP_TEST_PUBLIC_NET=1` too; about 7 minutes with its build; no VM) runs itself inside a
+`python3 tests/test_vault_payments.py` (238 checks, 239 with the AP2 SDK, 240 with `MCOMP_TEST_PUBLIC_NET=1` too; about 7 minutes with its build; no VM) runs itself inside a
 stand-in agent session (a process named `claude`), so it doesn't matter what runs it. It uses a TEST build of the vault, an ssh stub
 for the VM, a stand-in merchant on this Mac's loopback (its `/agents.md` and UCP profile, served as the check says; the
 test build fetches loopback origins only with `MCOMP_VAULT_TEST_FETCH_LOOPBACK=1`) and a stand-in for Shopify's `shop`
@@ -3563,6 +3566,12 @@ must be [currency] number [currency] [one phrase]: "1 USD million", "$5 hundred"
 "$990" and a split word on the next line refused, "Total:" then "$0.50 incl. VAT" paid; T12 (section 15, before T9), the
 grammar's edges: the next line carrying the amount on, a digit-bearing first "Total" beside a second, a three-digit item
 count after a whole number, a line going on past the window read: refused; "Total:" then "$0.40" then "Place order" paid;
+T13 (section 15, before T9, and the offline human-mode checks), nothing cut read as whole: a total element the helper
+cut at 8,192 (said or not, after ASCII, CRLFs or emoji) and a second "Total" past the cut, an amount's line that is the
+last one read, "Total 1000" or "Total $" above "1000.00" beside a second, a next line holding "MX$", "CA$", "excl.
+$990.00 tax", "billed in GBP", "kilo" or "BTC", 51 places, "Sub\u00adtotal", and in human mode a place cut in its amount's
+line or a cut page: refused; "Total summary" then a Total, "Continue to payment" and a human-mode place cut after "Place
+order" paid; the human-mode script's per-place and page cuts (a node at 4,096, the page at 65,536, the depth limit);
 T4 (section 16, after S5), a subtotal currency that's a long run of digits,
 never in the response, the terminal or the audit log ("an invalid currency"); T5 (section 16), 16 requests held behind a
 running completion (raw socket clients), then `secrets lock`: answered at once, the run stopped; T6 (section 16), the

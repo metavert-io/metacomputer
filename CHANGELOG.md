@@ -278,7 +278,19 @@ All notable changes to metacomputer are recorded here. The format follows
   refused; "Pay now" is fine); a line with a digit is an amount or a refusal, so "Total MX$1000.00" or "Total 1000
   pesos" beside a second "Total $1.00" refuses the total; "Total savings" (a part of the price named after the label)
   isn't a place; an item count is 1-9999 without a leading zero, and three digits right after a number with no cents
-  refuse it ("$1 500 items"); a thin space counts in the word before the label ("Sub\u2009total"). Test: T12.
+  refuse it ("$1 500 items"); a thin space counts in the word before the label ("Sub\u2009total"). Test: T12. Round
+  eight: nothing cut is read as whole. The VM's `secret-fill` now says when it cut a text at 8,192 (`cut`; the page's
+  script slices UTF-16 units), and the vault also counts a text that reaches 8,192 in characters, UTF-16 units or
+  scalars as cut (an older helper); a cut total element is refused outright, so a second "Total" past the cut can't
+  hide. Human mode says, per place, whether its 120 characters stopped short of the page's text, and whether the page
+  was cut where it was read (a node at 4,096, the page at 65,536, the walk's limits): a cut page is refused, and a
+  place cut in its amount's line or the next refuses the total. A "Total" whose amount's line is the last one read
+  refuses whatever that line holds; a number with no currency and no cents ("Total 1000") and a currency apart from
+  its amount ("Total $" above "1000.00") refuse rather than pass the place over; more than 50 places or 20 texts refuse
+  rather than truncate; the whole next line is read (a digit, a currency symbol, an operator, a currency code in any
+  case or a scale word anywhere, "CA$", "(USD)", a single word other than a few ordinary page words: "BTC", "pesos");
+  any invisible character or space before the label is skipped ("Sub\u00adtotal"). Changed: "Total $100.00" then
+  "Total savings $1.00" on the next line is refused. Test: T13.
 - **A result the hub's checks didn't finish no longer goes out as if checked** (`lib/hubguards/__init__.py` run_each;
   SECURITY.md "The hub and its guards", "Hidden page text"). The steps the hub runs on a call's result shared one try:
   one that raised skipped every step after it, and the answer still went out. A `run_steps` answer whose
