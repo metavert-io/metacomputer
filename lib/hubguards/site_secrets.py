@@ -11,7 +11,7 @@ import json
 import hub_notes
 import secretmask
 from hubguards import DONE, Refusal
-from hubguards.targets import steps_of
+from hubguards.targets import steps_of, window_keys
 
 SECRET_CHECK_FAILED = ("metacomputer couldn't check this answer for secrets a site made, so it isn't passed on. Call the "
                        "tool again; if it keeps failing, the hub log says why (metacomputer hub status)")
@@ -20,14 +20,46 @@ SECRET_CHECK_FAILED = ("metacomputer couldn't check this answer for secrets a si
 ONE_WINDOW_READS = ("get_window_state", "verify_state", "get_browser_state", "page", "zoom")
 
 
-def named_windows(tool, args):
-    """Every window a call names: its own window_id and, for a batch, each step's and its observation's."""
-    ws = [args.get("window_id")]
+# list_windows' arguments that don't filter what it lists (config/driver-mcp-cache.json: app, pid and on_screen_only
+# filter; session doesn't).
+LIST_QUIET_ARGS = ("session",)
+
+
+def unfiltered_list(args):
+    """Whether a list_windows call lists every window: no app, no pid (0 and "0" are filters too), on_screen_only absent
+    or exactly false, and no other argument but a session."""
+    return (args.get("app") is None and args.get("pid") is None
+            and (args.get("on_screen_only") is None or args.get("on_screen_only") is False)
+            and all(v is None for k, v in args.items() if k not in LIST_QUIET_ARGS + ("app", "pid", "on_screen_only")))
+
+
+def named_windows(hub, tool, args, res=None):
+    """Every window a call names, as the guards read a call (hubguards/targets.py: window_keys, step_windows): its own
+    window_id (a nested target too) and, for a batch, each step's (its action's, its wait_for's and expect's), its
+    observation's, and the window its result says it observed. hub None (the action-log relay): without the hub's
+    model of the batch (step_windows), the ids the call and its steps name."""
+    ws = [window_keys(args).get("window_id")]
     if tool == "run_steps":
-        ws += [a.get("window_id") for _t, a in steps_of(args) if isinstance(a, dict)]
+        ws += [window_keys(a).get("window_id") for _t, a in steps_of(args) if isinstance(a, dict)]
+        try:
+            if hub is not None:
+                ws += [w.get("window_id") for _i, _t, _a, wins in hub.step_windows(args) for w in wins
+                       if isinstance(w, dict)]
+        except Exception:      # noqa: BLE001  (the model of a batch the hub can't read: the steps' own ids still count)
+            pass
+        for st in args.get("steps") or [] if isinstance(args.get("steps"), list) else []:
+            for k in ("wait_for", "expect"):
+                v = st.get(k) if isinstance(st, dict) else None
+                for c in v if isinstance(v, list) else [v]:
+                    if isinstance(c, dict):
+                        ws.append(window_keys(c).get("window_id"))
         obs = args.get("observe")
         if isinstance(obs, dict):
-            ws.append(obs.get("window_id"))
+            ws.append(window_keys(obs).get("window_id"))
+    sc = res.get("structuredContent") if isinstance(res, dict) and isinstance(res.get("structuredContent"), dict) else {}
+    ob = sc.get("observation") if isinstance(sc.get("observation"), dict) else {}
+    state = ob.get("state") if isinstance(ob.get("state"), dict) else {}
+    ws += [sc.get("window_id"), ob.get("window_id"), state.get("window_id")]
     return {w for w in ws if isinstance(w, int) and not isinstance(w, bool)}
 
 
@@ -47,9 +79,14 @@ class SiteSecrets:
         ctx = pend if pend else (self.capture_ctx.get(key) if key is not None else None)
         tool = (ctx or {}).get("tool")
         args = (ctx or {}).get("args") if isinstance((ctx or {}).get("args"), dict) else {}
+        seq = (ctx or {}).get("seq") or 0      # (its request's number; 0: none of the hub's, which ends nothing)
         res = msg.get("result") if isinstance(msg.get("result"), dict) else None
         one = tool in ONE_WINDOW_READS
         wid, pid = secretmask.window_of(args, res if one else None)
+        own = (ctx or {}).get("as_window")
+        if isinstance(own, int) and not isinstance(own, bool):
+            # The hub's own read for a capture from a window (its clipboard): that window's, never every window's.
+            one, wid = True, own
         site = secretmask.site_of(res, tool) if res is not None else None
         if isinstance((ctx or {}).get("seen"), dict):
             ctx["seen"]["site"] = site            # the hub's own read: what it showed, before anything is masked
@@ -58,17 +95,21 @@ class SiteSecrets:
                 self.capture.saw_site(wid, site)
             elif tool == "get_window_state" and self.whole_read(args, res):
                 self.capture.forget_site(wid)          # a whole read that shows no site the hub trusts
-        if tool == "list_windows" and res is not None and not res.get("isError") and not any(
-                args.get(k) not in (None, False, "") for k in ("app", "pid", "on_screen_only")):
+        if tool == "list_windows" and res is not None and not res.get("isError") and unfiltered_list(args):
             sc = res.get("structuredContent") if isinstance(res.get("structuredContent"), dict) else {}
             ws = sc.get("windows")
             if isinstance(ws, list):
-                self.capture.windows_listed({w.get("window_id") for w in ws if isinstance(w, dict)})
+                ids = [w.get("window_id") if isinstance(w, dict) else None for w in ws]
+                self.capture.windows_listed(set(ids), seq, complete=all(
+                    isinstance(i, int) and not isinstance(i, bool) for i in ids))
+        problem = (secretmask.read_problem(args, res) if one and tool == "get_window_state" and own is None
+                   else "not a whole read (only get_window_state's can be)")
         # (whether it newly put a window on display is judged inside mask_message, under the lock, as it does)
         n, _made, newly = self.capture.mask_message(msg, wid if one else None, pid, site if one else None,
-                                                    whole=one and res is not None and self.whole_read(args, res),
+                                                    whole=one and res is not None and problem is None,
                                                     bind=wid, tool_answer=bool(tool),
-                                                    shows=() if one else named_windows(tool, args))
+                                                    shows=() if one else named_windows(self, tool, args, res),
+                                                    seq=seq, partial=problem)
         shots = 0
         # A message that showed a secret loses its own screenshots whatever is on display after it (a value no handle
         # holds, too long for one, puts no window on display for long); and any while a window is.
@@ -77,28 +118,12 @@ class SiteSecrets:
         return n, newly, shots
     @staticmethod
     def whole_read(args, res):
-        """Whether a get_window_state answer is a whole read of its window: no query, no diff, no depth cap, no element
-        cap below the window's whole tree, nothing cut, every element in it (the driver's returned_element_count equal
-        to its total_element_count: a read that doesn't say isn't whole), its tree in it. Only such a read can show that a
-        window no longer shows a secret; a partial one (max_elements 1 says truncated false, 1 of 53) can't."""
-        if not isinstance(res, dict) or res.get("isError"):
-            return False
-        if any(args.get(k) not in (None, "") for k in ("query", "since", "max_depth")) or args.get("display_only"):
-            return False
-        if args.get("capture_mode") == "vision" or args.get("include_accessibility_tree") is False:
-            return False
-        sc = res.get("structuredContent") if isinstance(res.get("structuredContent"), dict) else {}
-        if sc.get("truncated") is not False or sc.get("elements_complete") is False:
-            return False
-        if sc.get("since") or sc.get("since_status"):
-            return False
-        got, total = sc.get("returned_element_count"), sc.get("total_element_count")
-        if not (isinstance(got, int) and isinstance(total, int) and not isinstance(got, bool) and got == total and total > 0):
-            return False
-        cap = args.get("max_elements")
-        if cap is not None and not (isinstance(cap, int) and not isinstance(cap, bool) and cap > total):
-            return False
-        return isinstance(sc.get("elements"), list) or bool(isinstance(sc.get("tree_markdown"), str) and sc["tree_markdown"])
+        """Whether a get_window_state answer is a whole read of its window (secretmask.read_problem says why not)."""
+        return secretmask.read_problem(args, res) is None
+    def shield_words(self, text):
+        """A screenshot note or a refusal as it is: here they already say what holds the computer (why(), with how
+        every window's shield ends and what's left when it's on)."""
+        return text
     def mask_own_text(self, text):
         """Text of the hub's own (a reason, a note) with every value it holds and every key the detectors find masked."""
         try:
@@ -202,9 +227,9 @@ def screens(hub, call):
     # taken, and no driver recording starts (lib/secretmask.py: pixels can't be masked).
     refusal, shot_note = hub.capture_screens(call.name, call.args)
     if refusal:
-        return Refusal(refusal, {"code": "secret_on_screen", "effect": "refused",
+        return Refusal(hub.shield_words(refusal), {"code": "secret_on_screen", "effect": "refused",
                                  "hint": "read without a screenshot; capture the handle or let it expire"})
-    call.note(shot_note)
+    call.note(hub.shield_words(shot_note) if shot_note else shot_note)
     return None
 
 

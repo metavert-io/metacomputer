@@ -5162,9 +5162,16 @@ def capture_claims():
         ("SECURITY.md", r"A key read from no one window \(a script's result, the clipboard, a batch\) puts\s+every window on display",
          lambda m: "return window in self.displays or None in self.displays" in sm),
         ("SECURITY.md", r"until a whole read of that window \(no query, nothing cut\)\s+shows none \(a whole read: no query, diff, depth cap or element cap below the window's whole tree, and every element in\s+it: the driver's returned count equal to its total\)",
-         lambda m: "elif whole and window is not None and (strong or not any(" in sm and "self.displays.pop(window, None)" in sm
-         and 'if any(args.get(k) not in (None, "") for k in ("query", "since", "max_depth"))' in hub
-         and "got == total and total > 0" in hub and "cap > total" in hub),
+         lambda m: 'if not n and whole and fresh and (strong or not dw.get("strong")):' in sm
+         and 'if any(args.get(k) not in (None, "") for k in ("query", "since", "max_depth"))' in sm
+         and "if got != total:" in sm and "if total <= 0:" in sm and "cap > total" in sm
+         and "return secretmask.read_problem(args, res) is None" in hub),
+        ("SECURITY.md", r"or a list of every window no longer has it \(a window an earlier\s+list named: a popup or popover no list shows ends only on its own whole read\)",
+         lambda m: "if isinstance(w, int) and w not in ints and w in self.listed_ever]:" in sm),
+        ("SECURITY.md", r"Replies count in the order their requests were sent: a read or a list sent before a\s+window showed a key never ends its display, whenever it's answered",
+         lambda m: '"seq": self.capture.next_seq()}' in hub and '"seq": self.capture.next_seq()' in hub
+         and 'fresh = dw is not None and seq > dw.get("seq", 0)' in sm and 'if every is not None and seq > every["seq"]:' in sm
+         and 'if d is not None and seq is not None and seq > d["seq"]:' in sm and 'self.displays[w]["seq"] = mark' in sm),
         ("SECURITY.md", r"each copy is checked before any of it lands\s+\(`lib/guest_import.py --sweep-media`\), and when that can't be told, nothing lands and the copy fails",
          lambda m: "if withheld is None:\n                merge(stage_fd, dest_fd" in raw("lib/guest_import.py")
          and 'capture_gate media-sweep "$1" --remove ${2:+"$2"} && return 0' in cli),
@@ -5201,23 +5208,43 @@ def capture_claims():
          and 'out="$(printf \'%s\' "$out" | capture_gate mask)"' in cli),
         ("SECURITY.md", r"the run of key-like\s+characters on each side of a long output's cut withheld",
          lambda m: "head, tail = secretmask.trim_cut(utf8_cut_end(st[\"head\"]), utf8_cut_start(st[\"tail\"]))" in vsh),
-        ("SECURITY.md", r"while the hub holds a\s+value or a window is on display, or for a read of a capture rule's site \(its first read too\), masks every long random\s+string and keeps none of the VM's free text",
+        ("SECURITY.md", r"while the hub holds a\s+value or a window is on display, or for a read of a capture rule's site \(its first read too; a filtered or diff read, a\s+`verify_state` or a batch of a window it last saw on one; and one of a window whose site it never saw while any rule\s+exists, until a read of it shows its site or a whole read shows none\), masks every long random string and keeps none\s+of the VM's free text",
          lambda m: "if held and not own:" in alog and 'rec["result"]["text"] = HELD_TEXT' in alog
-         and "held = _secret_strong() or _rule_site_read(msg, tool)" in alog and "return site in st.rule_sites()" in alog),
+         and "held = _secret_strong() or _rule_site_read(msg, tool, args, self.window_sites)" in alog
+         and "return any(w not in sites or (sites[w] and sites[w] in rules) for w in wins if w is not None)" in alog
+         and "sites[wid] = None" in alog),
         ("SECURITY.md", r"and looks for keys in the text as it is then \(a key next to a `⟦` is found and\s+masked like any other\)",
          lambda m: 's = neutral(k if where == "key" else holder[k])' in sm),
-        ("SECURITY.md", r"puts\s+every window on display, and each window the call names \(a batch's own, its steps' and its observation's\) on display\s+itself",
-         lambda m: "shows=() if one else named_windows(tool, args))" in hub
-         and 'ws += [a.get("window_id") for _t, a in steps_of(args) if isinstance(a, dict)]' in hub
+        ("SECURITY.md", r"puts every window on display, and each window the call names \(a batch's own, its\s+steps', a nested target, its observation's\) on display itself",
+         lambda m: "shows=() if one else named_windows(self, tool, args, res)," in hub
+         and 'ws += [window_keys(a).get("window_id") for _t, a in steps_of(args) if isinstance(a, dict)]' in hub
+         and "hub.step_windows(args)" in hub and 'ws += [sc.get("window_id"), ob.get("window_id"), state.get("window_id")]' in hub
          and "on = [window] if window is not None else [None] + sorted(" in sm),
-        ("SECURITY.md", r"Every window's display ends on reads alone, never on a clock: only once a list of every window \(`list_windows`\s+with no filter\) was seen after the last such read, and each window it listed has had a whole read that shows none\s+since that list \(or is gone from a later one\)",
-         lambda m: 'self.displays[None]["unread"] = None' in sm
-         and 'd["unread"] = {w for w in ids if isinstance(w, int) and not isinstance(w, bool)}' in sm
-         and 'every["unread"].discard(window)' in sm and 'd.get("until"' not in sm and 'd["until"]' not in sm),
-        ("SECURITY.md", r"A read of a window on display is checked at the strength it went on\s+display with",
-         lambda m: 'shown_strong = any(self.displays.get(w, {}).get("strong") for w in {home, None})' in sm
-         and "strong = tool_answer and (shown_strong or self.strong(home, site))" in sm
-         and "find_values(msg, strong=True)" not in sm.split("def mask_message")[1].split("def register")[0]),
+        ("SECURITY.md", r"Every window's display keeps a salted digest of each\s+value it saw \(never the value\) and ends on reads alone, never on a clock: after a list of every window\s+\(`list_windows` with no `app`, `pid` or `on_screen_only`\) sent after the last such read, a whole read of each window it\s+names that shows none of those values, and then a list sent after those reads that names no window not so read \(a\s+window that appears joins them; a list that names no window ends nothing\)",
+         lambda m: "return hashlib.sha256(self._salt + value.encode(\"utf-8\", \"surrogateescape\")).digest()" in sm
+         and 'if whole and not matched and not every["full"]:' in sm and 'if not ints - d["clean"]:' in sm
+         and 'if seq > d["last_clean"]:' in sm and "if not complete or not ints:" in sm
+         and 'return (args.get("app") is None and args.get("pid") is None' in hub
+         and 'd["until"]' not in sm),
+        ("SECURITY.md", r"Meanwhile a value with one of those digests\s+is masked wherever it shows \(as `\[secret hidden by metacomputer\]` when no handle holds it\), and a hash, a UUID or a\s+file's name in a window doesn't keep it on",
+         lambda m: "if len(v) > MAX_VALUE or (v in matched and v not in found):" in sm
+         and "mine = ({home} | shows) - {None}" in sm),
+        ("SECURITY.md", r"While it's on, the note on a withheld screenshot and the refusals name each\s+window still to read and why its last read didn't count",
+         lambda m: "w = self.every_window_words().rstrip(\".\")" in sm
+         and "return secretmask.SHIELD_NOTE + \" \" + self.capture.why()" in hub
+         and "f\"window {w} ({d['why'].get(w, 'not read whole since the key was read')})\"" in sm),
+        ("SECURITY.md", r"The hub's own clipboard read for a `--from clipboard` or\s+`--from selection` capture is that capture's window's, never every window's",
+         lambda m: 'r = self.ask_for_capture("clipboard_read", {"include_text": True}, as_window=window)' in hub
+         and "one, wid = True, own" in hub),
+        ("SECURITY.md", r"a batch is checked at the strongest of the windows it names, and a\s+result from no one window strongly while any `--begin` shield is on",
+         lambda m: "or (window is None and (begun is not None or any(self.strong(w, self.site_for(w)) for w in shows))))" in sm),
+        ("SECURITY.md", r"a rules file that can't be read or parsed counts every site as a rule's",
+         lambda m: "return EVERY_SITE" in sm and sm.count("return EVERY_SITE") == 2
+         and "key = (st.st_mtime_ns, st.st_size, st.st_mode, st.st_ino)" in sm),
+        ("SECURITY.md", r"A read of a window on display is checked at the\s+strength it went on display with",
+         lambda m: 'shown_strong = any(self.displays.get(w, {}).get("strong") for w in mine)' in sm
+         and "shown_strong or self.strong(home, site)" in sm
+         and "find_values(msg, strong=True)" in sm.split("def mask_message")[1].split("def register")[0]),
         ("SECURITY.md", r"It holds at most (\d+) handles that reads found and (\d+)\s+values a `--from` capture took, each kind losing its least recently seen first",
          lambda m: secretmask.MAX_HANDLES == int(m[1]) and secretmask.MAX_STICKY == int(m[2])
          and "self.handles.move_to_end(h.hid)" in sm and "self._make_room(False)" in sm and "self._make_room(True)" in sm

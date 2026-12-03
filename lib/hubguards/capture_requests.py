@@ -75,15 +75,17 @@ class CaptureRequests:
     """Its part of the hub (registry.PARTS); self is the hub. Its state there: capture_ctx (the hub's own reads for a
     capture, by request id)."""
 
-    def ask_for_capture(self, tool, args, timeout=15, seen=None):
+    def ask_for_capture(self, tool, args, timeout=15, seen=None, as_window=None):
         """One read or step of the hub's own for a capture; its answer (or None). Masked like every message (as an
         answer to this call: its window's), and never passed to a client. seen: a dict that gets what the read showed
-        before it was masked (its site: mask_secrets)."""
+        before it was masked (its site: mask_secrets). as_window: the window a read from no window (the clipboard) is
+        about: masked as that window's, never every window's."""
         if self.connect():
             return None
         iid = f"mcomp-hub-{next(self.ids)}"
         ev, box = threading.Event(), []
-        self.capture_ctx[iid] = {"tool": tool, "args": dict(args), "seen": seen}
+        self.capture_ctx[iid] = {"tool": tool, "args": dict(args), "seen": seen, "as_window": as_window,
+                                 "seq": self.capture.next_seq()}
         self.internal[iid] = (ev, box, None, self.up_gen)
         try:
             if not self.send_up({"jsonrpc": "2.0", "id": iid, "method": "tools/call",
@@ -152,8 +154,8 @@ class CaptureRequests:
         if not ok:
             self.note("couldn't clear the VM's clipboard", kind="secrets")
         return ok
-    def read_clipboard(self):
-        r = self.ask_for_capture("clipboard_read", {"include_text": True})
+    def read_clipboard(self, window=None):
+        r = self.ask_for_capture("clipboard_read", {"include_text": True}, as_window=window)
         res = (r or {}).get("result")
         sc = res.get("structuredContent") if isinstance(res, dict) and isinstance(res.get("structuredContent"), dict) else {}
         if not isinstance(sc.get("text"), str):
@@ -176,7 +178,7 @@ class CaptureRequests:
             if not isinstance((r or {}).get("result"), dict) or r["result"].get("isError"):
                 return None, f"the copy key couldn't be sent to window {window}"
             time.sleep(0.3)
-        text = self.read_clipboard()
+        text = self.read_clipboard(window)
         cleared = self.clear_clipboard(window, pid)
         if not text or not text.strip() or text.strip() == CLIPBOARD_CLEARED:
             return None, ("nothing new arrived on the clipboard: select the key first" if copy else

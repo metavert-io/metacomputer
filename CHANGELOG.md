@@ -126,7 +126,16 @@ All notable changes to metacomputer are recorded here. The format follows
   in the same read, a long key's result with a screenshot, `unmask`'s strict form, every window's shield past 300
   seconds and how it ends, a batch's windows, card masks by every capture route, a captured value among 70 found
   keys, a whole read after `--end`, what a message newly shows with a capture or a list meanwhile, the action log on a
-  rule's site, a million distinct tokens).
+  rule's site, a million distinct tokens). Every window's shield ends on the values it saw, kept as salted digests: a
+  whole read of each window an unfiltered list names that shows none of them, then another list (a hash, a UUID or a
+  file's name in a window no longer holds it; a value it saw is masked wherever it shows meanwhile), and the note on a
+  withheld screenshot names each window left and why. Replies count in the order their requests were sent (a slow read
+  sent before a key showed can't end its display), a popup no list shows keeps its own display through a list, a list
+  with a `pid` of 0 (or any filter, or no window at all) ends nothing, a batch is masked at the strength of every window
+  it names (a nested target, its steps', its observation's) and a result from no one window strongly under any
+  `--begin`, a `--from clipboard` capture's own read is its window's, a handle pushed out earlier in the same message
+  gets a fresh one, the action log remembers each window's site, and a rules file that can't be read counts every
+  site as a rule's.
 - **A result the hub's checks didn't finish no longer goes out as if checked** (`lib/hubguards/__init__.py` run_each;
   SECURITY.md "The hub and its guards", "Hidden page text"). The steps the hub runs on a call's result shared one try:
   one that raised skipped every step after it, and the answer still went out. A `run_steps` answer whose

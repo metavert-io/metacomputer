@@ -3753,16 +3753,26 @@ for tokens through the proxy). A vault destination stores `NS/NAME` as `NS.NAME`
 **Pixels and recordings.** Pixels can't be masked. A window is on display from the read that showed a key in it (a
 handle's value, found or held, in any window it shows in) until a whole read of that window (no query, nothing cut)
 shows none (a whole read: no query, diff, depth cap or element cap below the window's whole tree, and every element in
-it: the driver's returned count equal to its total), or a list of every window no longer has it; a handle's expiry,
-its being pushed out or a capture doesn't end it. A read of a window on display is checked at the strength it went on
-display with (every long random string, after a `--begin` shield or on a rule's site), so a key that keeps it on
-display is masked in the text too. A key read from no one window (a script's result, the clipboard, a batch) puts
-every window on display, and each window the call names (a batch's own, its steps' and its observation's) on display
-itself. Every window's display ends on reads alone, never on a clock: only once a list of every window (`list_windows`
-with no filter) was seen after the last such read, and each window it listed has had a whole read that shows none
-since that list (or is gone from a later one). Until then screenshots stay withheld and the desktop recording blanked
+it: the driver's returned count equal to its total), or a list of every window no longer has it (a window an earlier
+list named: a popup or popover no list shows ends only on its own whole read); a handle's expiry, its being pushed
+out or a capture doesn't end it. Replies count in the order their requests were sent: a read or a list sent before a
+window showed a key never ends its display, whenever it's answered. A read of a window on display is checked at the
+strength it went on display with (every long random string, after a `--begin` shield or on a rule's site), so a key
+that keeps it on display is masked in the text too; a batch is checked at the strongest of the windows it names, and a
+result from no one window strongly while any `--begin` shield is on. A key read from no one window (a script's
+result, the clipboard, a batch) puts every window on display, and each window the call names (a batch's own, its
+steps', a nested target, its observation's) on display itself. Every window's display keeps a salted digest of each
+value it saw (never the value) and ends on reads alone, never on a clock: after a list of every window
+(`list_windows` with no `app`, `pid` or `on_screen_only`) sent after the last such read, a whole read of each window it
+names that shows none of those values, and then a list sent after those reads that names no window not so read (a
+window that appears joins them; a list that names no window ends nothing). Meanwhile a value with one of those digests
+is masked wherever it shows (as `[secret hidden by metacomputer]` when no handle holds it), and a hash, a UUID or a
+file's name in a window doesn't keep it on. Until then screenshots stay withheld and the desktop recording blanked
 (fail-closed): a handle pushed out by others, dropped as its window moved on or past its time, or a key too long for a
-handle, doesn't end it. While one is
+handle, doesn't end it, and a window that can't be read whole (no accessibility tree, a refused read) keeps it on:
+then the owner's `metacomputer secrets release --all` (or a restart of the hub) ends it. While it's on, the note on a withheld screenshot and the refusals name each
+window still to read and why its last read didn't count. The hub's own clipboard read for a `--from clipboard` or
+`--from selection` capture is that capture's window's, never every window's. While one is
 (or a `--begin` shield is on):
 - a read of that window goes to the driver without a screenshot (`include_screenshot: false`), and a screenshot in
   any result about it (the read that found the key included), or in any batch's or script's result, is taken out, with
@@ -3829,8 +3839,10 @@ characters on each side of a long output's cut withheld (a key that crosses it c
 every field of `sh --json` (the VM's message, notes, warnings) too; output that can't be checked is withheld. They ask
 the hub over its socket, as a status connection, and never start it: no hub running means no value is held. The
 action-log relay, which sees the connection before the hub, masks with the same detectors and, while the hub holds a
-value or a window is on display, or for a read of a capture rule's site (its first read too), masks every long random
-string and keeps none of the VM's free text (an error's words, a result's text with `ACTION_LOG_TEXT=keep`): a fixed
+value or a window is on display, or for a read of a capture rule's site (its first read too; a filtered or diff read, a
+`verify_state` or a batch of a window it last saw on one; and one of a window whose site it never saw while any rule
+exists, until a read of it shows its site or a whole read shows none), masks every long random string and keeps none
+of the VM's free text (an error's words, a result's text with `ACTION_LOG_TEXT=keep`): a fixed
 sentence instead.
 
 **What holds the computer, and ending a hold (yours).** Every refusal a hold causes says what holds it: the hub's
@@ -3863,7 +3875,7 @@ no client connected, no call running, no recording, nothing held or shown.
 
 **Its limits, plainly.**
 - **Detection is a heuristic.** Known formats (`lib/secret_formats.json`), labelled values and, on a rule's site or in
-  a shield, every long random string. A guess is never made from the driver's own ids or the number in a `name=number`
+  a shield, every long random string (a rules file that can't be read or parsed counts every site as a rule's). A guess is never made from the driver's own ids or the number in a `name=number`
   pair it writes (`window_id=12345678`, in its follow-up and next-call hints too): a `name=value` pair whose name is
   lowercase words (`window_id`, `element_index`) is passed over only when its value is digits alone or a driver's id,
   and otherwise masked when either the whole pair or its value qualifies (the name is never stripped to judge less; a
