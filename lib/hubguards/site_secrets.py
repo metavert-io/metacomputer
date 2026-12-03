@@ -109,13 +109,15 @@ class SiteSecrets:
                 self.capture.saw_site(wid, site)
             elif tool == "get_window_state" and self.whole_read(args, res):
                 self.capture.forget_site(wid)          # a whole read that shows no site the hub trusts
-        if tool == "list_windows" and res is not None and not res.get("isError") and unfiltered_list(args):
+        listed = None
+        if tool in ("list_windows", "launch_app") and res is not None and not res.get("isError"):
             sc = res.get("structuredContent") if isinstance(res.get("structuredContent"), dict) else {}
-            ws = sc.get("windows")
+            ws = sc.get("windows") if isinstance(sc.get("windows"), list) else [sc] if tool == "launch_app" else None
             if isinstance(ws, list):
                 ids = [w.get("window_id") if isinstance(w, dict) else None for w in ws]
-                self.capture.windows_listed(set(ids), seq, complete=all(
-                    isinstance(i, int) and not isinstance(i, bool) for i in ids))
+                self.capture.windows_seen(ids)
+                if tool == "list_windows" and unfiltered_list(args):
+                    listed = ids
         problem = (secretmask.read_problem(args, res) if one and tool == "get_window_state" and own is None
                    else "not a whole read (only get_window_state's can be)")
         # (whether it newly put a window on display is judged inside mask_message, under the lock, as it does)
@@ -123,7 +125,13 @@ class SiteSecrets:
                                                     whole=one and res is not None and problem is None,
                                                     bind=wid, tool_answer=bool(tool),
                                                     shows=() if one else named_windows(self, tool, args, res),
-                                                    seq=seq, partial=problem)
+                                                    seq=seq, partial=problem,
+                                                    capture=key is not None and key in self.capture_ctx)
+        # A list of every window counts only once its own reply was checked, and only when it showed nothing (a key in
+        # a window's title keeps every display as it was).
+        if listed is not None and not n:
+            self.capture.windows_listed(set(listed), seq, complete=all(
+                isinstance(i, int) and not isinstance(i, bool) for i in listed))
         shots = 0
         # A message that showed a secret loses its own screenshots whatever is on display after it (a value no handle
         # holds, too long for one, puts no window on display for long); and any while a window is.

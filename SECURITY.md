@@ -3753,8 +3753,9 @@ for tokens through the proxy). A vault destination stores `NS/NAME` as `NS.NAME`
 **Pixels and recordings.** Pixels can't be masked. A window is on display from the read that showed a key in it (a
 handle's value, found or held, in any window it shows in) until a whole read of that window (no query, nothing cut)
 shows none (a whole read: no query, diff, depth cap or element cap below the window's whole tree, and every element in
-it: the driver's returned count equal to its total), or a list of every window no longer has it (a window an earlier
-list named: a popup or popover no list shows ends only on its own whole read); a handle's expiry, its being pushed
+it: the driver's returned count equal to its total), or a list of every window no longer has it (a window a list
+named before, a filtered one, `launch_app`'s answer or the hub's own included: a popup or popover no list shows ends
+only on its own whole read); a handle's expiry, its being pushed
 out or a capture doesn't end it. Replies count in the order their requests were sent: a read or a list sent before a
 window showed a key never ends its display, whenever it's answered; and only a well-formed reply counts (the driver's
 own request, or an answer with both a result and an error, carrying a call's id ends nothing and sets no site). A read of a window on display is checked at the
@@ -3762,13 +3763,20 @@ strength it went on display with (every long random string, after a `--begin` sh
 that keeps it on display is masked in the text too; a batch is checked at the strongest of the windows it names, and a
 result from no one window strongly while any `--begin` shield is on. A key read from no one window (a script's
 result, the clipboard, a batch) puts every window on display, and each window the call names (a batch's own, its
-steps', a nested target, an element token's, its observation's) on display itself. Every window's display keeps a salted digest of each
-value it saw (never the value) and ends on reads alone, never on a clock: after a list of every window
+steps', a nested target, an element token's, its observation's) on display itself. Every window's display keeps,
+for each value it saw, a keyed hash of its first 8 characters, its length and a salted digest of the whole (never the
+value), and finds it again by an exact search of every string of a message, at every position: a value inside a path,
+quotes, brackets or a sentence is found. It ends on reads alone, never on a clock: after a list of every window
 (`list_windows` with no `app`, `pid` or `on_screen_only`) sent after the last such read, a whole read of each window it
-names that shows none of those values, and then a list sent after those reads that names no window not so read (a
-window that appears joins them; a list that names no window ends nothing). Meanwhile a value with one of those digests
-is masked wherever it shows (as `[secret hidden by metacomputer]` when no handle holds it), and a hash, a UUID or a
-file's name in a window doesn't keep it on. Until then screenshots stay withheld and the desktop recording blanked
+names, searched whole, that shows none of those values, and then a list sent after those reads' replies arrived that
+names no window not so read (a window that appears joins them; a list counts only once its own reply was checked and
+showed no secret; a list that names no window ends nothing; a read that isn't whole leaves a window read whole before
+as it was, unless it shows one of the values). Meanwhile a value it finds is masked wherever it shows, `sh` and
+`inspect` included (as `[secret hidden by metacomputer]` when no handle holds it; inside a `--begin` shield on its window,
+or in the hub's own read for a capture, with a fresh handle, so it can still be captured), and a hash, a UUID or a
+file's name in a window doesn't keep it on. A value shorter than 8 or longer than 64 KiB characters, more than 32
+lengths of value, or a message past 16 million characters (that read doesn't count as whole) can't be searched for
+whole: then reads don't end it. Until then screenshots stay withheld and the desktop recording blanked
 (fail-closed): a handle pushed out by others, dropped as its window moved on or past its time, or a key too long for a
 handle, doesn't end it, and a window that can't be read whole (no accessibility tree, a refused read) keeps it on:
 then only a restart of the hub ends it. While it's on, the note on a withheld screenshot and the refusals name each

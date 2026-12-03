@@ -94,7 +94,14 @@ All notable changes to metacomputer are recorded here. The format follows
   gets a fresh one, the action log remembers each window's site, and a rules file that can't be read counts every
   site as a rule's. Only a well-formed reply is bound to the call it answers (the driver's own request with a call's
   id ends no display), a step aimed by an element token names its read's window, and while a capture rule exists the
-  action log keeps no text of a result whose call names no window (the clipboard, a script).
+  action log keeps no text of a result whose call names no window (the clipboard, a script). Every window's shield now finds
+  what it saw by an exact search of every string (a keyed hash of each value's first 8 characters at every position,
+  confirmed by its salted digest; values up to 64 KiB, 32 lengths, 16 million characters a message, past which reads
+  don't end it): a key in a URL path, escaped quotes, brackets or a passphrase of words is masked and keeps its window
+  from counting. A list counts only once its own reply was checked (a key in a window's title ends nothing), a list
+  sent before a clean read's reply arrived doesn't end it, a read that isn't whole doesn't undo a whole one, a value
+  only the shield still knows gets a fresh handle inside `--begin` or a capture's own read (so it can be captured),
+  `sh` and `inspect` mask it too, and a window a filtered list or `launch_app` showed counts as listed.
 - **A result the hub's checks didn't finish no longer goes out as if checked** (`lib/hubguards/__init__.py` run_each;
   SECURITY.md "The hub and its guards", "Hidden page text"). The steps the hub runs on a call's result shared one try:
   one that raised skipped every step after it, and the answer still went out. A `run_steps` answer whose

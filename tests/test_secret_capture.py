@@ -33,6 +33,7 @@ import glob
 import http.server
 import json
 import os
+import random
 import shutil
 import signal
 import subprocess
@@ -1018,7 +1019,7 @@ def fix5_state_checks():
     st.mask_message(shows_it, 8, 1, None, whole=True)
     blocked = None in st.displays and SHORT22 not in dumps(shows_it) and secretmask.MASK in dumps(shows_it)
     why = st.every_window_words()
-    kept = set(st.displays[None]["digests"])
+    kept = set(st.displays[None]["index"][1])
     st.mask_message(copy.deepcopy(clean), 8, 1, None, whole=True)
     st.windows_listed({7, 8})
     check("every window's display ends on the values it saw: a hash, a UUID, a file's name and another key in a window "
@@ -1478,6 +1479,151 @@ def fix6_checks():
     finally:
         for k, x in saved.items():
             os.environ.pop(k, None) if x is None else os.environ.__setitem__(k, x)
+
+
+# --- review fixes, round 6: every window's shield (its own group) ----------------------------------------------------
+def fix6_shield_state_checks():
+    print("# review fixes, round 6 (every window's shield, the state): an exact search, its bounds, request order, "
+          "captures, partial reads, windows a list once showed")
+    clean = {"result": {"content": [{"type": "text", "text": "nothing here"}]}}
+
+    def shield(text, value=None):
+        st = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+        if value is not None:
+            st.register(value, 9, 1, None, "a value from the field")
+        st.mask_message({"result": {"content": [{"type": "text", "text": text}]}}, None, 1, None)
+        with st.lock:
+            for x in list(st.handles.values()):
+                st.handles.pop(x.hid).value = ""            # (every handle gone: only what the shield kept finds it)
+        st.windows_listed({7})
+        return st
+    S40 = R20 + "Ab3dE5fG7hJ9kLm2Pq4R"
+    PEM9 = "-----BEGIN " + "PRIVATE KEY-----\n" + "MIIE" + "A" * 9000 + "\n-----END PRIVATE KEY-----"
+    PASS = "correct horse " + "battery staple 42"
+    cases = [("a key in a URL path", f"key {S40}", f"https://api.example.com/v1/{S40}/b", S40, None),
+             ("...in escaped markdown quotes", f"Secret access key {SHORT22}", f'- [4] text "Copy \\"{SHORT22}\\""',
+              SHORT22, None),
+             ("...a 9,000-character private key", PEM9, f"pasted:\n{PEM9}\nend", PEM9, None),
+             ("...a passphrase of words a --from capture took", f"note: {PASS}", f"Passphrase: {PASS}.", PASS, PASS),
+             ("...a name=key pair inside brackets", "API token: auth=" + R15, f"(auth={R15})", "auth=" + R15, None)]
+    for what, first, later, value, reg in cases:
+        st = shield(first, reg)
+        m = {"result": {"content": [{"type": "text", "text": later}]}}
+        st.mask_message(m, 7, 1, None, whole=True)
+        st.windows_listed({7})
+        check(f"every window's shield finds what it saw by an exact search: {what} is masked, and that window "
+              "doesn't count as read", value not in dumps(m) and None in st.displays, (dumps(m)[:160], st.status()))
+
+    # its bounds: a 1 MB read searched for 32 lengths, and a message past SCAN_MAX
+    st = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+    vals = ["Zq" + format(i, "02d") + "Xw2Lp7Mn4Bv8Cr3Ty6Ud1Ef5Gh0JkQwErTyUiOpAsDfGh"[:14 + i] for i in range(32)]
+    st.mask_message({"result": {"content": [{"type": "text", "text": "Secret access key " + v} for v in vals]}}, None,
+                    1, None)
+    idx = st.displays[None]["index"]
+    lengths = {n for ls in idx[0].values() for n in ls}
+    big = {"result": {"content": [{"type": "text", "text": "".join(
+        random.choice("abcdefghijklmnopqrstuvwxyz0123456789 ") for _ in range(1 << 20))}]}}
+    t0_ = time.time()
+    hits, whole_ = secretmask.find_held(big, idx, st._salt)
+    took = time.time() - t0_
+    print(f"MEASURE: a 1 MB read searched for {len(lengths)} lengths of value: {took:.2f} s")
+    check(f"a 1 MB read is searched whole for every value every window's shield saw ({len(lengths)} lengths) in time",
+          len(lengths) == 32 and whole_ and not hits and took < 10, (len(lengths), took))
+    st = shield(f"Secret access key {SHORT22}")
+    huge = {"result": {"content": [{"type": "text", "text": "x" * (secretmask.SCAN_MAX + 10)}]}}
+    st.mask_message(huge, 7, 1, None, whole=True)
+    st.windows_listed({7})
+    check("a message past what it searches doesn't count as read whole (nothing refused)", None in st.displays
+          and "too much text" in st.every_window_words(), st.every_window_words()[-200:])
+    st = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+    t0_ = time.time()
+    st.mask_message({"result": {"content": [{"type": "text", "text": "token=12345678 " * 400000}]}}, None, 1, None)
+    took = time.time() - t0_
+    check("a result from no one window that repeats one value 400,000 times keeps it once, in time", took < 30
+          and len(st.displays[None]["index"][1]) <= 2, took)
+
+    # request order: a list sent while a read was on its way
+    st = shield(f"Secret access key {SHORT22}")
+    read_seq = st.next_seq()                              # (a whole read of 7 sent...)
+    list_seq = st.next_seq()                              # (...and a list right after it)
+    st.mask_message(copy.deepcopy(clean), 7, 1, None, whole=True, seq=read_seq)
+    st.windows_listed({7}, seq=list_seq)
+    pipelined = None in st.displays
+    st.windows_listed({7})
+    check("a list sent before a clean read's reply arrived doesn't end every window's shield; one sent after does",
+          pipelined and None not in st.displays, st.status())
+
+    # a capture of a value only the shield still knows
+    st = shield(f"Secret access key {SHORT22}")
+    st.begin(7, None, 600)
+    m = {"result": {"content": [{"type": "text", "text": f"value {SHORT22}"}]}}
+    st.mask_message(m, 7, 1, None, whole=True)
+    h, why = st.take(handle_in(dumps(m)) or "hzzzzzz")
+    st2 = shield(f"Secret access key {SHORT22}")
+    m2 = {"result": {"content": [{"type": "text", "text": f"value {SHORT22}"}]}}
+    st2.mask_message(m2, 7, 1, None, capture=True)
+    h2, why2 = st2.take(handle_in(dumps(m2)) or "hzzzzzz")
+    check("a value only every window's shield still knows gets a fresh handle of its window inside --begin, or in the "
+          "hub's own read for a capture (capturable, never the mask)", h is not None and h.value == SHORT22
+          and h2 is not None and h2.value == SHORT22, (why, why2))
+
+    # a read that isn't whole leaves a window read whole as it was
+    st = shield(f"Secret access key {SHORT22}")
+    st.mask_message(copy.deepcopy(clean), 7, 1, None, whole=True)
+    st.mask_message(copy.deepcopy(clean), 7, 1, None, whole=False, partial="read with a query")
+    st.windows_listed({7})
+    check("a read that isn't whole (a query, a page tool) doesn't take back a window's whole clean read",
+          None not in st.displays, st.status())
+
+    # sh and inspect
+    st = shield(f"Secret access key {SHORT22}")
+    box = [f"output {SHORT22} done"]
+    st.mask_texts(box, strong=True)
+    check("sh and inspect mask a value only every window's shield still knows", SHORT22 not in box[0], box)
+
+    # windows a list once showed
+    st = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+    st.windows_seen({30})                                  # (a filtered list, launch_app, the hub's own list)
+    st.mask_message({"result": {"content": [{"type": "text", "text": f"key {AKID}"}]}}, 30, 1, None)
+    st.windows_listed({7, 8})
+    check("a window a filtered list or launch_app showed is taken off display when an unfiltered list no longer "
+          "names it", not st.shielded(30), st.status())
+
+
+def fix6_shield_checks():
+    print("# review fixes, round 6 (every window's shield, the hub): a list's own reply first")
+    base_world()
+    world(windows={str(W_RA): {"pid": 59, "app": "editor", "title": "Notes A", "url": None, "selection": None,
+                               "rows": [("text", "Status", "ready")]}},
+          steps_text=f"Secret access key {SHORT22}")
+    r = Running(MCOMP_VAULT_DIR=os.path.join(TD, "v-none6s"))
+    h = mcomp_sdk.Hub(env=dict(r.env), kind="sdk", timeout=30).connect()
+    cap = r.hub.capture
+    t = [time.time()]
+    cap.clock = lambda: t[0]
+    try:
+        read(h, "run_steps", {"window_id": W_RA, "steps": [{"tool": "press_key", "args": {"key": "Shift_L"}}]})
+        world(steps_text=None)
+        read(h, "list_windows", {})
+        read(h, "get_window_state", {"pid": 59, "window_id": W_RA, "include_screenshot": False})
+        t[0] += 400.0                                      # (its handle's time is up: only the shield knows the value)
+        cap.sweep()
+        world(windows={str(W_RA): {"pid": 59, "app": "editor", "title": SHORT22, "url": None, "selection": None,
+                                   "rows": [("text", "Status", "ready")]}})
+        lw = read(h, "list_windows", {})
+        check("a list whose own reply shows a value every window's shield saw (a window's title) is masked, and ends "
+              "nothing", SHORT22 not in dumps(lw.raw) and cap.any_shield() and None in cap.displays,
+              (dumps(lw.raw)[:200], cap.status()))
+        read(h, "list_windows", {"app": "editor"})
+        check("...and a filtered list counts the windows it shows as listed", W_RA in cap.listed_ever)
+    finally:
+        try:
+            h.close()
+        except Exception:      # noqa: BLE001
+            pass
+        r.stop()
+        world(steps_text=None)
+        base_world()
 
 
 # --- the vault: destinations, rules, the unlock ------------------------------------------------------------------------
@@ -2941,6 +3087,8 @@ def main():
         safe("review fixes, round 5 (the state)", fix5_state_checks)
         safe("review fixes, round 5 (the hub)", fix5_checks)
         safe("review fixes, round 6 (replies, a token's window, the log)", fix6_checks)
+        safe("review fixes, round 6 (every window's shield: the state)", fix6_shield_state_checks)
+        safe("review fixes, round 6 (every window's shield: the hub)", fix6_shield_checks)
         scan_checks()
     finally:
         for p in procs:
