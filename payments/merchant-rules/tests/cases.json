@@ -121,6 +121,14 @@
     {"text": "# Agents\n\nAgents may browse products and compare prices.\n", "card_fill": "unclear",
      "forbids": [], "buyer_continues": false, "shopify": false},
     {"text": "Agents may search the catalog and add items to the cart.\n", "card_fill": "unclear",
+     "forbids": [], "buyer_continues": false, "shopify": false},
+    {"text": "# Checkout Policy for AI Agents\n\nDocs: https://shop.example/x\n", "card_fill": "unclear",
+     "forbids": [], "buyer_continues": false, "shopify": false},
+    {"text": "# Agents\n\nhttps://shop.example/t\n", "card_fill": "unclear",
+     "forbids": [], "buyer_continues": false, "shopify": false},
+    {"text": "## Checkout is open to agents?\n\nDocs: https://shop.example/faq\n", "card_fill": "unclear",
+     "forbids": [], "buyer_continues": false, "shopify": false},
+    {"text": "Agents may buy?\n", "card_fill": "unclear",
      "forbids": [], "buyer_continues": false, "shopify": false}
   ]
 }

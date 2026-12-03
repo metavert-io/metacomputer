@@ -101,7 +101,9 @@ func rulesBlocks(_ s: String) -> [(heading: Bool, sentences: [String])] {
         x = x.replacingOccurrences(of: "([.!?;])(?=\\s|$)", with: "$1\n", options: .regularExpression)
         let sentences = x.split(separator: "\n").compactMap { part -> String? in
             let words = part.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
-            let bare = words.replacingOccurrences(of: "[\\s.!?;:,]+$", with: "", options: .regularExpression)
+            // The closing mark goes, but a question keeps its "?": a question is never a permission (permissiveClauses are
+            // anchored), nor any other rule this recognises as a whole.
+            let bare = words.replacingOccurrences(of: "[\\s.!;:,]+$", with: "", options: .regularExpression)
             return bare.isEmpty ? nil : bare
         }
         return (b.heading, sentences)
@@ -240,6 +242,11 @@ func parseAgentsMD(_ text: String) -> (forbids: [String], buyerContinues: Bool, 
     // that names buying, ordering, paying or checkout ("Agents may browse products and compare prices." alone isn't).
     let permissions = blocks.flatMap { $0.sentences.filter(permissive) }
     if !permissions.isEmpty && !permissions.contains(where: { matches($0, rulesCheckoutWords) }) { understood = false }
+    // A found, non-empty file reads as allowing card entry only with an explicit checkout permission: one with only titles,
+    // documentation links or contact lines ("# Checkout Policy for AI Agents" then "Docs: https://...") is "can't tell".
+    // (A ban or a handoff decides first; an empty file reads as before.)
+    let empty = text.unicodeScalars.allSatisfy { CharacterSet.whitespacesAndNewlines.contains($0) }
+    if !empty && !permissions.contains(where: { matches($0, rulesCheckoutWords) }) { understood = false }
     return (forbids, any(handoff), t.contains("shopify"), understood)
 }
 
@@ -532,7 +539,7 @@ private func merchantRulesSelftest(_ check: RailCheck) {
                         "Automated purchasing is welcome.\n\nPowered by Shopify."]
     check("agents.md: with a permission, every other line must be recognised (a rule, a title, a thank-you, a contact line)",
           unrecognised.allSatisfy { !parseAgentsMD($0).understood && parseAgentsMD($0).forbids.isEmpty }
-          && !parseAgentsMD("Shipping takes three days.\n").understood && parseAgentsMD("# Agents\n\nThank you.\n").understood)
+          && !parseAgentsMD("Shipping takes three days.\n").understood && !parseAgentsMD("# Agents\n\nThank you.\n").understood)
     let quoted = parseAgentsMD("Agents may buy.\n\n> No automated\n> checkout.")
     let quotedHandoff = parseAgentsMD("Agents may buy.\n\n> Ask the buyer to\n> complete checkout.")
     check("agents.md: one parse decides what's recognised and what's enforced (a quoted, wrapped ban or handoff is one)",
@@ -544,6 +551,12 @@ private func merchantRulesSelftest(_ check: RailCheck) {
     check("agents.md: every line recognised, whether or not it grants anything; only text it reads; browsing isn't checkout",
           unreadAll.allSatisfy { !parseAgentsMD($0).understood && parseAgentsMD($0).forbids.isEmpty }
           && parseAgentsMD("# Agents\n\nAgents may browse and buy.\n").understood)
+    let noPermission = ["# Checkout Policy for AI Agents\n\nDocs: https://shop.example/x\n", "# Agents\n\nhttps://shop.example/t\n",
+                        "## Checkout is open to agents?\n\nDocs: https://shop.example/faq\n", "Agents may buy?\n"]
+    check("agents.md: card entry needs an explicit checkout permission (titles, links, contact lines alone, or a permission "
+          + "asked as a question, are can't tell); an empty file reads as before",
+          noPermission.allSatisfy { !parseAgentsMD($0).understood && parseAgentsMD($0).forbids.isEmpty }
+          && parseAgentsMD("").understood && parseAgentsMD("  \n").understood && parseAgentsMD("Agents may buy.\n").understood)
     check("UCP profile: handlers and AP2", parseUCPProfile(Array(#"{"payment":{"handlers":[{"id":"dev.shopify.shop_pay"},{"id":"com.google.pay"}]},"capabilities":["dev.ucp.shopping.ap2_mandate"]}"#.utf8))
           .map { $0.handlers == ["com.google.pay", "dev.shopify.shop_pay"] && $0.ap2 && $0.shopify } == true)
 }

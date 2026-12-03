@@ -169,6 +169,14 @@ All notable changes to metacomputer are recorded here. The format follows
   the same one. A completion that fails it is `completed_unverified`, and its entry buys nothing until it's settled.
   Tests: `tests/test_vault_payments.py` section 16 (S5: a subtotal in EUR, or a subtotal currency that's a number or
   null, beside a USD total).
+- **An /agents.md allows card entry only with an explicit checkout permission** (`payments/merchant-rules/vault/
+  MerchantRules.swift` parseAgentsMD, rulesBlocks; SECURITY.md and docs/payments.md, "Paying for things"). A file
+  holding only a title, a documentation link or a contact line ("# Checkout Policy for AI Agents" then "Docs:
+  https://..."), or one asking its permission as a question ("Agents may buy?"), read as nothing against card entry.
+  Now a found, non-empty file needs a permission naming buying, ordering, paying or checkout to read as allowed, and a
+  sentence or heading that ends in "?" is never a permission. An empty file reads as before. Tests:
+  `payments/merchant-rules/tests/cases.json` (those four: "unclear"; every earlier decision the same), the selftest
+  ("# Agents" then "Thank you." alone is now "can't tell").
 - **An /agents.md is understood only when the vault can read all of it** (`payments/merchant-rules/vault/
   MerchantRules.swift` parseAgentsMD, rulesCheckoutWords; SECURITY.md and docs/payments.md, "Paying for things"). A
   file with no permission in it was held only to its sentences about checkout or agents, so "Exclusively via our

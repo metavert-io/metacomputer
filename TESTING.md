@@ -3674,7 +3674,8 @@ with its test build of the vault, or `MCOMP_VAULT_TEST_BIN`; no VM) checks:
   condition wrapped onto the next line or after a ";", a restricting word in another paragraph, list item or
   heading, any unrecognised line beside a permission; a quoted or listed ban or handoff wrapped over two lines, found
   as a ban or a handoff; unrecognised prose in a file with no permission, another language, a word split by a
-  zero-width space, browse-only and cart-only permissions), Web Bot
+  zero-width space, browse-only and cart-only permissions, a file of only a title and a link, a permission asked as a
+  question), Web Bot
   Auth's and AP2's selftest lines and refusals with no vault, `metacomputer shop`'s program with stand-ins).
 
 `python3 tests/test_payments_parity.py --old-ref REF` (not a no-VM suite: it needs the checkout it compares with;

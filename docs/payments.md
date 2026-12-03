@@ -208,7 +208,9 @@ Before a card fill, the vault reads two files from the merchant's site, from you
   restrictive left over, so more stores hand payment to you. And a file is understood only when the vault can read all
   of it: every line must be a rule it knows, a permission, a title, a thank-you or a contact line, with no invisible
   characters and no letters outside ASCII, or the file is "can't tell"; and a permission that only lets agents browse,
-  compare, search or fill a cart isn't permission to check out.
+  compare, search or fill a cart isn't permission to check out. A non-empty file with no explicit checkout permission
+  (only a title or a documentation link, say), or one that asks it as a question ("Agents may buy?"), is "can't tell"
+  too.
 - `/.well-known/ucp`: the store's Universal Commerce Protocol profile, for its payment handler ids (like
   `dev.shopify.shop_pay`) and whether it mentions AP2.
 

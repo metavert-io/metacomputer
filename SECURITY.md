@@ -4086,7 +4086,10 @@ a purchase sends one.
    language) makes it "can't tell", and so does an invisible or default-ignorable character or a letter outside ASCII
    anywhere in it: a file is understood only when the vault can read all of it. Browsing, comparing, searching or
    filling a cart isn't checkout: permission for card entry needs a permissive form that names buying, ordering, paying
-   or checkout ("Agents may browse products and compare prices." alone is "can't tell"). One parse decides all of it: the bans and the
+   or checkout ("Agents may browse products and compare prices." alone is "can't tell"), and a found, non-empty file
+   reads as allowing card entry only with such a permission (one holding only a title, a documentation link or a
+   contact line is "can't tell"; an empty file reads as before). A sentence or heading asked as a question ("Agents may
+   buy?") is never a permission. One parse decides all of it: the bans and the
    handoffs are found in the same blocks and sentences (blockquote markers stripped, wrapped lines joined), so a rule
    the vault recognises is always enforced (a quoted, wrapped "No automated checkout." is a ban). So rules the vault
    can't read in full are "can't tell" for an agent card, which then hands payment to you. Only a 404 or 410 counts as none.

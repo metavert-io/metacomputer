@@ -970,6 +970,8 @@ def rules_understood():
             and "    for block in blocks {\n        for x in block.sentences where !rule(x) && !permissive(x) && !rulesNeutral(x) { understood = false }" in m
             and "if blocks.contains(where: { $0.sentences.contains(where: permissive) }) {" not in m
             and "return cat == .format || c.properties.isDefaultIgnorableCodePoint" in m
+            and "if !empty && !permissions.contains(where: { matches($0, rulesCheckoutWords) }) { understood = false }" in m
+            and 'let bare = words.replacingOccurrences(of: "[\\\\s.!;:,]+$", with: "", options: .regularExpression)' in m
             and "if !permissions.isEmpty && !permissions.contains(where: { matches($0, rulesCheckoutWords) }) { understood = false }" in m
             and "matches(t, $0)" not in m
             and "if block.sentences.contains(where: { !rule($0) && !permissive($0) && matches($0, rulesRestrictiveWords) }) { understood = false }" in m
