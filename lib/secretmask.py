@@ -39,6 +39,7 @@ the same detection, with a fixed mask and no handle; it keeps no free text of th
 """
 import base64
 import binascii
+import bisect
 import collections
 import hashlib
 import hmac
@@ -159,14 +160,18 @@ class Detector:
                     out.append((m.start(), m.end(), kind))
         return out
 
-    def cue_before(self, text, s):
+    def cue_before(self, text, s, memo=None):
         """Whether a label names a key, secret, token or password just before position s: on the same line, or on the
-        two lines before it (at most 160 characters back)."""
+        two lines before it (at most 160 characters back). memo: answers by the text looked at (one spans() call's)."""
         w = text[max(0, s - 160):s]
+        if memo is not None and w in memo:
+            return memo[w]
         cut = [i for i, c in enumerate(w) if c == "\n"]
-        if len(cut) >= 3:
-            w = w[cut[-3] + 1:]
-        return bool(self.labels.search(w))
+        v = w[cut[-3] + 1:] if len(cut) >= 3 else w
+        out = bool(self.labels.search(v))
+        if memo is not None and len(memo) < 65536:
+            memo[w] = out
+        return out
 
     def spans(self, text, strong=False, cue=False, words_ok=False):
         """[(start, end, kind)]: known formats; a long high-entropy token after a label (or anywhere when cue: the
@@ -176,36 +181,56 @@ class Detector:
         (window_id=12345678): the name is never stripped to judge less. A token a known format covers whole (or whose
         value it covers whole) is the known format's; one it covers only in part is still judged."""
         out = self.known(text)
+        # The known spans by start, with the furthest end reached so far: whether one covers [a, b) is a bisect.
+        known = sorted((s, e) for s, e, _k in out)
+        starts, reach, far = [s for s, _e in known], [], -1
+        for _s, e in known:
+            far = max(far, e)
+            reach.append(far)
+
+        memo = {}
+
+        def covered(a, b):
+            i = bisect.bisect_right(starts, a) - 1
+            return i >= 0 and reach[i] >= b
         for m in _TOKEN.finditer(text):
             tok, start = m.group(), m.start()
             if _DRIVER_ID.match(tok) or "//" in tok:
                 continue
             nv = _NAME_EQ.match(tok)
-            cands = [(tok, start)]
+            cands = [(tok, start, True)]
             if nv and all(_word_piece(p) for p in nv.group(1).split("_") if p):
                 val = tok[nv.end():]
                 if val.isdigit() or _DRIVER_ID.match(val):
                     continue            # the driver's name=number or name=id (window_id=12345678): no guess
-                # The value alone first, then the whole token (not when the value is a run of words in a command's
-                # output: the name before it doesn't make it random).
-                cands = [(val, start + nv.end())] + ([] if words_ok and wordy(val) else cands)
-            if any(s <= at and at + len(t) <= e for t, at in cands for s, e, _k in out):
+                # The value alone first, then the whole token; the whole token is never a random string when the value
+                # is a run of words in a command's output (the name before it doesn't make it random), but it's still
+                # a labelled secret next to a label.
+                cands = [(val, start + nv.end(), True), (tok, start, not (words_ok and wordy(val)))]
+            if any(covered(at, at + len(t)) for t, at, _r in cands):
                 continue                # (a known format already masks it, or its whole value)
-            for t, at in cands:
-                kind = self._guess(text, t, at, strong, cue, words_ok)
+            for t, at, random_ok in cands:
+                kind = self._guess(text, t, at, strong and random_ok, cue, words_ok, memo)
                 if kind:
                     out.append((at, at + len(t), kind))
                     break
         return out
 
-    def _guess(self, text, tok, start, strong, cue, words_ok):
+    def _guess(self, text, tok, start, strong, cue, words_ok, memo=None):
         """RANDOM or LABELLED when tok (at start in text) is a long random string to mask, else None. A value of digits
-        alone is never a labelled secret."""
-        lmin, lbits = self.labelled
-        smin, sbits = self.site_wide
-        if strong and entropic(tok, smin, sbits) and not (words_ok and wordy(tok)):
-            return RANDOM
-        if not tok.isdigit() and entropic(tok, lmin, lbits) and (cue or self.cue_before(text, start)):
+        alone is never a labelled secret. memo: one spans() call's answers for a token, and for a label's window (a
+        message that repeats itself costs what its distinct parts do)."""
+        memo = {} if memo is None else memo
+        key = (tok, strong, words_ok)
+        if key not in memo:
+            lmin, lbits = self.labelled
+            smin, sbits = self.site_wide
+            memo[key] = (RANDOM if strong and entropic(tok, smin, sbits) and not (words_ok and wordy(tok)) else
+                         None, not tok.isdigit() and entropic(tok, lmin, lbits))
+        rnd, lab = memo[key]
+        if rnd:
+            return rnd
+        if lab and (cue or self.cue_before(text, start, memo.setdefault("cue", {}))):
             return LABELLED
         return None
 
@@ -255,6 +280,8 @@ def wordy(tok):
     pieces = [p for p in _PIECE_SEP.split(tok) if p]
     if len(pieces) < 2 or (len(pieces) >= 3 and len({len(p) for p in pieces}) == 1):
         return False
+    if sum(1 for p in pieces if p.isdigit() and len(p) >= 4) > 1:
+        return False                # (more than one long number: an account's or a recovery code's groups, not a date)
     words = [p for p in pieces if _word_piece(p)]
     if not any(not p.isdigit() for p in words) or 3 * len(words) < 2 * len(pieces):
         return False
@@ -532,7 +559,8 @@ def find_values(value, strong=False, words_ok=False):
     det = detector()
     found = {}
     for where, holder, k, field, cue in list(_walk_strings(value)):
-        s = k if where == "key" else holder[k]
+        # (the text as replace_values sees it, the VM's handle brackets taken out: what's found is what gets replaced)
+        s = neutral(k if where == "key" else holder[k])
         if not s or len(s) < 8:
             continue
         idfield = field is not None and field.lower() in ID_KEYS
@@ -895,14 +923,19 @@ class CaptureState:
     # -- state --
     def sweep(self):
         """Expired handles go (their values dropped), a --begin shield past its time ends, every window goes off display
-        once no handle read from no window is left, the record says what's open."""
+        once no handle read from no window is left and TTL has passed since the last read from no window that showed
+        one, the record says what's open."""
         with self.lock:
             now = self.clock()
             for hid in [h for h, x in self.handles.items() if x.expires(self.ttl) <= now]:
                 self.handles.pop(hid).value = ""
             if self.begun and self.begun["until"] <= now:
                 self.begun = None
-            if None in self.displays and not any(h.nowin and h.value for h in self.handles.values()):
+            # Every window's display (a value read from no one window) lasts while a handle read so lives, and at least
+            # TTL after the last such read that showed one: a handle pushed out, or dropped as a window moved on, or a
+            # value too long for a handle doesn't end it sooner.
+            d = self.displays.get(None)
+            if d is not None and d.get("until", 0) <= now and not any(h.nowin and h.value for h in self.handles.values()):
                 self.displays.pop(None)
             self._sync_shields()
             self._beat()
@@ -983,6 +1016,13 @@ class CaptureState:
             s = self.window_sites.get(window)
             return s[0] if s else None
 
+    def displayed(self, sweep=True):
+        """The windows on display now (None: every window), read under the lock (after a sweep, with sweep)."""
+        if sweep:
+            self.sweep()
+        with self.lock:
+            return set(self.displays)
+
     def windows_listed(self, ids):
         """A list of every window (list_windows with no filter) without some on display: they're gone, and so is what
         they showed."""
@@ -1050,6 +1090,9 @@ class CaptureState:
             n = replace_values(msg, values, handle_for) - quiet[0]
             if n:
                 self._display_on(window, now - PREROLL_S, strong)
+                if window is None:
+                    d = self.displays[None]
+                    d["until"] = max(d.get("until", 0), now + self.ttl)
             elif whole and window is not None and window in self.displays:
                 # Off display only when this read, at the strength the window went on display with, shows nothing.
                 if not (self.displays[window]["strong"] and not strong and find_values(msg, strong=True)):

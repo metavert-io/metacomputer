@@ -3338,7 +3338,7 @@ only), so no dialog is ever shown:
   about 10 s while requests expire on time;
 - no value in any output, the audit log or the events, and none of the test switches in a release build.
 
-`python3 tests/test_secret_capture.py` (about 355 checks, about 5 minutes; no VM, no network, no real key or account)
+`python3 tests/test_secret_capture.py` (about 375 checks, about 5 minutes; no VM, no network, no real key or account)
 covers keys a site makes (`secrets capture`; SECURITY.md "Keys a site makes (capture)"): a TEST build of the vault in a
 folder of its own, every passphrase and approval typed into a pseudo-terminal, the hub served from a thread with a
 stand-in driver (a console page that shows keys, a hostile page, a terminal, the clipboard), and stand-in destination
@@ -3358,10 +3358,14 @@ in the test, so no file holds one whole.
   after a `name=`), slugs, versions, a snake_case name, dates and times in a command's output, nor a sha256 prefix, a
   hex id or a UUID with no label; a held value however a message shows it (nested values making handles only for what
   is masked, the hub's brackets, separate fields never matched across, a control character, handles made in the
-  order values are met, 10,000 values in one message in time); `unmask`'s strict form;
+  order values are met, 10,000 values in one message in time); `unmask`'s strict form; a key next to the hub's bracket
+  (known formats, a connection string, a private key), a labelled `name=<words>` pair, a code of several long numbers;
+  `spans` over 100,000 known keys and 100,000 `name=value` tokens in time; every window's display for a key read from
+  no one window kept when its handle is pushed out, dropped, or too long for one;
 - **the hub's own words never captured:** a `--from field` capture of a page that shows the mask's words, and of a
   field whose handle was pushed out in the same read, refused; a long key's result from no one window losing its own
-  screenshot;
+  screenshot; a field with no value said to be empty; a bracket key's result losing its screenshot; what a message
+  newly shows judged after the hub's sweep;
 - **masking in each read** through the hub: a window's tree, a page read, a browser state (its tab ids kept), a
   script's result, the clipboard, the hub's notes; `sh` output (best effort; binary output as it is) and the action
   log's records;

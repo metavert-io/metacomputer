@@ -95,8 +95,9 @@ All notable changes to metacomputer are recorded here. The format follows
   (`erdos-504-FG-TASK3-claude.zip`, also after a `name=`) is no longer masked, while hex ids, hashes, base64, codes in
   groups, words each with a number and a key's shape still are (the hub's reads on a rule's site or in a shield mask
   such a run as before). **Weaker, said so:** a key made of words (a passphrase) in `sh`'s output while a value is held
-  is masked only next to a label. A held value that still shows after a false positive ends at the owner's
-  `metacomputer secrets release` (or as before: a whole read that shows none). Tests: `tests/test_secret_capture.py` (a
+  is masked only next to a label (a `name=` pair next to a label is still masked, a run of words or not). Detection
+  reads the text as it's replaced, the hub's brackets taken out: a key next to a `⟦` was found but never masked, and is
+  now. Tests: `tests/test_secret_capture.py` (a
   must-mask table and a must-not-mask table in three modes, a read, a read on a rule's site or in a shield, a
   command's output: the driver's words and ids, research files' names, slugs, versions, dates, hashes and hex ids
   without a label; a known format covering only part of a value; nested values, separate fields, the hub's brackets,
@@ -107,7 +108,10 @@ All notable changes to metacomputer are recorded here. The format follows
   pushed out by 64 others in the same read, or its page moved on) went to the vault as if it were the key; a value
   holding the mask, a handle or a handle's brackets is now refused, whatever the route, and `unmask` says when a handle
   in a text isn't live. A result from no one window that showed a key too long for a handle kept its screenshot, since
-  nothing stayed on display after it; such a result now loses its own screenshots too. Tests:
+  nothing stayed on display after it; such a result now loses its own screenshots too. A key read from no one window now keeps every window's screenshots
+  withheld for at least 300 seconds after the last read that showed it: a handle pushed out by 64 others, or dropped as
+  its window moved on, or a key too long for a handle no longer ends that sooner (as on main it did). A field with no
+  value is said to be empty, and the hub decides what a message newly shows after its sweep, under its lock. Tests:
   `tests/test_secret_capture.py` (a page that shows the mask's words, a handle pushed out in the same read, a long
   key's result with a screenshot, `unmask`'s strict form).
 - **A result the hub's checks didn't finish no longer goes out as if checked** (`lib/hubguards/__init__.py` run_each;

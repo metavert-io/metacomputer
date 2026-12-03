@@ -53,11 +53,11 @@ class SiteSecrets:
             ws = sc.get("windows")
             if isinstance(ws, list):
                 self.capture.windows_listed({w.get("window_id") for w in ws if isinstance(w, dict)})
-        before = set(self.capture.displays)
+        before = self.capture.displayed()        # (after a sweep, under the lock: what this message newly shows)
         n, _made = self.capture.mask_message(msg, wid if one else None, pid, site if one else None,
                                              whole=one and res is not None and self.whole_read(args, res),
                                              bind=wid, tool_answer=bool(tool))
-        newly = bool(set(self.capture.displays) - before)
+        newly = bool(self.capture.displayed(sweep=False) - before)
         shots = 0
         # A message that showed a secret loses its own screenshots whatever is on display after it (a value no handle
         # holds, too long for one, puts no window on display for long); and any while a window is.
