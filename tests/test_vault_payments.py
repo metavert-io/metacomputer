@@ -939,13 +939,13 @@ def offline_human():
         tt = tvc.FakeTree("Firefox", [tvc.firefox("http://localhost:8000/c", "http://localhost:8000/c", "Checkout", nodes)])
         return H.page_text(tt, tt.pid, None, ["http://localhost:8000"], "Total")
     para = lambda x: ("paragraph", "", S(show), x, None, [])
-    one = human_read([para("Total $1.5" + " " * 115 + "million")])
+    one = human_read([para("Total $1.5" + "\u00a0" * 105), para("million " * 5)])     # (a line longer than 120 refuses: T17)
     long_node = human_read([para("Total $12.34"), para("Place order"), para("x" * 5000)])
     many = human_read([para("Total $12.34"), para("Place order")] + [para("y" * 4000) for _ in range(18)])
     deep = (lambda f: f(f, 70))(lambda f, n: ("section", "", S(show), "", None, [f(f, n - 1)] if n else [para("Total $9.00")]))
     walk_cut = human_read([para("Total $12.34"), para("Place order"), deep])
-    check("T13: human mode: a place whose 120 characters stop short of the page's text says so (\"Total $1.5\", 115 spaces, "
-          "\"million\" in one node), and the page says it was cut when a node's text reaches 4,096, the page's 65,536, or the "
+    check("T13: human mode: a place whose 120 characters stop short of the page's text says so (\"Total $1.5\", 105 no-break spaces, "
+          "\"million\" in the next node), and the page says it was cut when a node's text reaches 4,096, the page's 65,536, or the "
           "walk its depth limit; a short page says neither",
           one[3] == [True] and len(one[1][0]) == 120 and one[4] is False and long_node[4] is True and many[4] is True
           and walk_cut[4] is True and cuts == [False] * 4 and cut is False,
@@ -1912,7 +1912,7 @@ def run(td, procs):
         r = client("pay", "visa", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
         check("F12: \"Sub-total $10.00\" isn't the payable total (nor \"Sub total\", \"Items total\"): refused, nothing asked",
               r.returncode == 2 and "the total couldn't be read" in js(r.stdout).get("reason", "") and "Type visa" not in u.text()[t12a:], r.stdout[-300:])
-        sflag("read-text", "Total $12.00\nPay now\nTotal $12.00")         # (each on a line of its own, as a page lays them out)
+        sflag("read-text", "Total $12.00\nCheckout\nTotal $12.00")        # (each on a line of its own, as a page lays them out)
         r = client("pay", "visa", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
         check("F12: two places that show a total, even the same amount: unclear, refused (the agent hands payment over)",
               r.returncode == 2 and "unclear which is the total" in js(r.stdout).get("reason", "") and "Type visa" not in u.text()[t12a:], r.stdout[-300:])
@@ -1933,7 +1933,7 @@ def run(td, procs):
         sunflag("total-visible")
         check("F12: a total element that isn't shown on the page is refused (hidden text isn't a total)", r.returncode == 2
               and "isn't shown" in js(r.stdout).get("reason", ""), r.stdout[-300:])
-        sflag("read-text", "Total $12.00\nPlace order\nTotal $5.00")         # (the line right after an amount: a checkout action)
+        sflag("read-text", "Total $12.00\nCheckout\nTotal $5.00")            # (a checkout action after one, a heading before the other)
         r = client("pay", "visa", "--vm", "pvm", "--origin", SITE, "--total-selector", "#totals")
         sflag("read-text", "Total $12.00\nApply discount\nTotal $5.00")      # ("discount" on the line before the second)
         r2 = client("pay", "visa", "--vm", "pvm", "--origin", SITE, "--total-selector", "#totals")
@@ -3333,6 +3333,63 @@ def run(td, procs):
               all(b[2] == 2 for b in bad16) and len({b[0] for b in bad16}) == len(bad16) == len(page16) + 1
               and [g[1:3] for g in good16] == [(0, "USD 0.13"), (0, "USD 0.14"), (0, "USD 0.15"), (0, "USD 0.16"), (0, "USD 0.17"), (0, "USD 0.12")],
               ([b for b in bad16 if b[2] != 2], good16))
+        # T17 (the twelfth review). The honest-page gaps: a human-mode line cut before its "Total" refuses, never drops out;
+        # the line before a PLACE is recognised (it ends in an amount, or it's a heading), not deny-listed; a control
+        # character anywhere refuses the text; a part of the price may be zero.
+        long17 = ("Your order includes 3 items with express international shipping, handling, customs fees, and local sales "
+                  "taxes applied here: Total $1000.00")
+        bad17, good17 = [], []
+        for i17, txt in enumerate(("VAT\nTotal $0.01", "Item(s)\nTotal $0.01", "Tax (8%)\nTotal $0.01", "Shipping (est.)\nTotal $0.01",
+                                   "-\nTotal $0.01", "Total $0.01\nPlace order\nx\ny\n\u0001")):
+            sflag("read-text", txt)
+            r17 = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
+            bad17.append((i17, ascii(txt[:24]), r17.returncode, js(r17.stdout).get("reason", "")[:120]))
+            if r17.returncode == 0:
+                client("pay", "--purchase", js(r17.stdout).get("purchase_id") or "0" * 32, "--done")
+        sflag("human-totals", json.dumps([long17[:120], " Total $0.01"]))
+        sflag("human-befores", json.dumps(["", long17[-38:] + " \n"]))
+        sflag("human-cuts", json.dumps([True, False]))
+        sflag("human-cut", "0")
+        r17 = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--human")
+        bad17.append((6, "human: a line cut before its Total", r17.returncode, js(r17.stdout).get("reason", "")[:120]))
+        if r17.returncode == 0:
+            client("pay", "--purchase", js(r17.stdout).get("purchase_id") or "0" * 32, "--done")
+        for n17 in ("human-totals", "human-befores", "human-cuts", "human-cut"):
+            sunflag(n17)
+        for txt in ("Shipping $0.02\nTotal $0.18", "Order summary\nTotal $0.19", "Tax total $0.00\nTotal $0.20"):
+            sflag("read-text", txt)
+            r17 = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
+            good17.append((ascii(txt[:24]), r17.returncode, js(r17.stdout).get("total"), js(r17.stdout).get("reason", "")[:100]))
+            client("pay", "--purchase", js(r17.stdout).get("purchase_id") or "0" * 32, "--done")
+        sflag("read-text", "Total $1.00")
+        H17 = tvc.human_module()
+        S17, show17 = tvc.S, H17.SHOWING
+        def page17(nodes):
+            tt = tvc.FakeTree("Firefox", [tvc.firefox("http://localhost:8000/c", "http://localhost:8000/c", "Checkout", nodes)])
+            try:
+                return H17.page_text(tt, tt.pid, None, ["http://localhost:8000"], "Total")
+            except H17.Refused as e:
+                return "refused: " + str(e)
+        leaf17 = lambda x: ("paragraph", "", S17(show17), x, None, [])
+        container17 = page17([("paragraph", "", S17(show17), "Total $1000.00 \ufffc", None, [("link", "details", S17(show17), "details", None, [])]),
+                              leaf17("Total $1.00")])
+        plain_container17 = page17([("section", "", S17(show17), "\ufffc\ufffc", None, [leaf17("Subtotal $1.00"), leaf17("Total $1.00")])])
+        long_line17 = page17([leaf17(long17), leaf17("Total $1.00")])
+        control17 = page17([leaf17("Total $1.00\x1f")])
+        check("T17: an agent card pays nothing where the line before \"Total\" isn't an amount or a heading (\"VAT\", \"Item(s)\", "
+              "\"Tax (8%)\", \"Shipping (est.)\", \"-\"), where a control character is anywhere in the text, nor in human mode where a "
+              "line's \"Total $1000.00\" falls past its 120-character slice; \"Shipping $0.02\" or \"Order summary\" above \"Total\" and "
+              "a zero \"Tax total\" are paid; the human-mode script refuses a page whose container element holds total text of its "
+              "own (a paragraph with a link in it) or whose line that says total is longer than its slice, reads containers with no "
+              "such text as before, and keeps a control character for the vault to refuse",
+              all(b[2] == 2 for b in bad17) and len({b[0] for b in bad17}) == len(bad17) == 7
+              and [g[1:3] for g in good17] == [(0, "USD 0.18"), (0, "USD 0.19"), (0, "USD 0.20")]
+              and isinstance(container17, str) and "can't read" in container17
+              and not isinstance(plain_container17, str) and len(plain_container17[1]) == 2
+              and isinstance(long_line17, str) and "longer than can be read" in long_line17
+              and not isinstance(control17, str) and "\x1f" in control17[1][0],
+              ([b for b in bad17 if b[2] != 2], good17, container17, plain_container17 if isinstance(plain_container17, str) else len(plain_container17[1]),
+               long_line17, control17 if isinstance(control17, str) else ascii(control17[1])))
         check("T9: an agent card at a page whose total has an invisible character after a space, punctuation after the spaces, "
               "or a second currency two spaces on, pays nothing (refused: can't be read one way only, or two currencies); and "
               "the selftest's shapes (any character outside printable ASCII and the known symbols refused; 12.34  USD and "

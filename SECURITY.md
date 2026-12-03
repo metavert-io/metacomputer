@@ -4127,13 +4127,17 @@ a purchase sends one.
    (`Tax total`, `Total savings`), the same way (a PART, left out with its amount). So `Free shipping. Total $999.00`,
    `2 items | Total ...`, `Total: tax included`, `Total summary`, `Due today $10.00` and `Subtotal $10.00 Tax $0.80
    Total $10.80` on one line are refused. A PLACE or PART with no amount on its line takes the next non-empty line,
-   which must be exactly an amount. The line before a PLACE may not end in a part of the price (`Shipping` then `Total`:
-   in human mode two nodes can split `Sub` from `total`), and the line after its amount must be absent or one of a
+   which must be exactly an amount (a PART's may be zero: `Tax total $0.00`). The line before a PLACE must be one the
+   vault recognises: absent, a line ending in an amount (`Shipping $2.00`, `-$2.00`, `Subtotal $10.00`), or one of a
+   few headings (Order summary, Summary, Your order, Order details, Payment, Checkout, Cart); anything else refuses it
+   (`VAT`, `Item(s)`, `Tax (8%)`, `Shipping (est.)`, `-`: in human mode two nodes can split a label), and the line
+   after its amount must be absent or one of a
    fixed set of whole checkout lines (`Place order`, `Pay now`, `Continue`, `Continue to payment`, `Review your order`,
    `Back to cart`, `Apply coupon`, `I agree to the terms`, `Checkout`, `Secure checkout`, ...: none is or holds a part
    of the price, a lone `now` or a lone `payment`, at most one closing `. : ! ?`), so `million`, `GBP`, `+ $990`,
    `British pounds`, `Pay BTC`, `Pay now,` or `payment` after the amount refuse it. A line that isn't plain (printable
-   ASCII, the listed spaces and the currency symbols the vault reads) refuses the total when it says "total" or "due"
+   ASCII, the listed spaces and the currency symbols the vault reads; a control character other than a tab or a line
+   break anywhere in the text refuses it outright) refuses the total when it says "total" or "due"
    once its other characters are taken out, or is within two non-empty lines of one that does: a look-alike letter,
    a combining mark or an invisible character never sits near a total (`\u0405ub total`, `Sub\u302etotal`,
    `Ta\u200bx $0.80 Total`). Exactly one PLACE may have an amount: none, or several (even showing the same amount), is
@@ -4152,7 +4156,10 @@ a purchase sends one.
    8,192 in characters, UTF-16 units or scalars counts as cut) is refused outright, so a second `Total` can't hide past
    the cut, and so is a human-mode page whose text was cut where it was read (a node's 4,096 characters, the page's
    65,536, or the walk's node or depth limit); in human mode a line the reading needs that runs into the start or end
-   of a slice (40 characters before, counted in any unit; 120 from the line's start) refuses it. More than 20 texts or
+   of a slice (40 characters before, counted in any unit; 120 from the line's start) refuses it, as does a line that
+   says total longer than its slice, and text of its own in an element that holds others (a paragraph with a link in
+   it) that has a digit, a currency symbol, "total" or "due": only leaves are read as lines, and that text would
+   otherwise go unread. More than 20 texts or
    50 lines that say total refuse it too, never truncated. So `Total $12.34`, `Total: USD 12.34`, `Total 12.34 EUR`,
    `Total €1 234,56`, `Total JPY 1200`, `Total $12.34 incl. VAT`, `Total $12 2 items`, `Subtotal $10.00` / `Tax $0.80`
    / `Total $10.80` on lines of their own, and `Discount` / `-$2.00` / `Total` / `$8.00` read. More totals are refused

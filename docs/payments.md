@@ -123,7 +123,8 @@ you: `Free shipping. Total $999.00`, `Total: tax included`, `Total summary`, `Du
 $10.00 Tax $0.80 Total $10.80`, a look-alike letter or invisible character near such a line. The line right after the
 amount must be absent or one of a fixed set of checkout lines (`Place order`, `Pay now`, `Continue to payment`, `Back
 to cart`, `I agree to the terms`, ...): `Shipping calculated at next step`, `Free shipping`, `Pay now,`, a currency
-name or `per month` there refuses it. `--total-label` must be one of: Total, Order total, Grand total, Total due,
+name or `per month` there refuses it. The line before the total must end in an amount (`Shipping $2.00`) or be a
+heading (`Order summary`, `Your order`, `Checkout`, ...); `VAT`, `Item(s)` or `Tax (8%)` there refuses it. `--total-label` must be one of: Total, Order total, Grand total, Total due,
 Amount due, Balance due, Total amount, Estimated total, Total payable. A drop-down menu
 for the expiry (a `<select>`) can't be filled by the vault: hand that step to the user.
 

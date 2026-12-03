@@ -339,6 +339,13 @@ All notable changes to metacomputer are recorded here. The format follows
   window, amountish. Changed: "Order total 12.34" or "Grand total: 42.00 EUR" with the default label, "Total summary"
   headings, "Sub/total", a one-line subtotal summary, "Shipping" right above "Total" and lines that mention "due" in
   any other way are refused; a long line is read whole ("Total", 1,022 spaces, "$1000.00" is USD 1000.00). Test: T16.
+  Round twelve closes the honest-page gaps and leaves the deceptive-page boundary documented: a human-mode line cut
+  before its "Total" refuses instead of dropping out, and the helper refuses a line that says total longer than its
+  slice and an element holding others whose own text has a digit, a currency symbol, "total" or "due" (only leaves are
+  read as lines); the line before the total must end in an amount or be a heading (Order summary, Summary, Your order,
+  Order details, Payment, Checkout, Cart), so "VAT", "Item(s)", "Tax (8%)" or "-" there refuses it; a control
+  character other than a tab or a line break anywhere refuses the text (the helper no longer strips them); a part of
+  the price may be zero ("Tax total $0.00"). Test: T17.
 - **A result the hub's checks didn't finish no longer goes out as if checked** (`lib/hubguards/__init__.py` run_each;
   SECURITY.md "The hub and its guards", "Hidden page text"). The steps the hub runs on a call's result shared one try:
   one that raised skipped every step after it, and the answer still went out. A `run_steps` answer whose

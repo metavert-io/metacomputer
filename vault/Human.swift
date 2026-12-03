@@ -31,7 +31,7 @@ import Foundation
 /// the price, with its amount, and exactly one may be the label; a cut page is refused outright.
 let humanFillScript = #"""
 # mcomp-human-fill: a human-mode fill, the VM side (vault/Human.swift). Runs as the desktop user.
-import json, os, re, select, signal, subprocess, sys, time, urllib.parse
+import json, os, re, select, signal, subprocess, sys, time, unicodedata, urllib.parse
 
 FIELD_ROLES = {"password": {"password text"}, "username": {"entry"}, "otp": {"entry", "spin button"},
                "card": {"entry", "spin button", "password text"}}
@@ -194,6 +194,7 @@ def page_text(tree, pid, title, origins, label, geom=None):
     bars, docs, texts = [], [], []
     seen = [0]
     cut = [False]
+    hidden = [False]
 
     def walk(ref, depth, in_toolbar, in_doc):
         seen[0] += 1
@@ -211,6 +212,17 @@ def page_text(tree, pid, title, origins, label, geom=None):
         if in_toolbar and not in_doc and role in ("combo box", "entry") and (st >> EDITABLE) & 1:
             bars.append(ref)
         kids = tree.children(ref)
+        if in_doc and kids:
+            # An element that holds others can have text of its own (a paragraph with a link in it: "Total $1000.00 "
+            # and U+FFFC where the link is). Only leaves are read as lines, so text there that could be or name a total
+            # (a digit, a currency symbol, "total" or "due") refuses the page rather than go unread.
+            try:
+                own = (tree.text(ref) or "").replace("\ufffc", "")
+            except Exception:
+                own = ""
+            plain = "".join(c for c in own if ord(c) < 128).lower()
+            if any(c.isdigit() or unicodedata.category(c) == "Sc" for c in own) or "total" in plain or "due" in plain:
+                hidden[0] = True
         if in_doc and not kids:
             if sum(len(t) for t in texts) >= 65536:
                 cut[0] = True
@@ -221,7 +233,8 @@ def page_text(tree, pid, title, origins, label, geom=None):
                     t = ""
                 if len(t or "") >= 4096:
                     cut[0] = True
-                t = (t or tree.name(ref) or "").replace("\ufffc", " ").strip()
+                # Only spaces and plain line breaks come off its ends: a control character stays, and the vault refuses it.
+                t = (t or tree.name(ref) or "").replace("\ufffc", " ").strip(" \t\n\r")
                 if t:
                     texts.append(t)
         for c in kids:
@@ -235,6 +248,8 @@ def page_text(tree, pid, title, origins, label, geom=None):
     origin = bar_origin(tree.text(bars[0]), tree.doc_url(docs[0]))
     if origin not in origins:
         raise Refused("the human-mode site is " + origin + ", which isn't allowed here")
+    if hidden[0]:
+        raise Refused("text this can't read is on the page (in an element that holds others, where a total could be)")
     whole = " \n ".join(texts)
     # Every line that mentions the total ("total" or "due" anywhere, in any case, once anything that isn't ASCII is taken
     # out: the vault reads each such line whole, Payments.swift parsePageTotal), from its start.
@@ -243,6 +258,8 @@ def page_text(tree, pid, title, origins, label, geom=None):
         j = next((k for k in range(i, len(whole)) if whole[k] in LINE_BREAKS), len(whole))
         plain = "".join(c for c in whole[i:j] if ord(c) < 128).lower()
         if "total" in plain or "due" in plain:
+            if j - i > 120:
+                raise Refused("a line that says \"total\" or \"due\" is longer than can be read")
             hits.append(i)
         i = j + 1
     if not hits:

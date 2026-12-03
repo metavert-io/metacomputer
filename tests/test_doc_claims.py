@@ -1019,8 +1019,13 @@ def amount_runs_on():
             and "func plainTotalLine(_ line: String) -> Bool { line.unicodeScalars.allSatisfy(amountTextScalar) }" in p
             and "let near = nonEmpty[max(0, r - 2)...min(nonEmpty.count - 1, r + 2)]" in pt
             and 'for words in ["sub-total", "subtotal", "[A-Za-z]+\\(sp)+total", "total\\(sp)+[A-Za-z]+", lw] {' in pt
-            and "guard let mm = amountOnlyLine(all[n], cardCurrency: cardCurrency) else {" in pt
-            and "if nonPayableTotalWords.contains(w) || (p == 0 && toStart && human && reachesCap(before, 40)) {" in pt
+            and "guard let mm = amountOnlyLine(all[n], cardCurrency: cardCurrency, allowZero: !place) else {" in pt
+            and "guard endsInAmount(all[p], cardCurrency: cardCurrency) || (!clipped && totalHeadingLine(all[p])) else {" in pt
+            and 'let totalHeadingLines: Set<String> = ["order summary", "summary", "your order", "order details", "payment", "checkout", "cart"]' in p
+            and "func lastWord(" not in p
+            and "let toRead = human ? [first] : all.indices.filter { mentioning.contains($0) }" in pt
+            and "($0.value < 0x20 && $0 != \"\\t\" && !amountLineBreaks.contains($0)) || $0.value == 0x7F" in pt
+            and "guard v > 0 || allowZero else" in f and "allowZero: isPart" in pt and "allowZero: !place" in pt
             and "guard amountNextLineKnown(all[n]) else {" in pt
             and "guard found.count == 1 else {" in pt
             and "let textCut = cuts.map { i >= $0.count || $0[i] } ?? false" in pt
@@ -3606,6 +3611,14 @@ CLAIMS = [
      lambda m: "var forbidden: Bool { !forbids.isEmpty || buyerContinues }" in raw("payments/merchant-rules/vault/MerchantRules.swift")
      and raw("vault/PaymentServer.swift").index("if rules.forbidden {") < raw("vault/PaymentServer.swift").index("let (moneyOpt, mwhy) = readTotal(")
      < raw("vault/PaymentServer.swift").index("let auth = authorizePurchase(s, p, name: name, origin: origin, frames: frames")),
+    ("SECURITY.md", r"The line before a PLACE must be one the\s+vault recognises: absent, a line ending in an amount .*? or one of a\s+"
+                    r"few headings \(Order summary, Summary, Your order, Order details, Payment, Checkout, Cart\); anything else refuses it",
+     lambda m: amount_runs_on()),
+    ("SECURITY.md", r"as does a line that\s+says total longer than its slice, and text of its own in an element that holds others \(a "
+                    r"paragraph with a link in\s+it\) that has a digit, a currency symbol, \"total\" or \"due\"",
+     lambda m: 'raise Refused("a line that says \\"total\\" or \\"due\\" is longer than can be read")' in raw(HUMAN)
+     and "if in_doc and kids:" in raw(HUMAN) and "hidden[0] = True" in raw(HUMAN)
+     and '.replace("\\ufffc", " ").strip(" \\t\\n\\r")' in raw(HUMAN)),
     ("SECURITY.md", r"Exactly one PLACE may have an amount: none, or several \(even showing the same amount\), is\s+unclear and refused",
      lambda m: "guard found.count == 1 else {" in raw("vault/Payments.swift")
      and "guard place, let total = money else { continue }" in raw("vault/Payments.swift")
@@ -3913,11 +3926,13 @@ CLAIMS = [
                     r"or Total payable; default Total; nothing else, .*? Every line that says \"total\" or \"due\" anywhere, in any case "
                     r"\(`Subtotal` too\),\s+must be exactly one of two shapes, or the total is refused: the label with at most one `:` "
                     r"and then nothing or an\s+amount \(a PLACE\), or a part of the price, .*? \(a PART, left out with its amount\)\. "
-                    r".*? A PLACE or PART with no amount on its line takes the next non-empty line,\s+which must be exactly an amount\. "
-                    r"The line before a PLACE may not end in a part of the price .*? and the line after its amount must be absent or "
+                    r".*? A PLACE or PART with no amount on its line takes the next non-empty line,\s+which must be exactly an amount "
+                    r"\(a PART's may be zero: `Tax total \$0\.00`\)\. The line before a PLACE must be one the\s+vault recognises: "
+                    r".*? and the line\s+after its amount must be absent or "
                     r"one of a\s+fixed set of whole checkout lines .*? none is or holds a part\s+of the price, a lone `now` or a lone "
                     r"`payment`, at most one closing `\. : ! \?`\), .*? A line that isn't plain \(printable\s+ASCII, the listed spaces "
-                    r"and the currency symbols the vault reads\) refuses the total when it says \"total\" or \"due\"\s+once its other "
+                    r"and the currency symbols the vault reads; a control character other than a tab or a line\s+break anywhere in the "
+                    r"text refuses it outright\) refuses the total when it says \"total\" or \"due\"\s+once its other "
                     r"characters are taken out, or is within two non-empty lines of one that does: .*? Nothing cut off is ever read "
                     r"as whole: a total\s+element whose text the VM's helper cut at 8,192 \(it says so; from an older helper that "
                     r"doesn't, a text that reaches\s+8,192 in characters, UTF-16 units or scalars counts as cut\) is refused outright, "
