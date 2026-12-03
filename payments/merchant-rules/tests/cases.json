@@ -129,6 +129,20 @@
     {"text": "## Checkout is open to agents?\n\nDocs: https://shop.example/faq\n", "card_fill": "unclear",
      "forbids": [], "buyer_continues": false, "shopify": false},
     {"text": "Agents may buy?\n", "card_fill": "unclear",
+     "forbids": [], "buyer_continues": false, "shopify": false},
+    {"text": "Agents may check out our catalog and compare prices.\n", "card_fill": "unclear",
+     "forbids": [], "buyer_continues": false, "shopify": false},
+    {"text": "Agents are welcome to check out our products.\n", "card_fill": "unclear",
+     "forbids": [], "buyer_continues": false, "shopify": false},
+    {"text": "AI agents may check out this site.\n", "card_fill": "unclear",
+     "forbids": [], "buyer_continues": false, "shopify": false},
+    {"text": "## Checkout is open to agents:\n\nDocs: https://shop.example/checkout-requirements\n", "card_fill": "unclear",
+     "forbids": [], "buyer_continues": false, "shopify": false},
+    {"text": "Agents may buy:\n\nhttps://shop.example/agent-rules\n", "card_fill": "unclear",
+     "forbids": [], "buyer_continues": false, "shopify": false},
+    {"text": "Agents may check out.\n", "card_fill": "allowed",
+     "forbids": [], "buyer_continues": false, "shopify": false},
+    {"text": "Agents may complete checkout.\n", "card_fill": "allowed",
      "forbids": [], "buyer_continues": false, "shopify": false}
   ]
 }

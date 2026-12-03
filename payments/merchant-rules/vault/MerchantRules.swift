@@ -101,9 +101,10 @@ func rulesBlocks(_ s: String) -> [(heading: Bool, sentences: [String])] {
         x = x.replacingOccurrences(of: "([.!?;])(?=\\s|$)", with: "$1\n", options: .regularExpression)
         let sentences = x.split(separator: "\n").compactMap { part -> String? in
             let words = part.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
-            // The closing mark goes, but a question keeps its "?": a question is never a permission (permissiveClauses are
-            // anchored), nor any other rule this recognises as a whole.
-            let bare = words.replacingOccurrences(of: "[\\s.!;:,]+$", with: "", options: .regularExpression)
+            // The closing mark goes (a full stop, an exclamation mark, the ";" it was split at), but a question keeps its
+            // "?", and a sentence or heading that leads on to something else keeps its ":" or ",": none of them is ever a
+            // permission (permissiveClauses are anchored), nor any other rule this recognises as a whole.
+            let bare = words.replacingOccurrences(of: "[\\s.!;]+$", with: "", options: .regularExpression)
             return bare.isEmpty ? nil : bare
         }
         return (b.heading, sentences)
@@ -112,17 +113,19 @@ func rulesBlocks(_ s: String) -> [(heading: Bool, sentences: [String])] {
 
 /// What agents.md's understood check takes as plainly permissive: a whole sentence (anchored, nothing after it) in one of
 /// a few fixed forms: someone acting for the buyer may, can or is welcome to browse, buy or check out ("You may browse,
-/// compare and buy for a buyer who asked you to."); checkout or purchasing is open to agents, welcome or allowed ("Checkout
+/// compare and buy for a buyer who asked you to."); "check out" only on its own, never "check out" a thing (that's
+/// looking at it: "Agents may check out our catalog."); checkout or purchasing is open to agents, welcome or allowed ("Checkout
 /// is open to agents acting for a buyer.", "Automated purchasing is welcome."); agents are welcome. A condition, a limit, a
 /// channel, a contrast or any other words after it ("Agents may complete checkout if the buyer is present.", "Agents can
 /// purchase up to $50.", "Agents may browse, but checkout is reserved for customers.") isn't one of them.
 let permissiveClauses: [String] = {
     let actor = "(?:(?:ai |shopping |automated |autonomous |software )?(?:agents?|assistants?|bots?)|llms?)"
     let who = "(?:you|\(actor))"
-    let verb = "(?:browse|compare|search|shop|buy|purchase|order|pay|check ?out|checkout|complete (?:the |a |your )?(?:checkout|purchases?|orders?)"
+    let verb = "(?:browse|compare|search|shop|buy|purchase|order|pay|complete (?:the |a |your )?(?:checkout|purchases?|orders?)"
         + "|place (?:an? |your )?orders?|make (?:a )?purchases?|add (?:items|products) to (?:the |a |your )?cart|use (?:the |our )?checkout)"
     let thing = "(?: (?:(?:the|our|this) )?(?:products?|items?|catalog(?:ue)?|store|shop|site|prices?))?"
-    let verbs = "\(verb)\(thing)(?:(?:,| and|, and| or|, or) \(verb)\(thing))*"
+    let one = "(?:\(verb)\(thing)|check ?out|checkout)"          // "check out" takes no thing: "check out our catalog" is looking
+    let verbs = "\(one)(?:(?:,| and|, and| or|, or) \(one))*"
     let buyer = "(?:a|the|your|their) (?:buyer|user|customer|shopper|person)"
     let forWhom = "(?: (?:for|on behalf of) \(buyer)(?: who (?:asked|asks) (?:you|them|it)(?: to)?)?)?"
     let here = "(?: (?:here|on this (?:site|store|shop)|in this (?:store|shop)))?"
@@ -247,6 +250,8 @@ func parseAgentsMD(_ text: String) -> (forbids: [String], buyerContinues: Bool, 
     // (A ban or a handoff decides first; an empty file reads as before.)
     let empty = text.unicodeScalars.allSatisfy { CharacterSet.whitespacesAndNewlines.contains($0) }
     if !empty && !permissions.contains(where: { matches($0, rulesCheckoutWords) }) { understood = false }
+    // Only what's read: past 256 KiB (what the patterns read) the rest is unread, so the file is "can't tell".
+    if text.utf8.count > 256 << 10 { understood = false }
     return (forbids, any(handoff), t.contains("shopify"), understood)
 }
 
@@ -557,6 +562,14 @@ private func merchantRulesSelftest(_ check: RailCheck) {
           + "asked as a question, are can't tell); an empty file reads as before",
           noPermission.allSatisfy { !parseAgentsMD($0).understood && parseAgentsMD($0).forbids.isEmpty }
           && parseAgentsMD("").understood && parseAgentsMD("  \n").understood && parseAgentsMD("Agents may buy.\n").understood)
+    let browsingOnly = ["Agents may check out our catalog and compare prices.\n", "Agents are welcome to check out our products.\n",
+                        "AI agents may check out this site.\n", "## Checkout is open to agents:\n\nDocs: https://shop.example/checkout-requirements\n",
+                        "Agents may buy:\n\nhttps://shop.example/agent-rules\n", "Agents may buy,\n",
+                        "Agents may buy.\n\n" + String(repeating: "Thank you.\n", count: (256 << 10) / 11 + 1)]
+    check("agents.md: \"check out\" a thing is looking at it, not checkout; a sentence or heading ending in \":\" or \",\" isn't a "
+          + "permission; a file past 256 KiB is can't tell; \"Agents may check out.\" and \"Agents may complete checkout.\" still allow it",
+          browsingOnly.allSatisfy { !parseAgentsMD($0).understood }
+          && parseAgentsMD("Agents may check out.\n").understood && parseAgentsMD("Agents may complete checkout.\n").understood)
     check("UCP profile: handlers and AP2", parseUCPProfile(Array(#"{"payment":{"handlers":[{"id":"dev.shopify.shop_pay"},{"id":"com.google.pay"}]},"capabilities":["dev.ucp.shopping.ap2_mandate"]}"#.utf8))
           .map { $0.handlers == ["com.google.pay", "dev.shopify.shop_pay"] && $0.ap2 && $0.shopify } == true)
 }

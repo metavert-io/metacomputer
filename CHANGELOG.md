@@ -170,6 +170,14 @@ All notable changes to metacomputer are recorded here. The format follows
   the same one. A completion that fails it is `completed_unverified`, and its entry buys nothing until it's settled.
   Tests: `tests/test_vault_payments.py` section 16 (S5: a subtotal in EUR, or a subtotal currency that's a number or
   null, beside a USD total).
+- **In /agents.md, "check out" a thing is looking, and a sentence that leads on isn't a permission**
+  (`payments/merchant-rules/vault/MerchantRules.swift` permissiveClauses, rulesBlocks, parseAgentsMD; docs/payments.md
+  "Paying for things"). "Agents may check out our catalog and compare prices." read as checkout permission, and so did
+  "Agents may buy:" or a heading "## Checkout is open to agents:" before a link (their closing ":" was taken off). Now
+  "check out" counts only on its own ("Agents may check out." still allows), only a full stop, an exclamation mark or
+  the ";" a sentence was split at is taken off (a ":" or "," stays, so the sentence is never a permission), and a file
+  past 256 KiB (what's read) is "can't tell". Tests: `payments/merchant-rules/tests/cases.json` (five "unclear", two
+  "allowed"; every earlier decision the same) and the selftest.
 - **An /agents.md allows card entry only with an explicit checkout permission** (`payments/merchant-rules/vault/
   MerchantRules.swift` parseAgentsMD, rulesBlocks; SECURITY.md and docs/payments.md, "Paying for things"). A file
   holding only a title, a documentation link or a contact line ("# Checkout Policy for AI Agents" then "Docs:
