@@ -116,10 +116,12 @@ support, only a part of the price ("Sub-total", "Sub total", "Items total"), or 
 but `[currency] number [currency]` and one phrase (`incl. VAT`, `tax included`, `2 items`, ...): the whole line must
 match, so `$1.2345`, `$1e3`, `1 USD million`, `$5 hundred`, `$10 x 100` and `$12.34, GBP` are refused, never read as
 $1.00 or $12.34, while `Total $12.34`, `Total: USD 12.34`, `Total €1 234,56`, `Total $12.34 incl. VAT` and `Total $12 2
-items` read. The line right after the amount may hold only ordinary checkout words (`Place order`, `Pay now`,
-`Continue to payment`, `Back to cart`, `I agree to the terms`), or the total is refused: a page with something else
-there (`Shipping calculated at next step`, a currency name, `per month`) is handed to you. `--total-label` must name the payable
-total: it says "total" or "due" and nothing like "sub", "savings", "tax" or "shipping". A drop-down menu
+items` read. The line right after the amount must be one of a fixed set of checkout lines (`Place order`, `Pay
+now`, `Continue to payment`, `Back to cart`, `I agree to the terms`, ...), or the total is refused: a page with
+something else there (`Shipping calculated at next step`, `Free shipping`, a currency name, `per month`) is handed
+to you, as is one with a part of the price on the line before `Total` (`Apply discount`). `--total-label` must name the payable
+total: words of letters with single spaces, saying "total" or "due", with nothing like "sub", "savings", "tax" or
+"shipping" and no currency code. A drop-down menu
 for the expiry (a `<select>`) can't be filled by the vault: hand that step to the user.
 
 ## Approvals, agent cards and caps

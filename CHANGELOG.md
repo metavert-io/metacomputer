@@ -313,7 +313,15 @@ All notable changes to metacomputer are recorded here. The format follows
   what's read ("Total DUE EUR", "Total usd", "Total due" above "$1000.00" refuse); the word before the label is read
   from all the text before it, an invisible character right before the label refuses the place, and in human mode 40
   characters of spaces before it do too; human mode matches the label as the vault does ("Order\u00a0Total" is a
-  second place). Test: T14.
+  second place). Test: T14. Round ten: the word before the label never crosses a line break into a part of the price
+  ("Apply discount" or "Free shipping" on the line before "Total" refuses the place), any punctuation or symbol on
+  its line is a separator ("Sub/total" is a subtotal), a part of the price anywhere on the label's line refuses it
+  ("Item(s) total", "Subtotal $10.00 Tax $0.80 Total $10.80" on one line), and an invisible or combining character
+  in that word refuses it ("Ship\u00adping total"); human mode's 40-character slice is measured in any unit;
+  `--total-label` must be words of letters with single spaces and no currency code ("Total: 1", "Total USD",
+  "Total " refused); a place is passed over only when nothing up to the next place could be its amount ("Total due",
+  "including taxes", "$1000.00" refuses); the line after an amount is one of a fixed set of whole checkout lines
+  ("a guest", "now", "add shipping", "Free shipping", "Continue to shipping" refuse). Test: T15.
 - **A result the hub's checks didn't finish no longer goes out as if checked** (`lib/hubguards/__init__.py` run_each;
   SECURITY.md "The hub and its guards", "Hidden page text"). The steps the hub runs on a call's result shared one try:
   one that raised skipped every step after it, and the answer still went out. A `run_steps` answer whose

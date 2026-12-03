@@ -1310,7 +1310,7 @@ def run(td, procs):
     # --- 1. a purchase that asks: the question names the site, the page's total and the card's label -----------------
     with section('1. a purchase that asks: the question names the site, the pa'):
         srv.agents, srv.ucp = OPEN_AGENTS, {"payment": {"handlers": [{"id": "com.google.pay"}]}}
-        sflag("read-text", "Subtotal $10.00 Tax $0.80 Total $12.34")
+        sflag("read-text", "Subtotal $10.00\nTax $0.80\nTotal $12.34")
         p = bg("pay", "visa", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total", "--fill", "number=#cc", "--fill", "exp=#exp",
                "--fill", "cvc=#cvc", "--fill", "name=#holder", "--fill", "zip=#zip")
         u.expect("Type visa to allow this one purchase", timeout=60)
@@ -1389,13 +1389,13 @@ def run(td, procs):
         check("F6: while it's open, the hub's file has the security code's length, the postal code's shape and a salted name fingerprint, "
               "never a part", hint.get("cvc_len") == 3 and hint.get("zip_shape") == "AA9 9A9" and hint.get("name", {}).get("words") == 3
               and not any(v in json.dumps(active) for v in VALUES) and stat.S_IMODE(os.stat(os.path.join(vdir, "purchases-active.json")).st_mode) == 0o600, active)
-        sflag("read-text", "Subtotal $10.00 Tax $0.80 Total $99.00")
+        sflag("read-text", "Subtotal $10.00\nTax $0.80\nTotal $99.00")
         n2 = len(calls())
         r = client("pay", "--purchase", pid2, "--vm", "pvm", "--field", "number")
         check("a page whose total went up after the approval (USD 12.34 -> 99.00) gets nothing more: refused, nothing typed",
               r.returncode == 2 and "over the USD 12.34 you approved" in js(r.stdout).get("reason", "") and not any(c["has_value"] for c in calls()[n2:]),
               r.stdout[-300:])
-        sflag("read-text", "Subtotal $10.00 Tax $0.80 Total $12.34")
+        sflag("read-text", "Subtotal $10.00\nTax $0.80\nTotal $12.34")
         n2 = len(calls())
         sflag("swap-next")
         r = client("pay", "--purchase", pid2, "--vm", "pvm", "--field", "number")
@@ -1933,10 +1933,14 @@ def run(td, procs):
         sunflag("total-visible")
         check("F12: a total element that isn't shown on the page is refused (hidden text isn't a total)", r.returncode == 2
               and "isn't shown" in js(r.stdout).get("reason", ""), r.stdout[-300:])
-        sflag("read-text", "Total $12.00\nPlace order\nTotal $5.00")         # (the line right after an amount: ordinary checkout words)
+        sflag("read-text", "Total $12.00\nPlace order\nTotal $5.00")         # (the line right after an amount: a checkout action)
         r = client("pay", "visa", "--vm", "pvm", "--origin", SITE, "--total-selector", "#totals")
-        check("F12: two different amounts after \"Total\": unclear, refused, and the agent is told to hand payment over", r.returncode == 2
-              and "different amounts" in js(r.stdout).get("reason", "") and "handoff" in js(r.stdout), r.stdout[-300:])
+        sflag("read-text", "Total $12.00\nApply discount\nTotal $5.00")      # ("discount" on the line before the second)
+        r2 = client("pay", "visa", "--vm", "pvm", "--origin", SITE, "--total-selector", "#totals")
+        check("F12: two different amounts after \"Total\": unclear, refused, and the agent is told to hand payment over; with "
+              "\"Apply discount\" between them (a part of the price on the line before the second), refused too, never read as "
+              "the first", r.returncode == 2 and "different amounts" in js(r.stdout).get("reason", "") and "handoff" in js(r.stdout)
+              and r2.returncode == 2 and "handoff" in js(r2.stdout), (r.stdout[-300:], r2.stdout[-300:]))
         sflag("read-text", "Total $0.00")
         r = client("pay", "visa", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
         check("F3, F12: a zero total is refused (a purchase of nothing can't pad the spending record)", r.returncode == 2 and "zero" in js(r.stdout).get("reason", ""),
@@ -3224,6 +3228,58 @@ def run(td, procs):
               and [g[1:3] for g in good14] == [(0, "USD 0.11"), (0, "USD 0.12"), (0, "USD 0.13"), (0, "USD 0.14")]
               and [len(h) for h in h14] == [2, 2, 1] and h14[0][1].startswith("Order\u00a0Total $9999.00"),
               ([b for b in bad14 if b[2] != 2], good14, [len(h) for h in h14]))
+        # T15 (the tenth review). The word before the label never crosses a line break into a part of the price, nor hides
+        # behind an invisible or combining scalar; a part of the price anywhere on the label's line refuses it; the human-mode
+        # slice is measured in any unit; --total-label is words of letters; a place is passed over only when nothing up to
+        # the next place could be its amount; the line after an amount is one of a set of whole lines.
+        bad15, good15 = [], []
+        page15 = [("Total $0.01\nFree shipping\nTotal $0.99", "Total"), ("Total $0.02\nApply discount\nTotal $0.05", "Total"),
+                  ("Ship\u00adping total $0.01", "Total"), ("Su\u200bb-total $0.01", "Total"), ("Sub\u0300total $0.01", "Total"),
+                  ("Item(s) total $0.01", "Total"), ("Sub/total $0.01", "Total"), ("Sub.total $0.01", "Total"),
+                  ("Sub\u2212total $0.01", "Total"), ("Sub\u2015total $0.01", "Total"),
+                  ("Total due\nincluding taxes\n$1000.00\nTotal $0.01", "Total"), ("Total due\n(incl. VAT)\n$1000.00\nTotal $0.01", "Total"),
+                  ("Total amount\nTax included\n$1000.00\nTotal $0.01", "Total"),
+                  ("Total\nEstimated\n(incl. VAT)\n$1000.00\nTotal $0.01", "Total"),
+                  ("Total $0.12\na guest", "Total"), ("Total $0.12\na delivery", "Total"), ("Total $0.12\nnow", "Total"),
+                  ("Total $0.12\ndiscount", "Total"), ("Total $0.12\npromo discount", "Total"), ("Total $0.12\nadd shipping", "Total"),
+                  ("Total $0.12\nas a discount", "Total"), ("Total: 1 000.05 USD", "Total: 1"), ("Total USD 0.10", "Total USD"),
+                  ("Total 10.05", "Total 10")]
+        for i15, (txt, label15) in enumerate(page15):
+            sflag("read-text", txt)
+            r15 = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total", "--total-label", label15)
+            bad15.append((i15, ascii(txt[:30]) + " / " + label15, r15.returncode, js(r15.stdout).get("reason", "")[:120]))
+            if r15.returncode == 0:
+                client("pay", "--purchase", js(r15.stdout).get("purchase_id") or "0" * 32, "--done")
+        for i15, (texts15, befores15) in enumerate(((["total $0.01 \n Place order", "Total $0.09"], ["Sub \n ", ""]),
+                                                   (["Total $0.01 \n Place order", "Total $0.99"], ["", "Place order \n Free shipping \n "]),
+                                                   (["total $0.01"], ["\r\n " * 13 + " "]))):
+            sflag("human-totals", json.dumps(texts15))
+            sflag("human-befores", json.dumps(befores15))
+            sflag("human-cuts", json.dumps([False] * len(texts15)))
+            sflag("human-cut", "0")
+            r15 = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--human")
+            bad15.append((len(page15) + i15, "human " + ascii(befores15[-1][:20] + "|" + texts15[0][:16]), r15.returncode,
+                          js(r15.stdout).get("reason", "")[:120]))
+            if r15.returncode == 0:
+                client("pay", "--purchase", js(r15.stdout).get("purchase_id") or "0" * 32, "--done")
+        for n15 in ("human-totals", "human-befores", "human-cuts", "human-cut"):
+            sunflag(n15)
+        for txt in ("Total $0.15\nPlace  order", "Total $0.16\nSecure checkout!", "Sub/total $0.01\nTotal $0.17"):
+            sflag("read-text", txt)
+            r15 = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
+            good15.append((ascii(txt[:24]), r15.returncode, js(r15.stdout).get("total"), js(r15.stdout).get("reason", "")[:100]))
+            client("pay", "--purchase", js(r15.stdout).get("purchase_id") or "0" * 32, "--done")
+        sflag("read-text", "Total $1.00")
+        check("T15: an agent card pays nothing where the word before \"Total\" is a part of the price on the line before (\"Free "
+              "shipping\", \"Apply discount\"; in human mode \"Sub\" in the node before), hides behind a soft hyphen, a zero-width "
+              "space or a combining mark, or is \"Sub\" behind / . U+2212 U+2015 (passed over: nothing else to read), where \"Item(s)\" "
+              "is on the label's line, where a passed-over \"Total\" has \"$1000.00\" two or three lines below it, where the line "
+              "after the amount isn't one of the known whole lines (\"a guest\", \"now\", \"discount\", \"add shipping\", ...), "
+              "with --total-label \"Total: 1\", \"Total USD\" or \"Total 10\", nor in human mode after 40 scalars of line breaks "
+              "and spaces; \"Place  order\", \"Secure checkout!\" and \"Sub/total $0.01\" then \"Total $0.17\" are paid as they say",
+              all(b[2] == 2 for b in bad15) and len({b[0] for b in bad15}) == len(bad15) == len(page15) + 3
+              and [g[1:3] for g in good15] == [(0, "USD 0.15"), (0, "USD 0.16"), (0, "USD 0.17")],
+              ([b for b in bad15 if b[2] != 2], good15))
         check("T9: an agent card at a page whose total has an invisible character after a space, punctuation after the spaces, "
               "or a second currency two spaces on, pays nothing (refused: can't be read one way only, or two currencies); and "
               "the selftest's shapes (any character outside printable ASCII and the known symbols refused; 12.34  USD and "
