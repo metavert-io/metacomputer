@@ -3891,6 +3891,12 @@ no client connected, no call running, no recording, nothing held or shown.
   no rule names isn't caught; neither is one split across elements, shown as a picture, cut short on screen (a prefix shows), or
   spelled out by a page that means to hide it. `--begin` before the key appears closes most of that. It can also mask
   a long id that isn't secret, and a window where that shows stays on display until it doesn't.
+- **Every window's shield goes by reads, and reads are moments.** Each window counts when a whole read of it shows
+  none of the values the shield saw; a page that moves the key from one window into another between those reads can
+  end it while the key still shows, and a popup or popover that no list names (the driver never lists them) isn't
+  among the windows to read (its own display, when a read of it showed a key, ends only on its own whole read). A
+  window the driver says no longer exists isn't taken off display by that answer, only by a list that no longer has
+  it.
 - **A compromised VM can plant a value.** The site comes from what the VM reports (the address bar, a page's URL), so a
   VM can claim to be a rule's site and have a value of its choosing stored under a new name. It can't read anything
   stored, and can't replace a stored value without `--rotate`.

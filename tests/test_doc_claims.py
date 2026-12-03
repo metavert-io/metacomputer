@@ -5238,6 +5238,8 @@ def capture_claims():
          and "one, wid = True, own" in hub),
         ("SECURITY.md", r"a batch is checked at the strongest of the windows it names, and a\s+result from no one window strongly while any `--begin` shield is on",
          lambda m: "or (window is None and (begun is not None or any(self.strong(w, self.site_for(w)) for w in shows))))" in sm),
+        ("SECURITY.md", r"a page that moves the key from one window into another between those reads can\s+end it while the key still shows, and a popup or popover that no list names",
+         lambda m: 'if not ints - d["clean"]:' in sm and "w in self.listed_ever" in sm),
         ("SECURITY.md", r"a rules file that can't be read or parsed counts every site as a rule's",
          lambda m: "return EVERY_SITE" in sm and sm.count("return EVERY_SITE") == 2
          and "key = (st.st_mtime_ns, st.st_size, st.st_mode, st.st_ino)" in sm),
