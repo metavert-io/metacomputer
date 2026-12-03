@@ -170,6 +170,12 @@ All notable changes to metacomputer are recorded here. The format follows
   the same one. A completion that fails it is `completed_unverified`, and its entry buys nothing until it's settled.
   Tests: `tests/test_vault_payments.py` section 16 (S5: a subtotal in EUR, or a subtotal currency that's a number or
   null, beside a USD total).
+- **In /agents.md, an ellipsis or a closing ";" isn't a permission** (`payments/merchant-rules/vault/MerchantRules.swift`
+  rulesBlocks; docs/payments.md "Paying for things"). "Agents may buy..." or "Agents may buy;" before a documentation
+  link read as permission (the marks were taken off). Now only one closing full stop or exclamation mark is taken off,
+  and a ";" only where it split a block; "...", "…" and a ";" that ends a block or a heading stay, so the sentence is
+  never a permission. Tests: `payments/merchant-rules/tests/cases.json` (three "unclear"; every earlier decision the
+  same) and the selftest.
 - **In /agents.md, "check out" a thing is looking, and a sentence that leads on isn't a permission**
   (`payments/merchant-rules/vault/MerchantRules.swift` permissiveClauses, rulesBlocks, parseAgentsMD; docs/payments.md
   "Paying for things"). "Agents may check out our catalog and compare prices." read as checkout permission, and so did

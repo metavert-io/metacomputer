@@ -143,6 +143,12 @@
     {"text": "Agents may check out.\n", "card_fill": "allowed",
      "forbids": [], "buyer_continues": false, "shopify": false},
     {"text": "Agents may complete checkout.\n", "card_fill": "allowed",
+     "forbids": [], "buyer_continues": false, "shopify": false},
+    {"text": "Agents may buy...\n\nDocs: https://shop.example/r\n", "card_fill": "unclear",
+     "forbids": [], "buyer_continues": false, "shopify": false},
+    {"text": "Agents may buy;\n\nDocs: https://shop.example/r\n", "card_fill": "unclear",
+     "forbids": [], "buyer_continues": false, "shopify": false},
+    {"text": "Agents may buy…\n", "card_fill": "unclear",
      "forbids": [], "buyer_continues": false, "shopify": false}
   ]
 }

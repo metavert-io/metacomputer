@@ -971,7 +971,8 @@ def rules_understood():
             and "if blocks.contains(where: { $0.sentences.contains(where: permissive) }) {" not in m
             and "return cat == .format || c.properties.isDefaultIgnorableCodePoint" in m
             and "if !empty && !permissions.contains(where: { matches($0, rulesCheckoutWords) }) { understood = false }" in m
-            and 'let bare = words.replacingOccurrences(of: "[\\\\s.!;]+$", with: "", options: .regularExpression)' in m
+            and 'if bare.hasSuffix(";") && k < parts.count - 1 {' in m
+            and '} else if (bare.hasSuffix(".") && !bare.hasSuffix("..")) || bare.hasSuffix("!") {' in m
             and 'let one = "(?:\\(verb)\\(thing)|check ?out|checkout)"' in clauses and "|check ?out|checkout|complete" not in clauses
             and "if text.utf8.count > 256 << 10 { understood = false }" in m
             and "if !permissions.isEmpty && !permissions.contains(where: { matches($0, rulesCheckoutWords) }) { understood = false }" in m
@@ -3930,8 +3931,8 @@ CLAIMS = [
      and 'pattern = "[ \\t\\u00a0\\u202f\\u2009]+".join(re.escape(w) for w in label.split())' in raw(HUMAN)
      and 'r"(?<![^\\W_])" + pattern + r"(?![^\\W_])"' in raw(HUMAN)),
     ("docs/payments.md", r"\"Agents may check out our catalog\.\" is looking, not\s+buying: \"check out\" counts only on its own\)\. .*? "
-                         r"one that asks it as a question \(\"Agents may buy\?\"\) or leads on to something else \(\"Agents\s+may buy:\"\), "
-                         r"or a file past 256 KiB, is \"can't tell\" too",
+                         r"one that asks it as a question \(\"Agents may buy\?\"\) or leads on to something else \(\"Agents\s+may buy:\", "
+                         r"\"Agents may buy\.\.\.\", a closing \";\"\), or a file past 256 KiB, is \"can't tell\" too",
      lambda m: rules_understood()),
     ("docs/payments.md", r"or an amount whose line holds anything\s+but `\[currency\] number \[currency\]` and one phrase .*? the "
                          r"whole line must\s+match",

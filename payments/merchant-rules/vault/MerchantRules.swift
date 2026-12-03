@@ -99,12 +99,20 @@ func rulesBlocks(_ s: String) -> [(heading: Bool, sentences: [String])] {
         var x = b.text
         for ch in ["*", "`", "_", "\u{2019}"] { x = x.replacingOccurrences(of: ch, with: ch == "\u{2019}" ? "'" : "") }
         x = x.replacingOccurrences(of: "([.!?;])(?=\\s|$)", with: "$1\n", options: .regularExpression)
-        let sentences = x.split(separator: "\n").compactMap { part -> String? in
-            let words = part.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
-            // The closing mark goes (a full stop, an exclamation mark, the ";" it was split at), but a question keeps its
-            // "?", and a sentence or heading that leads on to something else keeps its ":" or ",": none of them is ever a
-            // permission (permissiveClauses are anchored), nor any other rule this recognises as a whole.
-            let bare = words.replacingOccurrences(of: "[\\s.!;]+$", with: "", options: .regularExpression)
+        let parts = x.split(separator: "\n").map { $0.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ") }
+            .filter { !$0.isEmpty }
+        let sentences = parts.enumerated().compactMap { k, words -> String? in
+            // One closing full stop or exclamation mark goes, and a ";" only where the block went on after it (it split the
+            // block). Everything else stays, so the sentence is never a permission (permissiveClauses are anchored), nor
+            // any other rule this recognises as a whole: a question's "?", a lead-in's ":" or ",", an ellipsis ("..." or
+            // "…"), or a ";" that ends a block or a heading.
+            var bare = words
+            if bare.hasSuffix(";") && k < parts.count - 1 {
+                bare.removeLast()
+            } else if (bare.hasSuffix(".") && !bare.hasSuffix("..")) || bare.hasSuffix("!") {
+                bare.removeLast()
+            }
+            bare = bare.trimmingCharacters(in: .whitespaces)
             return bare.isEmpty ? nil : bare
         }
         return (b.heading, sentences)
@@ -570,6 +578,11 @@ private func merchantRulesSelftest(_ check: RailCheck) {
           + "permission; a file past 256 KiB is can't tell; \"Agents may check out.\" and \"Agents may complete checkout.\" still allow it",
           browsingOnly.allSatisfy { !parseAgentsMD($0).understood }
           && parseAgentsMD("Agents may check out.\n").understood && parseAgentsMD("Agents may complete checkout.\n").understood)
+    check("agents.md: an ellipsis, or a \";\" that ends a block or a heading, is never a permission; one closing full stop or "
+          + "exclamation mark is taken off, and a \";\" that splits a block",
+          ["Agents may buy...\n\nDocs: https://shop.example/r\n", "Agents may buy;\n\nDocs: https://shop.example/r\n", "Agents may buy\u{2026}\n",
+           "## Agents may buy;\n", "Agents may buy..\n"].allSatisfy { !parseAgentsMD($0).understood }
+          && parseAgentsMD("Agents may buy!\n").understood && parseAgentsMD("Agents may buy; agents may check out.\n").understood)
     check("UCP profile: handlers and AP2", parseUCPProfile(Array(#"{"payment":{"handlers":[{"id":"dev.shopify.shop_pay"},{"id":"com.google.pay"}]},"capabilities":["dev.ucp.shopping.ap2_mandate"]}"#.utf8))
           .map { $0.handlers == ["com.google.pay", "dev.shopify.shop_pay"] && $0.ap2 && $0.shopify } == true)
 }
