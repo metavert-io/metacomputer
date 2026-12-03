@@ -3786,6 +3786,11 @@ the desktop recording blanked from then, and the VM's clipboard cleared, until `
 another session's, not during a handoff), the page navigates away, or the time passes (at most 30 minutes). With
 `--site`, it refuses unless the window shows that site.
 
+A capture never stores the hub's own words: a value holding the mask (`[secret hidden by metacomputer]`), a handle
+(one the hub couldn't put back, its value pushed out or its page moved on) or a handle's brackets is refused, whatever
+the route. A result that showed a key loses its own screenshots, even when nothing stays on display after it (a key too
+long for a handle, read from no one window).
+
 When detection misses a key, the fallbacks take it without returning it, each with `--window-id`, whose site is the
 page's: `--from field --role R --name N` (the hub reads the window once, its address bar and that one field from the
 same read: the vault's fill in reverse), `--from clipboard` (only inside a `--begin` shield on that window, which
@@ -3817,8 +3822,18 @@ value or a window is on display, keeps none of the VM's free text (an error's wo
 
 **Its limits, plainly.**
 - **Detection is a heuristic.** Known formats (`lib/secret_formats.json`), labelled values and, on a rule's site or in
-  a shield, every long random string. A key in an unknown format shown away from any label on a site no rule names
-  isn't caught; neither is one split across elements, shown as a picture, cut short on screen (a prefix shows), or
+  a shield, every long random string. A guess is never made from the driver's own ids or the number in a `name=number`
+  pair it writes (`window_id=12345678`, in its follow-up and next-call hints too): a `name=value` pair whose name is
+  lowercase words (`window_id`, `element_index`) is passed over only when its value is digits alone or a driver's id,
+  and otherwise masked when either the whole pair or its value qualifies (the name is never stripped to judge less; a
+  known format that covers only the start of the value leaves the rest to be judged too); digits alone are never a
+  labelled secret, and a known format is still masked everywhere. In a command's output outside the hub (`sh`,
+  `inspect`) while a value is held or shown, every long random string leaves out a run of words, short numbers and
+  extensions joined by `-`, `_`, `.` or `/` (a file's name, a slug, a version, also after a `name=`), judged by its
+  pieces: a hex id, a hash, base64, a code in groups, words each with a number and a key's shape are still masked,
+  while a key made of words (a passphrase) is masked there only when a label is near; in the hub's reads on a rule's
+  site or in a shield, such a run is masked as before. A key in an unknown format shown away from any label on a site
+  no rule names isn't caught; neither is one split across elements, shown as a picture, cut short on screen (a prefix shows), or
   spelled out by a page that means to hide it. `--begin` before the key appears closes most of that. It can also mask
   a long id that isn't secret, and a window where that shows stays on display until it doesn't.
 - **A compromised VM can plant a value.** The site comes from what the VM reports (the address bar, a page's URL), so a

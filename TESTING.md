@@ -3335,7 +3335,7 @@ only), so no dialog is ever shown:
   about 10 s while requests expire on time;
 - no value in any output, the audit log or the events, and none of the test switches in a release build.
 
-`python3 tests/test_secret_capture.py` (about 340 checks, about 5 minutes; no VM, no network, no real key or account)
+`python3 tests/test_secret_capture.py` (about 330 checks, about 5 minutes; no VM, no network, no real key or account)
 covers keys a site makes (`secrets capture`; SECURITY.md "Keys a site makes (capture)"): a TEST build of the vault in a
 folder of its own, every passphrase and approval typed into a pseudo-terminal, the hub served from a thread with a
 stand-in driver (a console page that shows keys, a hostile page, a terminal, the clipboard), and stand-in destination
@@ -3347,23 +3347,18 @@ in the test, so no file holds one whole.
   address bar;
 - **what must be masked and what must not** (`MUST_MASK`, `MUST_MASK_GUESSES`, `MUST_NOT_MASK`, each row in the modes
   it holds in: a read, a read on a rule's site or in a shield, a command's output while a value is held): known formats
-  anywhere, a labelled value (written `name=value` too: its value; a random or non-word name is never taken for a
-  name), a known format in the driver's hint or an id field, a labelled value nested in a driver's field, and with
-  every long random string a random string, a hex id, a UUID, base64, a key's shape, a code in groups, a pronounceable
-  body and words each with a number; never the driver's follow-up and `name=number` pairs below a label, its element
-  and snapshot ids, research files' names and paths, slugs, versions, a snake_case name, dates and times in a command's
-  output, nor a sha256 prefix, a hex id or a UUID with no label; a guess's hold (its first TTL, never renewed, the
-  display it caused ending with it; found again in its window: masked, no handle, nothing held; with no label, in any
-  window, inside a longer token and in `sh`'s output, while its handle would have lived: still masked; in another
-  window or inside a `--begin` shield: a handle; around a live key, read from no window: that key renewed and every
-  window shielded), a guess a known format or a capture later takes (inside a spent guess's text too), a known
-  format's renewed hold, the bookkeeping bounded, values in separate fields never matched across them, every longer
-  value with a key inside it held as that key (live ones too), handles made in the order values are met (nested
-  values can't push the live ones out), the hub's brackets in a held value, and 10,000 values in one message masked in
-  time; and the review's round: a guess's display kept until its time when its handle was pushed out or its window
-  moved on, a spent guess's text given a handle in a shield, control characters never in a handle's value nor matched
-  across fields, the inner search charged by the keys' length, the `name=value` examples masked again, the action log
-  while a spent guess's text is masked, and a `--from field` capture of a spent guess refused;
+  anywhere, a labelled value (written `name=value` too, whole or its value; a random or non-word name is never taken
+  for a name; a known format covering only the start of a value), a known format in the driver's hint or an id field,
+  a labelled value nested in a driver's field, and with every long random string a random string, a hex id, a UUID,
+  base64, a key's shape, a code in groups, a pronounceable body and words each with a number; never the driver's
+  follow-up and `name=number` pairs below a label, its element and snapshot ids, research files' names and paths (also
+  after a `name=`), slugs, versions, a snake_case name, dates and times in a command's output, nor a sha256 prefix, a
+  hex id or a UUID with no label; a held value however a message shows it (nested values making handles only for what
+  is masked, the hub's brackets, separate fields never matched across, a control character, handles made in the
+  order values are met, 10,000 values in one message in time); `unmask`'s strict form;
+- **the hub's own words never captured:** a `--from field` capture of a page that shows the mask's words, and of a
+  field whose handle was pushed out in the same read, refused; a long key's result from no one window losing its own
+  screenshot;
 - **masking in each read** through the hub: a window's tree, a page read, a browser state (its tab ids kept), a
   script's result, the clipboard, the hub's notes; `sh` output (best effort; binary output as it is) and the action
   log's records;

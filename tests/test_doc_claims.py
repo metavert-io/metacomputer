@@ -5172,6 +5172,28 @@ def capture_claims():
          lambda m: "head, tail = secretmask.trim_cut(utf8_cut_end(st[\"head\"]), utf8_cut_start(st[\"tail\"]))" in vsh),
         ("SECURITY.md", r"while the hub holds a\s+value or a window is on display, keeps none of the VM's free text",
          lambda m: "if held and not own:" in alog and 'rec["result"]["text"] = HELD_TEXT' in alog),
+        ("SECURITY.md", r"A guess is never made from the driver's own ids or the number in a `name=number`\s+pair it writes",
+         lambda m: "nv = _NAME_EQ.match(tok)" in sm and "idfield = field is not None and field.lower() in ID_KEYS" in sm
+         and '"element_index", "parent_index"' in sm),
+        ("SECURITY.md", r"a `name=value` pair whose name is\s+lowercase words \(`window_id`, `element_index`\) is passed over only when its value is digits alone or a driver's id,\s+and otherwise masked when either the whole pair or its value qualifies \(the name is never stripped to judge less; a\s+known format that covers only the start of the value leaves the rest to be judged too\)",
+         lambda m: "if val.isdigit() or _DRIVER_ID.match(val):" in sm and "for t, at in cands:" in sm
+         and "if any(s <= at and at + len(t) <= e for t, at in cands for s, e, _k in out):" in sm
+         and 'if nv and all(_word_piece(p) for p in nv.group(1).split("_") if p):' in sm
+         and '_NAME_EQ = re.compile(r"([a-z][a-z_]{0,40})=(?=[^=])")' in sm
+         and "if not tok.isdigit() and entropic(tok, lmin, lbits)" in sm),
+        ("SECURITY.md", r"In a command's output outside the hub \(`sh`,\s+`inspect`\) while a value is held or shown, every long random string leaves out a run of words, short numbers and\s+extensions joined by `-`, `_`, `\.` or `/`",
+         lambda m: "if strong and entropic(tok, smin, sbits) and not (words_ok and wordy(tok)):" in sm
+         and "def mask_texts(self, obj, strong=False, words_ok=True):" in sm
+         and "strong=secretmask.open_shields(run_dir(env)), words_ok=True)" in gate
+         and "([] if words_ok and wordy(val) else cands)" in sm
+         and not secretmask.wordy("Zq9Xw2Lp7Mn4Bv8Cr3Ty6U") and not secretmask.wordy("Cobalt7-River93-Violet28-Bamboo6")
+         and secretmask.wordy("erdos-504-FG-TASK3-claude")),
+        ("SECURITY.md", r"A capture never stores the hub's own words: a value holding the mask \(`\[secret hidden by metacomputer\]`\), a handle\s+\(one the hub couldn't put back, its value pushed out or its page moved on\) or a handle's brackets is refused, whatever\s+the route",
+         lambda m: "return (secretmask.MASK in value or secretmask.HANDLE_RE.search(value) is not None or secretmask.OPEN in value" in hub
+         and hub.count("if placeholder(value):") == 2 and "value = self.capture.unmask(raw, strict=True)" in hub
+         and "return None if strict and lost else out" in sm),
+        ("SECURITY.md", r"A result that showed a key loses its own screenshots, even when nothing stays on display after it",
+         lambda m: "if res is not None and (n or (self.capture.shielded(wid) if one and wid is not None else self.capture.any_shield())):" in hub),
         ("SECURITY.md", r"`metacomputer get` and `task finish` refuse while the hub holds a value or a window is on display",
          lambda m: 'capture_gate check --what "metacomputer get" || gate=$?' in cli
          and 'capture_gate check --what "metacomputer task finish' in cli and "def live(env=None):" in gate),
