@@ -3491,7 +3491,7 @@ manual steps below.
 
 ### Paying for things: `tests/test_vault_payments.py`, `tests/test_payments_vm.py`
 
-`python3 tests/test_vault_payments.py` (240 checks, 241 with the AP2 SDK, 242 with `MCOMP_TEST_PUBLIC_NET=1` too; about 7 minutes with its build; no VM) runs itself inside a
+`python3 tests/test_vault_payments.py` (241 checks, 242 with the AP2 SDK, 243 with `MCOMP_TEST_PUBLIC_NET=1` too; about 7 minutes with its build; no VM) runs itself inside a
 stand-in agent session (a process named `claude`), so it doesn't matter what runs it. It uses a TEST build of the vault, an ssh stub
 for the VM, a stand-in merchant on this Mac's loopback (its `/agents.md` and UCP profile, served as the check says; the
 test build fetches loopback origins only with `MCOMP_VAULT_TEST_FETCH_LOOPBACK=1`) and a stand-in for Shopify's `shop`
@@ -3584,7 +3584,14 @@ a soft hyphen, zero-width space or combining mark in it, "Sub" behind / . U+2212
 a passed-over "Total" with "$1000.00" two or three lines below; a line after the amount outside the set of whole
 checkout lines ("a guest", "now", "discount", "add shipping", ...); --total-label "Total: 1", "Total USD", "Total 10";
 in human mode 40 scalars of line breaks and spaces before the label: refused; "Place  order", "Secure checkout!" and
-"Sub/total $0.01" then "Total $0.17" paid;
+"Sub/total $0.01" then "Total $0.17" paid (refused from round 11); T16 (section 15, before T9), the whole-line
+redesign: a line that says total or due in a shape the vault doesn't know ("Free shipping. Total", "Total: tax
+included", "2 items | Total", "No fees! Total", "Due today", "Total VAT"), a look-alike, combining mark or invisible
+character on such a line, "Pay now," or "payment" after the amount, "Shipping" right above "Total", a negative amount
+below it, --total-label "Total US", "Due today" or "Total VAT", and human mode's "Free shipping. Total": refused;
+one-line and split subtotal pages, "Sub-total" then "Total", "Order total:" with its label, "Discount" lines and a
+human-mode page with "Subtotal" and "Total" in separate nodes paid; the human-mode script sending every line that says
+total or due;
 T4 (section 16, after S5), a subtotal currency that's a long run of digits,
 never in the response, the terminal or the audit log ("an invalid currency"); T5 (section 16), 16 requests held behind a
 running completion (raw socket clients), then `secrets lock`: answered at once, the run stopped; T6 (section 16), the

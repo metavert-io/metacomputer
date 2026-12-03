@@ -4116,60 +4116,50 @@ a purchase sends one.
    scroll put back after), points inside each text that holds its digits and renders (one hidden or invisible isn't in
    the text read either) must land on that text's own element or one of its ancestors within the total; covered by
    anything (a box or frame inside the total too), clipped away by anything, out of view or `pointer-events: none`, and
-   it isn't shown). In human mode, the browser's showing text at each place the label is,
-   with the words before it (the address bar names the site). Either way a place counts when the label stands as whole
-   words (default "Total"; `--total-label` must name the payable total: words of letters with single spaces between
-   them, saying "total" or "due", with nothing like "sub", "savings", "tax" or "shipping" and no currency code, so
-   `Total: 1` or `Total USD` can't take part of an amount), isn't a part of the price ("Sub-total", "Sub total", "Items total": the word
-   right before it), and is followed directly by the amount ("Total savings $1.00" isn't). Exactly one place may count:
-   none, or several (even showing the same amount), is unclear and refused, and the agent hands payment to you. A zero
-   amount is refused. The amount is read only by a full match of its whole line against a tiny grammar, and anything
-   else refuses it: the line is what follows the label on its line, or, when that holds only separators, the next
-   non-empty line (lines end at any line break before anything is matched; a vertical tab, a form feed, U+2028, U+2029
-   or U+0085 near the total refuses it), and it must be exactly `[CUR] NUMBER [CUR]`, optionally followed by one phrase
-   (`incl. VAT`, `incl. tax`, `including VAT`, `tax included`, `VAT included`, `N item(s)`, `(N item(s))`) and a full
-   stop. CUR is one of the currency symbols the vault reads ($, US$, CA$, ..., € £ ¥ ₹) or one upper-case ISO 4217 code
-   it supports; with both, they must be the same one. Any other word, number, symbol, punctuation, currency, or a
+   it isn't shown). In human mode, the browser's showing text from the start of each line that says "total" or "due"
+   (at most 10 lines), with the 40 characters before it (the address bar names the site). Either way the text is read
+   by whole lines, never around a match (a redesign after ten rounds of narrowing one): the label is one of a fixed set
+   (`--total-label`: Total, Order total, Grand total, Total due, Amount due, Balance due, Total amount, Estimated total
+   or Total payable; default Total; nothing else, so `Total: 1`, `Total US` before `$` or `Total VAT` can't take part of
+   an amount or name a part of the price). Every line that says "total" or "due" anywhere, in any case (`Subtotal` too),
+   must be exactly one of two shapes, or the total is refused: the label with at most one `:` and then nothing or an
+   amount (a PLACE), or a part of the price, `Subtotal`, `Sub-total`, `Sub total`, `<part> total` or `total <part>`
+   (`Tax total`, `Total savings`), the same way (a PART, left out with its amount). So `Free shipping. Total $999.00`,
+   `2 items | Total ...`, `Total: tax included`, `Total summary`, `Due today $10.00` and `Subtotal $10.00 Tax $0.80
+   Total $10.80` on one line are refused. A PLACE or PART with no amount on its line takes the next non-empty line,
+   which must be exactly an amount. The line before a PLACE may not end in a part of the price (`Shipping` then `Total`:
+   in human mode two nodes can split `Sub` from `total`), and the line after its amount must be absent or one of a
+   fixed set of whole checkout lines (`Place order`, `Pay now`, `Continue`, `Continue to payment`, `Review your order`,
+   `Back to cart`, `Apply coupon`, `I agree to the terms`, `Checkout`, `Secure checkout`, ...: none is or holds a part
+   of the price, a lone `now` or a lone `payment`, at most one closing `. : ! ?`), so `million`, `GBP`, `+ $990`,
+   `British pounds`, `Pay BTC`, `Pay now,` or `payment` after the amount refuse it. A line that isn't plain (printable
+   ASCII, the listed spaces and the currency symbols the vault reads) refuses the total when it says "total" or "due"
+   once its other characters are taken out, or is within two non-empty lines of one that does: a look-alike letter,
+   a combining mark or an invisible character never sits near a total (`\u0405ub total`, `Sub\u302etotal`,
+   `Ta\u200bx $0.80 Total`). Exactly one PLACE may have an amount: none, or several (even showing the same amount), is
+   unclear and refused, and the agent hands payment to you. A zero amount is refused. A line break other than a line
+   feed or return anywhere in the text refuses it. The amount is read only by a full match against a tiny grammar,
+   and anything else refuses it: it must be exactly `[CUR] NUMBER [CUR]`, optionally followed by one phrase (`incl.
+   VAT`, `incl. tax`, `including VAT`, `tax included`, `VAT included`, `N item(s)`, `(N item(s))`) and a full stop. CUR
+   is one of the currency symbols the vault reads ($, US$, CA$, ..., € £ ¥ ₹) or one upper-case ISO 4217 code it
+   supports; with both, they must be the same one. Any other word, number, symbol, punctuation, currency, or a
    character outside printable ASCII, the listed spaces (space, tab, no-break, narrow no-break, thin space) and those
    symbols refuses it (`$1.2345`, `$12.34.56`, `CHF 1'234.50`, `$1 2345.00`, `$1e3`, `1 USD million`, `1 € 234.00`,
-   `$5 hundred`, `$10 x 100`, `$12.34, GBP`, `$12.34 in EUR`), and so does such a character on the line right after the
-   amount's. That whole next non-empty line must be one the vault recognises, not merely free of what it knows to be
-   dangerous: one of a fixed set of whole checkout lines (`Place order`, `Pay now`, `Continue`, `Continue to payment`,
-   `Review your order`, `Back to cart`, `Apply coupon`, `I agree to the terms`, `Checkout`, `Secure checkout`, ...),
-   compared with its spaces folded and at most one closing mark. None of them is or holds a part of the price
-   (discount, shipping, delivery, tax, fee) or is a lone `now`. So `million`, `GBP`, `+ $990`, `British pounds`, `Pay
-   BTC`, `a guest`, `now`, `add shipping`, `Free shipping` and any other line refuse the total. More ordinary pages
-   are refused this way (`Pay with card` reads, `Pay with PayPal` and `Shipping calculated at next step` don't): the
-   accepted cost. Nothing cut off is ever read as whole: a total element whose text the VM's
-   helper cut at 8,192 (it says so; from an older helper that doesn't, a text that reaches 8,192 in characters, UTF-16
-   units or scalars counts as cut) is refused outright, so a second `Total` can't hide past the cut, and so is a
-   human-mode page whose text was cut where it was read (a node's 4,096 characters, the page's 65,536, or the walk's
-   node or depth limit). Past the 1,024 characters read after the label, or past the end of human mode's 120 characters
-   from each place, an amount's line or the next that goes on past it refuses the total, and a place whose amount's
-   line is the last one read refuses it whatever that line holds. More places than are read (50 in a text, 20 texts)
-   refuse it too, never truncated. A line with a digit or a currency is an amount or a refusal, never passed over
-   (`Total MX$1000.00`, `Total 1000` with no currency and no cents, or `Total $` with its amount on the line below,
-   beside a second `Total $1.00`, refuses the total). A place is passed over only when nothing up to the next place (or
-   the text's end) could be its amount: its line holds no digit, no currency symbol and no currency code as any word
-   in any case (`Total DUE EUR`, `Total usd` refuse), and nor does any line after it up to the next place (`Total due`,
-   then `including taxes`, then `$1000.00` refuses; `Total summary` above `Total $1.00` is passed over), no line break
-   other than a line feed or return is near it, and all of that is read (not past the window or a cut). A place whose next word names a part of the price
-   (`Total savings`) doesn't count. An item count is 1 to 9999
-   with no leading zero, and three digits right after a number with no cents refuse it (`$1 500 items` could be
-   $1,500). The word before the label is read from all the text before it (human mode: the 40 characters the browser
-   gives, counted in any unit, refused when spaces or a word run to their start), past spaces, dashes and any other
-   punctuation or symbol (`Sub/total` and `Sub.total` are subtotals). It never crosses a line break into a part of the
-   price: `Apply discount` or `Free shipping` on the line before `Total` refuses the place, as does a part of the
-   price anywhere else on the label's line (`Item(s) total`, or `Subtotal $10.00 Tax $0.80 Total $10.80` on one
-   line). An invisible or combining character right before the label or inside that word refuses the place
-   (`Sub\u00adtotal`, `Ship\u00adping total`, `Sub\u0300total`). In human mode the label is matched as the vault matches it, its spaces as any run of
-   spaces (`Order\u00a0Total` is a second place). So `Total $12.34`, `Total: USD 12.34`, `Total 12.34 EUR`, `Total €1 234,56`, `Total JPY 1200`, `Total
-   $12.34 incl. VAT` and `Total $12 2 items` read; `Total $100.00 Total savings $1.00` doesn't, on one line or two
-   (the line right after an amount may hold no amount). More totals are refused this way and the agent hands payment to you: the accepted cost of
-   never reading part of a number as the total. Only
-   an amount and a currency come out of that text. An explicit currency is kept as written: one this doesn't support is
-   refused, never read as the card's; with no currency at all the amount has none, which a card
-   with caps refuses.
+   `$5 hundred`, `$10 x 100`, `$12.34, GBP`, `$12.34 in EUR`); without a currency only a number with two decimals is an
+   amount (`Total 1000` refuses). An item count is 1 to 9999 with no leading zero, and three digits right after a
+   number with no cents refuse it (`$1 500 items` could be $1,500). Nothing cut off is ever read as whole: a total
+   element whose text the VM's helper cut at 8,192 (it says so; from an older helper that doesn't, a text that reaches
+   8,192 in characters, UTF-16 units or scalars counts as cut) is refused outright, so a second `Total` can't hide past
+   the cut, and so is a human-mode page whose text was cut where it was read (a node's 4,096 characters, the page's
+   65,536, or the walk's node or depth limit); in human mode a line the reading needs that runs into the start or end
+   of a slice (40 characters before, counted in any unit; 120 from the line's start) refuses it. More than 20 texts or
+   50 lines that say total refuse it too, never truncated. So `Total $12.34`, `Total: USD 12.34`, `Total 12.34 EUR`,
+   `Total €1 234,56`, `Total JPY 1200`, `Total $12.34 incl. VAT`, `Total $12 2 items`, `Subtotal $10.00` / `Tax $0.80`
+   / `Total $10.80` on lines of their own, and `Discount` / `-$2.00` / `Total` / `$8.00` read. More totals are refused
+   this way and the agent hands payment to you: the accepted cost of never reading part of a number, or the wrong line,
+   as the total. Only an amount and a currency come out of that text. An explicit currency is kept as written: one
+   this doesn't support is refused, never read as the card's; with no currency at all the amount has none, which a
+   card with caps refuses.
 3. **The caps.** Per purchase, per rolling period and per merchant, checked against what the card spent in each period
    (kept in the vault) plus the purchases still open. A purchase over a cap, a total the vault couldn't read, or a total
    in another currency than the caps' is refused before anything is asked. The spending record keeps everything inside

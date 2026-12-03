@@ -116,12 +116,15 @@ support, only a part of the price ("Sub-total", "Sub total", "Items total"), or 
 but `[currency] number [currency]` and one phrase (`incl. VAT`, `tax included`, `2 items`, ...): the whole line must
 match, so `$1.2345`, `$1e3`, `1 USD million`, `$5 hundred`, `$10 x 100` and `$12.34, GBP` are refused, never read as
 $1.00 or $12.34, while `Total $12.34`, `Total: USD 12.34`, `Total €1 234,56`, `Total $12.34 incl. VAT` and `Total $12 2
-items` read. The line right after the amount must be one of a fixed set of checkout lines (`Place order`, `Pay
-now`, `Continue to payment`, `Back to cart`, `I agree to the terms`, ...), or the total is refused: a page with
-something else there (`Shipping calculated at next step`, `Free shipping`, a currency name, `per month`) is handed
-to you, as is one with a part of the price on the line before `Total` (`Apply discount`). `--total-label` must name the payable
-total: words of letters with single spaces, saying "total" or "due", with nothing like "sub", "savings", "tax" or
-"shipping" and no currency code. A drop-down menu
+items` read. The page is read by whole lines: every line that says "total" or "due" (`Subtotal` too) must be the
+label alone with its amount (on the line, or exactly the next line) or a part of the price the same way (`Subtotal
+$10.00`, `Tax total`, `Total savings`), and exactly one line may be the label. Anything else is refused and handed to
+you: `Free shipping. Total $999.00`, `Total: tax included`, `Total summary`, `Due today $10.00`, a one-line `Subtotal
+$10.00 Tax $0.80 Total $10.80`, a look-alike letter or invisible character near such a line. The line right after the
+amount must be absent or one of a fixed set of checkout lines (`Place order`, `Pay now`, `Continue to payment`, `Back
+to cart`, `I agree to the terms`, ...): `Shipping calculated at next step`, `Free shipping`, `Pay now,`, a currency
+name or `per month` there refuses it. `--total-label` must be one of: Total, Order total, Grand total, Total due,
+Amount due, Balance due, Total amount, Estimated total, Total payable. A drop-down menu
 for the expiry (a `<select>`) can't be filled by the vault: hand that step to the user.
 
 ## Approvals, agent cards and caps

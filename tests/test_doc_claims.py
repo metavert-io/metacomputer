@@ -994,45 +994,38 @@ def rules_understood():
 
 
 def amount_runs_on():
-    """A total is read only by a full match of its whole line (amountLine): what follows the label on its line, or the next
-    non-empty line when that holds only separators; lines split at every line break before matching; a character outside
-    printable ASCII, the listed spaces and the known currency symbols refuses it, on the amount's line and the next; the
-    grammar is [CUR] NUMBER [CUR] [one phrase] [.], and a failed match is a refusal (never "no amount follows it", so
-    parsePageTotal refuses the total)."""
+    """A total is read by whole lines (round 11): every line that says "total" or "due" (once anything not ASCII is taken
+    out) must be a PLACE (the label, one of payableLabels) or a PART (a part of the price), with at most one ":" and an
+    amount or nothing after it, the amount (amountLine: [CUR] NUMBER [CUR] [one phrase] [.], a full match) on the line or
+    exactly the next non-empty line; a line that isn't plain refuses it within two non-empty lines of such a line; the
+    line before a PLACE can't end in a part of the price, and the one after its amount is absent or one of
+    amountNextLines; exactly one PLACE; and the around-the-match reasoning (labelContext, the pass-over, the next-word
+    skip, the window) is gone."""
     p = raw("vault/Payments.swift")
     f = p[p.index("func amountLine("):p.index("let nonPayableTotalWords")]
     pt = p[p.index("func parsePageTotal("):p.index("// MARK: - caps and the spending record")]
     return ('let pattern = "^(?:(\\(symbols)|[A-Z]{3})\\(sp)*)?\\(number)(?:\\(sp)*(\\(symbols)|[A-Z]{3}))?(?:[,;:]?\\(sp)+\\(phrase))?\\\\.?$"' in f
             and 'return (nil, "its amount can\'t be read one way only (its line holds more than an amount)")' in f
             and "if line.unicodeScalars.contains(where: { !amountTextScalar($0) }) {" in f
-            and f.index("if line.unicodeScalars.contains(where: { !amountTextScalar($0) }) {") < f.index("guard let m = rx.firstMatch(")
             and "(c.value >= 0x20 && c.value <= 0x7E) || amountSpaces.contains(c) || amountCurrencySymbols.contains(c)" in p
             and 'let amountLineBreaks: Set<Unicode.Scalar> = ["\\n", "\\r", "\\u{2028}", "\\u{2029}", "\\u{0085}", "\\u{000B}", "\\u{000C}"]' in p
-            and "if amountLineBreaks.contains(c) { lines.append(\"\") }" in pt
-            and "let (money, w) = amountLine(amountText, cardCurrency: cardCurrency)" not in pt and "var (money, w) = amountLine(amountText, cardCurrency: cardCurrency)" in pt
-            and "numberRunsOn" not in p and "amountMagnitudeWords" not in p
-            and "if lastCut, at >= lines.count - 1 || nextAt == nil || nextAt == lines.count - 1 {" in pt
-            and "if money != nil, let n = nextAt, !amountNextLineKnown(lines[n]) {" in pt
-            and 'let end = places.first(where: { $0.range.location >= m.range.location + m.range.length })?.range.location' in pt
-            and "if gap.unicodeScalars.count > 1024 || (end == nil && textCut) {" in pt
-            and ".contains(where: { amountish(String($0)) })" in pt and "startsWithLabel" not in p
-            and 'if w == nil || w == "no amount follows it", ns.substring(' in pt
-            and "amountContinues" not in p and "amountScaleWords" not in p and "amountLoneWords" not in p
-            and "let lc = labelContext(before)" in pt and "suffix(40)" not in pt and "if let r = lc.refuse {" in pt
-            and "if befores != nil, lc.reachesStart, reachesCap(before, 40) {" in pt
-            and "if crossedBreak { return (false, \"its amount can't be read one way only (what's on the line before it may be part of its label)\"" in p
-            and "cat == .nonspacingMark || cat == .enclosingMark" in p
-            and 'let esc = label.split(separator: " ").map { NSRegularExpression.escapedPattern(for: String($0)) }.joined(separator:' in pt
-            and 'guard matches(label, "^[A-Za-z]+( [A-Za-z]+)*$") else {' in p
-            and f.count('"no amount follows it"') == 1 and 'if !matches(t, "[0-9]") {' in f
-            and f.index('if !matches(t, "[0-9]") {') < f.index('"no amount follows it"') < f.index('if !matches(t, "^(?:')
             and '"its amount can\'t be read one way only (its amount has no currency and no cents)"' in f
             and 'if let count = g(4) ?? g(5), count.count == 3, !matches(num, "[.,][0-9]{1,2}$") {' in f
+            and "no amount follows it" not in p and "amountish" not in p and "labelContext" not in p and "startsWithLabel" not in p
+            and "amountContinues" not in p and "afterLabel" not in p and "prefix(1024)" not in pt
+            and 'let payableLabels: [String] = ["total", "order total", "grand total", "total due", "amount due", "balance due", "total amount",' in p
+            and "payableLabels.contains(label.lowercased()) ? nil" in p
+            and "return t.contains(\"total\") || t.contains(\"due\")" in p
+            and "func plainTotalLine(_ line: String) -> Bool { line.unicodeScalars.allSatisfy(amountTextScalar) }" in p
+            and "let near = nonEmpty[max(0, r - 2)...min(nonEmpty.count - 1, r + 2)]" in pt
+            and 'for words in ["sub-total", "subtotal", "[A-Za-z]+\\(sp)+total", "total\\(sp)+[A-Za-z]+", lw] {' in pt
+            and "guard let mm = amountOnlyLine(all[n], cardCurrency: cardCurrency) else {" in pt
+            and "if nonPayableTotalWords.contains(w) || (p == 0 && toStart && human && reachesCap(before, 40)) {" in pt
+            and "guard amountNextLineKnown(all[n]) else {" in pt
+            and "guard found.count == 1 else {" in pt
             and "let textCut = cuts.map { i >= $0.count || $0[i] } ?? false" in pt
             and "if cut || texts.contains(where: { reachesCap($0, relayTextMax) }) {" in pt
-            and "if texts.count > 20 {" in pt and "if places.count > 50 {" in pt and ".prefix(50)" not in pt and ".prefix(20)" not in pt
-            and 'if let mm = money { found.append(mm) } else if let ww = w, ww != "no amount follows it" { why = ww }' in p)
-
+            and "if texts.count > 20 {" in pt and "if toRead.count > 50 {" in pt)
 
 def nothing_cut_read_as_whole():
     """Round eight: the helper says when it cut a text (cut: true, at READ_MAX in the page's script and in Python); the vault
@@ -3613,9 +3606,9 @@ CLAIMS = [
      lambda m: "var forbidden: Bool { !forbids.isEmpty || buyerContinues }" in raw("payments/merchant-rules/vault/MerchantRules.swift")
      and raw("vault/PaymentServer.swift").index("if rules.forbidden {") < raw("vault/PaymentServer.swift").index("let (moneyOpt, mwhy) = readTotal(")
      < raw("vault/PaymentServer.swift").index("let auth = authorizePurchase(s, p, name: name, origin: origin, frames: frames")),
-    ("SECURITY.md", r"Exactly one place may count:\s+none, or several \(even showing the same amount\), is unclear and refused",
+    ("SECURITY.md", r"Exactly one PLACE may have an amount: none, or several \(even showing the same amount\), is\s+unclear and refused",
      lambda m: "guard found.count == 1 else {" in raw("vault/Payments.swift")
-     and "if lc.partOfPrice { continue }" in raw("vault/Payments.swift")
+     and "guard place, let total = money else { continue }" in raw("vault/Payments.swift")
      and "if let w = payableLabelProblem(totalLabel) { return payFinish(" in raw("vault/PaymentServer.swift")),
     ("SECURITY.md", r"and only if a person would see it \(a box of at least\s+2x2 pixels, and what's left of it once every clip on the way up is applied together has an area",
      lambda m: "for (let e = el; e && e.nodeType === 1; e = up(e)) {" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")
@@ -3910,37 +3903,36 @@ CLAIMS = [
                          r"below\. \"Do not automate checkout\.\" is one: an agent card refuses there, and a card that asks says so in "
                          r"its question, so you decide",
      lambda m: rules_understood()),
-    ("SECURITY.md", r"A zero\s+amount is refused\. The amount is read only by a full match of its whole line against a tiny grammar, "
-                    r"and anything\s+else refuses it: the line is what follows the label on its line, or, when that holds only "
-                    r"separators, the next\s+non-empty line .*? it must be exactly `\[CUR\] NUMBER \[CUR\]`, optionally followed by "
-                    r"one phrase .*? Any other word, number, symbol, punctuation, currency, or a\s+character outside printable ASCII, "
-                    r"the listed spaces .*? and those\s+symbols refuses it",
+    ("SECURITY.md", r"A zero amount is refused\. A line break other than a line\s+feed or return anywhere in the text refuses it\. "
+                    r"The amount is read only by a full match against a tiny grammar,\s+and anything else refuses it: it must be "
+                    r"exactly `\[CUR\] NUMBER \[CUR\]`, optionally followed by one phrase .*? Any other word, number, symbol, "
+                    r"punctuation, currency, or a\s+character outside printable ASCII, the listed spaces .*? and those\s+symbols refuses it",
      lambda m: amount_runs_on()),
-    ("SECURITY.md", r"That whole next non-empty line must be one the vault recognises, not merely free of what it knows to be\s+"
-                    r"dangerous: one of a fixed set of whole checkout lines .*? None of them is or holds a part of the price\s+"
-                    r"\(discount, shipping, delivery, tax, fee\) or is a lone `now`\. .*? and any other line refuse the total\. .*? Nothing cut off is ever read as whole: a total element "
-                    r"whose text the VM's\s+helper cut at 8,192 \(it says so; from an older helper that doesn't, a text that reaches "
-                    r"8,192 in characters, UTF-16\s+units or scalars counts as cut\) is refused outright, .*? and so is a\s+human-mode "
-                    r"page whose text was cut where it was read .*? Past the 1,024 characters read after the label, or past the end of "
-                    r"human mode's 120 characters\s+from each place, .*? a place whose amount's\s+line is the last one read refuses it "
-                    r"whatever that line holds\. More places than are read \(50 in a text, 20 texts\)\s+refuse it too, never truncated\. "
-                    r"A line with a digit or a currency is an amount or a refusal, never passed over .*? A place is passed over only "
-                    r"when nothing up to the next place \(or\s+the text's end\) could be its amount: .*? and nor does any line after it "
-                    r"up to the next place .*? and all of that is read \(not past the window or a cut\)\. .*? An item "
-                    r"count is 1 to 9999 .*? The word before the label is read from all the text before it .*? counted in any unit, .*? "
-                    r"It never crosses a line break into a part of the\s+price: .*? as does a part of the\s+price anywhere else on the "
-                    r"label's line .*? An invisible or combining character right before the label or inside that word refuses the place "
-                    r".*? In human mode the label is matched as the vault matches it",
+    ("SECURITY.md", r"Either way the text is read\s+by whole lines, never around a match .*? the label is one of a fixed set\s+"
+                    r"\(`--total-label`: Total, Order total, Grand total, Total due, Amount due, Balance due, Total amount, Estimated total\s+"
+                    r"or Total payable; default Total; nothing else, .*? Every line that says \"total\" or \"due\" anywhere, in any case "
+                    r"\(`Subtotal` too\),\s+must be exactly one of two shapes, or the total is refused: the label with at most one `:` "
+                    r"and then nothing or an\s+amount \(a PLACE\), or a part of the price, .*? \(a PART, left out with its amount\)\. "
+                    r".*? A PLACE or PART with no amount on its line takes the next non-empty line,\s+which must be exactly an amount\. "
+                    r"The line before a PLACE may not end in a part of the price .*? and the line after its amount must be absent or "
+                    r"one of a\s+fixed set of whole checkout lines .*? none is or holds a part\s+of the price, a lone `now` or a lone "
+                    r"`payment`, at most one closing `\. : ! \?`\), .*? A line that isn't plain \(printable\s+ASCII, the listed spaces "
+                    r"and the currency symbols the vault reads\) refuses the total when it says \"total\" or \"due\"\s+once its other "
+                    r"characters are taken out, or is within two non-empty lines of one that does: .*? Nothing cut off is ever read "
+                    r"as whole: a total\s+element whose text the VM's helper cut at 8,192 \(it says so; from an older helper that "
+                    r"doesn't, a text that reaches\s+8,192 in characters, UTF-16 units or scalars counts as cut\) is refused outright, "
+                    r".*? in human mode a line the reading needs that runs into the start or end\s+of a slice .*? More than 20 texts or\s+"
+                    r"50 lines that say total refuse it too, never truncated\.",
      lambda m: amount_runs_on() and nothing_cut_read_as_whole() and "relayTextMax = 8192" in raw("vault/Codes.swift")
-     and ".prefix(1024)" in raw("vault/Payments.swift") and "gr.cut = cut" in raw("vault/Guest.swift")
+     and "gr.cut = cut" in raw("vault/Guest.swift")
      and "let amountNextLines: Set<String> = [\"place order\", \"place your order\", \"pay now\"" in raw("vault/Payments.swift")
      and not any(re.search(r"\b" + w + r"\b", raw("vault/Payments.swift").split("let amountNextLines")[1].split("]")[0])
                  for w in ("per", "euros", "dollars", "pounds", "monthly", "each", "million", "usd", "excl", "tax", "vat", "discount",
                            "shipping", "delivery", "fee"))
-     and '"now"' not in raw("vault/Payments.swift").split("let amountNextLines")[1].split("]")[0]
+     and not any(f'"{w}"' in raw("vault/Payments.swift").split("let amountNextLines")[1].split("]")[0] for w in ("now", "payment"))
+     and "[A-Za-z]+)*[.:!?]?" in raw("vault/Payments.swift")
      and "return amountNextLines.contains(words.joined(separator: \" \"))" in raw("vault/Payments.swift")
-     and 'pattern = "[ \\t\\u00a0\\u202f\\u2009]+".join(re.escape(w) for w in label.split())' in raw(HUMAN)
-     and 'r"(?<![^\\W_])" + pattern + r"(?![^\\W_])"' in raw(HUMAN)),
+     and 'if "total" in plain or "due" in plain:' in raw(HUMAN) and "re.escape(w) for w in label.split()" not in raw(HUMAN)),
     ("docs/payments.md", r"\"Agents may check out our catalog\.\" is looking, not\s+buying: \"check out\" counts only on its own\)\. .*? "
                          r"one that asks it as a question \(\"Agents may buy\?\"\) or leads on to something else \(\"Agents\s+may buy:\", "
                          r"\"Agents may buy\.\.\.\", \"Agents may buy\. \. \.\", a closing \";\"\), or a file past 256 KiB, is \"can't tell\" too",

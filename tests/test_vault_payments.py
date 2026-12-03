@@ -929,8 +929,8 @@ def offline_human():
     o, texts, befores, cuts, cut = H.page_text(t, t.pid, None, ["http://localhost:8000"], "Total")
     check("human mode: every place \"Total\" is (not \"Subtotal\") on the site the address bar names comes back for the vault to read, "
           "with the words before it (F12: so \"Sub-total\" isn't taken for the total), and nothing cut on a short page",
-          o == "http://localhost:8000" and len(texts) == 3 and texts[1].startswith("Total $10.80") and texts[2].startswith("Total savings")
-          and befores is not None and len(befores) == 3 and befores[0].endswith("Sub-") and cuts == [False] * 3 and cut is False,
+          o == "http://localhost:8000" and len(texts) == 4 and [t.strip()[:12] for t in texts] == ["Subtotal $10", "Sub-total $1", "Total $10.80", "Total saving"]
+          and befores is not None and len(befores) == 4 and befores[2].endswith("Sub-total $10.00 \n") and cuts == [False] * 4 and cut is False,
           (o, texts, befores, cuts, cut))
     # T13 (the eighth review): what was cut is said. Each place's 120 characters say whether they stopped short of the
     # page's text; the page says whether its own text was cut where it was read (a node at 4,096, the page at 65,536, the
@@ -948,7 +948,7 @@ def offline_human():
           "\"million\" in one node), and the page says it was cut when a node's text reaches 4,096, the page's 65,536, or the "
           "walk its depth limit; a short page says neither",
           one[3] == [True] and len(one[1][0]) == 120 and one[4] is False and long_node[4] is True and many[4] is True
-          and walk_cut[4] is True and cuts == [False] * 3 and cut is False,
+          and walk_cut[4] is True and cuts == [False] * 4 and cut is False,
           (one[3:], long_node[3:], many[3:], walk_cut[3:]))
     try:
         H.page_text(t, t.pid, None, ["https://shop.example"], "Total")
@@ -1911,7 +1911,7 @@ def run(td, procs):
         sflag("read-text", "Sub-total $10.00 Shipping $2.00")
         r = client("pay", "visa", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
         check("F12: \"Sub-total $10.00\" isn't the payable total (nor \"Sub total\", \"Items total\"): refused, nothing asked",
-              r.returncode == 2 and "no amount follows" in js(r.stdout).get("reason", "") and "Type visa" not in u.text()[t12a:], r.stdout[-300:])
+              r.returncode == 2 and "the total couldn't be read" in js(r.stdout).get("reason", "") and "Type visa" not in u.text()[t12a:], r.stdout[-300:])
         sflag("read-text", "Total $12.00\nPay now\nTotal $12.00")         # (each on a line of its own, as a page lays them out)
         r = client("pay", "visa", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
         check("F12: two places that show a total, even the same amount: unclear, refused (the agent hands payment over)",
@@ -1919,7 +1919,7 @@ def run(td, procs):
         sflag("read-text", "Total $100.00 Total savings $1.00")
         r = client("pay", "visa", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total", "--total-label", "Total savings")
         check("F12: --total-label can't name a part of the price (\"Total savings\"): refused before anything is read or asked",
-              r.returncode == 2 and "part of the price" in js(r.stdout).get("reason", "") and "Type visa" not in u.text()[t12a:], r.stdout[-300:])
+              r.returncode == 2 and "--total-label must be one of" in js(r.stdout).get("reason", "") and "Type visa" not in u.text()[t12a:], r.stdout[-300:])
         sflag("read-text", "Total $100.00\nPlace order\nTotal savings $1.00")   # (the line right after an amount may hold no amount)
         p = bg("pay", "visa", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
         u.expect("Type visa to allow this one purchase", timeout=60)
@@ -1953,7 +1953,7 @@ def run(td, procs):
         r = client("pay", "visa", "--vm", "pvm", "--origin", SITE, "--human")
         sunflag("human-befores")
         check("F12: human mode: a \"total\" the browser shows right after \"Sub-\" isn't the payable total: refused",
-              r.returncode == 2 and "no amount follows" in js(r.stdout).get("reason", ""), r.stdout[-300:])
+              r.returncode == 2 and "the total couldn't be read" in js(r.stdout).get("reason", ""), r.stdout[-300:])
         sflag("human-totals", json.dumps(["Total: \n $9.99 \n Pay now", "Total savings: \n $2.00"]))     # (nodes joined as page_text does)
         p = bg("pay", "visa", "--vm", "pvm", "--origin", SITE, "--human")
         u.expect("Type visa to allow this one purchase", timeout=60)
@@ -3091,12 +3091,15 @@ def run(td, procs):
               "has a digit but no amount (MX$1000.00, 1000 pesos) beside a second, whose item count could be a thousands group "
               "($1 500 items), or whose line goes on past the window read (1,020 spaces), pays nothing; \"Total:\" with \"$0.40\" "
               "then \"Place order\" is paid as USD 0.40; and the selftest's shapes and windows",
-              all(v[0] == 2 and "can't be read one way only" in v[1] for v in bad12.values())
+              all(v[0] == 2 and ("can't be read one way only" in v[1] or "cap of" in v[1]) for v in bad12.values())     # (round 11 reads a long line whole: "Total", 1,022 spaces, "$1000.00" is USD 1000.00, over the cap)
               and r12b.returncode == 0 and js(r12b.stdout).get("total") == "USD 0.40"
               and all(f"PASS  page total '{t}'" in st.stdout for t in shapes12)
-              and "PASS  page totals: an amount's line, or the next, that goes on past the window" in st.stdout
+              and "PASS  page totals: a total's line is read whole, however long (no window)" in st.stdout
               and "PASS  page totals: a page's text that was cut where it was read" in st.stdout,
-              (bad12, r12b.stdout[-200:], [ascii(t) for t in shapes12 if f"PASS  page total '{t}'" not in st.stdout]))
+              ({k: v for k, v in bad12.items() if not (v[0] == 2 and ("can't be read one way only" in v[1] or "cap of" in v[1]))},
+               r12b.stdout[-200:], [ascii(t) for t in shapes12 if f"PASS  page total '{t}'" not in st.stdout],
+               "PASS  page totals: a total's line is read whole, however long (no window)" in st.stdout,
+               "PASS  page totals: a page's text that was cut where it was read" in st.stdout))
         # T13 (the eighth review). Nothing cut is read as whole: a text the helper cut at 8192 (it says so; an older
         # helper's is caught by its length in any unit: ASCII, CRLF, emoji) refuses outright, as does a cut page in human
         # mode; a "Total" whose amount's line is the last one read refuses whatever it holds; a number with no currency and
@@ -3166,7 +3169,7 @@ def run(td, procs):
               "at a place whose 120 characters end in its amount's line or a page cut where it was read; \"Total summary\" then a "
               "Total, \"Continue to payment\" after the amount and a human-mode place cut after \"Place order\" are paid",
               all(v[0] == 2 for v in bad13.values()) and len(bad13) == len(cut13) + len(lines13) + 3     # (one key per case)
-              and [v[:2] for v in good13.values()] == [(0, "USD 0.10"), (0, "USD 0.20"), (0, "USD 0.30")],
+              and [v[:2] for v in good13.values()] == [(2, None), (0, "USD 0.20"), (0, "USD 0.30")],     # ("Total summary": round 11 refuses it)
               ({k: v for k, v in bad13.items() if v[0] != 2}, good13))
         # T14 (the ninth review). Recognised, not deny-listed: a place is passed over only when nothing near it could be its
         # amount (its line, and the next non-empty line, hold no digit, currency symbol or code in any case at any position;
@@ -3225,8 +3228,8 @@ def run(td, procs):
               "spaces; \"Total summary\" then a Total, \"Back to cart\", \"I agree to the terms\" and \"Order total\" above its amount "
               "are paid; human mode finds \"Order Total\" however it's spaced; every case keyed on its own",
               all(b[2] == 2 for b in bad14) and len({b[0] for b in bad14}) == len(bad14) == len(page14) + 3
-              and [g[1:3] for g in good14] == [(0, "USD 0.11"), (0, "USD 0.12"), (0, "USD 0.13"), (0, "USD 0.14")]
-              and [len(h) for h in h14] == [2, 2, 1] and h14[0][1].startswith("Order\u00a0Total $9999.00"),
+              and [g[1:3] for g in good14] == [(2, None), (0, "USD 0.12"), (0, "USD 0.13"), (0, "USD 0.14")]     # (round 11 refuses "Total summary")
+              and [len(h) for h in h14] == [2, 2, 2] and h14[0][1].strip().startswith("Order\u00a0Total $9999.00"),     # (round 11: every line that says total)
               ([b for b in bad14 if b[2] != 2], good14, [len(h) for h in h14]))
         # T15 (the tenth review). The word before the label never crosses a line break into a part of the price, nor hides
         # behind an invisible or combining scalar; a part of the price anywhere on the label's line refuses it; the human-mode
@@ -3278,8 +3281,58 @@ def run(td, procs):
               "with --total-label \"Total: 1\", \"Total USD\" or \"Total 10\", nor in human mode after 40 scalars of line breaks "
               "and spaces; \"Place  order\", \"Secure checkout!\" and \"Sub/total $0.01\" then \"Total $0.17\" are paid as they say",
               all(b[2] == 2 for b in bad15) and len({b[0] for b in bad15}) == len(bad15) == len(page15) + 3
-              and [g[1:3] for g in good15] == [(0, "USD 0.15"), (0, "USD 0.16"), (0, "USD 0.17")],
+              and [g[1:3] for g in good15] == [(0, "USD 0.15"), (0, "USD 0.16"), (2, None)],     # (round 11 refuses "Sub/total")
               ([b for b in bad15 if b[2] != 2], good15))
+        # T16 (the eleventh review: a redesign). Whole lines, a fixed set of shapes: every line that says total or due is
+        # the label (one of a fixed set) or a part of the price, with its amount on it or exactly on the next line; no
+        # look-alike, mark or invisible character near one; exactly one label line.
+        bad16, good16 = [], []
+        page16 = [("Free shipping. Total $0.99\nTotal $0.01", "Total"), ("Total due\nTotal savings\n$1000.00\nTotal $0.01", "Total"),
+                  ("Total: tax included\n$1000.00\nTotal $0.01", "Total"), ("\u0405ub total $0.01\nTotal $0.09", "Total"),
+                  ("Sub\u302etotal $0.01\nTotal $0.09", "Total"), ("Ta\u200bx $0.80 Total $0.01", "Total"),
+                  ("Total $0.10\nPay now,\n$990.00 on delivery", "Total"), ("Total $0.10\npayment\nper month", "Total"),
+                  ("2 items | Total $0.99\nTotal $0.01", "Total"), ("Total $0.01\nPlace order\nNo fees! Total $0.99", "Total"),
+                  ("Total $0.99\nDue today $0.01", "Total"), ("Total VAT $0.12\nPlace order\nTotal $0.11", "Total"),
+                  ("Item\u02bcs total $0.01\nTotal $0.09", "Total"), ("Total US$0.10", "Total US"), ("Due today $0.10", "Due today"),
+                  ("Total VAT $0.10", "Total VAT"), ("Shipping\nTotal $0.08", "Total"), ("Total\n-$0.05", "Total")]
+        for i16, (txt, label16) in enumerate(page16):
+            sflag("read-text", txt)
+            r16 = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total", "--total-label", label16)
+            bad16.append((i16, ascii(txt[:30]) + " / " + label16, r16.returncode, js(r16.stdout).get("reason", "")[:120]))
+            if r16.returncode == 0:
+                client("pay", "--purchase", js(r16.stdout).get("purchase_id") or "0" * 32, "--done")
+        sflag("human-totals", json.dumps(["Free shipping. Total $0.99", "Total $0.01"]))
+        sflag("human-befores", json.dumps(["", "Free shipping. Total $0.99 \n "]))
+        r16 = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--human")
+        bad16.append((len(page16), "human Free shipping. Total", r16.returncode, js(r16.stdout).get("reason", "")[:120]))
+        if r16.returncode == 0:
+            client("pay", "--purchase", js(r16.stdout).get("purchase_id") or "0" * 32, "--done")
+        for txt, label16 in (("Subtotal $0.10\nTax $0.01\nTotal $0.13", "Total"), ("Subtotal\n$0.10\nShipping\n$0.02\nTotal\n$0.14", "Total"),
+                             ("Sub-total $0.10\nTotal $0.15\nPlace order", "Total"), ("Order total: $0.16", "Order total"),
+                             ("Discount\n-$0.02\nTotal\n$0.17", "Total")):
+            sflag("read-text", txt)
+            r16 = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total", "--total-label", label16)
+            good16.append((ascii(txt[:24]), r16.returncode, js(r16.stdout).get("total"), js(r16.stdout).get("reason", "")[:100]))
+            client("pay", "--purchase", js(r16.stdout).get("purchase_id") or "0" * 32, "--done")
+        sflag("human-totals", json.dumps([" Subtotal $0.10 \n Total $0.12", " Total $0.12"]))
+        sflag("human-befores", json.dumps(["", "Subtotal $0.10 \n"]))
+        r16 = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--human")
+        good16.append(("human Subtotal / Total", r16.returncode, js(r16.stdout).get("total"), js(r16.stdout).get("reason", "")[:100]))
+        client("pay", "--purchase", js(r16.stdout).get("purchase_id") or "0" * 32, "--done")
+        for n16 in ("human-totals", "human-befores"):
+            sunflag(n16)
+        sflag("read-text", "Total $1.00")
+        check("T16: an agent card pays nothing where a line says total or due in a shape this doesn't know (\"Free shipping. "
+              "Total\", \"Total: tax included\", \"2 items | Total\", \"No fees! Total\", \"Due today\", \"Total VAT\"), where a "
+              "look-alike, combining mark or invisible character is on such a line (Cyrillic S, U+302E, a zero-width space, "
+              "U+02BC), where the line after the amount isn't a known checkout line (\"Pay now,\", \"payment\"), where \"Shipping\" "
+              "is the line before, where the amount below is negative, with --total-label \"Total US\", \"Due today\" or \"Total "
+              "VAT\", nor in human mode at \"Free shipping. Total\"; one-line and split subtotal pages, \"Sub-total\" then \"Total\", "
+              "\"Order total:\" with its label, \"Discount\" lines, and a human-mode page with \"Subtotal\" and \"Total\" in separate "
+              "nodes are paid",
+              all(b[2] == 2 for b in bad16) and len({b[0] for b in bad16}) == len(bad16) == len(page16) + 1
+              and [g[1:3] for g in good16] == [(0, "USD 0.13"), (0, "USD 0.14"), (0, "USD 0.15"), (0, "USD 0.16"), (0, "USD 0.17"), (0, "USD 0.12")],
+              ([b for b in bad16 if b[2] != 2], good16))
         check("T9: an agent card at a page whose total has an invisible character after a space, punctuation after the spaces, "
               "or a second currency two spaces on, pays nothing (refused: can't be read one way only, or two currencies); and "
               "the selftest's shapes (any character outside printable ASCII and the known symbols refused; 12.34  USD and "

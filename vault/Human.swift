@@ -23,12 +23,12 @@ import Foundation
 /// "username" | "otp" | "card", "origins": [...], "window_id": N or null, "value": "..." (fill only)}. Answer on stdout (one line):
 /// {"ok": true, "mode", "field", "origin", "chars", "route": "keyboard"} or {"ok": false, "denied": bool, "reason"}.
 /// A purchase's total (PaymentServer.swift): {"mode": "total", "origins": [...], "label": "Total", "window_id": N or null} answers
-/// {"ok": true, "mode": "total", "origin", "texts": [...], "befores": [...], "cuts": [...], "cut": bool}: for every place
-/// the label is (at most 10), at most 120 characters of the page's showing text from there and 40 before it, whether
-/// that slice stopped short of the page's text (cuts), and whether the page's text itself was cut where it was read (a
-/// node's text at 4,096 characters, the page's at 65,536, the walk at its node or depth limit: cut); the vault takes the
-/// amount right after the label where the words before it don't make it a part of the price, and refuses unless exactly
-/// one place has one, and a cut page outright.
+/// {"ok": true, "mode": "total", "origin", "texts": [...], "befores": [...], "cuts": [...], "cut": bool}: for every line
+/// that mentions the total, "total" or "due" (at most 10), at most 120 characters of the page's showing text from its
+/// start and 40 before it, whether that slice stopped short of the page's text (cuts), and whether the page's text
+/// itself was cut where it was read (a node's text at 4,096 characters, the page's at 65,536, the walk at its node or
+/// depth limit: cut). The vault reads each line whole (Payments.swift parsePageTotal): it must be the label or a part of
+/// the price, with its amount, and exactly one may be the label; a cut page is refused outright.
 let humanFillScript = #"""
 # mcomp-human-fill: a human-mode fill, the VM side (vault/Human.swift). Runs as the desktop user.
 import json, os, re, select, signal, subprocess, sys, time, urllib.parse
@@ -40,6 +40,7 @@ BAR_NAMES = ("search with", "or enter address", "search or enter address", "addr
 DOC_ROLES = {"document web", "document frame"}
 ACTIVE, EDITABLE, FOCUSED, SHOWING, READ_ONLY = 1, 7, 12, 25, 43     # AT-SPI state bits
 MAX_NODES = 6000
+LINE_BREAKS = "\n\r\x0b\x0c\x85\u2028\u2029"     # every break the vault splits a total's text at
 DRIVER = "/usr/local/bin/cua-driver"
 POLICY = "/etc/metacomputer/driver-policy"
 
@@ -178,8 +179,8 @@ def pick_frame(tree, frames, title, geom):
 
 
 def page_text(tree, pid, title, origins, label, geom=None):
-    """(origin, texts, befores, cuts, cut): the site from the address bar (as inspect checks it) and, for each place `label`
-    is (at most 10), up to 120 characters of the page's text from there, 40 before it and whether the 120 stopped short of
+    """(origin, texts, befores, cuts, cut): the site from the address bar (as inspect checks it) and, for each line that
+    mentions the total (at most 10), up to 120 characters of the page's text from its start, 40 before it and whether the 120 stopped short of
     the text's end (a purchase's total); and whether the page's text was cut where it was read (a node's text at its 4,096
     cap, the page's at 65,536, or the walk stopped at its node or depth limit). Only the top document's showing text, in
     order; nothing is focused."""
@@ -235,14 +236,19 @@ def page_text(tree, pid, title, origins, label, geom=None):
     if origin not in origins:
         raise Refused("the human-mode site is " + origin + ", which isn't allowed here")
     whole = " \n ".join(texts)
-    # The label as the vault matches it (Payments.swift parsePageTotal): its spaces as any run of the spaces a total's line
-    # may hold, and letters and digits of any script as its boundaries ("Order\u00a0Total" and "Order  Total" are places).
-    pattern = "[ \t\u00a0\u202f\u2009]+".join(re.escape(w) for w in label.split())
-    hits = [m.start() for m in re.finditer(r"(?<![^\W_])" + pattern + r"(?![^\W_])", whole, re.I)]
+    # Every line that mentions the total ("total" or "due" anywhere, in any case, once anything that isn't ASCII is taken
+    # out: the vault reads each such line whole, Payments.swift parsePageTotal), from its start.
+    hits, i = [], 0
+    while i <= len(whole):
+        j = next((k for k in range(i, len(whole)) if whole[k] in LINE_BREAKS), len(whole))
+        plain = "".join(c for c in whole[i:j] if ord(c) < 128).lower()
+        if "total" in plain or "due" in plain:
+            hits.append(i)
+        i = j + 1
     if not hits:
-        raise Refused("the page shows no \"" + label + "\"")
+        raise Refused("the page shows no line with \"" + label + "\"")
     if len(hits) > 10:
-        raise Refused("the page shows \"" + label + "\" more than 10 times")
+        raise Refused("the page shows \"total\" or \"due\" on more than 10 lines")
     return (origin, [whole[h:h + 120] for h in hits], [whole[max(0, h - 40):h] for h in hits], [len(whole) > h + 120 for h in hits],
             cut[0])
 

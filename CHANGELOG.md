@@ -326,7 +326,19 @@ All notable changes to metacomputer are recorded here. The format follows
   `--total-label` must be words of letters with single spaces and no currency code ("Total: 1", "Total USD",
   "Total " refused); a place is passed over only when nothing up to the next place could be its amount ("Total due",
   "including taxes", "$1000.00" refuses); the line after an amount is one of a fixed set of whole checkout lines
-  ("a guest", "now", "add shipping", "Free shipping", "Continue to shipping" refuse). Test: T15.
+  ("a guest", "now", "add shipping", "Free shipping", "Continue to shipping" refuse). Test: T15. Round eleven is a
+  redesign: ten rounds of narrowing the reasoning around a match (the word before the label, the word after it, the
+  pass-over, the window) each reopened at a new edge, so the total is now read by whole lines. `--total-label` is one
+  of a fixed set (Total, Order total, Grand total, Total due, Amount due, Balance due, Total amount, Estimated total,
+  Total payable). Every line that says "total" or "due" must be exactly the label (a PLACE) or a part of the price
+  (a PART: "Subtotal", "Sub-total", "<part> total", "total <part>"), with at most one ":" and its amount on the line
+  or exactly the next line, or the page is refused; a line that isn't plain ASCII refuses it near such a line;
+  the line before a PLACE can't end in a part of the price, the line after its amount is absent or a known checkout
+  line ("Pay now," and a lone "payment" no longer are); exactly one PLACE. Human mode's helper now sends every line
+  that says "total" or "due", from its start. Gone: labelContext, the pass-over, the next-word skip, the 1,024-character
+  window, amountish. Changed: "Order total 12.34" or "Grand total: 42.00 EUR" with the default label, "Total summary"
+  headings, "Sub/total", a one-line subtotal summary, "Shipping" right above "Total" and lines that mention "due" in
+  any other way are refused; a long line is read whole ("Total", 1,022 spaces, "$1000.00" is USD 1000.00). Test: T16.
 - **A result the hub's checks didn't finish no longer goes out as if checked** (`lib/hubguards/__init__.py` run_each;
   SECURITY.md "The hub and its guards", "Hidden page text"). The steps the hub runs on a call's result shared one try:
   one that raised skipped every step after it, and the answer still went out. A `run_steps` answer whose
