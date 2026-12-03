@@ -52,10 +52,13 @@ How what differs on every run is compared (Norm). The old build has no hook for 
     left" and "(N min left)"), and an expiry beside its record's own time, each rounded up (10 seconds, 5 minutes: 600 s
     and 86,400 s, or 600 s and 590 s, compare different). Absolute times (ISO 8601) are compared as their offset from
     the start of the run they're in, signed (the sign of the offset itself, so one 4 s before and one 4 s after differ)
-    and rounded to 10 s; in text too ("unlocked until ..."). An expiry in a record (EXPIRY_FIELDS: until, expires,
-    longest_until, ...) is never erased: a signed offset from the record's own time or its since, or else from its run's
-    start, or else, outside a run (the audit log, a file), from the record's earliest time, or else kept as it is; only
-    named event times in a record (EVENT_FIELDS: ts, created, bound, ...) are erased. So how they relate survives, and one already
+    and rounded to 10 s; in text too ("unlocked until ..."), and kept as they are where there's no run (or no zone). In a
+    record, only named event times (EVENT_FIELDS: ts, created, bound, ...) are erased; every other time is a signed
+    offset from the record's own start (START_FIELDS: ts, since, created, issued, started, reserved, bound), or else
+    from its run's start, or else kept as it is. A JSON document is normalised once, as a value: the text rules never
+    run over it again. A signature's created and expires are read from its parameters in any order; a lifetime keeps
+    its sign (-9 s is never 0 s). The terminal's echo of a Ctrl-C the scenario sends (it races an unlock's own end) is
+    left out of the terminals compared. So how they relate survives, and one already
     past compares different from one ahead. Each complete JSON document in an output (a command's answer, a record shown in
     a terminal, pretty-printed or on one line) is parsed first and compared as the value it is. Nothing else.
   - order is compared as it is everywhere. (The purchases one lock or expiry ends are written in the vault's
@@ -235,7 +238,7 @@ EXPIRY_FIELDS = {"until", "expires", "expires_at", "longest_until", "expiry", "v
 EVENT_FIELDS = {"ts", "since", "created", "bound", "updated", "started", "issued", "at", "time", "last_used", "renewed",
                 "revoked", "settled", "reserved"}
 # What an expiry in the same record is compared from, the first there: the record's own time, or when what it ends began.
-START_FIELDS = ("ts", "since")
+START_FIELDS = ("ts", "since", "created", "issued", "started", "reserved", "bound")
 LIFETIME_STEP = 10
 
 
@@ -246,7 +249,9 @@ def signed(seconds):
 
 
 def lifetime(seconds):
-    return f"<lifetime ~{math.ceil(float(seconds) / LIFETIME_STEP) * LIFETIME_STEP} s>"
+    """What's left of a lifetime, rounded up to LIFETIME_STEP, its sign kept first (-9 s is never 0 s)."""
+    x = float(seconds)
+    return f"<lifetime {'-' if x < 0 else ''}~{math.ceil(abs(x) / LIFETIME_STEP) * LIFETIME_STEP} s>"
 
 
 def iso_time(s):
@@ -304,7 +309,7 @@ class Norm:
         rule(r"\b(\d+) s left\b", lambda m: f"~{math.ceil(int(m[1]) / LIFETIME_STEP) * LIFETIME_STEP} s left")
         rule(r'("(?:age_s|elapsed_ms)"\s*:\s*)\d+(?:\.\d+)?', lambda m: m[1] + "<measured>")
         rule(r'("expires_in_s"\s*:\s*)(\d+(?:\.\d+)?)', lambda m: m[1] + lifetime(m[2]))
-        rule(r"\b(created|expires)=(\d{9,11})\b", self._wba_time)
+        rule(r"(?:;[a-z][a-z0-9-]*=(?:\"[^\"]*\"|[0-9-]+))+", self._sig_params)
         # process ids
         rule(r"\b(pid|PID|process) (\d+)\b", lambda m: m[1] + " " + self.id("pid", m[2]))
         rule(r'("(?:' + "|".join(sorted(PID_KEYS)) + r')"\s*:\s*)(\d+)\b', lambda m: m[1] + self.id("pid", m[2]))
@@ -331,7 +336,6 @@ class Norm:
         rule(r"(Its signing key \(shown once;[^\n]*\n[ \t]*)([A-Za-z0-9+/]{43}=)",
              lambda m: m[1] + (self.id("sink-key", m[2]) if len(base64.b64decode(m[2])) == 32 else m[2]))
         self.rules = r
-        self._wba_created = None
 
     def id(self, kind, value):
         d = self.n.setdefault(kind, {})
@@ -350,7 +354,7 @@ class Norm:
         (an expiry 10 minutes or a day on); "<time>" only where there's no run (a time with no zone, a file)."""
         t = iso_time(m[0])
         if t is None or self.anchor is None:
-            return "<time>"
+            return m[0]                 # no run to measure it from (or no zone): kept as it is, never erased
         return f"<run start {signed(t - self.anchor)}>"     # never erased: how far ahead, or behind
 
     def at(self, anchor, v):
@@ -361,14 +365,19 @@ class Norm:
         finally:
             self.anchor = before
 
-    def _wba_time(self, m):
-        """A signature's created time, and its expiry as created plus the seconds it lasts (compared as they are)."""
-        if m[1] == "created":
-            self._wba_created = int(m[2])
-            return "created=<time>"
-        if self._wba_created is None:
-            return "expires=<time>"
-        return f"expires=<created+{int(m[2]) - self._wba_created}s>"
+    def _sig_params(self, m):
+        """A signature's parameters (RFC 9421: ;created=...;keyid=...;expires=..., in any order): its created time, and its
+        expiry as created plus the seconds it lasts; an expiry with no created kept as it is."""
+        params = re.findall(r';([a-z][a-z0-9-]*)=("[^"]*"|[0-9-]+)', m[0])
+        created = next((int(v) for k, v in params if k == "created" and re.fullmatch(r"\d{9,11}", v)), None)
+        out = []
+        for k, v in params:
+            if k == "created" and created is not None:
+                v = "<time>"
+            elif k == "expires" and created is not None and re.fullmatch(r"\d{9,11}", v):
+                v = f"<created+{int(v) - created}s>"
+            out.append(f";{k}={v}")
+        return "".join(out)
 
     def verified(self, value, as_):
         self.exact[value] = as_
@@ -377,7 +386,8 @@ class Norm:
     # -- text --------------------------------------------------------------------------------------------------------
     def text(self, s, parse_json=True):
         if parse_json and ("{" in s or "[" in s):
-            s = self.json_docs(s)
+            # Each JSON document is normalised as the value it is, and only the text between them goes through the rules.
+            return "".join(x if is_json else self.text(x, parse_json=False) for is_json, x in self.json_docs(s))
         if self.exact:
             if self._exact_rx is None:
                 self._exact_rx = re.compile("|".join(re.escape(k) for k in sorted(self.exact, key=len, reverse=True)))
@@ -386,7 +396,6 @@ class Norm:
         s = JS_DATA.sub(lambda m: m[1][:-len("base64,")] + "<decoded: " + self.text(self._b64text(m[2])) + ">", s)
         if self.lit_rx:
             s = self.lit_rx.sub(lambda m: self.lit_map[m[0]], s)
-        self._wba_created = None
         for rx, fn in self.rules:
             s = rx.sub(fn, s)
         return s
@@ -394,7 +403,7 @@ class Norm:
     def json_docs(self, s):
         """Each complete JSON document in a text (a command's answer, a record shown in a terminal, pretty-printed or on
         one line), starting a line and ending one, is parsed and normalised as the value it is (so its times are compared
-        as they relate), then written back compactly; everything else is left for the text rules."""
+        as they relate), then written back compactly: [(is_json, text)]; everything else is left for the text rules."""
         dec = json.JSONDecoder()
         out, pos, n = [], 0, len(s)
         while pos < n:
@@ -410,12 +419,13 @@ class Norm:
                     tail_end = s.find("\n", end)
                     tail_end = n if tail_end < 0 else tail_end
                     if not s[end:tail_end].strip():
-                        out.append(s[pos:first] + "<json " + json.dumps(self(obj), ensure_ascii=False, separators=(",", ":")) + ">")
+                        out.append((False, s[pos:first]))
+                        out.append((True, "<json " + json.dumps(self(obj), ensure_ascii=False, separators=(",", ":")) + ">"))
                         pos = end
                         continue
-            out.append(s[pos:line_end + 1])
+            out.append((False, s[pos:line_end + 1]))
             pos = line_end + 1
-        return "".join(out)
+        return out
 
     @staticmethod
     def _b64text(s):
@@ -463,30 +473,20 @@ class Norm:
                     out.append(self(x))
             return out
         if isinstance(v, dict):
-            # An expiry is compared from the record's own time, or when what it ends began (START_FIELDS); with neither,
-            # inside a run, from the run's start (the text rule); in neither (a file's record), from its earliest time.
+            # Only named event times are erased (EVENT_FIELDS). Every other time is a signed offset from the record's own
+            # start (START_FIELDS: its ts, since, created, ...), or else from its run's start, or else kept as it is.
             ref = next(((f, iso_time(v.get(f))) for f in START_FIELDS if iso_time(v.get(f)) is not None), (None, None))
-            local = None
-            if ref[0] is None and self.anchor is None:
-                times = [x for x in (iso_time(y) for y in v.values()) if x is not None]
-                local = min(times) if len(times) >= 2 else None
             out = {}
             for k, x in v.items():
                 t = iso_time(x)
-                if t is not None and k in EXPIRY_FIELDS:
-                    # An expiry: a signed offset, never erased (one already past compares different from one ahead).
-                    if ref[0] is not None:
-                        out[k] = f"<{ref[0]} {signed(t - ref[1])}>"
-                    elif self.anchor is not None:
-                        out[k] = f"<run start {signed(t - self.anchor)}>"
-                    elif local is not None:
-                        out[k] = f"<earliest {signed(t - local)}>"
-                    else:
-                        out[k] = x          # no reference at all: kept as it is, so it still compares
-                elif t is not None and k in EVENT_FIELDS:
+                if t is not None and k in EVENT_FIELDS:
                     out[k] = "<time>"
-                elif t is not None and local is not None:
-                    out[k] = f"<earliest {signed(t - local)}>"
+                elif t is not None and ref[0] is not None:
+                    out[k] = f"<{ref[0]} {signed(t - ref[1])}>"
+                elif t is not None and self.anchor is not None:
+                    out[k] = f"<run start {signed(t - self.anchor)}>"
+                elif t is not None:
+                    out[k] = x              # no reference at all: kept as it is, so it still compares
                 else:
                     out[k] = self._field(k, x) if isinstance(x, str) else self(x, key=k)
             return out
@@ -985,7 +985,10 @@ def digest(tree, binpath, raw):
     norm.learn(outs)
     def each(xs):           # each run or terminal from its own start (a recording without starts: no run)
         return [norm.at(x.get("t0"), {k: y for k, y in x.items() if k != "t0"}) for x in xs]
-    d = {"rc": raw["rc"], "checks": norm(raw["checks"]), "runs": each(raw["runs"]), "ptys": each(raw["ptys"]),
+
+    def no_echo(ptys):      # the terminal's echo of a Ctrl-C the scenario sends races an unlock's own end: not compared
+        return [dict(p, out=p.get("out", "").replace("^C", "")) for p in ptys]
+    d = {"rc": raw["rc"], "checks": norm(raw["checks"]), "runs": each(raw["runs"]), "ptys": each(no_echo(raw["ptys"])),
          "files": norm(raw["files"]),
          "audit": [norm(json.loads(ln)) for ln in raw["files"].get("v/audit.jsonl", "").splitlines() if ln.strip()]}
     if isinstance(d["files"].get("v/ (names)"), list):    # the vault folder's names, sorted: by the random ones, too
@@ -1199,6 +1202,25 @@ def self_test():
         ("a run's expiry 4 s before against 4 s after its start (expired against still valid)",
          lambda: ma("2026-12-02T12:00:00Z", '{"expires":"2026-12-02T11:59:56Z"}\n'),
          lambda: ma("2026-12-02T12:00:00Z", '{"expires":"2026-12-02T12:00:04Z"}\n'))]
+    timed_diff += [
+        ("a file's JSON text: an expiry days apart (no run, no record time)",
+         lambda: m('{"expires":"2026-12-01T12:00:00Z"}\n'), lambda: m('{"expires":"2026-12-05T12:00:00Z"}\n')),
+        ("a record's deadline 10 minutes and a day after its time (a field that isn't a named expiry)",
+         lambda: m({"ts": "2026-12-01T22:00:00Z", "deadline": "2026-12-01T22:10:00Z"}),
+         lambda: m({"ts": "2026-12-01T22:00:00Z", "deadline": "2026-12-02T22:00:00Z"})),
+        ("a record's expiry 10 minutes against a day before its created time",
+         lambda: m({"created": "2026-12-01T22:10:00Z", "expires": "2026-12-01T22:00:00Z"}),
+         lambda: m({"created": "2026-12-02T22:00:00Z", "expires": "2026-12-01T22:00:00Z"})),
+        ("...and against one at its created time",
+         lambda: m({"created": "2026-12-01T22:10:00Z", "expires": "2026-12-01T22:00:00Z"}),
+         lambda: m({"created": "2026-12-01T22:00:00Z", "expires": "2026-12-01T22:00:00Z"})),
+        ("a run's zone-less expiry days apart",
+         lambda: ma("2026-12-01T22:00:00Z", {"expires": "2026-12-01T22:10:00"}), lambda: ma("2026-12-01T22:00:00Z", {"expires": "2026-12-05T22:10:00"})),
+        ("a text time with no run, days apart", lambda: m("unlocked until 2026-12-01T12:00:00Z"), lambda: m("unlocked until 2026-12-05T12:00:00Z")),
+        ("a signature's expires before its created, the expiry 60 s against 100,000,060 s on",
+         lambda: m('sig1=("@authority");expires=1796177146;created=1796177086;keyid="k"'),
+         lambda: m('sig1=("@authority");expires=1896177146;created=1796177086;keyid="k"')),
+        ("a lifetime 9 s past against none left", lambda: m({"expires_in_s": -9}), lambda: m({"expires_in_s": 0}))]
     for name, a, b in timed_diff:
         t(f"{name} compares DIFFERENT", a() != b())
     timed_same = [
@@ -1207,6 +1229,10 @@ def self_test():
          lambda: ma("2026-12-01T23:00:00.700Z", '{"since":"2026-12-01T23:00:01Z","expires":"2026-12-01T23:10:01Z"}\n')),
         ("a pretty-printed record and the same on one line",
          lambda: m(pretty("2026-12-01T22:10:00Z")), lambda: m(json.dumps({"ts": "2026-12-01T22:00:00Z", "until": "2026-12-01T22:10:00Z", "ok": True}) + "\n"))]
+    timed_same += [
+        ("a signature made at another time, the same 60 s lifetime, expires first",
+         lambda: m('sig1=("@authority");expires=1796177146;created=1796177086;keyid="k"'),
+         lambda: m('sig1=("@authority");expires=1796177999;created=1796177939;keyid="k"'))]
     for name, a, b in timed_same:
         t(f"{name}: the same", a() == b())
     # mandates: verified, then compared decoded (two signings of one checkout are the same; anything else isn't)
