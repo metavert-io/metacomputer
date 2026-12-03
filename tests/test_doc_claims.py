@@ -1021,7 +1021,8 @@ def amount_runs_on():
             and 'for words in ["sub-total", "subtotal", "[A-Za-z]+\\(sp)+total", "total\\(sp)+[A-Za-z]+", lw] {' in pt
             and "guard let mm = amountOnlyLine(all[n], cardCurrency: cardCurrency, allowZero: !place) else {" in pt
             and "guard endsInAmount(all[p], cardCurrency: cardCurrency) || (!clipped && totalHeadingLine(all[p])) else {" in pt
-            and 'let totalHeadingLines: Set<String> = ["order summary", "summary", "your order", "order details", "payment", "checkout", "cart"]' in p
+            and 'let totalHeadingLines: Set<String> = ["order summary", "summary", "your order", "order details", "payment", "checkout"]' in p
+            and '!matches(tail, "(?i)(?<![A-Za-z])(?:incl|including|included|items?)(?![A-Za-z])")' in p
             and "func lastWord(" not in p
             and "let toRead = human ? [first] : all.indices.filter { mentioning.contains($0) }" in pt
             and "($0.value < 0x20 && $0 != \"\\t\" && !amountLineBreaks.contains($0)) || $0.value == 0x7F" in pt
@@ -3623,14 +3624,17 @@ CLAIMS = [
                          r"in an image or by CSS\. The reader reads text, not pixels\. .*? treat an agent card's cap as a check on honest "
                          r"pages,\s+not a guarantee against a deceptive one\.",
      lambda m: "func mentionsTotal(" in raw("vault/Payments.swift")),
-    ("SECURITY.md", r"The line before a PLACE must be one the\s+vault recognises: absent, a line ending in an amount .*? or one of a\s+"
-                    r"few headings \(Order summary, Summary, Your order, Order details, Payment, Checkout, Cart\); anything else refuses it",
+    ("SECURITY.md", r"The line before a PLACE must be one the\s+vault recognises: absent, a line ending in a bare amount .*? or one of a "
+                    r"few headings \(Order summary, Summary, Your order,\s+Order details, Payment, Checkout\); anything else refuses it",
      lambda m: amount_runs_on()),
-    ("SECURITY.md", r"as does a line that\s+says total longer than its slice, and text of its own in an element that holds others \(a "
-                    r"paragraph with a link in\s+it\) that has a digit, a currency symbol, \"total\" or \"due\"",
+    ("SECURITY.md", r"as does a line that\s+says total longer than its slice\. Human mode reads every element's own text, in document "
+                    r"order: .*? an\s+element whose U\+FFFC count isn't its children's count leaves the order unclear and refuses the "
+                    r"page, an\s+element's text that reaches 4,096 is a cut, and a control character or a line break other than a "
+                    r"line feed or\s+return anywhere on the page refuses it\.",
      lambda m: 'raise Refused("a line that says \\"total\\" or \\"due\\" is longer than can be read")' in raw(HUMAN)
-     and "if in_doc and kids:" in raw(HUMAN) and "hidden[0] = True" in raw(HUMAN)
-     and '.replace("\\ufffc", " ").strip(" \\t\\n\\r")' in raw(HUMAN)),
+     and 'parts = raw.split("\\ufffc")' in raw(HUMAN) and "if len(parts) - 1 != len(kids):" in raw(HUMAN)
+     and 'if len(raw) >= 4096 or len(raw.encode("utf-16-le")) // 2 >= 4096:' in raw(HUMAN)
+     and "if unclear[0]:" in raw(HUMAN) and "0x20 <= ord(c) < 0x7F" in raw(HUMAN)),
     ("SECURITY.md", r"Exactly one PLACE may have an amount: none, or several \(even showing the same amount\), is\s+unclear and refused",
      lambda m: "guard found.count == 1 else {" in raw("vault/Payments.swift")
      and "guard place, let total = money else { continue }" in raw("vault/Payments.swift")

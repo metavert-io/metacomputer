@@ -4133,9 +4133,10 @@ a purchase sends one.
    `2 items | Total ...`, `Total: tax included`, `Total summary`, `Due today $10.00` and `Subtotal $10.00 Tax $0.80
    Total $10.80` on one line are refused. A PLACE or PART with no amount on its line takes the next non-empty line,
    which must be exactly an amount (a PART's may be zero: `Tax total $0.00`). The line before a PLACE must be one the
-   vault recognises: absent, a line ending in an amount (`Shipping $2.00`, `-$2.00`, `Subtotal $10.00`), or one of a
-   few headings (Order summary, Summary, Your order, Order details, Payment, Checkout, Cart); anything else refuses it
-   (`VAT`, `Item(s)`, `Tax (8%)`, `Shipping (est.)`, `-`: in human mode two nodes can split a label), and the line
+   vault recognises: absent, a line ending in a bare amount (`Shipping $2.00`, `-$2.00`, `Subtotal $10.00`; not
+   `Subtotal $10.00 incl. VAT` or `$10.00 (2 items)`), or one of a few headings (Order summary, Summary, Your order,
+   Order details, Payment, Checkout); anything else refuses it (`VAT`, `Item(s)`, `Tax (8%)`, `Shipping (est.)`, `-`,
+   `Cart`: in human mode two nodes can split a label), and the line
    after its amount must be absent or one of a
    fixed set of whole checkout lines (`Place order`, `Pay now`, `Continue`, `Continue to payment`, `Review your order`,
    `Back to cart`, `Apply coupon`, `I agree to the terms`, `Checkout`, `Secure checkout`, ...: none is or holds a part
@@ -4162,9 +4163,12 @@ a purchase sends one.
    the cut, and so is a human-mode page whose text was cut where it was read (a node's 4,096 characters, the page's
    65,536, or the walk's node or depth limit); in human mode a line the reading needs that runs into the start or end
    of a slice (40 characters before, counted in any unit; 120 from the line's start) refuses it, as does a line that
-   says total longer than its slice, and text of its own in an element that holds others (a paragraph with a link in
-   it) that has a digit, a currency symbol, "total" or "due": only leaves are read as lines, and that text would
-   otherwise go unread. More than 20 texts or
+   says total longer than its slice. Human mode reads every element's own text, in document order: an element's text
+   holds U+FFFC where each child element goes (AT-SPI's hypertext contract), so it is split there with each child's
+   text put in its place, each part a line (`Total ` and a child `$12.34` and ` GBP` read as `Total`, `$12.34`,
+   `GBP`); an element whose U+FFFC count isn't its children's count leaves the order unclear and refuses the page, an
+   element's text that reaches 4,096 is a cut, and a control character or a line break other than a line feed or
+   return anywhere on the page refuses it. More than 20 texts or
    50 lines that say total refuse it too, never truncated. So `Total $12.34`, `Total: USD 12.34`, `Total 12.34 EUR`,
    `Total €1 234,56`, `Total JPY 1200`, `Total $12.34 incl. VAT`, `Total $12 2 items`, `Subtotal $10.00` / `Tax $0.80`
    / `Total $10.80` on lines of their own, and `Discount` / `-$2.00` / `Total` / `$8.00` read. More totals are refused

@@ -253,7 +253,7 @@ def firefox(bar_text, doc_url, title, fields, bar_states=()):
     show = H.SHOWING
     bar = ("combo box", "Search with Google or enter address", S(show, H.EDITABLE, *bar_states), bar_text, None, [])
     nav = ("tool bar", "Navigation", S(show), "", None, [("panel", "", S(show), "", None, [bar])])
-    doc = ("document web", title, S(show), "", doc_url, fields)
+    doc = ("document web", title, S(show), "\ufffc" * len(fields), doc_url, fields)     # (AT-SPI: U+FFFC where each child is)
     content = ("internal frame", "", S(show), "", None, [doc])
     return ("frame", title + " — Mozilla Firefox", S(show, H.ACTIVE), "", None, [nav, ("scroll pane", "", S(show), "", None, [content])])
 

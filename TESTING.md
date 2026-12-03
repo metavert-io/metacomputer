@@ -3491,7 +3491,7 @@ manual steps below.
 
 ### Paying for things: `tests/test_vault_payments.py`, `tests/test_payments_vm.py`
 
-`python3 tests/test_vault_payments.py` (242 checks, 243 with the AP2 SDK, 244 with `MCOMP_TEST_PUBLIC_NET=1` too; about 7 minutes with its build; no VM) runs itself inside a
+`python3 tests/test_vault_payments.py` (243 checks, 244 with the AP2 SDK, 245 with `MCOMP_TEST_PUBLIC_NET=1` too; about 7 minutes with its build; no VM) runs itself inside a
 stand-in agent session (a process named `claude`), so it doesn't matter what runs it. It uses a TEST build of the vault, an ssh stub
 for the VM, a stand-in merchant on this Mac's loopback (its `/agents.md` and UCP profile, served as the check says; the
 test build fetches loopback origins only with `MCOMP_VAULT_TEST_FETCH_LOOPBACK=1`) and a stand-in for Shopify's `shop`
@@ -3595,7 +3595,13 @@ total or due;
 T17 (section 15, before T9), the honest-page gaps: the line before "Total" not an amount or a heading ("VAT",
 "Item(s)", "Tax (8%)", "Shipping (est.)", "-"), a control character anywhere, a human-mode line cut before its "Total
 $1000.00": refused; "Shipping $0.02" or "Order summary" above "Total" and a zero "Tax total" paid; the human-mode script
-refusing a container with total text of its own and a line longer than its slice, and keeping control characters;
+refusing a container with total text of its own and a line longer than its slice, and keeping control characters
+(round 13: the script reads container text and refuses control characters itself); T18 (section 15, before T9), human
+mode read through the script then the vault: a total in an element with text of its own around it ("Shipping", "VAT",
+"Sub-", "CA", "MX", "-", "GBP", "million", "per month"), a container's text at 4,096, a control character anywhere, an
+element whose U+FFFC count isn't its children's: refused; "Total" with its amount in a span, and a page with an
+ordinary paragraph and link elsewhere: paid; and "incl. VAT" or "(2 items)" ending the line before, or a bare "Cart":
+refused;
 T4 (section 16, after S5), a subtotal currency that's a long run of digits,
 never in the response, the terminal or the audit log ("an invalid currency"); T5 (section 16), 16 requests held behind a
 running completion (raw socket clients), then `secrets lock`: answered at once, the run stopped; T6 (section 16), the

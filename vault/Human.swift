@@ -31,7 +31,7 @@ import Foundation
 /// the price, with its amount, and exactly one may be the label; a cut page is refused outright.
 let humanFillScript = #"""
 # mcomp-human-fill: a human-mode fill, the VM side (vault/Human.swift). Runs as the desktop user.
-import json, os, re, select, signal, subprocess, sys, time, unicodedata, urllib.parse
+import json, os, re, select, signal, subprocess, sys, time, urllib.parse
 
 FIELD_ROLES = {"password": {"password text"}, "username": {"entry"}, "otp": {"entry", "spin button"},
                "card": {"entry", "spin button", "password text"}}
@@ -194,7 +194,16 @@ def page_text(tree, pid, title, origins, label, geom=None):
     bars, docs, texts = [], [], []
     seen = [0]
     cut = [False]
-    hidden = [False]
+    unclear = [None]
+
+    def line(t):
+        """One node line: text with only spaces and plain line breaks off its ends (a control character stays)."""
+        if sum(len(x) for x in texts) >= 65536:
+            cut[0] = True
+            return
+        t = t.strip(" \t\n\r")
+        if t:
+            texts.append(t)
 
     def walk(ref, depth, in_toolbar, in_doc):
         seen[0] += 1
@@ -212,33 +221,37 @@ def page_text(tree, pid, title, origins, label, geom=None):
         if in_toolbar and not in_doc and role in ("combo box", "entry") and (st >> EDITABLE) & 1:
             bars.append(ref)
         kids = tree.children(ref)
-        if in_doc and kids:
-            # An element that holds others can have text of its own (a paragraph with a link in it: "Total $1000.00 "
-            # and U+FFFC where the link is). Only leaves are read as lines, so text there that could be or name a total
-            # (a digit, a currency symbol, "total" or "due") refuses the page rather than go unread.
-            try:
-                own = (tree.text(ref) or "").replace("\ufffc", "")
-            except Exception:
-                own = ""
-            plain = "".join(c for c in own if ord(c) < 128).lower()
-            if any(c.isdigit() or unicodedata.category(c) == "Sc" for c in own) or "total" in plain or "due" in plain:
-                hidden[0] = True
-        if in_doc and not kids:
-            if sum(len(t) for t in texts) >= 65536:
-                cut[0] = True
-            else:
-                try:
-                    t = tree.text(ref)
-                except Exception:
-                    t = ""
-                if len(t or "") >= 4096:
-                    cut[0] = True
-                # Only spaces and plain line breaks come off its ends: a control character stays, and the vault refuses it.
-                t = (t or tree.name(ref) or "").replace("\ufffc", " ").strip(" \t\n\r")
-                if t:
-                    texts.append(t)
-        for c in kids:
-            walk(c, depth + 1, in_toolbar or role == "tool bar", in_doc)
+        nxt = in_toolbar or role == "tool bar"
+        if not in_doc:
+            for c in kids:
+                walk(c, depth + 1, nxt, in_doc)
+            return
+        # In the page, every element's own text is read, in document order. AT-SPI's hypertext contract: an element's
+        # text holds U+FFFC where each child element goes, so its text is split there and each child's walk is put in
+        # its place ("Total " U+FFFC " GBP" with a child "$12.34" reads "Total", "$12.34", "GBP"). An element with no
+        # text interface has no text of its own: its children are read in order. Text whose U+FFFC count isn't its
+        # children's count leaves the order unclear: the page is refused.
+        try:
+            raw = tree.text(ref)
+        except Exception:
+            for c in kids:
+                walk(c, depth + 1, nxt, in_doc)
+            return
+        raw = raw or ""
+        if len(raw) >= 4096 or len(raw.encode("utf-16-le")) // 2 >= 4096:
+            cut[0] = True               # (the text read is capped at 4,096: what's past it is unread)
+        if not kids and not raw:
+            raw = tree.name(ref) or ""
+        if any((ord(c) < 0x20 and c not in "\t\n\r") or ord(c) == 0x7F or c in LINE_BREAKS and c not in "\n\r" for c in raw):
+            unclear[0] = unclear[0] or "the page's text has a control character or a line break this doesn't read"
+        parts = raw.split("\ufffc")
+        if len(parts) - 1 != len(kids):
+            unclear[0] = unclear[0] or "an element's text doesn't place its children one way only, so its order can't be told"
+            return
+        for n, part in enumerate(parts):
+            line(part)
+            if n < len(kids):
+                walk(kids[n], depth + 1, nxt, in_doc)
 
     walk(frame, 0, False, False)
     if len(bars) > 1:
@@ -248,15 +261,15 @@ def page_text(tree, pid, title, origins, label, geom=None):
     origin = bar_origin(tree.text(bars[0]), tree.doc_url(docs[0]))
     if origin not in origins:
         raise Refused("the human-mode site is " + origin + ", which isn't allowed here")
-    if hidden[0]:
-        raise Refused("text this can't read is on the page (in an element that holds others, where a total could be)")
+    if unclear[0]:
+        raise Refused(unclear[0])
     whole = " \n ".join(texts)
     # Every line that mentions the total ("total" or "due" anywhere, in any case, once anything that isn't ASCII is taken
     # out: the vault reads each such line whole, Payments.swift parsePageTotal), from its start.
     hits, i = [], 0
     while i <= len(whole):
         j = next((k for k in range(i, len(whole)) if whole[k] in LINE_BREAKS), len(whole))
-        plain = "".join(c for c in whole[i:j] if ord(c) < 128).lower()
+        plain = "".join(c for c in whole[i:j] if 0x20 <= ord(c) < 0x7F).lower()
         if "total" in plain or "due" in plain:
             if j - i > 120:
                 raise Refused("a line that says \"total\" or \"due\" is longer than can be read")

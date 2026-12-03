@@ -456,10 +456,10 @@ func totalTextLines(_ text: String) -> [String] {
 /// Whether a line is plain: printable ASCII, the listed spaces and the currency symbols the amount grammar reads.
 func plainTotalLine(_ line: String) -> Bool { line.unicodeScalars.allSatisfy(amountTextScalar) }
 
-/// Whether a line mentions the total: "total" or "due" anywhere in it, in any case, once anything that isn't ASCII is
-/// taken out ("Subtotal", "S\u{0405}ub total" and "Ta\u{200B}x ... Total" all do).
+/// Whether a line mentions the total: "total" or "due" anywhere in it, in any case, once anything that isn't printable
+/// ASCII is taken out ("Subtotal", "S\u{0405}ub total" and "Ta\u{200B}x ... Total" all do).
 func mentionsTotal(_ line: String) -> Bool {
-    let t = String(String.UnicodeScalarView(line.unicodeScalars.filter { $0.isASCII })).lowercased()
+    let t = String(String.UnicodeScalarView(line.unicodeScalars.filter { $0.value >= 0x20 && $0.value < 0x7F })).lowercased()
     return t.contains("total") || t.contains("due")
 }
 
@@ -503,21 +503,24 @@ func amountOnlyLine(_ line: String, cardCurrency: String?, allowZero: Bool = fal
     return amountLine(t, cardCurrency: cardCurrency, allowZero: allowZero).0
 }
 
-/// Whether a line ends in an amount (the amount grammar, after a space or at the line's start, with at most one "-"
-/// before it): "Shipping $2.00", "-$2.00", "$10.00", "Subtotal: $10.00".
+/// Whether a line ends in a bare amount (the amount grammar with no phrase after it, after a space or at the line's
+/// start, with at most one "-" before it): "Shipping $2.00", "-$2.00", "$10.00", "Subtotal: $10.00"; not "Subtotal $10.00
+/// incl. VAT" or "$10.00 (2 items)".
 func endsInAmount(_ line: String, cardCurrency: String?) -> Bool {
     guard plainTotalLine(line) else { return false }
     let words = line.split(whereSeparator: { $0.unicodeScalars.allSatisfy { amountSpaces.contains($0) } }).map(String.init)
     for k in words.indices {
         var tail = words[k...].joined(separator: " ")
         if tail.hasPrefix("-") { tail.removeFirst() }
-        if amountLine(tail, cardCurrency: cardCurrency, allowZero: true).0 != nil, !matches(tail, "^[:=-]") { return true }
+        // A bare amount: no phrase after it ("Subtotal $10.00 incl. VAT" may name a part of the price, not end in one).
+        if amountLine(tail, cardCurrency: cardCurrency, allowZero: true).0 != nil, !matches(tail, "^[:=-]"),
+           !matches(tail, "(?i)(?<![A-Za-z])(?:incl|including|included|items?)(?![A-Za-z])") { return true }
     }
     return false
 }
 
 /// The headings that may stand right above the total's line.
-let totalHeadingLines: Set<String> = ["order summary", "summary", "your order", "order details", "payment", "checkout", "cart"]
+let totalHeadingLines: Set<String> = ["order summary", "summary", "your order", "order details", "payment", "checkout"]
 
 /// Whether a line is exactly one of totalHeadingLines (any case, spaces folded, at most one closing ":").
 func totalHeadingLine(_ line: String) -> Bool {
@@ -1051,6 +1054,9 @@ func paymentSelftest(_ check: (String, Bool) -> Void) {
         // ...the line before a PLACE is recognised (it ends in an amount, or it's one of a few headings); a control
         // character anywhere refuses the text; a part of the price may be zero.
         ("VAT\nTotal $1.00", nil, nil, nil), ("Item(s)\nTotal $1.00", nil, nil, nil), ("Tax (8%)\nTotal $1.00", nil, nil, nil), ("Shipping (est.)\nTotal $1.00", nil, nil, nil), ("-\nTotal $1.00", nil, nil, nil), (":\nTotal $1.00", nil, nil, nil), ("Order summary (2)\nTotal $9.00", nil, nil, nil), ("Shipping\nFree\nTotal $8.00", nil, nil, nil), ("T\u{007F}otal $1000.00\nTotal $1.00", nil, nil, nil), ("Total $1.00\n\u{0007}", nil, nil, nil), ("Order\u{001F}\nTotal $5.00", nil, nil, nil), ("Total $1.00\u{0001}", nil, nil, nil), ("Shipping $2.00\nTotal $12.00", nil, 1200, "USD"), ("Order summary\nTotal $9.00", nil, 900, "USD"), ("Your order:\nTotal $9.00", nil, 900, "USD"), ("-$2.00\nTotal $8.00", nil, 800, "USD"), ("Payment\nTotal $9.00", nil, 900, "USD"), ("Tax total $0.00\nTotal $9.00", nil, 900, "USD"), ("Shipping total:\n$0.00\nTotal $9.00", nil, 900, "USD"), ("Total $12.00\nCheckout\nTotal $5.00", nil, nil, nil), 
+        // ...the line before a PLACE ends in a bare amount (round 13), and a bare "Cart" isn't a heading.
+        ("Subtotal $10.00 incl. VAT\nTotal $1.00", nil, nil, nil), ("Items $10.00 (2 items)\nTotal $1.00", nil, nil, nil),
+        ("Cart\nTotal $10.00", nil, nil, nil), ("Subtotal $10.00\nTotal $10.00", nil, 1000, "USD"),
         ("Total: 1 234,56 €", nil, 123456, "EUR"), ("Total 12,5 €", nil, 1250, "EUR"), ("Total $1,234,567.89", nil, 123456789, "USD"),
         ("Total €12,345", nil, 1234500, "EUR"), ("Total 12.34USD", nil, 1234, "USD"), ("Total $0.99", nil, 99, "USD"), ("Total: 12,34\u{00A0}€", nil, 1234, "EUR")]
     for (text, cur, want, wantCur) in totals {

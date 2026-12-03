@@ -942,7 +942,7 @@ def offline_human():
     one = human_read([para("Total $1.5" + "\u00a0" * 105), para("million " * 5)])     # (a line longer than 120 refuses: T17)
     long_node = human_read([para("Total $12.34"), para("Place order"), para("x" * 5000)])
     many = human_read([para("Total $12.34"), para("Place order")] + [para("y" * 4000) for _ in range(18)])
-    deep = (lambda f: f(f, 70))(lambda f, n: ("section", "", S(show), "", None, [f(f, n - 1)] if n else [para("Total $9.00")]))
+    deep = (lambda f: f(f, 70))(lambda f, n: ("section", "", S(show), "\ufffc", None, [f(f, n - 1)] if n else [para("Total $9.00")]))
     walk_cut = human_read([para("Total $12.34"), para("Place order"), deep])
     check("T13: human mode: a place whose 120 characters stop short of the page's text says so (\"Total $1.5\", 105 no-break spaces, "
           "\"million\" in the next node), and the page says it was cut when a node's text reaches 4,096, the page's 65,536, or the "
@@ -3375,21 +3375,82 @@ def run(td, procs):
                               leaf17("Total $1.00")])
         plain_container17 = page17([("section", "", S17(show17), "\ufffc\ufffc", None, [leaf17("Subtotal $1.00"), leaf17("Total $1.00")])])
         long_line17 = page17([leaf17(long17), leaf17("Total $1.00")])
-        control17 = page17([leaf17("Total $1.00\x1f")])
+        control17 = page17([leaf17("Total $1.00\x1f")])     # (round 13: the script refuses a control character itself)
         check("T17: an agent card pays nothing where the line before \"Total\" isn't an amount or a heading (\"VAT\", \"Item(s)\", "
               "\"Tax (8%)\", \"Shipping (est.)\", \"-\"), where a control character is anywhere in the text, nor in human mode where a "
               "line's \"Total $1000.00\" falls past its 120-character slice; \"Shipping $0.02\" or \"Order summary\" above \"Total\" and "
-              "a zero \"Tax total\" are paid; the human-mode script refuses a page whose container element holds total text of its "
-              "own (a paragraph with a link in it) or whose line that says total is longer than its slice, reads containers with no "
-              "such text as before, and keeps a control character for the vault to refuse",
+              "a zero \"Tax total\" are paid; the human-mode script reads a container element's own total text as a line (a paragraph "
+              "with a link in it), refuses a line that says total longer than its slice, and refuses a control character",
               all(b[2] == 2 for b in bad17) and len({b[0] for b in bad17}) == len(bad17) == 7
               and [g[1:3] for g in good17] == [(0, "USD 0.18"), (0, "USD 0.19"), (0, "USD 0.20")]
-              and isinstance(container17, str) and "can't read" in container17
+              and not isinstance(container17, str) and any(t.strip().startswith("Total $1000.00") for t in container17[1])     # (round 13: read in order)
               and not isinstance(plain_container17, str) and len(plain_container17[1]) == 2
               and isinstance(long_line17, str) and "longer than can be read" in long_line17
-              and not isinstance(control17, str) and "\x1f" in control17[1][0],
+              and isinstance(control17, str) and "control character" in control17,
               ([b for b in bad17 if b[2] != 2], good17, container17, plain_container17 if isinstance(plain_container17, str) else len(plain_container17[1]),
                long_line17, control17 if isinstance(control17, str) else ascii(control17[1])))
+        # T18 (the thirteenth review). Human mode reads every element's own text, in document order around U+FFFC; a
+        # container's text past 4,096 is a cut; a control character anywhere on the page refuses it; the line before a
+        # total ends in a bare amount; a bare "Cart" isn't a heading. Each human page goes through the script (a fake
+        # accessibility tree) and then the vault, as it would on a VM.
+        H18 = tvc.human_module()
+        S18, show18 = tvc.S, H18.SHOWING
+        leaf18 = lambda x, role="paragraph": (role, "", S18(show18), x, None, [])
+        box18 = lambda x, kids, role="paragraph": (role, "", S18(show18), x, None, kids)
+        def human18(nodes):
+            tt = tvc.FakeTree("Firefox", [tvc.firefox(SITE + "/c", SITE + "/c", "Checkout", nodes)])
+            try:
+                got = H18.page_text(tt, tt.pid, None, [SITE], "Total")
+            except H18.Refused as e:
+                return (2, "script: " + str(e)[:80], None)
+            o, texts, befores, cuts, cut = got
+            sflag("human-totals", json.dumps(texts))
+            sflag("human-befores", json.dumps(befores))
+            sflag("human-cuts", json.dumps(cuts))
+            sflag("human-cut", "1" if cut else "0")
+            r = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--human")
+            if r.returncode == 0:
+                client("pay", "--purchase", js(r.stdout).get("purchase_id") or "0" * 32, "--done")
+            return (r.returncode, js(r.stdout).get("reason", "")[:100], js(r.stdout).get("total"))
+        bad18 = {
+            "Shipping <span>Total</span>": human18([box18("Shipping \ufffc", [leaf18("Total $0.05", "section")], "section")]),
+            "VAT <span>Total</span>": human18([box18("VAT \ufffc", [leaf18("Total $0.05", "section")], "section")]),
+            "Sub-<span>Total</span>": human18([box18("Sub-\ufffc", [leaf18("Total $0.10", "section")], "section")]),
+            "Total CA<span>$</span>": human18([box18("\ufffc CA\ufffc", [leaf18("Total", "text"), leaf18("$0.12", "text")])]),
+            "Total MX<span>$</span>": human18([box18("\ufffc MX\ufffc", [leaf18("Total", "text"), leaf18("$0.12", "text")])]),
+            "Total $ GBP": human18([box18("\ufffc GBP", [leaf18("Total $0.12", "text")])]),
+            "Total -<span>$</span>": human18([box18("\ufffc -\ufffc", [leaf18("Total", "text"), leaf18("$0.05", "text")])]),
+            "Total $1.5 million": human18([box18("\ufffc million \ufffc", [leaf18("Total $1.5", "text"), leaf18("Continue", "link")])]),
+            "Total $ per month": human18([box18("\ufffc per month \ufffc", [leaf18("Total $0.10", "text"), leaf18("Continue", "link")])]),
+            "container text past 4,096": human18([box18("x" * 4095 + "\ufffc", [leaf18("details", "link")]), leaf18("Total $0.01")]),
+            "T\\x7fotal far away": human18([leaf18("T\x7fotal $1000.00"), leaf18("Standard ground shipping and handling: $1.00"),
+                                             leaf18("Total $0.01")]),
+            "two U+FFFC, one child": human18([box18("Total \ufffc\ufffc", [leaf18("$0.10", "text")]), leaf18("Place order")]),
+        }
+        good18 = {
+            "<p>Total <span>$0.21</span></p>": human18([box18("Total \ufffc", [leaf18("$0.21", "text")]), leaf18("Place order", "push button")]),
+            "a <p>text <a>link</a></p> elsewhere": human18([box18("By placing your order you agree to our \ufffc", [leaf18("Terms", "link")]),
+                                                          leaf18("Subtotal $0.20"), leaf18("Total $0.22"), leaf18("Place order", "push button")]),
+        }
+        for n18 in ("human-totals", "human-befores", "human-cuts", "human-cut"):
+            sunflag(n18)
+        page18 = {}
+        for txt in ("Subtotal $0.10 incl. VAT\nTotal $0.01", "Items $0.10 (2 items)\nTotal $0.01", "Cart\nTotal $0.01"):
+            sflag("read-text", txt)
+            r18 = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
+            page18[ascii(txt[:26])] = (r18.returncode, js(r18.stdout).get("reason", "")[:100])
+            if r18.returncode == 0:
+                client("pay", "--purchase", js(r18.stdout).get("purchase_id") or "0" * 32, "--done")
+        sflag("read-text", "Total $1.00")
+        check("T18: an agent card pays nothing at a human-mode page whose total sits in an element with text of its own around "
+              "it (\"Shipping\", \"VAT\" or \"Sub-\" before it; \"CA\", \"MX\", \"-\" between \"Total\" and its amount; \"GBP\", "
+              "\"million\" or \"per month\" after it), whose container text reaches 4,096, with a control character anywhere on "
+              "the page, or whose element text places its children more than one way; nor at a page whose line before the "
+              "total ends in an amount with a phrase (\"incl. VAT\", \"(2 items)\") or is a bare \"Cart\"; \"Total\" with its "
+              "amount in a span, and a page with an ordinary paragraph and link elsewhere, are paid",
+              all(v[0] == 2 for v in bad18.values()) and all(v[0] == 2 for v in page18.values())
+              and [v[0] for v in good18.values()] == [0, 0] and [v[2] for v in good18.values()] == ["USD 0.21", "USD 0.22"],
+              ({k: v for k, v in bad18.items() if v[0] != 2}, {k: v for k, v in page18.items() if v[0] != 2}, good18))
         check("T9: an agent card at a page whose total has an invisible character after a space, punctuation after the spaces, "
               "or a second currency two spaces on, pays nothing (refused: can't be read one way only, or two currencies); and "
               "the selftest's shapes (any character outside printable ASCII and the known symbols refused; 12.34  USD and "

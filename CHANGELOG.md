@@ -343,11 +343,16 @@ All notable changes to metacomputer are recorded here. The format follows
   before its "Total" refuses instead of dropping out, and the helper refuses a line that says total longer than its
   slice and an element holding others whose own text has a digit, a currency symbol, "total" or "due" (only leaves are
   read as lines); the line before the total must end in an amount or be a heading (Order summary, Summary, Your order,
-  Order details, Payment, Checkout, Cart), so "VAT", "Item(s)", "Tax (8%)" or "-" there refuses it; a control
+  Order details, Payment, Checkout; "Cart" from round thirteen), so "VAT", "Item(s)", "Tax (8%)" or "-" there refuses it; a control
   character other than a tab or a line break anywhere refuses the text (the helper no longer strips them); a part of
   the price may be zero ("Tax total $0.00"). Look-alike letters, words split across elements or spaced out, and text in
   images or CSS are a deceptive page's to use: SECURITY.md "Accepted limits" and docs/payments.md say so, and what the
-  controls are. Test: T17.
+  controls are. Test: T17. Round thirteen: human mode reads every element's own text in document order, split at the
+  U+FFFC where each child goes with the child's text put in its place ("Shipping", "GBP", "million", "-" around a total
+  are read, not dropped), refusing a page whose element text places its children more than one way; an element's text
+  that reaches 4,096 is a cut; a control character or an unusual line break anywhere on the page refuses it in the
+  helper; the line before the total must end in a bare amount ("Subtotal $10.00 incl. VAT" refuses), and a bare "Cart"
+  is no longer a heading. Test: T18.
 - **A result the hub's checks didn't finish no longer goes out as if checked** (`lib/hubguards/__init__.py` run_each;
   SECURITY.md "The hub and its guards", "Hidden page text"). The steps the hub runs on a call's result shared one try:
   one that raised skipped every step after it, and the answer still went out. A `run_steps` answer whose
