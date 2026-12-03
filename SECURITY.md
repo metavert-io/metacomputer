@@ -4079,11 +4079,14 @@ a purchase sends one.
    the vault knows or a permissive form, in any paragraph, list item or heading, makes the whole file "can't tell"
    ("Agents may buy." then, in another paragraph, "Only with prior written consent."; "## Automated checkout" then "###
    Disabled"). More stores read "can't tell" this way, and agent cards hand payment to you there: that's the accepted
-   cost of never reading a restriction as permission. And where it matters most, an allow-list: in a file that grants
-   permission, every other sentence, fragment and heading must be recognised too (a ban, a handoff, a permissive form, a
-   title that only names the topic, a thank-you, or a contact line that's only a web or email address); anything else
-   ("After obtaining written authorization.", "Exclusively via our API.", pages of API documentation) makes it "can't
-   tell": a permission counts only in a file the vault can read in full. One parse decides all of it: the bans and the
+   cost of never reading a restriction as permission. And an allow-list, always: every sentence, fragment and heading
+   in the file must be recognised (a ban, a handoff, a permissive form, a title that only names the topic, a thank-you,
+   or a contact line that's only a web or email address), whether or not the file grants anything; anything else
+   ("After obtaining written authorization.", "Exclusively via our API.", pages of API documentation, a rule in another
+   language) makes it "can't tell", and so does an invisible or default-ignorable character or a letter outside ASCII
+   anywhere in it: a file is understood only when the vault can read all of it. Browsing, comparing, searching or
+   filling a cart isn't checkout: permission for card entry needs a permissive form that names buying, ordering, paying
+   or checkout ("Agents may browse products and compare prices." alone is "can't tell"). One parse decides all of it: the bans and the
    handoffs are found in the same blocks and sentences (blockquote markers stripped, wrapped lines joined), so a rule
    the vault recognises is always enforced (a quoted, wrapped "No automated checkout." is a ban). So rules the vault
    can't read in full are "can't tell" for an agent card, which then hands payment to you. Only a 404 or 410 counts as none.

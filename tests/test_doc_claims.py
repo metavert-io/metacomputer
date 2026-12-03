@@ -967,11 +967,13 @@ def rules_understood():
     return ('var known: Bool { (agentsMD == "found" && understood) || agentsMD == "none" }' in m
             and "for block in rulesBlocks(text) {" not in m and "let blocks = rulesBlocks(text)" in m
             and "func any(_ ps: [String]) -> Bool { blocks.contains { b in b.sentences.contains { x in ps.contains { matches(x, $0) } } } }" in m
+            and "    for block in blocks {\n        for x in block.sentences where !rule(x) && !permissive(x) && !rulesNeutral(x) { understood = false }" in m
+            and "if blocks.contains(where: { $0.sentences.contains(where: permissive) }) {" not in m
+            and "return cat == .format || c.properties.isDefaultIgnorableCodePoint" in m
+            and "if !permissions.isEmpty && !permissions.contains(where: { matches($0, rulesCheckoutWords) }) { understood = false }" in m
             and "matches(t, $0)" not in m
             and "if block.sentences.contains(where: { !rule($0) && !permissive($0) && matches($0, rulesRestrictiveWords) }) { understood = false }" in m
             and all(w in m for w in ("only|unless|if|", "|not|no|never|", "consent", "disabled?", "limit"))
-            and "if blocks.contains(where: { $0.sentences.contains(where: permissive) }) {" in m
-            and "for x in block.sentences where !rule(x) && !permissive(x) && !rulesNeutral(x) { understood = false }" in m
             and "if block.sentences.contains(where: { (titled || matches($0, topic)) && !rule($0) && !permissive($0) && !rulesNeutral($0) }) { understood = false }" in m
             and "if block.sentences.contains(where: permissive) && !block.sentences.allSatisfy({ rule($0) || permissive($0) }) {\n            understood = false" in m
             and 'if line.trimmingCharacters(in: .whitespaces).isEmpty { open = false; continue }' in sent
@@ -3857,9 +3859,8 @@ CLAIMS = [
                     r"mark, exclamation mark or semicolon followed by a space \(a web address, a\s+domain or \"e\.g\.\" never ends "
                     r"one\)\. And, conservative by construction: a word that restricts or qualifies .*? anywhere in the file outside "
                     r"a rule\s+the vault knows or a permissive form, in any paragraph, list item or heading, makes the whole file "
-                    r"\"can't tell\" .*? that's the accepted\s+cost of never reading a restriction as permission\. And where it "
-                    r"matters most, an allow-list: in a file that grants\s+permission, every other sentence, fragment and heading "
-                    r"must be recognised too .*? a permission counts only in a file the vault can read in full\. One parse decides "
+                    r"\"can't tell\" .*? that's the accepted\s+cost of never reading a restriction as permission\. And an allow-list, "
+                    r"always: every sentence, fragment and heading\s+in the file must be recognised .*? a file is understood only when the vault can read all of it\. .*? One parse decides "
                     r"all of it: the bans and the\s+handoffs are found in the same blocks and sentences .*? so a rule\s+the vault "
                     r"recognises is always enforced .*? So rules the vault\s+can't read in full are \"can't tell\" for an agent card",
      lambda m: rules_understood()),

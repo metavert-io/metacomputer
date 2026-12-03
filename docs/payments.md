@@ -205,9 +205,10 @@ Before a card fill, the vault reads two files from the merchant's site, from you
   together, and rules the vault can't read in full are "can't tell" for an agent card. A word that restricts or
   qualifies (only, if, but, must, consent, human, buyer, not, disabled, limit, ...) anywhere in the file, outside a rule
   the vault knows or a permissive form, makes the whole file "can't tell": a permission survives only with nothing
-  restrictive left over, so more stores hand payment to you. And a permission counts only in a file the vault can read
-  in full: every other line of a file that grants one must be a rule it knows, a title, a thank-you or a contact
-  line, or the file is "can't tell".
+  restrictive left over, so more stores hand payment to you. And a file is understood only when the vault can read all
+  of it: every line must be a rule it knows, a permission, a title, a thank-you or a contact line, with no invisible
+  characters and no letters outside ASCII, or the file is "can't tell"; and a permission that only lets agents browse,
+  compare, search or fill a cart isn't permission to check out.
 - `/.well-known/ucp`: the store's Universal Commerce Protocol profile, for its payment handler ids (like
   `dev.shopify.shop_pay`) and whether it mentions AP2.
 

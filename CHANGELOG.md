@@ -169,6 +169,17 @@ All notable changes to metacomputer are recorded here. The format follows
   the same one. A completion that fails it is `completed_unverified`, and its entry buys nothing until it's settled.
   Tests: `tests/test_vault_payments.py` section 16 (S5: a subtotal in EUR, or a subtotal currency that's a number or
   null, beside a USD total).
+- **An /agents.md is understood only when the vault can read all of it** (`payments/merchant-rules/vault/
+  MerchantRules.swift` parseAgentsMD, rulesCheckoutWords; SECURITY.md and docs/payments.md, "Paying for things"). A
+  file with no permission in it was held only to its sentences about checkout or agents, so "Exclusively via our
+  API.", "With written permission.", a ban in French or Japanese, or a ban split by zero-width spaces read as nothing
+  against card entry, and an agent card paid. Now every sentence, fragment and heading must be recognised, whether or
+  not the file grants anything; an invisible or default-ignorable character, or a letter outside ASCII, makes it
+  "can't tell" too; and a permission only to browse, compare, search or fill a cart isn't permission to check out.
+  More stores read "can't tell" (any prose the vault doesn't recognise): the accepted cost. Every earlier corpus
+  decision is the same. Tests: `payments/merchant-rules/tests/cases.json` (those cases, a thank-you line that doesn't
+  hide the next one, browse-only and cart-only permissions: "unclear"; they read "allowed" on the build before), the
+  selftest ("Shipping takes three days." alone is now "can't tell").
 - **A ban or a handoff in /agents.md is found where it's recognised** (`payments/merchant-rules/vault/MerchantRules.swift`
   parseAgentsMD; SECURITY.md, "Paying for things"). The understood check read the file's blocks (blockquote markers
   stripped, wrapped lines joined), but the bans and handoffs were looked for in the whole file as one text, markers and

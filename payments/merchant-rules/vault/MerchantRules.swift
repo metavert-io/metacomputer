@@ -146,6 +146,9 @@ func rulesNeutral(_ x: String) -> Bool {
     x.split(separator: " ").allSatisfy({ rulesTitleWords.contains(String($0)) }) || rulesNeutralLines.contains(where: { matches(x, $0) })
 }
 
+/// What makes a permissive form permission for checkout itself: buying, ordering, paying or checkout.
+let rulesCheckoutWords = "\\b(?:buy|buying|purchas\\w*|order|orders|ordering|pay|check ?outs?|checkout|place (?:an? |your )?orders?)\\b"
+
 /// Words that restrict or qualify: any of them outside a rule the vault knows or a permissive form makes the rules "can't
 /// tell" (parseAgentsMD), wherever it is in the file. Whole words, case already folded.
 let rulesRestrictiveWords = "\\b(?:only|unless|if|except\\w*|provided|subject|but|however|must|requir\\w*|prior|consent\\w*|"
@@ -216,16 +219,27 @@ func parseAgentsMD(_ text: String) -> (forbids: [String], buyerContinues: Bool, 
     for block in blocks {
         if block.sentences.contains(where: { !rule($0) && !permissive($0) && matches($0, rulesRestrictiveWords) }) { understood = false }
     }
-    // An allow-list where it matters: in a file that grants permission, every other sentence, fragment and heading in it
-    // must be recognised too (a ban, a handoff, a permissive form, a title that only names the topic, or one of a few
-    // neutral lines: rulesNeutralLines). Anything else ("After obtaining written authorization.", "Exclusively via our
-    // API.", pages of API documentation) leaves the rules "can't tell": a permission counts only in a file the vault can
-    // read in full. A file with no permission is held to its topic sentences only (above).
-    if blocks.contains(where: { $0.sentences.contains(where: permissive) }) {
-        for block in blocks {
-            for x in block.sentences where !rule(x) && !permissive(x) && !rulesNeutral(x) { understood = false }
-        }
+    // An allow-list, always: every sentence, fragment and heading in the file must be recognised (a ban, a handoff, a
+    // permissive form, a title that only names the topic, or one of a few neutral lines: rulesNeutralLines), whether or
+    // not it grants anything. Anything else ("Exclusively via our API.", "After obtaining written authorization.", pages
+    // of API documentation, a rule in another language) leaves the rules "can't tell": a file is understood only when the
+    // vault can read all of it.
+    for block in blocks {
+        for x in block.sentences where !rule(x) && !permissive(x) && !rulesNeutral(x) { understood = false }
     }
+    // Only text this reads: an invisible or default-ignorable character, or a letter or mark outside ASCII (a language it
+    // doesn't read, a word split by a zero-width space), leaves it "can't tell".
+    if text.unicodeScalars.contains(where: { c in
+        let cat = c.properties.generalCategory
+        return cat == .format || c.properties.isDefaultIgnorableCodePoint
+            || (!c.isASCII && (c.properties.isAlphabetic || cat == .nonspacingMark || cat == .spacingMark || cat == .enclosingMark))
+    }) {
+        understood = false
+    }
+    // Browsing, comparing, searching or filling a cart isn't checkout: permission for card entry needs a permissive form
+    // that names buying, ordering, paying or checkout ("Agents may browse products and compare prices." alone isn't).
+    let permissions = blocks.flatMap { $0.sentences.filter(permissive) }
+    if !permissions.isEmpty && !permissions.contains(where: { matches($0, rulesCheckoutWords) }) { understood = false }
     return (forbids, any(handoff), t.contains("shopify"), understood)
 }
 
@@ -518,12 +532,18 @@ private func merchantRulesSelftest(_ check: RailCheck) {
                         "Automated purchasing is welcome.\n\nPowered by Shopify."]
     check("agents.md: with a permission, every other line must be recognised (a rule, a title, a thank-you, a contact line)",
           unrecognised.allSatisfy { !parseAgentsMD($0).understood && parseAgentsMD($0).forbids.isEmpty }
-          && parseAgentsMD("Shipping takes three days.\n").understood)
+          && !parseAgentsMD("Shipping takes three days.\n").understood && parseAgentsMD("# Agents\n\nThank you.\n").understood)
     let quoted = parseAgentsMD("Agents may buy.\n\n> No automated\n> checkout.")
     let quotedHandoff = parseAgentsMD("Agents may buy.\n\n> Ask the buyer to\n> complete checkout.")
     check("agents.md: one parse decides what's recognised and what's enforced (a quoted, wrapped ban or handoff is one)",
           quoted.forbids == ["no-scripted-checkout"] && quotedHandoff.buyerContinues
           && parseAgentsMD("Agents may buy.\n\n- Ask the buyer to\n  complete checkout.\n").buyerContinues)
+    let unreadAll = ["Exclusively via our API.\n", "# Agents\n\nThank you for visiting.\n\nExclusively via our API.\n",
+                  "Le paiement par carte est interdit.\n", "N\u{200B}o a\u{200B}utomated c\u{200B}heckout.\n",
+                  "# Agents\n\nAgents may browse products and compare prices.\n", "Agents may search the catalog and add items to the cart.\n"]
+    check("agents.md: every line recognised, whether or not it grants anything; only text it reads; browsing isn't checkout",
+          unreadAll.allSatisfy { !parseAgentsMD($0).understood && parseAgentsMD($0).forbids.isEmpty }
+          && parseAgentsMD("# Agents\n\nAgents may browse and buy.\n").understood)
     check("UCP profile: handlers and AP2", parseUCPProfile(Array(#"{"payment":{"handlers":[{"id":"dev.shopify.shop_pay"},{"id":"com.google.pay"}]},"capabilities":["dev.ucp.shopping.ap2_mandate"]}"#.utf8))
           .map { $0.handlers == ["com.google.pay", "dev.shopify.shop_pay"] && $0.ap2 && $0.shopify } == true)
 }
