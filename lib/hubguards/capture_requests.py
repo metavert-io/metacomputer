@@ -10,6 +10,7 @@ import re
 import threading
 import time
 
+import cardmask
 import owners
 import secretmask
 from guestkit import manifests as _guest_manifests, registry as _guests
@@ -22,17 +23,21 @@ CAPTURE_NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}/[A-Za-z0-9_][A-
 DEST_NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,31}$")
 CAPTURE_ANSWER = ("ok", "status", "reason", "name", "chars", "fingerprint", "capture_id", "kind", "site", "dests", "rule",
                   "rotated", "previous_kept", "asked", "request_id")
-PLACEHOLDER = ("that value holds metacomputer's own words, not a key ([secret hidden by metacomputer], a handle "
-               "⟦secret …⟧, or its brackets): nothing was captured. Read the window again for a fresh handle and capture "
-               "that")
-CLIPBOARD_CLEARED = "[cleared by metacomputer]"
+PLACEHOLDER = ("that value holds metacomputer's own words, not a key ([secret hidden by metacomputer], a card mask "
+               "like [card number hidden by metacomputer], a handle ⟦secret …⟧, or its brackets): nothing was captured. "
+               "Read the window again for a fresh handle and capture that")
+CLIPBOARD_CLEARED = "[cleared by metacomputer]"     # what the VM's clipboard holds after a capture from it
+# The hub's own words that can stand in a value: its mask, the card masks (which run first, so they can be inside a
+# key a read found, or a field's or the clipboard's text) and what it leaves on the clipboard.
+OWN_WORDS = (secretmask.MASK, cardmask.CARD_MASK, cardmask.EXP_MASK, cardmask.CVC_MASK, cardmask.ZIP_MASK,
+             cardmask.NAME_MASK, CLIPBOARD_CLEARED)
 
 
 def placeholder(value):
-    """Whether a value a capture would store holds the hub's own words: the mask, a handle (one the hub couldn't put
-    back), or its brackets (which the VM's own text never holds: secretmask.neutral)."""
-    return (secretmask.MASK in value or secretmask.HANDLE_RE.search(value) is not None or secretmask.OPEN in value
-            or secretmask.CLOSE in value)   # what the VM's clipboard holds after a capture from it
+    """Whether a value a capture would store holds the hub's own words: a mask (OWN_WORDS), a handle (one the hub
+    couldn't put back), or its brackets (which the VM's own text never holds: secretmask.neutral)."""
+    return (any(w in value for w in OWN_WORDS) or secretmask.HANDLE_RE.search(value) is not None
+            or secretmask.OPEN in value or secretmask.CLOSE in value)
 _GUEST = _guests.of_env()               # the guest this hub's VM runs (its manifest's copy_keys)
 
 

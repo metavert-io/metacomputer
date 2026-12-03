@@ -51,7 +51,7 @@ All notable changes to metacomputer are recorded here. The format follows
   command's output outside the hub (`sh`, `inspect`) while a value is held or shown, every long random string is
   judged by its pieces: a file's name, a slug, a version or a date joined by `-`, `_`, `.` or `/`
   (`erdos-504-FG-TASK3-claude.zip`, also after a `name=`) is no longer masked, while hex ids, hashes, base64, codes in
-  groups, words each with a number and a key's shape still are (the hub's reads on a rule's site or in a shield mask
+  groups or of many numbers, words each with a number and a key's shape still are (the hub's reads on a rule's site or in a shield mask
   such a run as before). **Weaker, said so:** a key made of words (a passphrase) in `sh`'s output while a value is held
   is masked only next to a label (a `name=` pair next to a label is still masked, a run of words or not). Detection
   reads the text as it's replaced, the hub's brackets taken out: a key next to a `⟦` was found but never masked, and is
@@ -64,14 +64,26 @@ All notable changes to metacomputer are recorded here. The format follows
   (`lib/hubguards/capture_requests.py`, `lib/secretmask.py` unmask, `lib/hubguards/site_secrets.py`). A `--from
   field|clipboard|selection` capture whose value held the mask's words or a handle the hub couldn't put back (its value
   pushed out by 64 others in the same read, or its page moved on) went to the vault as if it were the key; a value
-  holding the mask, a handle or a handle's brackets is now refused, whatever the route, and `unmask` says when a handle
-  in a text isn't live. A result from no one window that showed a key too long for a handle kept its screenshot, since
-  nothing stayed on display after it; such a result now loses its own screenshots too. A key read from no one window now keeps every window's screenshots
-  withheld for at least 300 seconds after the last read that showed it: a handle pushed out by 64 others, or dropped as
-  its window moved on, or a key too long for a handle no longer ends that sooner (as on main it did). A field with no
-  value is said to be empty, and the hub decides what a message newly shows after its sweep, under its lock. Tests:
-  `tests/test_secret_capture.py` (a page that shows the mask's words, a handle pushed out in the same read, a long
-  key's result with a screenshot, `unmask`'s strict form).
+  holding the mask, a card mask (`[card number hidden by metacomputer]` and the others, which run first), the cleared
+  clipboard's words, a handle or a handle's brackets is now refused, whatever the route, and `unmask` says when a
+  handle in a text isn't live. A result from no one window that showed a key too long for a handle kept its
+  screenshot, since nothing stayed on display after it; such a result now loses its own screenshots too. A key read
+  from no one window (a script's result, the clipboard, a batch) ended every window's shield when its handle went (as
+  on main), so a handle pushed out by 64 others, dropped as its window moved on, past its time, or a key too long for
+  a handle lifted it while the key could still be on screen. Every window's shield now ends on reads alone: a list of
+  every window after the last such read, then a whole clean read of each window it listed; a batch's own windows (its
+  steps' and its observation's) go on display themselves too. A read of a window on display is checked at the
+  strength it went on display with, so a key that keeps its screenshots withheld is masked in its text too. A handle
+  seen again counts as new among the 64 the hub keeps, and values a `--from` capture took have a bound of their own
+  (16) that keys a read found never push out. The action-log relay masks a read of a capture rule's site strongly
+  from its first read. What one search remembers is bounded (a message of millions of distinct tokens took gigabytes),
+  a token over 8,192 characters with its `=` padding is never a key, and a handle on a site with a long host is put
+  back. A field with no value is said to be empty, and whether a message newly shows a key is decided as it's masked,
+  under the hub's lock. Tests: `tests/test_secret_capture.py` (a page that shows the mask's words, a handle pushed out
+  in the same read, a long key's result with a screenshot, `unmask`'s strict form, every window's shield past 300
+  seconds and how it ends, a batch's windows, card masks by every capture route, a captured value among 70 found
+  keys, a whole read after `--end`, what a message newly shows with a capture or a list meanwhile, the action log on a
+  rule's site, a million distinct tokens).
 - **A result the hub's checks didn't finish no longer goes out as if checked** (`lib/hubguards/__init__.py` run_each;
   SECURITY.md "The hub and its guards", "Hidden page text"). The steps the hub runs on a call's result shared one try:
   one that raised skipped every step after it, and the answer still went out. A `run_steps` answer whose

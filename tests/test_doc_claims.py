@@ -5128,10 +5128,10 @@ def capture_claims():
          and "defer { wipe(&r.stdout); wipe(&r.stderr) }" in cap),
         ("SECURITY.md", r"\*\*Fan-out:\*\* the first destination first; when it fails, nothing goes on to the next",
          lambda m: "if !ok && i == 0 && reached.isEmpty { break }" in cap),
-        ("SECURITY.md", r"A key read from\s+no window \(a script's result, the clipboard\) puts every window on display",
+        ("SECURITY.md", r"A key read from no one window \(a script's result, the clipboard, a batch\) puts\s+every window on display",
          lambda m: "return window in self.displays or None in self.displays" in sm),
         ("SECURITY.md", r"until a whole read of that window \(no query, nothing cut\)\s+shows none \(a whole read: no query, diff, depth cap or element cap below the window's whole tree, and every element in\s+it: the driver's returned count equal to its total\)",
-         lambda m: "elif whole and window is not None and window in self.displays:" in sm
+         lambda m: "elif whole and window is not None and (strong or not any(" in sm and "self.displays.pop(window, None)" in sm
          and 'if any(args.get(k) not in (None, "") for k in ("query", "since", "max_depth"))' in hub
          and "got == total and total > 0" in hub and "cap > total" in hub),
         ("SECURITY.md", r"each copy is checked before any of it lands\s+\(`lib/guest_import.py --sweep-media`\), and when that can't be told, nothing lands and the copy fails",
@@ -5170,18 +5170,33 @@ def capture_claims():
          and 'out="$(printf \'%s\' "$out" | capture_gate mask)"' in cli),
         ("SECURITY.md", r"the run of key-like\s+characters on each side of a long output's cut withheld",
          lambda m: "head, tail = secretmask.trim_cut(utf8_cut_end(st[\"head\"]), utf8_cut_start(st[\"tail\"]))" in vsh),
-        ("SECURITY.md", r"while the hub holds a\s+value or a window is on display, keeps none of the VM's free text",
-         lambda m: "if held and not own:" in alog and 'rec["result"]["text"] = HELD_TEXT' in alog),
+        ("SECURITY.md", r"while the hub holds a\s+value or a window is on display, or for a read of a capture rule's site \(its first read too\), masks every long random\s+string and keeps none of the VM's free text",
+         lambda m: "if held and not own:" in alog and 'rec["result"]["text"] = HELD_TEXT' in alog
+         and "held = _secret_strong() or _rule_site_read(msg, tool)" in alog and "return site in st.rule_sites()" in alog),
         ("SECURITY.md", r"and looks for keys in the text as it is then \(a key next to a `⟦` is found and\s+masked like any other\)",
          lambda m: 's = neutral(k if where == "key" else holder[k])' in sm),
-        ("SECURITY.md", r"puts every window on display while a handle read so lives, and at least\s+(\d+) seconds after the last such read that showed one",
-         lambda m: secretmask.TTL_S == int(m[1]) and 'd["until"] = max(d.get("until", 0), now + self.ttl)' in sm
-         and 'if d is not None and d.get("until", 0) <= now and not any(h.nowin and h.value' in sm),
-        ("SECURITY.md", r"a code in groups or of several long numbers",
-         lambda m: "if sum(1 for p in pieces if p.isdigit() and len(p) >= 4) > 1:" in sm),
+        ("SECURITY.md", r"puts\s+every window on display, and each window the call names \(a batch's own, its steps' and its observation's\) on display\s+itself",
+         lambda m: "shows=() if one else named_windows(tool, args))" in hub
+         and 'ws += [a.get("window_id") for _t, a in steps_of(args) if isinstance(a, dict)]' in hub
+         and "on = [window] if window is not None else [None] + sorted(" in sm),
+        ("SECURITY.md", r"Every window's display ends on reads alone, never on a clock: only once a list of every window \(`list_windows`\s+with no filter\) was seen after the last such read, and each window it listed has had a whole read that shows none\s+since that list \(or is gone from a later one\)",
+         lambda m: 'self.displays[None]["unread"] = None' in sm
+         and 'd["unread"] = {w for w in ids if isinstance(w, int) and not isinstance(w, bool)}' in sm
+         and 'every["unread"].discard(window)' in sm and 'd.get("until"' not in sm and 'd["until"]' not in sm),
+        ("SECURITY.md", r"A read of a window on display is checked at the strength it went on\s+display with",
+         lambda m: 'shown_strong = any(self.displays.get(w, {}).get("strong") for w in {home, None})' in sm
+         and "strong = tool_answer and (shown_strong or self.strong(home, site))" in sm
+         and "find_values(msg, strong=True)" not in sm.split("def mask_message")[1].split("def register")[0]),
+        ("SECURITY.md", r"It holds at most (\d+) handles that reads found and (\d+)\s+values a `--from` capture took, each kind losing its least recently seen first",
+         lambda m: secretmask.MAX_HANDLES == int(m[1]) and secretmask.MAX_STICKY == int(m[2])
+         and "self.handles.move_to_end(h.hid)" in sm and "self._make_room(False)" in sm and "self._make_room(True)" in sm
+         and "self.handles.popitem" not in sm),
+        ("SECURITY.md", r"a code in groups or of several long numbers \(or of more than three numbers, or\s+more than ten digits in its numbers\)",
+         lambda m: "if sum(1 for p in pieces if p.isdigit() and len(p) >= 4) > 1:" in sm
+         and "if len(numbers) > 3 or sum(len(p) for p in numbers) > 10:" in sm),
         ("SECURITY.md", r"a `name=` pair next to a label is still a labelled secret, a run of words or not",
          lambda m: "cands = [(val, start + nv.end(), True), (tok, start, not (words_ok and wordy(val)))]" in sm
-         and "kind = self._guess(text, t, at, strong and random_ok, cue, words_ok, memo)" in sm),
+         and "kind = self._guess(text, t, at, strong and random_ok, cue, words_ok, memo, cues)" in sm),
         ("SECURITY.md", r"A guess is never made from the driver's own ids or the number in a `name=number`\s+pair it writes",
          lambda m: "nv = _NAME_EQ.match(tok)" in sm and "idfield = field is not None and field.lower() in ID_KEYS" in sm
          and '"element_index", "parent_index"' in sm),
@@ -5198,8 +5213,9 @@ def capture_claims():
          and "(tok, start, not (words_ok and wordy(val)))" in sm
          and not secretmask.wordy("Zq9Xw2Lp7Mn4Bv8Cr3Ty6U") and not secretmask.wordy("Cobalt7-River93-Violet28-Bamboo6")
          and secretmask.wordy("erdos-504-FG-TASK3-claude")),
-        ("SECURITY.md", r"A capture never stores the hub's own words: a value holding the mask \(`\[secret hidden by metacomputer\]`\), a handle\s+\(one the hub couldn't put back, its value pushed out or its page moved on\) or a handle's brackets is refused, whatever\s+the route",
-         lambda m: "return (secretmask.MASK in value or secretmask.HANDLE_RE.search(value) is not None or secretmask.OPEN in value" in hub
+        ("SECURITY.md", r"A capture never stores the hub's own words: a value holding the mask \(`\[secret hidden by metacomputer\]`\), a card mask\s+\(`\[card number hidden by metacomputer\]` and the others: they run first, so a key, a field or the clipboard can hold\s+one\), the cleared clipboard's words, a handle \(one the hub couldn't put back, its value pushed out or its page moved\s+on\) or a handle's brackets is refused, whatever the route",
+         lambda m: "return (any(w in value for w in OWN_WORDS) or secretmask.HANDLE_RE.search(value) is not None" in hub
+         and "OWN_WORDS = (secretmask.MASK, cardmask.CARD_MASK, cardmask.EXP_MASK, cardmask.CVC_MASK, cardmask.ZIP_MASK,\n             cardmask.NAME_MASK, CLIPBOARD_CLEARED)" in hub
          and hub.count("if placeholder(value):") == 2 and "value = self.capture.unmask(raw, strict=True)" in hub
          and "return None if strict and lost else out" in sm),
         ("SECURITY.md", r"A result that showed a key loses its own screenshots, even when nothing stays on display after it",

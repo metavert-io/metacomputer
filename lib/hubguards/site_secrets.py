@@ -20,6 +20,17 @@ SECRET_CHECK_FAILED = ("metacomputer couldn't check this answer for secrets a si
 ONE_WINDOW_READS = ("get_window_state", "verify_state", "get_browser_state", "page", "zoom")
 
 
+def named_windows(tool, args):
+    """Every window a call names: its own window_id and, for a batch, each step's and its observation's."""
+    ws = [args.get("window_id")]
+    if tool == "run_steps":
+        ws += [a.get("window_id") for _t, a in steps_of(args) if isinstance(a, dict)]
+        obs = args.get("observe")
+        if isinstance(obs, dict):
+            ws.append(obs.get("window_id"))
+    return {w for w in ws if isinstance(w, int) and not isinstance(w, bool)}
+
+
 class SiteSecrets:
     """Its part of the hub (registry.PARTS); self is the hub. Its state there: capture (the handles and shields:
     secretmask.CaptureState, made after the hub's core limit is 0), recording_dirs, the sweeping thread."""
@@ -53,11 +64,11 @@ class SiteSecrets:
             ws = sc.get("windows")
             if isinstance(ws, list):
                 self.capture.windows_listed({w.get("window_id") for w in ws if isinstance(w, dict)})
-        before = self.capture.displayed()        # (after a sweep, under the lock: what this message newly shows)
-        n, _made = self.capture.mask_message(msg, wid if one else None, pid, site if one else None,
-                                             whole=one and res is not None and self.whole_read(args, res),
-                                             bind=wid, tool_answer=bool(tool))
-        newly = bool(self.capture.displayed(sweep=False) - before)
+        # (whether it newly put a window on display is judged inside mask_message, under the lock, as it does)
+        n, _made, newly = self.capture.mask_message(msg, wid if one else None, pid, site if one else None,
+                                                    whole=one and res is not None and self.whole_read(args, res),
+                                                    bind=wid, tool_answer=bool(tool),
+                                                    shows=() if one else named_windows(tool, args))
         shots = 0
         # A message that showed a secret loses its own screenshots whatever is on display after it (a value no handle
         # holds, too long for one, puts no window on display for long); and any while a window is.
