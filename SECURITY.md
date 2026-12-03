@@ -3655,7 +3655,8 @@ What is out of scope, and isn't engineered around:
    page reads, browser states, script results and clipboard reads alike. Once found, a value is masked wherever it
    shows in that message and in every later one from that computer while its handle lives, so the hub's notes and a
    later read in another form can't hand it back. A page's own text can't show a handle: the hub takes `⟦` and `⟧`
-   out of everything the VM sends. No field is passed over for its name, its type or a MIME type beside it: only an
+   out of everything the VM sends, and looks for keys in the text as it is then (a key next to a `⟦` is found and
+   masked like any other). No field is passed over for its name, its type or a MIME type beside it: only an
    image or a sound whose bytes are one (checked) is. A handle never spells a secret: a site whose address looks like
    one is shown as "a site not shown".
 2. **The hub keeps the value in memory only**, for 300 seconds after it was last seen in a read (at most 900 seconds
@@ -3751,7 +3752,9 @@ for tokens through the proxy). A vault destination stores `NS/NAME` as `NS.NAME`
 handle's value, found or held, in any window it shows in) until a whole read of that window (no query, nothing cut)
 shows none (a whole read: no query, diff, depth cap or element cap below the window's whole tree, and every element in
 it: the driver's returned count equal to its total), or a list of every window no longer has it; a handle's expiry or capture doesn't end it. A key read from
-no window (a script's result, the clipboard) puts every window on display while a handle read so lives. While one is
+no window (a script's result, the clipboard) puts every window on display while a handle read so lives, and at least
+300 seconds after the last such read that showed one: a handle pushed out by others or dropped as a window moved on,
+or a key too long for a handle, doesn't end it sooner. While one is
 (or a `--begin` shield is on):
 - a read of that window goes to the driver without a screenshot (`include_screenshot: false`), and a screenshot in
   any result about it (the read that found the key included), or in any batch's or script's result, is taken out, with
@@ -3830,7 +3833,8 @@ value or a window is on display, keeps none of the VM's free text (an error's wo
   labelled secret, and a known format is still masked everywhere. In a command's output outside the hub (`sh`,
   `inspect`) while a value is held or shown, every long random string leaves out a run of words, short numbers and
   extensions joined by `-`, `_`, `.` or `/` (a file's name, a slug, a version, also after a `name=`), judged by its
-  pieces: a hex id, a hash, base64, a code in groups, words each with a number and a key's shape are still masked,
+  pieces: a hex id, a hash, base64, a code in groups or of several long numbers, words each with a number and a key's
+  shape are still masked (and a `name=` pair next to a label is still a labelled secret, a run of words or not),
   while a key made of words (a passphrase) is masked there only when a label is near; in the hub's reads on a rule's
   site or in a shield, such a run is masked as before. A key in an unknown format shown away from any label on a site
   no rule names isn't caught; neither is one split across elements, shown as a picture, cut short on screen (a prefix shows), or

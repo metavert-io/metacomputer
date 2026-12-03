@@ -5172,20 +5172,30 @@ def capture_claims():
          lambda m: "head, tail = secretmask.trim_cut(utf8_cut_end(st[\"head\"]), utf8_cut_start(st[\"tail\"]))" in vsh),
         ("SECURITY.md", r"while the hub holds a\s+value or a window is on display, keeps none of the VM's free text",
          lambda m: "if held and not own:" in alog and 'rec["result"]["text"] = HELD_TEXT' in alog),
+        ("SECURITY.md", r"and looks for keys in the text as it is then \(a key next to a `⟦` is found and\s+masked like any other\)",
+         lambda m: 's = neutral(k if where == "key" else holder[k])' in sm),
+        ("SECURITY.md", r"puts every window on display while a handle read so lives, and at least\s+(\d+) seconds after the last such read that showed one",
+         lambda m: secretmask.TTL_S == int(m[1]) and 'd["until"] = max(d.get("until", 0), now + self.ttl)' in sm
+         and 'if d is not None and d.get("until", 0) <= now and not any(h.nowin and h.value' in sm),
+        ("SECURITY.md", r"a code in groups or of several long numbers",
+         lambda m: "if sum(1 for p in pieces if p.isdigit() and len(p) >= 4) > 1:" in sm),
+        ("SECURITY.md", r"a `name=` pair next to a label is still a labelled secret, a run of words or not",
+         lambda m: "cands = [(val, start + nv.end(), True), (tok, start, not (words_ok and wordy(val)))]" in sm
+         and "kind = self._guess(text, t, at, strong and random_ok, cue, words_ok, memo)" in sm),
         ("SECURITY.md", r"A guess is never made from the driver's own ids or the number in a `name=number`\s+pair it writes",
          lambda m: "nv = _NAME_EQ.match(tok)" in sm and "idfield = field is not None and field.lower() in ID_KEYS" in sm
          and '"element_index", "parent_index"' in sm),
         ("SECURITY.md", r"a `name=value` pair whose name is\s+lowercase words \(`window_id`, `element_index`\) is passed over only when its value is digits alone or a driver's id,\s+and otherwise masked when either the whole pair or its value qualifies \(the name is never stripped to judge less; a\s+known format that covers only the start of the value leaves the rest to be judged too\)",
-         lambda m: "if val.isdigit() or _DRIVER_ID.match(val):" in sm and "for t, at in cands:" in sm
-         and "if any(s <= at and at + len(t) <= e for t, at in cands for s, e, _k in out):" in sm
+         lambda m: "if val.isdigit() or _DRIVER_ID.match(val):" in sm and "for t, at, random_ok in cands:" in sm
+         and "if any(covered(at, at + len(t)) for t, at, _r in cands):" in sm and "return i >= 0 and reach[i] >= b" in sm
          and 'if nv and all(_word_piece(p) for p in nv.group(1).split("_") if p):' in sm
          and '_NAME_EQ = re.compile(r"([a-z][a-z_]{0,40})=(?=[^=])")' in sm
-         and "if not tok.isdigit() and entropic(tok, lmin, lbits)" in sm),
+         and "not tok.isdigit() and entropic(tok, lmin, lbits))" in sm),
         ("SECURITY.md", r"In a command's output outside the hub \(`sh`,\s+`inspect`\) while a value is held or shown, every long random string leaves out a run of words, short numbers and\s+extensions joined by `-`, `_`, `\.` or `/`",
-         lambda m: "if strong and entropic(tok, smin, sbits) and not (words_ok and wordy(tok)):" in sm
+         lambda m: "RANDOM if strong and entropic(tok, smin, sbits) and not (words_ok and wordy(tok)) else" in sm
          and "def mask_texts(self, obj, strong=False, words_ok=True):" in sm
          and "strong=secretmask.open_shields(run_dir(env)), words_ok=True)" in gate
-         and "([] if words_ok and wordy(val) else cands)" in sm
+         and "(tok, start, not (words_ok and wordy(val)))" in sm
          and not secretmask.wordy("Zq9Xw2Lp7Mn4Bv8Cr3Ty6U") and not secretmask.wordy("Cobalt7-River93-Violet28-Bamboo6")
          and secretmask.wordy("erdos-504-FG-TASK3-claude")),
         ("SECURITY.md", r"A capture never stores the hub's own words: a value holding the mask \(`\[secret hidden by metacomputer\]`\), a handle\s+\(one the hub couldn't put back, its value pushed out or its page moved on\) or a handle's brackets is refused, whatever\s+the route",

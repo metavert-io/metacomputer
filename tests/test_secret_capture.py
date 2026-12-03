@@ -354,6 +354,10 @@ R15 = "Ab3dE5fG" + "7hJ9kLm"
 TAIL31 = "wJalrXUtnF" + "EMI_K7MDENG_bPxRfiCY"
 TAIL20 = "MyExtraSe" + "cretPart99x"
 TAIL16 = "Xy7Zw9Pq" + "3Mn5Rt8V"
+BR25 = "MyRealSecret" + "Key1234567890"
+BR12 = "MyPass" + "123456"
+BR9 = "MyPass" + "123"
+NUMCODE = "acct-4829" + "1038-74651920-83746512"
 DIALOG_FOLLOW_UP = ('dialog "File Upload - x" (window_id 44048302, transient of window 44048251, modal) is open over this '
                     'window: call get_window_state(pid=1482, window_id=44048302) to index it')
 UUID = "4ce86a3b-9f66-4f66" + "-8bfc-78e0bf9796e5"
@@ -374,6 +378,18 @@ MUST_MASK_GUESSES = [
      "Secret: auth=" + AKID + "/" + TAIL31, TAIL31, ("normal",)),
     ("...after a secret API key's shape", "cred=" + SKLIVE + "-" + TAIL20, TAIL20, ("strong", "output")),
     ("...after an access key ID's", "cred=" + AKID + "-" + TAIL16, TAIL16, ("strong", "output")),
+    ("a key with the hub's bracket after it (found on the text as it's replaced)", "Secret: token=" + BR25 + "⟦", BR25,
+     ("normal", "strong", "output")),
+    ("...a password=", "password=" + BR12 + "⟦", BR12, ("normal", "strong", "output")),
+    ("...a connection string's password", "postgres://app:" + BR9 + "⟦@db.example.com/app", BR9,
+     ("normal", "strong", "output")),
+    ("...a private key with one inside", "-----BEGIN " + "PRIVATE KEY-----\nMIIE" + BR25 + "⟦" + TAIL31
+     + "\n-----END PRIVATE KEY-----", BR25, ("normal", "strong", "output")),
+    ("a labelled short value of words after a name (the whole token, as a labelled secret)",
+     "Secret: client_cred=alpha-" + "beta-7x9", "alpha-beta-7x9", ("normal", "output")),
+    ("...another", "API token: auth=red-fox-" + "94-jump", "red-fox-94-jump", ("normal", "strong", "output")),
+    ("...a passphrase", "Passphrase: user_pass=red-" + "fox-9281", "red-fox-9281", ("normal", "output")),
+    ("a code of several long numbers with a word before it", NUMCODE, NUMCODE, ("strong", "output")),
     ("a known format in the driver's own words (a hint)", {"hint": f"read the key field: {GHP}"}, GHP, ("normal", "strong")),
     ("a labelled value nested in a driver's field (a next call's arguments)",
      {"next_call": {"arguments": {"content": {"label": "Secret access key", "value": SHORT22}}}}, SHORT22, ("normal",)),
@@ -508,6 +524,39 @@ def false_positive_checks():
     found = secretmask.find_values({"a": f"token={SECRET}", "b": f"Secret access key {SECRET}"})
     check("...and a value both find is the known format's, whatever comes first", found.get(SECRET) == "a key in a connection string",
           found)
+    print("# review fixes, round 3: the cost of spans, every window's display")
+    tt = "token=12345678 " * 100000 + "foo=bar_baz_qux_1 " * 100000
+    t0_ = time.time()
+    secretmask.detector().spans(tt)
+    took = time.time() - t0_
+    check("spans of 100,000 known keys and 100,000 name=value tokens in one string: no work per pair (a bisect), each "
+          "distinct token judged once", took < 5, took)
+    t25 = [0.0]
+    st25 = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: t25[0])
+    st25.mask_message({"result": {"content": [{"type": "text", "text": f"key {AKID}"}]}}, None, 1, None)
+    t25[0] = 10.0
+    st25.mask_message({"result": {"content": [{"type": "text", "text": " ".join(
+        "AK" + "IA" + format(i, "016d") for i in range(70))}]}}, 8, 1, None)
+    evicted = not any(h.value == AKID for h in st25.handles.values())
+    on = st25.shielded(9)
+    t25[0] = 311.0
+    check("a key read from no one window keeps every window shielded for its time even when its handle is pushed out "
+          "(64 others on another window); then it ends", evicted and on and not st25.shielded(9), (evicted, on))
+    t26 = [0.0]
+    st26 = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: t26[0])
+    st26.saw_site(7, CONSOLE)
+    st26.mask_message({"result": {"content": [{"type": "text", "text": f"key {AKID}"}]}}, None, 1, CONSOLE, bind=7)
+    t26[0] = 5.0
+    st26.saw_site(7, OTHER_SITE)
+    gone = not any(h.value == AKID for h in st26.handles.values())
+    check("...or dropped as the window it was bound to moved on", gone and st26.shielded(9), st26.status())
+    t27 = [0.0]
+    st27 = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: t27[0])
+    pem27 = "-----BEGIN " + "PRIVATE KEY-----\n" + "MIIE" + "A" * 9000 + "\n-----END PRIVATE KEY-----"
+    st27.mask_message({"result": {"content": [{"type": "text", "text": pem27}]}}, None, 1, None)
+    t27[0] = 20.0
+    check("...or too long for a handle (a later call is shielded too)", not st27.handles and st27.any_shield()
+          and st27.shielded(9))
     st24 = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
     st24.mask_message({"result": {"content": [{"type": "text", "text": f"key {AKID}"}]}}, 7, 1, None)
     hid24 = next(iter(st24.handles))
@@ -708,6 +757,46 @@ def fix2_checks():
                                                             "⟦secret habcdef2: 20 chars, looks like a key, no site⟧",
                                                             "a⟦b", "c⟧d"))
               and not capture_requests.placeholder(SECRET))
+    finally:
+        r.stop()
+        base_world()
+
+
+# --- review fixes, round 3: a field with no value; a bracket key's screenshot; what a message newly shows -------------
+W_NV = 21
+
+
+def fix3_checks():
+    print("# review fixes, round 3: a field with no value, a bracket key's screenshot, what a message newly shows")
+    base_world()
+    ws = json.load(open(os.path.join(STATE, "world.json")))["windows"]
+    ws[str(W_NV)] = {"pid": 58, "app": "browser", "title": "Empty", "url": CONSOLE + "/empty", "selection": None,
+                     "rows": [("text", "API key", None)]}
+    world(windows=ws)
+    r = Running(MCOMP_VAULT_DIR=os.path.join(TD, "v-none4"))
+    renv = dict(r.env)
+    try:
+        msg = {"jsonrpc": "2.0", "id": "fix3-1", "result": {"content": [
+            {"type": "text", "text": "Secret: token=" + BR25 + "⟦"},
+            {"type": "image", "data": "iVBORw0KGgo=", "mimeType": "image/png"}]}}
+        n, _newly, shots = r.hub.mask_secrets(msg)
+        check("a key with the hub's bracket after it: masked through the hub, and its result's screenshot taken out",
+              n >= 1 and shots == 1 and BR25 not in dumps(msg), (n, shots, dumps(msg)[:200]))
+        res = cli(dict(renv), "--from", "field", "--role", "text", "--name", "API key", "--window-id", str(W_NV),
+                  "--pid", "58", "--as", "proj/NV_KEY", "--json")
+        j = jres(res)
+        check("a --from field capture of a field with no value says it's empty (not a lost handle)",
+              res.returncode == 2 and j.get("reason") == "that field is empty", (res.returncode, j))
+        cap = r.hub.capture
+        t = [time.time()]
+        cap.clock = lambda: t[0]
+        r.hub.mask_secrets({"jsonrpc": "2.0", "id": "fix3-2", "result": {"content": [
+            {"type": "text", "text": f"key {AKID}"}]}})
+        t[0] += 4000.0                  # (its time is up, and no sweep has run yet)
+        _n, newly, _s = r.hub.mask_secrets({"jsonrpc": "2.0", "id": "fix3-3", "result": {"content": [
+            {"type": "text", "text": f"key {GHP}"}]}})
+        check("a message is judged against what's on display after a sweep: a key from no one window after the last "
+              "one's time is up shows newly (the driver's recording stops)", newly, newly)
     finally:
         r.stop()
         base_world()
@@ -2166,6 +2255,8 @@ def main():
         safe("the fixes against the hub and the vault", lambda: fix_checks(v, store, deploy, procs))
         record_cli_fix_checks()
         safe("review fixes, round 2 (placeholders, a message's own screenshots)", fix2_checks)
+        safe("review fixes, round 3 (an empty field, a bracket key's screenshot, what a message newly shows)",
+             fix3_checks)
         scan_checks()
     finally:
         for p in procs:

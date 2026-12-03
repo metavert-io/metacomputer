@@ -101,6 +101,8 @@ class CaptureRequests:
             return None, (f"{len(hits)} fields in window {window} are a {clean(role, 40)} named "
                           f"\"{clean(label, 80)}\"; exactly one must be (read the window to see their names)")
         raw = hits[0].get("value")
+        if not isinstance(raw, str) or not raw.strip():
+            return None, "that field is empty"
         value = self.capture.unmask(raw, strict=True)
         if value is None:
             return None, (f"that field in window {window} shows a handle the hub no longer holds (pushed out by others, "
