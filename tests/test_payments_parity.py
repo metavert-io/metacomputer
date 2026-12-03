@@ -42,8 +42,8 @@ How what differs on every run is compared (Norm). The old build has no hook for 
   - the kinds: temporary folders (/tmp/mcvp-*, macOS's /var/folders), the Shop CLI's run folders (shop-run-*; the
     vault folder's listing is sorted again once they're replaced), the Shop rail's program (lib/shop.py, now
     payments/shop/shop.py: what this move changed), the build's source hash (`version`), loopback ports and the
-    stand-in VM's ssh port, clock times (the moment a terminal line was written; never the time inside an ISO 8601 timestamp), minutes and seconds left (read from
-    the clock), process ids,
+    stand-in VM's ssh port, clock times (the moment a terminal line was written; never the time inside a timestamp,
+    ISO 8601 or a date and a space), minutes and seconds left (read from the clock), process ids,
     UUIDs, purchase keys (each whole key, named with the 8-digit public id it gives: one with any digit changed is
     another key) and their 8-digit display, request ids, a card's id, reservation and checkout tags made from a port,
     the audit chain's hashes and MACs, the pinned CLI's tree hash, the CONNECT proxy's token, SSH keys and their
@@ -309,9 +309,9 @@ class Norm:
         rule(r'("(?:port|ssh_port)"\s*:\s*)(\d{2,5})\b', lambda m: m[1] + self.id("port", m[2]))
         # times read from the clock, and what's left of a period
         rule(r"\b\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d)?", self._iso)
-        # a clock time on its own (a terminal's), never the time inside an ISO 8601 timestamp (after its T, or before its Z,
-        # fraction or zone)
-        rule(r"(?<![\dT:])\d\d:\d\d:\d\d(?![\d:]|Z|\.\d|[+-]\d\d:?\d\d)", lambda m: "<clock>")
+        # a clock time on its own (a terminal's), never the time inside a timestamp (after its T or t, or a date and a
+        # space; before its Z or z, fraction or zone)
+        rule(r"(?<![\dTt:])(?<!\d{4}-\d\d-\d\d )\d\d:\d\d:\d\d(?![\d:]|[Zz]|\.\d|[+-]\d\d:?\d\d)", lambda m: "<clock>")
         # minutes and seconds left of a lifetime, a moment after it was set: compared rounded up (5 min, 10 s), not erased
         rule(r"\((\d+) min left\)", lambda m: f"(~{math.ceil(int(m[1]) / 5) * 5} min left)")
         rule(r"\b(\d+) s left\b", lambda m: f"~{math.ceil(int(m[1]) / LIFETIME_STEP) * LIFETIME_STEP} s left")
@@ -1232,7 +1232,11 @@ def self_test():
         ("a time with its zone outside a run, the same day, 12:10:00 against 23:59:59",
          lambda: m("until 2026-12-01T12:10:00Z"), lambda: m("until 2026-12-01T23:59:59Z")),
         ("a zone-less time outside a run, the same day, 12:10:00 against 23:59:59",
-         lambda: m("until 2026-12-01T12:10:00"), lambda: m("until 2026-12-01T23:59:59"))]
+         lambda: m("until 2026-12-01T12:10:00"), lambda: m("until 2026-12-01T23:59:59")),
+        ("a lower-case timestamp (t, z), the same day, 12:10:00 against 23:59:59",
+         lambda: m("until 2026-12-01t12:10:00z"), lambda: m("until 2026-12-01t23:59:59z")),
+        ("a date and a time with a space between, the same day, 12:10:00 against 23:59:59",
+         lambda: m("until 2026-12-01 12:10:00"), lambda: m("until 2026-12-01 23:59:59"))]
     for name, a, b in timed_diff:
         t(f"{name} compares DIFFERENT", a() != b())
     timed_same = [
@@ -1240,6 +1244,9 @@ def self_test():
          "with an underscore between created and expires",
          lambda: m('{"Signature-Input":"sig1=(\\"@authority\\");created=1796177086;keyid=\\"k\\";tag=web_bot;is_ok=true;expires=1796177146"}\n'),
          lambda: m('{"Signature-Input":"sig1=(\\"@authority\\");created=1796180000;keyid=\\"k\\";tag=web_bot;is_ok=true;expires=1796180060"}\n')),
+        ("the same signature lifetime in plain text with JSON-escaped quotes (not a JSON document)",
+         lambda: m('log: sig1=(\\"@authority\\");created=1796177086;keyid=\\"k\\";tag=web_bot;is_ok=true;expires=1796177146 sent'),
+         lambda: m('log: sig1=(\\"@authority\\");created=1796180000;keyid=\\"k\\";tag=web_bot;is_ok=true;expires=1796180060 sent')),
         ("the same signature lifetime in plain text",
          lambda: m('sig1=("@authority");created=1796177086;keyid="k";tag=web_bot;is_ok=true;expires=1796177146'),
          lambda: m('sig1=("@authority");created=1796180000;keyid="k";tag=web_bot;is_ok=true;expires=1796180060')),
