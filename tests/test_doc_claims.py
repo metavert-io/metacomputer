@@ -5091,6 +5091,9 @@ def capture_claims():
          and '"found_by", "window_id", "what")' in alog),
         ("SECURITY.md", r"\*\*What stays as it was:\*\* while a value is held,\s+`get` still refuses for the whole computer",
          lambda m: 'capture_gate check --what "metacomputer get" || gate=$?' in cli and "if held or shielded:" in gate),
+        ("SECURITY.md", r"for\s+a key read from no one window, every window's display too, unless another such handle is live; `--all`: every window,\s+which also ends every window's display that only reads would end otherwise",
+         lambda m: "if None in self.displays and any(h.nowin for h in hs) and not any(" in sm
+         and "if hid is None:\n                self.displays.clear()" in sm),
         ("SECURITY.md", r"read again in that window, it's masked but makes no new hold or display; in another\s+window it holds as before, and a restarted hub holds it again. Only a release adds to that record \(a page can't\), and\s+it keeps at most (\d+) values: past that a release is refused, nothing evicted",
          lambda m: secretmask.MAX_RELEASED == int(m[1]) and "self.released |= keys" in sm
          and "if len(self.released | keys) > MAX_RELEASED:" in sm and sm.count("self.released |=") == 1

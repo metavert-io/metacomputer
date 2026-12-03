@@ -1316,10 +1316,14 @@ class CaptureState:
             if len(live) > 4:
                 parts.insert(0, f"{len(live) - 4} more handle(s)")
             held_in = {h.window for h in live}
-            shown = [w for w in self.displays if w not in held_in]
+            shown = [w for w in self.displays if w not in held_in and w is not None]
             if shown:
                 parts.append("still on display (until a whole read of it, no query, shows no secret): "
-                             + ", ".join(f"window {w}" if w is not None else "every window" for w in shown[:8]))
+                             + ", ".join(f"window {w}" for w in shown[:8]))
+            if None in self.displays:
+                parts.append("every window still on display (a key read from no one window: until a list of every "
+                             "window, list_windows with no filter, and then a whole read of each one listed shows no "
+                             "secret)")
             if self.begun:
                 w = self.begun["window_id"]
                 parts.append(f"a `secrets capture --begin` shield on {'window ' + str(w) if w is not None else 'every window'}"
@@ -1335,8 +1339,8 @@ class CaptureState:
         """The owner ends a hold now (`metacomputer secrets release`, at their own terminal: the hub checks): one handle,
         or every one (hid None). Its value is dropped and remembered by (its window, a keyed digest) for the hub's life
         (released: read again in that window, it's masked but makes no new hold or display; in another window it holds
-        as before); the window it was read in comes off display unless another live handle was read there; --all takes
-        every window off display (a --begin shield stays: `--end` ends it). (released list, None), or ([], why not)
+        as before); the window it was read in comes off display unless another live handle was read there (and every
+        window, for one read from no one window, unless another such is live); --all takes every window off display (a --begin shield stays: `--end` ends it). (released list, None), or ([], why not)
         when that would hold more than MAX_RELEASED values (nothing released then: never one evicted)."""
         with self.lock:
             hs = [h for h in (list(self.handles.values()) if hid is None else [self.handles.get(hid)])
@@ -1359,7 +1363,9 @@ class CaptureState:
                     w = o["window_id"]
                     if w in self.displays and not any(x.value and x.window == w for x in self.handles.values()):
                         self.displays.pop(w)
-                if None in self.displays and not any(x.nowin and x.value for x in self.handles.values()):
+                # Every window's display ends with the last live handle read from no one window, when it's one released.
+                if None in self.displays and any(h.nowin for h in hs) and not any(
+                        x.nowin and x.value for x in self.handles.values()):
                     self.displays.pop(None)
             self._sync_shields()
             return out, None

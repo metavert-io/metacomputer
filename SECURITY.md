@@ -3839,8 +3839,9 @@ screenshot note and its refusals (a zoom, the desktop, `run_script`, a recording
 live handle by its id, what it looked like, the rule that found it (a known format, a label nearby, every long random
 string, a `--from` capture), its window, how long ago, and that it's held while reads show it, the windows still on
 display and a `--begin` shield, never a value. `metacomputer secrets held` lists the same, and `metacomputer secrets release HANDLE|--all` ends a
-hold now: the value dropped, the window it was read in off display unless another live handle was read there (`--all`:
-every window; a `--begin` shield stays until `--end`), and the value remembered for the hub's life by its window and
+hold now: the value dropped, the window it was read in off display unless another live handle was read there (for
+a key read from no one window, every window's display too, unless another such handle is live; `--all`: every window,
+which also ends every window's display that only reads would end otherwise; a `--begin` shield stays until `--end`), and the value remembered for the hub's life by its window and
 a keyed digest (never the value): read again in that window, it's masked but makes no new hold or display; in another
 window it holds as before, and a restarted hub holds it again. Only a release adds to that record (a page can't), and
 it keeps at most 256 values: past that a release is refused, nothing evicted (restart the hub). This is how a false

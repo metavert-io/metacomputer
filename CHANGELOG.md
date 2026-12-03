@@ -12,7 +12,8 @@ All notable changes to metacomputer are recorded here. The format follows
   hold now** (`lib/capture.py`, `lib/hubguards/capture_requests.py`, `lib/secretmask.py`; SECURITY.md "Keys a site
   makes (capture)", the skill's SECRETS.md). `held` lists each live handle (what it looked like, the rule that found it,
   its window, its age, when it ends; never a value), the windows still on display and a `--begin` shield; `release`
-  drops a handle's value and takes the window it was read in off display (`--all`: every handle and every window), and
+  drops a handle's value and takes the window it was read in off display (and every window, for one read from no one
+  window, unless another such is live; `--all`: every handle and every window, every window's display included), and
   remembers it for the hub's life by its window and a keyed digest: read again in that window it's masked but makes no
   new hold or display (another window, or a restarted hub, holds it as before); at most 256 values, then a release is
   refused. This is how a false positive that keeps showing ends.

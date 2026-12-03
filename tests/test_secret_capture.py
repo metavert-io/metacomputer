@@ -962,6 +962,24 @@ def owner_hold_checks():
     _n, made, _newly = st2.mask_message({"result": {"content": [{"type": "text", "text": f"key {AKID}"}]}}, 7, 1, None)
     check("...and a new hub (a restart) holds it again: the releases live only in the hub's memory", made
           and st2.held() and not st2.released)
+    st4 = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+    st4.mask_message({"result": {"content": [{"type": "text", "text": f"key {GHP}"}]}}, None, 1, None)
+    st4.mask_message({"result": {"content": [{"type": "text", "text": f"key {AKID}"}]}}, 7, 1, None)
+    w_hid = next(x.hid for x in st4.handles.values() if x.value == AKID)
+    n_hid = next(x.hid for x in st4.handles.values() if x.value == GHP)
+    st4.release(w_hid)
+    still = st4.shielded(9)
+    st4.release(n_hid)
+    check("a release of a key read from no one window ends every window's display (one of another window's doesn't)",
+          still and not st4.any_shield(), st4.status())
+    t5 = [0.0]
+    st5 = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: t5[0])
+    st5.mask_message({"result": {"content": [{"type": "text", "text": f"key {GHP}"}]}}, None, 1, None)
+    t5[0] = 301.0                         # (its handle's time is up: every window stays on display all the same)
+    st5.mask_message({"result": {"content": [{"type": "text", "text": f"key {AKID}"}]}}, 7, 1, None)
+    st5.release(next(x.hid for x in st5.handles.values() if x.value == AKID))
+    check("...nor does a release of a handle read in one window when no handle read from no one window is live",
+          st5.shielded(9) and not st5.held(), st5.status())
     st3 = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
     for i in range(secretmask.MAX_RELEASED // 32):
         st3.mask_message({"result": {"content": [{"type": "text", "text": " ".join(
