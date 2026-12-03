@@ -987,30 +987,23 @@ def rules_understood():
 
 
 def amount_runs_on():
-    """A number that doesn't end at a token boundary is refused (amountAtStart: numberRunsOn on the text right after the
-    number's group, before anything is read from it), with a reason other than "no amount follows it" (so parsePageTotal
-    refuses the total instead of passing over that place). Positive evidence only: an invisible character right after it,
-    a digit, a letter and a digit or a sign, a mark and a digit refuse it; past spaces, invisible characters and one mark
-    and a space, a second number reads only when an item count's word follows it."""
+    """A total is read only by a full match of its whole line (amountLine): what follows the label on its line, or the next
+    non-empty line when that holds only separators; lines split at every line break before matching; a character outside
+    printable ASCII, the listed spaces and the known currency symbols refuses it, on the amount's line and the next; the
+    grammar is [CUR] NUMBER [CUR] [one phrase] [.], and a failed match is a refusal (never "no amount follows it", so
+    parsePageTotal refuses the total)."""
     p = raw("vault/Payments.swift")
-    f = p[p.index("func amountAtStart("):p.index("let nonPayableTotalWords")]
-    runs = p[p.index("func numberRunsOn("):p.index("func amountAtStart(")]
-    return ('if numberRunsOn(ns.substring(from: numEnd)) {\n        return (nil, "its amount can\'t be read one way only (its number goes on past it)")' in f
-            and "let numEnd = m.range(at: 2).location + m.range(at: 2).length" in f
-            and f.index("if numberRunsOn(") < f.index('if cur == nil && !matches(num, "[.,][0-9]{2}$")')
-            and "if amountMarks.contains(u[0]) {\n        guard u.count == 1 || space(1) else { return true }" in runs
-            and "} else if !space(0) {\n        return true\n    }" in runs
-            and "while space(i) { i += 1 }" in runs and "guard digit(i) else { return true }                 // punctuation after the spaces" in runs
+    f = p[p.index("func amountLine("):p.index("let nonPayableTotalWords")]
+    pt = p[p.index("func parsePageTotal("):p.index("// MARK: - caps and the spending record")]
+    return ('let pattern = "^(?:(\\(symbols)|[A-Z]{3})\\(sp)*)?\\(number)(?:\\(sp)*(\\(symbols)|[A-Z]{3}))?(?:[,;:]?\\(sp)+\\(phrase))?\\\\.?$"' in f
+            and 'return (nil, "its amount can\'t be read one way only (its line holds more than an amount)")' in f
             and "if line.unicodeScalars.contains(where: { !amountTextScalar($0) }) {" in f
-            and "return amountMagnitudeWords.contains(w.lowercased())" in runs
-            and all(w in p for w in ('"thousand"', '"million"', '"lakh"', '"crore"', '"grand"', '"bn"'))
             and f.index("if line.unicodeScalars.contains(where: { !amountTextScalar($0) }) {") < f.index("guard let m = rx.firstMatch(")
             and "(c.value >= 0x20 && c.value <= 0x7E) || amountSpaces.contains(c) || amountCurrencySymbols.contains(c)" in p
-            and 'let ws = "[ \\\\t\\\\n\\\\r\\\\u00A0\\\\u202F\\\\u2009]*"' in f
-            and "return !itemCountWords.contains(word.lowercased())" in runs
-            and 'let amountSpaces: Set<Unicode.Scalar> = [" ", "\\t", "\\n", "\\r", "\\u{00A0}", "\\u{202F}", "\\u{2009}"]' in p
-            and 'let amountMarks: Set<Unicode.Scalar> = [",", ";", ":", ".", ")", "]", "/", "|"]' in p
-            and "hasDecimal" not in runs and "CharacterSet.letters" not in runs
+            and 'let amountLineBreaks: Set<Unicode.Scalar> = ["\\n", "\\r", "\\u{2028}", "\\u{2029}", "\\u{0085}", "\\u{000B}", "\\u{000C}"]' in p
+            and "if amountLineBreaks.contains(c) { lines.append(\"\") }" in pt
+            and "let (money, w) = amountLine(amountText, cardCurrency: cardCurrency)" not in pt and "var (money, w) = amountLine(amountText, cardCurrency: cardCurrency)" in pt
+            and "numberRunsOn" not in p and "amountMagnitudeWords" not in p
             and 'if let mm = money { found.append(mm) } else if let ww = w, ww != "no amount follows it" { why = ww }' in p)
 
 
@@ -3875,32 +3868,14 @@ CLAIMS = [
                          r"below\. \"Do not automate checkout\.\" is one: an agent card refuses there, and a card that asks says so in "
                          r"its question, so you decide",
      lambda m: rules_understood()),
-    ("SECURITY.md", r"A zero amount is refused, and so is a number that doesn't end at a token boundary \(another digit, or a "
-                    r"letter, or a mark a number could use: any punctuation but a bracket, any space, and a digit, at once or "
-                    r"after one more such mark or space, right after it: `\$1\.2345`, `\$12\.34\.56`, `CHF 1'234\.50`, "
-                    r"`\$1 2345\.00`, `\$1, 234\.56`, `\$1e3`\), never read as the part of it that looks like one",
+    ("SECURITY.md", r"A zero\s+amount is refused\. The amount is read only by a full match of its whole line against a tiny grammar, "
+                    r"and anything\s+else refuses it: the line is what follows the label on its line, or, when that holds only "
+                    r"separators, the next\s+non-empty line .*? it must be exactly `\[CUR\] NUMBER \[CUR\]`, optionally followed by "
+                    r"one phrase .*? Any other word, number, symbol, punctuation, currency, or a\s+character outside printable ASCII, "
+                    r"the listed spaces .*? and those\s+symbols refuses it",
      lambda m: amount_runs_on()),
-    ("SECURITY.md", r"And at the input, before any of that: the amount's text \(to the end of its line\) may hold only printable\s+"
-                    r"ASCII, the listed spaces and the currency symbols the vault reads \(€ £ ¥ ₹\); any other character anywhere in "
-                    r"it .*? refuses the total\. A run of spaces is one separator everywhere, so a second currency is still a second "
-                    r"one however\s+many spaces come before it",
-     lambda m: amount_runs_on()),
-    ("SECURITY.md", r"a word after the spaces reads \(`\$12\.34 incl\. VAT`\)\s+unless it scales the amount \(`\$1\.2 K`, "
-                    r"`\$1\.5 million`, `\$1 lakh`, `\$1 grand`: refused\)",
-     lambda m: amount_runs_on()),
-    ("SECURITY.md", r"so is a signed exponent \(`\$1e\+3`\) and an invisible character inside the number\s+\(a zero-width space, a word "
-                    r"joiner, a soft hyphen: any number of them\)\. It's an allow-list: right after the number\s+comes the end, a "
-                    r"listed space .*? or one listed\s+mark \(, ; : \. \) \] / \|\) followed by the end or such a space; anything else "
-                    r".*? refuses it\. Past the spaces and at most\s+one such mark, a second number means the amount reads only when "
-                    r"that\s+number is followed "
-                    r"by an item count's word .*? any other second\s+number refuses it .*? for a decimal, a whole or a grouped amount "
-                    r"alike,\s+and so does a mark followed by a digit \(`\$12\.34,56`\) or punctuation after the spaces",
-     lambda m: amount_runs_on()),
-    ("docs/payments.md", r"or a number that goes on past an amount\s+\(`\$1\.2345`, `\$12\.34\.56`, `\$1 2345\.00`, `\$1e3`, `\$1e\+3`, an "
-                         r"invisible character inside it: never read as \$1\.00 or \$12\.34;\s+`\$12\.34 2 items` and `\$12\.34, 2 items` "
-                         r"read \$12\.34, `\$12 2 items` reads \$12, `\$12\.34,56` is refused; a second number\s+after the amount "
-                         r"reads only as an item count, so `\$1 2345` and `\$12\.34 2` are refused; and only a space or one of\s+"
-                         r"`, ; : \. \) \] / \|` may follow the number",
+    ("docs/payments.md", r"or an amount whose line holds anything\s+but `\[currency\] number \[currency\]` and one phrase .*? the "
+                         r"whole line must\s+match",
      lambda m: amount_runs_on()),
     ("SECURITY.md", r"the payable total's own currency, when it names one,\s+must be the checkout's",
      lambda m: 'if let c = payable[0]["currency"] { guard let cs = c as? String else' in raw("payments/ap2/vault/AP2.swift")),

@@ -233,39 +233,25 @@ All notable changes to metacomputer are recorded here. The format follows
   and "e.g.": still "allowed"), the selftest, and `tests/test_vault_payments.py` section 15 (an agent card refused at
   six such stores before anything is read from the page; an asking card's question says "can't tell" and its approval
   goes ahead).
-- **A malformed amount is refused, never read as the amount it starts with** (`vault/Payments.swift` amountAtStart;
-  SECURITY.md and docs/payments.md, "Paying for things"). The total after "Total" was matched by a pattern that could
-  stop early: `$1.2345` read as USD 1.00, `$12.34.56` as USD 12.34, `CHF 1'234.50` as CHF 1.00, and that prefix could
-  pass the caps and appear in the approval. Now the number has to end at a token boundary, or the
-  total is refused as an amount that can't be read one way only: not another digit, a letter and a digit (`$1e3`, a
-  modifier letter as an apostrophe: `CHF 1ʼ234.50`), or a mark a number could use (any punctuation but a bracket, any
-  space) and a digit, at once or after one more such mark or space (`$12..34`, `$1, 234.56`, `$1 2345.00`, `€1 234 56`,
-  another script's decimal mark: `$1٫2345`), or a signed exponent (`$1e+3`, `$1E-3`), or an invisible character
-  inside the number (a zero-width space or joiner, a word joiner, a byte order mark, a soft hyphen: any number of them).
-  What may follow the number is an allow-list: the end, a listed space (space, tab, line break, no-break, narrow
-  no-break or thin space) or one listed mark (, ; : . ) ] / |) followed by the end or such a space; anything else
-  refuses it (a letter, so "Total 12.34USD" with the code run on is now refused while "Total 12.34 USD" reads;
-  invisible combining marks like U+034F, variation selectors, an invisible character inside an exponent). And at the
-  input, before any of that: the amount's text (to the end of its line) may hold only printable ASCII, the listed
-  spaces and the currency symbols the vault reads (€ £ ¥ ₹); any other character anywhere in it refuses the total (an
-  invisible one after a space, "$1 \u200B234.00", read as USD 1.00 before). A run of spaces is one separator, so "Total
-  USD 12.34  EUR" and "$12.34  GBP" (two spaces) name two currencies and are refused, as with one space; and
-  punctuation after the spaces refuses it ("$1 , 2345.00"; "Total $12.34 (2 items)" and "Total $12.34 | 2 items" are
-  refused now too). A word after the spaces reads ("Total $12.34 incl. VAT") unless it scales the amount ("$1.2 K",
-  "$1 thousand", "$1.5 million", "$2 M", "$3 bn", "$1 lakh", "$1 crore", "$1 mil", "$1 grand": refused). And positive
-  evidence only, conservative by construction: past spaces, invisible characters and at most one mark
-  followed by a space, a second number means the amount reads only when an item count's word follows that number
-  (item, article, product, piece, unit, pcs, qty, x): "Total $12.34 2 items", "Total $12, 2 items", "Total JPY 1200, 2
-  items", "Total €1 234 2 items" and "Total ¥1,200 2 items" read as they say; "$1 2345", "$1 23.45", "€1 234 56" and
-  "$12.34 2" are refused, for a decimal, a whole or a grouped amount alike. More totals are refused than before (the
-  agent hands payment to you): the accepted cost of never reading part of a number as the total. Tests: the selftest's
-  page totals (each of those) and `tests/test_vault_payments.py` section 15 (an agent card at a page showing such a
-  total pays nothing; one with its cents, a non-breaking space and an item count goes ahead, and so does one with a
-  comma or a semicolon and a space after its cents; T3: a signed exponent and invisible characters refused, "Total $2
-  2 items" paid as USD 2.00; T7: three and five zero-width spaces, "$1 2345" and "$1 23.45" refused, "Total $1, 2
-  items" paid as USD 1.00; T8: two U+034F, two U+FE0F, and a zero-width space inside an exponent refused; T9: an
-  invisible character after a space or a thin space, punctuation after the spaces, a second currency two spaces on;
-  T10: a word that scales the amount).
+- **A total is read only when its whole line is an amount, or it's refused** (`vault/Payments.swift` amountLine,
+  parsePageTotal; SECURITY.md and docs/payments.md, "Paying for things"). The total after "Total" was matched by a
+  pattern that could stop early: `$1.2345` read as USD 1.00, `$12.34.56` as USD 12.34, `CHF 1'234.50` as CHF 1.00, and
+  that prefix could pass the caps and appear in the approval. Five rounds of checks on what may follow the number each
+  left a sibling (an exponent, invisible characters, a magnitude word, a currency after the number, a line break), so
+  the amount is now read only by a full match of its whole line, conservative by construction: what follows the label
+  on its line, or, when that holds only separators, the next non-empty line (lines split at every line break first; a
+  vertical tab, a form feed, U+2028, U+2029 or U+0085 near the total refuses it) must be exactly `[CUR] NUMBER [CUR]`
+  with at most one phrase (`incl. VAT`, `incl. tax`, `including VAT`, `tax included`, `VAT included`, `N item(s)`,
+  `(N item(s))`) and a full stop; CUR is a currency symbol the vault reads or an upper-case ISO 4217 code it supports,
+  the same one when both are there. Any other word, number, symbol, punctuation, currency, or a character outside
+  printable ASCII, the listed spaces and € £ ¥ ₹ refuses it, and so does such a character on the next line. More
+  totals are refused (the agent hands payment to you): the accepted cost. Changed decisions over the review rounds:
+  "Total $100.00 Total savings $1.00" on one line, "Total $12.34 | 2 items", "Total $12.34 2" and anything with a
+  word after the amount other than those phrases ("$12.34 Pay now") are refused; "Total $12.34 (2 items)" and "Total
+  12.34USD" read. Tests: the selftest's page totals (every shape from the reviews) and `tests/test_vault_payments.py`
+  section 15 (S2, T3, T7-T11: those totals refused, "Total $1.23 2 items", "Total $1, 2 items", "Total $2 2 items" and
+  "Total:" with "$0.50 incl. VAT" on the next line paid as they say); section 7's totals with two places now on lines
+  of their own, as a page lays them out.
 - **A result the hub's checks didn't finish no longer goes out as if checked** (`lib/hubguards/__init__.py` run_each;
   SECURITY.md "The hub and its guards", "Hidden page text"). The steps the hub runs on a call's result shared one try:
   one that raised skipped every step after it, and the answer still went out. A `run_steps` answer whose

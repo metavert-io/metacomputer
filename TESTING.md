@@ -3558,7 +3558,9 @@ selftest's shapes; T7 (section 15, after T3), three and five zero-width spaces i
 U+034F, two U+FE0F or a zero-width space inside an exponent refused, and the selftest's shapes; T9 (section 15, after
 T8), an invisible character after a space or a thin space, "$1 , 2345.00", "USD 12.34  EUR" and "$12.34  GBP" refused,
 and the selftest's shapes; T10 (section 15, before T9), a word after the amount that scales it ("$1.2 K", "$1.5
-million", "$1 lakh", "$1 grand") refused, "$12.34 incl. VAT" still read; T4 (section 16, after S5), a subtotal currency that's a long run of digits,
+million", "$1 lakh", "$1 grand") refused, "$12.34 incl. VAT" still read; T11 (section 15, before T9), the whole line
+must be [currency] number [currency] [one phrase]: "1 USD million", "$5 hundred", "$10 x 100", "$12.34, GBP", "$10 plus
+$990" and a split word on the next line refused, "Total:" then "$0.50 incl. VAT" paid; T4 (section 16, after S5), a subtotal currency that's a long run of digits,
 never in the response, the terminal or the audit log ("an invalid currency"); T5 (section 16), 16 requests held behind a
 running completion (raw socket clients), then `secrets lock`: answered at once, the run stopped; T6 (section 16), the
 shared currency rule alone at the second read (MCOMP_VAULT_TEST_SECOND_READ_CURRENCY gives only that read's parsed

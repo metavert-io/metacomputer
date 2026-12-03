@@ -112,12 +112,11 @@ went up since you approved, nothing more is typed (start another purchase; it as
 policy ends purchases approved before it, even while a part is under way: the last check, with the purchase's entry in
 the spending record, is under the vault's lock. A total that's unclear is refused, and the agent hands payment to you:
 several places showing a total (even the same amount), none, zero, a hidden element, a currency the vault doesn't
-support, only a part of the price ("Sub-total", "Sub total", "Items total"), or a number that goes on past an amount
-(`$1.2345`, `$12.34.56`, `$1 2345.00`, `$1e3`, `$1e+3`, an invisible character inside it: never read as $1.00 or $12.34;
-`$12.34 2 items` and `$12.34, 2 items` read $12.34, `$12 2 items` reads $12, `$12.34,56` is refused; a second number
-after the amount reads only as an item count, so `$1 2345` and `$12.34 2` are refused; and only a space or one of
-`, ; : . ) ] / |` may follow the number, so a letter or an invisible character right after it refuses it; and the
-amount's text may hold only printable ASCII, the listed spaces and € £ ¥ ₹, so any other character refuses it). `--total-label` must name the payable
+support, only a part of the price ("Sub-total", "Sub total", "Items total"), or an amount whose line holds anything
+but `[currency] number [currency]` and one phrase (`incl. VAT`, `tax included`, `2 items`, ...): the whole line must
+match, so `$1.2345`, `$1e3`, `1 USD million`, `$5 hundred`, `$10 x 100` and `$12.34, GBP` are refused, never read as
+$1.00 or $12.34, while `Total $12.34`, `Total: USD 12.34`, `Total €1 234,56`, `Total $12.34 incl. VAT` and `Total $12 2
+items` read. `--total-label` must name the payable
 total: it says "total" or "due" and nothing like "sub", "savings", "tax" or "shipping". A drop-down menu
 for the expiry (a `<select>`) can't be filled by the vault: hand that step to the user.
 

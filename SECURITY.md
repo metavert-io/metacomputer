@@ -4116,25 +4116,20 @@ a purchase sends one.
    "sub", "savings", "tax" or "shipping"), isn't a part of the price ("Sub-total", "Sub total", "Items total": the word
    right before it), and is followed directly by the amount ("Total savings $1.00" isn't). Exactly one place may count:
    none, or several (even showing the same amount), is unclear and refused, and the agent hands payment to you. A zero
-   amount is refused, and so is a number that doesn't end at a token boundary (another digit, or a letter, or a
-   mark a number could use: any punctuation but a bracket, any space, and a digit, at once or after one more such mark
-   or space, right after it: `$1.2345`, `$12.34.56`, `CHF 1'234.50`, `$1 2345.00`, `$1, 234.56`, `$1e3`), never read as
-   the part of it that looks like one; so is a signed exponent (`$1e+3`) and an invisible character inside the number
-   (a zero-width space, a word joiner, a soft hyphen: any number of them). It's an allow-list: right after the number
-   comes the end, a listed space (a space, a tab, a line break, a no-break, narrow no-break or thin space) or one listed
-   mark (, ; : . ) ] / |) followed by the end or such a space; anything else (a letter, `12.34USD` included, a combining
-   or invisible character of any kind, a variation selector, another symbol) refuses it. Past the spaces and at most
-   one such mark, a second number means the amount reads only when that
-   number is followed by an item count's word (`$12.34 2 items`, `$12, 2 items`, `€1 234 2 items`); any other second
-   number refuses it (`$1 2345`, `$1 23.45`, `€1 234 56`, `$12.34 2`), for a decimal, a whole or a grouped amount alike,
-   and so does a mark followed by a digit (`$12.34,56`) or punctuation after the spaces (`$1 , 2345.00`, `$12.34 (2
-   items)`). And at the input, before any of that: the amount's text (to the end of its line) may hold only printable
-   ASCII, the listed spaces and the currency symbols the vault reads (€ £ ¥ ₹); any other character anywhere in it (an
-   invisible or default-ignorable one, a combining mark, a variation selector, another symbol, a look-alike digit)
-   refuses the total. A run of spaces is one separator everywhere, so a second currency is still a second one however
-   many spaces come before it (`USD 12.34  EUR`, `$12.34  GBP`); a word after the spaces reads (`$12.34 incl. VAT`)
-   unless it scales the amount (`$1.2 K`, `$1.5 million`, `$1 lakh`, `$1 grand`: refused). More totals are refused this way and the agent hands
-   payment to you: the accepted cost of never reading part of a number as the total. Only
+   amount is refused. The amount is read only by a full match of its whole line against a tiny grammar, and anything
+   else refuses it: the line is what follows the label on its line, or, when that holds only separators, the next
+   non-empty line (lines end at any line break before anything is matched; a vertical tab, a form feed, U+2028, U+2029
+   or U+0085 near the total refuses it), and it must be exactly `[CUR] NUMBER [CUR]`, optionally followed by one phrase
+   (`incl. VAT`, `incl. tax`, `including VAT`, `tax included`, `VAT included`, `N item(s)`, `(N item(s))`) and a full
+   stop. CUR is one of the currency symbols the vault reads ($, US$, CA$, ..., € £ ¥ ₹) or one upper-case ISO 4217 code
+   it supports; with both, they must be the same one. Any other word, number, symbol, punctuation, currency, or a
+   character outside printable ASCII, the listed spaces (space, tab, no-break, narrow no-break, thin space) and those
+   symbols refuses it (`$1.2345`, `$12.34.56`, `CHF 1'234.50`, `$1 2345.00`, `$1e3`, `1 USD million`, `1 € 234.00`,
+   `$5 hundred`, `$10 x 100`, `$12.34, GBP`, `$12.34 in EUR`), and so does such a character on the line right after the
+   amount's. So `Total $12.34`, `Total: USD 12.34`, `Total 12.34 EUR`, `Total €1 234,56`, `Total JPY 1200`, `Total
+   $12.34 incl. VAT` and `Total $12 2 items` read; `Total $100.00 Total savings $1.00` on one line doesn't (on two
+   lines, the first reads). More totals are refused this way and the agent hands payment to you: the accepted cost of
+   never reading part of a number as the total. Only
    an amount and a currency come out of that text. An explicit currency is kept as written: one this doesn't support is
    refused, never read as the card's; with no currency at all the amount has none, which a card
    with caps refuses.

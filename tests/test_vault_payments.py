@@ -1891,7 +1891,7 @@ def run(td, procs):
         r = client("pay", "visa", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
         check("F12: \"Sub-total $10.00\" isn't the payable total (nor \"Sub total\", \"Items total\"): refused, nothing asked",
               r.returncode == 2 and "no amount follows" in js(r.stdout).get("reason", "") and "Type visa" not in u.text()[t12a:], r.stdout[-300:])
-        sflag("read-text", "Total $12.00 Pay now Total $12.00")
+        sflag("read-text", "Total $12.00\nPay now\nTotal $12.00")         # (each on a line of its own, as a page lays them out)
         r = client("pay", "visa", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
         check("F12: two places that show a total, even the same amount: unclear, refused (the agent hands payment over)",
               r.returncode == 2 and "unclear which is the total" in js(r.stdout).get("reason", "") and "Type visa" not in u.text()[t12a:], r.stdout[-300:])
@@ -1899,7 +1899,7 @@ def run(td, procs):
         r = client("pay", "visa", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total", "--total-label", "Total savings")
         check("F12: --total-label can't name a part of the price (\"Total savings\"): refused before anything is read or asked",
               r.returncode == 2 and "part of the price" in js(r.stdout).get("reason", "") and "Type visa" not in u.text()[t12a:], r.stdout[-300:])
-        sflag("read-text", "Total $100.00 Total savings $1.00")
+        sflag("read-text", "Total $100.00\nTotal savings $1.00")
         p = bg("pay", "visa", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
         u.expect("Type visa to allow this one purchase", timeout=60)
         t12 = u.text()
@@ -1912,7 +1912,7 @@ def run(td, procs):
         sunflag("total-visible")
         check("F12: a total element that isn't shown on the page is refused (hidden text isn't a total)", r.returncode == 2
               and "isn't shown" in js(r.stdout).get("reason", ""), r.stdout[-300:])
-        sflag("read-text", "Total $12.00 Discount -$7.00 Total $5.00")
+        sflag("read-text", "Total $12.00\nDiscount -$7.00\nTotal $5.00")
         r = client("pay", "visa", "--vm", "pvm", "--origin", SITE, "--total-selector", "#totals")
         check("F12: two different amounts after \"Total\": unclear, refused, and the agent is told to hand payment over", r.returncode == 2
               and "different amounts" in js(r.stdout).get("reason", "") and "handoff" in js(r.stdout), r.stdout[-300:])
@@ -1929,7 +1929,7 @@ def run(td, procs):
         sunflag("human-befores")
         check("F12: human mode: a \"total\" the browser shows right after \"Sub-\" isn't the payable total: refused",
               r.returncode == 2 and "no amount follows" in js(r.stdout).get("reason", ""), r.stdout[-300:])
-        sflag("human-totals", json.dumps(["Total: $9.99 Pay now", "Total savings: $2.00"]))
+        sflag("human-totals", json.dumps(["Total: \n $9.99 \n Pay now", "Total savings: \n $2.00"]))     # (nodes joined as page_text does)
         p = bg("pay", "visa", "--vm", "pvm", "--origin", SITE, "--human")
         u.expect("Type visa to allow this one purchase", timeout=60)
         check("F12: human mode: the total read after \"Total\" (not \"Total savings\") in the browser's accessibility text is in the question",
@@ -3012,6 +3012,32 @@ def run(td, procs):
               "VAT still reads)", all(v[0] == 2 and "can't be read one way only" in v[1] for v in bad10.values())
               and all(f"PASS  page total '{t}'" in st.stdout for t in shapes10),
               (bad10, [t for t in shapes10 if f"PASS  page total '{t}'" not in st.stdout]))
+        # T11 (the sixth review). The whole line: [CUR] NUMBER [CUR] [one phrase], nothing else; the amount on the label's line
+        # or, when that holds only separators, on the next non-empty one.
+        bad11 = {}
+        for txt in ("Total 1 USD million", "Total $5 hundred", "Total $10 x 100", "Total $12.34, GBP", "Total $10 plus $990",
+                    "Total\n$1.5 mi\u200bllion", "Total $1.5\nmi\u200bllion"):
+            sflag("read-text", txt)
+            r11 = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
+            bad11[ascii(txt)] = (r11.returncode, js(r11.stdout).get("reason", "")[:140])
+            if r11.returncode == 0:
+                client("pay", "--purchase", js(r11.stdout).get("purchase_id") or "0" * 32, "--done")
+        sflag("read-text", "Total:\n$0.50 incl. VAT")
+        r11b = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
+        client("pay", "--purchase", js(r11b.stdout).get("purchase_id") or "0" * 32, "--done")
+        sflag("read-text", "Total $1.00")
+        shapes11 = ["Total 1 USD million", "Total 1 \u20ac 234.00", "Total \u20ac12.34 \u20ac500.00", "Total $5 hundred", "Total $1.5 mln",
+                    "Total $10.00 x 100", "Total $1 e3", "Total $1.5 in thousands", "Total $10 plus $990", "Total $12.34, GBP",
+                    "Total $12.34 gbp", "Total $12.34 in EUR", "Total $12.34 MX$", "Total $12.34 USDT", "Total\n$1.5 mi\u200bllion",
+                    "Total $1.5\nmi\u200bllion", "Total $12.34", "Total: USD 12.34", "Total 12.34 EUR", "Total \u20ac1 234,56",
+                    "Total JPY 1200", "Total $12.34 incl. VAT", "Total $12 2 items", "Total $100.00\nTotal savings $1.00"]
+        check("T11: an agent card at a page whose total's line holds anything beyond [currency] number [currency] [one phrase] "
+              "(1 USD million, $5 hundred, $10 x 100, $12.34, GBP, $10 plus $990, a split word on the next line) pays nothing; "
+              "\"Total:\" with \"$0.50 incl. VAT\" on the next line is paid as USD 0.50; and the selftest's shapes",
+              all(v[0] == 2 and ("can't be read one way only" in v[1] or "two currencies" in v[1]) for v in bad11.values())
+              and r11b.returncode == 0 and js(r11b.stdout).get("total") == "USD 0.50"
+              and all(f"PASS  page total '{t}'" in st.stdout for t in shapes11),
+              (bad11, r11b.stdout[-200:], [ascii(t) for t in shapes11 if f"PASS  page total '{t}'" not in st.stdout]))
         check("T9: an agent card at a page whose total has an invisible character after a space, punctuation after the spaces, "
               "or a second currency two spaces on, pays nothing (refused: can't be read one way only, or two currencies); and "
               "the selftest's shapes (any character outside printable ASCII and the known symbols refused; 12.34  USD and "
