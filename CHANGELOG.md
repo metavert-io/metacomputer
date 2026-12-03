@@ -40,8 +40,9 @@ All notable changes to metacomputer are recorded here. The format follows
   document in an output, pretty-printed too, parsed first; absolute times compared as their offset from the start of
   the run they're in, signed and in text too, or in a record outside a run from its own time, so how they relate
   survives; every time in a record but a named event time as a signed offset, never erased; a JSON document normalised
-  once, never passed through the text rules again; a signature's parameters read in any order; and a purchase key
-  as the whole value it is). Nothing a person or an agent sees changes.
+  once, never passed through the text rules again; a signature's parameters read in any order, quoted, JSON-escaped
+  or bare; a terminal's clock time never matched inside a timestamp; and a purchase key as the whole value it is).
+  Nothing a person or an agent sees changes.
 
 ### Fixed
 

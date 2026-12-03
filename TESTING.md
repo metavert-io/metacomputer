@@ -3684,9 +3684,10 @@ about fifteen minutes) builds REF's and this checkout's test vaults and drives t
 `merchant-rules --file` on a set of rules; `metacomputer shop`'s program with stand-ins and its help; and
 tests/test_vault_payments.py's whole scenario against each, recording every vault command line and answer, the unlock
 terminal, the audit log, the stand-ins' calls and the AP2 mandates (header, payload and disclosures byte for byte).
-Only what differs on every run by its nature is replaced, each kind named (temporary folders, ports, clock times,
-process ids, the vault's random ids, the audit chain's hashes, keys), by its kind and a number in order of first
-appearance, so one value is one placeholder and two never share one (a purchase key is replaced whole, named with the
+Only what differs on every run by its nature is replaced, each kind named (temporary folders, ports, clock times on
+their own, never inside a timestamp, process ids, the vault's random ids, the audit chain's hashes, keys), by its kind
+and a number in order of first appearance, so one value is one placeholder and two never share one (a purchase key is
+replaced whole, named with the
 public id it gives, so one given back with any digit changed is another); amounts, texts, field names, durations the
 vault sets, deterministic hashes and order are compared as they are, and a lifetime the vault sets as it's left a moment
 later (`expires_in_s`, a terminal's seconds and minutes left, an expiry beside its record's own time) rounded up (10

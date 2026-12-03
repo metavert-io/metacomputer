@@ -42,7 +42,7 @@ How what differs on every run is compared (Norm). The old build has no hook for 
   - the kinds: temporary folders (/tmp/mcvp-*, macOS's /var/folders), the Shop CLI's run folders (shop-run-*; the
     vault folder's listing is sorted again once they're replaced), the Shop rail's program (lib/shop.py, now
     payments/shop/shop.py: what this move changed), the build's source hash (`version`), loopback ports and the
-    stand-in VM's ssh port, clock times (the moment a terminal line was written), minutes and seconds left (read from
+    stand-in VM's ssh port, clock times (the moment a terminal line was written; never the time inside an ISO 8601 timestamp), minutes and seconds left (read from
     the clock), process ids,
     UUIDs, purchase keys (each whole key, named with the 8-digit public id it gives: one with any digit changed is
     another key) and their 8-digit display, request ids, a card's id, reservation and checkout tags made from a port,
@@ -242,6 +242,12 @@ START_FIELDS = ("ts", "since", "created", "issued", "started", "reserved", "boun
 LIFETIME_STEP = 10
 
 
+# A signature's parameters (RFC 9421), one run of ;key=value: a value quoted (also JSON-escaped, \"...\"), or a bare token
+# (a number, a boolean, a word); keys of letters, digits, dashes and underscores.
+SIG_PARAM = r';([A-Za-z_][A-Za-z0-9_-]*)=(\\"(?:[^"\\]|\\[^"])*?\\"|"[^"]*"|[^;\s,"\\()]+)'
+SIG_PARAMS = r'(?:' + SIG_PARAM.replace("([A-Za-z_]", "(?:[A-Za-z_]").replace(")=(", ")=(?:", 1) + r')+'
+
+
 def signed(seconds):
     """A signed offset in seconds, rounded to LIFETIME_STEP: "+ ~600 s", "- ~86400 s"."""
     r = round(abs(float(seconds)) / LIFETIME_STEP) * LIFETIME_STEP
@@ -303,13 +309,15 @@ class Norm:
         rule(r'("(?:port|ssh_port)"\s*:\s*)(\d{2,5})\b', lambda m: m[1] + self.id("port", m[2]))
         # times read from the clock, and what's left of a period
         rule(r"\b\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d)?", self._iso)
-        rule(r"(?<![\d:])\d\d:\d\d:\d\d(?![\d:])", lambda m: "<clock>")
+        # a clock time on its own (a terminal's), never the time inside an ISO 8601 timestamp (after its T, or before its Z,
+        # fraction or zone)
+        rule(r"(?<![\dT:])\d\d:\d\d:\d\d(?![\d:]|Z|\.\d|[+-]\d\d:?\d\d)", lambda m: "<clock>")
         # minutes and seconds left of a lifetime, a moment after it was set: compared rounded up (5 min, 10 s), not erased
         rule(r"\((\d+) min left\)", lambda m: f"(~{math.ceil(int(m[1]) / 5) * 5} min left)")
         rule(r"\b(\d+) s left\b", lambda m: f"~{math.ceil(int(m[1]) / LIFETIME_STEP) * LIFETIME_STEP} s left")
         rule(r'("(?:age_s|elapsed_ms)"\s*:\s*)\d+(?:\.\d+)?', lambda m: m[1] + "<measured>")
         rule(r'("expires_in_s"\s*:\s*)(\d+(?:\.\d+)?)', lambda m: m[1] + lifetime(m[2]))
-        rule(r"(?:;[a-z][a-z0-9-]*=(?:\"[^\"]*\"|[0-9-]+))+", self._sig_params)
+        rule(SIG_PARAMS, self._sig_params)
         # process ids
         rule(r"\b(pid|PID|process) (\d+)\b", lambda m: m[1] + " " + self.id("pid", m[2]))
         rule(r'("(?:' + "|".join(sorted(PID_KEYS)) + r')"\s*:\s*)(\d+)\b', lambda m: m[1] + self.id("pid", m[2]))
@@ -368,7 +376,7 @@ class Norm:
     def _sig_params(self, m):
         """A signature's parameters (RFC 9421: ;created=...;keyid=...;expires=..., in any order): its created time, and its
         expiry as created plus the seconds it lasts; an expiry with no created kept as it is."""
-        params = re.findall(r';([a-z][a-z0-9-]*)=("[^"]*"|[0-9-]+)', m[0])
+        params = re.findall(SIG_PARAM, m[0])
         created = next((int(v) for k, v in params if k == "created" and re.fullmatch(r"\d{9,11}", v)), None)
         out = []
         for k, v in params:
@@ -1148,10 +1156,7 @@ def self_test():
              ['{"purchase_id":"' + "5e288959" + "a" * 24 + '"}', ["pay", "--purchase", "5e288959" + "b" * 24, "--done"]])]
     for name, a, b in diff:
         t(f"{name} compares DIFFERENT", m(a) != m(b))
-    same = [("times, a clock, a pid, a purchase, a request, a port, a temporary folder",
-             "2026-12-01T22:02:38-05:00 21:02:40  purchase 5e288959 (pid 7056) request 1d0d3bc8 http://127.0.0.1:50298 /tmp/mcvp-s6r17eps/v",
-             "2026-12-01T22:00:24-05:00 21:00:26  purchase 9cb9bac9 (pid 95733) request fab6fe85 http://127.0.0.1:65096 /tmp/mcvp-zvccwhq0/v"),
-            ("a record's process id and measured seconds", {"requester": {"client_pid": 10588}, "expires_in_s": 599},
+    same = [("a record's process id and measured seconds", {"requester": {"client_pid": 10588}, "expires_in_s": 599},
              {"requester": {"client_pid": 98707}, "expires_in_s": 598}),
             ("a lifetime measured a moment later (599 s, 591 s)", {"expires_in_s": 599}, {"expires_in_s": 591}),
             ("a command's JSON output: its record's time and expiry both a moment later",
@@ -1221,9 +1226,26 @@ def self_test():
          lambda: m('sig1=("@authority");expires=1796177146;created=1796177086;keyid="k"'),
          lambda: m('sig1=("@authority");expires=1896177146;created=1796177086;keyid="k"')),
         ("a lifetime 9 s past against none left", lambda: m({"expires_in_s": -9}), lambda: m({"expires_in_s": 0}))]
+    timed_diff += [
+        ("a run's zone-less time the same day, 12:10:00 against 23:59:59",
+         lambda: ma("2026-12-01T12:00:00Z", "until 2026-12-01T12:10:00"), lambda: ma("2026-12-01T12:00:00Z", "until 2026-12-01T23:59:59")),
+        ("a time with its zone outside a run, the same day, 12:10:00 against 23:59:59",
+         lambda: m("until 2026-12-01T12:10:00Z"), lambda: m("until 2026-12-01T23:59:59Z")),
+        ("a zone-less time outside a run, the same day, 12:10:00 against 23:59:59",
+         lambda: m("until 2026-12-01T12:10:00"), lambda: m("until 2026-12-01T23:59:59"))]
     for name, a, b in timed_diff:
         t(f"{name} compares DIFFERENT", a() != b())
     timed_same = [
+        ("a signature's lifetime (60 s) from two runs, its parameters JSON-escaped with a bare word, a boolean and a key "
+         "with an underscore between created and expires",
+         lambda: m('{"Signature-Input":"sig1=(\\"@authority\\");created=1796177086;keyid=\\"k\\";tag=web_bot;is_ok=true;expires=1796177146"}\n'),
+         lambda: m('{"Signature-Input":"sig1=(\\"@authority\\");created=1796180000;keyid=\\"k\\";tag=web_bot;is_ok=true;expires=1796180060"}\n')),
+        ("the same signature lifetime in plain text",
+         lambda: m('sig1=("@authority");created=1796177086;keyid="k";tag=web_bot;is_ok=true;expires=1796177146'),
+         lambda: m('sig1=("@authority");created=1796180000;keyid="k";tag=web_bot;is_ok=true;expires=1796180060')),
+        ("times (each its run's start), a clock, a pid, a purchase, a request, a port, a temporary folder",
+         lambda: ma("2026-12-02T03:02:38Z", "2026-12-01T22:02:38-05:00 21:02:40  purchase 5e288959 (pid 7056) request 1d0d3bc8 http://127.0.0.1:50298 /tmp/mcvp-s6r17eps/v"),
+         lambda: ma("2026-12-02T03:00:24Z", "2026-12-01T22:00:24-05:00 21:00:26  purchase 9cb9bac9 (pid 95733) request fab6fe85 http://127.0.0.1:65096 /tmp/mcvp-zvccwhq0/v")),
         ("two runs an hour apart, each naming an end 10 minutes after it started",
          lambda: ma("2026-12-01T22:00:00.300Z", '{"since":"2026-12-01T22:00:00Z","expires":"2026-12-01T22:10:00Z"}\n'),
          lambda: ma("2026-12-01T23:00:00.700Z", '{"since":"2026-12-01T23:00:01Z","expires":"2026-12-01T23:10:01Z"}\n')),
