@@ -254,14 +254,16 @@ func amountLine(_ line: String, cardCurrency: String?) -> (Money?, String?) {
     var t = line.replacingOccurrences(of: "^(?:\(sp)|[:=-])+", with: "", options: .regularExpression)
     t = t.replacingOccurrences(of: "\(sp)+$", with: "", options: .regularExpression)
     let symbols = "US\\$|CA\\$|C\\$|A\\$|AU\\$|NZ\\$|HK\\$|S\\$|\\$|€|£|¥|₹"
-    // A line that doesn't start like an amount isn't one ("Total savings $1.00", "Total VAT 12.00"): not this place.
+    // A line with no digit at all isn't an amount: not this place. One with a digit is an amount or a refusal ("Total
+    // MX$1000.00", "Total 1000 pesos": never passed over so another place could win).
+    if !matches(t, "[0-9]") { return (nil, "no amount follows it") }
     if !matches(t, "^(?:\(symbols)|[0-9])") {
         guard let code = t.range(of: "^[A-Z]{3}(?![A-Za-z])", options: .regularExpression).map({ String(t[$0]) }), iso4217Codes.contains(code) else {
-            return (nil, "no amount follows it")
+            return (nil, "its amount can't be read one way only (it doesn't start with a currency or a number)")
         }
     }
     let number = "(\\d{1,3}(?:[,.\\u00A0\\u202F ]\\d{3})+(?:[.,]\\d{1,3})?|\\d+(?:[.,]\\d{1,3})?)"
-    let phrase = "(?:(?i:incl\\.? (?:vat|tax)|including (?:vat|tax)|(?:vat|tax) included)|\\d{1,4} items?|\\(\\d{1,4} items?\\))"
+    let phrase = "(?:(?i:incl\\.? (?:vat|tax)|including (?:vat|tax)|(?:vat|tax) included)|([1-9]\\d{0,3}) items?|\\(([1-9]\\d{0,3}) items?\\))"
     let pattern = "^(?:(\(symbols)|[A-Z]{3})\(sp)*)?\(number)(?:\(sp)*(\(symbols)|[A-Z]{3}))?(?:[,;:]?\(sp)+\(phrase))?\\.?$"
     guard let rx = try? NSRegularExpression(pattern: pattern) else { return (nil, "internal error") }
     let ns = t as NSString
@@ -270,6 +272,10 @@ func amountLine(_ line: String, cardCurrency: String?) -> (Money?, String?) {
     }
     func g(_ i: Int) -> String? { m.range(at: i).location == NSNotFound ? nil : ns.substring(with: m.range(at: i)) }
     let num = g(2) ?? ""
+    // An item count of three digits right after a number with no cents could be its thousands group ("$1 500 items").
+    if let count = g(4) ?? g(5), count.count == 3, !matches(num, "[.,][0-9]{1,2}$") {
+        return (nil, "its amount can't be read one way only (its item count could be part of the number)")
+    }
     if let a = g(1), let b = g(3), a != b, !(a == "€" && b == "EUR"), !(a == "EUR" && b == "€") {
         return (nil, "it names two currencies")
     }
@@ -300,9 +306,28 @@ func payableLabelProblem(_ label: String) -> String? {
     return nil
 }
 
+/// Whether a line right after an amount's line could carry the amount on: its first token doesn't start with a letter
+/// (a digit, a mark, an operator, a currency symbol), or it's a single letter, a currency code in any case, a scale or
+/// operator word, or an exponent ("e3", "e+3").
+func amountContinues(_ line: String) -> Bool {
+    let t = line.drop(while: { $0.unicodeScalars.allSatisfy { amountSpaces.contains($0) } })
+    guard let first = t.unicodeScalars.first else { return false }
+    guard first.isASCII && first.properties.isAlphabetic else { return true }
+    let token = String(t.prefix(while: { !$0.isWhitespace }))
+    let word = String(token.prefix(while: { $0.isASCII && $0.isLetter })).lowercased()
+    return word.count == 1 || iso4217Codes.contains(word.uppercased()) || amountScaleWords.contains(word)
+        || matches(token.lowercased(), "^e[+-]?[0-9]")
+}
+
+/// Words that scale or operate on an amount (on the line after it, they refuse it).
+let amountScaleWords: Set<String> = ["k", "m", "b", "t", "bn", "mn", "mm", "tn", "mln", "bln", "mio", "mrd", "thou", "hundred", "hundreds",
+                                     "thousand", "thousands", "million", "millions", "milliard", "milliards", "billion", "billions",
+                                     "trillion", "trillions", "lakh", "lakhs", "lac", "lacs", "crore", "crores", "cr", "mil", "mill",
+                                     "grand", "dozen", "dozens", "x", "times", "plus", "minus", "per", "in", "of", "and", "or"]
+
 /// The word right before a label, past spaces and dashes ("Sub-" and "Sub " both give "sub"), lower-cased.
 func wordBefore(_ before: String) -> String {
-    let seps: Set<Character> = [" ", "\t", "\n", "\r", "\u{00A0}", "\u{202F}", "-", "\u{2010}", "\u{2011}", "\u{2012}", "\u{2013}", "\u{2014}", "_", "\u{00B7}"]
+    let seps: Set<Character> = [" ", "\t", "\n", "\r", "\u{00A0}", "\u{202F}", "\u{2009}", "-", "\u{2010}", "\u{2011}", "\u{2012}", "\u{2013}", "\u{2014}", "_", "\u{00B7}"]
     var t = Substring(before)
     while let c = t.last, seps.contains(c) { t = t.dropLast() }
     var w = ""
@@ -317,7 +342,7 @@ func wordBefore(_ before: String) -> String {
 /// refused, so the agent hands payment to the user. `texts` are rendered text (page mode: the one element's; then the
 /// words before each place are read from the same text), or, with `befores`, text starting at each place the browser
 /// showed the label and the words before it (human mode).
-func parsePageTotal(_ texts: [String], befores: [String]? = nil, cardCurrency: String?, label: String = "Total") -> (Money?, String?) {
+func parsePageTotal(_ texts: [String], befores: [String]? = nil, cardCurrency: String?, label: String = "Total", cut: Bool = false) -> (Money?, String?) {
     if let w = payableLabelProblem(label) { return (nil, w) }
     let esc = NSRegularExpression.escapedPattern(for: label).replacingOccurrences(of: "\\ ", with: " ").replacingOccurrences(of: " ", with: "[ \\t\\u00A0\\u202F\\u2009]+")
     guard let lrx = try? NSRegularExpression(pattern: "(?<![\\p{L}\\p{N}])" + esc + "(?![\\p{L}\\p{N}])", options: [.caseInsensitive]) else {
@@ -327,6 +352,7 @@ func parsePageTotal(_ texts: [String], befores: [String]? = nil, cardCurrency: S
     var why: String?
     for (i, text) in texts.prefix(20).enumerated() {
         let t = String(text.prefix(relayTextMax))
+        let textCut = cut || text.count > relayTextMax          // what's here ends at a cut, not the page's text's end
         let ns = t as NSString
         for m in lrx.matches(in: t, range: NSRange(location: 0, length: ns.length)).prefix(50) {
             var before = ns.substring(to: m.range.location)
@@ -335,12 +361,20 @@ func parsePageTotal(_ texts: [String], befores: [String]? = nil, cardCurrency: S
                 before = bs[i]
             }
             if nonPayableTotalWords.contains(wordBefore(String(before.suffix(40)))) { continue }
+            // ...nor one whose next word names a part of the price ("Total savings $1.00").
+            if let next = ns.substring(from: m.range.location + m.range.length).range(of: "^[ \\t\\u00A0\\u202F\\u2009:=-]*([A-Za-z]+)", options: .regularExpression),
+               nonPayableTotalWords.contains(String(ns.substring(from: m.range.location + m.range.length)[next])
+                .trimmingCharacters(in: CharacterSet.letters.inverted).lowercased()) { continue }
             // The amount's line: the rest of the label's line, or, when that holds only separators, the next non-empty
             // line. Lines end at any line break, before anything is matched.
+            let afterLabel = ns.substring(from: m.range.location + m.range.length).unicodeScalars
             var lines: [String] = [""]
-            for c in ns.substring(from: m.range.location + m.range.length).unicodeScalars.prefix(1024) {
+            for c in afterLabel.prefix(1024) {
                 if amountLineBreaks.contains(c) { lines.append("") } else { lines[lines.count - 1].unicodeScalars.append(c) }
             }
+            // The last line read ends at a cut (the window, or the page's text cut at relayTextMax), not at a break or the
+            // text's end: the amount's line, and the next non-empty one, must both end before it.
+            let lastCut = afterLabel.count > 1024 || textCut
             func blank(_ x: String) -> Bool { x.unicodeScalars.allSatisfy { amountSpaces.contains($0) } }
             var at = 0
             if matches(lines[0], "^(?:[ \\t\\u00A0\\u202F\\u2009]|[:=-])*$") {
@@ -348,6 +382,15 @@ func parsePageTotal(_ texts: [String], befores: [String]? = nil, cardCurrency: S
             }
             let amountText = at < lines.count ? lines[at] : ""
             var (money, w) = amountLine(amountText, cardCurrency: cardCurrency)
+            let nextAt = lines.indices.dropFirst(at + 1).first(where: { !blank(lines[$0]) })
+            if money != nil, lastCut, at >= lines.count - 1 || nextAt == nil || nextAt == lines.count - 1 {
+                (money, w) = (nil, "its amount can't be read one way only (its line, or the next, goes on past what's read)")
+            }
+            // The next non-empty line can't carry the amount on: it starts with a word, and not one that scales it, an
+            // operator, a single letter or a currency code ("million", "x 100", "K", "GBP", "eur"; "234.00", "+ $990", "£").
+            if money != nil, let n = nextAt, amountContinues(lines[n]) {
+                (money, w) = (nil, "its amount can't be read one way only (the line after it could carry it on)")
+            }
             // A break other than a plain line feed or return (a vertical tab, a form feed, U+2028, U+2029, U+0085) may not
             // show as one: a total near one isn't read.
             if money != nil, ns.substring(from: m.range.location + m.range.length).unicodeScalars.prefix(1024)
@@ -818,13 +861,35 @@ func paymentSelftest(_ check: (String, Bool) -> Void) {
         ("Total\n12.34 USD\u{200B}", nil, nil, nil), ("Total\u{2028}$1.5 million", nil, nil, nil), ("Total $1.5\u{000B}000", nil, nil, nil),
         ("Total $12.34", nil, 1234, "USD"), ("Total: USD 12.34", nil, 1234, "USD"), ("Total 12.34 EUR", nil, 1234, "EUR"),
         ("Total \u{20AC}1 234,56", nil, 123456, "EUR"), ("Total JPY 1200", nil, 1200, "JPY"), ("Total 12.34 \u{00A3}", nil, 1234, "GBP"),
-        ("Total:\n$12.34", nil, 1234, "USD"), ("Total: \n $9.99 \n Pay now", nil, 999, "USD"), ("Total $12.34 tax included", nil, 1234, "USD"), ("Total \u{20AC}12.34  EUR", nil, 1234, "EUR"), ("Total $12.34 | 2 items", nil, nil, nil), ("Total 12.34 USD", nil, 1234, "USD"),
+        ("Total:\n$12.34", nil, 1234, "USD"), ("Total: \n $9.99 \n Pay now", nil, 999, "USD"), ("Total $12.34 tax included", nil, 1234, "USD"),
+        // ...the next non-empty line can't carry the amount on; a line with a digit is an amount or a refusal; item counts
+        // [1-9]\d{0,3}, never three digits right after a number with no cents.
+        ("Total $1.5\nmillion", nil, nil, nil), ("Total:\n$1.5\nmillion", nil, nil, nil), ("Total $1.5\nK", nil, nil, nil),
+        ("Total $1\n234.00", nil, nil, nil), ("Total:\n$1\n,000.00", nil, nil, nil), ("Total:\n$12\n.99", nil, nil, nil),
+        ("Total $10\nx 100", nil, nil, nil), ("Total $10\n+ $990", nil, nil, nil), ("Total $10\nplus $990", nil, nil, nil),
+        ("Total $12.34\nGBP", nil, nil, nil), ("Total:\n$12.34\neur", nil, nil, nil), ("Total:\n$12.34\n\u{00A3}", nil, nil, nil),
+        ("Total:\n$12.34\nPlace order", nil, 1234, "USD"), ("Total $12.34\nPay now", nil, 1234, "USD"), ("Total\n$12.34", nil, 1234, "USD"),
+        ("Total MX$1000.00\nTotal $1.00", nil, nil, nil), ("Total R$1000.00\nTotal $1.00", nil, nil, nil), ("Total NT$1000.00\nTotal $1.00", nil, nil, nil),
+        ("Total 1000 pesos\nTotal $1.00", nil, nil, nil), ("Total $1 000 items", nil, nil, nil), ("Total \u{20AC}1 000 items", nil, nil, nil),
+        ("Total $1, 000 items", nil, nil, nil), ("Total $1 500 items", nil, nil, nil), ("Total $1 234 items", nil, nil, nil), ("Total $12.34 0 items", nil, nil, nil),
+        ("Total $12, 2 items", nil, 1200, "USD"), ("Total $12.34 (120 items)", nil, 1234, "USD"), ("Sub\u{2009}total $1.00", nil, nil, nil), ("Total \u{20AC}12.34  EUR", nil, 1234, "EUR"), ("Total $12.34 | 2 items", nil, nil, nil), ("Total 12.34 USD", nil, 1234, "USD"),
         ("Total: 1 234,56 €", nil, 123456, "EUR"), ("Total 12,5 €", nil, 1250, "EUR"), ("Total $1,234,567.89", nil, 123456789, "USD"),
         ("Total €12,345", nil, 1234500, "EUR"), ("Total 12.34USD", nil, 1234, "USD"), ("Total $0.99", nil, 99, "USD"), ("Total: 12,34\u{00A0}€", nil, 1234, "EUR")]
     for (text, cur, want, wantCur) in totals {
         let (m, _) = parsePageTotal([text], cardCurrency: cur)
         check("page total '\(text)'", m?.minor == want && m?.currency == wantCur)
     }
+    // Nothing read past the window after the label, nor past the end of a page's text cut at relayTextMax.
+    let pad = { (n: Int, c: String) in String(repeating: c, count: n) }
+    let windowed = ["Total" + pad(1022, " ") + "$1000.00", "Total $1.5" + pad(1020, " ") + "million", "Total $12.34" + pad(1020, " ") + "GBP",
+                    "Total $1.50\n" + pad(1020, " ") + "\u{200B}", "Total" + pad(1022, "\u{00A0}") + "$1000.00", "Total:" + pad(1020, "\n") + "$1000.00",
+                    "Total $12.34" + pad(1020, "\u{00A0}") + "GBP"]
+    check("page totals: an amount's line, or the next, that goes on past the window read after the label is refused "
+          + "(padding of spaces, no-break spaces or line feeds)", windowed.allSatisfy { parsePageTotal([$0], cardCurrency: nil).0 == nil })
+    check("page totals: a page's text cut at relayTextMax right after the amount is refused (cut: true), read when it isn't cut",
+          parsePageTotal(["Total $12.34"], cardCurrency: nil, cut: true).0 == nil
+          && parsePageTotal(["Total $12.34\nPay now\n"], cardCurrency: nil, cut: true).0?.minor == 1234
+          && parsePageTotal([pad(relayTextMax - 12, "x") + "Total $12.34" + "\nmillion"], cardCurrency: nil).0 == nil)
     check("caps amounts", parseMajorAmount("50", currency: "USD") == 5000 && parseMajorAmount("49.9", currency: "USD") == 4990
           && parseMajorAmount("1200", currency: "JPY") == 1200 && parseMajorAmount("1.5", currency: "JPY") == nil && parseMajorAmount("-1", currency: "USD") == nil
           && parseCapPeriod("200/30d", currency: "USD").map { $0.0 == 20000 && $0.1 == 30 * 86400 } == true)

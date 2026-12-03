@@ -4129,7 +4129,14 @@ a purchase sends one.
    character outside printable ASCII, the listed spaces (space, tab, no-break, narrow no-break, thin space) and those
    symbols refuses it (`$1.2345`, `$12.34.56`, `CHF 1'234.50`, `$1 2345.00`, `$1e3`, `1 USD million`, `1 € 234.00`,
    `$5 hundred`, `$10 x 100`, `$12.34, GBP`, `$12.34 in EUR`), and so does such a character on the line right after the
-   amount's. So `Total $12.34`, `Total: USD 12.34`, `Total 12.34 EUR`, `Total €1 234,56`, `Total JPY 1200`, `Total
+   amount's. That next non-empty line can't carry the amount on either: it must start with a word, and not a single
+   letter, a currency code in any case, or a word that scales or operates on it (`$1.5` then `million`, `K`, `GBP`,
+   `+ $990`, `234.00`: refused; `Place order`, `Pay now`: fine). Nothing is read past what's read after the label (1,024
+   characters) or past the end of a page's text cut at 8,192: an amount's line, or the next, that goes on past it is
+   refused. A line with a digit is an amount or a refusal, never passed over (`Total MX$1000.00` beside a second
+   `Total $1.00` refuses the total); only a place whose next word names a part of the price (`Total savings`) or whose
+   line holds no digit doesn't count. An item count is 1 to 9999 with no leading zero, and three digits right after a
+   number with no cents refuse it (`$1 500 items` could be $1,500). So `Total $12.34`, `Total: USD 12.34`, `Total 12.34 EUR`, `Total €1 234,56`, `Total JPY 1200`, `Total
    $12.34 incl. VAT` and `Total $12 2 items` read; `Total $100.00 Total savings $1.00` on one line doesn't (on two
    lines, the first reads). More totals are refused this way and the agent hands payment to you: the accepted cost of
    never reading part of a number as the total. Only

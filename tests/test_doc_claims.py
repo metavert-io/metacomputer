@@ -1006,6 +1006,11 @@ def amount_runs_on():
             and "if amountLineBreaks.contains(c) { lines.append(\"\") }" in pt
             and "let (money, w) = amountLine(amountText, cardCurrency: cardCurrency)" not in pt and "var (money, w) = amountLine(amountText, cardCurrency: cardCurrency)" in pt
             and "numberRunsOn" not in p and "amountMagnitudeWords" not in p
+            and "if money != nil, lastCut, at >= lines.count - 1 || nextAt == nil || nextAt == lines.count - 1 {" in pt
+            and "if money != nil, let n = nextAt, amountContinues(lines[n]) {" in pt
+            and 'if !matches(t, "[0-9]") { return (nil, "no amount follows it") }' in f
+            and 'if let count = g(4) ?? g(5), count.count == 3, !matches(num, "[.,][0-9]{1,2}$") {' in f
+            and "let textCut = cut || text.count > relayTextMax" in pt
             and 'if let mm = money { found.append(mm) } else if let ww = w, ww != "no amount follows it" { why = ww }' in p)
 
 
@@ -3875,6 +3880,11 @@ CLAIMS = [
                     r"one phrase .*? Any other word, number, symbol, punctuation, currency, or a\s+character outside printable ASCII, "
                     r"the listed spaces .*? and those\s+symbols refuses it",
      lambda m: amount_runs_on()),
+    ("SECURITY.md", r"That next non-empty line can't carry the amount on either: .*? Nothing is read past what's read after the "
+                    r"label \(1,024\s+characters\) or past the end of a page's text cut at 8,192: .*? A line with a digit is an amount or "
+                    r"a refusal, never passed over .*? An item count is 1 to 9999 with no leading zero",
+     lambda m: amount_runs_on() and "relayTextMax = 8192" in raw("vault/Codes.swift") and ".prefix(1024)" in raw("vault/Payments.swift")
+     and "gr.cut = cut" in raw("vault/Guest.swift") and "cut: read.cut)" in raw("vault/PaymentServer.swift")),
     ("docs/payments.md", r"or an amount whose line holds anything\s+but `\[currency\] number \[currency\]` and one phrase .*? the "
                          r"whole line must\s+match",
      lambda m: amount_runs_on()),

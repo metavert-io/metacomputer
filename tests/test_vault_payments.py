@@ -3038,6 +3038,40 @@ def run(td, procs):
               and r11b.returncode == 0 and js(r11b.stdout).get("total") == "USD 0.50"
               and all(f"PASS  page total '{t}'" in st.stdout for t in shapes11),
               (bad11, r11b.stdout[-200:], [ascii(t) for t in shapes11 if f"PASS  page total '{t}'" not in st.stdout]))
+        # T12 (the seventh review). The edges of the whole-line grammar: nothing read past the window after the label; the
+        # next non-empty line can't carry the amount on; a line with a digit is an amount or a refusal (another "Total"
+        # can't win); a three-digit item count right after a number with no cents could be its thousands group.
+        bad12 = {}
+        for txt in ("Total $1.5\nmillion", "Total $10\n+ $990", "Total $12.34\nGBP", "Total MX$1000.00\nTotal $1.00",
+                    "Total 1000 pesos\nTotal $1.00", "Total $1 500 items", "Total $1.5" + " " * 1020 + "million",
+                    "Total" + " " * 1022 + "$1000.00"):
+            sflag("read-text", txt)
+            r12 = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
+            bad12[ascii(txt[:40])] = (r12.returncode, js(r12.stdout).get("reason", "")[:140])
+            if r12.returncode == 0:
+                client("pay", "--purchase", js(r12.stdout).get("purchase_id") or "0" * 32, "--done")
+        sflag("read-text", "Total:\n$0.40\nPlace order")
+        r12b = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
+        client("pay", "--purchase", js(r12b.stdout).get("purchase_id") or "0" * 32, "--done")
+        sflag("read-text", "Total $1.00")
+        shapes12 = ["Total $1.5\nmillion", "Total:\n$1.5\nmillion", "Total $1.5\nK", "Total $1\n234.00", "Total:\n$1\n,000.00",
+                    "Total:\n$12\n.99", "Total $10\nx 100", "Total $10\n+ $990", "Total $10\nplus $990", "Total $12.34\nGBP",
+                    "Total:\n$12.34\neur", "Total:\n$12.34\n\u00a3", "Total:\n$12.34\nPlace order", "Total $12.34\nPay now",
+                    "Total\n$12.34", "Total MX$1000.00\nTotal $1.00", "Total R$1000.00\nTotal $1.00", "Total NT$1000.00\nTotal $1.00",
+                    "Total 1000 pesos\nTotal $1.00", "Total $1 000 items", "Total \u20ac1 000 items", "Total $1, 000 items",
+                    "Total $1 500 items", "Total $1 234 items", "Total $12.34 0 items", "Total $12 2 items", "Total $12, 2 items",
+                    "Total JPY 1200, 2 items", "Total \u20ac1 234 2 items", "Total $12.34 (2 items)", "Total $12.34 (120 items)",
+                    "Sub\u2009total $1.00"]
+        check("T12: an agent card at a page whose total goes on into the next line (million, + $990, GBP), whose first \"Total\" "
+              "has a digit but no amount (MX$1000.00, 1000 pesos) beside a second, whose item count could be a thousands group "
+              "($1 500 items), or whose line goes on past the window read (1,020 spaces), pays nothing; \"Total:\" with \"$0.40\" "
+              "then \"Place order\" is paid as USD 0.40; and the selftest's shapes and windows",
+              all(v[0] == 2 and "can't be read one way only" in v[1] for v in bad12.values())
+              and r12b.returncode == 0 and js(r12b.stdout).get("total") == "USD 0.40"
+              and all(f"PASS  page total '{t}'" in st.stdout for t in shapes12)
+              and "PASS  page totals: an amount's line, or the next, that goes on past the window" in st.stdout
+              and "PASS  page totals: a page's text cut at relayTextMax" in st.stdout,
+              (bad12, r12b.stdout[-200:], [ascii(t) for t in shapes12 if f"PASS  page total '{t}'" not in st.stdout]))
         check("T9: an agent card at a page whose total has an invisible character after a space, punctuation after the spaces, "
               "or a second currency two spaces on, pays nothing (refused: can't be read one way only, or two currencies); and "
               "the selftest's shapes (any character outside printable ASCII and the known symbols refused; 12.34  USD and "

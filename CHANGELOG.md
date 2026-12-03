@@ -262,7 +262,14 @@ All notable changes to metacomputer are recorded here. The format follows
   12.34USD" read. Tests: the selftest's page totals (every shape from the reviews) and `tests/test_vault_payments.py`
   section 15 (S2, T3, T7-T11: those totals refused, "Total $1.23 2 items", "Total $1, 2 items", "Total $2 2 items" and
   "Total:" with "$0.50 incl. VAT" on the next line paid as they say); section 7's totals with two places now on lines
-  of their own, as a page lays them out.
+  of their own, as a page lays them out. Its edges (round seven): nothing is read past the 1,024 characters read after
+  the label or the end of a page's text cut at 8,192 (an amount's line, or the next, that goes on past it is refused);
+  the next non-empty line can't carry the amount on (a line starting with anything but a word, or with a single
+  letter, a currency code in any case, or a scale or operator word: "$1.5" then "million", "K", "GBP", "+ $990" are
+  refused; "Pay now" is fine); a line with a digit is an amount or a refusal, so "Total MX$1000.00" or "Total 1000
+  pesos" beside a second "Total $1.00" refuses the total; "Total savings" (a part of the price named after the label)
+  isn't a place; an item count is 1-9999 without a leading zero, and three digits right after a number with no cents
+  refuse it ("$1 500 items"); a thin space counts in the word before the label ("Sub\u2009total"). Test: T12.
 - **A result the hub's checks didn't finish no longer goes out as if checked** (`lib/hubguards/__init__.py` run_each;
   SECURITY.md "The hub and its guards", "Hidden page text"). The steps the hub runs on a call's result shared one try:
   one that raised skipped every step after it, and the answer still went out. A `run_steps` answer whose

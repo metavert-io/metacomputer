@@ -458,7 +458,8 @@ final class GuestRunner {
         let allowed = request["origins"] as? [String] ?? []
         let origin = (o["origin"] as? String).flatMap { v in allowed.first { $0 == v } }
         var text = ""
-        if let tx = o["text"] { guard let s = tx as? String else { return GuestRead(ok: false, origin: nil, text: "", links: [], reason: "the VM side answered in an unexpected form") }; text = String(s.prefix(relayTextMax)) }
+        var cut = false
+        if let tx = o["text"] { guard let s = tx as? String else { return GuestRead(ok: false, origin: nil, text: "", links: [], reason: "the VM side answered in an unexpected form") }; text = String(s.prefix(relayTextMax)); cut = s.count > relayTextMax }
         var links: [String] = []
         if let ls = o["links"] {
             guard let arr = ls as? [Any], arr.count <= 20, arr.allSatisfy({ ($0 as? String).map { $0.count <= codeLinkMax } ?? false }) else {
@@ -467,6 +468,7 @@ final class GuestRunner {
             links = arr.compactMap { $0 as? String }
         }
         var gr = GuestRead(ok: origin != nil, origin: origin, text: text, links: links, reason: origin == nil ? "the VM reported a page outside --from's site" : nil)
+        gr.cut = cut
         if let v = o["visible"] as? NSNumber, CFGetTypeID(v) == CFBooleanGetTypeID() { gr.visible = v.boolValue }
         if let tc = o["top_checked"] as? NSNumber, CFGetTypeID(tc) == CFBooleanGetTypeID(), request["top_origins"] != nil { gr.topChecked = tc.boolValue }
         return gr
@@ -482,6 +484,7 @@ struct GuestRead {
     var reason: String?
     var visible: Bool? = nil        // a total's element is shown (what=total), as the VM's helper says
     var topChecked = false          // the helper held the tab itself to top_origins
+    var cut = false                 // the page's text was longer than relayTextMax: what's here ends at a cut, not its end
 }
 
 /// Why a fill or a check failed, in this process's words: the reasons secret-fill gives, matched by what they say,

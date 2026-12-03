@@ -666,7 +666,7 @@ extension UnlockServer {
             return (nil, "this VM's fill helper is older than purchases need (it can't hold the tab to the shop or tell a shown total): rebuild the VM")
         }
         guard read.visible == true else { return (nil, "the element --total-selector names isn't shown on the page") }
-        return parsePageTotal([read.text], cardCurrency: currency, label: label)
+        return parsePageTotal([read.text], cardCurrency: currency, label: label, cut: read.cut)
     }
 
     // MARK: pay: start a purchase
