@@ -117,7 +117,8 @@ def _rule_site_read(msg, tool, args=None, sites=None):
     hub masks it, and its free text not kept, from the first read (the relay sees it before the hub does). sites: the
     relay's own window id -> site (None: a whole read showed none), from the reads it saw: a filtered or diff read, a
     verify_state or a batch of a window last seen on a rule's site counts, and so does one of a window whose site the
-    relay never saw while any rule exists (fail-closed: until a read of it shows its site, or a whole read shows none).
+    relay never saw while any rule exists (fail-closed: until a read of it shows its site, or a whole read shows none),
+    and so does any result whose call names no window while any rule exists (or the rules file can't be read).
     A check that fails counts as one."""
     try:
         res = msg.get("result") if isinstance(msg, dict) else None
@@ -141,8 +142,10 @@ def _rule_site_read(msg, tool, args=None, sites=None):
         if not rules or sites is None:
             return False
         from hubguards.site_secrets import named_windows
-        wins = {wid} if one else named_windows(None, tool, args, res)
-        return any(w not in sites or (sites[w] and sites[w] in rules) for w in wins if w is not None)
+        wins = {w for w in ({wid} if one else named_windows(None, tool, args, res)) if w is not None}
+        if not wins:
+            return True             # (a result its call names no window for: the clipboard, a script, any page's)
+        return any(w not in sites or (sites[w] and sites[w] in rules) for w in wins)
     except Exception:
         return True
 
@@ -273,6 +276,7 @@ class ActionLog:
         self.closed = False
         self.sign_error = None
         self.started = {}
+        self.state_lock = threading.Lock()             # started, call_args, window_sites: the relay's two threads
         self.call_args = collections.OrderedDict()     # call id -> its arguments, until its result
         self.window_sites = collections.OrderedDict()  # window id -> its site (None: a whole read showed none)
         self._append({"type": "start", "format": FORMAT, "file": self.name, "session": session,
@@ -335,10 +339,11 @@ class ActionLog:
 
     def call(self, call_id, tool, args, client=None):
         """client: the hub's note on whose call it is (kind, pid, agent pid, project, driver session)."""
-        self.started[call_id] = time.time()
-        self.call_args[call_id] = args          # (its window, for the result: _rule_site_read)
-        while len(self.call_args) > 4096:
-            self.call_args.popitem(last=False)
+        with self.state_lock:
+            self.started[call_id] = time.time()
+            self.call_args[call_id] = args          # (its window, for the result: _rule_site_read)
+            while len(self.call_args) > 4096:
+                self.call_args.popitem(last=False)
         rec = {"type": "call", "id": call_id, "tool": tool, "args": args if self.keep_text else redact(args)}
         if client:
             rec["client"] = client
@@ -347,15 +352,18 @@ class ActionLog:
     def result(self, call_id, tool, msg, own=False):
         """own: the message is the relay's own words (a connection that closed, an answer too complex), never the
         VM's."""
-        t0 = self.started.pop(call_id, None)
-        args = self.call_args.pop(call_id, None)
+        with self.state_lock:
+            t0 = self.started.pop(call_id, None)
+            args = self.call_args.pop(call_id, None)
         rec = {"type": "result", "id": call_id, "tool": tool,
                "ms": int((time.time() - t0) * 1000) if t0 else None}
         # Masked first: what's cut short, fingerprinted or kept is the masked result, never the raw one.
         try:
             if cardmask is None or secretmask is None:
                 raise RuntimeError("no masker")
-            held = _secret_strong() or _rule_site_read(msg, tool, args, self.window_sites)
+            held = _secret_strong()
+            with self.state_lock:               # (the window's site remembered whatever else holds it)
+                held = _rule_site_read(msg, tool, args, self.window_sites) or held
             msg = copy.deepcopy(msg)
             cardmask.mask_value(msg, _card_hints())
             secretmask.mask_value(msg, strong=held)

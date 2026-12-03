@@ -52,6 +52,7 @@ import stat
 import threading
 import time
 import urllib.parse
+from itertools import compress, count
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FORMATS_FILE = os.path.join(HERE, "secret_formats.json")
@@ -519,30 +520,67 @@ class _EverySite(frozenset):
 
 
 EVERY_SITE = _EverySite()
-_CAND_RUN = re.compile(r"[^\s\"'<>`]{8,}")
-_CAND_CUT = re.compile(r"[=:,;&|()\[\]{}]")
+DIGEST_Q = 8                # every window's display finds a value again by its first 8 characters, then whole
+MAX_DIGEST_VALUE = 65536    # ...for a value up to this long (longer: no read ends it, fail-closed)
+MAX_LENGTHS = 32            # ...of at most this many lengths (more: likewise)
+SCAN_MAX = 16_000_000       # characters of one message searched (more: that read doesn't count as read whole)
+CHECKS_MAX = 100_000        # whole-value checks in one message (more: likewise)
 
 
-def candidates(value, strong_found=()):
-    """Every string a value seen elsewhere could be in a message, for its digest (CaptureState.every window's
-    display): what the detectors find at full strength, each string whole, each run between spaces and quotes, and
-    its pieces between = : , ; & | and brackets (with and without a trailing . , ! ?); at least MIN_REGISTERED
-    characters, at most MAX_VALUE."""
-    out = {v for v in strong_found if MIN_REGISTERED <= len(v) <= MAX_VALUE}
+def _digest(salt, value):
+    return hashlib.sha256(salt + value.encode("utf-8", "surrogateescape")).digest()
 
-    def add(x):
-        if MIN_REGISTERED <= len(x) <= MAX_VALUE:
-            out.add(x)
-    for where, holder, k, _field, _cue in list(_walk_strings(value)):
-        s = neutral(k if where == "key" else holder[k])
-        add(s)
-        add(s.strip())
-        for m in _CAND_RUN.finditer(s):
-            run = m.group()
-            for p in [run] + _CAND_CUT.split(run):
-                add(p)
-                add(p.rstrip(".,!?"))
-    return out
+
+def _strings(value):
+    """Every string in a JSON value (keys too), an image's or a sound's bytes left out (_binary); bounded."""
+    stack, seen = [value], 0
+    while stack:
+        v = stack.pop()
+        seen += 1
+        if seen > MAX_NODES:
+            raise Unfinished("too many values to check")
+        if isinstance(v, str):
+            yield v
+        elif isinstance(v, dict):
+            skip = _binary(v)
+            for k, x in v.items():
+                if isinstance(k, str):
+                    yield k
+                if k not in skip:
+                    stack.append(x)
+        elif isinstance(v, list):
+            stack.extend(v)
+
+
+def find_held(value, index, salt):
+    """(every value every window's display saw that a JSON value shows, whether it was searched whole): an exact
+    search of every string, as replace_values sees it (neutral()), for every value at every position. index: (the keyed
+    hash of each value's first DIGEST_Q characters -> its lengths, the values' salted digests). Each position whose
+    first DIGEST_Q characters hash to one of them (Python's keyed string hash, at C speed) is checked whole (salted
+    SHA-256): no splitting, so a value inside a path, a quoted or escaped string, brackets or a sentence is found. Past
+    SCAN_MAX characters or CHECKS_MAX checks it stops: (what it found, False)."""
+    pre, digests = index
+    found, chars, checks = set(), 0, 0
+    if not pre:
+        return found, True
+    has = pre.__contains__
+    for s in _strings(value):
+        s = neutral(s)
+        if len(s) < DIGEST_Q:
+            continue
+        chars += len(s)
+        if chars > SCAN_MAX:
+            return found, False
+        heads = map(hash, map(s.__getitem__, map(slice, count(), range(DIGEST_Q, len(s) + 1))))
+        for i in compress(count(), map(has, heads)):
+            for n in pre.get(hash(s[i:i + DIGEST_Q]), ()):
+                checks += 1
+                if checks > CHECKS_MAX:
+                    return found, False
+                piece = s[i:i + n]
+                if len(piece) == n and _digest(salt, piece) in digests:
+                    found.add(piece)
+    return found, True
 
 
 def read_problem(args, res):
@@ -1019,7 +1057,7 @@ class CaptureState:
         if d is None:
             d = self.displays[window] = {"since": since, "strong": bool(strong), "seq": self._seq}
             if window is None:
-                d.update(digests=set(), clean=set(), listed=None, last_clean=self._seq, why={}, full=False)
+                d.update(index=({}, frozenset()), clean=set(), listed=None, last_clean=self._seq, why={}, full=False)
         else:
             d["strong"] = d["strong"] or bool(strong)
 
@@ -1142,7 +1180,18 @@ class CaptureState:
     def _dig(self, value):
         """A value's salted digest (this hub's own random salt): what every window's display keeps of a value it saw,
         never the value."""
-        return hashlib.sha256(self._salt + value.encode("utf-8", "surrogateescape")).digest()
+        return _digest(self._salt, value)
+
+    def windows_seen(self, ids):
+        """Windows a list showed (any list_windows, a filtered one too, launch_app's answer, the hub's own lists): an
+        unfiltered list that no longer names one later takes its display off (windows_listed)."""
+        with self.lock:
+            for w in ids:
+                if isinstance(w, int) and not isinstance(w, bool):
+                    self.listed_ever[w] = True
+                    self.listed_ever.move_to_end(w)
+            while len(self.listed_ever) > 4096:
+                self.listed_ever.popitem(last=False)
 
     def windows_listed(self, ids, seq=None, complete=True):
         """A list of every window (list_windows with no filter), its request numbered seq. complete: every entry in it
@@ -1196,24 +1245,26 @@ class CaptureState:
             return EVERY_WINDOW_NOTE.format(left=left) + (" " + EVERY_WINDOW_OWNER if owner else "")
 
     def mask_message(self, msg, window=None, pid=None, site=None, whole=False, bind=None, tool_answer=True, shows=(),
-                     seq=None, partial=None):
+                     seq=None, partial=None, capture=False):
         """A message from the driver with every secret found (and every live handle's value) replaced by its handle,
         in place. window: the one window the message is about (None: it may be any window's, like a batch's or a
         script's result); bind: the window a new handle is bound to when window is None (a batch's own window); shows:
         the windows a message from no one window is about (every window its call names: a batch's own, its steps',
         its observation's), each put on display with every window when it shows a secret. seq: its request's number
         (next_seq; 0: no request of the hub's, which ends nothing; None: a direct call, numbered now); partial: why a
-        read of window isn't whole.
+        read of window isn't whole; capture: the hub's own read for a capture (a value every window's display saw gets
+        a fresh handle there, as inside a --begin shield on that window, rather than the mask).
 
         Strength: a read of a window is checked at the strength that window went on display with, and on its rule's
         site or in a --begin shield on it; a message from no one window at the strongest of its windows' (shows, bind),
         and strongly while any --begin shield is on. The window is put on display when it showed a secret, or taken off
         when this is a whole read of it (whole: no query, nothing cut), sent after it went on, that shows none.
 
-        Every window's display (a message from no one window that showed a secret) keeps a digest of each value it saw.
-        While it's on, a value in any message whose digest is one of them is masked too (its handle, or MASK), and a
-        whole read of a window, sent after it (re)started, that has none of them counts that window as read for it
-        (windows_listed ends it). Returns (how many, whether a new handle was made, whether this message put a window
+        Every window's display (a message from no one window that showed a secret) keeps what finds each value it saw
+        again, never the value (find_held: an exact search of every string). While it's on, a value it finds in any
+        message is masked too (its handle, or MASK), and a whole read of a window, sent after it (re)started and searched
+        whole, that shows none of them counts that window as read for it (windows_listed ends it); a read that isn't
+        whole leaves a window as it was unless it shows one. Returns (how many, whether a new handle was made, whether this message put a window
         on display that wasn't: judged under the lock, as it does). Raises Unfinished when it can't finish.
         tool_answer: the message answers a tool call (not the driver's handshake or its tool list, where every long
         random string isn't masked: they're the driver's own words)."""
@@ -1229,18 +1280,22 @@ class CaptureState:
             begun = self.begun
             shown_strong = any(self.displays.get(w, {}).get("strong") for w in mine)
             every = self.displays.get(None)
-            digests = set(every["digests"]) if every is not None else set()
+            index = every["index"] if every is not None else None     # (replaced whole when it changes: read as is)
         if site is None and begun and begun["window_id"] in (None, home):
             site = begun["site"]
         strong = tool_answer and bool(
             shown_strong or self.strong(home, site)
             or (window is None and (begun is not None or any(self.strong(w, self.site_for(w)) for w in shows))))
         found = find_values(msg, strong=strong)
-        matched = set()
-        if digests:
-            matched = {c for c in candidates(msg, find_values(msg, strong=True)) if self._dig(c) in digests}
+        matched, complete = find_held(msg, index, self._salt) if index else (set(), True)
+        # A digest of each value this message may show, made before the lock (only those of live handles inside it).
+        digs = ({v: _digest(self._salt, v) for v in set(found) | matched if len(v) <= MAX_DIGEST_VALUE}
+                if window is None or every is not None else {})
+        # A value every window's display saw that no handle holds now is masked; inside a --begin shield on its window
+        # or in the hub's own read for a capture, it gets a fresh handle of that window (so it can be captured).
+        fresh_ok = capture or bool(begun and begun["window_id"] in (None, home))
         now = self.clock()
-        made, seen = [], []
+        made, seen = [], set()
         with self.lock:
             live = {h.value: h for h in self.handles.values() if h.value}
             values = dict.fromkeys(live, None)
@@ -1257,7 +1312,7 @@ class CaptureState:
                 values.setdefault(v, None)
 
             def handle_for(v):
-                seen.append(v)
+                seen.add(v)
                 h = live.get(v)
                 if h is not None and (not h.value or h.hid not in self.handles):
                     live.pop(v, None)       # pushed out earlier in this same message: a fresh handle below
@@ -1274,7 +1329,7 @@ class CaptureState:
                         h.window, h.pid, h.site = window, pid, site
                         h.shown = safe_site(site, live)
                     return h.text()
-                if len(v) > MAX_VALUE or (v in matched and v not in found):
+                if len(v) > MAX_VALUE or (v in matched and v not in found and not fresh_ok):
                     return MASK             # (too long for a handle; or a value every window's display saw, now unheld)
                 h = Handle(_new_hid(self.handles), v, home, pid, site, values.get(v) or "a secret", now, held=live)
                 h.nowin = window is None
@@ -1285,6 +1340,9 @@ class CaptureState:
                 return h.text()
             n = replace_values(msg, values, handle_for) - quiet[0]
             mark = self._seq                # (a request sent from now on has a higher number)
+            for v in seen - digs.keys():    # (a live handle's value this message showed)
+                if len(v) <= MAX_DIGEST_VALUE:
+                    digs[v] = _digest(self._salt, v)
             newly = False
             if n:
                 on = [window] if window is not None else [None] + sorted(shows)
@@ -1293,14 +1351,11 @@ class CaptureState:
                     self._display_on(w, now - PREROLL_S, strong)
                     self.displays[w]["seq"] = mark
                 if window is None:
-                    # Every window's display starts again: the values it saw kept as digests (with those it had), and
-                    # every window to be read again after a list sent from now on.
+                    # Every window's display starts again: the values it saw kept (a keyed hash of their first
+                    # characters, their length and a salted digest: never the value), with those it had; every window
+                    # to be read again after a list sent from now on.
                     d = self.displays[None]
-                    for v in seen:
-                        if len(d["digests"]) >= MAX_DIGESTS:
-                            d["full"] = True    # (more than it keeps: no read can show they're all gone)
-                            break
-                        d["digests"].add(self._dig(v))
+                    self._keep_values(d, seen, digs)
                     d.update(clean=set(), listed=None, last_clean=mark, why={})
             if window is not None:
                 dw = self.displays.get(window)
@@ -1310,17 +1365,48 @@ class CaptureState:
                     self.displays.pop(window)
                 every = self.displays.get(None)
                 if every is not None and seq > every["seq"]:
-                    if whole and not matched and not every["full"]:
-                        every["clean"].add(window)
-                        every["last_clean"] = max(every["last_clean"], seq)
-                        every["why"].pop(window, None)
-                    else:
+                    shown = bool(matched) or any(digs.get(v) in every["index"][1] for v in seen)
+                    if shown:
                         every["clean"].discard(window)
-                        every["why"][window] = ("it showed a value the shield saw" if matched else
-                                                "the shield saw more values than it keeps" if every["full"] else
-                                                partial or "not read whole")
+                        every["why"][window] = "it showed a value the shield saw"
+                    elif whole and complete and not every["full"]:
+                        # Read whole, none of its values: counts, and the list that ends it must come after this
+                        # reply arrived (its number now, not its request's).
+                        every["clean"].add(window)
+                        every["last_clean"] = max(every["last_clean"], self._seq)
+                        every["why"].pop(window, None)
+                    elif window not in every["clean"]:
+                        # (a read that isn't whole leaves a window read whole before as it was)
+                        every["why"][window] = ("the shield can't search for what it saw (too many, too long or too "
+                                                "short)" if every["full"] else "too much text in it to search whole"
+                                                if not complete else partial or "not read whole")
             self._sync_shields()
         return n, bool(made), newly
+
+    def _keep_values(self, d, values, digs):
+        """Every window's display keeps what it needs to find each value again: its first DIGEST_Q characters' keyed
+        hash and its length (pre), and a salted digest (digests), replaced whole (readers take it as it is). A value it
+        can't search for (shorter than DIGEST_Q, longer than MAX_DIGEST_VALUE, past MAX_LENGTHS lengths or MAX_DIGESTS
+        values) makes it full: no read ends it then (fail-closed)."""
+        pre, dset = d["index"]
+        new_pre, new_d = None, None
+        for v in values:
+            dg = digs.get(v)
+            if dg is None or len(v) < DIGEST_Q or len(v) > MAX_DIGEST_VALUE:
+                d["full"] = True
+                continue
+            if dg in dset or (new_d is not None and dg in new_d):
+                continue
+            if new_pre is None:
+                new_pre, new_d = {h: set(ls) for h, ls in pre.items()}, set(dset)
+            lengths = {n for ls in new_pre.values() for n in ls}
+            if len(new_d) >= MAX_DIGESTS or (len(v) not in lengths and len(lengths) >= MAX_LENGTHS):
+                d["full"] = True
+                continue
+            new_pre.setdefault(hash(v[:DIGEST_Q]), set()).add(len(v))
+            new_d.add(dg)
+        if new_pre is not None:
+            d["index"] = ({h: frozenset(ls) for h, ls in new_pre.items()}, frozenset(new_d))
 
     def register(self, value, window, pid, site, kind):
         """A value a --from capture took (a field, the clipboard, the selection), which no detector may find again:
@@ -1403,8 +1489,13 @@ class CaptureState:
         Returns how many."""
         found = find_values(obj, strong=strong, words_ok=words_ok)
         with self.lock:
+            every = self.displays.get(None)
+            index = every["index"] if every is not None else None
+        held, _whole = find_held(obj, index, self._salt) if index else (set(), True)   # (what every window's saw)
+        with self.lock:
             live = {h.value: h for h in self.handles.values() if h.value}
             values = dict(found)
+            values.update(dict.fromkeys(held, None))
             values.update(dict.fromkeys(live, None))
             return replace_values(obj, values, lambda v: live[v].text() if v in live else MASK)
 
