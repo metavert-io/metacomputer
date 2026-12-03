@@ -1922,7 +1922,7 @@ CLAIMS = [
                     r"handoff is open", lambda m: keeper_renewal_gated()),
     ("SECURITY.md", r"the relay that signs each call is the last hop on the Mac, and signing can take a while, so it looks "
                     r"again too, under the same lock, right before it forwards an acting call",
-     lambda m: "with owners.acting():\n                            sent = to_vm(line)" in raw("lib/mcp_relay.py")
+     lambda m: "with owners.acting():\n                            sent = to_vm(line, answers=True)" in raw("lib/mcp_relay.py")
      and "name not in mcp_hub.READ_ONLY" in raw("lib/mcp_relay.py")),
     ("SECURITY.md", r"keeps the lock while `secrets settle` waits for the unlock process \(up to 2 minutes\)",
      lambda m: 'settle --timeout "${MCOMP_VAULT_SETTLE_S:-120}"' in raw("bin/metacomputer")

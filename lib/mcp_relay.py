@@ -93,8 +93,10 @@ def main(cmd):
     up = proc.stdin.fileno()
     os.set_blocking(up, False)          # writes go through to_vm(), with a deadline
 
-    def to_vm(data):
-        """data to the VM within WRITE_TIMEOUT_S: True, or False when it isn't taken (the connection is then ended)."""
+    def to_vm(data, answers=False):
+        """data to the VM within WRITE_TIMEOUT_S: True, or False when it isn't taken (the connection is then ended).
+        answers: the caller answers the call and ends the connection itself, so the reader seeing the VM go doesn't
+        end this process first (client_done, set before the VM is stopped)."""
         view, end = memoryview(data), time.monotonic() + WRITE_TIMEOUT_S
         while view:
             left = end - time.monotonic()
@@ -110,6 +112,8 @@ def main(cmd):
                 break
         if not view:
             return True
+        if answers:
+            client_done.set()
         try:
             proc.kill()                 # a partial message can't be taken back: this connection is over
         except OSError:
@@ -268,7 +272,7 @@ def main(cmd):
                     sent = None
                     try:
                         with owners.acting():
-                            sent = to_vm(line)   # bounded: the lock is let go of within WRITE_TIMEOUT_S
+                            sent = to_vm(line, answers=True)   # bounded: the lock goes within WRITE_TIMEOUT_S
                         if sent:
                             continue
                         text = STALLED.format(int(WRITE_TIMEOUT_S))
