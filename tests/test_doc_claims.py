@@ -3611,6 +3611,18 @@ CLAIMS = [
      lambda m: "var forbidden: Bool { !forbids.isEmpty || buyerContinues }" in raw("payments/merchant-rules/vault/MerchantRules.swift")
      and raw("vault/PaymentServer.swift").index("if rules.forbidden {") < raw("vault/PaymentServer.swift").index("let (moneyOpt, mwhy) = readTotal(")
      < raw("vault/PaymentServer.swift").index("let auth = authorizePurchase(s, p, name: name, origin: origin, frames: frames")),
+    ("SECURITY.md", r"not proof against a deceptive page, which can show any total it\s+likes\. Such a page can also keep its real "
+                    r"total from the vault's reader while a person still sees it: letters that look\s+like Latin ones but aren't .*? "
+                    r"a word split across elements or spaced out\s+letter by letter .*? or text drawn in an image or by CSS\. The "
+                    r"reader refuses\s+what it can tell is unclear, but it reads text, not pixels\. Your approval of the amount shown "
+                    r"and a single-use or merchant-locked card are\s+the controls there; an agent card's cap checks the total an "
+                    r"honest page shows, and is no guarantee against a deceptive\s+one\.",
+     lambda m: "func mentionsTotal(" in raw("vault/Payments.swift") and "func plainTotalLine(" in raw("vault/Payments.swift")),
+    ("docs/payments.md", r"A dishonest page can also hide its real total from the vault's reader while you still see it:\s+letters that "
+                         r"look like Latin ones but aren't, a word split across elements or spaced out letter by letter, or text drawn\s+"
+                         r"in an image or by CSS\. The reader reads text, not pixels\. .*? treat an agent card's cap as a check on honest "
+                         r"pages,\s+not a guarantee against a deceptive one\.",
+     lambda m: "func mentionsTotal(" in raw("vault/Payments.swift")),
     ("SECURITY.md", r"The line before a PLACE must be one the\s+vault recognises: absent, a line ending in an amount .*? or one of a\s+"
                     r"few headings \(Order summary, Summary, Your order, Order details, Payment, Checkout, Cart\); anything else refuses it",
      lambda m: amount_runs_on()),

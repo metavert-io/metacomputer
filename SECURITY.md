@@ -4035,7 +4035,12 @@ route to prefer where it's available. Virtual cards stay a recommendation, never
 **Accepted limits.** Three things the vault can't hold, by how payments work today: (1) the charge itself, once a card's
 details have gone to a site (above). The page's total is the page's own claim: the total check is a consistency check (the
 amount you approve is the one a person sees on that page), not proof against a deceptive page, which can show any total it
-likes; your approval of the amount shown and a single-use or merchant-locked card are the controls there. (2) a Shop checkout's completion, which Shop's CLI takes as a checkout id, a store and
+likes. Such a page can also keep its real total from the vault's reader while a person still sees it: letters that look
+like Latin ones but aren't ("Total" with a Cyrillic letter for its "o"), a word split across elements or spaced out
+letter by letter ("To" and "tal" in two elements, "T o t a l"), or text drawn in an image or by CSS. The reader refuses
+what it can tell is unclear, but it reads text, not pixels. Your approval of the amount shown and a single-use or merchant-locked card are
+the controls there; an agent card's cap checks the total an honest page shows, and is no guarantee against a deceptive
+one. (2) a Shop checkout's completion, which Shop's CLI takes as a checkout id, a store and
 an instrument, with no amount or version the vault could bind it to. On that route the provider-side controls are Shop's
 own approval and your Shop spending limits; the vault reads the whole checkout twice and compares it, and checks what
 Shop reports charging afterwards (below). (3) Masking card details in what the agent reads is a defense against
