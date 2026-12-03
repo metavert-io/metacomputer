@@ -263,7 +263,7 @@ def iso_time(s):
     except ValueError:
         return None
 # The fields whose text the rules know by the field's name (Norm's `"name":"..."` rules).
-NAMED_FIELDS = {"purchase_id", "purchase", "request_id", "id", "hash", "prev", "mac", "tree", "x", "y"}
+NAMED_FIELDS = {"purchase_id", "purchase", "request_id", "id", "hash", "prev", "mac", "tree", "x", "y", "source"}
 
 
 class Norm:
@@ -297,7 +297,7 @@ class Norm:
         rule(r"<LAB>/(?:lib/shop\.py|payments/shop/shop\.py)", lambda m: "<SHOP_PY>")
         rule(r"\bshop-run-([0-9a-f]{16})\b", lambda m: "shop-run-" + self.id("shop-run", m[1]))
         # the build's source hash (`version`): the two checkouts' sources differ, as they're meant to
-        rule(r'(build, source |"source":")[0-9a-f]{16}\b', lambda m: m[1] + "<source hash>")
+        rule(r'(build, source |"source":\s*")[0-9a-f]{16}\b', lambda m: m[1] + "<source hash>")
         # ports: what the scenario's listeners got (the stand-in merchant, the stand-in VM's ssh)
         rule(r"\b(127\.0\.0\.1|localhost):(\d{2,5})\b", lambda m: m[1] + ":" + self.id("port", m[2]))
         rule(r'("(?:port|ssh_port)"\s*:\s*)(\d{2,5})\b', lambda m: m[1] + self.id("port", m[2]))
