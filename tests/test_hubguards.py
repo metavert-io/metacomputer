@@ -64,6 +64,9 @@ class Stand:
     def words(self, client, text):
         return text
 
+    def shield_words(self, text):
+        return text             # (the hub's adds how every window's shield ends, when it's on: test_secret_capture.py)
+
     @staticmethod
     def host_of(client):
         return "shell"
