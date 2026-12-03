@@ -92,7 +92,9 @@ All notable changes to metacomputer are recorded here. The format follows
   it names (a nested target, its steps', its observation's) and a result from no one window strongly under any
   `--begin`, a `--from clipboard` capture's own read is its window's, a handle pushed out earlier in the same message
   gets a fresh one, the action log remembers each window's site, and a rules file that can't be read counts every
-  site as a rule's.
+  site as a rule's. Only a well-formed reply is bound to the call it answers (the driver's own request with a call's
+  id ends no display), a step aimed by an element token names its read's window, and while a capture rule exists the
+  action log keeps no text of a result whose call names no window (the clipboard, a script).
 - **A result the hub's checks didn't finish no longer goes out as if checked** (`lib/hubguards/__init__.py` run_each;
   SECURITY.md "The hub and its guards", "Hidden page text"). The steps the hub runs on a call's result shared one try:
   one that raised skipped every step after it, and the answer still went out. A `run_steps` answer whose

@@ -3756,12 +3756,13 @@ shows none (a whole read: no query, diff, depth cap or element cap below the win
 it: the driver's returned count equal to its total), or a list of every window no longer has it (a window an earlier
 list named: a popup or popover no list shows ends only on its own whole read); a handle's expiry, its being pushed
 out or a capture doesn't end it. Replies count in the order their requests were sent: a read or a list sent before a
-window showed a key never ends its display, whenever it's answered. A read of a window on display is checked at the
+window showed a key never ends its display, whenever it's answered; and only a well-formed reply counts (the driver's
+own request, or an answer with both a result and an error, carrying a call's id ends nothing and sets no site). A read of a window on display is checked at the
 strength it went on display with (every long random string, after a `--begin` shield or on a rule's site), so a key
 that keeps it on display is masked in the text too; a batch is checked at the strongest of the windows it names, and a
 result from no one window strongly while any `--begin` shield is on. A key read from no one window (a script's
 result, the clipboard, a batch) puts every window on display, and each window the call names (a batch's own, its
-steps', a nested target, its observation's) on display itself. Every window's display keeps a salted digest of each
+steps', a nested target, an element token's, its observation's) on display itself. Every window's display keeps a salted digest of each
 value it saw (never the value) and ends on reads alone, never on a clock: after a list of every window
 (`list_windows` with no `app`, `pid` or `on_screen_only`) sent after the last such read, a whole read of each window it
 names that shows none of those values, and then a list sent after those reads that names no window not so read (a
@@ -3841,7 +3842,8 @@ the hub over its socket, as a status connection, and never start it: no hub runn
 action-log relay, which sees the connection before the hub, masks with the same detectors and, while the hub holds a
 value or a window is on display, or for a read of a capture rule's site (its first read too; a filtered or diff read, a
 `verify_state` or a batch of a window it last saw on one; and one of a window whose site it never saw while any rule
-exists, until a read of it shows its site or a whole read shows none), masks every long random string and keeps none
+exists, until a read of it shows its site or a whole read shows none; and any result whose call names no window, the
+clipboard's or a script's, while any rule exists), masks every long random string and keeps none
 of the VM's free text (an error's words, a result's text with `ACTION_LOG_TEXT=keep`): a fixed
 sentence instead.
 

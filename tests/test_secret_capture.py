@@ -1420,6 +1420,66 @@ def fix5_checks():
             os.environ.pop(k, None) if x is None else os.environ.__setitem__(k, x)
 
 
+# --- review fixes, round 6 (outside every window's shield): replies only, a token's window, the log with no window ----
+def fix6_checks():
+    print("# review fixes, round 6: only a reply ends a display; an element token's window; the log with no window")
+    from hubguards import site_secrets
+
+    class Snap:
+        snapshots = {"s0000abcd": (73, 28, "firefox")}
+    args = {"steps": [{"tool": "click", "args": {"element_token": "s0000abcd:3"}}]}
+    check("a batch's step aimed by an element token names the window the read that handed it out was of",
+          28 in site_secrets.named_windows(Snap(), "run_steps", args), site_secrets.named_windows(Snap(), "run_steps", args))
+    base_world()
+    r = Running(MCOMP_VAULT_DIR=os.path.join(TD, "v-none6"))
+    cap = r.hub.capture
+    try:
+        cap.mask_message({"result": {"content": [{"type": "text", "text": f"Secret access key {SECRET}"}]}}, 7, 1, None)
+        tree = {"structuredContent": {"window_id": 7, "truncated": False, "elements_complete": True,
+                                      "returned_element_count": 1, "total_element_count": 1,
+                                      "elements": [{"role": "text", "label": "ok", "value": "clean"}]},
+                "content": [{"type": "text", "text": "clean"}]}
+        kept = []
+        for i, odd in enumerate(({"method": "ping", "result": tree}, {"result": tree, "error": {"code": 1, "message": "x"}})):
+            key = f"c99.{i}"
+            r.hub.pending[key] = {"client": None, "id": key, "method": "tools/call", "gen": r.hub.up_gen,
+                                  "t0": time.time(), "seq": cap.next_seq(), "tool": "get_window_state",
+                                  "args": {"window_id": 7, "pid": 1}}
+            try:
+                r.hub.mask_secrets(dict(odd, jsonrpc="2.0", id=key))
+            finally:
+                r.hub.pending.pop(key, None)
+            kept.append(cap.shielded(7))
+        check("the driver's own request with a pending call's id, or a malformed answer, ends no display", all(kept),
+              (kept, cap.status()))
+    finally:
+        r.stop()
+        base_world()
+
+    print("# the action log holds a result whose call names no window while a rule exists")
+    vd = os.path.join(TD, "v-rules6a")
+    os.makedirs(vd, exist_ok=True)
+    with open(os.path.join(vd, secretmask.SITES_FILE), "w") as fh:
+        json.dump({"sites": [CONSOLE]}, fh)
+    saved = {k: os.environ.get(k) for k in ("MCOMP_RUN_DIR", "MCOMP_VAULT_DIR", "MCOMP_ACTION_LOG_DIR",
+                                            "MCOMP_ACTION_LOG_KEY", "MCOMP_ACTION_LOG_TEXT")}
+    run_empty = os.path.join(TD, "run-empty6")
+    os.makedirs(run_empty, exist_ok=True)
+    os.environ.update(MCOMP_RUN_DIR=run_empty, MCOMP_VAULT_DIR=vd, MCOMP_ACTION_LOG_DIR=os.path.join(TD, "actions-r6"),
+                      MCOMP_ACTION_LOG_KEY=os.path.join(TD, "actionkey6", "action-log"), MCOMP_ACTION_LOG_TEXT="keep")
+    try:
+        log = actionlog.ActionLog({"bridge_pid": 1}, cfg=actionlog.settings())
+        log.call("b1", "clipboard_read", {"include_text": True})
+        log.result("b1", "clipboard_read", {"result": {"content": [{"type": "text", "text": f"copied {UNLABELLED}"}]}})
+        log.close()
+        text = "".join(open(p).read() for p in glob.glob(os.path.join(TD, "actions-r6", "**", "*.jsonl"), recursive=True))
+        check("...a clipboard read (no window) isn't kept in the action log while a capture rule exists",
+              text and UNLABELLED not in text, text[-300:])
+    finally:
+        for k, x in saved.items():
+            os.environ.pop(k, None) if x is None else os.environ.__setitem__(k, x)
+
+
 # --- the vault: destinations, rules, the unlock ------------------------------------------------------------------------
 class Vault:
     def __init__(self, bin_):
@@ -2880,6 +2940,7 @@ def main():
              fix4_checks)
         safe("review fixes, round 5 (the state)", fix5_state_checks)
         safe("review fixes, round 5 (the hub)", fix5_checks)
+        safe("review fixes, round 6 (replies, a token's window, the log)", fix6_checks)
         scan_checks()
     finally:
         for p in procs:
