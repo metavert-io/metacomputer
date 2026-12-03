@@ -73,7 +73,7 @@ def flag(n):
     return False
 def val(n, default=None):
     p = os.path.join(d, n)
-    return open(p).read() if os.path.exists(p) else default
+    return open(p, newline="").read() if os.path.exists(p) else default     # as written: a CRLF stays two characters
 raw = sys.stdin.buffer.read()
 try:
     req = json.loads(raw)
@@ -3101,9 +3101,10 @@ def run(td, procs):
         def js_slice(x, n=8192):                 # the helper's page script: String.slice counts UTF-16 units
             u = x.encode("utf-16-le")[:2 * n]
             return u.decode("utf-16-le", "ignore")
-        cut13 = [("x" * 8180 + "Total $12.34\nmillion", None), ("x" * 8180 + "Total $12.34\nmillion", "1"),
-                 ("\r\n" * 4090 + "Total $12.34\nmillion", None), ("\U0001F600" * 4090 + "Total $12.34\nmillion", None),
-                 ("Total $12.34\nPay now\n" + "x" * 8180 + "\nTotal $9999.00", None), ("Total $12.34\nPay now", "1")]
+        # (small amounts, so no cap stops what the build before read: "Total $0.12" ends right at the cut)
+        cut13 = [("x" * 8180 + " Total $0.12\nmillion", None), ("x" * 8180 + " Total $0.12\nmillion", "1"),
+                 ("\r\n" * 4090 + " Total $0.12\nmillion", None), ("\U0001F600" * 4090 + " Total $0.12\nmillion", None),
+                 ("Total $0.12\nPay now\n" + "x" * 8180 + "\nTotal $9999.00", None), ("Total $0.12\nPay now", "1")]
         bad13 = {}
         for txt, flag13 in cut13:
             sflag("read-text", js_slice(txt))
@@ -3114,12 +3115,12 @@ def run(td, procs):
             bad13["cut " + ascii(txt[-30:]) + (" (says cut)" if flag13 else "")] = (r13.returncode, js(r13.stdout).get("reason", "")[:140])
             if r13.returncode == 0:
                 client("pay", "--purchase", js(r13.stdout).get("purchase_id") or "0" * 32, "--done")
-        lines13 = ["Total" + " " * 1024 + "$1000.00\nTotal $1.00", "Total:" + "\n" * 1024 + "$1000.00\nTotal $1.00",
-                   "Total" + " " * 1023 + "$1000.00\nTotal $1.00", "Total 1000\nTotal $1.00", "Total 1,000\nTotal $1.00",
-                   "Total 12.5\nTotal $1.00", "Total 1000 incl. VAT\nTotal $1.00", "Total:\n$12.34\nMX$", "Total:\n$12.34\nCA$",
-                   "Total:\n$12.34\nHK$5", "Total $10.00\nexcl. $990.00 tax", "Total $12.34\nbilled in GBP", "Total $1.5\nkilo",
-                   "Total $12.34\nBTC", "Total $1.00\n" + "Sub total $0.00\n" * 49 + "Total $9999.00", "Total $\n1000.00\nTotal $1.00",
-                   "Total USD\n1000.00\nTotal $1.00", "Sub\u00adtotal $1.00"]
+        lines13 = ["Total" + " " * 1024 + "$1000.00\nTotal $0.01", "Total:" + "\n" * 1024 + "$1000.00\nTotal $0.01",
+                   "Total" + " " * 1023 + "$1000.00\nTotal $0.01", "Total 1000\nTotal $0.01", "Total 1,000\nTotal $0.01",
+                   "Total 12.5\nTotal $0.01", "Total 1000 incl. VAT\nTotal $0.01", "Total:\n$0.34\nMX$", "Total:\n$0.34\nCA$",
+                   "Total:\n$0.34\nHK$5", "Total $0.10\nexcl. $990.00 tax", "Total $0.34\nbilled in GBP", "Total $0.15\nkilo",
+                   "Total $0.34\nBTC", "Total $0.10\n" + "Sub total $0.00\n" * 49 + "Total $9999.00", "Total $\n1000.00\nTotal $0.01",
+                   "Total USD\n1000.00\nTotal $0.01", "Sub\u00adtotal $0.10"]
         for txt in lines13:
             sflag("read-text", txt)
             r13 = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
@@ -3153,7 +3154,7 @@ def run(td, procs):
             sunflag(n13)
         sflag("read-text", "Total $1.00")
         check("T13: an agent card pays nothing at a page whose total's text was cut where it was read (8,180 characters then "
-              "\"Total $12.34\" and \"million\" past the cut, the helper saying so or not, after ASCII, CRLFs or emoji; a second "
+              "\"Total $0.12\" and \"million\" past the cut, the helper saying so or not, after ASCII, CRLFs or emoji; a second "
               "\"Total\" past the cut), whose \"Total\" has its amount on the last line read (1,023 or 1,024 spaces) beside a second, "
               "a number with no currency and no cents (1000, 1,000, 12.5) or a currency apart from its amount ($, USD) beside a "
               "second, a next line that holds a currency, a code, an operator or a scale word (MX$, CA$, excl. $990.00 tax, "
@@ -3162,7 +3163,7 @@ def run(td, procs):
               "Total, \"Continue to payment\" after the amount and a human-mode place cut after \"Place order\" are paid",
               all(v[0] == 2 for v in bad13.values())
               and [v[:2] for v in good13.values()] == [(0, "USD 0.10"), (0, "USD 0.20"), (0, "USD 0.30")],
-              (bad13, good13))
+              ({k: v for k, v in bad13.items() if v[0] != 2}, good13))
         check("T9: an agent card at a page whose total has an invisible character after a space, punctuation after the spaces, "
               "or a second currency two spaces on, pays nothing (refused: can't be read one way only, or two currencies); and "
               "the selftest's shapes (any character outside printable ASCII and the known symbols refused; 12.34  USD and "

@@ -958,7 +958,7 @@ func paymentSelftest(_ check: (String, Bool) -> Void) {
           + "relayTextMax in characters, UTF-16 units or scalars); a text that ends at a slice (cuts) reads only lines that end before it",
           parsePageTotal(["Total $12.34"], cardCurrency: nil, cut: true).0 == nil
           && parsePageTotal(["Total $12.34\nPay now\n"], cardCurrency: nil, cut: true).0 == nil
-          && parsePageTotal([pad(relayTextMax - 12, "x") + "Total $12.34"], cardCurrency: nil).0 == nil
+          && parsePageTotal([pad(relayTextMax - 13, "x") + " Total $12.34"], cardCurrency: nil).0 == nil
           && parsePageTotal([pad(relayTextMax - 20, "\r\n") + "Total $12.34"], cardCurrency: nil).0 == nil
           && parsePageTotal([pad((relayTextMax - 12) / 2, "\u{1F600}") + "Total $12.34"], cardCurrency: nil).0 == nil
           && parsePageTotal([String(("Total $12.34\nPay now\n" + pad(relayTextMax - 20, "x") + "\nTotal $9999.00").prefix(relayTextMax))],
