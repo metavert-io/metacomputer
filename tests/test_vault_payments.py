@@ -2995,6 +2995,23 @@ def run(td, procs):
         shapes9 = ["Total $1 \u200b234.00", "Total $1\u2009\u200b234.00", "Total $1 , 2345.00", "Total USD 12.34  EUR", "Total $12.34  GBP",
                    "Total $12.34 \u00a3", "Total \uff112.34 USD", "Total $12.34 \u2713", "Total 12.34  USD", "Total $12.34 incl. VAT",
                    "Total $12.34 (2 items)", "Total $12.34 | 2 items"]
+        # T10 (the fifth review, a word after the spaces). A word that scales the amount refuses it: the number alone would
+        # understate the total.
+        bad10 = {}
+        for txt in ("Total $1.2 K", "Total $1 thousand", "Total $1.5 million", "Total $2 M.", "Total $1 lakh", "Total $1 grand"):
+            sflag("read-text", txt)
+            r10 = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
+            bad10[txt] = (r10.returncode, js(r10.stdout).get("reason", "")[:120])
+            if r10.returncode == 0:
+                client("pay", "--purchase", js(r10.stdout).get("purchase_id") or "0" * 32, "--done")
+        sflag("read-text", "Total $1.00")
+        shapes10 = ["Total $1.2 K", "Total $1 k", "Total $1 thousand", "Total $1.5 million", "Total $2 M", "Total $3 bn", "Total $1 lakh",
+                    "Total $1 crore", "Total $1 mil", "Total $1 grand", "Total $1.5 Million.", "Total $2 M.", "Total $12.34 incl. VAT"]
+        check("T10: an agent card at a page whose total is followed by a word that scales it ($1.2 K, $1 thousand, $1.5 million, "
+              "$2 M., $1 lakh, $1 grand) pays nothing: refused, never read as $1 or $2; and the selftest's shapes ($12.34 incl. "
+              "VAT still reads)", all(v[0] == 2 and "can't be read one way only" in v[1] for v in bad10.values())
+              and all(f"PASS  page total '{t}'" in st.stdout for t in shapes10),
+              (bad10, [t for t in shapes10 if f"PASS  page total '{t}'" not in st.stdout]))
         check("T9: an agent card at a page whose total has an invisible character after a space, punctuation after the spaces, "
               "or a second currency two spaces on, pays nothing (refused: can't be read one way only, or two currencies); and "
               "the selftest's shapes (any character outside printable ASCII and the known symbols refused; 12.34  USD and "

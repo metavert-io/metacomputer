@@ -251,7 +251,9 @@ All notable changes to metacomputer are recorded here. The format follows
   invisible one after a space, "$1 \u200B234.00", read as USD 1.00 before). A run of spaces is one separator, so "Total
   USD 12.34  EUR" and "$12.34  GBP" (two spaces) name two currencies and are refused, as with one space; and
   punctuation after the spaces refuses it ("$1 , 2345.00"; "Total $12.34 (2 items)" and "Total $12.34 | 2 items" are
-  refused now too). And positive evidence only, conservative by construction: past spaces, invisible characters and at most one mark
+  refused now too). A word after the spaces reads ("Total $12.34 incl. VAT") unless it scales the amount ("$1.2 K",
+  "$1 thousand", "$1.5 million", "$2 M", "$3 bn", "$1 lakh", "$1 crore", "$1 mil", "$1 grand": refused). And positive
+  evidence only, conservative by construction: past spaces, invisible characters and at most one mark
   followed by a space, a second number means the amount reads only when an item count's word follows that number
   (item, article, product, piece, unit, pcs, qty, x): "Total $12.34 2 items", "Total $12, 2 items", "Total JPY 1200, 2
   items", "Total €1 234 2 items" and "Total ¥1,200 2 items" read as they say; "$1 2345", "$1 23.45", "€1 234 56" and
@@ -262,7 +264,8 @@ All notable changes to metacomputer are recorded here. The format follows
   comma or a semicolon and a space after its cents; T3: a signed exponent and invisible characters refused, "Total $2
   2 items" paid as USD 2.00; T7: three and five zero-width spaces, "$1 2345" and "$1 23.45" refused, "Total $1, 2
   items" paid as USD 1.00; T8: two U+034F, two U+FE0F, and a zero-width space inside an exponent refused; T9: an
-  invisible character after a space or a thin space, punctuation after the spaces, a second currency two spaces on).
+  invisible character after a space or a thin space, punctuation after the spaces, a second currency two spaces on;
+  T10: a word that scales the amount).
 - **A result the hub's checks didn't finish no longer goes out as if checked** (`lib/hubguards/__init__.py` run_each;
   SECURITY.md "The hub and its guards", "Hidden page text"). The steps the hub runs on a call's result shared one try:
   one that raised skipped every step after it, and the answer still went out. A `run_steps` answer whose

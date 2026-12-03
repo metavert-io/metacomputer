@@ -3488,7 +3488,7 @@ manual steps below.
 
 ### Paying for things: `tests/test_vault_payments.py`, `tests/test_payments_vm.py`
 
-`python3 tests/test_vault_payments.py` (233 checks, 234 with the AP2 SDK, 235 with `MCOMP_TEST_PUBLIC_NET=1` too; about 7 minutes with its build; no VM) runs itself inside a
+`python3 tests/test_vault_payments.py` (234 checks, 235 with the AP2 SDK, 236 with `MCOMP_TEST_PUBLIC_NET=1` too; about 7 minutes with its build; no VM) runs itself inside a
 stand-in agent session (a process named `claude`), so it doesn't matter what runs it. It uses a TEST build of the vault, an ssh stub
 for the VM, a stand-in merchant on this Mac's loopback (its `/agents.md` and UCP profile, served as the check says; the
 test build fetches loopback origins only with `MCOMP_VAULT_TEST_FETCH_LOOPBACK=1`) and a stand-in for Shopify's `shop`
@@ -3557,7 +3557,8 @@ selftest's shapes; T7 (section 15, after T3), three and five zero-width spaces i
 "$1 23.45" refused, "Total $1, 2 items" paid as USD 1.00, and the selftest's shapes; T8 (section 15, after T7), two
 U+034F, two U+FE0F or a zero-width space inside an exponent refused, and the selftest's shapes; T9 (section 15, after
 T8), an invisible character after a space or a thin space, "$1 , 2345.00", "USD 12.34  EUR" and "$12.34  GBP" refused,
-and the selftest's shapes; T4 (section 16, after S5), a subtotal currency that's a long run of digits,
+and the selftest's shapes; T10 (section 15, before T9), a word after the amount that scales it ("$1.2 K", "$1.5
+million", "$1 lakh", "$1 grand") refused, "$12.34 incl. VAT" still read; T4 (section 16, after S5), a subtotal currency that's a long run of digits,
 never in the response, the terminal or the audit log ("an invalid currency"); T5 (section 16), 16 requests held behind a
 running completion (raw socket clients), then `secrets lock`: answered at once, the run stopped; T6 (section 16), the
 shared currency rule alone at the second read (MCOMP_VAULT_TEST_SECOND_READ_CURRENCY gives only that read's parsed

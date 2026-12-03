@@ -4132,7 +4132,8 @@ a purchase sends one.
    ASCII, the listed spaces and the currency symbols the vault reads (€ £ ¥ ₹); any other character anywhere in it (an
    invisible or default-ignorable one, a combining mark, a variation selector, another symbol, a look-alike digit)
    refuses the total. A run of spaces is one separator everywhere, so a second currency is still a second one however
-   many spaces come before it (`USD 12.34  EUR`, `$12.34  GBP`). More totals are refused this way and the agent hands
+   many spaces come before it (`USD 12.34  EUR`, `$12.34  GBP`); a word after the spaces reads (`$12.34 incl. VAT`)
+   unless it scales the amount (`$1.2 K`, `$1.5 million`, `$1 lakh`, `$1 grand`: refused). More totals are refused this way and the agent hands
    payment to you: the accepted cost of never reading part of a number as the total. Only
    an amount and a currency come out of that text. An explicit currency is kept as written: one this doesn't support is
    refused, never read as the card's; with no currency at all the amount has none, which a card

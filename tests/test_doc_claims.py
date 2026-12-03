@@ -1002,6 +1002,8 @@ def amount_runs_on():
             and "} else if !space(0) {\n        return true\n    }" in runs
             and "while space(i) { i += 1 }" in runs and "guard digit(i) else { return true }                 // punctuation after the spaces" in runs
             and "if line.unicodeScalars.contains(where: { !amountTextScalar($0) }) {" in f
+            and "return amountMagnitudeWords.contains(w.lowercased())" in runs
+            and all(w in p for w in ('"thousand"', '"million"', '"lakh"', '"crore"', '"grand"', '"bn"'))
             and f.index("if line.unicodeScalars.contains(where: { !amountTextScalar($0) }) {") < f.index("guard let m = rx.firstMatch(")
             and "(c.value >= 0x20 && c.value <= 0x7E) || amountSpaces.contains(c) || amountCurrencySymbols.contains(c)" in p
             and 'let ws = "[ \\\\t\\\\n\\\\r\\\\u00A0\\\\u202F\\\\u2009]*"' in f
@@ -3882,6 +3884,9 @@ CLAIMS = [
                     r"ASCII, the listed spaces and the currency symbols the vault reads \(€ £ ¥ ₹\); any other character anywhere in "
                     r"it .*? refuses the total\. A run of spaces is one separator everywhere, so a second currency is still a second "
                     r"one however\s+many spaces come before it",
+     lambda m: amount_runs_on()),
+    ("SECURITY.md", r"a word after the spaces reads \(`\$12\.34 incl\. VAT`\)\s+unless it scales the amount \(`\$1\.2 K`, "
+                    r"`\$1\.5 million`, `\$1 lakh`, `\$1 grand`: refused\)",
      lambda m: amount_runs_on()),
     ("SECURITY.md", r"so is a signed exponent \(`\$1e\+3`\) and an invisible character inside the number\s+\(a zero-width space, a word "
                     r"joiner, a soft hyphen: any number of them\)\. It's an allow-list: right after the number\s+comes the end, a "

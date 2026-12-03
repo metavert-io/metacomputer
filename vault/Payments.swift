@@ -228,7 +228,14 @@ func numberRunsOn(_ after: String) -> Bool {
     }
     while space(i) { i += 1 }
     if i >= u.count { return false }                    // the end
-    if letter(i) || amountCurrencySymbols.contains(u[i]) { return false }    // a word or a currency (checked by the caller)
+    if amountCurrencySymbols.contains(u[i]) { return false }    // a currency (a second one is checked by the caller)
+    if letter(i) {
+        // A word, unless it scales the amount ("$1.2 K", "$1.5 million", "$1 lakh"): then the number isn't the total.
+        var w = ""
+        var j = i
+        while letter(j) { w.unicodeScalars.append(u[j]); j += 1 }
+        return amountMagnitudeWords.contains(w.lowercased())
+    }
     guard digit(i) else { return true }                 // punctuation after the spaces
     // A second number: only an item count ends the amount.
     while digit(i) { i += 1 }
@@ -246,6 +253,11 @@ func amountTextScalar(_ c: Unicode.Scalar) -> Bool {
 }
 
 let amountCurrencySymbols: Set<Unicode.Scalar> = ["$", "€", "£", "¥", "₹"]
+
+/// Words that scale an amount: after the number they refuse it (the number alone would understate the total).
+let amountMagnitudeWords: Set<String> = ["k", "m", "b", "t", "mn", "mm", "bn", "tn", "thou", "thousand", "thousands", "million",
+                                         "millions", "billion", "billions", "trillion", "trillions", "lakh", "lakhs", "lac",
+                                         "lacs", "crore", "crores", "cr", "mil", "mill", "mio", "mrd", "grand"]
 
 /// What may come right after an amount's number: these spaces, or one of these marks followed by the end or a space.
 let amountSpaces: Set<Unicode.Scalar> = [" ", "\t", "\n", "\r", "\u{00A0}", "\u{202F}", "\u{2009}"]
@@ -814,7 +826,11 @@ func paymentSelftest(_ check: (String, Bool) -> Void) {
         ("Total $1 \u{200B}234.00", nil, nil, nil), ("Total $1\u{2009}\u{200B}234.00", nil, nil, nil), ("Total $1 , 2345.00", nil, nil, nil),
         ("Total USD 12.34  EUR", nil, nil, nil), ("Total $12.34  GBP", nil, nil, nil), ("Total $12.34 \u{00A3}", nil, nil, nil),
         ("Total \u{FF11}2.34 USD", nil, nil, nil), ("Total $12.34 \u{2713}", nil, nil, nil),
-        ("Total 12.34  USD", nil, 1234, "USD"), ("Total $12.34 incl. VAT", nil, 1234, "USD"), ("Total \u{20AC}12.34  EUR", nil, 1234, "EUR"), ("Total $12.34 | 2 items", nil, nil, nil), ("Total 12.34 USD", nil, 1234, "USD"),
+        ("Total 12.34  USD", nil, 1234, "USD"), ("Total $12.34 incl. VAT", nil, 1234, "USD"),
+        // ...but a word that scales the amount refuses it.
+        ("Total $1.2 K", nil, nil, nil), ("Total $1 k", nil, nil, nil), ("Total $1 thousand", nil, nil, nil), ("Total $1.5 million", nil, nil, nil),
+        ("Total $2 M", nil, nil, nil), ("Total $3 bn", nil, nil, nil), ("Total $1 lakh", nil, nil, nil), ("Total $1 crore", nil, nil, nil),
+        ("Total $1 mil", nil, nil, nil), ("Total $1 grand", nil, nil, nil), ("Total $1.5 Million.", nil, nil, nil), ("Total $2 M.", nil, nil, nil), ("Total \u{20AC}12.34  EUR", nil, 1234, "EUR"), ("Total $12.34 | 2 items", nil, nil, nil), ("Total 12.34 USD", nil, 1234, "USD"),
         ("Total: 1 234,56 €", nil, 123456, "EUR"), ("Total 12,5 €", nil, 1250, "EUR"), ("Total $1,234,567.89", nil, 123456789, "USD"),
         ("Total €12,345", nil, 1234500, "EUR"), ("Total 12.34USD", nil, nil, nil), ("Total $0.99", nil, 99, "USD"), ("Total: 12,34\u{00A0}€", nil, 1234, "EUR")]
     for (text, cur, want, wantCur) in totals {
