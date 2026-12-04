@@ -2127,7 +2127,8 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
 
     def _forward(self, client, msg, pend_extra=None, pre=None):
         key = f"c{client.cid}.{next(self.ids)}"
-        pend = {"client": client, "id": msg["id"], "method": msg.get("method"), "gen": self.up_gen, "t0": time.time()}
+        pend = {"client": client, "id": msg["id"], "method": msg.get("method"), "gen": self.up_gen, "t0": time.time(),
+                "seq": self.capture.next_seq()}    # (its number: a reply ends a shield only when sent after it went on)
         pend.update(pend_extra or {})
         out = dict(msg)
         out["id"] = key

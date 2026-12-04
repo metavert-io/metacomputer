@@ -28,6 +28,7 @@ value is a dummy, made here by joining pieces (so no file holds one whole). Cove
 Run: python3 tests/test_secret_capture.py
      MCOMP_VAULT_TEST_BIN=/path/to/test-build python3 tests/test_secret_capture.py   (skip building)
 """
+import copy
 import glob
 import http.server
 import json
@@ -167,6 +168,11 @@ for line in sys.stdin:
     if name == "list_windows":
         ws = [{"window_id": int(k), "pid": v["pid"], "app_name": v["app"], "title": v["title"],
                "bounds": {"x": 0, "y": 0, "width": 800, "height": 600}, "is_on_screen": True} for k, v in W["windows"].items()]
+        # As the real driver: pid and app filter (pid 0 owns no window; app "" is in every name).
+        if a.get("pid") is not None:
+            ws = [x for x in ws if str(x["pid"]) == str(a["pid"])]
+        if a.get("app") is not None:
+            ws = [x for x in ws if str(a["app"]).lower() in x["app_name"].lower()]
         ok(mid, "%d windows" % len(ws), {"windows": ws})
     elif name == "get_window_state" and w:
         text, els = tree(w)
@@ -175,6 +181,13 @@ for line in sys.stdin:
         if q:
             els = [e for e in els if q.lower() in str(e.get("label", "")).lower()]
             text = "\n".join(l for l in text.split("\n") if q.lower() in l.lower())
+        if w.get("no_tree"):                     # (a window with no accessibility tree: a panel, a dock)
+            els, text = [], ""
+            total = 0
+        cap_ = a.get("max_elements") if isinstance(a.get("max_elements"), int) else W.get("default_cap")
+        if isinstance(cap_, int) and not isinstance(a.get("max_elements"), int):
+            els = els[:cap_]                     # (the real driver's default cap, 250, when the world asks for it)
+            text = "\n".join(text.split("\n")[:cap_])
         if isinstance(a.get("max_elements"), int):
             # As the real driver (tests/fixtures/hidden_text/firefox-onerow-both.json): the rows past the cap left out,
             # truncated still false, returned_element_count under total_element_count.
@@ -218,7 +231,8 @@ for line in sys.stdin:
         # A result that carries an image under a field the old check didn't look for (image_base64).
         ok(mid, "verified", {"window_id": int(a["window_id"]), "ok": True, "image_base64": PNG_LONG})
     elif name == "run_steps":
-        ok(mid, "steps ran", {"steps": [{"ok": True}], "window_id": a.get("window_id"),
+        ok(mid, "steps ran" + ("\n" + W["steps_text"] if W.get("steps_text") else ""),
+           {"steps": [{"ok": True}], "window_id": a.get("window_id"),
                               "observation": {"screenshot_base64": PNG_LONG}}, images=1)
     elif name == "zoom":
         ok(mid, "zoomed", {"window_id": a.get("window_id")}, images=1)
@@ -335,15 +349,361 @@ def handle_in(text, near=None):
 
 
 # --- the detectors, alone -------------------------------------------------------------------------------------------
-def detector_checks():
-    print("# the detectors (lib/secret_formats.json, lib/secretmask.py)")
-    cases = [(AKID, "an access key ID"), (GHP, "a personal access token"), (SKLIVE, "a secret API key"),
+# What must be masked: known formats, anywhere in any text (detector_checks).
+MUST_MASK = [(AKID, "an access key ID"), (GHP, "a personal access token"), (SKLIVE, "a secret API key"),
              ("wh" + "sec_" + "DummySigningSecretForTests12345", "a signing secret"),
              ("xo" + "xb-" + "1234567890-dummybottoken", "a chat app token"),
              ("sk-" + "ant-" + "dummyAnthropicStyleKey0123456789abcdefXYZ", "an AI API key"),
              ("-----BEGIN " + "PRIVATE KEY-----\nMIIEdummyKeyMaterialForTestsOnly1234567890\n-----END PRIVATE KEY-----", "a private key (PEM)"),
              ("postgres://app:" + "dummyPassw0rd9@db.example.com:5432/app", "a connection string")]
-    for v, kind in cases:
+# ...and what the guesses must still mask (false_positive_checks): (what, the message, the value, the modes it's masked
+# in: "normal" (a label nearby), "strong" (the hub's reads on a capture rule's site or in a --begin shield), "output"
+# (strong, in a command's output outside the hub: `sh` or `inspect` while a value is held or shown)).
+HEX40 = "da39a3ee5e6b4b0d" + "3255bfef95601890afd80709"
+MIXED = "QwErTyUiOpAsDfGh" + "JkLzXcVbNmRaStUv"
+SHORT22 = "Zq9Xw2Lp7Mn4" + "Bv8Cr3Ty6U"
+LOWER = "xkqzvbnmwr" + "tplkjhgfdsq"
+R20 = "Q7xLm2Pz9W" + "k4Rt8Yh5Nc"
+R15 = "Ab3dE5fG" + "7hJ9kLm"
+TAIL31 = "wJalrXUtnF" + "EMI_K7MDENG_bPxRfiCY"
+TAIL20 = "MyExtraSe" + "cretPart99x"
+TAIL16 = "Xy7Zw9Pq" + "3Mn5Rt8V"
+BR25 = "MyRealSecret" + "Key1234567890"
+BR12 = "MyPass" + "123456"
+BR9 = "MyPass" + "123"
+NUMCODE = "acct-4829" + "1038-74651920-83746512"
+NUMCODE2 = "code-847-291-" + "603-518-294-736"
+NUMCODE3 = "acct-48291038-" + "746-519-208-374"
+DIALOG_FOLLOW_UP = ('dialog "File Upload - x" (window_id 44048302, transient of window 44048251, modal) is open over this '
+                    'window: call get_window_state(pid=1482, window_id=44048302) to index it')
+UUID = "4ce86a3b-9f66-4f66" + "-8bfc-78e0bf9796e5"
+B64 = "dGhpcyBpcyBhIHRlc3Qg" + "b2YgYmFzZTY0IGVuY29kaW5n"
+MUST_MASK_GUESSES = [
+    ("a labelled value", f"Secret access key\n{SECRET}", SECRET, ("normal", "strong")),
+    ("a labelled value written name=value: the value", f"Client secret\nclient_value={SECRET}", SECRET, ("normal", "strong")),
+    ("a labelled value written VALUE=1: a random string is never taken for a name",
+     "Secret access key " + MIXED + "=1", MIXED, ("normal", "strong", "output")),
+    ("...nor a lowercase one that isn't words", "Secret access key " + LOWER + "=1", LOWER, ("normal",)),
+    ("a labelled key after a word-like name (the whole token qualifies: masked as before)", "API token: auth=" + R15, R15,
+     ("normal",)),
+    ("every long random string after a word-like name (an OAuth code)", "code=" + R20 + "&state=1", R20,
+     ("strong", "output")),
+    ("...a session id", "session_id=" + R20, R20, ("strong", "output")),
+    ("...a ref", "ref=" + R20, R20, ("strong", "output")),
+    ("a key a known format matches only the start of (the rest after it masked too)",
+     "Secret: auth=" + AKID + "/" + TAIL31, TAIL31, ("normal",)),
+    ("...after a secret API key's shape", "cred=" + SKLIVE + "-" + TAIL20, TAIL20, ("strong", "output")),
+    ("...after an access key ID's", "cred=" + AKID + "-" + TAIL16, TAIL16, ("strong", "output")),
+    ("a key with the hub's bracket after it (found on the text as it's replaced)", "Secret: token=" + BR25 + "⟦", BR25,
+     ("normal", "strong", "output")),
+    ("...a password=", "password=" + BR12 + "⟦", BR12, ("normal", "strong", "output")),
+    ("...a connection string's password", "postgres://app:" + BR9 + "⟦@db.example.com/app", BR9,
+     ("normal", "strong", "output")),
+    ("...a private key with one inside", "-----BEGIN " + "PRIVATE KEY-----\nMIIE" + BR25 + "⟦" + TAIL31
+     + "\n-----END PRIVATE KEY-----", BR25, ("normal", "strong", "output")),
+    ("a labelled short value of words after a name (the whole token, as a labelled secret)",
+     "Secret: client_cred=alpha-" + "beta-7x9", "alpha-beta-7x9", ("normal", "output")),
+    ("...another", "API token: auth=red-fox-" + "94-jump", "red-fox-94-jump", ("normal", "strong", "output")),
+    ("...a passphrase", "Passphrase: user_pass=red-" + "fox-9281", "red-fox-9281", ("normal", "output")),
+    ("a code of several long numbers with a word before it", NUMCODE, NUMCODE, ("strong", "output")),
+    ("...of many short numbers", NUMCODE2, NUMCODE2, ("strong", "output")),
+    ("...of a long number and short ones", NUMCODE3, NUMCODE3, ("strong", "output")),
+    ("a known format in the driver's own words (a hint)", {"hint": f"read the key field: {GHP}"}, GHP, ("normal", "strong")),
+    ("a labelled value nested in a driver's field (a next call's arguments)",
+     {"next_call": {"arguments": {"content": {"label": "Secret access key", "value": SHORT22}}}}, SHORT22, ("normal",)),
+    ("...and in a hint, a follow-up", {"hint": f"Secret access key {SHORT22}", "follow_up": f"API key {SHORT22}"},
+     SHORT22, ("normal",)),
+    ("a known format in an id field", {"window_id": AKID}, AKID, ("normal", "strong")),
+    ("an unlabelled random string", f"x {UNLABELLED} y", UNLABELLED, ("strong",)),
+    ("a hex id (a hash)", f"commit {HEX40}", HEX40, ("strong",)),
+    ("a UUID", f"request {UUID} done", UUID, ("strong",)),
+    ("base64", f"blob {B64}", B64, ("strong",)),
+    ("a key's shape: a word prefix and a random body", "mc_live_" + "Zq9Xw2Lp7Mn4Bv8Cr3Ty6U", "mc_live_" + "Zq9Xw2Lp7Mn4Bv8Cr3Ty6U",
+     ("strong", "output")),
+    ("a code in groups", "K7QX-PL2M-" + "9RTA-ZW4B-HJ8C-NV3D", "K7QX-PL2M-" + "9RTA-ZW4B-HJ8C-NV3D", ("strong", "output")),
+    ("a word prefix and a pronounceable body", "api_" + "veqaxumirofyjanewozu3184", "api_" + "veqaxumirofyjanewozu3184",
+     ("strong", "output")),
+    ("generated words, each with a number", "Cobalt7-" + "River93-Violet28-Bamboo6", "Cobalt7-" + "River93-Violet28-Bamboo6",
+     ("strong", "output")),
+    ("a file's name in a read on a rule's site or in a shield (a run of words is masked there)",
+     "erdos-504-FG-" + "TASK3-claude.zip", "erdos-504-FG-" + "TASK3-claude", ("strong",)),
+]
+# What must not be masked (false_positive_checks): (what, the message, the modes). The driver's own words and ids, files'
+# names, slugs, versions and dates are not keys; a hash or a hex id isn't masked by a guess where no label is.
+MUST_NOT_MASK = [
+    ("the driver's follow-up below a label (window_id=…, pid=…)",
+     "Keys and witnesses\npopup (window_id 12345678, title x) is open: call get_window_state(pid=1482, window_id=12345678)",
+     ("normal", "strong")),
+    ("name=number pairs below a label", "API keys\nwindow_id=123456789012 pid=48213 element_index=1234567890123",
+     ("normal", "strong")),
+    ("an element token and a snapshot id below a label", "Secret key\nelement s1a2b3c4d:17 of snapshot_id=s1a2b3c4d",
+     ("normal", "strong")),
+    ("a popup's follow-up field in a labelled read", {"popups": [{"window_id": 12345678, "title": "API keys", "follow_up":
+     "popup (window_id 12345678, title API keys) is open: call get_window_state(pid=1482, window_id=12345678)"}]},
+     ("normal", "strong")),
+    ("a dialog's follow-up (a second live case) below a page that names keys, in the text and in `dialogs`",
+     {"content": [{"type": "text", "text": "- [7] text \"API keys and secrets\"\n" + DIALOG_FOLLOW_UP}],
+      "structuredContent": {"elements": [{"label": "Secret key", "role": "heading"}],
+                            "dialogs": [{"window_id": 44048302, "title": "File Upload - x", "transient_for": 44048251,
+                                         "modal": True, "follow_up": DIALOG_FOLLOW_UP}]}},
+     ("normal", "strong")),
+    ("a refusal's hint and next call in a labelled read", {"label": "Secret access key", "hint":
+     "Secret field: read it again with get_window_state(pid=1482, window_id=12345678), then element s0a1b2c3d:5",
+     "next_call": {"tool": "get_window_state", "arguments": {"window_id": 12345678, "pid": 1482}}},
+     ("normal", "strong")),
+    ("a research file's name", "-rw-r--r-- 1 u u 1024 Dec  2 erdos-504-FG-TASK3-claude.zip", ("normal", "output")),
+    ("another", "consult5-cliff1-distance-three.zip", ("normal", "output")),
+    ("a path to one", "work/results/erdos-504-FG-TASK3-claude/notes.md", ("normal", "output")),
+    ("a hyphenated slug", "project-alpha-notes-2026-12-02", ("normal", "output")),
+    ("another", "2026-12-02-weekly-sync-notes-v2-final", ("normal", "output")),
+    ("a version string", "ubuntu-24.04-desktop-arm64-minimal-build3.iso", ("normal", "output")),
+    ("another", "metacomputer-0.8.0-darwin-arm64-installer.pkg", ("normal", "output")),
+    ("a snake_case name", "get_window_state_with_screenshot_v2", ("normal", "output")),
+    ("a name and a file's name (name=<a run of words>)", "file=erdos-504-FG-TASK3-claude", ("output",)),
+    ("a date and time", "2026-12-02T14:03:22.123456789+00:00", ("normal", "strong", "output")),
+    ("a backup's dated name", "backup-2026-12-02T14-03-22Z.tar.gz", ("normal", "output")),
+    ("a sha256 prefix", "sha256:9f86d081884c7d659a2feaa0c55ad015" + "a3bf4f1b2b0b822cd15d6c15b0f00a08", ("normal",)),
+    ("a hex id", f"commit {HEX40}", ("normal",)),
+    ("a UUID", f"request {UUID} done", ("normal",)),
+]
+
+
+def false_positive_checks():
+    print("# what must be masked and what must not (lib/secretmask.py's guesses)")
+    for what, msg, value, modes in MUST_MASK_GUESSES:
+        for mode in modes:
+            box = [json.loads(json.dumps(msg))]
+            secretmask.mask_value(box, strong=mode != "normal", words_ok=mode == "output")
+            check(f"must mask ({mode}): {what}", value not in dumps(box), dumps(box)[:300])
+    for what, msg, modes in MUST_NOT_MASK:
+        for mode in modes:
+            found = secretmask.find_values([msg], strong=mode != "normal", words_ok=mode == "output")
+            check(f"must not mask ({mode}): {what}", not found, found)
+    st0 = secretmask.CaptureState("t", None, None)
+    box = ["-rw-r--r-- 1 u u 1024 erdos-504-FG-TASK3-claude.zip\n" + UNLABELLED]
+    st0.mask_texts(box, strong=True)
+    check("a command's output while a value is held (the hub's mask for sh): a file's name stays, a random string doesn't",
+          "erdos-504-FG-TASK3-claude.zip" in box[0] and UNLABELLED not in box[0], box)
+    box = [f"Client secret\nclient_value={SECRET}"]
+    secretmask.mask_value(box)
+    check("...a name=value pair's name stays, only its value is masked", "client_value=" + secretmask.MASK in box[0], box)
+
+    print("# a held value, wherever and however a message shows it (as on main)")
+    outer = "token=" + "-".join("AK" + "IA" + format(i, "016d") for i in range(64))
+    st11 = secretmask.CaptureState("t", None, None, ttl=300)
+    st11.mask_message({"result": {"content": [{"type": "text", "text": f"Secret access key {SHORT22}"}]}}, 7, 1, None)
+    st11.mask_message({"result": {"content": [{"type": "text", "text": AKID}]}}, None, 1, None)
+    st11.mask_message({"result": {"content": [{"type": "text", "text": outer}]}}, 7, 1, None)
+    m = {"result": {"content": [{"type": "text", "text": f"x={SHORT22}"}]}}
+    st11.mask_message(m, 7, 1, None)
+    check("a message of nested values makes handles only for what it masks: the live ones stay (and keep every window "
+          "shielded)", SHORT22 not in dumps(m) and len(st11.handles) < 8 and st11.shielded(9)
+          and any(h.value == AKID for h in st11.handles.values()), len(st11.handles))
+    st12 = secretmask.CaptureState("t", None, None, ttl=300)
+    val = "abcdefgh" + "[ijkl]"
+    st12.mask_message({"result": {"content": [{"type": "text", "text": "token=" + val}]}}, 7, 1, None)
+    m = {"result": {"content": [{"type": "text", "text": "abcdefgh" + secretmask.OPEN + "ijkl" + secretmask.CLOSE}]}}
+    st12.mask_message(m, 7, 1, None, whole=True)
+    check("a held value the page spells with the hub's brackets (taken out first) is masked, its window kept on display",
+          val not in dumps(m) and st12.shielded(7), dumps(m))
+    st13 = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+    st13.mask_message({"result": {"structuredContent": {"rows": [AKID, "foo", "token=foo\0" + AKID]}}}, 7, 1, None)
+    m = {"result": {"content": [{"type": "text", "text": "q" + AKID + "q"}]}}
+    st13.mask_message(m, 7, 1, None, whole=True)
+    check("values in separate fields are matched each in its own (none across two): the key's handle is made and kept",
+          AKID not in dumps(m) and st13.shielded(7), dumps(m))
+    vv = "Ab3dE5fG" + "7hJ9kL2m"
+    rows = ["token=" + vv] + ["token=Z" + str(i).zfill(3) + "bC5dE7fG9hJ2kL4m" for i in range(64)]
+    st15 = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+    st15.mask_message({"result": {"structuredContent": {"rows": rows}}}, 7, 1, None)
+    m = {"result": {"content": [{"type": "text", "text": "x=" + vv}]}}
+    st15.mask_message(m, 7, 1, None)
+    check("handles are made in the order the values are met (the 64 newest live on, as before)",
+          vv not in dumps(m), (dumps(m), len(st15.handles)))
+    st21 = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+    m = {"result": {"content": [{"type": "text", "text": "password=content\0type"}]}}
+    st21.mask_message(m, 7, 1, None)
+    st21.mask_message({"result": {"structuredContent": {"rows": ["content", "type", "content"]}}}, 9, 1, None)
+    check("a value with a control character in it is masked (a handle, as on main) and never matched across fields",
+          "content\\u0000type" not in dumps(m) and st21.held() and not st21.shielded(9), (dumps(m), st21.status()))
+    st22 = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+    h22 = secretmask.Handle("hzzzzzz", "content\0type", 7, 1, None, "a key in a connection string", 0.0)
+    st22.handles[h22.hid] = h22
+    st22.mask_message({"result": {"structuredContent": {"rows": ["content", "type", "content"]}}}, None, 1, None)
+    check("...and a live handle's value is looked for in each string on its own, never across two", not h22.nowin
+          and not st22.shielded(9), st22.status())
+    big = {"result": {"content": [{"type": "text", "text": "\n".join(f"token={SHORT22}{i}" for i in range(10000))}]}}
+    st10 = secretmask.CaptureState("t", None, None, ttl=300)
+    t0_ = time.time()
+    st10.mask_message(big, 7, 1, None)
+    took = time.time() - t0_
+    check("a message of 10,000 values is masked in time (no work per pair of values)", took < 20 and SHORT22 not in
+          dumps(big), took)
+    found = secretmask.find_values({"a": f"token={SECRET}", "b": f"Secret access key {SECRET}"})
+    check("...and a value both find is the known format's, whatever comes first", found.get(SECRET) == "a key in a connection string",
+          found)
+    print("# review fixes, round 3: the cost of spans, every window's display")
+    tt = "token=12345678 " * 100000 + "foo=bar_baz_qux_1 " * 100000
+    t0_ = time.time()
+    secretmask.detector().spans(tt)
+    took = time.time() - t0_
+    check("spans of 100,000 known keys and 100,000 name=value tokens in one string: no work per pair (a bisect), each "
+          "distinct token judged once", took < 5, took)
+    print("# review fixes, round 4: what spans remembers is bounded; a padded token; a handle's longest text")
+    digits36 = "abcdefghijklmnopqrstuvwxyz0123456789"
+
+    def distinct(i):
+        s = []
+        for _ in range(13):
+            s.append(digits36[i % 36])
+            i //= 36
+        return "ab=" + "".join(s)
+    many = " ".join(distinct(i * 7919 + 12345) for i in range(1_000_000))
+    import tracemalloc
+    tracemalloc.start()
+    base_ = tracemalloc.get_traced_memory()[0]
+    t0_ = time.time()
+    secretmask.detector().spans(many)
+    took = time.time() - t0_
+    peak = tracemalloc.get_traced_memory()[1] - base_
+    tracemalloc.stop()
+    del many
+    check("spans of 1,000,000 distinct name=value tokens (17 MB) in one string: what it remembers is bounded (peak "
+          "under 48 MB above the text; unbounded it was about 500 MB) and it finishes", peak < 48 << 20,
+          (peak >> 20, round(took, 1)))
+    padded = "Secret: Ab3dE5fG" + "7hJ9kLm0" + "=" * 60_000_000
+    found = secretmask.find_values({"text": padded})
+    del padded
+    check("a 60 MB token of a key and '=' padding is not a found value (never one longer than MAX_VALUE, padding "
+          "included)", not found, [len(k) for k in found])
+    kinds = ([k for k, _rx in secretmask.detector().formats] + list(secretmask.GUESS_KINDS) + ["a secret"]
+             + [f"a value from the {a}" for a in ("field", "clipboard", "selection")])
+    longest_site = "https://" + ".".join(["a" * 63] * 3 + ["a" * 61]) + ":65535"
+    longest = max(len(f"{10 ** 8 - 1} chars, looks like {k}, {s}") for k in kinds
+                  for s in (longest_site, secretmask.SITE_HIDDEN, "no site"))
+    host245 = ".".join(["long-host-name-" + "x" * 45] * 3 + ["long-host-name-" + "x" * 43]) + ".com"
+    st33 = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+    h33 = secretmask.Handle("habcdef", "dummyConn" + "Passw0rd99", 7, 1, "https://" + host245,
+                            "a key in a connection string", 0.0)
+    st33.handles[h33.hid] = h33
+    check("a handle's longest text fits HANDLE_RE (computed from the kinds and the longest site), and one on a site "
+          f"with a {len(host245)}-character host is put back", longest <= secretmask.HANDLE_BODY_MAX
+          and len(host245) == 245 and h33.shown == "https://" + host245
+          and st33.unmask("v " + h33.text(), strict=True) == "v " + h33.value, (longest, len(h33.text())))
+    clean = {"result": {"content": [{"type": "text", "text": "nothing here"}]}}
+    t25 = [0.0]
+    st25 = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: t25[0])
+    st25.mask_message({"result": {"content": [{"type": "text", "text": f"key {AKID}"}]}}, None, 1, None)
+    t25[0] = 10.0
+    st25.mask_message({"result": {"content": [{"type": "text", "text": " ".join(
+        "AK" + "IA" + format(i, "016d") for i in range(70))}]}}, 8, 1, None)
+    evicted = not any(h.value == AKID for h in st25.handles.values())
+    on = st25.shielded(9)
+    t25[0] = 311.0
+    late = st25.shielded(9)
+    st25.mask_message(copy.deepcopy(clean), 9, 1, None, whole=True)      # (read whole and clean before any list)
+    st25.windows_listed({8, 9})
+    after_list = st25.shielded(9)
+    st25.mask_message(copy.deepcopy(clean), 8, 1, None, whole=True)
+    one_left = st25.shielded(9)
+    st25.mask_message(copy.deepcopy(clean), 9, 1, None, whole=True)
+    all_read = st25.any_shield()
+    st25.windows_listed({8, 9})
+    check("a key read from no one window keeps every window shielded past its handle's time even when the handle is "
+          "pushed out (64 others on another window); it ends only after a list of every window, a whole clean read "
+          "of each window listed, and a list sent after those reads", evicted and on and late and after_list and one_left
+          and all_read and not st25.any_shield(), (evicted, on, late, after_list, one_left, all_read, st25.status()))
+    t28 = [0.0]
+    st28 = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: t28[0])
+    st28.mask_message({"result": {"content": [{"type": "text", "text": f"key {AKID}"}]}}, None, 1, None)
+    t28[0] = 250.0
+    st28.mask_message({"result": {"content": [{"type": "text", "text": f"again {AKID}"}]}}, 7, 1, None)
+    t28[0] = 260.0
+    st28.mask_message({"result": {"content": [{"type": "text", "text": " ".join(
+        "AK" + "IA" + format(i, "016d") for i in range(70))}]}}, 8, 1, None)
+    t28[0] = 301.0
+    check("...a handle renewed in a window and then pushed out doesn't end it either", st28.shielded(9)
+          and st28.any_shield(), st28.status())
+    t29 = [0.0]
+    st29 = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: t29[0])
+    n29, _m, new29 = st29.mask_message({"result": {"content": [{"type": "text", "text": f"Secret access key {SECRET}"}]}},
+                                       None, 1, None, bind=7, shows={7, 12})
+    t29[0] = 301.0
+    on29 = st29.status()["on_display"]
+    st29.windows_listed({7, 12})
+    st29.mask_message(copy.deepcopy(clean), 12, 1, None, whole=True)
+    mid29 = st29.shielded(7) and st29.shielded(12)
+    st29.mask_message(copy.deepcopy(clean), 7, 1, None, whole=True)
+    st29.windows_listed({7, 12})
+    check("a batch's result (no one window) that showed a key puts the windows its call names on display too, with every "
+          "window, past its handle's time, until each is read whole and clean after a list",
+          n29 and new29 and 7 in on29 and 12 in on29 and "every window" in on29 and mid29 and not st29.any_shield(),
+          (on29, st29.status()))
+    t30 = [0.0]
+    st30 = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: t30[0])
+    plain30 = "plainvault" + "pass-42-x"
+    st30.register(plain30, 7, 1, CONSOLE, "a value from the field")
+    st30.mask_message({"result": {"content": [{"type": "text", "text": " ".join(
+        "AK" + "IA" + format(i, "016d") for i in range(70))}]}}, 8, 1, None)
+    m30 = {"result": {"content": [{"type": "text", "text": f"field {plain30}"}]}}
+    st30.mask_message(m30, 7, 1, CONSOLE, whole=True)
+    check("a value a --from capture took is never pushed out by keys found on another window (64+ on window 8): still "
+          "masked in a whole read of its window, which stays shielded", plain30 not in dumps(m30) and st30.shielded(7)
+          and sum(1 for h in st30.handles.values() if not h.sticky) == secretmask.MAX_HANDLES, dumps(m30)[:200])
+    st31 = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+    st31.mask_message({"result": {"content": [{"type": "text", "text": f"key {AKID}"}]}}, 7, 1, None)
+    st31.mask_message({"result": {"content": [{"type": "text", "text": " ".join(
+        "AK" + "IA" + format(i, "016d") for i in range(63))}]}}, 8, 1, None)
+    st31.mask_message({"result": {"content": [{"type": "text", "text": f"key {AKID}"}]}}, 7, 1, None)
+    st31.mask_message({"result": {"content": [{"type": "text", "text": "AK" + "IA" + format(99, "016d")}]}}, 8, 1, None)
+    check("...and a handle seen again moves to the end: the least recently seen goes first", any(
+        h.value == AKID for h in st31.handles.values()), len(st31.handles))
+    sticky = [secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)]
+    for i in range(secretmask.MAX_STICKY + 3):
+        sticky[0].register("plainvault" + format(i, "04d") + "-x", 7, 1, CONSOLE, "a value from the field")
+    check(f"captured values have a bound of their own ({secretmask.MAX_STICKY}), oldest first",
+          sum(1 for h in sticky[0].handles.values() if h.sticky) == secretmask.MAX_STICKY
+          and not any(h.value == "plainvault0000-x" for h in sticky[0].handles.values()))
+    t32 = [0.0]
+    st32 = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: t32[0])
+    st32.begin(7, CONSOLE, 600)
+    m32 = {"result": {"content": [{"type": "text", "text": f"row {UNLABELLED}"}]}}
+    st32.mask_message(m32, 7, 1, CONSOLE)
+    st32.end()
+    t32[0] = 400.0                     # (its handle's time is up)
+    m32b = {"result": {"content": [{"type": "text", "text": f"row {UNLABELLED}"}]}}
+    st32.mask_message(m32b, 7, 1, CONSOLE, whole=True)
+    check("a window that went on display in a --begin shield is read at that strength after --end and its handle's "
+          "expiry: a whole read masks the key in its text and keeps the window shielded", UNLABELLED not in dumps(m32)
+          and UNLABELLED not in dumps(m32b) and st32.shielded(7), (dumps(m32b)[:200], st32.status()))
+    t26 = [0.0]
+    st26 = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: t26[0])
+    st26.saw_site(7, CONSOLE)
+    st26.mask_message({"result": {"content": [{"type": "text", "text": f"key {AKID}"}]}}, None, 1, CONSOLE, bind=7)
+    t26[0] = 5.0
+    st26.saw_site(7, OTHER_SITE)
+    gone = not any(h.value == AKID for h in st26.handles.values())
+    check("...or dropped as the window it was bound to moved on", gone and st26.shielded(9), st26.status())
+    t27 = [0.0]
+    st27 = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: t27[0])
+    pem27 = "-----BEGIN " + "PRIVATE KEY-----\n" + "MIIE" + "A" * 9000 + "\n-----END PRIVATE KEY-----"
+    st27.mask_message({"result": {"content": [{"type": "text", "text": pem27}]}}, None, 1, None)
+    t27[0] = 20.0
+    check("...or too long for a handle (a later call is shielded too)", not st27.handles and st27.any_shield()
+          and st27.shielded(9))
+    st24 = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+    st24.mask_message({"result": {"content": [{"type": "text", "text": f"key {AKID}"}]}}, 7, 1, None)
+    hid24 = next(iter(st24.handles))
+    gone = "x ⟦secret hzzzzzz: 20 chars, looks like an access key ID, no site⟧"
+    check("unmask puts a live handle's value back; strict, it says when one in the text isn't live (None), never "
+          "passing its text on as a value", st24.unmask(st24.handles[hid24].text()) == AKID
+          and st24.unmask(gone) == gone and st24.unmask(gone, strict=True) is None
+          and st24.unmask(st24.handles[hid24].text(), strict=True) == AKID)
+
+
+def detector_checks():
+    print("# the detectors (lib/secret_formats.json, lib/secretmask.py)")
+    for v, kind in MUST_MASK:
         box = [f"look: {v} here"]
         _x, n = secretmask.mask_value(box)
         check(f"a known format is masked anywhere: {kind}", n >= 1 and v not in box[0] and secretmask.kind_of(v) == kind,
@@ -406,7 +766,7 @@ def detector_checks():
     st = secretmask.CaptureState("t", None, None)
     m = {"result": {"content": [{"type": "text", "text": f'text "Secret access key" value="{SECRET}"'}],
                     "structuredContent": {"elements": [{"label": "Secret access key", "value": SECRET}]}}}
-    n, made = st.mask_message(m, 7, 1, CONSOLE)   # (as the hub calls it: a read of window 7 on that site)
+    n, made, _newly = st.mask_message(m, 7, 1, CONSOLE)   # (as the hub calls it: a read of window 7 on that site)
     s = dumps(m)
     hids = set(secretmask.HANDLE_RE.findall(s))
     check("one value shown twice in a message gets one handle, and is gone from both places",
@@ -487,6 +847,577 @@ def misc_checks():
     r = subprocess.run([PY, os.path.join(LAB, "lib", "recording.py"), "blank", mp4, "--shields", sf, "--started", "200",
                         "--ended", "206"], capture_output=True, text=True)
     check("...one no shield touched is left as it is", r.returncode == 0 and os.path.exists(mp4) and not r.stderr, r.stderr)
+
+
+# --- review fixes, round 2: placeholders are never captured; a message's own screenshots -------------------------------
+W_PH, W_EV = 19, 20
+
+
+def fix2_checks():
+    print("# review fixes, round 2: the hub's own words never captured as a key; a message that showed a key loses its "
+          "screenshots")
+    base_world()
+    ws = json.load(open(os.path.join(STATE, "world.json")))["windows"]
+    ws[str(W_PH)] = {"pid": 56, "app": "browser", "title": "Copied", "url": CONSOLE + "/copied", "selection": None,
+                     "rows": [("text", "API key", secretmask.MASK)]}
+    ws[str(W_EV)] = {"pid": 57, "app": "browser", "title": "Many keys", "url": CONSOLE + "/many", "selection": None,
+                     "rows": [("text", f"Key {i}", "AK" + "IA" + format(i, "016d")) for i in range(70)]
+                     + [("text", "Secret access key", SECRET)]}
+    world(windows=ws)
+    r = Running(MCOMP_VAULT_DIR=os.path.join(TD, "v-none3"))
+    renv = dict(r.env)
+    try:
+        # (first, while nothing is on display: this message's own screenshot goes because it showed a key)
+        pem = "-----BEGIN " + "PRIVATE KEY-----\n" + "MIIE" + "A" * 9000 + "\n-----END PRIVATE KEY-----"
+        msg = {"jsonrpc": "2.0", "id": "fix2-1", "result": {"content": [
+            {"type": "text", "text": pem}, {"type": "image", "data": "iVBORw0KGgo=", "mimeType": "image/png"}]}}
+        n, _newly, shots = r.hub.mask_secrets(msg)
+        check("a result from no one window that showed a key too long for a handle loses its own screenshot (nothing "
+              "stays on display after it)", n >= 1 and shots == 1 and "BEGIN PRIVATE KEY" not in dumps(msg)
+              and not any(c.get("type") == "image" for c in msg["result"]["content"]), (n, shots))
+        res = cli(dict(renv), "--from", "field", "--role", "text", "--name", "API key", "--window-id", str(W_PH),
+                  "--pid", "56", "--as", "proj/PH_KEY", "--json")
+        j = jres(res)
+        check("a --from field capture whose value is the hub's own mask (the page shows its words) is refused, never "
+              "stored", res.returncode == 2 and "metacomputer's own words" in j.get("reason", ""), (res.returncode, j))
+        res = cli(dict(renv), "--from", "field", "--role", "text", "--name", "Secret access key", "--window-id",
+                  str(W_EV), "--pid", "57", "--as", "proj/EV_KEY", "--json")
+        j = jres(res)
+        check("...and one whose handle was pushed out in the same read (70 other keys) is refused, never its handle's "
+              "text", res.returncode == 2 and "a handle the hub no longer holds" in j.get("reason", ""),
+              (res.returncode, j))
+        check("...and the capture request's own check refuses the hub's words, a handle or its brackets in any value",
+              all(capture_requests.placeholder(v) for v in (secretmask.MASK, "x " + secretmask.MASK,
+                                                            "⟦secret habcdef2: 20 chars, looks like a key, no site⟧",
+                                                            "a⟦b", "c⟧d"))
+              and not capture_requests.placeholder(SECRET))
+    finally:
+        r.stop()
+        base_world()
+
+
+# --- review fixes, round 3: a field with no value; a bracket key's screenshot; what a message newly shows -------------
+W_NV = 21
+
+
+def fix3_checks():
+    print("# review fixes, round 3: a field with no value, a bracket key's screenshot, what a message newly shows")
+    base_world()
+    ws = json.load(open(os.path.join(STATE, "world.json")))["windows"]
+    ws[str(W_NV)] = {"pid": 58, "app": "browser", "title": "Empty", "url": CONSOLE + "/empty", "selection": None,
+                     "rows": [("text", "API key", None)]}
+    world(windows=ws)
+    r = Running(MCOMP_VAULT_DIR=os.path.join(TD, "v-none4"))
+    renv = dict(r.env)
+    try:
+        msg = {"jsonrpc": "2.0", "id": "fix3-1", "result": {"content": [
+            {"type": "text", "text": "Secret: token=" + BR25 + "⟦"},
+            {"type": "image", "data": "iVBORw0KGgo=", "mimeType": "image/png"}]}}
+        n, _newly, shots = r.hub.mask_secrets(msg)
+        check("a key with the hub's bracket after it: masked through the hub, and its result's screenshot taken out",
+              n >= 1 and shots == 1 and BR25 not in dumps(msg), (n, shots, dumps(msg)[:200]))
+        res = cli(dict(renv), "--from", "field", "--role", "text", "--name", "API key", "--window-id", str(W_NV),
+                  "--pid", "58", "--as", "proj/NV_KEY", "--json")
+        j = jres(res)
+        check("a --from field capture of a field with no value says it's empty (not a lost handle)",
+              res.returncode == 2 and j.get("reason") == "that field is empty", (res.returncode, j))
+        cap = r.hub.capture
+        t = [time.time()]
+        cap.clock = lambda: t[0]
+        r.hub.mask_secrets({"jsonrpc": "2.0", "id": "fix3-2", "result": {"content": [
+            {"type": "text", "text": f"key {AKID}"}]}})
+        t[0] += 4000.0                  # (its time is up, and no sweep has run yet)
+        _n, newly, _s = r.hub.mask_secrets({"jsonrpc": "2.0", "id": "fix3-3", "result": {"content": [
+            {"type": "text", "text": f"key {GHP}"}]}})
+        check("a key from no one window while every window is still on display (no list of every window since the "
+              "last, whatever the time): nothing newly on display, every window still shielded", not newly
+              and cap.shielded(99), (newly, cap.status()))
+    finally:
+        r.stop()
+        base_world()
+
+
+# --- review fixes, round 5: what ends a display, and when; strength from every window a batch names -----------------
+def fix5_state_checks():
+    print("# review fixes, round 5 (the state): requests' order, popups and new windows, digests, strength, eviction, "
+          "the rules file")
+    from hubguards import site_secrets
+    clean = {"result": {"content": [{"type": "text", "text": "nothing here"}]}}
+    key_msg = {"result": {"content": [{"type": "text", "text": f"Secret access key {SECRET}"}]}}
+
+    # G1: what counts as a list of every window
+    check("list_windows counts as a list of every window only with no app, no pid, on_screen_only absent or false, "
+          "nothing else but a session", site_secrets.unfiltered_list({}) and site_secrets.unfiltered_list(
+              {"session": "s", "on_screen_only": False}) and not any(site_secrets.unfiltered_list(a) for a in (
+                  {"pid": 0}, {"pid": "0"}, {"app": ""}, {"on_screen_only": 0}, {"on_screen_only": True},
+                  {"app": "Firefox"}, {"x": 1})))
+    st = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+    st.mask_message(copy.deepcopy(key_msg), None, 1, None)
+    st.mask_message(copy.deepcopy(key_msg), 7, 1, None)
+    st.windows_listed(set())
+    st.windows_listed({7, None}, complete=False)
+    check("a list that names no window, or one with an entry the hub can't read, ends no display",
+          st.shielded(7) and None in st.displays, st.status())
+
+    # audit 2: a read sent before the key, answered after it
+    st = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+    old = st.next_seq()                                   # (a whole read of 7 on its way)
+    st.mask_message(copy.deepcopy(key_msg), 7, 1, None)   # the key shows in 7 (a later request, answered first)
+    st.mask_message(copy.deepcopy(clean), 7, 1, None, whole=True, seq=old)
+    stale_kept = st.shielded(7)
+    st.mask_message(copy.deepcopy(clean), 7, 1, None, whole=True)
+    check("a whole read sent before a window showed a key, answered after it, doesn't end its display; one sent after "
+          "does", stale_kept and not st.shielded(7), st.status())
+    st = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+    read_seq = st.next_seq()                              # (a whole read of 7 sent before the key)
+    st.mask_message(copy.deepcopy(key_msg), None, 1, None)
+    st.windows_listed({7})
+    st.mask_message(copy.deepcopy(clean), 7, 1, None, whole=True, seq=read_seq)
+    st.windows_listed({7})
+    stale_read = None in st.displays
+    st.mask_message(copy.deepcopy(clean), 7, 1, None, whole=True)
+    list_seq = st.next_seq()                              # (a list sent before the next read...)
+    st.mask_message(copy.deepcopy(clean), 7, 1, None, whole=True)
+    st.windows_listed({7}, seq=list_seq)                  # (...answered after it)
+    stale_list = None in st.displays
+    st.windows_listed({7})
+    check("...and every window's display: a read sent before it started doesn't count, nor does a list sent before the "
+          "last read that counted; a list sent after it ends it", stale_read and stale_list and None not in st.displays,
+          (stale_read, stale_list, st.status()))
+
+    # audit 3: popups no list shows, windows that appear later
+    st = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+    st.mask_message(copy.deepcopy(key_msg), 30, 1, None)          # a popover no list ever names
+    st.windows_listed({7, 8})
+    popup_kept = st.shielded(30)
+    st.mask_message(copy.deepcopy(clean), 30, 1, None, whole=True)
+    check("a window no list names (a popup) keeps its display through a list; its own whole clean read ends it",
+          popup_kept and not st.shielded(30), st.status())
+    st = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+    st.mask_message(copy.deepcopy(key_msg), None, 1, None)
+    st.windows_listed({7})
+    st.mask_message(copy.deepcopy(clean), 7, 1, None, whole=True)
+    st.windows_listed({7, 20})                                    # window 20 opened since
+    new_kept = None in st.displays
+    st.mask_message(copy.deepcopy(clean), 20, 1, None, whole=True)
+    st.windows_listed({7, 20})
+    check("a window that appears after the list joins the windows to read: every window's display ends only once it "
+          "was read too", new_kept and None not in st.displays, st.status())
+
+    # item 9: digests of what it saw, not anything key-like
+    st = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+    st.mask_message({"result": {"content": [{"type": "text", "text": f"Secret access key {SHORT22}"}]}}, None, 1, None)
+    st.windows_listed({7, 8})
+    titles = {"result": {"content": [{"type": "text", "text": f"commit {HEX40} request {UUID} erdos-504-FG-TASK3-"
+                                                              f"claude.zip key {AKID}"}]}}
+    st.mask_message(titles, 7, 1, None, whole=True)
+    t_kept = HEX40 in dumps(titles) and UUID in dumps(titles)
+    for h in list(st.handles.values()):
+        st.handles.pop(h.hid).value = ""                          # (its handle gone: the digest still knows it)
+    shows_it = {"result": {"content": [{"type": "text", "text": f"note {SHORT22} end"}]}}
+    st.mask_message(shows_it, 8, 1, None, whole=True)
+    blocked = None in st.displays and SHORT22 not in dumps(shows_it) and secretmask.MASK in dumps(shows_it)
+    why = st.every_window_words()
+    kept = set(st.displays[None]["digests"])
+    st.mask_message(copy.deepcopy(clean), 8, 1, None, whole=True)
+    st.windows_listed({7, 8})
+    check("every window's display ends on the values it saw: a hash, a UUID, a file's name and another key in a window "
+          "don't hold it (nor are the first three masked), the value it saw does (masked, held by no handle), and it ends once neither "
+          "window shows it", t_kept and blocked and "window 8 (it showed a value the shield saw)" in why
+          and None not in st.displays, (t_kept, blocked, why, st.status()))
+    check("...it keeps salted digests, never the values, and drops them when it ends", kept and all(
+        isinstance(x, bytes) and len(x) == 32 and SHORT22.encode() not in x for x in kept) and st._dig(SHORT22) in kept
+        and None not in st.displays)
+
+    vd0 = os.path.join(TD, "v-rules5s")
+    os.makedirs(vd0, exist_ok=True)
+    with open(os.path.join(vd0, secretmask.SITES_FILE), "w") as fh:
+        json.dump({"sites": [CONSOLE]}, fh)
+    st = secretmask.CaptureState("t", None, vd0, ttl=300, clock=lambda: 0.0)
+    st.saw_site(12, CONSOLE)
+    st.mask_message({"result": {"content": [{"type": "text", "text": f"created {UNLABELLED}"}]}}, None, 1, None,
+                    shows={12})
+    other = {"result": {"content": [{"type": "text", "text": f"commit {HEX40} request {UUID}"}]}}
+    st.mask_message(other, 7, 1, None, whole=True)
+    check("...and a batch on a rule's site that showed a key doesn't make every other window's reads strong: a hash "
+          "and a UUID in another window stay as they are", None in st.displays and HEX40 in dumps(other)
+          and UUID in dumps(other), dumps(other))
+
+    # G3 and audit 4: strength from every window a batch names, and any --begin for a result from no one window
+    vd = os.path.join(TD, "v-rules5")
+    os.makedirs(vd, exist_ok=True)
+    with open(os.path.join(vd, secretmask.SITES_FILE), "w") as fh:
+        json.dump({"sites": [CONSOLE]}, fh)
+    st = secretmask.CaptureState("t", None, vd, ttl=300, clock=lambda: 0.0)
+    st.saw_site(12, CONSOLE)
+    m1 = {"result": {"content": [{"type": "text", "text": f"created {UNLABELLED}"}]}}
+    st.mask_message(m1, None, 1, None, bind=7, shows={7, 12})
+    st2 = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+    st2.begin(12, None, 600)
+    m2 = {"result": {"content": [{"type": "text", "text": f"created {UNLABELLED}"}]}}
+    st2.mask_message(m2, None, 1, None, shows={12})
+    m3 = {"result": {"content": [{"type": "text", "text": f"clipboard {UNLABELLED}"}]}}
+    st2.mask_message(m3, None, 1, None)                             # (a clipboard read: no window named)
+    st3 = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+    st3.register("plainvault" + "pass-42-z", 12, 1, None, "a value from the field")
+    m4 = {"result": {"content": [{"type": "text", "text": f"created {UNLABELLED}"}]}}
+    st3.mask_message(m4, None, 1, None, shows={12})
+    check("a batch whose step's window is on a rule's site, under --begin or on display strongly masks an unlabelled "
+          "key; and a result from no one window is strong while any --begin is on (the clipboard)",
+          all(UNLABELLED not in dumps(m) for m in (m1, m2, m3, m4)), [dumps(m)[:80] for m in (m1, m2, m3, m4)])
+
+    # G2: a handle pushed out earlier in the same message
+    st = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+    keys = ["AK" + "IA" + format(i, "016d") for i in range(secretmask.MAX_HANDLES + 1)]
+    m = {"result": {"content": [{"type": "text", "text": " ".join(keys) + " again " + keys[0]}]}}
+    st.mask_message(m, 7, 1, None)
+    last = m["result"]["content"][0]["text"].split(" again ")[1]
+    h, why = st.take(handle_in(last))
+    check("a value whose handle was pushed out earlier in the same message gets a fresh, live handle (its length, "
+          "capturable)", h is not None and h.value == keys[0] and f"{len(keys[0])} chars" in last, (why, last))
+
+    # G5: the rules file that can't be read
+    st = secretmask.CaptureState("t", None, vd, ttl=300, clock=lambda: 0.0)
+    p = os.path.join(vd, secretmask.SITES_FILE)
+    good = st.rule_sites() == frozenset([CONSOLE])
+    os.chmod(p, 0)
+    unreadable = OTHER_SITE in st.rule_sites() and st.strong(9, OTHER_SITE)
+    os.chmod(p, 0o600)
+    back = st.rule_sites() == frozenset([CONSOLE]) and not st.strong(9, OTHER_SITE)
+    with open(p, "w") as fh:
+        fh.write("{not json")
+    corrupt = OTHER_SITE in st.rule_sites() and st.strong(9, OTHER_SITE)
+    with open(p, "w") as fh:
+        json.dump({"sites": [CONSOLE]}, fh)
+    check("a rules file that can't be read or parsed counts every site as a rule's, never cached (read again once "
+          "fixed, whatever its time)", good and unreadable and back and corrupt and st.rule_sites() == frozenset([CONSOLE]),
+          (good, unreadable, back, corrupt))
+
+
+# --- review fixes, round 4: every window's display, a batch's windows, card masks, what's newly shown, the log ------
+W_RA, W_RB, W_CARD = 22, 23, 24
+CARDKEY = "rec-4242-4242-" + "4242-4242"
+
+
+def fix4_checks():
+    print("# review fixes, round 4: every window's display ends on reads, a batch's windows, card masks never captured, "
+          "what a message newly shows, the log on a rule's site")
+    base_world()
+    world(windows={
+        str(W_RA): {"pid": 59, "app": "editor", "title": "Notes A", "url": None, "selection": None,
+                    "rows": [("text", "Status", "ready")]},
+        str(W_RB): {"pid": 61, "app": "editor", "title": "Notes B", "url": None, "selection": None,
+                    "rows": [("text", "Status", "idle")]},
+        str(W_CARD): {"pid": 62, "app": "browser", "title": "Recovery", "url": CONSOLE + "/recovery",
+                      "selection": CARDKEY, "rows": [("text", "Recovery key", CARDKEY)]}},
+          steps_text=f"Secret access key {SECRET}")
+    r = Running(MCOMP_VAULT_DIR=os.path.join(TD, "v-none5"))
+    renv = dict(r.env)
+    h = mcomp_sdk.Hub(env=renv, kind="sdk", timeout=30).connect()
+    cap = r.hub.capture
+    t = [time.time()]
+    cap.clock = lambda: t[0]
+    try:
+        rs = read(h, "run_steps", {"window_id": W_RA, "steps": [{"tool": "press_key", "args": {"key": "Shift_L"}}]})
+        on = cap.status()["on_display"]
+        check("a batch for window A whose result shows a key: masked, and window A goes on display itself, with every "
+              "window", SECRET not in dumps(rs.raw) and W_RA in on and "every window" in on, on)
+        world(steps_text=None)
+        t[0] += 301.0
+        z = read(h, "zoom", {"pid": 59, "window_id": W_RA, "x1": 0, "y1": 0, "x2": 9, "y2": 9})
+        d = read(h, "get_desktop_state", {})
+        check("...301 s later (its handle's time is up): a zoom of window A and a desktop screenshot are still refused",
+              z.is_error and "zoom isn't taken" in z.text and d.is_error, (z.text[:150], d.text[:150]))
+        read(h, "get_window_state", {"pid": 59, "window_id": W_RA, "include_screenshot": False})
+        read(h, "get_window_state", {"pid": 61, "window_id": W_RB, "include_screenshot": False})
+        before_list = cap.any_shield()
+        read(h, "list_windows", {})
+        read(h, "get_window_state", {"pid": 59, "window_id": W_RA, "include_screenshot": False})
+        read(h, "get_window_state", {"pid": 61, "window_id": W_RB, "include_screenshot": False})
+        one_left = cap.any_shield()
+        read(h, "get_window_state", {"pid": 62, "window_id": W_CARD, "include_screenshot": False})
+        all_read = cap.any_shield()
+        read(h, "list_windows", {})
+        z2 = read(h, "zoom", {"pid": 59, "window_id": W_RA, "x1": 0, "y1": 0, "x2": 9, "y2": 9})
+        check("...whole clean reads before a list of every window don't end it; after a list, it ends once each window "
+              "it listed was read whole and clean and a list was sent after those reads", before_list and one_left
+              and all_read and not cap.any_shield() and not z2.is_error,
+              (before_list, one_left, all_read, cap.status(), z2.text[:150]))
+
+        print("# card masks are the hub's own words: never captured, by any route")
+        res = cli(dict(renv), "--from", "field", "--role", "text", "--name", "Recovery key", "--window-id", str(W_CARD),
+                  "--pid", "62", "--as", "proj/CARD_F", "--json")
+        j = jres(res)
+        check("--from field of a value the card mask rewrote: refused as the hub's own words", res.returncode == 2
+              and "own words" in j.get("reason", ""), (res.returncode, j))
+        res = cli(dict(renv), "--from", "selection", "--window-id", str(W_CARD), "--pid", "62", "--as", "proj/CARD_S",
+                  "--json")
+        j = jres(res)
+        check("...--from selection", res.returncode == 2 and "own words" in j.get("reason", ""), (res.returncode, j))
+        res = cli(dict(renv), "--begin", "--window-id", str(W_CARD), "--json")
+        open(os.path.join(STATE, "clipboard"), "w").write(CARDKEY)
+        res = cli(dict(renv), "--from", "clipboard", "--window-id", str(W_CARD), "--as", "proj/CARD_C", "--json")
+        j = jres(res)
+        check("...--from clipboard (inside a --begin shield)", res.returncode == 2 and "own words" in j.get("reason", ""),
+              (res.returncode, j))
+        cli(dict(renv), "--end", "--json")
+        pem = ("-----BEGIN " + "PRIVATE KEY-----\nMIIEdummyKeyMaterial" + "ForTestsOnly12\n4242 4242 4242 4242\n"
+               "-----END PRIVATE KEY-----")
+        open(os.path.join(STATE, "clipboard"), "w").write(pem)
+        c = read(h, "clipboard_read", {"include_text": True})
+        c_hid = handle_in(dumps(c.raw))
+        held = next((x.value for x in cap.handles.values() if x.hid == c_hid), "")
+        res = cli(dict(renv), c_hid or "hzzzzzz", "--as", "proj/CARD_H", "--json")
+        j = jres(res)
+        check("...a HANDLE whose value the card mask rewrote first (a private key with a card number in it)",
+              c_hid and "[card number hidden by metacomputer]" in held and res.returncode == 2
+              and "own words" in j.get("reason", ""), (c_hid, res.returncode, j))
+        check("...and the capture request's own check refuses every card mask and the cleared clipboard's words",
+              all(capture_requests.placeholder("x" + w + "y") for w in capture_requests.OWN_WORDS))
+
+        print("# what a message newly puts on display, judged under the lock")
+        real_find = secretmask.find_values
+        for w in list(cap.displays):
+            cap.displays.pop(w)
+
+        def with_register(value, strong=False, words_ok=False):
+            cap.register("plainvault" + "pass-42-y", W_RB, 61, None, "a value from the field")
+            return real_find(value, strong=strong, words_ok=words_ok)
+        secretmask.find_values = with_register
+        try:
+            n1, newly1, _s = r.hub.mask_secrets({"jsonrpc": "2.0", "id": "fix4-n1", "result": {"content": [
+                {"type": "text", "text": "nothing here"}]}})
+        finally:
+            secretmask.find_values = real_find
+        check("a message that shows nothing doesn't count as newly showing what a capture registered meanwhile",
+              n1 == 0 and not newly1 and cap.shielded(W_RB), (n1, newly1))
+        r.hub.mask_secrets({"jsonrpc": "2.0", "id": "fix4-n2", "result": {"content": [{"type": "text",
+                                                                                        "text": f"key {AKID}"}]}})
+
+        def with_list(value, strong=False, words_ok=False):
+            with cap.lock:                      # (every window's display ended meanwhile: the owner, a list)
+                cap.displays.pop(None, None)
+            return real_find(value, strong=strong, words_ok=words_ok)
+        secretmask.find_values = with_list
+        try:
+            n3, newly3, _s = r.hub.mask_secrets({"jsonrpc": "2.0", "id": "fix4-n3", "result": {"content": [
+                {"type": "text", "text": f"key {GHP}"}]}})
+        finally:
+            secretmask.find_values = real_find
+        check("...and one that puts every window back on display after it ended meanwhile counts as newly showing it "
+              "(the driver's recording stops)", n3 and newly3 and cap.shielded(99), (n3, newly3, cap.status()))
+    finally:
+        try:
+            h.close()
+        except Exception:      # noqa: BLE001
+            pass
+        r.stop()
+        world(steps_text=None)
+        base_world()
+
+    print("# the action log on a capture rule's site, from the first read")
+    vd = os.path.join(TD, "v-rules4")
+    os.makedirs(vd, exist_ok=True)
+    with open(os.path.join(vd, secretmask.SITES_FILE), "w") as fh:
+        json.dump({"sites": [CONSOLE]}, fh)
+    saved = {k: os.environ.get(k) for k in ("MCOMP_RUN_DIR", "MCOMP_VAULT_DIR", "MCOMP_ACTION_LOG_DIR",
+                                            "MCOMP_ACTION_LOG_KEY", "MCOMP_ACTION_LOG_TEXT")}
+    run_empty = os.path.join(TD, "run-empty4")
+    os.makedirs(run_empty, exist_ok=True)
+    os.environ.update(MCOMP_RUN_DIR=run_empty, MCOMP_VAULT_DIR=vd, MCOMP_ACTION_LOG_DIR=os.path.join(TD, "actions-rule"),
+                      MCOMP_ACTION_LOG_KEY=os.path.join(TD, "actionkey4", "action-log"), MCOMP_ACTION_LOG_TEXT="keep")
+    try:
+        md = "\n".join(['- [0] frame "IAM"', '  - [1] tool bar "Navigation"',
+                        f'    - [2] combo box "Search or enter address" value="{CONSOLE}/iam"', '  - [3] document web "IAM"',
+                        f'    - [4] text "Region" value="{UNLABELLED}"'])
+        log = actionlog.ActionLog({"bridge_pid": 1}, cfg=actionlog.settings())
+        log.call("r4.1", "get_window_state", {})
+        log.result("r4.1", "get_window_state", {"result": {"content": [{"type": "text", "text": md}],
+                                                           "structuredContent": {"tree_markdown": md}}})
+        log.close()
+        text = "".join(open(p).read() for p in glob.glob(os.path.join(TD, "actions-rule", "**", "*.jsonl"), recursive=True))
+        check("the action log masks a read of a capture rule's site as the hub does, from its first read (no shield "
+              "open yet): an unlabelled key isn't kept (ACTION_LOG_TEXT=keep)", text and UNLABELLED not in text,
+              text[-400:])
+    finally:
+        for k, x in saved.items():
+            os.environ.pop(k, None) if x is None else os.environ.__setitem__(k, x)
+
+
+W_FF, W_SH, W_PANEL, W_RULE = 25, 26, 27, 28
+
+
+def fix5_checks():
+    print("# review fixes, round 5 (the hub): odd lists, a batch's windows and strength, a clipboard capture, what the "
+          "note says is left, and what it costs to end every window's shield")
+    base_world()
+    big = [("text", f"Row {i}", f"item {i}") for i in range(600)]
+    ordinary = {
+        str(W_FF): {"pid": 70, "app": "firefox", "title": "Docs", "url": "https://docs.example.org/guide", "selection": None,
+                    "rows": big},
+        str(W_SH): {"pid": 71, "app": "terminal", "title": "Terminal", "url": None, "selection": None,
+                    "rows": [("text", "Output", "make: done")]},
+        str(W_PANEL): {"pid": 72, "app": "xfce4-panel", "title": "Panel", "url": None, "selection": None,
+                       "rows": [("push button", "Applications", "")]}}
+    world(windows=dict(ordinary, **{str(W_RULE): {"pid": 73, "app": "firefox", "title": "Keys", "url": CONSOLE + "/keys",
+                                                 "selection": None, "rows": [("text", "Status", "ready")]}}),
+          steps_text=None, default_cap=250)
+    vd = os.path.join(TD, "v-rules5h")
+    os.makedirs(vd, exist_ok=True)
+    with open(os.path.join(vd, secretmask.SITES_FILE), "w") as fh:
+        json.dump({"sites": [CONSOLE]}, fh)
+    r = Running(MCOMP_VAULT_DIR=vd)
+    renv = dict(r.env)
+    h = mcomp_sdk.Hub(env=renv, kind="sdk", timeout=30).connect()
+    cap = r.hub.capture
+
+    def reset():
+        with cap.lock:
+            cap.displays.clear()
+            for x in list(cap.handles.values()):
+                cap.handles.pop(x.hid).value = ""
+            cap._sync_shields()
+    try:
+        print("# a list with a pid of 0 is a filter, not every window")
+        world(steps_text=f"Secret access key {SECRET}")
+        read(h, "run_steps", {"window_id": W_SH, "steps": [{"tool": "press_key", "args": {"key": "Shift_L"}}]})
+        world(steps_text=None)
+        before = set(cap.status()["on_display"])
+        read(h, "list_windows", {"pid": 0})
+        read(h, "list_windows", {"pid": "0"})
+        check("list_windows with pid 0 (or \"0\") lists nothing and ends no display", before >= {"every window", W_SH}
+              and set(cap.status()["on_display"]) == before, (before, cap.status()["on_display"]))
+
+        print("# a batch's step windows: their strength, a nested target")
+        reset()
+        read(h, "get_window_state", {"pid": 73, "window_id": W_RULE, "include_screenshot": False})
+        world(steps_text=f"created {UNLABELLED}")
+        rs = read(h, "run_steps", {"steps": [{"tool": "press_key", "args": {
+            "target": {"kind": "window", "window_id": W_RULE, "pid": 73}, "key": "Tab"}}]})
+        world(steps_text=None)
+        check("a batch whose step targets a window on a capture rule's site (a nested target) masks an unlabelled key, "
+              "and that window goes on display itself", UNLABELLED not in dumps(rs.raw)
+              and W_RULE in cap.status()["on_display"], (dumps(rs.raw)[:200], cap.status()["on_display"]))
+
+        print("# the hub's own clipboard read for a capture is that window's")
+        reset()
+        cli(dict(renv), "--begin", "--window-id", str(W_FF), "--json")
+        open(os.path.join(STATE, "clipboard"), "w").write(CLIP)
+        cli(dict(renv), "--from", "clipboard", "--window-id", str(W_FF), "--as", "proj/CLIP5", "--json")
+        on = cap.status()["on_display"]
+        cli(dict(renv), "--end", "--json")
+        check("a --from clipboard capture puts its window on display, never every window", W_FF in on
+              and "every window" not in on, on)
+
+        print("# what's left, said; and what ending every window's shield costs on an ordinary desktop")
+        reset()
+        world(windows=ordinary)
+        world(steps_text=f"Secret access key {SECRET}")
+        n0 = len(calls())
+        read(h, "run_steps", {"window_id": W_SH, "steps": [{"tool": "press_key", "args": {"key": "Shift_L"}}]})
+        world(steps_text=None)
+        agent = []
+
+        def step(tool, args):
+            agent.append(tool)
+            return read(h, tool, args)
+        step("list_windows", {})
+        step("get_window_state", {"pid": 70, "window_id": W_FF, "include_screenshot": False})
+        g = step("get_window_state", {"pid": 71, "window_id": W_SH})      # (a screenshot asked for: the note)
+        note = g.text
+        step("get_window_state", {"pid": 72, "window_id": W_PANEL, "include_screenshot": False})
+        step("get_window_state", {"pid": 70, "window_id": W_FF, "include_screenshot": False, "max_elements": 1000})
+        mid_on = cap.any_shield()
+        step("list_windows", {})
+        cost = len(agent)
+        check("while every window is shielded, the screenshot note names each window left and why it didn't count, and "
+              "how it ends (a hub restart on its own)", f"window {W_FF} (too large to read whole" in note
+              and "list_windows" in note and "hub stop" in note, note[:600])
+        check(f"after a batch showed a key, every window's shield ends on an ordinary desktop (a 600-row Firefox page, a "
+              f"terminal, the panel) in {cost} calls: a list, a whole read of each, the big page again with max_elements "
+              "above its size, a list", mid_on and not cap.any_shield() and cost == 6, (agent, cap.status()))
+        print(f"MEASURE: every window's shield after a batch that showed a key: {cost} calls "
+              f"({', '.join(agent)}); 5 when the big page is first read with max_elements above its size")
+        reset()
+        cli(dict(renv), "--begin", "--window-id", str(W_FF), "--json")
+        open(os.path.join(STATE, "clipboard"), "w").write(CLIP)
+        cli(dict(renv), "--from", "clipboard", "--window-id", str(W_FF), "--as", "proj/CLIP6", "--json")
+        cli(dict(renv), "--end", "--json")
+        every_after_capture = "every window" in cap.status()["on_display"]
+        read(h, "get_window_state", {"pid": 70, "window_id": W_FF, "include_screenshot": False, "max_elements": 1000})
+        check("after a clipboard capture: no every-window shield at all, and its window's ends with one whole read "
+              "(the key gone)", not every_after_capture and not cap.any_shield(), cap.status())
+        print("MEASURE: after a clipboard capture: 0 calls for every window (never raised); 1 whole read ends its window's")
+        reset()
+        world(windows=dict(ordinary, **{str(W_PANEL): dict(ordinary[str(W_PANEL)], no_tree=True)}))
+        world(steps_text=f"Secret access key {SECRET}")
+        read(h, "run_steps", {"window_id": W_SH, "steps": [{"tool": "press_key", "args": {"key": "Shift_L"}}]})
+        world(steps_text=None)
+        read(h, "list_windows", {})
+        for w_, pid_, mx in ((W_FF, 70, 1000), (W_SH, 71, None), (W_PANEL, 72, None)):
+            a_ = {"pid": pid_, "window_id": w_, "include_screenshot": False}
+            if mx:
+                a_["max_elements"] = mx
+            read(h, "get_window_state", a_)
+        read(h, "list_windows", {})
+        stuck = cap.any_shield()
+        g = read(h, "get_window_state", {"pid": 71, "window_id": W_SH})
+        check("a panel with no accessibility tree keeps it on (fail-closed), and the note says so and what ends it",
+              stuck and f"window {W_PANEL} (no accessibility tree)" in g.text and "hub stop" in g.text, g.text[:600])
+    finally:
+        try:
+            h.close()
+        except Exception:      # noqa: BLE001
+            pass
+        r.stop()
+        world(steps_text=None, default_cap=None)
+        base_world()
+
+    print("# the action log remembers a window's site")
+    vd = os.path.join(TD, "v-rules5a")
+    os.makedirs(vd, exist_ok=True)
+    with open(os.path.join(vd, secretmask.SITES_FILE), "w") as fh:
+        json.dump({"sites": [CONSOLE]}, fh)
+    saved = {k: os.environ.get(k) for k in ("MCOMP_RUN_DIR", "MCOMP_VAULT_DIR", "MCOMP_ACTION_LOG_DIR",
+                                            "MCOMP_ACTION_LOG_KEY", "MCOMP_ACTION_LOG_TEXT")}
+    run_empty = os.path.join(TD, "run-empty5")
+    os.makedirs(run_empty, exist_ok=True)
+    os.environ.update(MCOMP_RUN_DIR=run_empty, MCOMP_VAULT_DIR=vd, MCOMP_ACTION_LOG_DIR=os.path.join(TD, "actions-r5"),
+                      MCOMP_ACTION_LOG_KEY=os.path.join(TD, "actionkey5", "action-log"), MCOMP_ACTION_LOG_TEXT="keep")
+    try:
+        def md(url, value):
+            rows = ['- [0] frame "W"', '  - [1] tool bar "Navigation"']
+            rows.append(f'    - [2] combo box "Search or enter address" value="{url}"' if url else '    - [2] push button "Back"')
+            rows += ['  - [3] document web "W"', f'    - [4] text "Region" value="{value}"']
+            return "\n".join(rows)
+
+        def whole(text):
+            return {"result": {"content": [{"type": "text", "text": text}], "structuredContent": {
+                "tree_markdown": text, "truncated": False, "elements_complete": True,
+                "returned_element_count": 5, "total_element_count": 5}}}
+        PLAIN = "plain" + "Value" + "Z9"
+        log = actionlog.ActionLog({"bridge_pid": 1}, cfg=actionlog.settings())
+        log.call("a1", "get_window_state", {"window_id": 24, "pid": 1})
+        log.result("a1", "get_window_state", whole(md(CONSOLE + "/iam", "ready")))
+        log.call("a2", "get_window_state", {"window_id": 24, "pid": 1, "query": "key"})
+        log.result("a2", "get_window_state", {"result": {"content": [{"type": "text", "text": f"key {UNLABELLED}"}]}})
+        log.call("a3", "run_steps", {"window_id": 24, "steps": [{"tool": "press_key", "args": {"key": "Tab"}}]})
+        log.result("a3", "run_steps", {"result": {"content": [{"type": "text", "text": f"steps ran {UNLABELLED}"}]}})
+        log.call("a4", "get_window_state", {"window_id": 33, "pid": 1, "since": "latest"})
+        log.result("a4", "get_window_state", {"result": {"content": [{"type": "text", "text": f"new row {R20}{R20}"}]}})
+        log.call("a5", "get_window_state", {"window_id": 34, "pid": 1})
+        log.result("a5", "get_window_state", whole(md(None, "ready")))
+        log.call("a6", "get_window_state", {"window_id": 34, "pid": 1, "query": "Out"})
+        log.result("a6", "get_window_state", {"result": {"content": [{"type": "text", "text": f"Output {PLAIN}"}]}})
+        log.close()
+        text = "".join(open(p).read() for p in glob.glob(os.path.join(TD, "actions-r5", "**", "*.jsonl"), recursive=True))
+        check("the action log remembers a window's site: a query read and a batch of a window last seen on a rule's "
+              "site are held, and so is a diff read of a window it never saw (a rule exists); a terminal read whole "
+              "once (no site) keeps its text after", text and UNLABELLED not in text and R20 not in text and PLAIN in text,
+              text[-500:])
+    finally:
+        for k, x in saved.items():
+            os.environ.pop(k, None) if x is None else os.environ.__setitem__(k, x)
 
 
 # --- the vault: destinations, rules, the unlock ------------------------------------------------------------------------
@@ -1035,6 +1966,7 @@ def unit_fix_checks():
         st = secretmask.CaptureState("t", None, None, ttl=10, clock=lambda: clock[0])
         st.mask_message({"result": {"content": [{"type": "text", "text": f"key: {SECRET}"}]}}, 7, 1, CONSOLE)
         st.mask_message({"result": {"content": [{"type": "text", "text": f"again {SECRET}"}]}}, 8, 1, None)
+        st.windows_listed({7, 8})
         check("a value shown again in a second window: that window's screenshots are withheld too", st.shielded(8) and st.shielded(7))
         clock[0] += 3600
         st.sweep()
@@ -1920,6 +2852,7 @@ def main():
     procs = []
     try:
         detector_checks()
+        safe("what must be masked and what must not", false_positive_checks)
         misc_checks()
         unit_fix_checks()
         bin_ = os.environ.get("MCOMP_VAULT_TEST_BIN")
@@ -1940,6 +2873,13 @@ def main():
         capture_checks(v, store, deploy)
         safe("the fixes against the hub and the vault", lambda: fix_checks(v, store, deploy, procs))
         record_cli_fix_checks()
+        safe("review fixes, round 2 (placeholders, a message's own screenshots)", fix2_checks)
+        safe("review fixes, round 3 (an empty field, a bracket key's screenshot, what a message newly shows)",
+             fix3_checks)
+        safe("review fixes, round 4 (every window's display, a batch's windows, card masks, newly, the log)",
+             fix4_checks)
+        safe("review fixes, round 5 (the state)", fix5_state_checks)
+        safe("review fixes, round 5 (the hub)", fix5_checks)
         scan_checks()
     finally:
         for p in procs:
