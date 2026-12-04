@@ -3675,7 +3675,8 @@ What is out of scope, and isn't engineered around:
    sitting, not after its bounded session ended), that the handle is live on this computer (and from `--window-id`'s
    window, when given), reads that window's address bar again, in a read of its own, and refuses unless it shows the
    handle's site now (a read that can't be made or shows no site refuses: never what an earlier read showed; a browser
-   in page mode, whose address bar has no text in the tree, by the url it reports for the tab, asked now too). Right
+   in page mode, whose address bar has no text in the tree, by the url it reports for the tab, asked now too; a read
+   counts only once its reply was checked and isn't an error: one the check refused shows no site). Right
    before the value leaves, under the dispatch lock, it looks again for a handoff and for the controller; then it writes
    the value to the vault's socket in a `capture` request with the name, the site, the kind it looked like and the
    destinations asked for. The command never holds the value, and nothing the hub answers holds one.
@@ -3759,20 +3760,25 @@ only on its own whole read); a handle's expiry, its being pushed
 out or a capture doesn't end it. Replies count in the order their requests were sent: a read or a list sent before a
 window showed a key never ends its display, whenever it's answered; and only a well-formed reply counts (the driver's
 own request, or an answer with both a result and an error, carrying a call's id ends nothing and sets no site); a
-reply to a request older than the one that last set a window's site, or began a `--begin` shield, changes neither; and
+reply to a request older than the one that last set a window's site, or began a `--begin` shield, changes neither
+(nor does it make a handle of the site it showed: what it shows is masked); and
 what a reply says of a window's site, or of the windows a list shows, changes the hub's state only once the reply was
 checked (one it refuses changes nothing; a read that no longer shows a rule's address bar is masked at that site's
 strength before the site is forgotten). A read of a window on display is checked at the
 strength it went on display with (every long random string, after a `--begin` shield or on a rule's site), so a key
 that keeps it on display is masked in the text too; a batch is checked at the strongest of the windows it names, and a
-result from no one window strongly while any `--begin` shield is on. A key read from no one window (a script's
+result from no one window strongly while any `--begin` shield is on. A target's pid, app or window name counts only
+where no window id stands beside it (the window id decides, as the driver's own targeting does); names are trimmed and
+case folded and matched against the windows and titles the hub saw in lists and reads, and a call naming one that
+matches no window the hub knows is checked strongly while any rule or display exists (fail-closed). A key read from no one window (a script's
 result, the clipboard, a batch) puts every window on display, and each window the call names (a batch's own, its
 steps', a nested target, an element token's, a pid's, an app's or a window name's windows, in its `wait_for`,
 `expect` and observation too) on display itself; a read of one window is masked at the strongest of every window its
 call names. Every window's display keeps,
 for each value it saw, a keyed hash of its first 8 characters, its length and a salted digest of the whole (never the
 value), in every form it can stand in, both ways (as seen; with CRLF line breaks as LF; with JSON's escapes read
-back, since it may have been seen escaped; and each of those with line breaks, tabs, quotes and backslashes escaped as
+back, since it may have been seen escaped; each of those with the hub's handle brackets as a page shows them; and
+each of those with line breaks, tabs, quotes and backslashes escaped as
 the driver's markdown rows and JSON write them, non-ASCII as `\uXXXX` too, with its line breaks as spaces, and
 both), and finds it again by an exact
 search of every string of a message, at every position: a value inside a path, quotes, brackets or a sentence is
@@ -3785,8 +3791,9 @@ read that isn't whole leaves a window read whole before as it was, unless it sho
 `inspect` included (as `[secret hidden by metacomputer]` when no handle holds it; inside a `--begin` shield on its window,
 or in the hub's own read for a capture, with a fresh handle, so it can still be captured), and a hash, a UUID or a
 file's name in a window doesn't keep it on. A value shorter than 8 or longer than 64 KiB characters, one holding a
-control character other than a line break or a tab, or more than 320 lengths of value can't be searched for: then
-reads don't end it. A message the search can't finish (past 32 Mi characters, 100,000 checks, every candidate place
+control character other than a line break or a tab (an escaped `\b` or `\f` too), more than 320 lengths of value, or
+more than 8 Mi characters of forms in one message can't be searched for: then reads don't end it (and no more forms
+are made, past that or once the shield can keep no more). A message the search can't finish (past 32 Mi characters, 100,000 checks, every candidate place
 counted, or 32 MiB hashed) isn't
 passed on, `sh`'s and `inspect`'s output included, and a list that isn't ends nothing. Until then screenshots stay withheld and the desktop recording blanked
 (fail-closed): a handle pushed out by others, dropped as its window moved on or past its time, or a key too long for a
@@ -3864,8 +3871,10 @@ value or a window is on display, or for a read of a capture rule's site (its fir
 `verify_state` or a batch of a window it last saw on one; and one of a window whose site it never saw while any rule
 exists, until a read of it shows its site or a whole read shows none; and any result whose call names no window, the
 clipboard's or a script's, or aims at one by an element token (even beside a window id), a pid, an app or a name,
-while any rule exists; judged on what it knew before the reply, and only a well-formed reply to a call newer than the
-one that last said it changes what it knows of a window's site), masks every long random string and keeps none
+while any rule exists; a read of one window counts every window its call names, a nested target's too, and every one
+its result says it read; a result whose call the relay has no record of; judged on what it knew before the reply, and
+only a well-formed reply to a call newer than the one that last said it, naming that one window alone, changes what it
+knows of a window's site), masks every long random string and keeps none
 of the VM's free text (an error's words, a result's text with `ACTION_LOG_TEXT=keep`): a fixed
 sentence instead.
 

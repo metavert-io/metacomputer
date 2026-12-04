@@ -522,14 +522,15 @@ class _EverySite(frozenset):
 EVERY_SITE = _EverySite()
 DIGEST_Q = 8                # every window's display finds a value again by its first 8 characters, then whole
 MAX_DIGEST_VALUE = 65536    # ...for a value up to this long (longer: no read ends it, fail-closed)
-MAX_LENGTHS = 320           # ...of at most this many lengths (more: likewise; a value takes up to 18: forms())
+MAX_LENGTHS = 320           # ...of at most this many lengths (more: likewise; a value takes up to 48: forms())
+FORMS_BUDGET = 1 << 23      # characters of forms one message may make for it (more: likewise, and no more are made)
 SCAN_MAX = 1 << 25          # characters of one message searched (more: the message isn't passed on: Unfinished)
 CHECKS_MAX = 100_000        # whole-value checks in one message (more: likewise)
 HASH_MAX = 32 << 20         # bytes hashed by those checks in one message (more: likewise)
 _CTRL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _BREAKS = re.compile(r"\r\n|[\r\n\t]")
-_UNESCAPE = re.compile(r'\\(u[0-9a-fA-F]{4}|[nrt"\\/])')
-_UNESCAPED = {"n": "\n", "r": "\r", "t": "\t", '"': '"', "\\": "\\", "/": "/"}
+_UNESCAPE = re.compile(r'\\(u[0-9a-fA-F]{4}|[nrtbf"\\/])')
+_UNESCAPED = {"n": "\n", "r": "\r", "t": "\t", "b": "\b", "f": "\f", '"': '"', "\\": "\\", "/": "/"}
 
 
 def _digest(salt, value):
@@ -558,8 +559,8 @@ def _strings(value):
 
 
 def _unescape(value):
-    """value with JSON's escapes read back (\\n \\r \\t \\" \\\\ \\/ \\uXXXX, a surrogate pair as one character); None when
-    that leaves a lone surrogate."""
+    """value with JSON's escapes read back (\\n \\r \\t \\b \\f \\" \\\\ \\/ \\uXXXX, a surrogate pair as one character);
+    None when that leaves a lone surrogate."""
     out = _UNESCAPE.sub(lambda m: chr(int(m.group(1)[1:], 16)) if m.group(1)[0] == "u" else _UNESCAPED[m.group(1)],
                         value)
     try:
@@ -571,7 +572,8 @@ def _unescape(value):
 def forms(value):
     """The forms a value can stand in a message, the value as seen first. Its bases: the value; with its CRLF and CR
     line breaks as LF (when it has a return); its JSON escapes read back (when it has a backslash: it may have been
-    seen escaped). Each base as it is, JSON-escaped (\\n, \\", \\\\: as the driver writes text in a markdown row, and as
+    seen escaped); each of those with the hub's handle brackets as a page shows them (neutral(): as find_held reads
+    text). Each base as it is, JSON-escaped (\\n, \\", \\\\: as the driver writes text in a markdown row, and as
     JSON does, non-ASCII as is and, when it has any, as \\uXXXX too), with its line breaks and tabs as spaces, and
     that escaped; deduplicated. None when it holds another control character (or reading its escapes back gives one,
     or a lone surrogate), whose forms aren't known: every window's display can't search for it then (fail-closed)."""
@@ -588,11 +590,15 @@ def forms(value):
             bases.append(u)
             if "\r" in u:
                 bases.append(u.replace("\r\n", "\n").replace("\r", "\n"))
+    for b in list(bases):
+        nb = neutral(b)
+        if nb != b and nb not in bases:
+            bases.append(nb)
     out = []
     for b in bases:
         for x in (b, _BREAKS.sub(" ", b)):
             for f in (x, json.dumps(x, ensure_ascii=False)[1:-1],
-                      json.dumps(x, ensure_ascii=True)[1:-1] if any(ord(c) > 127 for c in x) else x):
+                      json.dumps(x, ensure_ascii=True)[1:-1] if not x.isascii() else x):
                 if f not in out:
                     out.append(f)
     return out
@@ -1325,7 +1331,7 @@ class CaptureState:
             return EVERY_WINDOW_NOTE.format(left=left) + (" " + EVERY_WINDOW_OWNER if owner else "")
 
     def mask_message(self, msg, window=None, pid=None, site=None, whole=False, bind=None, tool_answer=True, shows=(),
-                     seq=None, partial=None, capture=False):
+                     seq=None, partial=None, capture=False, unsure=False):
         """A message from the driver with every secret found (and every live handle's value) replaced by its handle,
         in place. window: the one window the message is about (None: it may be any window's, like a batch's or a
         script's result); bind: the window a new handle is bound to when window is None (a batch's own window); shows:
@@ -1333,11 +1339,14 @@ class CaptureState:
         its observation's), each put on display with every window when it shows a secret. seq: its request's number
         (next_seq; 0: no request of the hub's, which ends nothing; None: a direct call, numbered now); partial: why a
         read of window isn't whole; capture: the hub's own read for a capture (a value every window's display saw gets
-        a fresh handle there, as inside a --begin shield on that window, rather than the mask).
+        a fresh handle there, as inside a --begin shield on that window, rather than the mask); unsure: its call names a
+        window the hub can't place (a pid, app or name that matches none it knows), so any could be among its windows.
 
         Strength: a read of a window is checked at the strength that window went on display with, and on its rule's
         site or in a --begin shield on it; a message from no one window at the strongest of its windows' (shows, bind),
-        and strongly while any --begin shield is on. The window is put on display when it showed a secret, or taken off
+        and strongly while any --begin shield is on; unsure, strongly while any rule or display exists (fail-closed).
+        A reply older than the read that last set its window's site makes no handle for the (stale) site it shows. The
+        window is put on display when it showed a secret, or taken off
         when this is a whole read of it (whole: no query, nothing cut), sent after it went on, that shows none.
 
         Every window's display (a message from no one window that showed a secret) keeps what finds each value it saw
@@ -1360,20 +1369,24 @@ class CaptureState:
         with self.lock:
             begun = self.begun
             shown_strong = any(self.displays.get(w, {}).get("strong") for w in mine)
+            shown_any = bool(self.displays) or self.begun is not None
             every = self.displays.get(None)
             index = every["index"] if every is not None else None     # (only added to: read without the lock)
         if site is None and begun and begun["window_id"] in (None, home):
             site = begun["site"]
         strong = tool_answer and bool(
             shown_strong or self.strong(home, site)
-            or any(self.strong(w, self.site_for(w)) for w in named) or (window is None and begun is not None))
+            or any(self.strong(w, self.site_for(w)) for w in named) or (window is None and begun is not None)
+            or (unsure and (shown_any or bool(self.rule_sites()))))
         found = find_values(msg, strong=strong)
         matched, matched_raw = find_held(msg, index, self._salt) if index else (set(), set())   # (raises past its caps)
         # A digest of each value this message may show, made before the lock (only those of live handles inside it),
         # and for a message from no one window each form it could stand in elsewhere.
         digs = ({v: _digest(self._salt, v) for v in set(found) | matched if len(v) <= MAX_DIGEST_VALUE}
-                if window is None or every is not None else {})
-        kept = {v: self._forms_of(v) for v in set(found) | matched} if window is None else {}
+                if window is not None and every is not None else {})
+        # (only while every window's display has room: what it can still keep, and FORMS_BUDGET characters of forms)
+        left = [MAX_DIGESTS - (len(index[1]) if index is not None else 0), FORMS_BUDGET]
+        kept = self._forms_for(set(found) | matched, left, {}) if window is None else {}
         # A value every window's display saw that no handle holds now is masked; inside a --begin shield on its window
         # or in the hub's own read for a capture, it gets a fresh handle of that window (so it can be captured).
         fresh_ok = capture or bool(begun and begun["window_id"] in (None, home))
@@ -1381,6 +1394,10 @@ class CaptureState:
         made, seen = [], set()
         with self.lock:
             live = {h.value: h for h in self.handles.values() if h.value}
+            # A reply older than the read that last said what its window shows: the site it shows is stale, so it binds
+            # no handle to it (a value no handle of the window's site holds is masked instead).
+            rec = self.window_sites.get(window) if window is not None else None
+            stale = bool(site) and rec is not None and rec[2] > seq and rec[0] != site
             values = dict.fromkeys(live, None)
             values.update(found)
             quiet, decided = [0], {}
@@ -1401,6 +1418,8 @@ class CaptureState:
                     live.pop(v, None)       # pushed out earlier in this same message: a fresh handle below
                     h = None
                 if h is not None and window is not None and h.window == window and site and h.site and h.site != site:
+                    if stale:
+                        return MASK         # (a stale reply: no handle of the site it showed)
                     live.pop(v, None)       # its window shows another site now (saw_site drops it after this message
                     h = None                # is checked): a fresh handle of the site this read shows
                 if h is None and released_here(v):
@@ -1410,13 +1429,14 @@ class CaptureState:
                     h.seen = now
                     h.nowin = h.nowin or window is None
                     self.handles.move_to_end(h.hid)
-                    if window is not None and site and not h.site:
+                    if window is not None and site and not h.site and not stale:
                         # A value first read where no page was known, now read in a window whose page is: bound to it.
                         h.window, h.pid, h.site = window, pid, site
                         h.shown = safe_site(site, live)
                     return h.text()
-                if len(v) > MAX_VALUE or (v in matched and v not in found and not (fresh_ok and v in matched_raw)):
-                    return MASK             # (too long for a handle; or a value every window's display saw, now unheld)
+                if len(v) > MAX_VALUE or stale or (v in matched and v not in found and not (fresh_ok and v in matched_raw)):
+                    return MASK             # (too long for a handle; a stale reply; or a value every window's display
+                                            # saw, now unheld)
                 h = Handle(_new_hid(self.handles), v, home, pid, site, values.get(v) or "a secret", now, held=live)
                 h.nowin = window is None
                 self._make_room(False)
@@ -1426,12 +1446,12 @@ class CaptureState:
                 return h.text()
             n = replace_values(msg, values, handle_for) - quiet[0]
             mark = self._seq                # (a request sent from now on has a higher number)
-            for v in seen - digs.keys():    # (a live handle's value this message showed)
-                if len(v) <= MAX_DIGEST_VALUE:
-                    digs[v] = _digest(self._salt, v)
-            if window is None:
-                for v in seen - kept.keys():
-                    kept[v] = self._forms_of(v)
+            if window is not None:
+                for v in seen - digs.keys():    # (a live handle's value this message showed)
+                    if len(v) <= MAX_DIGEST_VALUE:
+                        digs[v] = _digest(self._salt, v)
+            else:
+                self._forms_for(seen - kept.keys(), left, kept)
             newly = False
             if n:
                 on = [window] if window is not None else [None] + sorted(shows)
@@ -1473,17 +1493,37 @@ class CaptureState:
         return n, bool(made), newly
 
     def _forms_of(self, value):
-        """[(form, its salted digest)] for each form a value can stand in (forms()), or None (it can't be searched for)."""
+        """[(the keyed hash of its first DIGEST_Q characters, its length, its salted digest)] for each form a value can
+        stand in (forms()), never the form itself; (None, its length, None) for a form outside DIGEST_Q..MAX_DIGEST_VALUE
+        (not hashed: it can't be kept); or None (the value can't be searched for)."""
         fl = forms(value) if DIGEST_Q <= len(value) <= MAX_DIGEST_VALUE else None
-        return [(f, _digest(self._salt, f)) for f in fl] if fl is not None else None
+        if fl is None:
+            return None
+        return [(hash(f[:DIGEST_Q]), len(f), _digest(self._salt, f)) if DIGEST_Q <= len(f) <= MAX_DIGEST_VALUE
+                else (None, len(f), None) for f in fl]
+
+    def _forms_for(self, values, left, kept):
+        """Each value's forms (_forms_of) into kept, while left has room: [digests every window's display can still
+        keep, characters of forms this message may still make] (FORMS_BUDGET), taken from as they're made. Once either
+        runs out no more are made: a value without them makes the display full (_keep_values). Returns kept."""
+        for v in values:
+            if left[0] <= 0 or left[1] <= 0:
+                break
+            fl = self._forms_of(v)
+            kept[v] = fl
+            if fl:
+                left[0] -= sum(1 for _h, _n, dg in fl if dg is not None)
+                left[1] -= sum(n for _h, n, _dg in fl)
+        return kept
 
     def _keep_values(self, d, values, kept):
         """Every window's display keeps what it needs to find each value again, in every form it can stand in: the keyed
         hash of the form's first DIGEST_Q characters with its length (pre), its salted digest (digests), and the
         digests of the values as seen (raw). Added to in place, each value in time independent of how many are kept
         (the lengths kept as a set of their own); readers only look things up. A value it can't search for (shorter
-        than DIGEST_Q, longer than MAX_DIGEST_VALUE, a control character, past MAX_LENGTHS lengths or MAX_DIGESTS
-        digests) makes it full: no read ends it then (fail-closed); past MAX_DIGESTS it stops."""
+        than DIGEST_Q, longer than MAX_DIGEST_VALUE, a control character, a form outside those lengths, past MAX_LENGTHS
+        lengths or MAX_DIGESTS digests, or one whose forms weren't made: _forms_for) makes it full: no read ends it then
+        (fail-closed); past MAX_DIGESTS it stops. kept: each value's forms (_forms_of), never the forms themselves."""
         pre, dset, raw = d["index"]
         lengths = d["lengths"]
         for v in values:
@@ -1494,22 +1534,21 @@ class CaptureState:
             if not fl:
                 d["full"] = True
                 continue
-            for f, dg in fl:
+            for h, n, dg in fl:
                 if dg in dset:
                     continue
-                if not DIGEST_Q <= len(f) <= MAX_DIGEST_VALUE or len(dset) >= MAX_DIGESTS:
+                if dg is None or len(dset) >= MAX_DIGESTS:
                     d["full"] = True
                     continue
-                if len(f) not in lengths:
+                if n not in lengths:
                     if len(lengths) >= MAX_LENGTHS:
                         d["full"] = True
                         continue
-                    lengths.add(len(f))
-                h = hash(f[:DIGEST_Q])
-                pre[h] = pre.get(h, frozenset()) | {len(f)}
+                    lengths.add(n)
+                pre[h] = pre.get(h, frozenset()) | {n}
                 dset.add(dg)
-            if fl[0][1] in dset:
-                raw.add(fl[0][1])           # (the value as seen, even when another value's form had that digest)
+            if fl[0][2] is not None and fl[0][2] in dset:
+                raw.add(fl[0][2])           # (the value as seen, even when another value's form had that digest)
 
     def register(self, value, window, pid, site, kind):
         """A value a --from capture took (a field, the clipboard, the selection), which no detector may find again:

@@ -118,9 +118,12 @@ class CaptureRequests:
             # A browser whose address bar has no text in the tree (page mode): the url it reports for the tab, read
             # now too (a window it can't answer for shows no site).
             seen2 = {}
-            self.ask_for_capture("get_browser_state", {"pid": pid, "window_id": window, "include_screenshot": False},
-                                 seen=seen2)
-            site = seen2.get("site")
+            r2 = self.ask_for_capture("get_browser_state", {"pid": pid, "window_id": window, "include_screenshot": False},
+                                      seen=seen2)
+            res2 = (r2 or {}).get("result")
+            # (only from a well-formed answer that isn't an error: a reply the hub refused as unchecked is an error)
+            ok2 = isinstance(r2, dict) and "error" not in r2 and isinstance(res2, dict) and not res2.get("isError")
+            site = seen2.get("site") if ok2 else None
         return site, els
     def window_site(self, window, pid):
         return self.window_read(window, pid)[0]
