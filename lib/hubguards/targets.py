@@ -77,8 +77,8 @@ def _num(v):
 
 class Targets:
     """Its part of the hub (lib/mcp_hub.py's Hub is made of the guards' parts: registry.PARTS); self is the hub. Its
-    state there: app_of, window_pid, snapshots (what it learned, capped; cleared for a new driver runtime), call_seq and
-    _named (the window list one call read)."""
+    state there: app_of, window_pid, window_title, snapshots (what it learned, capped; cleared for a new driver
+    runtime), call_seq and _named (the window list one call read)."""
     @staticmethod
     def _remember(table, key, value, cap):
         table[key] = value
@@ -98,6 +98,13 @@ class Targets:
             wid = obj.get("window_id")
             if pid and isinstance(wid, int) and not isinstance(wid, bool):
                 self._remember(self.window_pid, wid, pid, MAX_WINDOW_PIDS)
+                title = obj.get("title") if isinstance(obj.get("title"), str) else obj.get("window_title")
+                titles = getattr(self, "window_title", None)
+                if by_name and isinstance(title, str) and titles is not None:
+                    # (its app and title as the driver matches a name: for the windows a call names, site_secrets)
+                    app = self.app_of.get(pid, "") if not isinstance(name, str) else name
+                    self._remember(titles, wid, (app[:400].strip().lower(), title[:2000].strip().lower()),
+                                   MAX_WINDOW_PIDS)
             sid = obj.get("snapshot_id")
             if isinstance(sid, str) and re.fullmatch(r"s[0-9a-f]{8}", sid) and (pid or isinstance(wid, int)):
                 app = obj.get("app_name") if isinstance(obj.get("app_name"), str) else None

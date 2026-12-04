@@ -5192,18 +5192,20 @@ def capture_claims():
          and 'out="$(printf \'%s\' "$out" | capture_gate mask)"' in cli),
         ("SECURITY.md", r"the run of key-like\s+characters on each side of a long output's cut withheld",
          lambda m: "head, tail = secretmask.trim_cut(utf8_cut_end(st[\"head\"]), utf8_cut_start(st[\"tail\"]))" in vsh),
-        ("SECURITY.md", r"while the hub holds a\s+value or a window is on display, or for a read of a capture rule's site \(its first read too; a filtered or diff read, a\s+`verify_state` or a batch of a window it last saw on one; and one of a window whose site it never saw while any rule\s+exists, until a read of it shows its site or a whole read shows none; and any result whose call names no window, the\s+clipboard's or a script's, or aims at one by an element token \(even beside a window id\), a pid, an app or a name,\s+while any rule exists; judged on what it knew before the reply, and only a well-formed reply to a call newer than the\s+one that last said it changes what it knows of a window's site\), masks every long random string and keeps none\s+of the VM's free text",
+        ("SECURITY.md", r"while the hub holds a\s+value or a window is on display, or for a read of a capture rule's site \(its first read too; a filtered or diff read, a\s+`verify_state` or a batch of a window it last saw on one; and one of a window whose site it never saw while any rule\s+exists, until a read of it shows its site or a whole read shows none; and any result whose call names no window, the\s+clipboard's or a script's, or aims at one by an element token \(even beside a window id\), a pid, an app or a name,\s+while any rule exists; a read of one window counts every window its call names, a nested target's too, and every one\s+its result says it read; a result whose call the relay has no record of; judged on what it knew before the reply, and\s+only a well-formed reply to a call newer than the one that last said it, naming that one window alone, changes what it\s+knows of a window's site\), masks every long random string and keeps none\s+of the VM's free text",
          lambda m: "if held and not own:" in alog and 'rec["result"]["text"] = HELD_TEXT' in alog
          and "held = _rule_site_read(msg, tool, args, self.window_sites, seq) or held" in alog
          and "or any(w not in sites or (sites[w][0] and sites[w][0] in rules) for w in wins))" in alog
          and "if old is None or old[1] <= n:" in alog and 'if o.get("element_token") not in (None, ""):\n            return True' in alog
-         and "with self.state_lock:" in alog and "if sites is not None and reply and one and wid is not None" in alog),
+         and "with self.state_lock:" in alog and "if (sites is not None and reply and one and wid is not None and wins == {wid}" in alog
+         and "wins = {w for w in named_windows(None, tool, args, res) | {wid} if w is not None}" in alog
+         and "if not isinstance(args, dict):\n            return True" in alog),
         ("SECURITY.md", r"and looks for keys in the text as it is then \(a key next to a `⟦` is found and\s+masked like any other\)",
          lambda m: 's = neutral(k if where == "key" else holder[k])' in sm),
         ("SECURITY.md", r"puts every window on display, and each window the call names \(a batch's own, its\s+steps', a nested target, an element token's, a pid's, an app's or a window name's windows, in its `wait_for`,\s+`expect` and observation too\) on display itself; a read of one window is masked at the strongest of every window its\s+call names",
-         lambda m: "shows=named_windows(self, tool, args, res)," in hub and "ws += list(_spec_windows(hub, o))" in hub
+         lambda m: "shows = named_windows(self, tool, args, res, unresolved)" in hub and "ws += list(_spec_windows(hub, o, unresolved))" in hub
          and "objs += [window_keys(c) for c in (v if isinstance(v, list) else [v]) if isinstance(c, dict)]" in hub
-         and "or any(self.strong(w, self.site_for(w)) for w in named) or (window is None and begun is not None))" in sm
+         and "or any(self.strong(w, self.site_for(w)) for w in named) or (window is None and begun is not None)\n" in sm
          and "on = [window] if window is not None else [None] + sorted(" in sm),
         ("SECURITY.md", r"Every window's display keeps,\s+for each value it saw, a keyed hash of its first 8 characters, its length and a salted digest of the whole \(never the\s+value\), in every form it can stand in",
          lambda m: secretmask.DIGEST_Q == 8 and "heads = map(hash, map(s.__getitem__, map(slice, count(), range(DIGEST_Q, len(s) + 1))))" in sm
@@ -5214,7 +5216,7 @@ def capture_claims():
          and "if listed is not None and not n:" in hub and 'elif window not in every["clean"]:' in sm
          and 'return (args.get("app") is None and args.get("pid") is None' in hub and 'd["until"]' not in sm),
         ("SECURITY.md", r"Meanwhile a value it finds is masked wherever it shows, `sh` and\s+`inspect` included \(as `\[secret hidden by metacomputer\]` when no handle holds it; inside a `--begin` shield on its window,\s+or in the hub's own read for a capture, with a fresh handle, so it can still be captured\), and a hash, a UUID or a\s+file's name in a window doesn't keep it on",
-         lambda m: "if len(v) > MAX_VALUE or (v in matched and v not in found and not (fresh_ok and v in matched_raw)):" in sm
+         lambda m: "if len(v) > MAX_VALUE or stale or (v in matched and v not in found and not (fresh_ok and v in matched_raw)):" in sm
          and 'fresh_ok = capture or bool(begun and begun["window_id"] in (None, home))' in sm
          and "capture=key is not None and key in self.capture_ctx)" in hub
          and "values.update(dict.fromkeys(held, None))" in sm and "mine = ({home} | named) - {None}" in sm),
@@ -5240,7 +5242,20 @@ def capture_claims():
          lambda m: 'r = self.ask_for_capture("clipboard_read", {"include_text": True}, as_window=window)' in hub
          and "one, wid = True, own" in hub),
         ("SECURITY.md", r"a batch is checked at the strongest of the windows it names, and a\s+result from no one window strongly while any `--begin` shield is on",
-         lambda m: "or any(self.strong(w, self.site_for(w)) for w in named) or (window is None and begun is not None))" in sm),
+         lambda m: "or any(self.strong(w, self.site_for(w)) for w in named) or (window is None and begun is not None)\n" in sm),
+        ("SECURITY.md", r"A target's pid, app or window name counts only\s+where no window id stands beside it \(the window id decides, as the driver's own targeting does\); names are trimmed and\s+case folded and matched against the windows and titles the hub saw in lists and reads, and a call naming one that\s+matches no window the hub knows is checked strongly while any rule or display exists \(fail-closed\)",
+         lambda m: "        return ids                                   # (its window_id is counted by named_windows itself)" in hub
+         and 'return v.strip().lower() if isinstance(v, str) else ""' in hub
+         and "known = [(w, a, t) for w, (a, t) in titles.items()] + [" in hub
+         and "self._remember(titles, wid, (app[:400].strip().lower(), title[:2000].strip().lower())," in raw("lib/hubguards/targets.py")
+         and "unsure=bool(unresolved)," in hub and "or (unsure and (shown_any or bool(self.rule_sites()))))" in sm),
+        ("SECURITY.md", r"reply to a request older than the one that last set a window's site, or began a `--begin` shield, changes neither\s+\(nor does it make a handle of the site it showed: what it shows is masked\)",
+         lambda m: "stale = bool(site) and rec is not None and rec[2] > seq and rec[0] != site" in sm
+         and "                    if stale:\n                        return MASK" in sm
+         and "if window is not None and site and not h.site and not stale:" in sm),
+        ("SECURITY.md", r"a read\s+counts only once its reply was checked and isn't an error: one the check refused shows no site",
+         lambda m: hub.index("n, _made, newly = self.capture.mask_message(") < hub.index('ctx["seen"]["site"] = site if res is not None and not res.get("isError") else None')
+         and 'site = seen2.get("site") if ok2 else None' in hub),
         ("SECURITY.md", r"a page that moves the key from one window into another between those reads can\s+end it while the key still shows, and a popup or popover that no list names",
          lambda m: 'if not ints - d["clean"]:' in sm and "w in self.listed_ever" in sm),
         ("SECURITY.md", r"a rules file that can't be read or parsed counts every site as a rule's",

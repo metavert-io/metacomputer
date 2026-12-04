@@ -119,21 +119,26 @@ def _rule_site_read(msg, tool, args=None, sites=None, seq=None):
     the reads it saw: a filtered or diff read, a verify_state or a batch of a window last seen on a rule's site counts,
     and so does one of a window whose site the relay never saw while any rule exists (fail-closed: until a read of it
     shows its site, or a whole read shows none), any result whose call names no window, and any whose call aims at a
-    window it can't place (_unresolved_target), while any rule exists (or the rules file can't be read). Whether it's
-    held is judged on what the relay knew before this reply; then a well-formed reply to a call newer than the one that
-    last set a window's site updates it. A check that fails counts as one."""
+    window it can't place (_unresolved_target), while any rule exists (or the rules file can't be read). The windows a
+    result concerns are every one its call names (its window_id, a nested target's) and every one the result says it
+    read (its window_id, its observation's): a read of one window is held when any of them is. Whether it's held is
+    judged on what the relay knew before this reply; then a well-formed reply to a call newer than the one that last
+    set a window's site updates it, when the call and its result name that one window alone. A result whose call the
+    relay has no record of (args None: pushed out, or a reply that came before its call was noted) is held and changes
+    nothing. A check that fails counts as one."""
     try:
+        if not isinstance(args, dict):
+            return True
         res = msg.get("result") if isinstance(msg, dict) else None
         res = res if isinstance(res, dict) else None
-        args = args if isinstance(args, dict) else {}
         site = secretmask.site_of(res, tool) if res is not None else None
         one = tool in ONE_WINDOW_READS
         wid, _pid = secretmask.window_of(args, res if one else None)
         rules = _rules()
         held = bool(site and site in rules)
+        from hubguards.site_secrets import named_windows
+        wins = {w for w in named_windows(None, tool, args, res) | {wid} if w is not None}
         if not held and rules and sites is not None:
-            from hubguards.site_secrets import named_windows
-            wins = {w for w in ({wid} if one else named_windows(None, tool, args, res)) if w is not None}
             held = (not wins            # (a result its call names no window for: the clipboard, a script, any page's)
                     or _unresolved_target(args)     # (a target the relay can't put a window to: an element token...)
                     or any(w not in sites or (sites[w][0] and sites[w][0] in rules) for w in wins))
@@ -142,7 +147,8 @@ def _rule_site_read(msg, tool, args=None, sites=None, seq=None):
         # relay knows as it was.
         reply = (isinstance(msg, dict) and msg.get("method") is None and ("result" in msg) != ("error" in msg)
                  and ("result" not in msg or isinstance(msg["result"], dict)))
-        if sites is not None and reply and one and wid is not None and res is not None and not res.get("isError"):
+        if (sites is not None and reply and one and wid is not None and wins == {wid} and res is not None
+                and not res.get("isError")):
             old = sites.get(wid)
             n = seq if isinstance(seq, int) else 0
             if old is None or old[1] <= n:

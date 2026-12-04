@@ -1287,7 +1287,7 @@ class CaptureState:
             return EVERY_WINDOW_NOTE.format(left=left) + " " + EVERY_WINDOW_OWNER
 
     def mask_message(self, msg, window=None, pid=None, site=None, whole=False, bind=None, tool_answer=True, shows=(),
-                     seq=None, partial=None, capture=False):
+                     seq=None, partial=None, capture=False, unsure=False):
         """A message from the driver with every secret found (and every live handle's value) replaced by its handle,
         in place. window: the one window the message is about (None: it may be any window's, like a batch's or a
         script's result); bind: the window a new handle is bound to when window is None (a batch's own window); shows:
@@ -1295,11 +1295,14 @@ class CaptureState:
         its observation's), each put on display with every window when it shows a secret. seq: its request's number
         (next_seq; 0: no request of the hub's, which ends nothing; None: a direct call, numbered now); partial: why a
         read of window isn't whole; capture: the hub's own read for a capture (a value every window's display saw gets
-        a fresh handle there, as inside a --begin shield on that window, rather than the mask).
+        a fresh handle there, as inside a --begin shield on that window, rather than the mask); unsure: its call names a
+        window the hub can't place (a pid, app or name that matches none it knows), so any could be among its windows.
 
         Strength: a read of a window is checked at the strength that window went on display with, and on its rule's
         site or in a --begin shield on it; a message from no one window at the strongest of its windows' (shows, bind),
-        and strongly while any --begin shield is on. The window is put on display when it showed a secret, or taken off
+        and strongly while any --begin shield is on; unsure, strongly while any rule or display exists (fail-closed).
+        A reply older than the read that last set its window's site makes no handle for the (stale) site it shows. The
+        window is put on display when it showed a secret, or taken off
         when this is a whole read of it (whole: no query, nothing cut), sent after it went on, that shows none.
 
         Every window's display (a message from no one window that showed a secret) keeps what finds each value it saw
@@ -1322,13 +1325,15 @@ class CaptureState:
         with self.lock:
             begun = self.begun
             shown_strong = any(self.displays.get(w, {}).get("strong") for w in mine)
+            shown_any = bool(self.displays) or self.begun is not None
             every = self.displays.get(None)
             index = every["index"] if every is not None else None     # (only added to: read without the lock)
         if site is None and begun and begun["window_id"] in (None, home):
             site = begun["site"]
         strong = tool_answer and bool(
             shown_strong or self.strong(home, site)
-            or any(self.strong(w, self.site_for(w)) for w in named) or (window is None and begun is not None))
+            or any(self.strong(w, self.site_for(w)) for w in named) or (window is None and begun is not None)
+            or (unsure and (shown_any or bool(self.rule_sites()))))
         found = find_values(msg, strong=strong)
         matched, matched_raw = find_held(msg, index, self._salt) if index else (set(), set())   # (raises past its caps)
         # A digest of each value this message may show, made before the lock (only those of live handles inside it),
@@ -1343,6 +1348,10 @@ class CaptureState:
         made, seen = [], set()
         with self.lock:
             live = {h.value: h for h in self.handles.values() if h.value}
+            # A reply older than the read that last said what its window shows: the site it shows is stale, so it binds
+            # no handle to it (a value no handle of the window's site holds is masked instead).
+            rec = self.window_sites.get(window) if window is not None else None
+            stale = bool(site) and rec is not None and rec[2] > seq and rec[0] != site
             values = dict.fromkeys(live, None)
             values.update(found)
             for v in matched:
@@ -1355,19 +1364,22 @@ class CaptureState:
                     live.pop(v, None)       # pushed out earlier in this same message: a fresh handle below
                     h = None
                 if h is not None and window is not None and h.window == window and site and h.site and h.site != site:
+                    if stale:
+                        return MASK         # (a stale reply: no handle of the site it showed)
                     live.pop(v, None)       # its window shows another site now (saw_site drops it after this message
                     h = None                # is checked): a fresh handle of the site this read shows
                 if h is not None:
                     h.seen = now
                     h.nowin = h.nowin or window is None
                     self.handles.move_to_end(h.hid)
-                    if window is not None and site and not h.site:
+                    if window is not None and site and not h.site and not stale:
                         # A value first read where no page was known, now read in a window whose page is: bound to it.
                         h.window, h.pid, h.site = window, pid, site
                         h.shown = safe_site(site, live)
                     return h.text()
-                if len(v) > MAX_VALUE or (v in matched and v not in found and not (fresh_ok and v in matched_raw)):
-                    return MASK             # (too long for a handle; or a value every window's display saw, now unheld)
+                if len(v) > MAX_VALUE or stale or (v in matched and v not in found and not (fresh_ok and v in matched_raw)):
+                    return MASK             # (too long for a handle; a stale reply; or a value every window's display
+                                            # saw, now unheld)
                 h = Handle(_new_hid(self.handles), v, home, pid, site, values.get(v) or "a secret", now, held=live)
                 h.nowin = window is None
                 self._make_room(False)
