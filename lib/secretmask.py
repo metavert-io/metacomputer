@@ -520,8 +520,11 @@ EVERY_SITE = _EverySite()
 DIGEST_Q = 8                # every window's display finds a value again by its first 8 characters, then whole
 MAX_DIGEST_VALUE = 65536    # ...for a value up to this long (longer: no read ends it, fail-closed)
 MAX_LENGTHS = 32            # ...of at most this many lengths (more: likewise)
-SCAN_MAX = 16_000_000       # characters of one message searched (more: that read doesn't count as read whole)
+SCAN_MAX = 1 << 25          # characters of one message searched (more: the message isn't passed on: Unfinished)
 CHECKS_MAX = 100_000        # whole-value checks in one message (more: likewise)
+HASH_MAX = 32 << 20         # bytes hashed by those checks in one message (more: likewise)
+_CTRL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_BREAKS = re.compile(r"\r\n|[\r\n\t]")
 
 
 def _digest(salt, value):
@@ -549,17 +552,36 @@ def _strings(value):
             stack.extend(v)
 
 
+def forms(value):
+    """The forms a value can stand in a message: as it is, and when it holds a newline, a return, a tab, a quote or a
+    backslash, escaped as the driver writes text in a markdown row or JSON does (\\n, \\", \\\\), with its line breaks
+    and tabs as spaces, and both. None when it holds another control character, whose escaped form isn't known
+    (every window's display can't search for it then: fail-closed)."""
+    if _CTRL.search(value):
+        return None
+    out = [value]
+    if any(c in value for c in '\n\r\t"\\'):
+        flat = _BREAKS.sub(" ", value)
+        for f in (json.dumps(value, ensure_ascii=False)[1:-1], flat, json.dumps(flat, ensure_ascii=False)[1:-1]):
+            if f not in out:
+                out.append(f)
+    return out
+
+
 def find_held(value, index, salt):
-    """(every value every window's display saw that a JSON value shows, whether it was searched whole): an exact
-    search of every string, as replace_values sees it (neutral()), for every value at every position. index: (the keyed
-    hash of each value's first DIGEST_Q characters -> its lengths, the values' salted digests). Each position whose
-    first DIGEST_Q characters hash to one of them (Python's keyed string hash, at C speed) is checked whole (salted
-    SHA-256): no splitting, so a value inside a path, a quoted or escaped string, brackets or a sentence is found. Past
-    SCAN_MAX characters or CHECKS_MAX checks it stops: (what it found, False)."""
-    pre, digests = index
-    found, chars, checks = set(), 0, 0
+    """(every value every window's display saw that a JSON value shows, in any form it keeps; those of them in the form
+    it was seen in): an exact search of every string, as replace_values sees it (neutral()), for every kept form at
+    every position. index: (the keyed hash of each form's first DIGEST_Q characters -> its lengths, every form's salted
+    digest, the digests of the values as seen). Each position whose first DIGEST_Q characters hash to one of them
+    (Python's keyed string hash, at C speed) is checked whole (salted SHA-256): no splitting, so a value inside a path,
+    a quoted or escaped string, brackets or a sentence is found. Raises Unfinished past SCAN_MAX characters, CHECKS_MAX
+    checks or HASH_MAX bytes hashed: a message it can't search whole isn't passed on."""
+    pre, digests, raw = index
+    found, found_raw = set(), set()
     if not pre:
-        return found, True
+        return found, found_raw
+    base = hashlib.sha256(salt)
+    chars = checks = hashed = 0
     has = pre.__contains__
     for s in _strings(value):
         s = neutral(s)
@@ -567,17 +589,26 @@ def find_held(value, index, salt):
             continue
         chars += len(s)
         if chars > SCAN_MAX:
-            return found, False
+            raise Unfinished("too much text to search for what every window's shield saw")
         heads = map(hash, map(s.__getitem__, map(slice, count(), range(DIGEST_Q, len(s) + 1))))
         for i in compress(count(), map(has, heads)):
             for n in pre.get(hash(s[i:i + DIGEST_Q]), ()):
-                checks += 1
-                if checks > CHECKS_MAX:
-                    return found, False
                 piece = s[i:i + n]
-                if len(piece) == n and _digest(salt, piece) in digests:
+                if len(piece) != n:
+                    continue
+                data = piece.encode("utf-8", "surrogateescape")
+                checks += 1
+                hashed += len(data)
+                if checks > CHECKS_MAX or hashed > HASH_MAX:
+                    raise Unfinished("too many places to check for what every window's shield saw")
+                h = base.copy()
+                h.update(data)
+                dg = h.digest()
+                if dg in digests:
                     found.add(piece)
-    return found, True
+                    if dg in raw:
+                        found_raw.add(piece)
+    return found, found_raw
 
 
 def read_problem(args, res):
@@ -1019,7 +1050,8 @@ class CaptureState:
         if d is None:
             d = self.displays[window] = {"since": since, "strong": bool(strong), "seq": self._seq}
             if window is None:
-                d.update(index=({}, frozenset()), clean=set(), listed=None, last_clean=self._seq, why={}, full=False)
+                d.update(index=({}, set(), set()), lengths=set(), clean=set(), listed=None, last_clean=self._seq, why={},
+                         full=False)
         else:
             d["strong"] = d["strong"] or bool(strong)
 
@@ -1194,6 +1226,7 @@ class CaptureState:
                 self.listed_ever.popitem(last=False)
             d = self.displays.get(None)
             if d is not None and seq is not None and seq > d["seq"]:
+                d["clean"] &= ints      # (a window that left a list and came back, its id reused, is read again)
                 d["listed"] = ints
                 if not ints - d["clean"]:
                     if seq > d["last_clean"]:
@@ -1257,17 +1290,19 @@ class CaptureState:
             begun = self.begun
             shown_strong = any(self.displays.get(w, {}).get("strong") for w in mine)
             every = self.displays.get(None)
-            index = every["index"] if every is not None else None     # (replaced whole when it changes: read as is)
+            index = every["index"] if every is not None else None     # (only added to: read without the lock)
         if site is None and begun and begun["window_id"] in (None, home):
             site = begun["site"]
         strong = tool_answer and bool(
             shown_strong or self.strong(home, site)
             or (window is None and (begun is not None or any(self.strong(w, self.site_for(w)) for w in shows))))
         found = find_values(msg, strong=strong)
-        matched, complete = find_held(msg, index, self._salt) if index else (set(), True)
-        # A digest of each value this message may show, made before the lock (only those of live handles inside it).
+        matched, matched_raw = find_held(msg, index, self._salt) if index else (set(), set())   # (raises past its caps)
+        # A digest of each value this message may show, made before the lock (only those of live handles inside it),
+        # and for a message from no one window each form it could stand in elsewhere.
         digs = ({v: _digest(self._salt, v) for v in set(found) | matched if len(v) <= MAX_DIGEST_VALUE}
                 if window is None or every is not None else {})
+        kept = {v: self._forms_of(v) for v in set(found) | matched} if window is None else {}
         # A value every window's display saw that no handle holds now is masked; inside a --begin shield on its window
         # or in the hub's own read for a capture, it gets a fresh handle of that window (so it can be captured).
         fresh_ok = capture or bool(begun and begun["window_id"] in (None, home))
@@ -1295,7 +1330,7 @@ class CaptureState:
                         h.window, h.pid, h.site = window, pid, site
                         h.shown = safe_site(site, live)
                     return h.text()
-                if len(v) > MAX_VALUE or (v in matched and v not in found and not fresh_ok):
+                if len(v) > MAX_VALUE or (v in matched and v not in found and not (fresh_ok and v in matched_raw)):
                     return MASK             # (too long for a handle; or a value every window's display saw, now unheld)
                 h = Handle(_new_hid(self.handles), v, home, pid, site, values.get(v) or "a secret", now, held=live)
                 h.nowin = window is None
@@ -1309,6 +1344,9 @@ class CaptureState:
             for v in seen - digs.keys():    # (a live handle's value this message showed)
                 if len(v) <= MAX_DIGEST_VALUE:
                     digs[v] = _digest(self._salt, v)
+            if window is None:
+                for v in seen - kept.keys():
+                    kept[v] = self._forms_of(v)
             newly = False
             if n:
                 on = [window] if window is not None else [None] + sorted(shows)
@@ -1321,7 +1359,7 @@ class CaptureState:
                     # characters, their length and a salted digest: never the value), with those it had; every window
                     # to be read again after a list sent from now on.
                     d = self.displays[None]
-                    self._keep_values(d, seen, digs)
+                    self._keep_values(d, seen, kept)
                     d.update(clean=set(), listed=None, last_clean=mark, why={})
             if window is not None:
                 dw = self.displays.get(window)
@@ -1335,7 +1373,7 @@ class CaptureState:
                     if shown:
                         every["clean"].discard(window)
                         every["why"][window] = "it showed a value the shield saw"
-                    elif whole and complete and not every["full"]:
+                    elif whole and not every["full"]:
                         # Read whole, none of its values: counts, and the list that ends it must come after this
                         # reply arrived (its number now, not its request's).
                         every["clean"].add(window)
@@ -1343,36 +1381,50 @@ class CaptureState:
                         every["why"].pop(window, None)
                     elif window not in every["clean"]:
                         # (a read that isn't whole leaves a window read whole before as it was)
-                        every["why"][window] = ("the shield can't search for what it saw (too many, too long or too "
-                                                "short)" if every["full"] else "too much text in it to search whole"
-                                                if not complete else partial or "not read whole")
+                        every["why"][window] = ("the shield can't search for what it saw (too many, too long, too "
+                                                "short or holding a control character)" if every["full"] else
+                                                partial or "not read whole")
             self._sync_shields()
         return n, bool(made), newly
 
-    def _keep_values(self, d, values, digs):
-        """Every window's display keeps what it needs to find each value again: its first DIGEST_Q characters' keyed
-        hash and its length (pre), and a salted digest (digests), replaced whole (readers take it as it is). A value it
-        can't search for (shorter than DIGEST_Q, longer than MAX_DIGEST_VALUE, past MAX_LENGTHS lengths or MAX_DIGESTS
-        values) makes it full: no read ends it then (fail-closed)."""
-        pre, dset = d["index"]
-        new_pre, new_d = None, None
+    def _forms_of(self, value):
+        """[(form, its salted digest)] for each form a value can stand in (forms()), or None (it can't be searched for)."""
+        fl = forms(value) if DIGEST_Q <= len(value) <= MAX_DIGEST_VALUE else None
+        return [(f, _digest(self._salt, f)) for f in fl] if fl is not None else None
+
+    def _keep_values(self, d, values, kept):
+        """Every window's display keeps what it needs to find each value again, in every form it can stand in: the keyed
+        hash of the form's first DIGEST_Q characters with its length (pre), its salted digest (digests), and the
+        digests of the values as seen (raw). Added to in place, each value in time independent of how many are kept
+        (the lengths kept as a set of their own); readers only look things up. A value it can't search for (shorter
+        than DIGEST_Q, longer than MAX_DIGEST_VALUE, a control character, past MAX_LENGTHS lengths or MAX_DIGESTS
+        digests) makes it full: no read ends it then (fail-closed); past MAX_DIGESTS it stops."""
+        pre, dset, raw = d["index"]
+        lengths = d["lengths"]
         for v in values:
-            dg = digs.get(v)
-            if dg is None or len(v) < DIGEST_Q or len(v) > MAX_DIGEST_VALUE:
+            if len(dset) >= MAX_DIGESTS:
+                d["full"] = True
+                break
+            fl = kept.get(v)
+            if not fl:
                 d["full"] = True
                 continue
-            if dg in dset or (new_d is not None and dg in new_d):
-                continue
-            if new_pre is None:
-                new_pre, new_d = {h: set(ls) for h, ls in pre.items()}, set(dset)
-            lengths = {n for ls in new_pre.values() for n in ls}
-            if len(new_d) >= MAX_DIGESTS or (len(v) not in lengths and len(lengths) >= MAX_LENGTHS):
-                d["full"] = True
-                continue
-            new_pre.setdefault(hash(v[:DIGEST_Q]), set()).add(len(v))
-            new_d.add(dg)
-        if new_pre is not None:
-            d["index"] = ({h: frozenset(ls) for h, ls in new_pre.items()}, frozenset(new_d))
+            for i, (f, dg) in enumerate(fl):
+                if dg in dset:
+                    continue
+                if not DIGEST_Q <= len(f) <= MAX_DIGEST_VALUE or len(dset) >= MAX_DIGESTS:
+                    d["full"] = True
+                    continue
+                if len(f) not in lengths:
+                    if len(lengths) >= MAX_LENGTHS:
+                        d["full"] = True
+                        continue
+                    lengths.add(len(f))
+                h = hash(f[:DIGEST_Q])
+                pre[h] = pre.get(h, frozenset()) | {len(f)}
+                dset.add(dg)
+                if i == 0:
+                    raw.add(dg)
 
     def register(self, value, window, pid, site, kind):
         """A value a --from capture took (a field, the clipboard, the selection), which no detector may find again:
@@ -1457,7 +1509,7 @@ class CaptureState:
         with self.lock:
             every = self.displays.get(None)
             index = every["index"] if every is not None else None
-        held, _whole = find_held(obj, index, self._salt) if index else (set(), True)   # (what every window's saw)
+        held, _raw = find_held(obj, index, self._salt) if index else (set(), set())   # (raises past its caps)
         with self.lock:
             live = {h.value: h for h in self.handles.values() if h.value}
             values = dict(found)

@@ -1525,17 +1525,22 @@ def fix6_shield_state_checks():
     big = {"result": {"content": [{"type": "text", "text": "".join(
         random.choice("abcdefghijklmnopqrstuvwxyz0123456789 ") for _ in range(1 << 20))}]}}
     t0_ = time.time()
-    hits, whole_ = secretmask.find_held(big, idx, st._salt)
+    hits, _raw = secretmask.find_held(big, idx, st._salt)
     took = time.time() - t0_
     print(f"MEASURE: a 1 MB read searched for {len(lengths)} lengths of value: {took:.2f} s")
     check(f"a 1 MB read is searched whole for every value every window's shield saw ({len(lengths)} lengths) in time",
-          len(lengths) == 32 and whole_ and not hits and took < 10, (len(lengths), took))
+          len(lengths) == 32 and not hits and took < 10, (len(lengths), took))
     st = shield(f"Secret access key {SHORT22}")
     huge = {"result": {"content": [{"type": "text", "text": "x" * (secretmask.SCAN_MAX + 10)}]}}
-    st.mask_message(huge, 7, 1, None, whole=True)
+    try:
+        st.mask_message(huge, 7, 1, None, whole=True)
+        refused = False
+    except secretmask.Unfinished:
+        refused = True
+    del huge
     st.windows_listed({7})
-    check("a message past what it searches doesn't count as read whole (nothing refused)", None in st.displays
-          and "too much text" in st.every_window_words(), st.every_window_words()[-200:])
+    check("a message past what it searches isn't passed on (Unfinished) and counts for nothing", refused
+          and None in st.displays, st.status())
     st = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
     t0_ = time.time()
     st.mask_message({"result": {"content": [{"type": "text", "text": "token=12345678 " * 400000}]}}, None, 1, None)
@@ -1743,6 +1748,144 @@ def fix7_checks():
     finally:
         for k, x in saved.items():
             os.environ.pop(k, None) if x is None else os.environ.__setitem__(k, x)
+
+
+# --- review fixes, round 7: every window's shield (its own group) ----------------------------------------------------
+def fix7_shield_state_checks():
+    print("# review fixes, round 7 (every window's shield, the state): keeping values in linear time, its caps fail "
+          "closed, a budget of bytes hashed, escaped forms, a window id reused")
+    clean = {"result": {"content": [{"type": "text", "text": "nothing here"}]}}
+
+    def shield(text, value=None):
+        st = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+        if value is not None:
+            st.register(value, 9, 1, None, "a value from the field")
+        st.mask_message({"result": {"content": [{"type": "text", "text": text}]}}, None, 1, None)
+        with st.lock:
+            for x in list(st.handles.values()):
+                st.handles.pop(x.hid).value = ""
+        st.windows_listed({7})
+        return st
+
+    # keeping 65,536 values
+    st = shield(f"Secret access key {SHORT22}")
+    vals = [f"v{i:08d}kq7x" for i in range(secretmask.MAX_DIGESTS)]
+    kept = {v: st._forms_of(v) for v in vals}
+    t0_ = time.time()
+    with st.lock:
+        st._keep_values(st.displays[None], vals, kept)
+    took = time.time() - t0_
+    more = [f"w{i:08d}kq7x" for i in range(5000)]
+    kept2 = {v: st._forms_of(v) for v in more}
+    t1_ = time.time()
+    with st.lock:
+        st._keep_values(st.displays[None], more, kept2)
+    took2 = time.time() - t1_
+    print(f"MEASURE: keeping {len(vals)} values under the lock: {took:.2f} s; 5,000 more past the limit: {took2:.3f} s")
+    check("every window's shield keeps 65,536 values in linear time (under a second, the lock held that long at "
+          "most), and past its limit it marks itself full and stops", took < 1.0 and took2 < 0.1
+          and st.displays[None]["full"] and len(st.displays[None]["index"][1]) <= secretmask.MAX_DIGESTS,
+          (took, took2, len(st.displays[None]["index"][1])))
+
+    # its caps fail closed: checks, bytes hashed, characters; mask_message and mask_texts alike
+    st = shield("password=aaaaaaaa" + "b")                # (a value whose first 8 characters are common)
+    decoy = {"result": {"content": [{"type": "text", "text": "a" * 100_009 + " " + SHORT22}]}}
+    try:
+        st.mask_message(decoy, None, 1, None)
+        refused = False
+    except secretmask.Unfinished:
+        refused = True
+    box = ["a" * 100_009 + " done"]
+    try:
+        st.mask_texts(box, strong=True)
+        refused_sh = False
+    except secretmask.Unfinished:
+        refused_sh = True
+    check("a message with more places to check than every window's shield checks isn't passed on (Unfinished), in "
+          "a read and in sh's output alike", refused and refused_sh, (refused, refused_sh))
+    st = shield(f"Secret access key {SHORT22}")
+    emoji = "\U0001f600"
+    big_vals = [emoji * n for n in range(65505, 65537)]
+    with st.lock:
+        st._keep_values(st.displays[None], big_vals, {v: st._forms_of(v) for v in big_vals})
+    msg275 = {"result": {"content": [{"type": "text", "text": emoji * 68700}]}}
+    t0_ = time.time()
+    try:
+        st.mask_message(msg275, None, 1, None)
+        refused = False
+    except secretmask.Unfinished:
+        refused = True
+    took = time.time() - t0_
+    print(f"MEASURE: a {len(msg275['result']['content'][0]['text'].encode()) // 1024} KB message made to hit every "
+          f"window's shield's prefilter at every position (32 lengths of 65,536 characters): {took:.2f} s to refuse")
+    check("a message made to hash gigabytes (a prefix kept for 32 long values) stops at the byte budget and isn't "
+          "passed on", refused and took < 5, took)
+
+    # escaped forms
+    PEM = "-----BEGIN " + "PRIVATE KEY-----\nMIIEdummyKeyMaterial" + "ForTestsOnly12\nAbCdEf0123456789\n-----END PRIVATE KEY-----"
+    st = shield(PEM)
+    row = {"result": {"content": [{"type": "text", "text": '- [4] text "Key" value="' + PEM.replace("\n", "\\n") + '"'}]}}
+    st.mask_message(row, 7, 1, None, whole=True)
+    st.windows_listed({7})
+    check("a private key kept as seen is found in a markdown row that writes its newlines as \\n: masked, and that "
+          "window doesn't count", "MIIEdummy" not in dumps(row) and None in st.displays, (dumps(row)[:200], st.status()))
+    BS = "MySec\\" + "retKey123"
+    st = shield("password=" + BS)
+    m = {"result": {"content": [{"type": "text", "text": 'value="' + BS.replace("\\", "\\\\") + '"'}]}}
+    st.mask_message(m, 7, 1, None, whole=True)
+    QT = 'my"secret"' + "pass123"
+    st2 = shield(f"note {QT}", QT)
+    m2 = {"result": {"content": [{"type": "text", "text": 'value="' + QT.replace('"', '\\"') + '"'}]}}
+    st2.mask_message(m2, 7, 1, None, whole=True)
+    check("...a value with a backslash, and one with quotes, are found escaped as the driver writes them",
+          "retKey123" not in dumps(m) and "pass123" not in dumps(m2), (dumps(m), dumps(m2)))
+
+    # a window id that left a list and came back
+    st = shield(f"Secret access key {SHORT22}")
+    st.mask_message(copy.deepcopy(clean), 7, 1, None, whole=True)
+    st.windows_listed({8})                                # (7 gone)
+    st.mask_message(copy.deepcopy(clean), 8, 1, None, whole=True)
+    st.windows_listed({7, 8})                             # (an id 7 again: maybe another window)
+    kept_on = None in st.displays
+    st.mask_message(copy.deepcopy(clean), 7, 1, None, whole=True)
+    st.windows_listed({7, 8})
+    check("a window id that left a list and came back is read again before every window's shield ends",
+          kept_on and None not in st.displays, st.status())
+
+
+def fix7_shield_checks():
+    print("# review fixes, round 7 (every window's shield, the hub): a list or a batch over the caps isn't passed on")
+    base_world()
+    world(windows={str(W_RA): {"pid": 59, "app": "editor", "title": "Notes A", "url": None, "selection": None,
+                               "rows": [("text", "Status", "ready")]}},
+          steps_text="password=aaaaaaaa" + "b")
+    r = Running(MCOMP_VAULT_DIR=os.path.join(TD, "v-none7s"))
+    h = mcomp_sdk.Hub(env=dict(r.env), kind="sdk", timeout=60).connect()
+    cap = r.hub.capture
+    try:
+        read(h, "run_steps", {"window_id": W_RA, "steps": [{"tool": "press_key", "args": {"key": "Shift_L"}}]})
+        read(h, "list_windows", {})
+        read(h, "get_window_state", {"pid": 59, "window_id": W_RA, "include_screenshot": False})
+        world(windows={str(W_RA): {"pid": 59, "app": "editor", "title": "a" * 100_009 + " " + SHORT22, "url": None,
+                                   "selection": None, "rows": [("text", "Status", "ready")]}},
+              steps_text="a" * 100_009 + " " + SHORT22)
+        lw = read(h, "list_windows", {})
+        rs = read(h, "run_steps", {"window_id": W_RA, "steps": [{"tool": "press_key", "args": {"key": "Shift_L"}}]})
+        check("a list reply and a batch's reply over every window's shield's caps aren't passed on, and the list "
+              "ends nothing", lw.is_error and rs.is_error and SHORT22 not in dumps(lw.raw) + dumps(rs.raw)
+              and None in cap.displays, (dumps(lw.raw)[:200], cap.status()))
+        res = subprocess.run([PY, os.path.join(LAB, "lib", "capture_gate.py"), "mask"], input="a" * 100_009 + " done",
+                             capture_output=True, text=True, env=dict(r.env), timeout=60)
+        check("...and sh's output over them is withheld", "a" * 1000 not in res.stdout, (res.returncode, res.stdout[:200],
+                                                                                         res.stderr[:200]))
+    finally:
+        try:
+            h.close()
+        except Exception:      # noqa: BLE001
+            pass
+        r.stop()
+        world(steps_text=None)
+        base_world()
 
 
 # --- the vault: destinations, rules, the unlock ------------------------------------------------------------------------
@@ -3209,6 +3352,8 @@ def main():
         safe("review fixes, round 6 (every window's shield: the state)", fix6_shield_state_checks)
         safe("review fixes, round 6 (every window's shield: the hub)", fix6_shield_checks)
         safe("review fixes, round 7 (request order, pid targets, the log, recordings)", fix7_checks)
+        safe("review fixes, round 7 (every window's shield: the state)", fix7_shield_state_checks)
+        safe("review fixes, round 7 (every window's shield: the hub)", fix7_shield_checks)
         scan_checks()
     finally:
         for p in procs:

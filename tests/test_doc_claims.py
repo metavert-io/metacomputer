@@ -5199,23 +5199,30 @@ def capture_claims():
          and 'ws += [window_keys(a).get("window_id") for _t, a in steps_of(args) if isinstance(a, dict)]' in hub
          and "ws += [w for w, wp in list(owners_.items()) if wp == p]" in hub and "hub.step_windows(args)" in hub and "snap = snaps.get(m.group(1)) if m and snaps is not None else None" in hub and 'ws += [sc.get("window_id"), ob.get("window_id"), state.get("window_id")]' in hub
          and "on = [window] if window is not None else [None] + sorted(" in sm),
-        ("SECURITY.md", r"Every window's display keeps,\s+for each value it saw, a keyed hash of its first 8 characters, its length and a salted digest of the whole \(never the\s+value\), and finds it again by an exact search of every string of a message, at every position",
+        ("SECURITY.md", r"Every window's display keeps,\s+for each value it saw, a keyed hash of its first 8 characters, its length and a salted digest of the whole \(never the\s+value\), in every form it can stand in",
          lambda m: secretmask.DIGEST_Q == 8 and "heads = map(hash, map(s.__getitem__, map(slice, count(), range(DIGEST_Q, len(s) + 1))))" in sm
-         and "if len(piece) == n and _digest(salt, piece) in digests:" in sm and "return hashlib.sha256(salt + value.encode(\"utf-8\", \"surrogateescape\")).digest()" in sm),
-        ("SECURITY.md", r"a whole read of each window it\s+names, searched whole, that shows none of those values, and then a list sent after those reads' replies arrived that\s+names no window not so read \(a window that appears joins them; a list counts only once its own reply was checked and\s+showed no secret; a list that names no window ends nothing; a read that isn't whole leaves a window read whole before\s+as it was, unless it shows one of the values\)",
-         lambda m: 'elif whole and complete and not every["full"]:' in sm and 'every["last_clean"] = max(every["last_clean"], self._seq)' in sm
+         and "h = base.copy()" in sm and "if dg in digests:" in sm and "return hashlib.sha256(salt + value.encode(\"utf-8\", \"surrogateescape\")).digest()" in sm),
+        ("SECURITY.md", r"a whole read of each window it\s+names, searched whole, that shows none of those values, and then a list sent after those reads' replies arrived that\s+names no window not so read \(a window that appears joins them; a list counts only once its own reply was checked and\s+showed no secret; a list that names no window ends nothing; a window that left a list and came back is read again; a\s+read that isn't whole leaves a window read whole before as it was, unless it shows one of the values\)",
+         lambda m: 'elif whole and not every["full"]:' in sm and 'every["last_clean"] = max(every["last_clean"], self._seq)' in sm
          and 'if not ints - d["clean"]:' in sm and 'if seq > d["last_clean"]:' in sm and "if not complete or not ints:" in sm
          and "if listed is not None and not n:" in hub and 'elif window not in every["clean"]:' in sm
          and 'return (args.get("app") is None and args.get("pid") is None' in hub and 'd["until"]' not in sm),
         ("SECURITY.md", r"Meanwhile a value it finds is masked wherever it shows, `sh` and\s+`inspect` included \(as `\[secret hidden by metacomputer\]` when no handle holds it; inside a `--begin` shield on its window,\s+or in the hub's own read for a capture, with a fresh handle, so it can still be captured\), and a hash, a UUID or a\s+file's name in a window doesn't keep it on",
-         lambda m: "if len(v) > MAX_VALUE or (v in matched and v not in found and not fresh_ok):" in sm
+         lambda m: "if len(v) > MAX_VALUE or (v in matched and v not in found and not (fresh_ok and v in matched_raw)):" in sm
          and 'fresh_ok = capture or bool(begun and begun["window_id"] in (None, home))' in sm
          and "capture=key is not None and key in self.capture_ctx)" in hub
          and "values.update(dict.fromkeys(held, None))" in sm and "mine = ({home} | shows) - {None}" in sm),
-        ("SECURITY.md", r"A value shorter than (\d+) or longer than (\d+) KiB characters, more than (\d+)\s+lengths of value, or a message past (\d+) million characters \(that read doesn't count as whole\) can't be searched for\s+whole: then reads don't end it",
+        ("SECURITY.md", r"A value shorter than (\d+) or longer than (\d+) KiB characters, one holding a\s+control character other than a line break or a tab, or more than (\d+) lengths of value can't be searched for: then\s+reads don't end it. A message the search can't finish \(past (\d+) Mi characters, ([\d,]+) checks or (\d+) MiB hashed\) isn't\s+passed on, `sh`'s and `inspect`'s output included, and a list that isn't ends nothing",
          lambda m: secretmask.DIGEST_Q == int(m[1]) and secretmask.MAX_DIGEST_VALUE == int(m[2]) * 1024
-         and secretmask.MAX_LENGTHS == int(m[3]) and secretmask.SCAN_MAX == int(m[4]) * 1_000_000
-         and 'd["full"] = True' in sm),
+         and secretmask.MAX_LENGTHS == int(m[3]) and secretmask.SCAN_MAX == int(m[4]) << 20
+         and secretmask.CHECKS_MAX == int(m[5].replace(",", "")) and secretmask.HASH_MAX == int(m[6]) << 20
+         and 'd["full"] = True' in sm and sm.count('raise Unfinished("too') >= 2
+         and 'held, _raw = find_held(obj, index, self._salt) if index else (set(), set())' in sm
+         and "lengths.add(len(f))" in sm),
+        ("SECURITY.md", r"in every form it can stand in \(as seen; with line breaks, tabs, quotes and backslashes escaped as the\s+driver's markdown rows and JSON write them; with its line breaks as spaces; both\)",
+         lambda m: 'for f in (json.dumps(value, ensure_ascii=False)[1:-1], flat, json.dumps(flat, ensure_ascii=False)[1:-1]):' in sm),
+        ("SECURITY.md", r"a window that left a list and came back is read again",
+         lambda m: 'd["clean"] &= ints' in sm),
         ("SECURITY.md", r"While it's on, the note on a withheld screenshot and the refusals name each\s+window still to read and why its last read didn't count",
          lambda m: "more = self.capture.every_window_words()" in hub and "Refusal(hub.shield_words(refusal)" in hub
          and "hub_notes.add(msg[\"result\"], hub.shield_words(secretmask.SHIELD_NOTE), front=True)" in hub

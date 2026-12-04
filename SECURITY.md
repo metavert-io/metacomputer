@@ -3766,18 +3766,21 @@ result from no one window strongly while any `--begin` shield is on. A key read 
 result, the clipboard, a batch) puts every window on display, and each window the call names (a batch's own, its
 steps', a nested target, an element token's, a pid's windows, its observation's) on display itself. Every window's display keeps,
 for each value it saw, a keyed hash of its first 8 characters, its length and a salted digest of the whole (never the
-value), and finds it again by an exact search of every string of a message, at every position: a value inside a path,
-quotes, brackets or a sentence is found. It ends on reads alone, never on a clock: after a list of every window
+value), in every form it can stand in (as seen; with line breaks, tabs, quotes and backslashes escaped as the
+driver's markdown rows and JSON write them; with its line breaks as spaces; both), and finds it again by an exact
+search of every string of a message, at every position: a value inside a path, quotes, brackets or a sentence is
+found. It ends on reads alone, never on a clock: after a list of every window
 (`list_windows` with no `app`, `pid` or `on_screen_only`) sent after the last such read, a whole read of each window it
 names, searched whole, that shows none of those values, and then a list sent after those reads' replies arrived that
 names no window not so read (a window that appears joins them; a list counts only once its own reply was checked and
-showed no secret; a list that names no window ends nothing; a read that isn't whole leaves a window read whole before
-as it was, unless it shows one of the values). Meanwhile a value it finds is masked wherever it shows, `sh` and
+showed no secret; a list that names no window ends nothing; a window that left a list and came back is read again; a
+read that isn't whole leaves a window read whole before as it was, unless it shows one of the values). Meanwhile a value it finds is masked wherever it shows, `sh` and
 `inspect` included (as `[secret hidden by metacomputer]` when no handle holds it; inside a `--begin` shield on its window,
 or in the hub's own read for a capture, with a fresh handle, so it can still be captured), and a hash, a UUID or a
-file's name in a window doesn't keep it on. A value shorter than 8 or longer than 64 KiB characters, more than 32
-lengths of value, or a message past 16 million characters (that read doesn't count as whole) can't be searched for
-whole: then reads don't end it. Until then screenshots stay withheld and the desktop recording blanked
+file's name in a window doesn't keep it on. A value shorter than 8 or longer than 64 KiB characters, one holding a
+control character other than a line break or a tab, or more than 32 lengths of value can't be searched for: then
+reads don't end it. A message the search can't finish (past 32 Mi characters, 100,000 checks or 32 MiB hashed) isn't
+passed on, `sh`'s and `inspect`'s output included, and a list that isn't ends nothing. Until then screenshots stay withheld and the desktop recording blanked
 (fail-closed): a handle pushed out by others, dropped as its window moved on or past its time, or a key too long for a
 handle, doesn't end it, and a window that can't be read whole (no accessibility tree, a refused read) keeps it on:
 then only a restart of the hub ends it. While it's on, the note on a withheld screenshot and the refusals name each
