@@ -94,7 +94,10 @@ All notable changes to metacomputer are recorded here. The format follows
   gets a fresh one, the action log remembers each window's site, and a rules file that can't be read counts every
   site as a rule's. Only a well-formed reply is bound to the call it answers (the driver's own request with a call's
   id ends no display), a step aimed by an element token names its read's window, and while a capture rule exists the
-  action log keeps no text of a result whose call names no window (the clipboard, a script). Every window's shield now finds
+  action log keeps no text of a result whose call names no window (the clipboard, a script), or that aims at a window
+  by an element token, a pid, an app or a name, and only a well-formed reply changes what it knows of a window's site.
+  A reply to a request older than the one that last set a window's site, or began a `--begin` shield, changes
+  neither; a batch aimed by pid names that app's windows; a `--from` capture stops the driver's recording. Every window's shield now finds
   what it saw by an exact search of every string (a keyed hash of each value's first 8 characters at every position,
   confirmed by its salted digest; values up to 64 KiB, 32 lengths, 16 million characters a message, past which reads
   don't end it): a key in a URL path, escaped quotes, brackets or a passphrase of words is masked and keeps its window

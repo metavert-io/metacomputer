@@ -5137,6 +5137,12 @@ def capture_claims():
          and "return secretmask.read_problem(args, res) is None" in hub),
         ("SECURITY.md", r"or a list of every window no longer has it \(a window a list\s+named before, a filtered one, `launch_app`'s answer or the hub's own included: a popup or popover no list shows ends\s+only on its own whole read\)",
          lambda m: "if isinstance(w, int) and w not in ints and w in self.listed_ever]:" in sm and "cap.windows_seen([w.get(\"window_id\") for w in ws if isinstance(w, dict)])" in raw("lib/hubguards/targets.py") and "self.capture.windows_seen(ids)" in hub),
+        ("SECURITY.md", r"a\s+reply to a request older than the one that last set a window's site, or began a `--begin` shield, changes neither",
+         lambda m: "if old is not None and old[2] > seq:" in sm and sm.count("if old is not None and old[2] > seq:") == 2
+         and 'and seq > self.begun.get("seq", 0)):' in sm and "self.capture.saw_site(wid, site, seq)" in hub
+         and "self.capture.forget_site(wid, seq)" in hub),
+        ("SECURITY.md", r"every read while reads keep showing it, its window on display, the driver's recording stopped\)",
+         lambda m: "hid = self.capture.register(value, window, pid, site, kind).hid\n            self.stop_recordings_for_secret()" in hub),
         ("SECURITY.md", r"only a well-formed reply counts \(the driver's\s+own request, or an answer with both a result and an error, carrying a call's id ends nothing and sets no site\)",
          lambda m: 'if not (msg.get("method") is None and ("result" in msg or "error" in msg) and answer_ok(msg)):' in hub),
         ("SECURITY.md", r"Replies count in the order their requests were sent: a read or a list sent before a\s+window showed a key never ends its display, whenever it's answered",
@@ -5179,18 +5185,19 @@ def capture_claims():
          and 'out="$(printf \'%s\' "$out" | capture_gate mask)"' in cli),
         ("SECURITY.md", r"the run of key-like\s+characters on each side of a long output's cut withheld",
          lambda m: "head, tail = secretmask.trim_cut(utf8_cut_end(st[\"head\"]), utf8_cut_start(st[\"tail\"]))" in vsh),
-        ("SECURITY.md", r"while the hub holds a\s+value or a window is on display, or for a read of a capture rule's site \(its first read too; a filtered or diff read, a\s+`verify_state` or a batch of a window it last saw on one; and one of a window whose site it never saw while any rule\s+exists, until a read of it shows its site or a whole read shows none; and any result whose call names no window, the\s+clipboard's or a script's, while any rule exists\), masks every long random string and keeps none\s+of the VM's free text",
+        ("SECURITY.md", r"while the hub holds a\s+value or a window is on display, or for a read of a capture rule's site \(its first read too; a filtered or diff read, a\s+`verify_state` or a batch of a window it last saw on one; and one of a window whose site it never saw while any rule\s+exists, until a read of it shows its site or a whole read shows none; and any result whose call names no window, the\s+clipboard's or a script's, or aims at one by an element token, a pid, an app or a name, while any rule exists; only a\s+well-formed reply changes what it knows of a window's site\), masks every long random string and keeps none\s+of the VM's free text",
          lambda m: "if held and not own:" in alog and 'rec["result"]["text"] = HELD_TEXT' in alog
          and "held = _rule_site_read(msg, tool, args, self.window_sites) or held" in alog
          and "return any(w not in sites or (sites[w] and sites[w] in rules) for w in wins)" in alog
          and "sites[wid] = None" in alog and "if not wins:\n            return True" in alog
-         and "with self.state_lock:" in alog),
+         and "with self.state_lock:" in alog and "if not one and _unresolved_target(args):" in alog
+         and "if sites is not None and reply and one and wid is not None" in alog),
         ("SECURITY.md", r"and looks for keys in the text as it is then \(a key next to a `⟦` is found and\s+masked like any other\)",
          lambda m: 's = neutral(k if where == "key" else holder[k])' in sm),
-        ("SECURITY.md", r"puts every window on display, and each window the call names \(a batch's own, its\s+steps', a nested target, an element token's, its observation's\) on display itself",
-         lambda m: "shows=() if one else named_windows(self, tool, args, res)," in hub
+        ("SECURITY.md", r"puts every window on display, and each window the call names \(a batch's own, its\s+steps', a nested target, an element token's, a pid's windows, its observation's\) on display itself",
+         lambda m: "shows=() if one and wid is not None else\n                                                    named_windows(self, tool, args, res)," in hub
          and 'ws += [window_keys(a).get("window_id") for _t, a in steps_of(args) if isinstance(a, dict)]' in hub
-         and "hub.step_windows(args)" in hub and "snap = snaps.get(m.group(1)) if m and snaps is not None else None" in hub and 'ws += [sc.get("window_id"), ob.get("window_id"), state.get("window_id")]' in hub
+         and "ws += [w for w, wp in list(owners_.items()) if wp == p]" in hub and "hub.step_windows(args)" in hub and "snap = snaps.get(m.group(1)) if m and snaps is not None else None" in hub and 'ws += [sc.get("window_id"), ob.get("window_id"), state.get("window_id")]' in hub
          and "on = [window] if window is not None else [None] + sorted(" in sm),
         ("SECURITY.md", r"Every window's display keeps,\s+for each value it saw, a keyed hash of its first 8 characters, its length and a salted digest of the whole \(never the\s+value\), and finds it again by an exact search of every string of a message, at every position",
          lambda m: secretmask.DIGEST_Q == 8 and "heads = map(hash, map(s.__getitem__, map(slice, count(), range(DIGEST_Q, len(s) + 1))))" in sm

@@ -127,7 +127,11 @@ def _rule_site_read(msg, tool, args=None, sites=None):
         site = secretmask.site_of(res, tool) if res is not None else None
         one = tool in ONE_WINDOW_READS
         wid, _pid = secretmask.window_of(args, res if one else None)
-        if sites is not None and one and wid is not None and res is not None and not res.get("isError"):
+        # Only a well-formed reply says what a window shows (no method, a result or an error, never both: as the hub's
+        # hubguards.answer_ok); any other leaves what the relay knows as it was.
+        reply = (isinstance(msg, dict) and msg.get("method") is None and ("result" in msg) != ("error" in msg)
+                 and ("result" not in msg or isinstance(msg["result"], dict)))
+        if sites is not None and reply and one and wid is not None and res is not None and not res.get("isError"):
             if site:
                 sites[wid] = site
             elif tool == "get_window_state" and secretmask.read_problem(args, res) is None:
@@ -145,9 +149,34 @@ def _rule_site_read(msg, tool, args=None, sites=None):
         wins = {w for w in ({wid} if one else named_windows(None, tool, args, res)) if w is not None}
         if not wins:
             return True             # (a result its call names no window for: the clipboard, a script, any page's)
+        if not one and _unresolved_target(args):
+            return True             # (a target the relay can't put a window to: an element token, a pid, an app)
         return any(w not in sites or (sites[w] and sites[w] in rules) for w in wins)
     except Exception:
         return True
+
+
+def _unresolved_target(args):
+    """Whether a call or any of its steps (their wait_for, expect, observe) aims at a window by something other than a
+    window id: an element token, a pid, an app or a window's name, with no window_id beside it. The relay can't tell
+    which window that is (the hub can: its snapshots and window list)."""
+    from hubguards.targets import steps_of, window_keys
+    objs = [args]
+    objs += [a for _t, a in steps_of(args) if isinstance(a, dict)]
+    for st in args.get("steps") or [] if isinstance(args.get("steps"), list) else []:
+        for k in ("wait_for", "expect"):
+            v = st.get(k) if isinstance(st, dict) else None
+            objs += [c for c in (v if isinstance(v, list) else [v]) if isinstance(c, dict)]
+    if isinstance(args.get("observe"), dict):
+        objs.append(args["observe"])
+    for o in objs:
+        o = window_keys(o)
+        wid = o.get("window_id")
+        if isinstance(wid, int) and not isinstance(wid, bool):
+            continue
+        if any(o.get(k) not in (None, "") for k in ("element_token", "pid", "app", "window")):
+            return True
+    return False
 
 
 def mask_record(rec):

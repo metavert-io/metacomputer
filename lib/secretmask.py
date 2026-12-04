@@ -1106,26 +1106,41 @@ class CaptureState:
                 return True
         return bool(site) and site in self.rule_sites()
 
-    def saw_site(self, window, site):
-        """A read of window showed site: a handle of that window on another site goes (the page moved on), and so
-        does a --begin shield there. The window stays on display until a whole read of it shows no secret."""
+    def saw_site(self, window, site, seq=None):
+        """A read of window (its request numbered seq: None, a direct call, numbered now) showed site: a handle of that
+        window on another site goes (the page moved on), and so does a --begin shield there begun before that request.
+        A reply to a request older than the one that last set the window's site (or began the shield) changes nothing.
+        The window stays on display until a whole read of it shows no secret."""
         if window is None or not site:
             return
+        if seq is None:
+            seq = self.next_seq()
         with self.lock:
-            self.window_sites[window] = (site, self.clock())
+            old = self.window_sites.get(window)
+            if old is not None and old[2] > seq:
+                return
+            self.window_sites[window] = (site, self.clock(), seq)
             self.window_sites.move_to_end(window)
             while len(self.window_sites) > 512:
                 self.window_sites.popitem(last=False)
             for hid in [h for h, x in self.handles.items() if x.window == window and x.site and x.site != site]:
                 self.handles.pop(hid).value = ""
-            if self.begun and self.begun["window_id"] == window and self.begun["site"] and self.begun["site"] != site:
+            if (self.begun and self.begun["window_id"] == window and self.begun["site"] and self.begun["site"] != site
+                    and seq > self.begun.get("seq", 0)):
                 self.begun = None
             self._sync_shields()
 
-    def forget_site(self, window):
-        """A fresh read of window showed no site the hub can trust: what it knew of the window's page goes."""
+    def forget_site(self, window, seq=None):
+        """A fresh read of window (its request numbered seq) showed no site the hub can trust: what it knew of the
+        window's page goes, unless a newer request's reply set it."""
+        if seq is None:
+            seq = self.next_seq()
         with self.lock:
-            self.window_sites.pop(window, None)
+            old = self.window_sites.get(window)
+            if old is not None and old[2] > seq:
+                return
+            self.window_sites[window] = (None, self.clock(), seq)
+            self.window_sites.move_to_end(window)
 
     def site_for(self, window):
         with self.lock:
@@ -1458,7 +1473,8 @@ class CaptureState:
         with self.lock:
             now = self.clock()
             secs = max(10, min(int(seconds or BEGIN_DEFAULT_S), BEGIN_MAX_S))
-            self.begun = {"id": secrets.token_hex(6), "window_id": window, "site": site, "since": now, "until": now + secs}
+            self.begun = {"id": secrets.token_hex(6), "window_id": window, "site": site, "since": now, "until": now + secs,
+                          "seq": self._seq}     # (a reply to a request sent before it doesn't end it: saw_site)
             self._sync_shields()
             return {"window_id": window, "site": safe_site(site), "until": int(now + secs), "seconds": secs}
 

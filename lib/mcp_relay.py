@@ -183,7 +183,7 @@ def main(cmd):
                             log.result(key, tool, {"error": {"message": TOO_COMPLEX}}, own=True)
                 except ValueError:
                     msg = None
-                if isinstance(msg, dict) and "method" not in msg and "id" in msg:
+                if isinstance(msg, dict) and msg.get("method") is None and "id" in msg:
                     key = json.dumps(msg["id"])
                     with plock:
                         tool = pending.pop(key, None)

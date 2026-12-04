@@ -28,6 +28,7 @@ value is a dummy, made here by joining pieces (so no file holds one whole). Cove
 Run: python3 tests/test_secret_capture.py
      MCOMP_VAULT_TEST_BIN=/path/to/test-build python3 tests/test_secret_capture.py   (skip building)
 """
+import collections
 import copy
 import glob
 import http.server
@@ -1626,6 +1627,124 @@ def fix6_shield_checks():
         base_world()
 
 
+# --- review fixes, round 7 (outside every window's shield) -----------------------------------------------------------
+W_PLAINX = 29
+
+
+def fix7_checks():
+    print("# review fixes, round 7: request order for a window's site and --begin, a batch aimed by pid, the action "
+          "log's mixed targets and malformed replies, a --from capture stops the driver's recording")
+    from hubguards import site_secrets, targets
+    st = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+    old = st.next_seq()                                  # (a read of 7 on its way...)
+    st.saw_site(7, CONSOLE)                              # (...a newer read says the rule's site)
+    st.begin(7, CONSOLE, 600)
+    st.saw_site(7, OTHER_SITE, seq=old)                  # (the older read's reply)
+    st.forget_site(7, seq=old)
+    check("an older read's reply doesn't overwrite a window's site, forget it, or end a --begin shield begun after it",
+          st.site_for(7) == CONSOLE and st.begun is not None, (st.site_for(7), st.begun))
+
+    class Owners:
+        snapshots = {}
+        window_pid = collections.OrderedDict([(28, 73), (31, 74)])
+    args = {"steps": [{"tool": "press_key", "args": {"pid": 73, "key": "Tab"}}]}
+    check("a batch's step aimed by pid names that app's windows", site_secrets.named_windows(Owners(), "run_steps", args)
+          == {28}, site_secrets.named_windows(Owners(), "run_steps", args))
+
+    class Stub:
+        def __init__(self):
+            self.saw = []
+
+        def saw_windows(self, sc):
+            self.saw.append(sc)
+
+        def learn_apps(self, *a, **k):
+            pass
+
+    class R:
+        tool = "list_windows"
+        res = {"isError": True, "structuredContent": {"windows": [{"window_id": 44, "pid": 1}]}}
+        sc = res["structuredContent"]
+    stub = Stub()
+    targets.learn(stub, R())
+    check("a list_windows answer that's an error counts no window as listed", not stub.saw, stub.saw)
+
+    vd = os.path.join(TD, "v-rules7")
+    os.makedirs(vd, exist_ok=True)
+    with open(os.path.join(vd, secretmask.SITES_FILE), "w") as fh:
+        json.dump({"sites": [CONSOLE]}, fh)
+    base_world()
+    ws = json.load(open(os.path.join(STATE, "world.json")))["windows"]
+    ws[str(W_PLAINX)] = {"pid": 65, "app": "editor", "title": "Codes", "url": CONSOLE + "/codes", "selection": None,
+                         "rows": [("text", "Code", "plainvalue-" + "xyz-1234")]}
+    world(windows=ws)
+    r = Running(MCOMP_VAULT_DIR=vd)
+    cap = r.hub.capture
+    try:
+        cap.saw_site(28, CONSOLE)
+        r.hub.snapshots["s0000abcd"] = (73, 28, "firefox")
+        key = "c98.1"
+        r.hub.pending[key] = {"client": None, "id": key, "method": "tools/call", "gen": r.hub.up_gen, "t0": time.time(),
+                              "seq": cap.next_seq(), "tool": "verify_state", "args": {"element_token": "s0000abcd:3"}}
+        m = {"jsonrpc": "2.0", "id": key, "result": {"content": [{"type": "text", "text": f"verified {UNLABELLED}"}],
+                                                     "isError": True}}
+        try:
+            r.hub.mask_secrets(m)
+        finally:
+            r.hub.pending.pop(key, None)
+        check("a one-window read whose window isn't known (an element token, an error) is masked at the strength of "
+              "the window its call names", UNLABELLED not in dumps(m), dumps(m)[:200])
+        open(os.path.join(STATE, "recording"), "w").write("on")
+        n0 = len(calls("stop_recording"))
+        cli(dict(r.env), "--from", "field", "--role", "text", "--name", "Code", "--window-id", str(W_PLAINX),
+            "--pid", "65", "--as", "proj/PLAINX", "--json")
+        end = time.time() + 10
+        while time.time() < end and len(calls("stop_recording")) == n0:
+            time.sleep(0.1)
+        check("a --from field capture of a value no detector found stops the driver's recording (a key is on screen)",
+              len(calls("stop_recording")) > n0 and not os.path.exists(os.path.join(STATE, "recording")))
+    finally:
+        r.stop()
+        base_world()
+
+    saved = {k: os.environ.get(k) for k in ("MCOMP_RUN_DIR", "MCOMP_VAULT_DIR", "MCOMP_ACTION_LOG_DIR",
+                                            "MCOMP_ACTION_LOG_KEY", "MCOMP_ACTION_LOG_TEXT")}
+    run_empty = os.path.join(TD, "run-empty7")
+    os.makedirs(run_empty, exist_ok=True)
+    os.environ.update(MCOMP_RUN_DIR=run_empty, MCOMP_VAULT_DIR=vd, MCOMP_ACTION_LOG_DIR=os.path.join(TD, "actions-r7"),
+                      MCOMP_ACTION_LOG_KEY=os.path.join(TD, "actionkey7", "action-log"), MCOMP_ACTION_LOG_TEXT="keep")
+    try:
+        def md(url, value):
+            rows = ['- [0] frame "W"', '  - [1] tool bar "Navigation"']
+            rows.append(f'    - [2] combo box "Search or enter address" value="{url}"' if url else '    - [2] push button "Back"')
+            rows += ['  - [3] document web "W"', f'    - [4] text "Region" value="{value}"']
+            return "\n".join(rows)
+
+        def whole(text):
+            return {"content": [{"type": "text", "text": text}], "structuredContent": {
+                "tree_markdown": text, "truncated": False, "elements_complete": True,
+                "returned_element_count": 5, "total_element_count": 5}}
+        log = actionlog.ActionLog({"bridge_pid": 1}, cfg=actionlog.settings())
+        log.call("m1", "get_window_state", {"window_id": 34, "pid": 1})
+        log.result("m1", "get_window_state", {"result": whole(md(None, "ready"))})
+        log.call("m2", "run_steps", {"window_id": 34, "steps": [{"tool": "click", "args": {"element_token": "s00000001:4"}}]})
+        log.result("m2", "run_steps", {"result": {"content": [{"type": "text", "text": f"steps ran {UNLABELLED}"}]}})
+        log.call("m3", "get_window_state", {"window_id": 12, "pid": 1})
+        log.result("m3", "get_window_state", {"result": whole(md(CONSOLE + "/iam", "ready"))})
+        log.call("m4", "get_window_state", {"window_id": 12, "pid": 1})
+        log.result("m4", "get_window_state", {"error": {"code": -32000, "message": "x"}, "result": whole(md(None, "ok"))})
+        log.call("m5", "get_window_state", {"window_id": 12, "pid": 1, "query": "key"})
+        log.result("m5", "get_window_state", {"result": {"content": [{"type": "text", "text": f"row {R20}{R20}"}]}})
+        log.close()
+        text = "".join(open(p).read() for p in glob.glob(os.path.join(TD, "actions-r7", "**", "*.jsonl"), recursive=True))
+        check("the action log holds a batch that also aims at a window it can't place (an element token), and a "
+              "malformed reply doesn't change what it knows of a window's site", text and UNLABELLED not in text
+              and R20 not in text, text[-400:])
+    finally:
+        for k, x in saved.items():
+            os.environ.pop(k, None) if x is None else os.environ.__setitem__(k, x)
+
+
 # --- the vault: destinations, rules, the unlock ------------------------------------------------------------------------
 class Vault:
     def __init__(self, bin_):
@@ -3089,6 +3208,7 @@ def main():
         safe("review fixes, round 6 (replies, a token's window, the log)", fix6_checks)
         safe("review fixes, round 6 (every window's shield: the state)", fix6_shield_state_checks)
         safe("review fixes, round 6 (every window's shield: the hub)", fix6_shield_checks)
+        safe("review fixes, round 7 (request order, pid targets, the log, recordings)", fix7_checks)
         scan_checks()
     finally:
         for p in procs:
