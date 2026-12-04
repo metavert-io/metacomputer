@@ -33,47 +33,62 @@ def unfiltered_list(args):
             and all(v is None for k, v in args.items() if k not in LIST_QUIET_ARGS + ("app", "pid", "on_screen_only")))
 
 
+def _spec_windows(hub, spec):
+    """The windows a target spec (pid, app, window name) can be, from what the hub knows without asking the driver:
+    a pid's windows (window_pid), an app's by name (app_of, and the last window list the guards read: _named), a
+    window's by its title (likewise). Name matches are case-insensitive containment: more windows, never fewer."""
+    ids = set()
+    if hub is None or not isinstance(spec, dict):
+        return ids
+    owners_ = dict(getattr(hub, "window_pid", None) or {})
+    pid, app, win = spec.get("pid"), spec.get("app"), spec.get("window")
+    if isinstance(pid, int) and not isinstance(pid, bool):
+        ids |= {w for w, p in owners_.items() if p == pid}
+    if isinstance(app, str) and app:
+        pids = {p for p, a in dict(getattr(hub, "app_of", None) or {}).items() if app.lower() in str(a).lower()}
+        ids |= {w for w, p in owners_.items() if p in pids}
+    cached = getattr(hub, "_named", None)
+    listed = cached[1] if isinstance(cached, tuple) and len(cached) > 1 and isinstance(cached[1], list) else []
+    for w in listed:
+        if not isinstance(w, dict):
+            continue
+        if (isinstance(win, str) and win and win.lower() in str(w.get("title", "")).lower()) or (
+                isinstance(app, str) and app and app.lower() in str(w.get("app", "")).lower()):
+            ids.add(w.get("window_id"))
+    return ids
+
+
 def named_windows(hub, tool, args, res=None):
     """Every window a call names, as the guards read a call (hubguards/targets.py: window_keys, step_windows): its own
-    window_id (a nested target too) and, for a batch, each step's (its action's, its wait_for's and expect's), its
-    observation's, and the window its result says it observed; an element token's window too (the read that handed it
-    out: hub.snapshots). hub None (the action-log relay): without the hub's model of the batch (step_windows) or its
-    snapshots, the ids the call and its steps name."""
-    ws = [window_keys(args).get("window_id")]
-    toks = [window_keys(args).get("element_token")]
+    window_id (a nested target too), pid, app and window name and, for a batch, each step's (its action's, its
+    wait_for's and expect's), its observation's, its steps' specs, and the window its result says it observed; an
+    element token's window too (the read that handed it out: hub.snapshots). hub None (the action-log relay): without
+    the hub's model of the batch, its snapshots or what it knows of pids and names, the ids the call and its steps
+    name."""
+    objs = [window_keys(args)]
     if tool == "run_steps":
-        ws += [window_keys(a).get("window_id") for _t, a in steps_of(args) if isinstance(a, dict)]
-        toks += [window_keys(a).get("element_token") for _t, a in steps_of(args) if isinstance(a, dict)]
+        objs += [window_keys(a) for _t, a in steps_of(args) if isinstance(a, dict)]
         try:
             if hub is not None:
-                specs = [w for _i, _t, _a, wins in hub.step_windows(args) for w in wins if isinstance(w, dict)]
-                ws += [w.get("window_id") for w in specs]
-                toks += [w.get("element_token") for w in specs]
+                objs += [w for _i, _t, _a, wins in hub.step_windows(args) for w in wins if isinstance(w, dict)]
         except Exception:      # noqa: BLE001  (the model of a batch the hub can't read: the steps' own ids still count)
             pass
         for st in args.get("steps") or [] if isinstance(args.get("steps"), list) else []:
             for k in ("wait_for", "expect"):
                 v = st.get(k) if isinstance(st, dict) else None
-                for c in v if isinstance(v, list) else [v]:
-                    if isinstance(c, dict):
-                        ws.append(window_keys(c).get("window_id"))
-                        toks.append(window_keys(c).get("element_token"))
+                objs += [window_keys(c) for c in (v if isinstance(v, list) else [v]) if isinstance(c, dict)]
         obs = args.get("observe")
         if isinstance(obs, dict):
-            ws.append(window_keys(obs).get("window_id"))
-            toks.append(window_keys(obs).get("element_token"))
+            objs.append(window_keys(obs))
+    ws = [o.get("window_id") for o in objs]
     sc = res.get("structuredContent") if isinstance(res, dict) and isinstance(res.get("structuredContent"), dict) else {}
     ob = sc.get("observation") if isinstance(sc.get("observation"), dict) else {}
     state = ob.get("state") if isinstance(ob.get("state"), dict) else {}
     ws += [sc.get("window_id"), ob.get("window_id"), state.get("window_id")]
     snaps = getattr(hub, "snapshots", None) if hub is not None else None
-    owners_ = getattr(hub, "window_pid", None) if hub is not None else None
-    pids = {window_keys(args).get("pid")} | ({window_keys(a).get("pid") for _t, a in steps_of(args) if isinstance(a, dict)}
-                                            if tool == "run_steps" else set())
-    for p in pids:
-        if isinstance(p, int) and not isinstance(p, bool) and owners_:
-            ws += [w for w, wp in list(owners_.items()) if wp == p]      # (a call aimed by pid: every window of it)
-    for tok in toks:
+    for o in objs:
+        ws += list(_spec_windows(hub, o))
+        tok = o.get("element_token")
         m = TOKEN_RE.match(tok) if isinstance(tok, str) else None
         snap = snaps.get(m.group(1)) if m and snaps is not None else None
         if snap:
@@ -112,30 +127,32 @@ class SiteSecrets:
         site = secretmask.site_of(res, tool) if res is not None else None
         if isinstance((ctx or {}).get("seen"), dict):
             ctx["seen"]["site"] = site            # the hub's own read: what it showed, before anything is masked
-        if wid is not None and one and res is not None and not res.get("isError"):
-            if site:
-                self.capture.saw_site(wid, site, seq)
-            elif tool == "get_window_state" and self.whole_read(args, res):
-                self.capture.forget_site(wid, seq)     # a whole read that shows no site the hub trusts
-        listed = None
+        listed, seen_ids = None, None
         if tool in ("list_windows", "launch_app") and res is not None and not res.get("isError"):
             sc = res.get("structuredContent") if isinstance(res.get("structuredContent"), dict) else {}
             ws = sc.get("windows") if isinstance(sc.get("windows"), list) else [sc] if tool == "launch_app" else None
             if isinstance(ws, list):
-                ids = [w.get("window_id") if isinstance(w, dict) else None for w in ws]
-                self.capture.windows_seen(ids)
+                seen_ids = [w.get("window_id") if isinstance(w, dict) else None for w in ws]
                 if tool == "list_windows" and unfiltered_list(args):
-                    listed = ids
+                    listed = seen_ids
         problem = (secretmask.read_problem(args, res) if one and tool == "get_window_state" and own is None
                    else "not a whole read (only get_window_state's can be)")
         # (whether it newly put a window on display is judged inside mask_message, under the lock, as it does)
         n, _made, newly = self.capture.mask_message(msg, wid if one else None, pid, site if one else None,
                                                     whole=one and res is not None and problem is None,
                                                     bind=wid, tool_answer=bool(tool),
-                                                    shows=() if one and wid is not None else
-                                                    named_windows(self, tool, args, res),
+                                                    shows=named_windows(self, tool, args, res),
                                                     seq=seq, partial=problem,
                                                     capture=key is not None and key in self.capture_ctx)
+        # What a reply says of windows changes the hub's state only once it was checked (mask_message raises when it
+        # can't be: nothing changes then). The reply's own site went to mask_message directly.
+        if wid is not None and one and res is not None and not res.get("isError"):
+            if site:
+                self.capture.saw_site(wid, site, seq)
+            elif tool == "get_window_state" and self.whole_read(args, res):
+                self.capture.forget_site(wid, seq)     # a whole read that shows no site the hub trusts
+        if seen_ids is not None:
+            self.capture.windows_seen(seen_ids)
         # A list of every window counts only once its own reply was checked, and only when it showed nothing (a key in
         # a window's title keeps every display as it was).
         if listed is not None and not n:

@@ -97,7 +97,12 @@ All notable changes to metacomputer are recorded here. The format follows
   action log keeps no text of a result whose call names no window (the clipboard, a script), or that aims at a window
   by an element token, a pid, an app or a name, and only a well-formed reply changes what it knows of a window's site.
   A reply to a request older than the one that last set a window's site, or began a `--begin` shield, changes
-  neither; a batch aimed by pid names that app's windows; a `--from` capture stops the driver's recording. Every window's shield now finds
+  neither; a batch aimed by pid names that app's windows; a `--from` capture stops the driver's recording. What a reply
+  says of a window's site or of listed windows changes the hub's state only once the reply was checked; a call's
+  windows include those named by pid, app or title in `wait_for`, `expect` and its observation, and a one-window read
+  is masked at the strongest of them; the action log keeps each window's site in call order, judges a reply on what it
+  knew before it, and holds an element token even beside a window id; the hub's own window lists (the coordinate
+  guard's too) count only from well-formed, non-error replies; forgotten sites are bounded like seen ones. Every window's shield now finds
   what it saw by an exact search of every string (a keyed hash of each value's first 8 characters at every position,
   confirmed by its salted digest; values up to 64 KiB, 32 lengths, 16 million characters a message, past which reads
   don't end it): a key in a URL path, escaped quotes, brackets or a passphrase of words is masked and keeps its window

@@ -3754,17 +3754,22 @@ for tokens through the proxy). A vault destination stores `NS/NAME` as `NS.NAME`
 handle's value, found or held, in any window it shows in) until a whole read of that window (no query, nothing cut)
 shows none (a whole read: no query, diff, depth cap or element cap below the window's whole tree, and every element in
 it: the driver's returned count equal to its total), or a list of every window no longer has it (a window a list
-named before, a filtered one, `launch_app`'s answer or the hub's own included: a popup or popover no list shows ends
+named before, a filtered one, `launch_app`'s answer or the hub's own (a well-formed reply that isn't an error) included: a popup or popover no list shows ends
 only on its own whole read); a handle's expiry, its being pushed
 out or a capture doesn't end it. Replies count in the order their requests were sent: a read or a list sent before a
 window showed a key never ends its display, whenever it's answered; and only a well-formed reply counts (the driver's
 own request, or an answer with both a result and an error, carrying a call's id ends nothing and sets no site); a
-reply to a request older than the one that last set a window's site, or began a `--begin` shield, changes neither. A read of a window on display is checked at the
+reply to a request older than the one that last set a window's site, or began a `--begin` shield, changes neither; and
+what a reply says of a window's site, or of the windows a list shows, changes the hub's state only once the reply was
+checked (one it refuses changes nothing; a read that no longer shows a rule's address bar is masked at that site's
+strength before the site is forgotten). A read of a window on display is checked at the
 strength it went on display with (every long random string, after a `--begin` shield or on a rule's site), so a key
 that keeps it on display is masked in the text too; a batch is checked at the strongest of the windows it names, and a
 result from no one window strongly while any `--begin` shield is on. A key read from no one window (a script's
 result, the clipboard, a batch) puts every window on display, and each window the call names (a batch's own, its
-steps', a nested target, an element token's, a pid's windows, its observation's) on display itself. Every window's display keeps,
+steps', a nested target, an element token's, a pid's, an app's or a window name's windows, in its `wait_for`,
+`expect` and observation too) on display itself; a read of one window is masked at the strongest of every window its
+call names. Every window's display keeps,
 for each value it saw, a keyed hash of its first 8 characters, its length and a salted digest of the whole (never the
 value), in every form it can stand in (as seen; with line breaks, tabs, quotes and backslashes escaped as the
 driver's markdown rows and JSON write them; with its line breaks as spaces; both), and finds it again by an exact
@@ -3855,8 +3860,9 @@ action-log relay, which sees the connection before the hub, masks with the same 
 value or a window is on display, or for a read of a capture rule's site (its first read too; a filtered or diff read, a
 `verify_state` or a batch of a window it last saw on one; and one of a window whose site it never saw while any rule
 exists, until a read of it shows its site or a whole read shows none; and any result whose call names no window, the
-clipboard's or a script's, or aims at one by an element token, a pid, an app or a name, while any rule exists; only a
-well-formed reply changes what it knows of a window's site), masks every long random string and keeps none
+clipboard's or a script's, or aims at one by an element token (even beside a window id), a pid, an app or a name,
+while any rule exists; judged on what it knew before the reply, and only a well-formed reply to a call newer than the
+one that last said it changes what it knows of a window's site), masks every long random string and keeps none
 of the VM's free text (an error's words, a result's text with `ACTION_LOG_TEXT=keep`): a fixed
 sentence instead.
 

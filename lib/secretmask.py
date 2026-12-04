@@ -1173,6 +1173,8 @@ class CaptureState:
                 return
             self.window_sites[window] = (None, self.clock(), seq)
             self.window_sites.move_to_end(window)
+            while len(self.window_sites) > 512:
+                self.window_sites.popitem(last=False)
 
     def site_for(self, window):
         with self.lock:
@@ -1284,8 +1286,9 @@ class CaptureState:
         home = window if window is not None else bind
         if site is None and home is not None:
             site = self.site_for(home)
-        shows = {w for w in shows if isinstance(w, int) and not isinstance(w, bool)} if window is None else set()
-        mine = ({home} | shows) - {None}
+        named = {w for w in shows if isinstance(w, int) and not isinstance(w, bool)}
+        shows = named if window is None else set()      # (put on display: only for a message from no one window)
+        mine = ({home} | named) - {None}
         with self.lock:
             begun = self.begun
             shown_strong = any(self.displays.get(w, {}).get("strong") for w in mine)
@@ -1295,7 +1298,7 @@ class CaptureState:
             site = begun["site"]
         strong = tool_answer and bool(
             shown_strong or self.strong(home, site)
-            or (window is None and (begun is not None or any(self.strong(w, self.site_for(w)) for w in shows))))
+            or any(self.strong(w, self.site_for(w)) for w in named) or (window is None and begun is not None))
         found = find_values(msg, strong=strong)
         matched, matched_raw = find_held(msg, index, self._salt) if index else (set(), set())   # (raises past its caps)
         # A digest of each value this message may show, made before the lock (only those of live handles inside it),
@@ -1321,6 +1324,9 @@ class CaptureState:
                 if h is not None and (not h.value or h.hid not in self.handles):
                     live.pop(v, None)       # pushed out earlier in this same message: a fresh handle below
                     h = None
+                if h is not None and window is not None and h.window == window and site and h.site and h.site != site:
+                    live.pop(v, None)       # its window shows another site now (saw_site drops it after this message
+                    h = None                # is checked): a fresh handle of the site this read shows
                 if h is not None:
                     h.seen = now
                     h.nowin = h.nowin or window is None
