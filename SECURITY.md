@@ -3777,7 +3777,8 @@ steps', a nested target, an element token's, a pid's, an app's or a window name'
 call names. Every window's display keeps,
 for each value it saw, a keyed hash of its first 8 characters, its length and a salted digest of the whole (never the
 value), in every form it can stand in, both ways (as seen; with CRLF line breaks as LF; with JSON's escapes read
-back, since it may have been seen escaped; and each of those with line breaks, tabs, quotes and backslashes escaped as
+back, since it may have been seen escaped; each of those with the hub's handle brackets as a page shows them; and
+each of those with line breaks, tabs, quotes and backslashes escaped as
 the driver's markdown rows and JSON write them, non-ASCII as `\uXXXX` too, with its line breaks as spaces, and
 both), and finds it again by an exact
 search of every string of a message, at every position: a value inside a path, quotes, brackets or a sentence is
@@ -3790,8 +3791,9 @@ read that isn't whole leaves a window read whole before as it was, unless it sho
 `inspect` included (as `[secret hidden by metacomputer]` when no handle holds it; inside a `--begin` shield on its window,
 or in the hub's own read for a capture, with a fresh handle, so it can still be captured), and a hash, a UUID or a
 file's name in a window doesn't keep it on. A value shorter than 8 or longer than 64 KiB characters, one holding a
-control character other than a line break or a tab, or more than 320 lengths of value can't be searched for: then
-reads don't end it. A message the search can't finish (past 32 Mi characters, 100,000 checks, every candidate place
+control character other than a line break or a tab (an escaped `\b` or `\f` too), more than 320 lengths of value, or
+more than 8 Mi characters of forms in one message can't be searched for: then reads don't end it (and no more forms
+are made, past that or once the shield can keep no more). A message the search can't finish (past 32 Mi characters, 100,000 checks, every candidate place
 counted, or 32 MiB hashed) isn't
 passed on, `sh`'s and `inspect`'s output included, and a list that isn't ends nothing. Until then screenshots stay withheld and the desktop recording blanked
 (fail-closed): a handle pushed out by others, dropped as its window moved on or past its time, or a key too long for a

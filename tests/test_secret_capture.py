@@ -2305,6 +2305,71 @@ def fix8_shield_state_checks():
           "for them in time", fitted >= 16 and took < 10, (fitted, per, took))
 
 
+def fix9_shield_state_checks():
+    print("# review fixes, round 9 (every window's shield, the state): forms kept compact and made only while there's "
+          "room, forms as find_held reads text, \\b and \\f")
+
+    def shield(text=None, values=()):
+        st = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+        for v in values:
+            st.register(v, 9, 1, None, "a value from the field")
+        st.mask_message({"result": {"content": [{"type": "text", "text": text or " / ".join(values)}]}}, None, 1, None)
+        with st.lock:
+            for x in list(st.handles.values()):
+                st.handles.pop(x.hid).value = ""
+        st.windows_listed({7})
+        return st
+
+    PEM = ("-----BEGIN " + "PRIVATE KEY-----\r\nMIIEdummy\\nKey\"Material" + "\U0001f600" * 40
+           + "\r\n-----END PRIVATE KEY-----")
+    st = shield("Secret access key " + SHORT22)
+    fl = st._forms_of(PEM)
+    check("each form a value can stand in is kept as its prefix hash, length and digest, never the form itself",
+          fl and all(isinstance(e, tuple) and len(e) == 3 and not any(isinstance(x, str) for x in e) for e in fl),
+          [type(x).__name__ for e in (fl or []) for x in e][:6])
+
+    made = []
+    real = secretmask.forms
+
+    def counted(v):
+        made.append(len(v))
+        return real(v)
+    secretmask.forms = counted
+    try:
+        st = shield("Secret access key " + SHORT22)
+        with st.lock:
+            dset = st.displays[None]["index"][1]
+            for i in range(secretmask.MAX_DIGESTS):
+                dset.add(i.to_bytes(32, "big"))
+        made.clear()
+        vals = [f"password=Tk{i:03d}x" + "Q7mZ4pL9wR2v" for i in range(40)]
+        st.mask_message({"result": {"content": [{"type": "text", "text": " ".join(vals)}]}}, None, 1, None)
+        full_room = (len(made), st.displays[None]["full"])
+        st = shield("Secret access key " + SHORT22)
+        made.clear()
+        big = [f"password={i:03d}" + "\U0001f600" * 60_000 for i in range(40)]
+        st.mask_message({"result": {"content": [{"type": "text", "text": " ".join(big)}]}}, None, 1, None)
+        budget = (len(made), st.displays[None]["full"])
+    finally:
+        secretmask.forms = real
+    check("no forms are made once every window's shield has no room left, nor past a message's budget of form "
+          "characters: it's full instead (fail-closed)", full_room == (0, True) and budget[0] < 40 and budget[1],
+          (full_room, budget))
+
+    # forms as find_held reads text (the hub's handle brackets as a page shows them)
+    seen = "ab\\u27e6Kz8Qw3" + "Lp9Xm2Vn5"
+    later = "ab⟦Kz8Qw3" + "Lp9Xm2Vn5"
+    st = shield(values=[seen])
+    m = {"result": {"content": [{"type": "text", "text": f"x {later} y"}]}}
+    st.mask_message(m, 7, 1, None, whole=True)
+    st2 = shield(values=["Kz8\\bQw3" + "Lp9Xm2Vn5"])
+    st3 = shield(values=["Kz8\\fQw3" + "Lp9Xm2Vn5"])
+    check("a value seen with an escaped handle bracket is found where a page shows the bracket; one with an escaped "
+          "\\b or \\f can't be searched for (every window's shield is full: fail-closed)",
+          None in st.displays and 7 not in st.displays[None]["clean"] and st2.displays[None]["full"]
+          and st3.displays[None]["full"], (dumps(m)[:200], st2.displays[None]["full"], st3.displays[None]["full"]))
+
+
 # --- the vault: destinations, rules, the unlock ------------------------------------------------------------------------
 class Vault:
     def __init__(self, bin_):
@@ -3775,6 +3840,7 @@ def main():
         safe("review fixes, round 8 (every window's shield: the state)", fix8_shield_state_checks)
         safe("review fixes, round 9 (a refused reply's site, window ids, names, the log's windows, stale replies)",
              fix9_checks)
+        safe("review fixes, round 9 (every window's shield: the state)", fix9_shield_state_checks)
         scan_checks()
     finally:
         for p in procs:

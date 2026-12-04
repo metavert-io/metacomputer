@@ -121,7 +121,10 @@ All notable changes to metacomputer are recorded here. The format follows
   line breaks as spaces; a window id that left a list and came back is read again. Every candidate place counts toward the
   search's cap before anything is cut or hashed; a kept value's forms go both ways (CRLF as LF, JSON escapes read
   back, non-ASCII as `\uXXXX`), the value as seen kept as such even when it's another value's form, and up to 320
-  lengths are kept (45 multiline quoted values in the worst case).
+  lengths are kept (45 multiline quoted values in the worst case). Forms are kept as a prefix hash, a length and a
+  digest, never as text, and made only while the shield has room and within 8 Mi characters a message (past either:
+  full); a kept value is also found where a page shows the hub's handle brackets, and an escaped `\b` or `\f` fails
+  closed.
 - **A result the hub's checks didn't finish no longer goes out as if checked** (`lib/hubguards/__init__.py` run_each;
   SECURITY.md "The hub and its guards", "Hidden page text"). The steps the hub runs on a call's result shared one try:
   one that raised skipped every step after it, and the answer still went out. A `run_steps` answer whose
