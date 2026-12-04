@@ -26,4 +26,5 @@ def run(ctx):
         if r.returncode != 0 or got != want:
             wrong.append((i, got, want, r.stderr[-200:]))
     ctx["check"](f"merchant-rules: what `merchant-rules --file` makes of each of {len(cases)} /agents.md texts (a ban, a "
-                 "handoff to the buyer, nothing against it), as tests/cases.json says", not wrong, wrong)
+                 "handoff to the buyer, nothing against it, a rule about checkout or agents it can't read), as tests/cases.json says",
+                 not wrong, wrong)

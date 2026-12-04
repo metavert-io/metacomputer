@@ -577,7 +577,7 @@ metacomputer secrets audit-sink add siem --kind syslog --url syslog+tls://siem.e
 metacomputer secrets audit-sink add phone --kind ntfy --url ask     # the topic is typed, not echoed
 ```
 
-- `--required` (webhook and OTLP sinks only; syslog and ntfy can't acknowledge a record) fails closed: each use is first recorded and must reach every required sink before it goes ahead. While one can't be reached, fills, tokens and session saves and loads are refused, and proxied API requests get 503.
+- `--required` (webhook and OTLP sinks only; syslog and ntfy can't acknowledge a record) fails closed: each use is first recorded and must reach every required sink before it goes ahead. While one can't be reached, fills, purchases (a Shop checkout's too, before it's approved and again before it's completed), tokens and session saves and loads are refused, and proxied API requests get 503.
 - The vault signs a record for a sink only after it passes its own checks; a record that fails reaches the sinks as an `audit_tamper` notice instead, and the unlock terminal says `AUDIT LOG CHANGED`.
 - `scripts/verify-audit.py --key KEY FILE...` checks what a sink received: signatures, hashes, chain and gaps (`--require-verified` also fails on records a locked client wrote).
 - Adding or removing a sink needs your terminal and the passphrase. `audit-sink list` works from anywhere, though while the vault is locked it shows only each sink's delivery state, not its settings. `audit-sink test NAME` works from anywhere while the vault is unlocked; while it's locked, it asks for the passphrase in your terminal.

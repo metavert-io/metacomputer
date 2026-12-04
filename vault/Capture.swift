@@ -275,6 +275,7 @@ func runCaptureDest(_ d: CaptureDest, name: String, value: [UInt8], rotate: Bool
     var r = runProcess(d.program!, destArgs(d.args ?? [], name: name), env: destEnv(d, name: name, rotate: rotate), stdin: input,
                        timeout: timeout, maxStdout: 1 << 16, cwd: "/")
     defer { wipe(&r.stdout); wipe(&r.stderr) }
+    if let why = r.refused { return (false, r.written == 0 ? why : "stopped while its value was being written: " + why) }
     if r.cancelled { return (false, "stopped: the program that asked went away") }
     if r.timedOut { return (false, "it didn't finish within \(Int(timeout)) s") }
     if r.interrupted { return (false, "the vault was stopped while it ran") }
@@ -291,7 +292,7 @@ func destHasName(_ d: CaptureDest, name: String, timeout: TimeInterval = destTim
     var r = runProcess(d.program!, destArgs(check, name: name), env: destEnv(d, name: name, rotate: false), stdin: [],
                        timeout: timeout, maxStdout: 1 << 16, cwd: "/")
     defer { wipe(&r.stdout); wipe(&r.stderr) }
-    if r.timedOut || r.interrupted || r.cancelled || r.tooLarge { return nil }
+    if r.timedOut || r.interrupted || r.cancelled || r.tooLarge || r.refused != nil { return nil }
     return r.status == 0 ? true : (r.status == 1 ? false : nil)
 }
 

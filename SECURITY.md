@@ -3331,7 +3331,13 @@ stand-in for the Safe Storage password) are required there, and release builds d
 contain them (`tests/test_vault_import.py`).
 
 `metacomputer secrets lock` ends the running unlock from any terminal (anyone may: it only
-restricts). `init --passphrase` and `unlock --passphrase` are accepted as other vaults
+restricts). It's answered at once, also while the unlock process waits on a program it runs for a request (ssh for a
+fill, a mint adapter, a capture destination, Shop's CLI), even with 16 requests already waiting behind it (past those,
+a connection is taken only to look for a control request: `lock`, `revoke`, `disconnect`; anything else is told the vault
+is busy): it takes effect then, and the program stops there. From then on
+nothing more goes out: every program the vault runs for a request is held to its locking and its end (none starts, and
+none is given any more of its input), and every check before a value, a card part or a signed mandate leaves the vault
+refuses (a card part a check was being made for is never typed). `init --passphrase` and `unlock --passphrase` are accepted as other vaults
 spell them; `--passphrase-stdin` is refused, since a passphrase piped in by a script could
 be piped in by any program running as you.
 
@@ -3950,8 +3956,8 @@ before the vendor is asked; the adapter answers with an outcome:
   at once (the value until delivered); every destination is checked against the value's form; then the destinations,
   the first one first (it must take every part before any other gets one), with their own 180 seconds from the
   vendor's answer;
-- **not created** (the vendor said no, or nothing was sent): the earlier record is back, and the vault says why in its
-  own words;
+- **not created** (the vendor said no, or nothing was sent: a create the vault's locking stopped before any of its
+  request reached the adapter too): the earlier record is back, and the vault says why in its own words;
 - **unknown** (the request went and no usable answer came back: a timeout, a cut connection, a vendor error, an answer
   that isn't a key the vault keeps): a key may exist, so it's kept: a first mint's record stays as `unknown`; on a
   rotation the earlier key stays the current one and the possible key is listed with it. When the answer had a usable
@@ -4029,7 +4035,12 @@ route to prefer where it's available. Virtual cards stay a recommendation, never
 **Accepted limits.** Three things the vault can't hold, by how payments work today: (1) the charge itself, once a card's
 details have gone to a site (above). The page's total is the page's own claim: the total check is a consistency check (the
 amount you approve is the one a person sees on that page), not proof against a deceptive page, which can show any total it
-likes; your approval of the amount shown and a single-use or merchant-locked card are the controls there. (2) a Shop checkout's completion, which Shop's CLI takes as a checkout id, a store and
+likes. Such a page can also keep its real total from the vault's reader while a person still sees it: letters that look
+like Latin ones but aren't ("Total" with a Cyrillic letter for its "o"), a word split across elements or spaced out
+letter by letter ("To" and "tal" in two elements, "T o t a l"), or text drawn in an image or by CSS. The reader refuses
+what it can tell is unclear, but it reads text, not pixels. Your approval of the amount shown and a single-use or merchant-locked card are
+the controls there; an agent card's cap checks the total an honest page shows, and is no guarantee against a deceptive
+one. (2) a Shop checkout's completion, which Shop's CLI takes as a checkout id, a store and
 an instrument, with no amount or version the vault could bind it to. On that route the provider-side controls are Shop's
 own approval and your Shop spending limits; the vault reads the whole checkout twice and compares it, and checks what
 Shop reports charging afterwards (below). (3) Masking card details in what the agent reads is a defense against
@@ -4054,7 +4065,40 @@ a purchase sends one.
    anything is asked or read in the VM, and the agent is told to hand payment to you (`metacomputer handoff --why
    payment`). Only a file that's plainly an agents.md counts as rules: served as text or Markdown (or with no type),
    whole, valid text with no control characters, and no web page's markers anywhere in it (`<html`, `<script`, `<meta`
-   and the like, looked for in the whole answer). Only a 404 or 410 counts as none. Anything else (a larger file, a web
+   and the like, looked for in the whole answer). Read is not understood: every sentence of it that speaks of checkout,
+   payment, purchases, orders, agents, bots, scripts or automation must be one of those rules, a heading that only names
+   them, or plainly permissive as a whole: one of a few fixed forms (agents, or you, may, can or are welcome to browse,
+   compare, buy or check out, for the buyer at most; checkout or purchasing is open to agents, welcome or allowed; agents
+   are welcome), with nothing after it. Any other makes the rules "can't tell": "Do not automate checkout.", and a
+   permission with a condition, a limit, another channel or a contrast after it ("Agents can purchase up to $50.",
+   "Agents may complete checkout via our API.", "Agents may browse, but checkout is reserved for customers."). A
+   permission counts only when nothing in its block qualifies it: every other sentence there, about checkout or not,
+   must be one of those rules or permissive too ("Agents may check out; only with prior written consent." is "can't
+   tell"). Blocks end at a blank line, and each heading and each list item is one of its own (the block right after a
+   heading that names the topic speaks of it); the lines of a paragraph or a list item wrapped onto the next line are
+   read as one ("Agents may complete checkout" then "only if a human confirms." is one sentence). Within a block,
+   sentences end at a full stop, question mark, exclamation mark or semicolon followed by a space (a web address, a
+   domain or "e.g." never ends one). And, conservative by construction: a word that restricts or qualifies (only,
+   unless, if, but, must, require, prior, consent, approval, confirm, human, buyer, customer, not, no, never, disabled,
+   prohibited, reserved, restricted, limit, up to, suspend, ban, block and the like) anywhere in the file outside a rule
+   the vault knows or a permissive form, in any paragraph, list item or heading, makes the whole file "can't tell"
+   ("Agents may buy." then, in another paragraph, "Only with prior written consent."; "## Automated checkout" then "###
+   Disabled"). More stores read "can't tell" this way, and agent cards hand payment to you there: that's the accepted
+   cost of never reading a restriction as permission. And an allow-list, always: every sentence, fragment and heading
+   in the file must be recognised (a ban, a handoff, a permissive form, a title that only names the topic, a thank-you,
+   or a contact line that's only a web or email address), whether or not the file grants anything; anything else
+   ("After obtaining written authorization.", "Exclusively via our API.", pages of API documentation, a rule in another
+   language) makes it "can't tell", and so does an invisible or default-ignorable character or a letter outside ASCII
+   anywhere in it: a file is understood only when the vault can read all of it. Browsing, comparing, searching or
+   filling a cart isn't checkout: permission for card entry needs a permissive form that names buying, ordering, paying
+   or checkout ("Agents may browse products and compare prices." alone is "can't tell"), and a found, non-empty file
+   reads as allowing card entry only with such a permission (one holding only a title, a documentation link or a
+   contact line is "can't tell"; an empty file reads as before). A sentence or heading asked as a question ("Agents may
+   buy?") is never a permission. One parse decides all of it: the bans and the
+   handoffs are found in the same blocks and sentences (blockquote markers stripped, wrapped lines joined), so a rule
+   the vault recognises is always enforced (a quoted, wrapped "No automated checkout." is a ban). So rules the vault
+   can't read in full are "can't tell" for an agent card, which then hands payment to you. Only a 404 or 410 counts as none.
+   Anything else (a larger file, a web
    page, another type, another answer, no answer) is "can't tell", never permission: an agent card refuses then, and an
    asking card's question and its summary (Touch ID, `requests`, a passphrase approval) say "can't tell". A UCP profile
    counts only when it's served as JSON. Only fixed rule names, payment-handler ids of a fixed shape and yes/no answers
@@ -4077,15 +4121,57 @@ a purchase sends one.
    scroll put back after), points inside each text that holds its digits and renders (one hidden or invisible isn't in
    the text read either) must land on that text's own element or one of its ancestors within the total; covered by
    anything (a box or frame inside the total too), clipped away by anything, out of view or `pointer-events: none`, and
-   it isn't shown). In human mode, the browser's showing text at each place the label is,
-   with the words before it (the address bar names the site). Either way a place counts when the label stands as whole
-   words (default "Total"; `--total-label` must name the payable total: it says "total" or "due", and nothing like
-   "sub", "savings", "tax" or "shipping"), isn't a part of the price ("Sub-total", "Sub total", "Items total": the word
-   right before it), and is followed directly by the amount ("Total savings $1.00" isn't). Exactly one place may count:
-   none, or several (even showing the same amount), is unclear and refused, and the agent hands payment to you. A zero
-   amount is refused. Only an amount and a currency come out of that text. An explicit currency is kept as written: one
-   this doesn't support is refused, never read as the card's; with no currency at all the amount has none, which a card
-   with caps refuses.
+   it isn't shown). In human mode, the browser's showing text from the start of each line that says "total" or "due"
+   (at most 10 lines), with the 40 characters before it (the address bar names the site). Either way the text is read
+   by whole lines, never around a match (a redesign after ten rounds of narrowing one): the label is one of a fixed set
+   (`--total-label`: Total, Order total, Grand total, Total due, Amount due, Balance due, Total amount, Estimated total
+   or Total payable; default Total; nothing else, so `Total: 1`, `Total US` before `$` or `Total VAT` can't take part of
+   an amount or name a part of the price). Every line that says "total" or "due" anywhere, in any case (`Subtotal` too),
+   must be exactly one of two shapes, or the total is refused: the label with at most one `:` and then nothing or an
+   amount (a PLACE), or a part of the price, `Subtotal`, `Sub-total`, `Sub total`, `<part> total` or `total <part>`
+   (`Tax total`, `Total savings`), the same way (a PART, left out with its amount). So `Free shipping. Total $999.00`,
+   `2 items | Total ...`, `Total: tax included`, `Total summary`, `Due today $10.00` and `Subtotal $10.00 Tax $0.80
+   Total $10.80` on one line are refused. A PLACE or PART with no amount on its line takes the next non-empty line,
+   which must be exactly an amount (a PART's may be zero: `Tax total $0.00`). The line before a PLACE must be one the
+   vault recognises: absent, a line ending in an amount (`Shipping $2.00`, `-$2.00`, `Subtotal $10.00`), or one of a
+   few headings (Order summary, Summary, Your order, Order details, Payment, Checkout, Cart); anything else refuses it
+   (`VAT`, `Item(s)`, `Tax (8%)`, `Shipping (est.)`, `-`: in human mode two nodes can split a label), and the line
+   after its amount must be absent or one of a
+   fixed set of whole checkout lines (`Place order`, `Pay now`, `Continue`, `Continue to payment`, `Review your order`,
+   `Back to cart`, `Apply coupon`, `I agree to the terms`, `Checkout`, `Secure checkout`, ...: none is or holds a part
+   of the price, a lone `now` or a lone `payment`, at most one closing `. : ! ?`), so `million`, `GBP`, `+ $990`,
+   `British pounds`, `Pay BTC`, `Pay now,` or `payment` after the amount refuse it. A line that isn't plain (printable
+   ASCII, the listed spaces and the currency symbols the vault reads; a control character other than a tab or a line
+   break anywhere in the text refuses it outright) refuses the total when it says "total" or "due"
+   once its other characters are taken out, or is within two non-empty lines of one that does: a look-alike letter,
+   a combining mark or an invisible character never sits near a total (`\u0405ub total`, `Sub\u302etotal`,
+   `Ta\u200bx $0.80 Total`). Exactly one PLACE may have an amount: none, or several (even showing the same amount), is
+   unclear and refused, and the agent hands payment to you. A zero amount is refused. A line break other than a line
+   feed or return anywhere in the text refuses it. The amount is read only by a full match against a tiny grammar,
+   and anything else refuses it: it must be exactly `[CUR] NUMBER [CUR]`, optionally followed by one phrase (`incl.
+   VAT`, `incl. tax`, `including VAT`, `tax included`, `VAT included`, `N item(s)`, `(N item(s))`) and a full stop. CUR
+   is one of the currency symbols the vault reads ($, US$, CA$, ..., € £ ¥ ₹) or one upper-case ISO 4217 code it
+   supports; with both, they must be the same one. Any other word, number, symbol, punctuation, currency, or a
+   character outside printable ASCII, the listed spaces (space, tab, no-break, narrow no-break, thin space) and those
+   symbols refuses it (`$1.2345`, `$12.34.56`, `CHF 1'234.50`, `$1 2345.00`, `$1e3`, `1 USD million`, `1 € 234.00`,
+   `$5 hundred`, `$10 x 100`, `$12.34, GBP`, `$12.34 in EUR`); without a currency only a number with two decimals is an
+   amount (`Total 1000` refuses). An item count is 1 to 9999 with no leading zero, and three digits right after a
+   number with no cents refuse it (`$1 500 items` could be $1,500). Nothing cut off is ever read as whole: a total
+   element whose text the VM's helper cut at 8,192 (it says so; from an older helper that doesn't, a text that reaches
+   8,192 in characters, UTF-16 units or scalars counts as cut) is refused outright, so a second `Total` can't hide past
+   the cut, and so is a human-mode page whose text was cut where it was read (a node's 4,096 characters, the page's
+   65,536, or the walk's node or depth limit); in human mode a line the reading needs that runs into the start or end
+   of a slice (40 characters before, counted in any unit; 120 from the line's start) refuses it, as does a line that
+   says total longer than its slice, and text of its own in an element that holds others (a paragraph with a link in
+   it) that has a digit, a currency symbol, "total" or "due": only leaves are read as lines, and that text would
+   otherwise go unread. More than 20 texts or
+   50 lines that say total refuse it too, never truncated. So `Total $12.34`, `Total: USD 12.34`, `Total 12.34 EUR`,
+   `Total €1 234,56`, `Total JPY 1200`, `Total $12.34 incl. VAT`, `Total $12 2 items`, `Subtotal $10.00` / `Tax $0.80`
+   / `Total $10.80` on lines of their own, and `Discount` / `-$2.00` / `Total` / `$8.00` read. More totals are refused
+   this way and the agent hands payment to you: the accepted cost of never reading part of a number, or the wrong line,
+   as the total. Only an amount and a currency come out of that text. An explicit currency is kept as written: one
+   this doesn't support is refused, never read as the card's; with no currency at all the amount has none, which a
+   card with caps refuses.
 3. **The caps.** Per purchase, per rolling period and per merchant, checked against what the card spent in each period
    (kept in the vault) plus the purchases still open. A purchase over a cap, a total the vault couldn't read, or a total
    in another currency than the caps' is refused before anything is asked. The spending record keeps everything inside
@@ -4262,14 +4348,36 @@ shop-complete`, which `metacomputer shop complete` uses) is read, approved under
 before it's completed and completed only when the whole checkout is the same, compared as the CLI wrote it, every
 number by its exact text, never converted (only fields about the read itself, like its link and expiry, are left out),
 its terms read the same way again, and the instrument one it offers; the reservation checks the entry's policy and caps
-under the vault's lock. After it completes, what Shop reports charging is checked: one total, every currency the answer
-names the same one and the approved one, at most the approved amount. A higher amount is reported
+under the vault's lock. Its terms, at each read: ready to complete, exactly one payable total in whole minor units, and
+one supported currency of its own, which every currency its totals name must be, as text; a total in another currency,
+or a currency that isn't text, is refused before anything is approved (and at the second read, before it's completed).
+With no shop entry stored, the defaults hold it (every checkout asks, no caps), and it's counted, marked and settled all
+the same, under an id of the defaults' own (`spend-resolve --shop-defaults` settles it by hand). Which unsettled
+completions hold a Shop purchase is the core's: the entry's own, the defaults' and those of an entry that's since been
+removed (each may have charged the same Shop account) hold it whichever entry it goes through; another stored entry's
+hold only that entry. With a required audit sink, every one must have acknowledged the
+checkout's record before it's approved, and again right before it's counted and completed (a spend request's card:
+before Shop's CLI runs); while one can't be reached, nothing is approved, counted or completed. Nothing of a Shop
+purchase outlives the unlock: each run of Shop's CLI ends with the unlock at the latest (an end fixed before it starts,
+and work that has expired by then is never started), and as soon as the vault starts locking (a `lock` is answered while
+it runs); the vault watches the CLI's process, not only its outputs, so one that closes them and runs on is still ended
+then. Nothing is approved, counted or completed once the vault is locking (it was locked, or its time ran out), and the
+instrument is written to the CLI only while it's still unlocked (checked right before it goes; a run stopped early, or
+whose wait fails, is ended before its input is closed, so it never reads an empty one). A completion stopped once any
+of the instrument was written settles nothing, like any other whose outcome isn't known; one refused before the CLI
+started, or before a byte of the instrument went, sent nothing: it's failed, and its entry isn't blocked.
+After it
+completes, what Shop reports charging is checked: one total, every currency the answer
+names (its own and every total's, of any kind, as text, the rule both reads of the checkout hold) the same one and
+the approved one, at most the approved amount. A higher amount is reported
 (`completed_with_a_higher_total`) and the difference goes in the spending record; another currency is reported
 (`completed_in_another_currency`) and stops that entry's purchases until it ages out of the caps' period; currencies
-that disagree are never verified (`completed_unverified`) and stop it the same way; no clear total is reported as
+that disagree are never verified (`completed_unverified`) and stop it the same way (the warning names only currency
+codes, three letters: anything else in those fields is "an invalid currency", never its value); no clear total is reported as
 unverified. A completion is settled in the vault: its reservation writes a marker, with an id of its own, into the
 vault's sealed state before the CLI completes it, and that marker goes only in the same write that records what Shop
-charged beyond it, and only for a definite outcome (Shop completed it and said plainly what it charged, or Shop's CLI
+charged beyond it, once (a write that finds it gone, settled by hand or by the other side meanwhile, adds nothing), and
+only for a definite outcome (Shop completed it and said plainly what it charged, or Shop's CLI
 said nothing was done: its own refusal of the arguments before sending, `usage` or `invalid_input`, or `auth_required`,
 Shop refusing the request for want of a valid sign-in). A timeout, an answer that can't be read,
 one that doesn't say what was charged, and any other failure (a bare `{"ok": false}`, a transport or upstream error, a
@@ -4279,8 +4387,9 @@ buys nothing until you settle it (`spend-resolve`), across a lock or a restart. 
 records what checks out (the right MAC, naming the very reservation still waiting, the same entry, positive amounts,
 sane times; a record of an earlier attempt can't settle a later one), and
 anything else in that file is never imported: it's reported in the audit log (`payment.pending_rejected`) and stops every
-purchase until you look (`secrets spend-resolve`, your own terminal: settle an entry by hand with `--extra AMOUNT`, or
-drop what can't be verified with `--discard-pending`). Spending is never undercounted and a record can't lower it. The
+purchase until you look (`secrets spend-resolve`, your own terminal, lists each with the command that settles it: by
+the entry's name, `--shop-defaults` or `--reservation ID`, with `--extra AMOUNT`; or drop what can't be verified with
+`--discard-pending`). Spending is never undercounted and a record can't lower it. The
 completion can't carry an amount (the accepted limit above).
 
 **AP2.** After a purchase is approved by you, `secrets ap2 sign` signs AP2 v0.2 Checkout and Payment Mandates (SD-JWTs,
@@ -4491,7 +4600,9 @@ metacomputer secrets audit-sink add hec --kind webhook --url https://splunk.exam
   bytes left this Mac, and ntfy keeps no record, so `--required` is refused for both.
   Delivery works in bounded rounds (a few seconds at a time between requests, 20
   seconds for a use's own record), so a slow or flooded sink can't hold the unlock
-  terminal or Ctrl-C. While one can't be reached, fills, tokens and session saves
+  terminal or Ctrl-C. While one can't be reached, fills, purchases (a card's, an AP2
+  signature, a Shop checkout before it's approved and again before it's counted and
+  completed, a Shop spend request's card before Shop's CLI runs), tokens and session saves
   and loads are refused (exit 2) and each proxied request gets 503. If the audit log
   itself can't be written (a full disk, changed permissions), uses are refused too
   while a sink is required, and the terminal warns either way. Optional sinks never

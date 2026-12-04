@@ -774,6 +774,280 @@ def replaces_only_unchanged():
             and "os.O_NOFOLLOW" in function_src("lib/agent_setup.py", "_nofollow"))
 
 
+def shop_waits_for_required_sinks():
+    """A Shop checkout asks the required audit sinks before its approval and again between its second read and its
+    reservation (the completion follows that directly); a spend request's card before Shop's CLI runs; a card purchase
+    and an AP2 signature as before."""
+    s = raw("payments/shop/vault/ShopServer.swift")
+    first = 'if let why = requiredSinkProblem("shop_complete", fields, who) { return payFinish("pay", fields, denied(why), who, approval: "-") }'
+    again = 'if let why = requiredSinkProblem("shop_complete", fields, who) {\n            return payFinish("pay", fields, denied(why), who, approval: auth.how, requestID: auth.requestID)'
+    card = 'if let why = requiredSinkProblem("shop_card", fields, who) { return payFinish("shop_card", fields, denied(why), who, approval: "-") }'
+    return (s.count('requiredSinkProblem("shop_complete"') == 2 and first in s and again in s and card in s
+            and s.index(first) < s.index("let auth = authorizePurchase(")
+            and s.index("var (co2, why2, raw2) = readCheckout()") < s.index(again) < s.index("if let why = reserveAccountCompletion(pu, s, tag:")
+            < s.index('runShop(["checkout", "complete", checkout')
+            and s.index(card) < s.index('runShop(["spend-request", "get", sr')
+            and 'if let why = requiredSinkProblem("pay", fields, who) { return payFinish("pay", fields, denied(why), who, approval: "-") }' in raw("vault/PaymentServer.swift")
+            and 'if let why = requiredSinkProblem("ap2_sign", fields, who)' in raw("payments/ap2/vault/AP2Rail.swift"))
+
+
+def shop_ends_with_the_unlock():
+    """Every run of Shop's CLI is refused once the vault is locking and ends with the unlock at the latest (an absolute
+    deadline, the core's lockDeadline) and once the vault starts locking (the core's lockingProblem as the run's stop);
+    nothing is approved or counted then (checked right before the approval and right before the reservation); the
+    completion's instrument goes only while it's unlocked (its release); a completion stopped once any of it was written
+    is not confirmed, one refused before the CLI started or before a byte went is failed."""
+    s = raw("payments/shop/vault/ShopServer.swift")
+    core = raw("vault/PaymentServer.swift")
+    run = s[s.index("func runShop("):s.index("// MARK: shop-card")]
+    before_auth = 'if let why = lockingProblem() { return payFinish("pay", fields, lockedResult(why), who, approval: "-") }'
+    before_res = 'if let why = lockingProblem() { return payFinish("pay", fields, lockedResult(why), who, approval: auth.how, requestID: auth.requestID) }'
+    return ("func lockingProblem() -> String? {\n        stopping ?" in core
+            and "var lockDeadline: Date { expires }" in core
+            and "var stopping: Bool { stopReason != nil || receivedSignal != 0 || Date() >= expires }" in raw("vault/Server.swift")
+            and run.index("if let why = lockingProblem() { return (-1, nil, why, true) }") < run.index("let r = runProcess(")
+            and "stdin: stdin, timeout: timeout, deadline: lockDeadline, maxStdout: 1 << 20, cwd: run, release: rel,\n                           stop: { [self] in lockingProblem() })" in run
+            and "let unsent = !r.spawned || (r.refused != nil && r.written == 0)" in run
+            and "if let why = r.refused { return (-1, nil, why, unsent) }" in run
+            and s.index(before_auth) < s.index("let auth = authorizePurchase(")
+            and s.index("var (co2, why2, raw2) = readCheckout()") < s.index(before_res) < s.index("if let why = reserveAccountCompletion(pu, s, tag:")
+            and "timeout: 180,\n                                                 release: { [self] in lockingProblem() })" in s
+            and ': ((why3 == nil && shopNothingSent(ans3)) || (why3 != nil && unsent3) ? "failed" : "not_confirmed")' in s
+            and runner_watches_the_child()
+            and raw("vault/Guest.swift").index("kill(-pid, SIGKILL)") < raw("vault/Guest.swift").index("if inFD >= 0 { close(inFD) }\n    close(outPipe[0])"))
+
+
+def runner_watches_the_child():
+    """vault/Guest.swift runProcess, for every program the vault runs: an end fixed before the spawn (the caller's
+    deadline when it gives one), expired or stopped work never started, the child watched with WNOHANG until it exits (not
+    only until its outputs close), the caller's stop and the deadline checked on every turn, a failed poll() ended like
+    a signal (killed before stdin closes), and the last wait bounded."""
+    g = raw("vault/Guest.swift")
+    f = g[g.index("func runProcess("):g.index("/// A minimal environment for helpers")]
+    return ("let end = min(deadline ?? .distantFuture, (Thread.isMainThread ? vaultDeadline?() : nil) ?? .distantFuture," in f
+            and f.index("if Date() >= end { res.timedOut = true; return res }") < f.index("let rc = posix_spawn(")
+            and f.index("if let why = halt?() { res.refused = why; return res }") < f.index("let rc = posix_spawn(")
+            and "let w = waitpid(pid, &status, WNOHANG)" in f and "while outOpen || errOpen || !reaped() {" in f
+            and "if let why = halt?() { res.refused = why; break }" in f and "if Date() > end { res.timedOut = true; break }" in f
+            and "if r < 0 { if errno == EINTR { continue }; res.interrupted = true; break }" in f
+            and "if res.timedOut || res.interrupted || res.tooLarge || res.cancelled || res.refused != nil {" in f
+            and "while !reaped() && Date() < reapBy { usleep(10_000) }" in f and "waitpid(pid, &status, 0)" not in f)
+
+
+def nothing_after_lock():
+    """Once the vault is locking (stopping: a lock, a signal, its time up), every program it runs for a request is held to
+    that (vaultStop and vaultDeadline, set for the serving loop, read by runProcess before the spawn, on every turn and
+    before each write of its input), and the checks before a value goes refuse: a fill's, a login's, a session's, a code's,
+    a card part's (its release too), and every reservation (so nothing is signed or completed)."""
+    g, sv = raw("vault/Guest.swift"), raw("vault/Server.swift")
+    ps, cd = raw("vault/PaymentServer.swift"), raw("vault/Codes.swift")
+    f = g[g.index("func runProcess("):g.index("/// A minimal environment for helpers")]
+    return ("let own = Thread.isMainThread ? vaultStop : nil" in f and "let halt: (() -> String?)? = stop == nil && own == nil ? nil : { stop?() ?? own?() }" in f
+            and "(Thread.isMainThread ? vaultDeadline?() : nil) ?? .distantFuture" in f
+            and "if let why = halt?() ?? release?() { res.refused = why; break }" in f
+            and "vaultStop = { [unowned self] in self.stopProblem() }" in sv and "vaultDeadline = { [unowned self] in self.expires }" in sv
+            and sv.count("guard !stopping else {") >= 3 and "Date() < expires, receivedSignal == 0" not in sv + ps + cd
+            and "guard !stopping, !requesterGone() else {" in ps and "if stopping { return \"the vault locked before the value was sent: nothing was typed\" }" in ps
+            and "guard !stopping else {" in cd
+            and ps.index("if let why = lockingProblem() { return why }") < ps.index("func stillAuthorized("))
+
+
+def lock_during_steps():
+    """While the unlock process waits on a program (its wait hook) or reads a request, it accepts connections and answers
+    a whole `lock` from this user at once (stopReason, every token ended), holding the rest unread for their turn."""
+    sv = raw("vault/Server.swift")
+    f = sv[sv.index("func lockDuringStep() {"):sv.index("// MARK: requests, approve, deny")]
+    return ("self.lockDuringStep()" in sv and '["lock", "revoke", "disconnect"].contains(op) else {' in f
+            and "guard let uid = peerUID(c), uid == getuid() else { return .other }" in f
+            and 'stopReason = "locked with `lock` (from \\(who.describe))"' in f and "hub.lockdown()" in f
+            and "while heldConnections.count + controlOnly.count < 32, poll(&pfd, 1, 0) > 0" in f
+            and "if heldConnections.count < 16 { heldConnections.append(c) } else { controlOnly.append((c, Date())) }" in f
+            and "if seen == .other || Date().timeIntervalSince(since) > 2 {" in f
+            and "for c in heldConnections where controlDuringStep(c) == .answered {" in f
+            and "if !heldConnections.isEmpty {\n                let c = heldConnections.removeFirst()\n                handle(c)" in sv)
+
+
+def defaults_accounted():
+    """With no shop entry stored, a Shop purchase is held to the defaults and still reserved (its marker with it), settled
+    and blocked like a stored entry's, under the defaults' own id; spend-resolve settles it with --shop-defaults, a
+    selector the core decides (accountMarkerSelection), never a name the rail interprets."""
+    core = raw("vault/PaymentServer.swift")
+    settle = core[core.index("func settleAccountCompletion("):core.index("// MARK: reading the total")]
+    cmds = raw("payments/shop/vault/ShopCommands.swift")
+    return ('guard s.id == UnlockServer.accountDefaultsID else { return reserveSpend(pu, tag: tag) }' in core
+            and 'return reserveSpend(pu, tag: tag, entryNow: { [self] p in accountEntry(p, named: "").0?.s.id == UnlockServer.accountDefaultsID ? s : nil })' in core
+            and 'static let accountDefaultsID = "shop-default"' in core
+            and "guard let s = entryNow.map({ $0(p) }) ?? p.secrets[pu.name], (s.id ?? pu.name) == pu.cardID, secretGen(s) == pu.gen else {" in core
+            and "func settleCompletion(_ pu: Purchase, extras: [SpendEntry]) -> String? {\n        guard let tag = pu.reservation else { return nil }" in core
+            and '"shop-default"' not in settle and "if !definite {" in settle
+            and 'entryID == accountDefaultsID ? "metacomputer secrets spend-resolve --shop-defaults"' in core
+            and '"shop-default"' not in cmds and 'name == "shop"' not in cmds
+            and 'let sel = UnlockServer.accountMarkerSelection(p, name: a.positional.first, defaults: a.has("shop-defaults"), reservation: a.last("reservation"))' in cmds)
+
+
+def account_markers_hold():
+    """A Shop purchase is held by its entry's own unsettled completions, the defaults' and a removed entry's (the core's
+    accountMarkers, which pendingSpendProblem asks for a shop entry, and so the caps at the approval and the reservation);
+    another stored entry's hold only it. spend-resolve settles by a name, --shop-defaults or a reservation's id, and lists
+    each with that command; it settles only what's still open as the vault is written, and the extra amount goes in
+    only with it."""
+    core = raw("vault/PaymentServer.swift")
+    cmds = raw("payments/shop/vault/ShopCommands.swift")
+    marks = core[core.index("static func accountMarkers("):core.index("static func accountMarkerOwner(")]
+    pend = core[core.index("func pendingSpendProblem("):core.index("// MARK: what the hub masks while a purchase is open")]
+    return ("return (p.unresolved ?? []).filter { $0.card == entryID || $0.card == accountDefaultsID || !stored.contains($0.card) }" in marks
+            and "let stored = Set(p.secrets.map { $0.value.id ?? $0.key })" in marks
+            and 'let open = s.kind == "shop" ? UnlockServer.accountMarkers(p, entryID: id) : (p.unresolved ?? []).filter { $0.card == id }' in pend
+            and "if let why = pendingSpendProblem(s, name: name, p) { return why }" in core
+            and 'return "metacomputer secrets spend-resolve --reservation \\(m.purchase)"' not in core
+            and ': "metacomputer secrets spend-resolve --reservation \\(m.purchase)"' in core
+            and "UnlockServer.accountResolveCommand(p, m)) [--extra AMOUNT]" in cmds
+            and "mine = (q.unresolved ?? []).filter { tags.contains($0.purchase) }\n        guard let first = mine.first else { return }" in cmds)
+
+
+def settled_once():
+    """A completion's outcome goes in only in the write that ends its marker: settleCompletion adds its extras only while
+    the marker is still there, and so do the pending records' replay and spend-resolve."""
+    core = raw("vault/PaymentServer.swift")
+    settle = core[core.index("func settleCompletion("):core.index("func reconcilePendingSpend(")]
+    rec = core[core.index("func reconcilePendingSpend("):core.index("func pendingSpendProblem(")]
+    return ('guard (p.unresolved ?? []).contains(where: { $0.purchase == tag }) else { return }' in settle
+            and settle.index("guard (p.unresolved ?? []).contains(where: { $0.purchase == tag })") < settle.index("+ extras")
+            and "for r in apply where (q.unresolved ?? []).contains(where: { $0.purchase == r.purchase }) {" in rec
+            and account_markers_hold())
+
+
+def shop_currencies_agree():
+    """A Shop checkout's terms, at both reads: its own currency, and every currency its totals name the same one, as text;
+    the first read's refusal comes before the approval, the second's before the reservation."""
+    s = raw("payments/shop/vault/ShopServer.swift")
+    terms = s[s.index("func checkoutTerms("):s.index("func opShopComplete(")]
+    return ("guard shopCurrencies(co).agree else {" in terms and shop_currency_rule()
+            and s.index("let (moneyOpt, twhy) = checkoutTerms(co)") < s.index("let auth = authorizePurchase(")
+            and s.index("let m2 = co2.flatMap { checkoutTerms($0).0 }") < s.index("if let why = reserveAccountCompletion(pu, s, tag:"))
+
+
+def shop_currency_rule():
+    """One rule for a Shop answer's currencies: its own, as text, and every currency it and any of its totals (every kind)
+    name, as text and the same one."""
+    s = raw("payments/shop/vault/ShopServer.swift")
+    return ('let all = (d["totals"] as? [Any] ?? []).compactMap { $0 as? [String: Any] }' in s
+            and 'let given = ([d["currency"]] + all.map { $0["currency"] }).compactMap { $0 }' in s
+            and "let agree = own != nil && given.allSatisfy { ($0 as? String)?.uppercased() == own }" in s)
+
+
+def currency_names_checked():
+    """What the vault says about a Shop answer's currencies names only values shaped like a code; any other is "an
+    invalid currency", never echoed."""
+    s = raw("payments/shop/vault/ShopServer.swift")
+    return ('let codes = given.compactMap { ($0 as? String).flatMap { matches($0, "^[A-Za-z]{3}$") ? $0.uppercased() : nil } }' in s
+            and "return (own, agree, Array(Set(codes)).sorted(), codes.count != given.count)" in s
+            and 'let named = cur3.named + (cur3.invalid ? ["an invalid currency"] : [])' in s
+            and "cur3.named.joined" not in s)
+
+
+def completion_currencies_checked():
+    """What a completion says it charged is verified only when its currencies pass that same rule; disagreeing ones
+    leave it completed_unverified."""
+    s = raw("payments/shop/vault/ShopServer.swift")
+    return (shop_currency_rule() and "let cur3 = shopCurrencies(d3)" in s and "let c3: String? = cur3.agree ? cur3.own : nil" in s
+            and "} else if cur3.own != nil && !cur3.agree {" in s and "declared.count" not in s)
+
+
+def rules_understood():
+    """A rule about checkout or agents that the vault can't read leaves /agents.md "can't tell": every sentence that
+    speaks of them is one of the patterns, a heading that only names them, or one of a few whole permissive sentences
+    (anchored: nothing after them); sentences end at line breaks and at marks followed by a space (never in a web address
+    or "e.g."); `known` asks for that, and opPay's decision on unknown rules (an agent card refuses; the question says
+    can't tell) is the core's."""
+    m = raw("payments/merchant-rules/vault/MerchantRules.swift")
+    core = raw("vault/PaymentServer.swift")
+    sent = m[m.index("func rulesBlocks("):m.index("let permissiveClauses")]
+    clauses = m[m.index("let permissiveClauses"):m.index("let rulesTitleWords")]
+    return ('var known: Bool { (agentsMD == "found" && understood) || agentsMD == "none" }' in m
+            and "for block in rulesBlocks(text) {" not in m and "let blocks = rulesBlocks(text)" in m
+            and "func any(_ ps: [String]) -> Bool { blocks.contains { b in b.sentences.contains { x in ps.contains { matches(x, $0) } } } }" in m
+            and "    for block in blocks {\n        for x in block.sentences where !rule(x) && !permissive(x) && !rulesNeutral(x) { understood = false }" in m
+            and "if blocks.contains(where: { $0.sentences.contains(where: permissive) }) {" not in m
+            and "return cat == .format || c.properties.isDefaultIgnorableCodePoint" in m
+            and "if !empty && !permissions.contains(where: { matches($0, rulesCheckoutWords) }) { understood = false }" in m
+            and 'if bare.hasSuffix(";") && k < parts.count - 1 {' in m
+            and '} else if (bare.hasSuffix(".") && !bare.hasSuffix("..")) || bare.hasSuffix("!") {' in m
+            and 'let one = "(?:\\(verb)\\(thing)|check ?out|checkout)"' in clauses and "|check ?out|checkout|complete" not in clauses
+            and "if text.utf8.count > 256 << 10 { understood = false }" in m
+            and "if !permissions.isEmpty && !permissions.contains(where: { matches($0, rulesCheckoutWords) }) { understood = false }" in m
+            and "matches(t, $0)" not in m
+            and "if block.sentences.contains(where: { !rule($0) && !permissive($0) && matches($0, rulesRestrictiveWords) }) { understood = false }" in m
+            and all(w in m for w in ("only|unless|if|", "|not|no|never|", "consent", "disabled?", "limit"))
+            and "if block.sentences.contains(where: { (titled || matches($0, topic)) && !rule($0) && !permissive($0) && !rulesNeutral($0) }) { understood = false }" in m
+            and "if block.sentences.contains(where: permissive) && !block.sentences.allSatisfy({ rule($0) || permissive($0) }) {\n            understood = false" in m
+            and 'if line.trimmingCharacters(in: .whitespaces).isEmpty { open = false; continue }' in sent
+            and 'replacingOccurrences(of: "\\r\\n", with: "\\n")' in sent
+            and "blocks[blocks.count - 1].text += \" \" + line" in sent
+            and 'x = x.replacingOccurrences(of: "([.!?;])(?=\\\\s|$)", with: "$1\\n", options: .regularExpression)' in sent
+            and '"\\\\bhttps?://[^\\\\s<>()\\\\[\\\\]]+", with: "url"' in sent and '"\\\\b(e\\\\.g|i\\\\.e)\\\\.", with: "$1"' in sent
+            and clauses.count('"^\\(') == 3 and all(c.endswith('$",') or c.endswith('$"]') for c in re.findall(r'"\^\\\(.*?\$"[,\]]', clauses))
+            and "r.understood = p.understood" in m and "p.shopify, p.understood)" in m
+            and 'if agentsMD == "found" && !understood && !forbidden { d["agents_md_understood"] = false }' in m
+            and all(w in m for w in ("check[- ]?outs?", "pay\\\\w*", "agents?", "automat\\\\w*"))
+            and "if !rules.known && agent {" in core and 'notes: rules.known ? [] : ["Store\'s agent rules: can\'t tell"]' in core)
+
+
+def amount_runs_on():
+    """A total is read by whole lines (round 11): every line that says "total" or "due" (once anything not ASCII is taken
+    out) must be a PLACE (the label, one of payableLabels) or a PART (a part of the price), with at most one ":" and an
+    amount or nothing after it, the amount (amountLine: [CUR] NUMBER [CUR] [one phrase] [.], a full match) on the line or
+    exactly the next non-empty line; a line that isn't plain refuses it within two non-empty lines of such a line; the
+    line before a PLACE can't end in a part of the price, and the one after its amount is absent or one of
+    amountNextLines; exactly one PLACE; and the around-the-match reasoning (labelContext, the pass-over, the next-word
+    skip, the window) is gone."""
+    p = raw("vault/Payments.swift")
+    f = p[p.index("func amountLine("):p.index("let nonPayableTotalWords")]
+    pt = p[p.index("func parsePageTotal("):p.index("// MARK: - caps and the spending record")]
+    return ('let pattern = "^(?:(\\(symbols)|[A-Z]{3})\\(sp)*)?\\(number)(?:\\(sp)*(\\(symbols)|[A-Z]{3}))?(?:[,;:]?\\(sp)+\\(phrase))?\\\\.?$"' in f
+            and 'return (nil, "its amount can\'t be read one way only (its line holds more than an amount)")' in f
+            and "if line.unicodeScalars.contains(where: { !amountTextScalar($0) }) {" in f
+            and "(c.value >= 0x20 && c.value <= 0x7E) || amountSpaces.contains(c) || amountCurrencySymbols.contains(c)" in p
+            and 'let amountLineBreaks: Set<Unicode.Scalar> = ["\\n", "\\r", "\\u{2028}", "\\u{2029}", "\\u{0085}", "\\u{000B}", "\\u{000C}"]' in p
+            and '"its amount can\'t be read one way only (its amount has no currency and no cents)"' in f
+            and 'if let count = g(4) ?? g(5), count.count == 3, !matches(num, "[.,][0-9]{1,2}$") {' in f
+            and "no amount follows it" not in p and "amountish" not in p and "labelContext" not in p and "startsWithLabel" not in p
+            and "amountContinues" not in p and "afterLabel" not in p and "prefix(1024)" not in pt
+            and 'let payableLabels: [String] = ["total", "order total", "grand total", "total due", "amount due", "balance due", "total amount",' in p
+            and "payableLabels.contains(label.lowercased()) ? nil" in p
+            and "return t.contains(\"total\") || t.contains(\"due\")" in p
+            and "func plainTotalLine(_ line: String) -> Bool { line.unicodeScalars.allSatisfy(amountTextScalar) }" in p
+            and "let near = nonEmpty[max(0, r - 2)...min(nonEmpty.count - 1, r + 2)]" in pt
+            and 'for words in ["sub-total", "subtotal", "[A-Za-z]+\\(sp)+total", "total\\(sp)+[A-Za-z]+", lw] {' in pt
+            and "guard let mm = amountOnlyLine(all[n], cardCurrency: cardCurrency, allowZero: !place) else {" in pt
+            and "guard endsInAmount(all[p], cardCurrency: cardCurrency) || (!clipped && totalHeadingLine(all[p])) else {" in pt
+            and 'let totalHeadingLines: Set<String> = ["order summary", "summary", "your order", "order details", "payment", "checkout", "cart"]' in p
+            and "func lastWord(" not in p
+            and "let toRead = human ? [first] : all.indices.filter { mentioning.contains($0) }" in pt
+            and "($0.value < 0x20 && $0 != \"\\t\" && !amountLineBreaks.contains($0)) || $0.value == 0x7F" in pt
+            and "guard v > 0 || allowZero else" in f and "allowZero: isPart" in pt and "allowZero: !place" in pt
+            and "guard amountNextLineKnown(all[n]) else {" in pt
+            and "guard found.count == 1 else {" in pt
+            and "let textCut = cuts.map { i >= $0.count || $0[i] } ?? false" in pt
+            and "if cut || texts.contains(where: { reachesCap($0, relayTextMax) }) {" in pt
+            and "if texts.count > 20 {" in pt and "if toRead.count > 50 {" in pt)
+
+def nothing_cut_read_as_whole():
+    """Round eight: the helper says when it cut a text (cut: true, at READ_MAX in the page's script and in Python); the vault
+    counts a text cut when the helper says so or it reaches relayTextMax in characters, UTF-16 units or scalars, and a cut
+    total element refuses outright; human mode reports each place's 120-character slice and the page's own cut, and
+    readTotal passes both on."""
+    fill, guest, human, ps = raw(FILL), raw("vault/Guest.swift"), raw(HUMAN), raw("vault/PaymentServer.swift")
+    return (fill.count('cut: t.length > " + str(READ_MAX) + "') == 2
+            and '"cut": got.get("cut") is True or (isinstance(text, str) and len(text) > READ_MAX)' in fill
+            and "|| reachesCap(s, relayTextMax)" in guest
+            and "s.count >= cap || s.utf16.count >= cap || s.unicodeScalars.count >= cap" in raw("vault/Payments.swift")
+            and '[len(whole) > h + 120 for h in hits]' in human and '"cuts": cuts, "cut": cut}' in human
+            and "let cuts = zip(texts, cs).map { flag($0.1) == true || reachesCap($0.0, 120) }" in human
+            and "parsePageTotal(tx, befores: bs, cardCurrency: currency, label: label, cut: h.cut, cuts: h.cuts)" in ps
+            and "parsePageTotal([read.text], cardCurrency: currency, label: label, cut: read.cut)" in ps)
+
+
 def vault_types_on_its_own_path():
     """The vault reaches the VM with /usr/bin/ssh itself; nothing in vault/ talks to the hub."""
     files = [f for f in os.listdir(os.path.join(LAB, "vault")) if f.endswith(".swift")]
@@ -1201,7 +1475,7 @@ CLAIMS = [
     ("SECURITY.md", r"A renewal that was asked about gets the expiry its question named, never a later one",
      lambda m: "hub.renew(id: t.id, vm: t.vm, until: first)" in raw(SERVER)),
     ("SECURITY.md", r"So is `lock`: every token ends when it's accepted, before the unlock process has stopped the proxy",
-     lambda m: raw(SERVER).count("hub.lockdown()          // every token ends now") == 2),
+     lambda m: raw(SERVER).count("hub.lockdown()          // every token ends now") == 3 and lock_during_steps()),
     # The answer: 120 s without a byte, whatever --answer-timeout says; the vault file checked while it streams
     ("SECURITY.md", r"The API must send its first byte, and each next one, within (\d+) seconds, whatever the limit",
      lambda m: f"plainSessionConfig(timeout: {m[1]})" in raw(PROXY) and "cfg.timeoutIntervalForResource = limit + 30" in raw(PROXY)),
@@ -2966,8 +3240,8 @@ CLAIMS = [
      and 'case "$a" in --scope|--vm) skip=1 ;; --*) ;; *) id="$a"; n=$((n + 1)) ;; esac' in raw("bin/metacomputer")),
     ("SECURITY.md", r"or on a step in the VM for another request\s+\(checked several times a second\), or on a client's request arriving: .{0,200}?An expired\s+request's value is wiped within about a second",
      lambda m: "if Thread.isMainThread, let hook = waitHook {" in raw("vault/Guest.swift")
-     and "waitHook = { [unowned self] in self.codeExpirySweep(duringStep: true) }" in raw(SERVER)
-     and "poll(&fds, nfds_t(fds.count), 250)" in raw("vault/Guest.swift")),
+     and "waitHook = { [unowned self] in\n            self.codeExpirySweep(duringStep: true)\n            self.lockDuringStep()" in raw(SERVER)
+     and "var r = poll(&fds, nfds_t(fds.count), outOpen || errOpen ? 250 : 50)" in raw("vault/Guest.swift")),
     ("SECURITY.md", r"\*\*Once the value\s+is sent, the request is used\*\*, whatever the VM answers",
      lambda m: 'chk["mode"] = "check"' in raw(CODES) and "// The value went to the VM: the request is used, whatever came back." in raw(CODES)),
     ("SECURITY.md", r"an approval that came from a rule must still be covered by a live rule",
@@ -3328,7 +3602,7 @@ CLAIMS = [
      lambda m: 'if !["", "text/plain", "text/markdown", "text/x-markdown"].contains(ctype) {' in raw("payments/merchant-rules/vault/MerchantRules.swift")
      and "} else if htmlMarkers.contains(where: { low.contains($0) }) {" in raw("payments/merchant-rules/vault/MerchantRules.swift")
      and "let low = text.lowercased()" in raw("payments/merchant-rules/vault/MerchantRules.swift") and "text.prefix(4096)" not in raw("payments/merchant-rules/vault/MerchantRules.swift")
-     and 'var known: Bool { agentsMD == "found" || agentsMD == "none" }' in raw("payments/merchant-rules/vault/MerchantRules.swift")
+     and 'var known: Bool { (agentsMD == "found" && understood) || agentsMD == "none" }' in raw("payments/merchant-rules/vault/MerchantRules.swift")
      and "if !rules.known && agent {" in raw("vault/PaymentServer.swift")),
     ("SECURITY.md", r"an\s+asking card's question and its summary \(Touch ID, `requests`, a passphrase approval\) say \"can't tell\"",
      lambda m: 'notes: rules.known ? [] : ["Store\'s agent rules: can\'t tell"]' in raw("vault/PaymentServer.swift")
@@ -3337,9 +3611,29 @@ CLAIMS = [
      lambda m: "var forbidden: Bool { !forbids.isEmpty || buyerContinues }" in raw("payments/merchant-rules/vault/MerchantRules.swift")
      and raw("vault/PaymentServer.swift").index("if rules.forbidden {") < raw("vault/PaymentServer.swift").index("let (moneyOpt, mwhy) = readTotal(")
      < raw("vault/PaymentServer.swift").index("let auth = authorizePurchase(s, p, name: name, origin: origin, frames: frames")),
-    ("SECURITY.md", r"Exactly one place may count:\s+none, or several \(even showing the same amount\), is unclear and refused",
+    ("SECURITY.md", r"not proof against a deceptive page, which can show any total it\s+likes\. Such a page can also keep its real "
+                    r"total from the vault's reader while a person still sees it: letters that look\s+like Latin ones but aren't .*? "
+                    r"a word split across elements or spaced out\s+letter by letter .*? or text drawn in an image or by CSS\. The "
+                    r"reader refuses\s+what it can tell is unclear, but it reads text, not pixels\. Your approval of the amount shown "
+                    r"and a single-use or merchant-locked card are\s+the controls there; an agent card's cap checks the total an "
+                    r"honest page shows, and is no guarantee against a deceptive\s+one\.",
+     lambda m: "func mentionsTotal(" in raw("vault/Payments.swift") and "func plainTotalLine(" in raw("vault/Payments.swift")),
+    ("docs/payments.md", r"A dishonest page can also hide its real total from the vault's reader while you still see it:\s+letters that "
+                         r"look like Latin ones but aren't, a word split across elements or spaced out letter by letter, or text drawn\s+"
+                         r"in an image or by CSS\. The reader reads text, not pixels\. .*? treat an agent card's cap as a check on honest "
+                         r"pages,\s+not a guarantee against a deceptive one\.",
+     lambda m: "func mentionsTotal(" in raw("vault/Payments.swift")),
+    ("SECURITY.md", r"The line before a PLACE must be one the\s+vault recognises: absent, a line ending in an amount .*? or one of a\s+"
+                    r"few headings \(Order summary, Summary, Your order, Order details, Payment, Checkout, Cart\); anything else refuses it",
+     lambda m: amount_runs_on()),
+    ("SECURITY.md", r"as does a line that\s+says total longer than its slice, and text of its own in an element that holds others \(a "
+                    r"paragraph with a link in\s+it\) that has a digit, a currency symbol, \"total\" or \"due\"",
+     lambda m: 'raise Refused("a line that says \\"total\\" or \\"due\\" is longer than can be read")' in raw(HUMAN)
+     and "if in_doc and kids:" in raw(HUMAN) and "hidden[0] = True" in raw(HUMAN)
+     and '.replace("\\ufffc", " ").strip(" \\t\\n\\r")' in raw(HUMAN)),
+    ("SECURITY.md", r"Exactly one PLACE may have an amount: none, or several \(even showing the same amount\), is\s+unclear and refused",
      lambda m: "guard found.count == 1 else {" in raw("vault/Payments.swift")
-     and "if nonPayableTotalWords.contains(wordBefore(String(before.suffix(40)))) { continue }" in raw("vault/Payments.swift")
+     and "guard place, let total = money else { continue }" in raw("vault/Payments.swift")
      and "if let w = payableLabelProblem(totalLabel) { return payFinish(" in raw("vault/PaymentServer.swift")),
     ("SECURITY.md", r"and only if a person would see it \(a box of at least\s+2x2 pixels, and what's left of it once every clip on the way up is applied together has an area",
      lambda m: "for (let e = el; e && e.nodeType === 1; e = up(e)) {" in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill")
@@ -3402,8 +3696,8 @@ CLAIMS = [
      and "let list: [[String: Any]] = inheritedMasks + all.map" in raw("vault/PaymentServer.swift")),
     ("SECURITY.md", r"once more after every slow step on the way, the provider's check\s+of a computer elsewhere included, and last inside the step that writes to ssh, after its own housekeeping and right\s+before the part's bytes are written",
      lambda m: "if let why = release() { throw VaultError(why, code: Exit.denied) }" in raw("vault/Guest.swift")
-     and "if let why = release?() { res.refused = why; break }" in raw("vault/Guest.swift")
-     and raw("vault/Guest.swift").index("hook()\n") < raw("vault/Guest.swift").index("if let why = release?() { res.refused = why; break }")
+     and "if let why = halt?() ?? release?() { res.refused = why; break }" in raw("vault/Guest.swift")
+     and raw("vault/Guest.swift").index("hook()\n") < raw("vault/Guest.swift").index("if let why = halt?() ?? release?() { res.refused = why; break }")
      < raw("vault/Guest.swift").index("let n = input.withUnsafeBytes { p in write(inFD")
      and raw("vault/Guest.swift").index("if let problem = providerProblem(b) {") < raw("vault/Guest.swift").index("if let why = release() {")
      < raw("vault/Guest.swift").index("let r = runProcess(sshPath, args, env: helperEnv(), stdin: input, timeout: max(1, timeout), maxStdout: maxStdout, release: release)")
@@ -3458,7 +3752,7 @@ CLAIMS = [
      lambda m: 'var env = ["PATH=/usr/bin:/bin", "HOME=\\(run)", "TMPDIR=\\(run)/", "LANG=C.UTF-8", "NO_COLOR=1", "OPENSSL_CONF=/dev/null",' in raw("payments/shop/vault/ShopServer.swift")
      and '"SHOP_AUTH_FILE=\\(pin.auth_file ?? "")"]' in raw("payments/shop/vault/ShopServer.swift")
      and 'req["shop_cli"] == nil, req["path"] == nil' in raw("payments/shop/vault/ShopServer.swift")
-     and "if let why = verifyShopPin(pin) { return (-1, nil, why) }" in raw("payments/shop/vault/ShopServer.swift")),
+     and "if let why = verifyShopPin(pin) { return (-1, nil, why, true) }" in raw("payments/shop/vault/ShopServer.swift")),
     ("SECURITY.md", r"`--no-addons`, and a `data:` preload whose module hooks stop the CLI if it resolves a module outside its package",
      lambda m: 'return ["--no-addons", "--import", "data:text/javascript;base64," + Data(js.utf8).base64EncodedString()]' in raw("payments/shop/vault/ShopCommands.swift")
      and "mod.registerHooks({" in raw("payments/shop/vault/ShopCommands.swift")
@@ -3481,7 +3775,7 @@ CLAIMS = [
      and "for sock in all { sock.shut() }" in raw("payments/shop/vault/ShopProxy.swift") and "private var live = [ObjectIdentifier: ProxySocket]()" in raw("payments/shop/vault/ShopProxy.swift")
      and "if !closed { shutdown(fd, SHUT_RDWR) }" in raw("payments/shop/vault/ShopProxy.swift")),
     ("SECURITY.md", r"Without `/usr/bin/sandbox-exec`, or when the profile fails to apply, the vault doesn't\s+run the CLI at all",
-     lambda m: 'return (-1, nil, "Shop\'s CLI wasn\'t run: macOS\'s sandbox-exec isn\'t available here, and the vault doesn\'t run it unconfined")' in raw("payments/shop/vault/ShopServer.swift")
+     lambda m: 'return (-1, nil, "Shop\'s CLI wasn\'t run: macOS\'s sandbox-exec isn\'t available here, and the vault doesn\'t run it unconfined", true)' in raw("payments/shop/vault/ShopServer.swift")
      and 'hasPrefix("sandbox-exec:")' in raw("payments/shop/vault/ShopServer.swift") and 'sbx == "/usr/bin/sandbox-exec" && runPathProblem(sbx) == nil' in raw("payments/shop/vault/ShopServer.swift")),
     ("SECURITY.md", r"every\s+library it loads that isn't the system's .{0,200}\(a link out of the\s+package isn't pinned\)",
      lambda m: "let (libs, lwhy) = dylibClosure(pin.runtime)" in raw("payments/shop/vault/ShopCommands.swift")
@@ -3510,17 +3804,29 @@ CLAIMS = [
      and 'extra(a - money.minor, c, ":extra", unaccounted: false)' in raw("payments/shop/vault/ShopServer.swift")
      and 'outcome = "completed_in_another_currency"' in raw("payments/shop/vault/ShopServer.swift")
      and "if let odd = (p.spend ?? []).first(where: { $0.card == id && $0.unaccounted == true" in raw("vault/PaymentServer.swift")),
+    ("SECURITY.md", r"a create the vault's locking stopped before any of its\s+request reached the adapter too\): the earlier record "
+                    r"is back",
+     lambda m: 'if let why = r.refused { return MintAnswer(outcome: r.written == 0 ? refusedOutcome : lost, code: "no_answer", why: why) }'
+     in raw("vault/Mint.swift") and 'if made.outcome == "not_created" {\n            _ = restoreOld()' in raw("vault/Mint.swift")),
     ("SECURITY.md", r"currencies\s+that disagree are never verified \(`completed_unverified`\)",
-     lambda m: "let c3: String? = declared.count == named.count && !declared.isEmpty && Set(declared).count == 1 ? declared[0] : nil" in raw("payments/shop/vault/ShopServer.swift")),
+     lambda m: completion_currencies_checked()),
+    ("SECURITY.md", r"the warning names only currency\s+codes, three letters: anything else in those fields is \"an invalid "
+                    r"currency\", never its value",
+     lambda m: currency_names_checked()),
+    ("SECURITY.md", r"what Shop reports charging is checked: one total, every currency the answer\s+names \(its own and every total's, "
+                    r"of any kind, as text, the rule both reads of the checkout hold\) the same one",
+     lambda m: completion_currencies_checked() and shop_currencies_agree()),
+    ("docs/payments.md", r"every currency the\s+answer names \(its own and every total's, of any kind, as text: the rule both reads "
+                         r"of the checkout hold\) the same one",
+     lambda m: completion_currencies_checked() and shop_currencies_agree()),
     ("SECURITY.md", r"its reservation writes a marker, with an id of its own, into the\s+vault's sealed state before the CLI completes it",
      lambda m: 'let rid = "res:" + randomBytes(16)' in raw("vault/PaymentServer.swift")
-     and "guard pu.cardID != \"shop-default\", let tag = pu.reservation else { return nil }" in raw("vault/PaymentServer.swift")
-     and "if s.id == \"shop-default\" { return nil }\n        return reserveSpend(pu, tag: tag)" in raw("vault/PaymentServer.swift")
+     and defaults_accounted()
      and raw("payments/shop/vault/ShopServer.swift").index("if let why = reserveAccountCompletion(pu, s, tag:") < raw("payments/shop/vault/ShopServer.swift").index('runShop(["checkout", "complete", checkout')),
     ("SECURITY.md", r"A timeout, an answer that can't be read,\s+one that doesn't say what was charged, and any other failure \(a bare `\{\"ok\": false\}`, a transport or upstream error, a\s+checkout not completed, a code it doesn't know\) settles nothing",
      lambda m: 'let definite = ["completed", "completed_with_a_higher_total", "completed_in_another_currency", "failed"].contains(outcome)' in raw("vault/PaymentServer.swift")
      and 'let shopNothingSentCodes: Set<String> = ["usage", "invalid_input", "auth_required"]' in raw("payments/shop/vault/ShopServer.swift")
-     and ': (why3 == nil && shopNothingSent(ans3) ? "failed" : "not_confirmed")' in raw("payments/shop/vault/ShopServer.swift")
+     and ': ((why3 == nil && shopNothingSent(ans3)) || (why3 != nil && unsent3) ? "failed" : "not_confirmed")' in raw("payments/shop/vault/ShopServer.swift")
      and "} else if let nr = settleCompletion(pu, extras: extras) {" in raw("vault/PaymentServer.swift")
      and "settleAccountCompletion(pu, s, name: name, outcome: outcome, extras: extras, fields: &fields, warning: &warning)" in raw("payments/shop/vault/ShopServer.swift")),
     ("SECURITY.md", r"each record carrying an HMAC under a key only the unlocked vault holds",
@@ -3531,6 +3837,136 @@ CLAIMS = [
      lambda m: '"event": "payment.pending_rejected"' in raw("vault/PaymentServer.swift")
      and "if !pendingJournal(p).1.isEmpty {" in raw("vault/PaymentServer.swift")
      and 'try requireTTY("spend-resolve")' in raw("payments/shop/vault/ShopCommands.swift")),
+    # Payments that fail closed: the required audit sinks for Shop's purchases too
+    ("SECURITY.md", r"While one can't be reached, fills, purchases \(a card's, an AP2 signature, a Shop checkout before it's "
+                    r"approved and again before it's counted and completed, a Shop spend request's card before Shop's CLI runs\), "
+                    r"tokens and session saves and loads are refused \(exit 2\)",
+     lambda m: shop_waits_for_required_sinks()),
+    ("SECURITY.md", r"With a required audit sink, every one must have acknowledged the checkout's record before it's approved, and "
+                    r"again right before it's counted and completed \(a spend request's card: before Shop's CLI runs\)",
+     lambda m: shop_waits_for_required_sinks()),
+    ("docs/payments.md", r"nothing goes ahead until every required sink has acknowledged that step's record: a card purchase before "
+                         r"it asks you, an AP2 signature before it asks, a Shop checkout before it's approved and again right before "
+                         r"it's counted and completed, a Shop spend request's card before Shop's CLI runs",
+     lambda m: shop_waits_for_required_sinks()
+     and raw("vault/PaymentServer.swift").index('requiredSinkProblem("pay", fields, who)') < raw("vault/PaymentServer.swift").index("let auth = authorizePurchase(s, p, name: name, origin: origin, frames: frames")
+     and raw("payments/ap2/vault/AP2Rail.swift").index('requiredSinkProblem("ap2_sign"') < raw("payments/ap2/vault/AP2Rail.swift").index("let auth = authorizePurchase(")),
+    ("docs/guide.md", r"While one can't be reached, fills, purchases \(a Shop checkout's too, before it's approved and again before "
+                      r"it's completed\), tokens and session saves and loads are refused",
+     lambda m: shop_waits_for_required_sinks()),
+    ("SECURITY.md", r"Nothing of a Shop purchase outlives the unlock: each run of Shop's CLI ends with the unlock at the latest \(an "
+                    r"end fixed before it starts, and work that has expired by then is never started\), and as soon as the vault "
+                    r"starts locking \(a `lock` is answered while it runs\); the vault watches the CLI's process, not only its "
+                    r"outputs, so one that closes them and runs on is still ended then\. Nothing is approved, counted or completed "
+                    r"once the vault is locking \(it was locked, or its time ran out\), and the instrument is written to the CLI only "
+                    r"while it's still unlocked \(checked right before it goes; a run stopped early, or whose wait fails, is ended "
+                    r"before its input is closed, so it never reads an empty one\)\. A completion stopped once any of the instrument "
+                    r"was written settles nothing, like any other whose outcome isn't known; one refused before the CLI started, or "
+                    r"before a byte of the instrument went, sent nothing: it's failed, and its entry isn't blocked",
+     lambda m: shop_ends_with_the_unlock() and lock_during_steps()),
+    ("SECURITY.md", r"`metacomputer secrets lock` ends the running unlock from any terminal \(anyone may: it only restricts\)\. It's "
+                    r"answered at once, also while the unlock process waits on a program it runs for a request \(ssh for a fill, a "
+                    r"mint adapter, a capture destination, Shop's CLI\), even with 16 requests already waiting behind it .*?: it "
+                    r"takes effect then, and the program stops there\. From "
+                    r"then on nothing more goes out: every program the vault runs for a request is held to its locking and its end "
+                    r"\(none starts, and none is given any more of its input\), and every check before a value, a card part or a "
+                    r"signed mandate leaves the vault refuses",
+     lambda m: lock_during_steps() and runner_watches_the_child() and nothing_after_lock()),
+    ("docs/payments.md", r"Nothing of a Shop purchase outlives the unlock: each run of Shop's CLI is stopped when the unlock's time "
+                         r"runs out or when you lock the vault \(`secrets lock` is answered at once, even while the CLI runs\), nothing "
+                         r"is approved, counted or completed once the vault is locking, and the instrument reaches the CLI only while "
+                         r"the vault is still unlocked\. A completion stopped that way settles nothing: its entry waits for "
+                         r"`spend-resolve`; one stopped before any of the instrument went sent nothing, so it's failed and blocks nothing",
+     lambda m: shop_ends_with_the_unlock() and lock_during_steps()),
+    ("SECURITY.md", r"With no shop entry stored, the defaults hold it \(every checkout asks, no caps\), and it's counted, marked and "
+                    r"settled all the same, under an id of the defaults' own \(`spend-resolve --shop-defaults` settles it by hand\)",
+     lambda m: defaults_accounted()),
+    ("SECURITY.md", r"Which unsettled completions hold a Shop purchase is the core's: the entry's own, the defaults' and those of "
+                    r"an entry that's since been removed \(each may have charged the same Shop account\) hold it whichever entry it "
+                    r"goes through; another stored entry's hold only that entry",
+     lambda m: account_markers_hold()),
+    ("SECURITY.md", r"that marker goes only in the same write that records what Shop charged beyond it, once \(a write that finds it "
+                    r"gone, settled by hand or by the other side meanwhile, adds nothing\)",
+     lambda m: settled_once()),
+    ("docs/payments.md", r"With no shop entry, every Shop checkout asks you, and it's counted and settled all the same, under an id of "
+                         r"its own: it goes in the spending record, and one whose outcome isn't known blocks the next until you "
+                         r"settle it \(`spend-resolve --shop-defaults`\), also after a lock or a restart, and also once you've added a "
+                         r"shop entry\. So does one of a shop entry you've since removed \(`spend-resolve` lists it with `--reservation "
+                         r"ID`, its own id\): either may have charged your Shop account, so it holds every Shop purchase; another "
+                         r"entry's holds only that entry",
+     lambda m: defaults_accounted() and account_markers_hold()),
+    ("docs/payments.md", r"Each completion is settled once: an outcome that comes in after you settled it by hand \(or the other way "
+                         r"round\) adds nothing more",
+     lambda m: settled_once()),
+    ("payments/shop/README.md", r"or the defaults, where every purchase asks, counted, marked and settled like a stored entry",
+     lambda m: defaults_accounted()),
+    ("SECURITY.md", r"Its terms, at each read: ready to complete, exactly one payable total in whole minor units, and one supported "
+                    r"currency of its own, which every currency its totals name must be, as text; a total in another currency, or a "
+                    r"currency that isn't text, is refused before anything is approved",
+     lambda m: shop_currencies_agree()),
+    ("docs/payments.md", r"A checkout that names two currencies \(its own and its total's, say\), or one that isn't text, is refused "
+                         r"before you're asked",
+     lambda m: shop_currencies_agree()),
+    ("SECURITY.md", r"Read is not understood: every sentence of it that speaks of checkout, payment, purchases, orders, agents, "
+                    r"bots, scripts or automation must be one of those rules, a heading that only names them, or plainly "
+                    r"permissive as a whole: one of a few fixed forms .*?, with nothing after it\. Any other makes the rules "
+                    r"\"can't tell\": \"Do not automate checkout\.\", and a permission with a condition, a limit, another channel "
+                    r"or a contrast after it .*? A\s+permission counts only when nothing in its block qualifies it: every other "
+                    r"sentence there, about checkout or not,\s+must be one of those rules or permissive too .*? Blocks end at a blank "
+                    r"line, and each heading and each list item is one of its own .*? the lines of a paragraph or a list item "
+                    r"wrapped onto the next line are\s+read as one .*? Within a block,\s+sentences end at a full stop, question "
+                    r"mark, exclamation mark or semicolon followed by a space \(a web address, a\s+domain or \"e\.g\.\" never ends "
+                    r"one\)\. And, conservative by construction: a word that restricts or qualifies .*? anywhere in the file outside "
+                    r"a rule\s+the vault knows or a permissive form, in any paragraph, list item or heading, makes the whole file "
+                    r"\"can't tell\" .*? that's the accepted\s+cost of never reading a restriction as permission\. And an allow-list, "
+                    r"always: every sentence, fragment and heading\s+in the file must be recognised .*? a file is understood only when the vault can read all of it\. .*? One parse decides "
+                    r"all of it: the bans and the\s+handoffs are found in the same blocks and sentences .*? so a rule\s+the vault "
+                    r"recognises is always enforced .*? So rules the vault\s+can't read in full are \"can't tell\" for an agent card",
+     lambda m: rules_understood()),
+    ("docs/payments.md", r"Reading the file isn't understanding it: a sentence about checkout, payment, purchases, orders, agents, bots, "
+                         r"scripts or automation that's neither one of those nor plainly permissive .*? makes the rules \"can't tell\", "
+                         r"below\. \"Do not automate checkout\.\" is one: an agent card refuses there, and a card that asks says so in "
+                         r"its question, so you decide",
+     lambda m: rules_understood()),
+    ("SECURITY.md", r"A zero amount is refused\. A line break other than a line\s+feed or return anywhere in the text refuses it\. "
+                    r"The amount is read only by a full match against a tiny grammar,\s+and anything else refuses it: it must be "
+                    r"exactly `\[CUR\] NUMBER \[CUR\]`, optionally followed by one phrase .*? Any other word, number, symbol, "
+                    r"punctuation, currency, or a\s+character outside printable ASCII, the listed spaces .*? and those\s+symbols refuses it",
+     lambda m: amount_runs_on()),
+    ("SECURITY.md", r"Either way the text is read\s+by whole lines, never around a match .*? the label is one of a fixed set\s+"
+                    r"\(`--total-label`: Total, Order total, Grand total, Total due, Amount due, Balance due, Total amount, Estimated total\s+"
+                    r"or Total payable; default Total; nothing else, .*? Every line that says \"total\" or \"due\" anywhere, in any case "
+                    r"\(`Subtotal` too\),\s+must be exactly one of two shapes, or the total is refused: the label with at most one `:` "
+                    r"and then nothing or an\s+amount \(a PLACE\), or a part of the price, .*? \(a PART, left out with its amount\)\. "
+                    r".*? A PLACE or PART with no amount on its line takes the next non-empty line,\s+which must be exactly an amount "
+                    r"\(a PART's may be zero: `Tax total \$0\.00`\)\. The line before a PLACE must be one the\s+vault recognises: "
+                    r".*? and the line\s+after its amount must be absent or "
+                    r"one of a\s+fixed set of whole checkout lines .*? none is or holds a part\s+of the price, a lone `now` or a lone "
+                    r"`payment`, at most one closing `\. : ! \?`\), .*? A line that isn't plain \(printable\s+ASCII, the listed spaces "
+                    r"and the currency symbols the vault reads; a control character other than a tab or a line\s+break anywhere in the "
+                    r"text refuses it outright\) refuses the total when it says \"total\" or \"due\"\s+once its other "
+                    r"characters are taken out, or is within two non-empty lines of one that does: .*? Nothing cut off is ever read "
+                    r"as whole: a total\s+element whose text the VM's helper cut at 8,192 \(it says so; from an older helper that "
+                    r"doesn't, a text that reaches\s+8,192 in characters, UTF-16 units or scalars counts as cut\) is refused outright, "
+                    r".*? in human mode a line the reading needs that runs into the start or end\s+of a slice .*? More than 20 texts or\s+"
+                    r"50 lines that say total refuse it too, never truncated\.",
+     lambda m: amount_runs_on() and nothing_cut_read_as_whole() and "relayTextMax = 8192" in raw("vault/Codes.swift")
+     and "gr.cut = cut" in raw("vault/Guest.swift")
+     and "let amountNextLines: Set<String> = [\"place order\", \"place your order\", \"pay now\"" in raw("vault/Payments.swift")
+     and not any(re.search(r"\b" + w + r"\b", raw("vault/Payments.swift").split("let amountNextLines")[1].split("]")[0])
+                 for w in ("per", "euros", "dollars", "pounds", "monthly", "each", "million", "usd", "excl", "tax", "vat", "discount",
+                           "shipping", "delivery", "fee"))
+     and not any(f'"{w}"' in raw("vault/Payments.swift").split("let amountNextLines")[1].split("]")[0] for w in ("now", "payment"))
+     and "[A-Za-z]+)*[.:!?]?" in raw("vault/Payments.swift")
+     and "return amountNextLines.contains(words.joined(separator: \" \"))" in raw("vault/Payments.swift")
+     and 'if "total" in plain or "due" in plain:' in raw(HUMAN) and "re.escape(w) for w in label.split()" not in raw(HUMAN)),
+    ("docs/payments.md", r"\"Agents may check out our catalog\.\" is looking, not\s+buying: \"check out\" counts only on its own\)\. .*? "
+                         r"one that asks it as a question \(\"Agents may buy\?\"\) or leads on to something else \(\"Agents\s+may buy:\", "
+                         r"\"Agents may buy\.\.\.\", \"Agents may buy\. \. \.\", a closing \";\"\), or a file past 256 KiB, is \"can't tell\" too",
+     lambda m: rules_understood()),
+    ("docs/payments.md", r"or an amount whose line holds anything\s+but `\[currency\] number \[currency\]` and one phrase .*? the "
+                         r"whole line must\s+match",
+     lambda m: amount_runs_on()),
     ("SECURITY.md", r"the payable total's own currency, when it names one,\s+must be the checkout's",
      lambda m: 'if let c = payable[0]["currency"] { guard let cs = c as? String else' in raw("payments/ap2/vault/AP2.swift")),
     ("SECURITY.md", r"A clip-path counts only\s+when it can be placed exactly",

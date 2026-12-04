@@ -23,12 +23,15 @@ import Foundation
 /// "username" | "otp" | "card", "origins": [...], "window_id": N or null, "value": "..." (fill only)}. Answer on stdout (one line):
 /// {"ok": true, "mode", "field", "origin", "chars", "route": "keyboard"} or {"ok": false, "denied": bool, "reason"}.
 /// A purchase's total (PaymentServer.swift): {"mode": "total", "origins": [...], "label": "Total", "window_id": N or null} answers
-/// {"ok": true, "mode": "total", "origin", "texts": [...], "befores": [...]}: for every place the label is (at most 10), at
-/// most 120 characters of the page's showing text from there and 40 before it; the vault takes the amount right after the
-/// label where the words before it don't make it a part of the price, and refuses unless exactly one place has one.
+/// {"ok": true, "mode": "total", "origin", "texts": [...], "befores": [...], "cuts": [...], "cut": bool}: for every line
+/// that mentions the total, "total" or "due" (at most 10), at most 120 characters of the page's showing text from its
+/// start and 40 before it, whether that slice stopped short of the page's text (cuts), and whether the page's text
+/// itself was cut where it was read (a node's text at 4,096 characters, the page's at 65,536, the walk at its node or
+/// depth limit: cut). The vault reads each line whole (Payments.swift parsePageTotal): it must be the label or a part of
+/// the price, with its amount, and exactly one may be the label; a cut page is refused outright.
 let humanFillScript = #"""
 # mcomp-human-fill: a human-mode fill, the VM side (vault/Human.swift). Runs as the desktop user.
-import json, os, re, select, signal, subprocess, sys, time, urllib.parse
+import json, os, re, select, signal, subprocess, sys, time, unicodedata, urllib.parse
 
 FIELD_ROLES = {"password": {"password text"}, "username": {"entry"}, "otp": {"entry", "spin button"},
                "card": {"entry", "spin button", "password text"}}
@@ -37,6 +40,7 @@ BAR_NAMES = ("search with", "or enter address", "search or enter address", "addr
 DOC_ROLES = {"document web", "document frame"}
 ACTIVE, EDITABLE, FOCUSED, SHOWING, READ_ONLY = 1, 7, 12, 25, 43     # AT-SPI state bits
 MAX_NODES = 6000
+LINE_BREAKS = "\n\r\x0b\x0c\x85\u2028\u2029"     # every break the vault splits a total's text at
 DRIVER = "/usr/local/bin/cua-driver"
 POLICY = "/etc/metacomputer/driver-policy"
 
@@ -175,9 +179,11 @@ def pick_frame(tree, frames, title, geom):
 
 
 def page_text(tree, pid, title, origins, label, geom=None):
-    """(origin, texts, befores): the site from the address bar (as inspect checks it) and, for each place `label` is (at
-    most 10), up to 120 characters of the page's text from there and 40 before it (a purchase's total). Only the top
-    document's showing text, in order; nothing is focused."""
+    """(origin, texts, befores, cuts, cut): the site from the address bar (as inspect checks it) and, for each line that
+    mentions the total (at most 10), up to 120 characters of the page's text from its start, 40 before it and whether the 120 stopped short of
+    the text's end (a purchase's total); and whether the page's text was cut where it was read (a node's text at its 4,096
+    cap, the page's at 65,536, or the walk stopped at its node or depth limit). Only the top document's showing text, in
+    order; nothing is focused."""
     apps = [ref for ref, p in tree.apps() if p == pid]
     if not apps:
         raise Refused("no accessibility tree for that browser (is it a Firefox or a Chrome started normally?)")
@@ -187,10 +193,13 @@ def page_text(tree, pid, title, origins, label, geom=None):
     frame = pick_frame(tree, [f for f in tree.children(app) if tree.role(f) == "frame"], title, geom)
     bars, docs, texts = [], [], []
     seen = [0]
+    cut = [False]
+    hidden = [False]
 
     def walk(ref, depth, in_toolbar, in_doc):
         seen[0] += 1
         if seen[0] > MAX_NODES or depth > 60:
+            cut[0] = True
             return
         role, st = tree.role(ref), tree.states(ref)
         if depth > 1 and not (st >> SHOWING) & 1:
@@ -203,14 +212,31 @@ def page_text(tree, pid, title, origins, label, geom=None):
         if in_toolbar and not in_doc and role in ("combo box", "entry") and (st >> EDITABLE) & 1:
             bars.append(ref)
         kids = tree.children(ref)
-        if in_doc and not kids and sum(len(t) for t in texts) < 65536:
+        if in_doc and kids:
+            # An element that holds others can have text of its own (a paragraph with a link in it: "Total $1000.00 "
+            # and U+FFFC where the link is). Only leaves are read as lines, so text there that could be or name a total
+            # (a digit, a currency symbol, "total" or "due") refuses the page rather than go unread.
             try:
-                t = tree.text(ref)
+                own = (tree.text(ref) or "").replace("\ufffc", "")
             except Exception:
-                t = ""
-            t = (t or tree.name(ref) or "").replace("\ufffc", " ").strip()
-            if t:
-                texts.append(t)
+                own = ""
+            plain = "".join(c for c in own if ord(c) < 128).lower()
+            if any(c.isdigit() or unicodedata.category(c) == "Sc" for c in own) or "total" in plain or "due" in plain:
+                hidden[0] = True
+        if in_doc and not kids:
+            if sum(len(t) for t in texts) >= 65536:
+                cut[0] = True
+            else:
+                try:
+                    t = tree.text(ref)
+                except Exception:
+                    t = ""
+                if len(t or "") >= 4096:
+                    cut[0] = True
+                # Only spaces and plain line breaks come off its ends: a control character stays, and the vault refuses it.
+                t = (t or tree.name(ref) or "").replace("\ufffc", " ").strip(" \t\n\r")
+                if t:
+                    texts.append(t)
         for c in kids:
             walk(c, depth + 1, in_toolbar or role == "tool bar", in_doc)
 
@@ -222,13 +248,26 @@ def page_text(tree, pid, title, origins, label, geom=None):
     origin = bar_origin(tree.text(bars[0]), tree.doc_url(docs[0]))
     if origin not in origins:
         raise Refused("the human-mode site is " + origin + ", which isn't allowed here")
+    if hidden[0]:
+        raise Refused("text this can't read is on the page (in an element that holds others, where a total could be)")
     whole = " \n ".join(texts)
-    hits = [m.start() for m in re.finditer(r"(?<![A-Za-z])" + re.escape(label) + r"(?![A-Za-z])", whole, re.I)]
+    # Every line that mentions the total ("total" or "due" anywhere, in any case, once anything that isn't ASCII is taken
+    # out: the vault reads each such line whole, Payments.swift parsePageTotal), from its start.
+    hits, i = [], 0
+    while i <= len(whole):
+        j = next((k for k in range(i, len(whole)) if whole[k] in LINE_BREAKS), len(whole))
+        plain = "".join(c for c in whole[i:j] if ord(c) < 128).lower()
+        if "total" in plain or "due" in plain:
+            if j - i > 120:
+                raise Refused("a line that says \"total\" or \"due\" is longer than can be read")
+            hits.append(i)
+        i = j + 1
     if not hits:
-        raise Refused("the page shows no \"" + label + "\"")
+        raise Refused("the page shows no line with \"" + label + "\"")
     if len(hits) > 10:
-        raise Refused("the page shows \"" + label + "\" more than 10 times")
-    return origin, [whole[h:h + 120] for h in hits], [whole[max(0, h - 40):h] for h in hits]
+        raise Refused("the page shows \"total\" or \"due\" on more than 10 lines")
+    return (origin, [whole[h:h + 120] for h in hits], [whole[max(0, h - 40):h] for h in hits], [len(whole) > h + 120 for h in hits],
+            cut[0])
 
 
 def inspect(tree, pid, title, field, origins, geom=None):
@@ -404,8 +443,8 @@ def run(req, tree=None, env=None, info=None, driver=None):
             except Exception:
                 raise Failed("no accessibility bus in the desktop session")
         window_id, pid, title, geom = info if info is not None else window_info(env, wid)
-        origin, texts, befores = page_text(tree, pid, title, origins, label, geom)
-        return {"ok": True, "mode": "total", "origin": origin, "texts": texts, "befores": befores}
+        origin, texts, befores, cuts, cut = page_text(tree, pid, title, origins, label, geom)
+        return {"ok": True, "mode": "total", "origin": origin, "texts": texts, "befores": befores, "cuts": cuts, "cut": cut}
     if mode not in ("check", "fill") or field not in FIELD_ROLES or not origins:
         raise Failed("bad request")
     value = req.get("value") if mode == "fill" else None
@@ -538,33 +577,41 @@ extension GuestRunner {
 }
 
 extension GuestRunner {
-    /// A purchase's total in a human-mode browser: (the site from its address bar, the page's text from each place the label
-    /// is, why not). The text is untrusted, kept in memory only for the amount it holds.
-    func humanTotal(_ t: GuestTarget, origins: [String], label: String, windowID: Int?, timeout: TimeInterval) -> (String?, [String]?, [String]?, String?) {
+    /// A purchase's total in a human-mode browser: the site from its address bar, the page's text from each place the label
+    /// is and the words before it, whether each place's text stops at its 120-character slice (the helper says so, or the
+    /// text reaches 120 in characters, UTF-16 units or scalars), whether the page's text was cut where it was read, and why
+    /// not. The text is untrusted, kept in memory only for the amount it holds.
+    func humanTotal(_ t: GuestTarget, origins: [String], label: String, windowID: Int?, timeout: TimeInterval)
+        -> (origin: String?, texts: [String]?, befores: [String]?, cuts: [Bool], cut: Bool, why: String?) {
+        func no(_ o: String?, _ why: String) -> (origin: String?, texts: [String]?, befores: [String]?, cuts: [Bool], cut: Bool, why: String?) {
+            (o, nil, nil, [], true, why)
+        }
         var req: [String: Any] = ["mode": "total", "origins": origins, "label": label]
         if let w = windowID { req["window_id"] = w }
         guard let encoded = try? JSONSerialization.data(withJSONObject: req),
               let r = try? opsSSH(t, remote: humanFillRemote(), input: Array(encoded) + [0x0A], timeout: timeout, maxStdout: 64 << 10) else {
-            return (nil, nil, nil, "the VM couldn't be reached")
+            return no(nil, "the VM couldn't be reached")
         }
-        if r.cancelled { return (nil, nil, nil, requesterLeftReason) }
-        if r.timedOut || r.interrupted { return (nil, nil, nil, "the VM didn't answer in time") }
+        if r.cancelled { return no(nil, requesterLeftReason) }
+        if r.timedOut || r.interrupted { return no(nil, "the VM didn't answer in time") }
         if r.status == 255 && String(decoding: r.stderr, as: UTF8.self).contains("Permission denied") {
-            return (nil, nil, nil, "the VM refused the desktop account's key, which human-mode browsers need (SSH_AUTH=key)")
+            return no(nil, "the VM refused the desktop account's key, which human-mode browsers need (SSH_AUTH=key)")
         }
         let last = String(decoding: r.stdout, as: UTF8.self).split(separator: "\n").last.map(String.init) ?? ""
         guard let raw = parseJSONObject(Array(last.utf8)), let okN = raw["ok"] as? NSNumber, CFGetTypeID(okN) == CFBooleanGetTypeID() else {
-            return (nil, nil, nil, "the VM side failed (its own output isn't passed on)")
+            return no(nil, "the VM side failed (its own output isn't passed on)")
         }
-        guard okN.boolValue else { return (nil, nil, nil, (raw["reason"] as? String).map(fillReason) ?? "the VM couldn't read the page") }
+        guard okN.boolValue else { return no(nil, (raw["reason"] as? String).map(fillReason) ?? "the VM couldn't read the page") }
         let origin = (raw["origin"] as? String).flatMap { o in origins.first { $0 == o } }
-        guard let arr = raw["texts"] as? [Any], !arr.isEmpty, arr.count <= 10, arr.allSatisfy({ $0 is String }) else {
-            return (origin, nil, nil, "the VM side answered in an unexpected form")
+        func flag(_ v: Any?) -> Bool? { (v as? NSNumber).flatMap { CFGetTypeID($0) == CFBooleanGetTypeID() ? $0.boolValue : nil } }
+        guard let arr = raw["texts"] as? [Any], !arr.isEmpty, arr.count <= 10, arr.allSatisfy({ $0 is String }),
+              let bs = raw["befores"] as? [Any], bs.count == arr.count, bs.allSatisfy({ $0 is String }),
+              let cs = raw["cuts"] as? [Any], cs.count == arr.count, cs.allSatisfy({ flag($0) != nil }), let cut = flag(raw["cut"]) else {
+            return no(origin, "the VM side answered in an unexpected form")
         }
-        guard let bs = raw["befores"] as? [Any], bs.count == arr.count, bs.allSatisfy({ $0 is String }) else {
-            return (origin, nil, nil, "the VM side answered in an unexpected form")
-        }
-        return (origin, arr.compactMap { ($0 as? String).map { String($0.prefix(120)) } }, bs.compactMap { ($0 as? String).map { String($0.suffix(40)) } },
+        let texts = arr.compactMap { $0 as? String }
+        let cuts = zip(texts, cs).map { flag($0.1) == true || reachesCap($0.0, 120) }
+        return (origin, texts.map { String($0.prefix(120)) }, bs.compactMap { ($0 as? String).map { String($0.suffix(40)) } }, cuts, cut,
                 origin == nil ? "the page isn't on the purchase's site" : nil)
     }
 }

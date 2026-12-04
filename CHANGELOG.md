@@ -39,10 +39,318 @@ All notable changes to metacomputer are recorded here. The format follows
   `tests/test_payments.py` (new, no VM) checks the folders, the build, the generated files, the rails' requests as the
   vault evaluates them and that no shared code names a rail; `tests/test_payments_parity.py` compares the vault's and
   the CLI's outputs, the audit log and the AP2 mandates with another checkout's, replacing only what differs on every
-  run and verifying every signature first. Nothing a person or an agent sees changes.
+  run and verifying every signature first (lifetimes the vault sets are compared, rounded; every complete JSON
+  document in an output, pretty-printed too, parsed first; absolute times compared as their offset from the start of
+  the run they're in, signed and in text too, or in a record outside a run from its own time, so how they relate
+  survives; every time in a record but a named event time as a signed offset, never erased; a JSON document normalised
+  once, never passed through the text rules again; a signature's parameters read in any order, quoted, JSON-escaped
+  or bare; a terminal's clock time never matched inside a timestamp; and a purchase key as the whole value it is).
+  Nothing a person or an agent sees changes.
 
 ### Fixed
 
+- **A Shop purchase waits for the required audit sinks, as a card purchase does** (`payments/shop/vault/ShopServer.swift`;
+  SECURITY.md "The audit log, and sending it off this Mac" and "Paying for things", docs/payments.md "The audit trail").
+  With a required audit sink (`secrets audit-sink add NAME ... --required`) every use must reach it before it goes ahead,
+  and card purchases and AP2 signatures did; a Shop checkout (`metacomputer shop complete`) and a spend request's card
+  (`metacomputer shop card`) never asked the sinks, so a checkout could be approved and completed while the required sink
+  was down, with no record reaching it first. Now a Shop checkout is refused unless every required sink has acknowledged
+  its record before it's approved and again right before it's counted and completed, and a spend request's card is read
+  only after they have its record. Tests: `tests/test_vault_payments.py` section 15 (a sink that's down: nothing
+  approved or completed, Shop's CLI not run for a card; one that goes down while the approval waits: nothing counted or
+  completed; back up: completed, its record acknowledged twice).
+- **Nothing of a Shop purchase outlives the unlock** (`payments/shop/vault/ShopServer.swift`, `vault/PaymentServer.swift`
+  lockingProblem and lockDeadline; SECURITY.md and docs/payments.md, "Paying for things"). Each run of Shop's CLI had a
+  fixed time limit (two minutes for a read, three for the completion) and never looked at when the unlock ends, so a
+  checkout approved shortly before then, whose second read was slow, was still counted and completed after the vault's
+  time was up; an agent entry's checkout could cross it during its first read too. Now each run ends with the unlock at
+  the latest (an absolute end, fixed before it starts; work that has expired by then is never started) and as soon as
+  the vault starts locking (a `lock`, or its time up, watched on every turn of the run's wait), nothing is approved,
+  counted or completed once the vault is locking (it was locked, or its time ran out), and the instrument is written to
+  the CLI only while the vault is still unlocked, checked right before it goes; a run the vault stops early (its time
+  up, a refused release) is now ended before its standard input is closed (`vault/Guest.swift` runProcess, for every
+  program the vault runs), so it never reads an empty input it could act on. A completion stopped once any of the
+  instrument was written settles nothing (Shop may have done something): its entry waits for `spend-resolve`, as after
+  a timeout. One the vault refused before the CLI started, or stopped before a byte of the instrument went, sent nothing:
+  it's `failed`, and its entry isn't blocked. Tests: `tests/test_vault_payments.py` section 15 (20-second unlocks with a
+  slow stand-in: a second read and a first read running past the unlock's end, nothing approved, counted or completed; a
+  completion still running, never taken as completed and its entry blocked until settled; a slow step right before the
+  instrument goes, which is then never written, the completion failed) and section 16 (S4: a run that expired before its
+  spawn never starts; `lock` during a completion answered at once and the run stopped; the vault locking right at the
+  instrument's release: nothing written, failed, the entry's next checkout completes).
+- **`lock` is answered while a program runs even when 16 requests already wait** (`vault/Server.swift`
+  lockDuringStep; SECURITY.md "Bringing logins in"). While the vault waited on a program it held at most 16 waiting
+  connections and stopped taking more, so with 16 requests queued behind a slow step a `lock` waited behind the step
+  again (and could time out). Now, past the 16, a connection is taken only to look for a control request (`lock`,
+  `revoke`, `disconnect`, each only restricting), answered at once; anything else there is told the vault is busy.
+  Tests: `tests/test_vault_payments.py` section 16 (T5: 16 requests held behind a Shop completion, then `lock`:
+  answered at once, the run stopped, the 16 answered when the vault locks).
+- **Nothing goes out after a `lock` is answered** (`vault/Guest.swift` runProcess, `vault/Server.swift`,
+  `vault/PaymentServer.swift`, `vault/Codes.swift`, `vault/Capture.swift`, `vault/Mint.swift`; SECURITY.md "Bringing
+  logins in"). A `lock` answered while the vault waited on a program (the page check before a card part, say) set the
+  vault locking, but the checks that came after it looked only at the unlock's time and signals: the step went on and
+  the card part was typed after the lock had said it was done. Only a run of Shop's CLI watched the lock. Now every
+  program the vault runs for a request is held to the vault's locking and its end (none starts, and none is given any
+  more of its input), and every check before a value, a card part or a code goes out, and every reservation (so nothing
+  is signed or completed), refuses once the vault is locking. A mint the locking stops before any of its request
+  reached the adapter is "not created" (its reservation restored), never an unknown key the owner has to resolve.
+  Tests: `tests/test_vault_payments.py` section 17 (T1: `lock` during the page check before a card part: answered at
+  once, and no part of the card written); `tests/test_secret_mint.py` (M3: a create the vault's locking stops before
+  the adapter runs, the test build's MCOMP_VAULT_TEST_LOCK_BEFORE_MINT: not made, no record, the same mint goes ahead
+  after a new unlock).
+- **The vault's runner watches each program until it exits, and `lock` is answered while one runs** (`vault/Guest.swift`
+  runProcess, `vault/Server.swift` lockDuringStep; SECURITY.md "Bringing logins in" and "Paying for things"). For every
+  program the vault runs (ssh for a fill, a code or a relay, a mint adapter, a capture destination, Shop's CLI), the wait
+  ended once the program closed its outputs, and a final wait for it had no time limit: a program that closed them and
+  ran on kept the unlock process waiting past its deadline, with nothing stopping it. And a `poll()` failure other than
+  an interruption ended the wait without killing the program, so its input was closed (it could read a cut-off value as
+  whole) and the vault then waited for it with no limit. Now the program is watched until it exits, bound by its deadline
+  (an absolute end fixed before it starts; work already past it is never started), signals and its requester throughout,
+  a failed wait ends the run like a signal (killed before its input closes), and the last wait for it is bounded. And a
+  `secrets lock` sent while the vault waits on a program is answered at once and takes effect (it waited behind the
+  program, and could time out after 15 seconds); a run of Shop's CLI stops there, other programs end their step within
+  their own time limit. Tests: `tests/test_vault_payments.py` section 16 (S4: a stand-in that closes its outputs and runs
+  on, killed at the deadline; a failed wait before the instrument goes, the CLI never reading it; `lock` during a slow run,
+  answered at once).
+- **A Shop purchase with no shop entry stored is counted and settled like any other** (`vault/PaymentServer.swift`
+  reserveAccountCompletion, settleAccountCompletion; `payments/shop/vault/ShopCommands.swift` spend-resolve;
+  SECURITY.md and docs/payments.md, "Paying for things"). With no `--kind shop` entry, `metacomputer shop complete` holds
+  a checkout to the defaults (every purchase asks you, no caps): the documented setup after `shop-cli set` and `shop
+  login`. Those purchases skipped the spending record entirely, so a successful one never reached it, and a completion
+  that timed out after Shop may have charged left no marker: the next purchase went ahead, after a restart too. Now the
+  defaults are counted, marked and settled exactly like a stored entry, under an id of their own: the reservation and
+  its unresolved marker are sealed in the vault before the CLI completes anything, a definite outcome settles it, and
+  one that isn't known blocks the next Shop purchase until you settle it with `spend-resolve --shop-defaults` (the
+  listing names it `your Shop account (no shop entry)`, with that command), also after you add a shop entry. Of the
+  two ways to close this, requiring a stored shop entry before any Shop purchase would have broken that documented
+  setup, so the defaults keep working and get the same accounting instead; a shop entry stored while a purchase through
+  the defaults waits for its approval refuses that purchase's reservation (it would now be held to another policy).
+  Tests: `tests/test_vault_payments.py` section 15 (a vault with no shop entry: a completed checkout fills a spending
+  record with room for one entry, so the next is refused before anything is asked; a completion still running when the
+  unlock ran out blocks the next purchase after a new unlock until `spend-resolve --shop-defaults`, which the listing
+  names, and then it goes ahead).
+- **Which unsettled Shop completions hold a purchase is decided in the vault's core, and each is settled once**
+  (`vault/PaymentServer.swift` accountMarkers, accountMarkerSelection, pendingSpendProblem, settleCompletion;
+  `payments/shop/vault/ShopCommands.swift` spend-resolve; SECURITY.md and docs/payments.md, "Paying for things"). A
+  purchase was held only by its own entry's unsettled completions, so storing a shop entry let purchases go ahead past
+  an unsettled one through the defaults (with no entry stored), and removing an entry did the same past its own; a
+  stored entry named `shop` (the name the docs suggest) made the defaults' unreachable by `spend-resolve shop`, whose
+  meaning was decided in the rail's folder. Now the core decides: a Shop purchase is held by its entry's own, the
+  defaults' and a removed entry's unsettled completions (each may have charged the same Shop account), while another
+  stored entry's hold only that entry; `spend-resolve` settles a stored entry's by its name, the defaults' with
+  `--shop-defaults` and any one by its reservation's id (`--reservation ID`), and its listing gives each one's exact
+  command. And an outcome that arrived after you settled a completion by hand (`spend-resolve NAME --extra 5` while
+  Shop's CLI was still answering), or the other way round, added its extra amount a second time and could exhaust a cap:
+  a completion is now settled once, by its reservation's id, and an extra amount goes in only in the write that ends its
+  marker. Tests: `tests/test_vault_payments.py` section 16 (a defaults' completion still holding purchases after an
+  entry named `shop` is stored, settled with `--shop-defaults`; a removed entry's holding another entry's purchases,
+  settled by its reservation id; a completion settled by hand while the CLI was still answering, its later report adding
+  nothing).
+- **A Shop checkout whose currencies disagree is refused before it's approved** (`payments/shop/vault/ShopServer.swift`
+  checkoutTerms; SECURITY.md and docs/payments.md, "Paying for things"). The vault read a checkout's own currency and
+  ignored the one its payable total names, so a checkout saying USD with its total in EUR was approved against USD caps
+  and completed; only the check of what Shop says it charged noticed, after the charge. Now, at both reads, every
+  currency the checkout's totals name must be text and the checkout's own (as the completion's answer and an AP2
+  checkout are held to); a total in another currency, or a currency that's a number or null is refused before anything
+  is asked or approved (one with no currency of its own was refused already). Tests: `tests/test_vault_payments.py`
+  section 15 (a payable total in EUR, a currency that's a number or null, a subtotal in EUR, no currency: refused, never
+  completed; the same currency in lower case: completed), and section 16 (S6: a payable total that turns EUR only at the
+  second read, after the approval: refused there, nothing counted or completed; T6: only that read's parsed subtotal
+  given another currency, through the test build's MCOMP_VAULT_TEST_SECOND_READ_CURRENCY, so the shared currency rule
+  is what refuses).
+- **A Shop answer's odd currency field is never echoed** (`payments/shop/vault/ShopServer.swift` shopCurrencies;
+  SECURITY.md and docs/payments.md, "Paying for things"). The warning for a completion whose currencies disagree named
+  every currency string in Shop's answer, so a subtotal's `currency` holding anything (a card number or an
+  instrument's token echoed back) went to the response, the unlock terminal and the audit record. Now it names only
+  values shaped like a currency code (three letters), and says "an invalid currency" for anything else. Tests:
+  `tests/test_vault_payments.py` section 16 (T4: a subtotal currency that's a long run of digits, in none of the
+  response, the terminal or the audit log).
+- **What a Shop completion says it charged is held to the checkout's currency rule** (`payments/shop/vault/ShopServer.swift`
+  shopCurrencies; SECURITY.md and docs/payments.md, "Paying for things"). The check after a completion compared only the
+  answer's own currency and its payable total's, so an answer whose subtotal (or another total) named a different
+  currency, or one that's a number or null, still counted as verified and its marker went. Now one function holds every
+  read of a Shop answer to the same rule: its own currency, as text, and every currency it and any of its totals name
+  the same one. A completion that fails it is `completed_unverified`, and its entry buys nothing until it's settled.
+  Tests: `tests/test_vault_payments.py` section 16 (S5: a subtotal in EUR, or a subtotal currency that's a number or
+  null, beside a USD total).
+- **In /agents.md, a spaced ellipsis or a stray mark isn't dropped** (`payments/merchant-rules/vault/MerchantRules.swift`
+  rulesBlocks). "Agents may buy. . .", "Agents may buy; ." or "Agents may buy. !" read as the permission alone: the
+  parts after it were empty once their mark was off, and dropped. Now such a part is kept as it is, which no rule
+  recognises, so the file is "can't tell". Tests: `payments/merchant-rules/tests/cases.json` (three "unclear"; every
+  earlier decision the same) and the selftest.
+- **In /agents.md, an ellipsis or a closing ";" isn't a permission** (`payments/merchant-rules/vault/MerchantRules.swift`
+  rulesBlocks; docs/payments.md "Paying for things"). "Agents may buy..." or "Agents may buy;" before a documentation
+  link read as permission (the marks were taken off). Now only one closing full stop or exclamation mark is taken off,
+  and a ";" only where it split a block; "...", "…" and a ";" that ends a block or a heading stay, so the sentence is
+  never a permission. Tests: `payments/merchant-rules/tests/cases.json` (three "unclear"; every earlier decision the
+  same) and the selftest.
+- **In /agents.md, "check out" a thing is looking, and a sentence that leads on isn't a permission**
+  (`payments/merchant-rules/vault/MerchantRules.swift` permissiveClauses, rulesBlocks, parseAgentsMD; docs/payments.md
+  "Paying for things"). "Agents may check out our catalog and compare prices." read as checkout permission, and so did
+  "Agents may buy:" or a heading "## Checkout is open to agents:" before a link (their closing ":" was taken off). Now
+  "check out" counts only on its own ("Agents may check out." still allows), only a full stop, an exclamation mark or
+  the ";" a sentence was split at is taken off (a ":" or "," stays, so the sentence is never a permission), and a file
+  past 256 KiB (what's read) is "can't tell". Tests: `payments/merchant-rules/tests/cases.json` (five "unclear", two
+  "allowed"; every earlier decision the same) and the selftest.
+- **An /agents.md allows card entry only with an explicit checkout permission** (`payments/merchant-rules/vault/
+  MerchantRules.swift` parseAgentsMD, rulesBlocks; SECURITY.md and docs/payments.md, "Paying for things"). A file
+  holding only a title, a documentation link or a contact line ("# Checkout Policy for AI Agents" then "Docs:
+  https://..."), or one asking its permission as a question ("Agents may buy?"), read as nothing against card entry.
+  Now a found, non-empty file needs a permission naming buying, ordering, paying or checkout to read as allowed, and a
+  sentence or heading that ends in "?" is never a permission. An empty file reads as before. Tests:
+  `payments/merchant-rules/tests/cases.json` (those four: "unclear"; every earlier decision the same), the selftest
+  ("# Agents" then "Thank you." alone is now "can't tell").
+- **An /agents.md is understood only when the vault can read all of it** (`payments/merchant-rules/vault/
+  MerchantRules.swift` parseAgentsMD, rulesCheckoutWords; SECURITY.md and docs/payments.md, "Paying for things"). A
+  file with no permission in it was held only to its sentences about checkout or agents, so "Exclusively via our
+  API.", "With written permission.", a ban in French or Japanese, or a ban split by zero-width spaces read as nothing
+  against card entry, and an agent card paid. Now every sentence, fragment and heading must be recognised, whether or
+  not the file grants anything; an invisible or default-ignorable character, or a letter outside ASCII, makes it
+  "can't tell" too; and a permission only to browse, compare, search or fill a cart isn't permission to check out.
+  More stores read "can't tell" (any prose the vault doesn't recognise): the accepted cost. Every earlier corpus
+  decision is the same. Tests: `payments/merchant-rules/tests/cases.json` (those cases, a thank-you line that doesn't
+  hide the next one, browse-only and cart-only permissions: "unclear"; they read "allowed" on the build before), the
+  selftest ("Shipping takes three days." alone is now "can't tell").
+- **A ban or a handoff in /agents.md is found where it's recognised** (`payments/merchant-rules/vault/MerchantRules.swift`
+  parseAgentsMD; SECURITY.md, "Paying for things"). The understood check read the file's blocks (blockquote markers
+  stripped, wrapped lines joined), but the bans and handoffs were looked for in the whole file as one text, markers and
+  all: "> No automated" / "> checkout." and "> Ask the buyer to" / "> complete checkout." beside a permission were
+  recognised as rules but enforced as neither, so an agent card paid. Now one parse decides both: bans and handoffs are
+  found in the same blocks and sentences. Tests: `payments/merchant-rules/tests/cases.json` (those two, a ban and a
+  handoff, and their wrapped list-item variants: forbidden; a numbered item's wrapped card-entry ban: forbidden; a ban
+  split across two headings and a paragraph is now "unclear", where the whole-file text read it as a ban: never
+  allowed either way), the selftest.
+- **A permission in /agents.md counts only in a file the vault can read in full** (`payments/merchant-rules/vault/
+  MerchantRules.swift` parseAgentsMD, rulesNeutralLines; SECURITY.md and docs/payments.md, "Paying for things"). A
+  condition with none of the restricting words ("Agents may buy." then "After obtaining written authorization.", "With
+  written permission.", "Exclusively via our API.") still read as permission. Now, in a file that grants permission,
+  every other sentence, fragment and heading must be recognised: a ban, a handoff, a permissive form, a title that only
+  names the topic, a thank-you, or a contact line that's only a web or email address; anything else makes it "can't
+  tell". A file without a permission is read as before. More stores read "can't tell" (one with API documentation
+  beside its permission, say): the accepted cost. Tests: `payments/merchant-rules/tests/cases.json` (those three, two
+  files with API documentation beside a permission: "unclear"; the permissive file with a "See https://... for details,
+  e.g. returns." line is now "unclear" too, and a copy with only "Help: https://..." is "allowed"), the selftest.
+- **A permission in /agents.md counts only in a file with nothing restrictive left over** (`payments/merchant-rules/
+  vault/MerchantRules.swift` parseAgentsMD, rulesRestrictiveWords; SECURITY.md and docs/payments.md, "Paying for
+  things"). A qualification in another paragraph, list item or heading still fell away: "Agents may buy." then "Only
+  with prior written consent." as two paragraphs or two list items, and "## Automated checkout" then "### Disabled",
+  read as permission. Fixing such cases one at a time kept leaving the next, so the rule is now conservative by
+  construction: a word that restricts or qualifies (a short fixed list: only, unless, if, but, must, require, prior,
+  consent, approval, confirm, human, buyer, customer, not, no, never, disabled, prohibited, reserved, restricted, limit,
+  up to, suspend, ban, block and their forms) anywhere in the file outside a rule the vault knows or a permissive form
+  makes the whole file "can't tell". More stores read "can't tell" for agent cards (they hand payment to you; an asking
+  card's question says so): that's the accepted cost. Tests: `payments/merchant-rules/tests/cases.json` (those cases
+  and one with a "human" under another heading: "unclear"; every permissive file still "allowed"), the selftest.
+- **A permission in /agents.md counts only with nothing qualifying it in its block** (`payments/merchant-rules/vault/
+  MerchantRules.swift` rulesBlocks, parseAgentsMD; SECURITY.md and docs/payments.md, "Paying for things";
+  payments/merchant-rules/README.md). Every line was read as a sentence of its own, and a sentence with no topic word
+  didn't count, so a condition wrapped onto the next line or after a semicolon fell away: "Agents may complete
+  checkout" then "only if a human confirms." read as plain permission, and so did "Agents may check out; only with
+  prior written consent.". Now a blank line, a heading or a list item starts a block, the lines of a paragraph or a list
+  item are read together, and a permission counts only when every other sentence in its block is a rule the vault
+  knows or permissive too: anything else there makes the rules "can't tell". Tests: `payments/merchant-rules/tests/
+  cases.json` (those three: "unclear"; the permissive file with a help link now has the link in a paragraph of its
+  own, since a sentence beside a permission now makes it "can't tell"), the selftest (the same, a list item's wrapped
+  line, Windows line ends).
+- **An /agents.md rule the vault can't read is "can't tell", never permission**
+  (`payments/merchant-rules/vault/MerchantRules.swift` parseAgentsMD; SECURITY.md and docs/payments.md, "Paying for
+  things"; payments/merchant-rules/README.md). A store's /agents.md that said "Do not automate checkout." matched none
+  of the patterns the vault looks for, so it counted as read and understood with nothing against card entry, and an
+  agent card paid there without asking. Reading the file and understanding it are told apart now: every sentence that
+  speaks of checkout, payment, purchases, orders, agents, bots, scripts or automation must be a ban or a handoff the
+  vault knows, a heading that only names them, or plainly permissive as a whole: one of a few fixed forms ("Agents may
+  browse, compare and buy for a buyer.", "Checkout is open to agents.", "Automated purchasing is welcome.") with nothing
+  after it. A permission word alone doesn't make a sentence permission: "Agents can purchase up to $50.", "Agents may
+  complete checkout if the buyer is present.", "Agents may complete checkout via our API." and "Agents may browse, but
+  checkout is reserved for customers." are "can't tell". Each list item and each heading is read on its own (a list
+  whose items have no full stops was one sentence, so "Agents may browse products" hid the next item's "Automated
+  checkout is disabled"), and sentences end at a full stop, question mark, exclamation mark or semicolon followed by a
+  space (a web address, a domain or "e.g." no longer splits one). Any other such sentence makes the rules "can't tell": an agent card refuses there (hand
+  payment to the user), and an asking card's question and its summary say "can't tell", so your own confirmation still
+  decides. Its record says `agents_md_understood: false` then (only then: a ban's or a handoff's record is as it was).
+  Bans and handoffs are found as before; but rules the vault can't read in full are now "can't tell" for agent cards,
+  so some stores whose rules read as permission before (a sentence with "may" or "can" in it) now hand payment to you.
+  Tests: `payments/merchant-rules/tests/cases.json` (that sentence and close variants, permissions with a condition, a
+  limit, another channel or a "but", and list items without full stops: "unclear"; permissive files, with a web address
+  and "e.g.": still "allowed"), the selftest, and `tests/test_vault_payments.py` section 15 (an agent card refused at
+  six such stores before anything is read from the page; an asking card's question says "can't tell" and its approval
+  goes ahead).
+- **A total is read only when its whole line is an amount, or it's refused** (`vault/Payments.swift` amountLine,
+  parsePageTotal; SECURITY.md and docs/payments.md, "Paying for things"). The total after "Total" was matched by a
+  pattern that could stop early: `$1.2345` read as USD 1.00, `$12.34.56` as USD 12.34, `CHF 1'234.50` as CHF 1.00, and
+  that prefix could pass the caps and appear in the approval. Five rounds of checks on what may follow the number each
+  left a sibling (an exponent, invisible characters, a magnitude word, a currency after the number, a line break), so
+  the amount is now read only by a full match of its whole line, conservative by construction: what follows the label
+  on its line, or, when that holds only separators, the next non-empty line (lines split at every line break first; a
+  vertical tab, a form feed, U+2028, U+2029 or U+0085 near the total refuses it) must be exactly `[CUR] NUMBER [CUR]`
+  with at most one phrase (`incl. VAT`, `incl. tax`, `including VAT`, `tax included`, `VAT included`, `N item(s)`,
+  `(N item(s))`) and a full stop; CUR is a currency symbol the vault reads or an upper-case ISO 4217 code it supports,
+  the same one when both are there. Any other word, number, symbol, punctuation, currency, or a character outside
+  printable ASCII, the listed spaces and € £ ¥ ₹ refuses it, and so does such a character on the next line. More
+  totals are refused (the agent hands payment to you): the accepted cost. Changed decisions over the review rounds:
+  "Total $100.00 Total savings $1.00" on one line, "Total $12.34 | 2 items", "Total $12.34 2" and anything with a
+  word after the amount other than those phrases ("$12.34 Pay now") are refused; "Total $12.34 (2 items)" and "Total
+  12.34USD" read. Tests: the selftest's page totals (every shape from the reviews) and `tests/test_vault_payments.py`
+  section 15 (S2, T3, T7-T11: those totals refused, "Total $1.23 2 items", "Total $1, 2 items", "Total $2 2 items" and
+  "Total:" with "$0.50 incl. VAT" on the next line paid as they say); section 7's totals with two places now on lines
+  of their own, as a page lays them out. Its edges (round seven): nothing is read past the 1,024 characters read after
+  the label or the end of a page's text cut at 8,192 (an amount's line, or the next, that goes on past it is refused);
+  the next non-empty line can't carry the amount on (a line starting with anything but a word, or with a single
+  letter, a currency code in any case, or a scale or operator word: "$1.5" then "million", "K", "GBP", "+ $990" are
+  refused; "Pay now" is fine); a line with a digit is an amount or a refusal, so "Total MX$1000.00" or "Total 1000
+  pesos" beside a second "Total $1.00" refuses the total; "Total savings" (a part of the price named after the label)
+  isn't a place; an item count is 1-9999 without a leading zero, and three digits right after a number with no cents
+  refuse it ("$1 500 items"); a thin space counts in the word before the label ("Sub\u2009total"). Test: T12. Round
+  eight: nothing cut is read as whole. The VM's `secret-fill` now says when it cut a text at 8,192 (`cut`; the page's
+  script slices UTF-16 units), and the vault also counts a text that reaches 8,192 in characters, UTF-16 units or
+  scalars as cut (an older helper); a cut total element is refused outright, so a second "Total" past the cut can't
+  hide. Human mode says, per place, whether its 120 characters stopped short of the page's text, and whether the page
+  was cut where it was read (a node at 4,096, the page at 65,536, the walk's limits): a cut page is refused, and a
+  place cut in its amount's line or the next refuses the total. A "Total" whose amount's line is the last one read
+  refuses whatever that line holds; a number with no currency and no cents ("Total 1000") and a currency apart from
+  its amount ("Total $" above "1000.00") refuse rather than pass the place over; more than 50 places or 20 texts refuse
+  rather than truncate; the whole next line is read (a digit, a currency symbol, an operator, a currency code in any
+  case or a scale word anywhere, "CA$", "(USD)", a single word other than a few ordinary page words: "BTC", "pesos");
+  any invisible character or space before the label is skipped ("Sub\u00adtotal"). Changed: "Total $100.00" then
+  "Total savings $1.00" on the next line is refused. Test: T13. Round nine recognises what's around the amount
+  instead of deny-listing it: the line after an amount must hold only ordinary checkout words ("Place order", "Pay
+  now.", "Continue to payment", "Back to cart", "I agree to the terms"), so "British pounds", "Pay BTC", "charged per
+  item", "every month" and any line with a word the vault doesn't know refuse the total ("Shipping calculated at next
+  step" too: the accepted cost); a place is passed over only when its line and the next non-empty one hold no digit,
+  currency symbol or currency code as any word in any case, no unusual line break is near it and neither goes on past
+  what's read ("Total DUE EUR", "Total usd", "Total due" above "$1000.00" refuse); the word before the label is read
+  from all the text before it, an invisible character right before the label refuses the place, and in human mode 40
+  characters of spaces before it do too; human mode matches the label as the vault does ("Order\u00a0Total" is a
+  second place). Test: T14. Round ten: the word before the label never crosses a line break into a part of the price
+  ("Apply discount" or "Free shipping" on the line before "Total" refuses the place), any punctuation or symbol on
+  its line is a separator ("Sub/total" is a subtotal), a part of the price anywhere on the label's line refuses it
+  ("Item(s) total", "Subtotal $10.00 Tax $0.80 Total $10.80" on one line), and an invisible or combining character
+  in that word refuses it ("Ship\u00adping total"); human mode's 40-character slice is measured in any unit;
+  `--total-label` must be words of letters with single spaces and no currency code ("Total: 1", "Total USD",
+  "Total " refused); a place is passed over only when nothing up to the next place could be its amount ("Total due",
+  "including taxes", "$1000.00" refuses); the line after an amount is one of a fixed set of whole checkout lines
+  ("a guest", "now", "add shipping", "Free shipping", "Continue to shipping" refuse). Test: T15. Round eleven is a
+  redesign: ten rounds of narrowing the reasoning around a match (the word before the label, the word after it, the
+  pass-over, the window) each reopened at a new edge, so the total is now read by whole lines. `--total-label` is one
+  of a fixed set (Total, Order total, Grand total, Total due, Amount due, Balance due, Total amount, Estimated total,
+  Total payable). Every line that says "total" or "due" must be exactly the label (a PLACE) or a part of the price
+  (a PART: "Subtotal", "Sub-total", "<part> total", "total <part>"), with at most one ":" and its amount on the line
+  or exactly the next line, or the page is refused; a line that isn't plain ASCII refuses it near such a line;
+  the line before a PLACE can't end in a part of the price, the line after its amount is absent or a known checkout
+  line ("Pay now," and a lone "payment" no longer are); exactly one PLACE. Human mode's helper now sends every line
+  that says "total" or "due", from its start. Gone: labelContext, the pass-over, the next-word skip, the 1,024-character
+  window, amountish. Changed: "Order total 12.34" or "Grand total: 42.00 EUR" with the default label, "Total summary"
+  headings, "Sub/total", a one-line subtotal summary, "Shipping" right above "Total" and lines that mention "due" in
+  any other way are refused; a long line is read whole ("Total", 1,022 spaces, "$1000.00" is USD 1000.00). Test: T16.
+  Round twelve closes the honest-page gaps and leaves the deceptive-page boundary documented: a human-mode line cut
+  before its "Total" refuses instead of dropping out, and the helper refuses a line that says total longer than its
+  slice and an element holding others whose own text has a digit, a currency symbol, "total" or "due" (only leaves are
+  read as lines); the line before the total must end in an amount or be a heading (Order summary, Summary, Your order,
+  Order details, Payment, Checkout, Cart), so "VAT", "Item(s)", "Tax (8%)" or "-" there refuses it; a control
+  character other than a tab or a line break anywhere refuses the text (the helper no longer strips them); a part of
+  the price may be zero ("Tax total $0.00"). Look-alike letters, words split across elements or spaced out, and text in
+  images or CSS are a deceptive page's to use: SECURITY.md "Accepted limits" and docs/payments.md say so, and what the
+  controls are. Test: T17.
 - **A result the hub's checks didn't finish no longer goes out as if checked** (`lib/hubguards/__init__.py` run_each;
   SECURITY.md "The hub and its guards", "Hidden page text"). The steps the hub runs on a call's result shared one try:
   one that raised skipped every step after it, and the answer still went out. A `run_steps` answer whose

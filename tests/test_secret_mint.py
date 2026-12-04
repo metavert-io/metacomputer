@@ -624,7 +624,8 @@ class Vault:
                     "LANG": "en_US.UTF-8", "MCOMP_VAULT_TEST_IGNORE_AGENT": "1", "MCOMP_EVENTS_SPOOL": os.path.join(TD, "spool"),
                     "MCOMP_VAULT_TEST_LOCAL_AUTH": "allow", "MCOMP_VAULT_TEST_MINT_ENDPOINT": endpoint,
                     "MCOMP_VAULT_TEST_MINT_TIMEOUT": "4", "MCOMP_VAULT_TEST_MINT_ANY_PYTHON": "1",
-                    "MCOMP_VAULT_TEST_MINT_RECORD_FAIL": os.path.join(TD, "record-fail")}
+                    "MCOMP_VAULT_TEST_MINT_RECORD_FAIL": os.path.join(TD, "record-fail"),
+                    "MCOMP_VAULT_TEST_LOCK_BEFORE_MINT": os.path.join(TD, "lock-before-mint")}
         os.makedirs(self.env["HOME"], exist_ok=True)
         os.makedirs(self.env["MCOMP_EVENTS_SPOOL"], exist_ok=True)
         self.unlock = None
@@ -1467,7 +1468,26 @@ def fix_checks(v, store, deploy, flaky_flag, paths):
               and all(u.get("target") == "spy" and "key_id" not in u for u in e.get("unknowns", [{}]))
               and leak not in r.stdout + r.stderr + info + audit + spool + v.unlock.text()[n_unlock:], (j, e))
 
-    for f, title in ((_f0, "F1: a rotation never touches another key's names."), (_f1, 'F2 and F14: a rotation reaches every destination the old key went to; revoke names them'), (_f3, 'A4 + A5: a rotation keeps its target; a mint rule is removed'), (_f4, 'A11: a mint rule asked for straight at the socket (no termin'), (_f5, 'F5: a create whose answer never comes (the connection cut af'), (_f6, "F7 / A2: a vendor's words never reach anything."), (_f7, "A3: an id that's the value itself: never recorded or shown."), (_f8, "F17: a key that isn't one, and deleting it fails: kept with "), (_f9, 'F8 / A6: a retry needs a rule that still covers it; without '), (_f10, 'F9: a retry goes through the required audit sink, as a mint '), (_f11, '(The spy adapter was changed above, to see the pin refuse it'), (_f12, "F15 / A9: the owner's revoke waits for a mint of the same na"), (_f13, "F16: every destination took it, but the record couldn't be w"), (_f14, "F18: everything is checked again after the owner's answer."), (_f15, 'F19: an invalid --for never reaches the reason, the audit lo'), (_f16, 'F11: --passphrase with no --lifetime, for a kind whose keys '), (_f17, 'F20: the wrapper takes one of --kinds and --rules, once.'), (_f18, 'F3 / A10: a key is deleted with the setup that made it, even'), (_r1, "R1: resolving a cut-off rotation puts the old key back"), (_r2, "R2: a record this version doesn't know counts as unknown"), (_p2, "P2: no answer field holding the minted value is recorded")):
+    def _m3():
+        # M3: a create the vault's locking stops before any of its request reached the adapter: the vendor got nothing, so
+        # it's not_created (the reservation restored), never an unknown key that blocks the next mint until the owner acts.
+        flag = os.path.join(TD, "lock-before-mint")
+        open(flag, "w").close()
+        r, j = v.mint("spy-key", "--for", "spy", "--as", "spy/M3")
+        os.remove(flag)
+        try:
+            v.unlock.wait(15)
+        except AssertionError:
+            pass
+        UNLOCK_TEXT.append(v.unlock.text())
+        v.start_unlock()
+        e = entry_of(v, "spy/M3")
+        r2, j2 = v.mint("spy-key", "--for", "spy", "--as", "spy/M3")
+        check("M3: a create stopped by the vault's locking before its request reached the adapter is not made and leaves no "
+              "record (no unknown key): after a new unlock the same mint goes ahead", r.returncode != 0 and not e
+              and "unknown" not in json.dumps(j) and r2.returncode == 0, (j, e, j2))
+
+    for f, title in ((_f0, "F1: a rotation never touches another key's names."), (_f1, 'F2 and F14: a rotation reaches every destination the old key went to; revoke names them'), (_f3, 'A4 + A5: a rotation keeps its target; a mint rule is removed'), (_f4, 'A11: a mint rule asked for straight at the socket (no termin'), (_f5, 'F5: a create whose answer never comes (the connection cut af'), (_f6, "F7 / A2: a vendor's words never reach anything."), (_f7, "A3: an id that's the value itself: never recorded or shown."), (_f8, "F17: a key that isn't one, and deleting it fails: kept with "), (_f9, 'F8 / A6: a retry needs a rule that still covers it; without '), (_f10, 'F9: a retry goes through the required audit sink, as a mint '), (_f11, '(The spy adapter was changed above, to see the pin refuse it'), (_f12, "F15 / A9: the owner's revoke waits for a mint of the same na"), (_f13, "F16: every destination took it, but the record couldn't be w"), (_f14, "F18: everything is checked again after the owner's answer."), (_f15, 'F19: an invalid --for never reaches the reason, the audit lo'), (_f16, 'F11: --passphrase with no --lifetime, for a kind whose keys '), (_f17, 'F20: the wrapper takes one of --kinds and --rules, once.'), (_f18, 'F3 / A10: a key is deleted with the setup that made it, even'), (_r1, "R1: resolving a cut-off rotation puts the old key back"), (_r2, "R2: a record this version doesn't know counts as unknown"), (_p2, "P2: no answer field holding the minted value is recorded"), (_m3, "M3: a create stopped before its request went is not made")):
         safe(title, f)
         for leftover in (flaky_flag, os.path.join(TD, "record-fail"), os.path.join(TD, "spy-slow"), os.path.join(TD, "spy-answer.json")):
             if os.path.exists(leftover):      # (a group that stopped early leaves nothing for the next)

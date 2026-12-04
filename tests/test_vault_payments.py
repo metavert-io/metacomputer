@@ -9,7 +9,8 @@ No VM needed; the approach of tests/test_vault_codes.py: a TEST build of mcomp-v
 script), every passphrase and card part typed into a pseudo-terminal, approvals typed at the unlock terminal (never a
 Touch ID dialog: a test build has none). Card numbers are test numbers only (4242 4242 4242 4242, 4000 0566 5566 5556,
 5555 5555 5555 4444); the merchants are a server on this Mac's loopback (MCOMP_VAULT_TEST_FETCH_LOOPBACK, test builds
-only) and a stand-in for Shopify's `shop` CLI. The checks named "F1" to "F16" are the fixes for the audit's findings.
+only) and a stand-in for Shopify's `shop` CLI. The checks named "F1" to "F16" are the fixes for the audit's findings
+(and P1-P4, P8, P9, in section 15, those of the payment rails' audit).
 
 Optional: MCOMP_AP2_SDK_PYTHON (a Python with AP2's SDK dependencies) and MCOMP_AP2_SDK_PATH (a checkout of
 google-agentic-commerce/AP2's code/sdk/python) also verify the AP2 mandates with AP2's own verifier.
@@ -72,7 +73,7 @@ def flag(n):
     return False
 def val(n, default=None):
     p = os.path.join(d, n)
-    return open(p).read() if os.path.exists(p) else default
+    return open(p, newline="").read() if os.path.exists(p) else default     # as written: a CRLF stays two characters
 raw = sys.stdin.buffer.read()
 try:
     req = json.loads(raw)
@@ -91,7 +92,8 @@ if rec["human"]:
     origin = val("human-origin", origins[0])
     if req.get("mode") == "total":
         texts = json.loads(val("human-totals", '["Total $9.99"]'))
-        out = {{"ok": True, "mode": "total", "origin": origin, "texts": texts, "befores": json.loads(val("human-befores", json.dumps([""] * len(texts))))}}
+        out = {{"ok": True, "mode": "total", "origin": origin, "texts": texts, "befores": json.loads(val("human-befores", json.dumps([""] * len(texts)))),
+               "cuts": json.loads(val("human-cuts", json.dumps([False] * len(texts)))), "cut": val("human-cut", "0") == "1"}}
     elif origin not in origins:
         out = {{"ok": False, "denied": True, "reason": "the human-mode site is " + origin + ", which isn't allowed here"}}
     elif req.get("mode") == "check":
@@ -108,6 +110,8 @@ elif user == "mcfill":
         out = {{"ok": False, "denied": True, "reason": "no open tab on " + ", ".join(tops) + " in the driver's Chrome; open the site first"}}
     elif mode == "read":
         out = {{"ok": True, "mode": "read", "origin": origin, "text": val("read-text", "Total $12.34")}}
+        if os.path.exists(os.path.join(d, "read-cut")):
+            out["cut"] = val("read-cut") == "1"     # what the helper says (an older helper says nothing)
         if req.get("what") == "total":
             out["visible"] = val("total-visible", "1") == "1"
     elif flag("swap-next"):
@@ -266,14 +270,31 @@ if (a[0] === "account") say({ ok: true, v: 1, data: { signed_in: true, buyer: { 
 if (a[0] === "checkout" && a[1] === "get") {
   const n = Number(val("gets", "0")) + 1;
   fs.writeFileSync(path.join(d, "gets"), String(n));
+  // A read that closes its outputs and runs on for SECONDS ("close-and-sleep"): only a deadline that watches the
+  // process, not its outputs, ends it before then.
+  if (has("close-and-sleep")) {
+    fs.closeSync(1); fs.closeSync(2);
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(val("close-and-sleep")) * 1000);
+    fs.writeFileSync(path.join(d, "slept-through"), "1");
+    process.exit(0);
+  }
+  // A slow read: "N:SECONDS" makes read number N take that long (the unlock may run out meanwhile).
+  if (has("slow-get") && Number(val("slow-get").split(":")[0]) === n) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(val("slow-get").split(":")[1]) * 1000);
   let total = Number(val("checkout-total", "1579"));
   if (n >= 2 && has("reprice-after-first")) total += 500;          // the merchant repriced it while the user was being asked
   const quantity = has("requantity-after-first") ? (n >= 2 ? 1.9 : 1.1) : (has("requantity-big") ? "__BIG__" : 1);
-  const body = JSON.stringify({ ok: true, v: 1, data: { id: a[2], status: val("checkout-status", "ready_for_complete"), currency: "USD",
+  const co = { id: a[2], status: val("checkout-status", "ready_for_complete"), currency: "USD",
     buyer: { email: "never-print@example.com" }, line_items: [{ id: "line-a", quantity }],
     totals: [{ type: "subtotal", amount: total - 129 }, { type: "total", amount: total }],
     payment: { instruments: [has("instrument-big") ? { id: "instrument-a", handler_id: "shop_pay", type: "shop_pay", n: "__IBIG__" } : { id: "instrument-a", handler_id: "shop_pay", type: "shop_pay" }] },
-    continue_url: "https://stand-in-store.example/checkouts/x" } });
+    continue_url: "https://stand-in-store.example/checkouts/x" };
+  // Currencies as the test sets them (JSON values): the checkout's own ("absent": none), its total's, its subtotal's.
+  if (has("co-currency")) { const c = JSON.parse(val("co-currency")); if (c === "absent") delete co.currency; else co.currency = c; }
+  if (has("total-currency")) co.totals[1].currency = JSON.parse(val("total-currency"));
+  if (has("subtotal-currency")) co.totals[0].currency = JSON.parse(val("subtotal-currency"));
+  // ...and the payable total's, at the second read only (after the approval): "total-currency-2".
+  if (has("total-currency-2") && n >= 2) co.totals[1].currency = JSON.parse(val("total-currency-2"));
+  const body = JSON.stringify({ ok: true, v: 1, data: co });
   // Two integers past what a 64-bit number holds, written as JSON numbers (JavaScript can't hold them, so as text).
   process.stdout.write(body.replace('"__BIG__"', n >= 2 ? "18446744073709551617" : "18446744073709551616").replace('"__IBIG__"', "18446744073709551616") + "\n");
   process.exit(0);
@@ -292,6 +313,8 @@ if (a[0] === "checkout" && a[1] === "complete") {
     data.totals = [{ type: "total", amount: Number(val("complete-total", val("checkout-total", "1579"))) }];
     data.currency = val("complete-currency", "USD");
     if (has("complete-total-currency")) data.totals[0].currency = val("complete-total-currency");
+    // Another total in the answer (a subtotal) and its currency, as JSON (a code, a number, null).
+    if (has("complete-subtotal-currency")) data.totals.push({ type: "subtotal", amount: data.totals[0].amount - 129, currency: JSON.parse(val("complete-subtotal-currency")) });
   }
   say({ ok: true, v: 1, data });
 }
@@ -903,12 +926,30 @@ def offline_human():
             ("paragraph", "", S(show), "Total $10.80", None, []), ("paragraph", "", S(show), "Total savings $1.00", None, []),
             ("entry", "Card number", S(show, ed), "", None, [])]
     t = tvc.FakeTree("Firefox", [tvc.firefox("http://localhost:8000/checkout.html", "http://localhost:8000/checkout.html", "Checkout", page)])
-    got = H.page_text(t, t.pid, None, ["http://localhost:8000"], "Total")
-    o, texts, befores = tuple(got) + (None,) * (3 - len(got))           # an older helper gives no befores
+    o, texts, befores, cuts, cut = H.page_text(t, t.pid, None, ["http://localhost:8000"], "Total")
     check("human mode: every place \"Total\" is (not \"Subtotal\") on the site the address bar names comes back for the vault to read, "
-          "with the words before it (F12: so \"Sub-total\" isn't taken for the total)",
-          o == "http://localhost:8000" and len(texts) == 3 and texts[1].startswith("Total $10.80") and texts[2].startswith("Total savings")
-          and befores is not None and len(befores) == 3 and befores[0].endswith("Sub-"), (o, texts, befores))
+          "with the words before it (F12: so \"Sub-total\" isn't taken for the total), and nothing cut on a short page",
+          o == "http://localhost:8000" and len(texts) == 4 and [t.strip()[:12] for t in texts] == ["Subtotal $10", "Sub-total $1", "Total $10.80", "Total saving"]
+          and befores is not None and len(befores) == 4 and befores[2].endswith("Sub-total $10.00 \n") and cuts == [False] * 4 and cut is False,
+          (o, texts, befores, cuts, cut))
+    # T13 (the eighth review): what was cut is said. Each place's 120 characters say whether they stopped short of the
+    # page's text; the page says whether its own text was cut where it was read (a node at 4,096, the page at 65,536, the
+    # walk at its node limit).
+    def human_read(nodes):
+        tt = tvc.FakeTree("Firefox", [tvc.firefox("http://localhost:8000/c", "http://localhost:8000/c", "Checkout", nodes)])
+        return H.page_text(tt, tt.pid, None, ["http://localhost:8000"], "Total")
+    para = lambda x: ("paragraph", "", S(show), x, None, [])
+    one = human_read([para("Total $1.5" + "\u00a0" * 105), para("million " * 5)])     # (a line longer than 120 refuses: T17)
+    long_node = human_read([para("Total $12.34"), para("Place order"), para("x" * 5000)])
+    many = human_read([para("Total $12.34"), para("Place order")] + [para("y" * 4000) for _ in range(18)])
+    deep = (lambda f: f(f, 70))(lambda f, n: ("section", "", S(show), "", None, [f(f, n - 1)] if n else [para("Total $9.00")]))
+    walk_cut = human_read([para("Total $12.34"), para("Place order"), deep])
+    check("T13: human mode: a place whose 120 characters stop short of the page's text says so (\"Total $1.5\", 105 no-break spaces, "
+          "\"million\" in the next node), and the page says it was cut when a node's text reaches 4,096, the page's 65,536, or the "
+          "walk its depth limit; a short page says neither",
+          one[3] == [True] and len(one[1][0]) == 120 and one[4] is False and long_node[4] is True and many[4] is True
+          and walk_cut[4] is True and cuts == [False] * 4 and cut is False,
+          (one[3:], long_node[3:], many[3:], walk_cut[3:]))
     try:
         H.page_text(t, t.pid, None, ["https://shop.example"], "Total")
         ok = False
@@ -1269,7 +1310,7 @@ def run(td, procs):
     # --- 1. a purchase that asks: the question names the site, the page's total and the card's label -----------------
     with section('1. a purchase that asks: the question names the site, the pa'):
         srv.agents, srv.ucp = OPEN_AGENTS, {"payment": {"handlers": [{"id": "com.google.pay"}]}}
-        sflag("read-text", "Subtotal $10.00 Tax $0.80 Total $12.34")
+        sflag("read-text", "Subtotal $10.00\nTax $0.80\nTotal $12.34")
         p = bg("pay", "visa", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total", "--fill", "number=#cc", "--fill", "exp=#exp",
                "--fill", "cvc=#cvc", "--fill", "name=#holder", "--fill", "zip=#zip")
         u.expect("Type visa to allow this one purchase", timeout=60)
@@ -1348,13 +1389,13 @@ def run(td, procs):
         check("F6: while it's open, the hub's file has the security code's length, the postal code's shape and a salted name fingerprint, "
               "never a part", hint.get("cvc_len") == 3 and hint.get("zip_shape") == "AA9 9A9" and hint.get("name", {}).get("words") == 3
               and not any(v in json.dumps(active) for v in VALUES) and stat.S_IMODE(os.stat(os.path.join(vdir, "purchases-active.json")).st_mode) == 0o600, active)
-        sflag("read-text", "Subtotal $10.00 Tax $0.80 Total $99.00")
+        sflag("read-text", "Subtotal $10.00\nTax $0.80\nTotal $99.00")
         n2 = len(calls())
         r = client("pay", "--purchase", pid2, "--vm", "pvm", "--field", "number")
         check("a page whose total went up after the approval (USD 12.34 -> 99.00) gets nothing more: refused, nothing typed",
               r.returncode == 2 and "over the USD 12.34 you approved" in js(r.stdout).get("reason", "") and not any(c["has_value"] for c in calls()[n2:]),
               r.stdout[-300:])
-        sflag("read-text", "Subtotal $10.00 Tax $0.80 Total $12.34")
+        sflag("read-text", "Subtotal $10.00\nTax $0.80\nTotal $12.34")
         n2 = len(calls())
         sflag("swap-next")
         r = client("pay", "--purchase", pid2, "--vm", "pvm", "--field", "number")
@@ -1870,16 +1911,16 @@ def run(td, procs):
         sflag("read-text", "Sub-total $10.00 Shipping $2.00")
         r = client("pay", "visa", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
         check("F12: \"Sub-total $10.00\" isn't the payable total (nor \"Sub total\", \"Items total\"): refused, nothing asked",
-              r.returncode == 2 and "no amount follows" in js(r.stdout).get("reason", "") and "Type visa" not in u.text()[t12a:], r.stdout[-300:])
-        sflag("read-text", "Total $12.00 Pay now Total $12.00")
+              r.returncode == 2 and "the total couldn't be read" in js(r.stdout).get("reason", "") and "Type visa" not in u.text()[t12a:], r.stdout[-300:])
+        sflag("read-text", "Total $12.00\nCheckout\nTotal $12.00")        # (each on a line of its own, as a page lays them out)
         r = client("pay", "visa", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
         check("F12: two places that show a total, even the same amount: unclear, refused (the agent hands payment over)",
               r.returncode == 2 and "unclear which is the total" in js(r.stdout).get("reason", "") and "Type visa" not in u.text()[t12a:], r.stdout[-300:])
         sflag("read-text", "Total $100.00 Total savings $1.00")
         r = client("pay", "visa", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total", "--total-label", "Total savings")
         check("F12: --total-label can't name a part of the price (\"Total savings\"): refused before anything is read or asked",
-              r.returncode == 2 and "part of the price" in js(r.stdout).get("reason", "") and "Type visa" not in u.text()[t12a:], r.stdout[-300:])
-        sflag("read-text", "Total $100.00 Total savings $1.00")
+              r.returncode == 2 and "--total-label must be one of" in js(r.stdout).get("reason", "") and "Type visa" not in u.text()[t12a:], r.stdout[-300:])
+        sflag("read-text", "Total $100.00\nPlace order\nTotal savings $1.00")   # (the line right after an amount may hold no amount)
         p = bg("pay", "visa", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
         u.expect("Type visa to allow this one purchase", timeout=60)
         t12 = u.text()
@@ -1892,10 +1933,14 @@ def run(td, procs):
         sunflag("total-visible")
         check("F12: a total element that isn't shown on the page is refused (hidden text isn't a total)", r.returncode == 2
               and "isn't shown" in js(r.stdout).get("reason", ""), r.stdout[-300:])
-        sflag("read-text", "Total $12.00 Discount -$7.00 Total $5.00")
+        sflag("read-text", "Total $12.00\nCheckout\nTotal $5.00")            # (a checkout action after one, a heading before the other)
         r = client("pay", "visa", "--vm", "pvm", "--origin", SITE, "--total-selector", "#totals")
-        check("F12: two different amounts after \"Total\": unclear, refused, and the agent is told to hand payment over", r.returncode == 2
-              and "different amounts" in js(r.stdout).get("reason", "") and "handoff" in js(r.stdout), r.stdout[-300:])
+        sflag("read-text", "Total $12.00\nApply discount\nTotal $5.00")      # ("discount" on the line before the second)
+        r2 = client("pay", "visa", "--vm", "pvm", "--origin", SITE, "--total-selector", "#totals")
+        check("F12: two different amounts after \"Total\": unclear, refused, and the agent is told to hand payment over; with "
+              "\"Apply discount\" between them (a part of the price on the line before the second), refused too, never read as "
+              "the first", r.returncode == 2 and "different amounts" in js(r.stdout).get("reason", "") and "handoff" in js(r.stdout)
+              and r2.returncode == 2 and "handoff" in js(r2.stdout), (r.stdout[-300:], r2.stdout[-300:]))
         sflag("read-text", "Total $0.00")
         r = client("pay", "visa", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
         check("F3, F12: a zero total is refused (a purchase of nothing can't pad the spending record)", r.returncode == 2 and "zero" in js(r.stdout).get("reason", ""),
@@ -1908,8 +1953,8 @@ def run(td, procs):
         r = client("pay", "visa", "--vm", "pvm", "--origin", SITE, "--human")
         sunflag("human-befores")
         check("F12: human mode: a \"total\" the browser shows right after \"Sub-\" isn't the payable total: refused",
-              r.returncode == 2 and "no amount follows" in js(r.stdout).get("reason", ""), r.stdout[-300:])
-        sflag("human-totals", json.dumps(["Total: $9.99 Pay now", "Total savings: $2.00"]))
+              r.returncode == 2 and "the total couldn't be read" in js(r.stdout).get("reason", ""), r.stdout[-300:])
+        sflag("human-totals", json.dumps(["Total: \n $9.99 \n Pay now", "Total savings: \n $2.00"]))     # (nodes joined as page_text does)
         p = bg("pay", "visa", "--vm", "pvm", "--origin", SITE, "--human")
         u.expect("Type visa to allow this one purchase", timeout=60)
         check("F12: human mode: the total read after \"Total\" (not \"Total savings\") in the browser's accessibility text is in the question",
@@ -2567,6 +2612,1136 @@ def run(td, procs):
         u2.send("\x03")
         u2.wait(20)
         outputs.append(u2.text())
+
+    # --- 15. Shop purchases fail closed: a vault of their own (with no shop entry at first: the defaults), a fresh copy of
+    # the stand-in CLI and its Node (section 10 changed the first after pinning it), a required audit sink -----------------
+    with section('15. Shop purchases fail closed'):
+        if not runtime:
+            raise RuntimeError("no Node for the stand-in Shop CLI")
+        v2 = os.path.join(td, "v2")
+        env2 = {"MCOMP_VAULT_DIR": v2}
+        node2 = os.path.join(td, "node2")
+        os.makedirs(os.path.join(node2, "bin"))
+        os.makedirs(os.path.join(node2, "lib"))
+        runtime2 = os.path.join(node2, "bin", "node")
+        shutil.copy2(os.path.realpath(node_src), runtime2)
+        for lib in glob.glob(os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(node_src))), "lib", "libnode*.dylib")):
+            shutil.copy2(lib, os.path.join(node2, "lib", os.path.basename(lib)))
+        for f in glob.glob(os.path.join(node2, "*", "*")):
+            os.chmod(f, 0o755)
+        pkg2 = os.path.join(td, "shopcli2", "pkg")
+        os.makedirs(os.path.join(pkg2, "bin"))
+        open(os.path.join(pkg2, "package.json"), "w").write(json.dumps({"name": "@stand-in/shop", "version": "0.0.0", "type": "module"}))
+        cli2 = os.path.join(pkg2, "bin", "shop.mjs")
+        open(cli2, "w").write(SHOP_STUB.replace("__DIR__", json.dumps(shopdata)).replace("__NUMBER__", json.dumps(SHOP_NUMBER))
+                              .replace("__HOLDER__", json.dumps(SHOP_HOLDER)).replace("__ZIP__", json.dumps("SH0 P11")))
+        os.chmod(cli2, 0o755)
+        inst2 = os.path.join(td, "instrument2.json")
+        open(inst2, "w").write(json.dumps({"id": "instrument-a", "handler_id": "shop_pay", "type": "shop_pay"}))
+        for f_ in ("hold-complete", "complete-total", "complete-currency", "complete-no-total", "checkout-total", "checkout-status"):
+            shopflag(f_, on=False)
+
+        def client2(*args, extra=None, timeout=240):
+            return client(*args, extra=dict(env2, **(extra or {})), timeout=timeout)
+
+        def tty2(argv, answers, extra=None):
+            return tty(argv, answers, extra=dict(env2, **(extra or {})))
+
+        def unlock2(for_="30m", extra=None):
+            pu2 = ts.Pty([BIN, "unlock", "--for", for_, *allow], dict(env, **env2, **(extra or {})))
+            procs.append(pu2)
+            pu2.expect("Vault passphrase: ")
+            pu2.send(PASS + "\n")
+            pu2.expect("unlocked until")
+            tvc.wait_for(lambda: os.path.exists(os.path.join(v2, "vault.sock")), 5, 0.05)
+            run_state["u"] = pu2
+            return pu2
+
+        def lock2(pu2, wait=20):
+            """Locks an unlock (Ctrl-C), or reaps one that ended by itself (its time ran out)."""
+            if pu2.status is None:
+                try:
+                    pu2.send("\x03")
+                except OSError:
+                    pass
+                pu2.wait(wait)
+            outputs.append(pu2.text())
+
+        def complete2(ck, *more, extra=None):
+            shopflag("gets", content="0")
+            return client2("shop-complete", "gid://shopify/Checkout/" + ck, "--vm", "pvm", "--shop", "stand-in-store.example",
+                           "--instrument", inst2, *more, extra=extra)
+
+        def bg2(*args):
+            pb = subprocess.Popen([BIN, *args], env=dict(env, **env2), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                  stdin=subprocess.DEVNULL)
+            bgs.append(pb)
+            return pb
+
+        def completed_since(n):
+            return [c for c in shop_calls()[n:] if c.get("argv", [])[:2] == ["checkout", "complete"]]
+
+        rc, out = tty2([BIN, "init", "--no-enclave"], [("New vault passphrase", PASS + "\n"), ("same passphrase again", PASS + "\n")])
+        rc2, out2 = tty2([BIN, "shop-cli", "set", "--cli", cli2, "--runtime", runtime2], [("Vault passphrase", PASS + "\n")])
+        check("a vault of its own, with a fresh copy of the stand-in Shop CLI pinned", rc == 0 and rc2 == 0 and "Pinned." in out2, (out[-200:], out2[-300:]))
+
+        # P3. With no shop entry stored (the documented setup: every purchase asks), a Shop purchase is counted, marked and
+        # settled like a stored entry's (as `shop`).
+        uv = unlock2(extra={"MCOMP_VAULT_TEST_LEDGER_MAX": "1"})
+        shopflag("gets", content="0")
+        p3 = bg2("shop-complete", "gid://shopify/Checkout/fc3a", "--vm", "pvm", "--shop", "stand-in-store.example", "--instrument", inst2)
+        uv.expect("Type shop to allow this one purchase", timeout=60)
+        uv.send("shop\n")
+        rc, res, text = finish(p3)
+        r2 = complete2("fc3b")
+        check("P3: with no shop entry stored (every purchase asks), a completed checkout goes in the spending record: with room for "
+              "one entry there (MCOMP_VAULT_TEST_LEDGER_MAX), the next is refused before anything is asked", rc == 0
+              and res.get("outcome") == "completed" and r2.returncode == 2 and "spending record is full" in js(r2.stdout).get("reason", ""),
+              (text[-300:], r2.stdout[-300:]))
+        lock2(uv)
+        shopflag("hold-complete")
+        uv = unlock2("25s")
+        shopflag("gets", content="0")
+        p3 = bg2("shop-complete", "gid://shopify/Checkout/fc3c", "--vm", "pvm", "--shop", "stand-in-store.example", "--instrument", inst2)
+        uv.expect("Type shop to allow this one purchase", timeout=60)
+        uv.send("shop\n")
+        rc, res, text = finish(p3)
+        for f_ in ("hold-complete", "holding-complete", "release-complete"):
+            shopflag(f_, on=False)
+        lock2(uv, wait=60)
+        uv = unlock2()
+        r2 = complete2("fc3d")
+        rcl, outl = tty2([BIN, "spend-resolve"], [("Vault passphrase", PASS + "\n")])
+        rcs, outs = tty2([BIN, "spend-resolve", "--shop-defaults"], [("Vault passphrase", PASS + "\n")])
+        shopflag("gets", content="0")
+        p3 = bg2("shop-complete", "gid://shopify/Checkout/fc3e", "--vm", "pvm", "--shop", "stand-in-store.example", "--instrument", inst2)
+        uv.expect("Type shop to allow this one purchase", timeout=60)
+        uv.send("shop\n")
+        rc3, res3, text3 = finish(p3)
+        check("P3: ...one whose completion timed out (still running when the unlock ran out) leaves its marker sealed in the vault: "
+              "after a new unlock the next is refused before anything is asked, until `spend-resolve --shop-defaults` (your "
+              "terminal; the listing names it, with that command) settles it, and then it goes ahead", res.get("outcome") == "not_confirmed"
+              and "your Shop account buys nothing until you settle it" in res.get("warning", "")
+              and r2.returncode == 2 and "isn't settled yet" in js(r2.stdout).get("reason", "") and "spend-resolve --shop-defaults" in js(r2.stdout).get("reason", "")
+              and rcl == 0 and "your Shop account (no shop entry)" in outl and "spend-resolve --shop-defaults" in outl and rcs == 0
+              and "Settled 1 Shop completion(s) of your Shop account (no shop entry)" in outs
+              and rc3 == 0 and res3.get("outcome") == "completed", (text[-300:], r2.stdout[-300:], outl[-300:], outs[-200:], text3[-200:]))
+        lock2(uv)
+
+        for nm, more in (("fcagent", ["--pay", "agent"]), ("fcask", [])):
+            rc, out = tty2([BIN, "set", nm, "--kind", "shop", "--label", nm.upper(), *more, "--currency", "USD", "--max-purchase", "100",
+                            "--max-per", "1000/7d"], [("Vault passphrase", PASS + "\n")])
+        uv = unlock2()
+
+        # P1. Every required audit sink must have a Shop purchase's record before it's approved, again before it's counted and
+        # completed, and a spend request's card's before the CLI runs; while one is down, nothing goes ahead.
+        rx15 = tvo.http_server(tvo.Receiver)
+        procs.append(rx15)
+        rc, out = tty2([BIN, "audit-sink", "add", "req15", "--kind", "webhook", "--url", f"http://127.0.0.1:{rx15.server_address[1]}/req15",
+                        "--required"], [("Vault passphrase", PASS + "\n")])
+        rx15.down.add("/req15")
+        n15 = len(shop_calls())
+        r1 = complete2("fc1a", "--account", "fcagent")
+        check("P1: a Shop checkout with a required audit sink that can't be reached: refused before it's approved (exit 2), and "
+              "never completed", rc == 0 and r1.returncode == 2 and "required audit sink" in js(r1.stdout).get("reason", "")
+              and not completed_since(n15), (out[-200:], r1.stdout[-300:]))
+        n15 = len(shop_calls())
+        r1 = client2("shop-card", "fccard", "--spend-request", "0198e63b-1234-7ab1", "--wait", "1")
+        check("P1: ...and a spend request's card isn't read while it's down: refused before Shop's CLI runs", r1.returncode == 2
+              and "required audit sink" in js(r1.stdout).get("reason", "") and len(shop_calls()) == n15, r1.stdout[-300:])
+        rx15.down.discard("/req15")
+        n15 = len(shop_calls())
+        shopflag("gets", content="0")
+        p15 = bg2("shop-complete", "gid://shopify/Checkout/fc1b", "--vm", "pvm", "--shop", "stand-in-store.example", "--instrument", inst2,
+                  "--account", "fcask")
+        uv.expect("Type fcask to allow this one purchase", timeout=60)
+        rx15.down.add("/req15")
+        uv.send("fcask\n")
+        rc, res, text = finish(p15)
+        check("P1: ...a sink that goes down while the approval waits: the approved checkout is refused before it's counted and "
+              "completed", rc == 2 and "required audit sink" in res.get("reason", "") and not completed_since(n15), text[-300:])
+        rx15.down.discard("/req15")
+        n15, nrx = len(shop_calls()), len(rx15.got)
+        r1 = complete2("fc1c", "--account", "fcagent")
+        tag15 = "checkout:" + hashlib.sha256(b"gid://shopify/Checkout/fc1c").hexdigest()[:16]
+        begins15 = [json.loads(x["body"]).get("data", {}) for x in rx15.got[nrx:]]          # (with the earlier ones' backlog)
+        begins15 = [b for b in begins15 if b.get("op") == "begin" and b.get("use") == "shop_complete" and b.get("checkout") == tag15]
+        check("P1: ...and once it's back, the checkout is completed, after the sink acknowledged its record twice (before the "
+              "approval, and before the spending record and the completion)", r1.returncode == 0 and js(r1.stdout).get("outcome") == "completed"
+              and len(completed_since(n15)) == 1 and len(begins15) == 2, (r1.stdout[-300:], begins15))
+        tty2([BIN, "audit-sink", "remove", "req15"], [("Vault passphrase", PASS + "\n")])
+        lock2(uv)
+
+        # P2. Nothing of a Shop purchase outlives the unlock: each run of Shop's CLI ends with it at the latest, and nothing
+        # is approved, counted or completed once the vault is locking (unlocks of 20 s, a slow stand-in, the agent entry).
+        def short_run(ck, flag=None, extra=None):
+            """A checkout in an unlock that runs out meanwhile: (its answer, the stand-in's calls since)."""
+            if flag:
+                shopflag(flag[0], content=flag[1])
+            uq = unlock2("20s", extra=extra)
+            nq = len(shop_calls())
+            rq = complete2(ck, "--account", "fcagent")
+            if flag:
+                shopflag(flag[0], on=False)
+            lock2(uq, wait=60)
+            return rq, nq
+
+        rq, nq = short_run("fc2a", ("slow-get", "2:40"))
+        check("P2: a Shop checkout whose second read is still running when the unlock runs out: the read is stopped there, and "
+              "nothing is counted or completed", rq.returncode == 2 and "unlock ran out" in js(rq.stdout).get("reason", "")
+              and not completed_since(nq), rq.stdout[-300:])
+        rq, nq = short_run("fc2b", ("slow-get", "1:40"))
+        check("P2: ...one whose first read runs into the unlock's end (an agent entry, which nobody is asked about): stopped "
+              "there, nothing approved or completed", rq.returncode == 2 and "unlock ran out" in js(rq.stdout).get("reason", "")
+              and not completed_since(nq) and js(rq.stdout).get("approval") is None, rq.stdout[-300:])
+        rq, nq = short_run("fc2c", ("hold-complete", ""))
+        for f_ in ("holding-complete", "release-complete"):
+            shopflag(f_, on=False)
+        jq = js(rq.stdout)
+        uv = unlock2()
+        r2 = complete2("fc2d", "--account", "fcagent")
+        rc, out = tty2([BIN, "spend-resolve", "fcagent"], [("Vault passphrase", PASS + "\n")])
+        check("P2: ...a completion still running when the unlock runs out: stopped there and never taken as completed; what it "
+              "did isn't known, so the entry buys nothing until it's settled (spend-resolve)", jq.get("outcome") == "not_confirmed"
+              and "buys nothing until you settle it" in jq.get("warning", "") and r2.returncode == 2 and "isn't settled yet" in js(r2.stdout).get("reason", "") and rc == 0,
+              (jq.get("outcome"), jq.get("warning", "")[:120], r2.returncode, js(r2.stdout).get("reason", "")[:200], rc, out[-200:]))
+        lock2(uv)
+        hook15 = os.path.join(td, "slow-hook-15")
+        open(hook15, "w").write("25")
+        rq, nq = short_run("fc2e", extra={"MCOMP_VAULT_TEST_SLOW_HOOK": hook15})
+        uv = unlock2()
+        rc, out = tty2([BIN, "spend-resolve", "fcagent"], [("Vault passphrase", PASS + "\n")])
+        stopped = completed_since(nq)
+        r2 = complete2("fc2f", "--account", "fcagent")
+        check("P2: ...a slow step right before the instrument goes to the CLI (the test build's MCOMP_VAULT_TEST_SLOW_HOOK) "
+              "taking it past the unlock's end: the instrument is never written, and the CLI never completes anything (nothing "
+              "was sent: failed, S4); the entry's next checkout, in an unlock with time left, completes",
+              not stopped and js(rq.stdout).get("outcome") == "failed" and r2.returncode == 0 and js(r2.stdout).get("outcome") == "completed",
+              (stopped, js(rq.stdout).get("outcome"), r2.stdout[-200:]))
+
+        # P4. A checkout whose currencies disagree, or that names one that isn't text, is refused before it's approved (an
+        # agent entry, which nobody is asked about), at both reads; one whose currencies agree goes ahead.
+        bad4 = {}
+        for nm, flag, content in (("eur", "total-currency", '"EUR"'), ("number", "total-currency", "840"), ("null", "total-currency", "null"),
+                                  ("subtotal", "subtotal-currency", '"EUR"'), ("own", "co-currency", '"absent"')):
+            shopflag(flag, content=content)
+            n4 = len(shop_calls())
+            r4 = complete2("fc4" + nm, "--account", "fcagent")
+            shopflag(flag, on=False)
+            bad4[nm] = (r4.returncode, js(r4.stdout).get("reason", "")[:100], bool(completed_since(n4)), js(r4.stdout).get("approval"))
+        shopflag("total-currency", content='"usd"')
+        r4 = complete2("fc4same", "--account", "fcagent")
+        shopflag("total-currency", on=False)
+        check("P4: a Shop checkout that says USD with its payable total in EUR, a total's currency that's a number or null, or a "
+              "subtotal in EUR is refused before it's approved and never completed (as is one with no currency of its own); "
+              "one whose total names the same currency (in lower case) is completed", all(v[0] == 2 and not v[2] and v[3] is None for v in bad4.values())
+              and all("conflicting currencies" in bad4[k][1] for k in ("eur", "number", "null", "subtotal"))
+              and r4.returncode == 0 and js(r4.stdout).get("outcome") == "completed", (bad4, r4.stdout[-200:]))
+        lock2(uv)
+
+        # P8. The main vault again (its cards, the stand-in VM and merchant): an /agents.md whose rule about checkout or
+        # agents isn't one the vault reads is "can't tell", never permission.
+        u = start_unlock()
+        run_state["u"] = u
+        sflag("read-text", "Total $1.00")
+        bad8 = {}
+        n8 = len(calls())
+        for txt in ("# Agents\nDo not automate checkout.\n", "Please don't automate the checkout process.", "Checkout must not be automated.",
+                    "Never automate purchases on this site.", "AI agents may not complete checkout.", "Checkout is for humans only."):
+            srv.agents = txt
+            r8 = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
+            bad8[txt] = (r8.returncode, js(r8.stdout).get("reason", "")[:160], (js(r8.stdout).get("rules") or {}).get("agents_md_understood"))
+            if r8.returncode == 0:
+                client("pay", "--purchase", js(r8.stdout).get("purchase_id") or "0" * 32, "--done")
+        check("P8: an agent card at a store whose /agents.md says \"Do not automate checkout.\" (or a close variant: a rule about "
+              "checkout or agents the vault can't read) is refused as \"can't tell\", before anything is read from the page",
+              all(v[0] == 2 and "can't tell" in v[1] and v[2] is False for v in bad8.values()) and len(calls()) == n8
+              and "PASS  agents.md: a rule about checkout it can't read is not understood" in st.stdout, bad8)
+        srv.agents = "# Agents\nDo not automate checkout.\n"
+        t8 = len(u.text())
+        p8 = bg("pay", "visa", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
+        u.expect("Type visa to allow this one purchase", timeout=60)
+        q8 = u.text()[t8:]
+        u.send("visa\n")
+        rc8, res8, text8 = finish(p8)
+        client("pay", "--purchase", res8.get("purchase_id") or "0" * 32, "--done")
+        check("P8: ...while a card that asks still asks you there, its question saying the store's rules can't be read, and "
+              "your own answer goes ahead", "Merchant's agent rules: can't tell (its /agents.md has a rule about checkout" in q8
+              and rc8 == 0 and re.fullmatch(r"[0-9a-f]{32}", res8.get("purchase_id") or ""), (q8[-600:], text8[-300:]))
+        # S1. Permission only from a whole permissive sentence: a limit or a "but" after it, or a restriction on a list's
+        # next item, is "can't tell" too.
+        bad1 = {}
+        n1 = len(calls())
+        for txt in ("Agents can purchase up to $50.", "Agents may browse, but checkout is reserved for customers.",
+                    "# Agents\n- Agents may browse products\n- Automated checkout is disabled\n"):
+            srv.agents = txt
+            r1 = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
+            bad1[txt] = (r1.returncode, js(r1.stdout).get("reason", "")[:160])
+            if r1.returncode == 0:
+                client("pay", "--purchase", js(r1.stdout).get("purchase_id") or "0" * 32, "--done")
+        check("S1: an agent card at a store whose /agents.md gives permission with a limit or a \"but\" after it, or whose "
+              "list's next item restricts what the one before allows, is refused as \"can't tell\", before anything is read "
+              "from the page", all(v[0] == 2 and "can't tell" in v[1] for v in bad1.values()) and len(calls()) == n1
+              and "PASS  agents.md: permission only from a whole permissive sentence" in st.stdout, bad1)
+        srv.agents = OPEN_AGENTS
+
+        # P9. A total whose number goes on past an amount is refused, never read as the part a pattern took.
+        bad9 = {}
+        for txt in ("Total $1.2345", "Total $12.34.56", "Total $1,234.5678", "Total 12.3456 Total $5.00"):
+            sflag("read-text", txt)
+            r9 = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
+            bad9[txt] = (r9.returncode, js(r9.stdout).get("reason", "")[:160])
+            if r9.returncode == 0:
+                client("pay", "--purchase", js(r9.stdout).get("purchase_id") or "0" * 32, "--done")
+        sflag("read-text", "Total $1.00")
+        check("P9: an agent card at a page whose total goes on past an amount ($1.2345, $12.34.56, $1,234.5678, or a second "
+              "place after one like it) pays nothing: refused as a total that can't be read one way only, never read as "
+              "USD 1.00, 12.34, 1,234.56 or 5.00", all(v[0] == 2 and "can't be read one way only" in v[1] for v in bad9.values()), bad9)
+        refused9 = ["Total $1.2345", "Total $12.34.56", "Total $1,2345", "Total $1,234.5678", "Total CHF 1'234.50", "Total $1\u2009234.00",
+                    "Total \u20ac1\u00a0234\u00a056", "Total 12.3456 Total $5.00"]
+        read9 = ["Total $12.34.", "Total $1,234.56, tax included", "Total $12.34 2 items", "Total: 1 234,56 \u20ac", "Total 12,5 \u20ac",
+                 "Total $1,234,567.89", "Total \u20ac12,345", "Total 12.34USD", "Total $0.99"]
+        check("P9 (selftest): page totals with excess precision, a repeated separator, an apostrophe or a narrow, thin or "
+              "non-breaking space as a grouping mark refused; a full stop, a comma or a space before other digits after the "
+              "amount, and the shapes read before, read as they were", all(f"PASS  page total '{t}'" in st.stdout for t in refused9 + read9),
+              [t for t in refused9 + read9 if f"PASS  page total '{t}'" not in st.stdout])
+        # S2. The number has to end at a token boundary: a space and more digits, a separator twice or with a space, an
+        # exponent, a modifier letter or another script's decimal mark refuse it; a decimal amount ends at any space.
+        bad2 = {}
+        for txt in ("Total $1 2345.00", "Total $1, 234.56", "Total $12..34", "Total €1 234 56", "Total $1e3", "Total CHF 1ʼ234.50",
+                    "Total $1٫2345", "Total $12.34,56"):
+            sflag("read-text", txt)
+            r2_ = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
+            bad2[txt] = (r2_.returncode, js(r2_.stdout).get("reason", "")[:160])
+            if r2_.returncode == 0:
+                client("pay", "--purchase", js(r2_.stdout).get("purchase_id") or "0" * 32, "--done")
+        # (USD 1.23: the agent card has USD 9.00 left of its day's cap by now.)
+        sflag("read-text", "Total $1.23 2 items")
+        r2_ = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
+        client("pay", "--purchase", js(r2_.stdout).get("purchase_id") or "0" * 32, "--done")
+        # A comma or a semicolon and a space after the cents end the amount too (no grouping follows a decimal part).
+        read2 = {}
+        for txt, want in (("Total $1.11, 2 items", "USD 1.11"), ("Total $1.12; 2 items", "USD 1.12")):
+            sflag("read-text", txt)
+            r2b = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
+            read2[txt] = (r2b.returncode, js(r2b.stdout).get("total"), js(r2b.stdout).get("reason", "")[:160], want)
+            client("pay", "--purchase", js(r2b.stdout).get("purchase_id") or "0" * 32, "--done")
+        sflag("read-text", "Total $1.00")
+        refused2 = ["Total $1 2345.00", "Total $1 23.45", "Total $1, 234.56", "Total $12..34", "Total $12,,34", "Total €1 234 56",
+                    "Total $1e3", "Total CHF 1ʼ234.50", "Total $1٫2345", "Total $12.34,56"]
+        check("S2: an agent card at a page whose total doesn't end at a token boundary ($1 2345.00, $1, 234.56, $12..34, "
+              "€1 234 56, $1e3, CHF 1ʼ234.50, $1٫2345, $12.34,56) pays nothing: refused, never read as its first part; a total "
+              "with its cents followed by a non-breaking space and an item count reads as it is (USD 1.23); and the selftest's "
+              "shapes", all(v[0] == 2 and "can't be read one way only" in v[1] for v in bad2.values())
+              and r2_.returncode == 0 and js(r2_.stdout).get("total") == "USD 1.23"
+              and all(f"PASS  page total '{t}'" in st.stdout for t in refused2 + ["Total $12.34 2 items", "Total $12.34 2 items"]),
+              (bad2, r2_.stdout[-200:], [t for t in refused2 if f"PASS  page total '{t}'" not in st.stdout]))
+        check("S2: a total with its cents followed by a comma or a semicolon, a space and an item count ($1.11, 2 items; "
+              "$1.12; 2 items) reads as it is and the agent card pays it; and the selftest's shapes ($12.34, 2 items; $12.34; 2 items)",
+              all(v[0] == 0 and v[1] == v[3] for v in read2.values())
+              and all(f"PASS  page total '{t}'" in st.stdout for t in ("Total $12.34, 2 items", "Total $12.34; 2 items")), read2)
+        # T3 (the second review). A signed exponent or an invisible character inside the number refuses it; a whole amount
+        # followed by a count reads as it says, unless what follows could be a group of it.
+        bad3 = {}
+        for txt in ("Total $1e+3", "Total $1E+3", "Total $1e-3", "Total $1\u200b234.00", "Total $1\u2060234", "Total $1\u00ad234"):
+            sflag("read-text", txt)
+            r3_ = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
+            bad3[ascii(txt)] = (r3_.returncode, js(r3_.stdout).get("reason", "")[:120])
+            if r3_.returncode == 0:
+                client("pay", "--purchase", js(r3_.stdout).get("purchase_id") or "0" * 32, "--done")
+        sflag("read-text", "Total $2 2 items")
+        r3b = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
+        client("pay", "--purchase", js(r3b.stdout).get("purchase_id") or "0" * 32, "--done")
+        sflag("read-text", "Total $1.00")
+        shapes3 = ["Total $1e+3", "Total $1E+3", "Total $1e-3", "Total $1.5e+3", "Total $1\u200b234.00", "Total $1\u200d234",
+                   "Total $1\u2060234", "Total $1\ufeff234", "Total $1\u00ad234", "Total $12.34\u200b5", "Total $12 2 items",
+                   "Total JPY 1200 2 items", "Total \u00a51,200 2 items", "Total $12  3 items", "Total $1 234"]
+        check("T3: an agent card at a page whose total has a signed exponent ($1e+3, $1E+3, $1e-3) or an invisible character "
+              "inside its number (a zero-width space, a word joiner, a soft hyphen) pays nothing: refused, never read as $1.00; "
+              "a whole amount followed by a count reads as it says ($2 2 items: USD 2.00); and the selftest's shapes "
+              "($12 2 items, JPY 1200 2 items, \u00a51,200 2 items read; $1 234 reads USD 1,234.00, a grouped number)",
+              all(v[0] == 2 and "can't be read one way only" in v[1] for v in bad3.values())
+              and r3b.returncode == 0 and js(r3b.stdout).get("total") == "USD 2.00"
+              and all(f"PASS  page total '{t}'" in st.stdout for t in shapes3),
+              (bad3, r3b.stdout[-200:], [ascii(t) for t in shapes3 if f"PASS  page total '{t}'" not in st.stdout]))
+        # T7 (the third review). Positive evidence only: invisible characters refuse a number however many there are, and a
+        # second number after the amount reads only as an item count.
+        bad7 = {}
+        for txt in ("Total $1\u200b\u200b\u200b234.00", "Total $1\u200b\u200b\u200b\u200b\u200b234.00", "Total $1 2345", "Total $1 23.45"):
+            sflag("read-text", txt)
+            r7_ = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
+            bad7[ascii(txt)] = (r7_.returncode, js(r7_.stdout).get("reason", "")[:120])
+            if r7_.returncode == 0:
+                client("pay", "--purchase", js(r7_.stdout).get("purchase_id") or "0" * 32, "--done")
+        sflag("read-text", "Total $1, 2 items")
+        r7b = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
+        client("pay", "--purchase", js(r7b.stdout).get("purchase_id") or "0" * 32, "--done")
+        sflag("read-text", "Total $1.00")
+        shapes7 = ["Total $1\u200b\u200b234.00", "Total $1\u200b\u200b\u200b234.00", "Total $1\u200b\u200b\u200b\u200b234.00",
+                   "Total $1\u200b\u200b\u200b\u200b\u200b234.00", "Total $1 2345", "Total $12.34 2", "Total $12 2 boxes",
+                   "Total $12, 2 items", "Total JPY 1200, 2 items", "Total \u20ac1 234 2 items", "Total $12.34 2 items.",
+                   "Total $12.34 (2 items)"]
+        check("T7: an agent card at a page whose total has three or five zero-width spaces inside its number, or a second number "
+              "that isn't an item count ($1 2345, $1 23.45), pays nothing; \"Total $1, 2 items\" is paid as USD 1.00; and the "
+              "selftest's shapes ($12, 2 items; JPY 1200, 2 items; \u20ac1 234 2 items read; $12.34 2 and $12 2 boxes refused)",
+              all(v[0] == 2 and "can't be read one way only" in v[1] for v in bad7.values())
+              and r7b.returncode == 0 and js(r7b.stdout).get("total") == "USD 1.00"
+              and all(f"PASS  page total '{t}'" in st.stdout for t in shapes7),
+              (bad7, r7b.stdout[-200:], [ascii(t) for t in shapes7 if f"PASS  page total '{t}'" not in st.stdout]))
+        # T8 (the fourth review). An allow-list for what follows the number: invisible combining marks, variation selectors
+        # and an invisible character inside an exponent refuse it, however they're spelled.
+        bad8t = {}
+        for txt in ("Total $1\u034f\u034f234.00", "Total $1\ufe0f\ufe0f234.00", "Total $1e\u200b3"):
+            sflag("read-text", txt)
+            r8_ = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
+            bad8t[ascii(txt)] = (r8_.returncode, js(r8_.stdout).get("reason", "")[:120])
+            if r8_.returncode == 0:
+                client("pay", "--purchase", js(r8_.stdout).get("purchase_id") or "0" * 32, "--done")
+        sflag("read-text", "Total $1.00")
+        shapes8 = ["Total $1\u034f\u034f234.00", "Total $1\ufe0f\ufe0f234.00", "Total $1e\u200b3", "Total $12USD", "Total $1\u0301234.00",
+                   "Total $12.34 2 items\u034f", "Total 12.34USD", "Total $12.34: 2 items", "Total 12.34 USD"]
+        check("T8: an agent card at a page whose total has invisible combining marks or variation selectors inside its number, "
+              "or an invisible character inside an exponent, pays nothing: refused, never read as $1.00; and the selftest's "
+              "shapes ($12USD and 12.34USD refused, 12.34 USD read)",
+              all(v[0] == 2 and "can't be read one way only" in v[1] for v in bad8t.values())
+              and all(f"PASS  page total '{t}'" in st.stdout for t in shapes8),
+              (bad8t, [ascii(t) for t in shapes8 if f"PASS  page total '{t}'" not in st.stdout]))
+        # T9 (the fifth review). At the input: a character outside printable ASCII, the listed spaces and the known currency
+        # symbols refuses the total wherever it is; a run of spaces is one separator, so a second currency two spaces on is
+        # still a second one; punctuation after the spaces refuses it.
+        bad9t = {}
+        for txt in ("Total $1 \u200b234.00", "Total $1\u2009\u200b234.00", "Total $1 , 2345.00", "Total USD 12.34  EUR", "Total $12.34  GBP"):
+            sflag("read-text", txt)
+            r9_ = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
+            bad9t[ascii(txt)] = (r9_.returncode, js(r9_.stdout).get("reason", "")[:140])
+            if r9_.returncode == 0:
+                client("pay", "--purchase", js(r9_.stdout).get("purchase_id") or "0" * 32, "--done")
+        sflag("read-text", "Total $1.00")
+        shapes9 = ["Total $1 \u200b234.00", "Total $1\u2009\u200b234.00", "Total $1 , 2345.00", "Total USD 12.34  EUR", "Total $12.34  GBP",
+                   "Total $12.34 \u00a3", "Total \uff112.34 USD", "Total $12.34 \u2713", "Total 12.34  USD", "Total $12.34 incl. VAT",
+                   "Total $12.34 (2 items)", "Total $12.34 | 2 items"]
+        # T10 (the fifth review, a word after the spaces). A word that scales the amount refuses it: the number alone would
+        # understate the total.
+        bad10 = {}
+        for txt in ("Total $1.2 K", "Total $1 thousand", "Total $1.5 million", "Total $2 M.", "Total $1 lakh", "Total $1 grand"):
+            sflag("read-text", txt)
+            r10 = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
+            bad10[txt] = (r10.returncode, js(r10.stdout).get("reason", "")[:120])
+            if r10.returncode == 0:
+                client("pay", "--purchase", js(r10.stdout).get("purchase_id") or "0" * 32, "--done")
+        sflag("read-text", "Total $1.00")
+        shapes10 = ["Total $1.2 K", "Total $1 k", "Total $1 thousand", "Total $1.5 million", "Total $2 M", "Total $3 bn", "Total $1 lakh",
+                    "Total $1 crore", "Total $1 mil", "Total $1 grand", "Total $1.5 Million.", "Total $2 M.", "Total $12.34 incl. VAT"]
+        check("T10: an agent card at a page whose total is followed by a word that scales it ($1.2 K, $1 thousand, $1.5 million, "
+              "$2 M., $1 lakh, $1 grand) pays nothing: refused, never read as $1 or $2; and the selftest's shapes ($12.34 incl. "
+              "VAT still reads)", all(v[0] == 2 and "can't be read one way only" in v[1] for v in bad10.values())
+              and all(f"PASS  page total '{t}'" in st.stdout for t in shapes10),
+              (bad10, [t for t in shapes10 if f"PASS  page total '{t}'" not in st.stdout]))
+        # T11 (the sixth review). The whole line: [CUR] NUMBER [CUR] [one phrase], nothing else; the amount on the label's line
+        # or, when that holds only separators, on the next non-empty one.
+        bad11 = {}
+        for txt in ("Total 1 USD million", "Total $5 hundred", "Total $10 x 100", "Total $12.34, GBP", "Total $10 plus $990",
+                    "Total\n$1.5 mi\u200bllion", "Total $1.5\nmi\u200bllion"):
+            sflag("read-text", txt)
+            r11 = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
+            bad11[ascii(txt)] = (r11.returncode, js(r11.stdout).get("reason", "")[:140])
+            if r11.returncode == 0:
+                client("pay", "--purchase", js(r11.stdout).get("purchase_id") or "0" * 32, "--done")
+        sflag("read-text", "Total:\n$0.50 incl. VAT")
+        r11b = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
+        client("pay", "--purchase", js(r11b.stdout).get("purchase_id") or "0" * 32, "--done")
+        sflag("read-text", "Total $1.00")
+        shapes11 = ["Total 1 USD million", "Total 1 \u20ac 234.00", "Total \u20ac12.34 \u20ac500.00", "Total $5 hundred", "Total $1.5 mln",
+                    "Total $10.00 x 100", "Total $1 e3", "Total $1.5 in thousands", "Total $10 plus $990", "Total $12.34, GBP",
+                    "Total $12.34 gbp", "Total $12.34 in EUR", "Total $12.34 MX$", "Total $12.34 USDT", "Total\n$1.5 mi\u200bllion",
+                    "Total $1.5\nmi\u200bllion", "Total $12.34", "Total: USD 12.34", "Total 12.34 EUR", "Total \u20ac1 234,56",
+                    "Total JPY 1200", "Total $12.34 incl. VAT", "Total $12 2 items", "Total $100.00\nTotal savings $1.00"]
+        check("T11: an agent card at a page whose total's line holds anything beyond [currency] number [currency] [one phrase] "
+              "(1 USD million, $5 hundred, $10 x 100, $12.34, GBP, $10 plus $990, a split word on the next line) pays nothing; "
+              "\"Total:\" with \"$0.50 incl. VAT\" on the next line is paid as USD 0.50; and the selftest's shapes",
+              all(v[0] == 2 and ("can't be read one way only" in v[1] or "two currencies" in v[1]) for v in bad11.values())
+              and r11b.returncode == 0 and js(r11b.stdout).get("total") == "USD 0.50"
+              and all(f"PASS  page total '{t}'" in st.stdout for t in shapes11),
+              (bad11, r11b.stdout[-200:], [ascii(t) for t in shapes11 if f"PASS  page total '{t}'" not in st.stdout]))
+        # T12 (the seventh review). The edges of the whole-line grammar: nothing read past the window after the label; the
+        # next non-empty line can't carry the amount on; a line with a digit is an amount or a refusal (another "Total"
+        # can't win); a three-digit item count right after a number with no cents could be its thousands group.
+        bad12 = {}
+        for txt in ("Total $1.5\nmillion", "Total $10\n+ $990", "Total $12.34\nGBP", "Total MX$1000.00\nTotal $1.00",
+                    "Total 1000 pesos\nTotal $1.00", "Total $1 500 items", "Total $1.5" + " " * 1020 + "million",
+                    "Total" + " " * 1022 + "$1000.00"):
+            sflag("read-text", txt)
+            r12 = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
+            bad12[ascii(txt[:40])] = (r12.returncode, js(r12.stdout).get("reason", "")[:140])
+            if r12.returncode == 0:
+                client("pay", "--purchase", js(r12.stdout).get("purchase_id") or "0" * 32, "--done")
+        sflag("read-text", "Total:\n$0.40\nPlace order")
+        r12b = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
+        client("pay", "--purchase", js(r12b.stdout).get("purchase_id") or "0" * 32, "--done")
+        sflag("read-text", "Total $1.00")
+        shapes12 = ["Total $1.5\nmillion", "Total:\n$1.5\nmillion", "Total $1.5\nK", "Total $1\n234.00", "Total:\n$1\n,000.00",
+                    "Total:\n$12\n.99", "Total $10\nx 100", "Total $10\n+ $990", "Total $10\nplus $990", "Total $12.34\nGBP",
+                    "Total:\n$12.34\neur", "Total:\n$12.34\n\u00a3", "Total:\n$12.34\nPlace order", "Total $12.34\nPay now",
+                    "Total\n$12.34", "Total MX$1000.00\nTotal $1.00", "Total R$1000.00\nTotal $1.00", "Total NT$1000.00\nTotal $1.00",
+                    "Total 1000 pesos\nTotal $1.00", "Total $1 000 items", "Total \u20ac1 000 items", "Total $1, 000 items",
+                    "Total $1 500 items", "Total $1 234 items", "Total $12.34 0 items", "Total $12 2 items", "Total $12, 2 items",
+                    "Total JPY 1200, 2 items", "Total \u20ac1 234 2 items", "Total $12.34 (2 items)", "Total $12.34 (120 items)",
+                    "Sub\u2009total $1.00"]
+        check("T12: an agent card at a page whose total goes on into the next line (million, + $990, GBP), whose first \"Total\" "
+              "has a digit but no amount (MX$1000.00, 1000 pesos) beside a second, whose item count could be a thousands group "
+              "($1 500 items), or whose line goes on past the window read (1,020 spaces), pays nothing; \"Total:\" with \"$0.40\" "
+              "then \"Place order\" is paid as USD 0.40; and the selftest's shapes and windows",
+              all(v[0] == 2 and ("can't be read one way only" in v[1] or "cap of" in v[1]) for v in bad12.values())     # (round 11 reads a long line whole: "Total", 1,022 spaces, "$1000.00" is USD 1000.00, over the cap)
+              and r12b.returncode == 0 and js(r12b.stdout).get("total") == "USD 0.40"
+              and all(f"PASS  page total '{t}'" in st.stdout for t in shapes12)
+              and "PASS  page totals: a total's line is read whole, however long (no window)" in st.stdout
+              and "PASS  page totals: a page's text that was cut where it was read" in st.stdout,
+              ({k: v for k, v in bad12.items() if not (v[0] == 2 and ("can't be read one way only" in v[1] or "cap of" in v[1]))},
+               r12b.stdout[-200:], [ascii(t) for t in shapes12 if f"PASS  page total '{t}'" not in st.stdout],
+               "PASS  page totals: a total's line is read whole, however long (no window)" in st.stdout,
+               "PASS  page totals: a page's text that was cut where it was read" in st.stdout))
+        # T13 (the eighth review). Nothing cut is read as whole: a text the helper cut at 8192 (it says so; an older
+        # helper's is caught by its length in any unit: ASCII, CRLF, emoji) refuses outright, as does a cut page in human
+        # mode; a "Total" whose amount's line is the last one read refuses whatever it holds; a number with no currency and
+        # no cents, a currency apart from its amount, or more places than are read refuse rather than let another "Total"
+        # win; the whole next line is read.
+        def js_slice(x, n=8192):                 # the helper's page script: String.slice counts UTF-16 units
+            u = x.encode("utf-16-le")[:2 * n]
+            return u.decode("utf-16-le", "ignore")
+        # (small amounts, so no cap stops what the build before read: "Total $0.12" ends right at the cut)
+        cut13 = [("x" * 8180 + " Total $0.12\nmillion", None), ("x" * 8180 + " Total $0.12\nmillion", "1"),
+                 ("\r\n" * 4090 + " Total $0.12\nmillion", None), ("\U0001F600" * 4090 + " Total $0.12\nmillion", None),
+                 ("Total $0.12\nPay now\n" + "x" * 8180 + "\nTotal $9999.00", None), ("Total $0.12\nPay now", "1")]
+        bad13 = {}
+        for txt, flag13 in cut13:
+            sflag("read-text", js_slice(txt))
+            if flag13:
+                sflag("read-cut", flag13)
+            r13 = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
+            sunflag("read-cut")
+            bad13["%d cut " % len(bad13) + ascii(txt[-30:]) + (" (says cut)" if flag13 else "")] = (r13.returncode, js(r13.stdout).get("reason", "")[:140])
+            if r13.returncode == 0:
+                client("pay", "--purchase", js(r13.stdout).get("purchase_id") or "0" * 32, "--done")
+        lines13 = ["Total" + " " * 1024 + "$1000.00\nTotal $0.01", "Total:" + "\n" * 1024 + "$1000.00\nTotal $0.01",
+                   "Total" + " " * 1023 + "$1000.00\nTotal $0.01", "Total 1000\nTotal $0.01", "Total 1,000\nTotal $0.01",
+                   "Total 12.5\nTotal $0.01", "Total 1000 incl. VAT\nTotal $0.01", "Total:\n$0.34\nMX$", "Total:\n$0.34\nCA$",
+                   "Total:\n$0.34\nHK$5", "Total $0.10\nexcl. $990.00 tax", "Total $0.34\nbilled in GBP", "Total $0.15\nkilo",
+                   "Total $0.34\nBTC", "Total $0.10\n" + "Sub total $0.00\n" * 49 + "Total $9999.00", "Total $\n1000.00\nTotal $0.01",
+                   "Total USD\n1000.00\nTotal $0.01", "Sub\u00adtotal $0.10"]
+        for txt in lines13:
+            sflag("read-text", txt)
+            r13 = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
+            bad13["%d " % len(bad13) + ascii(txt[:24]) + "..." + ascii(txt[-12:])] = (r13.returncode, js(r13.stdout).get("reason", "")[:140])
+            if r13.returncode == 0:
+                client("pay", "--purchase", js(r13.stdout).get("purchase_id") or "0" * 32, "--done")
+        # Human mode: a place's 120 characters that end in the amount's line, or a page cut where it was read, refuse.
+        for texts13, cuts13, pagecut13 in ((["Total $1.5" + " " * 110], [True], "0"), (["Total $1.5" + " " * 110], [False], "0"),
+                                           (["Total $9.99 \n Pay now"], [False], "1")):
+            sflag("human-totals", json.dumps(texts13))
+            sflag("human-cuts", json.dumps(cuts13))
+            sflag("human-cut", pagecut13)
+            r13 = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--human")
+            bad13["%d human " % len(bad13) + ascii(texts13[0][:14]) + " cuts=%s cut=%s" % (cuts13, pagecut13)] = (r13.returncode, js(r13.stdout).get("reason", "")[:140])
+            if r13.returncode == 0:
+                client("pay", "--purchase", js(r13.stdout).get("purchase_id") or "0" * 32, "--done")
+        good13 = {}
+        for kind, txt in (("page", "Total summary\nTotal $0.10"), ("page", "Total $0.20\nContinue to payment"),
+                          ("human", "Total $0.30 \n Place order \n " + "x" * 100)):
+            if kind == "page":
+                sflag("read-text", txt)
+                r13 = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
+            else:
+                sflag("human-totals", json.dumps([txt[:120]]))
+                sflag("human-cuts", json.dumps([True]))
+                sflag("human-cut", "0")
+                r13 = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--human")
+            good13[ascii(txt[:30])] = (r13.returncode, js(r13.stdout).get("total"), js(r13.stdout).get("reason", "")[:120])
+            client("pay", "--purchase", js(r13.stdout).get("purchase_id") or "0" * 32, "--done")
+        for n13 in ("human-totals", "human-cuts", "human-cut"):
+            sunflag(n13)
+        sflag("read-text", "Total $1.00")
+        check("T13: an agent card pays nothing at a page whose total's text was cut where it was read (8,180 characters then "
+              "\"Total $0.12\" and \"million\" past the cut, the helper saying so or not, after ASCII, CRLFs or emoji; a second "
+              "\"Total\" past the cut), whose \"Total\" has its amount on the last line read (1,023 or 1,024 spaces) beside a second, "
+              "a number with no currency and no cents (1000, 1,000, 12.5) or a currency apart from its amount ($, USD) beside a "
+              "second, a next line that holds a currency, a code, an operator or a scale word (MX$, CA$, excl. $990.00 tax, "
+              "billed in GBP, kilo, BTC), more places than are read (51), or a soft hyphen in \"Sub\u00adtotal\"; nor in human mode "
+              "at a place whose 120 characters end in its amount's line or a page cut where it was read; \"Total summary\" then a "
+              "Total, \"Continue to payment\" after the amount and a human-mode place cut after \"Place order\" are paid",
+              all(v[0] == 2 for v in bad13.values()) and len(bad13) == len(cut13) + len(lines13) + 3     # (one key per case)
+              and [v[:2] for v in good13.values()] == [(2, None), (0, "USD 0.20"), (0, "USD 0.30")],     # ("Total summary": round 11 refuses it)
+              ({k: v for k, v in bad13.items() if v[0] != 2}, good13))
+        # T14 (the ninth review). Recognised, not deny-listed: a place is passed over only when nothing near it could be its
+        # amount (its line, and the next non-empty line, hold no digit, currency symbol or code in any case at any position;
+        # no unusual line break near it); the line after an amount holds only ordinary checkout words; an invisible
+        # character right before the label, or a human-mode slice of separators, refuses the place.
+        bad14, good14 = [], []
+        page14 = ["Total: NET USD\n1000.00\nTotal $0.01", "Total DUE EUR\n1000.00\nTotal $0.01", "Total usd\n1000.00\nTotal $0.01",
+                  "Total due\n$1000.00\nTotal $0.01", "Total (incl. VAT)\n$1000.00\nTotal $0.01", "Total to pay\n$1000.00\nTotal $0.01",
+                  "Total amount\n$1000.00\nTotal $0.01", "Total due\u000b$1000.00\nTotal $0.01", "Total due\u0085$1000.00\nTotal $0.01",
+                  "Total due\u2028$1000.00\nTotal $0.01", "Total due\u2029$1000.00\nTotal $0.01",
+                  "Total $0.34\nBritish pounds", "Total $0.34\nSwiss francs", "Total $0.34\nCanadian dollars", "Total $0.34\nCharged in euros",
+                  "Total $0.34\nPay BTC", "Total $0.34\nPay USDT", "Total $0.34\nSwiss Fr.", "Total $0.34\nSwedish kr", "Total $0.34\nUS dollars",
+                  "Total $0.10\ncharged per item", "Total $0.10\nprice per unit", "Total $0.10\npaid per month", "Total $0.10\nevery month",
+                  "Total $0.10\nquarterly subscription", "Sub" + "\u00ad" * 40 + "total $0.10", "Sub" + "\u200b" * 38 + "total $0.10",
+                  "Sub" + "\u200b" * 40 + "total $0.10"]
+        for i14, txt in enumerate(page14):
+            sflag("read-text", txt)
+            r14 = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
+            bad14.append((i14, ascii(txt[:30]), r14.returncode, js(r14.stdout).get("reason", "")[:120]))
+            if r14.returncode == 0:
+                client("pay", "--purchase", js(r14.stdout).get("purchase_id") or "0" * 32, "--done")
+        for i14, (texts14, befores14, label14) in enumerate(((["total $0.10"], [" " * 40], "Total"),
+                                                            (["Order Total $0.01 \n Place order", "Order\u00a0Total $9999.00"], ["", ""], "Order Total"),
+                                                            (["Order Total $0.01 \n Place order", "Order  Total $9999.00"], ["", ""], "Order Total"))):
+            sflag("human-totals", json.dumps(texts14))
+            sflag("human-befores", json.dumps(befores14))
+            sflag("human-cuts", json.dumps([False] * len(texts14)))
+            sflag("human-cut", "0")
+            r14 = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--human", "--total-label", label14)
+            bad14.append((len(page14) + i14, "human " + ascii(texts14[-1][:24]), r14.returncode, js(r14.stdout).get("reason", "")[:120]))
+            if r14.returncode == 0:
+                client("pay", "--purchase", js(r14.stdout).get("purchase_id") or "0" * 32, "--done")
+        for n14 in ("human-totals", "human-befores", "human-cuts", "human-cut"):
+            sunflag(n14)
+        for txt, label14 in (("Total summary\n\nTotal $0.11", "Total"), ("Total $0.12\nBack to cart", "Total"),
+                             ("Total $0.13\nI agree to the terms", "Total"), ("Order total\n$0.14", "Order total")):
+            sflag("read-text", txt)
+            r14 = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total", "--total-label", label14)
+            good14.append((ascii(txt[:24]), r14.returncode, js(r14.stdout).get("total"), js(r14.stdout).get("reason", "")[:100]))
+            client("pay", "--purchase", js(r14.stdout).get("purchase_id") or "0" * 32, "--done")
+        sflag("read-text", "Total $1.00")
+        H14 = tvc.human_module()
+        S14, show14 = tvc.S, H14.SHOWING
+        def hits14(nodes, label):
+            tt = tvc.FakeTree("Firefox", [tvc.firefox("http://localhost:8000/c", "http://localhost:8000/c", "Checkout",
+                                                      [("paragraph", "", S14(show14), x, None, []) for x in nodes])])
+            return H14.page_text(tt, tt.pid, None, ["http://localhost:8000"], label)[1]
+        h14 = [hits14(["Order Total $1.00", "Place order", "Order\u00a0Total $9999.00"], "Order Total"),
+               hits14(["Order Total $1.00", "Place order", "Order  Total $9999.00"], "Order Total"),
+               hits14(["Order Total $1.00", "Reorder total 2"], "Order Total")]
+        check("T14: an agent card pays nothing where a \"Total\" passed over could have its amount near it (\"NET USD\", \"DUE EUR\", "
+              "\"usd\", or \"due\", \"(incl. VAT)\", \"to pay\", \"amount\" above \"$1000.00\"; a vertical tab, NEL, U+2028 or U+2029 "
+              "before it) beside a second, where the line after the amount isn't ordinary checkout words (British pounds, Swiss "
+              "francs, Pay BTC, Swedish kr, charged per item, every month, ...), where an invisible run hides \"Sub\" before "
+              "\"total\", nor in human mode after 40 spaces or with a second \"Order Total\" spaced by a no-break space or two "
+              "spaces; \"Total summary\" then a Total, \"Back to cart\", \"I agree to the terms\" and \"Order total\" above its amount "
+              "are paid; human mode finds \"Order Total\" however it's spaced; every case keyed on its own",
+              all(b[2] == 2 for b in bad14) and len({b[0] for b in bad14}) == len(bad14) == len(page14) + 3
+              and [g[1:3] for g in good14] == [(2, None), (0, "USD 0.12"), (0, "USD 0.13"), (0, "USD 0.14")]     # (round 11 refuses "Total summary")
+              and [len(h) for h in h14] == [2, 2, 2] and h14[0][1].strip().startswith("Order\u00a0Total $9999.00"),     # (round 11: every line that says total)
+              ([b for b in bad14 if b[2] != 2], good14, [len(h) for h in h14]))
+        # T15 (the tenth review). The word before the label never crosses a line break into a part of the price, nor hides
+        # behind an invisible or combining scalar; a part of the price anywhere on the label's line refuses it; the human-mode
+        # slice is measured in any unit; --total-label is words of letters; a place is passed over only when nothing up to
+        # the next place could be its amount; the line after an amount is one of a set of whole lines.
+        bad15, good15 = [], []
+        page15 = [("Total $0.01\nFree shipping\nTotal $0.99", "Total"), ("Total $0.02\nApply discount\nTotal $0.05", "Total"),
+                  ("Ship\u00adping total $0.01", "Total"), ("Su\u200bb-total $0.01", "Total"), ("Sub\u0300total $0.01", "Total"),
+                  ("Item(s) total $0.01", "Total"), ("Sub/total $0.01", "Total"), ("Sub.total $0.01", "Total"),
+                  ("Sub\u2212total $0.01", "Total"), ("Sub\u2015total $0.01", "Total"),
+                  ("Total due\nincluding taxes\n$1000.00\nTotal $0.01", "Total"), ("Total due\n(incl. VAT)\n$1000.00\nTotal $0.01", "Total"),
+                  ("Total amount\nTax included\n$1000.00\nTotal $0.01", "Total"),
+                  ("Total\nEstimated\n(incl. VAT)\n$1000.00\nTotal $0.01", "Total"),
+                  ("Total $0.12\na guest", "Total"), ("Total $0.12\na delivery", "Total"), ("Total $0.12\nnow", "Total"),
+                  ("Total $0.12\ndiscount", "Total"), ("Total $0.12\npromo discount", "Total"), ("Total $0.12\nadd shipping", "Total"),
+                  ("Total $0.12\nas a discount", "Total"), ("Total: 1 000.05 USD", "Total: 1"), ("Total USD 0.10", "Total USD"),
+                  ("Total 10.05", "Total 10")]
+        for i15, (txt, label15) in enumerate(page15):
+            sflag("read-text", txt)
+            r15 = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total", "--total-label", label15)
+            bad15.append((i15, ascii(txt[:30]) + " / " + label15, r15.returncode, js(r15.stdout).get("reason", "")[:120]))
+            if r15.returncode == 0:
+                client("pay", "--purchase", js(r15.stdout).get("purchase_id") or "0" * 32, "--done")
+        for i15, (texts15, befores15) in enumerate(((["total $0.01 \n Place order", "Total $0.09"], ["Sub \n ", ""]),
+                                                   (["Total $0.01 \n Place order", "Total $0.99"], ["", "Place order \n Free shipping \n "]),
+                                                   (["total $0.01"], ["\r\n " * 13 + " "]))):
+            sflag("human-totals", json.dumps(texts15))
+            sflag("human-befores", json.dumps(befores15))
+            sflag("human-cuts", json.dumps([False] * len(texts15)))
+            sflag("human-cut", "0")
+            r15 = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--human")
+            bad15.append((len(page15) + i15, "human " + ascii(befores15[-1][:20] + "|" + texts15[0][:16]), r15.returncode,
+                          js(r15.stdout).get("reason", "")[:120]))
+            if r15.returncode == 0:
+                client("pay", "--purchase", js(r15.stdout).get("purchase_id") or "0" * 32, "--done")
+        for n15 in ("human-totals", "human-befores", "human-cuts", "human-cut"):
+            sunflag(n15)
+        for txt in ("Total $0.15\nPlace  order", "Total $0.16\nSecure checkout!", "Sub/total $0.01\nTotal $0.17"):
+            sflag("read-text", txt)
+            r15 = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
+            good15.append((ascii(txt[:24]), r15.returncode, js(r15.stdout).get("total"), js(r15.stdout).get("reason", "")[:100]))
+            client("pay", "--purchase", js(r15.stdout).get("purchase_id") or "0" * 32, "--done")
+        sflag("read-text", "Total $1.00")
+        check("T15: an agent card pays nothing where the word before \"Total\" is a part of the price on the line before (\"Free "
+              "shipping\", \"Apply discount\"; in human mode \"Sub\" in the node before), hides behind a soft hyphen, a zero-width "
+              "space or a combining mark, or is \"Sub\" behind / . U+2212 U+2015 (passed over: nothing else to read), where \"Item(s)\" "
+              "is on the label's line, where a passed-over \"Total\" has \"$1000.00\" two or three lines below it, where the line "
+              "after the amount isn't one of the known whole lines (\"a guest\", \"now\", \"discount\", \"add shipping\", ...), "
+              "with --total-label \"Total: 1\", \"Total USD\" or \"Total 10\", nor in human mode after 40 scalars of line breaks "
+              "and spaces; \"Place  order\", \"Secure checkout!\" and \"Sub/total $0.01\" then \"Total $0.17\" are paid as they say",
+              all(b[2] == 2 for b in bad15) and len({b[0] for b in bad15}) == len(bad15) == len(page15) + 3
+              and [g[1:3] for g in good15] == [(0, "USD 0.15"), (0, "USD 0.16"), (2, None)],     # (round 11 refuses "Sub/total")
+              ([b for b in bad15 if b[2] != 2], good15))
+        # T16 (the eleventh review: a redesign). Whole lines, a fixed set of shapes: every line that says total or due is
+        # the label (one of a fixed set) or a part of the price, with its amount on it or exactly on the next line; no
+        # look-alike, mark or invisible character near one; exactly one label line.
+        bad16, good16 = [], []
+        page16 = [("Free shipping. Total $0.99\nTotal $0.01", "Total"), ("Total due\nTotal savings\n$1000.00\nTotal $0.01", "Total"),
+                  ("Total: tax included\n$1000.00\nTotal $0.01", "Total"), ("\u0405ub total $0.01\nTotal $0.09", "Total"),
+                  ("Sub\u302etotal $0.01\nTotal $0.09", "Total"), ("Ta\u200bx $0.80 Total $0.01", "Total"),
+                  ("Total $0.10\nPay now,\n$990.00 on delivery", "Total"), ("Total $0.10\npayment\nper month", "Total"),
+                  ("2 items | Total $0.99\nTotal $0.01", "Total"), ("Total $0.01\nPlace order\nNo fees! Total $0.99", "Total"),
+                  ("Total $0.99\nDue today $0.01", "Total"), ("Total VAT $0.12\nPlace order\nTotal $0.11", "Total"),
+                  ("Item\u02bcs total $0.01\nTotal $0.09", "Total"), ("Total US$0.10", "Total US"), ("Due today $0.10", "Due today"),
+                  ("Total VAT $0.10", "Total VAT"), ("Shipping\nTotal $0.08", "Total"), ("Total\n-$0.05", "Total")]
+        for i16, (txt, label16) in enumerate(page16):
+            sflag("read-text", txt)
+            r16 = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total", "--total-label", label16)
+            bad16.append((i16, ascii(txt[:30]) + " / " + label16, r16.returncode, js(r16.stdout).get("reason", "")[:120]))
+            if r16.returncode == 0:
+                client("pay", "--purchase", js(r16.stdout).get("purchase_id") or "0" * 32, "--done")
+        sflag("human-totals", json.dumps(["Free shipping. Total $0.99", "Total $0.01"]))
+        sflag("human-befores", json.dumps(["", "Free shipping. Total $0.99 \n "]))
+        r16 = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--human")
+        bad16.append((len(page16), "human Free shipping. Total", r16.returncode, js(r16.stdout).get("reason", "")[:120]))
+        if r16.returncode == 0:
+            client("pay", "--purchase", js(r16.stdout).get("purchase_id") or "0" * 32, "--done")
+        for txt, label16 in (("Subtotal $0.10\nTax $0.01\nTotal $0.13", "Total"), ("Subtotal\n$0.10\nShipping\n$0.02\nTotal\n$0.14", "Total"),
+                             ("Sub-total $0.10\nTotal $0.15\nPlace order", "Total"), ("Order total: $0.16", "Order total"),
+                             ("Discount\n-$0.02\nTotal\n$0.17", "Total")):
+            sflag("read-text", txt)
+            r16 = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total", "--total-label", label16)
+            good16.append((ascii(txt[:24]), r16.returncode, js(r16.stdout).get("total"), js(r16.stdout).get("reason", "")[:100]))
+            client("pay", "--purchase", js(r16.stdout).get("purchase_id") or "0" * 32, "--done")
+        sflag("human-totals", json.dumps([" Subtotal $0.10 \n Total $0.12", " Total $0.12"]))
+        sflag("human-befores", json.dumps(["", "Subtotal $0.10 \n"]))
+        r16 = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--human")
+        good16.append(("human Subtotal / Total", r16.returncode, js(r16.stdout).get("total"), js(r16.stdout).get("reason", "")[:100]))
+        client("pay", "--purchase", js(r16.stdout).get("purchase_id") or "0" * 32, "--done")
+        for n16 in ("human-totals", "human-befores"):
+            sunflag(n16)
+        sflag("read-text", "Total $1.00")
+        check("T16: an agent card pays nothing where a line says total or due in a shape this doesn't know (\"Free shipping. "
+              "Total\", \"Total: tax included\", \"2 items | Total\", \"No fees! Total\", \"Due today\", \"Total VAT\"), where a "
+              "look-alike, combining mark or invisible character is on such a line (Cyrillic S, U+302E, a zero-width space, "
+              "U+02BC), where the line after the amount isn't a known checkout line (\"Pay now,\", \"payment\"), where \"Shipping\" "
+              "is the line before, where the amount below is negative, with --total-label \"Total US\", \"Due today\" or \"Total "
+              "VAT\", nor in human mode at \"Free shipping. Total\"; one-line and split subtotal pages, \"Sub-total\" then \"Total\", "
+              "\"Order total:\" with its label, \"Discount\" lines, and a human-mode page with \"Subtotal\" and \"Total\" in separate "
+              "nodes are paid",
+              all(b[2] == 2 for b in bad16) and len({b[0] for b in bad16}) == len(bad16) == len(page16) + 1
+              and [g[1:3] for g in good16] == [(0, "USD 0.13"), (0, "USD 0.14"), (0, "USD 0.15"), (0, "USD 0.16"), (0, "USD 0.17"), (0, "USD 0.12")],
+              ([b for b in bad16 if b[2] != 2], good16))
+        # T17 (the twelfth review). The honest-page gaps: a human-mode line cut before its "Total" refuses, never drops out;
+        # the line before a PLACE is recognised (it ends in an amount, or it's a heading), not deny-listed; a control
+        # character anywhere refuses the text; a part of the price may be zero.
+        long17 = ("Your order includes 3 items with express international shipping, handling, customs fees, and local sales "
+                  "taxes applied here: Total $1000.00")
+        bad17, good17 = [], []
+        for i17, txt in enumerate(("VAT\nTotal $0.01", "Item(s)\nTotal $0.01", "Tax (8%)\nTotal $0.01", "Shipping (est.)\nTotal $0.01",
+                                   "-\nTotal $0.01", "Total $0.01\nPlace order\nx\ny\n\u0001")):
+            sflag("read-text", txt)
+            r17 = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
+            bad17.append((i17, ascii(txt[:24]), r17.returncode, js(r17.stdout).get("reason", "")[:120]))
+            if r17.returncode == 0:
+                client("pay", "--purchase", js(r17.stdout).get("purchase_id") or "0" * 32, "--done")
+        sflag("human-totals", json.dumps([long17[:120], " Total $0.01"]))
+        sflag("human-befores", json.dumps(["", long17[-38:] + " \n"]))
+        sflag("human-cuts", json.dumps([True, False]))
+        sflag("human-cut", "0")
+        r17 = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--human")
+        bad17.append((6, "human: a line cut before its Total", r17.returncode, js(r17.stdout).get("reason", "")[:120]))
+        if r17.returncode == 0:
+            client("pay", "--purchase", js(r17.stdout).get("purchase_id") or "0" * 32, "--done")
+        for n17 in ("human-totals", "human-befores", "human-cuts", "human-cut"):
+            sunflag(n17)
+        for txt in ("Shipping $0.02\nTotal $0.18", "Order summary\nTotal $0.19", "Tax total $0.00\nTotal $0.20"):
+            sflag("read-text", txt)
+            r17 = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
+            good17.append((ascii(txt[:24]), r17.returncode, js(r17.stdout).get("total"), js(r17.stdout).get("reason", "")[:100]))
+            client("pay", "--purchase", js(r17.stdout).get("purchase_id") or "0" * 32, "--done")
+        sflag("read-text", "Total $1.00")
+        H17 = tvc.human_module()
+        S17, show17 = tvc.S, H17.SHOWING
+        def page17(nodes):
+            tt = tvc.FakeTree("Firefox", [tvc.firefox("http://localhost:8000/c", "http://localhost:8000/c", "Checkout", nodes)])
+            try:
+                return H17.page_text(tt, tt.pid, None, ["http://localhost:8000"], "Total")
+            except H17.Refused as e:
+                return "refused: " + str(e)
+        leaf17 = lambda x: ("paragraph", "", S17(show17), x, None, [])
+        container17 = page17([("paragraph", "", S17(show17), "Total $1000.00 \ufffc", None, [("link", "details", S17(show17), "details", None, [])]),
+                              leaf17("Total $1.00")])
+        plain_container17 = page17([("section", "", S17(show17), "\ufffc\ufffc", None, [leaf17("Subtotal $1.00"), leaf17("Total $1.00")])])
+        long_line17 = page17([leaf17(long17), leaf17("Total $1.00")])
+        control17 = page17([leaf17("Total $1.00\x1f")])
+        check("T17: an agent card pays nothing where the line before \"Total\" isn't an amount or a heading (\"VAT\", \"Item(s)\", "
+              "\"Tax (8%)\", \"Shipping (est.)\", \"-\"), where a control character is anywhere in the text, nor in human mode where a "
+              "line's \"Total $1000.00\" falls past its 120-character slice; \"Shipping $0.02\" or \"Order summary\" above \"Total\" and "
+              "a zero \"Tax total\" are paid; the human-mode script refuses a page whose container element holds total text of its "
+              "own (a paragraph with a link in it) or whose line that says total is longer than its slice, reads containers with no "
+              "such text as before, and keeps a control character for the vault to refuse",
+              all(b[2] == 2 for b in bad17) and len({b[0] for b in bad17}) == len(bad17) == 7
+              and [g[1:3] for g in good17] == [(0, "USD 0.18"), (0, "USD 0.19"), (0, "USD 0.20")]
+              and isinstance(container17, str) and "can't read" in container17
+              and not isinstance(plain_container17, str) and len(plain_container17[1]) == 2
+              and isinstance(long_line17, str) and "longer than can be read" in long_line17
+              and not isinstance(control17, str) and "\x1f" in control17[1][0],
+              ([b for b in bad17 if b[2] != 2], good17, container17, plain_container17 if isinstance(plain_container17, str) else len(plain_container17[1]),
+               long_line17, control17 if isinstance(control17, str) else ascii(control17[1])))
+        check("T9: an agent card at a page whose total has an invisible character after a space, punctuation after the spaces, "
+              "or a second currency two spaces on, pays nothing (refused: can't be read one way only, or two currencies); and "
+              "the selftest's shapes (any character outside printable ASCII and the known symbols refused; 12.34  USD and "
+              "$12.34 incl. VAT read)",
+              all(v[0] == 2 and ("can't be read one way only" in v[1] or "two currencies" in v[1]) for v in bad9t.values())
+              and all(f"PASS  page total '{t}'" in st.stdout for t in shapes9),
+              (bad9t, [ascii(t) for t in shapes9 if f"PASS  page total '{t}'" not in st.stdout]))
+        u.send("\x03")
+        u.wait(20)
+        outputs.append(u.text())
+
+    # --- 16. The review of those fixes: a vault of its own (no shop entry at first: the defaults), section 15's stand-in
+    # CLI and Node pinned again ------------------------------------------------------------------------------------------
+    with section('16. Shop purchases: the review of those fixes'):
+        if not runtime:
+            raise RuntimeError("no Node for the stand-in Shop CLI")
+        v3 = os.path.join(td, "v3")
+        env3 = {"MCOMP_VAULT_DIR": v3}
+
+        def client3(*args, extra=None, timeout=240):
+            return client(*args, extra=dict(env3, **(extra or {})), timeout=timeout)
+
+        def tty3(argv, answers, extra=None):
+            return tty(argv, answers, extra=dict(env3, **(extra or {})))
+
+        def unlock3(for_="30m", extra=None):
+            pu3 = ts.Pty([BIN, "unlock", "--for", for_, *allow], dict(env, **env3, **(extra or {})))
+            procs.append(pu3)
+            pu3.expect("Vault passphrase: ")
+            pu3.send(PASS + "\n")
+            pu3.expect("unlocked until")
+            tvc.wait_for(lambda: os.path.exists(os.path.join(v3, "vault.sock")), 5, 0.05)
+            run_state["u"] = pu3
+            return pu3
+
+        def complete3(ck, *more, extra=None):
+            shopflag("gets", content="0")
+            return client3("shop-complete", "gid://shopify/Checkout/" + ck, "--vm", "pvm", "--shop", "stand-in-store.example",
+                           "--instrument", inst2, *more, extra=extra)
+
+        def bg3(*args):
+            pb = subprocess.Popen([BIN, *args], env=dict(env, **env3), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                  stdin=subprocess.DEVNULL)
+            bgs.append(pb)
+            return pb
+
+        def resolve3(*args):
+            return tty3([BIN, "spend-resolve", *args], [("Vault passphrase", PASS + "\n")])
+
+        def entry3(nm):
+            return tty3([BIN, "set", nm, "--kind", "shop", "--label", nm.upper(), "--pay", "agent", "--currency", "USD", "--max-purchase",
+                         "100", "--max-per", "1000/7d"], [("Vault passphrase", PASS + "\n")])
+
+        def spent3(nm):
+            v = {s["name"]: s for s in json.loads(client3("list", "--json").stdout or "{}").get("secrets", [])}.get(nm, {}).get("spent_in_period")
+            return int(round(float(v.split()[-1]) * 100)) if v else None
+
+        def reason(r):
+            return js(r.stdout).get("reason", "")
+
+        def outcome(r):
+            return js(r.stdout).get("outcome")
+
+        rc, out = tty3([BIN, "init", "--no-enclave"], [("New vault passphrase", PASS + "\n"), ("same passphrase again", PASS + "\n")])
+        rc2, out2 = tty3([BIN, "shop-cli", "set", "--cli", cli2, "--runtime", runtime2], [("Vault passphrase", PASS + "\n")])
+        check("a third vault, with section 15's stand-in Shop CLI pinned", rc == 0 and rc2 == 0 and "Pinned." in out2, (out[-200:], out2[-300:]))
+        unknown = json.dumps({"ok": False, "v": 1, "error": {"code": "upstream_error"}})
+
+        # S3. Which open completions hold a purchase through the user's own account is the core's: the defaults' and a
+        # removed entry's hold every such purchase, a stored entry's only that entry; spend-resolve reaches each by a
+        # selector of its own; and a completion is settled once.
+        uv = unlock3()
+        shopflag("complete-envelope", content=unknown)
+        shopflag("gets", content="0")
+        p16 = bg3("shop-complete", "gid://shopify/Checkout/s3a", "--vm", "pvm", "--shop", "stand-in-store.example", "--instrument", inst2)
+        uv.expect("Type shop to allow this one purchase", timeout=60)
+        uv.send("shop\n")
+        rc, res, text = finish(p16)
+        shopflag("complete-envelope", on=False)
+        rce, oute = entry3("shop")
+        r1 = complete3("s3b", "--account", "shop")
+        rcl, outl = resolve3()
+        rcn, outn = resolve3("shop")
+        r2 = complete3("s3c", "--account", "shop")
+        rcd, outd = resolve3("--shop-defaults")
+        r3 = complete3("s3d", "--account", "shop")
+        check("S3: a completion through the defaults (no shop entry stored) whose outcome isn't known still holds purchases once an "
+              "entry named shop is stored: refused, naming `spend-resolve --shop-defaults`; `spend-resolve shop` settles only that "
+              "entry's own (none), and `--shop-defaults` (which the listing names) the defaults', and then the purchase goes ahead",
+              res.get("outcome") == "not_confirmed" and rce == 0 and r1.returncode == 2 and "isn't settled yet" in reason(r1)
+              and "spend-resolve --shop-defaults" in reason(r1) and rcl == 0 and "your Shop account (no shop entry)" in outl
+              and "spend-resolve --shop-defaults" in outl and rcn == 0 and "Nothing of shop's is waiting" in outn and r2.returncode == 2
+              and rcd == 0 and "Settled 1 Shop completion(s)" in outd and r3.returncode == 0 and outcome(r3) == "completed",
+              (text[-200:], r1.stdout[-300:], outl[-300:], outn[-200:], r2.stdout[-200:], outd[-200:], r3.stdout[-200:]))
+        entry3("gone")
+        entry3("other")
+        shopflag("complete-envelope", content=unknown)
+        rg = complete3("s3e", "--account", "gone")
+        shopflag("complete-envelope", on=False)
+        ro = complete3("s3f", "--account", "other")
+        rcx, outx = tty3([BIN, "delete", "gone"], [("Vault passphrase", PASS + "\n")])
+        r4 = complete3("s3g", "--account", "other")
+        rcl, outl = resolve3()
+        rid = re.search(r"spend-resolve --reservation (res:[0-9a-f]{32})", outl)
+        rcr, outr = resolve3("--reservation", rid[1] if rid else "res:" + "0" * 32)
+        r5 = complete3("s3h", "--account", "other")
+        check("S3: ...one of an entry that's since been removed holds every purchase through the account too (while that entry was "
+              "stored, its completion held only it: another entry's checkout went ahead); the listing names it with `spend-resolve "
+              "--reservation ID`, which settles it, and then purchases go ahead", outcome(rg) == "not_confirmed"
+              and ro.returncode == 0 and outcome(ro) == "completed" and rcx == 0 and r4.returncode == 2
+              and "a shop entry that has been removed" in reason(r4) and "spend-resolve --reservation res:" in reason(r4) and rid is not None
+              and rcr == 0 and "Settled 1 Shop completion(s)" in outr and r5.returncode == 0 and outcome(r5) == "completed",
+              (rg.stdout[-200:], ro.stdout[-200:], outx[-200:], r4.stdout[-300:], outl[-300:], outr[-200:], r5.stdout[-200:]))
+        before = spent3("other")
+        shopflag("hold-complete")
+        shopflag("complete-total", content=str(1579 + 500))
+        shopflag("gets", content="0")
+        p16 = bg3("shop-complete", "gid://shopify/Checkout/s3i", "--vm", "pvm", "--shop", "stand-in-store.example", "--instrument", inst2,
+                  "--account", "other")
+        held = tvc.wait_for(lambda: os.path.exists(os.path.join(shopdata, "holding-complete")), 60, 0.1)
+        rcm, outm = resolve3("other", "--extra", "5")
+        shopflag("release-complete")
+        rc, res, text = finish(p16)
+        for f_ in ("hold-complete", "holding-complete", "release-complete", "complete-total"):
+            shopflag(f_, on=False)
+        after = spent3("other")
+        check("S3: a completion settled by hand (spend-resolve other --extra 5) while Shop's CLI was still completing it: what the CLI "
+              "then reports (USD 5.00 over what was approved) adds nothing more, so the spending is the reservation and USD 5.00, once",
+              held and rcm == 0 and "Settled 1 Shop completion(s) of other, with USD 5.00" in outm
+              and res.get("outcome") == "completed_with_a_higher_total" and before is not None and after is not None
+              and after - before == 1579 + 500, (held, outm[-200:], res.get("outcome"), before, after))
+        lock2(uv)
+
+        # S4. The runner: no run of Shop's CLI outlives its deadline or the lock (vault/Guest.swift runProcess, watched by
+        # the vault's stopping); a completion the vault stopped before anything reached the CLI is failed, not unknown.
+        def completes_since(n):
+            return [c for c in shop_calls()[n:] if c.get("argv", [])[:2] == ["checkout", "complete"]]
+        shopflag("slept-through", on=False)
+        shopflag("close-and-sleep", content="40")
+        uq = unlock3("20s")
+        t4 = time.time()
+        rq = complete3("s4a", "--account", "other")
+        took = time.time() - t4
+        shopflag("close-and-sleep", on=False)
+        lock2(uq, wait=60)
+        slept = os.path.exists(os.path.join(shopdata, "slept-through"))
+        check("S4: a run of Shop's CLI that closes its outputs and goes on running (40 s) is still ended at its deadline, the "
+              "unlock's end (20 s): killed there, never waited for", rq.returncode == 2 and "unlock ran out" in reason(rq)
+              and took < 35 and not slept, (rq.stdout[-300:], round(took, 1), slept))
+        log4 = os.path.join(td, "spawns-s4")
+        slow4 = os.path.join(td, "slow-spawn-s4")
+        open(slow4, "w").write("25")
+        uq = unlock3("20s", extra={"MCOMP_VAULT_TEST_SLOW_SPAWN": slow4, "MCOMP_VAULT_TEST_SPAWN_LOG": log4})
+        n4 = len(shop_calls())
+        rq = complete3("s4b", "--account", "other")
+        lock2(uq, wait=60)
+        spawned4 = open(log4).read().count("spawned") if os.path.exists(log4) else 0
+        check("S4: work that expired before its spawn (a slow step between the run's last check and the spawn, the test build's "
+              "MCOMP_VAULT_TEST_SLOW_SPAWN, taking it past the unlock's end) is never started", rq.returncode == 2
+              and "unlock ran out" in reason(rq) and spawned4 == 0 and len(shop_calls()) == n4, (rq.stdout[-300:], spawned4))
+        uv = unlock3()
+        shopflag("hold-complete")
+        n4 = len(shop_calls())
+        shopflag("gets", content="0")
+        p16 = bg3("shop-complete", "gid://shopify/Checkout/s4c", "--vm", "pvm", "--shop", "stand-in-store.example", "--instrument", inst2,
+                  "--account", "other")
+        held = tvc.wait_for(lambda: os.path.exists(os.path.join(shopdata, "holding-complete")), 60, 0.1)
+        t4 = time.time()
+        rl = client3("lock", timeout=60)
+        took = time.time() - t4
+        rc, res, text = finish(p16)
+        lock2(uv, wait=30)
+        stopped = os.path.exists(os.path.join(shopdata, "holding-complete"))
+        for f_ in ("hold-complete", "holding-complete", "release-complete"):
+            shopflag(f_, on=False)
+        uv = unlock3()
+        rcs4, outs4 = resolve3("other")
+        check("S4: `secrets lock` while a Shop completion runs is answered at once (not after the run, nor the client's 15 s "
+              "timeout) and stops the run there: the CLI, still holding, is killed; it had the instrument, so what it did isn't "
+              "known (not_confirmed) and the entry waits to be settled", held and rl.returncode == 0 and took < 5 and stopped
+              and res.get("outcome") == "not_confirmed" and "Settled 1" in outs4, (held, rl.stdout[-200:], round(took, 1), stopped,
+                                                                                     res.get("outcome"), outs4[-200:]))
+        lock2(uv)
+        pf4 = os.path.join(td, "poll-fail-s4")
+        open(pf4, "w").write("1")
+        uv = unlock3(extra={"MCOMP_VAULT_TEST_POLL_FAIL": pf4})
+        n4 = len(shop_calls())
+        rq = complete3("s4d", "--account", "other")
+        os.remove(pf4)
+        rcs4, outs4 = resolve3("other")
+        check("S4: a wait that fails (poll() failing before the instrument goes: the test build's MCOMP_VAULT_TEST_POLL_FAIL) "
+              "kills the CLI before its input is closed: it never reads an empty instrument it could act on, never completes, "
+              "and what happened isn't taken as known", not completes_since(n4) and outcome(rq) == "not_confirmed" and rcs4 == 0,
+              (rq.stdout[-300:], completes_since(n4)))
+        lock2(uv)
+        lr4 = os.path.join(td, "lock-at-release-s4")
+        open(lr4, "w").write("1")
+        uv = unlock3(extra={"MCOMP_VAULT_TEST_LOCK_AT_RELEASE": lr4})
+        n4 = len(shop_calls())
+        rq = complete3("s4e", "--account", "other")
+        c4 = completes_since(n4)
+        lock2(uv)
+        os.remove(lr4)
+        uv = unlock3()
+        r5 = complete3("s4f", "--account", "other")
+        check("S4, S6: the vault starting to lock right as the instrument is about to go (the test build's "
+              "MCOMP_VAULT_TEST_LOCK_AT_RELEASE: only the release's own check is left to stop it): nothing is written, the CLI "
+              "never completes, and since nothing reached it the outcome is failed, not unknown: the entry isn't blocked, and "
+              "its next checkout completes", not c4 and outcome(rq) == "failed" and "nothing reached Shop's CLI" in reason(rq)
+              and r5.returncode == 0 and outcome(r5) == "completed", (outcome(rq), c4, r5.stdout[-200:]))
+        lock2(uv)
+
+        # S5. What a completion says it charged is held to the checkout reads' rule: every currency it names, any total's,
+        # text and its own; otherwise the charge isn't known, its marker stays and the entry waits to be settled.
+        uv = unlock3()
+        bad5 = {}
+        for nm, content in (("EUR", '"EUR"'), ("number", "978"), ("null", "null")):
+            shopflag("complete-subtotal-currency", content=content)
+            r5a = complete3("s5" + nm, "--account", "other")
+            shopflag("complete-subtotal-currency", on=False)
+            r5b = complete3("s5b" + nm, "--account", "other")
+            rc5, out5 = resolve3("other")
+            bad5[nm] = (outcome(r5a), js(r5a.stdout).get("verified"), r5b.returncode, "isn't settled yet" in reason(r5b), "Settled 1" in out5)
+        check("S5: a completion whose answer gives a subtotal in EUR, or a subtotal currency that's a number or null, beside its "
+              "USD total isn't taken as verified (completed_unverified): its marker stays, so the entry's next checkout is refused "
+              "until it's settled", all(v[0] == "completed_unverified" and v[1] is False and v[2] == 2 and v[3] and v[4] for v in bad5.values()), bad5)
+        # T4 (the second review). What the vault says about those currencies names only currency codes: a subtotal's
+        # "currency" holding anything else (a long run of digits here) is "an invalid currency", never echoed.
+        odd4 = "9876543210987654321"
+        shopflag("complete-subtotal-currency", content=json.dumps(odd4))
+        r4t = complete3("t4", "--account", "other")
+        shopflag("complete-subtotal-currency", on=False)
+        rc4t, out4t = resolve3("other")
+        seen4 = [w for w, t in (("response", r4t.stdout + r4t.stderr), ("terminal", uv.text()),
+                                ("audit log", open(os.path.join(v3, "audit.jsonl")).read())) if odd4 in t]
+        check("T4: a completion whose subtotal's currency is a long run of digits is completed_unverified, and its warning "
+              "says \"an invalid currency\": the value is in none of the response, the unlock terminal or the audit log",
+              outcome(r4t) == "completed_unverified" and "an invalid currency" in js(r4t.stdout).get("warning", "") and not seen4
+              and "Settled 1" in out4t, (r4t.stdout[-300:], seen4))
+        lock2(uv)
+
+        # S6. The checkout's currencies are checked at the second read too: one that disagrees only there (after the
+        # approval) is refused before anything is counted or completed. (The release guard's own case is S4's last.)
+        uv = unlock3()
+        shopflag("gets", content="0")
+        shopflag("total-currency-2", content='"EUR"')
+        n6 = len(shop_calls())
+        r6 = complete3("s6a", "--account", "other")
+        shopflag("total-currency-2", on=False)
+        gets6 = [c for c in shop_calls()[n6:] if c.get("argv", [])[:2] == ["checkout", "get"]]
+        c6 = completes_since(n6)
+        r6b = complete3("s6b", "--account", "other")
+        check("S6: a checkout whose payable total turns EUR only at its second read, after the agent entry's policy allowed it, is "
+              "refused there: nothing counted (the entry's next checkout goes ahead) and nothing completed", r6.returncode == 2
+              and "changed" in reason(r6) and js(r6.stdout).get("approval") == "policy:agent" and len(gets6) == 2
+              and not c6 and r6b.returncode == 0 and outcome(r6b) == "completed",
+              (r6.stdout[-300:], len(gets6), r6b.stdout[-200:]))
+        lock2(uv)
+
+        # T5 (the second review). With 16 requests already held behind a running step (the most it holds), `secrets lock`
+        # is still answered at once: past them, connections are taken only to look for a control request.
+        uv = unlock3()
+        shopflag("hold-complete")
+        shopflag("gets", content="0")
+        p5 = bg3("shop-complete", "gid://shopify/Checkout/t5", "--vm", "pvm", "--shop", "stand-in-store.example", "--instrument", inst2,
+                 "--account", "other")
+        held5 = tvc.wait_for(lambda: os.path.exists(os.path.join(shopdata, "holding-complete")), 60, 0.1)
+        socks5 = []
+        for _ in range(16):
+            for _try in range(50):          # (the listen queue is short: one at a time, as the step's wait takes them)
+                sk = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                try:
+                    sk.connect(os.path.join(v3, "vault.sock"))
+                    break
+                except OSError:
+                    sk.close()
+                    time.sleep(0.1)
+            sk.sendall(b'{"op":"status"}\n')
+            socks5.append(sk)
+            time.sleep(0.05)
+        time.sleep(1.5)                     # taken and held by the step's wait
+        t5 = time.time()
+        rl5 = client3("lock", timeout=60)
+        took5 = time.time() - t5
+        rc5_, res5, text5 = finish(p5)
+        lock2(uv, wait=30)
+        answered5 = 0
+        for sk in socks5:
+            sk.settimeout(10)
+            try:
+                got = sk.recv(4096)
+                answered5 += bool(got.strip())
+            except OSError:
+                pass
+            sk.close()
+        for f_ in ("hold-complete", "holding-complete", "release-complete"):
+            shopflag(f_, on=False)
+        uv = unlock3()
+        rcs5, outs5 = resolve3("other")
+        lock2(uv)
+        check("T5: `secrets lock` while a Shop completion runs and 16 requests already wait behind it is answered at once, and "
+              "the run stopped; the 16 get their answer when the vault locks", held5 and rl5.returncode == 0 and took5 < 5
+              and res5.get("outcome") == "not_confirmed" and answered5 == 16 and "Settled 1" in outs5,
+              (held5, rl5.stdout[-200:], round(took5, 1), res5.get("outcome"), answered5, outs5[-200:]))
+
+        # T6 (the second and third reviews). The shared currency rule at the second read, on its own: the test build gives
+        # only that read's parsed subtotal another currency (MCOMP_VAULT_TEST_SECOND_READ_CURRENCY), never its own currency,
+        # its payable total or the bytes compared with the first read.
+        cur6 = os.path.join(td, "second-read-currency")
+        open(cur6, "w").write("EUR")
+        uv = unlock3(extra={"MCOMP_VAULT_TEST_SECOND_READ_CURRENCY": cur6})
+        n6t = len(shop_calls())
+        r6t = complete3("t6", "--account", "other")
+        c6t = completes_since(n6t)
+        os.remove(cur6)
+        r6u = complete3("t6b", "--account", "other")
+        lock2(uv)
+        check("T6: a checkout whose second read alone gives its subtotal another currency (its own currency, its payable total "
+              "and the bytes compared with the first read the same) is refused by the shared currency rule there: nothing "
+              "counted or completed, and the entry's next checkout goes ahead", r6t.returncode == 2 and "changed" in reason(r6t) and js(r6t.stdout).get("approval") == "policy:agent"
+              and not c6t and r6u.returncode == 0 and outcome(r6u) == "completed", (r6t.stdout[-300:], len(c6t), r6u.stdout[-200:]))
+
+    # --- 17. The review's second round: the main vault again (its cards, the stand-in VM and merchant) ------------------------
+    with section("17. Payments: the second review's fixes"):
+        # T1. A lock answered while a step runs stops everything after it: the card part that step was checking for is
+        # never written (every runner and every disclosure check watches the vault's stopping, not only a rail's).
+        if u.status is None:                # (an unlock left from before: locked first)
+            u.send("\x03")
+            u.wait(20)
+        u = start_unlock()
+        run_state["u"] = u
+        srv.agents = OPEN_AGENTS
+        sflag("read-text", "Total $1.00")
+        r = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--total-selector", "#total")
+        k1 = js(r.stdout).get("purchase_id") or "0" * 32
+        sflag("hold-check")
+        n1 = len(calls())
+        p1 = bg("pay", "--purchase", k1, "--vm", "pvm", "--field", "number", "--selector", "#cc")
+        held1 = tvc.wait_for(lambda: os.path.exists(os.path.join(stubdir, "holding")), 60, 0.1)
+        t1 = time.time()
+        rl1 = client("lock", timeout=60)
+        took1 = time.time() - t1
+        sflag("release")
+        rc1, res1, text1 = finish(p1)
+        u.wait(30)
+        outputs.append(u.text())
+        after1 = calls()[n1:]
+        check("T1: `secrets lock` while the page check before a card part runs is answered at once, and no part of the card "
+              "is written after it (the stand-in VM's log has the total's read and the check only): the fill is refused as locked", r.returncode == 0
+              and held1 and rl1.returncode == 0 and took1 < 10 and rc1 != 0 and not any(c["has_value"] for c in after1)
+              and "check" in [c["mode"] for c in after1] and all(c["mode"] in ("read", "check") for c in after1),
+              ([(c["mode"], c["has_value"]) for c in after1], held1, round(took1, 1), rc1, text1[-300:], rl1.stdout[-100:], r.stdout[-100:]))
 
     # --- no value anywhere -------------------------------------------------------------------------------------------------
     with section('no value anywhere'):

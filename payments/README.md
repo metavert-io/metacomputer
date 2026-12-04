@@ -36,9 +36,10 @@ caps and the spending record, the approval of each purchase (`authorizePurchase`
 into a checkout (`pay`). A rail's purchase goes through them: `authorizePurchase` asks (or an agent card's policy
 allows), `reserveSpend` counts it before anything leaves the vault, `payFinish` records it. Where a decision of the
 core's names a rail (the merchants' rules as the card fill's first step, which cards may sign a mandate and how often:
-`mandateCardProblem`, `signedOnceProblem`; the entry a Shop purchase is held to, its completion's unresolved marker
-and its settling: `accountEntry`, `reserveAccountCompletion`, `settleAccountCompletion`), it stays in the core and the
-rail calls it: a rail's folder never decides what a purchase is allowed.
+`mandateCardProblem`, `signedOnceProblem`; the entry a Shop purchase is held to, its completion's unresolved marker,
+which markers hold it and its settling: `accountEntry`, `reserveAccountCompletion`, `accountMarkers`,
+`accountMarkerSelection`, `settleAccountCompletion`), it stays in the core and the rail calls it: a rail's folder never
+decides what a purchase is allowed.
 
 ## Adding a rail
 

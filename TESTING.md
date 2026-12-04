@@ -3406,7 +3406,9 @@ run time.
   key, a vendor that fails that delete (said, retried); an adapter that doesn't answer in time (kept as interrupted,
   cleared by `mint revoke`); revoke naming the destinations; asking once outside the rules, never for a rotation;
 - **what the vault runs:** a spy adapter sees `-I -S -B ... run` from `/`, the fixed environment and the credential only
-  on its standard input; an adapter changed since setup is refused; a locked vault is exit 3;
+  on its standard input; an adapter changed since setup is refused; a locked vault is exit 3; a create the vault's
+  locking stops before the adapter runs (MCOMP_VAULT_TEST_LOCK_BEFORE_MINT) is not made, leaves no record, and the same
+  mint goes ahead after a new unlock;
 - no minted value and no admin credential in any output, the unlock terminal, the audit log, the events or any file the
   run made outside the owner's stores.
 
@@ -3419,7 +3421,7 @@ refused on a text field and filled on the password field; a page whose title nam
 it). A VM built before the relay's read and the link's open has an older secret-fill: for those two modes
 only, the test's ssh stand-in runs this repository's secret-fill as the desktop user over the real ssh.
 
-`python3 tests/test_secret_fill.py` (201 checks) covers the VM side,
+`python3 tests/test_secret_fill.py` (208 checks) covers the VM side,
 `guests/ubuntu/provision/rootfs/opt/metacomputer/bin/secret-fill`, in three parts.
 - **Its helpers:**
   - sites and field types;
@@ -3445,7 +3447,8 @@ only, the test's ssh stand-in runs this repository's secret-fill as the desktop 
   - no known desktop user (nothing filled), and a hung browser (the deadline);
   - a purchase's `top_origins`: the tab held to the shop while a card field is in a payment form's frame (the fill says
     `top_checked`), a tab on the payment form's own site refused, `top_origins` outside `origins` refused; and
-    `what: total`, the shown element's text, with a hidden one reported as not shown;
+    `what: total`, the shown element's text, with a hidden one reported as not shown, and whether it was cut: a text
+    past 8,192 cut here, the page script's own `cut`, a short one not cut;
   - open mode (a one-time sign-in link), with the fake's `Fetch` interception: a link that lands on the site; a server
     redirect to another site, a hop through another site and back, and the page's own move soon after it loads and two
     seconds later, each stopped before the tab visits it (unnamed); a protocol error while it watches with a move to
@@ -3466,6 +3469,8 @@ only, the test's ssh stand-in runs this repository's secret-fill as the desktop 
     a total below an `overflow-x:clip` box or in a sticky order summary hanging below one is shown, as is one in a
     sideways-scrolling table and a summary further down a page whose body has `overflow-x:hidden`, while one scrolled out
     of that table or below an `overflow-y:clip` box is hidden;
+  - says when a read cut an element's text at 8,192 UTF-16 units (an emoji-filled text, 4,096 characters after the cut,
+    and one of many short lines: `cut: true`; a short one `cut: false`), for a total and a relay's text alike;
   - finds the profile from the browser's own command line, with no `/proc`;
   - checks a page that redefines `type`, `activeElement` and `self.origin` in its own
     world.
@@ -3486,7 +3491,7 @@ manual steps below.
 
 ### Paying for things: `tests/test_vault_payments.py`, `tests/test_payments_vm.py`
 
-`python3 tests/test_vault_payments.py` (194 checks, 195 with the AP2 SDK, 196 with `MCOMP_TEST_PUBLIC_NET=1` too; about 4 minutes with its build; no VM) runs itself inside a
+`python3 tests/test_vault_payments.py` (242 checks, 243 with the AP2 SDK, 244 with `MCOMP_TEST_PUBLIC_NET=1` too; about 7 minutes with its build; no VM) runs itself inside a
 stand-in agent session (a process named `claude`), so it doesn't matter what runs it. It uses a TEST build of the vault, an ssh stub
 for the VM, a stand-in merchant on this Mac's loopback (its `/agents.md` and UCP profile, served as the check says; the
 test build fetches loopback origins only with `MCOMP_VAULT_TEST_FETCH_LOOPBACK=1`) and a stand-in for Shopify's `shop`
@@ -3517,7 +3522,87 @@ refused, an agent card refusing an unverified checkout, one signature per checko
 merchant gets the signature headers; the directory's signed headers); locking ending purchases; the hub's masks (card
 numbers with any separators, split across strings, as JSON numbers and in every message type; an open purchase's expiry,
 code, postal code and name; a message too large to check withheld; the mask before the hub's own tracing); and no card
-part in any output, the unlock terminal or the audit log. Checks named F1-F16, N1-N7 and R1-R42 are the payment audits' findings
+part in any output, the unlock terminal or the audit log. P1-P4, P8 and P9 (section 15, a vault of its own with a fresh
+copy of the stand-in Shop CLI and its Node, then the first vault again) are the payment rails' audit's findings, each
+failing on the build before its fix: P1, a required audit sink that's down, or goes down while an approval waits, stops a
+Shop checkout before it's approved and again before it's counted and completed, and a spend request's card before the CLI
+runs; P2, 20-second unlocks with a slow stand-in (`slow-get`, `hold-complete`, MCOMP_VAULT_TEST_SLOW_HOOK): nothing
+approved, counted or completed after the unlock's end, and a completion still running then blocks its entry until it's
+settled; P3, with no shop entry stored, a completed checkout fills a spending record with room for one
+(MCOMP_VAULT_TEST_LEDGER_MAX=1) and one that timed out blocks the next, after a new unlock too, until `spend-resolve shop`;
+P4, a checkout whose currencies disagree (or with a currency that isn't text) refused before approval; P8, an agent card refused at
+stores whose /agents.md has a rule it can't read ("Do not automate checkout.") while an asking card's question says
+"can't tell"; P9, totals whose number goes on past an amount (`$1.2345`, `$12.34.56`) refused, and the selftest's shapes.
+S1-S6 are the review of those fixes, each failing on the build before its own: S1, an agent card refused at stores whose
+/agents.md gives permission with a limit or a "but" after it, or whose list's next item restricts the one before
+(and the selftest's line); S2, totals whose number doesn't end at a token boundary refused (a space and more digits, a
+separator twice or with a space, an exponent, a modifier letter or another script's decimal mark as a separator) while
+one with its cents, a non-breaking space and an item count reads, and one with a comma or a semicolon and a space
+after its cents (and the selftest's shapes, `$12.34,56` refused); S3 (section 16, a vault
+of its own, the defaults at first), a completion through the defaults whose outcome isn't known still holding purchases
+once an entry named `shop` is stored, until `spend-resolve --shop-defaults`, one of a removed entry holding another
+entry's purchases until `spend-resolve --reservation ID` (the listing names both), and a completion settled by hand
+while the stand-in CLI still held it (`hold-complete`), whose later report adds nothing to the spending; S4, the runner
+(vault/Guest.swift runProcess): a stand-in that closes its outputs and runs on (`close-and-sleep`) killed at the
+unlock's end, work that expired before its spawn never started (MCOMP_VAULT_TEST_SLOW_SPAWN, MCOMP_VAULT_TEST_SPAWN_LOG),
+`secrets lock` during a held completion answered at once and the run stopped (not_confirmed: the instrument had gone), a
+failed wait before the instrument goes (MCOMP_VAULT_TEST_POLL_FAIL) leaving the CLI unread and uncompleted, and the vault
+locking right at the instrument's release (MCOMP_VAULT_TEST_LOCK_AT_RELEASE): nothing written, failed, the entry's next
+checkout completes; S5, a completion whose answer names a subtotal in EUR, or a subtotal currency that's a number or
+null, beside its USD total: completed_unverified, its marker kept until `spend-resolve`; S6, a checkout whose payable
+total turns EUR only at its second read, after the entry's policy allowed it: refused there, nothing counted or
+completed (it fails with the second read's checks undone; S4's last check is the release guard's own, and fails with the
+release check replaced by one that never refuses).
+T1 and on are the second review's: T1 (section 17, the main vault again), `secrets lock` during the page check before a
+card part (`hold-check`), answered at once, and no part of the card written after it; T3 (section 15, after S2), totals
+with a signed exponent or an invisible character inside the number refused, "Total $2 2 items" paid as USD 2.00, and the
+selftest's shapes; T7 (section 15, after T3), three and five zero-width spaces inside a number, "$1 2345" and
+"$1 23.45" refused, "Total $1, 2 items" paid as USD 1.00, and the selftest's shapes; T8 (section 15, after T7), two
+U+034F, two U+FE0F or a zero-width space inside an exponent refused, and the selftest's shapes; T9 (section 15, after
+T8), an invisible character after a space or a thin space, "$1 , 2345.00", "USD 12.34  EUR" and "$12.34  GBP" refused,
+and the selftest's shapes; T10 (section 15, before T9), a word after the amount that scales it ("$1.2 K", "$1.5
+million", "$1 lakh", "$1 grand") refused, "$12.34 incl. VAT" still read; T11 (section 15, before T9), the whole line
+must be [currency] number [currency] [one phrase]: "1 USD million", "$5 hundred", "$10 x 100", "$12.34, GBP", "$10 plus
+"$990" and a split word on the next line refused, "Total:" then "$0.50 incl. VAT" paid; T12 (section 15, before T9), the
+grammar's edges: the next line carrying the amount on, a digit-bearing first "Total" beside a second, a three-digit item
+count after a whole number, a line going on past the window read: refused; "Total:" then "$0.40" then "Place order" paid;
+T13 (section 15, before T9, and the offline human-mode checks), nothing cut read as whole: a total element the helper
+cut at 8,192 (said or not, after ASCII, CRLFs or emoji) and a second "Total" past the cut, an amount's line that is the
+last one read, "Total 1000" or "Total $" above "1000.00" beside a second, a next line holding "MX$", "CA$", "excl.
+$990.00 tax", "billed in GBP", "kilo" or "BTC", 51 places, "Sub\u00adtotal", and in human mode a place cut in its amount's
+line or a cut page: refused; "Total summary" then a Total, "Continue to payment" and a human-mode place cut after "Place
+order" paid; the human-mode script's per-place and page cuts (a node at 4,096, the page at 65,536, the depth limit);
+each case keyed on its own; T14 (section 15, before T9), recognised, not deny-listed: a "Total" passed over with
+"NET USD", "DUE EUR" or "usd" on its line, or "due", "(incl. VAT)", "to pay" or "amount" above "$1000.00", or an
+unusual line break near it, beside a second; a line after the amount that isn't ordinary checkout words ("British
+pounds", "Pay BTC", "Swedish kr", "charged per item", "every month", ...); "Sub" hidden by 38 or 40 invisible
+characters; in human mode 40 spaces before the label and a second "Order Total" spaced by a no-break space or two
+spaces: refused; "Total summary" then a Total, "Back to cart", "I agree to the terms" and "Order total" above its
+amount paid; the human-mode script finding "Order Total" however it's spaced; T15 (section 15, before T9), the word
+before the label: "Free shipping" or "Apply discount" on the line before (and "Sub" in the node before, in human mode),
+a soft hyphen, zero-width space or combining mark in it, "Sub" behind / . U+2212 U+2015, "Item(s)" on the label's line;
+a passed-over "Total" with "$1000.00" two or three lines below; a line after the amount outside the set of whole
+checkout lines ("a guest", "now", "discount", "add shipping", ...); --total-label "Total: 1", "Total USD", "Total 10";
+in human mode 40 scalars of line breaks and spaces before the label: refused; "Place  order", "Secure checkout!" and
+"Sub/total $0.01" then "Total $0.17" paid (refused from round 11); T16 (section 15, before T9), the whole-line
+redesign: a line that says total or due in a shape the vault doesn't know ("Free shipping. Total", "Total: tax
+included", "2 items | Total", "No fees! Total", "Due today", "Total VAT"), a look-alike, combining mark or invisible
+character on such a line, "Pay now," or "payment" after the amount, "Shipping" right above "Total", a negative amount
+below it, --total-label "Total US", "Due today" or "Total VAT", and human mode's "Free shipping. Total": refused;
+one-line and split subtotal pages, "Sub-total" then "Total", "Order total:" with its label, "Discount" lines and a
+human-mode page with "Subtotal" and "Total" in separate nodes paid; the human-mode script sending every line that says
+total or due;
+T17 (section 15, before T9), the honest-page gaps: the line before "Total" not an amount or a heading ("VAT",
+"Item(s)", "Tax (8%)", "Shipping (est.)", "-"), a control character anywhere, a human-mode line cut before its "Total
+$1000.00": refused; "Shipping $0.02" or "Order summary" above "Total" and a zero "Tax total" paid; the human-mode script
+refusing a container with total text of its own and a line longer than its slice, and keeping control characters;
+T4 (section 16, after S5), a subtotal currency that's a long run of digits,
+never in the response, the terminal or the audit log ("an invalid currency"); T5 (section 16), 16 requests held behind a
+running completion (raw socket clients), then `secrets lock`: answered at once, the run stopped; T6 (section 16), the
+shared currency rule alone at the second read (MCOMP_VAULT_TEST_SECOND_READ_CURRENCY gives only that read's parsed
+subtotal another currency: not its own currency, its total or the bytes compared with the first): refused, nothing
+counted or completed; it fails with `shopCurrencies(co).agree` removed from checkoutTerms.
+Checks named F1-F16, N1-N7 and R1-R42 are the payment audits' findings
 (the re-checks added N1-N7, R1-R7, R8-R13, R14-R19, R20-R26, R27-R29, R30-R35, R36-R39, then R40-R42): each fails on the
 build before that fix. R40-R42: a failed read of the hub's file letting none of 70 held masks go; and in real Chrome, a
 total with a hidden or invisible numeric span still shown (only digits that render are hit-tested) while one covered by
@@ -3617,7 +3702,13 @@ with its test build of the vault, or `MCOMP_VAULT_TEST_BIN`; no VM) checks:
   are its dispatch's switch and lib/paykit's CORE_REQUESTS, each rail's requests and commands are its manifest's and
   none is the core's, its withdrawable requests and success events are among its own, and a probe rail that declares
   `lock`, `pay` and `status` as its own takes none of them (served, withdrawn or given an event); and each rail's
-  own checks run (`payments/<rail>/tests/checks.py`: merchant-rules' `--file` cases, Web Bot
+  own checks run (`payments/<rail>/tests/checks.py`: merchant-rules' `--file` cases (bans, handoffs, permission, and
+  rules it can't read, "unclear": a permission with a condition or a "but" after it, a list's restricting item, a
+  condition wrapped onto the next line or after a ";", a restricting word in another paragraph, list item or
+  heading, any unrecognised line beside a permission; a quoted or listed ban or handoff wrapped over two lines, found
+  as a ban or a handoff; unrecognised prose in a file with no permission, another language, a word split by a
+  zero-width space, browse-only and cart-only permissions, a file of only a title and a link, a permission asked as a
+  question), Web Bot
   Auth's and AP2's selftest lines and refusals with no vault, `metacomputer shop`'s program with stand-ins).
 
 `python3 tests/test_payments_parity.py --old-ref REF` (not a no-VM suite: it needs the checkout it compares with;
@@ -3626,17 +3717,28 @@ about fifteen minutes) builds REF's and this checkout's test vaults and drives t
 `merchant-rules --file` on a set of rules; `metacomputer shop`'s program with stand-ins and its help; and
 tests/test_vault_payments.py's whole scenario against each, recording every vault command line and answer, the unlock
 terminal, the audit log, the stand-ins' calls and the AP2 mandates (header, payload and disclosures byte for byte).
-Only what differs on every run by its nature is replaced, each kind named (temporary folders, ports, clock times,
-process ids, the vault's random ids, the audit chain's hashes, keys), by its kind and a number in order of first
-appearance, so one value is one placeholder and two never share one; amounts, texts, field names, durations the vault
-sets, deterministic hashes and order are compared as they are. What's signed is verified before it's replaced: each
+Only what differs on every run by its nature is replaced, each kind named (temporary folders, ports, clock times on
+their own, never inside a timestamp, process ids, the vault's random ids, the audit chain's hashes, keys), by its kind
+and a number in order of first appearance, so one value is one placeholder and two never share one (a purchase key is
+replaced whole, named with the
+public id it gives, so one given back with any digit changed is another); amounts, texts, field names, durations the
+vault sets, deterministic hashes and order are compared as they are, and a lifetime the vault sets as it's left a moment
+later (`expires_in_s`, a terminal's seconds and minutes left, an expiry beside its record's own time) rounded up (10
+seconds, 5 minutes); absolute times are compared as their offset from the start of the run they're in (each command,
+each terminal; signed, rounded to 10 s; in text too; kept as they are where there's no run), and every time in a
+record but a named event time as a signed offset from the record's own start (its ts, since, created, ...) or its
+run's start, or else kept as it is, never erased; each complete JSON
+document in an output, pretty-printed or not, is parsed and compared as one. What's signed is verified before it's
+replaced: each
 mandate's ES256 signature with the vault's key (its kid the key's thumbprint), its digests as its disclosures', its
 checkout hash as the SHA-256 of the checkout JWT it carries; each Web Bot Auth signature (Ed25519) over the signature
 base rebuilt from its headers; one that doesn't verify stays as it is and compares different. `--twice` runs REF's
 scenario twice to show what's left is the same run to run, and `--self-test` (run first every time, and by
 tests/test_payments.py) checks the harness itself: the verifiers on RFC 6979's and RFC 8032's vectors, and pairs that
 must compare different (amounts, long field names, `valid_s`, a mandate's checkout hash, a bad signature, records in
-another order) or the same. It exits 0 when everything compared is the same.
+another order, a 600-second lifetime against an 86,400-second one, the same as JSON text, pretty-printed and in a
+terminal's line, a file's since and expires, a run's longest_until, 5 against 25 minutes left, a purchase key with its
+last 24 characters changed) or the same. It exits 0 when everything compared is the same.
 
 ### In the VM (manual)
 
