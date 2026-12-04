@@ -2032,6 +2032,100 @@ def fix8_checks():
             os.environ.pop(k_, None) if x is None else os.environ.__setitem__(k_, x)
 
 
+# --- review fixes, round 8: every window's shield (its own group) ----------------------------------------------------
+def fix8_shield_state_checks():
+    print("# review fixes, round 8 (every window's shield, the state): every candidate counted, forms both ways, the "
+          "value as seen kept, how many values fit")
+
+    def shield(text=None, values=()):
+        st = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+        for v in values:
+            st.register(v, 9, 1, None, "a value from the field")
+        st.mask_message({"result": {"content": [{"type": "text", "text": text or " / ".join(values)}]}}, None, 1, None)
+        with st.lock:
+            for x in list(st.handles.values()):
+                st.handles.pop(x.hid).value = ""
+        st.windows_listed({7})
+        return st
+
+    # every candidate counted before anything is cut or hashed
+    times = {}
+    for name, ch in (("a", "a"), ("U+1F600", "\U0001f600")):
+        st = shield("Secret access key " + SHORT22)
+        vals = [ch * n for n in range(65505, 65537)]
+        with st.lock:
+            st._keep_values(st.displays[None], vals, {v: st._forms_of(v) for v in vals})
+        msg = {"result": {"content": [{"type": "text", "text": ch * 65504}]}}
+        t0_ = time.time()
+        try:
+            st.mask_message(msg, None, 1, None)
+            refused = False
+        except secretmask.Unfinished:
+            refused = True
+        times[name] = (refused, round(time.time() - t0_, 3))
+    print(f"MEASURE: 32 kept values of 65,505..65,536 characters and a string of 65,504: refused in "
+          f"{times['a'][1]} s ('a'), {times['U+1F600'][1]} s (U+1F600)")
+    check("a string too short for any kept value but hitting its prefix everywhere is refused at the checks cap, "
+          "quickly (every candidate counts before anything is cut)", all(r and t < 5 for r, t in times.values()), times)
+
+    # forms both ways
+    BS1 = "MySec\\" + "retKey123"                         # (one backslash)
+    PEM = "-----BEGIN " + "PRIVATE KEY-----\nMIIEdummyKeyMaterial" + "ForTestsOnly12\nAbCdEf0123456789\n-----END PRIVATE KEY-----"
+    CR = "line-one-" + "alpha77\r\nline-two-beta88"
+    NA = "sécürë-k" + "êy-99xx"
+    cases = [("a key seen escaped in a markdown row, read raw", BS1.replace("\\", "\\\\"), BS1),
+             ("a private key seen with its newlines written out, read raw", PEM.replace("\n", "\\n"), PEM),
+             ("a value seen with CRLF line breaks, read with LF", CR, CR.replace("\r\n", "\n")),
+             ("a non-ASCII value seen as is, read as \\u escapes", NA, json.dumps(NA)[1:-1])]
+    out = []
+    for what, seen, later in cases:
+        st = shield(values=[seen])
+        m = {"result": {"content": [{"type": "text", "text": f"x {later} y"}]}}
+        st.mask_message(m, 7, 1, None, whole=True)
+        out.append((what, later not in m["result"]["content"][0]["text"] and None in st.displays and 7 not in
+                    st.displays[None]["clean"]))
+    check("every window's shield finds a value in the forms it can stand in, both ways: " + "; ".join(w for w, _ in out),
+          all(ok for _w, ok in out), out)
+
+    # the value as seen kept as such, even when it's another value's form
+    v1, v2 = "aaaaaaaa\n" + "bbbbbbbb", "aaaaaaaa " + "bbbbbbbb"
+    st = shield(values=[v1])
+    st2_vals = [v2]
+    with st.lock:
+        st._keep_values(st.displays[None], st2_vals, {v: st._forms_of(v) for v in st2_vals})
+    st.begin(7, None, 600)
+    m = {"result": {"content": [{"type": "text", "text": f"value {v2} end"}]}}
+    st.mask_message(m, 7, 1, None, whole=True)
+    h, why = st.take(handle_in(dumps(m)) or "hzzzzzz")
+    check("a value seen as is that's also another value's form gets a fresh handle inside --begin (capturable)",
+          h is not None and h.value == v2, (why, dumps(m)[:200]))
+
+    # how many values fit
+    st = shield("Secret access key " + SHORT22)
+    fitted = 0
+    for i in range(400):
+        v = f'k{i:03d}"q-' + "x" * (i * 97) + '\r\nline\\two'          # (lengths apart: the worst case)
+        with st.lock:
+            st._keep_values(st.displays[None], [v], {v: st._forms_of(v)})
+            if st.displays[None]["full"]:
+                break
+        fitted += 1
+    per = len(secretmask.forms('k000"q-\r\nline\\two'))
+    per_len = len({len(f) for f in secretmask.forms('k001"q-' + "x" * 97 + '\r\nline\\two')})
+    idx = st.displays[None]["index"]
+    lengths = {n for ls in idx[0].values() for n in ls}
+    big = {"result": {"content": [{"type": "text", "text": "".join(
+        random.choice("abcdefghijklmnopqrstuvwxyz0123456789 ") for _ in range(1 << 20))}]}}
+    t0_ = time.time()
+    secretmask.find_held(big, idx, st._salt)
+    took = time.time() - t0_
+    print(f"MEASURE: {fitted} multiline quoted values with a backslash fit before every window's shield is full "
+          f"({per} forms each, {per_len} lengths each, {len(lengths)} lengths in all); a 1 MB read searched for them: "
+          f"{took:.2f} s")
+    check("at least 16 multiline, quoted values fit before every window's shield is full, and a 1 MB read is searched "
+          "for them in time", fitted >= 16 and took < 10, (fitted, per, took))
+
+
 # --- the vault: destinations, rules, the unlock ------------------------------------------------------------------------
 class Vault:
     def __init__(self, bin_):
@@ -3499,6 +3593,7 @@ def main():
         safe("review fixes, round 7 (every window's shield: the state)", fix7_shield_state_checks)
         safe("review fixes, round 7 (every window's shield: the hub)", fix7_shield_checks)
         safe("review fixes, round 8 (checked replies, targets, the log, lists, sites)", fix8_checks)
+        safe("review fixes, round 8 (every window's shield: the state)", fix8_shield_state_checks)
         scan_checks()
     finally:
         for p in procs:

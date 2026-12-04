@@ -5218,15 +5218,18 @@ def capture_claims():
          and 'fresh_ok = capture or bool(begun and begun["window_id"] in (None, home))' in sm
          and "capture=key is not None and key in self.capture_ctx)" in hub
          and "values.update(dict.fromkeys(held, None))" in sm and "mine = ({home} | named) - {None}" in sm),
-        ("SECURITY.md", r"A value shorter than (\d+) or longer than (\d+) KiB characters, one holding a\s+control character other than a line break or a tab, or more than (\d+) lengths of value can't be searched for: then\s+reads don't end it. A message the search can't finish \(past (\d+) Mi characters, ([\d,]+) checks or (\d+) MiB hashed\) isn't\s+passed on, `sh`'s and `inspect`'s output included, and a list that isn't ends nothing",
+        ("SECURITY.md", r"A value shorter than (\d+) or longer than (\d+) KiB characters, one holding a\s+control character other than a line break or a tab, or more than (\d+) lengths of value can't be searched for: then\s+reads don't end it. A message the search can't finish \(past (\d+) Mi characters, ([\d,]+) checks, every candidate place\s+counted, or (\d+) MiB hashed\) isn't\s+passed on, `sh`'s and `inspect`'s output included, and a list that isn't ends nothing",
          lambda m: secretmask.DIGEST_Q == int(m[1]) and secretmask.MAX_DIGEST_VALUE == int(m[2]) * 1024
          and secretmask.MAX_LENGTHS == int(m[3]) and secretmask.SCAN_MAX == int(m[4]) << 20
          and secretmask.CHECKS_MAX == int(m[5].replace(",", "")) and secretmask.HASH_MAX == int(m[6]) << 20
-         and 'd["full"] = True' in sm and sm.count('raise Unfinished("too') >= 2
+         and 'd["full"] = True' in sm and sm.count('raise Unfinished("too') >= 3
          and 'held, _raw = find_held(obj, index, self._salt) if index else (set(), set())' in sm
-         and "lengths.add(len(f))" in sm),
-        ("SECURITY.md", r"in every form it can stand in \(as seen; with line breaks, tabs, quotes and backslashes escaped as the\s+driver's markdown rows and JSON write them; with its line breaks as spaces; both\)",
-         lambda m: 'for f in (json.dumps(value, ensure_ascii=False)[1:-1], flat, json.dumps(flat, ensure_ascii=False)[1:-1]):' in sm),
+         and "lengths.add(len(f))" in sm and "                if i + n > slen:\n                    continue\n                data = s[i:i + n]" in sm
+         and sm.index("checks += 1                 # (every candidate counts") < sm.index("if i + n > slen:")),
+        ("SECURITY.md", r"in every form it can stand in, both ways \(as seen; with CRLF line breaks as LF; with JSON's escapes read\s+back, since it may have been seen escaped; and each of those with line breaks, tabs, quotes and backslashes escaped as\s+the driver's markdown rows and JSON write them, non-ASCII as `\\uXXXX` too, with its line breaks as spaces, and\s+both\)",
+         lambda m: 'bases.append(value.replace("\\r\\n", "\\n").replace("\\r", "\\n"))' in sm and "u = _unescape(value)" in sm
+         and 'json.dumps(x, ensure_ascii=True)[1:-1] if any(ord(c) > 127 for c in x) else x):' in sm
+         and "raw.add(fl[0][1])           # (the value as seen" in sm),
         ("SECURITY.md", r"a window that left a list and came back is read again",
          lambda m: 'd["clean"] &= ints' in sm),
         ("SECURITY.md", r"While it's on, the note on a withheld screenshot and the refusals name each\s+window still to read and why its last read didn't count",

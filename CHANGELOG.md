@@ -113,7 +113,10 @@ All notable changes to metacomputer are recorded here. The format follows
   its values in linear time (65,536 in about 0.1 s under the lock) and stops at its limit; a message its search can't
   finish (32 Mi characters, 100,000 checks, 32 MiB hashed) isn't passed on, `sh`'s output included, and a list that
   isn't ends nothing; a kept value is also found escaped as the driver's markdown rows and JSON write it, or with its
-  line breaks as spaces; a window id that left a list and came back is read again.
+  line breaks as spaces; a window id that left a list and came back is read again. Every candidate place counts toward the
+  search's cap before anything is cut or hashed; a kept value's forms go both ways (CRLF as LF, JSON escapes read
+  back, non-ASCII as `\uXXXX`), the value as seen kept as such even when it's another value's form, and up to 320
+  lengths are kept (45 multiline quoted values in the worst case).
 - **A result the hub's checks didn't finish no longer goes out as if checked** (`lib/hubguards/__init__.py` run_each;
   SECURITY.md "The hub and its guards", "Hidden page text"). The steps the hub runs on a call's result shared one try:
   one that raised skipped every step after it, and the answer still went out. A `run_steps` answer whose
