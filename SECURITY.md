@@ -4037,8 +4037,11 @@ details have gone to a site (above). The page's total is the page's own claim: t
 amount you approve is the one a person sees on that page), not proof against a deceptive page, which can show any total it
 likes. Such a page can also keep its real total from the vault's reader while a person still sees it: letters that look
 like Latin ones but aren't ("Total" with a Cyrillic letter for its "o"), a word split across elements or spaced out
-letter by letter ("To" and "tal" in two elements, "T o t a l"), or text drawn in an image or by CSS. The reader refuses
-what it can tell is unclear, but it reads text, not pixels. Your approval of the amount shown and a single-use or merchant-locked card are
+letter by letter ("To" and "tal" in two elements, "T o t a l"), or text drawn in an image or by CSS. In human mode the
+reader reads what a person sees, and an accessible name only where nothing visible stands (an icon button, an image):
+a page that puts its real amount or currency in an accessible name while showing something else (an `aria-label` on a
+button or on a select's option, which Firefox reports in place of the option's text) is such a page too. The reader
+refuses what it can tell is unclear, but it reads text, not pixels. Your approval of the amount shown and a single-use or merchant-locked card are
 the controls there; an agent card's cap checks the total an honest page shows, and is no guarantee against a deceptive
 one. (2) a Shop checkout's completion, which Shop's CLI takes as a checkout id, a store and
 an instrument, with no amount or version the vault could bind it to. On that route the provider-side controls are Shop's
@@ -4168,15 +4171,18 @@ a purchase sends one.
    (AT-SPI's hypertext contract), so it is split there with each child's text put in its place, each part a line
    (`Total ` and a child `$12.34` and ` GBP` read as `Total`, `$12.34`, `GBP`). A child that isn't an embedded object
    (Chrome marks embedded objects only) belongs to the segment of the element's text between the embedded children
-   around it: what such children say, joined, must be exactly that segment, spaces aside (Chrome's text leaves, one word
-   split across two of them too), or nothing, and the segment is then read once; anything else leaves the order unclear
-   and refuses the page, as do links that don't match the U+FFFC or come in another order than the children. An
-   element whose text is missing or blank is its name (a button's label, an image's alt) unless its children say exactly
-   that, then its children in order; a select is its name, then the one item under it marked showing (its choice, also
-   when Chrome hides the closed menu), and none or several refuses the page; with no Hypertext and no U+FFFC every child
-   is outside the text. Only a missing interface means "none"; any other error reading the page, a link that can't be read after the
-   element says it has links, or more than 2,000 links refuses it. An element's text that reaches 4,096 is a cut, and
-   a control character or a line break other than a line feed or return anywhere on the page refuses it. More than 20 texts or
+   around it: what such children show must be that segment line for line (a text leaf runs on inline, so Chrome's "To"
+   and "tal $1.00" make "Total $1.00"; any other child is a block of lines; runs of spaces and tabs count as one), or
+   nothing, and the segment is then read once; anything else leaves the order unclear and refuses the page, as do links
+   that don't match the U+FFFC or come in another order than the children. What a person sees is what's read: an
+   accessible name only stands in where nothing visible stands, for an icon button, a link, an image or a closed widget
+   with no text of its own outside its U+FFFC whose children show nothing, and never for a container (a section, a
+   landmark, a form). A closed select is its chosen item, the one under it marked showing (also when Chrome hides the
+   menu): the item's text, else its name; a text and a name that differ, or in Chrome an item with a name and no text,
+   refuse the page, and the select's own name isn't read. With no Hypertext and no U+FFFC every child is outside the
+   text. Only a missing interface means "none"; any other error reading the page, a link that can't be read after the
+   element says it has links, a link count below zero, or more than 2,000 links refuses it. An element's text, or a
+   name read or looked at, that reaches 4,096 is a cut, and a control character or a line break other than a line feed or return anywhere on the page refuses it. More than 20 texts or
    50 lines that say total refuse it too, never truncated. So `Total $12.34`, `Total: USD 12.34`, `Total 12.34 EUR`,
    `Total €1 234,56`, `Total JPY 1200`, `Total $12.34 incl. VAT`, `Total $12 2 items`, `Subtotal $10.00` / `Tax $0.80`
    / `Total $10.80` on lines of their own, and `Discount` / `-$2.00` / `Total` / `$8.00` read. More totals are refused

@@ -3491,7 +3491,7 @@ manual steps below.
 
 ### Paying for things: `tests/test_vault_payments.py`, `tests/test_payments_vm.py`
 
-`python3 tests/test_vault_payments.py` (245 checks, 246 with the AP2 SDK, 247 with `MCOMP_TEST_PUBLIC_NET=1` too; about 7 minutes with its build; no VM) runs itself inside a
+`python3 tests/test_vault_payments.py` (246 checks, 247 with the AP2 SDK, 248 with `MCOMP_TEST_PUBLIC_NET=1` too; about 7 minutes with its build; no VM) runs itself inside a
 stand-in agent session (a process named `claude`), so it doesn't matter what runs it. It uses a TEST build of the vault, an ssh stub
 for the VM, a stand-in merchant on this Mac's loopback (its `/agents.md` and UCP profile, served as the check says; the
 test build fetches loopback origins only with `MCOMP_VAULT_TEST_FETCH_LOOPBACK=1`) and a stand-in for Shopify's `shop`
@@ -3611,9 +3611,16 @@ T20 (section 15, before T9), human mode through the script then the vault: a non
 segment doesn't hold (a second "Total", "GBP" or "Total" / "$1000.00" said elsewhere in a summary, a stray "k"), a
 button, image or select with blank text named "Pay $1000.00", "Pay in GBP" or "GBP", a child saying "$1000.00" under an
 element with no Hypertext and no U+FFFC, a link read failing after GetNLinks, more than 2,000 links, a select as Chrome
-shows it with "GBP" chosen beside the total or two choices showing: refused; text leaves making up their paragraph
-(split mid-word), spin buttons saying nothing and a select elsewhere: paid; Tree.links on a stand-in
+shows it with "GBP" chosen beside the total or a Firefox open list showing "GBP" first: refused; text leaves making up
+their paragraph (split mid-word), spin buttons saying nothing and a select elsewhere: paid; Tree.links on a stand-in
 D-Bus;
+T21 (section 15, before T9), human mode, what a person sees: a segment shown differently ("Total $1 25 items" by
+"Total $125 items", "Subtotal $1000.00" as blocks "Sub" / "total $1000.00", five lines as one), a combobox with text of
+its own ("GBP" and a "Place order" span), a select's chosen item named "Place order" or " " showing "GBP" or (Chrome)
+showing no text, an icon button named U+2028 or 4,096 spaces, a U+FFFC button named "Pay in GBP" (its name read), named
+sections around "Total" and "Billed in GBP" (no name lines), a select labelled "Place order" with "GBP" chosen (read
+alone): refused, with the lines checked; named sections around "Place order" and text leaves with a space of their
+own: paid; Tree.links on GetNLinks -1 and 2^31-1;
 T4 (section 16, after S5), a subtotal currency that's a long run of digits,
 never in the response, the terminal or the audit log ("an invalid currency"); T5 (section 16), 16 requests held behind a
 running completion (raw socket clients), then `secrets lock`: answered at once, the run stopped; T6 (section 16), the

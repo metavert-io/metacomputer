@@ -3614,14 +3614,19 @@ CLAIMS = [
      < raw("vault/PaymentServer.swift").index("let auth = authorizePurchase(s, p, name: name, origin: origin, frames: frames")),
     ("SECURITY.md", r"not proof against a deceptive page, which can show any total it\s+likes\. Such a page can also keep its real "
                     r"total from the vault's reader while a person still sees it: letters that look\s+like Latin ones but aren't .*? "
-                    r"a word split across elements or spaced out\s+letter by letter .*? or text drawn in an image or by CSS\. The "
-                    r"reader refuses\s+what it can tell is unclear, but it reads text, not pixels\. Your approval of the amount shown "
+                    r"a word split across elements or spaced out\s+letter by letter .*? or text drawn in an image or by CSS\. In human mode "
+                    r"the\s+reader reads what a person sees, and an accessible name only where nothing visible stands .*? a page that "
+                    r"puts its real amount or currency in an accessible name while showing something else .*? is such a page too\. The "
+                    r"reader\s+refuses what it can tell is unclear, but it reads text, not pixels\. Your approval of the amount shown "
                     r"and a single-use or merchant-locked card are\s+the controls there; an agent card's cap checks the total an "
                     r"honest page shows, and is no guarantee against a deceptive\s+one\.",
-     lambda m: "func mentionsTotal(" in raw("vault/Payments.swift") and "func plainTotalLine(" in raw("vault/Payments.swift")),
+     lambda m: "func mentionsTotal(" in raw("vault/Payments.swift") and "func plainTotalLine(" in raw("vault/Payments.swift")
+     and "if role not in STAND_IN_ROLES:" in raw(HUMAN)),
     ("docs/payments.md", r"A dishonest page can also hide its real total from the vault's reader while you still see it:\s+letters that "
                          r"look like Latin ones but aren't, a word split across elements or spaced out letter by letter, or text drawn\s+"
-                         r"in an image or by CSS\. The reader reads text, not pixels\. .*? treat an agent card's cap as a check on honest "
+                         r"in an image or by CSS, or \(in human mode\) an amount or currency put in an accessible name, .*? the reader "
+                         r"reads what a person sees, and a name only\s+where nothing visible stands \(an icon button, an image\)\. The "
+                         r"reader reads text, not pixels\. .*? treat an agent card's cap as a check on honest "
                          r"pages,\s+not a guarantee against a deceptive one\.",
      lambda m: "func mentionsTotal(" in raw("vault/Payments.swift")),
     ("SECURITY.md", r"The line before a PLACE must be one the\s+vault recognises: absent, a line ending in a bare amount .*? or one of a "
@@ -3630,23 +3635,25 @@ CLAIMS = [
     ("SECURITY.md", r"as does a line that\s+says total longer than its slice\. Human mode reads every element's own text once, in "
                     r"document order: .*? its Hypertext links say which child is at which U\+FFFC .*? A child that isn't an embedded "
                     r"object\s+\(Chrome marks embedded objects only\) belongs to the segment of the element's text between the embedded "
-                    r"children\s+around it: what such children say, joined, must be exactly that segment, .*? An\s+element whose text is "
-                    r"missing or blank is its name .*? unless its children say exactly\s+that, then its children in order; a select "
-                    r"is its name, then the one item under it marked showing .*? and none or several refuses the page; .*? Only a "
-                    r"missing interface means "
-                    r"\"none\"; any other error reading the page, a link that can't be read after the\s+element says it has links, or "
-                    r"more than 2,000 links refuses it\. An element's "
-                    r"text that reaches 4,096 is a cut, and\s+a control character or a line break other than a line feed or return "
-                    r"anywhere on the page refuses it\.",
+                    r"children\s+around it: what such children show must be that segment line for line \(a text leaf runs on inline, "
+                    r".*? What a person sees is what's read: an\s+accessible name only stands in where nothing visible stands, .*? and "
+                    r"never for a container \(a section, a\s+landmark, a form\)\. A closed select is its chosen item, .*? a text and a "
+                    r"name that differ, or in Chrome an item with a name and no text,\s+refuse the page, and the select's own name isn't "
+                    r"read\. .*? Only a missing interface means \"none\"; any other error reading the page, a link that can't be read "
+                    r"after the\s+element says it has links, a link count below zero, or more than 2,000 links refuses it\. An "
+                    r"element's text, or a\s+name read or looked at, that reaches 4,096 is a cut, and a control character or a line "
+                    r"break other than a line feed or return anywhere on the page refuses it\.",
      lambda m: 'raise Refused("a line that says \\"total\\" or \\"due\\" is longer than can be read")' in raw(HUMAN)
      and "links = tree.links(ref)" in raw(HUMAN) and "if len(placed) != len(marks):" in raw(HUMAN)
-     and "if got and bare(\"\".join(got)) != bare(seg):" in raw(HUMAN)
-     and "if name.strip() and bare(\"\".join(got)) != bare(name):" in raw(HUMAN)
+     and "if says and lines_of(shown) != lines_of(seg):" in raw(HUMAN)
+     and "if role not in STAND_IN_ROLES:" in raw(HUMAN) and "if len(texts) == n0 and not visible(own) and not unclear[0]:" in raw(HUMAN)
+     and 'if role == "combo box" and not (st >> EDITABLE) & 1 and not visible(own) and select_choice():' in raw(HUMAN)
+     and "if not firefox and t is not None and not t.strip() and n.strip():" in raw(HUMAN)
+     and "bare(" not in raw(HUMAN) and "if name.strip()" not in raw(HUMAN)
      and "raise LinkReadFailed(str(e)[:200]) from None" in raw(HUMAN) and "if len(links) > MAX_LINKS:" in raw(HUMAN)
-     and " not in own for x in extra" not in raw(HUMAN)
-     and 'if role == "combo box" and not (st >> EDITABLE) & 1:' in raw(HUMAN) and "if len(shown) != 1:" in raw(HUMAN)
+     and "if n < 0:" in raw(HUMAN) and "raise TooManyLinks()" in raw(HUMAN)
      and 'MISSING_INTERFACE = ("org.freedesktop.DBus.Error.UnknownInterface", "org.freedesktop.DBus.Error.UnknownMethod")' in raw(HUMAN)
-     and "if raw is None or not raw.strip():" in raw(HUMAN)
+     and "if raw is None or not own.strip():" in raw(HUMAN)
      and 'if len(t) >= 4096 or len(t.encode("utf-16-le")) // 2 >= 4096:' in raw(HUMAN)
      and "if unclear[0]:" in raw(HUMAN) and "0x20 <= ord(c) < 0x7F" in raw(HUMAN)),
     ("SECURITY.md", r"Exactly one PLACE may have an amount: none, or several \(even showing the same amount\), is\s+unclear and refused",

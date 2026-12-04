@@ -3521,8 +3521,8 @@ def run(td, procs):
         leaf20 = lambda x, role="paragraph": (role, "", S20(show20), x, None, [])
         el20 = lambda role, name, text, kids, emb="all", st=None: ((role, name, S20(show20) if st is None else st, text, None, kids)
                                                                    + (() if emb == "all" else (emb,)))
-        def human20(nodes):
-            tt = tvc.FakeTree("Firefox", [tvc.firefox(SITE + "/c", SITE + "/c", "Checkout", nodes)])
+        def human20(nodes, app="Firefox"):
+            tt = tvc.FakeTree(app, [tvc.firefox(SITE + "/c", SITE + "/c", "Checkout", nodes)])
             try:
                 o, texts, befores, cuts, cut = H20.page_text(tt, tt.pid, None, [SITE], "Total")
             except H20.Refused as e:
@@ -3558,15 +3558,16 @@ def run(td, procs):
                                                                      [el20("push button", "Pay in GBP", "", [el20("image", "", "", [], st=0)])])]),
             "image 'GBP' with an empty group": human20([el20("paragraph", "", "Total $0.12 \ufffc", [el20("image", "GBP", tvc.NO_TEXT, [el20("panel", "", "", [])])])]),
             "leaf button 'Pay $1000.00' with text ' '": human20([leaf20("Total $0.12"), el20("push button", "Pay $1000.00", " ", [])]),
-            "combo box 'GBP' with a collapsed menu": human20([el20("paragraph", "", "Total $0.12 \ufffc",
-                                                                   [el20("combo box", "GBP", "", [el20("menu", "", "", [leaf20("USD", "menu item")], st=0)])])]),
+            "combo box 'GBP' with a collapsed menu showing no choice": human20([el20("paragraph", "", "Total $0.12 \ufffc",
+                                                                   [el20("combo box", "GBP", "", [el20("menu", "", "", [el20("menu item", "USD", "USD", [], st=0)], st=0)])])]),
             "no Hypertext, no U+FFFC, a child saying $1000.00": human20([el20("spin button", "Quantity", "5", [leaf20("$1000.00", "text")], None),
                                                                         leaf20("Subtotal $0.20"), leaf20("Total $0.27")]),
             "a link read that fails after GetNLinks": human20([el20("paragraph", "", "Total \ufffc", [leaf20("$0.12", "text")], Exception("hyperlink"))]),
             "more than 2,000 links": human20([el20("paragraph", "", "Total \ufffc", [leaf20("$0.12", "text")], "toomany")]),
             # A select as Chrome shows it (seen live): text U+FFFC, its menu hidden, the chosen item marked showing.
             "a Chrome select showing GBP beside the total": human20([el20("paragraph", "", "Total $0.12 \ufffc", [select20("", ["USD", "GBP"], ["GBP"])])]),
-            "a select showing two choices (an open list)": human20([leaf20("Total $0.12"), select20("", ["USD", "GBP"], ["USD", "GBP"])]),
+            "an open list showing GBP first (Firefox)": human20([el20("paragraph", "", "Total $0.12 \ufffc", [el20("combo box", "", tvc.NO_TEXT, [
+                el20("menu", "", tvc.NO_TEXT, [el20("menu item", "GBP", tvc.NO_TEXT, []), el20("menu item", "USD", tvc.NO_TEXT, [])])])])]),
         }
         good20 = {
             "Chrome text leaves making up their paragraph, split mid-word": human20([el20("paragraph", "", "Total $0.26",
@@ -3605,12 +3606,94 @@ def run(td, procs):
               "\"Checkout\"), where a button, image or select with no text of its own is named \"Pay $1000.00\", \"Pay in GBP\" or "
               "\"GBP\" (an empty icon, a hidden child, an empty group, a blank leaf, a collapsed menu), where an element with no "
               "Hypertext and no U+FFFC has a child saying \"$1000.00\", where a link read fails after GetNLinks or there are more than "
-              "2,000 links, where a select as Chrome shows it has \"GBP\" chosen beside the total or shows two choices; text leaves "
+              "2,000 links, where a select as Chrome shows it has \"GBP\" chosen beside the total or an open list shows \"GBP\" first; text leaves "
               "that make up their paragraph (split mid-word), spin buttons that say nothing and a select elsewhere are paid; "
               "Tree.links treats only a missing GetNLinks as no Hypertext",
               all(v[0] == 2 for v in bad20.values()) and [v[:1] + v[2:] for v in good20.values()] == [(0, "USD 0.26"), (0, "USD 0.27"), (0, "USD 0.28")]
               and links20("n") == "missing" and links20("link") == "failed",
               ({k: v for k, v in bad20.items() if v[0] != 2}, good20, links20("n"), links20("link")))
+        # T21 (the sixteenth review): what a person sees is read, and a name only where nothing visible stands. A segment's
+        # children must show it line for line (spaces count; a text leaf runs on inline, any other child is a block); a
+        # name is read only for an icon button, an image or a closed widget whose subtree says nothing, never a container's;
+        # a select reads its chosen item's text (a name that differs refuses); every name read is checked; GetNLinks below
+        # 0 or above the cap refuses.
+        def lines21(nodes, app="Firefox"):
+            tt = tvc.FakeTree(app, [tvc.firefox(SITE + "/c", SITE + "/c", "Checkout", nodes)])
+            try:
+                return H20.page_text(tt, tt.pid, None, [SITE], "Total")[1]
+            except H20.Refused as e:
+                return "refused: " + str(e)[:60]
+            except Exception as e:
+                return "script error: " + repr(e)[:60]
+        def opt21(name, text, chosen=True):
+            return el20("menu item", name, text, [], st=S20(show20) if chosen else 0)
+        def sel21(name, *items):
+            return el20("combo box", name, "\ufffc", [el20("menu", "", "\ufffc" * len(items), list(items), st=0)])
+        icon21 = el20("image", "", tvc.NO_TEXT, [])
+        named21 = lambda rest, total="$0.12": [el20("section", "Order summary", "", [el20("paragraph", "", "Total " + total, [])]),
+                                               el20("section", "Payment method", "", [el20("paragraph", "", rest, [])])]
+        pages21 = {
+            "'Total $1 25 items' shown by a leaf 'Total $125 items'": [el20("paragraph", "", "Total $1 25 items", [leaf20("Total $125 items", "static")], [])],
+            "'Subtotal $1000.00' shown as blocks 'Sub' / 'total $1000.00'": [el20("paragraph", "", "Subtotal $1000.00",
+                                                                                 [leaf20("Sub", "paragraph"), leaf20("total $1000.00", "paragraph")], []),
+                                                                            leaf20("Total $0.10")],
+            "five lines shown as one": [el20("section", "", "Total $0.10\nPlace order\nA\nB\nGBP", [leaf20("Total $0.10 Place order A B GBP", "static")], [])],
+            "a combobox div 'GBP \ufffc' with a 'Place order' span": [leaf20("Total $0.12"), el20("combo box", "Place order", "GBP \ufffc", [leaf20("Place order", "text")])],
+            "a select whose chosen item is named 'Place order' and shows 'GBP'": [el20("paragraph", "", "Total $0.12 \ufffc", [sel21("", opt21("USD", "USD", False), opt21("Place order", "GBP"))])],
+            "a select whose chosen item has an empty text and is named 'Place order' (Chrome)": [el20("paragraph", "", "Total $0.12 \ufffc",
+                                                                                              [sel21("", opt21("USD", "USD", False), opt21("Place order", ""))])],
+            "a select whose chosen item is named ' ' and shows 'GBP'": [el20("paragraph", "", "Total $0.12 \ufffc", [sel21("", opt21("USD", "USD", False), opt21(" ", "GBP"))])],
+            "an icon button named U+2028": [leaf20("Total $0.12"), el20("push button", "\u2028", "\ufffc", [icon21])],
+            "an icon button named 4,096 spaces": [leaf20("Total $0.12"), el20("push button", " " * 4096, "\ufffc", [icon21])],
+            "a U+FFFC button 'Pay in GBP' with an empty icon": [el20("paragraph", "", "Total $0.12 \ufffc", [el20("push button", "Pay in GBP", "\ufffc", [icon21])])],
+            "sections named 'Order summary' / 'Payment method' around 'Billed in GBP'": named21("Billed in GBP"),
+            "a select labelled 'Place order' with 'GBP' chosen": [el20("paragraph", "", "Total $0.12 \ufffc", [sel21("Place order", opt21("USD", "USD", False), opt21("GBP", "GBP"))])],
+        }
+        app21 = lambda k: "Google Chrome" if "(Chrome)" in k else "Firefox"
+        seen21 = {k: lines21(v, app21(k)) for k, v in pages21.items()}
+        bad21 = {k: human20(v, app21(k)) for k, v in pages21.items()}
+        good21 = {
+            "sections named 'Order summary' / 'Payment method' around 'Place order'": human20(named21("Place order", "$0.30")),
+            "Chrome text leaves 'Total', ' ', '$0.29' making up their paragraph": human20([el20("paragraph", "", "Total $0.29",
+                                                                                                [leaf20("Total", "static"), leaf20(" ", "static"), leaf20("$0.29", "static")], [])]),
+        }
+        lines_ok21 = (seen21["a U+FFFC button 'Pay in GBP' with an empty icon"] == ["Total $0.12 \n Pay in GBP"]
+                      and seen21["sections named 'Order summary' / 'Payment method' around 'Billed in GBP'"] == ["Total $0.12 \n Billed in GBP"]
+                      and seen21["a select labelled 'Place order' with 'GBP' chosen"] == ["Total $0.12 \n GBP"]
+                      and seen21["a combobox div 'GBP \ufffc' with a 'Place order' span"] == ["Total $0.12 \n GBP \n Place order"])
+        for n21 in ("human-totals", "human-befores", "human-cuts", "human-cut"):
+            sunflag(n21)
+        sflag("read-text", "Total $1.00")
+        class Obj21:
+            def __init__(self, n):
+                self.n, self.asked = n, 0
+            def GetNLinks(self, dbus_interface=None):
+                return self.n
+            def GetLink(self, i, dbus_interface=None):
+                self.asked += 1
+                raise tvc.FakeDBusError("org.freedesktop.DBus.Error.UnknownMethod")
+        def links21(n):
+            if not hasattr(H20, "TooManyLinks"):
+                return "no cap before reading"      # (never asked of a script that would allocate 2^31 entries)
+            o = Obj21(n)
+            tree20._o = lambda ref: o
+            try:
+                return "read %r" % (tree20.links(("x", "/y")),)
+            except H20.TooManyLinks:
+                return "too many" if o.asked == 0 else "too many, after asking"
+            except Exception as e:
+                return "missing" if H20.missing_interface(e) else "failed"
+        check("T21: an agent card pays nothing at a human-mode page whose segment is shown differently (\"Total $1 25 items\" "
+              "by \"Total $125 items\", \"Subtotal $1000.00\" as blocks \"Sub\" / \"total $1000.00\", five lines as one), where a "
+              "combobox with text of its own (\"GBP\" and a \"Place order\" span) is read as any element, a select's chosen item is "
+              "named \"Place order\" or \" \" and shows \"GBP\" or shows no text and is named \"Place order\", an icon button is named U+2028 or 4,096 spaces, a U+FFFC button is "
+              "named \"Pay in GBP\", named sections hold \"Total\" and \"Billed in GBP\" (no name lines), or a select labelled "
+              "\"Place order\" has \"GBP\" chosen (read alone); named sections around \"Place order\" and text leaves with a "
+              "space of their own are paid; Tree.links refuses GetNLinks -1 and stops at 2^31-1 before asking for any link",
+              all(v[0] == 2 for v in bad21.values()) and lines_ok21
+              and [v[:1] + v[2:] for v in good21.values()] == [(0, "USD 0.30"), (0, "USD 0.29")]
+              and links21(-1) == "failed" and links21(2 ** 31 - 1) == "too many",
+              ({k: v for k, v in bad21.items() if v[0] != 2}, seen21, good21, links21(-1), links21(2 ** 31 - 1)))
         check("T9: an agent card at a page whose total has an invisible character after a space, punctuation after the spaces, "
               "or a second currency two spaces on, pays nothing (refused: can't be read one way only, or two currencies); and "
               "the selftest's shapes (any character outside printable ASCII and the known symbols refused; 12.34  USD and "

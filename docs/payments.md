@@ -182,7 +182,9 @@ The caps check the total the page shows. A dishonest page can show a smaller tot
 a reusable card can charge it again later: that's why the card's own limits, at your bank, are the ones that hold
 whatever the page says. A dishonest page can also hide its real total from the vault's reader while you still see it:
 letters that look like Latin ones but aren't, a word split across elements or spaced out letter by letter, or text drawn
-in an image or by CSS. The reader reads text, not pixels. So look at the amount in the approval question against the
+in an image or by CSS, or (in human mode) an amount or currency put in an accessible name, such as an `aria-label` on a
+button or a select's option, while the page shows something else: the reader reads what a person sees, and a name only
+where nothing visible stands (an icon button, an image). The reader reads text, not pixels. So look at the amount in the approval question against the
 page, use a single-use or merchant-locked card where you can, and treat an agent card's cap as a check on honest pages,
 not a guarantee against a deceptive one.
 

@@ -38,6 +38,11 @@ FIELD_ROLES = {"password": {"password text"}, "username": {"entry"}, "otp": {"en
 BROWSERS = {"firefox", "google chrome", "google-chrome", "chrome", "chromium", "chromium-browser"}
 BAR_NAMES = ("search with", "or enter address", "search or enter address", "address and search bar", "address bar")
 DOC_ROLES = {"document web", "document frame"}
+# What a name may stand in for when nothing visible stands there (an icon button, an image, a closed widget); never a
+# container's name (a section, a landmark, a form, a panel), which isn't shown.
+STAND_IN_ROLES = {"push button", "toggle button", "link", "image", "icon", "image map", "canvas", "diagram", "combo box",
+                  "menu item", "check menu item", "radio menu item", "list item", "page tab"}
+TEXT_LEAF_ROLES = {"static", "text"}    # a text leaf: it runs on inline with the text around it
 ACTIVE, EDITABLE, FOCUSED, SHOWING, READ_ONLY = 1, 7, 12, 25, 43     # AT-SPI state bits
 MAX_NODES = 6000
 LINE_BREAKS = "\n\r\x0b\x0c\x85\u2028\u2029"     # every break the vault splits a total's text at
@@ -47,6 +52,10 @@ POLICY = "/etc/metacomputer/driver-policy"
 
 MISSING_INTERFACE = ("org.freedesktop.DBus.Error.UnknownInterface", "org.freedesktop.DBus.Error.UnknownMethod")
 MAX_LINKS = 2000                 # the links an element may have; more is a cut and refuses the page
+
+
+class TooManyLinks(Exception):
+    """More links than are read: a cut, which refuses the page."""
 
 
 class LinkReadFailed(Exception):
@@ -164,8 +173,10 @@ class Tree:
         each link's object and its start)."""
         o = self._o(ref)
         n = int(o.GetNLinks(dbus_interface="org.a11y.atspi.Hypertext"))    # (only this error can mean "no Hypertext")
+        if n < 0:
+            raise LinkReadFailed("GetNLinks said %d" % n)                   # (AT-SPI's -1: a failure, not none)
         if n > MAX_LINKS:
-            return [None] * n                                               # (more than are read: the walk refuses it)
+            raise TooManyLinks()                                            # (before anything is read or kept)
         out = []
         try:
             for i in range(n):
@@ -227,6 +238,7 @@ def page_text(tree, pid, title, origins, label, geom=None):
     app = apps[0]
     if tree.name(app).lower() not in BROWSERS:
         raise Refused("the window isn't a browser (Firefox, or a Chrome started normally)")
+    firefox = tree.name(app).lower() == "firefox"
     frame = pick_frame(tree, [f for f in tree.children(app) if tree.role(f) == "frame"], title, geom)
     bars, docs, texts = [], [], []
     seen = [0]
@@ -263,15 +275,13 @@ def page_text(tree, pid, title, origins, label, geom=None):
             for c in kids:
                 walk(c, depth + 1, nxt, in_doc)
             return
-        # In the page, every element's own text is read once, in document order. AT-SPI's hypertext contract: an
-        # element's text holds U+FFFC where each embedded object goes, and its Hypertext links say which child is at which
-        # U+FFFC ("Total " U+FFFC " GBP" with a child "$12.34" reads "Total", "$12.34", "GBP"). The U+FFFC split the text
-        # into segments; a child that isn't an embedded object belongs to the segment between the embedded children around
-        # it (in the element's child order), and what such children say, joined, must be exactly that segment, spaces
-        # aside (Chrome's text leaves, one word split across two of them too), or say nothing; then the segment is read
-        # once. Anything else leaves the order unclear: the page is refused. An element whose text is missing or blank is
-        # its name (a button's label, an image's alt), unless its children say exactly that, then its children in order;
-        # a select is its name and its choice. Any error reading the tree but a missing interface refuses the page.
+        # In the page, a person sees each element's visible text, and that is what's read, once, in document order:
+        # the element's own text, with its embedded children in place of their U+FFFC (AT-SPI's hypertext contract: the
+        # Hypertext links say which child is at which U+FFFC, so "Total " U+FFFC " GBP" with a child "$12.34" reads
+        # "Total", "$12.34", "GBP"), and the children's text. An accessible name is read only as a stand-in where nothing
+        # visible stands: an element (not a container) with no text of its own, outside its U+FFFC, whose whole subtree
+        # says nothing (an icon button, an image, a closed widget). A name that differs from the visible text isn't what
+        # a person sees, so it isn't read. Any error reading the tree but a missing interface refuses the page.
         def failed(e):
             if missing_interface(e):
                 return False
@@ -288,6 +298,19 @@ def page_text(tree, pid, title, origins, label, geom=None):
             if any((ord(c) < 0x20 and c not in "\t\n\r") or ord(c) == 0x7F or c in LINE_BREAKS and c not in "\n\r" for c in t):
                 unclear[0] = unclear[0] or "the page's text has a control character or a line break this doesn't read"
 
+        def visible(t):
+            """The text without its U+FFFC and whitespace: empty when the element shows no text of its own."""
+            return "".join(t.replace("￼", " ").split())
+
+        def lines_of(t):
+            """Each line with runs of spaces and tabs as one space, trimmed; empty lines left out."""
+            out = []
+            for x in t.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+                x = re.sub(r"[ \t]+", " ", x).strip(" ")
+                if x:
+                    out.append(x)
+            return out
+
         def said(c):
             """What a child says (its walk's lines), kept apart for comparing."""
             n0 = len(texts)
@@ -296,48 +319,80 @@ def page_text(tree, pid, title, origins, label, geom=None):
             del texts[n0:]
             return out
 
-        def bare(x):
-            return "".join(x.split())
-
-        if role == "combo box" and not (st >> EDITABLE) & 1:
-            # A list to choose from (a select): its name (its label), then the choice it shows: the one item under it
-            # marked showing, whether its menu is open or not (Chrome hides a closed select's menu but marks the chosen
-            # item showing; Firefox shows the menu). No such item, or several (an open list), refuses the page.
+        def stand_in():
+            """The element's name, where nothing visible stands (never a container's or a document's)."""
+            if role not in STAND_IN_ROLES:
+                return
             try:
                 name = tree.name(ref) or ""
             except Exception as e:
-                if failed(e):
+                failed(e)
+                return
+            if name:
+                checked(name)
+                if "￼" in name:
+                    unclear[0] = unclear[0] or order
                     return
-                name = ""
-            shown, todo = [], [(c, depth + 1) for c in kids]
+                line(name)
+
+        def select_choice():
+            """A closed select: exactly one item under it marked showing (Chrome hides a closed select's menu but marks
+            the chosen item showing; Firefox shows the menu), and no other text showing. That item's text, else its name,
+            is read, and nothing else (not the select's name); a text and a name that differ refuse the page. False: not
+            that shape, so it's walked as any element is."""
+            items, todo = [], [(c, depth + 1) for c in kids]
             while todo:
                 c, d = todo.pop(0)
                 seen[0] += 1
                 if seen[0] > MAX_NODES or d > 60:
                     cut[0] = True
                     unclear[0] = unclear[0] or "a list on the page has more items than can be read"
-                    return
+                    return True
                 ck = tree.children(c)
+                showing = (tree.states(c) >> SHOWING) & 1
                 if ck:
+                    if showing:
+                        try:
+                            t = tree.text(c)
+                        except Exception as e:
+                            if failed(e):
+                                return True
+                            t = None
+                        if t and visible(t):
+                            return False
                     todo += [(x, d + 1) for x in ck]
-                elif (tree.states(c) >> SHOWING) & 1:
-                    shown.append(c)
-            if len(shown) != 1:
-                unclear[0] = unclear[0] or "a list on the page doesn't show one choice"
-                return
+                elif showing:
+                    items.append(c)
+            if len(items) != 1:
+                return False
             try:
-                choice = tree.name(shown[0]) or tree.text(shown[0]) or ""
+                t = tree.text(items[0])
             except Exception as e:
-                failed(e)
-                unclear[0] = unclear[0] or "a list on the page doesn't show one choice"
-                return
-            for t in (name, choice):
-                checked(t)
-                if "￼" in t:
-                    unclear[0] = unclear[0] or order
-                    return
-                line(t)
-            return
+                if failed(e):
+                    return True
+                t = None
+            try:
+                n = tree.name(items[0]) or ""
+            except Exception as e:
+                if failed(e):
+                    return True
+                n = ""
+            for x in (t or "", n):
+                if x:
+                    checked(x)
+                    if "￼" in x:
+                        unclear[0] = unclear[0] or order
+                        return True
+            if t and t.strip() and n.strip() and " ".join(t.split()) != " ".join(n.split()):
+                unclear[0] = unclear[0] or "a list's chosen item has a name that differs from its text"
+                return True
+            if not firefox and t is not None and not t.strip() and n.strip():
+                # (Chrome gives every item its text; one with none but a name has had its name set in place of what it
+                # shows, which isn't in the tree. Firefox gives items no text, so there the name is all there is.)
+                unclear[0] = unclear[0] or "a list's chosen item shows a text that can't be read"
+                return True
+            line(t if t and t.strip() else n)
+            return True
 
         try:
             raw = tree.text(ref)
@@ -345,44 +400,34 @@ def page_text(tree, pid, title, origins, label, geom=None):
             if failed(e):
                 return
             raw = None
-        if raw is None or not raw.strip():
-            # No text of its own: its name (not a document's: that's its title), then its children in order; the name
-            # isn't read again when the children say exactly it.
-            if raw:
-                checked(raw)
-            name = ""
-            if role not in DOC_ROLES:
-                try:
-                    name = tree.name(ref) or ""
-                except Exception as e:
-                    if failed(e):
-                        return
-                    name = ""
-            if name.strip():
-                checked(name)
-                if "￼" in name:
-                    unclear[0] = unclear[0] or order
-                    return
-            got = []
-            for c in kids:
-                got += said(c)
-            if name.strip() and bare("".join(got)) != bare(name):
-                line(name)
-            for x in got:
-                line(x)
+        if raw:
+            checked(raw)
+        own = raw or ""
+        n0 = len(texts)
+        if role == "combo box" and not (st >> EDITABLE) & 1 and not visible(own) and select_choice():
             return
-        checked(raw)
+        if raw is None or not own.strip():
+            # No text of its own: its children in order, then its name if they say nothing.
+            for c in kids:
+                walk(c, depth + 1, nxt, in_doc)
+            if len(texts) == n0 and not unclear[0]:
+                stand_in()
+            return
         if not kids:
-            if "￼" in raw:
+            if "￼" in own:
                 unclear[0] = unclear[0] or order
                 return
-            line(raw)
+            line(own)
             return
         # Which child is at which U+FFFC: the element's Hypertext links; with no Hypertext interface, its children in order
         # when there are exactly as many U+FFFC as children, or none embedded when there's no U+FFFC.
-        marks = [i for i, ch in enumerate(raw) if ch == "￼"]
+        marks = [i for i, ch in enumerate(own) if ch == "￼"]
         try:
             links = tree.links(ref)
+        except TooManyLinks:
+            cut[0] = True
+            unclear[0] = unclear[0] or "an element has more links than can be read"
+            return
         except Exception as e:
             if failed(e):
                 return
@@ -409,12 +454,14 @@ def page_text(tree, pid, title, origins, label, geom=None):
             unclear[0] = unclear[0] or order
             return
         # The embedded children come in the element's child order as their U+FFFC do in its text, so every other child
-        # sits between two of them, in one segment.
+        # sits between two of them, in one segment. What those children show must be that segment, line for line: a text
+        # leaf (Chrome's "static") runs on inline, so "To" and "tal $1.00" make "Total $1.00"; any other child is a block
+        # of lines of its own. Runs of spaces and tabs count as one; anything else that differs refuses the page.
         if [placed[c] for c in kids if c in placed] != sorted(placed.values()):
             unclear[0] = unclear[0] or order
             return
         bounds = sorted(placed.values())
-        segments = [raw[a + 1 if a >= 0 else 0:b] for a, b in zip([-1] + bounds, bounds + [len(raw)])]
+        segments = [own[a + 1 if a >= 0 else 0:b] for a, b in zip([-1] + bounds, bounds + [len(own)])]
         between, j = {}, 0
         for c in kids:
             if c in placed:
@@ -423,15 +470,29 @@ def page_text(tree, pid, title, origins, label, geom=None):
                 between.setdefault(j, []).append(c)
         at_child = {at: c for c, at in placed.items()}
         for j, seg in enumerate(segments):
-            got = []
+            shown, says = "", False
             for c in between.get(j, []):
-                got += said(c)
-            if got and bare("".join(got)) != bare(seg):
+                got = said(c)
+                if unclear[0]:
+                    return
+                says = says or bool(got)
+                if tree.role(c) in TEXT_LEAF_ROLES and not tree.children(c):
+                    # (as it is, spaces and all: Chrome's leaf " " between "Total" and "$1.00" is part of what's shown)
+                    try:
+                        shown += (tree.text(c) or "") if (tree.states(c) >> SHOWING) & 1 else ""
+                    except Exception as e:
+                        if failed(e):
+                            return
+                else:
+                    shown += "\n" + "\n".join(got) + "\n"
+            if says and lines_of(shown) != lines_of(seg):
                 unclear[0] = unclear[0] or order
                 return
             line(seg)
             if j < len(bounds):
                 walk(at_child[bounds[j]], depth + 1, nxt, in_doc)
+        if len(texts) == n0 and not visible(own) and not unclear[0]:
+            stand_in()
 
     walk(frame, 0, False, False)
     if len(bars) > 1:

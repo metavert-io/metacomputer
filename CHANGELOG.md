@@ -363,7 +363,14 @@ All notable changes to metacomputer are recorded here. The format follows
   button "Pay $1000.00" with an icon); a select is its name then the one item marked showing under it (Chrome, checked
   live, hides a closed select's menu, so "GBP" chosen beside a total went unread), none or several refuses the page; with no Hypertext and no U+FFFC every child is outside the
   text; only a missing GetNLinks means no Hypertext, a link read that fails after it or more than 2,000 links refuses
-  the page. Test: T20.
+  the page. Test: T20. Round sixteen: what a person sees is read, and an accessible name only where nothing visible
+  stands (an icon button, a link, an image or a closed widget with no text of its own outside its U+FFFC and children
+  that show nothing; never a container), so a U+FFFC button "Pay in GBP" with an empty icon reads its name and named
+  sections around a total add no lines; a segment's children must show it line for line (a text leaf inline, any other
+  child a block, spaces kept), so "Total $1 25 items" shown as "Total $125 items" refuses; a closed select reads its
+  chosen item's text, else its name, and refuses a text and a name that differ or, in Chrome, an item with a name and
+  no text (checked live); a combo box with text of its own is read as any element; every name read is checked (a name
+  of U+2028 refuses); GetNLinks below 0 refuses and above 2,000 refuses before any link is read. Test: T21.
 - **A result the hub's checks didn't finish no longer goes out as if checked** (`lib/hubguards/__init__.py` run_each;
   SECURITY.md "The hub and its guards", "Hidden page text"). The steps the hub runs on a call's result shared one try:
   one that raised skipped every step after it, and the answer still went out. A `run_steps` answer whose
