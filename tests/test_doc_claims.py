@@ -3629,17 +3629,25 @@ CLAIMS = [
      lambda m: amount_runs_on()),
     ("SECURITY.md", r"as does a line that\s+says total longer than its slice\. Human mode reads every element's own text once, in "
                     r"document order: .*? its Hypertext links say which child is at which U\+FFFC .*? A child that isn't an embedded "
-                    r"object\s+\(Chrome marks embedded objects only\) is read in order when the element has no text of its own, is "
-                    r"dropped when its\s+text is already in the element's, and otherwise leaves the order unclear and refuses the page"
-                    r".*? An element with no Text interface is its name .*? any other error reading the page refuses it\. An element's "
+                    r"object\s+\(Chrome marks embedded objects only\) belongs to the segment of the element's text between the embedded "
+                    r"children\s+around it: what such children say, joined, must be exactly that segment, .*? An\s+element whose text is "
+                    r"missing or blank is its name .*? unless its children say exactly\s+that, then its children in order; a select "
+                    r"is its name, then the one item under it marked showing .*? and none or several refuses the page; .*? Only a "
+                    r"missing interface means "
+                    r"\"none\"; any other error reading the page, a link that can't be read after the\s+element says it has links, or "
+                    r"more than 2,000 links refuses it\. An element's "
                     r"text that reaches 4,096 is a cut, and\s+a control character or a line break other than a line feed or return "
                     r"anywhere on the page refuses it\.",
      lambda m: 'raise Refused("a line that says \\"total\\" or \\"due\\" is longer than can be read")' in raw(HUMAN)
      and "links = tree.links(ref)" in raw(HUMAN) and "if len(placed) != len(marks):" in raw(HUMAN)
-     and 'if any(" ".join(x.split()) not in own for x in extra):' in raw(HUMAN)
+     and "if got and bare(\"\".join(got)) != bare(seg):" in raw(HUMAN)
+     and "if name.strip() and bare(\"\".join(got)) != bare(name):" in raw(HUMAN)
+     and "raise LinkReadFailed(str(e)[:200]) from None" in raw(HUMAN) and "if len(links) > MAX_LINKS:" in raw(HUMAN)
+     and " not in own for x in extra" not in raw(HUMAN)
+     and 'if role == "combo box" and not (st >> EDITABLE) & 1:' in raw(HUMAN) and "if len(shown) != 1:" in raw(HUMAN)
      and 'MISSING_INTERFACE = ("org.freedesktop.DBus.Error.UnknownInterface", "org.freedesktop.DBus.Error.UnknownMethod")' in raw(HUMAN)
-     and "if raw is None or (not raw and not kids):" in raw(HUMAN)
-     and 'if len(raw) >= 4096 or len(raw.encode("utf-16-le")) // 2 >= 4096:' in raw(HUMAN)
+     and "if raw is None or not raw.strip():" in raw(HUMAN)
+     and 'if len(t) >= 4096 or len(t.encode("utf-16-le")) // 2 >= 4096:' in raw(HUMAN)
      and "if unclear[0]:" in raw(HUMAN) and "0x20 <= ord(c) < 0x7F" in raw(HUMAN)),
     ("SECURITY.md", r"Exactly one PLACE may have an amount: none, or several \(even showing the same amount\), is\s+unclear and refused",
      lambda m: "guard found.count == 1 else {" in raw("vault/Payments.swift")

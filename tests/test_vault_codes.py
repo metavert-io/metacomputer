@@ -232,6 +232,10 @@ class FakeTree:
         emb = self.embedded.get(r, "all")
         if emb is None:
             raise NO_TEXT
+        if isinstance(emb, Exception):
+            raise emb                                       # (a link that couldn't be read after GetNLinks)
+        if emb == "toomany":
+            return [None] * 2001
         text, kids = self.nodes[r][3], self.nodes[r][5]
         if isinstance(text, Exception):
             raise text

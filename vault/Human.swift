@@ -46,6 +46,11 @@ POLICY = "/etc/metacomputer/driver-policy"
 
 
 MISSING_INTERFACE = ("org.freedesktop.DBus.Error.UnknownInterface", "org.freedesktop.DBus.Error.UnknownMethod")
+MAX_LINKS = 2000                 # the links an element may have; more is a cut and refuses the page
+
+
+class LinkReadFailed(Exception):
+    """A Hypertext link that couldn't be read after GetNLinks answered: never "no Hypertext"."""
 
 
 def missing_interface(e):
@@ -158,13 +163,19 @@ class Tree:
         """[(child ref, its U+FFFC's offset in the element's text)] for the element's embedded objects (AT-SPI Hypertext:
         each link's object and its start)."""
         o = self._o(ref)
+        n = int(o.GetNLinks(dbus_interface="org.a11y.atspi.Hypertext"))    # (only this error can mean "no Hypertext")
+        if n > MAX_LINKS:
+            return [None] * n                                               # (more than are read: the walk refuses it)
         out = []
-        for i in range(min(int(o.GetNLinks(dbus_interface="org.a11y.atspi.Hypertext")), 2000)):
-            a, b = o.GetLink(i, dbus_interface="org.a11y.atspi.Hypertext")
-            h = self.bus.get_object(str(a), str(b), introspect=False)
-            start = int(h.Get("org.a11y.atspi.Hyperlink", "StartIndex", dbus_interface="org.freedesktop.DBus.Properties"))
-            c, d = h.GetObject(0, dbus_interface="org.a11y.atspi.Hyperlink")
-            out.append(((str(c), str(d)), start))
+        try:
+            for i in range(n):
+                a, b = o.GetLink(i, dbus_interface="org.a11y.atspi.Hypertext")
+                h = self.bus.get_object(str(a), str(b), introspect=False)
+                start = int(h.Get("org.a11y.atspi.Hyperlink", "StartIndex", dbus_interface="org.freedesktop.DBus.Properties"))
+                c, d = h.GetObject(0, dbus_interface="org.a11y.atspi.Hyperlink")
+                out.append(((str(c), str(d)), start))
+        except Exception as e:
+            raise LinkReadFailed(str(e)[:200]) from None                    # (Hypertext is there, so this is a failure)
         return out
 
     def text(self, ref):
@@ -254,16 +265,79 @@ def page_text(tree, pid, title, origins, label, geom=None):
             return
         # In the page, every element's own text is read once, in document order. AT-SPI's hypertext contract: an
         # element's text holds U+FFFC where each embedded object goes, and its Hypertext links say which child is at which
-        # U+FFFC ("Total " U+FFFC " GBP" with a child "$12.34" reads "Total", "$12.34", "GBP"). A child that isn't an
-        # embedded object is read in order when the element has no text of its own, is dropped when its text is already in
-        # the element's (read there once), and otherwise leaves the order unclear: the page is refused. An element with no
-        # Text interface is its name (a leaf: an image's alt, a button's label) or its children in order. Any other error
-        # reading the tree refuses the page.
+        # U+FFFC ("Total " U+FFFC " GBP" with a child "$12.34" reads "Total", "$12.34", "GBP"). The U+FFFC split the text
+        # into segments; a child that isn't an embedded object belongs to the segment between the embedded children around
+        # it (in the element's child order), and what such children say, joined, must be exactly that segment, spaces
+        # aside (Chrome's text leaves, one word split across two of them too), or say nothing; then the segment is read
+        # once. Anything else leaves the order unclear: the page is refused. An element whose text is missing or blank is
+        # its name (a button's label, an image's alt), unless its children say exactly that, then its children in order;
+        # a select is its name and its choice. Any error reading the tree but a missing interface refuses the page.
         def failed(e):
             if missing_interface(e):
                 return False
             unclear[0] = unclear[0] or "the page's text couldn't be read"
             return True
+
+        order = "an element's text doesn't place its children one way only, so its order can't be told"
+
+        def checked(t):
+            """The read's caps and characters: a text at 4,096 (any unit) is a cut; a control character or an unusual
+            break refuses the page."""
+            if len(t) >= 4096 or len(t.encode("utf-16-le")) // 2 >= 4096:
+                cut[0] = True               # (the text read is capped at 4,096: what's past it is unread)
+            if any((ord(c) < 0x20 and c not in "\t\n\r") or ord(c) == 0x7F or c in LINE_BREAKS and c not in "\n\r" for c in t):
+                unclear[0] = unclear[0] or "the page's text has a control character or a line break this doesn't read"
+
+        def said(c):
+            """What a child says (its walk's lines), kept apart for comparing."""
+            n0 = len(texts)
+            walk(c, depth + 1, nxt, in_doc)
+            out = texts[n0:]
+            del texts[n0:]
+            return out
+
+        def bare(x):
+            return "".join(x.split())
+
+        if role == "combo box" and not (st >> EDITABLE) & 1:
+            # A list to choose from (a select): its name (its label), then the choice it shows: the one item under it
+            # marked showing, whether its menu is open or not (Chrome hides a closed select's menu but marks the chosen
+            # item showing; Firefox shows the menu). No such item, or several (an open list), refuses the page.
+            try:
+                name = tree.name(ref) or ""
+            except Exception as e:
+                if failed(e):
+                    return
+                name = ""
+            shown, todo = [], [(c, depth + 1) for c in kids]
+            while todo:
+                c, d = todo.pop(0)
+                seen[0] += 1
+                if seen[0] > MAX_NODES or d > 60:
+                    cut[0] = True
+                    unclear[0] = unclear[0] or "a list on the page has more items than can be read"
+                    return
+                ck = tree.children(c)
+                if ck:
+                    todo += [(x, d + 1) for x in ck]
+                elif (tree.states(c) >> SHOWING) & 1:
+                    shown.append(c)
+            if len(shown) != 1:
+                unclear[0] = unclear[0] or "a list on the page doesn't show one choice"
+                return
+            try:
+                choice = tree.name(shown[0]) or tree.text(shown[0]) or ""
+            except Exception as e:
+                failed(e)
+                unclear[0] = unclear[0] or "a list on the page doesn't show one choice"
+                return
+            for t in (name, choice):
+                checked(t)
+                if "￼" in t:
+                    unclear[0] = unclear[0] or order
+                    return
+                line(t)
+            return
 
         try:
             raw = tree.text(ref)
@@ -271,31 +345,42 @@ def page_text(tree, pid, title, origins, label, geom=None):
             if failed(e):
                 return
             raw = None
-        if raw is None and kids:
-            for c in kids:
-                walk(c, depth + 1, nxt, in_doc)
-            return
-        if raw is None or (not raw and not kids):
-            try:
-                raw = tree.name(ref) or ""
-            except Exception as e:
-                if failed(e):
+        if raw is None or not raw.strip():
+            # No text of its own: its name (not a document's: that's its title), then its children in order; the name
+            # isn't read again when the children say exactly it.
+            if raw:
+                checked(raw)
+            name = ""
+            if role not in DOC_ROLES:
+                try:
+                    name = tree.name(ref) or ""
+                except Exception as e:
+                    if failed(e):
+                        return
+                    name = ""
+            if name.strip():
+                checked(name)
+                if "￼" in name:
+                    unclear[0] = unclear[0] or order
                     return
-                raw = ""
-        if len(raw) >= 4096 or len(raw.encode("utf-16-le")) // 2 >= 4096:
-            cut[0] = True               # (the text read is capped at 4,096: what's past it is unread)
-        if any((ord(c) < 0x20 and c not in "\t\n\r") or ord(c) == 0x7F or c in LINE_BREAKS and c not in "\n\r" for c in raw):
-            unclear[0] = unclear[0] or "the page's text has a control character or a line break this doesn't read"
-        order = "an element's text doesn't place its children one way only, so its order can't be told"
+            got = []
+            for c in kids:
+                got += said(c)
+            if name.strip() and bare("".join(got)) != bare(name):
+                line(name)
+            for x in got:
+                line(x)
+            return
+        checked(raw)
         if not kids:
-            if "\ufffc" in raw:
+            if "￼" in raw:
                 unclear[0] = unclear[0] or order
                 return
             line(raw)
             return
-        # Which child is at which U+FFFC: the element's Hypertext links, or, with no Hypertext interface, its children in
-        # order when there are exactly as many U+FFFC as children.
-        marks = [i for i, ch in enumerate(raw) if ch == "\ufffc"]
+        # Which child is at which U+FFFC: the element's Hypertext links; with no Hypertext interface, its children in order
+        # when there are exactly as many U+FFFC as children, or none embedded when there's no U+FFFC.
+        marks = [i for i, ch in enumerate(raw) if ch == "￼"]
         try:
             links = tree.links(ref)
         except Exception as e:
@@ -303,10 +388,17 @@ def page_text(tree, pid, title, origins, label, geom=None):
                 return
             links = None
         if links is None:
-            if len(marks) != len(kids):
+            if not marks:
+                links = []
+            elif len(marks) == len(kids):
+                links = list(zip(kids, marks))
+            else:
                 unclear[0] = unclear[0] or order
                 return
-            links = list(zip(kids, marks))
+        if len(links) > MAX_LINKS:
+            cut[0] = True
+            unclear[0] = unclear[0] or "an element has more links than can be read"
+            return
         placed = {}
         for child, at in links:
             if child not in kids or child in placed or at not in marks or at in placed.values():
@@ -316,27 +408,30 @@ def page_text(tree, pid, title, origins, label, geom=None):
         if len(placed) != len(marks):
             unclear[0] = unclear[0] or order
             return
-        others = [c for c in kids if c not in placed]
-        own = " ".join(raw.replace("\ufffc", " ").split())
-        if others and not own and not placed:
-            for c in kids:                  # no text of its own and nothing embedded: its children, in order
-                walk(c, depth + 1, nxt, in_doc)
+        # The embedded children come in the element's child order as their U+FFFC do in its text, so every other child
+        # sits between two of them, in one segment.
+        if [placed[c] for c in kids if c in placed] != sorted(placed.values()):
+            unclear[0] = unclear[0] or order
             return
-        at_child = {at: child for child, at in placed.items()}
-        start = 0
-        for at in sorted(at_child):
-            line(raw[start:at])
-            walk(at_child[at], depth + 1, nxt, in_doc)
-            start = at + 1
-        line(raw[start:])
-        for c in others:                    # not embedded: only text already read in this element's own may be there
-            n0 = len(texts)
-            walk(c, depth + 1, nxt, in_doc)
-            extra = texts[n0:]
-            del texts[n0:]
-            if any(" ".join(x.split()) not in own for x in extra):
+        bounds = sorted(placed.values())
+        segments = [raw[a + 1 if a >= 0 else 0:b] for a, b in zip([-1] + bounds, bounds + [len(raw)])]
+        between, j = {}, 0
+        for c in kids:
+            if c in placed:
+                j += 1
+            else:
+                between.setdefault(j, []).append(c)
+        at_child = {at: c for c, at in placed.items()}
+        for j, seg in enumerate(segments):
+            got = []
+            for c in between.get(j, []):
+                got += said(c)
+            if got and bare("".join(got)) != bare(seg):
                 unclear[0] = unclear[0] or order
                 return
+            line(seg)
+            if j < len(bounds):
+                walk(at_child[bounds[j]], depth + 1, nxt, in_doc)
 
     walk(frame, 0, False, False)
     if len(bars) > 1:

@@ -4167,10 +4167,15 @@ a purchase sends one.
    text holds U+FFFC where each embedded object goes, and its Hypertext links say which child is at which U+FFFC
    (AT-SPI's hypertext contract), so it is split there with each child's text put in its place, each part a line
    (`Total ` and a child `$12.34` and ` GBP` read as `Total`, `$12.34`, `GBP`). A child that isn't an embedded object
-   (Chrome marks embedded objects only) is read in order when the element has no text of its own, is dropped when its
-   text is already in the element's, and otherwise leaves the order unclear and refuses the page, as do links that
-   don't match the U+FFFC. An element with no Text interface is its name (a button's label, an image's alt) or its
-   children in order; any other error reading the page refuses it. An element's text that reaches 4,096 is a cut, and
+   (Chrome marks embedded objects only) belongs to the segment of the element's text between the embedded children
+   around it: what such children say, joined, must be exactly that segment, spaces aside (Chrome's text leaves, one word
+   split across two of them too), or nothing, and the segment is then read once; anything else leaves the order unclear
+   and refuses the page, as do links that don't match the U+FFFC or come in another order than the children. An
+   element whose text is missing or blank is its name (a button's label, an image's alt) unless its children say exactly
+   that, then its children in order; a select is its name, then the one item under it marked showing (its choice, also
+   when Chrome hides the closed menu), and none or several refuses the page; with no Hypertext and no U+FFFC every child
+   is outside the text. Only a missing interface means "none"; any other error reading the page, a link that can't be read after the
+   element says it has links, or more than 2,000 links refuses it. An element's text that reaches 4,096 is a cut, and
    a control character or a line break other than a line feed or return anywhere on the page refuses it. More than 20 texts or
    50 lines that say total refuse it too, never truncated. So `Total $12.34`, `Total: USD 12.34`, `Total 12.34 EUR`,
    `Total €1 234,56`, `Total JPY 1200`, `Total $12.34 incl. VAT`, `Total $12 2 items`, `Subtotal $10.00` / `Tax $0.80`

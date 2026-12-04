@@ -3512,6 +3512,103 @@ def run(td, procs):
               all(v[0] == 2 for v in bad19.values())
               and [v[:1] + v[2:] for v in good19.values()] == [(0, "USD 0.23"), (0, "USD 0.24"), (0, "USD 0.25")],
               ({k: v for k, v in bad19.items() if v[0] != 2}, good19))
+        # T20 (the fifteenth review). A child that isn't embedded belongs to the segment between the embedded children
+        # around it, and what such children say, joined, must be exactly that segment (or nothing); an element whose text
+        # is missing or blank is its name unless its children say exactly that; with no Hypertext and no U+FFFC every
+        # child is non-embedded; a link read that fails after GetNLinks, or more than 2,000 links, refuses the page.
+        H20 = tvc.human_module()
+        S20, show20 = tvc.S, H20.SHOWING
+        leaf20 = lambda x, role="paragraph": (role, "", S20(show20), x, None, [])
+        el20 = lambda role, name, text, kids, emb="all", st=None: ((role, name, S20(show20) if st is None else st, text, None, kids)
+                                                                   + (() if emb == "all" else (emb,)))
+        def human20(nodes):
+            tt = tvc.FakeTree("Firefox", [tvc.firefox(SITE + "/c", SITE + "/c", "Checkout", nodes)])
+            try:
+                o, texts, befores, cuts, cut = H20.page_text(tt, tt.pid, None, [SITE], "Total")
+            except H20.Refused as e:
+                return (2, "script: " + str(e)[:80], None)
+            sflag("human-totals", json.dumps(texts))
+            sflag("human-befores", json.dumps(befores))
+            sflag("human-cuts", json.dumps(cuts))
+            sflag("human-cut", "1" if cut else "0")
+            r = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--human")
+            if r.returncode == 0:
+                client("pay", "--purchase", js(r.stdout).get("purchase_id") or "0" * 32, "--done")
+            return (r.returncode, js(r.stdout).get("reason", "")[:100], js(r.stdout).get("total"))
+        summary20 = "Order summary\nItem: GBP gift card ($1000.00 value)\n\nSubtotal $0.10\nTotal $0.10\nPlace order"
+        icon20 = el20("image", "", tvc.NO_TEXT, [])
+
+        def select20(name, opts, chosen):
+            """A select as Chrome shows it: text U+FFFC, the menu hidden, the chosen items marked showing."""
+            return el20("combo box", name, "\ufffc", [el20("menu", "", "\ufffc" * len(opts),
+                        [el20("menu item", o, o, [], st=S20(show20) if o in chosen else 0) for o in opts], st=0)])
+        bad20 = {
+            "a second non-embedded Total under 'Order Total'": human20([el20("paragraph", "", "Order Total $0.10",
+                                                                           [leaf20("Order Total $0.10", "static"), leaf20("Total $0.10", "static")], [])]),
+            "a child 'GBP' under a container that says GBP elsewhere": human20([el20("section", "", summary20, [leaf20("GBP", "static")], [])]),
+            "a child 'Total' '$1000.00' under the same": human20([el20("section", "", summary20,
+                                                                       [el20("section", "", "", [leaf20("Total", "static"), leaf20("$1000.00", "static")], [])], [])]),
+            "a child 'k' under 'Checkout / Total $0.15'": human20([el20("section", "", "Checkout\nTotal $0.15", [leaf20("k", "static")], [])]),
+            "children 'Total' '$1000.00' under 'Subtotal $1000.00 / Total $0.10'": human20([el20("section", "", "Subtotal $1000.00\nTotal $0.10",
+                                                                                               [leaf20("Total", "static"), leaf20("$1000.00", "static")], [])]),
+            "button 'Pay $1000.00' with an empty icon": human20([el20("paragraph", "", "Total $0.12 \ufffc", [el20("push button", "Pay $1000.00", "", [icon20])])]),
+            "button 'Pay in GBP' with a hidden child": human20([el20("paragraph", "", "Total $0.12 \ufffc",
+                                                                     [el20("push button", "Pay in GBP", "", [el20("image", "", "", [], st=0)])])]),
+            "image 'GBP' with an empty group": human20([el20("paragraph", "", "Total $0.12 \ufffc", [el20("image", "GBP", tvc.NO_TEXT, [el20("panel", "", "", [])])])]),
+            "leaf button 'Pay $1000.00' with text ' '": human20([leaf20("Total $0.12"), el20("push button", "Pay $1000.00", " ", [])]),
+            "combo box 'GBP' with a collapsed menu": human20([el20("paragraph", "", "Total $0.12 \ufffc",
+                                                                   [el20("combo box", "GBP", "", [el20("menu", "", "", [leaf20("USD", "menu item")], st=0)])])]),
+            "no Hypertext, no U+FFFC, a child saying $1000.00": human20([el20("spin button", "Quantity", "5", [leaf20("$1000.00", "text")], None),
+                                                                        leaf20("Subtotal $0.20"), leaf20("Total $0.27")]),
+            "a link read that fails after GetNLinks": human20([el20("paragraph", "", "Total \ufffc", [leaf20("$0.12", "text")], Exception("hyperlink"))]),
+            "more than 2,000 links": human20([el20("paragraph", "", "Total \ufffc", [leaf20("$0.12", "text")], "toomany")]),
+            # A select as Chrome shows it (seen live): text U+FFFC, its menu hidden, the chosen item marked showing.
+            "a Chrome select showing GBP beside the total": human20([el20("paragraph", "", "Total $0.12 \ufffc", [select20("", ["USD", "GBP"], ["GBP"])])]),
+            "a select showing two choices (an open list)": human20([leaf20("Total $0.12"), select20("", ["USD", "GBP"], ["USD", "GBP"])]),
+        }
+        good20 = {
+            "Chrome text leaves making up their paragraph, split mid-word": human20([el20("paragraph", "", "Total $0.26",
+                                                                                         [leaf20("To", "static"), leaf20("tal $0.26", "static")], [])]),
+            "no Hypertext, no U+FFFC, spin buttons saying nothing": human20([el20("spin button", "", "5", [el20("push button", "", "", []),
+                                                                                                          el20("push button", "", "", [])], None),
+                                                                            leaf20("Subtotal $0.20"), leaf20("Total $0.27")]),
+            "a Chrome select (country: Spain) elsewhere on the page": human20([el20("paragraph", "", "\ufffc\ufffc",
+                                                                                    [el20("label", "", "Country", [leaf20("Country", "static")]),
+                                                                                     select20("Country", ["France", "Spain"], ["Spain"])]),
+                                                                              leaf20("Order summary", "heading"), leaf20("Total $0.28")]),
+        }
+        for n20 in ("human-totals", "human-befores", "human-cuts", "human-cut"):
+            sunflag(n20)
+        sflag("read-text", "Total $1.00")
+        # Tree.links on a stand-in D-Bus: a missing interface on GetNLinks means no Hypertext; any error after it doesn't.
+        class Obj20:
+            def __init__(self, fail_at):
+                self.fail_at = fail_at
+            def GetNLinks(self, dbus_interface=None):
+                if self.fail_at == "n":
+                    raise tvc.NO_TEXT
+                return 1
+            def GetLink(self, i, dbus_interface=None):
+                raise tvc.FakeDBusError("org.freedesktop.DBus.Error.UnknownMethod")
+        tree20 = H20.Tree.__new__(H20.Tree)
+        def links20(fail_at):
+            tree20._o = lambda ref: Obj20(fail_at)
+            try:
+                tree20.links(("x", "/y"))
+                return "read"
+            except Exception as e:
+                return "missing" if H20.missing_interface(e) else "failed"
+        check("T20: an agent card pays nothing at a human-mode page where a child that isn't embedded adds text its segment "
+              "doesn't hold (a second \"Total $0.10\", \"GBP\" or \"Total\" / \"$1000.00\" said elsewhere in a summary, \"k\" under "
+              "\"Checkout\"), where a button, image or select with no text of its own is named \"Pay $1000.00\", \"Pay in GBP\" or "
+              "\"GBP\" (an empty icon, a hidden child, an empty group, a blank leaf, a collapsed menu), where an element with no "
+              "Hypertext and no U+FFFC has a child saying \"$1000.00\", where a link read fails after GetNLinks or there are more than "
+              "2,000 links, where a select as Chrome shows it has \"GBP\" chosen beside the total or shows two choices; text leaves "
+              "that make up their paragraph (split mid-word), spin buttons that say nothing and a select elsewhere are paid; "
+              "Tree.links treats only a missing GetNLinks as no Hypertext",
+              all(v[0] == 2 for v in bad20.values()) and [v[:1] + v[2:] for v in good20.values()] == [(0, "USD 0.26"), (0, "USD 0.27"), (0, "USD 0.28")]
+              and links20("n") == "missing" and links20("link") == "failed",
+              ({k: v for k, v in bad20.items() if v[0] != 2}, good20, links20("n"), links20("link")))
         check("T9: an agent card at a page whose total has an invisible character after a space, punctuation after the spaces, "
               "or a second currency two spaces on, pays nothing (refused: can't be read one way only, or two currencies); and "
               "the selftest's shapes (any character outside printable ASCII and the known symbols refused; 12.34  USD and "

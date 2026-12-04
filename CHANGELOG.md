@@ -356,7 +356,14 @@ All notable changes to metacomputer are recorded here. The format follows
   alt) is read by its name, not dropped; only a missing interface counts as "no text", and any other error reading the
   page refuses it; children are placed by the element's Hypertext links (U+FFFC marks embedded objects, not every
   child: Chrome's pages refused before), a child that isn't embedded is read in order when the element has no text of
-  its own, dropped when its text is already the element's, and refuses the page otherwise. Test: T19.
+  its own, dropped when its text is already the element's, and refuses the page otherwise. Test: T19. Round fifteen:
+  a child that isn't embedded belongs to the segment between the embedded children around it, and what such children
+  say, joined, must be exactly that segment or nothing (no substring test: a second "Total", "GBP" said elsewhere or a
+  stray "k" refuses); an element whose text is missing or blank is its name unless its children say exactly that (a
+  button "Pay $1000.00" with an icon); a select is its name then the one item marked showing under it (Chrome, checked
+  live, hides a closed select's menu, so "GBP" chosen beside a total went unread), none or several refuses the page; with no Hypertext and no U+FFFC every child is outside the
+  text; only a missing GetNLinks means no Hypertext, a link read that fails after it or more than 2,000 links refuses
+  the page. Test: T20.
 - **A result the hub's checks didn't finish no longer goes out as if checked** (`lib/hubguards/__init__.py` run_each;
   SECURITY.md "The hub and its guards", "Hidden page text"). The steps the hub runs on a call's result shared one try:
   one that raised skipped every step after it, and the answer still went out. A `run_steps` answer whose
