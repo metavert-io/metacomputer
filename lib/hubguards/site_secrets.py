@@ -57,14 +57,22 @@ def named_windows(hub, tool, args, res=None):
                 for c in v if isinstance(v, list) else [v]:
                     if isinstance(c, dict):
                         ws.append(window_keys(c).get("window_id"))
+                        toks.append(window_keys(c).get("element_token"))
         obs = args.get("observe")
         if isinstance(obs, dict):
             ws.append(window_keys(obs).get("window_id"))
+            toks.append(window_keys(obs).get("element_token"))
     sc = res.get("structuredContent") if isinstance(res, dict) and isinstance(res.get("structuredContent"), dict) else {}
     ob = sc.get("observation") if isinstance(sc.get("observation"), dict) else {}
     state = ob.get("state") if isinstance(ob.get("state"), dict) else {}
     ws += [sc.get("window_id"), ob.get("window_id"), state.get("window_id")]
     snaps = getattr(hub, "snapshots", None) if hub is not None else None
+    owners_ = getattr(hub, "window_pid", None) if hub is not None else None
+    pids = {window_keys(args).get("pid")} | ({window_keys(a).get("pid") for _t, a in steps_of(args) if isinstance(a, dict)}
+                                            if tool == "run_steps" else set())
+    for p in pids:
+        if isinstance(p, int) and not isinstance(p, bool) and owners_:
+            ws += [w for w, wp in list(owners_.items()) if wp == p]      # (a call aimed by pid: every window of it)
     for tok in toks:
         m = TOKEN_RE.match(tok) if isinstance(tok, str) else None
         snap = snaps.get(m.group(1)) if m and snaps is not None else None
@@ -106,9 +114,9 @@ class SiteSecrets:
             ctx["seen"]["site"] = site            # the hub's own read: what it showed, before anything is masked
         if wid is not None and one and res is not None and not res.get("isError"):
             if site:
-                self.capture.saw_site(wid, site)
+                self.capture.saw_site(wid, site, seq)
             elif tool == "get_window_state" and self.whole_read(args, res):
-                self.capture.forget_site(wid)          # a whole read that shows no site the hub trusts
+                self.capture.forget_site(wid, seq)     # a whole read that shows no site the hub trusts
         listed = None
         if tool in ("list_windows", "launch_app") and res is not None and not res.get("isError"):
             sc = res.get("structuredContent") if isinstance(res.get("structuredContent"), dict) else {}
@@ -124,7 +132,8 @@ class SiteSecrets:
         n, _made, newly = self.capture.mask_message(msg, wid if one else None, pid, site if one else None,
                                                     whole=one and res is not None and problem is None,
                                                     bind=wid, tool_answer=bool(tool),
-                                                    shows=() if one else named_windows(self, tool, args, res),
+                                                    shows=() if one and wid is not None else
+                                                    named_windows(self, tool, args, res),
                                                     seq=seq, partial=problem,
                                                     capture=key is not None and key in self.capture_ctx)
         # A list of every window counts only once its own reply was checked, and only when it showed nothing (a key in

@@ -115,7 +115,7 @@ class Targets:
         cap = getattr(self, "capture", None)
         if cap is None or not isinstance(sc, dict):
             return
-        ws = sc.get("windows") if isinstance(sc.get("windows"), list) else [sc]
+        ws = sc.get("windows") if isinstance(sc.get("windows"), list) else [sc] if "window_id" in sc else []
         cap.windows_seen([w.get("window_id") for w in ws if isinstance(w, dict)])
     def app_name(self, pid):
         if not isinstance(pid, int) or isinstance(pid, bool):
@@ -340,7 +340,7 @@ def learn(hub, r):
     tool = r.tool
     if tool in ("list_windows", "launch_app", "get_window_state", "list_apps", "get_desktop_state", "run_steps"):
         saw = getattr(hub, "saw_windows", None)
-        if saw is not None and tool in ("list_windows", "launch_app"):
+        if saw is not None and tool in ("list_windows", "launch_app") and not (r.res or {}).get("isError"):
             saw(r.sc)                        # (windows a list showed: lib/secretmask.py windows_seen)
         # also whose element tokens a read handed out (guarded_target)
         hub.learn_apps(r.sc, by_name=tool not in ("get_desktop_state", "run_steps"))

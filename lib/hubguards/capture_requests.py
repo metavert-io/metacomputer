@@ -361,6 +361,7 @@ class CaptureRequests:
             # Held as a handle from now on, before any further answer could show it: masked wherever it shows, and its
             # window on display (no screenshot of it) until a whole read of it shows no secret.
             hid = self.capture.register(value, window, pid, site, kind).hid
+            self.stop_recordings_for_secret()   # (a key is on screen: the driver's own recording stops, as for a read)
         req = {"op": "capture", "value": value, "name": name, "dests": dests, "site": site or "", "kind": kind,
                "vm": self.capture.vm, "source": action, "on_behalf_pid": client.peer_pid}
         if window is not None:

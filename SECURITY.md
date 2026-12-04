@@ -3758,25 +3758,29 @@ named before, a filtered one, `launch_app`'s answer or the hub's own included: a
 only on its own whole read); a handle's expiry, its being pushed
 out or a capture doesn't end it. Replies count in the order their requests were sent: a read or a list sent before a
 window showed a key never ends its display, whenever it's answered; and only a well-formed reply counts (the driver's
-own request, or an answer with both a result and an error, carrying a call's id ends nothing and sets no site). A read of a window on display is checked at the
+own request, or an answer with both a result and an error, carrying a call's id ends nothing and sets no site); a
+reply to a request older than the one that last set a window's site, or began a `--begin` shield, changes neither. A read of a window on display is checked at the
 strength it went on display with (every long random string, after a `--begin` shield or on a rule's site), so a key
 that keeps it on display is masked in the text too; a batch is checked at the strongest of the windows it names, and a
 result from no one window strongly while any `--begin` shield is on. A key read from no one window (a script's
 result, the clipboard, a batch) puts every window on display, and each window the call names (a batch's own, its
-steps', a nested target, an element token's, its observation's) on display itself. Every window's display keeps,
+steps', a nested target, an element token's, a pid's windows, its observation's) on display itself. Every window's display keeps,
 for each value it saw, a keyed hash of its first 8 characters, its length and a salted digest of the whole (never the
-value), and finds it again by an exact search of every string of a message, at every position: a value inside a path,
-quotes, brackets or a sentence is found. It ends on reads alone, never on a clock: after a list of every window
+value), in every form it can stand in (as seen; with line breaks, tabs, quotes and backslashes escaped as the
+driver's markdown rows and JSON write them; with its line breaks as spaces; both), and finds it again by an exact
+search of every string of a message, at every position: a value inside a path, quotes, brackets or a sentence is
+found. It ends on reads alone, never on a clock: after a list of every window
 (`list_windows` with no `app`, `pid` or `on_screen_only`) sent after the last such read, a whole read of each window it
 names, searched whole, that shows none of those values, and then a list sent after those reads' replies arrived that
 names no window not so read (a window that appears joins them; a list counts only once its own reply was checked and
-showed no secret; a list that names no window ends nothing; a read that isn't whole leaves a window read whole before
-as it was, unless it shows one of the values). Meanwhile a value it finds is masked wherever it shows, `sh` and
+showed no secret; a list that names no window ends nothing; a window that left a list and came back is read again; a
+read that isn't whole leaves a window read whole before as it was, unless it shows one of the values). Meanwhile a value it finds is masked wherever it shows, `sh` and
 `inspect` included (as `[secret hidden by metacomputer]` when no handle holds it; inside a `--begin` shield on its window,
 or in the hub's own read for a capture, with a fresh handle, so it can still be captured), and a hash, a UUID or a
-file's name in a window doesn't keep it on. A value shorter than 8 or longer than 64 KiB characters, more than 32
-lengths of value, or a message past 16 million characters (that read doesn't count as whole) can't be searched for
-whole: then reads don't end it. Until then screenshots stay withheld and the desktop recording blanked
+file's name in a window doesn't keep it on. A value shorter than 8 or longer than 64 KiB characters, one holding a
+control character other than a line break or a tab, or more than 32 lengths of value can't be searched for: then
+reads don't end it. A message the search can't finish (past 32 Mi characters, 100,000 checks or 32 MiB hashed) isn't
+passed on, `sh`'s and `inspect`'s output included, and a list that isn't ends nothing. Until then screenshots stay withheld and the desktop recording blanked
 (fail-closed): a handle pushed out by others, dropped as its window moved on or past its time, or a key too long for a
 handle, doesn't end it, and a window that can't be read whole (no accessibility tree, a refused read) keeps it on:
 then the owner's `metacomputer secrets release --all` (or a restart of the hub) ends it. While it's on, the note on a withheld screenshot and the refusals name each
@@ -3828,7 +3832,7 @@ same read: the vault's fill in reverse), `--from clipboard` (only inside a `--be
 cleared the clipboard as it started; then it's overwritten) and `--from selection` (the clipboard cleared, the guest's
 own copy keys to the window, Ctrl+C or Cmd+C on macOS, from its manifest's `copy_keys`; nothing new is a refusal; then
 overwritten). A value one of them took, which no detector would find, is held as a handle from then on (masked in
-every read while reads keep showing it, its window on display); one shorter than 8 characters is refused.
+every read while reads keep showing it, its window on display, the driver's recording stopped); one shorter than 8 characters is refused.
 
 **Audit and events.** Every capture, stored or refused, is an audit record (`op: capture`: the name, capture id,
 kind, site, VM, source, length, the destinations and how each went, the rule or the approval, the requester and the
@@ -3851,7 +3855,8 @@ action-log relay, which sees the connection before the hub, masks with the same 
 value or a window is on display, or for a read of a capture rule's site (its first read too; a filtered or diff read, a
 `verify_state` or a batch of a window it last saw on one; and one of a window whose site it never saw while any rule
 exists, until a read of it shows its site or a whole read shows none; and any result whose call names no window, the
-clipboard's or a script's, while any rule exists), masks every long random string and keeps none
+clipboard's or a script's, or aims at one by an element token, a pid, an app or a name, while any rule exists; only a
+well-formed reply changes what it knows of a window's site), masks every long random string and keeps none
 of the VM's free text (an error's words, a result's text with `ACTION_LOG_TEXT=keep`): a fixed
 sentence instead.
 
