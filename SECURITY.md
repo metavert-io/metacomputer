@@ -4163,12 +4163,15 @@ a purchase sends one.
    the cut, and so is a human-mode page whose text was cut where it was read (a node's 4,096 characters, the page's
    65,536, or the walk's node or depth limit); in human mode a line the reading needs that runs into the start or end
    of a slice (40 characters before, counted in any unit; 120 from the line's start) refuses it, as does a line that
-   says total longer than its slice. Human mode reads every element's own text, in document order: an element's text
-   holds U+FFFC where each child element goes (AT-SPI's hypertext contract), so it is split there with each child's
-   text put in its place, each part a line (`Total ` and a child `$12.34` and ` GBP` read as `Total`, `$12.34`,
-   `GBP`); an element whose U+FFFC count isn't its children's count leaves the order unclear and refuses the page, an
-   element's text that reaches 4,096 is a cut, and a control character or a line break other than a line feed or
-   return anywhere on the page refuses it. More than 20 texts or
+   says total longer than its slice. Human mode reads every element's own text once, in document order: an element's
+   text holds U+FFFC where each embedded object goes, and its Hypertext links say which child is at which U+FFFC
+   (AT-SPI's hypertext contract), so it is split there with each child's text put in its place, each part a line
+   (`Total ` and a child `$12.34` and ` GBP` read as `Total`, `$12.34`, `GBP`). A child that isn't an embedded object
+   (Chrome marks embedded objects only) is read in order when the element has no text of its own, is dropped when its
+   text is already in the element's, and otherwise leaves the order unclear and refuses the page, as do links that
+   don't match the U+FFFC. An element with no Text interface is its name (a button's label, an image's alt) or its
+   children in order; any other error reading the page refuses it. An element's text that reaches 4,096 is a cut, and
+   a control character or a line break other than a line feed or return anywhere on the page refuses it. More than 20 texts or
    50 lines that say total refuse it too, never truncated. So `Total $12.34`, `Total: USD 12.34`, `Total 12.34 EUR`,
    `Total €1 234,56`, `Total JPY 1200`, `Total $12.34 incl. VAT`, `Total $12 2 items`, `Subtotal $10.00` / `Tax $0.80`
    / `Total $10.80` on lines of their own, and `Discount` / `-$2.00` / `Total` / `$8.00` read. More totals are refused

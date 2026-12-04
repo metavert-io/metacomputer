@@ -3627,12 +3627,18 @@ CLAIMS = [
     ("SECURITY.md", r"The line before a PLACE must be one the\s+vault recognises: absent, a line ending in a bare amount .*? or one of a "
                     r"few headings \(Order summary, Summary, Your order,\s+Order details, Payment, Checkout\); anything else refuses it",
      lambda m: amount_runs_on()),
-    ("SECURITY.md", r"as does a line that\s+says total longer than its slice\. Human mode reads every element's own text, in document "
-                    r"order: .*? an\s+element whose U\+FFFC count isn't its children's count leaves the order unclear and refuses the "
-                    r"page, an\s+element's text that reaches 4,096 is a cut, and a control character or a line break other than a "
-                    r"line feed or\s+return anywhere on the page refuses it\.",
+    ("SECURITY.md", r"as does a line that\s+says total longer than its slice\. Human mode reads every element's own text once, in "
+                    r"document order: .*? its Hypertext links say which child is at which U\+FFFC .*? A child that isn't an embedded "
+                    r"object\s+\(Chrome marks embedded objects only\) is read in order when the element has no text of its own, is "
+                    r"dropped when its\s+text is already in the element's, and otherwise leaves the order unclear and refuses the page"
+                    r".*? An element with no Text interface is its name .*? any other error reading the page refuses it\. An element's "
+                    r"text that reaches 4,096 is a cut, and\s+a control character or a line break other than a line feed or return "
+                    r"anywhere on the page refuses it\.",
      lambda m: 'raise Refused("a line that says \\"total\\" or \\"due\\" is longer than can be read")' in raw(HUMAN)
-     and 'parts = raw.split("\\ufffc")' in raw(HUMAN) and "if len(parts) - 1 != len(kids):" in raw(HUMAN)
+     and "links = tree.links(ref)" in raw(HUMAN) and "if len(placed) != len(marks):" in raw(HUMAN)
+     and 'if any(" ".join(x.split()) not in own for x in extra):' in raw(HUMAN)
+     and 'MISSING_INTERFACE = ("org.freedesktop.DBus.Error.UnknownInterface", "org.freedesktop.DBus.Error.UnknownMethod")' in raw(HUMAN)
+     and "if raw is None or (not raw and not kids):" in raw(HUMAN)
      and 'if len(raw) >= 4096 or len(raw.encode("utf-16-le")) // 2 >= 4096:' in raw(HUMAN)
      and "if unclear[0]:" in raw(HUMAN) and "0x20 <= ord(c) < 0x7F" in raw(HUMAN)),
     ("SECURITY.md", r"Exactly one PLACE may have an amount: none, or several \(even showing the same amount\), is\s+unclear and refused",

@@ -352,7 +352,11 @@ All notable changes to metacomputer are recorded here. The format follows
   are read, not dropped), refusing a page whose element text places its children more than one way; an element's text
   that reaches 4,096 is a cut; a control character or an unusual line break anywhere on the page refuses it in the
   helper; the line before the total must end in a bare amount ("Subtotal $10.00 incl. VAT" refuses), and a bare "Cart"
-  is no longer a heading. Test: T18.
+  is no longer a heading. Test: T18. Round fourteen: an element with no Text interface (a submit button, an image's
+  alt) is read by its name, not dropped; only a missing interface counts as "no text", and any other error reading the
+  page refuses it; children are placed by the element's Hypertext links (U+FFFC marks embedded objects, not every
+  child: Chrome's pages refused before), a child that isn't embedded is read in order when the element has no text of
+  its own, dropped when its text is already the element's, and refuses the page otherwise. Test: T19.
 - **A result the hub's checks didn't finish no longer goes out as if checked** (`lib/hubguards/__init__.py` run_each;
   SECURITY.md "The hub and its guards", "Hidden page text"). The steps the hub runs on a call's result shared one try:
   one that raised skipped every step after it, and the answer still went out. A `run_steps` answer whose

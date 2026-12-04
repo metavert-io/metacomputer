@@ -3451,6 +3451,67 @@ def run(td, procs):
               all(v[0] == 2 for v in bad18.values()) and all(v[0] == 2 for v in page18.values())
               and [v[0] for v in good18.values()] == [0, 0] and [v[2] for v in good18.values()] == ["USD 0.21", "USD 0.22"],
               ({k: v for k, v in bad18.items() if v[0] != 2}, {k: v for k, v in page18.items() if v[0] != 2}, good18))
+        # T19 (the fourteenth review). An element with no Text interface is its name (a button's label, an image's alt);
+        # only a missing interface means "no text" (any other error reading the tree refuses the page); and children are
+        # placed by the element's Hypertext links, so a Chrome page (whose elements' text marks embedded objects only)
+        # reads: a child that isn't embedded is read in order when the element has no text of its own, dropped when its
+        # text is already in the element's, and otherwise refuses the page.
+        H19 = tvc.human_module()
+        S19, show19 = tvc.S, H19.SHOWING
+        leaf19 = lambda x, role="paragraph": (role, "", S19(show19), x, None, [])
+        named19 = lambda name, role="push button": (role, name, S19(show19), tvc.NO_TEXT, None, [])
+        def chrome19(fields, doc_text="", embedded=()):
+            bar = ("entry", "Address and search bar", S19(show19, H19.EDITABLE), SITE + "/c", None, [])
+            nav = ("tool bar", "", S19(show19), "", None, [("panel", "", S19(show19), "", None, [bar])])
+            doc = ("document web", "Checkout", S19(show19), doc_text, SITE + "/c", fields, list(embedded))
+            return ("frame", "Checkout - Google Chrome", S19(show19, H19.ACTIVE), "", None, [nav, doc])
+        def human19(nodes=None, frame=None, app="Firefox"):
+            win = frame or tvc.firefox(SITE + "/c", SITE + "/c", "Checkout", nodes)
+            tt = tvc.FakeTree(app, [win])
+            try:
+                got = H19.page_text(tt, tt.pid, None, [SITE], "Total")
+            except H19.Refused as e:
+                return (2, "script: " + str(e)[:80], None)
+            o, texts, befores, cuts, cut = got
+            sflag("human-totals", json.dumps(texts))
+            sflag("human-befores", json.dumps(befores))
+            sflag("human-cuts", json.dumps(cuts))
+            sflag("human-cut", "1" if cut else "0")
+            r = client("pay", "agentcard", "--vm", "pvm", "--origin", SITE, "--human")
+            if r.returncode == 0:
+                client("pay", "--purchase", js(r.stdout).get("purchase_id") or "0" * 32, "--done")
+            return (r.returncode, js(r.stdout).get("reason", "")[:100], js(r.stdout).get("total"))
+        bad19 = {
+            "button Pay in GBP": human19([leaf19("Total $0.12"), named19("Pay in GBP")]),
+            "button Subscribe ($10/month)": human19([leaf19("Total $0.10"), named19("Subscribe ($10/month)")]),
+            "button Pay $1000.00": human19([leaf19("Total $0.10"), named19("Pay $1000.00")]),
+            "<img alt=Shipping> Total": human19([("paragraph", "", S19(show19), "\ufffc Total $0.05", None, [named19("Shipping", "image")])]),
+            "Total <img alt=GBP>": human19([("paragraph", "", S19(show19), "Total $0.12 \ufffc", None, [named19("GBP", "image")])]),
+            "button Total $1000.00 elsewhere": human19([leaf19("Total $0.01"), leaf19("Place order", "push button"), named19("Total $1000.00")]),
+            "a read that fails (NoReply)": human19([("section", "", S19(show19), tvc.NO_REPLY, None, [leaf19("Total $0.01")])]),
+            "Chrome: a child not embedded, not in the element's text": human19(
+                frame=chrome19([("paragraph", "", S19(show19), "Total \ufffc", None, [leaf19("$0.12", "text"), leaf19("GBP", "text")], [0])]),
+                app="Google Chrome"),
+        }
+        good19 = {
+            "Chrome: document with no text of its own": human19(
+                frame=chrome19([leaf19("Subtotal $0.10"), leaf19("Total $0.23"), leaf19("Place order", "push button")]), app="Google Chrome"),
+            "Chrome: a child's text already in the element's": human19(
+                frame=chrome19([("paragraph", "", S19(show19), "Total $0.24", None, [leaf19("Total $0.24", "static")], [])]), app="Google Chrome"),
+            "Firefox: a button with no Text, its name read": human19([leaf19("Total $0.25"), named19("Place order")]),
+        }
+        for n19 in ("human-totals", "human-befores", "human-cuts", "human-cut"):
+            sunflag(n19)
+        sflag("read-text", "Total $1.00")
+        check("T19: an agent card pays nothing at a human-mode page whose total has a button or an image with no Text interface "
+              "beside it (\"Pay in GBP\", \"Subscribe ($10/month)\", \"Pay $1000.00\", an image \"Shipping\" before it or \"GBP\" after "
+              "it), a button \"Total $1000.00\" elsewhere, an element whose text couldn't be read (a D-Bus error other than a missing "
+              "interface), or, in Chrome's shape, a child that isn't embedded and isn't in its element's text; a Chrome page whose "
+              "document has no text of its own, one whose child repeats its element's text (read once), and a Firefox button "
+              "read by its name are paid",
+              all(v[0] == 2 for v in bad19.values())
+              and [v[:1] + v[2:] for v in good19.values()] == [(0, "USD 0.23"), (0, "USD 0.24"), (0, "USD 0.25")],
+              ({k: v for k, v in bad19.items() if v[0] != 2}, good19))
         check("T9: an agent card at a page whose total has an invisible character after a space, punctuation after the spaces, "
               "or a second currency two spaces on, pays nothing (refused: can't be read one way only, or two currencies); and "
               "the selftest's shapes (any character outside printable ASCII and the known symbols refused; 12.34  USD and "

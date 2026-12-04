@@ -45,6 +45,19 @@ DRIVER = "/usr/local/bin/cua-driver"
 POLICY = "/etc/metacomputer/driver-policy"
 
 
+MISSING_INTERFACE = ("org.freedesktop.DBus.Error.UnknownInterface", "org.freedesktop.DBus.Error.UnknownMethod")
+
+
+def missing_interface(e):
+    """Whether a D-Bus error says the object has no such interface or method (and so no text of that kind), not that
+    reading it failed."""
+    name = getattr(e, "get_dbus_name", None)
+    try:
+        return callable(name) and name() in MISSING_INTERFACE
+    except Exception:
+        return False
+
+
 class Refused(Exception):
     """A check refused it: nothing was typed."""
 
@@ -141,6 +154,19 @@ class Tree:
     def children(self, ref):
         return [(str(a), str(b)) for a, b in self._o(ref).GetChildren(dbus_interface="org.a11y.atspi.Accessible")]
 
+    def links(self, ref):
+        """[(child ref, its U+FFFC's offset in the element's text)] for the element's embedded objects (AT-SPI Hypertext:
+        each link's object and its start)."""
+        o = self._o(ref)
+        out = []
+        for i in range(min(int(o.GetNLinks(dbus_interface="org.a11y.atspi.Hypertext")), 2000)):
+            a, b = o.GetLink(i, dbus_interface="org.a11y.atspi.Hypertext")
+            h = self.bus.get_object(str(a), str(b), introspect=False)
+            start = int(h.Get("org.a11y.atspi.Hyperlink", "StartIndex", dbus_interface="org.freedesktop.DBus.Properties"))
+            c, d = h.GetObject(0, dbus_interface="org.a11y.atspi.Hyperlink")
+            out.append(((str(c), str(d)), start))
+        return out
+
     def text(self, ref):
         # To the end (-1): an end past the text's length gives nothing back in Firefox. Capped here.
         return str(self._o(ref).GetText(0, -1, dbus_interface="org.a11y.atspi.Text"))[:4096]
@@ -226,32 +252,91 @@ def page_text(tree, pid, title, origins, label, geom=None):
             for c in kids:
                 walk(c, depth + 1, nxt, in_doc)
             return
-        # In the page, every element's own text is read, in document order. AT-SPI's hypertext contract: an element's
-        # text holds U+FFFC where each child element goes, so its text is split there and each child's walk is put in
-        # its place ("Total " U+FFFC " GBP" with a child "$12.34" reads "Total", "$12.34", "GBP"). An element with no
-        # text interface has no text of its own: its children are read in order. Text whose U+FFFC count isn't its
-        # children's count leaves the order unclear: the page is refused.
+        # In the page, every element's own text is read once, in document order. AT-SPI's hypertext contract: an
+        # element's text holds U+FFFC where each embedded object goes, and its Hypertext links say which child is at which
+        # U+FFFC ("Total " U+FFFC " GBP" with a child "$12.34" reads "Total", "$12.34", "GBP"). A child that isn't an
+        # embedded object is read in order when the element has no text of its own, is dropped when its text is already in
+        # the element's (read there once), and otherwise leaves the order unclear: the page is refused. An element with no
+        # Text interface is its name (a leaf: an image's alt, a button's label) or its children in order. Any other error
+        # reading the tree refuses the page.
+        def failed(e):
+            if missing_interface(e):
+                return False
+            unclear[0] = unclear[0] or "the page's text couldn't be read"
+            return True
+
         try:
             raw = tree.text(ref)
-        except Exception:
+        except Exception as e:
+            if failed(e):
+                return
+            raw = None
+        if raw is None and kids:
             for c in kids:
                 walk(c, depth + 1, nxt, in_doc)
             return
-        raw = raw or ""
+        if raw is None or (not raw and not kids):
+            try:
+                raw = tree.name(ref) or ""
+            except Exception as e:
+                if failed(e):
+                    return
+                raw = ""
         if len(raw) >= 4096 or len(raw.encode("utf-16-le")) // 2 >= 4096:
             cut[0] = True               # (the text read is capped at 4,096: what's past it is unread)
-        if not kids and not raw:
-            raw = tree.name(ref) or ""
         if any((ord(c) < 0x20 and c not in "\t\n\r") or ord(c) == 0x7F or c in LINE_BREAKS and c not in "\n\r" for c in raw):
             unclear[0] = unclear[0] or "the page's text has a control character or a line break this doesn't read"
-        parts = raw.split("\ufffc")
-        if len(parts) - 1 != len(kids):
-            unclear[0] = unclear[0] or "an element's text doesn't place its children one way only, so its order can't be told"
+        order = "an element's text doesn't place its children one way only, so its order can't be told"
+        if not kids:
+            if "\ufffc" in raw:
+                unclear[0] = unclear[0] or order
+                return
+            line(raw)
             return
-        for n, part in enumerate(parts):
-            line(part)
-            if n < len(kids):
-                walk(kids[n], depth + 1, nxt, in_doc)
+        # Which child is at which U+FFFC: the element's Hypertext links, or, with no Hypertext interface, its children in
+        # order when there are exactly as many U+FFFC as children.
+        marks = [i for i, ch in enumerate(raw) if ch == "\ufffc"]
+        try:
+            links = tree.links(ref)
+        except Exception as e:
+            if failed(e):
+                return
+            links = None
+        if links is None:
+            if len(marks) != len(kids):
+                unclear[0] = unclear[0] or order
+                return
+            links = list(zip(kids, marks))
+        placed = {}
+        for child, at in links:
+            if child not in kids or child in placed or at not in marks or at in placed.values():
+                unclear[0] = unclear[0] or order
+                return
+            placed[child] = at
+        if len(placed) != len(marks):
+            unclear[0] = unclear[0] or order
+            return
+        others = [c for c in kids if c not in placed]
+        own = " ".join(raw.replace("\ufffc", " ").split())
+        if others and not own and not placed:
+            for c in kids:                  # no text of its own and nothing embedded: its children, in order
+                walk(c, depth + 1, nxt, in_doc)
+            return
+        at_child = {at: child for child, at in placed.items()}
+        start = 0
+        for at in sorted(at_child):
+            line(raw[start:at])
+            walk(at_child[at], depth + 1, nxt, in_doc)
+            start = at + 1
+        line(raw[start:])
+        for c in others:                    # not embedded: only text already read in this element's own may be there
+            n0 = len(texts)
+            walk(c, depth + 1, nxt, in_doc)
+            extra = texts[n0:]
+            del texts[n0:]
+            if any(" ".join(x.split()) not in own for x in extra):
+                unclear[0] = unclear[0] or order
+                return
 
     walk(frame, 0, False, False)
     if len(bars) > 1:

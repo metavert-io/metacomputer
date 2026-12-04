@@ -3491,7 +3491,7 @@ manual steps below.
 
 ### Paying for things: `tests/test_vault_payments.py`, `tests/test_payments_vm.py`
 
-`python3 tests/test_vault_payments.py` (243 checks, 244 with the AP2 SDK, 245 with `MCOMP_TEST_PUBLIC_NET=1` too; about 7 minutes with its build; no VM) runs itself inside a
+`python3 tests/test_vault_payments.py` (244 checks, 245 with the AP2 SDK, 246 with `MCOMP_TEST_PUBLIC_NET=1` too; about 7 minutes with its build; no VM) runs itself inside a
 stand-in agent session (a process named `claude`), so it doesn't matter what runs it. It uses a TEST build of the vault, an ssh stub
 for the VM, a stand-in merchant on this Mac's loopback (its `/agents.md` and UCP profile, served as the check says; the
 test build fetches loopback origins only with `MCOMP_VAULT_TEST_FETCH_LOOPBACK=1`) and a stand-in for Shopify's `shop`
@@ -3602,6 +3602,11 @@ mode read through the script then the vault: a total in an element with text of 
 element whose U+FFFC count isn't its children's: refused; "Total" with its amount in a span, and a page with an
 ordinary paragraph and link elsewhere: paid; and "incl. VAT" or "(2 items)" ending the line before, or a bare "Cart":
 refused;
+T19 (section 15, before T9), human mode through the script then the vault: a button or image with no Text interface
+beside the total ("Pay in GBP", "Subscribe ($10/month)", "Pay $1000.00", an image "Shipping" or "GBP"), a button
+"Total $1000.00" elsewhere, a read that fails with NoReply, and in Chrome's shape a child that isn't embedded and isn't
+in its element's text: refused; a Chrome page whose document has no text of its own, a Chrome child repeating its
+element's text (read once), and a Firefox button read by its name: paid;
 T4 (section 16, after S5), a subtotal currency that's a long run of digits,
 never in the response, the terminal or the audit log ("an invalid currency"); T5 (section 16), 16 requests held behind a
 running completion (raw socket clients), then `secrets lock`: answered at once, the run stopped; T6 (section 16), the
