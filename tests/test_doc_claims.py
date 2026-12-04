@@ -3636,24 +3636,28 @@ CLAIMS = [
                     r"document order: .*? its Hypertext links say which child is at which U\+FFFC .*? A child that isn't an embedded "
                     r"object\s+\(Chrome marks embedded objects only\) belongs to the segment of the element's text between the embedded "
                     r"children\s+around it: what such children show must be that segment line for line \(a text leaf runs on inline, "
-                    r".*? What a person sees is what's read: an\s+accessible name only stands in where nothing visible stands, .*? and "
-                    r"never for a container \(a section, a\s+landmark, a form\)\. A closed select is its chosen item, .*? a text and a "
-                    r"name that differ, or in Chrome an item with a name and no text,\s+refuse the page, and the select's own name isn't "
-                    r"read\. .*? Only a missing interface means \"none\"; any other error reading the page, a link that can't be read "
+                    r".*? What a person sees is what's read: an\s+accessible name only stands in where nothing visible stands, .*? "
+                    r"\(blanks as the vault counts them, a no-break\s+space too, are nothing\), and never for a container \(a section, "
+                    r"a landmark, a form, a list item\)\. A select .*? several items showing, an item with more\s+under it, other "
+                    r"content beside them, no item showing and no name of its own, .*? A combo box holding\s+anything else is read as "
+                    r"any element, and refused when what shows sits under a part a reading would skip\. .*? Only a missing interface means \"none\"; any other error reading the page, a link that can't be read "
                     r"after the\s+element says it has links, a link count below zero, or more than 2,000 links refuses it\. An "
                     r"element's text, or a\s+name read or looked at, that reaches 4,096 is a cut, and a control character or a line "
                     r"break other than a line feed or return anywhere on the page refuses it\.",
      lambda m: 'raise Refused("a line that says \\"total\\" or \\"due\\" is longer than can be read")' in raw(HUMAN)
      and "links = tree.links(ref)" in raw(HUMAN) and "if len(placed) != len(marks):" in raw(HUMAN)
      and "if says and lines_of(shown) != lines_of(seg):" in raw(HUMAN)
-     and "if role not in STAND_IN_ROLES:" in raw(HUMAN) and "if len(texts) == n0 and not visible(own) and not unclear[0]:" in raw(HUMAN)
+     and "if role not in STAND_IN_ROLES:" in raw(HUMAN) and "if not shown_since(n0) and not visible(own) and not unclear[0]:" in raw(HUMAN)
+     and '"list item", "page tab"}' not in raw(HUMAN) and "t = t.strip(BLANK)" in raw(HUMAN)
+     and 'BLANK = " \\t\\n\\r\\x0b\\x0c\\u00a0\\u202f\\u2009"' in raw(HUMAN)
+     and "if other:\n                if hidden_shows:" in raw(HUMAN) and "elif got:" in raw(HUMAN)
      and 'if role == "combo box" and not (st >> EDITABLE) & 1 and not visible(own) and select_choice():' in raw(HUMAN)
-     and "if not firefox and t is not None and not t.strip() and n.strip():" in raw(HUMAN)
+     and "if not firefox and t is not None and not tv and nv:" in raw(HUMAN)
      and "bare(" not in raw(HUMAN) and "if name.strip()" not in raw(HUMAN)
      and "raise LinkReadFailed(str(e)[:200]) from None" in raw(HUMAN) and "if len(links) > MAX_LINKS:" in raw(HUMAN)
      and "if n < 0:" in raw(HUMAN) and "raise TooManyLinks()" in raw(HUMAN)
      and 'MISSING_INTERFACE = ("org.freedesktop.DBus.Error.UnknownInterface", "org.freedesktop.DBus.Error.UnknownMethod")' in raw(HUMAN)
-     and "if raw is None or not own.strip():" in raw(HUMAN)
+     and "if raw is None or not own.strip(BLANK):" in raw(HUMAN)
      and 'if len(t) >= 4096 or len(t.encode("utf-16-le")) // 2 >= 4096:' in raw(HUMAN)
      and "if unclear[0]:" in raw(HUMAN) and "0x20 <= ord(c) < 0x7F" in raw(HUMAN)),
     ("SECURITY.md", r"Exactly one PLACE may have an amount: none, or several \(even showing the same amount\), is\s+unclear and refused",

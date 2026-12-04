@@ -41,7 +41,11 @@ DOC_ROLES = {"document web", "document frame"}
 # What a name may stand in for when nothing visible stands there (an icon button, an image, a closed widget); never a
 # container's name (a section, a landmark, a form, a panel), which isn't shown.
 STAND_IN_ROLES = {"push button", "toggle button", "link", "image", "icon", "image map", "canvas", "diagram", "combo box",
-                  "menu item", "check menu item", "radio menu item", "list item", "page tab"}
+                  "menu item", "check menu item", "radio menu item", "page tab"}
+ITEM_ROLES = {"menu item", "check menu item", "radio menu item", "list item", "option"}     # a select's items
+LIST_ROLES = {"menu", "list box", "list", "grouping", "group"}     # what holds a select's items (and its option groups)
+# What Payments.swift counts as blank (its amountSpaces) and the ASCII whitespace: a line of only these is no line.
+BLANK = " \t\n\r\x0b\x0c\u00a0\u202f\u2009"
 TEXT_LEAF_ROLES = {"static", "text"}    # a text leaf: it runs on inline with the text around it
 ACTIVE, EDITABLE, FOCUSED, SHOWING, READ_ONLY = 1, 7, 12, 25, 43     # AT-SPI state bits
 MAX_NODES = 6000
@@ -250,7 +254,7 @@ def page_text(tree, pid, title, origins, label, geom=None):
         if sum(len(x) for x in texts) >= 65536:
             cut[0] = True
             return
-        t = t.strip(" \t\n\r")
+        t = t.strip(BLANK)
         if t:
             texts.append(t)
 
@@ -299,8 +303,13 @@ def page_text(tree, pid, title, origins, label, geom=None):
                 unclear[0] = unclear[0] or "the page's text has a control character or a line break this doesn't read"
 
         def visible(t):
-            """The text without its U+FFFC and whitespace: empty when the element shows no text of its own."""
-            return "".join(t.replace("￼", " ").split())
+            """The text without its U+FFFC and blanks (BLANK, as Payments.swift has them): empty when the element shows
+            no text of its own. Anything else (U+3000, say) stays, for the vault to judge."""
+            return "".join(c for c in t if c != "￼" and c not in BLANK)
+
+        def shown_since(n0):
+            """Whether anything not blank was read since line n0."""
+            return any(x.strip(BLANK) for x in texts[n0:])
 
         def lines_of(t):
             """Each line with runs of spaces and tabs as one space, trimmed; empty lines left out."""
@@ -336,35 +345,64 @@ def page_text(tree, pid, title, origins, label, geom=None):
                 line(name)
 
         def select_choice():
-            """A closed select: exactly one item under it marked showing (Chrome hides a closed select's menu but marks
-            the chosen item showing; Firefox shows the menu), and no other text showing. That item's text, else its name,
-            is read, and nothing else (not the select's name); a text and a name that differ refuse the page. False: not
-            that shape, so it's walked as any element is."""
-            items, todo = [], [(c, depth + 1) for c in kids]
+            """A select: a non-editable combo box with no visible text of its own, holding only menus or lists and their
+            items. What it shows is its one chosen item, the item marked showing (Chrome hides a closed select's menu but
+            marks the chosen item showing; Firefox shows the menu): the item's text, else its name; nothing else, not the
+            select's name. Anything else under such a structure (several items showing, an item with text under it, other
+            content beside them, no item at all under a menu) refuses the page, unless nothing shows and the combo box's
+            own name stands in for it. False: not a select (a frame, a widget or other content in it), so it's walked as
+            any element is, which is refused too if what shows sits under a hidden part a walk would skip."""
+            todo, items = [(c, depth + 1, False) for c in kids], []
+            other = hidden_shows = menus = item_kids = False
             while todo:
-                c, d = todo.pop(0)
+                c, d, under_hidden = todo.pop(0)
                 seen[0] += 1
                 if seen[0] > MAX_NODES or d > 60:
                     cut[0] = True
                     unclear[0] = unclear[0] or "a list on the page has more items than can be read"
                     return True
-                ck = tree.children(c)
-                showing = (tree.states(c) >> SHOWING) & 1
-                if ck:
-                    if showing:
-                        try:
-                            t = tree.text(c)
-                        except Exception as e:
-                            if failed(e):
-                                return True
-                            t = None
-                        if t and visible(t):
-                            return False
-                    todo += [(x, d + 1) for x in ck]
-                elif showing:
-                    items.append(c)
-            if len(items) != 1:
+                r, showing, ck = tree.role(c), (tree.states(c) >> SHOWING) & 1, tree.children(c)
+                if showing:
+                    hidden_shows = hidden_shows or under_hidden
+                    try:
+                        t = tree.text(c)
+                    except Exception as e:
+                        if failed(e):
+                            return True
+                        t = None
+                    if t:
+                        checked(t)
+                    if r in ITEM_ROLES:
+                        items.append(c)
+                        item_kids = item_kids or bool(ck)
+                    elif r not in LIST_ROLES or (t and visible(t)):
+                        other = True
+                if r in DOC_ROLES:
+                    other = True
+                    continue
+                if r in LIST_ROLES:
+                    menus = True
+                todo += [(x, d + 1, under_hidden or not showing) for x in ck]
+            if unclear[0]:
+                return True
+            if items and item_kids:
+                unclear[0] = "a list on the page doesn't show one choice"     # (an item with more under it)
+                return True
+            if other:
+                if hidden_shows:
+                    unclear[0] = unclear[0] or "a list on the page doesn't show one choice"
+                    return True
                 return False
+            if not items:
+                if not menus:
+                    return False                    # (no list at all: a widget, walked as any element)
+                stand_in()
+                if not unclear[0] and not shown_since(n0):
+                    unclear[0] = "a list on the page doesn't show one choice"
+                return True
+            if len(items) != 1:
+                unclear[0] = unclear[0] or "a list on the page doesn't show one choice"
+                return True
             try:
                 t = tree.text(items[0])
             except Exception as e:
@@ -383,15 +421,21 @@ def page_text(tree, pid, title, origins, label, geom=None):
                     if "￼" in x:
                         unclear[0] = unclear[0] or order
                         return True
-            if t and t.strip() and n.strip() and " ".join(t.split()) != " ".join(n.split()):
+            if unclear[0]:
+                return True
+            tv, nv = visible(t or ""), visible(n)
+            if tv and nv and " ".join(t.split()) != " ".join(n.split()):
                 unclear[0] = unclear[0] or "a list's chosen item has a name that differs from its text"
                 return True
-            if not firefox and t is not None and not t.strip() and n.strip():
+            if not firefox and t is not None and not tv and nv:
                 # (Chrome gives every item its text; one with none but a name has had its name set in place of what it
                 # shows, which isn't in the tree. Firefox gives items no text, so there the name is all there is.)
                 unclear[0] = unclear[0] or "a list's chosen item shows a text that can't be read"
                 return True
-            line(t if t and t.strip() else n)
+            if not tv and not nv:
+                unclear[0] = unclear[0] or "a list on the page doesn't show one choice"
+                return True
+            line(t if tv else n)
             return True
 
         try:
@@ -406,11 +450,11 @@ def page_text(tree, pid, title, origins, label, geom=None):
         n0 = len(texts)
         if role == "combo box" and not (st >> EDITABLE) & 1 and not visible(own) and select_choice():
             return
-        if raw is None or not own.strip():
+        if raw is None or not own.strip(BLANK):
             # No text of its own: its children in order, then its name if they say nothing.
             for c in kids:
                 walk(c, depth + 1, nxt, in_doc)
-            if len(texts) == n0 and not unclear[0]:
+            if not shown_since(n0) and not unclear[0]:
                 stand_in()
             return
         if not kids:
@@ -483,15 +527,15 @@ def page_text(tree, pid, title, origins, label, geom=None):
                     except Exception as e:
                         if failed(e):
                             return
-                else:
-                    shown += "\n" + "\n".join(got) + "\n"
+                elif got:
+                    shown += "\n" + "\n".join(got) + "\n"     # (a child that shows nothing adds nothing)
             if says and lines_of(shown) != lines_of(seg):
                 unclear[0] = unclear[0] or order
                 return
             line(seg)
             if j < len(bounds):
                 walk(at_child[bounds[j]], depth + 1, nxt, in_doc)
-        if len(texts) == n0 and not visible(own) and not unclear[0]:
+        if not shown_since(n0) and not visible(own) and not unclear[0]:
             stand_in()
 
     walk(frame, 0, False, False)

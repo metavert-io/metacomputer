@@ -370,7 +370,13 @@ All notable changes to metacomputer are recorded here. The format follows
   child a block, spaces kept), so "Total $1 25 items" shown as "Total $125 items" refuses; a closed select reads its
   chosen item's text, else its name, and refuses a text and a name that differ or, in Chrome, an item with a name and
   no text (checked live); a combo box with text of its own is read as any element; every name read is checked (a name
-  of U+2028 refuses); GetNLinks below 0 refuses and above 2,000 refuses before any link is read. Test: T21.
+  of U+2028 refuses); GetNLinks below 0 refuses and above 2,000 refuses before any link is read. Test: T21. Round seventeen: a
+  select is only a combo box holding menus, lists and their items, and anything but one chosen item there refuses
+  (several showing, an item with text under it, content beside them, nothing showing and no name) instead of being
+  walked past its hidden menu; an icon combo box or one holding a button is read as any element (its name stands in);
+  a no-break space (and the other blanks Payments.swift skips) no longer stops a name standing in; every text a
+  select's structure shows is checked; a child that shows nothing adds nothing between text leaves; a list item no
+  longer stands in by name. Test: T22.
 - **A result the hub's checks didn't finish no longer goes out as if checked** (`lib/hubguards/__init__.py` run_each;
   SECURITY.md "The hub and its guards", "Hidden page text"). The steps the hub runs on a call's result shared one try:
   one that raised skipped every step after it, and the answer still went out. A `run_steps` answer whose

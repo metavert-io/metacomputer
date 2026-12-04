@@ -3491,7 +3491,7 @@ manual steps below.
 
 ### Paying for things: `tests/test_vault_payments.py`, `tests/test_payments_vm.py`
 
-`python3 tests/test_vault_payments.py` (246 checks, 247 with the AP2 SDK, 248 with `MCOMP_TEST_PUBLIC_NET=1` too; about 7 minutes with its build; no VM) runs itself inside a
+`python3 tests/test_vault_payments.py` (247 checks, 248 with the AP2 SDK, 249 with `MCOMP_TEST_PUBLIC_NET=1` too; about 7 minutes with its build; no VM) runs itself inside a
 stand-in agent session (a process named `claude`), so it doesn't matter what runs it. It uses a TEST build of the vault, an ssh stub
 for the VM, a stand-in merchant on this Mac's loopback (its `/agents.md` and UCP profile, served as the check says; the
 test build fetches loopback origins only with `MCOMP_VAULT_TEST_FETCH_LOOPBACK=1`) and a stand-in for Shopify's `shop`
@@ -3621,6 +3621,12 @@ showing no text, an icon button named U+2028 or 4,096 spaces, a U+FFFC button na
 sections around "Total" and "Billed in GBP" (no name lines), a select labelled "Place order" with "GBP" chosen (read
 alone): refused, with the lines checked; named sections around "Place order" and text leaves with a space of their
 own: paid; Tree.links on GetNLinks -1 and 2^31-1;
+T22 (section 15, before T9), human mode, selects and stand-ins: a Chrome select with two items showing, an item with a
+text leaf under it, its hidden menu showing "GBP" beside a "Place order" span, or nothing showing and no name; a button
+"Pay in GBP" whose text or icon's alt is U+00A0; a button "Total $1000.00" with U+00A0 lines away; an icon combo box
+"Pay in GBP"; a combobox holding a button "Pay in GBP" and a "Place order" span; a select whose showing menu's text is
+U+2028 or 4,096 spaces: refused, with the lines checked; "Total ", a hidden section and "$0.31" under "Total $0.31", and
+a Firefox select elsewhere: paid;
 T4 (section 16, after S5), a subtotal currency that's a long run of digits,
 never in the response, the terminal or the audit log ("an invalid currency"); T5 (section 16), 16 requests held behind a
 running completion (raw socket clients), then `secrets lock`: answered at once, the run stopped; T6 (section 16), the

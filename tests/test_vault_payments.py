@@ -939,12 +939,13 @@ def offline_human():
         tt = tvc.FakeTree("Firefox", [tvc.firefox("http://localhost:8000/c", "http://localhost:8000/c", "Checkout", nodes)])
         return H.page_text(tt, tt.pid, None, ["http://localhost:8000"], "Total")
     para = lambda x: ("paragraph", "", S(show), x, None, [])
-    one = human_read([para("Total $1.5" + "\u00a0" * 105), para("million " * 5)])     # (a line longer than 120 refuses: T17)
+    # (a line longer than 120 refuses: T17; blanks at a line's end are dropped as the vault skips them, so a "." ends it)
+    one = human_read([para("Total $1.5" + "\u00a0" * 105 + "."), para("million " * 5)])
     long_node = human_read([para("Total $12.34"), para("Place order"), para("x" * 5000)])
     many = human_read([para("Total $12.34"), para("Place order")] + [para("y" * 4000) for _ in range(18)])
     deep = (lambda f: f(f, 70))(lambda f, n: ("section", "", S(show), "\ufffc", None, [f(f, n - 1)] if n else [para("Total $9.00")]))
     walk_cut = human_read([para("Total $12.34"), para("Place order"), deep])
-    check("T13: human mode: a place whose 120 characters stop short of the page's text says so (\"Total $1.5\", 105 no-break spaces, "
+    check("T13: human mode: a place whose 120 characters stop short of the page's text says so (\"Total $1.5\", 105 no-break spaces and a \".\", "
           "\"million\" in the next node), and the page says it was cut when a node's text reaches 4,096, the page's 65,536, or the "
           "walk its depth limit; a short page says neither",
           one[3] == [True] and len(one[1][0]) == 120 and one[4] is False and long_node[4] is True and many[4] is True
@@ -3694,6 +3695,56 @@ def run(td, procs):
               and [v[:1] + v[2:] for v in good21.values()] == [(0, "USD 0.30"), (0, "USD 0.29")]
               and links21(-1) == "failed" and links21(2 ** 31 - 1) == "too many",
               ({k: v for k, v in bad21.items() if v[0] != 2}, seen21, good21, links21(-1), links21(2 ** 31 - 1)))
+        # T22 (the seventeenth review): a select that isn't one clear choice refuses rather than falling through to a walk
+        # that skips its hidden menu; only menus, lists and their items make a select (an icon combo box or one holding a
+        # button is walked as any element); blanks Payments.swift skips (U+00A0) don't stop a name standing in; every text
+        # a select's structure shows is checked; a child that shows nothing adds nothing between text leaves.
+        UNMET = tvc.FakeDBusError("org.freedesktop.DBus.Error.UnknownMethod")
+        ff22 = lambda name, *items: el20("combo box", name, UNMET, [el20("menu", "", UNMET, list(items))])   # Firefox's shape
+        ffopt22 = lambda name, chosen=True: el20("menu item", name, "", [], st=S20(show20) if chosen else 0)
+        pages22 = {
+            "a Chrome select with two items showing": [el20("paragraph", "", "Total $0.12 \ufffc", [sel21("", opt21("USD", "USD"), opt21("GBP", "GBP"))])],
+            "a Chrome select whose chosen item has a text leaf 'GBP' under it": [el20("paragraph", "", "Total $0.12 \ufffc", [sel21("", opt21("USD", "USD", False),
+                                                                                    el20("menu item", "", "GBP", [leaf20("GBP", "static")]))])],
+            "a Chrome select's hidden menu showing 'GBP' beside a 'Place order' span": [el20("paragraph", "", "Total $0.12 \ufffc", [el20("combo box", "", "\ufffc\ufffc", [
+                el20("menu", "", "\ufffc\ufffc", [opt21("USD", "USD", False), opt21("GBP", "GBP")], st=0), leaf20("Place order", "text")])])],
+            "a Chrome select with no item showing and no name": [el20("paragraph", "", "Total $0.12 \ufffc", [sel21("", opt21("USD", "USD", False), opt21("GBP", "GBP", False))])],
+            "a button 'Pay in GBP' with text U+00A0 U+FFFC and an empty icon": [el20("paragraph", "", "Total $0.12 \ufffc",
+                                                                                    [el20("push button", "Pay in GBP", "\u00a0\ufffc", [icon21])])],
+            "a button 'Pay in GBP' whose icon's alt is U+00A0": [el20("paragraph", "", "Total $0.12 \ufffc",
+                                                                     [el20("push button", "Pay in GBP", "\ufffc", [el20("image", "\u00a0", tvc.NO_TEXT, [])])])],
+            "a button named 'Total $1000.00' with U+00A0 and an empty icon, lines away": [leaf20("Total $0.12"), leaf20("Place order"), leaf20("Returns"),
+                                                                                          leaf20("Help"), el20("push button", "Total $1000.00", "\u00a0\ufffc", [icon21])],
+            "an icon combo box 'Pay in GBP' around an empty image": [el20("paragraph", "", "Total $0.12 \ufffc", [el20("combo box", "Pay in GBP", "\ufffc", [icon21])])],
+            "a combobox div holding a button 'Pay in GBP' (hidden icon) and a 'Place order' span": [leaf20("Total $0.12"), el20("combo box", "", "\ufffc\ufffc", [
+                el20("push button", "Pay in GBP", "\ufffc", [el20("image", "", "", [], st=0)]), leaf20("Place order", "text")])],
+            "a select whose showing menu's text is U+2028": [leaf20("Total $0.12"), el20("combo box", "", "\ufffc", [el20("menu", "", "\u2028", [opt21("Place order", "Place order")])])],
+            "a select whose showing menu's text is 4,096 spaces": [leaf20("Total $0.12"), el20("combo box", "", "\ufffc", [el20("menu", "", " " * 4096, [opt21("Place order", "Place order")])])],
+        }
+        seen22 = {k: lines21(v) for k, v in pages22.items()}
+        bad22 = {k: human20(v) for k, v in pages22.items()}
+        good22 = {
+            "'Total ', a hidden section and '$0.31' under 'Total $0.31'": human20([el20("paragraph", "", "Total $0.31", [leaf20("Total ", "static"),
+                                                                                    el20("section", "", "", [leaf20("x", "static")], [], st=0), leaf20("$0.31", "static")], [])]),
+            "a Firefox select (country: Spain) elsewhere on the page": human20([el20("paragraph", "", "\ufffc", [ff22("Country", ffopt22("France", False), ffopt22("Spain"))]),
+                                                                              leaf20("Order summary", "heading"), leaf20("Total $0.32")]),
+        }
+        lines_ok22 = (seen22["a button 'Pay in GBP' with text U+00A0 U+FFFC and an empty icon"] == ["Total $0.12 \n Pay in GBP"]
+                      and seen22["a button 'Pay in GBP' whose icon's alt is U+00A0"] == ["Total $0.12 \n Pay in GBP"]
+                      and seen22["an icon combo box 'Pay in GBP' around an empty image"] == ["Total $0.12 \n Pay in GBP"]
+                      and all(isinstance(seen22[k], str) and seen22[k].startswith("refused") for k in list(pages22)[:4]))
+        for n22 in ("human-totals", "human-befores", "human-cuts", "human-cut"):
+            sunflag(n22)
+        sflag("read-text", "Total $1.00")
+        check("T22: an agent card pays nothing at a human-mode page with a Chrome select that isn't one clear choice (two items "
+              "showing, an item with a text leaf under it, its hidden menu showing \"GBP\" beside a \"Place order\" span, nothing "
+              "showing and no name), a button \"Pay in GBP\" whose text or icon's alt is U+00A0, a button \"Total $1000.00\" with "
+              "U+00A0 lines away, an icon combo box \"Pay in GBP\", a combobox holding a button \"Pay in GBP\" and a \"Place "
+              "order\" span, or a select whose showing menu's text is U+2028 or 4,096 spaces; \"Total \", a hidden section and "
+              "\"$0.31\" under \"Total $0.31\", and a Firefox select elsewhere, are paid",
+              all(v[0] == 2 for v in bad22.values()) and lines_ok22
+              and [v[:1] + v[2:] for v in good22.values()] == [(0, "USD 0.31"), (0, "USD 0.32")],
+              ({k: v for k, v in bad22.items() if v[0] != 2}, seen22, good22))
         check("T9: an agent card at a page whose total has an invisible character after a space, punctuation after the spaces, "
               "or a second currency two spaces on, pays nothing (refused: can't be read one way only, or two currencies); and "
               "the selftest's shapes (any character outside printable ASCII and the known symbols refused; 12.34  USD and "
