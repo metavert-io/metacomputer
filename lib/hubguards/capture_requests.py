@@ -7,9 +7,11 @@ vault_request), which stores it under the owner's rules and destinations; the pa
 read of the hub's own. No answer ever holds a value."""
 import json
 import re
+import subprocess
 import threading
 import time
 
+import cardmask
 import owners
 import secretmask
 from guestkit import manifests as _guest_manifests, registry as _guests
@@ -22,23 +24,68 @@ CAPTURE_NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}/[A-Za-z0-9_][A-
 DEST_NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,31}$")
 CAPTURE_ANSWER = ("ok", "status", "reason", "name", "chars", "fingerprint", "capture_id", "kind", "site", "dests", "rule",
                   "rotated", "previous_kept", "asked", "request_id")
-CLIPBOARD_CLEARED = "[cleared by metacomputer]"   # what the VM's clipboard holds after a capture from it
+PLACEHOLDER = ("that value holds metacomputer's own words, not a key ([secret hidden by metacomputer], a card mask "
+               "like [card number hidden by metacomputer], a handle ⟦secret …⟧, or its brackets): nothing was captured. "
+               "Read the window again for a fresh handle and capture that")
+CLIPBOARD_CLEARED = "[cleared by metacomputer]"     # what the VM's clipboard holds after a capture from it
+# The hub's own words that can stand in a value: its mask, the card masks (which run first, so they can be inside a
+# key a read found, or a field's or the clipboard's text) and what it leaves on the clipboard.
+OWN_WORDS = (secretmask.MASK, cardmask.CARD_MASK, cardmask.EXP_MASK, cardmask.CVC_MASK, cardmask.ZIP_MASK,
+             cardmask.NAME_MASK, CLIPBOARD_CLEARED)
+
+
+def placeholder(value):
+    """Whether a value a capture would store holds the hub's own words: a mask (OWN_WORDS), a handle (one the hub
+    couldn't put back), or its brackets (which the VM's own text never holds: secretmask.neutral)."""
+    return (any(w in value for w in OWN_WORDS) or secretmask.HANDLE_RE.search(value) is not None
+            or secretmask.OPEN in value or secretmask.CLOSE in value)
 _GUEST = _guests.of_env()               # the guest this hub's VM runs (its manifest's copy_keys)
+
+
+OWNER_ONLY = ("only the owner lists or ends holds (`metacomputer secrets held`, `secrets release`), at their own "
+              "terminal: not through an agent, the MCP tools, `metacomputer call` or a script. Nothing was changed.")
+
+
+def _tty_of(pid):
+    """The controlling terminal ps names for a process ("??" for none; "" when it can't be told)."""
+    r = subprocess.run(["/bin/ps", "-o", "tty=", "-p", str(pid)], capture_output=True, text=True, timeout=5,
+                       stdin=subprocess.DEVNULL)
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def owner_terminal_peer(pid, table=None, tty_of=_tty_of):
+    """Whether the process at the other end of a connection runs at the owner's own terminal as far as the hub can tell:
+    it has a terminal of its own, its whole ancestry up to launchd can be read, and no agent session (any registered
+    agent's, or one that can't be identified) is above it. Fails closed. (The command checks its own standard input is
+    a terminal too: owners.at_user_terminal. Like every check against your own account, it stops an agent from passing
+    by accident, not a program that sets out to: SECURITY.md.)"""
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 1:
+        return False
+    try:
+        table = owners.ps_table(strict=True) if table is None else table
+        if not owners.ancestry_complete(pid, table) or owners.claude_of(pid, table) is not None:
+            return False
+        tty = tty_of(pid)
+        return bool(tty) and tty not in ("??", "?", "-")
+    except Exception:       # noqa: BLE001  (fail closed)
+        return False
 
 
 class CaptureRequests:
     """Its part of the hub (registry.PARTS); self is the hub. Its state there: capture_ctx (the hub's own reads for a
     capture, by request id)."""
 
-    def ask_for_capture(self, tool, args, timeout=15, seen=None):
+    def ask_for_capture(self, tool, args, timeout=15, seen=None, as_window=None):
         """One read or step of the hub's own for a capture; its answer (or None). Masked like every message (as an
         answer to this call: its window's), and never passed to a client. seen: a dict that gets what the read showed
-        before it was masked (its site: mask_secrets)."""
+        before it was masked (its site: mask_secrets). as_window: the window a read from no window (the clipboard) is
+        about: masked as that window's, never every window's."""
         if self.connect():
             return None
         iid = f"mcomp-hub-{next(self.ids)}"
         ev, box = threading.Event(), []
-        self.capture_ctx[iid] = {"tool": tool, "args": dict(args), "seen": seen}
+        self.capture_ctx[iid] = {"tool": tool, "args": dict(args), "seen": seen, "as_window": as_window,
+                                 "seq": self.capture.next_seq()}
         self.internal[iid] = (ev, box, None, self.up_gen)
         try:
             if not self.send_up({"jsonrpc": "2.0", "id": iid, "method": "tools/call",
@@ -90,7 +137,13 @@ class CaptureRequests:
         if len(hits) != 1:
             return None, (f"{len(hits)} fields in window {window} are a {clean(role, 40)} named "
                           f"\"{clean(label, 80)}\"; exactly one must be (read the window to see their names)")
-        value = self.capture.unmask(hits[0].get("value"))
+        raw = hits[0].get("value")
+        if not isinstance(raw, str) or not raw.strip():
+            return None, "that field is empty"
+        value = self.capture.unmask(raw, strict=True)
+        if value is None:
+            return None, (f"that field in window {window} shows a handle the hub no longer holds (pushed out by others, "
+                          "or its page moved on): read the window again for a fresh handle and capture that")
         if not isinstance(value, str) or not value.strip():
             return None, "that field is empty"
         return value, None
@@ -101,11 +154,14 @@ class CaptureRequests:
         if not ok:
             self.note("couldn't clear the VM's clipboard", kind="secrets")
         return ok
-    def read_clipboard(self):
-        r = self.ask_for_capture("clipboard_read", {"include_text": True})
+    def read_clipboard(self, window=None):
+        r = self.ask_for_capture("clipboard_read", {"include_text": True}, as_window=window)
         res = (r or {}).get("result")
         sc = res.get("structuredContent") if isinstance(res, dict) and isinstance(res.get("structuredContent"), dict) else {}
-        return self.capture.unmask(sc.get("text")) if isinstance(sc.get("text"), str) else None
+        if not isinstance(sc.get("text"), str):
+            return None
+        text = self.capture.unmask(sc["text"], strict=True)
+        return sc["text"] if text is None else text     # (a handle it couldn't put back stays: placeholder() refuses)
     def capture_clipboard(self, window, pid, copy):
         """(value, None) from the VM's clipboard, which is then cleared; or (None, why not). For a selection, the
         clipboard is cleared first, the guest's own copy chord (its manifest's copy_keys) goes to the window, and only
@@ -122,7 +178,7 @@ class CaptureRequests:
             if not isinstance((r or {}).get("result"), dict) or r["result"].get("isError"):
                 return None, f"the copy key couldn't be sent to window {window}"
             time.sleep(0.3)
-        text = self.read_clipboard()
+        text = self.read_clipboard(window)
         cleared = self.clear_clipboard(window, pid)
         if not text or not text.strip() or text.strip() == CLIPBOARD_CLEARED:
             return None, ("nothing new arrived on the clipboard: select the key first" if copy else
@@ -158,9 +214,39 @@ class CaptureRequests:
                 n = self.capture.mask_texts(box, strong=strong)
             except Exception:       # noqa: BLE001  (text that can't be checked isn't passed back)
                 return no("error", "the text couldn't be checked for secrets")
-            return self.reply(client, msg, {"ok": True, "status": "ok", "texts": box, "hidden": n})
+            out = {"ok": True, "status": "ok", "texts": box, "hidden": n, "strong": bool(strong)}
+            if strong:
+                out["why"] = self.capture.why()     # what holds it, in words (never a value)
+            return self.reply(client, msg, out)
         if client.kind == "status":
             return no("error", "a status connection to the metacomputer hub can only read")
+        if action in ("held", "release"):
+            # The owner's own (`metacomputer secrets held|release`): never the controller's or an agent's, so before
+            # capture_owner_problem; at the owner's terminal only (the peer process, checked here, fails closed).
+            if not owner_terminal_peer(client.peer_pid):
+                self.note(f"secrets {action} refused: not at the owner's own terminal", kind="secrets")
+                return no("denied", OWNER_ONLY)
+            if action == "held":
+                return answer({"ok": True, "status": "ok", "vm": self.capture.vm, **self.capture.status()})
+            which = p.get("handle")
+            if which == "--all":
+                gone, full = self.capture.release(None)
+            elif isinstance(which, str) and secretmask.HANDLE_ID_RE.match(which):
+                gone, full = self.capture.release(which)
+                if full:
+                    return no("denied", full)
+                if not gone:
+                    return no("denied", f"no live handle {which} on computer {self.capture.vm} (`metacomputer secrets "
+                                        "held` lists them)")
+            else:
+                return no("error", "release takes a handle (like h7kq2mf) or --all")
+            if full:
+                return no("denied", full)
+            for g in gone:
+                self.note(f"released {g['handle']} at the owner's terminal: {g['kind']}, found by {g['found_by']}, "
+                          f"window {g['window_id']}", kind="secrets")
+            return answer({"ok": True, "status": "ok", "vm": self.capture.vm, "released": gone,
+                           **self.capture.state()})
         if action not in ("begin", "end", "handle", "field", "clipboard", "selection"):
             return no("error", "unknown capture action")
         why = self.capture_owner_problem(client)
@@ -230,6 +316,8 @@ class CaptureRequests:
                     return no("denied", f"window {h.window} doesn't show {h.shown} now (it shows {shows}): nothing "
                                         "was captured")
             hid, value, kind, window = h.hid, h.value, h.kind, h.window
+            if placeholder(value):
+                return no("denied", PLACEHOLDER)
         else:
             if window is None:
                 return no("error", f"--from {action} needs --window-id: the window whose page the value comes from")
@@ -262,6 +350,10 @@ class CaptureRequests:
                     return no("error", f"couldn't check whether the user has the computer; check `{CLI} handoff status`")
             if value is None:
                 return no("denied", why)
+            if placeholder(value):
+                # The hub's own read couldn't put a handle back, or the page shows the hub's words: never stored as if
+                # it were the key.
+                return no("denied", PLACEHOLDER)
             if len(value) < secretmask.MIN_REGISTERED:
                 return no("denied", f"that value is shorter than {secretmask.MIN_REGISTERED} characters: not a key a site "
                                     "made (store it yourself)")

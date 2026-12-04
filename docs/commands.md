@@ -390,7 +390,7 @@ metacomputer: this Codex session's MCP tools act on demo, but this command would
   --checked-provider`), which also run only at your own terminal; forms that only read files and settings on the Mac (`checkpoints`, `recordings` without
   `--sync`, `record moments`, `browser` and `browser --json`, `hub env`, `trace list|show|export`, and the vault's `secrets` (status),
   `secrets list|status|audit|tokens|requests|selftest|settle|version`, `secrets rule list`, `secrets audit-sink
-  list|show`, `secrets dest list`, `secrets capture-info`, `secrets capture --status|--rules`, `secrets mint-info` and
+  list|show`, `secrets dest list`, `secrets capture-info`, `secrets capture --status|--rules`, `secrets held`, `secrets mint-info` and
   `secrets mint --rules|--kinds`); what a command
   that passed starts for the same computer; anything run outside an agent session.
 - **Forms that only read the VM, or who controls it** (`who`, `status`, `inspect`, `logs`, `get`, `shot`, `view --print|--tailnet|--tunnel`, `hub`

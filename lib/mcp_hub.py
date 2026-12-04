@@ -2127,7 +2127,8 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
 
     def _forward(self, client, msg, pend_extra=None, pre=None):
         key = f"c{client.cid}.{next(self.ids)}"
-        pend = {"client": client, "id": msg["id"], "method": msg.get("method"), "gen": self.up_gen, "t0": time.time()}
+        pend = {"client": client, "id": msg["id"], "method": msg.get("method"), "gen": self.up_gen, "t0": time.time(),
+                "seq": self.capture.next_seq()}    # (its number: a reply ends a shield only when sent after it went on)
         pend.update(pend_extra or {})
         out = dict(msg)
         out["id"] = key
@@ -2493,6 +2494,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
                            "acting": sum(1 for p in list(self.pending.values()) if p.get("acting")),
                            "left_running": sum(len(lease["keys"]) for lease in list(self.leases.values()))},
                 "recordings": len(self.recordings), "coord_guard": "on" if self.coord_on else "off",
+                "secrets_held": len(self.capture.held_values()), "secrets_shown": self.capture.any_shield(),
                 "browser_pacing": self.settings["browser_pacing"],
                 "socket": None if self.local else self.paths["sock"], "lessons": lessons_status(self.env)}
 
@@ -3015,7 +3017,8 @@ IDLE_STOP_LOCK_S = 10
 
 def idle_reason(st):
     """Why a running hub (its own status report, as query_status returns it) isn't idle, or None when it is: no client
-    connected, no call pending or left running, no recording, and nothing for IDLE_STOP_MIN_S."""
+    connected, no call pending or left running, no recording, no key a site made held or shown (its secrets_held and
+    secrets_shown), and nothing for IDLE_STOP_MIN_S."""
     if not isinstance(st, dict):
         return "its status couldn't be read"
     drv = st.get("driver") if isinstance(st.get("driver"), dict) else {}
@@ -3028,6 +3031,9 @@ def idle_reason(st):
         return "a call is still running"
     if st.get("recordings") != 0:
         return "a recording is running"
+    if st.get("secrets_held") or st.get("secrets_shown"):
+        # (stopping it would drop a key a site made before it's captured; a hub from before this field says nothing)
+        return "it holds a key a site made, or a window shows one (`metacomputer secrets held` lists them)"
     idle = st.get("idle_s")
     if not isinstance(idle, (int, float)) or idle < IDLE_STOP_MIN_S:
         return "it was used moments ago"

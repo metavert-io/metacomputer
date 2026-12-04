@@ -2725,14 +2725,17 @@ bullet; architecture.md, "The hub").
 
 `python3 tests/test_hub_parity.py` needs no VM (22 checks over 218 steps, about a minute). It replays a corpus recorded
 against v0.8.0's hub, before its guards were modules (`tests/fixtures/hub_parity/corpus.json`; since then, two steps'
-hub.log line, a claim that can't be recorded, carries the exception's type only, as the hub now logs it), through the
+hub.log line, a claim that can't be recorded, carries the exception's type only, as the hub now logs it; and eleven
+steps while a key a site made is held, a screenshot withheld or refused, a script, a zoom, a recording and the capture
+requests' answers, carry what holds the computer: why(), `held`'s fields, `mask`'s strong and why), through the
 hub and a stand-in driver, in 8 scenarios (standard; bounded mode; a computer without background input; the
 coordinate guard, hidden text and pacing off; the bot check off; the action log on; a guest's owner approvals; a client
 with other settings), and compares every step byte for byte: the answer (or the error) whole, every message the driver got (the
 call as the guards left it, the hub's own reads, the action log's notes), the events, hub.log's lines, and for a few
 steps a trace and the driver's stderr log. Only what a run makes of its own is normalised, each by name: the times in
 named fields (an event's time, a trace record's, the capture requests' and the shields'), an event's id and host, the
-time and pid that start a log line, the durations the hub writes in a few named text fields, and by exact value the
+time and pid that start a log line, the durations the hub writes in a few named text fields (what holds the computer's
+ages and ends too, and a held value's `age_s`), and by exact value the
 temporary folder, the process ids the run started, the snapshot ids each hub issued (counted from its base) and a
 secret's handle; target and window ids and every other value are compared as they came. Every random draw is seeded;
 the tool list is compared by its digest. It covers each guard allowing and refusing: one controller (another session's claim, a
@@ -3335,7 +3338,7 @@ only), so no dialog is ever shown:
   about 10 s while requests expire on time;
 - no value in any output, the audit log or the events, and none of the test switches in a release build.
 
-`python3 tests/test_secret_capture.py` (about 230 checks, about 4 minutes; no VM, no network, no real key or account)
+`python3 tests/test_secret_capture.py` (432 checks, about 5 minutes; no VM, no network, no real key or account)
 covers keys a site makes (`secrets capture`; SECURITY.md "Keys a site makes (capture)"): a TEST build of the vault in a
 folder of its own, every passphrase and approval typed into a pseudo-terminal, the hub served from a thread with a
 stand-in driver (a console page that shows keys, a hostile page, a terminal, the clipboard), and stand-in destination
@@ -3345,6 +3348,24 @@ in the test, so no file holds one whole.
   the rows before, an accessibility node), every long random string only on a rule's site or in a shield, the
   driver's own ids and ordinary text left alone, a page's fake handle neutralised, sites only from a page's url and the
   address bar;
+- **what must be masked and what must not** (`MUST_MASK`, `MUST_MASK_GUESSES`, `MUST_NOT_MASK`, each row in the modes
+  it holds in: a read, a read on a rule's site or in a shield, a command's output while a value is held): known formats
+  anywhere, a labelled value (written `name=value` too, whole or its value; a random or non-word name is never taken
+  for a name; a known format covering only the start of a value), a known format in the driver's hint or an id field,
+  a labelled value nested in a driver's field, and with every long random string a random string, a hex id, a UUID,
+  base64, a key's shape, a code in groups, a pronounceable body and words each with a number; never the driver's
+  follow-up and `name=number` pairs below a label, its element and snapshot ids, research files' names and paths (also
+  after a `name=`), slugs, versions, a snake_case name, dates and times in a command's output, nor a sha256 prefix, a
+  hex id or a UUID with no label; a held value however a message shows it (nested values making handles only for what
+  is masked, the hub's brackets, separate fields never matched across, a control character, handles made in the
+  order values are met, 10,000 values in one message in time); `unmask`'s strict form; a key next to the hub's bracket
+  (known formats, a connection string, a private key), a labelled `name=<words>` pair, a code of several long numbers;
+  `spans` over 100,000 known keys and 100,000 `name=value` tokens in time; every window's display for a key read from
+  no one window kept when its handle is pushed out, dropped, or too long for one;
+- **the hub's own words never captured:** a `--from field` capture of a page that shows the mask's words, and of a
+  field whose handle was pushed out in the same read, refused; a long key's result from no one window losing its own
+  screenshot; a field with no value said to be empty; a bracket key's result losing its screenshot; what a message
+  newly shows judged after the hub's sweep;
 - **masking in each read** through the hub: a window's tree, a page read, a browser state (its tab ids kept), a
   script's result, the clipboard, the hub's notes; `sh` output (best effort; binary output as it is) and the action
   log's records;
@@ -3380,7 +3401,16 @@ in the test, so no file holds one whole.
   sends the guest's own copy keys, a question too long to show whole isn't asked; a capture rule only the owner
   removes; `capture_gate` refusing while the hub holds a value and masking with it; a stopped recording quarantined;
   sh's bytes, cut and `--json` fields, the action log's held text, the capture command's words, the hub's core limit;
-  `record stop` blanking picture and sound on every path and deleting the VM's copy.
+  `record stop` blanking picture and sound on every path and deleting the VM's copy;
+- **what holds the computer, and the owner's commands:** a read whose screenshot is withheld, a zoom's and a script's
+  refusal, `get`'s refusal through `capture_gate check` and `sh`'s masking each say what holds it (each handle, its
+  kind and rule, its age, that it holds while reads show it, the owner's commands); `secrets held` and `secrets release HANDLE|--all`
+  refused outside the owner's terminal by the command and by the hub (a process with no terminal, none, a bad pid;
+  never over a status connection); `held`'s fields; one release and `--all` (`get` goes ahead after; the released
+  values read again in their window hold nothing; in another window, or a new hub, they hold; past 256 a release is
+  refused); `hub.log` and the signed action log record a release and a refusal outside the hub;
+  a hub on older code: the refusal and `sh`'s withheld output say to run `hub stop`, then `hub start`; `update` leaves
+  a hub that holds or shows a key alone.
 
 `python3 tests/test_secret_mint.py` (about 150 checks, about 2 minutes; no VM, no real key or account, no network but
 this Mac's loopback) covers keys made on the Mac (`secrets mint`; SECURITY.md "Keys made on the Mac (mint)"): a TEST

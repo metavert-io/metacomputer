@@ -38,6 +38,7 @@ ssh-agent backed by hardware (ACTION_LOG_KEY=path/to/key.pub) to prevent that.
   actionlog.py event KIND < JSON   one record in a file of its own (metadata only; used by
                                    `metacomputer secrets` for fills and sealed sessions)
 """
+import collections
 import copy
 import hashlib
 import hmac
@@ -88,6 +89,60 @@ def _secret_strong():
     RUN_DIR): every long random string is masked then, and the VM's free text isn't kept (HELD_TEXT)."""
     try:
         return secretmask.open_shields(os.environ.get("MCOMP_RUN_DIR") or "")
+    except Exception:
+        return True
+
+
+_RULE_SITES = {}            # vault folder -> a CaptureState that only reads its capture-sites.json (cached by mtime)
+_RULE_LOCK = threading.Lock()
+
+
+def _rules():
+    """The capture rules' sites (secretmask.EVERY_SITE when the file can't be read: every site counts)."""
+    vd = cardmask.vault_dir_for(os.environ)
+    with _RULE_LOCK:
+        st = _RULE_SITES.get(vd)
+        if st is None:
+            st = _RULE_SITES[vd] = secretmask.CaptureState("", None, vd)
+        return st.rule_sites()
+
+
+# The tools a read of one window answers (as the hub's lib/hubguards/site_secrets.py ONE_WINDOW_READS).
+ONE_WINDOW_READS = ("get_window_state", "verify_state", "get_browser_state", "page", "zoom")
+MAX_WINDOW_SITES = 512      # windows whose site the relay remembers (oldest out first), as the hub does
+
+
+def _rule_site_read(msg, tool, args=None, sites=None):
+    """Whether a result is a read of a capture rule's site (the vault's capture-sites.json): masked as strongly as the
+    hub masks it, and its free text not kept, from the first read (the relay sees it before the hub does). sites: the
+    relay's own window id -> site (None: a whole read showed none), from the reads it saw: a filtered or diff read, a
+    verify_state or a batch of a window last seen on a rule's site counts, and so does one of a window whose site the
+    relay never saw while any rule exists (fail-closed: until a read of it shows its site, or a whole read shows none).
+    A check that fails counts as one."""
+    try:
+        res = msg.get("result") if isinstance(msg, dict) else None
+        res = res if isinstance(res, dict) else None
+        args = args if isinstance(args, dict) else {}
+        site = secretmask.site_of(res, tool) if res is not None else None
+        one = tool in ONE_WINDOW_READS
+        wid, _pid = secretmask.window_of(args, res if one else None)
+        if sites is not None and one and wid is not None and res is not None and not res.get("isError"):
+            if site:
+                sites[wid] = site
+            elif tool == "get_window_state" and secretmask.read_problem(args, res) is None:
+                sites[wid] = None
+            if wid in sites:
+                sites.move_to_end(wid)
+            while len(sites) > MAX_WINDOW_SITES:
+                sites.popitem(last=False)
+        rules = _rules()
+        if site and site in rules:
+            return True
+        if not rules or sites is None:
+            return False
+        from hubguards.site_secrets import named_windows
+        wins = {wid} if one else named_windows(None, tool, args, res)
+        return any(w not in sites or (sites[w] and sites[w] in rules) for w in wins if w is not None)
     except Exception:
         return True
 
@@ -218,6 +273,8 @@ class ActionLog:
         self.closed = False
         self.sign_error = None
         self.started = {}
+        self.call_args = collections.OrderedDict()     # call id -> its arguments, until its result
+        self.window_sites = collections.OrderedDict()  # window id -> its site (None: a whole read showed none)
         self._append({"type": "start", "format": FORMAT, "file": self.name, "session": session,
                       "signing_key": fingerprint(pub_path(self.key)),
                       "text": "kept" if self.keep_text else "redacted"})
@@ -279,6 +336,9 @@ class ActionLog:
     def call(self, call_id, tool, args, client=None):
         """client: the hub's note on whose call it is (kind, pid, agent pid, project, driver session)."""
         self.started[call_id] = time.time()
+        self.call_args[call_id] = args          # (its window, for the result: _rule_site_read)
+        while len(self.call_args) > 4096:
+            self.call_args.popitem(last=False)
         rec = {"type": "call", "id": call_id, "tool": tool, "args": args if self.keep_text else redact(args)}
         if client:
             rec["client"] = client
@@ -288,13 +348,14 @@ class ActionLog:
         """own: the message is the relay's own words (a connection that closed, an answer too complex), never the
         VM's."""
         t0 = self.started.pop(call_id, None)
+        args = self.call_args.pop(call_id, None)
         rec = {"type": "result", "id": call_id, "tool": tool,
                "ms": int((time.time() - t0) * 1000) if t0 else None}
         # Masked first: what's cut short, fingerprinted or kept is the masked result, never the raw one.
         try:
             if cardmask is None or secretmask is None:
                 raise RuntimeError("no masker")
-            held = _secret_strong()
+            held = _secret_strong() or _rule_site_read(msg, tool, args, self.window_sites)
             msg = copy.deepcopy(msg)
             cardmask.mask_value(msg, _card_hints())
             secretmask.mask_value(msg, strong=held)
@@ -447,7 +508,8 @@ def verify_file(path, base, pub):
 # What `event` keeps from its input: the result `mcomp-vault fill|session` prints, which
 # never holds a value. Anything else is dropped.
 EVENT_KEYS = ("ok", "name", "vm", "field", "profile", "origin", "chars", "bytes", "route", "reason", "token_id", "api_host", "expires_in_s",
-              "status", "fingerprint", "looks_like", "site", "dests", "rule", "source", "handle")   # (the last ones: secrets capture)
+              "status", "fingerprint", "looks_like", "site", "dests", "rule", "source", "handle",   # (these: secrets capture)
+              "found_by", "window_id", "what")   # (secrets release; a refusal outside the hub: capture_gate check)
 
 
 def record_event(kind, data, cfg=None):

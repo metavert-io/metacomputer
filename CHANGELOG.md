@@ -6,8 +6,43 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **`metacomputer secrets held` and `metacomputer secrets release HANDLE|--all`: what holds the computer, and ending a
+  hold now** (`lib/capture.py`, `lib/hubguards/capture_requests.py`, `lib/secretmask.py`; SECURITY.md "Keys a site
+  makes (capture)", the skill's SECRETS.md). `held` lists each live handle (what it looked like, the rule that found it,
+  its window, its age, when it ends; never a value), the windows still on display and a `--begin` shield; `release`
+  drops a handle's value and takes the window it was read in off display (and every window, for one read from no one
+  window, unless another such is live; `--all`: every handle and every window, every window's display included), and
+  remembers it for the hub's life by its window and a keyed digest: read again in that window it's masked but makes no
+  new hold or display (another window, or a restarted hub, holds it as before); at most 256 values, then a release is
+  refused. This is how a false positive that keeps showing ends.
+  Both are the owner's, at their own terminal: the command refuses without one or under an agent session, and the hub
+  refuses a request from a process with no terminal, whose ancestry can't be read whole or that has an agent session
+  above it (`owner_terminal_peer`), and any over a status connection; neither is an MCP tool. A release is recorded in
+  `hub.log` and, with `ACTION_LOG=on`, in the signed action log (`secrets_release`: handle, kind, rule, window). Tests:
+  `tests/test_secret_capture.py` (refused outside the owner's terminal at the command and at the hub, fails closed on a
+  process with no terminal, a missing one or a bad pid; never over a status connection; `held`'s fields; one release
+  and `--all`, `get` going ahead after; a released value read again in its window, in another window, after a
+  restart, the cap; the records), `tests/test_session_guard.py`, `tests/entrypoints.py`.
+
 ### Changed
 
+- **A refusal caused by a key a site made says what holds the computer and what to do** (`lib/secretmask.py` why(),
+  `lib/hubguards/site_secrets.py`, `lib/capture_gate.py`, `lib/vm_shell.py`). The hub's screenshot note and its
+  refusals (a zoom, the desktop, `run_script`, a recording), `get`, `task finish` and `shot`, and `sh`'s note when
+  every long random string in its output was masked now name each live handle, what it looked like, the rule that
+  found it, its window and how long ago ("hk7q2mf, a labelled secret (a label nearby) found 4 min ago in window 7, held
+  while reads show it"), the windows still on display and a `--begin` shield, and say the owner can run `metacomputer
+  secrets held` / `secrets release` in their own terminal (or wait for the hold's end, as before). When the hub runs older code than this
+  install and can't answer, the refusal (and `sh`'s withheld output) says so and to run `metacomputer hub stop`, then
+  `metacomputer hub start`, instead of only "no answer from the hub". `metacomputer update` no longer stops a hub on
+  older code while it holds a key a site made or a window shows one (the hub's status now says `secrets_held` and
+  `secrets_shown`): it says so instead, as for a hub in use. `get` still refuses for the whole computer while a value is
+  held (a script in the VM could write it to a file in another form). The hub parity corpus changes only in these
+  words and fields, in eleven steps (`tests/fixtures/hub_parity/corpus.json`, recorded again and checked line by line:
+  every other step is as it was; the ages in them are normalised like the hub's other durations, and two runs give it
+  byte for byte).
 - **A new tagline: "Give your agents a computer of their own."** (`coding-agents/listing.json`, synced into the plugin
   marketplaces and `server.json`; the other listings take it at the next release). The README's introduction now leads
   with where the computer runs and what it's for.
@@ -43,6 +78,64 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ### Fixed
 
+- **A refusal outside the hub for a key a site made is in the signed action log** (`lib/capture_gate.py`). With
+  `ACTION_LOG=on`, the hub's refusals of tool calls were recorded (the relay's `refused` notes), but `get`, `task
+  finish` and `shot` refused by `capture_gate check` left no record; now each is a `capture_refused` event (what was
+  refused and what held it, never a value). With `ACTION_LOG=off`, the default, nothing is recorded, as before:
+  `metacomputer actions show latest` shows the last file a run with it on wrote.
+- **Keys a site makes: fewer false alarms** (`lib/secretmask.py`, `lib/capture_gate.py`; SECURITY.md "Keys a site
+  makes (capture)"). The driver's own text after a page that said "Keys" (its popup or dialog follow-up, `call
+  get_window_state(pid=1482, window_id=12345678)`) was taken for a labelled secret, and since the driver repeats it in
+  every read, the hub held it for good: screenshots withheld, `run_script` and `metacomputer get` refused, `sh` output
+  masked strongly, until the hub was restarted. Now a `name=value` token whose name is lowercase words (`window_id`,
+  `element_index`) is passed over when its value is digits alone or a driver's id, and otherwise masked when either the
+  whole token or its value qualifies (as before; a known format covering only the start of the value leaves the rest
+  judged too); a value of digits alone is never a labelled secret (known formats still match everywhere). In a
+  command's output outside the hub (`sh`, `inspect`) while a value is held or shown, every long random string is
+  judged by its pieces: a file's name, a slug, a version or a date joined by `-`, `_`, `.` or `/`
+  (`erdos-504-FG-TASK3-claude.zip`, also after a `name=`) is no longer masked, while hex ids, hashes, base64, codes in
+  groups or of many numbers, words each with a number and a key's shape still are (the hub's reads on a rule's site or in a shield mask
+  such a run as before). **Weaker, said so:** a key made of words (a passphrase) in `sh`'s output while a value is held
+  is masked only next to a label (a `name=` pair next to a label is still masked, a run of words or not). Detection
+  reads the text as it's replaced, the hub's brackets taken out: a key next to a `⟦` was found but never masked, and is
+  now. Tests: `tests/test_secret_capture.py` (a
+  must-mask table and a must-not-mask table in three modes, a read, a read on a rule's site or in a shield, a
+  command's output: the driver's words and ids, research files' names, slugs, versions, dates, hashes and hex ids
+  without a label; a known format covering only part of a value; nested values, separate fields, the hub's brackets,
+  10,000 values in one message); `tests/test_doc_claims.py` pins SECURITY.md's new words.
+- **A capture never stores the hub's own words, and a result that showed a key loses its own screenshots**
+  (`lib/hubguards/capture_requests.py`, `lib/secretmask.py` unmask, `lib/hubguards/site_secrets.py`). A `--from
+  field|clipboard|selection` capture whose value held the mask's words or a handle the hub couldn't put back (its value
+  pushed out by 64 others in the same read, or its page moved on) went to the vault as if it were the key; a value
+  holding the mask, a card mask (`[card number hidden by metacomputer]` and the others, which run first), the cleared
+  clipboard's words, a handle or a handle's brackets is now refused, whatever the route, and `unmask` says when a
+  handle in a text isn't live. A result from no one window that showed a key too long for a handle kept its
+  screenshot, since nothing stayed on display after it; such a result now loses its own screenshots too. A key read
+  from no one window (a script's result, the clipboard, a batch) ended every window's shield when its handle went (as
+  on main), so a handle pushed out by 64 others, dropped as its window moved on, past its time, or a key too long for
+  a handle lifted it while the key could still be on screen. Every window's shield now ends on reads alone: a list of
+  every window after the last such read, then a whole clean read of each window it listed; a batch's own windows (its
+  steps' and its observation's) go on display themselves too. A read of a window on display is checked at the
+  strength it went on display with, so a key that keeps its screenshots withheld is masked in its text too. A handle
+  seen again counts as new among the 64 the hub keeps, and values a `--from` capture took have a bound of their own
+  (16) that keys a read found never push out. The action-log relay masks a read of a capture rule's site strongly
+  from its first read. What one search remembers is bounded (a message of millions of distinct tokens took gigabytes),
+  a token over 8,192 characters with its `=` padding is never a key, and a handle on a site with a long host is put
+  back. A field with no value is said to be empty, and whether a message newly shows a key is decided as it's masked,
+  under the hub's lock. Tests: `tests/test_secret_capture.py` (a page that shows the mask's words, a handle pushed out
+  in the same read, a long key's result with a screenshot, `unmask`'s strict form, every window's shield past 300
+  seconds and how it ends, a batch's windows, card masks by every capture route, a captured value among 70 found
+  keys, a whole read after `--end`, what a message newly shows with a capture or a list meanwhile, the action log on a
+  rule's site, a million distinct tokens). Every window's shield ends on the values it saw, kept as salted digests: a
+  whole read of each window an unfiltered list names that shows none of them, then another list (a hash, a UUID or a
+  file's name in a window no longer holds it; a value it saw is masked wherever it shows meanwhile), and the note on a
+  withheld screenshot names each window left and why. Replies count in the order their requests were sent (a slow read
+  sent before a key showed can't end its display), a popup no list shows keeps its own display through a list, a list
+  with a `pid` of 0 (or any filter, or no window at all) ends nothing, a batch is masked at the strength of every window
+  it names (a nested target, its steps', its observation's) and a result from no one window strongly under any
+  `--begin`, a `--from clipboard` capture's own read is its window's, a handle pushed out earlier in the same message
+  gets a fresh one, the action log remembers each window's site, and a rules file that can't be read counts every
+  site as a rule's.
 - **A result the hub's checks didn't finish no longer goes out as if checked** (`lib/hubguards/__init__.py` run_each;
   SECURITY.md "The hub and its guards", "Hidden page text"). The steps the hub runs on a call's result shared one try:
   one that raised skipped every step after it, and the answer still went out. A `run_steps` answer whose
