@@ -3527,6 +3527,8 @@ def run(td, procs):
                 o, texts, befores, cuts, cut = H20.page_text(tt, tt.pid, None, [SITE], "Total")
             except H20.Refused as e:
                 return (2, "script: " + str(e)[:80], None)
+            except Exception as e:          # the script failing outright isn't the refusal this checks for
+                return (3, "script error: " + repr(e)[:80], None)
             sflag("human-totals", json.dumps(texts))
             sflag("human-befores", json.dumps(befores))
             sflag("human-cuts", json.dumps(cuts))
