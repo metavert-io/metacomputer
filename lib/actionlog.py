@@ -112,14 +112,16 @@ ONE_WINDOW_READS = ("get_window_state", "verify_state", "get_browser_state", "pa
 MAX_WINDOW_SITES = 512      # windows whose site the relay remembers (oldest out first), as the hub does
 
 
-def _rule_site_read(msg, tool, args=None, sites=None):
+def _rule_site_read(msg, tool, args=None, sites=None, seq=None):
     """Whether a result is a read of a capture rule's site (the vault's capture-sites.json): masked as strongly as the
     hub masks it, and its free text not kept, from the first read (the relay sees it before the hub does). sites: the
-    relay's own window id -> site (None: a whole read showed none), from the reads it saw: a filtered or diff read, a
-    verify_state or a batch of a window last seen on a rule's site counts, and so does one of a window whose site the
-    relay never saw while any rule exists (fail-closed: until a read of it shows its site, or a whole read shows none),
-    and so does any result whose call names no window while any rule exists (or the rules file can't be read).
-    A check that fails counts as one."""
+    relay's own window id -> (its site, None when a whole read showed none; the number of the call that said so), from
+    the reads it saw: a filtered or diff read, a verify_state or a batch of a window last seen on a rule's site counts,
+    and so does one of a window whose site the relay never saw while any rule exists (fail-closed: until a read of it
+    shows its site, or a whole read shows none), any result whose call names no window, and any whose call aims at a
+    window it can't place (_unresolved_target), while any rule exists (or the rules file can't be read). Whether it's
+    held is judged on what the relay knew before this reply; then a well-formed reply to a call newer than the one that
+    last set a window's site updates it. A check that fails counts as one."""
     try:
         res = msg.get("result") if isinstance(msg, dict) else None
         res = res if isinstance(res, dict) else None
@@ -127,39 +129,40 @@ def _rule_site_read(msg, tool, args=None, sites=None):
         site = secretmask.site_of(res, tool) if res is not None else None
         one = tool in ONE_WINDOW_READS
         wid, _pid = secretmask.window_of(args, res if one else None)
+        rules = _rules()
+        held = bool(site and site in rules)
+        if not held and rules and sites is not None:
+            from hubguards.site_secrets import named_windows
+            wins = {w for w in ({wid} if one else named_windows(None, tool, args, res)) if w is not None}
+            held = (not wins            # (a result its call names no window for: the clipboard, a script, any page's)
+                    or _unresolved_target(args)     # (a target the relay can't put a window to: an element token...)
+                    or any(w not in sites or (sites[w][0] and sites[w][0] in rules) for w in wins))
         # Only a well-formed reply says what a window shows (no method, a result or an error, never both: as the hub's
-        # hubguards.answer_ok); any other leaves what the relay knows as it was.
+        # hubguards.answer_ok), and only one to a call newer than the one that last said it; any other leaves what the
+        # relay knows as it was.
         reply = (isinstance(msg, dict) and msg.get("method") is None and ("result" in msg) != ("error" in msg)
                  and ("result" not in msg or isinstance(msg["result"], dict)))
         if sites is not None and reply and one and wid is not None and res is not None and not res.get("isError"):
-            if site:
-                sites[wid] = site
-            elif tool == "get_window_state" and secretmask.read_problem(args, res) is None:
-                sites[wid] = None
+            old = sites.get(wid)
+            n = seq if isinstance(seq, int) else 0
+            if old is None or old[1] <= n:
+                if site:
+                    sites[wid] = (site, n)
+                elif tool == "get_window_state" and secretmask.read_problem(args, res) is None:
+                    sites[wid] = (None, n)
             if wid in sites:
                 sites.move_to_end(wid)
             while len(sites) > MAX_WINDOW_SITES:
                 sites.popitem(last=False)
-        rules = _rules()
-        if site and site in rules:
-            return True
-        if not rules or sites is None:
-            return False
-        from hubguards.site_secrets import named_windows
-        wins = {w for w in ({wid} if one else named_windows(None, tool, args, res)) if w is not None}
-        if not wins:
-            return True             # (a result its call names no window for: the clipboard, a script, any page's)
-        if not one and _unresolved_target(args):
-            return True             # (a target the relay can't put a window to: an element token, a pid, an app)
-        return any(w not in sites or (sites[w] and sites[w] in rules) for w in wins)
+        return held
     except Exception:
         return True
 
 
 def _unresolved_target(args):
-    """Whether a call or any of its steps (their wait_for, expect, observe) aims at a window by something other than a
-    window id: an element token, a pid, an app or a window's name, with no window_id beside it. The relay can't tell
-    which window that is (the hub can: its snapshots and window list)."""
+    """Whether a call or any of its steps (their wait_for, expect, observe) aims at a window the relay can't place: by
+    an element token (wherever it stands: its read's window may be another than a window_id beside it), or by a pid,
+    an app or a window's name with no window_id beside it. The hub can place them (its snapshots and window list)."""
     from hubguards.targets import steps_of, window_keys
     objs = [args]
     objs += [a for _t, a in steps_of(args) if isinstance(a, dict)]
@@ -171,10 +174,12 @@ def _unresolved_target(args):
         objs.append(args["observe"])
     for o in objs:
         o = window_keys(o)
+        if o.get("element_token") not in (None, ""):
+            return True
         wid = o.get("window_id")
         if isinstance(wid, int) and not isinstance(wid, bool):
             continue
-        if any(o.get(k) not in (None, "") for k in ("element_token", "pid", "app", "window")):
+        if any(o.get(k) not in (None, "") for k in ("pid", "app", "window")):
             return True
     return False
 
@@ -306,8 +311,9 @@ class ActionLog:
         self.sign_error = None
         self.started = {}
         self.state_lock = threading.Lock()             # started, call_args, window_sites: the relay's two threads
-        self.call_args = collections.OrderedDict()     # call id -> its arguments, until its result
-        self.window_sites = collections.OrderedDict()  # window id -> its site (None: a whole read showed none)
+        self.call_args = collections.OrderedDict()     # call id -> (its arguments, its number), until its result
+        self._call_seq = 0
+        self.window_sites = collections.OrderedDict()  # window id -> (its site or None, the call that said so)
         self._append({"type": "start", "format": FORMAT, "file": self.name, "session": session,
                       "signing_key": fingerprint(pub_path(self.key)),
                       "text": "kept" if self.keep_text else "redacted"})
@@ -370,7 +376,8 @@ class ActionLog:
         """client: the hub's note on whose call it is (kind, pid, agent pid, project, driver session)."""
         with self.state_lock:
             self.started[call_id] = time.time()
-            self.call_args[call_id] = args          # (its window, for the result: _rule_site_read)
+            self._call_seq += 1
+            self.call_args[call_id] = (args, self._call_seq)   # (its window and order, for the result: _rule_site_read)
             while len(self.call_args) > 4096:
                 self.call_args.popitem(last=False)
         rec = {"type": "call", "id": call_id, "tool": tool, "args": args if self.keep_text else redact(args)}
@@ -383,7 +390,7 @@ class ActionLog:
         VM's."""
         with self.state_lock:
             t0 = self.started.pop(call_id, None)
-            args = self.call_args.pop(call_id, None)
+            args, seq = self.call_args.pop(call_id, None) or (None, None)
         rec = {"type": "result", "id": call_id, "tool": tool,
                "ms": int((time.time() - t0) * 1000) if t0 else None}
         # Masked first: what's cut short, fingerprinted or kept is the masked result, never the raw one.
@@ -392,7 +399,7 @@ class ActionLog:
                 raise RuntimeError("no masker")
             held = _secret_strong()
             with self.state_lock:               # (the window's site remembered whatever else holds it)
-                held = _rule_site_read(msg, tool, args, self.window_sites) or held
+                held = _rule_site_read(msg, tool, args, self.window_sites, seq) or held
             msg = copy.deepcopy(msg)
             cardmask.mask_value(msg, _card_hints())
             secretmask.mask_value(msg, strong=held)

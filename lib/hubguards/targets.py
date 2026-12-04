@@ -109,11 +109,21 @@ class Targets:
         elif isinstance(obj, list):
             for v in obj[:400]:
                 self.learn_apps(v, depth + 1, by_name)
-    def saw_windows(self, sc):
+    def saw_windows(self, r):
         """The windows a list of the driver's (or launch_app's answer) showed, for the hub's shields (secretmask
-        windows_seen): a window a list once named is taken off display when an unfiltered list no longer names it."""
+        windows_seen): a window a list once named is taken off display when an unfiltered list no longer names it.
+        r: the driver's whole reply (well formed, not an error: only then) or its result."""
         cap = getattr(self, "capture", None)
-        if cap is None or not isinstance(sc, dict):
+        if cap is None or not isinstance(r, dict):
+            return
+        if "jsonrpc" in r or "id" in r:
+            if r.get("method") is not None or "error" in r or not isinstance(r.get("result"), dict):
+                return
+            r = r["result"]
+        if r.get("isError"):
+            return
+        sc = r.get("structuredContent")
+        if not isinstance(sc, dict):
             return
         ws = sc.get("windows") if isinstance(sc.get("windows"), list) else [sc] if "window_id" in sc else []
         cap.windows_seen([w.get("window_id") for w in ws if isinstance(w, dict)])
@@ -122,7 +132,7 @@ class Targets:
             return ""
         if pid not in self.app_of:
             r = self.ask_up("tools/call", {"name": "list_windows", "arguments": {"pid": pid}}, timeout=10)
-            self.saw_windows(((r or {}).get("result") or {}).get("structuredContent"))
+            self.saw_windows(r)
             name = ""
             for w in (((r or {}).get("result") or {}).get("structuredContent") or {}).get("windows") or []:
                 if isinstance(w, dict) and isinstance(w.get("app_name"), str) and w["app_name"]:
@@ -136,7 +146,7 @@ class Targets:
         pid = self.window_pid.get(wid)
         if pid is None and self.connected():
             r = self.ask_up("tools/call", {"name": "list_windows", "arguments": {}}, timeout=10)
-            self.saw_windows(((r or {}).get("result") or {}).get("structuredContent"))
+            self.saw_windows(r)
             self.learn_apps((((r or {}).get("result") or {}).get("structuredContent") or {}))
             pid = self.window_pid.get(wid)
         return pid
@@ -148,7 +158,7 @@ class Targets:
         if cached is not None and cached[0] == self.call_seq:
             return cached[1]
         r = self.ask_up("tools/call", {"name": "list_windows", "arguments": {}}, timeout=10) if self.connected() else None
-        self.saw_windows(((r or {}).get("result") or {}).get("structuredContent"))
+        self.saw_windows(r)
         ws = (((r or {}).get("result") or {}).get("structuredContent") or {}).get("windows")
         out, complete = None, False
         if isinstance(ws, list):
@@ -341,7 +351,7 @@ def learn(hub, r):
     if tool in ("list_windows", "launch_app", "get_window_state", "list_apps", "get_desktop_state", "run_steps"):
         saw = getattr(hub, "saw_windows", None)
         if saw is not None and tool in ("list_windows", "launch_app") and not (r.res or {}).get("isError"):
-            saw(r.sc)                        # (windows a list showed: lib/secretmask.py windows_seen)
+            saw(r.res)                       # (windows a list showed: lib/secretmask.py windows_seen)
         # also whose element tokens a read handed out (guarded_target)
         hub.learn_apps(r.sc, by_name=tool not in ("get_desktop_state", "run_steps"))
     return None

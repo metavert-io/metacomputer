@@ -140,7 +140,12 @@ All notable changes to metacomputer are recorded here. The format follows
   action log keeps no text of a result whose call names no window (the clipboard, a script), or that aims at a window
   by an element token, a pid, an app or a name, and only a well-formed reply changes what it knows of a window's site.
   A reply to a request older than the one that last set a window's site, or began a `--begin` shield, changes
-  neither; a batch aimed by pid names that app's windows; a `--from` capture stops the driver's recording. Every window's shield now finds
+  neither; a batch aimed by pid names that app's windows; a `--from` capture stops the driver's recording. What a reply
+  says of a window's site or of listed windows changes the hub's state only once the reply was checked; a call's
+  windows include those named by pid, app or title in `wait_for`, `expect` and its observation, and a one-window read
+  is masked at the strongest of them; the action log keeps each window's site in call order, judges a reply on what it
+  knew before it, and holds an element token even beside a window id; the hub's own window lists (the coordinate
+  guard's too) count only from well-formed, non-error replies; forgotten sites are bounded like seen ones. Every window's shield now finds
   what it saw by an exact search of every string (a keyed hash of each value's first 8 characters at every position,
   confirmed by its salted digest; values up to 64 KiB, 32 lengths, 16 million characters a message, past which reads
   don't end it): a key in a URL path, escaped quotes, brackets or a passphrase of words is masked and keeps its window
@@ -151,7 +156,10 @@ All notable changes to metacomputer are recorded here. The format follows
   its values in linear time (65,536 in about 0.1 s under the lock) and stops at its limit; a message its search can't
   finish (32 Mi characters, 100,000 checks, 32 MiB hashed) isn't passed on, `sh`'s output included, and a list that
   isn't ends nothing; a kept value is also found escaped as the driver's markdown rows and JSON write it, or with its
-  line breaks as spaces; a window id that left a list and came back is read again.
+  line breaks as spaces; a window id that left a list and came back is read again. Every candidate place counts toward the
+  search's cap before anything is cut or hashed; a kept value's forms go both ways (CRLF as LF, JSON escapes read
+  back, non-ASCII as `\uXXXX`), the value as seen kept as such even when it's another value's form, and up to 320
+  lengths are kept (45 multiline quoted values in the worst case).
 - **A result the hub's checks didn't finish no longer goes out as if checked** (`lib/hubguards/__init__.py` run_each;
   SECURITY.md "The hub and its guards", "Hidden page text"). The steps the hub runs on a call's result shared one try:
   one that raised skipped every step after it, and the answer still went out. A `run_steps` answer whose

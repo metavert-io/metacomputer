@@ -2087,6 +2087,244 @@ def fix7_shield_checks():
         base_world()
 
 
+# --- review fixes, round 8 (outside every window's shield) -----------------------------------------------------------
+W_R8 = 30
+
+
+def fix8_checks():
+    print("# review fixes, round 8: what a reply changes only once it's checked, the targets a call names, the "
+          "action log's order and targets, windows from the hub's own lists, the sites' bound")
+    from hubguards import site_secrets
+
+    class Known:
+        snapshots = {"s0000abcd": (73, 28, "firefox")}
+        window_pid = collections.OrderedDict([(28, 73), (31, 74), (32, 75)])
+        app_of = collections.OrderedDict([(73, "firefox"), (74, "terminal"), (75, "editor")])
+        _named = (1, [{"pid": 75, "window_id": 32, "app": "editor", "title": "Keys and notes"}], True)
+    k = Known()
+    got = [site_secrets.named_windows(k, "run_steps", a) for a in (
+        {"steps": [{"wait_for": {"pid": 73}, "tool": "press_key", "args": {"key": "Tab"}}]},
+        {"steps": [{"tool": "press_key", "args": {"key": "Tab"}}], "observe": {"app": "terminal"}},
+        {"app": "firefox", "steps": [{"tool": "press_key", "args": {"key": "Tab"}}]},
+        {"steps": [{"tool": "press_key", "args": {"window": "Keys and", "key": "Tab"}}]})]
+    one = site_secrets.named_windows(k, "verify_state", {"window_id": 34, "element_token": "s0000abcd:3"})
+    check("the windows a call names include a pid's, an app's and a window name's, in wait_for, expect, observe and "
+          "the call itself, and an element token's beside a window id", got == [{28}, {31}, {28}, {32}]
+          and one == {34, 28}, (got, one))
+    st = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+    for w in range(600):
+        st.forget_site(1000 + w)
+    check("a window's forgotten site is bounded like a seen one (512)", len(st.window_sites) <= 512,
+          len(st.window_sites))
+
+    vd = os.path.join(TD, "v-rules8")
+    os.makedirs(vd, exist_ok=True)
+    with open(os.path.join(vd, secretmask.SITES_FILE), "w") as fh:
+        json.dump({"sites": [CONSOLE]}, fh)
+    base_world()
+    world(steps_text="password=aaaaaaaa" + "b")
+    r = Running(MCOMP_VAULT_DIR=vd)
+    h = mcomp_sdk.Hub(env=dict(r.env), kind="sdk", timeout=60).connect()
+    cap = r.hub.capture
+    try:
+        read(h, "run_steps", {"window_id": W_PLAIN, "steps": [{"tool": "press_key", "args": {"key": "Shift_L"}}]})
+        world(steps_text=None)
+        cap.saw_site(W_R8, CONSOLE)
+        cap.begin(W_R8, CONSOLE, 600)
+
+        def fake(key, tool, args, result):
+            r.hub.pending[key] = {"client": None, "id": key, "method": "tools/call", "gen": r.hub.up_gen,
+                                  "t0": time.time(), "seq": cap.next_seq(), "tool": tool, "args": args}
+            try:
+                m = {"jsonrpc": "2.0", "id": key, "result": result}
+                try:
+                    r.hub.mask_secrets(m)
+                    return m, False
+                except secretmask.Unfinished:
+                    return m, True
+            finally:
+                r.hub.pending.pop(key, None)
+        long_tree = ("- [0] frame \"W\"\n  - [1] tool bar \"Navigation\"\n    - [2] combo box \"Search or enter address\" "
+                     f"value=\"{OTHER_SITE}\"\n  - [3] document web \"W\"\n    - [4] text \"Row\" value=\"" + "a" * 100_009 + "\"")
+        _m, raised = fake("c97.1", "get_window_state", {"window_id": W_R8, "pid": 1},
+                          {"content": [{"type": "text", "text": long_tree}], "structuredContent": {"tree_markdown": long_tree}})
+        _m2, raised2 = fake("c97.2", "list_windows", {}, {"content": [{"type": "text", "text": "1 window"}],
+                                                          "structuredContent": {"windows": [
+                                                              {"window_id": 99, "title": "a" * 100_009}]}})
+        check("a reply the check refused changes nothing: the window's site, its --begin shield, the windows listed",
+              raised and raised2 and cap.site_for(W_R8) == CONSOLE and cap.begun is not None and 99 not in cap.listed_ever,
+              (raised, raised2, cap.site_for(W_R8), cap.begun, 99 in cap.listed_ever))
+        bare = '- [0] frame "W"\n  - [1] tool bar "Navigation"\n    - [2] push button "Back"\n  - [3] document web "W"\n' \
+               f'    - [4] text "Row" value="{UNLABELLED}"'
+        m3, _r = fake("c97.3", "get_window_state", {"window_id": W_R8, "pid": 1},
+                      {"content": [{"type": "text", "text": bare}], "structuredContent": {
+                          "tree_markdown": bare, "truncated": False, "elements_complete": True,
+                          "returned_element_count": 5, "total_element_count": 5}})
+        check("...and a whole read of a rule's site that no longer shows its address bar is masked at that site's "
+              "strength (the site is forgotten only after)", UNLABELLED not in dumps(m3) and cap.site_for(W_R8) is None,
+              (dumps(m3)[:200], cap.site_for(W_R8)))
+        cap.saw_site(28, CONSOLE)
+        r.hub.snapshots["s0000abcd"] = (73, 28, "firefox")
+        other32 = R20 + "Xy7Zw9" + "Pq3Mn5"                  # (a value no handle holds yet)
+        m4, _r = fake("c97.4", "verify_state", {"window_id": 34, "pid": 1, "element_token": "s0000abcd:3"},
+                      {"content": [{"type": "text", "text": f"verified {other32}"}]})
+        check("a one-window read that also names an element token of a window on a rule's site is masked at that "
+              "strength", other32 not in dumps(m4), dumps(m4)[:200])
+        r.hub.saw_windows({"jsonrpc": "2.0", "id": "x", "error": {"code": 1, "message": "no"},
+                           "result": {"structuredContent": {"windows": [{"window_id": 91}]}}})
+        r.hub.saw_windows({"jsonrpc": "2.0", "id": "y", "result": {"isError": True, "structuredContent": {
+            "windows": [{"window_id": 92}]}}})
+        with cap.lock:
+            cap.listed_ever.clear()
+        r.hub.live_windows()                                 # (the coordinate guard's own list)
+        check("the hub's own lists count their windows as listed only from a well-formed reply that isn't an error; "
+              "the coordinate guard's too", 91 not in cap.listed_ever and 92 not in cap.listed_ever
+              and W_CONSOLE in cap.listed_ever, (sorted(cap.listed_ever)[:10]))
+    finally:
+        try:
+            h.close()
+        except Exception:      # noqa: BLE001
+            pass
+        r.stop()
+        world(steps_text=None)
+        base_world()
+
+    saved = {k_: os.environ.get(k_) for k_ in ("MCOMP_RUN_DIR", "MCOMP_VAULT_DIR", "MCOMP_ACTION_LOG_DIR",
+                                              "MCOMP_ACTION_LOG_KEY", "MCOMP_ACTION_LOG_TEXT")}
+    run_empty = os.path.join(TD, "run-empty8")
+    os.makedirs(run_empty, exist_ok=True)
+    os.environ.update(MCOMP_RUN_DIR=run_empty, MCOMP_VAULT_DIR=vd, MCOMP_ACTION_LOG_DIR=os.path.join(TD, "actions-r8"),
+                      MCOMP_ACTION_LOG_KEY=os.path.join(TD, "actionkey8", "action-log"), MCOMP_ACTION_LOG_TEXT="keep")
+    try:
+        def md(url, value):
+            rows = ['- [0] frame "W"', '  - [1] tool bar "Navigation"']
+            rows.append(f'    - [2] combo box "Search or enter address" value="{url}"' if url else '    - [2] push button "Back"')
+            rows += ['  - [3] document web "W"', f'    - [4] text "Region" value="{value}"']
+            return "\n".join(rows)
+
+        def whole(text):
+            return {"content": [{"type": "text", "text": text}], "structuredContent": {
+                "tree_markdown": text, "truncated": False, "elements_complete": True,
+                "returned_element_count": 5, "total_element_count": 5}}
+        A1, A2, A3 = "Q7xLm2Pz9W" + "k4Rt8Yh5NcAa", "Q7xLm2Pz9W" + "k4Rt8Yh5NcBb", "Q7xLm2Pz9W" + "k4Rt8Yh5NcCc"
+        log = actionlog.ActionLog({"bridge_pid": 1}, cfg=actionlog.settings())
+        log.call("o1", "get_window_state", {"window_id": 12, "pid": 1})          # (older, slow)
+        log.call("o2", "get_window_state", {"window_id": 12, "pid": 1})          # (newer)
+        log.result("o2", "get_window_state", {"result": whole(md(CONSOLE + "/iam", "ready"))})
+        log.result("o1", "get_window_state", {"result": whole(md(OTHER_SITE, "ready"))})
+        log.call("o3", "get_window_state", {"window_id": 12, "pid": 1, "query": "x"})
+        log.result("o3", "get_window_state", {"result": {"content": [{"type": "text", "text": f"row {A1}{A1}"}]}})
+        log.call("o4", "get_window_state", {"window_id": 34, "pid": 1})
+        log.result("o4", "get_window_state", {"result": whole(md(None, "ready"))})
+        log.call("o5", "verify_state", {"window_id": 34, "pid": 1, "element_token": "s00000001:4"})
+        log.result("o5", "verify_state", {"result": {"content": [{"type": "text", "text": f"row {A2}{A2}"}]}})
+        log.call("o6", "get_window_state", {"window_id": 12, "pid": 1})
+        log.result("o6", "get_window_state", {"result": whole(md(None, f"{A3}{A3}"))})
+        log.close()
+        text = "".join(open(p).read() for p in glob.glob(os.path.join(TD, "actions-r8", "**", "*.jsonl"), recursive=True))
+        check("the action log: an older reply doesn't overwrite a newer one's site; an element token beside a window "
+              "id, even in a one-window read, is held; a read that drops a rule site's address bar is held itself",
+              text and A1 not in text and A2 not in text and A3 not in text,
+              [x in text for x in (A1, A2, A3)])
+    finally:
+        for k_, x in saved.items():
+            os.environ.pop(k_, None) if x is None else os.environ.__setitem__(k_, x)
+
+
+# --- review fixes, round 8: every window's shield (its own group) ----------------------------------------------------
+def fix8_shield_state_checks():
+    print("# review fixes, round 8 (every window's shield, the state): every candidate counted, forms both ways, the "
+          "value as seen kept, how many values fit")
+
+    def shield(text=None, values=()):
+        st = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+        for v in values:
+            st.register(v, 9, 1, None, "a value from the field")
+        st.mask_message({"result": {"content": [{"type": "text", "text": text or " / ".join(values)}]}}, None, 1, None)
+        with st.lock:
+            for x in list(st.handles.values()):
+                st.handles.pop(x.hid).value = ""
+        st.windows_listed({7})
+        return st
+
+    # every candidate counted before anything is cut or hashed
+    times = {}
+    for name, ch in (("a", "a"), ("U+1F600", "\U0001f600")):
+        st = shield("Secret access key " + SHORT22)
+        vals = [ch * n for n in range(65505, 65537)]
+        with st.lock:
+            st._keep_values(st.displays[None], vals, {v: st._forms_of(v) for v in vals})
+        msg = {"result": {"content": [{"type": "text", "text": ch * 65504}]}}
+        t0_ = time.time()
+        try:
+            st.mask_message(msg, None, 1, None)
+            refused = False
+        except secretmask.Unfinished:
+            refused = True
+        times[name] = (refused, round(time.time() - t0_, 3))
+    print(f"MEASURE: 32 kept values of 65,505..65,536 characters and a string of 65,504: refused in "
+          f"{times['a'][1]} s ('a'), {times['U+1F600'][1]} s (U+1F600)")
+    check("a string too short for any kept value but hitting its prefix everywhere is refused at the checks cap, "
+          "quickly (every candidate counts before anything is cut)", all(r and t < 5 for r, t in times.values()), times)
+
+    # forms both ways
+    BS1 = "MySec\\" + "retKey123"                         # (one backslash)
+    PEM = "-----BEGIN " + "PRIVATE KEY-----\nMIIEdummyKeyMaterial" + "ForTestsOnly12\nAbCdEf0123456789\n-----END PRIVATE KEY-----"
+    CR = "line-one-" + "alpha77\r\nline-two-beta88"
+    NA = "sécürë-k" + "êy-99xx"
+    cases = [("a key seen escaped in a markdown row, read raw", BS1.replace("\\", "\\\\"), BS1),
+             ("a private key seen with its newlines written out, read raw", PEM.replace("\n", "\\n"), PEM),
+             ("a value seen with CRLF line breaks, read with LF", CR, CR.replace("\r\n", "\n")),
+             ("a non-ASCII value seen as is, read as \\u escapes", NA, json.dumps(NA)[1:-1])]
+    out = []
+    for what, seen, later in cases:
+        st = shield(values=[seen])
+        m = {"result": {"content": [{"type": "text", "text": f"x {later} y"}]}}
+        st.mask_message(m, 7, 1, None, whole=True)
+        out.append((what, later not in m["result"]["content"][0]["text"] and None in st.displays and 7 not in
+                    st.displays[None]["clean"]))
+    check("every window's shield finds a value in the forms it can stand in, both ways: " + "; ".join(w for w, _ in out),
+          all(ok for _w, ok in out), out)
+
+    # the value as seen kept as such, even when it's another value's form
+    v1, v2 = "aaaaaaaa\n" + "bbbbbbbb", "aaaaaaaa " + "bbbbbbbb"
+    st = shield(values=[v1])
+    st2_vals = [v2]
+    with st.lock:
+        st._keep_values(st.displays[None], st2_vals, {v: st._forms_of(v) for v in st2_vals})
+    st.begin(7, None, 600)
+    m = {"result": {"content": [{"type": "text", "text": f"value {v2} end"}]}}
+    st.mask_message(m, 7, 1, None, whole=True)
+    h, why = st.take(handle_in(dumps(m)) or "hzzzzzz")
+    check("a value seen as is that's also another value's form gets a fresh handle inside --begin (capturable)",
+          h is not None and h.value == v2, (why, dumps(m)[:200]))
+
+    # how many values fit
+    st = shield("Secret access key " + SHORT22)
+    fitted = 0
+    for i in range(400):
+        v = f'k{i:03d}"q-' + "x" * (i * 97) + '\r\nline\\two'          # (lengths apart: the worst case)
+        with st.lock:
+            st._keep_values(st.displays[None], [v], {v: st._forms_of(v)})
+            if st.displays[None]["full"]:
+                break
+        fitted += 1
+    per = len(secretmask.forms('k000"q-\r\nline\\two'))
+    per_len = len({len(f) for f in secretmask.forms('k001"q-' + "x" * 97 + '\r\nline\\two')})
+    idx = st.displays[None]["index"]
+    lengths = {n for ls in idx[0].values() for n in ls}
+    big = {"result": {"content": [{"type": "text", "text": "".join(
+        random.choice("abcdefghijklmnopqrstuvwxyz0123456789 ") for _ in range(1 << 20))}]}}
+    t0_ = time.time()
+    secretmask.find_held(big, idx, st._salt)
+    took = time.time() - t0_
+    print(f"MEASURE: {fitted} multiline quoted values with a backslash fit before every window's shield is full "
+          f"({per} forms each, {per_len} lengths each, {len(lengths)} lengths in all); a 1 MB read searched for them: "
+          f"{took:.2f} s")
+    check("at least 16 multiline, quoted values fit before every window's shield is full, and a 1 MB read is searched "
+          "for them in time", fitted >= 16 and took < 10, (fitted, per, took))
+
+
 # --- the vault: destinations, rules, the unlock ------------------------------------------------------------------------
 class Vault:
     def __init__(self, bin_):
@@ -3554,6 +3792,8 @@ def main():
         safe("review fixes, round 7 (request order, pid targets, the log, recordings)", fix7_checks)
         safe("review fixes, round 7 (every window's shield: the state)", fix7_shield_state_checks)
         safe("review fixes, round 7 (every window's shield: the hub)", fix7_shield_checks)
+        safe("review fixes, round 8 (checked replies, targets, the log, lists, sites)", fix8_checks)
+        safe("review fixes, round 8 (every window's shield: the state)", fix8_shield_state_checks)
         scan_checks()
     finally:
         for p in procs:

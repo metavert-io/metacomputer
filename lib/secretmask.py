@@ -522,12 +522,14 @@ class _EverySite(frozenset):
 EVERY_SITE = _EverySite()
 DIGEST_Q = 8                # every window's display finds a value again by its first 8 characters, then whole
 MAX_DIGEST_VALUE = 65536    # ...for a value up to this long (longer: no read ends it, fail-closed)
-MAX_LENGTHS = 32            # ...of at most this many lengths (more: likewise)
+MAX_LENGTHS = 320           # ...of at most this many lengths (more: likewise; a value takes up to 18: forms())
 SCAN_MAX = 1 << 25          # characters of one message searched (more: the message isn't passed on: Unfinished)
 CHECKS_MAX = 100_000        # whole-value checks in one message (more: likewise)
 HASH_MAX = 32 << 20         # bytes hashed by those checks in one message (more: likewise)
 _CTRL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _BREAKS = re.compile(r"\r\n|[\r\n\t]")
+_UNESCAPE = re.compile(r'\\(u[0-9a-fA-F]{4}|[nrt"\\/])')
+_UNESCAPED = {"n": "\n", "r": "\r", "t": "\t", '"': '"', "\\": "\\", "/": "/"}
 
 
 def _digest(salt, value):
@@ -555,19 +557,44 @@ def _strings(value):
             stack.extend(v)
 
 
+def _unescape(value):
+    """value with JSON's escapes read back (\\n \\r \\t \\" \\\\ \\/ \\uXXXX, a surrogate pair as one character); None when
+    that leaves a lone surrogate."""
+    out = _UNESCAPE.sub(lambda m: chr(int(m.group(1)[1:], 16)) if m.group(1)[0] == "u" else _UNESCAPED[m.group(1)],
+                        value)
+    try:
+        return out.encode("utf-16", "surrogatepass").decode("utf-16")
+    except UnicodeError:
+        return None
+
+
 def forms(value):
-    """The forms a value can stand in a message: as it is, and when it holds a newline, a return, a tab, a quote or a
-    backslash, escaped as the driver writes text in a markdown row or JSON does (\\n, \\", \\\\), with its line breaks
-    and tabs as spaces, and both. None when it holds another control character, whose escaped form isn't known
-    (every window's display can't search for it then: fail-closed)."""
+    """The forms a value can stand in a message, the value as seen first. Its bases: the value; with its CRLF and CR
+    line breaks as LF (when it has a return); its JSON escapes read back (when it has a backslash: it may have been
+    seen escaped). Each base as it is, JSON-escaped (\\n, \\", \\\\: as the driver writes text in a markdown row, and as
+    JSON does, non-ASCII as is and, when it has any, as \\uXXXX too), with its line breaks and tabs as spaces, and
+    that escaped; deduplicated. None when it holds another control character (or reading its escapes back gives one,
+    or a lone surrogate), whose forms aren't known: every window's display can't search for it then (fail-closed)."""
     if _CTRL.search(value):
         return None
-    out = [value]
-    if any(c in value for c in '\n\r\t"\\'):
-        flat = _BREAKS.sub(" ", value)
-        for f in (json.dumps(value, ensure_ascii=False)[1:-1], flat, json.dumps(flat, ensure_ascii=False)[1:-1]):
-            if f not in out:
-                out.append(f)
+    bases = [value]
+    if "\r" in value:
+        bases.append(value.replace("\r\n", "\n").replace("\r", "\n"))
+    if "\\" in value:
+        u = _unescape(value)
+        if u is None or _CTRL.search(u):
+            return None
+        if u != value:
+            bases.append(u)
+            if "\r" in u:
+                bases.append(u.replace("\r\n", "\n").replace("\r", "\n"))
+    out = []
+    for b in bases:
+        for x in (b, _BREAKS.sub(" ", b)):
+            for f in (x, json.dumps(x, ensure_ascii=False)[1:-1],
+                      json.dumps(x, ensure_ascii=True)[1:-1] if any(ord(c) > 127 for c in x) else x):
+                if f not in out:
+                    out.append(f)
     return out
 
 
@@ -594,16 +621,19 @@ def find_held(value, index, salt):
         if chars > SCAN_MAX:
             raise Unfinished("too much text to search for what every window's shield saw")
         heads = map(hash, map(s.__getitem__, map(slice, count(), range(DIGEST_Q, len(s) + 1))))
+        slen = len(s)
         for i in compress(count(), map(has, heads)):
             for n in pre.get(hash(s[i:i + DIGEST_Q]), ()):
-                piece = s[i:i + n]
-                if len(piece) != n:
-                    continue
-                data = piece.encode("utf-8", "surrogateescape")
-                checks += 1
-                hashed += len(data)
-                if checks > CHECKS_MAX or hashed > HASH_MAX:
+                checks += 1                 # (every candidate counts, before anything is cut or hashed)
+                if checks > CHECKS_MAX:
                     raise Unfinished("too many places to check for what every window's shield saw")
+                if i + n > slen:
+                    continue
+                data = s[i:i + n].encode("utf-8", "surrogateescape")
+                hashed += len(data)
+                if hashed > HASH_MAX:
+                    raise Unfinished("too many places to check for what every window's shield saw")
+                piece = s[i:i + n]
                 h = base.copy()
                 h.update(data)
                 dg = h.digest()
@@ -1211,6 +1241,8 @@ class CaptureState:
                 return
             self.window_sites[window] = (None, self.clock(), seq)
             self.window_sites.move_to_end(window)
+            while len(self.window_sites) > 512:
+                self.window_sites.popitem(last=False)
 
     def site_for(self, window):
         with self.lock:
@@ -1322,8 +1354,9 @@ class CaptureState:
         home = window if window is not None else bind
         if site is None and home is not None:
             site = self.site_for(home)
-        shows = {w for w in shows if isinstance(w, int) and not isinstance(w, bool)} if window is None else set()
-        mine = ({home} | shows) - {None}
+        named = {w for w in shows if isinstance(w, int) and not isinstance(w, bool)}
+        shows = named if window is None else set()      # (put on display: only for a message from no one window)
+        mine = ({home} | named) - {None}
         with self.lock:
             begun = self.begun
             shown_strong = any(self.displays.get(w, {}).get("strong") for w in mine)
@@ -1333,7 +1366,7 @@ class CaptureState:
             site = begun["site"]
         strong = tool_answer and bool(
             shown_strong or self.strong(home, site)
-            or (window is None and (begun is not None or any(self.strong(w, self.site_for(w)) for w in shows))))
+            or any(self.strong(w, self.site_for(w)) for w in named) or (window is None and begun is not None))
         found = find_values(msg, strong=strong)
         matched, matched_raw = find_held(msg, index, self._salt) if index else (set(), set())   # (raises past its caps)
         # A digest of each value this message may show, made before the lock (only those of live handles inside it),
@@ -1367,6 +1400,9 @@ class CaptureState:
                 if h is not None and (not h.value or h.hid not in self.handles):
                     live.pop(v, None)       # pushed out earlier in this same message: a fresh handle below
                     h = None
+                if h is not None and window is not None and h.window == window and site and h.site and h.site != site:
+                    live.pop(v, None)       # its window shows another site now (saw_site drops it after this message
+                    h = None                # is checked): a fresh handle of the site this read shows
                 if h is None and released_here(v):
                     quiet[0] += 1           # the owner released it in this window: masked, no new hold or display
                     return MASK
@@ -1458,7 +1494,7 @@ class CaptureState:
             if not fl:
                 d["full"] = True
                 continue
-            for i, (f, dg) in enumerate(fl):
+            for f, dg in fl:
                 if dg in dset:
                     continue
                 if not DIGEST_Q <= len(f) <= MAX_DIGEST_VALUE or len(dset) >= MAX_DIGESTS:
@@ -1472,8 +1508,8 @@ class CaptureState:
                 h = hash(f[:DIGEST_Q])
                 pre[h] = pre.get(h, frozenset()) | {len(f)}
                 dset.add(dg)
-                if i == 0:
-                    raw.add(dg)
+            if fl[0][1] in dset:
+                raw.add(fl[0][1])           # (the value as seen, even when another value's form had that digest)
 
     def register(self, value, window, pid, site, kind):
         """A value a --from capture took (a field, the clipboard, the selection), which no detector may find again:
