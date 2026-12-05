@@ -3788,7 +3788,9 @@ case folded and matched against the windows and titles the hub saw in lists and 
 app or a window's title with no window id beside it (what the hub saw can't prove which live windows they mean now),
 or an element token whose read the hub doesn't know, is checked strongly while any rule or display exists
 (fail-closed). A key read from no one window (a script's
-result, the clipboard, a batch) puts every window on display, and each window the call names (a batch's own, its
+result, the clipboard, a batch) puts every window on display (but one that names a browser's process, a tab's
+snapshot of a target that browser's bind read minted or a read by pid, puts that browser's windows on display instead,
+strongly, when the last list of every window showed it), and each window the call names (a batch's own, its
 steps', a nested target, an element token's, a pid's, an app's or a window name's windows, in its `wait_for`,
 `expect` and observation too) on display itself; a read of one window is masked at the strongest of every window its
 call names. Every window's display keeps,
