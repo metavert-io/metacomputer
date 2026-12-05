@@ -5236,10 +5236,11 @@ def capture_claims():
          and 'held, _raw = find_held(obj, index, self._salt) if index else (set(), set())' in sm
          and "lengths.add(n)" in sm and "                if i + n > slen:\n                    continue\n                data = s[i:i + n]" in sm
          and sm.index("checks += 1                 # (every candidate counts") < sm.index("if i + n > slen:")),
-        ("SECURITY.md", r"in every form it can stand in, both ways \(as seen; with CRLF line breaks as LF; with JSON's escapes read\s+back, since it may have been seen escaped; each of those with the hub's handle brackets as a page shows them; and\s+each of those with line breaks, tabs, quotes and backslashes escaped as\s+the driver's markdown rows and JSON write them, non-ASCII as `\\uXXXX` too, with its line breaks as spaces, and\s+both\)",
+        ("SECURITY.md", r"in every form it can stand in, both ways \(as seen; with CRLF line breaks as LF, and LF ones as CRLF; with\s+JSON's escapes read back, since it may have been seen escaped; each of those with the hub's handle brackets as a page shows them; and\s+each of those with line breaks, tabs, quotes and backslashes escaped as\s+the driver's markdown rows and JSON write them, non-ASCII as `\\uXXXX` too, with its line breaks as spaces, and\s+both\)",
          lambda m: 'bases.append(value.replace("\\r\\n", "\\n").replace("\\r", "\\n"))' in sm and "u = _unescape(value)" in sm
          and 'json.dumps(x, ensure_ascii=True)[1:-1] if not x.isascii() else x):' in sm
          and "raw.add(fl[0][2])           # (the value as seen" in sm
+         and "a\r\nbcdefghij" in (secretmask.forms("a\nbcdefghij") or [])
          and "ab[cdefghij" in (secretmask.forms("ab\\u27e6cdefghij") or [])
          and "return [(hash(f[:DIGEST_Q]), len(f), _digest(self._salt, f)) if DIGEST_Q <= len(f) <= MAX_DIGEST_VALUE" in sm),
         ("SECURITY.md", r"a window that left a list and came back is read again",

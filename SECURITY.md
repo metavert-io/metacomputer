@@ -3790,8 +3790,8 @@ steps', a nested target, an element token's, a pid's, an app's or a window name'
 `expect` and observation too) on display itself; a read of one window is masked at the strongest of every window its
 call names. Every window's display keeps,
 for each value it saw, a keyed hash of its first 8 characters, its length and a salted digest of the whole (never the
-value), in every form it can stand in, both ways (as seen; with CRLF line breaks as LF; with JSON's escapes read
-back, since it may have been seen escaped; each of those with the hub's handle brackets as a page shows them; and
+value), in every form it can stand in, both ways (as seen; with CRLF line breaks as LF, and LF ones as CRLF; with
+JSON's escapes read back, since it may have been seen escaped; each of those with the hub's handle brackets as a page shows them; and
 each of those with line breaks, tabs, quotes and backslashes escaped as
 the driver's markdown rows and JSON write them, non-ASCII as `\uXXXX` too, with its line breaks as spaces, and
 both), and finds it again by an exact

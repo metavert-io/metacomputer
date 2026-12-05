@@ -2665,6 +2665,28 @@ def fix10_shield_state_checks():
           len(calls))
 
 
+def fix11_shield_state_checks():
+    print("# review fixes, round 11 (every window's shield, the state): a value seen with LF found with CRLF")
+
+    def shield(values):
+        st = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+        for v in values:
+            st.register(v, 9, 1, None, "a value from the field")
+        st.mask_message({"result": {"content": [{"type": "text", "text": " / ".join(values)}]}}, None, 1, None)
+        with st.lock:
+            for x in list(st.handles.values()):
+                st.handles.pop(x.hid).value = ""
+        st.windows_listed({7})
+        return st
+    lf = "recovery-alpha" + "123\nrecovery-beta456\nrecovery-gamma789"
+    st = shield([lf])
+    m = {"result": {"content": [{"type": "text", "text": "codes: " + lf.replace("\n", "\r\n") + " end"}]}}
+    st.mask_message(m, 7, 1, None, whole=True)
+    check("a value every window's shield saw with LF line breaks is found again with CRLF ones (masked, and its window "
+          "not counted as read clean)", "recovery-beta456" not in dumps(m) and 7 not in st.displays[None]["clean"],
+          dumps(m)[:200])
+
+
 # --- the vault: destinations, rules, the unlock ------------------------------------------------------------------------
 class Vault:
     def __init__(self, bin_):
@@ -4141,6 +4163,7 @@ def main():
         safe("review fixes, round 10 (every window's shield: the state)", fix10_shield_state_checks)
         safe("review fixes, round 11 (a handle's site only from its own read, every site for strength, tab snapshots)",
              fix11_checks)
+        safe("review fixes, round 11 (every window's shield: the state)", fix11_shield_state_checks)
         scan_checks()
     finally:
         for p in procs:

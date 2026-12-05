@@ -519,7 +519,7 @@ class _EverySite(frozenset):
 EVERY_SITE = _EverySite()
 DIGEST_Q = 8                # every window's display finds a value again by its first 8 characters, then whole
 MAX_DIGEST_VALUE = 65536    # ...for a value up to this long (longer: no read ends it, fail-closed)
-MAX_LENGTHS = 320           # ...of at most this many lengths (more: likewise; a value takes up to 48: forms())
+MAX_LENGTHS = 320           # ...of at most this many lengths (more: likewise; a value takes up to 96: forms())
 FORMS_BUDGET = 1 << 23      # characters of forms one message may make for it (more: likewise, and no more are made)
 SCAN_MAX = 1 << 25          # characters of one message searched (more: the message isn't passed on: Unfinished)
 CHECKS_MAX = 100_000        # whole-value checks in one message (more: likewise)
@@ -573,7 +573,8 @@ def _unescape(value):
 
 def forms(value):
     """The forms a value can stand in a message, the value as seen first. Its bases: the value; with its CRLF and CR
-    line breaks as LF (when it has a return); its JSON escapes read back (when it has a backslash: it may have been
+    line breaks as LF (when it has a return), and with its LF line breaks as CRLF (when it has no return); its JSON
+    escapes read back (when it has a backslash: it may have been
     seen escaped); each of those with the hub's handle brackets as a page shows them (neutral(): as find_held reads
     text). Each base as it is, JSON-escaped (\\n, \\", \\\\: as the driver writes text in a markdown row, and as
     JSON does, non-ASCII as is and, when it has any, as \\uXXXX too), with its line breaks and tabs as spaces, and
@@ -592,6 +593,11 @@ def forms(value):
             bases.append(u)
             if "\r" in u:
                 bases.append(u.replace("\r\n", "\n").replace("\r", "\n"))
+    for b in list(bases):
+        if "\n" in b and "\r" not in b:
+            crlf = b.replace("\n", "\r\n")       # (an LF value seen again with CRLF line breaks)
+            if crlf not in bases:
+                bases.append(crlf)
     for b in list(bases):
         nb = neutral(b)
         if nb != b and nb not in bases:

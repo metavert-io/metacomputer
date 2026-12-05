@@ -136,7 +136,8 @@ All notable changes to metacomputer are recorded here. The format follows
   digest, never as text, and made only while the shield has room and within 8 Mi characters a message (past either:
   full); a kept value is also found where a page shows the hub's handle brackets, and an escaped `\b` or `\f` fails
   closed. Values the shield already holds take none of its room, a value that can't be searched for still counts
-  toward the budget, and a read of one window hashes nothing for the shield while it's off.
+  toward the budget, and a read of one window hashes nothing for the shield while it's off. A value seen with LF line
+  breaks is also found with CRLF ones.
 - **A result the hub's checks didn't finish no longer goes out as if checked** (`lib/hubguards/__init__.py` run_each;
   SECURITY.md "The hub and its guards", "Hidden page text"). The steps the hub runs on a call's result shared one try:
   one that raised skipped every step after it, and the answer still went out. A `run_steps` answer whose
