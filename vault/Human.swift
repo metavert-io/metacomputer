@@ -31,7 +31,7 @@ import Foundation
 /// the price, with its amount, and exactly one may be the label; a cut page is refused outright.
 let humanFillScript = #"""
 # mcomp-human-fill: a human-mode fill, the VM side (vault/Human.swift). Runs as the desktop user.
-import json, os, re, select, signal, subprocess, sys, time, urllib.parse
+import json, os, re, select, signal, subprocess, sys, time, unicodedata, urllib.parse
 
 FIELD_ROLES = {"password": {"password text"}, "username": {"entry"}, "otp": {"entry", "spin button"},
                "card": {"entry", "spin button", "password text"}}
@@ -46,6 +46,9 @@ ITEM_ROLES = {"menu item", "check menu item", "radio menu item", "list item", "o
 LIST_ROLES = {"menu", "list box", "list", "grouping", "group"}     # what holds a select's items (and its option groups)
 # What Payments.swift counts as blank (its amountSpaces) and the ASCII whitespace: a line of only these is no line.
 BLANK = " \t\n\r\x0b\x0c\u00a0\u202f\u2009"
+# Letters that draw nothing (Hangul fillers, the blank Braille pattern): with whitespace, U+FFFC, controls and format
+# characters (zero-width ones, the soft hyphen, bidi marks) they don't count as something shown.
+BLANK_LETTERS = "\u115f\u1160\u3164\uffa0\u2800"
 TEXT_LEAF_ROLES = {"static", "text"}    # a text leaf: it runs on inline with the text around it
 ACTIVE, EDITABLE, FOCUSED, SHOWING, READ_ONLY = 1, 7, 12, 25, 43     # AT-SPI state bits
 MAX_NODES = 6000
@@ -258,7 +261,7 @@ def page_text(tree, pid, title, origins, label, geom=None):
         if t:
             texts.append(t)
 
-    def walk(ref, depth, in_toolbar, in_doc, parent=None):
+    def walk(ref, depth, in_toolbar, in_doc, in_box=False):
         seen[0] += 1
         if seen[0] > MAX_NODES or depth > 60:
             cut[0] = True
@@ -275,9 +278,12 @@ def page_text(tree, pid, title, origins, label, geom=None):
             bars.append(ref)
         kids = tree.children(ref)
         nxt = in_toolbar or role == "tool bar"
+        # Inside a list box: its children, and theirs through option groups (a plain list never passes it on). Both
+        # browsers report an <optgroup> as a panel (seen live); role=group as a grouping.
+        box = role == "list box" or (in_box and role in ("grouping", "group", "panel"))
         if not in_doc:
             for c in kids:
-                walk(c, depth + 1, nxt, in_doc, role)
+                walk(c, depth + 1, nxt, in_doc, box)
             return
         # In the page, a person sees each element's visible text, and that is what's read, once, in document order:
         # the element's own text, with its embedded children in place of their U+FFFC (AT-SPI's hypertext contract: the
@@ -302,19 +308,16 @@ def page_text(tree, pid, title, origins, label, geom=None):
             if any((ord(c) < 0x20 and c not in "\t\n\r") or ord(c) == 0x7F or c in LINE_BREAKS and c not in "\n\r" for c in t):
                 unclear[0] = unclear[0] or "the page's text has a control character or a line break this doesn't read"
 
-        def visible(t):
-            """The text without its U+FFFC and blanks (BLANK, as Payments.swift has them): empty when the element shows
-            no text of its own. Anything else (U+3000, say) stays, for the vault to judge."""
-            return "".join(c for c in t if c != "￼" and c not in BLANK)
-
         def inked(t):
-            """The text without its U+FFFC and any whitespace at all: whether a name is wanted in its place. (A line keeps
-            what BLANK doesn't take, U+3000 say, for the vault to judge near a total; far from one it's still nothing
-            shown, so a name stands in.)"""
-            return "".join(t.replace("￼", " ").split())
+            """What of the text shows: without U+FFFC, whitespace of any kind, controls and format characters (zero-width
+            ones, the soft hyphen, bidi marks) and the letters that draw nothing. The one test for whether something is
+            shown, wherever a name may stand in or a select is decided. (A line keeps all of them, for the vault to judge
+            near a total; far from one they're still nothing shown, so a name stands in.)"""
+            return "".join(c for c in t if c != "￼" and not c.isspace() and c not in BLANK_LETTERS
+                           and unicodedata.category(c) not in ("Cc", "Cf", "Zs", "Zl", "Zp"))
 
         def shown_since(n0):
-            """Whether anything but whitespace was read since line n0."""
+            """Whether anything that shows was read since line n0."""
             return any(inked(x) for x in texts[n0:])
 
         def lines_of(t):
@@ -329,14 +332,14 @@ def page_text(tree, pid, title, origins, label, geom=None):
         def said(c):
             """What a child says (its walk's lines), kept apart for comparing."""
             n0 = len(texts)
-            walk(c, depth + 1, nxt, in_doc, role)
+            walk(c, depth + 1, nxt, in_doc, box)
             out = texts[n0:]
             del texts[n0:]
             return out
 
         def stand_in():
             """The element's name, where nothing visible stands (never a container's or a document's)."""
-            if role not in STAND_IN_ROLES and not (role == "list item" and parent == "list box"):
+            if role not in STAND_IN_ROLES and not (role == "list item" and in_box):
                 return                      # (a list box's option shows its label; a list's item, an <li>, isn't one)
             try:
                 name = tree.name(ref) or ""
@@ -370,8 +373,9 @@ def page_text(tree, pid, title, origins, label, geom=None):
                     return True
                 r, showing = tree.role(c), (tree.states(c) >> SHOWING) & 1
                 if r in DOC_ROLES:
-                    other = True                    # (a frame: never looked into)
-                    hidden_shows = hidden_shows or bool(under_hidden and showing)
+                    if showing:                     # (a frame: never looked into; a hidden one is nothing)
+                        other = True
+                        hidden_shows = hidden_shows or under_hidden
                     continue
                 ck = tree.children(c)
                 if showing:
@@ -387,7 +391,7 @@ def page_text(tree, pid, title, origins, label, geom=None):
                     if r in ITEM_ROLES:
                         items.append(c)
                         item_kids = item_kids or bool(ck)
-                    elif r not in LIST_ROLES or (t and visible(t)):
+                    elif r not in LIST_ROLES or (t and inked(t)):
                         other = True
                 if r in LIST_ROLES:
                     menus = True
@@ -438,7 +442,7 @@ def page_text(tree, pid, title, origins, label, geom=None):
                         return True
             if unclear[0]:
                 return True
-            tv, nv = visible(t or ""), visible(n)
+            tv, nv = inked(t or ""), inked(n)
             if tv and nv and " ".join(t.split()) != " ".join(n.split()):
                 unclear[0] = unclear[0] or "a list's chosen item has a name that differs from its text"
                 return True
@@ -468,7 +472,7 @@ def page_text(tree, pid, title, origins, label, geom=None):
         if raw is None or not own.strip(BLANK):
             # No text of its own: its children in order, then its name if they say nothing.
             for c in kids:
-                walk(c, depth + 1, nxt, in_doc, role)
+                walk(c, depth + 1, nxt, in_doc, box)
             if not shown_since(n0) and not unclear[0]:
                 stand_in()
             return
@@ -477,6 +481,8 @@ def page_text(tree, pid, title, origins, label, geom=None):
                 unclear[0] = unclear[0] or order
                 return
             line(own)
+            if not inked(own) and not unclear[0]:
+                stand_in()                          # (its text shows nothing: whitespace, a zero-width character)
             return
         # Which child is at which U+FFFC: the element's Hypertext links; with no Hypertext interface, its children in order
         # when there are exactly as many U+FFFC as children, or none embedded when there's no U+FFFC.
@@ -549,7 +555,7 @@ def page_text(tree, pid, title, origins, label, geom=None):
                 return
             line(seg)
             if j < len(bounds):
-                walk(at_child[bounds[j]], depth + 1, nxt, in_doc, role)
+                walk(at_child[bounds[j]], depth + 1, nxt, in_doc, box)
         if not shown_since(n0) and not inked(own) and not unclear[0]:
             stand_in()
 

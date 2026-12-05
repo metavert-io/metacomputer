@@ -4176,8 +4176,9 @@ a purchase sends one.
    nothing, and the segment is then read once; anything else leaves the order unclear and refuses the page, as do links
    that don't match the U+FFFC or come in another order than the children. What a person sees is what's read: an
    accessible name only stands in where nothing visible stands, for an icon button, a link, an image or a closed widget
-   with no text of its own outside its U+FFFC whose children show nothing (any whitespace, a no-break space too, is
-   nothing), a list box's option (Firefox puts its label there), and never for a container (a section, a landmark, a
+   with no text of its own outside its U+FFFC whose children show nothing, with or without children (any whitespace, a
+   no-break space too, zero-width and other format characters and letters that draw nothing show nothing), a list box's
+   option, in an option group too (Firefox puts its label there), and never for a container (a section, a landmark, a
    form, a list's item). A select (a combo box
    with no text of its own holding only menus, lists and their items) is its chosen item, the one under it marked
    showing (also when Chrome hides the menu): the item's text, else its name; several items showing, an item with more

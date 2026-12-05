@@ -3621,7 +3621,7 @@ CLAIMS = [
                     r"and a single-use or merchant-locked card are\s+the controls there; an agent card's cap checks the total an "
                     r"honest page shows, and is no guarantee against a deceptive\s+one\.",
      lambda m: "func mentionsTotal(" in raw("vault/Payments.swift") and "func plainTotalLine(" in raw("vault/Payments.swift")
-     and "if role not in STAND_IN_ROLES and not (role == \"list item\" and parent == \"list box\"):" in raw(HUMAN)),
+     and "if role not in STAND_IN_ROLES and not (role == \"list item\" and in_box):" in raw(HUMAN)),
     ("docs/payments.md", r"A dishonest page can also hide its real total from the vault's reader while you still see it:\s+letters that "
                          r"look like Latin ones but aren't, a word split across elements or spaced out letter by letter, or text drawn\s+"
                          r"in an image or by CSS, or \(in human mode\) an amount or currency put in an accessible name, .*? the reader "
@@ -3637,8 +3637,9 @@ CLAIMS = [
                     r"object\s+\(Chrome marks embedded objects only\) belongs to the segment of the element's text between the embedded "
                     r"children\s+around it: what such children show must be that segment line for line \(a text leaf runs on inline, "
                     r".*? What a person sees is what's read: an\s+accessible name only stands in where nothing visible stands, .*? "
-                    r"\(any whitespace, a no-break space too, is\s+nothing\), a list box's option \(Firefox puts its label there\), and "
-                    r"never for a container \(a section, a landmark, a\s+form, a list's item\)\. A select .*? several items showing, an "
+                    r"with or without children \(any whitespace, a\s+no-break space too, zero-width and other format characters and "
+                    r"letters that draw nothing show nothing\), a list box's\s+option, in an option group too \(Firefox puts its label "
+                    r"there\), and never for a container \(a section, a landmark, a\s+form, a list's item\)\. A select .*? several items showing, an "
                     r"item with more\s+under it, other content beside them, no item showing and no name of its own, .*? so does a list "
                     r"of\s+choices beside other content in it\. Any other combo box \(editable, or with text of its own\) is read as any "
                     r"element,\s+and refused when what shows sits under a hidden part of it, which a reading would skip\. .*? Only a missing interface means \"none\"; any other error reading the page, a link that can't be read "
@@ -3648,7 +3649,9 @@ CLAIMS = [
      lambda m: 'raise Refused("a line that says \\"total\\" or \\"due\\" is longer than can be read")' in raw(HUMAN)
      and "links = tree.links(ref)" in raw(HUMAN) and "if len(placed) != len(marks):" in raw(HUMAN)
      and "if says and lines_of(shown) != lines_of(seg):" in raw(HUMAN)
-     and 'if role not in STAND_IN_ROLES and not (role == "list item" and parent == "list box"):' in raw(HUMAN)
+     and 'if role not in STAND_IN_ROLES and not (role == "list item" and in_box):' in raw(HUMAN)
+     and 'box = role == "list box" or (in_box and role in ("grouping", "group", "panel"))' in raw(HUMAN)
+     and 'unicodedata.category(c) not in ("Cc", "Cf", "Zs", "Zl", "Zp")' in raw(HUMAN) and "def visible(" not in raw(HUMAN)
      and "if not shown_since(n0) and not inked(own) and not unclear[0]:" in raw(HUMAN)
      and 'if role == "combo box" and select_choice(not (st >> EDITABLE) & 1 and not inked(own)):' in raw(HUMAN)
      and "if hidden_shows or items:" in raw(HUMAN)

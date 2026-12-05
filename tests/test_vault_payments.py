@@ -3786,6 +3786,43 @@ def run(td, procs):
               "(never looked into)",
               all(v[0] == 2 for v in bad23.values()) and lines_ok23 and [v[:1] + v[2:] for v in good23.values()] == [(0, "USD 0.33")],
               ({k: v for k, v in bad23.items() if v[0] != 2}, seen23, good23))
+        # T24 (the nineteenth review): options inside an option group of a list box stand in by name too; a childless
+        # element whose text shows nothing reads its name; zero-width and other invisible characters show nothing; a hidden
+        # frame in a combo box is nothing.
+        group24 = lambda *items, role="grouping": el20(role, "", tvc.NO_TEXT, list(items))     # (an <optgroup> is a panel)
+        lopt24 = lambda name, chosen=True: el20("list item", name, "", [], st=S20(show20) if chosen else 0)
+        hidden_doc24 = el20("document web", "", "GBP", [], st=0)
+        pages24 = {
+            "a Firefox list box with an option group (USD, GBP) after the total": [leaf20("Total $0.12"),
+                el20("list box", "", tvc.NO_TEXT, [group24(lopt24("USD"), lopt24("GBP"))])],
+            "an option group's option 'Total $1000.00', lines away": [leaf20("Total $0.12"), leaf20("Place order"), leaf20("Returns"), leaf20("Help"),
+                el20("list box", "", tvc.NO_TEXT, [group24(lopt24("Total $1000.00"), role="panel")])],
+            "a button 'Total $1000.00' with text U+200B U+FFFC, lines away": [leaf20("Total $0.12"), leaf20("Place order"), leaf20("Returns"),
+                leaf20("Help"), el20("push button", "Total $1000.00", "\u200b\ufffc", [icon21])],
+            "a button 'Total $1000.00' with text U+00AD U+FFFC, lines away": [leaf20("Total $0.12"), leaf20("Place order"), leaf20("Returns"),
+                leaf20("Help"), el20("push button", "Total $1000.00", "\u00ad\ufffc", [icon21])],
+            "a childless button 'Total $1000.00' with text U+3164, lines away": [leaf20("Total $0.12"), leaf20("Place order"), leaf20("Returns"),
+                leaf20("Help"), el20("push button", "Total $1000.00", "\u3164", [])],
+            "a Chrome select with nothing showing, no name and a hidden frame": [el20("paragraph", "", "Total $0.12 \ufffc", [el20("combo box", "", "\ufffc\ufffc", [
+                hidmenu23(opt21("USD", "USD", False), opt21("GBP", "GBP", False)), hidden_doc24])])],
+        }
+        seen24 = {k: lines21(v) for k, v in pages24.items()}
+        bad24 = {k: human20(v) for k, v in pages24.items()}
+        good24 = {
+            "a Chrome select (country: Spain) with a hidden frame, elsewhere": human20([el20("paragraph", "", "\ufffc", [el20("combo box", "Country", "\ufffc\ufffc", [
+                hidmenu23(opt21("France", "France", False), opt21("Spain", "Spain")), hidden_doc24])]), leaf20("Order summary", "heading"), leaf20("Total $0.34")]),
+        }
+        lines_ok24 = (seen24["a Firefox list box with an option group (USD, GBP) after the total"] == ["Total $0.12 \n USD \n GBP"]
+                      and all(seen24[k][-1].strip().startswith("Total $1000.00") for k in list(pages24)[1:5]))
+        for n24 in ("human-totals", "human-befores", "human-cuts", "human-cut"):
+            sunflag(n24)
+        sflag("read-text", "Total $1.00")
+        check("T24: an agent card pays nothing at a human-mode page with a list box whose option group shows \"GBP\" by name after the "
+              "total or \"Total $1000.00\" lines away, a button \"Total $1000.00\" lines away whose text is U+200B, U+00AD or (with no "
+              "children) U+3164, or a Chrome select with nothing showing, no name and a hidden frame; a Chrome select with a hidden "
+              "frame elsewhere is paid",
+              all(v[0] == 2 for v in bad24.values()) and lines_ok24 and [v[:1] + v[2:] for v in good24.values()] == [(0, "USD 0.34")],
+              ({k: v for k, v in bad24.items() if v[0] != 2}, seen24, good24))
         check("T9: an agent card at a page whose total has an invisible character after a space, punctuation after the spaces, "
               "or a second currency two spaces on, pays nothing (refused: can't be read one way only, or two currencies); and "
               "the selftest's shapes (any character outside printable ASCII and the known symbols refused; 12.34  USD and "
