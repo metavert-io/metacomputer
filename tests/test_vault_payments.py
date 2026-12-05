@@ -3876,6 +3876,33 @@ def run(td, procs):
               "combo box named \"Currency\", a Firefox panel whose text isn't its name) or nested groupings with no list",
               all(v[0] == 2 for v in bad26.values()),
               ({k: v for k, v in bad26.items() if v[0] != 2}, seen26))
+        # T27 (the twenty-second review): Firefox's option-group heading is exempt only in its native select (no Text
+        # on the select or its menu, the panel's text exactly U+200B + its name + one U+FFFC per child, blank-text menu
+        # items); with no item showing under a heading the select is refused, never read by its name.
+        aria27 = lambda name, *kids: el20("combo box", name, "\ufffc", [el20("menu", "", "\ufffc" * len(kids), list(kids))])   # page markup: Text
+        tab27 = lambda name, *items: el20("panel", name, "\u200b" + name + "\ufffc" * len(items), list(items))
+        pages27 = {
+            "an ARIA tab panel 'GBP' with a 'Place order' menu item": [el20("paragraph", "", "Total $0.12 \ufffc", [aria27("", tab27("GBP", ffopt22("Place order")))])],
+            "an ARIA tab panel 'Total $1000.00' with a 'USD' menu item, lines away": away25 + [aria27("", tab27("Total $1000.00", ffopt22("USD")))],
+            "the same tab panel 'GBP' in Chrome, its item with text (Chrome)": [el20("paragraph", "", "Total $0.12 \ufffc", [aria27("",
+                tab27("GBP", el20("menu item", "Place order", "Place order", [])))])],
+            "a native-shaped heading 'GBP' with no option showing, the select named 'Place order'": [el20("paragraph", "", "Total $0.12 \ufffc", [ff22("Place order",
+                tab27("GBP", ffopt22("USD", False)))])],
+            "a native-shaped heading 'GBP' with no option showing, the select named 'Currency', lines away": away25 + [ff22("Currency", tab27("GBP", ffopt22("USD", False)))],
+            "a native-shaped heading 'GBP' whose item has text 'Place order'": [el20("paragraph", "", "Total $0.12 \ufffc", [ff22("",
+                tab27("GBP", el20("menu item", "Place order", "Place order", [])))])],
+        }
+        seen27 = {k: lines21(v, app21(k)) for k, v in pages27.items()}
+        bad27 = {k: human20(v, app21(k)) for k, v in pages27.items()}
+        for n27 in ("human-totals", "human-befores", "human-cuts", "human-cut"):
+            sunflag(n27)
+        sflag("read-text", "Total $1.00")
+        check("T27: an agent card pays nothing at a human-mode page whose select holds an option-group heading outside Firefox's "
+              "native select (an ARIA tab panel \"GBP\" with a \"Place order\" item, \"Total $1000.00\" lines away, the same in "
+              "Chrome, a heading whose item has text), or a native-shaped heading with no option showing (the select named \"Place "
+              "order\", or \"Currency\" lines away)",
+              all(v[0] == 2 for v in bad27.values()),
+              ({k: v for k, v in bad27.items() if v[0] != 2}, seen27))
         check("T9: an agent card at a page whose total has an invisible character after a space, punctuation after the spaces, "
               "or a second currency two spaces on, pays nothing (refused: can't be read one way only, or two currencies); and "
               "the selftest's shapes (any character outside printable ASCII and the known symbols refused; 12.34  USD and "

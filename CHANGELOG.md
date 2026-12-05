@@ -387,7 +387,10 @@ All notable changes to metacomputer are recorded here. The format follows
   Unicode's default-ignorable characters (U+034F, variation selectors and the rest) show nothing too; an option group
   in a select is part of its list, not other content. Test: T25. Round twenty-one: an option group with text of its own in a
   select's list is content, and the select is refused (Firefox's heading, a panel under a menu whose text is U+200B and
-  its own name, aside); a bare group no longer makes a list. Test: T26.
+  its own name, aside); a bare group no longer makes a list. Test: T26. Round twenty-two: that heading is exempt only in
+  Firefox's native select (no Text on the select or its menu, the panel's text exactly U+200B, its name and one U+FFFC
+  per child, blank-text menu items), so page markup shaped like it (a tab panel) is content; with no option showing
+  under a heading the select is refused, never read by its name. Test: T27.
 - **A result the hub's checks didn't finish no longer goes out as if checked** (`lib/hubguards/__init__.py` run_each;
   SECURITY.md "The hub and its guards", "Hidden page text"). The steps the hub runs on a call's result shared one try:
   one that raised skipped every step after it, and the answer still went out. A `run_steps` answer whose

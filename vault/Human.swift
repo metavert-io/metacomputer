@@ -369,10 +369,11 @@ def page_text(tree, pid, title, origins, label, geom=None):
             beside them, no item at all under a menu) refuses the page, unless nothing shows and the combo box's own name
             stands in for it. False: walked as any element is (a combo box with text of its own, or a widget, with nothing
             showing under a hidden part and no list of choices beside other content)."""
-            todo, items = [(c, depth + 1, False, False, role) for c in kids], []
-            other = hidden_shows = menus = item_kids = group_text = False
+            # (each entry: node, depth, under a hidden part, in a list, its parent's role, its parent has no Text)
+            todo, items = [(c, depth + 1, False, False, role, raw is None) for c in kids], []
+            other = hidden_shows = menus = item_kids = group_text = heading = False
             while todo:
-                c, d, under_hidden, in_list, up = todo.pop(0)
+                c, d, under_hidden, in_list, up, up_no_text = todo.pop(0)
                 seen[0] += 1
                 if seen[0] > MAX_NODES or d > 60:
                     cut[0] = True
@@ -385,6 +386,7 @@ def page_text(tree, pid, title, origins, label, geom=None):
                         hidden_shows = hidden_shows or under_hidden
                     continue
                 ck = tree.children(c)
+                t = ""
                 if showing:
                     hidden_shows = hidden_shows or under_hidden
                     try:
@@ -399,8 +401,10 @@ def page_text(tree, pid, title, origins, label, geom=None):
                         items.append(c)
                         item_kids = item_kids or bool(ck)
                     elif r in GROUP_ROLES and in_list:
-                        # An option group is part of the list; text of its own is content, except Firefox's heading:
-                        # a panel under a menu whose text is U+200B and its own name (its label, drawn as a heading).
+                        # An option group is part of the list; text of its own is content, except Firefox's heading in a
+                        # native select: neither the select nor its menu has a Text interface, and the panel's text is
+                        # U+200B, its own name (its label, drawn as a heading) and one U+FFFC per child; its items are
+                        # checked below. Panels from page markup (a tab panel, a figure) don't take that shape.
                         if t and inked(t):
                             try:
                                 n = tree.name(c) or ""
@@ -410,14 +414,17 @@ def page_text(tree, pid, title, origins, label, geom=None):
                                 n = ""
                             if n:
                                 checked(n)
-                            if not (r == "panel" and up == "menu" and ck and n and t.replace("￼", "") == "\u200b" + n):
+                            if (firefox and raw is None and r == "panel" and up == "menu" and up_no_text and ck and n
+                                    and t == "\u200b" + n + "￼" * len(ck)):
+                                heading = True
+                            else:
                                 other = group_text = True
                     elif r not in LIST_ROLES or (t and inked(t)):
                         other = True
                 if r in LIST_ROLES:
                     menus = True
                 inner = r in LIST_ROLES or (in_list and r in GROUP_ROLES)
-                todo += [(x, d + 1, under_hidden or not showing, inner, r) for x in ck]
+                todo += [(x, d + 1, under_hidden or not showing, inner, r, showing and t is None) for x in ck]
             if unclear[0]:
                 return True
             if not select:
@@ -428,7 +435,18 @@ def page_text(tree, pid, title, origins, label, geom=None):
             if items and item_kids:
                 unclear[0] = "a list on the page doesn't show one choice"     # (an item with more under it)
                 return True
-            if group_text:
+            if heading and not group_text:
+                # (Firefox's heading stands only beside its native items: menu items with no text of their own)
+                for x in items:
+                    try:
+                        xt = tree.text(x)
+                    except Exception as e:
+                        if failed(e):
+                            return True
+                        xt = None
+                    if tree.role(x) != "menu item" or (xt and inked(xt)):
+                        group_text = True
+            if group_text or (heading and not items):
                 unclear[0] = "a list on the page doesn't show one choice"     # (an option group with text of its own)
                 return True
             if other:
