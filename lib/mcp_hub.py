@@ -839,8 +839,6 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
         self.app_of = collections.OrderedDict()      # guest pid -> app name (results, list_windows)
         self.window_pid = collections.OrderedDict()  # window id -> guest pid
         self.window_title = collections.OrderedDict()  # window id -> (app name, title), trimmed and case folded
-        self.target_pid = collections.OrderedDict()    # browser target id (get_browser_state's) -> its browser's pid
-        self.listed_pids = set()                       # the pids the last whole list of every window showed
         self.snapshots = collections.OrderedDict()   # snapshot id -> (pid, window id, app name): whose tokens
         self.mpx_dirty = None       # None = unknown since connecting; True = a virtual-device route was used
         self.input_used = False     # a call that may use the driver's own input devices was sent on this connection
@@ -1585,8 +1583,6 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
         self.app_of.clear()
         self.window_pid.clear()
         self.window_title.clear()
-        self.target_pid.clear()
-        self.listed_pids = set()
         self.snapshots.clear()          # a new driver runtime: earlier element tokens mean nothing
         self.mpx_dirty = None
         self.input_used = False

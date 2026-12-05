@@ -3667,12 +3667,15 @@ What is out of scope, and isn't engineered around:
    or from its markdown tree only when that's a whole one (rows `[0]`, `[1]`, `[2]`... each once, in order). Never the
    page's text, its title, a script's or a batch's result, or an element of its own named like an address bar. A
    handle is bound only to the site its own read showed: a read of one window whose call and result name no other
-   window and that isn't a tab's snapshot (`get_browser_state` by `tab_id` or `target_id`); never to a site the hub
+   window and that isn't a tab's snapshot (any call with a `tab_id` or `target_id`: `get_browser_state`'s, and every
+   tab tool's, `browser_click`, `browser_type`, `browser_navigate`...); never to a site the hub
    remembers for the window or a `--begin` shield's. A filtered read without the address bar, a page whose address
    isn't https (`http:`, `file:`, `data:`, `about:blank`) or another tab binds none, and a handle with no site is refused
-   while its window shows one (read the window whole for a handle of its site), or when its window can't be read whole
-   now (a closed window, an unknown pid, a read that failed, was refused or was cut short); the handle is taken again
-   after that read, and only what it says then counts. A later
+   while its window shows one (read the window whole for a handle of its site), or when its window can't be read
+   now: neither its tree, read whole, nor the browser's answer for its tab (a closed window, an unknown pid, reads that
+   failed, were refused or were cut short; a browser route that refuses a terminal's window, say, is no failure when
+   the tree was read whole). The site it shows is the browser's when it answered with one, else the whole tree's. The
+   handle is taken again after that read, and only what it says then counts. A later
    read of that window showing another site drops its handles. It holds at most 64 handles that reads found and 16
    values a `--from` capture took, each kind losing its least recently seen first (a handle seen again counts as new):
    a key a read found never pushes out one you captured. When the hub ends, every value goes with it, and it
@@ -3788,9 +3791,7 @@ case folded and matched against the windows and titles the hub saw in lists and 
 app or a window's title with no window id beside it (what the hub saw can't prove which live windows they mean now),
 or an element token whose read the hub doesn't know, is checked strongly while any rule or display exists
 (fail-closed). A key read from no one window (a script's
-result, the clipboard, a batch) puts every window on display (but one that names a browser's process, a tab's
-snapshot of a target that browser's bind read minted or a read by pid, puts that browser's windows on display instead,
-strongly, when the last list of every window showed it), and each window the call names (a batch's own, its
+result, the clipboard, a batch) puts every window on display, and each window the call names (a batch's own, its
 steps', a nested target, an element token's, a pid's, an app's or a window name's windows, in its `wait_for`,
 `expect` and observation too) on display itself; a read of one window is masked at the strongest of every window its
 call names. Every window's display keeps,

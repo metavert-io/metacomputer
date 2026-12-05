@@ -1342,7 +1342,7 @@ class CaptureState:
             return EVERY_WINDOW_NOTE.format(left=left) + (" " + EVERY_WINDOW_OWNER if owner else "")
 
     def mask_message(self, msg, window=None, pid=None, site=None, whole=False, bind=None, tool_answer=True, shows=(),
-                     seq=None, partial=None, capture=False, unsure=False, shown_site=None, pid_windows=None):
+                     seq=None, partial=None, capture=False, unsure=False, shown_site=None):
         """A message from the driver with every secret found (and every live handle's value) replaced by its handle,
         in place. window: the one window the message is about (None: it may be any window's, like a batch's or a
         script's result); bind: the window a new handle is bound to when window is None (a batch's own window); shows:
@@ -1354,9 +1354,7 @@ class CaptureState:
         window the hub can't place (a pid, app or name that matches none it knows), so any could be among its windows.
         site: the site this reply itself shows, given only for a clean read of window (the only site a handle is ever
         bound to: never one the hub remembers for the window, nor a --begin shield's); shown_site: the site the reply
-        shows whatever it is (strength only). pid_windows: for a message from no one window that names
-        a browser process whose windows the hub knows (a tab's snapshot, a read by pid), those windows: they go on
-        display, strongly, with the windows it names, instead of every window.
+        shows whatever it is (strength only).
 
         Strength: a read of a window is checked at the strength that window went on display with, and on its rule's
         site or in a --begin shield on it; a message from no one window at the strongest of its windows' (shows, bind),
@@ -1380,9 +1378,7 @@ class CaptureState:
         own_site = site                 # (the only site a handle is bound to: what this clean read itself shows)
         named = {w for w in shows if isinstance(w, int) and not isinstance(w, bool)}
         shows = named if window is None else set()      # (put on display: only for a message from no one window)
-        pid_windows = ({w for w in pid_windows if isinstance(w, int) and not isinstance(w, bool)}
-                       if window is None and pid_windows else None)
-        mine = ({home} | named | (pid_windows or set())) - {None}
+        mine = ({home} | named) - {None}
         with self.lock:
             begun = self.begun
             shown_strong = any(self.displays.get(w, {}).get("strong") for w in mine)
@@ -1408,7 +1404,7 @@ class CaptureState:
                 if window is not None and every is not None else {})
         # (only while every window's display has room: what it can still keep, and FORMS_BUDGET characters of forms)
         left = [MAX_DIGESTS - (len(index[1]) if index is not None else 0), FORMS_BUDGET]
-        kept = self._forms_for(set(found) | matched, left, {}, index) if window is None and pid_windows is None else {}
+        kept = self._forms_for(set(found) | matched, left, {}, index) if window is None else {}
         # A value every window's display saw that no handle holds now is masked; inside a --begin shield on its window
         # or in the hub's own read for a capture, it gets a fresh handle of that window (so it can be captured).
         fresh_ok = capture or bool(begun and begun["window_id"] in (None, home))
@@ -1477,7 +1473,7 @@ class CaptureState:
                 return h.text()
             n = replace_values(msg, values, handle_for) - quiet[0]
             mark = self._seq                # (a request sent from now on has a higher number)
-            if window is None and pid_windows is None:
+            if window is None:
                 self._forms_for(seen - kept.keys(), left, kept, (self.displays.get(None) or {}).get("index"))
             elif window is not None and self.displays.get(None) is not None:     # (unused while the shield is off)
                 for v in seen - digs.keys():    # (a live handle's value this message showed)
@@ -1485,13 +1481,12 @@ class CaptureState:
                         digs[v] = _digest(self._salt, v)
             newly = False
             if n:
-                on = ([window] if window is not None else sorted(shows | pid_windows) if pid_windows is not None
-                      else [None] + sorted(shows))
+                on = [window] if window is not None else [None] + sorted(shows)
                 newly = any(w not in self.displays for w in on)
                 for w in on:
-                    self._display_on(w, now - PREROLL_S, strong or pid_windows is not None)
+                    self._display_on(w, now - PREROLL_S, strong)
                     self.displays[w]["seq"] = mark
-                if window is None and pid_windows is None:
+                if window is None:
                     # Every window's display starts again: the values it saw kept (a keyed hash of their first
                     # characters, their length and a salted digest: never the value), with those it had; every window
                     # to be read again after a list sent from now on.
