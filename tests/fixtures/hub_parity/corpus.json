@@ -7937,7 +7937,7 @@
         "handle": "<H1>",
         "kind": "a personal access token",
         "site": null,
-        "window_id": null
+        "window_id": 51
        }
       ],
       "ok": true,
@@ -8040,7 +8040,7 @@
       "reason": "the vault is locked: ask the user to run `<CLI> secrets unlock` in their own terminal, then try again",
       "source": "handle",
       "status": "locked",
-      "window_id": null
+      "window_id": 51
      }
     },
     "step": "A: a capture by handle (the vault is locked)"

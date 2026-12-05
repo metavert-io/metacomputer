@@ -107,7 +107,12 @@ All notable changes to metacomputer are recorded here. The format follows
   the target; names are trimmed and case folded and matched against the titles the hub saw, and one that matches no
   window makes the result checked strongly while any rule or display exists; the action log counts every window a
   one-window read's call and result name, and holds a result with no record of its call (setting no site); a reply
-  older than a window's last site makes no handle for its stale site. Every window's shield now finds
+  older than a window's last site makes no handle for its stale site. Only a read of one window whose call and result
+  name no other window binds a handle to that window's site or sets it: a batch's, a script's or the clipboard's
+  handles are tied to no window or site and a capture of one refuses until a whole read of its window shows it; an
+  older reply with no site of its own is stale too, and a `--begin` shield's site binds only later replies; a window's
+  title or an element token the hub can't place makes the result checked strongly while any rule or display exists.
+  Every window's shield now finds
   what it saw by an exact search of every string (a keyed hash of each value's first 8 characters at every position,
   confirmed by its salted digest; values up to 64 KiB, 32 lengths, 16 million characters a message, past which reads
   don't end it): a key in a URL path, escaped quotes, brackets or a passphrase of words is masked and keeps its window
