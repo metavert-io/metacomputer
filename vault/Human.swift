@@ -49,6 +49,12 @@ BLANK = " \t\n\r\x0b\x0c\u00a0\u202f\u2009"
 # Letters that draw nothing (Hangul fillers, the blank Braille pattern): with whitespace, U+FFFC, controls and format
 # characters (zero-width ones, the soft hyphen, bidi marks) they don't count as something shown.
 BLANK_LETTERS = "\u115f\u1160\u3164\uffa0\u2800"
+# Unicode's Default_Ignorable_Code_Point (Swift's isDefaultIgnorableCodePoint): characters that draw nothing, the
+# combining grapheme joiner and the variation selectors among them.
+IGNORABLE = ((0x00AD, 0x00AD), (0x034F, 0x034F), (0x061C, 0x061C), (0x115F, 0x1160), (0x17B4, 0x17B5), (0x180B, 0x180F),
+             (0x200B, 0x200F), (0x202A, 0x202E), (0x2060, 0x206F), (0x3164, 0x3164), (0xFE00, 0xFE0F), (0xFEFF, 0xFEFF),
+             (0xFFA0, 0xFFA0), (0xFFF0, 0xFFF8), (0x1BCA0, 0x1BCA3), (0x1D173, 0x1D17A), (0xE0000, 0xE0FFF))
+GROUP_ROLES = {"grouping", "group", "panel"}    # an option group (both browsers report an <optgroup> as a panel)
 TEXT_LEAF_ROLES = {"static", "text"}    # a text leaf: it runs on inline with the text around it
 ACTIVE, EDITABLE, FOCUSED, SHOWING, READ_ONLY = 1, 7, 12, 25, 43     # AT-SPI state bits
 MAX_NODES = 6000
@@ -280,7 +286,7 @@ def page_text(tree, pid, title, origins, label, geom=None):
         nxt = in_toolbar or role == "tool bar"
         # Inside a list box: its children, and theirs through option groups (a plain list never passes it on). Both
         # browsers report an <optgroup> as a panel (seen live); role=group as a grouping.
-        box = role == "list box" or (in_box and role in ("grouping", "group", "panel"))
+        box = role == "list box" or (in_box and role in GROUP_ROLES)
         if not in_doc:
             for c in kids:
                 walk(c, depth + 1, nxt, in_doc, box)
@@ -314,7 +320,8 @@ def page_text(tree, pid, title, origins, label, geom=None):
             shown, wherever a name may stand in or a select is decided. (A line keeps all of them, for the vault to judge
             near a total; far from one they're still nothing shown, so a name stands in.)"""
             return "".join(c for c in t if c != "￼" and not c.isspace() and c not in BLANK_LETTERS
-                           and unicodedata.category(c) not in ("Cc", "Cf", "Zs", "Zl", "Zp"))
+                           and unicodedata.category(c) not in ("Cc", "Cf", "Zs", "Zl", "Zp")
+                           and not any(a <= ord(c) <= b for a, b in IGNORABLE))
 
         def shown_since(n0):
             """Whether anything that shows was read since line n0."""
@@ -362,10 +369,10 @@ def page_text(tree, pid, title, origins, label, geom=None):
             beside them, no item at all under a menu) refuses the page, unless nothing shows and the combo box's own name
             stands in for it. False: walked as any element is (a combo box with text of its own, or a widget, with nothing
             showing under a hidden part and no list of choices beside other content)."""
-            todo, items = [(c, depth + 1, False) for c in kids], []
+            todo, items = [(c, depth + 1, False, False) for c in kids], []
             other = hidden_shows = menus = item_kids = False
             while todo:
-                c, d, under_hidden = todo.pop(0)
+                c, d, under_hidden, in_list = todo.pop(0)
                 seen[0] += 1
                 if seen[0] > MAX_NODES or d > 60:
                     cut[0] = True
@@ -391,11 +398,14 @@ def page_text(tree, pid, title, origins, label, geom=None):
                     if r in ITEM_ROLES:
                         items.append(c)
                         item_kids = item_kids or bool(ck)
+                    elif r in GROUP_ROLES and in_list:
+                        pass                        # (an option group: part of the list, its label a heading in it)
                     elif r not in LIST_ROLES or (t and inked(t)):
                         other = True
                 if r in LIST_ROLES:
                     menus = True
-                todo += [(x, d + 1, under_hidden or not showing) for x in ck]
+                inner = r in LIST_ROLES or (in_list and r in GROUP_ROLES)
+                todo += [(x, d + 1, under_hidden or not showing, inner) for x in ck]
             if unclear[0]:
                 return True
             if not select:

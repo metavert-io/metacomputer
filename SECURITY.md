@@ -4177,10 +4177,11 @@ a purchase sends one.
    that don't match the U+FFFC or come in another order than the children. What a person sees is what's read: an
    accessible name only stands in where nothing visible stands, for an icon button, a link, an image or a closed widget
    with no text of its own outside its U+FFFC whose children show nothing, with or without children (any whitespace, a
-   no-break space too, zero-width and other format characters and letters that draw nothing show nothing), a list box's
+   no-break space too, zero-width, format and other default-ignorable characters and letters that draw nothing show
+   nothing), a list box's
    option, in an option group too (Firefox puts its label there), and never for a container (a section, a landmark, a
    form, a list's item). A select (a combo box
-   with no text of its own holding only menus, lists and their items) is its chosen item, the one under it marked
+   with no text of its own holding only menus, lists, their option groups and their items) is its chosen item, the one under it marked
    showing (also when Chrome hides the menu): the item's text, else its name; several items showing, an item with more
    under it, other content beside them, no item showing and no name of its own, a text and a name that differ, or in
    Chrome an item with a name and no text refuse the page, and the select's own name isn't read; so does a list of

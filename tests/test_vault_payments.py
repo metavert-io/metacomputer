@@ -3823,6 +3823,35 @@ def run(td, procs):
               "frame elsewhere is paid",
               all(v[0] == 2 for v in bad24.values()) and lines_ok24 and [v[:1] + v[2:] for v in good24.values()] == [(0, "USD 0.34")],
               ({k: v for k, v in bad24.items() if v[0] != 2}, seen24, good24))
+        # T25 (the twentieth review): default-ignorable characters (U+034F, variation selectors) show nothing; an option
+        # group in a select is part of its list, not other content.
+        away25 = [leaf20("Total $0.12"), leaf20("Place order"), leaf20("Returns"), leaf20("Help")]
+        pages25 = {
+            "a childless button 'Total $1000.00' with text U+034F, lines away": away25 + [el20("push button", "Total $1000.00", "\u034f", [])],
+            "a button 'Total $1000.00' with text U+FE0F U+FFFC and an empty icon, lines away": away25 + [el20("push button", "Total $1000.00",
+                                                                                                          "\ufe0f\ufffc", [icon21])],
+            "a select whose chosen item's text is U+FE0F with a blank name, lines away": away25 + [sel21("", opt21("USD", "USD", False), opt21("", "\ufe0f"))],
+        }
+        seen25 = {k: lines21(v) for k, v in pages25.items()}
+        bad25 = {k: human20(v) for k, v in pages25.items()}
+        good25 = {
+            "a Firefox select with an option group showing (Spain chosen), elsewhere": human20([el20("paragraph", "", "\ufffc", [ff22("Country",
+                el20("panel", "Europe", "\u200bEurope\ufffc\ufffc", [ffopt22("France", False), ffopt22("Spain")]))]),
+                leaf20("Order summary", "heading"), leaf20("Total $0.35")]),
+            "a Chrome select with an option group showing under its hidden menu (Spain chosen), elsewhere": human20([el20("paragraph", "", "\ufffc", [
+                el20("combo box", "Country", "\ufffc", [hidmenu23(el20("panel", "Europe", "\ufffc\ufffc", [opt21("France", "France", False), opt21("Spain", "Spain")]))])]),
+                leaf20("Order summary", "heading"), leaf20("Total $0.36")]),
+        }
+        lines_ok25 = all(seen25[k][-1].strip().startswith("Total $1000.00") for k in list(pages25)[:2])
+        for n25 in ("human-totals", "human-befores", "human-cuts", "human-cut"):
+            sunflag(n25)
+        sflag("read-text", "Total $1.00")
+        check("T25: an agent card pays nothing at a human-mode page with a button \"Total $1000.00\" lines away whose text is U+034F "
+              "(no children) or U+FE0F with an empty icon, or a select lines away whose chosen item's text is U+FE0F with a blank "
+              "name; selects whose option group shows (Firefox) or shows under the hidden menu (Chrome) are paid",
+              all(v[0] == 2 for v in bad25.values()) and lines_ok25
+              and [v[:1] + v[2:] for v in good25.values()] == [(0, "USD 0.35"), (0, "USD 0.36")],
+              ({k: v for k, v in bad25.items() if v[0] != 2}, seen25, good25))
         check("T9: an agent card at a page whose total has an invisible character after a space, punctuation after the spaces, "
               "or a second currency two spaces on, pays nothing (refused: can't be read one way only, or two currencies); and "
               "the selftest's shapes (any character outside printable ASCII and the known symbols refused; 12.34  USD and "
