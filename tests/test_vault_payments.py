@@ -795,6 +795,15 @@ def n1_log_paths(td, cardmask, M):
         err = repr(e)
     logs = "".join(open(os.path.join(dp, f), errors="replace").read() for root in (henv["MCOMP_LOG_DIR"], henv["MCOMP_RUN_DIR"])
                    for dp, _, fs in os.walk(root) for f in fs if not f.endswith((".sock", ".lock")))
+
+    def own_words(text):
+        # What the hub wrote, without what it always adds: each log line's time and "[hub <pid>]" (this process's pid,
+        # which can hold any digits) and this run's temporary folder in a path it names.
+        text = re.sub(r"(?m)^\S+ \[hub \d+\] ", "", text) if isinstance(text, str) else text
+        for d in {td, os.path.realpath(td)}:
+            text = text.replace(d, "<td>") if isinstance(text, str) else text
+        return text
+    err, logs = own_words(err), own_words(logs)
     check("N1, R14: a connection that fails answers with what the hub derived from the driver's stderr (a count, fixed classes), never "
           "its text, and the hub's log holds none of it either", isinstance(err, str) and "4242" not in err and "cannot reach" not in err
           and "line(s) to stderr" in err and "4242" not in logs and "cannot reach" not in logs, (err, logs[-300:]))
@@ -814,6 +823,7 @@ def n1_log_paths(td, cardmask, M):
         err3 = repr(e)
     logs3 = "".join(open(os.path.join(dp, f), errors="replace").read() for root in (henv3["MCOMP_LOG_DIR"], henv3["MCOMP_RUN_DIR"])
                     for dp, _, fs in os.walk(root) for f in fs if not f.endswith((".sock", ".lock")))
+    err3, logs3 = own_words(err3), own_words(logs3)
     check("R22: a driver line shaped like metacomputer's own refusal, a card number and CVC in its fields, reaches neither the "
           "answer nor the hub's log: the hub says which refusal, in its own words and with the VM it pinned",
           isinstance(err3, str) and "4242" not in err3 + logs3 and "731" not in err3 + logs3
