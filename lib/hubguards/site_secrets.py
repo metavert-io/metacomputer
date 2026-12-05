@@ -160,7 +160,7 @@ class SiteSecrets:
             # The hub's own read for a capture from a window (its clipboard): that window's, never every window's.
             one, wid = True, own
         site = secretmask.site_of(res, tool) if res is not None else None
-        listed, seen_ids, listed_pids = None, None, None
+        listed, seen_ids = None, None
         if tool in ("list_windows", "launch_app") and res is not None and not res.get("isError"):
             sc = res.get("structuredContent") if isinstance(res.get("structuredContent"), dict) else {}
             ws = sc.get("windows") if isinstance(sc.get("windows"), list) else [sc] if tool == "launch_app" else None
@@ -168,8 +168,6 @@ class SiteSecrets:
                 seen_ids = [w.get("window_id") if isinstance(w, dict) else None for w in ws]
                 if tool == "list_windows" and unfiltered_list(args):
                     listed = seen_ids
-                    listed_pids = {w.get("pid") for w in ws if isinstance(w, dict) and isinstance(w.get("pid"), int)
-                                   and not isinstance(w.get("pid"), bool)}
         problem = (secretmask.read_problem(args, res) if one and tool == "get_window_state" and own is None
                    else "not a whole read (only get_window_state's can be)")
         # (whether it newly put a window on display is judged inside mask_message, under the lock, as it does)
@@ -182,24 +180,14 @@ class SiteSecrets:
         clean = (one and wid is not None and not (shows - {wid}) and not unresolved
                  and not tab_snapshot(tool, args))
         # (an unclean read is a reply from no one window: it drains no display and counts no window as read whole; its
-        # own site still counts for strength). One that names a browser process whose windows the hub knows (a tab's
-        # snapshot of a target a bind read minted, a read by pid, one whose result names another window) puts those
-        # windows on display, strongly, rather than every window; only when every window was listed since that
-        # browser showed up (the last whole list showed its pid), else every window (fail-closed).
-        pid_windows = None
-        if not clean and res is not None:
-            bp = pid
-            if bp is None and isinstance(args.get("target_id"), str):
-                bp = (getattr(self, "target_pid", None) or {}).get(args["target_id"])
-            if isinstance(bp, int) and not isinstance(bp, bool) and bp in (getattr(self, "listed_pids", None) or ()):
-                pid_windows = {w for w, p in dict(getattr(self, "window_pid", None) or {}).items() if p == bp} or None
+        # own site still counts for strength)
         n, _made, newly = self.capture.mask_message(msg, wid if clean else None, pid, site if clean else None,
                                                     whole=clean and res is not None and problem is None,
                                                     bind=None, tool_answer=bool(tool), shows=shows,
                                                     seq=seq, partial=problem,
                                                     unsure=bool(unresolved) or tab_snapshot(tool, args),
                                                     capture=key is not None and key in self.capture_ctx,
-                                                    shown_site=site, pid_windows=pid_windows)
+                                                    shown_site=site)
         # What a reply says of windows changes the hub's state only once it was checked (mask_message raises when it
         # can't be: nothing changes then). The reply's own site went to mask_message directly. The hub's own read
         # learns the site it showed (read before anything was masked) only now, and only from a result that isn't an
@@ -213,17 +201,6 @@ class SiteSecrets:
                 self.capture.forget_site(wid, seq)     # a whole read that shows no site the hub trusts
         if seen_ids is not None:
             self.capture.windows_seen(seen_ids)
-        if listed_pids is not None and not n and all(isinstance(i, int) and not isinstance(i, bool) for i in listed):
-            self.listed_pids = listed_pids
-        if (tool == "get_browser_state" and not tab_snapshot(tool, args) and isinstance(pid, int) and res is not None
-                and not res.get("isError") and hasattr(self, "target_pid")):
-            # (a bind read by pid and window: the target it minted is that browser's, for its tabs' snapshots later)
-            sc = res.get("structuredContent") if isinstance(res.get("structuredContent"), dict) else {}
-            if isinstance(sc.get("target_id"), str) and sc["target_id"]:
-                self.target_pid[sc["target_id"][:200]] = pid
-                self.target_pid.move_to_end(sc["target_id"][:200])
-                while len(self.target_pid) > 2048:
-                    self.target_pid.popitem(last=False)
         # A list of every window counts only once its own reply was checked, and only when it showed nothing (a key in
         # a window's title keeps every display as it was).
         if listed is not None and not n:
