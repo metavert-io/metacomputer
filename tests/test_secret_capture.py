@@ -208,6 +208,10 @@ for line in sys.stdin:
     elif name == "page" and w:
         body = " ".join("%s: %s" % (l, v) for _r, l, v in w.get("rows") or [])
         ok(mid, body, {"url": w.get("url"), "text": body, "source": "javascript"})
+    elif name == "get_browser_state" and w and w.get("browser_error"):
+        # (as the real driver for a window that isn't an attached browser's)
+        ok(mid, "browser_route_unavailable: window %s isn't a browser this driver can read" % a.get("window_id"),
+           {"error": "browser_route_unavailable"}, err=True)
     elif name == "get_browser_state" and w:
         refs = [{"ref": "p1:%d" % i, "role": r, "name": l, "value": v, "frame": "main"}
                 for i, (r, l, v) in enumerate(w.get("browser_rows") or w.get("rows") or [])]
@@ -2493,6 +2497,10 @@ def fix12_checks():
           (UNL in dumps(m_other), UNL in dumps(m_none)))
 
     base_world()
+    ws = json.load(open(os.path.join(STATE, "world.json")))["windows"]
+    ws["77"] = {"pid": 50, "app": "browser", "title": "Gone", "url": None, "rows": [], "no_tree": True,
+                "browser_error": True}                  # (from round 13: both reads fail)
+    world(windows=ws)
     r = Running(MCOMP_VAULT_DIR=vd)
     renv = dict(r.env)
     h = mcomp_sdk.Hub(env=renv, kind="sdk", timeout=60).connect()
@@ -2557,6 +2565,93 @@ def fix12_checks():
         text = "".join(open(p).read() for p in glob.glob(os.path.join(TD, "actions-r12", "**", "*.jsonl"), recursive=True))
         check("the action log holds a tab's snapshot while a rule exists, even one naming a window it knows (an error "
               "that echoes page text)", text and UNL not in text, UNL in text)
+    finally:
+        for k_, x in saved.items():
+            os.environ.pop(k_, None) if x is None else os.environ.__setitem__(k_, x)
+
+
+def fix13_checks():
+    print("# review fixes, round 13: the capture read works when either read does; every tab tool is a tab's snapshot")
+    V1, V2, V3 = "Lk4Wq9Zm2Xr7" + "Tc5Vn8Hb3Pd6", "Mz7Rq2Kx9Lw4" + "Vd6Tc1Hn8Pb3", "Qd3Lx8Wz5Kr1" + "Vn6Tm9Hc2Pb7"
+    UNL = "Ux4Kq8Wz2Ln6" + "Vc9Rd3Tm7Pb1Fs5Gx0J"
+    lab = "Secret access key "
+    vd = os.path.join(TD, "v-rules13")
+    os.makedirs(vd, exist_ok=True)
+    with open(os.path.join(vd, secretmask.SITES_FILE), "w") as fh:
+        json.dump({"sites": [CONSOLE]}, fh)
+    base_world()
+    ws = json.load(open(os.path.join(STATE, "world.json")))["windows"]
+    ws[str(W_TERM)]["browser_error"] = True                     # (a terminal: the browser route refuses)
+    ws["78"] = {"pid": 56, "app": "browser", "title": "Keys", "url": CONSOLE + "/keys", "rows": [], "no_tree": True}
+    ws["79"] = {"pid": 57, "app": "browser", "title": "Gone", "url": None, "rows": [], "no_tree": True,
+                "browser_error": True}
+    world(windows=ws)
+    r = Running(MCOMP_VAULT_DIR=vd)
+    renv = dict(r.env)
+    h = mcomp_sdk.Hub(env=renv, kind="sdk", timeout=60).connect()
+    cap = r.hub.capture
+    try:
+        read(h, "list_windows", {})
+
+        def fake(key, tool, args, result):
+            r.hub.pending[key] = {"client": None, "id": key, "method": "tools/call", "gen": r.hub.up_gen,
+                                  "t0": time.time(), "seq": cap.next_seq(), "tool": tool, "args": args}
+            try:
+                m = {"jsonrpc": "2.0", "id": key, "result": result}
+                r.hub.mask_secrets(m)
+                return m
+            finally:
+                r.hub.pending.pop(key, None)
+
+        def capture(m, name):
+            res = cli(dict(renv), handle_in(dumps(m)) or "hzzzzzz", "--as", name, "--json")
+            return res.returncode, jres(res)
+        mt = fake("c102.1", "get_window_state", {"pid": 52, "window_id": W_TERM, "query": "Secret"},
+                  {"content": [{"type": "text", "text": lab + V1}]})
+        t_rc, t_j = capture(mt, "proj/R13T")
+        mp = fake("c102.2", "get_browser_state", {"pid": 56, "window_id": 78},
+                  {"content": [{"type": "text", "text": lab + V2}], "structuredContent": {"url": CONSOLE + "/keys"}})
+        bound = cap.handles.get(handle_in(dumps(mp)) or "")
+        p_rc, p_j = capture(mp, "proj/R13P")
+        mg = fake("c102.3", "get_window_state", {"pid": 57, "window_id": 79, "query": "Secret"},
+                  {"content": [{"type": "text", "text": lab + V3}]})
+        g_rc, g_j = capture(mg, "proj/R13G")
+        check("the capture read works when either read does: a terminal (tree whole, the browser route refuses) and "
+              "page-mode Chrome (an empty tree, the browser's answer on the handle's site) go on to the vault; only "
+              "both failing refuses", t_j.get("status") != "denied" and bound is not None and bound.site == CONSOLE
+              and p_j.get("status") != "denied" and g_rc == 2 and "couldn't be read whole" in g_j.get("reason", ""),
+              (t_rc, t_j, p_rc, p_j, g_rc, g_j))
+        mc = fake("c102.4", "browser_click", {"target_id": "bt-1", "tab_id": "tab-1", "ref": "p1:3"},
+                  {"content": [{"type": "text", "text": f"clicked near {UNL}"}]})
+        check("any call carrying a tab or target id counts as a tab's snapshot: masked at full strength while a rule "
+              "exists", UNL not in dumps(mc), dumps(mc)[:160])
+    finally:
+        try:
+            h.close()
+        except Exception:      # noqa: BLE001
+            pass
+        r.stop()
+        base_world()
+
+    saved = {k_: os.environ.get(k_) for k_ in ("MCOMP_RUN_DIR", "MCOMP_VAULT_DIR", "MCOMP_ACTION_LOG_DIR",
+                                              "MCOMP_ACTION_LOG_KEY", "MCOMP_ACTION_LOG_TEXT")}
+    run_empty = os.path.join(TD, "run-empty13")
+    os.makedirs(run_empty, exist_ok=True)
+    os.environ.update(MCOMP_RUN_DIR=run_empty, MCOMP_VAULT_DIR=vd, MCOMP_ACTION_LOG_DIR=os.path.join(TD, "actions-r13"),
+                      MCOMP_ACTION_LOG_KEY=os.path.join(TD, "actionkey13", "action-log"), MCOMP_ACTION_LOG_TEXT="keep")
+    try:
+        log = actionlog.ActionLog({"bridge_pid": 1}, cfg=actionlog.settings())
+        log.call("u1", "get_window_state", {"window_id": 34, "pid": 1})
+        t = '- [0] frame "W"\n  - [1] tool bar "Navigation"\n    - [2] push button "Back"\n  - [3] document web "W"'
+        log.result("u1", "get_window_state", {"result": {"content": [{"type": "text", "text": t}], "structuredContent": {
+            "tree_markdown": t, "truncated": False, "elements_complete": True, "returned_element_count": 4,
+            "total_element_count": 4}}})
+        log.call("u2", "browser_type", {"target_id": "bt-1", "tab_id": "tab-c", "window_id": 34, "text": "x"})
+        log.result("u2", "browser_type", {"result": {"content": [{"type": "text", "text": f"typed near {UNL}"}]}})
+        log.close()
+        text = "".join(open(p).read() for p in glob.glob(os.path.join(TD, "actions-r13", "**", "*.jsonl"), recursive=True))
+        check("the action log holds a tab tool's result while a rule exists, even one naming a window it knows",
+              text and UNL not in text, UNL in text)
     finally:
         for k_, x in saved.items():
             os.environ.pop(k_, None) if x is None else os.environ.__setitem__(k_, x)
@@ -4259,6 +4354,7 @@ def main():
         safe("review fixes, round 11 (every window's shield: the state)", fix11_shield_state_checks)
         safe("review fixes, round 12 (site-less captures, tab snapshots, a browser's windows, --begin's site)",
              fix12_checks)
+        safe("review fixes, round 13 (the capture read, every tab tool)", fix13_checks)
         scan_checks()
     finally:
         for p in procs:

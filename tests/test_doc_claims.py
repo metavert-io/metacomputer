@@ -5087,12 +5087,16 @@ def capture_claims():
         ("SECURITY.md", r"reads that window's address bar again, in a read of its own, and refuses unless it shows the\s+handle's site now \(a read that can't be made or shows no site refuses",
          lambda m: "ok, now, _els = self.window_read(h.window, h.pid if h.pid is not None else pid)" in hub
          and "if not ok or now != h.site:" in hub and "h2, why = self.capture.take(h.hid, window)" in hub
-         and "site = seen.get(\"site\")" in hub and "return ok, site, els" in hub and '"tree_format": "both"' in hub
+         and "site = seen.get(\"site\") if tree_ok else None" in hub and "return tree_ok or ok2, site, els" in hub and '"tree_format": "both"' in hub
          and 'self.ask_for_capture("get_browser_state", {"pid": pid, "window_id": window, "include_screenshot": False},' in hub),
-        ("SECURITY.md", r"or when its window can't be read whole\s+now \(a closed window, an unknown pid, a read that failed, was refused or was cut short\); the handle is taken again\s+after that read, and only what it says then counts",
+        ("SECURITY.md", r"or when its window can't be read\s+now: neither its tree, read whole, nor the browser's answer for its tab \(a closed window, an unknown pid, reads that\s+failed, were refused or were cut short; a browser route that refuses a terminal's window, say, is no failure when\s+the tree was read whole\). The site it shows is the browser's when it answered with one, else the whole tree's. The\s+handle is taken again after that read, and only what it says then counts",
          lambda m: "                elif not ok:\n                    return no(\"denied\", f\"window {h.window} couldn't be read whole now" in hub
-         and "ok = secretmask.read_problem(args, res) is None" in hub and "            ok = ok and ok2" in hub
+         and "tree_ok = tree_wf and secretmask.read_problem(args, res) is None" in hub
+         and "        return tree_ok or ok2, site, els" in hub and "        if ok2 and seen2.get(\"site\"):\n            site = seen2[\"site\"]" in hub
          and "                h = h2\n" in hub),
+        ("SECURITY.md", r"a tab's snapshot \(any call with a `tab_id` or `target_id`: `get_browser_state`'s, and every\s+tab tool's, `browser_click`, `browser_type`, `browser_navigate`...\)",
+         lambda m: 'return any(o.get(k) not in (None, "") for o in objs for k in ("tab_id", "target_id"))' in hub
+         and 'objs = [args] + [a for _t, a in steps_of(args) if isinstance(a, dict)] if tool == "run_steps" else [args]' in hub),
         ("SECURITY.md", r"Right\s+before the value leaves, under the dispatch lock, it looks again for a handoff and for the controller",
          lambda m: "with owners.acting():\n                    why = before_send() if before_send else None" in hub
          and "res = self.vault_request(req, CAPTURE_VAULT_S, before_send=last_look)" in hub),
@@ -5292,7 +5296,7 @@ def capture_claims():
          lambda m: "            if h.window is None:\n                return None, (f\"handle {hid} was read in a batch, a script or the clipboard" in sm),
         ("SECURITY.md", r"a read\s+counts only once its reply was checked and isn't an error: one the check refused shows no site",
          lambda m: hub.index("n, _made, newly = self.capture.mask_message(") < hub.index('ctx["seen"]["site"] = site if clean and res is not None and not res.get("isError") else None')
-         and 'site = seen2.get("site") if ok2 else None' in hub),
+         and 'if ok2 and seen2.get("site"):' in hub),
         ("SECURITY.md", r"a page that moves the key from one window into another between those reads can\s+end it while the key still shows, and a popup or popover that no list names",
          lambda m: 'if not ints - d["clean"]:' in sm and "w in self.listed_ever" in sm),
         ("SECURITY.md", r"a rules file that can't be read or parsed counts every site as a rule's",

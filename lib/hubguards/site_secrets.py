@@ -26,10 +26,13 @@ LIST_QUIET_ARGS = ("session",)
 
 
 def tab_snapshot(tool, args):
-    """Whether a call is a snapshot of a browser tab chosen by its tab_id or target_id (get_browser_state's second
-    mode): it may be a background tab or another window's, so it says nothing of what its window_id shows."""
-    return tool == "get_browser_state" and isinstance(args, dict) and any(
-        args.get(k) not in (None, "") for k in ("tab_id", "target_id"))
+    """Whether a call works on a browser tab chosen by its tab_id or target_id (get_browser_state's second mode, and
+    every tab tool: browser_click, browser_type, browser_navigate...; a batch's steps too): it may be a background tab
+    or another window's, so it says nothing of what its window_id shows."""
+    if not isinstance(args, dict):
+        return False
+    objs = [args] + [a for _t, a in steps_of(args) if isinstance(a, dict)] if tool == "run_steps" else [args]
+    return any(o.get(k) not in (None, "") for o in objs for k in ("tab_id", "target_id"))
 
 
 def unfiltered_list(args):

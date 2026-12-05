@@ -119,7 +119,8 @@ All notable changes to metacomputer are recorded here. The format follows
   pid or app without a window id is always unresolved; the hub's own words are masked with what every window's shield
   saw, strongly while a shield or hold is on. A site-less handle's capture also refuses when its window can't be read
   whole now, and takes the handle again after that read; a tab's snapshot is unsure (strong while a rule or display
-  exists) and held in the action log; a `--begin` shield's site
+  exists) and held in the action log (any call carrying a tab or target id: every tab tool's too); the capture read
+  works when either the whole tree or the browser's answer does (a terminal, page-mode Chrome); a `--begin` shield's site
   counts only for calls that name its window (or none); the hub's own words are masked with no allowance for words.
   Every window's shield now finds
   what it saw by an exact search of every string (a keyed hash of each value's first 8 characters at every position,
