@@ -25,6 +25,13 @@ ONE_WINDOW_READS = ("get_window_state", "verify_state", "get_browser_state", "pa
 LIST_QUIET_ARGS = ("session",)
 
 
+def tab_snapshot(tool, args):
+    """Whether a call is a snapshot of a browser tab chosen by its tab_id or target_id (get_browser_state's second
+    mode): it may be a background tab or another window's, so it says nothing of what its window_id shows."""
+    return tool == "get_browser_state" and isinstance(args, dict) and any(
+        args.get(k) not in (None, "") for k in ("tab_id", "target_id"))
+
+
 def unfiltered_list(args):
     """Whether a list_windows call lists every window: no app, no pid (0 and "0" are filters too), on_screen_only absent
     or exactly false, and no other argument but a session."""
@@ -44,8 +51,7 @@ def _spec_windows(hub, spec, unresolved=None):
     and the last window list the guards read: _named), a window's by its title (likewise). Names are trimmed and case
     folded, as the driver matches them; a match is containment: more windows, never fewer. A spec with a window_id
     names that window alone (the driver aims there, and so does the action log): its pid, app or name add nothing.
-    unresolved: a list that gets the spec when a pid or app in it matches no window the hub knows, and whenever it
-    names a window by its title."""
+    unresolved: a list that gets the spec whenever it names a pid, an app or a window's title (with no window_id)."""
     ids = set()
     if not isinstance(spec, dict):
         return ids
@@ -64,15 +70,15 @@ def _spec_windows(hub, spec, unresolved=None):
         (w.get("window_id"), _name(str(w.get("app", ""))), _name(str(w.get("title", "")))) for w in listed
         if isinstance(w, dict) and isinstance(w.get("window_id"), int) and not isinstance(w.get("window_id"), bool)]
     missed = False
+    # A pid's, an app's or a title's windows the hub knows count, and the target stays unresolved: what it has seen
+    # can't prove there's no other window (a new one, a popup) the name or pid now means (as the action log reads it).
     if pid is not None:
-        got = {w for w, p in owners_.items() if p == pid}
-        missed = missed or not got
-        ids |= got
+        ids |= {w for w, p in owners_.items() if p == pid}
+        missed = True
     if app:
         pids = {p for p, a in dict(getattr(hub, "app_of", None) or {}).items() if app in _name(str(a))}
-        got = {w for w, p in owners_.items() if p in pids} | {w for w, a, _t in known if app in a}
-        missed = missed or not got
-        ids |= got
+        ids |= {w for w, p in owners_.items() if p in pids} | {w for w, a, _t in known if app in a}
+        missed = True
     if win:
         # A title the hub saw can't prove which live window a name matches now (titles change: the guards and the
         # action log don't trust them either): its matches count, and the name stays unresolved.
@@ -88,8 +94,8 @@ def named_windows(hub, tool, args, res=None, unresolved=None):
     window_id (a nested target too), pid, app and window name (where no window_id is beside them: _spec_windows) and,
     for a batch, each step's (its action's, its wait_for's and expect's), its observation's, its steps' specs, and the
     window its result says it observed; an element token's window too (the read that handed it out: hub.snapshots).
-    unresolved: a list that gets each spec whose pid or app matches no window the hub knows, that names a window by
-    its title, or whose element token's read the hub doesn't know (or named no window). hub None (the
+    unresolved: a list that gets each spec that names a pid, an app or a window's title with no window_id beside it,
+    or whose element token's read the hub doesn't know (or named no window). hub None (the
     action-log relay): without the hub's model of the batch, its snapshots or what it knows of pids and names, the ids
     the call and its steps name."""
     objs = [window_keys(args)]
@@ -170,12 +176,17 @@ class SiteSecrets:
         # Only a read of one window whose call and result name no other window says what that window shows: its site
         # binds its handles and is remembered. A batch, a script or any other reply binds no handle to a window or a
         # site (bind None: a capture of one refuses until a read of its window shows it), whatever windows it names.
-        clean = one and wid is not None and not (shows - {wid}) and not unresolved
-        n, _made, newly = self.capture.mask_message(msg, wid if one else None, pid, site if clean else None,
-                                                    whole=one and res is not None and problem is None,
+        # A browser tab's snapshot (get_browser_state by tab_id or target_id) may be any tab's, not the window's.
+        clean = (one and wid is not None and not (shows - {wid}) and not unresolved
+                 and not tab_snapshot(tool, args))
+        # (an unclean read is a reply from no one window: it drains no display and counts no window as read whole; its
+        # own site still counts for strength)
+        n, _made, newly = self.capture.mask_message(msg, wid if clean else None, pid, site if clean else None,
+                                                    whole=clean and res is not None and problem is None,
                                                     bind=None, tool_answer=bool(tool), shows=shows,
                                                     seq=seq, partial=problem, unsure=bool(unresolved),
-                                                    capture=key is not None and key in self.capture_ctx)
+                                                    capture=key is not None and key in self.capture_ctx,
+                                                    shown_site=site)
         # What a reply says of windows changes the hub's state only once it was checked (mask_message raises when it
         # can't be: nothing changes then). The reply's own site went to mask_message directly. The hub's own read
         # learns the site it showed (read before anything was masked) only now, and only from a result that isn't an
@@ -197,7 +208,7 @@ class SiteSecrets:
         shots = 0
         # A message that showed a secret loses its own screenshots whatever is on display after it (a value no handle
         # holds, too long for one, puts no window on display for long); and any while a window is.
-        if res is not None and (n or (self.capture.shielded(wid) if one and wid is not None else self.capture.any_shield())):
+        if res is not None and (n or (self.capture.shielded(wid) if clean else self.capture.any_shield())):
             shots = secretmask.strip_screens(res)
         return n, newly, shots
     @staticmethod
@@ -209,10 +220,14 @@ class SiteSecrets:
         more = self.capture.every_window_words()
         return text + (" " + more if more else "")
     def mask_own_text(self, text):
-        """Text of the hub's own (a reason, a note) with every value it holds and every key the detectors find masked."""
+        """Text of the hub's own (a reason, a note, the closing notice it logs) with every value it holds, what every
+        window's shield saw and every key the detectors find masked (every long random string while any shield or
+        hold is on)."""
         try:
             box = [text]
             self.capture.scrub(box)
+            # (and what every window's shield saw, and every long random string while any shield or hold is on)
+            self.capture.mask_texts(box, strong=self.capture.any_shield() or self.capture.held())
             return secretmask.mask_text(box[0], extra=self.capture.held_values())
         except Exception:      # noqa: BLE001
             return "[withheld]"

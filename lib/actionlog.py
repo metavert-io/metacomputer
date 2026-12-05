@@ -147,8 +147,9 @@ def _rule_site_read(msg, tool, args=None, sites=None, seq=None):
         # relay knows as it was.
         reply = (isinstance(msg, dict) and msg.get("method") is None and ("result" in msg) != ("error" in msg)
                  and ("result" not in msg or isinstance(msg["result"], dict)))
+        from hubguards.site_secrets import tab_snapshot
         if (sites is not None and reply and one and wid is not None and wins == {wid} and res is not None
-                and not res.get("isError")):
+                and not res.get("isError") and not tab_snapshot(tool, args)):   # (a tab's snapshot: any tab's)
             old = sites.get(wid)
             n = seq if isinstance(seq, int) else 0
             if old is None or old[1] <= n:

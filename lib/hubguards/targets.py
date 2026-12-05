@@ -355,10 +355,11 @@ class Targets:
 def learn(hub, r):
     """RESULT: what the hub learns from an answer (apps, windows, whose element tokens a read handed out)."""
     tool = r.tool
-    if tool in ("list_windows", "launch_app", "get_window_state", "list_apps", "get_desktop_state", "run_steps"):
+    if tool in ("list_windows", "launch_app", "get_window_state", "list_apps", "get_desktop_state", "run_steps",
+                "get_browser_state", "page"):
         saw = getattr(hub, "saw_windows", None)
         if saw is not None and tool in ("list_windows", "launch_app") and not (r.res or {}).get("isError"):
             saw(r.res)                       # (windows a list showed: lib/secretmask.py windows_seen)
         # also whose element tokens a read handed out (guarded_target)
-        hub.learn_apps(r.sc, by_name=tool not in ("get_desktop_state", "run_steps"))
+        hub.learn_apps(r.sc, by_name=tool not in ("get_desktop_state", "run_steps", "get_browser_state", "page"))
     return None

@@ -2067,8 +2067,9 @@ def fix9_checks():
     e = site_secrets.named_windows(k, "run_steps", {"steps": [step], "observe": {"window": "No such window"}}, None,
                                    miss2)
     check("names are trimmed and case folded and titles come from the lists and reads the hub saw; a name that "
-          "matches no window is unresolved (and, from round 10, a window's title always is)",
-          c == {16, 28} and d == {16, 28, 34} and miss == [{"window": " IAM Console "}] and e == {16} and miss2,
+          "matches no window is unresolved (and, from round 10, a window's title always is; from round 11, an app too)",
+          c == {16, 28} and d == {16, 28, 34} and miss == [{"window": " IAM Console "}, {"app": " FIREFOX "}]
+          and e == {16} and miss2,
           (c, d, miss, e, miss2))
 
     vd = os.path.join(TD, "v-rules9")
@@ -2327,6 +2328,145 @@ def fix10_checks():
             pass
         r.stop()
         base_world()
+
+
+def fix11_checks():
+    print("# review fixes, round 11: a handle's site is only what its own read showed; strength counts every site a "
+          "call touches; tab snapshots; pids and apps; the hub's own words")
+    import types
+    from hubguards import site_secrets, targets
+    VA, VB, VC, VD, VE, VF = ("Rm4Kx8Wq2Lz6" + "Tc9Vn3Hp7Bd1", "Jq7Nz2Xc5Lw9" + "Kp3Vm8Rt1Hd6", "Fz8Lq3Wn6Xk1" + "Mc4Rv9Tp2Hb7",
+                              "Pw2Kd7Zn4Lx9" + "Qc6Vr1Tm8Hs3", "Nb5Xq9Lw3Kz7" + "Rd2Vc6Tm1Hp8", "Hx3Kq7Wz1Ln5" + "Vc9Rd2Tm6Pb4")
+    UNL = "Zq9Xw2Lp7Mn4" + "Bv8Cr3Ty6Ud1Ef5Gh0J"           # (unlabelled: masked only strongly)
+    lab = "Secret access key "
+
+    class Known:
+        snapshots = {}
+        window_pid = collections.OrderedDict([(28, 73)])
+        app_of = collections.OrderedDict([(73, "firefox")])
+        window_title = collections.OrderedDict()
+        _named = None
+    m1, m2 = [], []
+    a = site_secrets.named_windows(Known(), "run_steps", {"steps": [{"tool": "press_key", "args": {"key": "a", "pid": 73}}]},
+                                   None, m1)
+    b = site_secrets.named_windows(Known(), "run_steps", {"steps": [{"tool": "press_key", "args": {"key": "a",
+                                                                                                   "app": "firefox"}}]},
+                                   None, m2)
+    hubx = types.SimpleNamespace(window_pid=collections.OrderedDict(), app_of=collections.OrderedDict(),
+                                 snapshots=collections.OrderedDict(), window_title=collections.OrderedDict(),
+                                 saw_windows=lambda r: None)
+    hubx.learn_apps = types.MethodType(targets.Targets.learn_apps, hubx)
+    hubx._remember = targets.Targets._remember
+    targets.learn(hubx, types.SimpleNamespace(tool="get_browser_state", sc={"pid": 77, "window_id": 99}, res={}))
+    check("a pid or an app with no window id beside it leaves its target unresolved, even when the hub knows windows "
+          "of it; a browser read teaches the hub its window's pid", 28 in a and m1 and 28 in b and m2
+          and hubx.window_pid.get(99) == 77, (a, m1, b, m2, dict(hubx.window_pid)))
+
+    vd = os.path.join(TD, "v-rules11")
+    os.makedirs(vd, exist_ok=True)
+    with open(os.path.join(vd, secretmask.SITES_FILE), "w") as fh:
+        json.dump({"sites": [CONSOLE]}, fh)
+    base_world()
+    r = Running(MCOMP_VAULT_DIR=vd)
+    h = mcomp_sdk.Hub(env=dict(r.env), kind="sdk", timeout=60).connect()
+    cap = r.hub.capture
+    try:
+        read(h, "list_windows", {})
+
+        def fake(key, tool, args, result):
+            r.hub.pending[key] = {"client": None, "id": key, "method": "tools/call", "gen": r.hub.up_gen,
+                                  "t0": time.time(), "seq": cap.next_seq(), "tool": tool, "args": args}
+            try:
+                m = {"jsonrpc": "2.0", "id": key, "result": result}
+                r.hub.mask_secrets(m)
+                return m
+            finally:
+                r.hub.pending.pop(key, None)
+
+        def site_of_handle(m):
+            x = cap.handles.get(handle_in(dumps(m)) or "")
+            return (x.window, x.site) if x is not None else "no handle"
+        # page mode: a tab's snapshot on a rule's site, with no window id, is masked strongly
+        mp = fake("c100.0", "get_browser_state", {"target_id": "bt-1", "tab_id": "tab-1"},
+                  {"content": [{"type": "text", "text": f"semantic snapshot: {UNL}"}],
+                   "structuredContent": {"url": CONSOLE + "/keys", "content_refs": [{"name": UNL}]}})
+        check("a page-mode snapshot of a rule's site, with no window id, is masked at full strength (an unlabelled key)",
+              UNL not in dumps(mp), dumps(mp)[:200])
+
+        def tree(url, value):
+            rows = ['- [0] frame "W"', '  - [1] tool bar "Navigation"',
+                    f'    - [2] combo box "Search or enter address" value="{url}"', '  - [3] document web "W"',
+                    f'    - [4] text "Secret access key" value="{value}"']
+            t = "\n".join(rows)
+            return {"content": [{"type": "text", "text": t}], "structuredContent": {
+                "tree_markdown": t, "truncated": False, "elements_complete": True, "returned_element_count": 5,
+                "total_element_count": 5, "window_id": W_CONSOLE}}
+        cap.saw_site(W_CONSOLE, CONSOLE)
+        ma = fake("c100.1", "get_window_state", {"pid": 50, "window_id": W_CONSOLE}, tree("http://evil.example.com/x", VA))
+        hid_a = handle_in(dumps(ma))
+        bound_a = site_of_handle(ma)
+        cap.saw_site(W_CONSOLE, CONSOLE)                    # (the page went back to the rule's site)
+        took = cap.take(hid_a or "hzzzzzz")
+        mb = fake("c100.2", "get_window_state", {"pid": 50, "window_id": W_CONSOLE, "query": "Secret"},
+                  {"content": [{"type": "text", "text": lab + VB}]})
+        mc = fake("c100.3", "get_browser_state", {"target_id": "bt-1", "tab_id": "tab-evil", "window_id": W_CONSOLE},
+                  {"content": [{"type": "text", "text": lab + VC}], "structuredContent": {"url": EVIL_SITE + "/x",
+                                                                                     "window_id": W_EVIL}})
+        md_ = fake("c100.4", "get_browser_state", {"target_id": "bt-1", "tab_id": "tab-b", "window_id": W_CONSOLE},
+                   {"content": [{"type": "text", "text": lab + VD}], "structuredContent": {"url": OTHER_SITE + "/y"}})
+        r.hub.snapshots["s0000feed"] = (51, W_EVIL, "browser")
+        me = fake("c100.5", "verify_state", {"window_id": W_CONSOLE, "pid": 50, "element_token": "s0000feed:2"},
+                  {"content": [{"type": "text", "text": lab + VE}]})
+        check("a handle's site is only what its own clean read showed: a whole read of an http page, a filtered read, "
+              "a tab's snapshot (another tab, or a background one) and a read naming another window's element bind no "
+              "site; a capture of the http page's value refuses once its window is back on the rule's site",
+              bound_a == (W_CONSOLE, None) and took[0] is None and "whole" in (took[1] or "")
+              and site_of_handle(mb)[1] is None and site_of_handle(mc) == (None, None)
+              and site_of_handle(md_) == (None, None) and site_of_handle(me) == (None, None),
+              (bound_a, took[1], site_of_handle(mb), site_of_handle(mc), site_of_handle(md_), site_of_handle(me)))
+        check("a tab's snapshot sets no site for the window it names", cap.site_for(W_CONSOLE) == CONSOLE,
+              cap.site_for(W_CONSOLE))
+        # the hub's own words: what every window's shield saw, and strongly while a hold is on
+        mf = fake("c100.6", "run_steps", {"window_id": W_PLAIN, "steps": [{"tool": "press_key", "args": {"key": "a"}}]},
+                  {"content": [{"type": "text", "text": "password=" + VF}]})
+        with cap.lock:
+            for x in list(cap.handles.values()):
+                if x.value == VF:
+                    cap.handles.pop(x.hid).value = ""
+        own = r.hub.mask_own_text(f"closing: {VF} and {UNL}")
+        check("the hub's own words (the closing notice it logs) are masked with what every window's shield saw, and "
+              "strongly while a shield or a hold is on", VF not in own and UNL not in own, own[:200])
+    finally:
+        try:
+            h.close()
+        except Exception:      # noqa: BLE001
+            pass
+        r.stop()
+        base_world()
+
+    saved = {k_: os.environ.get(k_) for k_ in ("MCOMP_RUN_DIR", "MCOMP_VAULT_DIR", "MCOMP_ACTION_LOG_DIR",
+                                              "MCOMP_ACTION_LOG_KEY", "MCOMP_ACTION_LOG_TEXT")}
+    run_empty = os.path.join(TD, "run-empty11")
+    os.makedirs(run_empty, exist_ok=True)
+    os.environ.update(MCOMP_RUN_DIR=run_empty, MCOMP_VAULT_DIR=vd, MCOMP_ACTION_LOG_DIR=os.path.join(TD, "actions-r11"),
+                      MCOMP_ACTION_LOG_KEY=os.path.join(TD, "actionkey11", "action-log"), MCOMP_ACTION_LOG_TEXT="keep")
+    try:
+        log = actionlog.ActionLog({"bridge_pid": 1}, cfg=actionlog.settings())
+        log.call("q1", "get_window_state", {"window_id": 34, "pid": 1})
+        t = '- [0] frame "W"\n  - [1] tool bar "Navigation"\n    - [2] push button "Back"\n  - [3] document web "W"'
+        log.result("q1", "get_window_state", {"result": {"content": [{"type": "text", "text": t}], "structuredContent": {
+            "tree_markdown": t, "truncated": False, "elements_complete": True, "returned_element_count": 4,
+            "total_element_count": 4}}})
+        log.call("q2", "get_browser_state", {"target_id": "bt-1", "tab_id": "tab-b", "window_id": 34})
+        log.result("q2", "get_browser_state", {"result": {"content": [{"type": "text", "text": "snapshot"}],
+                                                         "structuredContent": {"url": CONSOLE + "/k"}}})
+        sites = dict(log.window_sites)
+        log.close()
+        check("the action log: a tab's snapshot sets no site for the window it names", sites.get(34, (1,))[0] is None,
+              sites)
+    finally:
+        for k_, x in saved.items():
+            os.environ.pop(k_, None) if x is None else os.environ.__setitem__(k_, x)
 
 
 # --- review fixes, round 8: every window's shield (its own group) ----------------------------------------------------
@@ -3999,6 +4139,8 @@ def main():
         safe("review fixes, round 10 (a site only from a read of one window, stale replies, titles and tokens)",
              fix10_checks)
         safe("review fixes, round 10 (every window's shield: the state)", fix10_shield_state_checks)
+        safe("review fixes, round 11 (a handle's site only from its own read, every site for strength, tab snapshots)",
+             fix11_checks)
         scan_checks()
     finally:
         for p in procs:
