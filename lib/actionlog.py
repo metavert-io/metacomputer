@@ -136,20 +136,22 @@ def _rule_site_read(msg, tool, args=None, sites=None, seq=None):
         wid, _pid = secretmask.window_of(args, res if one else None)
         rules = _rules()
         held = bool(site and site in rules)
-        from hubguards.site_secrets import named_windows
+        from hubguards.site_secrets import named_windows, tab_snapshot
         wins = {w for w in named_windows(None, tool, args, res) | {wid} if w is not None}
+        # (a target the relay can't put a window to: an element token, a pid, an app or a name, or a browser tab's
+        # snapshot, which may be any tab's)
+        unres = _unresolved_target(args) or tab_snapshot(tool, args)
         if not held and rules and sites is not None:
             held = (not wins            # (a result its call names no window for: the clipboard, a script, any page's)
-                    or _unresolved_target(args)     # (a target the relay can't put a window to: an element token...)
+                    or unres
                     or any(w not in sites or (sites[w][0] and sites[w][0] in rules) for w in wins))
         # Only a well-formed reply says what a window shows (no method, a result or an error, never both: as the hub's
         # hubguards.answer_ok), and only one to a call newer than the one that last said it; any other leaves what the
         # relay knows as it was.
         reply = (isinstance(msg, dict) and msg.get("method") is None and ("result" in msg) != ("error" in msg)
                  and ("result" not in msg or isinstance(msg["result"], dict)))
-        from hubguards.site_secrets import tab_snapshot
         if (sites is not None and reply and one and wid is not None and wins == {wid} and res is not None
-                and not res.get("isError") and not tab_snapshot(tool, args)):   # (a tab's snapshot: any tab's)
+                and not res.get("isError") and not unres):
             old = sites.get(wid)
             n = seq if isinstance(seq, int) else 0
             if old is None or old[1] <= n:

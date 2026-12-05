@@ -67,22 +67,25 @@ class CaptureRequests:
             self.internal.pop(iid, None)
             self.capture_ctx.pop(iid, None)
     def window_read(self, window, pid):
-        """(the site window shows now, its element list) from one read of the hub's own, now: its whole tree with its
-        elements (secretmask.site_of: the browser's own address bar in its toolbar, never its title or the page's
-        text). (None, None) when it can't be read or shows no site; never what an earlier read showed."""
+        """(ok, the site window shows now, its element list) from one read of the hub's own, now: its whole tree with
+        its elements (secretmask.site_of: the browser's own address bar in its toolbar, never its title or the page's
+        text). ok: the read itself succeeded (a well-formed answer that isn't an error, read whole: secretmask.
+        read_problem; and, when its tree shows no site, the browser's own answer for its tab too); (False, None, None)
+        when it can't be made. The site is None when it shows none; never what an earlier read showed."""
         pid = pid if isinstance(pid, int) and not isinstance(pid, bool) else self.window_pid.get(window)
         if not isinstance(pid, int):
-            return None, None
+            return False, None, None
         # The whole tree (no query), elements and all: the address bar counts only inside the toolbar, before the
         # page's document. (The read is masked as every message is; a field's value is put back by the hub alone.)
         seen = {}
-        r = self.ask_for_capture("get_window_state", {"pid": pid, "window_id": window, "include_screenshot": False,
-                                                      "tree_format": "both", "full_output": True}, seen=seen)
+        args = {"pid": pid, "window_id": window, "include_screenshot": False, "tree_format": "both", "full_output": True}
+        r = self.ask_for_capture("get_window_state", args, seen=seen)
         res = (r or {}).get("result")
-        if not isinstance(res, dict) or res.get("isError"):
-            return None, None
+        if not isinstance(r, dict) or "error" in r or not isinstance(res, dict) or res.get("isError"):
+            return False, None, None
         sc = res.get("structuredContent") if isinstance(res.get("structuredContent"), dict) else {}
         els = sc.get("elements") if isinstance(sc.get("elements"), list) else None
+        ok = secretmask.read_problem(args, res) is None     # (a tree cut short may have left out its address bar)
         site = seen.get("site")
         if not site:
             # A browser whose address bar has no text in the tree (page mode): the url it reports for the tab, read
@@ -94,9 +97,10 @@ class CaptureRequests:
             # (only from a well-formed answer that isn't an error: a reply the hub refused as unchecked is an error)
             ok2 = isinstance(r2, dict) and "error" not in r2 and isinstance(res2, dict) and not res2.get("isError")
             site = seen2.get("site") if ok2 else None
-        return site, els
+            ok = ok and ok2
+        return ok, site, els
     def window_site(self, window, pid):
-        return self.window_read(window, pid)[0]
+        return self.window_read(window, pid)[1]
     def capture_field(self, els, window, role, label):
         """(value, None) of the one field among a read's elements whose role and accessible name are these (the
         vault's fill in reverse: the value is never returned), or (None, why not)."""
@@ -246,26 +250,32 @@ class CaptureRequests:
             h, why = self.capture.take(p.get("handle"), window)
             if h is None:
                 return no("denied", why)
-            site = h.site
-            if h.window is not None and not h.site:
-                # A handle no read proved a site for: refused when its window shows one now (its value may be
-                # another page's); one whose window shows none is captured with no site, as before.
-                now = self.window_site(h.window, h.pid)
-                if now:
-                    return no("denied", secretmask.NO_SITE_READ.format(hid=h.hid, site=secretmask.safe_site(now)
-                                                                       or "a site not shown"))
-            if h.window is not None and h.site:
-                # The page's site, checked now: the window's address bar read again, in a read of the hub's own (a read
-                # that shows another site drops the handle; one that shows none, or can't be made, refuses).
-                now = self.window_site(h.window, h.pid)
+            if h.window is not None:
+                # The page's site, checked now: the window read again, whole, in a read of the hub's own; then the
+                # handle taken again (it may have expired, been pushed out or learned its site meanwhile), and only
+                # what that says is used. A handle with a site needs its window to show that site now (a read that
+                # shows another drops it; one that shows none, or can't be made, refuses); one with no site needs
+                # the read to succeed and show none (its value may be another page's).
+                ok, now, _els = self.window_read(h.window, h.pid if h.pid is not None else pid)
                 h2, why = self.capture.take(h.hid, window)
                 if h2 is None:
                     return no("denied", why)
-                if now != h.site:
-                    shows = secretmask.safe_site(now) if now else "no site the hub can read now"
-                    return no("denied", f"window {h.window} doesn't show {h.shown} now (it shows {shows}): nothing "
-                                        "was captured")
+                h = h2
+                if h.site:
+                    if not ok or now != h.site:
+                        shows = secretmask.safe_site(now) if ok and now else "no site the hub can read now"
+                        return no("denied", f"window {h.window} doesn't show {h.shown} now (it shows {shows}): "
+                                            "nothing was captured")
+                elif not ok:
+                    return no("denied", f"window {h.window} couldn't be read whole now, so the site it shows isn't "
+                                        "known: nothing was captured (read it again, then capture)")
+                elif now:
+                    return no("denied", secretmask.NO_SITE_READ.format(hid=h.hid, site=secretmask.safe_site(now)
+                                                                       or "a site not shown"))
+            site = h.site
             hid, value, kind, window = h.hid, h.value, h.kind, h.window
+            if not value:
+                return no("denied", f"no live handle {hid}: read the page again for a fresh one")
             if placeholder(value):
                 return no("denied", PLACEHOLDER)
         else:
@@ -276,7 +286,7 @@ class CaptureRequests:
                 role, label = p.get("role"), p.get("label")
                 if not isinstance(role, str) or not isinstance(label, str) or not role or not label:
                     return no("error", "--from field needs --role and --name (the field's accessible name)")
-                site, els = self.window_read(window, pid)
+                _ok, site, els = self.window_read(window, pid)
                 value, why = self.capture_field(els, window, role, label)
             else:
                 b = self.capture.begun_on(window)

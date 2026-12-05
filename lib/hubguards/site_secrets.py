@@ -184,7 +184,8 @@ class SiteSecrets:
         n, _made, newly = self.capture.mask_message(msg, wid if clean else None, pid, site if clean else None,
                                                     whole=clean and res is not None and problem is None,
                                                     bind=None, tool_answer=bool(tool), shows=shows,
-                                                    seq=seq, partial=problem, unsure=bool(unresolved),
+                                                    seq=seq, partial=problem,
+                                                    unsure=bool(unresolved) or tab_snapshot(tool, args),
                                                     capture=key is not None and key in self.capture_ctx,
                                                     shown_site=site)
         # What a reply says of windows changes the hub's state only once it was checked (mask_message raises when it
@@ -227,7 +228,7 @@ class SiteSecrets:
             box = [text]
             self.capture.scrub(box)
             # (and what every window's shield saw, and every long random string while any shield or hold is on)
-            self.capture.mask_texts(box, strong=self.capture.any_shield() or self.capture.held())
+            self.capture.mask_texts(box, strong=self.capture.any_shield() or self.capture.held(), words_ok=False)
             return secretmask.mask_text(box[0], extra=self.capture.held_values())
         except Exception:      # noqa: BLE001
             return "[withheld]"

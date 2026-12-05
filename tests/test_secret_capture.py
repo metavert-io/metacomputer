@@ -2113,7 +2113,7 @@ def fix9_checks():
             raised = True
         finally:
             r.hub.capture_ctx.pop("c98.0", None)
-        site, _els = r.hub.window_read(W_R9, 60)
+        _ok, site, _els = r.hub.window_read(W_R9, 60)
         check("a get_browser_state reply the check refused tells a capture no site (the hub's own read learns it only "
               "once its reply is checked, and only from an answer that isn't an error)",
               raised and not seen.get("site") and site is None and cap.site_for(W_R9) is None,
@@ -2464,6 +2464,99 @@ def fix11_checks():
         log.close()
         check("the action log: a tab's snapshot sets no site for the window it names", sites.get(34, (1,))[0] is None,
               sites)
+    finally:
+        for k_, x in saved.items():
+            os.environ.pop(k_, None) if x is None else os.environ.__setitem__(k_, x)
+
+
+def fix12_checks():
+    print("# review fixes, round 12: a site-less capture needs a read that worked, tab snapshots are unsure, a "
+          "browser's windows instead of every window, a --begin shield's site, the hub's own words")
+    V1, V2 = "Gq5Wz8Lm2Kx7" + "Rc4Vn9Tb3Hd6", "Sx2Lq7Wn4Kz9" + "Rd6Vc1Tm8Hp3"
+    UNL = "Yh7Kq2Wz9Ln4" + "Vc6Rd1Tm8Pb3Fs5Gx0J"
+    PASSW = "velvet-orbit-" + "cactus-mirror-lantern-42"
+    lab = "Secret access key "
+    vd = os.path.join(TD, "v-rules12")
+    os.makedirs(vd, exist_ok=True)
+    with open(os.path.join(vd, secretmask.SITES_FILE), "w") as fh:
+        json.dump({"sites": [CONSOLE]}, fh)
+
+    # a --begin shield's site counts only where it applies
+    st = secretmask.CaptureState("t", None, vd, ttl=300, clock=lambda: 0.0)
+    st.begin(11, CONSOLE, 600)
+    m_other = {"result": {"content": [{"type": "text", "text": f"build {UNL}"}]}}
+    st.mask_message(m_other, 16, 1, None, seq=st.next_seq())
+    m_none = {"result": {"content": [{"type": "text", "text": f"build {UNL}"}]}}
+    st.mask_message(m_none, None, None, None, seq=st.next_seq())
+    check("a --begin shield's site makes a read strong only where it applies: not a clean read of another window, but "
+          "a reply that names no window", UNL in dumps(m_other) and UNL not in dumps(m_none),
+          (UNL in dumps(m_other), UNL in dumps(m_none)))
+
+    base_world()
+    r = Running(MCOMP_VAULT_DIR=vd)
+    renv = dict(r.env)
+    h = mcomp_sdk.Hub(env=renv, kind="sdk", timeout=60).connect()
+    cap = r.hub.capture
+    try:
+        read(h, "list_windows", {})
+
+        def fake(key, tool, args, result):
+            r.hub.pending[key] = {"client": None, "id": key, "method": "tools/call", "gen": r.hub.up_gen,
+                                  "t0": time.time(), "seq": cap.next_seq(), "tool": tool, "args": args}
+            try:
+                m = {"jsonrpc": "2.0", "id": key, "result": result}
+                r.hub.mask_secrets(m)
+                return m
+            finally:
+                r.hub.pending.pop(key, None)
+        # a tab's snapshot is unsure: an error that echoes page text is masked strongly while a rule exists
+        me = fake("c101.1", "get_browser_state", {"target_id": "bt-x", "tab_id": "tab-x"},
+                  {"isError": True, "content": [{"type": "text", "text": f"failed near {UNL}"}]})
+        check("a tab's snapshot counts as unsure: masked at full strength while a rule exists, whatever its reply shows",
+              UNL not in dumps(me), dumps(me)[:160])
+        # the hub's own words: a passphrase of words, strongly while a hold is on
+        fake("c101.2", "get_window_state", {"pid": 55, "window_id": W_PLAIN, "query": "x"},
+             {"content": [{"type": "text", "text": lab + V2}]})
+        own = r.hub.mask_own_text(f"closing: {PASSW}")
+        check("the hub's own words are masked with no allowance for words while a hold is on (a passphrase of words)",
+              PASSW not in own, own[:120])
+        # a site-less handle whose window can't be read now
+        mh = fake("c101.3", "get_window_state", {"pid": 50, "window_id": 77, "query": "Secret"},
+                  {"content": [{"type": "text", "text": lab + V1}]})
+        hid = handle_in(dumps(mh))
+        res = cli(dict(renv), hid or "hzzzzzz", "--as", "proj/R12", "--json")
+        j = jres(res)
+        check("a capture of a handle with no site refuses when its window can't be read whole now (never sent as if "
+              "the window showed no site)", res.returncode == 2 and "couldn't be read whole" in j.get("reason", ""),
+              (res.returncode, j))
+    finally:
+        try:
+            h.close()
+        except Exception:      # noqa: BLE001
+            pass
+        r.stop()
+        base_world()
+
+    saved = {k_: os.environ.get(k_) for k_ in ("MCOMP_RUN_DIR", "MCOMP_VAULT_DIR", "MCOMP_ACTION_LOG_DIR",
+                                              "MCOMP_ACTION_LOG_KEY", "MCOMP_ACTION_LOG_TEXT")}
+    run_empty = os.path.join(TD, "run-empty12")
+    os.makedirs(run_empty, exist_ok=True)
+    os.environ.update(MCOMP_RUN_DIR=run_empty, MCOMP_VAULT_DIR=vd, MCOMP_ACTION_LOG_DIR=os.path.join(TD, "actions-r12"),
+                      MCOMP_ACTION_LOG_KEY=os.path.join(TD, "actionkey12", "action-log"), MCOMP_ACTION_LOG_TEXT="keep")
+    try:
+        log = actionlog.ActionLog({"bridge_pid": 1}, cfg=actionlog.settings())
+        log.call("s1", "get_window_state", {"window_id": 34, "pid": 1})
+        t = '- [0] frame "W"\n  - [1] tool bar "Navigation"\n    - [2] push button "Back"\n  - [3] document web "W"'
+        log.result("s1", "get_window_state", {"result": {"content": [{"type": "text", "text": t}], "structuredContent": {
+            "tree_markdown": t, "truncated": False, "elements_complete": True, "returned_element_count": 4,
+            "total_element_count": 4}}})
+        log.call("s2", "get_browser_state", {"target_id": "bt-1", "tab_id": "tab-c", "window_id": 34})
+        log.result("s2", "get_browser_state", {"result": {"isError": True, "content": [{"type": "text",
+                                                                                         "text": f"page {UNL}"}]}})
+        log.close()
+        text = "".join(open(p).read() for p in glob.glob(os.path.join(TD, "actions-r12", "**", "*.jsonl"), recursive=True))
+        check("the action log holds a tab's snapshot while a rule exists, even one naming a window it knows (an error "
+              "that echoes page text)", text and UNL not in text, UNL in text)
     finally:
         for k_, x in saved.items():
             os.environ.pop(k_, None) if x is None else os.environ.__setitem__(k_, x)
@@ -4164,6 +4257,8 @@ def main():
         safe("review fixes, round 11 (a handle's site only from its own read, every site for strength, tab snapshots)",
              fix11_checks)
         safe("review fixes, round 11 (every window's shield: the state)", fix11_shield_state_checks)
+        safe("review fixes, round 12 (site-less captures, tab snapshots, a browser's windows, --begin's site)",
+             fix12_checks)
         scan_checks()
     finally:
         for p in procs:

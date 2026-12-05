@@ -3670,7 +3670,9 @@ What is out of scope, and isn't engineered around:
    window and that isn't a tab's snapshot (`get_browser_state` by `tab_id` or `target_id`); never to a site the hub
    remembers for the window or a `--begin` shield's. A filtered read without the address bar, a page whose address
    isn't https (`http:`, `file:`, `data:`, `about:blank`) or another tab binds none, and a handle with no site is refused
-   while its window shows one (read the window whole for a handle of its site). A later
+   while its window shows one (read the window whole for a handle of its site), or when its window can't be read whole
+   now (a closed window, an unknown pid, a read that failed, was refused or was cut short); the handle is taken again
+   after that read, and only what it says then counts. A later
    read of that window showing another site drops its handles. It holds at most 64 handles that reads found and 16
    values a `--from` capture took, each kind losing its least recently seen first (a handle seen again counts as new):
    a key a read found never pushes out one you captured. When the hub ends, every value goes with it, and it
@@ -3779,7 +3781,8 @@ strength it went on display with (every long random string, after a `--begin` sh
 that keeps it on display is masked in the text too; a batch is checked at the strongest of the windows it names, and a
 result from no one window strongly while any `--begin` shield is on. Strength counts every site a call touches: the
 one its reply shows (a tab's snapshot with no window id too), the one the hub remembers for each window it names, and a
-`--begin` shield's. A target's pid, app or window name counts only
+`--begin` shield's when the call names its window (or names no window and no pid). A tab's snapshot counts as a target
+the hub can't place: strong while any rule or display exists, whatever its reply shows. A target's pid, app or window name counts only
 where no window id stands beside it (the window id decides, as the driver's own targeting does); names are trimmed and
 case folded and matched against the windows and titles the hub saw in lists and reads, and a call naming a pid, an
 app or a window's title with no window id beside it (what the hub saw can't prove which live windows they mean now),
@@ -3802,7 +3805,7 @@ names, searched whole, that shows none of those values, and then a list sent aft
 names no window not so read (a window that appears joins them; a list counts only once its own reply was checked and
 showed no secret; a list that names no window ends nothing; a window that left a list and came back is read again; a
 read that isn't whole leaves a window read whole before as it was, unless it shows one of the values). Meanwhile a value it finds is masked wherever it shows, `sh` and
-`inspect` included, and the hub's own words (a closing notice it logs: strongly while any shield or hold is on) (as `[secret hidden by metacomputer]` when no handle holds it; inside a `--begin` shield on its window,
+`inspect` included, and the hub's own words (a closing notice it logs: strongly, runs of words too, while any shield or hold is on) (as `[secret hidden by metacomputer]` when no handle holds it; inside a `--begin` shield on its window,
 or in the hub's own read for a capture, with a fresh handle, so it can still be captured), and a hash, a UUID or a
 file's name in a window doesn't keep it on. A value shorter than 8 or longer than 64 KiB characters, one holding a
 control character other than a line break or a tab (an escaped `\b` or `\f` too), more than 320 lengths of value, or
@@ -3889,7 +3892,7 @@ clipboard's or a script's, or aims at one by an element token (even beside a win
 while any rule exists; a read of one window counts every window its call names, a nested target's too, and every one
 its result says it read; a result whose call the relay has no record of; judged on what it knew before the reply, and
 only a well-formed reply to a call newer than the one that last said it, naming that one window alone, changes what it
-knows of a window's site; a tab's snapshot changes none), masks every long random string and keeps none
+knows of a window's site; a tab's snapshot is held, and changes none), masks every long random string and keeps none
 of the VM's free text (an error's words, a result's text with `ACTION_LOG_TEXT=keep`): a fixed
 sentence instead.
 

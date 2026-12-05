@@ -1350,7 +1350,10 @@ class CaptureState:
         # Strength counts every site the call touches: what the reply shows (a clean read's or not), what the hub
         # remembers for each window it names, and a --begin shield's; never only the one a handle may be bound to.
         rules = self.rule_sites()
-        touched = [own_site, shown_site, begun["site"] if begun else None] + [self.site_for(w) for w in mine]
+        # (a --begin shield's site counts for a call that names its window, or names no window and no pid)
+        begun_here = begun is not None and (begun["window_id"] is None or begun["window_id"] in mine
+                                            or (not mine and pid is None))
+        touched = [own_site, shown_site, begun["site"] if begun_here else None] + [self.site_for(w) for w in mine]
         strong = tool_answer and bool(
             shown_strong or self.strong(home, None) or any(s and s in rules for s in touched)
             or any(self.strong(w, None) for w in named) or (window is None and begun is not None)
@@ -1421,7 +1424,7 @@ class CaptureState:
             mark = self._seq                # (a request sent from now on has a higher number)
             if window is None:
                 self._forms_for(seen - kept.keys(), left, kept, (self.displays.get(None) or {}).get("index"))
-            elif self.displays.get(None) is not None:     # (only while every window's shield is on: else unused)
+            elif window is not None and self.displays.get(None) is not None:     # (unused while the shield is off)
                 for v in seen - digs.keys():    # (a live handle's value this message showed)
                     if len(v) <= MAX_DIGEST_VALUE:
                         digs[v] = _digest(self._salt, v)
