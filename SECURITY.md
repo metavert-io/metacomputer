@@ -3665,7 +3665,12 @@ What is out of scope, and isn't engineered around:
    tool's url (`get_browser_state`, `page`), or the address bar in a read of the window: an entry named like one, inside
    the browser's toolbar, before the page's document and inside no document or dialog, from the driver's element list,
    or from its markdown tree only when that's a whole one (rows `[0]`, `[1]`, `[2]`... each once, in order). Never the
-   page's text, its title, a script's or a batch's result, or an element of its own named like an address bar. A later
+   page's text, its title, a script's or a batch's result, or an element of its own named like an address bar. A
+   handle is bound only to the site its own read showed: a read of one window whose call and result name no other
+   window and that isn't a tab's snapshot (`get_browser_state` by `tab_id` or `target_id`); never to a site the hub
+   remembers for the window or a `--begin` shield's. A filtered read without the address bar, a page whose address
+   isn't https (`http:`, `file:`, `data:`, `about:blank`) or another tab binds none, and a handle with no site is refused
+   while its window shows one (read the window whole for a handle of its site). A later
    read of that window showing another site drops its handles. It holds at most 64 handles that reads found and 16
    values a `--from` capture took, each kind losing its least recently seen first (a handle seen again counts as new):
    a key a read found never pushes out one you captured. When the hub ends, every value goes with it, and it
@@ -3763,27 +3768,30 @@ window showed a key never ends its display, whenever it's answered; and only a w
 own request, or an answer with both a result and an error, carrying a call's id ends nothing and sets no site); a
 reply to a request older than the one that last set a window's site, or began a `--begin` shield, changes neither
 (nor does it bind a handle: one showing another site or none of its own is stale, and what it shows is masked unless a
-live handle of the window's current site holds it; a `--begin` shield's site binds only replies to requests sent after
-it began); only a read of one window whose call and result name no other window binds its handles to that window's
-site or sets it (a batch's, a script's or the clipboard's handles are tied to no window or site); and
+live handle of the window's current site holds it); only a read of one window whose call and result name no other
+window, and that isn't a tab's snapshot, binds its handles to the site it shows or sets the window's site (a batch's, a
+script's or the clipboard's handles are tied to no window or site, and any other read counts as one from no one window:
+it ends no display and counts no window as read whole); and
 what a reply says of a window's site, or of the windows a list shows, changes the hub's state only once the reply was
 checked (one it refuses changes nothing; a read that no longer shows a rule's address bar is masked at that site's
 strength before the site is forgotten). A read of a window on display is checked at the
 strength it went on display with (every long random string, after a `--begin` shield or on a rule's site), so a key
 that keeps it on display is masked in the text too; a batch is checked at the strongest of the windows it names, and a
-result from no one window strongly while any `--begin` shield is on. A target's pid, app or window name counts only
+result from no one window strongly while any `--begin` shield is on. Strength counts every site a call touches: the
+one its reply shows (a tab's snapshot with no window id too), the one the hub remembers for each window it names, and a
+`--begin` shield's. A target's pid, app or window name counts only
 where no window id stands beside it (the window id decides, as the driver's own targeting does); names are trimmed and
-case folded and matched against the windows and titles the hub saw in lists and reads, and a call naming a pid or an
-app that matches no window the hub knows, any window by its title (a title the hub saw can't prove which live window
-it names), or an element token whose read the hub doesn't know, is checked strongly while any rule or display exists
+case folded and matched against the windows and titles the hub saw in lists and reads, and a call naming a pid, an
+app or a window's title with no window id beside it (what the hub saw can't prove which live windows they mean now),
+or an element token whose read the hub doesn't know, is checked strongly while any rule or display exists
 (fail-closed). A key read from no one window (a script's
 result, the clipboard, a batch) puts every window on display, and each window the call names (a batch's own, its
 steps', a nested target, an element token's, a pid's, an app's or a window name's windows, in its `wait_for`,
 `expect` and observation too) on display itself; a read of one window is masked at the strongest of every window its
 call names. Every window's display keeps,
 for each value it saw, a keyed hash of its first 8 characters, its length and a salted digest of the whole (never the
-value), in every form it can stand in, both ways (as seen; with CRLF line breaks as LF; with JSON's escapes read
-back, since it may have been seen escaped; each of those with the hub's handle brackets as a page shows them; and
+value), in every form it can stand in, both ways (as seen; with CRLF line breaks as LF, and LF ones as CRLF; with
+JSON's escapes read back, since it may have been seen escaped; each of those with the hub's handle brackets as a page shows them; and
 each of those with line breaks, tabs, quotes and backslashes escaped as
 the driver's markdown rows and JSON write them, non-ASCII as `\uXXXX` too, with its line breaks as spaces, and
 both), and finds it again by an exact
@@ -3794,7 +3802,7 @@ names, searched whole, that shows none of those values, and then a list sent aft
 names no window not so read (a window that appears joins them; a list counts only once its own reply was checked and
 showed no secret; a list that names no window ends nothing; a window that left a list and came back is read again; a
 read that isn't whole leaves a window read whole before as it was, unless it shows one of the values). Meanwhile a value it finds is masked wherever it shows, `sh` and
-`inspect` included (as `[secret hidden by metacomputer]` when no handle holds it; inside a `--begin` shield on its window,
+`inspect` included, and the hub's own words (a closing notice it logs: strongly while any shield or hold is on) (as `[secret hidden by metacomputer]` when no handle holds it; inside a `--begin` shield on its window,
 or in the hub's own read for a capture, with a fresh handle, so it can still be captured), and a hash, a UUID or a
 file's name in a window doesn't keep it on. A value shorter than 8 or longer than 64 KiB characters, one holding a
 control character other than a line break or a tab (an escaped `\b` or `\f` too), more than 320 lengths of value, or
@@ -3881,7 +3889,7 @@ clipboard's or a script's, or aims at one by an element token (even beside a win
 while any rule exists; a read of one window counts every window its call names, a nested target's too, and every one
 its result says it read; a result whose call the relay has no record of; judged on what it knew before the reply, and
 only a well-formed reply to a call newer than the one that last said it, naming that one window alone, changes what it
-knows of a window's site), masks every long random string and keeps none
+knows of a window's site; a tab's snapshot changes none), masks every long random string and keeps none
 of the VM's free text (an error's words, a result's text with `ACTION_LOG_TEXT=keep`): a fixed
 sentence instead.
 

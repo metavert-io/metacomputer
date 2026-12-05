@@ -522,7 +522,7 @@ class _EverySite(frozenset):
 EVERY_SITE = _EverySite()
 DIGEST_Q = 8                # every window's display finds a value again by its first 8 characters, then whole
 MAX_DIGEST_VALUE = 65536    # ...for a value up to this long (longer: no read ends it, fail-closed)
-MAX_LENGTHS = 320           # ...of at most this many lengths (more: likewise; a value takes up to 48: forms())
+MAX_LENGTHS = 320           # ...of at most this many lengths (more: likewise; a value takes up to 96: forms())
 FORMS_BUDGET = 1 << 23      # characters of forms one message may make for it (more: likewise, and no more are made)
 SCAN_MAX = 1 << 25          # characters of one message searched (more: the message isn't passed on: Unfinished)
 CHECKS_MAX = 100_000        # whole-value checks in one message (more: likewise)
@@ -531,6 +531,11 @@ _CTRL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _BREAKS = re.compile(r"\r\n|[\r\n\t]")
 _UNESCAPE = re.compile(r'\\(u[0-9a-fA-F]{4}|[nrtbf"\\/])')
 _UNESCAPED = {"n": "\n", "r": "\r", "t": "\t", "b": "\b", "f": "\f", '"': '"', "\\": "\\", "/": "/"}
+
+
+NO_SITE_READ = ("handle {hid} was read where no site was shown (a filtered read, a page whose address isn't https, "
+                "or another tab), and its window shows {site} now: read the window whole (get_window_state with no "
+                "query) and capture the handle that read shows")
 
 
 def _digest(salt, value):
@@ -571,7 +576,8 @@ def _unescape(value):
 
 def forms(value):
     """The forms a value can stand in a message, the value as seen first. Its bases: the value; with its CRLF and CR
-    line breaks as LF (when it has a return); its JSON escapes read back (when it has a backslash: it may have been
+    line breaks as LF (when it has a return), and with its LF line breaks as CRLF (when it has no return); its JSON
+    escapes read back (when it has a backslash: it may have been
     seen escaped); each of those with the hub's handle brackets as a page shows them (neutral(): as find_held reads
     text). Each base as it is, JSON-escaped (\\n, \\", \\\\: as the driver writes text in a markdown row, and as
     JSON does, non-ASCII as is and, when it has any, as \\uXXXX too), with its line breaks and tabs as spaces, and
@@ -590,6 +596,11 @@ def forms(value):
             bases.append(u)
             if "\r" in u:
                 bases.append(u.replace("\r\n", "\n").replace("\r", "\n"))
+    for b in list(bases):
+        if "\n" in b and "\r" not in b:
+            crlf = b.replace("\n", "\r\n")       # (an LF value seen again with CRLF line breaks)
+            if crlf not in bases:
+                bases.append(crlf)
     for b in list(bases):
         nb = neutral(b)
         if nb != b and nb not in bases:
@@ -1331,7 +1342,7 @@ class CaptureState:
             return EVERY_WINDOW_NOTE.format(left=left) + (" " + EVERY_WINDOW_OWNER if owner else "")
 
     def mask_message(self, msg, window=None, pid=None, site=None, whole=False, bind=None, tool_answer=True, shows=(),
-                     seq=None, partial=None, capture=False, unsure=False):
+                     seq=None, partial=None, capture=False, unsure=False, shown_site=None):
         """A message from the driver with every secret found (and every live handle's value) replaced by its handle,
         in place. window: the one window the message is about (None: it may be any window's, like a batch's or a
         script's result); bind: the window a new handle is bound to when window is None (a batch's own window); shows:
@@ -1341,6 +1352,9 @@ class CaptureState:
         read of window isn't whole; capture: the hub's own read for a capture (a value every window's display saw gets
         a fresh handle there, as inside a --begin shield on that window, rather than the mask); unsure: its call names a
         window the hub can't place (a pid, app or name that matches none it knows), so any could be among its windows.
+        site: the site this reply itself shows, given only for a clean read of window (the only site a handle is ever
+        bound to: never one the hub remembers for the window, nor a --begin shield's); shown_site: the site the reply
+        shows whatever it is (strength only).
 
         Strength: a read of a window is checked at the strength that window went on display with, and on its rule's
         site or in a --begin shield on it; a message from no one window at the strongest of its windows' (shows, bind),
@@ -1361,9 +1375,7 @@ class CaptureState:
         if seq is None:
             seq = self.next_seq()
         home = window if window is not None else bind
-        own_site = site                 # (what the reply itself says; site: the one its handles are bound to)
-        if site is None and home is not None:
-            site = self.site_for(home)
+        own_site = site                 # (the only site a handle is bound to: what this clean read itself shows)
         named = {w for w in shows if isinstance(w, int) and not isinstance(w, bool)}
         shows = named if window is None else set()      # (put on display: only for a message from no one window)
         mine = ({home} | named) - {None}
@@ -1373,15 +1385,14 @@ class CaptureState:
             shown_any = bool(self.displays) or self.begun is not None
             every = self.displays.get(None)
             index = every["index"] if every is not None else None     # (only added to: read without the lock)
-        known_site = site               # (the window's last site: strength counts it even when it binds nothing)
-        if site is None and begun and begun["window_id"] in (None, home):
-            known_site = begun["site"]
-            if seq > begun.get("seq", 0):
-                site = begun["site"]    # (a --begin shield's site binds only a reply to a request sent after it began)
+        # Strength counts every site the call touches: what the reply shows (a clean read's or not), what the hub
+        # remembers for each window it names, and a --begin shield's; never only the one a handle may be bound to.
+        rules = self.rule_sites()
+        touched = [own_site, shown_site, begun["site"] if begun else None] + [self.site_for(w) for w in mine]
         strong = tool_answer and bool(
-            shown_strong or self.strong(home, own_site) or self.strong(home, known_site)
-            or any(self.strong(w, self.site_for(w)) for w in named) or (window is None and begun is not None)
-            or (unsure and (shown_any or bool(self.rule_sites()))))
+            shown_strong or self.strong(home, None) or any(s and s in rules for s in touched)
+            or any(self.strong(w, None) for w in named) or (window is None and begun is not None)
+            or (unsure and (shown_any or bool(rules))))
         found = find_values(msg, strong=strong)
         matched, matched_raw = find_held(msg, index, self._salt) if index else (set(), set())   # (raises past its caps)
         # A digest of each value this message may show, made before the lock (only those of live handles inside it),
@@ -1610,6 +1621,8 @@ class CaptureState:
             now_site = self.window_sites.get(h.window, (None, 0))[0] if h.window is not None else None
             if now_site and h.site and now_site != h.site:
                 return None, f"handle {hid} was read on {h.shown}, and its window shows {safe_site(now_site)} now"
+            if now_site and not h.site:
+                return None, NO_SITE_READ.format(hid=hid, site=safe_site(now_site) or "a site not shown")
             return h, None
 
     def mark_captured(self, hid, name):

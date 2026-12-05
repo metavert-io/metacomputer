@@ -307,6 +307,13 @@ class CaptureRequests:
             if h is None:
                 return no("denied", why)
             site = h.site
+            if h.window is not None and not h.site:
+                # A handle no read proved a site for: refused when its window shows one now (its value may be
+                # another page's); one whose window shows none is captured with no site, as before.
+                now = self.window_site(h.window, h.pid)
+                if now:
+                    return no("denied", secretmask.NO_SITE_READ.format(hid=h.hid, site=secretmask.safe_site(now)
+                                                                       or "a site not shown"))
             if h.window is not None and h.site:
                 # The page's site, checked now: the window's address bar read again, in a read of the hub's own (a read
                 # that shows another site drops the handle; one that shows none, or can't be made, refuses).

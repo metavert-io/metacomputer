@@ -155,6 +155,12 @@ All notable changes to metacomputer are recorded here. The format follows
   handles are tied to no window or site and a capture of one refuses until a whole read of its window shows it; an
   older reply with no site of its own is stale too, and a `--begin` shield's site binds only later replies; a window's
   title or an element token the hub can't place makes the result checked strongly while any rule or display exists.
+  A handle is bound only to the site its own clean read showed (never one the hub remembers, nor a `--begin`
+  shield's): a filtered read, an http/file/data/about:blank page or a tab's snapshot binds none, and a site-less handle
+  is refused while its window shows a site. Strength counts every site a call touches, a page-mode snapshot's with no
+  window id included; a tab's snapshot (`tab_id`/`target_id`) sets no window's site in the hub or the action log; a
+  pid or app without a window id is always unresolved; the hub's own words are masked with what every window's shield
+  saw, strongly while a shield or hold is on.
   Every window's shield now finds
   what it saw by an exact search of every string (a keyed hash of each value's first 8 characters at every position,
   confirmed by its salted digest; values up to 64 KiB, 32 lengths, 16 million characters a message, past which reads
@@ -173,7 +179,8 @@ All notable changes to metacomputer are recorded here. The format follows
   digest, never as text, and made only while the shield has room and within 8 Mi characters a message (past either:
   full); a kept value is also found where a page shows the hub's handle brackets, and an escaped `\b` or `\f` fails
   closed. Values the shield already holds take none of its room, a value that can't be searched for still counts
-  toward the budget, and a read of one window hashes nothing for the shield while it's off.
+  toward the budget, and a read of one window hashes nothing for the shield while it's off. A value seen with LF line
+  breaks is also found with CRLF ones.
 - **A result the hub's checks didn't finish no longer goes out as if checked** (`lib/hubguards/__init__.py` run_each;
   SECURITY.md "The hub and its guards", "Hidden page text"). The steps the hub runs on a call's result shared one try:
   one that raised skipped every step after it, and the answer still went out. A `run_steps` answer whose

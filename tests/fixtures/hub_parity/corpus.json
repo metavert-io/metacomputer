@@ -8031,9 +8031,39 @@
     "step": "S: a capture from a status connection (refused)"
    },
    {
-    "driver": [],
+    "driver": [
+     {
+      "id": "mcomp-hub-114",
+      "jsonrpc": "2.0",
+      "method": "tools/call",
+      "params": {
+       "arguments": {
+        "full_output": true,
+        "include_screenshot": false,
+        "pid": 66,
+        "tree_format": "both",
+        "window_id": 51
+       },
+       "name": "get_window_state"
+      }
+     },
+     {
+      "id": "mcomp-hub-115",
+      "jsonrpc": "2.0",
+      "method": "tools/call",
+      "params": {
+       "arguments": {
+        "include_screenshot": false,
+        "pid": 66,
+        "window_id": 51
+       },
+       "name": "get_browser_state"
+      }
+     }
+    ],
     "events": [],
     "log": [
+     "hid 3 secret(s) in a message from the driver as handles",
      "capture proj/KEY (handle): locked"
     ],
     "out": {
@@ -8083,7 +8113,7 @@
    {
     "driver": [
      {
-      "id": "mcomp-hub-114",
+      "id": "mcomp-hub-116",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -8098,7 +8128,7 @@
       }
      },
      {
-      "id": "mcomp-hub-115",
+      "id": "mcomp-hub-117",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -8144,7 +8174,7 @@
    {
     "driver": [
      {
-      "id": "mcomp-hub-116",
+      "id": "mcomp-hub-118",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -8159,7 +8189,7 @@
       }
      },
      {
-      "id": "mcomp-hub-117",
+      "id": "mcomp-hub-119",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -8188,7 +8218,7 @@
    {
     "driver": [
      {
-      "id": "mcomp-hub-118",
+      "id": "mcomp-hub-120",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -8203,7 +8233,7 @@
       }
      },
      {
-      "id": "mcomp-hub-119",
+      "id": "mcomp-hub-121",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -8216,7 +8246,7 @@
       }
      },
      {
-      "id": "mcomp-hub-120",
+      "id": "mcomp-hub-122",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -8225,7 +8255,7 @@
       }
      },
      {
-      "id": "mcomp-hub-121",
+      "id": "mcomp-hub-123",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -8274,7 +8304,7 @@
    {
     "driver": [
      {
-      "id": "c1.122",
+      "id": "c1.124",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -8333,7 +8363,7 @@
    {
     "driver": [
      {
-      "id": "c1.123",
+      "id": "c1.125",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -8385,7 +8415,7 @@
    {
     "driver": [
      {
-      "id": "c1.124",
+      "id": "c1.126",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -8432,7 +8462,7 @@
    {
     "driver": [
      {
-      "id": "c1.125",
+      "id": "c1.127",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -8460,7 +8490,7 @@
    {
     "driver": [
      {
-      "id": "mcomp-hub-126",
+      "id": "mcomp-hub-128",
       "jsonrpc": "2.0",
       "method": "initialize",
       "params": {
@@ -8477,7 +8507,7 @@
       "method": "notifications/initialized"
      },
      {
-      "id": "mcomp-hub-127",
+      "id": "mcomp-hub-129",
       "jsonrpc": "2.0",
       "method": "tools/list",
       "params": {}
@@ -8512,7 +8542,7 @@
    {
     "driver": [
      {
-      "id": "c1.128",
+      "id": "c1.130",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -8546,7 +8576,7 @@
    {
     "driver": [
      {
-      "id": "mcomp-hub-129",
+      "id": "mcomp-hub-131",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -8555,7 +8585,7 @@
       }
      },
      {
-      "id": "c1.130",
+      "id": "c1.132",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -8599,7 +8629,7 @@
    {
     "driver": [
      {
-      "id": "mcomp-hub-131",
+      "id": "mcomp-hub-133",
       "jsonrpc": "2.0",
       "method": "initialize",
       "params": {
@@ -8616,13 +8646,13 @@
       "method": "notifications/initialized"
      },
      {
-      "id": "mcomp-hub-132",
+      "id": "mcomp-hub-134",
       "jsonrpc": "2.0",
       "method": "tools/list",
       "params": {}
      },
      {
-      "id": "c1.133",
+      "id": "c1.135",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -8664,7 +8694,7 @@
    {
     "driver": [
      {
-      "id": "c1.134",
+      "id": "c1.136",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -8743,7 +8773,7 @@
    {
     "driver": [
      {
-      "id": "c1.135",
+      "id": "c1.137",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -8944,7 +8974,7 @@
    {
     "driver": [
      {
-      "id": "c2.136",
+      "id": "c2.138",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -9141,7 +9171,7 @@
    {
     "driver": [
      {
-      "id": "c1.137",
+      "id": "c1.139",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -9372,7 +9402,7 @@
    {
     "driver": [
      {
-      "id": "c1.138",
+      "id": "c1.140",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -9497,7 +9527,7 @@
    {
     "driver": [
      {
-      "id": "c1.139",
+      "id": "c1.141",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -9563,7 +9593,7 @@
    {
     "driver": [
      {
-      "id": "c1.140",
+      "id": "c1.142",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -9600,7 +9630,7 @@
    {
     "driver": [
      {
-      "id": "c1.141",
+      "id": "c1.143",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -9630,7 +9660,7 @@
    {
     "driver": [
      {
-      "id": "c1.142",
+      "id": "c1.144",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -9660,7 +9690,7 @@
    {
     "driver": [
      {
-      "id": "c1.143",
+      "id": "c1.145",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -9731,7 +9761,7 @@
    {
     "driver": [
      {
-      "id": "c1.144",
+      "id": "c1.146",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -9778,7 +9808,7 @@
    {
     "driver": [
      {
-      "id": "c1.145",
+      "id": "c1.147",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -9815,7 +9845,7 @@
    {
     "driver": [
      {
-      "id": "c1.146",
+      "id": "c1.148",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -9911,7 +9941,7 @@
    {
     "driver": [
      {
-      "id": "c1.147",
+      "id": "c1.149",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
@@ -9940,7 +9970,7 @@
    {
     "driver": [
      {
-      "id": "mcomp-hub-148",
+      "id": "mcomp-hub-150",
       "jsonrpc": "2.0",
       "method": "initialize",
       "params": {
@@ -9957,13 +9987,13 @@
       "method": "notifications/initialized"
      },
      {
-      "id": "mcomp-hub-149",
+      "id": "mcomp-hub-151",
       "jsonrpc": "2.0",
       "method": "tools/list",
       "params": {}
      },
      {
-      "id": "c1.150",
+      "id": "c1.152",
       "jsonrpc": "2.0",
       "method": "tools/call",
       "params": {
