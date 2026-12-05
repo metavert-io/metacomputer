@@ -2488,6 +2488,43 @@ def fix9_shield_state_checks():
           and st3.displays[None]["full"], (dumps(m)[:200], st2.displays[None]["full"], st3.displays[None]["full"]))
 
 
+def fix10_shield_state_checks():
+    print("# review fixes, round 10 (every window's shield, the state): room taken only by new digests, every value's "
+          "characters counted, no hashing while the shield is off")
+    st = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+    st.mask_message({"result": {"content": [{"type": "text", "text": "Secret access key " + SHORT22}]}}, None, 1, None)
+    d = st.displays[None]
+    known = ['Ab3"Cd\r\nEf9\\Gh1' + "2Jk", 'Lm4"Np\r\nQr7\\St5' + "6Uv", 'Wx8"Yz\r\nBc2\\De3' + "4Fg"]
+    new = "Hj5Kl8Mn" + "2Pq6Rs9T"
+    with st.lock:
+        st._keep_values(d, known, {v: st._forms_of(v) for v in known})
+    per = sum(len([1 for _h, _n, dg in st._forms_of(v) if dg is not None]) for v in known)
+    kept = st._forms_for(known + [new], [10, secretmask.FORMS_BUDGET], {}, d["index"])
+    check("values every window's shield already holds take none of its room: a new one after them still gets its "
+          "forms (10 free, %d known digests first)" % per, new in kept and kept[new], (per, list(kept)[-1:] == [new]))
+
+    bad = [f"pw\\bQx7Lm2{i:05d}" for i in range(100)]
+    kept2 = st._forms_for(bad, [1 << 30, 500], {}, d["index"])
+    check("a value that can't be searched for still counts its characters against the message's budget",
+          len(kept2) < 100 and all(x is None for x in kept2.values()), len(kept2))
+
+    calls = []
+    real = secretmask._digest
+
+    def counted(salt, v):
+        calls.append(1)
+        return real(salt, v)
+    st3 = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+    secretmask._digest = counted
+    try:
+        st3.mask_message({"result": {"content": [{"type": "text", "text": " ".join(
+            f"password=Zr{i:03d}Wq8Lm4Kx" for i in range(50))}]}}, 7, 1, None)
+    finally:
+        secretmask._digest = real
+    check("a read of one window hashes nothing for every window's shield while it's off", not calls and st3.handles,
+          len(calls))
+
+
 # --- the vault: destinations, rules, the unlock ------------------------------------------------------------------------
 class Vault:
     def __init__(self, bin_):
@@ -3961,6 +3998,7 @@ def main():
         safe("review fixes, round 9 (every window's shield: the state)", fix9_shield_state_checks)
         safe("review fixes, round 10 (a site only from a read of one window, stale replies, titles and tokens)",
              fix10_checks)
+        safe("review fixes, round 10 (every window's shield: the state)", fix10_shield_state_checks)
         scan_checks()
     finally:
         for p in procs:

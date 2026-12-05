@@ -3799,7 +3799,8 @@ or in the hub's own read for a capture, with a fresh handle, so it can still be 
 file's name in a window doesn't keep it on. A value shorter than 8 or longer than 64 KiB characters, one holding a
 control character other than a line break or a tab (an escaped `\b` or `\f` too), more than 320 lengths of value, or
 more than 8 Mi characters of forms in one message can't be searched for: then reads don't end it (and no more forms
-are made, past that or once the shield can keep no more). A message the search can't finish (past 32 Mi characters, 100,000 checks, every candidate place
+are made, past that or once the shield can keep no more; a value it already holds takes none of its room, and one
+that can't be searched for counts its characters too). A message the search can't finish (past 32 Mi characters, 100,000 checks, every candidate place
 counted, or 32 MiB hashed) isn't
 passed on, `sh`'s and `inspect`'s output included, and a list that isn't ends nothing. Until then screenshots stay withheld and the desktop recording blanked
 (fail-closed): a handle pushed out by others, dropped as its window moved on or past its time, or a key too long for a

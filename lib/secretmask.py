@@ -1352,7 +1352,7 @@ class CaptureState:
                 if window is not None and every is not None else {})
         # (only while every window's display has room: what it can still keep, and FORMS_BUDGET characters of forms)
         left = [MAX_DIGESTS - (len(index[1]) if index is not None else 0), FORMS_BUDGET]
-        kept = self._forms_for(set(found) | matched, left, {}) if window is None else {}
+        kept = self._forms_for(set(found) | matched, left, {}, index) if window is None else {}
         # A value every window's display saw that no handle holds now is masked; inside a --begin shield on its window
         # or in the hub's own read for a capture, it gets a fresh handle of that window (so it can be captured).
         fresh_ok = capture or bool(begun and begun["window_id"] in (None, home))
@@ -1408,12 +1408,12 @@ class CaptureState:
                 return h.text()
             n = replace_values(msg, values, handle_for)
             mark = self._seq                # (a request sent from now on has a higher number)
-            if window is not None:
+            if window is None:
+                self._forms_for(seen - kept.keys(), left, kept, (self.displays.get(None) or {}).get("index"))
+            elif self.displays.get(None) is not None:     # (only while every window's shield is on: else unused)
                 for v in seen - digs.keys():    # (a live handle's value this message showed)
                     if len(v) <= MAX_DIGEST_VALUE:
                         digs[v] = _digest(self._salt, v)
-            else:
-                self._forms_for(seen - kept.keys(), left, kept)
             newly = False
             if n:
                 on = [window] if window is not None else [None] + sorted(shows)
@@ -1464,18 +1464,23 @@ class CaptureState:
         return [(hash(f[:DIGEST_Q]), len(f), _digest(self._salt, f)) if DIGEST_Q <= len(f) <= MAX_DIGEST_VALUE
                 else (None, len(f), None) for f in fl]
 
-    def _forms_for(self, values, left, kept):
+    def _forms_for(self, values, left, kept, index=None):
         """Each value's forms (_forms_of) into kept, while left has room: [digests every window's display can still
-        keep, characters of forms this message may still make] (FORMS_BUDGET), taken from as they're made. Once either
-        runs out no more are made: a value without them makes the display full (_keep_values). Returns kept."""
+        keep, characters of forms this message may still make] (FORMS_BUDGET), taken from as they're made: only digests
+        the display doesn't hold yet (index) use its room, and every value's characters count, one that can't be
+        searched for too. Once either runs out no more are made: a value without them makes the display full
+        (_keep_values). Returns kept."""
+        dset = index[1] if index is not None else ()
         for v in values:
             if left[0] <= 0 or left[1] <= 0:
                 break
             fl = self._forms_of(v)
             kept[v] = fl
             if fl:
-                left[0] -= sum(1 for _h, _n, dg in fl if dg is not None)
+                left[0] -= sum(1 for _h, _n, dg in fl if dg is not None and dg not in dset)
                 left[1] -= sum(n for _h, n, _dg in fl)
+            else:
+                left[1] -= len(v)
         return kept
 
     def _keep_values(self, d, values, kept):

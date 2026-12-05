@@ -5220,7 +5220,7 @@ def capture_claims():
          and 'fresh_ok = capture or bool(begun and begun["window_id"] in (None, home))' in sm
          and "capture=key is not None and key in self.capture_ctx)" in hub
          and "values.update(dict.fromkeys(held, None))" in sm and "mine = ({home} | named) - {None}" in sm),
-        ("SECURITY.md", r"A value shorter than (\d+) or longer than (\d+) KiB characters, one holding a\s+control character other than a line break or a tab \(an escaped `\\b` or `\\f` too\), more than (\d+) lengths of value, or\s+more than (\d+) Mi characters of forms in one message can't be searched for: then reads don't end it \(and no more forms\s+are made, past that or once the shield can keep no more\). A message the search can't finish \(past (\d+) Mi characters, ([\d,]+) checks, every candidate place\s+counted, or (\d+) MiB hashed\) isn't\s+passed on, `sh`'s and `inspect`'s output included, and a list that isn't ends nothing",
+        ("SECURITY.md", r"A value shorter than (\d+) or longer than (\d+) KiB characters, one holding a\s+control character other than a line break or a tab \(an escaped `\\b` or `\\f` too\), more than (\d+) lengths of value, or\s+more than (\d+) Mi characters of forms in one message can't be searched for: then reads don't end it \(and no more forms\s+are made, past that or once the shield can keep no more; a value it already holds takes none of its room, and one\s+that can't be searched for counts its characters too\). A message the search can't finish \(past (\d+) Mi characters, ([\d,]+) checks, every candidate place\s+counted, or (\d+) MiB hashed\) isn't\s+passed on, `sh`'s and `inspect`'s output included, and a list that isn't ends nothing",
          lambda m: secretmask.DIGEST_Q == int(m[1]) and secretmask.MAX_DIGEST_VALUE == int(m[2]) * 1024
          and secretmask.MAX_LENGTHS == int(m[3]) and secretmask.FORMS_BUDGET == int(m[4]) << 20
          and secretmask.SCAN_MAX == int(m[5]) << 20
@@ -5228,6 +5228,9 @@ def capture_claims():
          and secretmask.forms("abcd\\bdefghij") is None and secretmask.forms("abcd\\fdefghij") is None
          and "left = [MAX_DIGESTS - (len(index[1]) if index is not None else 0), FORMS_BUDGET]" in sm
          and "            if left[0] <= 0 or left[1] <= 0:\n                break" in sm
+         and "left[0] -= sum(1 for _h, _n, dg in fl if dg is not None and dg not in dset)" in sm
+         and "            else:\n                left[1] -= len(v)" in sm
+         and "            elif self.displays.get(None) is not None:" in sm
          and 'd["full"] = True' in sm and sm.count('raise Unfinished("too') >= 3
          and 'held, _raw = find_held(obj, index, self._salt) if index else (set(), set())' in sm
          and "lengths.add(n)" in sm and "                if i + n > slen:\n                    continue\n                data = s[i:i + n]" in sm
