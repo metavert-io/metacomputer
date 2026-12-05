@@ -4176,13 +4176,15 @@ a purchase sends one.
    nothing, and the segment is then read once; anything else leaves the order unclear and refuses the page, as do links
    that don't match the U+FFFC or come in another order than the children. What a person sees is what's read: an
    accessible name only stands in where nothing visible stands, for an icon button, a link, an image or a closed widget
-   with no text of its own outside its U+FFFC whose children show nothing (blanks as the vault counts them, a no-break
-   space too, are nothing), and never for a container (a section, a landmark, a form, a list item). A select (a combo box
+   with no text of its own outside its U+FFFC whose children show nothing (any whitespace, a no-break space too, is
+   nothing), a list box's option (Firefox puts its label there), and never for a container (a section, a landmark, a
+   form, a list's item). A select (a combo box
    with no text of its own holding only menus, lists and their items) is its chosen item, the one under it marked
    showing (also when Chrome hides the menu): the item's text, else its name; several items showing, an item with more
    under it, other content beside them, no item showing and no name of its own, a text and a name that differ, or in
-   Chrome an item with a name and no text refuse the page, and the select's own name isn't read. A combo box holding
-   anything else is read as any element, and refused when what shows sits under a part a reading would skip. With no Hypertext and no U+FFFC every child is outside the
+   Chrome an item with a name and no text refuse the page, and the select's own name isn't read; so does a list of
+   choices beside other content in it. Any other combo box (editable, or with text of its own) is read as any element,
+   and refused when what shows sits under a hidden part of it, which a reading would skip. With no Hypertext and no U+FFFC every child is outside the
    text. Only a missing interface means "none"; any other error reading the page, a link that can't be read after the
    element says it has links, a link count below zero, or more than 2,000 links refuses it. An element's text, or a
    name read or looked at, that reaches 4,096 is a cut, and a control character or a line break other than a line feed or return anywhere on the page refuses it. More than 20 texts or

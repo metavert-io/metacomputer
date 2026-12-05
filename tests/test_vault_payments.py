@@ -3745,6 +3745,47 @@ def run(td, procs):
               all(v[0] == 2 for v in bad22.values()) and lines_ok22
               and [v[:1] + v[2:] for v in good22.values()] == [(0, "USD 0.31"), (0, "USD 0.32")],
               ({k: v for k, v in bad22.items() if v[0] != 2}, seen22, good22))
+        # T23 (the eighteenth review): every combo box, editable or with text of its own too, refuses when something shows
+        # under a hidden part of it; a select holding a list of choices beside other content refuses; a list box's option
+        # stands in by its name (Firefox's label); any whitespace (U+3000 too) is nothing shown when a name may stand in;
+        # a frame in a combo box is never looked into.
+        hidmenu23 = lambda *items: el20("menu", "", "\ufffc" * len(items), list(items), st=0)
+        ed23 = S20(show20, H20.EDITABLE)
+        pages23 = {
+            "a combo box '\ufffcPlace order' whose hidden menu shows 'GBP'": [leaf20("Total $0.12"), el20("combo box", "", "\ufffcPlace order",
+                [hidmenu23(opt21("USD", "USD", False), opt21("GBP", "GBP")), leaf20("Place order", "static")])],
+            "the same, editable": [leaf20("Total $0.12"), el20("combo box", "", "\ufffcPlace order",
+                [hidmenu23(opt21("USD", "USD", False), opt21("GBP", "GBP")), leaf20("Place order", "static")], st=ed23)],
+            "a combo box 'Currency \ufffc' whose hidden menu shows 'Total $1000.00', lines away": [leaf20("Total $0.12"), leaf20("Place order"),
+                leaf20("Returns"), leaf20("Help"), el20("combo box", "", "Currency \ufffc", [hidmenu23(opt21("Total $1000.00", "Total $1000.00"))])],
+            "a select's list box showing 'GBP' (name only) beside 'Place order'": [el20("paragraph", "", "Total $0.12 \ufffc", [el20("combo box", "", "\ufffc\ufffc", [
+                el20("list box", "", tvc.NO_TEXT, [el20("list item", "GBP", "", [])]), leaf20("Place order", "text")])])],
+            "the same in Chrome (a menu item named 'Place order' with no text, beside an empty section) (Chrome)": [
+                el20("paragraph", "", "Total $0.12 \ufffc", [el20("combo box", "", "\ufffc\ufffc", [
+                    el20("menu", "", "\ufffc", [el20("menu item", "Place order", "", [])]), el20("section", "", "", [])])])],
+            "a list box showing 'GBP' by name only, after the total": [leaf20("Total $0.12"), el20("list box", "", tvc.NO_TEXT, [el20("list item", "GBP", "", [])])],
+            "a button 'Total $1000.00' with U+3000 and an empty icon, lines away": [leaf20("Total $0.12"), leaf20("Place order"), leaf20("Returns"),
+                                                                                    leaf20("Help"), el20("push button", "Total $1000.00", "\u3000\ufffc", [icon21])],
+        }
+        seen23 = {k: lines21(v, app21(k)) for k, v in pages23.items()}
+        bad23 = {k: human20(v, app21(k)) for k, v in pages23.items()}
+        good23 = {
+            "a frame with 5,000 characters in a combo box": human20([leaf20("Total $0.33"), leaf20("Place order"),
+                                                                    el20("combo box", "", "\ufffc", [el20("document web", "", "x" * 5000, [])])]),
+        }
+        lines_ok23 = (seen23["a list box showing 'GBP' by name only, after the total"] == ["Total $0.12 \n GBP"]
+                      and seen23["a button 'Total $1000.00' with U+3000 and an empty icon, lines away"][-1].strip().startswith("Total $1000.00")
+                      and all(isinstance(seen23[k], str) and seen23[k].startswith("refused") for k in list(pages23)[:5]))
+        for n23 in ("human-totals", "human-befores", "human-cuts", "human-cut"):
+            sunflag(n23)
+        sflag("read-text", "Total $1.00")
+        check("T23: an agent card pays nothing at a human-mode page with a combo box whose hidden menu shows \"GBP\" beside its own "
+              "\"Place order\" (editable or not) or shows \"Total $1000.00\" lines away, a select whose list of choices sits beside "
+              "other content (Firefox's option named \"GBP\", Chrome's item named \"Place order\"), a list box showing \"GBP\" by name "
+              "only, or a button \"Total $1000.00\" with U+3000 lines away; a frame of 5,000 characters in a combo box is paid "
+              "(never looked into)",
+              all(v[0] == 2 for v in bad23.values()) and lines_ok23 and [v[:1] + v[2:] for v in good23.values()] == [(0, "USD 0.33")],
+              ({k: v for k, v in bad23.items() if v[0] != 2}, seen23, good23))
         check("T9: an agent card at a page whose total has an invisible character after a space, punctuation after the spaces, "
               "or a second currency two spaces on, pays nothing (refused: can't be read one way only, or two currencies); and "
               "the selftest's shapes (any character outside printable ASCII and the known symbols refused; 12.34  USD and "

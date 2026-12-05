@@ -3621,7 +3621,7 @@ CLAIMS = [
                     r"and a single-use or merchant-locked card are\s+the controls there; an agent card's cap checks the total an "
                     r"honest page shows, and is no guarantee against a deceptive\s+one\.",
      lambda m: "func mentionsTotal(" in raw("vault/Payments.swift") and "func plainTotalLine(" in raw("vault/Payments.swift")
-     and "if role not in STAND_IN_ROLES:" in raw(HUMAN)),
+     and "if role not in STAND_IN_ROLES and not (role == \"list item\" and parent == \"list box\"):" in raw(HUMAN)),
     ("docs/payments.md", r"A dishonest page can also hide its real total from the vault's reader while you still see it:\s+letters that "
                          r"look like Latin ones but aren't, a word split across elements or spaced out letter by letter, or text drawn\s+"
                          r"in an image or by CSS, or \(in human mode\) an amount or currency put in an accessible name, .*? the reader "
@@ -3637,21 +3637,24 @@ CLAIMS = [
                     r"object\s+\(Chrome marks embedded objects only\) belongs to the segment of the element's text between the embedded "
                     r"children\s+around it: what such children show must be that segment line for line \(a text leaf runs on inline, "
                     r".*? What a person sees is what's read: an\s+accessible name only stands in where nothing visible stands, .*? "
-                    r"\(blanks as the vault counts them, a no-break\s+space too, are nothing\), and never for a container \(a section, "
-                    r"a landmark, a form, a list item\)\. A select .*? several items showing, an item with more\s+under it, other "
-                    r"content beside them, no item showing and no name of its own, .*? A combo box holding\s+anything else is read as "
-                    r"any element, and refused when what shows sits under a part a reading would skip\. .*? Only a missing interface means \"none\"; any other error reading the page, a link that can't be read "
+                    r"\(any whitespace, a no-break space too, is\s+nothing\), a list box's option \(Firefox puts its label there\), and "
+                    r"never for a container \(a section, a landmark, a\s+form, a list's item\)\. A select .*? several items showing, an "
+                    r"item with more\s+under it, other content beside them, no item showing and no name of its own, .*? so does a list "
+                    r"of\s+choices beside other content in it\. Any other combo box \(editable, or with text of its own\) is read as any "
+                    r"element,\s+and refused when what shows sits under a hidden part of it, which a reading would skip\. .*? Only a missing interface means \"none\"; any other error reading the page, a link that can't be read "
                     r"after the\s+element says it has links, a link count below zero, or more than 2,000 links refuses it\. An "
                     r"element's text, or a\s+name read or looked at, that reaches 4,096 is a cut, and a control character or a line "
                     r"break other than a line feed or return anywhere on the page refuses it\.",
      lambda m: 'raise Refused("a line that says \\"total\\" or \\"due\\" is longer than can be read")' in raw(HUMAN)
      and "links = tree.links(ref)" in raw(HUMAN) and "if len(placed) != len(marks):" in raw(HUMAN)
      and "if says and lines_of(shown) != lines_of(seg):" in raw(HUMAN)
-     and "if role not in STAND_IN_ROLES:" in raw(HUMAN) and "if not shown_since(n0) and not visible(own) and not unclear[0]:" in raw(HUMAN)
+     and 'if role not in STAND_IN_ROLES and not (role == "list item" and parent == "list box"):' in raw(HUMAN)
+     and "if not shown_since(n0) and not inked(own) and not unclear[0]:" in raw(HUMAN)
+     and 'if role == "combo box" and select_choice(not (st >> EDITABLE) & 1 and not inked(own)):' in raw(HUMAN)
+     and "if hidden_shows or items:" in raw(HUMAN)
      and '"list item", "page tab"}' not in raw(HUMAN) and "t = t.strip(BLANK)" in raw(HUMAN)
      and 'BLANK = " \\t\\n\\r\\x0b\\x0c\\u00a0\\u202f\\u2009"' in raw(HUMAN)
-     and "if other:\n                if hidden_shows:" in raw(HUMAN) and "elif got:" in raw(HUMAN)
-     and 'if role == "combo box" and not (st >> EDITABLE) & 1 and not visible(own) and select_choice():' in raw(HUMAN)
+     and "if other:\n                if hidden_shows or items:" in raw(HUMAN) and "elif got:" in raw(HUMAN)
      and "if not firefox and t is not None and not tv and nv:" in raw(HUMAN)
      and "bare(" not in raw(HUMAN) and "if name.strip()" not in raw(HUMAN)
      and "raise LinkReadFailed(str(e)[:200]) from None" in raw(HUMAN) and "if len(links) > MAX_LINKS:" in raw(HUMAN)

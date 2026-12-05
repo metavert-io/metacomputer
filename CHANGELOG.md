@@ -376,7 +376,11 @@ All notable changes to metacomputer are recorded here. The format follows
   walked past its hidden menu; an icon combo box or one holding a button is read as any element (its name stands in);
   a no-break space (and the other blanks Payments.swift skips) no longer stops a name standing in; every text a
   select's structure shows is checked; a child that shows nothing adds nothing between text leaves; a list item no
-  longer stands in by name. Test: T22.
+  longer stands in by name. Test: T22. Round eighteen: every combo box, editable or with text of its own too, refuses
+  when something shows under a hidden part of it (a chosen "GBP" in a hidden menu beside "Place order"); a select whose
+  list of choices sits beside other content refuses; a list box's option stands in by its name (Firefox's label); any
+  whitespace (U+3000 too) counts as nothing shown when a name may stand in; a frame in a combo box is never looked
+  into. Test: T23.
 - **A result the hub's checks didn't finish no longer goes out as if checked** (`lib/hubguards/__init__.py` run_each;
   SECURITY.md "The hub and its guards", "Hidden page text"). The steps the hub runs on a call's result shared one try:
   one that raised skipped every step after it, and the answer still went out. A `run_steps` answer whose
