@@ -43,7 +43,7 @@ DOC_ROLES = {"document web", "document frame"}
 STAND_IN_ROLES = {"push button", "toggle button", "link", "image", "icon", "image map", "canvas", "diagram", "combo box",
                   "menu item", "check menu item", "radio menu item", "option", "page tab"}
 ITEM_ROLES = {"menu item", "check menu item", "radio menu item", "list item", "option"}     # a select's items
-LIST_ROLES = {"menu", "list box", "list", "grouping", "group"}     # what holds a select's items (and its option groups)
+LIST_ROLES = {"menu", "list box", "list"}     # what holds a select's items (option groups sit inside one: GROUP_ROLES)
 # What Payments.swift counts as blank (its amountSpaces) and the ASCII whitespace: a line of only these is no line.
 BLANK = " \t\n\r\x0b\x0c\u00a0\u202f\u2009"
 # Letters that draw nothing (Hangul fillers, the blank Braille pattern): with whitespace, U+FFFC, controls and format
@@ -369,10 +369,10 @@ def page_text(tree, pid, title, origins, label, geom=None):
             beside them, no item at all under a menu) refuses the page, unless nothing shows and the combo box's own name
             stands in for it. False: walked as any element is (a combo box with text of its own, or a widget, with nothing
             showing under a hidden part and no list of choices beside other content)."""
-            todo, items = [(c, depth + 1, False, False) for c in kids], []
-            other = hidden_shows = menus = item_kids = False
+            todo, items = [(c, depth + 1, False, False, role) for c in kids], []
+            other = hidden_shows = menus = item_kids = group_text = False
             while todo:
-                c, d, under_hidden, in_list = todo.pop(0)
+                c, d, under_hidden, in_list, up = todo.pop(0)
                 seen[0] += 1
                 if seen[0] > MAX_NODES or d > 60:
                     cut[0] = True
@@ -399,13 +399,25 @@ def page_text(tree, pid, title, origins, label, geom=None):
                         items.append(c)
                         item_kids = item_kids or bool(ck)
                     elif r in GROUP_ROLES and in_list:
-                        pass                        # (an option group: part of the list, its label a heading in it)
+                        # An option group is part of the list; text of its own is content, except Firefox's heading:
+                        # a panel under a menu whose text is U+200B and its own name (its label, drawn as a heading).
+                        if t and inked(t):
+                            try:
+                                n = tree.name(c) or ""
+                            except Exception as e:
+                                if failed(e):
+                                    return True
+                                n = ""
+                            if n:
+                                checked(n)
+                            if not (r == "panel" and up == "menu" and ck and n and t.replace("￼", "") == "\u200b" + n):
+                                other = group_text = True
                     elif r not in LIST_ROLES or (t and inked(t)):
                         other = True
                 if r in LIST_ROLES:
                     menus = True
                 inner = r in LIST_ROLES or (in_list and r in GROUP_ROLES)
-                todo += [(x, d + 1, under_hidden or not showing, inner) for x in ck]
+                todo += [(x, d + 1, under_hidden or not showing, inner, r) for x in ck]
             if unclear[0]:
                 return True
             if not select:
@@ -416,6 +428,9 @@ def page_text(tree, pid, title, origins, label, geom=None):
             if items and item_kids:
                 unclear[0] = "a list on the page doesn't show one choice"     # (an item with more under it)
                 return True
+            if group_text:
+                unclear[0] = "a list on the page doesn't show one choice"     # (an option group with text of its own)
+                return True
             if other:
                 if hidden_shows or items:
                     # (a list of choices beside other content isn't read, nor what shows under a hidden part)
@@ -425,6 +440,9 @@ def page_text(tree, pid, title, origins, label, geom=None):
             if not items:
                 if not menus:
                     return False                    # (no list at all: a widget, walked as any element)
+                if hidden_shows:
+                    unclear[0] = "a list on the page doesn't show one choice"     # (something shows under a hidden part)
+                    return True
                 stand_in()
                 if not unclear[0] and not shown_since(n0):
                     unclear[0] = "a list on the page doesn't show one choice"

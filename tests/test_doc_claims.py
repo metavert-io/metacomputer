@@ -3640,7 +3640,8 @@ CLAIMS = [
                     r"with or without children \(any whitespace, a\s+no-break space too, zero-width, format and other default-ignorable "
                     r"characters and letters that draw nothing show\s+nothing\), a list box's\s+option, in an option group too \(Firefox puts its label "
                     r"there\), and never for a container \(a section, a landmark, a\s+form, a list's item\)\. A select .*? several items showing, an "
-                    r"item with more\s+under it, other content beside them, no item showing and no name of its own, .*? so does a list "
+                    r"item with more\s+under it, an option group with text of its own \(Firefox's heading aside\), other content beside "
+                    r"them, no item showing and no name of its own, .*? so does a list "
                     r"of\s+choices beside other content in it\. Any other combo box \(editable, or with text of its own\) is read as any "
                     r"element,\s+and refused when what shows sits under a hidden part of it, which a reading would skip\. .*? Only a missing interface means \"none\"; any other error reading the page, a link that can't be read "
                     r"after the\s+element says it has links, a link count below zero, or more than 2,000 links refuses it\. An "
@@ -3651,7 +3652,8 @@ CLAIMS = [
      and "if says and lines_of(shown) != lines_of(seg):" in raw(HUMAN)
      and 'if role not in STAND_IN_ROLES and not (role == "list item" and in_box):' in raw(HUMAN)
      and 'box = role == "list box" or (in_box and role in GROUP_ROLES)' in raw(HUMAN) and 'GROUP_ROLES = {"grouping", "group", "panel"}' in raw(HUMAN)
-     and "elif r in GROUP_ROLES and in_list:" in raw(HUMAN) and "(0x034F, 0x034F)" in raw(HUMAN)
+     and "elif r in GROUP_ROLES and in_list:" in raw(HUMAN) and "other = group_text = True" in raw(HUMAN)
+     and 'LIST_ROLES = {"menu", "list box", "list"}' in raw(HUMAN) and "(0x034F, 0x034F)" in raw(HUMAN)
      and 'unicodedata.category(c) not in ("Cc", "Cf", "Zs", "Zl", "Zp")' in raw(HUMAN) and "def visible(" not in raw(HUMAN)
      and "if not shown_since(n0) and not inked(own) and not unclear[0]:" in raw(HUMAN)
      and 'if role == "combo box" and select_choice(not (st >> EDITABLE) & 1 and not inked(own)):' in raw(HUMAN)

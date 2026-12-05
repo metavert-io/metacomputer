@@ -4183,7 +4183,7 @@ a purchase sends one.
    form, a list's item). A select (a combo box
    with no text of its own holding only menus, lists, their option groups and their items) is its chosen item, the one under it marked
    showing (also when Chrome hides the menu): the item's text, else its name; several items showing, an item with more
-   under it, other content beside them, no item showing and no name of its own, a text and a name that differ, or in
+   under it, an option group with text of its own (Firefox's heading aside), other content beside them, no item showing and no name of its own, a text and a name that differ, or in
    Chrome an item with a name and no text refuse the page, and the select's own name isn't read; so does a list of
    choices beside other content in it. Any other combo box (editable, or with text of its own) is read as any element,
    and refused when what shows sits under a hidden part of it, which a reading would skip. With no Hypertext and no U+FFFC every child is outside the

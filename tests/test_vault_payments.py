@@ -3852,6 +3852,30 @@ def run(td, procs):
               all(v[0] == 2 for v in bad25.values()) and lines_ok25
               and [v[:1] + v[2:] for v in good25.values()] == [(0, "USD 0.35"), (0, "USD 0.36")],
               ({k: v for k, v in bad25.items() if v[0] != 2}, seen25, good25))
+        # T26 (the twenty-first review): an option group's own text inside a select's list is content (the select is
+        # refused), except Firefox's heading (a panel under a menu whose text is U+200B and its name); a bare group
+        # doesn't make a list.
+        ffmenu26 = lambda name, *kids: el20("combo box", name, UNMET, [el20("menu", "", UNMET, list(kids))])
+        pages26 = {
+            "a group 'GBP' beside a 'Place order' option": [el20("paragraph", "", "Total $0.12 \ufffc", [ffmenu26("",
+                el20("grouping", "", "GBP", []), ffopt22("Place order"))])],
+            "a group 'Total $1000.00' with a 'USD' option, lines away": away25 + [ffmenu26("", el20("panel", "Other", "Total $1000.00\ufffc", [ffopt22("USD")]))],
+            "no options, a combo box named 'Currency' and a group 'GBP', lines away": away25 + [ffmenu26("Currency", el20("grouping", "", "GBP", []))],
+            "a Firefox panel whose text '\u200bGBP' isn't its name 'Currencies'": [el20("paragraph", "", "Total $0.12 \ufffc", [ffmenu26("",
+                el20("panel", "Currencies", "\u200bGBP\ufffc", [ffopt22("Place order")]))])],
+            "nested groupings with no list": [el20("paragraph", "", "Total $0.12 \ufffc", [el20("combo box", "", UNMET, [
+                el20("grouping", "", UNMET, [el20("grouping", "", UNMET, [ffopt22("Place order")])])])])],
+        }
+        seen26 = {k: lines21(v) for k, v in pages26.items()}
+        bad26 = {k: human20(v) for k, v in pages26.items()}
+        for n26 in ("human-totals", "human-befores", "human-cuts", "human-cut"):
+            sunflag(n26)
+        sflag("read-text", "Total $1.00")
+        check("T26: an agent card pays nothing at a human-mode page whose select holds an option group with text of its own (\"GBP\" "
+              "beside a \"Place order\" option, \"Total $1000.00\" lines away with a \"USD\" option, \"GBP\" with no options under a "
+              "combo box named \"Currency\", a Firefox panel whose text isn't its name) or nested groupings with no list",
+              all(v[0] == 2 for v in bad26.values()),
+              ({k: v for k, v in bad26.items() if v[0] != 2}, seen26))
         check("T9: an agent card at a page whose total has an invisible character after a space, punctuation after the spaces, "
               "or a second currency two spaces on, pays nothing (refused: can't be read one way only, or two currencies); and "
               "the selftest's shapes (any character outside printable ASCII and the known symbols refused; 12.34  USD and "

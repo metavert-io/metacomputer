@@ -385,7 +385,9 @@ All notable changes to metacomputer are recorded here. The format follows
   name; zero-width and other format characters, controls and letters that draw nothing (U+3164, U+2800) show nothing
   wherever a name may stand in or a select is decided; a hidden frame in a combo box is nothing. Test: T24. Round twenty:
   Unicode's default-ignorable characters (U+034F, variation selectors and the rest) show nothing too; an option group
-  in a select is part of its list, not other content. Test: T25.
+  in a select is part of its list, not other content. Test: T25. Round twenty-one: an option group with text of its own in a
+  select's list is content, and the select is refused (Firefox's heading, a panel under a menu whose text is U+200B and
+  its own name, aside); a bare group no longer makes a list. Test: T26.
 - **A result the hub's checks didn't finish no longer goes out as if checked** (`lib/hubguards/__init__.py` run_each;
   SECURITY.md "The hub and its guards", "Hidden page text"). The steps the hub runs on a call's result shared one try:
   one that raised skipped every step after it, and the answer still went out. A `run_steps` answer whose
