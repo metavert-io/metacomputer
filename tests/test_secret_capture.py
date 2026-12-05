@@ -1370,9 +1370,11 @@ def fix4_checks():
         held = next((x.value for x in cap.handles.values() if x.hid == c_hid), "")
         res = cli(dict(renv), c_hid or "hzzzzzz", "--as", "proj/CARD_H", "--json")
         j = jres(res)
-        check("...a HANDLE whose value the card mask rewrote first (a private key with a card number in it)",
+        check("...a HANDLE whose value the card mask rewrote first (a private key with a card number in it; read from "
+              "the clipboard, it's refused before that: tied to no window)",
               c_hid and "[card number hidden by metacomputer]" in held and res.returncode == 2
-              and "own words" in j.get("reason", ""), (c_hid, res.returncode, j))
+              and ("own words" in j.get("reason", "") or "no window or site" in j.get("reason", "")),
+              (c_hid, res.returncode, j))
         check("...and the capture request's own check refuses every card mask and the cleared clipboard's words",
               all(capture_requests.placeholder("x" + w + "y") for w in capture_requests.OWN_WORDS))
 
@@ -2264,7 +2266,8 @@ def fix9_checks():
     e = site_secrets.named_windows(k, "run_steps", {"steps": [step], "observe": {"window": "No such window"}}, None,
                                    miss2)
     check("names are trimmed and case folded and titles come from the lists and reads the hub saw; a name that "
-          "matches no window is unresolved", c == {16, 28} and d == {16, 28, 34} and not miss and e == {16} and miss2,
+          "matches no window is unresolved (and, from round 10, a window's title always is)",
+          c == {16, 28} and d == {16, 28, 34} and miss == [{"window": " IAM Console "}] and e == {16} and miss2,
           (c, d, miss, e, miss2))
 
     vd = os.path.join(TD, "v-rules9")
@@ -2360,7 +2363,8 @@ def fix9_checks():
     st.saw_site(11, OTHER_SITE, s1)
     hs = [x for x in st.handles.values() if x.value == V1]
     check("a reply older than the read that last set its window's site mints no handle for its stale site (masked "
-          "only)", len(hs) == 1 and hs[0].site == CONSOLE and V1 not in dumps(m_old) and handle_in(dumps(m_old)) is None,
+          "only, or shown as the current site's live handle)", len(hs) == 1 and hs[0].site == CONSOLE
+          and V1 not in dumps(m_old) and handle_in(dumps(m_old)) in (None, hs[0].hid),
           ([x.site for x in hs], dumps(m_old)[:200]))
 
     saved = {k_: os.environ.get(k_) for k_ in ("MCOMP_RUN_DIR", "MCOMP_VAULT_DIR", "MCOMP_ACTION_LOG_DIR",
@@ -2408,6 +2412,120 @@ def fix9_checks():
     finally:
         for k_, x in saved.items():
             os.environ.pop(k_, None) if x is None else os.environ.__setitem__(k_, x)
+
+
+def fix10_checks():
+    print("# review fixes, round 10: only a read of one window binds a site, stale replies with no site of their own, "
+          "titles and tokens the hub can't place")
+    from hubguards import site_secrets
+    V1, V2, V3, V4, V5, V6 = ("Kd7Rw2Qm9Lx4" + "Vn8Tp3Zc6Hb1", "Wf3Nq8Lz5Rm2" + "Xc9Vd4Tk7Bp6", "Gh6Pz1Wq7Mn3" + "Lr8Xk2Vc5Td9",
+                              "Tq2Wm7Kz4Nc9" + "Rv5Lx1Hd8Pb3", "Yb9Lc4Wn2Qx7" + "Kd3Mz8Tr5Fv1", "Np5Xr8Kc3Wz6" + "Lq1Vm9Hd4Tb2")
+    lab = "Secret access key "
+
+    # a stale reply with no site of its own, for a window and for a batch bound to one; a --begin shield's site
+    st = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+    s1, s2 = st.next_seq(), st.next_seq()            # (a filtered read sent, then a whole read sent after the page moved)
+    st.mask_message({"result": {"content": [{"type": "text", "text": "ready"}]}}, 11, 1, CONSOLE, seq=s2)
+    st.saw_site(11, CONSOLE, s2)
+    m_old = {"result": {"content": [{"type": "text", "text": lab + V1}]}}
+    st.mask_message(m_old, 11, 1, None, seq=s1)
+    m_batch = {"result": {"content": [{"type": "text", "text": lab + V2}]}}
+    st.mask_message(m_batch, None, 1, None, bind=11, seq=s1)
+    bound = [(x.value[:4], x.site) for x in st.handles.values() if x.value in (V1, V2)]
+    st2 = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+    s0 = st2.next_seq()
+    st2.begin(11, CONSOLE, 600)
+    st2.mask_message({"result": {"content": [{"type": "text", "text": lab + V3}]}}, 11, 1, None, seq=s0)
+    late = [x.site for x in st2.handles.values() if x.value == V3]
+    check("an older reply with no site of its own binds nothing to the site a newer read set (a read of the window "
+          "and a batch bound to it alike: masked), and a --begin shield's site binds only replies sent after it began",
+          not bound and V1 not in dumps(m_old) and V2 not in dumps(m_batch) and handle_in(dumps(m_old)) is None
+          and late == [None], (bound, late))
+
+    # titles and tokens the hub can't place
+    class Known:
+        snapshots = {"s0000beef": (73, None, "firefox")}
+        window_pid = collections.OrderedDict([(28, 73)])
+        app_of = collections.OrderedDict([(73, "firefox")])
+        window_title = collections.OrderedDict([(28, ("firefox", "dashboard"))])
+        _named = None
+    miss = []
+    got = site_secrets.named_windows(Known(), "run_steps", {"steps": [
+        {"tool": "press_key", "args": {"key": "Tab", "window_id": 16}}], "observe": {"window": "Dashboard"}}, None, miss)
+    miss2 = []
+    site_secrets.named_windows(Known(), "verify_state", {"window_id": 16, "element_token": "s0000beef:3"}, None, miss2)
+    miss3 = []
+    site_secrets.named_windows(Known(), "verify_state", {"window_id": 16, "element_token": "s0000dead:3"}, None, miss3)
+    check("a window's title always leaves its target unresolved (a cached title can't prove the live window), and so "
+          "does an element token whose read the hub doesn't know or that named no window",
+          28 in got and len(miss) == 1 and len(miss2) == 1 and len(miss3) == 1, (got, miss, miss2, miss3))
+
+    vd = os.path.join(TD, "v-rules10")
+    os.makedirs(vd, exist_ok=True)
+    with open(os.path.join(vd, secretmask.SITES_FILE), "w") as fh:
+        json.dump({"sites": [CONSOLE]}, fh)
+    base_world()
+    r = Running(MCOMP_VAULT_DIR=vd)
+    h = mcomp_sdk.Hub(env=dict(r.env), kind="sdk", timeout=60).connect()
+    cap = r.hub.capture
+    try:
+        read(h, "list_windows", {})
+
+        def fake(key, tool, args, result):
+            r.hub.pending[key] = {"client": None, "id": key, "method": "tools/call", "gen": r.hub.up_gen,
+                                  "t0": time.time(), "seq": cap.next_seq(), "tool": tool, "args": args}
+            try:
+                m = {"jsonrpc": "2.0", "id": key, "result": result}
+                r.hub.mask_secrets(m)
+                return m
+            finally:
+                r.hub.pending.pop(key, None)
+        steps = [{"tool": "press_key", "args": {"key": "Tab", "window_id": W_PLAIN}}]
+        # (first, while nothing is on display: the names and tokens below are strong because a rule exists)
+        m5 = fake("c99.5", "run_steps", {"steps": steps, "observe": {"window": "Totally normal"}},
+                  {"content": [{"type": "text", "text": f"row {V5}"}]})
+        m6 = fake("c99.6", "run_steps", {"steps": steps, "observe": {"element_token": "s0000dead:1"}},
+                  {"content": [{"type": "text", "text": f"row {V6}"}]})
+        check("a batch observing a window by a title the hub saw (on no rule's site), or by an element token it can't "
+              "place, is masked at full strength while a rule exists", V5 not in dumps(m5) and V6 not in dumps(m6),
+              (V5 in dumps(m5), V6 in dumps(m6)))
+
+        cap.saw_site(W_CONSOLE, CONSOLE)
+        cap.saw_site(W_EVIL, EVIL_SITE)
+        m1 = fake("c99.1", "run_steps", {"window_id": W_CONSOLE, "pid": 50, "steps": [
+            {"tool": "press_key", "args": {"key": "Shift_L"}}], "observe": {"window_id": W_EVIL, "pid": 51}},
+            {"content": [{"type": "text", "text": "password=" + V4}]})
+        hid = handle_in(dumps(m1))
+        hx = cap.handles.get(hid) if hid else None
+        hx = (hx.window, hx.site) if hx is not None else None
+        refused = cap.take(hid or "hzzzzzz")
+        rows = ['- [0] frame "IAM"', '  - [1] tool bar "Navigation"',
+                f'    - [2] combo box "Search or enter address" value="{CONSOLE}/iam"', '  - [3] document web "IAM"',
+                f'    - [4] text "Secret access key" value="{V4}"']
+        text = "\n".join(rows)
+        fake("c99.2", "get_window_state", {"pid": 50, "window_id": W_CONSOLE}, {
+            "content": [{"type": "text", "text": text}], "structuredContent": {
+                "tree_markdown": text, "truncated": False, "elements_complete": True, "returned_element_count": 5,
+                "total_element_count": 5, "window_id": W_CONSOLE}})
+        later = cap.take(hid or "hzzzzzz")
+        check("a batch's value is bound to no window or site, whatever window its call names; capturing it refuses "
+              "with how to get one that can be, and a whole read of the window showing it binds it there",
+              hx == (None, None) and refused[0] is None
+              and "whole" in (refused[1] or "") and later[0] is not None and later[0].site == CONSOLE
+              and later[0].window == W_CONSOLE, (hx, refused[1], later[1]))
+
+        fake("c99.3", "get_browser_state", {"pid": 52, "window_id": W_TERM, "include_screenshot": False},
+             {"content": [{"type": "text", "text": "snapshot"}], "structuredContent": {"url": CONSOLE + "/x",
+                                                                                     "window_id": W_OTHER}})
+        check("a read of one window whose result names another sets no site for it", cap.site_for(W_TERM) is None
+              and cap.site_for(W_OTHER) is None, (cap.site_for(W_TERM), cap.site_for(W_OTHER)))
+    finally:
+        try:
+            h.close()
+        except Exception:      # noqa: BLE001
+            pass
+        r.stop()
+        base_world()
 
 
 # --- review fixes, round 8: every window's shield (its own group) ----------------------------------------------------
@@ -2567,6 +2685,43 @@ def fix9_shield_state_checks():
           "\\b or \\f can't be searched for (every window's shield is full: fail-closed)",
           None in st.displays and 7 not in st.displays[None]["clean"] and st2.displays[None]["full"]
           and st3.displays[None]["full"], (dumps(m)[:200], st2.displays[None]["full"], st3.displays[None]["full"]))
+
+
+def fix10_shield_state_checks():
+    print("# review fixes, round 10 (every window's shield, the state): room taken only by new digests, every value's "
+          "characters counted, no hashing while the shield is off")
+    st = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+    st.mask_message({"result": {"content": [{"type": "text", "text": "Secret access key " + SHORT22}]}}, None, 1, None)
+    d = st.displays[None]
+    known = ['Ab3"Cd\r\nEf9\\Gh1' + "2Jk", 'Lm4"Np\r\nQr7\\St5' + "6Uv", 'Wx8"Yz\r\nBc2\\De3' + "4Fg"]
+    new = "Hj5Kl8Mn" + "2Pq6Rs9T"
+    with st.lock:
+        st._keep_values(d, known, {v: st._forms_of(v) for v in known})
+    per = sum(len([1 for _h, _n, dg in st._forms_of(v) if dg is not None]) for v in known)
+    kept = st._forms_for(known + [new], [10, secretmask.FORMS_BUDGET], {}, d["index"])
+    check("values every window's shield already holds take none of its room: a new one after them still gets its "
+          "forms (10 free, %d known digests first)" % per, new in kept and kept[new], (per, list(kept)[-1:] == [new]))
+
+    bad = [f"pw\\bQx7Lm2{i:05d}" for i in range(100)]
+    kept2 = st._forms_for(bad, [1 << 30, 500], {}, d["index"])
+    check("a value that can't be searched for still counts its characters against the message's budget",
+          len(kept2) < 100 and all(x is None for x in kept2.values()), len(kept2))
+
+    calls = []
+    real = secretmask._digest
+
+    def counted(salt, v):
+        calls.append(1)
+        return real(salt, v)
+    st3 = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+    secretmask._digest = counted
+    try:
+        st3.mask_message({"result": {"content": [{"type": "text", "text": " ".join(
+            f"password=Zr{i:03d}Wq8Lm4Kx" for i in range(50))}]}}, 7, 1, None)
+    finally:
+        secretmask._digest = real
+    check("a read of one window hashes nothing for every window's shield while it's off", not calls and st3.handles,
+          len(calls))
 
 
 # --- the vault: destinations, rules, the unlock ------------------------------------------------------------------------
@@ -4041,6 +4196,9 @@ def main():
         safe("review fixes, round 9 (a refused reply's site, window ids, names, the log's windows, stale replies)",
              fix9_checks)
         safe("review fixes, round 9 (every window's shield: the state)", fix9_shield_state_checks)
+        safe("review fixes, round 10 (a site only from a read of one window, stale replies, titles and tokens)",
+             fix10_checks)
+        safe("review fixes, round 10 (every window's shield: the state)", fix10_shield_state_checks)
         scan_checks()
     finally:
         for p in procs:

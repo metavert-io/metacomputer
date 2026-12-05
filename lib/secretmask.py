@@ -1361,6 +1361,7 @@ class CaptureState:
         if seq is None:
             seq = self.next_seq()
         home = window if window is not None else bind
+        own_site = site                 # (what the reply itself says; site: the one its handles are bound to)
         if site is None and home is not None:
             site = self.site_for(home)
         named = {w for w in shows if isinstance(w, int) and not isinstance(w, bool)}
@@ -1372,10 +1373,13 @@ class CaptureState:
             shown_any = bool(self.displays) or self.begun is not None
             every = self.displays.get(None)
             index = every["index"] if every is not None else None     # (only added to: read without the lock)
+        known_site = site               # (the window's last site: strength counts it even when it binds nothing)
         if site is None and begun and begun["window_id"] in (None, home):
-            site = begun["site"]
+            known_site = begun["site"]
+            if seq > begun.get("seq", 0):
+                site = begun["site"]    # (a --begin shield's site binds only a reply to a request sent after it began)
         strong = tool_answer and bool(
-            shown_strong or self.strong(home, site)
+            shown_strong or self.strong(home, own_site) or self.strong(home, known_site)
             or any(self.strong(w, self.site_for(w)) for w in named) or (window is None and begun is not None)
             or (unsure and (shown_any or bool(self.rule_sites()))))
         found = find_values(msg, strong=strong)
@@ -1386,7 +1390,7 @@ class CaptureState:
                 if window is not None and every is not None else {})
         # (only while every window's display has room: what it can still keep, and FORMS_BUDGET characters of forms)
         left = [MAX_DIGESTS - (len(index[1]) if index is not None else 0), FORMS_BUDGET]
-        kept = self._forms_for(set(found) | matched, left, {}) if window is None else {}
+        kept = self._forms_for(set(found) | matched, left, {}, index) if window is None else {}
         # A value every window's display saw that no handle holds now is masked; inside a --begin shield on its window
         # or in the hub's own read for a capture, it gets a fresh handle of that window (so it can be captured).
         fresh_ok = capture or bool(begun and begun["window_id"] in (None, home))
@@ -1394,10 +1398,13 @@ class CaptureState:
         made, seen = [], set()
         with self.lock:
             live = {h.value: h for h in self.handles.values() if h.value}
-            # A reply older than the read that last said what its window shows: the site it shows is stale, so it binds
-            # no handle to it (a value no handle of the window's site holds is masked instead).
-            rec = self.window_sites.get(window) if window is not None else None
-            stale = bool(site) and rec is not None and rec[2] > seq and rec[0] != site
+            # A reply older than the read that last said what its window shows, that shows another site or none of
+            # its own: stale. It binds no handle and rebinds none (a value no live handle of the window's current site
+            # holds is masked instead).
+            rec = self.window_sites.get(home) if home is not None else None
+            stale = rec is not None and rec[2] > seq and (own_site is None or rec[0] != own_site)
+            if stale:
+                site = rec[0]
             values = dict.fromkeys(live, None)
             values.update(found)
             quiet, decided = [0], {}
@@ -1417,9 +1424,14 @@ class CaptureState:
                 if h is not None and (not h.value or h.hid not in self.handles):
                     live.pop(v, None)       # pushed out earlier in this same message: a fresh handle below
                     h = None
+                if stale:
+                    # (only a live handle of this window's current site keeps its handle text; nothing is bound)
+                    if h is not None and h.window == home and site and h.site == site:
+                        return h.text()
+                    if h is None and released_here(v):
+                        quiet[0] += 1       # (released in this window: masked quietly, as below)
+                    return MASK
                 if h is not None and window is not None and h.window == window and site and h.site and h.site != site:
-                    if stale:
-                        return MASK         # (a stale reply: no handle of the site it showed)
                     live.pop(v, None)       # its window shows another site now (saw_site drops it after this message
                     h = None                # is checked): a fresh handle of the site this read shows
                 if h is None and released_here(v):
@@ -1429,14 +1441,15 @@ class CaptureState:
                     h.seen = now
                     h.nowin = h.nowin or window is None
                     self.handles.move_to_end(h.hid)
-                    if window is not None and site and not h.site and not stale:
+                    if window is not None and site and not h.site:
                         # A value first read where no page was known, now read in a window whose page is: bound to it.
                         h.window, h.pid, h.site = window, pid, site
                         h.shown = safe_site(site, live)
+                    elif window is not None and h.window is None:
+                        h.window, h.pid = window, pid       # (one read from no window: now this window's, no site)
                     return h.text()
-                if len(v) > MAX_VALUE or stale or (v in matched and v not in found and not (fresh_ok and v in matched_raw)):
-                    return MASK             # (too long for a handle; a stale reply; or a value every window's display
-                                            # saw, now unheld)
+                if len(v) > MAX_VALUE or (v in matched and v not in found and not (fresh_ok and v in matched_raw)):
+                    return MASK             # (too long for a handle; or a value every window's display saw, now unheld)
                 h = Handle(_new_hid(self.handles), v, home, pid, site, values.get(v) or "a secret", now, held=live)
                 h.nowin = window is None
                 self._make_room(False)
@@ -1446,12 +1459,12 @@ class CaptureState:
                 return h.text()
             n = replace_values(msg, values, handle_for) - quiet[0]
             mark = self._seq                # (a request sent from now on has a higher number)
-            if window is not None:
+            if window is None:
+                self._forms_for(seen - kept.keys(), left, kept, (self.displays.get(None) or {}).get("index"))
+            elif self.displays.get(None) is not None:     # (only while every window's shield is on: else unused)
                 for v in seen - digs.keys():    # (a live handle's value this message showed)
                     if len(v) <= MAX_DIGEST_VALUE:
                         digs[v] = _digest(self._salt, v)
-            else:
-                self._forms_for(seen - kept.keys(), left, kept)
             newly = False
             if n:
                 on = [window] if window is not None else [None] + sorted(shows)
@@ -1502,18 +1515,23 @@ class CaptureState:
         return [(hash(f[:DIGEST_Q]), len(f), _digest(self._salt, f)) if DIGEST_Q <= len(f) <= MAX_DIGEST_VALUE
                 else (None, len(f), None) for f in fl]
 
-    def _forms_for(self, values, left, kept):
+    def _forms_for(self, values, left, kept, index=None):
         """Each value's forms (_forms_of) into kept, while left has room: [digests every window's display can still
-        keep, characters of forms this message may still make] (FORMS_BUDGET), taken from as they're made. Once either
-        runs out no more are made: a value without them makes the display full (_keep_values). Returns kept."""
+        keep, characters of forms this message may still make] (FORMS_BUDGET), taken from as they're made: only digests
+        the display doesn't hold yet (index) use its room, and every value's characters count, one that can't be
+        searched for too. Once either runs out no more are made: a value without them makes the display full
+        (_keep_values). Returns kept."""
+        dset = index[1] if index is not None else ()
         for v in values:
             if left[0] <= 0 or left[1] <= 0:
                 break
             fl = self._forms_of(v)
             kept[v] = fl
             if fl:
-                left[0] -= sum(1 for _h, _n, dg in fl if dg is not None)
+                left[0] -= sum(1 for _h, _n, dg in fl if dg is not None and dg not in dset)
                 left[1] -= sum(n for _h, n, _dg in fl)
+            else:
+                left[1] -= len(v)
         return kept
 
     def _keep_values(self, d, values, kept):
@@ -1583,6 +1601,10 @@ class CaptureState:
                 return None, (f"no live handle {hid} on computer {self.vm}: it expired (a handle lives {self.ttl} s "
                               "after its value was last read), was read on another computer, or the page moved on. "
                               "Read the page again for a fresh one")
+            if h.window is None:
+                return None, (f"handle {hid} was read in a batch, a script or the clipboard, which ties it to no window "
+                              "or site: read the window that shows it whole (get_window_state with no query), then "
+                              "capture the handle that read shows")
             if window is not None and h.window is not None and h.window != window:
                 return None, f"handle {hid} was read in window {h.window}, not window {window}"
             now_site = self.window_sites.get(h.window, (None, 0))[0] if h.window is not None else None
