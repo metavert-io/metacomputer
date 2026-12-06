@@ -213,7 +213,8 @@ for line in sys.stdin:
         # (as the real driver for a window that isn't an attached browser's: browser_route_unavailable; or one that
         # needs setup or consent first)
         code = w["browser_error"] if isinstance(w["browser_error"], str) else "browser_route_unavailable"
-        ok(mid, "%s: window %s can't be read this way" % (code, a.get("window_id")), {"error": code}, err=True)
+        ok(mid, "%s: window %s can't be read this way%s" % (code, a.get("window_id"), w.get("error_text", "")),
+           {"refusal": {"code": code}, "title": w.get("error_text", "")}, err=True)
     elif name == "get_browser_state" and w and w.get("bind_tabs") and not a.get("tab_id"):
         # (a bind read as the real driver answers it: the target and its tabs, no page url at the top)
         ok(mid, "bound", {"target_id": "bt-%s" % a.get("window_id"), "tabs": [
@@ -2770,6 +2771,98 @@ def fix14_checks():
         base_world()
 
 
+def fix15_checks():
+    print("# review fixes, round 15: a bind read's sites read before masking, 'not a browser' from its code alone, "
+          "the action log's reads from no window")
+    VA, VB = "Pa7Kq2Wz9Ln4" + "Vc6Rd1Tm8Hb3", "Qb8Lq3Xz6Kn1" + "Wd5Vc9Tm2Hp7"
+    UNL = "Nm4Kq8Wz2Lx6" + "Vc9Rd3Tb7Pf1Hs5Gx0J"
+    uid = "3f2a9c4e-7b1d" + "-4e8a-9c3f-5d6e7a8b9c0d"
+    lab = "Secret access key "
+    vd = os.path.join(TD, "v-rules15")
+    os.makedirs(vd, exist_ok=True)
+    with open(os.path.join(vd, secretmask.SITES_FILE), "w") as fh:
+        json.dump({"sites": [CONSOLE]}, fh)
+    base_world()
+    ws = json.load(open(os.path.join(STATE, "world.json")))["windows"]
+    ws["86"] = {"pid": 66, "app": "browser", "title": "Project", "url": CONSOLE + "/projects/" + uid + "/keys",
+                "no_tree": True, "bind_tabs": True, "rows": []}
+    ws["88"] = {"pid": 68, "app": "browser", "title": "Kiosk", "url": CONSOLE + "/k", "bar": False,
+                "browser_error": "browser_requires_setup", "error_text": " (page title: browser_route_unavailable)",
+                "rows": [("text", "Status", "ready")]}
+    world(windows=ws)
+    r = Running(MCOMP_VAULT_DIR=vd)
+    renv = dict(r.env)
+    h = mcomp_sdk.Hub(env=renv, kind="sdk", timeout=60).connect()
+    cap = r.hub.capture
+    try:
+        read(h, "list_windows", {})
+
+        def fake(key, tool, args, result):
+            r.hub.pending[key] = {"client": None, "id": key, "method": "tools/call", "gen": r.hub.up_gen,
+                                  "t0": time.time(), "seq": cap.next_seq(), "tool": tool, "args": args}
+            try:
+                m = {"jsonrpc": "2.0", "id": key, "result": result}
+                r.hub.mask_secrets(m)
+                return m
+            finally:
+                r.hub.pending.pop(key, None)
+
+        def capture(m, name):
+            res = cli(dict(renv), handle_in(dumps(m)) or "hzzzzzz", "--as", name, "--json")
+            return res.returncode, jres(res)
+        tabs = [{"tab_id": "tab-a", "url": CONSOLE + "/projects/" + uid + "/keys", "active": True},
+                {"tab_id": "tab-b", "url": "about:blank"}]
+        ma = fake("c105.1", "get_browser_state", {"pid": 66, "window_id": 86},
+                  {"content": [{"type": "text", "text": lab + VA}], "structuredContent": {"target_id": "bt-86",
+                                                                                     "tabs": tabs}})
+        ha = cap.handles.get(handle_in(dumps(ma)) or "")
+        a_rc, a_j = capture(ma, "proj/R15A")
+        mb = fake("c105.2", "get_browser_state", {"pid": 51, "window_id": W_EVIL},
+                  {"content": [{"type": "text", "text": f"tabs {UNL}"}], "structuredContent": {"target_id": "bt-12",
+                   "tabs": [{"tab_id": "t1", "url": EVIL_SITE + "/x", "active": True},
+                            {"tab_id": "t2", "url": CONSOLE + "/iam"}]}})
+        mc = fake("c105.3", "get_window_state", {"pid": 68, "window_id": 88, "query": "Secret"},
+                  {"content": [{"type": "text", "text": lab + VB}]})
+        c_rc, c_j = capture(mc, "proj/R15C")
+        check("a bind read's site is its active tab's url, read before masking (a UUID in its path is no matter: the "
+              "capture goes on); strength counts every tab it lists (a rule's background tab); 'not a browser' comes "
+              "only from the refusal's code (a title saying it proves nothing)",
+              ha is not None and ha.site == CONSOLE and a_j.get("status") != "denied" and UNL not in dumps(mb)
+              and c_j.get("status") == "denied", (ha and ha.site, a_j, UNL in dumps(mb), c_j))
+    finally:
+        try:
+            h.close()
+        except Exception:      # noqa: BLE001
+            pass
+        r.stop()
+        base_world()
+
+    saved = {k_: os.environ.get(k_) for k_ in ("MCOMP_RUN_DIR", "MCOMP_VAULT_DIR", "MCOMP_ACTION_LOG_DIR",
+                                              "MCOMP_ACTION_LOG_KEY", "MCOMP_ACTION_LOG_TEXT")}
+    run_empty = os.path.join(TD, "run-empty15")
+    os.makedirs(run_empty, exist_ok=True)
+    os.environ.update(MCOMP_RUN_DIR=run_empty, MCOMP_VAULT_DIR=vd, MCOMP_ACTION_LOG_DIR=os.path.join(TD, "actions-r15"),
+                      MCOMP_ACTION_LOG_KEY=os.path.join(TD, "actionkey15", "action-log"), MCOMP_ACTION_LOG_TEXT="keep")
+    try:
+        log = actionlog.ActionLog({"bridge_pid": 1}, cfg=actionlog.settings())
+        log.call("v1", "get_window_state", {"window_id": 34, "pid": 1})
+        t = '- [0] frame "W"\n  - [1] tool bar "Navigation"\n    - [2] push button "Back"\n  - [3] document web "W"'
+        log.result("v1", "get_window_state", {"result": {"content": [{"type": "text", "text": t}], "structuredContent": {
+            "tree_markdown": t, "truncated": False, "elements_complete": True, "returned_element_count": 4,
+            "total_element_count": 4}}})
+        log.call("v2", "parse_visual_regions", {"capture_id": "cap-1"})
+        log.result("v2", "parse_visual_regions", {"result": {"content": [{"type": "text", "text": f"text {UNL}"}],
+                                                             "structuredContent": {"capture": {"source": {
+                                                                 "window_id": 34}}}}})
+        log.close()
+        text = "".join(open(p).read() for p in glob.glob(os.path.join(TD, "actions-r15", "**", "*.jsonl"), recursive=True))
+        check("the action log holds parse_visual_regions' text while a rule exists, even when its capture names a "
+              "window it knows", text and UNL not in text, UNL in text)
+    finally:
+        for k_, x in saved.items():
+            os.environ.pop(k_, None) if x is None else os.environ.__setitem__(k_, x)
+
+
 # --- review fixes, round 8: every window's shield (its own group) ----------------------------------------------------
 def fix8_shield_state_checks():
     print("# review fixes, round 8 (every window's shield, the state): every candidate counted, forms both ways, the "
@@ -4560,6 +4653,7 @@ def main():
              fix12_checks)
         safe("review fixes, round 13 (the capture read, every tab tool)", fix13_checks)
         safe("review fixes, round 14 (the capture read, --from paths, reads from no window)", fix14_checks)
+        safe("review fixes, round 15 (bind reads' sites, refusal codes, the action log)", fix15_checks)
         safe("review fixes, round 14 (every window's shield: a browser tab on display)", fix14_shield_checks)
         scan_checks()
     finally:

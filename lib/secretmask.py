@@ -461,6 +461,10 @@ def site_of(res, tool=None):
         url = sc.get("url")
         if not isinstance(url, str) and isinstance(sc.get("page"), dict):
             url = sc["page"].get("url")
+        if not isinstance(url, str) and isinstance(sc.get("tabs"), list):
+            # A bind read: the url of its one active tab (read here, before anything is masked).
+            act = [t for t in sc["tabs"] if isinstance(t, dict) and t.get("active") is True and isinstance(t.get("url"), str)]
+            url = act[0]["url"] if len(act) == 1 else None
         return origin_of(url) if isinstance(url, str) else None
     if tool not in TREE_SITE_TOOLS:
         return None
@@ -472,6 +476,16 @@ def site_of(res, tool=None):
         if isinstance(c, dict) and c.get("type") == "text" and isinstance(c.get("text"), str):
             return _bar_from_markdown(c["text"])
     return None
+
+
+def tab_sites(res, tool=None):
+    """Every site a bind read's list of tabs shows (strength counts them all), read before anything is masked."""
+    if tool not in URL_SITE_TOOLS or not isinstance(res, dict) or res.get("isError"):
+        return []
+    sc = res.get("structuredContent") if isinstance(res.get("structuredContent"), dict) else {}
+    tabs = sc.get("tabs") if isinstance(sc.get("tabs"), list) else []
+    return [s for s in (origin_of(t.get("url")) for t in tabs[:256] if isinstance(t, dict) and isinstance(t.get("url"), str))
+            if s]
 
 
 def window_of(args, res=None):
@@ -1322,7 +1336,7 @@ class CaptureState:
             return EVERY_WINDOW_NOTE.format(left=left) + " " + EVERY_WINDOW_OWNER
 
     def mask_message(self, msg, window=None, pid=None, site=None, whole=False, bind=None, tool_answer=True, shows=(),
-                     seq=None, partial=None, capture=False, unsure=False, shown_site=None, tab=None, tab_pid=None,
+                     seq=None, partial=None, capture=False, unsure=False, shown_site=None, more_sites=(), tab=None, tab_pid=None,
                      tab_whole=False):
         """A message from the driver with every secret found (and every live handle's value) replaced by its handle,
         in place. window: the one window the message is about (None: it may be any window's, like a batch's or a
@@ -1380,7 +1394,8 @@ class CaptureState:
         # (a --begin shield's site counts for a call that names its window, or names no window and no pid)
         begun_here = begun is not None and (begun["window_id"] is None or begun["window_id"] in mine
                                             or (not mine and pid is None))
-        touched = [own_site, shown_site, begun["site"] if begun_here else None] + [self.site_for(w) for w in mine]
+        touched = ([own_site, shown_site, begun["site"] if begun_here else None] + [self.site_for(w) for w in mine]
+                   + list(more_sites or ()))
         strong = tool_answer and bool(
             shown_strong or self.strong(home, None) or any(s and s in rules for s in touched)
             or any(self.strong(w, None) for w in named) or (window is None and begun is not None)

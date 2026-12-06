@@ -121,7 +121,8 @@ All notable changes to metacomputer are recorded here. The format follows
   whole now, and takes the handle again after that read; a tab's snapshot is unsure (strong while a rule or display
   exists) and held in the action log (any call carrying a tab or target id: every tab tool's too); the capture read
   works when either the whole tree or the browser's answer does (a terminal, page-mode Chrome), and from round 14:
-  the address bar counts on a cut tree, a bind read's active tab gives the site, "no site" needs the browser route to
+  the address bar counts on a cut tree, a bind read's active tab gives the site (read before masking; strength counts
+  every tab it lists), "no site" needs the browser route to
   say the window isn't a browser's, errors, setup refusals, timeouts and url-less answers fail closed, a reply about
   another window doesn't count, and `--from field|selection|clipboard` refuse when the read can't say; the
   clipboard's, a script's, `parse_visual_regions`' and the desktop's results are unsure; a key in a browser tab's call

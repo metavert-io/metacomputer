@@ -3674,8 +3674,9 @@ What is out of scope, and isn't engineered around:
    while its window shows one (read the window whole for a handle of its site), or when the read can't say what its
    window shows. A read counts only when its reply was well formed, checked and about that window alone. The site is
    the toolbar's address bar in the tree (a tree cut short after it still has it), else the url the browser gives for
-   the window's tab (a bind read's one active tab too). "No site" is proven only by a whole tree with no address bar
-   and the browser route saying the window isn't a browser's (`browser_route_unavailable`, a terminal's say); an error,
+   the window's tab (a bind read's one active tab too, read before anything is masked). "No site" is proven only by a
+   whole tree with no address bar and the browser route saying the window isn't a browser's (`browser_route_unavailable`
+   in the refusal's code, never in its text: a terminal's say); an error,
    a browser that needs setup or consent, a timeout, a reply withheld as unchecked or an answer with no url proves
    nothing, and the capture is refused. The handle is taken again after that read, and only what it says then
    counts. A later
@@ -3786,7 +3787,7 @@ strength before the site is forgotten). A read of a window on display is checked
 strength it went on display with (every long random string, after a `--begin` shield or on a rule's site), so a key
 that keeps it on display is masked in the text too; a batch is checked at the strongest of the windows it names, and a
 result from no one window strongly while any `--begin` shield is on. Strength counts every site a call touches: the
-one its reply shows (a tab's snapshot with no window id too), the one the hub remembers for each window it names, and a
+one its reply shows (a tab's snapshot with no window id too; every tab a bind read lists), the one the hub remembers for each window it names, and a
 `--begin` shield's when the call names its window (or names no window and no pid). A tab's snapshot counts as a target
 the hub can't place: strong while any rule or display exists, whatever its reply shows; so do the clipboard's, a
 script's, `parse_visual_regions`' and the desktop's results, and a read that names no window. A target's pid, app or window name counts only
@@ -3906,7 +3907,8 @@ clipboard's or a script's, or aims at one by an element token (even beside a win
 while any rule exists; a read of one window counts every window its call names, a nested target's too, and every one
 its result says it read; a result whose call the relay has no record of; judged on what it knew before the reply, and
 only a well-formed reply to a call newer than the one that last said it, naming that one window alone, changes what it
-knows of a window's site; a tab's snapshot is held, and changes none), masks every long random string and keeps none
+knows of a window's site; a tab's snapshot is held, and changes none, as are the clipboard's, a script's,
+`parse_visual_regions`' and the desktop's results), masks every long random string and keeps none
 of the VM's free text (an error's words, a result's text with `ACTION_LOG_TEXT=keep`): a fixed
 sentence instead.
 
