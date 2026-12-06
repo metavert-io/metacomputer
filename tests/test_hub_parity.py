@@ -194,6 +194,13 @@ for line in sys.stdin:
             with open(os.path.join(FIX, w["page"])) as fh:
                 send({"jsonrpc": "2.0", "id": mid, "result": json.load(fh)})
             continue
+        if not w.get("url") and not any(b in str(w.get("app_name") or w.get("app") or "").lower()
+                                         for b in ("chrom", "firefox", "epiphany", "brave", "edge")):
+            # (as the real driver for a window that isn't a browser's)
+            send({"jsonrpc": "2.0", "id": mid, "result": {"isError": True, "content": [{"type": "text", "text":
+                  "browser_route_unavailable: not a browser window"}], "structuredContent": {
+                  "error": "browser_route_unavailable"}}})
+            continue
         ok(mid, "page", {"url": w.get("url") or "about:blank", "title": w.get("title")})
     elif name == "get_cursor_position":
         ok(mid, "Cursor at (1700, 950)", {"x": 1700, "y": 950, "source": "x11"})

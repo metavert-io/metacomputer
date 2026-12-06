@@ -120,7 +120,11 @@ All notable changes to metacomputer are recorded here. The format follows
   saw, strongly while a shield or hold is on. A site-less handle's capture also refuses when its window can't be read
   whole now, and takes the handle again after that read; a tab's snapshot is unsure (strong while a rule or display
   exists) and held in the action log (any call carrying a tab or target id: every tab tool's too); the capture read
-  works when either the whole tree or the browser's answer does (a terminal, page-mode Chrome); a `--begin` shield's site
+  works when either the whole tree or the browser's answer does (a terminal, page-mode Chrome), and from round 14:
+  the address bar counts on a cut tree, a bind read's active tab gives the site, "no site" needs the browser route to
+  say the window isn't a browser's, errors, setup refusals, timeouts and url-less answers fail closed, a reply about
+  another window doesn't count, and `--from field|selection|clipboard` refuse when the read can't say; the
+  clipboard's, a script's, `parse_visual_regions`' and the desktop's results are unsure; a `--begin` shield's site
   counts only for calls that name its window (or none); the hub's own words are masked with no allowance for words.
   Every window's shield now finds
   what it saw by an exact search of every string (a keyed hash of each value's first 8 characters at every position,

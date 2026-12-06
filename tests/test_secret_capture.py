@@ -197,9 +197,10 @@ for line in sys.stdin:
             text = "\n".join(text.split("\n")[:a["max_elements"]])
         shot = a.get("include_screenshot", True) is not False
         # As the real driver: the element list only when asked for (tree_format elements or both; markdown by default).
-        sc = {"pid": w["pid"], "window_id": int(a["window_id"]), "app_name": w["app"], "window_title": w["title"],
-              "tree_markdown": text, "snapshot_id": "s00000001", "truncated": False, "elements_complete": True,
-              "returned_element_count": len(els), "total_element_count": total}
+        sc = {"pid": w["pid"], "window_id": int(w.get("report_window", a["window_id"])), "app_name": w["app"],
+              "window_title": w["title"], "tree_markdown": text, "snapshot_id": "s00000001",
+              "truncated": bool(w.get("truncated")), "elements_complete": not w.get("truncated"),
+              "returned_element_count": len(els), "total_element_count": total + (100 if w.get("truncated") else 0)}
         if a.get("tree_format") in ("elements", "both") or W.get("always_elements"):
             sc["elements"] = els
         if shot:
@@ -209,9 +210,16 @@ for line in sys.stdin:
         body = " ".join("%s: %s" % (l, v) for _r, l, v in w.get("rows") or [])
         ok(mid, body, {"url": w.get("url"), "text": body, "source": "javascript"})
     elif name == "get_browser_state" and w and w.get("browser_error"):
-        # (as the real driver for a window that isn't an attached browser's)
-        ok(mid, "browser_route_unavailable: window %s isn't a browser this driver can read" % a.get("window_id"),
-           {"error": "browser_route_unavailable"}, err=True)
+        # (as the real driver for a window that isn't an attached browser's: browser_route_unavailable; or one that
+        # needs setup or consent first)
+        code = w["browser_error"] if isinstance(w["browser_error"], str) else "browser_route_unavailable"
+        ok(mid, "%s: window %s can't be read this way" % (code, a.get("window_id")), {"error": code}, err=True)
+    elif name == "get_browser_state" and w and w.get("bind_tabs") and not a.get("tab_id"):
+        # (a bind read as the real driver answers it: the target and its tabs, no page url at the top)
+        ok(mid, "bound", {"target_id": "bt-%s" % a.get("window_id"), "tabs": [
+            {"tab_id": "tab-a", "url": w.get("url"), "active": True}, {"tab_id": "tab-b", "url": "about:blank"}]})
+    elif name == "get_browser_state" and w and w.get("browser_no_url"):
+        ok(mid, "bound", {"status": "ok"})
     elif name == "get_browser_state" and w:
         refs = [{"ref": "p1:%d" % i, "role": r, "name": l, "value": v, "frame": "main"}
                 for i, (r, l, v) in enumerate(w.get("browser_rows") or w.get("rows") or [])]
@@ -2657,6 +2665,111 @@ def fix13_checks():
             os.environ.pop(k_, None) if x is None else os.environ.__setitem__(k_, x)
 
 
+def fix14_checks():
+    print("# review fixes, round 14: the capture read (a cut tree's address bar, proof of no site, a clean reply), "
+          "--from paths, reads from no window")
+    from hubguards import site_secrets
+    VA, VB, VC, VD, VE = ("Ra4Kq8Wz2Ln6" + "Vc9Td3Hm7Pb1", "Sb5Lq9Xz3Kn7" + "Wd1Vc6Tm8Hp2", "Tc6Mz1Wq4Lx8" + "Rk3Vd7Hn2Pb5",
+                          "Ud7Nx2Kq5Wz9" + "Lc4Vr8Tm1Hb6", "Ve8Px3Lz6Kq1" + "Wn5Rd9Tc2Hm7")
+    UNL = "Wk3Lq7Zx2Mn9" + "Vc5Rd1Tb8Hp4Fs6Gx0J"
+    lab = "Secret access key "
+
+    class Known:
+        snapshots, window_pid, app_of, window_title, _named = {}, {}, {}, {}, None
+    got = site_secrets.named_windows(Known(), "parse_visual_regions", {"capture_id": "c1"},
+                                     {"structuredContent": {"capture": {"source": {"window_id": 42}}}})
+    check("the windows a call names include its capture's source window", 42 in got, got)
+
+    vd = os.path.join(TD, "v-rules14")
+    os.makedirs(vd, exist_ok=True)
+    with open(os.path.join(vd, secretmask.SITES_FILE), "w") as fh:
+        json.dump({"sites": [CONSOLE]}, fh)
+    base_world()
+    ws = json.load(open(os.path.join(STATE, "world.json")))["windows"]
+    ws["80"] = {"pid": 58, "app": "browser", "title": "Big", "url": CONSOLE + "/k", "truncated": True,
+                "browser_error": "browser_requires_setup", "rows": [("text", "Region", "x")]}
+    ws["81"] = {"pid": 59, "app": "browser", "title": "Page", "url": None, "no_tree": True, "browser_no_url": True,
+                "rows": []}
+    ws["82"] = {"pid": 61, "app": "browser", "title": "Page", "url": CONSOLE + "/k", "no_tree": True, "bind_tabs": True,
+                "rows": []}
+    ws["83"] = {"pid": 62, "app": "browser", "title": "Big", "url": CONSOLE + "/k", "bar": False, "truncated": True,
+                "browser_error": "browser_requires_setup", "rows": [("text", "API key", VD)]}
+    ws["84"] = {"pid": 63, "app": "editor", "title": "Other", "url": None, "report_window": 99, "browser_error": True,
+                "rows": [("text", "Status", "ready")]}
+    ws["85"] = {"pid": 64, "app": "browser", "title": "Kiosk", "url": CONSOLE + "/k", "bar": False,
+                "browser_error": "browser_requires_setup", "rows": [("text", "Status", "ready")]}
+    world(windows=ws)
+    r = Running(MCOMP_VAULT_DIR=vd)
+    renv = dict(r.env)
+    h = mcomp_sdk.Hub(env=renv, kind="sdk", timeout=60).connect()
+    cap = r.hub.capture
+    try:
+        read(h, "list_windows", {})
+
+        def fake(key, tool, args, result):
+            r.hub.pending[key] = {"client": None, "id": key, "method": "tools/call", "gen": r.hub.up_gen,
+                                  "t0": time.time(), "seq": cap.next_seq(), "tool": tool, "args": args}
+            try:
+                m = {"jsonrpc": "2.0", "id": key, "result": result}
+                r.hub.mask_secrets(m)
+                return m
+            finally:
+                r.hub.pending.pop(key, None)
+
+        def capture(m, name):
+            res = cli(dict(renv), handle_in(dumps(m)) or "hzzzzzz", "--as", name, "--json")
+            return res.returncode, jres(res)
+
+        def bar_tree(url, value, wid):
+            rows = ['- [0] frame "W"', '  - [1] tool bar "Navigation"',
+                    f'    - [2] combo box "Search or enter address" value="{url}"', '  - [3] document web "W"',
+                    f'    - [4] text "Secret access key" value="{value}"']
+            t_ = "\n".join(rows)
+            return {"content": [{"type": "text", "text": t_}], "structuredContent": {
+                "tree_markdown": t_, "truncated": False, "elements_complete": True, "returned_element_count": 5,
+                "total_element_count": 5, "window_id": wid}}
+        ma = fake("c103.1", "get_window_state", {"pid": 58, "window_id": 80}, bar_tree(CONSOLE + "/k", VA, 80))
+        bound_a = cap.handles.get(handle_in(dumps(ma)) or "")
+        a_rc, a_j = capture(ma, "proj/R14A")
+        mb = fake("c103.2", "get_window_state", {"pid": 59, "window_id": 81, "query": "Secret"},
+                  {"content": [{"type": "text", "text": lab + VB}]})
+        b_rc, b_j = capture(mb, "proj/R14B")
+        mc = fake("c103.3", "get_browser_state", {"pid": 61, "window_id": 82},
+                  {"content": [{"type": "text", "text": lab + VC}], "structuredContent": {"url": CONSOLE + "/k"}})
+        c_rc, c_j = capture(mc, "proj/R14C")
+        me = fake("c103.4", "get_window_state", {"pid": 63, "window_id": 84, "query": "Secret"},
+                  {"content": [{"type": "text", "text": lab + VE}]})
+        e_rc, e_j = capture(me, "proj/R14E")
+        mf = fake("c103.5", "get_window_state", {"pid": 64, "window_id": 85, "query": "Secret"},
+                  {"content": [{"type": "text", "text": lab + VB + "Q"}]})
+        f_rc, f_j = capture(mf, "proj/R14F")
+        res = cli(dict(renv), "--from", "field", "--role", "text", "--name", "API key", "--window-id", "83",
+                  "--pid", "62", "--as", "proj/R14D", "--json")
+        d_j = jres(res)
+        denied = lambda j: j.get("status") == "denied"
+        check("the capture read: a cut tree's address bar counts (a sited capture goes on); an answer with no url, a "
+              "browser that needs setup behind a whole tree with no bar, and a reply about another window prove "
+              "nothing (refused); a bind read's active tab gives the site (goes on); --from field refuses when the "
+              "window can't be read and shows no site",
+              bound_a is not None and bound_a.site == CONSOLE and not denied(a_j) and denied(b_j) and not denied(c_j)
+              and denied(e_j) and denied(f_j) and denied(d_j) and "couldn't be read now" in d_j.get("reason", ""),
+              [(x, j.get("status"), j.get("reason", "")[:60]) for x, j in (("a", a_j), ("b", b_j), ("c", c_j),
+                                                                            ("e", e_j), ("f", f_j), ("d", d_j))])
+        # reads from no window are unsure
+        mk = fake("c103.6", "clipboard_read", {"include_text": True},
+                  {"content": [{"type": "text", "text": f"clipboard: {UNL}"}], "structuredContent": {"text": UNL}})
+        ms = fake("c103.7", "run_script", {"script": "x"}, {"content": [{"type": "text", "text": f"rows {UNL}"}]})
+        check("the clipboard's and a script's results are masked at full strength while a rule exists",
+              UNL not in dumps(mk) and UNL not in dumps(ms), (UNL in dumps(mk), UNL in dumps(ms)))
+    finally:
+        try:
+            h.close()
+        except Exception:      # noqa: BLE001
+            pass
+        r.stop()
+        base_world()
+
+
 # --- review fixes, round 8: every window's shield (its own group) ----------------------------------------------------
 def fix8_shield_state_checks():
     print("# review fixes, round 8 (every window's shield, the state): every candidate counted, forms both ways, the "
@@ -4355,6 +4468,7 @@ def main():
         safe("review fixes, round 12 (site-less captures, tab snapshots, a browser's windows, --begin's site)",
              fix12_checks)
         safe("review fixes, round 13 (the capture read, every tab tool)", fix13_checks)
+        safe("review fixes, round 14 (the capture read, --from paths, reads from no window)", fix14_checks)
         scan_checks()
     finally:
         for p in procs:

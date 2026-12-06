@@ -18,6 +18,9 @@ SECRET_CHECK_FAILED = ("metacomputer couldn't check this answer for secrets a si
 # The tools a read of one window answers: its result is about that window alone (a screenshot in it is that window's).
 # Any other result (a batch, a script) may hold any window's text or pixels: it counts as every window's.
 ONE_WINDOW_READS = ("get_window_state", "verify_state", "get_browser_state", "page", "zoom")
+# The tools whose result can hold any window's text or pixels with no window named: unsure (strong while any rule or
+# shield exists), as a call aimed at a window the hub can't place is.
+FROM_NO_WINDOW = ("clipboard_read", "run_script", "parse_visual_regions", "get_desktop_state")
 
 
 # list_windows' arguments that don't filter what it lists (config/driver-mcp-cache.json: app, pid and on_screen_only
@@ -120,7 +123,9 @@ def named_windows(hub, tool, args, res=None, unresolved=None):
     sc = res.get("structuredContent") if isinstance(res, dict) and isinstance(res.get("structuredContent"), dict) else {}
     ob = sc.get("observation") if isinstance(sc.get("observation"), dict) else {}
     state = ob.get("state") if isinstance(ob.get("state"), dict) else {}
-    ws += [sc.get("window_id"), ob.get("window_id"), state.get("window_id")]
+    cap_src = (sc.get("capture") or {}).get("source") if isinstance(sc.get("capture"), dict) else None
+    ws += [sc.get("window_id"), ob.get("window_id"), state.get("window_id"),
+           cap_src.get("window_id") if isinstance(cap_src, dict) else None]
     snaps = getattr(hub, "snapshots", None) if hub is not None else None
     for o in objs:
         ws += list(_spec_windows(hub, o, unresolved))
@@ -188,7 +193,8 @@ class SiteSecrets:
                                                     whole=clean and res is not None and problem is None,
                                                     bind=None, tool_answer=bool(tool), shows=shows,
                                                     seq=seq, partial=problem,
-                                                    unsure=bool(unresolved) or tab_snapshot(tool, args),
+                                                    unsure=bool(unresolved) or tab_snapshot(tool, args)
+                                                    or tool in FROM_NO_WINDOW or (one and wid is None and not shows),
                                                     capture=key is not None and key in self.capture_ctx,
                                                     shown_site=site)
         # What a reply says of windows changes the hub's state only once it was checked (mask_message raises when it
@@ -197,6 +203,7 @@ class SiteSecrets:
         # error: a reply refused as unchecked tells a capture nothing.
         if isinstance((ctx or {}).get("seen"), dict):
             ctx["seen"]["site"] = site if clean and res is not None and not res.get("isError") else None
+            ctx["seen"]["clean"] = bool(clean)
         if clean and res is not None and not res.get("isError"):
             if site:
                 self.capture.saw_site(wid, site, seq)
