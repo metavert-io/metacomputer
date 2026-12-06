@@ -136,11 +136,11 @@ def _rule_site_read(msg, tool, args=None, sites=None, seq=None):
         wid, _pid = secretmask.window_of(args, res if one else None)
         rules = _rules()
         held = bool(site and site in rules)
-        from hubguards.site_secrets import named_windows, tab_snapshot
+        from hubguards.site_secrets import FROM_NO_WINDOW, named_windows, tab_snapshot
         wins = {w for w in named_windows(None, tool, args, res) | {wid} if w is not None}
         # (a target the relay can't put a window to: an element token, a pid, an app or a name, or a browser tab's
         # snapshot, which may be any tab's)
-        unres = _unresolved_target(args) or tab_snapshot(tool, args)
+        unres = _unresolved_target(args) or tab_snapshot(tool, args) or tool in FROM_NO_WINDOW
         if not held and rules and sites is not None:
             held = (not wins            # (a result its call names no window for: the clipboard, a script, any page's)
                     or unres

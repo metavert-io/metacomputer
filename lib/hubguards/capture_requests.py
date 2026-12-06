@@ -71,6 +71,15 @@ def owner_terminal_peer(pid, table=None, tty_of=_tty_of):
         return False
 
 
+def refusal_code(res):
+    """The driver's refusal code in an error result's structured fields (structuredContent.refusal.code, or .code), as
+    Hub.driver_refusal reads them: never any text of the reply (a page's title can say anything)."""
+    sc = res.get("structuredContent") if isinstance(res, dict) and isinstance(res.get("structuredContent"), dict) else {}
+    ref = sc.get("refusal")
+    c = ref.get("code") if isinstance(ref, dict) else sc.get("code")
+    return c if isinstance(c, str) else None
+
+
 class CaptureRequests:
     """Its part of the hub (registry.PARTS); self is the hub. Its state there: capture_ctx (the hub's own reads for a
     capture, by request id)."""
@@ -131,16 +140,11 @@ class CaptureRequests:
         res2 = (r2 or {}).get("result")
         wf2 = isinstance(r2, dict) and "error" not in r2 and isinstance(res2, dict) and seen2.get("clean") is True
         if wf2 and not res2.get("isError"):
-            site2 = seen2.get("site")
-            if not site2:
-                sc2 = res2.get("structuredContent") if isinstance(res2.get("structuredContent"), dict) else {}
-                tabs = [t for t in sc2.get("tabs") or [] if isinstance(t, dict) and t.get("active") is True
-                        and isinstance(t.get("url"), str)] if isinstance(sc2.get("tabs"), list) else []
-                site2 = secretmask.origin_of(tabs[0]["url"]) if len(tabs) == 1 else None
+            site2 = seen2.get("site")       # (a bind read's one active tab too: secretmask.site_of, before masking)
             if site2:
                 return True, site2, els
             return False, None, els             # (an answer with no url proves nothing)
-        if tree_ok and wf2 and res2.get("isError") and "browser_route_unavailable" in json.dumps(res2):
+        if tree_ok and wf2 and res2.get("isError") and refusal_code(res2) == "browser_route_unavailable":
             return True, None, els               # (a whole tree with no bar, in a window that isn't a browser's)
         return False, None, els
     def window_site(self, window, pid):

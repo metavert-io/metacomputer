@@ -3674,8 +3674,9 @@ What is out of scope, and isn't engineered around:
    while its window shows one (read the window whole for a handle of its site), or when the read can't say what its
    window shows. A read counts only when its reply was well formed, checked and about that window alone. The site is
    the toolbar's address bar in the tree (a tree cut short after it still has it), else the url the browser gives for
-   the window's tab (a bind read's one active tab too). "No site" is proven only by a whole tree with no address bar
-   and the browser route saying the window isn't a browser's (`browser_route_unavailable`, a terminal's say); an error,
+   the window's tab (a bind read's one active tab too, read before anything is masked). "No site" is proven only by a
+   whole tree with no address bar and the browser route saying the window isn't a browser's (`browser_route_unavailable`
+   in the refusal's code, never in its text: a terminal's say); an error,
    a browser that needs setup or consent, a timeout, a reply withheld as unchecked or an answer with no url proves
    nothing, and the capture is refused. The handle is taken again after that read, and only what it says then
    counts. A later
@@ -3786,7 +3787,7 @@ strength before the site is forgotten). A read of a window on display is checked
 strength it went on display with (every long random string, after a `--begin` shield or on a rule's site), so a key
 that keeps it on display is masked in the text too; a batch is checked at the strongest of the windows it names, and a
 result from no one window strongly while any `--begin` shield is on. Strength counts every site a call touches: the
-one its reply shows (a tab's snapshot with no window id too), the one the hub remembers for each window it names, and a
+one its reply shows (a tab's snapshot with no window id too; every tab a bind read lists), the one the hub remembers for each window it names, and a
 `--begin` shield's when the call names its window (or names no window and no pid). A tab's snapshot counts as a target
 the hub can't place: strong while any rule or display exists, whatever its reply shows; so do the clipboard's, a
 script's, `parse_visual_regions`' and the desktop's results, and a read that names no window. A target's pid, app or window name counts only
@@ -3794,12 +3795,19 @@ where no window id stands beside it (the window id decides, as the driver's own 
 case folded and matched against the windows and titles the hub saw in lists and reads, and a call naming a pid, an
 app or a window's title with no window id beside it (what the hub saw can't prove which live windows they mean now),
 or an element token whose read the hub doesn't know, is checked strongly while any rule or display exists
-(fail-closed). A key in a browser tab's call that names its target and tab (`get_browser_state`'s snapshot, any
-`browser_*` call) puts that tab on display instead: screenshots of its browser's windows (every window's when the hub
-didn't see the bind read that minted the target), of the desktop and recordings are withheld, and the tab's own
-pictures too, until an unfiltered snapshot of that tab (no query, scoped ref or continuation, not an error, sent after)
-shows nothing it saw, or a later bind read no longer lists the tab; reads of windows, whole or not, never end it. A tab
-call's own picture is kept only as an unfiltered snapshot that showed nothing; its window id is never trusted for it.
+(fail-closed). A key in a browser tab tool's reply that names its target and tab (`get_browser_state`'s snapshot, the
+`browser_*` tools that take a tab) puts that tab on display instead: screenshots of its browser's windows (every
+window's when the hub didn't see the bind read that minted the target, and any window whose browser the hub can't
+place), of the desktop and recordings are withheld, and the tab's own pictures too. It ends on a whole snapshot of that
+tab, sent after, that shows nothing it saw (`semantic_v2`, no query, scoped ref or continuation, not an error, and the
+reply's own word that it's whole: `snapshot.complete`, no continuation, no budget, offscreen, occluded, unknown or
+unprovable-frame nodes left out), or when a whole list of every window shows no window of its browser (it exited). A
+checked bind read that showed nothing and no longer lists the tab doesn't end it: the tab may have moved, so its
+display becomes its browser's, as every tab's does when the driver starts again; that ends when the browser exits, or
+once, after a whole list, every window of the browser had a checked bind read and every tab those list had a whole
+snapshot that showed nothing. Reads of windows never end either. A tab's own picture is asked for and kept only as a
+whole snapshot that showed nothing, once its display is gone, while no `--begin` shield, every window's display, a
+display of a window of its browser or its browser's orphaned display is on; its window id is never trusted for it.
 A key read from no one window (a script's
 result, the clipboard, a batch, a tab call that doesn't name its tab) puts every window on display, and each window the call names (a batch's own, its
 steps', a nested target, an element token's, a pid's, an app's or a window name's windows, in its `wait_for`,
@@ -3906,7 +3914,8 @@ clipboard's or a script's, or aims at one by an element token (even beside a win
 while any rule exists; a read of one window counts every window its call names, a nested target's too, and every one
 its result says it read; a result whose call the relay has no record of; judged on what it knew before the reply, and
 only a well-formed reply to a call newer than the one that last said it, naming that one window alone, changes what it
-knows of a window's site; a tab's snapshot is held, and changes none), masks every long random string and keeps none
+knows of a window's site; a tab's snapshot is held, and changes none, as are the clipboard's, a script's,
+`parse_visual_regions`' and the desktop's results), masks every long random string and keeps none
 of the VM's free text (an error's words, a result's text with `ACTION_LOG_TEXT=keep`): a fixed
 sentence instead.
 
