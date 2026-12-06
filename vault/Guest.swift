@@ -10,10 +10,12 @@ struct ProcResult {
     var stdout: [UInt8] = []
     var stderr: [UInt8] = []
     var timedOut = false
-    var interrupted = false
+    var interrupted = false     // a signal arrived, or waiting on the child failed (poll): ended the same way
     var tooLarge = false
     var cancelled = false       // the program whose request this step serves went away (requesterProbe): ended
-    var refused: String? = nil  // its `release` said no right before stdin was written: nothing written, the child ended
+    var refused: String? = nil  // its `release` (right before stdin is written) or its `stop` said no: the child ended
+    var spawned = false         // the child was started: expired or stopped work never is
+    var written = 0             // how much of `input` was written to its stdin
 }
 
 /// Whether the request this process is serving was withdrawn (only the unlock process's own thread asks).
@@ -22,16 +24,47 @@ func requesterLeft() -> Bool {
     return probe()
 }
 
+/// In the unlock process, while it serves requests: the vault's own stop (it's locking: a lock, a signal, its time up)
+/// and its end, which every program it runs on the main thread is held to as well as its caller's (runProcess): no
+/// program the vault runs for a request starts, or is given any more of its input, once the vault is locking.
+nonisolated(unsafe) var vaultStop: (() -> String?)? = nil
+nonisolated(unsafe) var vaultDeadline: (() -> Date)? = nil
+#if MCOMP_VAULT_TESTING
+/// Test builds: start the vault locking now, as a `lock` would (set by the unlock process while it serves).
+nonisolated(unsafe) var testLockNow: (() -> Void)? = nil
+#endif
+
 /// Run a program with the given stdin bytes, collecting stdout and stderr. The child
 /// gets only fds 0-2, default signal handling and its own process group (so Ctrl-C
 /// in the unlock terminal reaches the vault, which then stops the child).
 /// `release`, when given, is asked right before each write of `input` to the child's stdin (after every other step,
 /// the wait hook's work included): a reason stops it there, with nothing (more) written and the child ended.
+/// The run ends at `timeout` from now, or at `deadline` when that's sooner: an end fixed before anything starts. Work
+/// that has expired, or that `stop` refuses, is never started (checked right before the spawn); `stop` is asked again on
+/// every turn of the wait, and a reason ends the run there. The child is watched until it exits, not only until it
+/// closes its outputs, and every early end (the time, a signal, `stop`, a refused release, a failed wait, too much
+/// output, a requester gone) kills it before its stdin closes; the last wait for it is bounded too.
 func runProcess(_ path: String, _ args: [String], env: [String], stdin input: [UInt8],
-                timeout: TimeInterval, maxStdout: Int = 1 << 20, cwd: String? = nil, release: (() -> String?)? = nil) -> ProcResult {
+                timeout: TimeInterval, deadline: Date? = nil, maxStdout: Int = 1 << 20, cwd: String? = nil,
+                release: (() -> String?)? = nil, stop: (() -> String?)? = nil) -> ProcResult {
     var res = ProcResult()
+    // The vault's own stop and end (vaultStop, vaultDeadline) hold too, whatever the caller passes.
+    let own = Thread.isMainThread ? vaultStop : nil
+    let halt: (() -> String?)? = stop == nil && own == nil ? nil : { stop?() ?? own?() }
+    let end = min(deadline ?? .distantFuture, (Thread.isMainThread ? vaultDeadline?() : nil) ?? .distantFuture,
+                  Date().addingTimeInterval(timeout))
     // A request whose requester went away starts no further step.
     if requesterLeft() { res.cancelled = true; return res }
+    #if MCOMP_VAULT_TESTING
+    // A stand-in for slow work between a caller's last check and the spawn (its pins, its setup): seconds, from a file.
+    if stop != nil, let f = ProcessInfo.processInfo.environment["MCOMP_VAULT_TEST_SLOW_SPAWN"], let b = try? readFileBytes(f, max: 16),
+       let s = Double(String(decoding: b, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)), s > 0, s < 60 {
+        usleep(UInt32(s * 1_000_000))
+    }
+    #endif
+    // Right before the spawn: work that has expired, or that the caller's stop refuses, never starts.
+    if let why = halt?() { res.refused = why; return res }
+    if Date() >= end { res.timedOut = true; return res }
     var inPipe: [Int32] = [0, 0], outPipe: [Int32] = [0, 0], errPipe: [Int32] = [0, 0]
     guard pipe(&inPipe) == 0, pipe(&outPipe) == 0, pipe(&errPipe) == 0 else { return res }
 
@@ -70,18 +103,35 @@ func runProcess(_ path: String, _ args: [String], env: [String], stdin input: [U
         res.stderr = Array("cannot run \(path): \(String(cString: strerror(rc)))".utf8)
         return res
     }
+    res.spawned = true
+    #if MCOMP_VAULT_TESTING
+    // Test builds: a line for each run a caller's stop watches, so a test can tell one was started.
+    if stop != nil, let f = ProcessInfo.processInfo.environment["MCOMP_VAULT_TEST_SPAWN_LOG"] {
+        let fd = open(f, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        if fd >= 0 { _ = writeAll(fd, Array("spawned\n".utf8)); close(fd) }
+    }
+    #endif
 
     var inFD = inPipe[1]
     _ = fcntl(inFD, F_SETFL, fcntl(inFD, F_GETFL) | O_NONBLOCK)
     var written = 0
     if input.isEmpty { close(inFD); inFD = -1 }
     var outOpen = true, errOpen = true
-    let deadline = Date().addingTimeInterval(timeout)
+    var exited = false, status: Int32 = 0
+    // The child, reaped without waiting: (whether it has ended).
+    func reaped() -> Bool {
+        if exited { return true }
+        let w = waitpid(pid, &status, WNOHANG)
+        if w == pid || (w < 0 && errno == ECHILD) { exited = true }
+        return exited
+    }
     var buf = [UInt8](repeating: 0, count: 1 << 16)
     #if MCOMP_VAULT_TESTING
     var slowed = false
     #endif
-    while outOpen || errOpen {
+    // Until its outputs are closed and it has ended: a child that closes them and runs on is still bound by the time,
+    // the signals, its requester and the caller's stop.
+    while outOpen || errOpen || !reaped() {
         if Thread.isMainThread, let hook = waitHook {
             waitHook = nil              // never nested
             hook()
@@ -98,17 +148,27 @@ func runProcess(_ path: String, _ args: [String], env: [String], stdin input: [U
         #endif
         if receivedSignal != 0 { res.interrupted = true; break }
         if requesterLeft() { res.cancelled = true; break }
-        if Date() > deadline { res.timedOut = true; break }
+        if let why = halt?() { res.refused = why; break }
+        if Date() > end { res.timedOut = true; break }
         var fds: [pollfd] = []
         if inFD >= 0 { fds.append(pollfd(fd: inFD, events: Int16(POLLOUT), revents: 0)) }
         if outOpen { fds.append(pollfd(fd: outPipe[0], events: Int16(POLLIN), revents: 0)) }
         if errOpen { fds.append(pollfd(fd: errPipe[0], events: Int16(POLLIN), revents: 0)) }
-        let r = poll(&fds, nfds_t(fds.count), 250)
-        if r < 0 { if errno == EINTR { continue }; break }
+        var r = poll(&fds, nfds_t(fds.count), outOpen || errOpen ? 250 : 50)
+        #if MCOMP_VAULT_TESTING
+        // A stand-in for poll() failing (EINVAL, ENOMEM) before a value is written, while a file is there.
+        if release != nil, written == 0, let f = ProcessInfo.processInfo.environment["MCOMP_VAULT_TEST_POLL_FAIL"], fileExists(f) {
+            r = -1
+            errno = EINVAL
+        }
+        #endif
+        // A wait that fails ends the run like a signal: killed before its stdin closes, below.
+        if r < 0 { if errno == EINTR { continue }; res.interrupted = true; break }
         for f in fds where f.revents != 0 {
             if f.fd == inFD {
                 // The last word before anything of the input goes: asked here, after the hook and the poll.
-                if let why = release?() { res.refused = why; break }
+                if let why = halt?() ?? release?() { res.refused = why; break }
+                if Date() > end { res.timedOut = true; break }
                 let n = input.withUnsafeBytes { p in write(inFD, p.baseAddress! + written, min(input.count - written, 1 << 16)) }
                 if n > 0 { written += n }
                 if (n < 0 && errno != EAGAIN && errno != EINTR) || written >= input.count {
@@ -128,18 +188,24 @@ func runProcess(_ path: String, _ args: [String], env: [String], stdin input: [U
                 }
             }
         }
-        if res.refused != nil { break }
+        if res.refused != nil || res.tooLarge { break }
     }
-    if inFD >= 0 { close(inFD) }
-    close(outPipe[0]); close(errPipe[0])
-    wipe(&buf)
+    res.written = written
+    // A run ended early is killed before its standard input closes: it never reads an end of input it could act on (an
+    // empty value, after a release refused or the time ran out).
     if res.timedOut || res.interrupted || res.tooLarge || res.cancelled || res.refused != nil {
         kill(-pid, SIGKILL)         // its own process group (ssh and anything it started), then the child itself
         kill(pid, SIGKILL)
     }
-    var status: Int32 = 0
-    while waitpid(pid, &status, 0) < 0 && errno == EINTR {}
-    if (status & 0x7F) == 0 { res.status = (status >> 8) & 0xFF } else { res.status = 128 + (status & 0x7F) }
+    if inFD >= 0 { close(inFD) }
+    close(outPipe[0]); close(errPipe[0])
+    wipe(&buf)
+    // It has ended, or was just killed: reaped within a few seconds, never waited for without an end.
+    let reapBy = Date().addingTimeInterval(5)
+    while !reaped() && Date() < reapBy { usleep(10_000) }
+    if exited {
+        if (status & 0x7F) == 0 { res.status = (status >> 8) & 0xFF } else { res.status = 128 + (status & 0x7F) }
+    }
     return res
 }
 
@@ -392,7 +458,14 @@ final class GuestRunner {
         let allowed = request["origins"] as? [String] ?? []
         let origin = (o["origin"] as? String).flatMap { v in allowed.first { $0 == v } }
         var text = ""
-        if let tx = o["text"] { guard let s = tx as? String else { return GuestRead(ok: false, origin: nil, text: "", links: [], reason: "the VM side answered in an unexpected form") }; text = String(s.prefix(relayTextMax)) }
+        var cut = false
+        if let tx = o["text"] {
+            guard let s = tx as? String else { return GuestRead(ok: false, origin: nil, text: "", links: [], reason: "the VM side answered in an unexpected form") }
+            text = String(s.prefix(relayTextMax))
+            // Cut where it was read: the helper says so (it slices at READ_MAX), or, from a helper that doesn't, the text
+            // reaches relayTextMax in any unit it may have been sliced in (JavaScript's UTF-16 units, Python's scalars).
+            cut = (o["cut"] as? NSNumber).map { CFGetTypeID($0) == CFBooleanGetTypeID() && $0.boolValue } == true || reachesCap(s, relayTextMax)
+        }
         var links: [String] = []
         if let ls = o["links"] {
             guard let arr = ls as? [Any], arr.count <= 20, arr.allSatisfy({ ($0 as? String).map { $0.count <= codeLinkMax } ?? false }) else {
@@ -401,6 +474,7 @@ final class GuestRunner {
             links = arr.compactMap { $0 as? String }
         }
         var gr = GuestRead(ok: origin != nil, origin: origin, text: text, links: links, reason: origin == nil ? "the VM reported a page outside --from's site" : nil)
+        gr.cut = cut
         if let v = o["visible"] as? NSNumber, CFGetTypeID(v) == CFBooleanGetTypeID() { gr.visible = v.boolValue }
         if let tc = o["top_checked"] as? NSNumber, CFGetTypeID(tc) == CFBooleanGetTypeID(), request["top_origins"] != nil { gr.topChecked = tc.boolValue }
         return gr
@@ -416,6 +490,7 @@ struct GuestRead {
     var reason: String?
     var visible: Bool? = nil        // a total's element is shown (what=total), as the VM's helper says
     var topChecked = false          // the helper held the tab itself to top_origins
+    var cut = false                 // the text was cut where it was read (the helper says so, or it reaches relayTextMax)
 }
 
 /// Why a fill or a check failed, in this process's words: the reasons secret-fill gives, matched by what they say,

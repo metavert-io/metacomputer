@@ -112,8 +112,20 @@ went up since you approved, nothing more is typed (start another purchase; it as
 policy ends purchases approved before it, even while a part is under way: the last check, with the purchase's entry in
 the spending record, is under the vault's lock. A total that's unclear is refused, and the agent hands payment to you:
 several places showing a total (even the same amount), none, zero, a hidden element, a currency the vault doesn't
-support, or only a part of the price ("Sub-total", "Sub total", "Items total"). `--total-label` must name the payable
-total: it says "total" or "due" and nothing like "sub", "savings", "tax" or "shipping". A drop-down menu
+support, only a part of the price ("Sub-total", "Sub total", "Items total"), or an amount whose line holds anything
+but `[currency] number [currency]` and one phrase (`incl. VAT`, `tax included`, `2 items`, ...): the whole line must
+match, so `$1.2345`, `$1e3`, `1 USD million`, `$5 hundred`, `$10 x 100` and `$12.34, GBP` are refused, never read as
+$1.00 or $12.34, while `Total $12.34`, `Total: USD 12.34`, `Total €1 234,56`, `Total $12.34 incl. VAT` and `Total $12 2
+items` read. The page is read by whole lines: every line that says "total" or "due" (`Subtotal` too) must be the
+label alone with its amount (on the line, or exactly the next line) or a part of the price the same way (`Subtotal
+$10.00`, `Tax total`, `Total savings`), and exactly one line may be the label. Anything else is refused and handed to
+you: `Free shipping. Total $999.00`, `Total: tax included`, `Total summary`, `Due today $10.00`, a one-line `Subtotal
+$10.00 Tax $0.80 Total $10.80`, a look-alike letter or invisible character near such a line. The line right after the
+amount must be absent or one of a fixed set of checkout lines (`Place order`, `Pay now`, `Continue to payment`, `Back
+to cart`, `I agree to the terms`, ...): `Shipping calculated at next step`, `Free shipping`, `Pay now,`, a currency
+name or `per month` there refuses it. The line before the total must end in an amount (`Shipping $2.00`) or be a
+heading (`Order summary`, `Your order`, `Checkout`, ...); `VAT`, `Item(s)` or `Tax (8%)` there refuses it. `--total-label` must be one of: Total, Order total, Grand total, Total due,
+Amount due, Balance due, Total amount, Estimated total, Total payable. A drop-down menu
 for the expiry (a `<select>`) can't be filled by the vault: hand that step to the user.
 
 ## Approvals, agent cards and caps
@@ -168,7 +180,13 @@ refuses a store whose rules it can't read whole.
 
 The caps check the total the page shows. A dishonest page can show a smaller total than it charges, and a site that has
 a reusable card can charge it again later: that's why the card's own limits, at your bank, are the ones that hold
-whatever the page says.
+whatever the page says. A dishonest page can also hide its real total from the vault's reader while you still see it:
+letters that look like Latin ones but aren't, a word split across elements or spaced out letter by letter, or text drawn
+in an image or by CSS, or (in human mode) an amount or currency put in an accessible name, such as an `aria-label` on a
+button or a select's option, while the page shows something else: the reader reads what a person sees, and a name only
+where nothing visible stands (an icon button, an image). The reader reads text, not pixels. So look at the amount in the approval question against the
+page, use a single-use or merchant-locked card where you can, and treat an agent card's cap as a check on honest pages,
+not a guarantee against a deceptive one.
 
 ## What the agent sees
 
@@ -190,7 +208,24 @@ Before a card fill, the vault reads two files from the merchant's site, from you
   tools by scripting checkout forms or page controls" and "ask the buyer to continue on the checkout page". The vault
   looks for sentences that forbid scripted checkout or entering card details, or that ask agents to have the buyer
   complete checkout; where it finds one, `pay` refuses and says to hand payment to you. A sentence it misreads errs
-  toward handing payment to you.
+  toward handing payment to you. Reading the file isn't understanding it: a sentence about checkout, payment, purchases,
+  orders, agents, bots, scripts or automation that's neither one of those nor plainly permissive as a whole (a few fixed
+  forms, like "Agents may browse, compare and buy for a buyer." or "Checkout is open to agents.", with nothing after
+  them: no condition, limit, other channel or "but") makes the rules "can't tell", below. "Do not automate checkout."
+  is one: an agent card refuses there, and a card that asks says so in its question, so you decide. So are "Agents can
+  purchase up to $50." and "Agents may browse, but checkout is reserved for customers.", and so is a permission with
+  anything else in its paragraph or list item that isn't one of those ("Agents may check out; only with prior written
+  consent.", or a condition wrapped onto the next line): each list item is read on its own, a paragraph's lines
+  together, and rules the vault can't read in full are "can't tell" for an agent card. A word that restricts or
+  qualifies (only, if, but, must, consent, human, buyer, not, disabled, limit, ...) anywhere in the file, outside a rule
+  the vault knows or a permissive form, makes the whole file "can't tell": a permission survives only with nothing
+  restrictive left over, so more stores hand payment to you. And a file is understood only when the vault can read all
+  of it: every line must be a rule it knows, a permission, a title, a thank-you or a contact line, with no invisible
+  characters and no letters outside ASCII, or the file is "can't tell"; and a permission that only lets agents browse,
+  compare, search or fill a cart isn't permission to check out ("Agents may check out our catalog." is looking, not
+  buying: "check out" counts only on its own). A non-empty file with no explicit checkout permission (only a title or a
+  documentation link, say), one that asks it as a question ("Agents may buy?") or leads on to something else ("Agents
+  may buy:", "Agents may buy...", "Agents may buy. . .", a closing ";"), or a file past 256 KiB, is "can't tell" too.
 - `/.well-known/ucp`: the store's Universal Commerce Protocol profile, for its payment handler ids (like
   `dev.shopify.shop_pay`) and whether it mentions AP2.
 
@@ -243,10 +278,13 @@ The vault reads the checkout from Shop, asks for your approval of its total at t
 purchase), reads it again right before completing it, and completes it once, only if the whole checkout is the same,
 compared as Shop's CLI wrote it (every number by its exact text; only fields about the read itself, like its link and
 expiry, are left out), its total and currency read the same way again, the entry's policy and caps unchanged, and the
-instrument one it offers. After it completes, what Shop reports charging is checked: one total, every currency the
-answer names the same one and the approved one, at most the approved amount. A higher one is reported
+instrument one it offers. A checkout that names two currencies (its own and its total's, say), or one that isn't text, is
+refused before you're asked. After it completes, what Shop reports charging is checked: one total, every currency the
+answer names (its own and every total's, of any kind, as text: the rule both reads of the checkout hold) the same one
+and the approved one, at most the approved amount. A higher one is reported
 (`completed_with_a_higher_total`, with `charged`) and the difference goes in the spending record; another currency is
-reported (`completed_in_another_currency`), and so are currencies that disagree (`completed_unverified`): both stop
+reported (`completed_in_another_currency`), and so are currencies that disagree (`completed_unverified`, naming only
+currency codes: anything else is "an invalid currency"): both stop
 that entry's purchases until the spending ages out of its caps' period. An answer that doesn't say plainly what was
 charged is `completed_unverified`. Each completion is settled in the vault, by its reservation's own id: until a definite
 outcome is recorded its entry buys nothing, even after a lock or a restart; a timeout, an answer that doesn't say what
@@ -254,12 +292,23 @@ was charged, or a failure other than the CLI saying nothing was done (`usage` or
 sending; `auth_required`, refused for want of a valid sign-in) stays unsettled until you settle it (`spend-resolve NAME`, after checking the order in Shop). If the vault can't be written right then, the outcome waits
 (MAC'd, in `spend-pending.jsonl`) for the next purchase or unlock (`spending_recorded: false` says so); a record there
 the vault can't verify is never imported and stops every purchase until you look: `metacomputer secrets spend-resolve`
-in your own terminal lists what waits, settles an entry by hand after you checked the order in Shop (`spend-resolve NAME
---extra 1.21`), or drops what can't be verified (`--discard-pending`). Shop Pay
+in your own terminal lists what waits, each with the command that settles it, settles it by hand after you checked the
+order in Shop (`spend-resolve NAME --extra 1.21`; the defaults' with `--shop-defaults`, any one with `--reservation ID`),
+or drops what can't be verified (`--discard-pending`). Each completion is settled once: an outcome that comes in after
+you settled it by hand (or the other way round) adds nothing more. Nothing of a Shop purchase outlives the unlock:
+each run of Shop's CLI is stopped when the unlock's time runs out or when you lock the vault (`secrets lock` is answered
+at once, even while the CLI runs), nothing is approved, counted or completed once the vault is locking, and the
+instrument reaches the CLI only while the vault is still unlocked. A completion stopped that way settles nothing: its
+entry waits for `spend-resolve`; one stopped before any of the instrument went sent nothing, so it's failed and blocks
+nothing. Shop Pay
 pays from your Shop account; Shop's own approval and
 spending limits (Shop app: Account, Connections, your agent) apply as well. To let Shop checkouts within caps go through
 without metacomputer asking, add a shop entry in your own terminal: `metacomputer secrets set shop --kind shop --pay agent
---max-purchase 50`.
+--max-purchase 50`. With no shop entry, every Shop checkout asks you, and it's counted and settled all the same, under
+an id of its own: it goes in the spending record, and one whose outcome isn't known blocks the next until you settle it
+(`spend-resolve --shop-defaults`), also after a lock or a restart, and also once you've added a shop entry. So does one
+of a shop entry you've since removed (`spend-resolve` lists it with `--reservation ID`, its own id): either may have
+charged your Shop account, so it holds every Shop purchase; another entry's holds only that entry.
 
 Honest limits: metacomputer can't stop an agent on your Mac from running Shopify's CLI itself, past its approval; there,
 Shop's own approval and limits are what hold. The completion can't carry the approved amount or a checkout version (the
@@ -350,6 +399,11 @@ Each record's `event` field names it:
 | `payment.denied` | refused, by you, a cap, the merchant's rules, or a locked vault |
 | `payment.end` | the purchase ended (`done`, `expired`, `locked`, `card_changed`, or a Shop checkout's outcome) |
 | `payment.mandate` | AP2 mandates were signed |
+
+With a required audit sink (`secrets audit-sink add NAME ... --required`, [SECURITY.md](../SECURITY.md)), nothing goes
+ahead until every required sink has acknowledged that step's record: a card purchase before it asks you, an AP2 signature
+before it asks, a Shop checkout before it's approved and again right before it's counted and completed, a Shop spend
+request's card before Shop's CLI runs. While one can't be reached, those are refused.
 
 ## Commands
 

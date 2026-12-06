@@ -762,7 +762,7 @@ extension UnlockServer {
             say("          -> request \(cr.id) given and approved; it waits for `metacomputer secrets fill --request \(cr.id)`")
             return codeResult(cr)
         }
-        guard Date() < expires, receivedSignal == 0, stopReason == nil else {
+        guard !stopping else {
             return lockedResult("the vault locked before the value was sent")
         }
         /// Right before anything goes to the VM: the request hasn't expired, a rule that approved it still covers it, and
@@ -1036,6 +1036,7 @@ extension UnlockServer {
                     return ["ok": false, "status": "cancelled", "reason": requesterLeftReason, "id": cr.id]
                 }
                 if receivedSignal != 0 || stopReason != nil || Date() >= deadline || cr.final { la.cancel(); break }
+                serviceHeldDuringWait()
                 var pfd = pollfd(fd: listenFD, events: Int16(POLLIN), revents: 0)
                 if poll(&pfd, 1, 200) > 0, pfd.revents & Int16(POLLIN) != 0 {
                     let c = accept(listenFD, nil, nil)

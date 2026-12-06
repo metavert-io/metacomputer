@@ -336,7 +336,10 @@ class FakeChrome:
                     return {"result": {"type": "object", "subtype": "null", "value": None}}
                 return {"result": {"type": "object", "subtype": "node", "objectId": "el:" + fid}}
             if "mcomp:total" in e:
-                return {"result": {"type": "object", "value": {"n": 1, "text": page.get("total_text", ""), "visible": page.get("total_visible", True)}}}
+                v = {"n": 1, "text": page.get("total_text", ""), "visible": page.get("total_visible", True)}
+                if "total_cut" in page:
+                    v["cut"] = page["total_cut"]          # what the page's own slice says (an older helper's script says nothing)
+                return {"result": {"type": "object", "value": v}}
             if "mcomp:frame-origin" in e:
                 return {"result": {"type": "string", "value": fr.get("self_origin", fr["origin"])}}
             if "mcomp:focus-selector" in e:
@@ -525,6 +528,17 @@ def fake_suite(td):
     scenario("read total: the element's rendered text and whether it's shown", [page(total_text="Total $12.34")],
              {"mode": "read", "what": "total", "selector": "#total", "value": None, "top_origins": [SITE]},
              lambda r, c: r.get("ok") is True and r.get("text") == "Total $12.34" and r.get("visible") is True and r.get("top_checked") is True)
+    scenario("read total: a text that ends where the element's does says it isn't cut", [page(total_text="Total $12.34")],
+             {"mode": "read", "what": "total", "selector": "#total", "value": None},
+             lambda r, c: r.get("ok") is True and r.get("cut") is False)
+    scenario("read total: a text the page's script cut at 8192 UTF-16 units (cut: true from the page) says it's cut",
+             [page(total_text="\U0001F600" * 4096, total_cut=True)],
+             {"mode": "read", "what": "total", "selector": "#total", "value": None},
+             lambda r, c: r.get("ok") is True and r.get("cut") is True and len(r.get("text", "")) == 4096)
+    scenario("read total: a text longer than 8192 characters is cut here and says so, even when the page's script says nothing",
+             [page(total_text="x" * 8180 + "Total $12.34\nmillion")],
+             {"mode": "read", "what": "total", "selector": "#total", "value": None},
+             lambda r, c: r.get("ok") is True and r.get("cut") is True and len(r.get("text", "")) == 8192 and r["text"].endswith("$12.34"))
     scenario("read total: an element that isn't shown says so", [page(total_text="Total $1.00", total_visible=False)],
              {"mode": "read", "what": "total", "selector": "#total", "value": None},
              lambda r, c: r.get("ok") is True and r.get("visible") is False)
@@ -731,6 +745,11 @@ TOTALS2_HTML = """<!doctype html><meta charset="utf-8"><title>totals2</title><st
 
 SHOWN_TOTALS = ("#shown", "#okclip", "#partpoly", "#okcircle", "#r23left", "#r23top", "#r23shift", "#r29clipx", "#r29sticky", "#r29scroll")
 
+LONG_HTML = """<!doctype html><meta charset="utf-8"><title>long</title><style>body{font:16px sans-serif}</style>
+<p id="short">Total $12.34</p><p id="emoji" style="word-break:break-all">""" + "\U0001F600" * 4100 + """</p>
+<p id="lines" style="white-space:pre-wrap">""" + "ab\n" * 2800 + """Total $12.34</p>
+"""
+
 TAMPER_HTML = """<!doctype html><meta charset="utf-8"><input id="plain" type="text"><input id="pw2" type="password">
 <script>
 Object.defineProperty(HTMLInputElement.prototype, 'type', {get() { return 'password'; }});
@@ -761,6 +780,7 @@ def chrome_suite(td, chrome):
     open(os.path.join(a_dir, "tamper.html"), "w").write(TAMPER_HTML)
     open(os.path.join(a_dir, "totals.html"), "w").write(TOTALS_HTML)
     open(os.path.join(a_dir, "totals2.html"), "w").write(TOTALS2_HTML)
+    open(os.path.join(a_dir, "long.html"), "w").write(LONG_HTML)
     for d in (a_dir, b_dir):
         open(os.path.join(d, "frame.html"), "w").write(FRAME_HTML)
     site, other = f"http://127.0.0.1:{pa}", f"http://127.0.0.1:{pb}"
@@ -938,6 +958,21 @@ def chrome_suite(td, chrome):
               "inline elements are still shown", seen["#r41hiddenspan"][:2] == (True, True) and seen["#r41hiddenspan"][2] == "Total $2.00"
               and seen["#r42coverdiv"][:2] == (True, False) and seen["#r42coverframe"][:2] == (True, False)
               and seen["#r42inline"][:2] == (True, True), {k: v for k, v in seen.items() if k.startswith(("#r41", "#r42"))})
+        # A text cut where it's read says so: the page's slice counts UTF-16 units (an emoji is two).
+        h.call("Page.navigate", {"url": f"{site}/long.html"})
+        wait_for("location.pathname === '/long.html' && document.readyState === 'complete'")
+        cuts = {}
+        for sel in ("#short", "#emoji", "#lines"):
+            for what in ("total", "text"):
+                res, raw = run_script({"mode": "read", "what": what, "field": "text", "origins": [site], "top_origins": [site], "selector": sel},
+                                      [net], uid=os.getuid(), proc_root="/nonexistent")
+                cuts[(sel, what)] = (res.get("ok"), res.get("cut"), len(res.get("text") or ""))
+        check("chrome: a read says whether the element's text was cut at 8192 (UTF-16 units, as the page's script slices it): "
+              "an emoji-filled text (4,096 characters after the cut) and one of many short lines say cut: true, a short one cut: false, "
+              "for a total and a relay's text alike",
+              all(cuts[("#short", w)] == (True, False, len("Total $12.34")) for w in ("total", "text"))
+              and all(cuts[(k, w)][:2] == (True, True) for k in ("#emoji", "#lines") for w in ("total", "text"))
+              and cuts[("#emoji", "total")][2] == 4096, cuts)
         h.close()
     finally:
         proc.terminate()
