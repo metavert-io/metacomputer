@@ -3794,8 +3794,14 @@ where no window id stands beside it (the window id decides, as the driver's own 
 case folded and matched against the windows and titles the hub saw in lists and reads, and a call naming a pid, an
 app or a window's title with no window id beside it (what the hub saw can't prove which live windows they mean now),
 or an element token whose read the hub doesn't know, is checked strongly while any rule or display exists
-(fail-closed). A key read from no one window (a script's
-result, the clipboard, a batch) puts every window on display, and each window the call names (a batch's own, its
+(fail-closed). A key in a browser tab's call that names its target and tab (`get_browser_state`'s snapshot, any
+`browser_*` call) puts that tab on display instead: screenshots of its browser's windows (every window's when the hub
+didn't see the bind read that minted the target), of the desktop and recordings are withheld, and the tab's own
+pictures too, until an unfiltered snapshot of that tab (no query, scoped ref or continuation, not an error, sent after)
+shows nothing it saw, or a later bind read no longer lists the tab; reads of windows, whole or not, never end it. A tab
+call's own picture is kept only as an unfiltered snapshot that showed nothing; its window id is never trusted for it.
+A key read from no one window (a script's
+result, the clipboard, a batch, a tab call that doesn't name its tab) puts every window on display, and each window the call names (a batch's own, its
 steps', a nested target, an element token's, a pid's, an app's or a window name's windows, in its `wait_for`,
 `expect` and observation too) on display itself; a read of one window is masked at the strongest of every window its
 call names. Every window's display keeps,
