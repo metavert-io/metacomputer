@@ -127,8 +127,10 @@ All notable changes to metacomputer are recorded here. The format follows
   another window doesn't count, and `--from field|selection|clipboard` refuse when the read can't say; the
   clipboard's, a script's, `parse_visual_regions`' and the desktop's results are unsure; a key in a browser tab's call
   that names its target and tab puts that tab on display (its browser's windows, the desktop and recordings withheld)
-  until an unfiltered snapshot of that tab shows nothing or it closes, instead of every window, and a tab call's own
-  picture is kept only as an unfiltered snapshot that showed nothing; a `--begin` shield's site
+  until a whole snapshot of that tab (semantic_v2, and its reply's word that it's complete) shows nothing or the
+  browser exits, instead of every window; a tab no longer listed, or every tab after a driver restart, hands its
+  display to its browser until every window of it was bind-read and every listed tab snapshotted whole; a window whose
+  browser the hub can't place is shielded; a tab's own picture passes no other shield; one cap on what tabs keep; a `--begin` shield's site
   counts only for calls that name its window (or none); the hub's own words are masked with no allowance for words.
   Every window's shield now finds
   what it saw by an exact search of every string (a keyed hash of each value's first 8 characters at every position,

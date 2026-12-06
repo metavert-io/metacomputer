@@ -3795,12 +3795,19 @@ where no window id stands beside it (the window id decides, as the driver's own 
 case folded and matched against the windows and titles the hub saw in lists and reads, and a call naming a pid, an
 app or a window's title with no window id beside it (what the hub saw can't prove which live windows they mean now),
 or an element token whose read the hub doesn't know, is checked strongly while any rule or display exists
-(fail-closed). A key in a browser tab's call that names its target and tab (`get_browser_state`'s snapshot, any
-`browser_*` call) puts that tab on display instead: screenshots of its browser's windows (every window's when the hub
-didn't see the bind read that minted the target), of the desktop and recordings are withheld, and the tab's own
-pictures too, until an unfiltered snapshot of that tab (no query, scoped ref or continuation, not an error, sent after)
-shows nothing it saw, or a later bind read no longer lists the tab; reads of windows, whole or not, never end it. A tab
-call's own picture is kept only as an unfiltered snapshot that showed nothing; its window id is never trusted for it.
+(fail-closed). A key in a browser tab tool's reply that names its target and tab (`get_browser_state`'s snapshot, the
+`browser_*` tools that take a tab) puts that tab on display instead: screenshots of its browser's windows (every
+window's when the hub didn't see the bind read that minted the target, and any window whose browser the hub can't
+place), of the desktop and recordings are withheld, and the tab's own pictures too. It ends on a whole snapshot of that
+tab, sent after, that shows nothing it saw (`semantic_v2`, no query, scoped ref or continuation, not an error, and the
+reply's own word that it's whole: `snapshot.complete`, no continuation, no budget, offscreen, occluded, unknown or
+unprovable-frame nodes left out), or when a whole list of every window shows no window of its browser (it exited). A
+checked bind read that showed nothing and no longer lists the tab doesn't end it: the tab may have moved, so its
+display becomes its browser's, as every tab's does when the driver starts again; that ends when the browser exits, or
+once, after a whole list, every window of the browser had a checked bind read and every tab those list had a whole
+snapshot that showed nothing. Reads of windows never end either. A tab's own picture is asked for and kept only as a
+whole snapshot that showed nothing, once its display is gone, while no `--begin` shield, every window's display, a
+display of a window of its browser or its browser's orphaned display is on; its window id is never trusted for it.
 A key read from no one window (a script's
 result, the clipboard, a batch, a tab call that doesn't name its tab) puts every window on display, and each window the call names (a batch's own, its
 steps', a nested target, an element token's, a pid's, an app's or a window name's windows, in its `wait_for`,

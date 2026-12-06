@@ -42,6 +42,7 @@ import binascii
 import bisect
 import collections
 import hashlib
+import itertools
 import json
 import math
 import os
@@ -1012,6 +1013,13 @@ class CaptureState:
         # (target id, tab id) -> a browser tab on display: {"since", "strong", "seq", "pid" (its browser's: None,
         # unknown, covers every window), "index", "lengths", "full" (what it saw, as every window's display keeps it)}
         self.tabs = collections.OrderedDict()
+        # orphaned tab displays: a tab on display that its target can no longer vouch for (no longer listed: it may
+        # have moved to another window; or its target died with the driver's runtime). id -> {"since", "strong",
+        # "seq", "pid" (its browser's: None covers every window), "index", "lengths", "full", "need_w" (None until a
+        # whole list of every window after it: then that browser's windows still to bind-read), "need_t" (tabs those
+        # reads listed still to snapshot whole), "done_t", "list_seq"}
+        self.orphans = collections.OrderedDict()
+        self._orphan_ids = itertools.count(1)
         self.open_shields = {}                       # key (a window, None, LIVE_KEY) -> shield id, in SHIELDS_FILE
         self.spans = collections.deque(maxlen=4096)  # [id, key, from, to|None]: the hub's own record (recordings)
         self.record_ok = True                        # False once the shields' record couldn't be written
@@ -1080,6 +1088,8 @@ class CaptureState:
             want[w] = d["since"]
         for (target, tab), d in self.tabs.items():
             want["tab " + target[:80] + " " + tab[:80]] = d["since"]
+        for oid, d in self.orphans.items():
+            want[f"tab orphan {oid}"] = d["since"]
         if self.begun:
             want.setdefault(self.begun["window_id"], self.begun["since"])
         if any(h.value for h in self.handles.values()):
@@ -1184,15 +1194,30 @@ class CaptureState:
         with self.lock:
             if self.begun and self.begun["window_id"] in (None, window):
                 return True
-            if any(t["pid"] is None or t["pid"] == pid for t in self.tabs.values()):
-                return True
+            pages = list(self.tabs.values()) + list(self.orphans.values())
+            if pages and (pid is None or any(t["pid"] is None or t["pid"] == pid for t in pages)):
+                return True                     # (a window whose browser the hub can't place: any tab's could be)
             return window in self.displays or None in self.displays
 
     def any_shield(self):
         """Whether any window is on display or shielded: the desktop's screenshots are withheld then."""
         self.sweep()
         with self.lock:
-            return bool(self.displays) or self.begun is not None or bool(self.tabs)
+            return bool(self.displays) or self.begun is not None or bool(self.tabs) or bool(self.orphans)
+
+    def tab_picture_ok(self, pid, windows):
+        """Whether a tab's own picture passes every other shield: no --begin shield, not every window on display, no
+        window of its browser on display (windows: the ones the hub knows are pid's; pid None: no window at all), and
+        no orphaned tab display of that browser (or of one the hub can't place)."""
+        with self.lock:
+            if self.begun is not None or None in self.displays:
+                return False
+            if pid is None:
+                if any(isinstance(w, int) for w in self.displays) or self.orphans:
+                    return False
+            elif any(w in self.displays for w in windows):
+                return False
+            return not any(o["pid"] is None or o["pid"] == pid for o in self.orphans.values())
 
     def held(self):
         """Whether the hub holds any value now (a live handle)."""
@@ -1305,14 +1330,80 @@ class CaptureState:
                         self.displays.pop(None)
             self._sync_shields()
 
-    def tabs_listed(self, target, tab_ids, seq):
-        """A bind read (its request numbered seq) listed target's tabs: a tab on display that it no longer lists, which
-        went on before that request, closed."""
-        ids = {t for t in tab_ids if isinstance(t, str)}
+    def _orphan(self, e, seq=None):
+        """A tab's display its target can no longer vouch for becomes its browser's (orphans). Past MAX_TABS of them:
+        every window's display instead."""
+        if len(self.orphans) >= MAX_TABS:
+            self._display_on(None, e["since"], True)
+            self.displays[None]["seq"] = self._seq
+            self.displays[None].update(full=True)
+            return
+        self.orphans[next(self._orphan_ids)] = dict(e, seq=self._seq if seq is None else seq, need_w=None,
+                                                    need_t=set(), done_t=set(), list_seq=0)
+
+    def tabs_listed(self, target, tab_ids, seq, pid, window):
+        """A checked bind read of window (its request numbered seq, browser pid) that showed nothing listed target's
+        tabs. A tab on display of that target and browser it no longer lists, which went on before, may have closed or
+        moved to another window of the browser: its display becomes the browser's (orphans). An orphaned display that
+        a whole list of every window put to the test counts this window as read, and its tabs as ones to snapshot."""
+        ids = {t for t in tab_ids if isinstance(t, str) and t}
         with self.lock:
-            for key in [k for k, e in self.tabs.items() if k[0] == target and k[1] not in ids and seq > e["seq"]]:
-                self.tabs.pop(key)
+            for key in [k for k, e in self.tabs.items() if k[0] == target and k[1] not in ids and seq > e["seq"]
+                        and e["pid"] == pid]:
+                self._orphan(self.tabs.pop(key), seq)
+            for o in self.orphans.values():
+                if o["pid"] == pid and o["need_w"] is not None and seq > o["list_seq"] and window in o["need_w"]:
+                    o["need_w"].discard(window)
+                    o["need_t"] |= {(target, t) for t in ids} - o["done_t"]
+            self._orphans_done()
             self._sync_shields()
+
+    def tab_read_whole(self, tab, seq):
+        """A whole snapshot of tab (target, tab id), checked, that showed nothing: an orphaned display waiting on it
+        counts it."""
+        with self.lock:
+            for o in self.orphans.values():
+                if o["need_w"] is not None and seq > o["list_seq"]:
+                    o["need_t"].discard(tab)
+                    o["done_t"].add(tab)
+            self._orphans_done()
+            self._sync_shields()
+
+    def _orphans_done(self):
+        for oid in [i for i, o in self.orphans.items() if o["need_w"] is not None and not o["need_w"]
+                    and not o["need_t"] and not o["full"]]:
+            self.orphans.pop(oid)
+
+    def browsers_listed(self, window_pids, seq):
+        """A whole list of every window (its request numbered seq), checked, that showed nothing: window id -> pid. A
+        tab's display, or an orphaned one, whose browser it shows no window of, which went on before, ends (the browser
+        exited); an orphaned one whose browser it shows starts over: each of those windows to bind-read, and each tab
+        those reads list to snapshot whole."""
+        pids = set(window_pids.values())
+        with self.lock:
+            for key in [k for k, e in self.tabs.items() if e["pid"] is not None and e["pid"] not in pids
+                        and seq > e["seq"]]:
+                self.tabs.pop(key)
+            for oid, o in list(self.orphans.items()):
+                if o["pid"] is None or seq <= o["seq"]:
+                    continue
+                if o["pid"] not in pids:
+                    self.orphans.pop(oid)
+                else:
+                    o.update(need_w={w for w, p in window_pids.items() if p == o["pid"]}, need_t=set(), done_t=set(),
+                             list_seq=seq)
+            self._sync_shields()
+
+    def tabs_orphaned(self):
+        """The driver's runtime started again: every target and tab id it gave means nothing now. Each tab's display
+        becomes its browser's (orphans)."""
+        with self.lock:
+            while self.tabs:
+                self._orphan(self.tabs.popitem(last=False)[1])
+            self._sync_shields()
+
+    def _pages_digests(self):
+        return sum(len(e["index"][1]) for e in list(self.tabs.values()) + list(self.orphans.values()))
 
     def every_window_words(self):
         """While every window is on display: how it ends and what's left, in words for a note or a refusal (never a
@@ -1388,6 +1479,9 @@ class CaptureState:
             tentry = self.tabs.get(tab) if tab else None
             tindex = tentry["index"] if tentry is not None else None
             shown_strong = shown_strong or bool(tentry and tentry["strong"])
+            # (what an orphaned tab display saw: every message is searched for it, as for every window's display)
+            oidx = [o["index"] for o in self.orphans.values() if o["index"][0]]
+            shown_any = shown_any or bool(self.orphans)
         # Strength counts every site the call touches: what the reply shows (a clean read's or not), what the hub
         # remembers for each window it names, and a --begin shield's; never only the one a handle may be bound to.
         rules = self.rule_sites()
@@ -1402,8 +1496,8 @@ class CaptureState:
             or (unsure and (shown_any or bool(rules))))
         found = find_values(msg, strong=strong)
         matched, matched_raw = find_held(msg, index, self._salt) if index else (set(), set())   # (raises past its caps)
-        if tindex:
-            tm, tmr = find_held(msg, tindex, self._salt)       # (what the tab's own display saw: masked as well)
+        for ti in ([tindex] if tindex else []) + oidx:
+            tm, tmr = find_held(msg, ti, self._salt)           # (what a tab's display saw: masked as well)
             matched, matched_raw = matched | tm, matched_raw | tmr
         # A digest of each value this message may show, made before the lock (only those of live handles inside it),
         # and for a message from no one window each form it could stand in elsewhere.
@@ -1488,7 +1582,8 @@ class CaptureState:
                     e["pid"] = None             # (two browsers' words for one tab: every window's screenshots)
                 e["seq"] = mark
                 self.tabs.move_to_end(tab)
-                self._keep_values(e, seen, kept)
+                # (one cap on what every tab's display keeps, together: past it, this one is full, fail-closed)
+                self._keep_values(e, seen, kept, room=MAX_DIGESTS - self._pages_digests())
             elif n:
                 on = [window] if window is not None else [None] + sorted(shows)
                 newly = any(w not in self.displays for w in on)
@@ -1560,7 +1655,7 @@ class CaptureState:
                 left[1] -= len(v)
         return kept
 
-    def _keep_values(self, d, values, kept):
+    def _keep_values(self, d, values, kept, room=None):
         """Every window's display keeps what it needs to find each value again, in every form it can stand in: the keyed
         hash of the form's first DIGEST_Q characters with its length (pre), its salted digest (digests), and the
         digests of the values as seen (raw). Added to in place, each value in time independent of how many are kept
@@ -1570,8 +1665,9 @@ class CaptureState:
         (fail-closed); past MAX_DIGESTS it stops. kept: each value's forms (_forms_of), never the forms themselves."""
         pre, dset, raw = d["index"]
         lengths = d["lengths"]
+        cap_ = MAX_DIGESTS if room is None else min(MAX_DIGESTS, len(dset) + max(0, room))   # (room: tabs share one cap)
         for v in values:
-            if len(dset) >= MAX_DIGESTS:
+            if len(dset) >= cap_:
                 d["full"] = True
                 break
             fl = kept.get(v)
@@ -1581,7 +1677,7 @@ class CaptureState:
             for h, n, dg in fl:
                 if dg in dset:
                     continue
-                if dg is None or len(dset) >= MAX_DIGESTS:
+                if dg is None or len(dset) >= cap_:
                     d["full"] = True
                     continue
                 if n not in lengths:
@@ -1683,7 +1779,10 @@ class CaptureState:
         with self.lock:
             every = self.displays.get(None)
             index = every["index"] if every is not None else None
+            pages = [e["index"] for e in list(self.tabs.values()) + list(self.orphans.values()) if e["index"][0]]
         held, _raw = find_held(obj, index, self._salt) if index else (set(), set())   # (raises past its caps)
+        for pi in pages:                        # (and what every tab's display, orphaned or not, saw)
+            held |= find_held(obj, pi, self._salt)[0]
         with self.lock:
             live = {h.value: h for h in self.handles.values() if h.value}
             values = dict(found)
@@ -1742,6 +1841,7 @@ class CaptureState:
             self.begun = None
             self.displays.clear()
             self.tabs.clear()
+            self.orphans.clear()
             self._sync_shields()
 
     def status(self):
@@ -1750,7 +1850,7 @@ class CaptureState:
             now = self.clock()
             out = {"handles": [h.listing(self.ttl, now) for h in self.handles.values()], "ttl_s": self.ttl,
                    "on_display": [w if w is not None else "every window" for w in self.displays]
-                   + ["a browser tab"] * len(self.tabs)}
+                   + ["a browser tab"] * (len(self.tabs) + len(self.orphans))}
             if self.begun:
                 out["shield"] = {"window_id": self.begun["window_id"], "site": safe_site(self.begun["site"]),
                                  "ends_in_s": max(0, int(self.begun["until"] - now))}
@@ -1765,7 +1865,7 @@ class CaptureState:
             lo = float(since) if isinstance(since, (int, float)) and not isinstance(since, bool) else 0.0
             spans = [[sp[2], sp[3]] for sp in self.spans if sp[1] != LIVE_KEY and (sp[3] is None or sp[3] >= lo)]
             return {"held": any(h.value for h in self.handles.values()),
-                    "shielded": bool(self.displays) or bool(self.begun) or bool(self.tabs),
+                    "shielded": bool(self.displays) or bool(self.begun) or bool(self.tabs) or bool(self.orphans),
                     "spans": spans, "record_ok": self.record_ok, "quarantined": list(self.quarantined)}
 
 
@@ -1787,7 +1887,7 @@ def _read_shields(path, tail=None):
         elif ev == "end" and r.get("id") in spans:
             spans[r["id"]][1] = t
         elif ev == "beat" and isinstance(r.get("ids"), list):
-            for sid in r["ids"][:256]:
+            for sid in r["ids"][:8192]:         # (every id written: displays, tabs and orphans, MAX_TABS each)
                 sp = spans.setdefault(sid, [t, None, t, None])
                 if sp[1] is None:
                     sp[2] = max(sp[2], t)

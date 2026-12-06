@@ -1585,6 +1585,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
         self.window_pid.clear()
         self.window_title.clear()
         self.target_pid.clear()
+        self.capture.tabs_orphaned()    # (old target and tab ids mean nothing now: each tab's display, its browser's)
         self.snapshots.clear()          # a new driver runtime: earlier element tokens mean nothing
         self.mpx_dirty = None
         self.input_used = False
