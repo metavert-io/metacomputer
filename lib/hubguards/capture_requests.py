@@ -99,12 +99,14 @@ class CaptureRequests:
     def window_read(self, window, pid):
         """(ok, the site window shows now, its element list) from reads of the hub's own, now: its whole tree with its
         elements (secretmask.site_of: the browser's own address bar in its toolbar, never its title or the page's
-        text) and, when that doesn't show a site whole, the browser's own answer for its tab (page mode, an empty or
-        cut tree). ok: either read worked (the tree well formed and read whole: secretmask.read_problem; or the
-        browser's answer well formed and not an error). A browser route that refuses (a window that isn't a browser's,
-        one not attached) isn't a failure when the tree read worked. The site is the browser's when it answered with
-        one, else the whole tree's; None when it shows none; never what an earlier read showed. (False, None, None)
-        when neither read worked."""
+        text) and, when that shows no site, the browser's own answer for its tab. A read counts only when its reply
+        was well formed, not an error, checked and clean (about this window alone: mask_secrets).
+        - The toolbar's address bar counts whenever the tree was well formed (a tree cut after it still had it).
+        - The browser's answer counts when it gives the tab's url (its own, or the one active tab's in a bind read's
+          list of tabs).
+        - "No site" is proven only by a whole tree with no address bar AND the browser route saying this window isn't
+          a browser's (browser_route_unavailable). Any other answer (an error, needing setup or consent, a timeout, one
+          withheld as unchecked, one with no url) proves nothing: ok is False then (fail-closed)."""
         pid = pid if isinstance(pid, int) and not isinstance(pid, bool) else self.window_pid.get(window)
         if not isinstance(pid, int):
             return False, None, None
@@ -114,24 +116,33 @@ class CaptureRequests:
         args = {"pid": pid, "window_id": window, "include_screenshot": False, "tree_format": "both", "full_output": True}
         r = self.ask_for_capture("get_window_state", args, seen=seen)
         res = (r or {}).get("result")
-        tree_wf = isinstance(r, dict) and "error" not in r and isinstance(res, dict) and not res.get("isError")
+        tree_wf = (isinstance(r, dict) and "error" not in r and isinstance(res, dict) and not res.get("isError")
+                   and seen.get("clean") is True)
         sc = res.get("structuredContent") if tree_wf and isinstance(res.get("structuredContent"), dict) else {}
         els = sc.get("elements") if isinstance(sc.get("elements"), list) else None
-        tree_ok = tree_wf and secretmask.read_problem(args, res) is None   # (a cut tree may have left out its bar)
-        site = seen.get("site") if tree_ok else None
+        tree_ok = tree_wf and secretmask.read_problem(args, res) is None
+        site = seen.get("site") if tree_wf else None
         if site:
             return True, site, els
-        # The url the browser reports for the window's tab, read now too (page mode; a window it can't answer for, a
-        # terminal say, refuses: that's no failure when the tree was read whole).
+        # The url the browser reports for the window's tab, read now too (page mode, a cut tree).
         seen2 = {}
         r2 = self.ask_for_capture("get_browser_state", {"pid": pid, "window_id": window, "include_screenshot": False},
                                   seen=seen2)
         res2 = (r2 or {}).get("result")
-        # (only from a well-formed answer that isn't an error: a reply the hub refused as unchecked is an error)
-        ok2 = isinstance(r2, dict) and "error" not in r2 and isinstance(res2, dict) and not res2.get("isError")
-        if ok2 and seen2.get("site"):
-            site = seen2["site"]
-        return tree_ok or ok2, site, els
+        wf2 = isinstance(r2, dict) and "error" not in r2 and isinstance(res2, dict) and seen2.get("clean") is True
+        if wf2 and not res2.get("isError"):
+            site2 = seen2.get("site")
+            if not site2:
+                sc2 = res2.get("structuredContent") if isinstance(res2.get("structuredContent"), dict) else {}
+                tabs = [t for t in sc2.get("tabs") or [] if isinstance(t, dict) and t.get("active") is True
+                        and isinstance(t.get("url"), str)] if isinstance(sc2.get("tabs"), list) else []
+                site2 = secretmask.origin_of(tabs[0]["url"]) if len(tabs) == 1 else None
+            if site2:
+                return True, site2, els
+            return False, None, els             # (an answer with no url proves nothing)
+        if tree_ok and wf2 and res2.get("isError") and "browser_route_unavailable" in json.dumps(res2):
+            return True, None, els               # (a whole tree with no bar, in a window that isn't a browser's)
+        return False, None, els
     def window_site(self, window, pid):
         return self.window_read(window, pid)[1]
     def capture_field(self, els, window, role, label):
@@ -349,7 +360,10 @@ class CaptureRequests:
                 role, label = p.get("role"), p.get("label")
                 if not isinstance(role, str) or not isinstance(label, str) or not role or not label:
                     return no("error", "--from field needs --role and --name (the field's accessible name)")
-                _ok, site, els = self.window_read(window, pid)
+                ok, site, els = self.window_read(window, pid)
+                if not ok and not site:
+                    return no("denied", f"window {window} couldn't be read now, so the site it shows isn't known: "
+                                        "nothing was captured (read it again, then capture)")
                 value, why = self.capture_field(els, window, role, label)
             else:
                 b = self.capture.begun_on(window)
@@ -360,7 +374,10 @@ class CaptureRequests:
                 # The copy key and clearing the clipboard act on the VM: under the dispatch lock, a handoff refuses.
                 try:
                     with owners.acting():
-                        site = self.window_site(window, pid)
+                        ok, site, _els = self.window_read(window, pid)
+                        if not ok and not site:
+                            return no("denied", f"window {window} couldn't be read now, so the site it shows isn't "
+                                                "known: nothing was captured (read it again, then capture)")
                         if b and b.get("site") and site != b["site"]:
                             return no("denied", f"window {window} doesn't show the shield's site now: nothing was "
                                                 "captured")

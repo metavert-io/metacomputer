@@ -3671,11 +3671,14 @@ What is out of scope, and isn't engineered around:
    tab tool's, `browser_click`, `browser_type`, `browser_navigate`...); never to a site the hub
    remembers for the window or a `--begin` shield's. A filtered read without the address bar, a page whose address
    isn't https (`http:`, `file:`, `data:`, `about:blank`) or another tab binds none, and a handle with no site is refused
-   while its window shows one (read the window whole for a handle of its site), or when its window can't be read
-   now: neither its tree, read whole, nor the browser's answer for its tab (a closed window, an unknown pid, reads that
-   failed, were refused or were cut short; a browser route that refuses a terminal's window, say, is no failure when
-   the tree was read whole). The site it shows is the browser's when it answered with one, else the whole tree's. The
-   handle is taken again after that read, and only what it says then counts. A later
+   while its window shows one (read the window whole for a handle of its site), or when the read can't say what its
+   window shows. A read counts only when its reply was well formed, checked and about that window alone. The site is
+   the toolbar's address bar in the tree (a tree cut short after it still has it), else the url the browser gives for
+   the window's tab (a bind read's one active tab too). "No site" is proven only by a whole tree with no address bar
+   and the browser route saying the window isn't a browser's (`browser_route_unavailable`, a terminal's say); an error,
+   a browser that needs setup or consent, a timeout, a reply withheld as unchecked or an answer with no url proves
+   nothing, and the capture is refused. The handle is taken again after that read, and only what it says then
+   counts. A later
    read of that window showing another site drops its handles. It holds at most 64 handles that reads found and 16
    values a `--from` capture took, each kind losing its least recently seen first (a handle seen again counts as new):
    a key a read found never pushes out one you captured. When the hub ends, every value goes with it, and it
@@ -3785,13 +3788,20 @@ that keeps it on display is masked in the text too; a batch is checked at the st
 result from no one window strongly while any `--begin` shield is on. Strength counts every site a call touches: the
 one its reply shows (a tab's snapshot with no window id too), the one the hub remembers for each window it names, and a
 `--begin` shield's when the call names its window (or names no window and no pid). A tab's snapshot counts as a target
-the hub can't place: strong while any rule or display exists, whatever its reply shows. A target's pid, app or window name counts only
+the hub can't place: strong while any rule or display exists, whatever its reply shows; so do the clipboard's, a
+script's, `parse_visual_regions`' and the desktop's results, and a read that names no window. A target's pid, app or window name counts only
 where no window id stands beside it (the window id decides, as the driver's own targeting does); names are trimmed and
 case folded and matched against the windows and titles the hub saw in lists and reads, and a call naming a pid, an
 app or a window's title with no window id beside it (what the hub saw can't prove which live windows they mean now),
 or an element token whose read the hub doesn't know, is checked strongly while any rule or display exists
-(fail-closed). A key read from no one window (a script's
-result, the clipboard, a batch) puts every window on display, and each window the call names (a batch's own, its
+(fail-closed). A key in a browser tab's call that names its target and tab (`get_browser_state`'s snapshot, any
+`browser_*` call) puts that tab on display instead: screenshots of its browser's windows (every window's when the hub
+didn't see the bind read that minted the target), of the desktop and recordings are withheld, and the tab's own
+pictures too, until an unfiltered snapshot of that tab (no query, scoped ref or continuation, not an error, sent after)
+shows nothing it saw, or a later bind read no longer lists the tab; reads of windows, whole or not, never end it. A tab
+call's own picture is kept only as an unfiltered snapshot that showed nothing; its window id is never trusted for it.
+A key read from no one window (a script's
+result, the clipboard, a batch, a tab call that doesn't name its tab) puts every window on display, and each window the call names (a batch's own, its
 steps', a nested target, an element token's, a pid's, an app's or a window name's windows, in its `wait_for`,
 `expect` and observation too) on display itself; a read of one window is masked at the strongest of every window its
 call names. Every window's display keeps,
@@ -3867,7 +3877,8 @@ page's: `--from field --role R --name N` (the hub reads the window once, its add
 same read: the vault's fill in reverse), `--from clipboard` (only inside a `--begin` shield on that window, which
 cleared the clipboard as it started; then it's overwritten) and `--from selection` (the clipboard cleared, the guest's
 own copy keys to the window, Ctrl+C or Cmd+C on macOS, from its manifest's `copy_keys`; nothing new is a refusal; then
-overwritten). A value one of them took, which no detector would find, is held as a handle from then on (masked in
+overwritten). Each refuses when the window's read can't say what it shows (the same read as a handle's capture:
+never a site left empty for want of one). A value one of them took, which no detector would find, is held as a handle from then on (masked in
 every read while reads keep showing it, its window on display, the driver's recording stopped); one shorter than 8 characters is refused.
 
 **Audit and events.** Every capture, stored or refused, is an audit record (`op: capture`: the name, capture id,
