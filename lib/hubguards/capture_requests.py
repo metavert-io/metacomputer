@@ -75,7 +75,7 @@ class CaptureRequests:
         finally:
             self.internal.pop(iid, None)
             self.capture_ctx.pop(iid, None)
-    def window_read(self, window, pid):
+    def window_read(self, window, pid, tree_only=False):
         """(ok, the site window shows now, its element list) from reads of the hub's own, now: its whole tree with its
         elements (secretmask.site_of: the browser's own address bar in its toolbar, never its title or the page's
         text) and, when that shows no site, the browser's own answer for its tab. A read counts only when its reply
@@ -85,7 +85,10 @@ class CaptureRequests:
           list of tabs).
         - "No site" is proven only by a whole tree with no address bar AND the browser route saying this window isn't
           a browser's (browser_route_unavailable). Any other answer (an error, needing setup or consent, a timeout, one
-          withheld as unchecked, one with no url) proves nothing: ok is False then (fail-closed)."""
+          withheld as unchecked, one with no url) proves nothing: ok is False then (fail-closed).
+        tree_only: the site must come from the tree read itself (its toolbar's address bar), the read whose elements
+        are returned (--from field: the field and its site from one read); the browser's answer, a later read, never
+        gives it then (a site it shows makes ok False, the site None)."""
         pid = pid if isinstance(pid, int) and not isinstance(pid, bool) else self.window_pid.get(window)
         if not isinstance(pid, int):
             return False, None, None
@@ -111,6 +114,8 @@ class CaptureRequests:
         wf2 = isinstance(r2, dict) and "error" not in r2 and isinstance(res2, dict) and seen2.get("clean") is True
         if wf2 and not res2.get("isError"):
             site2 = seen2.get("site")       # (a bind read's one active tab too: secretmask.site_of, before masking)
+            if site2 and tree_only:
+                return False, None, els         # (a site from another read than the one that gave the elements)
             if site2:
                 return True, site2, els
             return False, None, els             # (an answer with no url proves nothing)
@@ -304,10 +309,12 @@ class CaptureRequests:
                 role, label = p.get("role"), p.get("label")
                 if not isinstance(role, str) or not isinstance(label, str) or not role or not label:
                     return no("error", "--from field needs --role and --name (the field's accessible name)")
-                ok, site, els = self.window_read(window, pid)
+                ok, site, els = self.window_read(window, pid, tree_only=True)
                 if not ok and not site:
-                    return no("denied", f"window {window} couldn't be read now, so the site it shows isn't known: "
-                                        "nothing was captured (read it again, then capture)")
+                    return no("denied", f"window {window} couldn't be read now with its site in the same read as the "
+                                        "field (its address bar in the tree: page-mode Chrome shows none), so the site "
+                                        "the field is on isn't known: nothing was captured (capture from the clipboard "
+                                        "or the selection inside a --begin shield instead)")
                 value, why = self.capture_field(els, window, role, label)
             else:
                 b = self.capture.begun_on(window)

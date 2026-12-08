@@ -3670,7 +3670,8 @@ What is out of scope, and isn't engineered around:
    window and that isn't a tab's snapshot (any call with a `tab_id` or `target_id`: `get_browser_state`'s, and every
    tab tool's, `browser_click`, `browser_type`, `browser_navigate`...); never to a site the hub
    remembers for the window or a `--begin` shield's. A filtered read without the address bar, a page whose address
-   isn't https (`http:`, `file:`, `data:`, `about:blank`) or another tab binds none, and a handle with no site is refused
+   isn't https (`http:`, `file:`, `data:`, `about:blank`), another tab or a bind read listing more than one tab (a key in
+   another tab's title or url isn't the active tab's) binds none, and a handle with no site is refused
    while its window shows one (read the window whole for a handle of its site), or when the read can't say what its
    window shows. A read counts only when its reply was well formed, checked and about that window alone. The site is
    the toolbar's address bar in the tree (a tree cut short after it still has it), else the url the browser gives for
@@ -3880,7 +3881,7 @@ long for a handle, read from no one window).
 
 When detection misses a key, the fallbacks take it without returning it, each with `--window-id`, whose site is the
 page's: `--from field --role R --name N` (the hub reads the window once, its address bar and that one field from the
-same read: the vault's fill in reverse), `--from clipboard` (only inside a `--begin` shield on that window, which
+same read: the vault's fill in reverse; a site only another read gives, the browser's answer in page mode, refuses), `--from clipboard` (only inside a `--begin` shield on that window, which
 cleared the clipboard as it started; then it's overwritten) and `--from selection` (the clipboard cleared, the guest's
 own copy keys to the window, Ctrl+C or Cmd+C on macOS, from its manifest's `copy_keys`; nothing new is a refusal; then
 overwritten). Each refuses when the window's read can't say what it shows (the same read as a handle's capture:

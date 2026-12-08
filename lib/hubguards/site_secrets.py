@@ -57,6 +57,15 @@ def tab_targets(tool, args):
     return out
 
 
+def single_tab(res, tool):
+    """Whether a bind read's answer lists its window's tabs as exactly one (or lists none at all, a page tool's url
+    answer): only then may the site it shows bind a handle. With more, a key in any tab's title or url would be bound
+    to the active one's site."""
+    sc = res.get("structuredContent") if isinstance(res, dict) and isinstance(res.get("structuredContent"), dict) else {}
+    tabs = sc.get("tabs")
+    return tool not in secretmask.URL_SITE_TOOLS or "tabs" not in sc or (isinstance(tabs, list) and len(tabs) == 1)
+
+
 def unfiltered_list(args):
     """Whether a list_windows call lists every window: no app, no pid (0 and "0" are filters too), on_screen_only absent
     or exactly false, and no other argument but a session."""
@@ -210,13 +219,16 @@ class SiteSecrets:
         # A browser tab's snapshot (get_browser_state by tab_id or target_id) may be any tab's, not the window's.
         clean = (one and wid is not None and not (shows - {wid}) and not unresolved
                  and not tab_snapshot(tool, args))
+        # A bind read binds handles to the site it shows only when it lists one tab: with more, a key in another
+        # tab's title or url isn't the active tab's (strength still counts every tab it lists).
+        bind_site = site if clean and single_tab(res, tool) else None
         # A browser tab's call: the browsers its tabs are in (the bind read that minted each target said; None: can't
         # be told). A key it shows keeps every window's display on until a list shows none of them.
         tab_pids = ({self.target_pid.get(t) if t is not None else None for t in tab_targets(tool, args)}
                     if tab_snapshot(tool, args) else None)
         # (an unclean read is a reply from no one window: it drains no display and counts no window as read whole; its
         # own site still counts for strength)
-        n, _made, newly = self.capture.mask_message(msg, wid if clean else None, pid, site if clean else None,
+        n, _made, newly = self.capture.mask_message(msg, wid if clean else None, pid, bind_site,
                                                     whole=clean and res is not None and problem is None,
                                                     bind=None, tool_answer=bool(tool), shows=shows,
                                                     seq=seq, partial=problem,

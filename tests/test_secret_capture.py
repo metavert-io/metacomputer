@@ -2810,8 +2810,7 @@ def fix15_checks():
         def capture(m, name):
             res = cli(dict(renv), handle_in(dumps(m)) or "hzzzzzz", "--as", name, "--json")
             return res.returncode, jres(res)
-        tabs = [{"tab_id": "tab-a", "url": CONSOLE + "/projects/" + uid + "/keys", "active": True},
-                {"tab_id": "tab-b", "url": "about:blank"}]
+        tabs = [{"tab_id": "tab-a", "url": CONSOLE + "/projects/" + uid + "/keys", "active": True}]
         ma = fake("c105.1", "get_browser_state", {"pid": 66, "window_id": 86},
                   {"content": [{"type": "text", "text": lab + VA}], "structuredContent": {"target_id": "bt-86",
                                                                                      "tabs": tabs}})
@@ -3149,6 +3148,57 @@ def fix17_shield_checks():
               "gets it, and neither gets a picture", cap.held() and not cap.any_shield() and note_none is None
               and a_n.get("include_screenshot") is False and note_yes and a_y["include_screenshot"] is False,
               (cap.held(), note_none, a_n, note_yes, a_y))
+    finally:
+        try:
+            h.close()
+        except Exception:      # noqa: BLE001
+            pass
+        r.stop()
+        base_world()
+
+
+def fix17_checks():
+    print("# review fixes, round 17: a bind read listing more than one tab binds no handle; --from field takes its "
+          "site from the read that showed the field")
+    VK = "Tz7Kq3Wn9Lx2" + "Vd5Rb8Hc1Pm4"
+    VF = "Gh2Kq6Wz8Ln3" + "Vc7Rd4Tb1Pm9"
+    vd = os.path.join(TD, "v-rules17")
+    os.makedirs(vd, exist_ok=True)
+    with open(os.path.join(vd, secretmask.SITES_FILE), "w") as fh:
+        json.dump({"sites": [CONSOLE]}, fh)
+    base_world()
+    ws = json.load(open(os.path.join(STATE, "world.json")))["windows"]
+    ws["91"] = {"pid": 91, "app": "google-chrome", "title": "Fields", "url": CONSOLE + "/keys", "bar": False,
+                "selection": None, "rows": [("text", "Secret access key", VF)]}
+    world(windows=ws)
+    r = Running(MCOMP_VAULT_DIR=vd)
+    renv = dict(r.env)
+    h = mcomp_sdk.Hub(env=renv, kind="sdk", timeout=60).connect()
+    cap = r.hub.capture
+    try:
+        read(h, "list_windows", {})
+        key = "c111.1"
+        tabs = [{"tab_id": "t1", "url": CONSOLE + "/iam", "title": "IAM", "active": True},
+                {"tab_id": "t2", "url": EVIL_SITE + "/x", "title": "Secret access key " + VK}]
+        r.hub.pending[key] = {"client": None, "id": key, "method": "tools/call", "gen": r.hub.up_gen, "t0": time.time(),
+                              "seq": cap.next_seq(), "tool": "get_browser_state",
+                              "args": {"pid": 50, "window_id": W_CONSOLE}}
+        m = {"jsonrpc": "2.0", "id": key, "result": {"content": [{"type": "text", "text": json.dumps(tabs)}],
+                                                       "structuredContent": {"target_id": "bt-11", "tabs": tabs}}}
+        try:
+            r.hub.mask_secrets(m)
+        finally:
+            r.hub.pending.pop(key, None)
+        hk = cap.handles.get(handle_in(dumps(m)) or "")
+        check("a bind read listing two tabs (the active one on a rule's site, a background one whose title carries a "
+              "key) binds no handle to the active tab's site", VK not in dumps(m) and hk is not None and hk.site is None,
+              (VK in dumps(m), hk and hk.site))
+        res = cli(dict(renv), "--from", "field", "--role", "text", "--name", "Secret access key", "--window-id", "91",
+                  "--pid", "91", "--as", "proj/F17", "--json")
+        j = jres(res)
+        check("--from field in a window whose tree shows no address bar is refused: the browser's answer, another read, "
+              "never gives the field's site", res.returncode == 2 and "same read as the field" in j.get("reason", ""),
+              (res.returncode, j))
     finally:
         try:
             h.close()
@@ -4930,6 +4980,7 @@ def main():
         safe("review fixes, round 16 (the action log counts every tab a bind read lists)", fix16_checks)
         safe("rounds 16-17: what ends every window's shield after a browser tab's key", fix16_measure_checks)
         safe("review fixes, round 17 (every window's shield: a key a tab's call showed)", fix17_shield_checks)
+        safe("review fixes, round 17 (bind reads with more than one tab, --from field's site)", fix17_checks)
         safe("review fixes, round 16 (every window's shield: a tab's picture)", fix16_shield_checks)
         scan_checks()
     finally:

@@ -5301,7 +5301,8 @@ def capture_claims():
          and 'site = begun["site"]' not in sm and "site = self.site_for(home)" not in sm),
         ("SECURITY.md", r"only a read of one window whose call and result name no other\s+window, and that isn't a tab's snapshot, binds its handles to the site it shows or sets the window's site \(a batch's, a\s+script's or the clipboard's handles are tied to no window or site, and any other read counts as one from no one window:\s+it ends no display and counts no window as read whole\)",
          lambda m: "clean = (one and wid is not None and not (shows - {wid}) and not unresolved\n                 and not tab_snapshot(tool, args))" in hub
-         and "bind=None, tool_answer=bool(tool), shows=shows," in hub and "self.capture.mask_message(msg, wid if clean else None, pid, site if clean else None," in hub
+         and "bind=None, tool_answer=bool(tool), shows=shows," in hub and "self.capture.mask_message(msg, wid if clean else None, pid, bind_site," in hub
+         and "bind_site = site if clean and single_tab(res, tool) else None" in hub
          and "whole=clean and res is not None and problem is None," in hub
          and "        if clean and res is not None and not res.get(\"isError\"):\n            if site:\n                self.capture.saw_site(wid, site, seq)" in hub),
         ("SECURITY.md", r"a handle read in a batch, a script or the clipboard is tied to no window or site and refuses:\s+read its window whole first, and capture the handle that read shows",
@@ -5377,9 +5378,18 @@ def capture_claims():
          and "elif not d[\"reads\"]:\n                    self.displays.pop(None)" in sm
          and "if tab_pids is None:\n                        d[\"reads\"] = True" in sm
          and "def fix17_shield_checks():" in raw("tests/test_secret_capture.py")),
+        ("SECURITY.md", r"another tab or a bind read listing more than one tab \(a key in\s+another tab's title or url isn't the active tab's\) binds none",
+         lambda m: "bind_site = site if clean and single_tab(res, tool) else None" in hub
+         and "(isinstance(tabs, list) and len(tabs) == 1)" in hub),
+        ("SECURITY.md", r"the vault's fill in reverse; a site only another read gives, the browser's answer in page mode, refuses\)",
+         lambda m: "ok, site, els = self.window_read(window, pid, tree_only=True)" in raw("lib/hubguards/capture_requests.py")
+         and "if site2 and tree_only:\n                return False, None, els" in raw("lib/hubguards/capture_requests.py")),
         ("skills/metacomputer/SECRETS.md", r"A key a browser tab's call showed \(a snapshot by `target_id` and `tab_id`, any `browser_\*` call\) keeps every "
          r"window's screenshots off until that browser quits \(a list without its windows\): a window read shows only the active tab",
          lambda m: "def fix17_shield_checks():" in raw("tests/test_secret_capture.py") and "def fix16_measure_checks():" in raw("tests/test_secret_capture.py")),
+        ("skills/metacomputer/SECRETS.md", r"page-mode Chrome shows its page only in a tab snapshot \(`get_browser_state` with `target_id` and `tab_id`; the bind "
+         r"read, with `pid` and `window_id`, returns only the target and its tabs, never the page\)",
+         lambda m: '"bound", {"target_id": "bt-%s" % a.get("window_id"), "tabs": [' in raw("tests/test_secret_capture.py")),
         ("SECURITY.md", r"`metacomputer get` and `task finish` refuse while the hub holds a value or a window is on display",
          lambda m: 'capture_gate check --what "metacomputer get" || gate=$?' in cli
          and 'capture_gate check --what "metacomputer task finish' in cli and "def live(env=None):" in gate),

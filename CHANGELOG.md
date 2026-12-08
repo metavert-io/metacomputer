@@ -125,7 +125,9 @@ All notable changes to metacomputer are recorded here. The format follows
   every tab it lists, and the action log holds such a read when any of them is on a rule's site; a list of more than
   256 tabs fails closed in both), "no site" needs the browser route to
   say the window isn't a browser's, errors, setup refusals, timeouts and url-less answers fail closed, a reply about
-  another window doesn't count, and `--from field|selection|clipboard` refuse when the read can't say; the handle a
+  another window doesn't count, and `--from field|selection|clipboard` refuse when the read can't say (`--from field`
+  takes its site only from the tree read that showed the field, never the browser's answer); a bind read listing more
+  than one tab binds no handle to the active tab's site (a key in another tab's title or url); the handle a
   capture goes on with is a copy of the one it checked (a read meanwhile binding it to a site changes nothing the
   capture records); the clipboard's, a script's, `parse_visual_regions`' and the desktop's results are unsure; a `--begin` shield's site
   counts only for calls that name its window (or none); the hub's own words are masked with no allowance for words.
