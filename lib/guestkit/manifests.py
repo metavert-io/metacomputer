@@ -71,6 +71,9 @@ A manifest is a JSON object, checked by check():
                    an agent (handoff.py --for approval), which ends that handoff itself. A command in backticks that
                    starts `metacomputer ` gets the computer's name when it isn't the default (handoff.py cli_words).
                    Without it, the shared words.
+    desktop_apps   optional: the apps that make up its own desktop (a desktop window, its panels), as list_windows names
+                   them (app_name, matched whole and case-insensitively): a window of one whose read shows no text
+                   counts as read for every window's shield (lib/hubguards/site_secrets.py desktop_blank)
     owners         who reviews its folder (.github/CODEOWNERS)
 Only lib/guestkit and scripts/gen-guests.py read it; bash reads it through lib/guestkit/guests.sh (generated). A
 manifest is a contributor's input (a pull request may touch its folder only), and its values reach generated shell,
@@ -84,7 +87,7 @@ from . import registry
 KEYS = {"label", "version", "codename", "family", "article", "arch", "lume_os", "desktop", "display", "accessibility",
         "first_boot", "package_tool", "package_name", "setup_time", "arch_command", "shell", "accounts", "health",
         "parts", "settings", "provides", "quirks", "words", "owners", "host_words", "homes", "boot_id",
-        "session_ready", "max_running", "features", "health_note", "not_copied", "handoff", "copy_keys"}
+        "session_ready", "max_running", "features", "health_note", "not_copied", "handoff", "copy_keys", "desktop_apps"}
 REQUIRED = ("label", "version", "family", "article", "arch", "lume_os", "desktop", "display", "accessibility",
             "first_boot", "package_tool", "package_name", "setup_time", "arch_command", "shell", "accounts", "health",
             "parts", "settings", "provides", "words", "owners", "homes", "boot_id", "session_ready", "features")
@@ -143,6 +146,7 @@ def manifest(name):
     out["codename"] = raw.get("codename") or ""
     out["max_running"] = raw.get("max_running") or 0     # 0: no limit of the system's own
     out["copy_keys"] = tuple(raw.get("copy_keys") or ("ctrl", "c"))
+    out["desktop_apps"] = tuple(raw.get("desktop_apps") or ())
     return out
 
 
@@ -316,6 +320,10 @@ def check(name):
     if "copy_keys" in raw and not (isinstance(ck, list) and 2 <= len(ck) <= 3
                                    and all(isinstance(k, str) and re.fullmatch(r"[a-z][a-z0-9]{0,11}", k) for k in ck)):
         bad.append("'copy_keys' isn't a list of two or three key names (lowercase letters and digits)")
+    da = raw.get("desktop_apps")
+    if "desktop_apps" in raw and not (isinstance(da, list) and 1 <= len(da) <= 16 and len({str(a).lower() for a in da})
+                                      == len(da) and not any(_field(a, NAME_WORD) for a in da)):
+        bad.append(f"'desktop_apps' isn't a list of one to sixteen app names, each {NAME_WORD[1]} (each once, in any case)")
     if "max_running" in raw and gensafe.number(raw["max_running"], 1, 64):
         bad.append(f"'max_running' isn't {gensafe.number(raw['max_running'], 1, 64)}")
     nc = raw.get("not_copied")

@@ -483,6 +483,15 @@ def site_of(res, tool=None):
 
 
 MAX_BROWSERS = 64       # browsers a key a tab call showed can wait on (past it: an unknown one, ended by a restart)
+
+
+def _browser_ok(p):
+    """A browser every window's display can wait on: a guest pid (> 0), or ("w", window id) for one whose window the
+    hub knew but not yet its pid (a later list of every window gives it: windows_listed)."""
+    if isinstance(p, int) and not isinstance(p, bool):
+        return p > 0
+    return (isinstance(p, tuple) and len(p) == 2 and p[0] == "w" and isinstance(p[1], int)
+            and not isinstance(p[1], bool))
 TABS_READ = 256        # tabs of a bind read's list whose sites count (a longer list fails closed: tabs_unread)
 
 
@@ -1324,8 +1333,9 @@ class CaptureState:
         what it showed. While every window is on display, a list sent after it (re)started names the windows still to be
         read whole without the values it saw; once one sent after the last such read names none left, it ends. A list
         that names no window, or one the hub can't read whole, says nothing about any window (a desktop with no window
-        at all is rare; a filtered or odd answer likelier). pids: every listed window's pid (None when an entry has
-        none the hub can read). A key a browser tab's call showed keeps every window's display on, whatever reads show,
+        at all is rare; a filtered or odd answer likelier). pids: {window id: its pid} for every listed window (None
+        when an entry has none the hub can read). A browser known only by its window ("w", window id) becomes that
+        window's pid here when the list names it. A key a browser tab's call showed keeps every window's display on, whatever reads show,
         until a list sent after it names no window of that browser (its pid from the bind read that minted the tab's
         target; unknown: never, until the hub restarts): a window read shows only its active tab, never a background
         one."""
@@ -1346,7 +1356,14 @@ class CaptureState:
             d = self.displays.get(None)
             if d is not None and seq is not None and seq > d["seq"]:
                 if d["browsers"] and pids is not None:
-                    d["browsers"] = {p for p in d["browsers"] if p is None or p in pids}    # (a browser gone: quit)
+                    now_pids = set(pids.values())
+                    still = set()
+                    for p in d["browsers"]:
+                        if isinstance(p, tuple):
+                            p = pids.get(p[1], p)       # (its window's pid, from this list)
+                        if p is None or isinstance(p, tuple) or p in now_pids:
+                            still.add(p)                # (a browser gone, quit, drops out)
+                    d["browsers"] = still
                 d["clean"] &= ints      # (a window that left a list and came back, its id reused, is read again)
                 d["listed"] = ints
                 if d["browsers"]:
@@ -1370,7 +1387,9 @@ class CaptureState:
                         "a list of every window (list_windows with no filter) shows no window of that browser (quit "
                         "it)" + (", or for a tab whose browser the hub can't tell, only when the hub restarts or the owner "
                                  "releases it"
-                                 if None in d["browsers"] else ""))
+                                 if None in d["browsers"] else "")
+                        + ("; a browser known only by its window is learned from the next list"
+                           if any(isinstance(p, tuple) for p in d["browsers"]) else ""))
                 if d["reads"]:
                     left += "; then as for any key, a whole read of each window and a list"
             elif d["listed"] is None:
@@ -1388,7 +1407,8 @@ class CaptureState:
             return EVERY_WINDOW_NOTE.format(left=left) + (" " + EVERY_WINDOW_OWNER if owner else "")
 
     def mask_message(self, msg, window=None, pid=None, site=None, whole=False, bind=None, tool_answer=True, shows=(),
-                     seq=None, partial=None, capture=False, unsure=False, shown_site=None, more_sites=(), tab_pids=None):
+                     seq=None, partial=None, capture=False, unsure=False, shown_site=None, more_sites=(), tab_pids=None,
+                     tab_only=False, bind_pids=None, desk_read=False):
         """A message from the driver with every secret found (and every live handle's value) replaced by its handle,
         in place. window: the one window the message is about (None: it may be any window's, like a batch's or a
         script's result); bind: the window a new handle is bound to when window is None (a batch's own window); shows:
@@ -1417,8 +1437,13 @@ class CaptureState:
         on display that wasn't: judged under the lock, as it does). Raises Unfinished when it can't finish.
         tool_answer: the message answers a tool call (not the driver's handshake or its tool list, where every long
         random string isn't masked: they're the driver's own words). tab_pids: for a browser tab's call (tab_id or
-        target_id, in a batch too), the pids of the browsers its tabs are in (None for one the hub can't tell): a key
-        it shows keeps every window's display on until a list shows none of them (windows_listed)."""
+        target_id, in a batch too), the pids of the browsers its tabs are in (None for one the hub can't tell; ("w", a
+        window id) for one known only by its window): a key it shows keeps every window's display on until a list shows
+        none of them (windows_listed); tab_only: the call is a browser tab's call alone (no batch, no window named),
+        whose display needs no window reads besides. bind_pids: for a read of a browser window that lists its tabs
+        (their urls and titles, which no window read shows), its browser: a key it shows puts every window on display
+        too, ended as a tab call's is. desk_read: a read of window that is one of the guest's own desktop windows and
+        shows no text (site_secrets desktop_blank): read, for every window's display alone (none of its own ends)."""
         self.sweep()
         if seq is None:
             seq = self.next_seq()
@@ -1453,7 +1478,8 @@ class CaptureState:
                 if window is not None and every is not None else {})
         # (only while every window's display has room: what it can still keep, and FORMS_BUDGET characters of forms)
         left = [MAX_DIGESTS - (len(index[1]) if index is not None else 0), FORMS_BUDGET]
-        kept = self._forms_for(set(found) | matched, left, {}, index) if window is None else {}
+        wide = window is None or bind_pids is not None        # (every window's display kept what it shows)
+        kept = self._forms_for(set(found) | matched, left, {}, index) if wide else {}
         # A value every window's display saw that no handle holds now is masked; inside a --begin shield on its window
         # or in the hub's own read for a capture, it gets a fresh handle of that window (so it can be captured).
         fresh_ok = capture or bool(begun and begun["window_id"] in (None, home))
@@ -1522,32 +1548,36 @@ class CaptureState:
                 return h.text()
             n = replace_values(msg, values, handle_for) - quiet[0]
             mark = self._seq                # (a request sent from now on has a higher number)
-            if window is None:
+            if wide:
                 self._forms_for(seen - kept.keys(), left, kept, (self.displays.get(None) or {}).get("index"))
-            elif window is not None and self.displays.get(None) is not None:     # (unused while the shield is off)
+            if window is not None and self.displays.get(None) is not None:     # (unused while the shield is off)
                 for v in seen - digs.keys():    # (a live handle's value this message showed)
                     if len(v) <= MAX_DIGEST_VALUE:
                         digs[v] = _digest(self._salt, v)
             newly = False
             if n:
-                on = [window] if window is not None else [None] + sorted(shows)
+                on = ([window] + ([None] if bind_pids is not None else []) if window is not None
+                      else [None] + sorted(shows))
                 newly = any(w not in self.displays for w in on)
                 for w in on:
                     self._display_on(w, now - PREROLL_S, strong)
                     self.displays[w]["seq"] = mark
-                if window is None:
+                if None in on:
                     # Every window's display starts again: the values it saw kept (a keyed hash of their first
                     # characters, their length and a salted digest: never the value), with those it had; every window
                     # to be read again after a list sent from now on.
                     d = self.displays[None]
                     self._keep_values(d, seen, kept)
                     d.update(clean=set(), listed=None, last_clean=mark, why={})
-                    if tab_pids is None:
-                        d["reads"] = True       # (ended by reads, as any key from no one window)
-                    else:
-                        for p in set(tab_pids) or {None}:
-                            ok_ = isinstance(p, int) and not isinstance(p, bool) and len(d["browsers"]) < MAX_BROWSERS
+                    browsers = set(tab_pids or ()) | set(bind_pids or ())
+                    if tab_pids is not None or bind_pids is not None:
+                        for p in browsers or {None}:
+                            if p in d["browsers"]:
+                                continue
+                            ok_ = _browser_ok(p) and len(d["browsers"]) < MAX_BROWSERS
                             d["browsers"].add(p if ok_ else None)
+                    if not ((tab_pids is not None and tab_only) or (bind_pids is not None and window is not None)):
+                        d["reads"] = True       # (ended by reads too, as any key from no one window)
             if window is not None:
                 dw = self.displays.get(window)
                 fresh = dw is not None and seq > dw.get("seq", 0)
@@ -1560,7 +1590,7 @@ class CaptureState:
                     if shown:
                         every["clean"].discard(window)
                         every["why"][window] = "it showed a value the shield saw"
-                    elif whole and not every["full"]:
+                    elif (whole or (desk_read and not n)) and not every["full"]:
                         # Read whole, none of its values: counts, and the list that ends it must come after this
                         # reply arrived (its number now, not its request's).
                         every["clean"].add(window)

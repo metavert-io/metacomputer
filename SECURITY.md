@@ -3809,12 +3809,16 @@ each of those with line breaks, tabs, quotes and backslashes escaped as
 the driver's markdown rows and JSON write them, non-ASCII as `\uXXXX` too, with its line breaks as spaces, and
 both), and finds it again by an exact
 search of every string of a message, at every position: a value inside a path, quotes, brackets or a sentence is
-found. A key a browser tab's call showed (any call with a `tab_id` or `target_id`, a batch's steps too) keeps it on
-whatever reads show, since a read of a browser window shows only its active tab: it ends only on a list of every
-window, sent after that call and checked, that shows no window of that tab's browser (it quit: its pid from the bind
-read that minted the tab's target, the hub's own for that window; at most 256 targets kept, cleared on a driver
-reconnect), and for a target the hub can't place only on a restart of the hub or the owner's `metacomputer secrets release
---all`; a key only such calls showed ends with that list. Otherwise it ends on reads alone, never on a clock: after a list of every window
+found. A key a browser tab's call showed (any call with a `tab_id` or `target_id`, a batch's steps too), or a read
+of a browser window that lists its tabs (`get_browser_state` by `pid` and `window_id`, `page`: their urls and titles,
+which no window read shows), keeps it on whatever reads show, since a read of a browser window shows only its active
+tab: it ends only on a list of every window, sent after that call and checked, that shows no window of that browser (it
+quit: its pid from the bind read that minted the tab's target, the hub's own for that window; a target bound before
+the hub knew its window's pid gets it from the next such list that names the window; at most 256 targets kept,
+cleared on a driver reconnect; at most 64 browsers, a pid of 0 or past that counting as one it can't place), and for a
+target the hub can't place only on a restart of the hub or the owner's `metacomputer secrets release --all`; a key
+only a tab's call alone (not a batch, naming no window)
+or such a read showed ends with that list, any other also needs the reads below. Otherwise it ends on reads alone, never on a clock: after a list of every window
 (`list_windows` with no `app`, `pid` or `on_screen_only`) sent after the last such read, a whole read of each window it
 names, searched whole, that shows none of those values, and then a list sent after those reads' replies arrived that
 names no window not so read (a window that appears joins them; a list counts only once its own reply was checked and
@@ -3832,8 +3836,15 @@ passed on, `sh`'s and `inspect`'s output included, and a list that isn't ends no
 (fail-closed): a handle pushed out by others, dropped as its window moved on or past its time, or a key too long for a
 handle, doesn't end it, and a window that can't be read whole (no accessibility tree, a refused read) keeps it on:
 then only that window closing (a list without it), the owner's `metacomputer secrets release --all` or a restart of
-the hub ends it. While it's on, the note on a withheld screenshot and the refusals name each window
-still to read and why its last read didn't count. The hub's own clipboard read for a `--from clipboard` or
+the hub ends it. The one exception is the guest's
+own desktop: a window of an app its manifest names as part of it (`desktop_apps`; on Ubuntu the desktop window and the
+panels), by the app the hub's own list of windows names for that window id and pid (never the call's or the reply's
+words; matched whole, in any case), counts as read for every window's shield alone when its read shows no text: no
+`query`, `since`, `max_depth` or `display_only`, its tree asked for, not an error, and no element at all or only the
+driver's metadata fallback (its `x11_property_fallback_partial` code, one element: the window itself, labelled with
+its title in the list). Such a read ends no window's own display, binds no handle and sets no site, and doesn't count
+when it or the list showed a key; a window of any other app, or one whose read shows anything more, is judged as any. While it's on, the note on a withheld
+screenshot and the refusals name each window still to read and why its last read didn't count. The hub's own clipboard read for a `--from clipboard` or
 `--from selection` capture is that capture's window's, never every window's. While one is
 (or a `--begin` shield is on):
 - a read of that window goes to the driver without a screenshot (`include_screenshot: false`), and a screenshot in
@@ -3842,8 +3853,8 @@ still to read and why its last read didn't count. The hub's own clipboard read f
 - a browser tab's call (any call with a `tab_id` or `target_id`, in a batch's steps too) gets no picture, whatever
   window id it names (that says nothing of which tab it pictures: a background tab's, another window's): its
   screenshot is turned off before it goes and taken out of its result, and a screenshot file or a zoom it asks for is
-  refused. This holds too while the hub holds any value, after every window's display ended (with a note only when it
-  asked for a picture);
+  refused. This holds too while the hub holds any value, after every window's display ended (a screenshot file or a
+  zoom refused, in a batch's step too; a note only when it asked for a picture);
 - `zoom` of it, `get_desktop_state`, `parse_visual_regions`, a screenshot file, `run_script`, `replay_trajectory`,
   `metacomputer shot` and starting a driver recording are refused, in a call or in any step of `run_steps`, and a
   step's screenshot is turned off;
