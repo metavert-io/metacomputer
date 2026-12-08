@@ -5102,27 +5102,17 @@ def capture_claims():
         ("SECURITY.md", r"a tab's snapshot \(any call with a `tab_id` or `target_id`: `get_browser_state`'s, and every\s+tab tool's, `browser_click`, `browser_type`, `browser_navigate`...\)",
          lambda m: 'return any(o.get(k) not in (None, "") for o in objs for k in ("tab_id", "target_id"))' in hub
          and 'objs = [args] + [a for _t, a in steps_of(args) if isinstance(a, dict)] if tool == "run_steps" else [args]' in hub),
-        ("SECURITY.md", r"A key in a browser tab tool's reply that names its target and tab \(`get_browser_state`'s snapshot, the\s+`browser_\*` tools that take a tab\) puts that tab on display instead",
+        ("SECURITY.md", r"A key in a browser tab's call that names its target and tab \(`get_browser_state`'s snapshot, any\s+`browser_\*` call\) puts that tab on display instead: screenshots of its browser's windows \(every window's when the hub\s+didn't see the bind read that minted the target\), of the desktop and recordings are withheld, and the tab's own\s+pictures too, until an unfiltered snapshot of that tab \(no query, scoped ref or continuation, not an error, sent after\)\s+shows nothing it saw, or a later bind read no longer lists the tab; reads of windows, whole or not, never end it. A tab\s+call's own picture is kept only as an unfiltered snapshot that showed nothing; its window id is never trusted for it",
          lambda m: "if n and tab and (tab in self.tabs or len(self.tabs) < MAX_TABS):" in sm
-         and 'if tab_snapshot(tool, args) and tool in TAB_TOOLS:' in hub
-         and 'TAB_TOOLS = ("get_browser_state", "browser_navigate", "browser_motion_policy", "browser_click", "browser_type",' in hub
-         and "if pages and (pid is None or any(t[\"pid\"] is None or t[\"pid\"] == pid for t in pages)):" in sm
-         and "return bool(self.displays) or self.begun is not None or bool(self.tabs) or bool(self.orphans)" in sm),
-        ("SECURITY.md", r"It ends on a whole snapshot of that\s+tab, sent after, that shows nothing it saw \(`semantic_v2`, no query, scoped ref or continuation, not an error, and the\s+reply's own word that it's whole: `snapshot.complete`, no continuation, no budget, offscreen, occluded, unknown or\s+unprovable-frame nodes left out\), or when a whole list of every window shows no window of its browser \(it exited\)",
-         lambda m: 'SHOWN_OMITTED = ("budget", "offscreen", "page_occluded", "unknown", "unprovable_frame")' in hub
-         and 'tab_whole = bool(tab_key and tool == "get_browser_state" and whole_tab_snapshot(args, res))' in hub
          and "if te is not None and not n and tab_whole and seq > te[\"seq\"] and not te[\"full\"]:" in sm
-         and "def browsers_listed(self, window_pids, seq):" in sm and "self.capture.browsers_listed(listed_pids, seq)" in hub),
-        ("SECURITY.md", r"A\s+checked bind read that showed nothing and no longer lists the tab doesn't end it: the tab may have moved, so its\s+display becomes its browser's, as every tab's does when the driver starts again; that ends when the browser exits, or\s+once, after a whole list, every window of the browser had a checked bind read and every tab those list had a whole\s+snapshot that showed nothing. Reads of windows never end either",
-         lambda m: "self._orphan(self.tabs.pop(key), seq)" in sm and "self.capture.tabs_orphaned()" in raw("lib/mcp_hub.py")
-         and "def _orphans_done(self):" in sm and "self.capture.tab_read_whole(tab_key, seq)" in hub
-         and "if (not n and isinstance(tabs, list) and tabs and all(" in hub),
-        ("SECURITY.md", r"A tab's own picture is asked for and kept only as a\s+whole snapshot that showed nothing, once its display is gone, while no `--begin` shield, every window's display, a\s+display of a window of its browser or its browser's orphaned display is on; its window id is never trusted for it",
-         lambda m: "def tab_picture_ok(self, pid, windows):" in sm
-         and "tab_whole and tab_key not in self.capture.tabs and self.capture.tab_picture_ok(" in hub
-         and 'and unfiltered_snapshot(a) and a.get("snapshot_format") == "semantic_v2"' in hub),
-        ("skills/metacomputer/SECRETS.md", r"In page-mode Chrome \(`get_browser_state` by `target_id` and `tab_id`\), a key puts that tab on display instead: once the key is gone, take one more snapshot of that tab with `snapshot_format: semantic_v2`",
-         lambda m: "def whole_tab_snapshot(args, res):" in hub and "def tabs_orphaned(self):" in sm),
+         and 'if any(t["pid"] is None or t["pid"] == pid for t in self.tabs.values()):' in sm
+         and "return bool(self.displays) or self.begun is not None or bool(self.tabs)" in sm
+         and "def tabs_listed(self, target, tab_ids, seq):" in sm and "self.capture.tabs_listed(target[:200]" in hub
+         and "keep_out = self.capture.any_shield() and not tab_whole" in hub
+         and 'w = None if not unfiltered_snapshot(a) or tool != name else "tab"' in hub
+         and "self.target_pid[target[:200]] = pid" in hub),
+        ("skills/metacomputer/SECRETS.md", r"In page-mode Chrome \(`get_browser_state` by `target_id` and `tab_id`\), a key puts that tab on display instead",
+         lambda m: "if te is not None and not n and tab_whole and seq > te[\"seq\"] and not te[\"full\"]:" in sm),
         ("SECURITY.md", r"Right\s+before the value leaves, under the dispatch lock, it looks again for a handoff and for the controller",
          lambda m: "with owners.acting():\n                    why = before_send() if before_send else None" in hub
          and "res = self.vault_request(req, CAPTURE_VAULT_S, before_send=last_look)" in hub),
@@ -5370,7 +5360,7 @@ def capture_claims():
          and "return None if strict and lost else out" in sm),
         ("SECURITY.md", r"A result that showed a key loses its own screenshots, even when nothing stays on display after it",
          lambda m: "if res is not None and (n or keep_out):" in hub
-         and "keep_out = self.capture.shielded(wid, hub_pid(self, wid, args))" in hub),
+         and "keep_out = self.capture.shielded(wid, pid if isinstance(pid, int) else self.window_pid.get(wid))" in hub),
         ("SECURITY.md", r"`metacomputer get` and `task finish` refuse while the hub holds a value or a window is on display",
          lambda m: 'capture_gate check --what "metacomputer get" || gate=$?' in cli
          and 'capture_gate check --what "metacomputer task finish' in cli and "def live(env=None):" in gate),
