@@ -194,7 +194,8 @@ class SiteSecrets:
                                                     bind=None, tool_answer=bool(tool), shows=shows,
                                                     seq=seq, partial=problem,
                                                     unsure=bool(unresolved) or tab_snapshot(tool, args)
-                                                    or tool in FROM_NO_WINDOW or (one and wid is None and not shows),
+                                                    or tool in FROM_NO_WINDOW or (one and wid is None and not shows)
+                                                    or secretmask.tabs_unread(res, tool),
                                                     capture=key is not None and key in self.capture_ctx,
                                                     shown_site=site, more_sites=secretmask.tab_sites(res, tool))
         # What a reply says of windows changes the hub's state only once it was checked (mask_message raises when it

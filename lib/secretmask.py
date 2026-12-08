@@ -41,6 +41,7 @@ import base64
 import binascii
 import bisect
 import collections
+import copy
 import hashlib
 import json
 import math
@@ -478,14 +479,26 @@ def site_of(res, tool=None):
     return None
 
 
+TABS_READ = 256        # tabs of a bind read's list whose sites count (a longer list fails closed: tabs_unread)
+
+
 def tab_sites(res, tool=None):
     """Every site a bind read's list of tabs shows (strength counts them all), read before anything is masked."""
     if tool not in URL_SITE_TOOLS or not isinstance(res, dict) or res.get("isError"):
         return []
     sc = res.get("structuredContent") if isinstance(res.get("structuredContent"), dict) else {}
     tabs = sc.get("tabs") if isinstance(sc.get("tabs"), list) else []
-    return [s for s in (origin_of(t.get("url")) for t in tabs[:256] if isinstance(t, dict) and isinstance(t.get("url"), str))
-            if s]
+    return [s for s in (origin_of(t.get("url")) for t in tabs[:TABS_READ]
+                        if isinstance(t, dict) and isinstance(t.get("url"), str)) if s]
+
+
+def tabs_unread(res, tool=None):
+    """Whether a bind read lists more tabs than tab_sites reads: the sites past them are unknown, so the read counts
+    as one the hub can't place (strong while any rule or display exists; held in the action log while any rule does)."""
+    if tool not in URL_SITE_TOOLS or not isinstance(res, dict):
+        return False
+    sc = res.get("structuredContent") if isinstance(res.get("structuredContent"), dict) else {}
+    return isinstance(sc.get("tabs"), list) and len(sc["tabs"]) > TABS_READ
 
 
 def window_of(args, res=None):
@@ -1569,7 +1582,8 @@ class CaptureState:
 
     def take(self, hid, window=None):
         """(handle, None) for a capture, or (None, why not). The handle must be live on this computer, from the window
-        named (when one is), and its window must still show its site."""
+        named (when one is), and its window must still show its site. The handle is a copy, as it was when these were
+        checked: a read meanwhile (binding it to a site, another window) changes nothing the capture goes on to use."""
         self.sweep()
         if not isinstance(hid, str) or not HANDLE_ID_RE.match(hid):
             return None, "not a handle (⟦secret h…⟧ shows one, like h7kq2mf)"
@@ -1590,7 +1604,7 @@ class CaptureState:
                 return None, f"handle {hid} was read on {h.shown}, and its window shows {safe_site(now_site)} now"
             if now_site and not h.site:
                 return None, NO_SITE_READ.format(hid=hid, site=safe_site(now_site) or "a site not shown")
-            return h, None
+            return copy.copy(h), None
 
     def mark_captured(self, hid, name):
         with self.lock:

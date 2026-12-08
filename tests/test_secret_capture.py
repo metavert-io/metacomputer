@@ -2863,6 +2863,153 @@ def fix15_checks():
             os.environ.pop(k_, None) if x is None else os.environ.__setitem__(k_, x)
 
 
+def fix16_checks():
+    print("# review fixes, round 16: the action log counts every tab a bind read lists, as the hub does; a list "
+          "longer than either reads fails closed")
+    UA, UB, UC, UD = ("Lk3Wq9Zx7Mv2" + "Tb5Rn8Pd4Hc6Gs1Jf", "Qp6Xd2Wm9Kz4" + "Vn7Rb3Tc8Lh5Fs0Gj",
+                      "Hw8Nc4Zq1Kx7" + "Vm3Rd6Tb9Lp2Fs5Gz", "Mj5Xr8Wq2Kd6" + "Vb1Rn4Tc7Lh9Fs3Gp")
+    vd = os.path.join(TD, "v-rules16b")
+    os.makedirs(vd, exist_ok=True)
+    with open(os.path.join(vd, secretmask.SITES_FILE), "w") as fh:
+        json.dump({"sites": [CONSOLE]}, fh)
+    many = [{"tab_id": "t0", "url": EVIL_SITE + "/x", "active": True}] + [
+        {"tab_id": "t%d" % i, "url": EVIL_SITE + "/p%d" % i} for i in range(1, secretmask.TABS_READ + 1)]
+    base_world()
+    r = Running(MCOMP_VAULT_DIR=vd)
+    h = mcomp_sdk.Hub(env=dict(r.env), kind="sdk", timeout=60).connect()
+    cap = r.hub.capture
+    try:
+        read(h, "list_windows", {})
+
+        def fake(key, tool, args, result):
+            r.hub.pending[key] = {"client": None, "id": key, "method": "tools/call", "gen": r.hub.up_gen,
+                                  "t0": time.time(), "seq": cap.next_seq(), "tool": tool, "args": args}
+            try:
+                m = {"jsonrpc": "2.0", "id": key, "result": result}
+                r.hub.mask_secrets(m)
+                return m
+            finally:
+                r.hub.pending.pop(key, None)
+        m_all = fake("c108.1", "get_browser_state", {"pid": 51, "window_id": W_EVIL},
+                     {"content": [{"type": "text", "text": f"tabs {UA}"}],
+                      "structuredContent": {"target_id": "bt-12", "tabs": many[:secretmask.TABS_READ]}})
+        m_more = fake("c108.2", "get_browser_state", {"pid": 51, "window_id": W_EVIL},
+                      {"content": [{"type": "text", "text": f"tabs {UB}"}],
+                       "structuredContent": {"target_id": "bt-12", "tabs": many}})
+        check("the hub: a bind read listing more tabs than it reads counts as one it can't place (strong while a rule "
+              "exists); one listing no more than it reads, none on a rule's site, doesn't",
+              UA in dumps(m_all) and UB not in dumps(m_more), (UA in dumps(m_all), UB in dumps(m_more)))
+    finally:
+        try:
+            h.close()
+        except Exception:      # noqa: BLE001
+            pass
+        r.stop()
+        base_world()
+
+    saved = {k_: os.environ.get(k_) for k_ in ("MCOMP_RUN_DIR", "MCOMP_VAULT_DIR", "MCOMP_ACTION_LOG_DIR",
+                                              "MCOMP_ACTION_LOG_KEY", "MCOMP_ACTION_LOG_TEXT")}
+    run_empty = os.path.join(TD, "run-empty16")
+    os.makedirs(run_empty, exist_ok=True)
+    os.environ.update(MCOMP_RUN_DIR=run_empty, MCOMP_VAULT_DIR=vd, MCOMP_ACTION_LOG_DIR=os.path.join(TD, "actions-r16"),
+                      MCOMP_ACTION_LOG_KEY=os.path.join(TD, "actionkey16", "action-log"), MCOMP_ACTION_LOG_TEXT="keep")
+    try:
+        log = actionlog.ActionLog({"bridge_pid": 1}, cfg=actionlog.settings())
+        bind = {"pid": 51, "window_id": 34}
+
+        def read_tabs(cid, text, tabs):
+            log.call(cid, "get_browser_state", dict(bind))
+            log.result(cid, "get_browser_state", {"result": {"content": [{"type": "text", "text": text}],
+                                                             "structuredContent": {"target_id": "bt-34", "tabs": tabs}}})
+        read_tabs("v1", "ready", [{"tab_id": "t1", "url": EVIL_SITE + "/x", "active": True}])
+        read_tabs("v2", f"tabs {UA}", [{"tab_id": "t1", "url": EVIL_SITE + "/x", "active": True},
+                                       {"tab_id": "t2", "url": CONSOLE + "/iam"}])
+        read_tabs("v3", f"tabs {UC}", [{"tab_id": "t1", "url": EVIL_SITE + "/x", "active": True}])
+        read_tabs("v4", f"tabs {UD}", many)
+        log.close()
+        text = "".join(open(p).read() for p in glob.glob(os.path.join(TD, "actions-r16", "**", "*.jsonl"), recursive=True))
+        check("the action log (ACTION_LOG_TEXT=keep) holds a bind read whose background tab is on a rule's site, its "
+              "active tab not (as the hub counts every tab it lists); the same window with no such tab is kept",
+              text and UA not in text and UC in text, (UA in text, UC in text))
+        check("the action log holds a bind read listing more tabs than it reads, while a rule exists",
+              text and UD not in text and UC in text, (UD in text, UC in text))
+    finally:
+        for k_, x in saved.items():
+            os.environ.pop(k_, None) if x is None else os.environ.__setitem__(k_, x)
+
+    # a capture goes on with the handle as take() checked it: a read meanwhile binding it to a site changes nothing
+    st = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+    m1 = {"result": {"content": [{"type": "text", "text": "Secret access key " + UA}]}}
+    st.mask_message(m1, 7, 1, None, whole=True)
+    hid = handle_in(dumps(m1)) or ""
+    got, _why = st.take(hid, 7)
+    st.mask_message({"result": {"content": [{"type": "text", "text": "Secret access key " + UA}]}}, 7, 1, CONSOLE,
+                    whole=True)
+    live = st.handles.get(hid)
+    check("a capture's handle is a copy of what take() checked: a read binding the live one to a site meanwhile "
+          "doesn't change the site the capture records", got is not None and got.site is None and live is not None
+          and live.site == CONSOLE, (got and got.site, live and live.site))
+
+
+def fix16_measure_checks():
+    print("# round 16: what ends every window's shield after a page-mode tab's snapshot showed a key")
+    V1 = "Jt6Kq2Wz9Lm4" + "Vc8Rd1Tn5Pb3"
+    lab = "Secret access key "
+    W_PC = 29
+    term = {"pid": 71, "app": "terminal", "title": "Terminal", "url": None, "selection": None,
+            "rows": [("text", "Output", "make: done")]}
+    chrome = {"pid": 74, "app": "google-chrome", "title": "Keys", "url": CONSOLE + "/keys", "selection": None,
+              "rows": [], "no_tree": True}
+    world(windows={str(W_SH): term, str(W_PC): chrome})
+    r = Running()
+    h = mcomp_sdk.Hub(env=dict(r.env), kind="sdk", timeout=60).connect()
+    cap = r.hub.capture
+    try:
+        read(h, "list_windows", {})
+        r.hub.pending["c109.1"] = {"client": None, "id": "c109.1", "method": "tools/call", "gen": r.hub.up_gen,
+                                   "t0": time.time(), "seq": cap.next_seq(), "tool": "get_browser_state",
+                                   "args": {"target_id": "bt-29", "tab_id": "tab-1"}}
+        try:
+            r.hub.mask_secrets({"jsonrpc": "2.0", "id": "c109.1", "result": {
+                "content": [{"type": "text", "text": lab + V1}]}})
+        finally:
+            r.hub.pending.pop("c109.1", None)
+        raised = None in cap.displays
+        agent = []
+
+        def step(tool, args):
+            agent.append(tool)
+            return read(h, tool, args)
+
+        def round_():
+            step("list_windows", {})
+            step("get_window_state", {"pid": 71, "window_id": W_SH, "include_screenshot": False})
+            if str(W_PC) in json.load(open(os.path.join(STATE, "world.json")))["windows"]:
+                step("get_window_state", {"pid": 74, "window_id": W_PC, "include_screenshot": False})
+            step("list_windows", {})
+        for _ in range(3):
+            round_()
+        stuck, tried = cap.any_shield(), len(agent)
+        world(windows={str(W_SH): term})                    # (Chrome quits)
+        agent.clear()
+        round_()
+        ended, after_quit = not cap.any_shield(), list(agent)
+        print(f"MEASURE: a page-mode tab snapshot that showed a key raises every window's shield: {raised}; "
+              f"{tried} calls of lists and whole reads leave it on while Chrome is open (its window has no tree to "
+              f"read whole: {stuck}); once Chrome quits, {len(after_quit)} calls ({', '.join(after_quit)}) end it: "
+              f"{ended} (or a hub restart)")
+        check("a key in a page-mode tab's snapshot raises every window's shield, which reads can't end while page-mode "
+              "Chrome (no tree) is open; once it quits, a list, a whole read of each window left and a list end it",
+              raised and stuck and ended, (raised, stuck, ended, after_quit))
+    finally:
+        try:
+            h.close()
+        except Exception:      # noqa: BLE001
+            pass
+        r.stop()
+        base_world()
+
+
 # --- review fixes, round 8: every window's shield (its own group) ----------------------------------------------------
 def fix8_shield_state_checks():
     print("# review fixes, round 8 (every window's shield, the state): every candidate counted, forms both ways, the "
@@ -4632,6 +4779,8 @@ def main():
         safe("review fixes, round 13 (the capture read, every tab tool)", fix13_checks)
         safe("review fixes, round 14 (the capture read, --from paths, reads from no window)", fix14_checks)
         safe("review fixes, round 15 (bind reads' sites, refusal codes, the action log)", fix15_checks)
+        safe("review fixes, round 16 (the action log counts every tab a bind read lists)", fix16_checks)
+        safe("round 16: what ends every window's shield after a page-mode tab's key", fix16_measure_checks)
         safe("review fixes, round 16 (every window's shield: a tab's picture)", fix16_shield_checks)
         scan_checks()
     finally:

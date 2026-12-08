@@ -122,10 +122,12 @@ All notable changes to metacomputer are recorded here. The format follows
   exists) and held in the action log (any call carrying a tab or target id: every tab tool's too); the capture read
   works when either the whole tree or the browser's answer does (a terminal, page-mode Chrome), and from round 14:
   the address bar counts on a cut tree, a bind read's active tab gives the site (read before masking; strength counts
-  every tab it lists), "no site" needs the browser route to
+  every tab it lists, and the action log holds such a read when any of them is on a rule's site; a list of more than
+  256 tabs fails closed in both), "no site" needs the browser route to
   say the window isn't a browser's, errors, setup refusals, timeouts and url-less answers fail closed, a reply about
-  another window doesn't count, and `--from field|selection|clipboard` refuse when the read can't say; the
-  clipboard's, a script's, `parse_visual_regions`' and the desktop's results are unsure; a `--begin` shield's site
+  another window doesn't count, and `--from field|selection|clipboard` refuse when the read can't say; the handle a
+  capture goes on with is a copy of the one it checked (a read meanwhile binding it to a site changes nothing the
+  capture records); the clipboard's, a script's, `parse_visual_regions`' and the desktop's results are unsure; a `--begin` shield's site
   counts only for calls that name its window (or none); the hub's own words are masked with no allowance for words.
   Every window's shield now finds
   what it saw by an exact search of every string (a keyed hash of each value's first 8 characters at every position,
@@ -148,7 +150,8 @@ All notable changes to metacomputer are recorded here. The format follows
   toward the budget, and a read of one window hashes nothing for the shield while it's off. A value seen with LF line
   breaks is also found with CRLF ones. A browser tab's call (a `tab_id` or `target_id`, a batch's step too) gets no
   picture while any shield is on or the hub holds any value, whatever window id it names: its screenshot is turned off
-  before it goes and taken out of its result.
+  before it goes and taken out of its result. A key a page-mode tab's snapshot showed raises every window's shield,
+  which stays on until Chrome quits (its window has no tree to read whole; SECURITY.md says so).
 - **A result the hub's checks didn't finish no longer goes out as if checked** (`lib/hubguards/__init__.py` run_each;
   SECURITY.md "The hub and its guards", "Hidden page text"). The steps the hub runs on a call's result shared one try:
   one that raised skipped every step after it, and the answer still went out. A `run_steps` answer whose

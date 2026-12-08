@@ -3787,7 +3787,8 @@ strength before the site is forgotten). A read of a window on display is checked
 strength it went on display with (every long random string, after a `--begin` shield or on a rule's site), so a key
 that keeps it on display is masked in the text too; a batch is checked at the strongest of the windows it names, and a
 result from no one window strongly while any `--begin` shield is on. Strength counts every site a call touches: the
-one its reply shows (a tab's snapshot with no window id too; every tab a bind read lists), the one the hub remembers for each window it names, and a
+one its reply shows (a tab's snapshot with no window id too; every tab a bind read lists, and a list of more than 256
+tabs counts as a target the hub can't place), the one the hub remembers for each window it names, and a
 `--begin` shield's when the call names its window (or names no window and no pid). A tab's snapshot counts as a target
 the hub can't place: strong while any rule or display exists, whatever its reply shows; so do the clipboard's, a
 script's, `parse_visual_regions`' and the desktop's results, and a read that names no window. A target's pid, app or window name counts only
@@ -3824,8 +3825,9 @@ counted, or 32 MiB hashed) isn't
 passed on, `sh`'s and `inspect`'s output included, and a list that isn't ends nothing. Until then screenshots stay withheld and the desktop recording blanked
 (fail-closed): a handle pushed out by others, dropped as its window moved on or past its time, or a key too long for a
 handle, doesn't end it, and a window that can't be read whole (no accessibility tree, a refused read) keeps it on:
-then only a restart of the hub ends it. While it's on, the note on a withheld screenshot and the refusals name each
-window still to read and why its last read didn't count. The hub's own clipboard read for a `--from clipboard` or
+then only that window closing (a list without it) or a restart of the hub ends it: page-mode Chrome has no tree, so
+after a browser tab's snapshot showed a key it stays on until Chrome quits. While it's on, the note on a withheld
+screenshot and the refusals name each window still to read and why its last read didn't count. The hub's own clipboard read for a `--from clipboard` or
 `--from selection` capture is that capture's window's, never every window's. While one is
 (or a `--begin` shield is on):
 - a read of that window goes to the driver without a screenshot (`include_screenshot: false`), and a screenshot in
@@ -3898,7 +3900,8 @@ characters on each side of a long output's cut withheld (a key that crosses it c
 every field of `sh --json` (the VM's message, notes, warnings) too; output that can't be checked is withheld. They ask
 the hub over its socket, as a status connection, and never start it: no hub running means no value is held. The
 action-log relay, which sees the connection before the hub, masks with the same detectors and, while the hub holds a
-value or a window is on display, or for a read of a capture rule's site (its first read too; a filtered or diff read, a
+value or a window is on display, or for a read of a capture rule's site (its first read too; a bind read any of whose
+tabs is on one, or that lists more than 256 while any rule exists; a filtered or diff read, a
 `verify_state` or a batch of a window it last saw on one; and one of a window whose site it never saw while any rule
 exists, until a read of it shows its site or a whole read shows none; and any result whose call names no window, the
 clipboard's or a script's, or aims at one by an element token (even beside a window id), a pid, an app or a name,
