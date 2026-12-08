@@ -372,9 +372,9 @@ class CaptureRequests:
                 ok, site, els = self.window_read(window, pid, tree_only=True)
                 if not ok and not site:
                     return no("denied", f"window {window} couldn't be read now with its site in the same read as the "
-                                        "field (its address bar in the tree: page-mode Chrome shows none), so the site "
-                                        "the field is on isn't known: nothing was captured (capture from the clipboard "
-                                        "or the selection inside a --begin shield instead)")
+                                        "field (its address bar in the tree: a browser in page mode shows none), so "
+                                        "the site the field is on isn't known: nothing was captured (capture from the "
+                                        "clipboard or the selection inside a --begin shield instead)")
                 value, why = self.capture_field(els, window, role, label)
             else:
                 b = self.capture.begun_on(window)
