@@ -38,47 +38,6 @@ def tab_snapshot(tool, args):
     return any(o.get(k) not in (None, "") for o in objs for k in ("tab_id", "target_id"))
 
 
-# The driver's tools that work on one browser tab, named by target_id and tab_id (config/driver-mcp-cache.json): a key
-# their reply shows puts that tab on display. Any other tool carrying those ids is unsure and every window's.
-TAB_TOOLS = ("get_browser_state", "browser_navigate", "browser_motion_policy", "browser_click", "browser_type",
-             "browser_select", "browser_dialog", "browser_set_input_files", "browser_download", "browser_pointer")
-# The snapshot's own word that it's whole (BROWSER.md: inspect snapshot.complete, .omitted and .continuation): kinds
-# of nodes left out that a picture or a scroll could show. css_hidden, no_layout and not_rendered nodes aren't shown.
-SHOWN_OMITTED = ("budget", "offscreen", "page_occluded", "unknown", "unprovable_frame")
-
-
-def whole_tab_snapshot(args, res):
-    """Whether a tab's snapshot read the whole tab: asked unfiltered (no query, scope_ref or continuation) in
-    semantic_v2 (the format with the page's text: dom_refs_v1, the default, lists only interactive refs), and its reply,
-    not an error, says so: snapshot.format semantic_v2, complete true, no continuation, none of SHOWN_OMITTED left out,
-    not truncated. Anything missing or unrecognised: not whole."""
-    if not (unfiltered_snapshot(args) and args.get("snapshot_format") == "semantic_v2" and isinstance(res, dict)
-            and not res.get("isError")):
-        return False
-    sc = res.get("structuredContent") if isinstance(res.get("structuredContent"), dict) else {}
-    snap = sc.get("snapshot") if isinstance(sc.get("snapshot"), dict) else {}
-    om = snap.get("omitted") if isinstance(snap.get("omitted"), dict) else None
-    return (snap.get("format") == "semantic_v2" and snap.get("complete") is True and snap.get("continuation") is None
-            and sc.get("truncated") is not True and om is not None
-            and all(isinstance(om.get(k), int) and not isinstance(om.get(k), bool) and om[k] == 0
-                    for k in SHOWN_OMITTED))
-
-
-def hub_pid(hub, window, args=None):
-    """The pid the hub itself knows for window (window_pid); None when it knows none, or when the call names another
-    (a call's own pid is never taken for the shield's)."""
-    p = (getattr(hub, "window_pid", None) or {}).get(window) if isinstance(window, int) else None
-    a = args.get("pid") if isinstance(args, dict) else None
-    if isinstance(a, int) and not isinstance(a, bool) and a != p:
-        return None
-    return p
-
-
-def unfiltered_snapshot(args):
-    """Whether a tab's snapshot is of the whole tab: no query, scoped ref or continuation."""
-    return isinstance(args, dict) and all(args.get(k) in (None, "") for k in ("query", "scope_ref", "continuation"))
-
-
 def unfiltered_list(args):
     """Whether a list_windows call lists every window: no app, no pid (0 and "0" are filters too), on_screen_only absent
     or exactly false, and no other argument but a session."""
@@ -209,7 +168,7 @@ class SiteSecrets:
             # The hub's own read for a capture from a window (its clipboard): that window's, never every window's.
             one, wid = True, own
         site = secretmask.site_of(res, tool) if res is not None else None
-        listed, seen_ids, listed_pids, listed_pids_ok = None, None, {}, False
+        listed, seen_ids = None, None
         if tool in ("list_windows", "launch_app") and res is not None and not res.get("isError"):
             sc = res.get("structuredContent") if isinstance(res.get("structuredContent"), dict) else {}
             ws = sc.get("windows") if isinstance(sc.get("windows"), list) else [sc] if tool == "launch_app" else None
@@ -217,8 +176,6 @@ class SiteSecrets:
                 seen_ids = [w.get("window_id") if isinstance(w, dict) else None for w in ws]
                 if tool == "list_windows" and unfiltered_list(args):
                     listed = seen_ids
-                    listed_pids = {w.get("window_id"): w.get("pid") for w in ws if isinstance(w, dict)}
-                    listed_pids_ok = all(isinstance(p, int) and not isinstance(p, bool) for p in listed_pids.values())
         problem = (secretmask.read_problem(args, res) if one and tool == "get_window_state" and own is None
                    else "not a whole read (only get_window_state's can be)")
         # (whether it newly put a window on display is judged inside mask_message, under the lock, as it does)
@@ -232,25 +189,15 @@ class SiteSecrets:
                  and not tab_snapshot(tool, args))
         # (an unclean read is a reply from no one window: it drains no display and counts no window as read whole; its
         # own site still counts for strength)
-        # A tab call naming its target and tab: a key it shows puts that tab on display (its browser's pid from the
-        # bind read that minted the target; unknown: every window's screenshots), not every window.
-        tab_key = None
-        if tab_snapshot(tool, args) and tool in TAB_TOOLS:
-            t_, b_ = args.get("target_id"), args.get("tab_id")
-            if isinstance(t_, str) and t_ and isinstance(b_, str) and b_:
-                tab_key = (t_[:200], b_[:200])
-        tab_pid = (getattr(self, "target_pid", None) or {}).get(tab_key[0]) if tab_key else None
-        tab_whole = bool(tab_key and tool == "get_browser_state" and whole_tab_snapshot(args, res))
         n, _made, newly = self.capture.mask_message(msg, wid if clean else None, pid, site if clean else None,
                                                     whole=clean and res is not None and problem is None,
                                                     bind=None, tool_answer=bool(tool), shows=shows,
                                                     seq=seq, partial=problem,
                                                     unsure=bool(unresolved) or tab_snapshot(tool, args)
-                                                    or tool in FROM_NO_WINDOW or (one and wid is None and not shows),
+                                                    or tool in FROM_NO_WINDOW or (one and wid is None and not shows)
+                                                    or secretmask.tabs_unread(res, tool),
                                                     capture=key is not None and key in self.capture_ctx,
-                                                    shown_site=site, more_sites=secretmask.tab_sites(res, tool),
-                                                    tab=tab_key, tab_pid=tab_pid,
-                                                    tab_whole=tab_whole)
+                                                    shown_site=site, more_sites=secretmask.tab_sites(res, tool))
         # What a reply says of windows changes the hub's state only once it was checked (mask_message raises when it
         # can't be: nothing changes then). The reply's own site went to mask_message directly. The hub's own read
         # learns the site it showed (read before anything was masked) only now, and only from a result that isn't an
@@ -265,48 +212,18 @@ class SiteSecrets:
                 self.capture.forget_site(wid, seq)     # a whole read that shows no site the hub trusts
         if seen_ids is not None:
             self.capture.windows_seen(seen_ids)
-        if (clean and tool == "get_browser_state" and isinstance(pid, int) and res is not None
-                and not res.get("isError")):
-            # A bind read: the target it minted is that browser's (for its tabs' calls later), and the tabs it lists
-            # are that target's open ones (a tab on display it doesn't list closed).
-            sc = res.get("structuredContent") if isinstance(res.get("structuredContent"), dict) else {}
-            target = sc.get("target_id")
-            if isinstance(target, str) and target and hasattr(self, "target_pid"):
-                self.target_pid[target[:200]] = pid
-                self.target_pid.move_to_end(target[:200])
-                while len(self.target_pid) > 2048:
-                    self.target_pid.popitem(last=False)
-                tabs = sc.get("tabs")
-                # (only a checked bind reply that showed nothing, with a list of tabs every one of which has an id)
-                if (not n and isinstance(tabs, list) and tabs and all(
-                        isinstance(t, dict) and isinstance(t.get("tab_id"), str) and t["tab_id"] for t in tabs)):
-                    self.capture.tabs_listed(target[:200], [t["tab_id"][:200] for t in tabs], seq, pid, wid)
         # A list of every window counts only once its own reply was checked, and only when it showed nothing (a key in
         # a window's title keeps every display as it was).
         if listed is not None and not n:
-            complete = all(isinstance(i, int) and not isinstance(i, bool) for i in listed)
-            self.capture.windows_listed(set(listed), seq, complete=complete)
-            if complete and listed_pids_ok:
-                # (a browser none of whose windows a whole list shows exited: its tabs' displays end)
-                self.capture.browsers_listed(listed_pids, seq)
-        if tab_whole and not n:
-            self.capture.tab_read_whole(tab_key, seq)
+            self.capture.windows_listed(set(listed), seq, complete=all(
+                isinstance(i, int) and not isinstance(i, bool) for i in listed))
         shots = 0
         # A message that showed a secret loses its own screenshots whatever is on display after it (a value no handle
         # holds, too long for one, puts no window on display for long); and any while a window is.
-        # (a tab's call keeps its screenshot only as an unfiltered snapshot of that tab that showed nothing: the
-        # picture is that tab's alone; its window_id says nothing of what it pictures)
-        if clean:
-            keep_out = self.capture.shielded(wid, hub_pid(self, wid, args))
-        elif tab_key is not None:
-            # (kept only as a whole snapshot of the tab that showed nothing, whose display is gone after it, and that
-            # passes every other shield)
-            keep_out = self.capture.any_shield() and not (
-                tab_whole and tab_key not in self.capture.tabs and self.capture.tab_picture_ok(
-                    tab_pid, {w for w, p in dict(self.window_pid).items() if p == tab_pid}))
-        else:
-            keep_out = self.capture.any_shield()
-        if res is not None and (n or keep_out):
+        # (a tab's call keeps no picture while any shield is on or any value is held: secretmask's held())
+        tab_call = tab_snapshot(tool, args)
+        if res is not None and (n or (self.capture.shielded(wid) if clean else
+                                      self.capture.any_shield() or (tab_call and self.capture.held()))):
             shots = secretmask.strip_screens(res)
         return n, newly, shots
     @staticmethod
@@ -379,17 +296,24 @@ class SiteSecrets:
         """While a window shows a secret (or a --begin shield is on): (refusal, None) for a screenshot of a shielded
         window or of the desktop, a screenshot file, a driver recording or a script (which can take any of them), in
         a call or in any step of a batch; (None, note) once a read's screenshot was turned off (args changed in place);
-        (None, None) otherwise."""
+        (None, None) otherwise. A browser tab's call (tab_id, target_id) gets no picture while any shield is on or any
+        value held: its window_id says nothing of the tab it pictures (a background tab, another window's)."""
+        note = None
+        if self.capture.any_shield() or self.capture.held():
+            tabbed = [(name, args)] + (list(steps_of(args)) if name == "run_steps" else [])
+            for tool, a in tabbed:
+                if isinstance(a, dict) and tab_snapshot(tool, a) and a.get("include_screenshot") is not False:
+                    if tool == "get_browser_state" or a.get("include_screenshot"):
+                        a["include_screenshot"] = False
+                        note = self.shield_note()
         if not self.capture.any_shield():
-            return None, None
+            return None, note
 
-        def shielded(w, a=None):
-            return (self.capture.shielded(w, hub_pid(self, w, a)) if isinstance(w, int) and not isinstance(w, bool)
-                    else True)
+        def shielded(w):
+            return self.capture.shielded(w) if isinstance(w, int) and not isinstance(w, bool) else True
 
         def files(a):
             return any(isinstance(a.get(k), str) and a.get(k) for k in ("screenshot_out_file", "output_dir", "dir"))
-        note = None
         calls = [(name, args, args.get("window_id"))]
         if name == "run_steps":
             calls += [(t, a, a.get("window_id", args.get("window_id"))) for t, a in steps_of(args)]
@@ -407,22 +331,11 @@ class SiteSecrets:
             if tool in ("get_desktop_state", "parse_visual_regions"):
                 return self.shield_refusal(what=f"{tool} (a screenshot of the desktop) isn't taken", where="a window",
                                            extra=" list_windows lists the windows."), None
-            if tool == "zoom" and (shielded(w, a) or tool != name):
+            if tool == "zoom" and (shielded(w) or tool != name):
                 return self.shield_refusal(what="a zoom isn't taken", where="that window"), None
-            if files(a) and tool != "run_steps" and (shielded(w, a) or tool != name):
+            if files(a) and tool != "run_steps" and (shielded(w) or tool != name):
                 return self.shield_refusal(what="a screenshot file isn't written", where="that window"), None
-            if tool == "get_browser_state" and tab_snapshot(tool, a):
-                # (a tab's snapshot: never by its window_id; only one asked whole may take its tab's picture, while no
-                # other shield covers its browser; it's taken out after if the reply isn't whole or shows anything)
-                t_, b_ = a.get("target_id"), a.get("tab_id")
-                bp = self.target_pid.get(t_) if isinstance(t_, str) else None
-                ok_ = (tool == name and isinstance(t_, str) and t_ and isinstance(b_, str) and b_
-                       and unfiltered_snapshot(a) and a.get("snapshot_format") == "semantic_v2"
-                       and self.capture.tab_picture_ok(bp, {x for x, p in dict(self.window_pid).items() if p == bp}))
-                if ok_:
-                    continue
-                w = None
-            if tool in ("get_window_state", "verify_state", "get_browser_state") and (shielded(w, a) or tool != name):
+            if tool in ("get_window_state", "verify_state", "get_browser_state") and (shielded(w) or tool != name):
                 if a.get("include_screenshot", tool == "get_window_state") is not False:
                     a["include_screenshot"] = False
                     note = self.shield_note()

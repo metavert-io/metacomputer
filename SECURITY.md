@@ -3787,7 +3787,8 @@ strength before the site is forgotten). A read of a window on display is checked
 strength it went on display with (every long random string, after a `--begin` shield or on a rule's site), so a key
 that keeps it on display is masked in the text too; a batch is checked at the strongest of the windows it names, and a
 result from no one window strongly while any `--begin` shield is on. Strength counts every site a call touches: the
-one its reply shows (a tab's snapshot with no window id too; every tab a bind read lists), the one the hub remembers for each window it names, and a
+one its reply shows (a tab's snapshot with no window id too; every tab a bind read lists, and a list of more than 256
+tabs counts as a target the hub can't place), the one the hub remembers for each window it names, and a
 `--begin` shield's when the call names its window (or names no window and no pid). A tab's snapshot counts as a target
 the hub can't place: strong while any rule or display exists, whatever its reply shows; so do the clipboard's, a
 script's, `parse_visual_regions`' and the desktop's results, and a read that names no window. A target's pid, app or window name counts only
@@ -3795,21 +3796,8 @@ where no window id stands beside it (the window id decides, as the driver's own 
 case folded and matched against the windows and titles the hub saw in lists and reads, and a call naming a pid, an
 app or a window's title with no window id beside it (what the hub saw can't prove which live windows they mean now),
 or an element token whose read the hub doesn't know, is checked strongly while any rule or display exists
-(fail-closed). A key in a browser tab tool's reply that names its target and tab (`get_browser_state`'s snapshot, the
-`browser_*` tools that take a tab) puts that tab on display instead: screenshots of its browser's windows (every
-window's when the hub didn't see the bind read that minted the target, and any window whose browser the hub can't
-place), of the desktop and recordings are withheld, and the tab's own pictures too. It ends on a whole snapshot of that
-tab, sent after, that shows nothing it saw (`semantic_v2`, no query, scoped ref or continuation, not an error, and the
-reply's own word that it's whole: `snapshot.complete`, no continuation, no budget, offscreen, occluded, unknown or
-unprovable-frame nodes left out), or when a whole list of every window shows no window of its browser (it exited). A
-checked bind read that showed nothing and no longer lists the tab doesn't end it: the tab may have moved, so its
-display becomes its browser's, as every tab's does when the driver starts again; that ends when the browser exits, or
-once, after a whole list, every window of the browser had a checked bind read and every tab those list had a whole
-snapshot that showed nothing. Reads of windows never end either. A tab's own picture is asked for and kept only as a
-whole snapshot that showed nothing, once its display is gone, while no `--begin` shield, every window's display, a
-display of a window of its browser or its browser's orphaned display is on; its window id is never trusted for it.
-A key read from no one window (a script's
-result, the clipboard, a batch, a tab call that doesn't name its tab) puts every window on display, and each window the call names (a batch's own, its
+(fail-closed). A key read from no one window (a script's
+result, the clipboard, a batch) puts every window on display, and each window the call names (a batch's own, its
 steps', a nested target, an element token's, a pid's, an app's or a window name's windows, in its `wait_for`,
 `expect` and observation too) on display itself; a read of one window is masked at the strongest of every window its
 call names. Every window's display keeps,
@@ -3837,13 +3825,19 @@ counted, or 32 MiB hashed) isn't
 passed on, `sh`'s and `inspect`'s output included, and a list that isn't ends nothing. Until then screenshots stay withheld and the desktop recording blanked
 (fail-closed): a handle pushed out by others, dropped as its window moved on or past its time, or a key too long for a
 handle, doesn't end it, and a window that can't be read whole (no accessibility tree, a refused read) keeps it on:
-then the owner's `metacomputer secrets release --all` (or a restart of the hub) ends it. While it's on, the note on a withheld screenshot and the refusals name each
-window still to read and why its last read didn't count. The hub's own clipboard read for a `--from clipboard` or
+then only that window closing (a list without it), the owner's `metacomputer secrets release --all` or a restart of
+the hub ends it: page-mode Chrome has no tree, so after a browser tab's snapshot showed a key it stays on until Chrome
+quits (or the owner releases it). While it's on, the note on a withheld screenshot and the refusals name each window
+still to read and why its last read didn't count. The hub's own clipboard read for a `--from clipboard` or
 `--from selection` capture is that capture's window's, never every window's. While one is
 (or a `--begin` shield is on):
 - a read of that window goes to the driver without a screenshot (`include_screenshot: false`), and a screenshot in
   any result about it (the read that found the key included), or in any batch's or script's result, is taken out, with
   a note;
+- a browser tab's call (any call with a `tab_id` or `target_id`, in a batch's steps too) gets no picture, whatever
+  window id it names (that says nothing of which tab it pictures: a background tab's, another window's): its
+  screenshot is turned off before it goes and taken out of its result. This holds too while the hub holds any value,
+  after every window's display ended;
 - `zoom` of it, `get_desktop_state`, `parse_visual_regions`, a screenshot file, `run_script`, `replay_trajectory`,
   `metacomputer shot` and starting a driver recording are refused, in a call or in any step of `run_steps`, and a
   step's screenshot is turned off;
@@ -3907,7 +3901,8 @@ characters on each side of a long output's cut withheld (a key that crosses it c
 every field of `sh --json` (the VM's message, notes, warnings) too; output that can't be checked is withheld. They ask
 the hub over its socket, as a status connection, and never start it: no hub running means no value is held. The
 action-log relay, which sees the connection before the hub, masks with the same detectors and, while the hub holds a
-value or a window is on display, or for a read of a capture rule's site (its first read too; a filtered or diff read, a
+value or a window is on display, or for a read of a capture rule's site (its first read too; a bind read any of whose
+tabs is on one, or that lists more than 256 while any rule exists; a filtered or diff read, a
 `verify_state` or a batch of a window it last saw on one; and one of a window whose site it never saw while any rule
 exists, until a read of it shows its site or a whole read shows none; and any result whose call names no window, the
 clipboard's or a script's, or aims at one by an element token (even beside a window id), a pid, an app or a name,

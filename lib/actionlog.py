@@ -135,7 +135,9 @@ def _rule_site_read(msg, tool, args=None, sites=None, seq=None):
         one = tool in ONE_WINDOW_READS
         wid, _pid = secretmask.window_of(args, res if one else None)
         rules = _rules()
-        held = bool(site and site in rules)
+        # (every tab a bind read lists counts, as the hub's strength does; a list longer than it reads fails closed)
+        held = (bool(site and site in rules) or any(s in rules for s in secretmask.tab_sites(res, tool))
+                or bool(rules and secretmask.tabs_unread(res, tool)))
         from hubguards.site_secrets import FROM_NO_WINDOW, named_windows, tab_snapshot
         wins = {w for w in named_windows(None, tool, args, res) | {wid} if w is not None}
         # (a target the relay can't put a window to: an element token, a pid, an app or a name, or a browser tab's
