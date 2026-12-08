@@ -3808,7 +3808,12 @@ each of those with line breaks, tabs, quotes and backslashes escaped as
 the driver's markdown rows and JSON write them, non-ASCII as `\uXXXX` too, with its line breaks as spaces, and
 both), and finds it again by an exact
 search of every string of a message, at every position: a value inside a path, quotes, brackets or a sentence is
-found. It ends on reads alone, never on a clock: after a list of every window
+found. A key a browser tab's call showed (any call with a `tab_id` or `target_id`, a batch's steps too) keeps it on
+whatever reads show, since a read of a browser window shows only its active tab: it ends only on a list of every
+window, sent after that call and checked, that shows no window of that tab's browser (it quit: its pid from the bind
+read that minted the tab's target, the hub's own for that window; at most 256 targets kept, cleared on a driver
+reconnect), and for a target the hub can't place only on a restart of the hub; a key only such calls showed ends
+with that list. Otherwise it ends on reads alone, never on a clock: after a list of every window
 (`list_windows` with no `app`, `pid` or `on_screen_only`) sent after the last such read, a whole read of each window it
 names, searched whole, that shows none of those values, and then a list sent after those reads' replies arrived that
 names no window not so read (a window that appears joins them; a list counts only once its own reply was checked and
@@ -3825,8 +3830,7 @@ counted, or 32 MiB hashed) isn't
 passed on, `sh`'s and `inspect`'s output included, and a list that isn't ends nothing. Until then screenshots stay withheld and the desktop recording blanked
 (fail-closed): a handle pushed out by others, dropped as its window moved on or past its time, or a key too long for a
 handle, doesn't end it, and a window that can't be read whole (no accessibility tree, a refused read) keeps it on:
-then only that window closing (a list without it) or a restart of the hub ends it: page-mode Chrome has no tree, so
-after a browser tab's snapshot showed a key it stays on until Chrome quits. While it's on, the note on a withheld
+then only that window closing (a list without it) or a restart of the hub ends it. While it's on, the note on a withheld
 screenshot and the refusals name each window still to read and why its last read didn't count. The hub's own clipboard read for a `--from clipboard` or
 `--from selection` capture is that capture's window's, never every window's. While one is
 (or a `--begin` shield is on):
@@ -3835,8 +3839,9 @@ screenshot and the refusals name each window still to read and why its last read
   a note;
 - a browser tab's call (any call with a `tab_id` or `target_id`, in a batch's steps too) gets no picture, whatever
   window id it names (that says nothing of which tab it pictures: a background tab's, another window's): its
-  screenshot is turned off before it goes and taken out of its result. This holds too while the hub holds any value,
-  after every window's display ended;
+  screenshot is turned off before it goes and taken out of its result, and a screenshot file or a zoom it asks for is
+  refused. This holds too while the hub holds any value, after every window's display ended (with a note only when it
+  asked for a picture);
 - `zoom` of it, `get_desktop_state`, `parse_visual_regions`, a screenshot file, `run_script`, `replay_trajectory`,
   `metacomputer shot` and starting a driver recording are refused, in a call or in any step of `run_steps`, and a
   step's screenshot is turned off;

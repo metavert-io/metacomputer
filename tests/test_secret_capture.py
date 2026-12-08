@@ -2952,55 +2952,203 @@ def fix16_checks():
 
 
 def fix16_measure_checks():
-    print("# round 16: what ends every window's shield after a page-mode tab's snapshot showed a key")
+    print("# rounds 16-17: what ends every window's shield after a browser tab's call showed a key")
     V1 = "Jt6Kq2Wz9Lm4" + "Vc8Rd1Tn5Pb3"
     lab = "Secret access key "
     W_PC = 29
     term = {"pid": 71, "app": "terminal", "title": "Terminal", "url": None, "selection": None,
             "rows": [("text", "Output", "make: done")]}
-    chrome = {"pid": 74, "app": "google-chrome", "title": "Keys", "url": CONSOLE + "/keys", "selection": None,
-              "rows": [], "no_tree": True}
-    world(windows={str(W_SH): term, str(W_PC): chrome})
+    out = {}
+    for mode, chrome in (("page mode", {"pid": 74, "app": "google-chrome", "title": "Keys", "url": CONSOLE + "/keys",
+                                        "selection": None, "rows": [], "no_tree": True}),
+                         ("attached (a tree)", {"pid": 74, "app": "google-chrome", "title": "Keys",
+                                                "url": CONSOLE + "/keys", "selection": None,
+                                                "rows": [("text", "Status", "ready")]})):
+        world(windows={str(W_SH): term, str(W_PC): chrome})
+        r = Running()
+        h = mcomp_sdk.Hub(env=dict(r.env), kind="sdk", timeout=60).connect()
+        cap = r.hub.capture
+        try:
+            read(h, "list_windows", {})
+
+            def fake(key, tool, args, result):
+                r.hub.pending[key] = {"client": None, "id": key, "method": "tools/call", "gen": r.hub.up_gen,
+                                      "t0": time.time(), "seq": cap.next_seq(), "tool": tool, "args": args}
+                try:
+                    r.hub.mask_secrets({"jsonrpc": "2.0", "id": key, "result": result})
+                finally:
+                    r.hub.pending.pop(key, None)
+            # (the bind read that minted the tab's target: its browser's pid, the hub's own for the window)
+            fake("c109.0", "get_browser_state", {"pid": 74, "window_id": W_PC}, {
+                "content": [{"type": "text", "text": "bound"}], "structuredContent": {
+                    "target_id": "bt-29", "tabs": [{"tab_id": "tab-1", "url": CONSOLE + "/keys", "active": True}]}})
+            fake("c109.1", "get_browser_state", {"target_id": "bt-29", "tab_id": "tab-1"},
+                 {"content": [{"type": "text", "text": lab + V1}]})
+            raised = None in cap.displays
+            agent = []
+
+            def step(tool, args):
+                agent.append(tool)
+                return read(h, tool, args)
+
+            def round_():
+                step("list_windows", {})
+                step("get_window_state", {"pid": 71, "window_id": W_SH, "include_screenshot": False})
+                if str(W_PC) in json.load(open(os.path.join(STATE, "world.json")))["windows"]:
+                    step("get_window_state", {"pid": 74, "window_id": W_PC, "include_screenshot": False})
+                step("list_windows", {})
+            for _ in range(3):
+                round_()
+            stuck, tried = cap.any_shield(), len(agent)
+            world(windows={str(W_SH): term})                    # (Chrome quits)
+            agent.clear()
+            step("list_windows", {})
+            ended, after_quit = not cap.any_shield(), list(agent)
+            out[mode] = (raised, stuck, tried, ended, after_quit)
+        finally:
+            try:
+                h.close()
+            except Exception:      # noqa: BLE001
+                pass
+            r.stop()
+    for mode, (raised, stuck, tried, ended, after_quit) in out.items():
+        print(f"MEASURE: a browser tab's call that showed a key, Chrome {mode}: every window's shield raised: "
+              f"{raised}; {tried} calls of lists and whole reads leave it on while Chrome is open: {stuck}; once "
+              f"Chrome quits, {len(after_quit)} call ({', '.join(after_quit)}) ends it: {ended} (or a hub restart)")
+    check("a key a browser tab's call showed raises every window's shield, which lists and whole window reads don't "
+          "end while its browser is open (page mode, or attached with a tree that shows only the active tab); one "
+          "list after the browser quits ends it", all(x[0] and x[1] and x[3] and len(x[4]) == 1 for x in out.values()),
+          out)
+    base_world()
+
+
+def fix17_shield_checks():
+    print("# review fixes, round 17 (every window's shield): a key a browser tab's call showed holds it until that "
+          "browser goes; a tab call's window id never counts")
+    V1 = "Wq4Kz8Ln2Xd6" + "Vc1Rb9Tm3Hp7"
+    lab = "Secret access key "
+    pem = "-----BEGIN " + "PRIVATE KEY-----\n" + "MIIE" + "A" * 9000 + "\n-----END PRIVATE KEY-----"
+    img = {"type": "image", "data": "iVBORw0KGgo" + "A" * 85, "mimeType": "image/png"}
+    chrome = {"pid": 50, "app": "google-chrome", "title": "Plain", "url": "https://plain.example.com/",
+              "selection": None, "rows": [("text", "Status", "ready")]}
+    term = {"pid": 52, "app": "terminal", "title": "Terminal", "url": None, "selection": None,
+            "rows": [("text", "Output", "make: done")]}
+    world(windows={str(W_CONSOLE): chrome, str(W_TERM): term})
     r = Running()
     h = mcomp_sdk.Hub(env=dict(r.env), kind="sdk", timeout=60).connect()
     cap = r.hub.capture
+
+    def images(m):
+        return sum(1 for x in (m.get("result") or {}).get("content") or [] if x.get("type") == "image")
     try:
         read(h, "list_windows", {})
-        r.hub.pending["c109.1"] = {"client": None, "id": "c109.1", "method": "tools/call", "gen": r.hub.up_gen,
-                                   "t0": time.time(), "seq": cap.next_seq(), "tool": "get_browser_state",
-                                   "args": {"target_id": "bt-29", "tab_id": "tab-1"}}
-        try:
-            r.hub.mask_secrets({"jsonrpc": "2.0", "id": "c109.1", "result": {
-                "content": [{"type": "text", "text": lab + V1}]}})
-        finally:
-            r.hub.pending.pop("c109.1", None)
-        raised = None in cap.displays
-        agent = []
 
-        def step(tool, args):
-            agent.append(tool)
-            return read(h, tool, args)
+        def fake(key, tool, args, result):
+            r.hub.pending[key] = {"client": None, "id": key, "method": "tools/call", "gen": r.hub.up_gen,
+                                  "t0": time.time(), "seq": cap.next_seq(), "tool": tool, "args": args}
+            try:
+                m = {"jsonrpc": "2.0", "id": key, "result": result}
+                r.hub.mask_secrets(m)
+                return m
+            finally:
+                r.hub.pending.pop(key, None)
 
-        def round_():
-            step("list_windows", {})
-            step("get_window_state", {"pid": 71, "window_id": W_SH, "include_screenshot": False})
-            if str(W_PC) in json.load(open(os.path.join(STATE, "world.json")))["windows"]:
-                step("get_window_state", {"pid": 74, "window_id": W_PC, "include_screenshot": False})
-            step("list_windows", {})
-        for _ in range(3):
-            round_()
-        stuck, tried = cap.any_shield(), len(agent)
-        world(windows={str(W_SH): term})                    # (Chrome quits)
-        agent.clear()
-        round_()
-        ended, after_quit = not cap.any_shield(), list(agent)
-        print(f"MEASURE: a page-mode tab snapshot that showed a key raises every window's shield: {raised}; "
-              f"{tried} calls of lists and whole reads leave it on while Chrome is open (its window has no tree to "
-              f"read whole: {stuck}); once Chrome quits, {len(after_quit)} calls ({', '.join(after_quit)}) end it: "
-              f"{ended} (or a hub restart)")
-        check("a key in a page-mode tab's snapshot raises every window's shield, which reads can't end while page-mode "
-              "Chrome (no tree) is open; once it quits, a list, a whole read of each window left and a list end it",
-              raised and stuck and ended, (raised, stuck, ended, after_quit))
+        def cycle():
+            read(h, "list_windows", {})
+            read(h, "get_window_state", {"pid": 50, "window_id": W_CONSOLE, "include_screenshot": False})
+            read(h, "get_window_state", {"pid": 52, "window_id": W_TERM, "include_screenshot": False})
+            read(h, "list_windows", {})
+
+        def clear():
+            with cap.lock:
+                cap.displays.clear()
+                for x in list(cap.handles.values()):
+                    cap.handles.pop(x.hid).value = ""
+                cap._sync_shields()
+        fake("c110.0", "get_browser_state", {"pid": 50, "window_id": W_CONSOLE}, {
+            "content": [{"type": "text", "text": "bound"}], "structuredContent": {
+                "target_id": "bt-11", "tabs": [{"tab_id": "tab-1", "url": "https://plain.example.com/", "active": True},
+                                               {"tab_id": "tab-2", "url": CONSOLE + "/iam"}]}})
+        minted = r.hub.target_pid.get("bt-11")
+        # scenario A: the key in a background tab; a whole read of the window (its active tab) and lists don't end it
+        fake("c110.1", "get_browser_state", {"target_id": "bt-11", "tab_id": "tab-2"},
+             {"content": [{"type": "text", "text": lab + V1}]})
+        cycle()
+        cycle()
+        with cap.lock:
+            for x in list(cap.handles.values()):
+                cap.handles.pop(x.hid).value = ""          # (its handle expired, or was pushed out)
+        on_a = (cap.any_shield(), cap.shielded(W_CONSOLE), cap.held())
+        a_w = {"pid": 50, "window_id": W_CONSOLE, "include_accessibility_tree": False, "include_screenshot": True}
+        r.hub.capture_screens("get_window_state", a_w)
+        mw = fake("c110.2", "get_window_state", {"pid": 50, "window_id": W_CONSOLE}, {
+            "content": [{"type": "text", "text": "window"}, dict(img)]})
+        desk, _ = r.hub.capture_screens("get_desktop_state", {})
+        zoom, _ = r.hub.capture_screens("zoom", {"pid": 50, "window_id": W_CONSOLE})
+        check("audit 16 scenario A: a key a background tab's call showed keeps every window's shield on through whole "
+              "reads of the window (its active tab) and lists, its handle gone: the window's picture, the desktop and a "
+              "zoom stay withheld", minted == 50 and on_a == (True, True, False) and a_w["include_screenshot"] is False
+              and images(mw) == 0 and desk and zoom, (minted, on_a, a_w, images(mw), bool(desk), bool(zoom)))
+        # scenario B: the desktop recording's blanking and the commands outside the hub see it
+        st = cap.state()
+        open_span = any(b is None for _a, b in st["spans"])
+        iv = secretmask.intervals(os.path.join(TD, "no-shields-file"), time.time() - 60, time.time(),
+                                  extra=st["spans"])
+        check("audit 16 scenario B: state() says it's shielded with an open span, and a recording's blanking covers "
+              "it", st["shielded"] and open_span and bool(iv), (st["shielded"], st["spans"], iv))
+        # scenario C: a key too long for a handle (none made, none held): still on, a tab's picture still withheld
+        clear()
+        fake("c110.3", "get_browser_state", {"target_id": "bt-11", "tab_id": "tab-2"},
+             {"content": [{"type": "text", "text": pem}]})
+        cycle()
+        a_c = {"target_id": "bt-11", "tab_id": "tab-2", "query": "zzz_no_match", "include_screenshot": True}
+        r.hub.capture_screens("get_browser_state", a_c)
+        mc = fake("c110.4", "get_browser_state", {"target_id": "bt-11", "tab_id": "tab-2", "query": "zzz_no_match"},
+                  {"content": [{"type": "text", "text": "0 refs"}, dict(img)]})
+        check("audit 16 scenario C: a key too long for a handle (nothing held) a tab's call showed keeps every window's "
+              "shield on through reads and lists; that tab's picture stays withheld", not cap.held()
+              and cap.any_shield() and a_c["include_screenshot"] is False and images(mc) == 0,
+              (cap.held(), cap.any_shield(), a_c, images(mc)))
+        # it ends with one list that shows no window of that browser (it quit)
+        world(windows={str(W_TERM): term})
+        read(h, "list_windows", {})
+        ended = not cap.any_shield()
+        # a tab whose browser the hub can't tell (its target never bound): only a restart ends it
+        world(windows={str(W_CONSOLE): chrome, str(W_TERM): term})
+        read(h, "list_windows", {})
+        fake("c110.5", "get_browser_state", {"target_id": "bt-unknown", "tab_id": "tab-9"},
+             {"content": [{"type": "text", "text": lab + V1}]})
+        world(windows={str(W_TERM): term})
+        cycle()
+        unknown_on = cap.any_shield()
+        check("it ends with one list after it that shows no window of that browser (quit); a tab whose browser the hub "
+              "can't tell keeps it on through lists and reads (a hub restart ends it)", ended and unknown_on,
+              (ended, unknown_on))
+        # audit 16 P3: a tab call's window_id doesn't count for a screenshot file or a zoom
+        clear()
+        with cap.lock:
+            cap._display_on(W_CONSOLE, time.time(), True)
+            cap.displays[W_CONSOLE]["seq"] = cap._seq
+        f_ref, _ = r.hub.capture_screens("get_browser_state", {"target_id": "bt-11", "tab_id": "tab-1",
+                                                               "window_id": W_TERM, "screenshot_out_file": "/tmp/x.png"})
+        z_ref, _ = r.hub.capture_screens("zoom", {"target_id": "bt-11", "tab_id": "tab-1", "window_id": W_TERM})
+        check("a tab call naming an unshielded window id is refused a screenshot file or a zoom while another window's "
+              "shield is on", bool(f_ref) and bool(z_ref), (f_ref, z_ref))
+        # recheck 16 P3: the note only when a picture was asked for
+        clear()
+        fake("c110.6", "get_window_state", {"pid": 52, "window_id": W_TERM, "query": "Output"},
+             {"content": [{"type": "text", "text": lab + V1}]})
+        with cap.lock:
+            cap.displays.clear()                    # (held, no shield)
+            cap._sync_shields()
+        a_n = {"target_id": "bt-11", "tab_id": "tab-1", "snapshot_format": "semantic_v2"}
+        _r1, note_none = r.hub.capture_screens("get_browser_state", a_n)
+        a_y = {"target_id": "bt-11", "tab_id": "tab-1", "include_screenshot": True}
+        _r2, note_yes = r.hub.capture_screens("get_browser_state", a_y)
+        check("while a value is held (no shield), a tab snapshot that asked for no picture gets no note; one that asked "
+              "gets it, and neither gets a picture", cap.held() and not cap.any_shield() and note_none is None
+              and a_n.get("include_screenshot") is False and note_yes and a_y["include_screenshot"] is False,
+              (cap.held(), note_none, a_n, note_yes, a_y))
     finally:
         try:
             h.close()
@@ -4780,7 +4928,8 @@ def main():
         safe("review fixes, round 14 (the capture read, --from paths, reads from no window)", fix14_checks)
         safe("review fixes, round 15 (bind reads' sites, refusal codes, the action log)", fix15_checks)
         safe("review fixes, round 16 (the action log counts every tab a bind read lists)", fix16_checks)
-        safe("round 16: what ends every window's shield after a page-mode tab's key", fix16_measure_checks)
+        safe("rounds 16-17: what ends every window's shield after a browser tab's key", fix16_measure_checks)
+        safe("review fixes, round 17 (every window's shield: a key a tab's call showed)", fix17_shield_checks)
         safe("review fixes, round 16 (every window's shield: a tab's picture)", fix16_shield_checks)
         scan_checks()
     finally:
