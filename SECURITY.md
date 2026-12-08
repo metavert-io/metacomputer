@@ -3809,12 +3809,15 @@ each of those with line breaks, tabs, quotes and backslashes escaped as
 the driver's markdown rows and JSON write them, non-ASCII as `\uXXXX` too, with its line breaks as spaces, and
 both), and finds it again by an exact
 search of every string of a message, at every position: a value inside a path, quotes, brackets or a sentence is
-found. A key a browser tab's call showed (any call with a `tab_id` or `target_id`, a batch's steps too) keeps it on
-whatever reads show, since a read of a browser window shows only its active tab: it ends only on a list of every
-window, sent after that call and checked, that shows no window of that tab's browser (it quit: its pid from the bind
-read that minted the tab's target, the hub's own for that window; at most 256 targets kept, cleared on a driver
-reconnect), and for a target the hub can't place only on a restart of the hub; a key only such calls showed ends
-with that list. Otherwise it ends on reads alone, never on a clock: after a list of every window
+found. A key a browser tab's call showed (any call with a `tab_id` or `target_id`, a batch's steps too), or a read
+of a browser window that lists its tabs (`get_browser_state` by `pid` and `window_id`, `page`: their urls and titles,
+which no window read shows), keeps it on whatever reads show, since a read of a browser window shows only its active
+tab: it ends only on a list of every window, sent after that call and checked, that shows no window of that browser (it
+quit: its pid from the bind read that minted the tab's target, the hub's own for that window; a target bound before
+the hub knew its window's pid gets it from the next such list that names the window; at most 256 targets kept,
+cleared on a driver reconnect; at most 64 browsers, a pid of 0 or past that counting as one it can't place), and for a
+target the hub can't place only on a restart of the hub; a key only a tab's call alone (not a batch, naming no window)
+or such a read showed ends with that list, any other also needs the reads below. Otherwise it ends on reads alone, never on a clock: after a list of every window
 (`list_windows` with no `app`, `pid` or `on_screen_only`) sent after the last such read, a whole read of each window it
 names, searched whole, that shows none of those values, and then a list sent after those reads' replies arrived that
 names no window not so read (a window that appears joins them; a list counts only once its own reply was checked and
@@ -3841,8 +3844,8 @@ screenshot and the refusals name each window still to read and why its last read
 - a browser tab's call (any call with a `tab_id` or `target_id`, in a batch's steps too) gets no picture, whatever
   window id it names (that says nothing of which tab it pictures: a background tab's, another window's): its
   screenshot is turned off before it goes and taken out of its result, and a screenshot file or a zoom it asks for is
-  refused. This holds too while the hub holds any value, after every window's display ended (with a note only when it
-  asked for a picture);
+  refused. This holds too while the hub holds any value, after every window's display ended (a screenshot file or a
+  zoom refused, in a batch's step too; a note only when it asked for a picture);
 - `zoom` of it, `get_desktop_state`, `parse_visual_regions`, a screenshot file, `run_script`, `replay_trajectory`,
   `metacomputer shot` and starting a driver recording are refused, in a call or in any step of `run_steps`, and a
   step's screenshot is turned off;

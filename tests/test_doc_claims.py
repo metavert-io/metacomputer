@@ -5224,7 +5224,7 @@ def capture_claims():
          lambda m: "shows = named_windows(self, tool, args, res, unresolved)" in hub and "ws += list(_spec_windows(hub, o, unresolved))" in hub
          and "objs += [window_keys(c) for c in (v if isinstance(v, list) else [v]) if isinstance(c, dict)]" in hub
          and "touched = ([own_site, shown_site, begun[\"site\"] if begun_here else None] + [self.site_for(w) for w in mine]" in sm
-         and "on = [window] if window is not None else [None] + sorted(" in sm),
+         and "on = ([window] + ([None] if bind_pids is not None else []) if window is not None\n                      else [None] + sorted(shows))" in sm),
         ("SECURITY.md", r"Every window's display keeps,\s+for each value it saw, a keyed hash of its first 8 characters, its length and a salted digest of the whole \(never the\s+value\), in every form it can stand in",
          lambda m: secretmask.DIGEST_Q == 8 and "heads = map(hash, map(s.__getitem__, map(slice, count(), range(DIGEST_Q, len(s) + 1))))" in sm
          and "h = base.copy()" in sm and "if dg in digests:" in sm and "return hashlib.sha256(salt + value.encode(\"utf-8\", \"surrogateescape\")).digest()" in sm),
@@ -5249,7 +5249,7 @@ def capture_claims():
          and "            if left[0] <= 0 or left[1] <= 0:\n                break" in sm
          and "left[0] -= sum(1 for _h, _n, dg in fl if dg is not None and dg not in dset)" in sm
          and "            else:\n                left[1] -= len(v)" in sm
-         and "            elif window is not None and self.displays.get(None) is not None:" in sm
+         and "            if window is not None and self.displays.get(None) is not None:" in sm
          and 'd["full"] = True' in sm and sm.count('raise Unfinished("too') >= 3
          and 'held, _raw = find_held(obj, index, self._salt) if index else (set(), set())' in sm
          and "lengths.add(n)" in sm and "                if i + n > slen:\n                    continue\n                data = s[i:i + n]" in sm
@@ -5357,35 +5357,47 @@ def capture_claims():
          and "self.capture.any_shield() or (tab_call and self.capture.held()))):" in hub),
         ("SECURITY.md", r"a browser tab's call \(any call with a `tab_id` or `target_id`, in a batch's steps too\) gets no picture, whatever\s+"
          r"window id it names .*?its\s+screenshot is turned off before it goes and taken out of its result, and a screenshot file or a zoom it asks for is\s+"
-         r"refused. This holds too while the hub holds any value, after every window's display ended \(with a note only when it\s+asked for a picture\)",
+         r"refused. This holds too while the hub holds any value, after every window's display ended \(a screenshot file or a\s+zoom refused, in a batch's step too; a note only when it asked for a picture\)",
          lambda m: "if self.capture.any_shield() or self.capture.held():" in hub
          and 'tabbed = [(name, args)] + (list(steps_of(args)) if name == "run_steps" else [])' in hub
          and 'if isinstance(a, dict) and tab_snapshot(tool, a) and a.get("include_screenshot") is not False:' in hub
          and "asked = bool(a.get(\"include_screenshot\"))" in hub and "if asked:\n                            note = " in hub
          and "            if tab_snapshot(tool, a):\n                w = None" in hub
+         and 'if isinstance(a, dict) and tab_snapshot(tool, a) and tool == "zoom":' in hub
+         and 'if isinstance(a, dict) and tab_snapshot(tool, a) and files(a) and tool != "run_steps":' in hub
          and "tab_call = tab_snapshot(tool, args)" in hub
          and "self.capture.any_shield() or (tab_call and self.capture.held()))):" in hub),
-        ("SECURITY.md", r"A key a browser tab's call showed \(any call with a `tab_id` or `target_id`, a batch's steps too\) keeps it on\s+"
-         r"whatever reads show, since a read of a browser window shows only its active tab: it ends only on a list of every\s+"
-         r"window, sent after that call and checked, that shows no window of that tab's browser \(it quit: its pid from the bind\s+"
-         r"read that minted the tab's target, the hub's own for that window; at most (\d+) targets kept, cleared on a driver\s+"
-         r"reconnect\), and for a target the hub can't place only on a restart of the hub; a key only such calls showed ends\s+with that list",
-         lambda m: "MAX_TARGETS = %d " % int(m[1]) in hub
-         and "tab_pids = ({self.target_pid.get(t) if t is not None else None for t in tab_targets(tool, args)}" in hub
+        ("SECURITY.md", r"A key a browser tab's call showed \(any call with a `tab_id` or `target_id`, a batch's steps too\), or a read\s+"
+         r"of a browser window that lists its tabs \(`get_browser_state` by `pid` and `window_id`, `page`: their urls and titles,\s+"
+         r"which no window read shows\), keeps it on whatever reads show.*?a target bound before\s+the hub knew its window's pid gets it "
+         r"from the next such list that names the window; at most (\d+) targets kept,\s+cleared on a driver reconnect; at most (\d+) "
+         r"browsers, a pid of 0 or past that counting as one it can't place\), and for a\s+target the hub can't place only on a restart "
+         r"of the hub; a key only a tab's call alone \(not a batch, naming no window\)\s+or such a read showed ends with that list, any "
+         r"other also needs the reads below",
+         lambda m: "MAX_TARGETS = %d " % int(m[1]) in hub and secretmask.MAX_BROWSERS == int(m[2])
+         and "tab_pids = ({self.target_browser(t) for t in tab_targets(tool, args)} if tab_snapshot(tool, args) else None)" in hub
+         and "bind_pids = ({self.window_pid.get(wid) or (\"w\", wid)}" in hub
+         and "if clean and tool in secretmask.URL_SITE_TOOLS and wid is not None else None)" in hub
          and "target, bp = sc.get(\"target_id\"), self.window_pid.get(wid)" in hub
-         and "self.target_pid.clear()" in raw("lib/mcp_hub.py")
-         and "d[\"browsers\"] = {p for p in d[\"browsers\"] if p is None or p in pids}" in sm
+         and "self._keep_target(self.target_win, target[:200], wid)" in hub
+         and "if w in listed_pids:            # (its window's pid, from the hub's own list)" in hub
+         and "self.target_pid.clear()" in raw("lib/mcp_hub.py") and "self.target_win.clear()" in raw("lib/mcp_hub.py")
+         and "p = pids.get(p[1], p)       # (its window's pid, from this list)" in sm
          and "elif not d[\"reads\"]:\n                    self.displays.pop(None)" in sm
-         and "if tab_pids is None:\n                        d[\"reads\"] = True" in sm
-         and "def fix17_shield_checks():" in raw("tests/test_secret_capture.py")),
+         and "if not ((tab_pids is not None and tab_only) or (bind_pids is not None and window is not None)):" in sm
+         and "tab_only=tab_call_alone(tool, args)," in hub and "and args.get(\"pid\") is None and args.get(\"window_id\") is None)" in hub
+         and "return p > 0" in sm and "if p in d[\"browsers\"]:\n                                continue" in sm
+         and "def fix17_shield_checks():" in raw("tests/test_secret_capture.py")
+         and "def fix18_checks():" in raw("tests/test_secret_capture.py")),
         ("SECURITY.md", r"another tab or a bind read listing more than one tab \(a key in\s+another tab's title or url isn't the active tab's\) binds none",
          lambda m: "bind_site = site if clean and single_tab(res, tool) else None" in hub
          and "(isinstance(tabs, list) and len(tabs) == 1)" in hub),
         ("SECURITY.md", r"the vault's fill in reverse; a site only another read gives, the browser's answer in page mode, refuses\)",
          lambda m: "ok, site, els = self.window_read(window, pid, tree_only=True)" in raw("lib/hubguards/capture_requests.py")
          and "if site2 and tree_only:\n                return False, None, els" in raw("lib/hubguards/capture_requests.py")),
-        ("skills/metacomputer/SECRETS.md", r"A key a browser tab's call showed \(a snapshot by `target_id` and `tab_id`, any `browser_\*` call\) keeps every "
-         r"window's screenshots off until that browser quits \(a list without its windows\): a window read shows only the active tab",
+        ("skills/metacomputer/SECRETS.md", r"or a bind read \(`get_browser_state` by `pid` and `window_id`\) in its tabs' urls or titles, keeps "
+         r"every window's screenshots off until that browser quits \(a list without its windows\): a window read shows only the active tab\. "
+         r"In a batch \(`run_steps`\) the windows must also be read whole and listed",
          lambda m: "def fix17_shield_checks():" in raw("tests/test_secret_capture.py") and "def fix16_measure_checks():" in raw("tests/test_secret_capture.py")),
         ("skills/metacomputer/SECRETS.md", r"page-mode Chrome shows its page only in a tab snapshot \(`get_browser_state` with `target_id` and `tab_id`; the bind "
          r"read, with `pid` and `window_id`, returns only the target and its tabs, never the page\)",

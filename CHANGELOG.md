@@ -155,8 +155,12 @@ All notable changes to metacomputer are recorded here. The format follows
   before it goes and taken out of its result, and a screenshot file or a zoom it asks for is refused (its note only
   when it asked for a picture). A key a browser tab's call showed keeps every window's shield on whatever reads show
   (a read of a browser window shows only its active tab): it ends only on a checked list of every window that shows no
-  window of that tab's browser (its pid from the bind read that minted the target, the hub's own for the window), or,
-  when the hub can't tell the browser, on a restart; the desktop recording's blanking and `get` see it throughout.
+  window of that tab's browser (its pid from the bind read that minted the target, the hub's own for the window; a
+  target bound before that pid was known gets it from the next list), or, when the hub can't tell the browser, on a
+  restart; the desktop recording's blanking and `get` see it throughout. A key a bind read shows in its tabs' urls or
+  titles does the same; a batch with a tab step, or a tab call naming a window, also needs the window reads; at most 64
+  browsers are kept (a pid of 0 is one the hub can't tell), and a tab call's screenshot file or zoom is refused while a
+  value is held.
 - **A result the hub's checks didn't finish no longer goes out as if checked** (`lib/hubguards/__init__.py` run_each;
   SECURITY.md "The hub and its guards", "Hidden page text"). The steps the hub runs on a call's result shared one try:
   one that raised skipped every step after it, and the answer still went out. A `run_steps` answer whose

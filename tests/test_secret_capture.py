@@ -3208,6 +3208,131 @@ def fix17_checks():
         base_world()
 
 
+def fix18_checks():
+    print("# review fixes, round 18 (every window's shield): a batch with a tab step needs the reads too; a tab call's "
+          "file or zoom while a value is held; the browsers' cap; a bind read's key; a target's pid learned later")
+    V1 = "Mx5Kq9Wz3Ln7" + "Vd2Rb6Tc8Hp4"
+    lab = "Secret access key "
+    chrome = {"pid": 50, "app": "google-chrome", "title": "Plain", "url": "https://plain.example.com/",
+              "selection": None, "rows": [("text", "Status", "ready")]}
+    term = {"pid": 52, "app": "terminal", "title": "Terminal", "url": None, "selection": None,
+            "rows": [("text", "Output", "make: done")]}
+    both = {str(W_CONSOLE): chrome, str(W_TERM): term}
+    world(windows=both)
+    r = Running()
+    h = mcomp_sdk.Hub(env=dict(r.env), kind="sdk", timeout=60).connect()
+    cap = r.hub.capture
+    try:
+        def fake(key, tool, args, result):
+            r.hub.pending[key] = {"client": None, "id": key, "method": "tools/call", "gen": r.hub.up_gen,
+                                  "t0": time.time(), "seq": cap.next_seq(), "tool": tool, "args": args}
+            try:
+                m = {"jsonrpc": "2.0", "id": key, "result": result}
+                r.hub.mask_secrets(m)
+                return m
+            finally:
+                r.hub.pending.pop(key, None)
+
+        def clear():
+            with cap.lock:
+                cap.displays.clear()
+                for x in list(cap.handles.values()):
+                    cap.handles.pop(x.hid).value = ""
+                cap._sync_shields()
+
+        def bind(key, tabs):
+            return fake(key, "get_browser_state", {"pid": 50, "window_id": W_CONSOLE}, {
+                "content": [{"type": "text", "text": json.dumps(tabs)}],
+                "structuredContent": {"target_id": "bt-11", "tabs": tabs}})
+        plain = {"tab_id": "tab-1", "url": "https://plain.example.com/", "active": True}
+        read(h, "list_windows", {})
+        bind("c112.0", [plain])
+        # a. a batch with a native step, a tab read in between and an observation: its key needs the reads as well
+        fake("c112.1", "run_steps", {"window_id": W_TERM, "steps": [
+            {"tool": "press_key", "args": {"key": "Tab"}},
+            {"tool": "get_browser_state", "args": {"target_id": "bt-11", "tab_id": "tab-1"}}], "observe": {}},
+             {"content": [{"type": "text", "text": "steps ran\n" + lab + V1}]})
+        world(windows={str(W_TERM): term})                    # (the browser quits)
+        read(h, "list_windows", {})
+        after_quit = None in cap.displays
+        read(h, "get_window_state", {"pid": 52, "window_id": W_TERM, "include_screenshot": False})
+        read(h, "list_windows", {})
+        check("a batch with a tab step that showed a key keeps every window's shield on after that browser quits, "
+              "until the windows are read whole and listed", after_quit and None not in cap.displays,
+              (after_quit, None in cap.displays))
+        # b. while a value is held (no shield): a tab call's screenshot file or zoom is refused, a batch step's too
+        clear()
+        world(windows=both)
+        read(h, "list_windows", {})
+        fake("c112.2", "get_window_state", {"pid": 52, "window_id": W_TERM, "query": "Output"},
+             {"content": [{"type": "text", "text": lab + V1}]})
+        with cap.lock:
+            cap.displays.clear()
+            cap._sync_shields()
+        f1, _ = r.hub.capture_screens("get_browser_state", {"target_id": "bt-11", "tab_id": "tab-1",
+                                                            "screenshot_out_file": "/tmp/x.png"})
+        z1, _ = r.hub.capture_screens("zoom", {"target_id": "bt-11", "tab_id": "tab-1", "window_id": W_TERM})
+        f2, _ = r.hub.capture_screens("run_steps", {"steps": [{"tool": "get_browser_state", "args": {
+            "target_id": "bt-11", "tab_id": "tab-1", "output_dir": "/tmp/shots"}}]})
+        check("while a value is held and no shield is on, a tab call's screenshot file, its zoom and a batch step's "
+              "file are refused", cap.held() and not cap.any_shield() and bool(f1) and bool(z1) and bool(f2),
+              (cap.held(), f1, z1, f2))
+        # d. a bind read's key: in a background tab's url (scenario A) or the one tab's url (scenario B)
+        out = []
+        for name, tabs in (("A", [plain, {"tab_id": "tab-2", "url": CONSOLE + "/cb?token=" + V1}]),
+                           ("B", [{"tab_id": "tab-1", "url": CONSOLE + "/done?api_key=" + V1, "active": True}])):
+            clear()
+            world(windows=both)
+            read(h, "list_windows", {})
+            bind("c112.3" + name, tabs)
+            read(h, "get_window_state", {"pid": 50, "window_id": W_CONSOLE, "include_screenshot": False})
+            read(h, "get_window_state", {"pid": 52, "window_id": W_TERM, "include_screenshot": False})
+            read(h, "list_windows", {})
+            held_on = (cap.any_shield(), cap.shielded(W_CONSOLE))
+            world(windows={str(W_TERM): term})
+            read(h, "list_windows", {})
+            out.append((name, held_on, cap.any_shield()))
+        check("audit 17 scenarios A and B: a key a bind read showed (a background tab's url, the one tab's url) keeps "
+              "every window's shield on through a whole read of the window and lists; one list after the browser quits "
+              "ends it", all(o[1] == (True, True) and not o[2] for o in out), out)
+        # e. a target bound before the hub knew its window's pid (after a reconnect): the next list gives it
+        clear()
+        world(windows=both)
+        r.hub._reset_runtime()
+        bind("c112.4", [plain])
+        unknown_then = r.hub.target_pid.get("bt-11")
+        fake("c112.5", "get_browser_state", {"target_id": "bt-11", "tab_id": "tab-1"},
+             {"content": [{"type": "text", "text": lab + V1}]})
+        read(h, "list_windows", {})
+        learned = r.hub.target_pid.get("bt-11")
+        world(windows={str(W_TERM): term})
+        read(h, "list_windows", {})
+        check("a target bound before its window's pid was known: the next list of every window gives its pid, and one "
+              "list after the browser quits ends a key its tab showed", unknown_then is None and learned == 50
+              and not cap.any_shield(), (unknown_then, learned, cap.any_shield()))
+    finally:
+        try:
+            h.close()
+        except Exception:      # noqa: BLE001
+            pass
+        r.stop()
+        base_world()
+    # c. the browsers' cap: a pid already kept never turns into an unknown one; a pid of 0 is unknown
+    st = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+
+    def tab_key(pids):
+        st.mask_message({"result": {"content": [{"type": "text", "text": lab + V1}]}}, None, 1, None,
+                        tab_pids=set(pids), tab_only=True)
+        return set(st.displays[None]["browsers"])
+    full = tab_key(range(1, secretmask.MAX_BROWSERS + 1))
+    again = tab_key({5})
+    st = secretmask.CaptureState("t", None, None, ttl=300, clock=lambda: 0.0)
+    zero = tab_key({0})
+    check("the browsers' cap: at 64 browsers, one already kept stays known (no unknown one added); a pid of 0 is an "
+          "unknown browser", None not in full and None not in again and None in zero, (len(full), None in again,
+                                                                                    None in zero))
+
+
 # --- review fixes, round 8: every window's shield (its own group) ----------------------------------------------------
 def fix8_shield_state_checks():
     print("# review fixes, round 8 (every window's shield, the state): every candidate counted, forms both ways, the "
@@ -4437,6 +4562,12 @@ open(os.path.join(d, name + ".cwd"), "w").write(os.getcwd() + " " + " ".join(sor
             res = cli(renv, bh, "--as", "fix/PART_PAGE", "--to", "keys", "--json")
             check("a browser in page mode (no text in its address bar): the fresh check asks the page tool, and it goes "
                   "through", res.returncode == 0 and jres(res).get("site") == FIX_SITE, res.stdout)
+            # (a key a read of a browser window by pid and window_id showed keeps every window's shield on until that
+            # browser goes: it quits here, one list)
+            w = json.load(open(os.path.join(STATE, "world.json")))
+            w["windows"].pop(str(W_FIX))
+            world(windows=w["windows"])
+            read(h, "list_windows", {})
             fix_world()
             n0 = len(calls("get_window_state"))
             res = cli(renv, "--from", "field", "--role", "text", "--name", "Code", "--window-id", str(W_FIX),
@@ -4981,6 +5112,8 @@ def main():
         safe("rounds 16-17: what ends every window's shield after a browser tab's key", fix16_measure_checks)
         safe("review fixes, round 17 (every window's shield: a key a tab's call showed)", fix17_shield_checks)
         safe("review fixes, round 17 (bind reads with more than one tab, --from field's site)", fix17_checks)
+        safe("review fixes, round 18 (every window's shield: batches, held values, the cap, bind reads, targets)",
+             fix18_checks)
         safe("review fixes, round 16 (every window's shield: a tab's picture)", fix16_shield_checks)
         scan_checks()
     finally:
