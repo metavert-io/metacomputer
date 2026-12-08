@@ -3670,7 +3670,8 @@ What is out of scope, and isn't engineered around:
    window and that isn't a tab's snapshot (any call with a `tab_id` or `target_id`: `get_browser_state`'s, and every
    tab tool's, `browser_click`, `browser_type`, `browser_navigate`...); never to a site the hub
    remembers for the window or a `--begin` shield's. A filtered read without the address bar, a page whose address
-   isn't https (`http:`, `file:`, `data:`, `about:blank`) or another tab binds none, and a handle with no site is refused
+   isn't https (`http:`, `file:`, `data:`, `about:blank`), another tab or a bind read listing more than one tab (a key in
+   another tab's title or url isn't the active tab's) binds none, and a handle with no site is refused
    while its window shows one (read the window whole for a handle of its site), or when the read can't say what its
    window shows. A read counts only when its reply was well formed, checked and about that window alone. The site is
    the toolbar's address bar in the tree (a tree cut short after it still has it), else the url the browser gives for
@@ -3808,7 +3809,12 @@ each of those with line breaks, tabs, quotes and backslashes escaped as
 the driver's markdown rows and JSON write them, non-ASCII as `\uXXXX` too, with its line breaks as spaces, and
 both), and finds it again by an exact
 search of every string of a message, at every position: a value inside a path, quotes, brackets or a sentence is
-found. It ends on reads alone, never on a clock: after a list of every window
+found. A key a browser tab's call showed (any call with a `tab_id` or `target_id`, a batch's steps too) keeps it on
+whatever reads show, since a read of a browser window shows only its active tab: it ends only on a list of every
+window, sent after that call and checked, that shows no window of that tab's browser (it quit: its pid from the bind
+read that minted the tab's target, the hub's own for that window; at most 256 targets kept, cleared on a driver
+reconnect), and for a target the hub can't place only on a restart of the hub or the owner's `metacomputer secrets release
+--all`; a key only such calls showed ends with that list. Otherwise it ends on reads alone, never on a clock: after a list of every window
 (`list_windows` with no `app`, `pid` or `on_screen_only`) sent after the last such read, a whole read of each window it
 names, searched whole, that shows none of those values, and then a list sent after those reads' replies arrived that
 names no window not so read (a window that appears joins them; a list counts only once its own reply was checked and
@@ -3826,8 +3832,7 @@ passed on, `sh`'s and `inspect`'s output included, and a list that isn't ends no
 (fail-closed): a handle pushed out by others, dropped as its window moved on or past its time, or a key too long for a
 handle, doesn't end it, and a window that can't be read whole (no accessibility tree, a refused read) keeps it on:
 then only that window closing (a list without it), the owner's `metacomputer secrets release --all` or a restart of
-the hub ends it: page-mode Chrome has no tree, so after a browser tab's snapshot showed a key it stays on until Chrome
-quits (or the owner releases it). While it's on, the note on a withheld screenshot and the refusals name each window
+the hub ends it. While it's on, the note on a withheld screenshot and the refusals name each window
 still to read and why its last read didn't count. The hub's own clipboard read for a `--from clipboard` or
 `--from selection` capture is that capture's window's, never every window's. While one is
 (or a `--begin` shield is on):
@@ -3836,8 +3841,9 @@ still to read and why its last read didn't count. The hub's own clipboard read f
   a note;
 - a browser tab's call (any call with a `tab_id` or `target_id`, in a batch's steps too) gets no picture, whatever
   window id it names (that says nothing of which tab it pictures: a background tab's, another window's): its
-  screenshot is turned off before it goes and taken out of its result. This holds too while the hub holds any value,
-  after every window's display ended;
+  screenshot is turned off before it goes and taken out of its result, and a screenshot file or a zoom it asks for is
+  refused. This holds too while the hub holds any value, after every window's display ended (with a note only when it
+  asked for a picture);
 - `zoom` of it, `get_desktop_state`, `parse_visual_regions`, a screenshot file, `run_script`, `replay_trajectory`,
   `metacomputer shot` and starting a driver recording are refused, in a call or in any step of `run_steps`, and a
   step's screenshot is turned off;
@@ -3876,7 +3882,7 @@ long for a handle, read from no one window).
 
 When detection misses a key, the fallbacks take it without returning it, each with `--window-id`, whose site is the
 page's: `--from field --role R --name N` (the hub reads the window once, its address bar and that one field from the
-same read: the vault's fill in reverse), `--from clipboard` (only inside a `--begin` shield on that window, which
+same read: the vault's fill in reverse; a site only another read gives, the browser's answer in page mode, refuses), `--from clipboard` (only inside a `--begin` shield on that window, which
 cleared the clipboard as it started; then it's overwritten) and `--from selection` (the clipboard cleared, the guest's
 own copy keys to the window, Ctrl+C or Cmd+C on macOS, from its manifest's `copy_keys`; nothing new is a refusal; then
 overwritten). Each refuses when the window's read can't say what it shows (the same read as a handle's capture:

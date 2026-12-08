@@ -168,7 +168,9 @@ All notable changes to metacomputer are recorded here. The format follows
   every tab it lists, and the action log holds such a read when any of them is on a rule's site; a list of more than
   256 tabs fails closed in both), "no site" needs the browser route to
   say the window isn't a browser's, errors, setup refusals, timeouts and url-less answers fail closed, a reply about
-  another window doesn't count, and `--from field|selection|clipboard` refuse when the read can't say; the handle a
+  another window doesn't count, and `--from field|selection|clipboard` refuse when the read can't say (`--from field`
+  takes its site only from the tree read that showed the field, never the browser's answer); a bind read listing more
+  than one tab binds no handle to the active tab's site (a key in another tab's title or url); the handle a
   capture goes on with is a copy of the one it checked (a read meanwhile binding it to a site changes nothing the
   capture records); the clipboard's, a script's, `parse_visual_regions`' and the desktop's results are unsure; a `--begin` shield's site
   counts only for calls that name its window (or none); the hub's own words are masked with no allowance for words.
@@ -193,8 +195,11 @@ All notable changes to metacomputer are recorded here. The format follows
   toward the budget, and a read of one window hashes nothing for the shield while it's off. A value seen with LF line
   breaks is also found with CRLF ones. A browser tab's call (a `tab_id` or `target_id`, a batch's step too) gets no
   picture while any shield is on or the hub holds any value, whatever window id it names: its screenshot is turned off
-  before it goes and taken out of its result. A key a page-mode tab's snapshot showed raises every window's shield,
-  which stays on until Chrome quits (its window has no tree to read whole; SECURITY.md says so).
+  before it goes and taken out of its result, and a screenshot file or a zoom it asks for is refused (its note only
+  when it asked for a picture). A key a browser tab's call showed keeps every window's shield on whatever reads show
+  (a read of a browser window shows only its active tab): it ends only on a checked list of every window that shows no
+  window of that tab's browser (its pid from the bind read that minted the target, the hub's own for the window), or,
+  when the hub can't tell the browser, on a restart; the desktop recording's blanking and `get` see it throughout.
 - **A result the hub's checks didn't finish no longer goes out as if checked** (`lib/hubguards/__init__.py` run_each;
   SECURITY.md "The hub and its guards", "Hidden page text"). The steps the hub runs on a call's result shared one try:
   one that raised skipped every step after it, and the answer still went out. A `run_steps` answer whose

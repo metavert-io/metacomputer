@@ -838,6 +838,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
         # What the hub learns from results is capped (the driver could send endless ids): oldest out first.
         self.app_of = collections.OrderedDict()      # guest pid -> app name (results, list_windows)
         self.window_pid = collections.OrderedDict()  # window id -> guest pid
+        self.target_pid = collections.OrderedDict()  # browser target id (a bind read's) -> its browser's guest pid
         self.window_title = collections.OrderedDict()  # window id -> (app name, title), trimmed and case folded
         self.snapshots = collections.OrderedDict()   # snapshot id -> (pid, window id, app name): whose tokens
         self.mpx_dirty = None       # None = unknown since connecting; True = a virtual-device route was used
@@ -1582,6 +1583,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
     def _reset_runtime(self):
         self.app_of.clear()
         self.window_pid.clear()
+        self.target_pid.clear()         # (a new runtime's target ids are new)
         self.window_title.clear()
         self.snapshots.clear()          # a new driver runtime: earlier element tokens mean nothing
         self.mpx_dirty = None
