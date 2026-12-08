@@ -3834,7 +3834,14 @@ counted, or 32 MiB hashed) isn't
 passed on, `sh`'s and `inspect`'s output included, and a list that isn't ends nothing. Until then screenshots stay withheld and the desktop recording blanked
 (fail-closed): a handle pushed out by others, dropped as its window moved on or past its time, or a key too long for a
 handle, doesn't end it, and a window that can't be read whole (no accessibility tree, a refused read) keeps it on:
-then only that window closing (a list without it) or a restart of the hub ends it. While it's on, the note on a withheld
+then only that window closing (a list without it) or a restart of the hub ends it. The one exception is the guest's
+own desktop: a window of an app its manifest names as part of it (`desktop_apps`; on Ubuntu the desktop window and the
+panels), by the app the hub's own list of windows names for that window id and pid (never the call's or the reply's
+words; matched whole, in any case), counts as read for every window's shield alone when its read shows no text: no
+`query`, `since`, `max_depth` or `display_only`, its tree asked for, not an error, and no element at all or only the
+driver's metadata fallback (its `x11_property_fallback_partial` code, one element: the window itself, labelled with
+its title in the list). Such a read ends no window's own display, binds no handle and sets no site, and doesn't count
+when it or the list showed a key; a window of any other app, or one whose read shows anything more, is judged as any. While it's on, the note on a withheld
 screenshot and the refusals name each window still to read and why its last read didn't count. The hub's own clipboard read for a `--from clipboard` or
 `--from selection` capture is that capture's window's, never every window's. While one is
 (or a `--begin` shield is on):

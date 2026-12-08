@@ -7,9 +7,11 @@ While a window shows a secret (or a `secrets capture --begin` shield is on), no 
 taken, no driver recording starts and no script runs, in a call or in any step of a batch; a read's screenshot is
 turned off instead, with a note. The hub's own text with the VM's words in it is masked with every value it holds."""
 import json
+import re
 
 import hub_notes
 import secretmask
+from guestkit import manifests as _guest_manifests, registry as _guests
 from hubguards import DONE, Refusal, answer_ok
 from hubguards.targets import TOKEN_RE, steps_of, window_keys
 
@@ -55,6 +57,24 @@ def tab_targets(tool, args):
         elif b not in (None, ""):
             out.append(None)
     return out
+
+
+# The guest's own desktop windows (its manifest's desktop_apps): a read of one that shows no text counts as read for
+# every window's shield (desktop_blank). The driver's code for a read that recovered only the window's metadata (no
+# accessibility tree: one element, the window itself), and what a read may not carry to count.
+METADATA_ONLY = "x11_property_fallback_partial"
+DESK_NOT = ("query", "since", "max_depth", "display_only")
+MAX_LISTED_APPS = 4096      # windows whose app and title the hub keeps from its lists (oldest out first)
+
+
+def desktop_apps():
+    """The apps that make up this computer's own desktop, from its guest's manifest (lowercased); none for a guest that
+    names none, or when it can't be read."""
+    try:
+        apps = _guest_manifests.manifest(_guests.of_env()).get("desktop_apps") or ()
+        return frozenset(a.strip().lower() for a in apps if isinstance(a, str) and a.strip())
+    except Exception:      # noqa: BLE001  (no manifest: no desktop windows)
+        return frozenset()
 
 
 def tab_call_alone(tool, args):
@@ -206,12 +226,15 @@ class SiteSecrets:
             # The hub's own read for a capture from a window (its clipboard): that window's, never every window's.
             one, wid = True, own
         site = secretmask.site_of(res, tool) if res is not None else None
-        listed, seen_ids, listed_pids = None, None, None
+        listed, seen_ids, listed_pids, list_rows = None, None, None, None
         if tool in ("list_windows", "launch_app") and res is not None and not res.get("isError"):
             sc = res.get("structuredContent") if isinstance(res.get("structuredContent"), dict) else {}
             ws = sc.get("windows") if isinstance(sc.get("windows"), list) else [sc] if tool == "launch_app" else None
             if isinstance(ws, list):
                 seen_ids = [w.get("window_id") if isinstance(w, dict) else None for w in ws]
+                if tool == "list_windows":
+                    list_rows = [(w.get("window_id"), w.get("pid"), w.get("app_name"), w.get("title"))
+                                 for w in ws[:MAX_LISTED_APPS] if isinstance(w, dict)]
                 if tool == "list_windows" and unfiltered_list(args):
                     listed = seen_ids
                     pairs = [(w.get("window_id"), w.get("pid")) if isinstance(w, dict) else (None, None) for w in ws]
@@ -237,6 +260,8 @@ class SiteSecrets:
         # A browser tab's call: the browsers its tabs are in (the bind read that minted each target said; None: can't
         # be told). A key it shows keeps every window's display on until a list shows none of them.
         tab_pids = ({self.target_browser(t) for t in tab_targets(tool, args)} if tab_snapshot(tool, args) else None)
+        # A read of one of the guest's own desktop windows that shows no text: read, for every window's shield alone.
+        desk = clean and self.desktop_blank(tool, args, res, wid, own)
         # A read of a browser window that lists its tabs (their urls and titles: a background tab's, or the address
         # bar's, which no window read shows): a key it shows keeps every window's display on until that browser goes.
         bind_pids = ({self.window_pid.get(wid) or ("w", wid)}
@@ -253,7 +278,9 @@ class SiteSecrets:
                                                     capture=key is not None and key in self.capture_ctx,
                                                     shown_site=site, more_sites=secretmask.tab_sites(res, tool),
                                                     tab_pids=tab_pids, tab_only=tab_call_alone(tool, args),
-                                                    bind_pids=bind_pids)
+                                                    bind_pids=bind_pids, desk_read=desk)
+        if list_rows is not None:
+            self.remember_listed(list_rows, n)
         # What a reply says of windows changes the hub's state only once it was checked (mask_message raises when it
         # can't be: nothing changes then). The reply's own site went to mask_message directly. The hub's own read
         # learns the site it showed (read before anything was masked) only now, and only from a result that isn't an
@@ -298,6 +325,68 @@ class SiteSecrets:
                                       self.capture.any_shield() or (tab_call and self.capture.held()))):
             shots = secretmask.strip_screens(res)
         return n, newly, shots
+    def remember_listed(self, rows, n):
+        """What a list_windows reply (any, a filtered one too) says of each window it names: (pid, app name, title),
+        the hub's own record for desktop_blank. One that showed a key or kept value (in a title) leaves none of its
+        windows recorded."""
+        for wid, pid, app, title in rows:
+            if not isinstance(wid, int) or isinstance(wid, bool):
+                continue
+            if (n or not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0 or not isinstance(app, str)
+                    or not isinstance(title, str)):
+                self.listed_apps.pop(wid, None)
+                continue
+            self.listed_apps[wid] = (pid, app.strip().lower(), title)
+            self.listed_apps.move_to_end(wid)
+            while len(self.listed_apps) > MAX_LISTED_APPS:
+                self.listed_apps.popitem(last=False)
+    def desktop_blank(self, tool, args, res, wid, own):
+        """Whether a read is of one of the guest's own desktop windows (its app, from the hub's own list record for
+        that window id and pid: never the call's or the reply's words, on the manifest's desktop_apps) and shows no
+        text: no query, since, max_depth or display_only, its tree asked for, not an error, and either no element at
+        all (nothing in its tree) or only the driver's metadata fallback (its degraded_reason code, one element, the
+        window itself, labelled with the window's title in the list). Such a read counts for every window's shield
+        alone: it ends no window's own display, binds no handle and sets no site."""
+        if tool != "get_window_state" or own is not None or not isinstance(res, dict) or res.get("isError"):
+            return False
+        if not isinstance(wid, int) or isinstance(wid, bool):
+            return False
+        if any(args.get(k) not in (None, False, "") for k in DESK_NOT) or args.get("max_depth") is not None:
+            return False
+        if args.get("include_accessibility_tree") is False:
+            return False
+        rec = self.listed_apps.get(wid)
+        if rec is None or rec[1] not in desktop_apps():
+            return False
+        lpid, _app, title = rec
+        sc = res.get("structuredContent") if isinstance(res.get("structuredContent"), dict) else {}
+        if args.get("pid") not in (None, lpid) or sc.get("pid") not in (None, lpid) or sc.get("window_id") not in (None,
+                                                                                                                  wid):
+            return False
+        els = sc.get("elements")
+        md = sc.get("tree_markdown") if isinstance(sc.get("tree_markdown"), str) else ""
+        total, got = sc.get("total_element_count"), sc.get("returned_element_count")
+        if total == 0 and got in (None, 0) and not els and not md.strip():
+            return True
+        reason = sc.get("degraded_reason")
+        if not isinstance(reason, str) or reason.split(":", 1)[0].strip() != METADATA_ONLY or total != 1 \
+                or got not in (None, 1):
+            return False
+        if els is not None:
+            if not (isinstance(els, list) and len(els) == 1 and isinstance(els[0], dict)):
+                return False
+            e = els[0]
+            if (str(e.get("role", "")).strip().lower() != "window" or e.get("label", e.get("name")) != title
+                    or e.get("value") not in (None, "")):
+                return False
+        lines = [x for x in md.split("\n") if x.strip()]
+        if len(lines) > 1 or (els is None and not lines):
+            return False
+        if lines:
+            m = re.fullmatch(r'\s*-\s*\[0\]\s+window\s+"(.*)"\s*', lines[0])
+            if not m or m.group(1) != title:
+                return False
+        return True
     def target_browser(self, target):
         """The browser a tab's target is in: its pid (the bind read that minted it), ("w", its window id) when only its
         window is known yet, None when the hub can't tell."""

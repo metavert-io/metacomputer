@@ -1369,7 +1369,7 @@ class CaptureState:
 
     def mask_message(self, msg, window=None, pid=None, site=None, whole=False, bind=None, tool_answer=True, shows=(),
                      seq=None, partial=None, capture=False, unsure=False, shown_site=None, more_sites=(), tab_pids=None,
-                     tab_only=False, bind_pids=None):
+                     tab_only=False, bind_pids=None, desk_read=False):
         """A message from the driver with every secret found (and every live handle's value) replaced by its handle,
         in place. window: the one window the message is about (None: it may be any window's, like a batch's or a
         script's result); bind: the window a new handle is bound to when window is None (a batch's own window); shows:
@@ -1403,7 +1403,8 @@ class CaptureState:
         none of them (windows_listed); tab_only: the call is a browser tab's call alone (no batch, no window named),
         whose display needs no window reads besides. bind_pids: for a read of a browser window that lists its tabs
         (their urls and titles, which no window read shows), its browser: a key it shows puts every window on display
-        too, ended as a tab call's is."""
+        too, ended as a tab call's is. desk_read: a read of window that is one of the guest's own desktop windows and
+        shows no text (site_secrets desktop_blank): read, for every window's display alone (none of its own ends)."""
         self.sweep()
         if seq is None:
             seq = self.next_seq()
@@ -1537,7 +1538,7 @@ class CaptureState:
                     if shown:
                         every["clean"].discard(window)
                         every["why"][window] = "it showed a value the shield saw"
-                    elif whole and not every["full"]:
+                    elif (whole or (desk_read and not n)) and not every["full"]:
                         # Read whole, none of its values: counts, and the list that ends it must come after this
                         # reply arrived (its number now, not its request's).
                         every["clean"].add(window)

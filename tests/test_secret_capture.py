@@ -186,6 +186,11 @@ for line in sys.stdin:
         if w.get("no_tree"):                     # (a window with no accessibility tree: a panel, a dock)
             els, text = [], ""
             total = 0
+        if w.get("metadata_only"):               # (the driver's fallback: only the window's own metadata, one element)
+            els = [{"element_index": 0, "role": "window", "label": w["title"], "element_token": "s00000001:0",
+                    "depth": 0}]
+            text = '- [0] window "%s"' % w["title"]
+            total = 1
         cap_ = a.get("max_elements") if isinstance(a.get("max_elements"), int) else W.get("default_cap")
         if isinstance(cap_, int) and not isinstance(a.get("max_elements"), int):
             els = els[:cap_]                     # (the real driver's default cap, 250, when the world asks for it)
@@ -197,12 +202,16 @@ for line in sys.stdin:
             text = "\n".join(text.split("\n")[:a["max_elements"]])
         shot = a.get("include_screenshot", True) is not False
         # As the real driver: the element list only when asked for (tree_format elements or both; markdown by default).
-        sc = {"pid": w["pid"], "window_id": int(w.get("report_window", a["window_id"])), "app_name": w["app"],
+        sc = {"pid": w["pid"], "window_id": int(w.get("report_window", a["window_id"])),
+              "app_name": w.get("report_app", w["app"]),
               "window_title": w["title"], "tree_markdown": text, "snapshot_id": "s00000001",
-              "truncated": bool(w.get("truncated")), "elements_complete": not w.get("truncated"),
+              "truncated": bool(w.get("truncated")),
+              "elements_complete": not w.get("truncated") and not w.get("metadata_only"),
               "returned_element_count": len(els), "total_element_count": total + (100 if w.get("truncated") else 0)}
         if a.get("tree_format") in ("elements", "both") or W.get("always_elements"):
             sc["elements"] = els
+        if w.get("degraded_reason"):
+            sc.update(degraded=True, degraded_reason=w["degraded_reason"])
         if shot:
             sc.update(screenshot_width=800, screenshot_height=600, screenshot_frame_valid=True)
         ok(mid, "window_id=%s pid=%s\n\n%s" % (a["window_id"], w["pid"], text), sc, images=1 if shot else 0)
@@ -1367,7 +1376,8 @@ def fix5_checks():
               "(the key gone)", not every_after_capture and not cap.any_shield(), cap.status())
         print("MEASURE: after a clipboard capture: 0 calls for every window (never raised); 1 whole read ends its window's")
         reset()
-        world(windows=dict(ordinary, **{str(W_PANEL): dict(ordinary[str(W_PANEL)], no_tree=True)}))
+        # (a window with no accessibility tree of an app that isn't the guest's own desktop's: a dock)
+        world(windows=dict(ordinary, **{str(W_PANEL): dict(ordinary[str(W_PANEL)], no_tree=True, app="plank")}))
         world(steps_text=f"Secret access key {SECRET}")
         read(h, "run_steps", {"window_id": W_SH, "steps": [{"tool": "press_key", "args": {"key": "Shift_L"}}]})
         world(steps_text=None)
@@ -1380,7 +1390,8 @@ def fix5_checks():
         read(h, "list_windows", {})
         stuck = cap.any_shield()
         g = read(h, "get_window_state", {"pid": 71, "window_id": W_SH})
-        check("a panel with no accessibility tree keeps it on (fail-closed), and the note says so and what ends it",
+        check("a dock with no accessibility tree (not one of the guest's own desktop apps) keeps it on (fail-closed), "
+              "and the note says so and what ends it",
               stuck and f"window {W_PANEL} (no accessibility tree)" in g.text and "hub stop" in g.text, g.text[:600])
     finally:
         try:
@@ -3333,6 +3344,122 @@ def fix18_checks():
                                                                                     None in zero))
 
 
+def fix18_desktop_checks():
+    print("# round 18 (every window's shield): the guest's own desktop windows that show no text count as read")
+    V1 = "Pc3Kq7Wz1Ln5" + "Vb8Rd2Tm6Hx4"
+    lab = "Secret access key "
+    W_DESK, W_TOP, W_LAUNCH, W_STRIP, W_ODD, W_SPOOF = 60, 61, 62, 63, 64, 65
+    # (the live VM's replies, 2026-12-08: the desktop window with no element, the top and launcher panels whole, the
+    # 3-pixel autohide strip with only the driver's metadata fallback)
+    desk = {
+        str(W_FF): {"pid": 70, "app": "firefox", "title": "Docs", "url": "https://docs.example.org/guide",
+                    "selection": None, "rows": [("text", "Row", "item")]},
+        str(W_DESK): {"pid": 80, "app": "Xfdesktop", "title": "Desktop", "url": None, "selection": None, "rows": [],
+                      "no_tree": True, "degraded_reason": "atspi_tree_empty"},
+        str(W_TOP): {"pid": 81, "app": "Xfce4-panel", "title": "xfce4-panel", "url": None, "selection": None,
+                     "rows": [("push button", f"Item {i}", "") for i in range(4)]},
+        str(W_LAUNCH): {"pid": 81, "app": "Xfce4-panel", "title": "xfce4-panel", "url": None, "selection": None,
+                        "rows": [("push button", f"Launcher {i}", "") for i in range(2)]},
+        str(W_STRIP): {"pid": 81, "app": "Xfce4-panel", "title": "xfce4-panel", "url": None, "selection": None,
+                       "rows": [], "metadata_only": True,
+                       "degraded_reason": "x11_property_fallback_partial: AT-SPI was unavailable and Cua Driver only "
+                                          "recovered window metadata"}}
+    world(windows=desk, steps_text=None)
+    r = Running()
+    h = mcomp_sdk.Hub(env=dict(r.env), kind="sdk", timeout=60).connect()
+    cap = r.hub.capture
+    out = {}
+    try:
+        def reset():
+            with cap.lock:
+                cap.displays.clear()
+                for x in list(cap.handles.values()):
+                    cap.handles.pop(x.hid).value = ""
+                cap._sync_shields()
+
+        def batch_key():
+            world(steps_text=lab + V1)
+            read(h, "run_steps", {"window_id": W_FF, "steps": [{"tool": "press_key", "args": {"key": "Shift_L"}}]})
+            world(steps_text=None)
+
+        def cycle(windows, extra=None):
+            agent = []
+
+            def step(tool, args):
+                agent.append(tool)
+                return read(h, tool, args)
+            step("list_windows", {})
+            for w_ in sorted(windows):
+                a_ = {"pid": windows[w_]["pid"], "window_id": int(w_), "include_screenshot": False,
+                      "max_elements": 5000}
+                a_.update((extra or {}).get(int(w_), {}))
+                step("get_window_state", a_)
+            step("list_windows", {})
+            return agent
+        # the live desktop: a batch's key, then a list, a whole read of each window and a list end every window's shield
+        reset()
+        batch_key()
+        with cap.lock:
+            cap._display_on(W_DESK, time.time(), True)          # (the desktop window's own display: never ended so)
+            cap.displays[W_DESK]["seq"] = cap._seq
+        raised = None in cap.displays
+        agent = cycle(desk)
+        ended = None not in cap.displays
+        own_kept = W_DESK in cap.displays
+        print(f"MEASURE: every window's shield after a batch showed a key, on the desktop the live VM lists (its desktop "
+              f"window, three panels, Firefox): {len(agent)} calls ({', '.join(agent)}): ended {ended}")
+        check("the guest's own desktop windows that show no text (no element; only the window's metadata) count as read: "
+              "a list, a whole read of each window and a list end every window's shield on that desktop; the desktop "
+              "window's own display stays", raised and ended and own_kept and len(agent) == 7,
+              (raised, ended, own_kept, agent))
+        # an app that isn't the desktop's, with no element: doesn't count
+        reset()
+        odd = dict(desk, **{str(W_ODD): {"pid": 82, "app": "conky", "title": "conky", "url": None, "selection": None,
+                                         "rows": [], "no_tree": True}})
+        world(windows=odd)
+        batch_key()
+        cycle(odd)
+        out["another app"] = None in cap.displays
+        # a desktop app with a real tree read in part: doesn't count
+        reset()
+        world(windows=desk)
+        batch_key()
+        cycle(desk, {W_TOP: {"max_elements": 2}})
+        out["a panel read in part"] = None in cap.displays
+        # an app named the desktop's by the call and the reply (the list names another): doesn't count
+        reset()
+        spoof = dict(desk, **{str(W_SPOOF): {"pid": 83, "app": "mousepad", "title": "Untitled", "url": None,
+                                             "selection": None, "rows": [], "no_tree": True,
+                                             "report_app": "Xfdesktop"}})
+        world(windows=spoof)
+        batch_key()
+        cycle(spoof, {W_SPOOF: {"app": "Xfdesktop"}})
+        out["a call and reply naming the desktop's app"] = None in cap.displays
+        # a guest that names no desktop apps (macOS): as before
+        reset()
+        world(windows=desk)
+        batch_key()
+        saved_guest = os.environ.get("MCOMP_GUEST")
+        os.environ["MCOMP_GUEST"] = "macos"
+        try:
+            cycle(desk)
+        finally:
+            os.environ.pop("MCOMP_GUEST", None) if saved_guest is None else os.environ.__setitem__("MCOMP_GUEST",
+                                                                                                   saved_guest)
+        out["a guest naming no desktop apps"] = None in cap.displays
+        check("it doesn't count for an app that isn't the desktop's, a desktop app's tree read in part, an app the call "
+              "and reply name the desktop's (the hub's list names another), or a guest that names none: every window's "
+              "shield stays on", all(out.values()), out)
+    finally:
+        try:
+            h.close()
+        except Exception:      # noqa: BLE001
+            pass
+        r.stop()
+        world(steps_text=None)
+        base_world()
+
+
 # --- review fixes, round 8: every window's shield (its own group) ----------------------------------------------------
 def fix8_shield_state_checks():
     print("# review fixes, round 8 (every window's shield, the state): every candidate counted, forms both ways, the "
@@ -5114,6 +5241,7 @@ def main():
         safe("review fixes, round 17 (bind reads with more than one tab, --from field's site)", fix17_checks)
         safe("review fixes, round 18 (every window's shield: batches, held values, the cap, bind reads, targets)",
              fix18_checks)
+        safe("round 18 (every window's shield: the guest's own desktop windows)", fix18_desktop_checks)
         safe("review fixes, round 16 (every window's shield: a tab's picture)", fix16_shield_checks)
         scan_checks()
     finally:

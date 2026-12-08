@@ -160,7 +160,11 @@ All notable changes to metacomputer are recorded here. The format follows
   restart; the desktop recording's blanking and `get` see it throughout. A key a bind read shows in its tabs' urls or
   titles does the same; a batch with a tab step, or a tab call naming a window, also needs the window reads; at most 64
   browsers are kept (a pid of 0 is one the hub can't tell), and a tab call's screenshot file or zoom is refused while a
-  value is held.
+  value is held. On a real Ubuntu computer the desktop window (no accessibility tree) and the panels' autohide strip
+  (only the window's metadata) never read whole, so every window's shield from a key read outside one window never
+  ended there: a guest's manifest now names the apps of its own desktop (`desktop_apps`; Ubuntu: the desktop and the
+  panels), and a read of one of their windows (by the hub's own list) that shows no text counts as read for every
+  window's shield alone.
 - **A result the hub's checks didn't finish no longer goes out as if checked** (`lib/hubguards/__init__.py` run_each;
   SECURITY.md "The hub and its guards", "Hidden page text"). The steps the hub runs on a call's result shared one try:
   one that raised skipped every step after it, and the answer still went out. A `run_steps` answer whose

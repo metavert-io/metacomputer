@@ -5229,7 +5229,7 @@ def capture_claims():
          lambda m: secretmask.DIGEST_Q == 8 and "heads = map(hash, map(s.__getitem__, map(slice, count(), range(DIGEST_Q, len(s) + 1))))" in sm
          and "h = base.copy()" in sm and "if dg in digests:" in sm and "return hashlib.sha256(salt + value.encode(\"utf-8\", \"surrogateescape\")).digest()" in sm),
         ("SECURITY.md", r"a whole read of each window it\s+names, searched whole, that shows none of those values, and then a list sent after those reads' replies arrived that\s+names no window not so read \(a window that appears joins them; a list counts only once its own reply was checked and\s+showed no secret; a list that names no window ends nothing; a window that left a list and came back is read again; a\s+read that isn't whole leaves a window read whole before as it was, unless it shows one of the values\)",
-         lambda m: 'elif whole and not every["full"]:' in sm and 'every["last_clean"] = max(every["last_clean"], self._seq)' in sm
+         lambda m: 'elif (whole or (desk_read and not n)) and not every["full"]:' in sm and 'every["last_clean"] = max(every["last_clean"], self._seq)' in sm
          and 'if not ints - d["clean"]:' in sm and 'if seq > d["last_clean"]:' in sm and "if not complete or not ints:" in sm
          and "if listed is not None and not n:" in hub and 'elif window not in every["clean"]:' in sm
          and 'return (args.get("app") is None and args.get("pid") is None' in hub and 'd["until"]' not in sm),
@@ -5402,6 +5402,22 @@ def capture_claims():
         ("skills/metacomputer/SECRETS.md", r"page-mode Chrome shows its page only in a tab snapshot \(`get_browser_state` with `target_id` and `tab_id`; the bind "
          r"read, with `pid` and `window_id`, returns only the target and its tabs, never the page\)",
          lambda m: '"bound", {"target_id": "bt-%s" % a.get("window_id"), "tabs": [' in raw("tests/test_secret_capture.py")),
+        ("SECURITY.md", r"The one exception is the guest's\s+own desktop: a window of an app its manifest names as part of it \(`desktop_apps`; on Ubuntu the desktop window and the\s+"
+         r"panels\), by the app the hub's own list of windows names for that window id and pid \(never the call's or the reply's\s+"
+         r"words; matched whole, in any case\), counts as read for every window's shield alone when its read shows no text: no\s+"
+         r"`query`, `since`, `max_depth` or `display_only`, its tree asked for, not an error, and no element at all or only the\s+"
+         r"driver's metadata fallback \(its `(\w+)` code, one element: the window itself, labelled with\s+its title in the list\)",
+         lambda m: 'METADATA_ONLY = "%s"' % m[1] in hub and 'DESK_NOT = ("query", "since", "max_depth", "display_only")' in hub
+         and "desk = clean and self.desktop_blank(tool, args, res, wid, own)" in hub
+         and "if rec is None or rec[1] not in desktop_apps():" in hub
+         and 'apps = _guest_manifests.manifest(_guests.of_env()).get("desktop_apps") or ()' in hub
+         and "self.listed_apps[wid] = (pid, app.strip().lower(), title)" in hub
+         and "elif (whole or (desk_read and not n)) and not every[\"full\"]:" in sm
+         and '"desktop_apps": ["Xfdesktop", "Xfce4-panel"]' in raw("guests/ubuntu/manifest.json")
+         and "desktop_apps" not in raw("guests/macos/manifest.json")
+         and "def fix18_desktop_checks():" in raw("tests/test_secret_capture.py")),
+        ("skills/metacomputer/SECRETS.md", r"on Ubuntu the desktop and its panels count as read when they show no text",
+         lambda m: '"desktop_apps": ["Xfdesktop", "Xfce4-panel"]' in raw("guests/ubuntu/manifest.json")),
         ("SECURITY.md", r"`metacomputer get` and `task finish` refuse while the hub holds a value or a window is on display",
          lambda m: 'capture_gate check --what "metacomputer get" || gate=$?' in cli
          and 'capture_gate check --what "metacomputer task finish' in cli and "def live(env=None):" in gate),
