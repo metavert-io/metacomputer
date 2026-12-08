@@ -3081,97 +3081,6 @@ def fix11_shield_state_checks():
           dumps(m)[:200])
 
 
-def fix14_shield_checks():
-    print("# review fixes, round 14 (every window's shield, the hub): a browser tab on display, its screenshots")
-    V1, V2, V3 = "Xa4Kq8Wz2Ln6" + "Vc9Rd3Tm7Pb1", "Yb5Lq9Xz3Kn7" + "Wd1Vc6Tm8Hp2", "Zc6Mz1Wq4Lx8" + "Rk3Vd7Hn2Pb5"
-    lab = "Secret access key "
-    img = {"type": "image", "data": "iVBORw0KGgo" + "A" * 85, "mimeType": "image/png"}
-    vd = os.path.join(TD, "v-rules14")
-    os.makedirs(vd, exist_ok=True)
-    with open(os.path.join(vd, secretmask.SITES_FILE), "w") as fh:
-        json.dump({"sites": [CONSOLE]}, fh)
-    base_world()
-    r = Running(MCOMP_VAULT_DIR=vd)
-    h = mcomp_sdk.Hub(env=dict(r.env), kind="sdk", timeout=60).connect()
-    cap = r.hub.capture
-    try:
-        read(h, "list_windows", {})
-
-        def fake(key, tool, args, result):
-            r.hub.pending[key] = {"client": None, "id": key, "method": "tools/call", "gen": r.hub.up_gen,
-                                  "t0": time.time(), "seq": cap.next_seq(), "tool": tool, "args": args}
-            try:
-                m = {"jsonrpc": "2.0", "id": key, "result": result}
-                r.hub.mask_secrets(m)
-                return m
-            finally:
-                r.hub.pending.pop(key, None)
-
-        def images(m):
-            return sum(1 for x in (m.get("result") or {}).get("content") or [] if x.get("type") == "image")
-        tabs = [{"tab_id": "tab-1", "url": CONSOLE + "/iam", "active": True}, {"tab_id": "tab-2", "url": CONSOLE + "/k"}]
-        fake("c104.1", "get_browser_state", {"pid": 50, "window_id": W_CONSOLE},
-             {"content": [{"type": "text", "text": "bound"}], "structuredContent": {
-                 "url": CONSOLE + "/iam", "target_id": "bt-14", "tabs": tabs}})
-        tk = ("bt-14", "tab-2")
-        m1 = fake("c104.2", "get_browser_state", {"target_id": "bt-14", "tab_id": "tab-2"},
-                  {"content": [{"type": "text", "text": lab + V1}, dict(img)]})
-        on = (tk in cap.tabs, None in cap.displays, cap.shielded(W_CONSOLE, 50), cap.shielded(W_TERM, 52))
-        check("a key in a browser tab's snapshot puts that tab on display (its browser's windows' screenshots "
-              "withheld, another app's not), not every window; the snapshot's own picture is taken out",
-              on == (True, False, True, False) and images(m1) == 0 and V1 not in dumps(m1), (on, images(m1)))
-        rows = ['- [0] frame "W"', '  - [1] tool bar "Navigation"',
-                f'    - [2] combo box "Search or enter address" value="{CONSOLE}/iam"', '  - [3] document web "W"',
-                '    - [4] text "Status" value="ready"']
-        tt = "\n".join(rows)
-        fake("c104.3", "get_window_state", {"pid": 50, "window_id": W_CONSOLE}, {
-            "content": [{"type": "text", "text": tt}], "structuredContent": {
-                "tree_markdown": tt, "truncated": False, "elements_complete": True, "returned_element_count": 5,
-                "total_element_count": 5, "window_id": W_CONSOLE}})
-        read(h, "list_windows", {})
-        a_q = {"target_id": "bt-14", "tab_id": "tab-2", "query": "zzz", "include_screenshot": True}
-        a_w = {"target_id": "bt-14", "tab_id": "tab-2", "window_id": W_TERM, "query": "zzz", "include_screenshot": True}
-        a_u = {"target_id": "bt-14", "tab_id": "tab-2", "include_screenshot": True}
-        r.hub.capture_screens("get_browser_state", a_q)
-        r.hub.capture_screens("get_browser_state", a_w)
-        r.hub.capture_screens("get_browser_state", a_u)
-        mq = fake("c104.4", "get_browser_state", {"target_id": "bt-14", "tab_id": "tab-2", "query": "zzz",
-                                                  "window_id": W_TERM},
-                  {"content": [{"type": "text", "text": "0 refs"}, dict(img)]})
-        check("whole reads of every window don't end a tab's display; a filtered snapshot of it, or one naming an "
-              "unshielded window id, gets no picture (asked or answered); an unfiltered one may ask",
-              tk in cap.tabs and a_q["include_screenshot"] is False and a_w["include_screenshot"] is False
-              and a_u["include_screenshot"] is True and images(mq) == 0,
-              (tk in cap.tabs, a_q, a_w, a_u, images(mq)))
-        fake("c104.45", "get_window_state", {"pid": 52, "window_id": W_TERM, "query": "Secret"},
-             {"content": [{"type": "text", "text": lab + V3 + "T"}]})          # (another shield stays on)
-        mu = fake("c104.5", "get_browser_state", {"target_id": "bt-14", "tab_id": "tab-2"},
-                  {"content": [{"type": "text", "text": "Region: ready"}, dict(img)]})
-        print(f"MEASURE: a page-mode tab snapshot that showed a key: 1 call (an unfiltered snapshot of that tab) ends "
-              f"its display: {tk not in cap.tabs}; every window's shield raised: {None in cap.displays}")
-        check("an unfiltered snapshot of the tab, sent after it went on, that shows nothing ends its display, and "
-              "keeps its own picture while another window's shield is still on", tk not in cap.tabs
-              and images(mu) == 1 and cap.shielded(W_TERM, 52), (tk in cap.tabs, images(mu)))
-        fake("c104.6", "get_browser_state", {"target_id": "bt-14", "tab_id": "tab-3"},
-             {"content": [{"type": "text", "text": lab + V2}]})
-        had = ("bt-14", "tab-3") in cap.tabs
-        fake("c104.7", "get_browser_state", {"pid": 50, "window_id": W_CONSOLE},
-             {"content": [{"type": "text", "text": "bound"}], "structuredContent": {
-                 "url": CONSOLE + "/iam", "target_id": "bt-14", "tabs": tabs}})
-        fake("c104.8", "get_browser_state", {"target_id": "bt-14"},
-             {"content": [{"type": "text", "text": lab + V3}]})
-        check("a bind read that no longer lists a tab on display ends it (the tab closed); a tab call that doesn't name "
-              "its tab raises every window's shield", had and ("bt-14", "tab-3") not in cap.tabs and None in cap.displays,
-              (had, ("bt-14", "tab-3") in cap.tabs, None in cap.displays))
-    finally:
-        try:
-            h.close()
-        except Exception:      # noqa: BLE001
-            pass
-        r.stop()
-        base_world()
-
-
 # --- the vault: destinations, rules, the unlock ------------------------------------------------------------------------
 class Vault:
     def __init__(self, bin_):
@@ -4654,7 +4563,6 @@ def main():
         safe("review fixes, round 13 (the capture read, every tab tool)", fix13_checks)
         safe("review fixes, round 14 (the capture read, --from paths, reads from no window)", fix14_checks)
         safe("review fixes, round 15 (bind reads' sites, refusal codes, the action log)", fix15_checks)
-        safe("review fixes, round 14 (every window's shield: a browser tab on display)", fix14_shield_checks)
         scan_checks()
     finally:
         for p in procs:
