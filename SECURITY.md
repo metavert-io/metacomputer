@@ -3831,6 +3831,10 @@ window still to read and why its last read didn't count. The hub's own clipboard
 - a read of that window goes to the driver without a screenshot (`include_screenshot: false`), and a screenshot in
   any result about it (the read that found the key included), or in any batch's or script's result, is taken out, with
   a note;
+- a browser tab's call (any call with a `tab_id` or `target_id`, in a batch's steps too) gets no picture, whatever
+  window id it names (that says nothing of which tab it pictures: a background tab's, another window's): its
+  screenshot is turned off before it goes and taken out of its result. This holds too while the hub holds any value,
+  after every window's display ended;
 - `zoom` of it, `get_desktop_state`, `parse_visual_regions`, a screenshot file, `run_script`, `replay_trajectory`,
   `metacomputer shot` and starting a driver recording are refused, in a call or in any step of `run_steps`, and a
   step's screenshot is turned off;

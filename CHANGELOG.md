@@ -146,7 +146,9 @@ All notable changes to metacomputer are recorded here. The format follows
   full); a kept value is also found where a page shows the hub's handle brackets, and an escaped `\b` or `\f` fails
   closed. Values the shield already holds take none of its room, a value that can't be searched for still counts
   toward the budget, and a read of one window hashes nothing for the shield while it's off. A value seen with LF line
-  breaks is also found with CRLF ones.
+  breaks is also found with CRLF ones. A browser tab's call (a `tab_id` or `target_id`, a batch's step too) gets no
+  picture while any shield is on or the hub holds any value, whatever window id it names: its screenshot is turned off
+  before it goes and taken out of its result.
 - **A result the hub's checks didn't finish no longer goes out as if checked** (`lib/hubguards/__init__.py` run_each;
   SECURITY.md "The hub and its guards", "Hidden page text"). The steps the hub runs on a call's result shared one try:
   one that raised skipped every step after it, and the answer still went out. A `run_steps` answer whose

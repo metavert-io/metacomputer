@@ -5273,7 +5273,7 @@ def capture_claims():
         ("SECURITY.md", r"Strength counts every site a call touches: the\s+one its reply shows \(a tab's snapshot with no window id too; every tab a bind read lists\), the one the hub remembers for each window it names, and a\s+`--begin` shield's when the call names its window \(or names no window and no pid\). A tab's snapshot counts as a target\s+the hub can't place: strong while any rule or display exists, whatever its reply shows",
          lambda m: "shown_site=site, more_sites=" in hub and "or any(s and s in rules for s in touched)" in sm
          and "touched = ([own_site, shown_site, begun[\"site\"] if begun_here else None] + [self.site_for(w) for w in mine]" in sm
-         and "more_sites=secretmask.tab_sites(res, tool)," in hub
+         and "more_sites=secretmask.tab_sites(res, tool))" in hub
          and "begun_here = begun is not None and (begun[\"window_id\"] is None or begun[\"window_id\"] in mine" in sm
          and "unsure=bool(unresolved) or tab_snapshot(tool, args)\n" in hub),
         ("SECURITY.md", r"so do the clipboard's, a\s+script's, `parse_visual_regions`' and the desktop's results, and a read that names no window",
@@ -5348,7 +5348,16 @@ def capture_claims():
          and hub.count("if placeholder(value):") == 2 and "value = self.capture.unmask(raw, strict=True)" in hub
          and "return None if strict and lost else out" in sm),
         ("SECURITY.md", r"A result that showed a key loses its own screenshots, even when nothing stays on display after it",
-         lambda m: "if res is not None and (n or (self.capture.shielded(wid) if clean else self.capture.any_shield())):" in hub),
+         lambda m: "if res is not None and (n or (self.capture.shielded(wid) if clean else\n" in hub
+         and "self.capture.any_shield() or (tab_call and self.capture.held()))):" in hub),
+        ("SECURITY.md", r"a browser tab's call \(any call with a `tab_id` or `target_id`, in a batch's steps too\) gets no picture, whatever\s+"
+         r"window id it names .*?its\s+screenshot is turned off before it goes and taken out of its result. This holds too while the hub "
+         r"holds any value,\s+after every window's display ended",
+         lambda m: "if self.capture.any_shield() or self.capture.held():" in hub
+         and 'tabbed = [(name, args)] + (list(steps_of(args)) if name == "run_steps" else [])' in hub
+         and 'if isinstance(a, dict) and tab_snapshot(tool, a) and a.get("include_screenshot") is not False:' in hub
+         and "tab_call = tab_snapshot(tool, args)" in hub
+         and "self.capture.any_shield() or (tab_call and self.capture.held()))):" in hub),
         ("SECURITY.md", r"`metacomputer get` and `task finish` refuse while the hub holds a value or a window is on display",
          lambda m: 'capture_gate check --what "metacomputer get" || gate=$?' in cli
          and 'capture_gate check --what "metacomputer task finish' in cli and "def live(env=None):" in gate),

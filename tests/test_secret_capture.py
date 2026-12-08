@@ -3081,6 +3081,75 @@ def fix11_shield_state_checks():
           dumps(m)[:200])
 
 
+def fix16_shield_checks():
+    print("# review fixes, round 16 (every window's shield, the hub): a browser tab's call gets no picture while any "
+          "shield is on or a value held")
+    V1 = "Ha5Kq8Wz2Ln6" + "Vc9Rd3Tm7Pb1"
+    lab = "Secret access key "
+    img = {"type": "image", "data": "iVBORw0KGgo" + "A" * 85, "mimeType": "image/png"}
+    vd = os.path.join(TD, "v-rules16")
+    os.makedirs(vd, exist_ok=True)
+    with open(os.path.join(vd, secretmask.SITES_FILE), "w") as fh:
+        json.dump({"sites": [CONSOLE]}, fh)
+    base_world()
+    r = Running(MCOMP_VAULT_DIR=vd)
+    h = mcomp_sdk.Hub(env=dict(r.env), kind="sdk", timeout=60).connect()
+    cap = r.hub.capture
+    try:
+        read(h, "list_windows", {})
+
+        def fake(key, tool, args, result):
+            r.hub.pending[key] = {"client": None, "id": key, "method": "tools/call", "gen": r.hub.up_gen,
+                                  "t0": time.time(), "seq": cap.next_seq(), "tool": tool, "args": args}
+            try:
+                m = {"jsonrpc": "2.0", "id": key, "result": result}
+                r.hub.mask_secrets(m)
+                return m
+            finally:
+                r.hub.pending.pop(key, None)
+
+        def images(m):
+            return sum(1 for x in (m.get("result") or {}).get("content") or [] if x.get("type") == "image")
+        # audit 13 scenario A: a key in a background tab; then a filtered snapshot of that tab asks for its picture
+        fake("c107.1", "get_browser_state", {"target_id": "bt-1", "tab_id": "tab-2"},
+             {"content": [{"type": "text", "text": lab + V1}]})
+        every = None in cap.displays
+        a_q = {"target_id": "bt-1", "tab_id": "tab-2", "query": "zzz_no_match", "include_screenshot": True}
+        r.hub.capture_screens("get_browser_state", a_q)
+        mq = fake("c107.2", "get_browser_state", {"target_id": "bt-1", "tab_id": "tab-2", "query": "zzz_no_match"},
+                  {"content": [{"type": "text", "text": "0 refs"}, dict(img)]})
+        with cap.lock:
+            cap.displays.clear()                              # (as if every window had been read whole and listed)
+        a_h = {"target_id": "bt-1", "tab_id": "tab-2", "include_screenshot": True, "snapshot_format": "semantic_v2"}
+        r.hub.capture_screens("get_browser_state", a_h)
+        mh = fake("c107.3", "get_browser_state", {"target_id": "bt-1", "tab_id": "tab-2"},
+                  {"content": [{"type": "text", "text": "Region: ready"}, dict(img)]})
+        check("a key in a browser tab raises every window's shield; while any shield is on, or the key's value is held "
+              "after the window reads ended it, a tab's snapshot gets no picture, asked or answered (filtered or not)",
+              every and a_q["include_screenshot"] is False and images(mq) == 0 and a_h["include_screenshot"] is False
+              and images(mh) == 0, (every, a_q, images(mq), a_h, images(mh)))
+        # audit 13 scenario B: a tab call naming an unshielded window id while another window is shielded
+        with cap.lock:
+            for x in list(cap.handles.values()):
+                cap.handles.pop(x.hid).value = ""
+            cap.displays[W_CONSOLE] = {"since": 0, "strong": True, "seq": cap._seq}
+        a_w = {"target_id": "bt-1", "tab_id": "tab-secret", "window_id": W_TERM, "query": "zzz_no_match",
+               "include_screenshot": True}
+        r.hub.capture_screens("get_browser_state", a_w)
+        mw = fake("c107.4", "get_browser_state", {"target_id": "bt-1", "tab_id": "tab-secret", "window_id": W_TERM},
+                  {"content": [{"type": "text", "text": "0 refs"}, dict(img)]})
+        check("a tab's call naming a window that isn't shielded gets no picture while another window's shield is on (its "
+              "window id is never trusted for it)", a_w["include_screenshot"] is False and images(mw) == 0,
+              (a_w, images(mw)))
+    finally:
+        try:
+            h.close()
+        except Exception:      # noqa: BLE001
+            pass
+        r.stop()
+        base_world()
+
+
 # --- the vault: destinations, rules, the unlock ------------------------------------------------------------------------
 class Vault:
     def __init__(self, bin_):
@@ -4563,6 +4632,7 @@ def main():
         safe("review fixes, round 13 (the capture read, every tab tool)", fix13_checks)
         safe("review fixes, round 14 (the capture read, --from paths, reads from no window)", fix14_checks)
         safe("review fixes, round 15 (bind reads' sites, refusal codes, the action log)", fix15_checks)
+        safe("review fixes, round 16 (every window's shield: a tab's picture)", fix16_shield_checks)
         scan_checks()
     finally:
         for p in procs:

@@ -219,7 +219,10 @@ class SiteSecrets:
         shots = 0
         # A message that showed a secret loses its own screenshots whatever is on display after it (a value no handle
         # holds, too long for one, puts no window on display for long); and any while a window is.
-        if res is not None and (n or (self.capture.shielded(wid) if clean else self.capture.any_shield())):
+        # (a tab's call keeps no picture while any shield is on or any value is held: secretmask's held())
+        tab_call = tab_snapshot(tool, args)
+        if res is not None and (n or (self.capture.shielded(wid) if clean else
+                                      self.capture.any_shield() or (tab_call and self.capture.held()))):
             shots = secretmask.strip_screens(res)
         return n, newly, shots
     @staticmethod
@@ -283,16 +286,24 @@ class SiteSecrets:
         """While a window shows a secret (or a --begin shield is on): (refusal, None) for a screenshot of a shielded
         window or of the desktop, a screenshot file, a driver recording or a script (which can take any of them), in
         a call or in any step of a batch; (None, note) once a read's screenshot was turned off (args changed in place);
-        (None, None) otherwise."""
+        (None, None) otherwise. A browser tab's call (tab_id, target_id) gets no picture while any shield is on or any
+        value held: its window_id says nothing of the tab it pictures (a background tab, another window's)."""
+        note = None
+        if self.capture.any_shield() or self.capture.held():
+            tabbed = [(name, args)] + (list(steps_of(args)) if name == "run_steps" else [])
+            for tool, a in tabbed:
+                if isinstance(a, dict) and tab_snapshot(tool, a) and a.get("include_screenshot") is not False:
+                    if tool == "get_browser_state" or a.get("include_screenshot"):
+                        a["include_screenshot"] = False
+                        note = secretmask.SHIELD_NOTE
         if not self.capture.any_shield():
-            return None, None
+            return None, note
 
         def shielded(w):
             return self.capture.shielded(w) if isinstance(w, int) and not isinstance(w, bool) else True
 
         def files(a):
             return any(isinstance(a.get(k), str) and a.get(k) for k in ("screenshot_out_file", "output_dir", "dir"))
-        note = None
         calls = [(name, args, args.get("window_id"))]
         if name == "run_steps":
             calls += [(t, a, a.get("window_id", args.get("window_id"))) for t, a in steps_of(args)]
