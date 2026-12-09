@@ -207,7 +207,8 @@ All notable changes to metacomputer are recorded here. The format follows
   (only the window's metadata) never read whole, so every window's shield from a key read outside one window never
   ended there: a guest's manifest now names the apps of its own desktop (`desktop_apps`; Ubuntu: the desktop and the
   panels), and a read of one of their windows (by the hub's own list) that shows no text counts as read for every
-  window's shield alone.
+  window's shield alone: no element but its frame's line, or only the driver's metadata fallback (the window itself,
+  its one action), each with the listed title and nothing more, as the live computer answers.
 - **A result the hub's checks didn't finish no longer goes out as if checked** (`lib/hubguards/__init__.py` run_each;
   SECURITY.md "The hub and its guards", "Hidden page text"). The steps the hub runs on a call's result shared one try:
   one that raised skipped every step after it, and the answer still went out. A `run_steps` answer whose

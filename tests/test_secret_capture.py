@@ -176,6 +176,16 @@ for line in sys.stdin:
         if a.get("app") is not None:
             ws = [x for x in ws if str(a["app"]).lower() in x["app_name"].lower()]
         ok(mid, "%d windows" % len(ws), {"windows": ws})
+    elif name == "get_window_state" and w and w.get("verbatim"):
+        # (a reply recorded from a live computer: its structured fields as they were, the element list only for
+        # tree_format elements or both, the markdown for markdown (the default) or both)
+        sc = dict(w["verbatim"])
+        fmt = a.get("tree_format") or "markdown"
+        if fmt not in ("elements", "both"):
+            sc.pop("elements", None)
+        if fmt == "elements":
+            sc.pop("tree_markdown", None)
+        ok(mid, "window_id=%s pid=%s\n\n%s" % (a["window_id"], w["pid"], sc.get("tree_markdown") or ""), sc)
     elif name == "get_window_state" and w:
         text, els = tree(w)
         total = len(els)
@@ -186,11 +196,6 @@ for line in sys.stdin:
         if w.get("no_tree"):                     # (a window with no accessibility tree: a panel, a dock)
             els, text = [], ""
             total = 0
-        if w.get("metadata_only"):               # (the driver's fallback: only the window's own metadata, one element)
-            els = [{"element_index": 0, "role": "window", "label": w["title"], "element_token": "s00000001:0",
-                    "depth": 0}]
-            text = '- [0] window "%s"' % w["title"]
-            total = 1
         cap_ = a.get("max_elements") if isinstance(a.get("max_elements"), int) else W.get("default_cap")
         if isinstance(cap_, int) and not isinstance(a.get("max_elements"), int):
             els = els[:cap_]                     # (the real driver's default cap, 250, when the world asks for it)
@@ -206,7 +211,7 @@ for line in sys.stdin:
               "app_name": w.get("report_app", w["app"]),
               "window_title": w["title"], "tree_markdown": text, "snapshot_id": "s00000001",
               "truncated": bool(w.get("truncated")),
-              "elements_complete": not w.get("truncated") and not w.get("metadata_only"),
+              "elements_complete": not w.get("truncated"),
               "returned_element_count": len(els), "total_element_count": total + (100 if w.get("truncated") else 0)}
         if a.get("tree_format") in ("elements", "both") or W.get("always_elements"):
             sc["elements"] = els
@@ -3546,22 +3551,35 @@ def fix18_desktop_checks():
     print("# round 18 (every window's shield): the guest's own desktop windows that show no text count as read")
     V1 = "Pc3Kq7Wz1Ln5" + "Vb8Rd2Tm6Hx4"
     lab = "Secret access key "
-    W_DESK, W_TOP, W_LAUNCH, W_STRIP, W_ODD, W_SPOOF = 60, 61, 62, 63, 64, 65
-    # (the live VM's replies, 2026-12-08: the desktop window with no element, the top and launcher panels whole, the
-    # 3-pixel autohide strip with only the driver's metadata fallback)
+    W_DESK, W_TOP, W_LAUNCH, W_STRIP, W_ODD, W_SPOOF = 20971560, 61, 62, 14680079, 64, 65
+    # (the live VM's replies, 2026-12-08, read with tree_format both: the desktop window with no element, and the
+    # 3-pixel autohide strip with only the driver's metadata fallback, verbatim; the top and launcher panels read whole)
+    desk_reply = {"pid": 1088, "window_id": W_DESK, "app_name": "Xfdesktop", "window_title": "Desktop",
+                  "total_element_count": 0, "returned_element_count": 0, "element_count": 0, "elements": [],
+                  "elements_complete": True, "truncated": False, "degraded": True,
+                  "degraded_reason": "atspi_tree_empty: the AT-SPI walk returned no actionable elements. ...",
+                  "tree_markdown": "- frame = \"Desktop\"\n"}
+    strip_reply = {"pid": 1076, "window_id": W_STRIP, "app_name": "Xfce4-panel", "window_title": "xfce4-panel",
+                   "total_element_count": 1, "returned_element_count": 1, "elements_complete": False,
+                   "truncated": False, "degraded": True,
+                   "degraded_reason": "x11_property_fallback_partial: AT-SPI was unavailable and Cua Driver only "
+                                      "recovered window metadata. Treat it as discovery evidence; it cannot prove "
+                                      "checked state.",
+                   "elements": [{"actions": ["activate"], "depth": 0, "description": "xfce4-panel.Xfce4-panel",
+                                 "element_index": 0, "element_token": "sb0c7cdbb:0", "label": "xfce4-panel",
+                                 "role": "window"}],
+                   "tree_markdown": "- [0] window \"xfce4-panel\" [actions=[activate]]\n"}
     desk = {
         str(W_FF): {"pid": 70, "app": "firefox", "title": "Docs", "url": "https://docs.example.org/guide",
                     "selection": None, "rows": [("text", "Row", "item")]},
-        str(W_DESK): {"pid": 80, "app": "Xfdesktop", "title": "Desktop", "url": None, "selection": None, "rows": [],
-                      "no_tree": True, "degraded_reason": "atspi_tree_empty"},
-        str(W_TOP): {"pid": 81, "app": "Xfce4-panel", "title": "xfce4-panel", "url": None, "selection": None,
+        str(W_DESK): {"pid": 1088, "app": "Xfdesktop", "title": "Desktop", "url": None, "selection": None, "rows": [],
+                      "verbatim": desk_reply},
+        str(W_TOP): {"pid": 1076, "app": "Xfce4-panel", "title": "xfce4-panel", "url": None, "selection": None,
                      "rows": [("push button", f"Item {i}", "") for i in range(4)]},
-        str(W_LAUNCH): {"pid": 81, "app": "Xfce4-panel", "title": "xfce4-panel", "url": None, "selection": None,
+        str(W_LAUNCH): {"pid": 1076, "app": "Xfce4-panel", "title": "xfce4-panel", "url": None, "selection": None,
                         "rows": [("push button", f"Launcher {i}", "") for i in range(2)]},
-        str(W_STRIP): {"pid": 81, "app": "Xfce4-panel", "title": "xfce4-panel", "url": None, "selection": None,
-                       "rows": [], "metadata_only": True,
-                       "degraded_reason": "x11_property_fallback_partial: AT-SPI was unavailable and Cua Driver only "
-                                          "recovered window metadata"}}
+        str(W_STRIP): {"pid": 1076, "app": "Xfce4-panel", "title": "xfce4-panel", "url": None, "selection": None,
+                       "rows": [], "verbatim": strip_reply}}
     world(windows=desk, steps_text=None)
     r = Running()
     h = mcomp_sdk.Hub(env=dict(r.env), kind="sdk", timeout=60).connect()
@@ -3595,21 +3613,42 @@ def fix18_desktop_checks():
             step("list_windows", {})
             return agent
         # the live desktop: a batch's key, then a list, a whole read of each window and a list end every window's shield
-        reset()
-        batch_key()
-        with cap.lock:
-            cap._display_on(W_DESK, time.time(), True)          # (the desktop window's own display: never ended so)
-            cap.displays[W_DESK]["seq"] = cap._seq
-        raised = None in cap.displays
-        agent = cycle(desk)
-        ended = None not in cap.displays
-        own_kept = W_DESK in cap.displays
+        formats = {}
+        for fmt in ("both", "markdown", "elements"):
+            reset()
+            batch_key()
+            with cap.lock:
+                cap._display_on(W_DESK, time.time(), True)      # (the desktop window's own display: never ended so)
+                cap.displays[W_DESK]["seq"] = cap._seq
+            raised = None in cap.displays
+            agent = cycle(desk, {w_: ({"tree_format": fmt} if fmt != "markdown" else {}) for w_ in (W_DESK, W_STRIP)})
+            formats[fmt] = (raised, None not in cap.displays, W_DESK in cap.displays, len(agent))
         print(f"MEASURE: every window's shield after a batch showed a key, on the desktop the live VM lists (its desktop "
-              f"window, three panels, Firefox): {len(agent)} calls ({', '.join(agent)}): ended {ended}")
-        check("the guest's own desktop windows that show no text (no element; only the window's metadata) count as read: "
-              "a list, a whole read of each window and a list end every window's shield on that desktop; the desktop "
-              "window's own display stays", raised and ended and own_kept and len(agent) == 7,
-              (raised, ended, own_kept, agent))
+              f"window, three panels, Firefox; the desktop window and the panels' strip read with the live replies, "
+              f"verbatim): {formats['both'][3]} calls (a list, a whole read of each window, a list): ended "
+              f"{ {f: x[1] for f, x in formats.items()} } (tree_format both, markdown, elements)")
+        check("the guest's own desktop windows that show no text (the live replies: no element but the frame's line; only "
+              "the window's metadata with its one action) count as read, in each tree format: a list, a whole read of "
+              "each window and a list end every window's shield on that desktop; the desktop window's own display stays",
+              all(x == (True, True, True, 7) for x in formats.values()), formats)
+        # the same replies with another title in the frame's line, or anything more: don't count
+        bad = {}
+        for what, w_, reply in (
+                ("a frame line with another title", W_DESK, dict(desk_reply, tree_markdown="- frame = \"Other\"\n")),
+                ("a frame line and one more", W_DESK, dict(desk_reply, tree_markdown="- frame = \"Desktop\"\n- [1] "
+                                                                                     "label \"x\"\n")),
+                ("another action on the window's line", W_STRIP,
+                 dict(strip_reply, tree_markdown="- [0] window \"xfce4-panel\" [actions=[activate,press]]\n")),
+                ("more after the window's line", W_STRIP,
+                 dict(strip_reply, tree_markdown="- [0] window \"xfce4-panel\" [actions=[activate]] x\n"))):
+            reset()
+            world(windows=dict(desk, **{str(w_): dict(desk[str(w_)], verbatim=reply)}))
+            batch_key()
+            cycle(desk)
+            bad[what] = None in cap.displays
+        world(windows=desk)
+        check("a frame line with another title, or anything more on a desktop window's read, doesn't count: every "
+              "window's shield stays on", all(bad.values()), bad)
         # an app that isn't the desktop's, with no element: doesn't count
         reset()
         odd = dict(desk, **{str(W_ODD): {"pid": 82, "app": "conky", "title": "conky", "url": None, "selection": None,

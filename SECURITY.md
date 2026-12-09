@@ -3842,7 +3842,10 @@ panels), by the app the hub's own list of windows names for that window id and p
 words; matched whole, in any case), counts as read for every window's shield alone when its read shows no text: no
 `query`, `since`, `max_depth` or `display_only`, its tree asked for, not an error, and no element at all or only the
 driver's metadata fallback (its `x11_property_fallback_partial` code, one element: the window itself, labelled with
-its title in the list). Such a read ends no window's own display, binds no handle and sets no site, and doesn't count
+its title in the list), its markdown at most one line, exactly the frame's (`- frame = "TITLE"`, no element) or the
+window's with its activate action or none (`- [0] window "TITLE" [actions=[activate]]`), TITLE the list's. The
+element's description (WM_CLASS-like metadata, which an app sets for itself) isn't read: the pid and app tie the window
+to the desktop's own process. Such a read ends no window's own display, binds no handle and sets no site, and doesn't count
 when it or the list showed a key; a window of any other app, or one whose read shows anything more, is judged as any. While it's on, the note on a withheld
 screenshot and the refusals name each window still to read and why its last read didn't count. The hub's own clipboard read for a `--from clipboard` or
 `--from selection` capture is that capture's window's, never every window's. While one is
