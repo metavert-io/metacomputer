@@ -5406,8 +5406,14 @@ def capture_claims():
          r"panels\), by the app the hub's own list of windows names for that window id and pid \(never the call's or the reply's\s+"
          r"words; matched whole, in any case\), counts as read for every window's shield alone when its read shows no text: no\s+"
          r"`query`, `since`, `max_depth` or `display_only`, its tree asked for, not an error, and no element at all or only the\s+"
-         r"driver's metadata fallback \(its `(\w+)` code, one element: the window itself, labelled with\s+its title in the list\)",
+         r"driver's metadata fallback \(its `(\w+)` code, one element: the window itself, labelled with\s+its title in the list\), its "
+         r"markdown at most one line, exactly the frame's \(`- frame = \"TITLE\"`, no element\) or the\s+window's with its activate "
+         r"action or none \(`- \[0\] window \"TITLE\" \[actions=\[activate\]\]`\), TITLE the list's",
          lambda m: 'METADATA_ONLY = "%s"' % m[1] in hub and 'DESK_NOT = ("query", "since", "max_depth", "display_only")' in hub
+         and """DESK_FRAME_LINE = '- frame = "{title}"'""" in hub
+         and """DESK_WINDOW_LINES = ('- [0] window "{title}"', '- [0] window "{title}" [actions=[activate]]')""" in hub
+         and "return not lines or (len(lines) == 1 and lines[0] == DESK_FRAME_LINE.format(title=title))" in hub
+         and "return not lines or lines[0] in [f.format(title=title) for f in DESK_WINDOW_LINES]" in hub
          and "desk = clean and self.desktop_blank(tool, args, res, wid, own)" in hub
          and "if rec is None or rec[1] not in desktop_apps():" in hub
          and 'apps = _guest_manifests.manifest(_guests.of_env()).get("desktop_apps") or ()' in hub
