@@ -127,6 +127,7 @@ with clean_env():
     import wirelimits  # noqa: E402
     import handoff  # noqa: E402
     import input_reset  # noqa: E402
+    import live_view_reset  # noqa: E402
 
 PROXY, CMDS, IMPORT, APPROVALS, CRYPTO, SERVER = (f"vault/{f}.swift" for f in
                                                   ("Proxy", "Commands", "Import", "Approvals", "Crypto", "Server"))
@@ -2836,6 +2837,37 @@ CLAIMS = [
      in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/session-init")
      and "printf '127.0.0.1\\n' > /etc/metacomputer/vnc-listen" in raw("guests/ubuntu/provision/provision.sh")
      and 'permitopen="127.0.0.1:5900"' in raw("lib/cloud/guest.py")),
+    # The live view's server, restarted when it has fallen behind (lib/live_view_reset.py, the guest's program)
+    ("SECURITY.md", r"New builds start it with\s+`-allinput` \(session-init\)",
+     lambda m: "-forever -shared -repeat -noxdamage -quiet -allinput" in raw(
+         "guests/ubuntu/provision/rootfs/opt/metacomputer/bin/session-init")
+     and '"-forever", "-shared", "-repeat", "-noxdamage", "-quiet", "-allinput"' in raw("guests/ubuntu/live_view_reset.py")),
+    ("SECURITY.md", r"when it's over 64 KiB or x11vnc runs without\s+`-allinput`, stops x11vnc and starts it again as "
+                    r"session-init does",
+     lambda m: live_view_reset.LIMIT_BYTES == 64 * 1024
+     and 'needed = bool(procs) and ((queued is not None and queued > limit) or (upgrade and allin == "no"))'
+     in raw("guests/ubuntu/live_view_reset.py") and "stop(procs)\n" in raw("guests/ubuntu/live_view_reset.py")
+     and '"--limit", str(LIMIT_BYTES)' in raw("lib/live_view_reset.py")),
+    ("docs/commands.md", r"in your own terminal it's restarted when it has fallen behind on its viewers' input \(over "
+                         r"(\d+) KiB waiting\)",
+     lambda m: int(m[1]) * 1024 == live_view_reset.LIMIT_BYTES),
+    ("SECURITY.md", r"The handoff\s+runs it after the input reset, once the dispatch lock is let go",
+     lambda m: (lambda h: 0 < h.find("input_reset.at_handoff(TRANSPORT))") < h.find("held.__exit__(None, None, None)")
+                < h.find("live_view_reset.at_handoff(TRANSPORT)") < h.find("instructions(rec, interactive, reset, steps, "
+                                                                           "live_view)"))(raw("lib/handoff.py"))),
+    ("SECURITY.md", r"an agent's `input-reset` only reads the queue and says what you can run, so an agent never drops\s+"
+                    r"a live view a person may be watching",
+     lambda m: "act = user and not check" in py_top_fn("lib/live_view_reset.py", "for_cli")
+     and "run_guest(transport, check=not act, upgrade=act)" in py_top_fn("lib/live_view_reset.py", "for_cli")
+     and "if rc == 4:\n        return rc" in py_top_fn("lib/input_reset.py", "cli")),
+    ("SECURITY.md", r"`view --open` runs it\s+before Screen Sharing opens, during a handoff only at your own terminal",
+     lambda m: "(handoff_open and not user)" in py_top_fn("lib/live_view_reset.py", "for_view")
+     and raw("bin/metacomputer").find('"$LAB_ROOT/lib/input_reset.py" view') < raw("bin/metacomputer").find(
+         'open "vnc://127.0.0.1:$VNC_PORT" || die')),
+    ("SECURITY.md", r"Its answer is one line read with a size limit and a deadline, of which only\s+numbers and fixed "
+                    r"words are taken",
+     lambda m: live_view_reset.OUT_MAX <= 256 and live_view_reset.PARSE.pattern.startswith(rb"live-view backlog ([0-9]{1,12}|unknown)")
+     and "m = PARSE.fullmatch(out or b\"\")" in py_top_fn("lib/live_view_reset.py", "parse")),
     ("SECURITY.md", r"A provider's computer gets a host key made\s+on your Mac, given to cloud-init and pinned before the first connection",
      lambda m: 'ssh-keygen -q -t ed25519 -N \'\' -C "mcomp-$VM_NAME-host" -f "$SSH_DIR/hostkey"' in raw("scripts/remote-build.sh")
      and (lambda made: made.index('> "$KNOWN_HOSTS"') < made.index("remote_py create"))(
@@ -5259,12 +5291,15 @@ def tokens_per_runtime():
 
 
 def input_reset_guarded():
-    """bin/metacomputer's input-reset hands over to lib/input_reset.py for_cli: --check only counts; otherwise, while a
-    handoff is open, only the user's own terminal (owners.at_user_terminal) goes ahead, anyone else exits 4."""
-    fc = ir_fn("for_cli")
-    return ('exec "$PY" "$LAB_ROOT/lib/input_reset.py" reset ${1:+"$1"} --transport' in fn_src("bin/metacomputer", "do_input_reset")
-            and "user = owners.at_user_terminal((0,))" in fc and "if h and not user:" in fc
-            and fc.index("if h and not user:") < fc.index("reset_now(") and "return 4" in fc)
+    """bin/metacomputer's input-reset hands over to lib/input_reset.py cli, then for_cli: --check only counts; otherwise,
+    while a handoff is open, only the user's own terminal (owners.at_user_terminal) goes ahead, anyone else exits 4,
+    and nothing more (the live view's part) is done."""
+    fc, cl = ir_fn("for_cli"), ir_fn("cli")
+    return ('exec "$PY" "$LAB_ROOT/lib/input_reset.py" reset "$@" --transport' in fn_src("bin/metacomputer", "do_input_reset")
+            and "user = owners.at_user_terminal((0,)) if user is None else user" in fc
+            and "user = owners.at_user_terminal((0,))\n" in cl and "user=user)" in cl
+            and cl.index("if rc == 4:\n        return rc") < cl.index("live_view_reset.for_cli(")
+            and "if h and not user:" in fc and fc.index("if h and not user:") < fc.index("reset_now(") and "return 4" in fc)
 
 
 def dispatch_gates():

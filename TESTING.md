@@ -894,7 +894,7 @@ scanned there too.
 
 ## What waits during a handoff, whoever runs it: `tests/test_acting.py`
 
-`python3 tests/test_acting.py` (about 465 checks, two minutes) needs no VM. `tests/acting.py` sorts every program
+`python3 tests/test_acting.py` (688 checks, two minutes) needs no VM. `tests/acting.py` sorts every program
 tests/entrypoints.py finds, each of its subcommands (its callers' lines and one for each subcommand or form its parser
 declares) and every command of bin/metacomputer's dispatch by what it does to a computer: it changes one itself (and
 must wait; the folder watcher and the recorder's stream among them), it changes what several computers use (a volume,
@@ -1796,7 +1796,11 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   paths, what a VM's guest is built from, a provider's VM's first-boot data, refused for a guest without any); and no
   shared code (bin/, scripts/, lib/ but lib/guestkit, install.sh, get.sh, sinks/, bench/ but its tasks, results and
   guest side, the agents' folders, tools/) names a guest, the lint's pattern tried on known lines first and every
-  allowance still needed and saying why. The guest's own behaviour is the existing suites' (guests/ubuntu/README.md
+  allowance still needed and saying why. The live view's restart program (parts.live_view_reset): declared by the
+  default guest and not by macOS, a hostile path refused, bash's lookup of it; session-init starts x11vnc with
+  `-allinput`, and the program starts it with exactly session-init's flags on either listen address; its backlog read
+  from `ss` (the live view's port only, with or without the State column; none, junk, `ss` failing) and its command
+  line refused before anything is read. The guest's own behaviour is the existing suites' (guests/ubuntu/README.md
   lists them), on the moved files.
 - `python3 tests/test_guest_profiles.py`: `lib/guest_profiles.py`, which makes and deletes browser profile
   folders inside the VM (`metacomputer browser profiles --new|--delete`), run against a temporary home and a
@@ -1848,7 +1852,7 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
 - `python3 tests/test_build_refusals.py` (12 checks): each refused `build` (the VM
   exists without `--replace`, a bad `EXTRA_PACKAGES` or `VIRTUAL_AUDIO`) leaves every
   key and `known_hosts` byte for byte unchanged and deletes nothing.
-- `python3 tests/test_handoff.py` (347 checks, about two minutes): `metacomputer handoff` and
+- `python3 tests/test_handoff.py` (391 checks, about three minutes): `metacomputer handoff` and
   `view --open`, with stand-ins (no VM). The handoff: open, done from elsewhere (the
   waiting command returns 0 with the user's note escaped), cancel (4), the time limit
   (124, recorded once even with nobody waiting), a stopped waiter (5) and `wait`, Enter,
@@ -1879,7 +1883,18 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   saying so, a failed reset still opening it with what to run, waiting for acting calls in flight and, when one is
   still running or that can't be known, removing nothing and saying the reset is pending, and `view --open`'s rules
   (the lock held exclusively; never with an agent call in flight or `MCP_HUB=off`; no other active controller or open
-  handoff unless at the user's own terminal; before Screen Sharing opens), `secrets approve` of a waiting one-time code request stopped too
+  handoff unless at the user's own terminal; before Screen Sharing opens), the live view's server
+  (lib/live_view_reset.py, a stand-in guest that reads the program it's sent): its one line parsed strictly (a backlog
+  or unknown, how the server ran, what was done; garbage, another word, a second line, too long a number and escapes
+  refused), the program sent to `python3 -I -` with the limit and `--upgrade` or `--check`, its answer read with limits
+  (SSH failing, not its line, too long, too slow), the person's line for each outcome (fallen behind: how many KB were
+  waiting and to reconnect), opening a handoff running it once after the input reset with the handoff open and the
+  dispatch lock let go (said in one line; nothing said when there's nothing to do; a note for SSH failing or an answer
+  with escapes, the handoff open anyway; not tried with `--transport 0`), `view --open` running it before Screen
+  Sharing opens (each outcome said before it opens, none of the VM's text in the output; not during a handoff but at
+  the user's own terminal), and `input-reset` (an agent's only reads it and says on stderr what the person can run,
+  the count alone on stdout; the user's own restarts with `--upgrade`, during their handoff too; `--check` only reads;
+  `--json` one object; exit 1 when it couldn't be checked; nothing at all past exit 4), `secrets approve` of a waiting one-time code request stopped too
   (`--json` before or after the id, `--scope`, a list that can't be read, an id it doesn't show) while an approval
   the list shows as another kind goes on, `give`, `fill --request` and a code `approve` passing this VM to the vault
   (and `approve` naming another VM refused), a fill naming another VM refused, a handoff that can't open

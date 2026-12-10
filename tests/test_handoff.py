@@ -975,7 +975,9 @@ def web_cleanup_checks():
 
 
 # A stand-in for the guest's input-reset at the end of the SSH command (lib/input_reset.py): it notes whether the
-# handoff was open and the dispatch lock held exclusively while it ran, and answers as FAKE_RESET says.
+# handoff was open and the dispatch lock held exclusively while it ran, and answers as FAKE_RESET says. Sent the live
+# view's program instead (lib/live_view_reset.py: `python3 -I -` with the program on stdin), it notes the same in
+# FAKE_LV_LOG (with its words and how much it was sent) and answers as FAKE_LV says (the "ok" line by default).
 FAKE_GUEST = r'''
 import fcntl, json, os, sys, time
 sys.path.insert(0, os.path.join(%r, "lib"))
@@ -987,6 +989,21 @@ try:
     held = False
 except BlockingIOError:
     held = True
+if sys.argv[1:2] == ["python3"]:
+    sent = sys.stdin.buffer.read()
+    if os.environ.get("FAKE_LV_LOG"):
+        with open(os.environ["FAKE_LV_LOG"], "a") as f:
+            f.write(json.dumps({"argv": sys.argv[1:], "dispatch_held": held, "handoff_open": bool(owners.open_handoff()),
+                                "sent": len(sent), "program": b"live-view backlog" in sent}) + "\n")
+    lv = os.environ.get("FAKE_LV", "live-view backlog 0 allinput yes result ok")
+    if lv == "ssh_fail":
+        sys.exit(255)
+    if lv == "slow":
+        time.sleep(30)
+    if lv == "flood":
+        lv = "live-view backlog 1 " * 50
+    sys.stdout.write(lv.replace("\\n", "\n") + "\n")
+    sys.exit(0)
 with open(os.environ["FAKE_RESET_LOG"], "a") as f:
     f.write(json.dumps({"argv": sys.argv[1:], "dispatch_held": held, "handoff_open": bool(owners.open_handoff()),
                         "stamp": owners.input_reset_at()}) + "\n")
@@ -1980,8 +1997,10 @@ def fill_checks():
     sd = os.path.join(fd, "sshstub")
     os.makedirs(sd)
     sshlog = os.path.join(fd, "ssh.log")
-    open(os.path.join(sd, "ssh"), "w").write('#!/bin/sh\necho "$*" >> "%s"\ncase "$*" in *input-reset*) echo 1 ;; esac\n'
-                                             % sshlog)
+    # (the live view's program, lib/live_view_reset.py, comes on stdin: its one line, nothing to do)
+    open(os.path.join(sd, "ssh"), "w").write('#!/bin/sh\necho "$*" >> "%s"\ncase "$*" in *input-reset*) echo 1 ;; '
+                                             '*"python3 -I -"*) cat >/dev/null; '
+                                             'echo "live-view backlog 0 allinput yes result ok" ;; esac\n' % sshlog)
     os.chmod(os.path.join(sd, "ssh"), 0o755)
     eu = dict(e, PATH=sd + os.pathsep + os.environ.get("PATH", ""))
     stamp = os.path.join(ENV["MCOMP_RUN_DIR"], "owners", owners.INPUT_RESET_FILE)
@@ -2002,6 +2021,8 @@ def fill_checks():
           "its count is printed and the reset is recorded for the hub", rc == 0 and o.strip() == "1"
           and "your handoff is open" in er and "input-reset" in read(sshlog) and os.path.exists(stamp)
           and owners.open_handoff(), (rc, o, er[-300:], read(sshlog)[-200:]))
+    check("...and then sees to the live view's server (lib/live_view_reset.py: --upgrade, the user's own terminal)",
+          "python3 -I - --limit 65536 --upgrade" in read(sshlog), read(sshlog)[-300:])
     open(sshlog, "w").close()
     agent = userterm.fake_agent("codex")
     if agent:
@@ -2253,9 +2274,13 @@ STUBS = {
                  'case "$1" in login-keychain) [ -f "$STUB/kcpath" ] && printf \'    "%s"\\n\' "$(cat "$STUB/kcpath")" ;; esac'),
     "tailscale": ('echo "tailscale $*" >> "$STUB/argv.log"; '
                   'case "$1" in status) echo \'{"Self": {"DNSName": "box.example-tailnet.ts.net."}}\' ;; esac'),
-    # the VM's input reset over SSH (view --open, lib/input_reset.py): the count in $STUB/reset_out, else 0
+    # the VM's input reset over SSH (view --open, lib/input_reset.py): the count in $STUB/reset_out, else 0; the live
+    # view's program (lib/live_view_reset.py, on stdin): its words logged, the line in $STUB/lv_out, else "ok"
     "ssh": ('case "$*" in *input-reset*) echo "ssh input-reset" >> "$STUB/argv.log"; '
-            'cat "$STUB/reset_out" 2>/dev/null || echo 0 ;; *) echo "ssh $*" >> "$STUB/argv.log" ;; esac'),
+            'cat "$STUB/reset_out" 2>/dev/null || echo 0 ;; '
+            '*"python3 -I -"*) a="$*"; echo "ssh live-view ${a##*python3 -I - }" >> "$STUB/argv.log"; cat >/dev/null; '
+            'cat "$STUB/lv_out" 2>/dev/null || echo "live-view backlog 0 allinput yes result ok" ;; '
+            '*) echo "ssh $*" >> "$STUB/argv.log" ;; esac'),
 }
 
 
@@ -2318,6 +2343,206 @@ def wait_file(p, want, timeout=8):
             return True
         time.sleep(0.1)
     return False
+
+
+
+def live_view_checks():
+    print("the live view's server, restarted when it has fallen behind (lib/live_view_reset.py)")
+    import input_reset
+    import live_view_reset as lvr
+    clear()
+    d = os.path.join(TD, "liveview")
+    os.makedirs(d, exist_ok=True)
+    fake, log, lvlog = os.path.join(d, "fake_guest.py"), os.path.join(d, "reset.log"), os.path.join(d, "lv.log")
+    open(fake, "w").write(FAKE_GUEST % LAB)
+    transport = [sys.executable, fake]
+    T = ["--transport", "2"] + transport
+
+    def lv_entries():
+        return [json.loads(x) for x in read(lvlog).splitlines() if x.strip()]
+    ok_line = b"live-view backlog 0 allinput yes result ok\n"
+    check("the guest's answer: exactly its one line (a backlog, unknown or a number; how the server ran; what was done)",
+          lvr.parse(ok_line) == {"backlog": 0, "allinput": "yes", "result": "ok"}
+          and lvr.parse(b"live-view backlog 4381991 allinput no result restarted")
+          == {"backlog": 4381991, "allinput": "no", "result": "restarted"}
+          and lvr.parse(b"live-view backlog unknown allinput none result ok")["backlog"] is None)
+    bad = [b"", b"live-view backlog -1 allinput yes result ok", b"live-view backlog 1 allinput maybe result ok",
+           b"live-view backlog 1 allinput yes result rm -rf", b"live-view backlog 1 allinput yes result ok\nmore",
+           b"live-view backlog 1234567890123 allinput yes result ok", b" live-view backlog 1 allinput yes result ok",
+           b"live-view backlog 1 allinput yes result ok\x1b[2J", ok_line * 2]
+    check("...anything else isn't one: garbage, another word, a second line, a number too long, escapes",
+          [lvr.parse(x) for x in bad] == [None] * len(bad))
+    os.environ["FAKE_LV_LOG"] = lvlog
+    os.environ["FAKE_RESET_LOG"] = log
+    try:
+        open(lvlog, "w").close()
+        got = lvr.run_guest(transport, upgrade=True)
+        ent = lv_entries()
+        check("run_guest sends the guest's program on stdin to `python3 -I -` with the limit (and --upgrade when asked)",
+              got == ({"backlog": 0, "allinput": "yes", "result": "ok"}, None) and len(ent) == 1
+              and ent[0]["argv"] == ["python3", "-I", "-", "--limit", str(lvr.LIMIT_BYTES), "--upgrade"]
+              and ent[0]["program"] and ent[0]["sent"] == os.path.getsize(lvr.guest_program()), (got, ent))
+        open(lvlog, "w").close()
+        lvr.run_guest(transport, check=True)
+        check("...--check only reads", lv_entries()[0]["argv"][-1] == "--check", lv_entries())
+        outcomes = []
+        for mode in ("ssh_fail", "not the line", "flood"):
+            os.environ["FAKE_LV"] = mode
+            outcomes.append(lvr.run_guest(transport))
+        os.environ["FAKE_LV"] = "slow"
+        t0 = time.time()
+        outcomes.append(lvr.run_guest(transport, timeout=1.5))
+        took = time.time() - t0
+        check("what the VM answers is read with limits: SSH failing, not its line, too long, too slow (stopped at its "
+              "deadline)", [a for a, _ in outcomes] == [None] * 4 and "SSH" in outcomes[0][1]
+              and "expected line" in outcomes[1][1] and "too long" in outcomes[2][1] and "within 1 s" in outcomes[3][1]
+              and took < 8, (outcomes, took))
+        check("nothing to run it over, or a guest with no live view of its own to check: nothing is sent",
+              lvr.run_guest([])[0] is None and lvr.at_handoff([]) == ("skipped", None)
+              and lvr.guest_program({"MCOMP_GUEST": "macos"}) is None and lvr.guest_program({}) is not None)
+    finally:
+        os.environ.pop("FAKE_LV", None)
+
+    # What the person is told: plain words, numbers and fixed words only.
+    big = {"backlog": 4381991, "allinput": "no"}
+    lines = {r: lvr.say(dict(big, result=r)) for r in lvr.RESULTS}
+    check("fallen behind and restarted: the one plain line, with how much was waiting",
+          lines["restarted"] == "The live view's server had fallen behind (4,279 KB of old clicks and keys waiting), "
+          "so it was restarted and that input dropped; reconnect if your viewer was open.", lines["restarted"])
+    check("...restarted for the setting alone (little waiting), failed, couldn't, found by an agent's check: each says "
+          "so; nothing to do: nothing said",
+          "keeps it from falling behind" in lvr.say({"backlog": 10, "allinput": "no", "result": "restarted"})
+          and "didn't come back" in lines["failed"] and "metacomputer input-reset" in lines["failed"]
+          and "couldn't be restarted" in lines["cannot"] and "metacomputer input-reset" in lines["needed"]
+          and lines["ok"] is None and lvr.say({"backlog": 10, "allinput": "no", "result": "needed"}) is None, lines)
+
+    # Opening a handoff: after the input reset, once the dispatch lock is let go, the handoff open.
+    for lv, want, failed in (("live-view backlog 4381991 allinput no result restarted",
+                              "The live view's server had fallen behind (4,279 KB of old clicks and keys waiting)", False),
+                             ("live-view backlog 0 allinput yes result ok", None, False),
+                             ("ssh_fail", "Note: metacomputer couldn't check the live view's server (couldn't reach the "
+                                          "VM over SSH)", True),
+                             ("live-view backlog 99 allinput no result \x1b]0;evil\x07", "Note: metacomputer couldn't "
+                                                                                     "check the live view's server", True)):
+        open(lvlog, "w").close()
+        open(log, "w").close()
+        p = start(*T, "--why", "captcha", "--say", SAY, FAKE_RESET="0", FAKE_LV=lv)
+        h = wait_open()
+        o = waiting(p)
+        run("cancel", claude=SESSION_A)
+        rc, rest, e = finish(p)
+        ent = lv_entries()
+        check(f"opening a handoff ({lv.split(' result ')[-1][:12] if ' result ' in lv else lv}): the live view's "
+              "program runs once, with --upgrade, the handoff open and the dispatch lock let go, after the input reset; "
+              + ("its message says so in one line" if want and not failed else "nothing said" if not want else
+                 "a note, and the handoff opens anyway"),
+              h and len(ent) == 1 and ent[0]["handoff_open"] and not ent[0]["dispatch_held"]
+              and ent[0]["argv"][-1] == "--upgrade" and len(read(log).splitlines()) == 1
+              and ((want in o) if want else ("The live view's server" not in o and "check the live view" not in o))
+              and "\x1b" not in o + rest
+              and "evil" not in o + rest, (ent, o[:900]))
+    open(lvlog, "w").close()
+    p = start("--transport", "0", "--why", "login", "--say", SAY)
+    wait_open()
+    o = waiting(p)
+    run("cancel", claude=SESSION_A)
+    finish(p)
+    check("...when SSH couldn't be set up (--transport 0): not tried (the input reset's line says what to run)",
+          lv_entries() == [] and "The live view's server" not in o and "check the live view" not in o, o[:600])
+    check("the handoff's advice to run `input-reset` says it also restarts the live view's server",
+          "restarts the live view's server" in handoff.reset_line(("failed", "x", False), "Claude")
+          and "restarts the live view's server" in input_reset.TRY_LATER)
+    clear()
+
+    # view --open's part: during a handoff only at the user's own terminal; otherwise with --upgrade; a note on failure.
+    real = (owners.at_user_terminal, owners.others, input_reset.in_flight, input_reset.run_guest, lvr.run_guest)
+    calls, said = [], []
+
+    def lv_guest(t, check=False, upgrade=False, **kw):
+        calls.append((check, upgrade))
+        return lv_guest.answer
+
+    def vcase(user, answer, handoff_open=False):
+        calls.clear(), said.clear()
+        owners.at_user_terminal = lambda fds=(0,): user
+        lv_guest.answer = answer
+        clear()
+        if handoff_open:
+            t = time.time()
+            handoff.write_record({"v": 1, "id": "h-abababababab", "status": "open", "why": "login", "say": "x",
+                                  "opened": t, "deadline": t + 60, "timeout_s": 60, "cwd": TD, "claude_pid": None})
+        rc = input_reset.view_open(["ssh"], out=said.append)
+        clear()
+        return rc, list(calls), list(said)
+    try:
+        owners.others = lambda *a, **k: []
+        input_reset.in_flight = lambda: 0
+        input_reset.run_guest = lambda t, check=False, **kw: (0, None)
+        lvr.run_guest = lv_guest
+        restarted = ({"backlog": 4381991, "allinput": "no", "result": "restarted"}, None)
+        got = vcase(False, restarted)
+        check("view --open: the live view's server checked with --upgrade, restarted, said in one line (exit 0)",
+              got[0] == 0 and got[1] == [(False, True)] and len(got[2]) == 1 and "had fallen behind" in got[2][0], got)
+        got = vcase(False, ({"backlog": 0, "allinput": "yes", "result": "ok"}, None))
+        check("...nothing to do: nothing said", got[1] == [(False, True)] and got[2] == [], got)
+        got = vcase(False, (None, "couldn't reach the VM over SSH"))
+        check("...couldn't be checked: a note, and view --open goes on (exit 0)", got[0] == 0
+              and "couldn't check the live view's server" in got[2][0], got)
+        got = vcase(False, restarted, handoff_open=True)
+        check("...a handoff open, not the user's own terminal: not run (opening the handoff saw to it)",
+              got[1] == [] and got[2] == [], got)
+        got = vcase(True, restarted, handoff_open=True)
+        check("...a handoff open, at the user's own terminal: theirs runs", got[1] == [(False, True)], got)
+        lvr.run_guest = lambda *a, **k: 1 / 0
+        got = vcase(False, None)
+        check("...an unexpected error is a note, never a failed view --open", got[0] == 0
+              and "couldn't check" in got[2][0], got)
+
+        # `metacomputer input-reset [--check] [--json]`: the count alone on stdout, the live view's part after it.
+        def ccase(user, check_, as_json, answer, devices=(1, None), handoff_open=False):
+            calls.clear()
+            owners.at_user_terminal = lambda fds=(0,): user
+            input_reset.run_guest = lambda t, check=False, **kw: devices
+            lvr.run_guest = lv_guest
+            lv_guest.answer = answer
+            clear()
+            if handoff_open:
+                t = time.time()
+                handoff.write_record({"v": 1, "id": "h-cdcdcdcdcdcd", "status": "open", "why": "login", "say": "x",
+                                      "opened": t, "deadline": t + 60, "timeout_s": 60, "cwd": TD, "claude_pid": None})
+            outs = []
+            buf_out, buf_err = __import__("io").StringIO(), __import__("io").StringIO()
+            with contextlib.redirect_stdout(buf_out), contextlib.redirect_stderr(buf_err):
+                rc = input_reset.cli(["ssh"], check_, as_json, out=outs.append)
+            clear()
+            return rc, list(calls), outs, buf_out.getvalue(), buf_err.getvalue()
+        needed = ({"backlog": 4381991, "allinput": "no", "result": "needed"}, None)
+        got = ccase(False, False, False, needed)
+        check("input-reset from an agent: the live view's server only read (never restarted: a person may be looking), "
+              "the count alone on stdout, what the person can do on stderr", got[0] == 0 and got[1] == [(True, False)]
+              and got[3] == "1\n" and "has fallen behind" in got[4] and "own terminal" in got[4], got)
+        got = ccase(True, False, False, restarted)
+        check("...at the user's own terminal: restarted when it has fallen behind or lacks the setting (--upgrade), "
+              "and said", got[0] == 0 and got[1] == [(False, True)] and got[3] == "1\n" and "had fallen behind" in got[4],
+              got)
+        got = ccase(True, True, False, ({"backlog": 0, "allinput": "no", "result": "ok"}, None))
+        check("...--check only reads, even there", got[1] == [(True, False)] and got[3] == "1\n", got)
+        got = ccase(True, True, True, ({"backlog": 7, "allinput": "no", "result": "ok"}, None))
+        j = json.loads(got[2][0]) if got[2] else {}
+        check("...--json: one object instead of the count (the devices, and the live view's answer)",
+              got[0] == 0 and got[3] == "" and j == {"devices": 1, "live_view": {"backlog": 7, "allinput": "no",
+                                                                                 "result": "ok"}}, got)
+        got = ccase(True, False, True, (None, "couldn't reach the VM over SSH"))
+        j = json.loads(got[2][0]) if got[2] else {}
+        check("...the live view's part couldn't be checked: exit 1, and --json says why",
+              got[0] == 1 and "couldn't reach the VM over SSH" in (j.get("live_view") or {}).get("error", ""), got)
+        got = ccase(False, False, False, restarted, handoff_open=True)
+        check("...while the user has the computer, an agent's input-reset stops at exit 4: the live view isn't touched",
+              got[0] == 4 and got[1] == [], got)
+    finally:
+        (owners.at_user_terminal, owners.others, input_reset.in_flight, input_reset.run_guest, lvr.run_guest) = real
+        os.environ.pop("FAKE_LV_LOG", None)
+    clear()
 
 
 def view_checks():
@@ -2388,7 +2613,26 @@ def view_checks():
              if l.startswith(("ssh", "open"))]
     check("view --open removes the driver's leftover input devices before Screen Sharing opens, says so, and records "
           "it for the hub", r.returncode == 0 and "Removed 1 leftover virtual input device pair(s)" in r.stdout
-          and order == ["ssh input-reset", "open"] and os.path.exists(stamp), (r.stdout, order))
+          and order == ["ssh input-reset", "ssh live-view", "open"] and os.path.exists(stamp), (r.stdout, order))
+    check("...then sees to the live view's server, before Screen Sharing opens too (restarting one that has fallen "
+          "behind or lacks the setting that keeps it from it): nothing to do, nothing said",
+          "ssh live-view --limit 65536 --upgrade" in read(argv) and "live view's server" not in r.stdout,
+          (r.stdout, read(argv)))
+    for lv, want in (("live-view backlog 4381991 allinput no result restarted",
+                      "The live view's server had fallen behind (4,279 KB of old clicks and keys waiting), so it was "
+                      "restarted and that input dropped; reconnect if your viewer was open."),
+                     ("live-view backlog 120 allinput no result restarted", "restarted with a setting that keeps it"),
+                     ("live-view backlog 4381991 allinput no result failed", "didn't come back"),
+                     ("not the line \033[2J", "Note: metacomputer couldn't check the live view's server")):
+        open(os.path.join(stub, "lv_out"), "w").write(lv + "\n")
+        open(argv, "w").close()
+        r = view(vd, stub, lume, ssh, "--open", stdin=subprocess.DEVNULL)
+        said = r.stdout.find(want)
+        check(f"...{lv.split(' result ')[-1][:20]}: one plain line before it opens Screen Sharing, which opens whatever "
+              "it says (exit 0; none of the VM's text reaches the output)", r.returncode == 0 and 0 <= said
+              < r.stdout.find("Opening the live view") and f"open vnc://127.0.0.1:{VNC}" in read(argv)
+              and "\x1b" not in r.stdout and "[2J" not in r.stdout, (r.stdout, read(argv)))
+    os.remove(os.path.join(stub, "lv_out"))
     now = time.time()
     os.makedirs(os.path.join(vd, "run", "owners"), exist_ok=True)
     with open(os.path.join(vd, "run", "owners", owners.HANDOFF_FILE), "w") as f:
@@ -2401,6 +2645,8 @@ def view_checks():
           "agent): opening the handoff did it; Screen Sharing still opens", r.returncode == 0
           and "ssh input-reset" not in read(argv) and f"open vnc://127.0.0.1:{VNC}" in read(argv)
           and "virtual input" not in r.stdout, (r.stdout, read(argv)))
+    check("...nor the live view's server (opening the handoff saw to it, and a person may be looking)",
+          "ssh live-view" not in read(argv), read(argv))
     open(os.path.join(stub, "reset_out"), "w").write("0\n")
 
     # Over SSH, or outside the screen session: instructions instead, nothing touched.
@@ -3397,6 +3643,7 @@ def main():
         fill_checks()
         guest_command_checks()
         input_reset_checks()
+        live_view_checks()
         view_checks()
         remember_checks()
         remember_helper_checks()

@@ -873,6 +873,70 @@ def macos_status_rows_check():
           and '(f"   doctor rc={gs[\'driver_doctor_rc\']}" if gs.get("driver_doctor_rc") is not None else "")' in st)
 
 
+
+def live_view_reset_checks():
+    print("\nthe live view's restart program (parts.live_view_reset)")
+    import importlib.util
+    import shlex
+    has = {n: manifests.part(n, "live_view_reset") for n in registry.GUESTS}
+    check("a guest whose live view is a VNC server in the guest declares the program that restarts it when it falls "
+          "behind (the default guest); one whose live view is another (macOS's runner) has none",
+          has[registry.DEFAULT] and os.path.isfile(has[registry.DEFAULT]) and has.get("macos") is None
+          and "live_view_reset" in manifests.PART_KEYS and "live_view_reset" not in manifests.PART_REQUIRED, has)
+    check("...a hostile path for it is refused, naming the field", any(
+        "parts.live_view_reset" in b for b in problems_with(
+            {"parts": dict(manifests.manifest(registry.DEFAULT)["parts"], live_view_reset="../../x.py")})))
+    check("...and bash reads it (mc_gs GUEST live_view_reset), empty for a guest with none",
+          f"{registry.DEFAULT}:live_view_reset) printf '%s' 'guests/{registry.DEFAULT}/" in
+          open(os.path.join(LAB, "lib", "guestkit", "guests.sh")).read()
+          and "macos:live_view_reset) printf '%s' ''" in open(os.path.join(LAB, "lib", "guestkit", "guests.sh")).read())
+    spec = importlib.util.spec_from_file_location("lvr_guest", has[registry.DEFAULT])
+    g = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(g)
+    si = open(os.path.join(LAB, "guests", registry.DEFAULT, "provision", "rootfs", "opt", "metacomputer", "bin",
+                           "session-init")).read()
+    m = re.search(r"^\s*(x11vnc -display .*?-bg)\b", si.replace("\\\n", " "), re.M)
+    line = m.group(1) if m else ""
+    check("session-init starts the live view's server with -allinput (it reads all of a viewer's input before each "
+          "update, so the server's socket never falls behind)", "-allinput" in line.split(), line)
+    same = []
+    for loopback in (False, True):
+        listen, v6 = ("127.0.0.1", "-rfbportv6 -1") if loopback else ("0.0.0.0", "")
+        words = shlex.split(line.replace('"${DISPLAY:-:0}"', ":0").replace('"$LISTEN"', listen).replace("$V6", v6)
+                            .replace("$HOME", "/home/u"))
+        same.append(words == g.x11vnc_argv(":0", loopback, home="/home/u"))
+    check("...and the restart program starts it with exactly session-init's flags, on either listen address "
+          "(/etc/metacomputer/vnc-listen's 127.0.0.1, or every address)", same == [True, True] and line, (same, line))
+
+    class R:
+        def __init__(self, out, rc=0):
+            self.stdout, self.returncode = out, rc
+    real = g.subprocess.run
+    try:
+        outs = {"two": (b"0 0 127.0.0.1:5900 127.0.0.1:41000\n4381991 0 10.213.77.1:5900 10.213.77.2:52144\n"
+                        b"9999999 0 10.213.77.1:22 10.213.77.2:52000\n"),
+                "state": b"ESTAB 70000 0 10.213.77.1:5900 10.213.77.2:52144\n", "none": b"", "junk": b"x y\n\x1b[2J\n"}
+        got = {}
+        for k, v in outs.items():
+            g.subprocess.run = lambda *a, _v=v, **kw: R(_v)
+            got[k] = g.backlog()
+        g.subprocess.run = lambda *a, **kw: R(b"", 1)
+        got["fails"] = g.backlog()
+    finally:
+        g.subprocess.run = real
+    check("the program's backlog: the largest receive queue on the live view's port only (another port's isn't), with "
+          "or without ss's State column; 0 with none or junk; unknown when ss fails",
+          got == {"two": 4381991, "state": 70000, "none": 0, "junk": 0, "fails": None}, got)
+    check("its command line: --check, --upgrade, --limit N, each once; anything else refused",
+          g.parse_args([]) == (False, False, g.DEFAULT_LIMIT) and g.parse_args(["--check", "--upgrade", "--limit", "5"])
+          == (True, True, 5) and all(g.parse_args(a) is None for a in (["--check", "--check"], ["--limit"],
+                                                                       ["--limit", "-1"], ["--limit", "x"], ["word"],
+                                                                       ["--limit", "1", "--limit", "2"], ["-h", "x"])))
+    r = subprocess.run([sys.executable, has[registry.DEFAULT], "--bogus"], capture_output=True, text=True, timeout=30)
+    check("...refused before anything is read (exit 2, the usage)", r.returncode == 2 and "usage" in r.stderr
+          and not r.stdout, (r.returncode, r.stdout, r.stderr))
+
+
 def main():
     packages()
     bash_hooks()
@@ -889,6 +953,7 @@ def main():
     macos_baseline_checks()
     macos_type_checks()
     macos_status_rows_check()
+    live_view_reset_checks()
     print()
     if FAILS:
         print(f"FAILED: {len(FAILS)}: " + "; ".join(FAILS))

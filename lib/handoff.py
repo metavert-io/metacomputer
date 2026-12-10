@@ -28,6 +28,9 @@ that can't be known) it leaves them, since removing them could cut that action o
 pending; the command that waits for the handoff (this one, or `handoff wait`) then makes it as soon as nothing of the
 agent's runs in the driver any more, while the handoff is open (input_reset.at_open_handoff), since until then Chrome
 ignores the live view's keyboard. When it fails, the handoff opens anyway and its message says how to do it by hand.
+Then, once the dispatch lock is let go (it doesn't touch the driver), it restarts the live view's server when it has
+fallen behind on its viewers' input (lib/live_view_reset.py, for a guest that declares it), and the message says so in
+one line; failing to run it is a note in the message, never a reason not to open.
 bin/metacomputer passes the SSH command for it first: --transport N WORD... (for `handoff wait` too).
 
 With INTERACTIVE_PROMPTS=on (off by default: dialogs that wait for the user), opening one for an agent also shows a
@@ -67,6 +70,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import defaultvm  # noqa: E402
 import flockwait  # noqa: E402
 import input_reset  # noqa: E402
+import live_view_reset  # noqa: E402
 import owners  # noqa: E402
 import termsafe  # noqa: E402
 from agentkit import manifests as _manifests, registry as _registry  # noqa: E402  (the agents' words)
@@ -424,6 +428,13 @@ def report(rec, as_json, hid=None):
     return CODES[s]
 
 
+def lv_also():
+    """What `metacomputer input-reset` at the user's terminal also does, for a guest whose live view's server it can
+    restart (lib/live_view_reset.py), for the advice lines: " It also ..." or ""."""
+    return (" At your own terminal it also restarts the live view's server if that has fallen behind on your clicks "
+            "and keys." if live_view_reset.guest_program() else "")
+
+
 def reset_line(reset, who):
     """What opening the handoff did about the driver's leftover virtual input devices (lib/input_reset.py), in one
     line for the user, or None when there's nothing to say."""
@@ -433,15 +444,16 @@ def reset_line(reset, who):
                 f"off. {who}'s actions are paused now, and they're removed as soon as that one has ended, while this "
                 "command waits (until then Chrome may ignore your keyboard in the live view). If the live view still "
                 "ignores your mouse or keyboard after that, run `metacomputer input-reset` in your own terminal (it runs "
-                "while the handoff is open).")
+                "while the handoff is open)." + lv_also())
     if status == "pending":
         return (f"{who}'s leftover virtual input devices weren't removed: {detail}, and removing them could cut it off. "
                 f"{who}'s actions are paused now; once that one has ended, if the live view ignores your mouse or "
-                "keyboard, run `metacomputer input-reset` in your own terminal (it runs while the handoff is open).")
+                "keyboard, run `metacomputer input-reset` in your own terminal (it runs while the handoff is open)."
+                + lv_also())
     if status == "failed":
         return (f"Note: metacomputer couldn't remove {who}'s leftover virtual input devices ({detail}). If the live "
                 "view ignores your mouse or keyboard, end the handoff (`metacomputer handoff cancel`) and run "
-                "`metacomputer input-reset` (in your own terminal it also runs while the handoff is open).")
+                "`metacomputer input-reset` (in your own terminal it also runs while the handoff is open)." + lv_also())
     if status == "skipped":
         return None
     said = (f"Removed {who}'s leftover virtual input devices ({detail} pair(s)), so the live view's mouse and keyboard "
@@ -449,17 +461,19 @@ def reset_line(reset, who):
     if still:
         return ((said + " ") if said else "") + (
             f"One of {who}'s actions was still running then: if the live view ignores your mouse or keyboard, run "
-            "`metacomputer input-reset` in your own terminal.")
+            "`metacomputer input-reset` in your own terminal." + lv_also())
     return said
 
 
-def instructions(rec, interactive, reset=("skipped", None, False), steps=None):
+def instructions(rec, interactive, reset=("skipped", None, False), steps=None, live_view=None):
     out(f"metacomputer: handed the virtual computer to you ({rec['why']}). {agent_word(rec)}'s desktop actions are "
         "paused until you hand it back.")
     out_raw("  What to do: " + termsafe.escape_for_terminal(rec["say"]))
     line = reset_line(reset, agent_word(rec))
     if line:
         out("  " + line)
+    if live_view:                       # lib/live_view_reset.py's line: its own words, numbers and fixed words only
+        out("  " + live_view)
     if steps:
         for i, step in enumerate(steps, 1):
             out(f"  {i}. {step}")
@@ -498,7 +512,7 @@ def pending_reset(hid, rec, state):
     elif status in ("failed", "unknown"):
         out(f"  Note: metacomputer couldn't remove {who}'s leftover virtual input devices after its last action ended "
             f"({detail}). If the live view ignores your mouse or keyboard, run `metacomputer input-reset` in your own "
-            "terminal (it runs while the handoff is open).")
+            "terminal (it runs while the handoff is open)." + lv_also())
 
 
 def wait_for(hid, interactive, as_json):
@@ -1051,11 +1065,15 @@ def open_and_wait(a, say, timeout, interactive, opened, steps=None):
     if reset[0] == "pending" and reset[1] == input_reset.PENDING_RUNNING:
         # The command that waits for it (this one, or `handoff wait`) makes the reset once that call has ended.
         mark_reset(rec["id"], "pending")
+    # The live view's server, restarted when it has fallen behind on its viewers' input (lib/live_view_reset.py), before
+    # the person looks: outside the dispatch lock (it doesn't touch the driver), the handoff open whatever it does.
+    # (Not when SSH couldn't be set up: the reset's line says so already.)
+    live_view = None if TRANSPORT_PROBLEM else live_view_reset.at_handoff(TRANSPORT)[1]
     told = announce(rec, interactive, a.purpose)
     off = dialog_off_reason(interactive)
     shown = off is None and start_dialog(rec["id"])
     panel = panel_off_reason() is None and start_panel(rec["id"])
-    instructions(rec, interactive, reset, steps)
+    instructions(rec, interactive, reset, steps, live_view)
     if older:
         out("  This VM's hub runs older code than this checkout (it started before the code changed), so the handoff "
             "is recorded in the form every version reads. `metacomputer hub stop --if-idle` restarts it on the current "

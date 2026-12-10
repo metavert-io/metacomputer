@@ -124,6 +124,7 @@ PROGRAMS = {
     "lib/events.py": NONE,
     "lib/guest_import.py": THROUGH,                         # the caller's command after `--` (a read of the guest)
     "guests/ubuntu/guest_inspect.py": GUEST,                # (--render only formats the guest's answer on the Mac)
+    "guests/ubuntu/live_view_reset.py": GUEST,              # sent by lib/input_reset.py's view and reset, and handoff.py
     "guests/macos/guest_inspect.py": GUEST,                 # (as Ubuntu's)
     "lib/guest_profiles.py": GUEST,
     "lib/guest_put.py": ACTS,
