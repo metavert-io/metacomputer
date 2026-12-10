@@ -878,6 +878,15 @@ Claude then waits for that to finish and hands over again. If a fill ended
 without the vault confirming that it stopped, the handoff first runs
 `metacomputer secrets settle`, and refuses until that confirms.
 
+It also unsticks the live view itself. The live view's server can fall behind on
+a viewer's input (a Screen Sharing window left open for days): each click or key
+then waits behind hours of old ones. Opening a handoff, and `metacomputer view
+--open`, restart the server when that has happened (or when it runs without the
+setting that keeps it from happening, on a VM built before this): the message says
+so in one line, and a viewer that was open needs to reconnect. `metacomputer
+input-reset` in your own terminal does the same (Claude's own `input-reset` only
+looks, since you may be watching).
+
 It ends when you run `handoff done` or `handoff cancel`, or at its time limit
 (15 minutes unless Claude chose another, at most 2 hours); then the computer is
 Claude's again, and it asks you before trying anything else. If you ran
@@ -902,7 +911,8 @@ banner, in Firefox and in page-mode Chrome (`tests/test_input_vm.py` checks it o
 test VM). So if the rest of the page responds and one button doesn't (a "Send code"
 that never sends), it's the site, which may be refusing an automated browser's
 session: do that step in your own browser. If nothing responds, or typing doesn't
-reach Chrome, run `metacomputer input-reset` in your own terminal.
+reach Chrome, run `metacomputer input-reset` in your own terminal (it also restarts the live
+view's server if that has fallen behind on your clicks and keys).
 
 **Sites with bot checks.** Some sites refuse the VM's browser even when you tick
 the box yourself. Page-mode and hybrid Chrome are driven through Chrome's
@@ -1359,7 +1369,7 @@ Problems during the install are in [install.md](install.md#troubleshooting).
 | Screen Sharing rejects the password | It wants the live-view password, not your Mac's. `metacomputer view --open` brings the password Screen Sharing remembers up to date; `view --open --no-remember` puts it on the clipboard for 45 s instead (paste with Cmd+V). |
 | `view --open` says it needs the Mac's own screen | You're in over SSH. Run it in Terminal on the Mac's screen (in person, or through Screen Sharing or another remote-desktop app), or use the SSH tunnel `metacomputer view` prints, or `view --tailnet`. |
 | A site's "Verify you are human" check keeps failing or looping | The site is refusing the VM's automated browser (page-mode Chrome is driven through DevTools). Do that step on your own computer; Claude won't try to get around it ([Known limitations](#known-limitations)). |
-| Chrome ignores typing, or the live view ignores your mouse or keyboard | `metacomputer input-reset` (in your own terminal it also runs while a handoff is open). |
+| Chrome ignores typing, or the live view ignores your mouse or keyboard | `metacomputer input-reset` (in your own terminal it also runs while a handoff is open, and restarts the live view's server if that has fallen behind; reconnect then). |
 | An app stops answering (`atspi_app_unresponsive`) | It has to be closed (`kill_app`). `metacomputer desktop-restart` logs the desktop out and in, which closes every app. |
 | A call is refused as "outside the capability manifest" | Bounded mode is on. Choose another `DRIVER_PROFILE`, or allow it in your own `DRIVER_MANIFEST`. |
 | "Cua Driver's bounded session has ended" | Reconnect the MCP server with `/mcp` (`DRIVER_EXPIRES`, `DRIVER_IDLE`). |

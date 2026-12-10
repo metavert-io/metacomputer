@@ -10,7 +10,8 @@ mc_gs() { # GUEST KEY: that guest's dir (its folder), label, version, article, v
   # the event watcher reports), settings (its own, in what a VM's guest is built from), family, homes (its
   # accounts' homes folder), boot_id and session_ready (commands run in the guest), max_running (the system's
   # limit of running VMs per Mac; empty: none), features, live_view, recorder, fill_reader and input_reset (what kind each
-  # is), not_copied (settings vm create leaves out for it); status 1: no such guest or key
+  # is), not_copied (settings vm create leaves out for it), live_view_reset (the program that restarts a
+  # live view server fallen behind, from the repository's root; empty: none); status 1: no such guest or key
   case "$1:$2" in
     ubuntu:dir) printf '%s' 'guests/ubuntu' ;;
     ubuntu:label) printf '%s' 'Ubuntu' ;;
@@ -47,6 +48,7 @@ mc_gs() { # GUEST KEY: that guest's dir (its folder), label, version, article, v
     ubuntu:fill_reader) printf '%s' 'at-spi' ;;
     ubuntu:input_reset) printf '%s' 'xinput' ;;
     ubuntu:not_copied) printf '%s' '' ;;
+    ubuntu:live_view_reset) printf '%s' 'guests/ubuntu/live_view_reset.py' ;;
     macos:dir) printf '%s' 'guests/macos' ;;
     macos:label) printf '%s' 'macOS' ;;
     macos:version) printf '%s' '27.2' ;;
@@ -82,6 +84,7 @@ mc_gs() { # GUEST KEY: that guest's dir (its folder), label, version, article, v
     macos:fill_reader) printf '%s' 'none' ;;
     macos:input_reset) printf '%s' 'none' ;;
     macos:not_copied) printf '%s' 'BROWSERS EXTRA_PACKAGES BROWSER_EXTENSIONS VIRTUAL_AUDIO STORAGE_DIR SHARE_CLIPBOARD SSH_AUTH SSH_CERT_TTL SSH_CA_KEY DRIVER_MODE DRIVER_PROFILE DRIVER_ORIGINS DRIVER_MANIFEST DRIVER_EXPIRES DRIVER_IDLE' ;;
+    macos:live_view_reset) printf '%s' '' ;;
     *) return 1 ;;
   esac
 }

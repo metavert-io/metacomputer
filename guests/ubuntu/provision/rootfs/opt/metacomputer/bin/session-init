@@ -7,6 +7,8 @@
 #  - starts the password-protected VNC view on :5900 (reachable only through
 #    the host gateway's 127.0.0.1 forward; on a VM reached over the internet it
 #    listens on 127.0.0.1 only, /etc/metacomputer/vnc-listen, reached through SSH)
+#    with -allinput, so it reads all of a viewer's input before each update and never falls behind (its flags
+#    are also in guests/ubuntu/live_view_reset.py, which restarts it: tests/test_guests.py keeps the two the same)
 # metacomputer's command-line rules (scripts/strictargs.sh; this runs in the VM on its own, so they're here):
 # exactly -h or --help shows the usage; an option, anything shaped like one, or a form it doesn't take is
 # refused (exit 2), and nothing is done.
@@ -42,7 +44,7 @@ LISTEN=0.0.0.0 V6=""
 [ "$(head -n 1 /etc/metacomputer/vnc-listen 2>/dev/null)" = 127.0.0.1 ] && LISTEN=127.0.0.1 V6="-rfbportv6 -1"
 if [ -s "$HOME/.config/metacomputer/vnc-pass" ] && ! pgrep -u "$(id -u)" -x x11vnc >/dev/null; then
   x11vnc -display "${DISPLAY:-:0}" -rfbport 5900 -listen "$LISTEN" -noipv6 $V6 \
-    -forever -shared -repeat -noxdamage -quiet \
+    -forever -shared -repeat -noxdamage -quiet -allinput \
     -passwdfile "$HOME/.config/metacomputer/vnc-pass" \
     -o "$HOME/.cache/metacomputer/x11vnc.log" -bg >/dev/null 2>&1 || true
 fi

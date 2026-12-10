@@ -49,6 +49,20 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ### Fixed
 
+- **The live view takes your clicks and keys again when its server has fallen behind** (`lib/live_view_reset.py`,
+  `guests/ubuntu/live_view_reset.py`, session-init; SECURITY.md "Handing the computer to you", docs/guide.md
+  "When Claude needs you"). x11vnc read a viewer's input more slowly than a viewer sends it, so a Screen Sharing window
+  left open for days piled megabytes of pointer motion and update requests into its socket: the picture kept updating,
+  but each click or key waited behind hours of old input (and input from earlier handoffs could still land later in
+  whatever window was in front). New builds start x11vnc with `-allinput`. On every VM, built before this too, opening a
+  handoff and `metacomputer view --open` now restart x11vnc with `-allinput` when more than 64 KiB is waiting in a
+  viewer's socket or it runs without it, through a program sent over SSH (the guest manifest's new optional part
+  `parts.live_view_reset`; macOS's live view has none), and say so in one line: the restart drops every viewer and the
+  input queued for it, so reconnect if yours was open. `metacomputer input-reset` in your own terminal does the same
+  (an agent's only reads it and says what you can run), and takes `--json`. Failing to run it is a note, never a reason
+  a handoff doesn't open. Tests: `tests/test_handoff.py` (the guest's answer, the handoff, `view --open` and
+  `input-reset` with a stand-in guest), `tests/test_guests.py` (the manifest part, session-init's `-allinput` and the
+  restart's flags matching it).
 - **A Shop purchase waits for the required audit sinks, as a card purchase does** (`payments/shop/vault/ShopServer.swift`;
   SECURITY.md "The audit log, and sending it off this Mac" and "Paying for things", docs/payments.md "The audit trail").
   With a required audit sink (`secrets audit-sink add NAME ... --required`) every use must reach it before it goes ahead,

@@ -88,8 +88,10 @@
 #                                  read-only snapshot of the VM (no GUI, changes nothing)
 #   browser [default firefox|chrome|safari | mode human|page|hybrid | pacing human|fast |
 #            profiles [--new NAME | --delete NAME [--firefox]]]
-#   input-reset [--check]          remove the driver's leftover virtual input devices
-#                                  (while one exists, Chrome ignores the keyboard); prints the count
+#   input-reset [--check] [--json] remove the driver's leftover virtual input devices
+#                                  (while one exists, Chrome ignores the keyboard); prints the count.
+#                                  In your own terminal it also restarts the live view's server
+#                                  when it has fallen behind on your clicks and keys
 #   desktop-restart                log the desktop out and in again (closes every app)
 #   rename GUEST_PATH NEW_NAME     rename a file in the VM (a download saved under its id)
 #   web compare|responsive|a11y|open-untrusted URL [...]   browser checks, no model needed
@@ -537,7 +539,7 @@ mc_strict() { # CMD ARGS...
     reset|baseline)  mc_take "$c [--yes] [--discard-unsynced] [--override]" 0 0 "$g" "" "$@" ;;
     restore)         mc_take "restore NAME [--yes] [--discard-unsynced] [--override]" 1 1 "$g" "" "$@" ;;
     desktop-restart) mc_take "desktop-restart [--override]" 0 0 "--override" "" "$@" ;;
-    input-reset)     mc_take "input-reset [--check]" 0 0 "--check" "" "$@" ;;
+    input-reset)     mc_take "input-reset [--check] [--json]" 0 0 "--check --json" "" "$@" ;;
     logs)            mc_take "logs [LINES]" 0 1 "" "" "$@" ;;
     recordings)      mc_take "recordings [--sync] [N]" 0 1 "--sync" "" "$@"
                      for sub in "$@"; do [ "$sub" = --sync ] || [[ "$sub" =~ ^[0-9]{1,9}$ ]] \
@@ -2469,15 +2471,17 @@ do_rename() { # GUEST_PATH NEW_NAME: rename a file in the VM (e.g. a download sa
   echo "$dst"
 }
 
-do_input_reset() { # [--check]: remove the driver's leftover virtual input devices (lib/input_reset.py for_cli)
+do_input_reset() { # [--check] [--json]: remove the driver's leftover virtual input devices (lib/input_reset.py cli)
   need_running
-  case "${1:-}" in ""|--check) [ $# -le 1 ] || die "usage: metacomputer input-reset [--check]" ;;
-    *) die "usage: metacomputer input-reset [--check]" ;; esac
+  # --check counts only as the first word (lib/sessionvm.py, tests/acting.py read it there too).
+  case "$*" in ""|--check|--json|"--check --json") ;; *) die "usage: metacomputer input-reset [--check] [--json]" ;; esac
   # Made as every reset is: under the dispatch lock held exclusively, never while an agent call is still running in the
   # driver, recorded first; during a handoff only from the user's own terminal (their mouse and keyboard; exit 4 else).
+  # Then the live view's server (lib/live_view_reset.py): restarted at your own terminal when it has fallen behind on
+  # its viewers' input; an agent's run only reads it.
   ssh_base ops
   export_options
-  exec "$PY" "$LAB_ROOT/lib/input_reset.py" reset ${1:+"$1"} --transport $(( ${#SSH_ARGS[@]} + 2 )) ssh -T "${SSH_ARGS[@]}"
+  exec "$PY" "$LAB_ROOT/lib/input_reset.py" reset "$@" --transport $(( ${#SSH_ARGS[@]} + 2 )) ssh -T "${SSH_ARGS[@]}"
 }
 
 do_desktop_restart() { # [--override]: log the desktop session out and back in (closes every app)
@@ -3189,7 +3193,8 @@ EOF
   fi
   # The driver's leftover virtual input devices go first, when that can't disturb an agent (lib/input_reset.py
   # for_view: under the dispatch lock held exclusively, nothing in flight, one controller at a time unless you run it
-  # yourself). A guest whose driver input leaves nothing behind needs none.
+  # yourself). A guest whose driver input leaves nothing behind needs none. Then the live view's server, restarted when
+  # it has fallen behind on its viewers' input (lib/live_view_reset.py; during a handoff only at your own terminal).
   if [ "$(mc_guest input_reset)" = none ]; then
     :
   elif ( ssh_base ops ) >/dev/null 2>&1; then

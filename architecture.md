@@ -321,7 +321,12 @@ against 20.2 turns, no refusals; per-task records in
   the record and once acting calls already in the driver have ended (when one is
   still running after 10 s, or that can't be known, it leaves them and says the
   reset is pending), so the live view's mouse and keyboard work; `view --open` does
-  the same when no agent call is in flight. The hub keeps its driver connection while one is
+  the same when no agent call is in flight. Then, with the lock let go, it restarts
+  the live view's server when that has fallen behind on its viewers' input (over 64 KiB
+  in its socket's receive queue) or runs without `-allinput`: `lib/live_view_reset.py`
+  sends the guest's `parts.live_view_reset` program over SSH, so VMs built before it
+  get it too; `view --open` (during a handoff, only at the user's own terminal) and the
+  user's own `input-reset` do the same, an agent's `input-reset` only reads. The hub keeps its driver connection while one is
   open (no idle exit, restart or lease kill). It ends with `handoff done`, `handoff cancel` or
   its time limit; a record that can't be read counts as open, for at most 2 hours.
 - **Chrome** (docs/chrome-investigation.md). When the driver delivers

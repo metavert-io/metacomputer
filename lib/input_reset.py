@@ -18,8 +18,8 @@ leave a hub sending through removed devices. Who makes one:
   - the command that waits for that handoff (`handoff` itself, or `handoff wait`), when it was left pending: as soon
     as nothing of the agent's runs in the driver any more, while the handoff is still open (at_open_handoff). While
     a pair is left, Chrome ignores the live view's keyboard for the whole handoff;
-  - `metacomputer view --open` (bin/metacomputer view_open -> `input_reset.py view`, for_view), and, unless a person
-    runs it at their own terminal, only when no other controller is active and no handoff is open;
+  - `metacomputer view --open` (bin/metacomputer view_open -> `input_reset.py view`: view_open, for_view), and,
+    unless a person runs it at their own terminal, only when no other controller is active and no handoff is open;
   - `metacomputer input-reset` (for_cli; during a handoff only from the user's own terminal);
   - the hub's Chrome guard (mcp_hub.Hub.input_reset).
 A driver connection that held a pair keeps its id after the pair is gone, and its next pointer action through it ends
@@ -29,8 +29,13 @@ reconnects first when nothing would be cut off (mcp_hub.Hub.before_send); nothin
 
 The VM is untrusted: the guest's answer is read with a size limit and a deadline, and only a count is taken from it.
 
-  input_reset.py view --transport N WORD...    view --open's reset (one line on stdout when it says something; exit 0)
-  input_reset.py reset [--check] --transport N WORD...   `metacomputer input-reset` (for_cli)
+`view` and `reset` also see to the live view's server (lib/live_view_reset.py), for a guest that declares it: a server
+that has fallen behind on its viewers' input is restarted before the person looks (view --open), or when the person runs
+`input-reset` at their own terminal; an agent's `input-reset` only reads it and says what the person can do.
+
+  input_reset.py view --transport N WORD...    view --open's reset (a line on stdout when it says something; exit 0)
+  input_reset.py reset [--check] [--json] --transport N WORD...   `metacomputer input-reset` (for_cli, then the live
+                                               view's part; --json: one object on stdout instead of the count)
 """
 import os
 import re
@@ -41,6 +46,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import live_view_reset  # noqa: E402
 import owners  # noqa: E402
 import wirelimits  # noqa: E402
 
@@ -54,7 +60,8 @@ COUNT_RE = re.compile(rb"\s*([0-9]{1,4})\s*")
 ERR_WAIT_S = 2.0              # how long the end of the command's stderr is waited for, once it has ended
 REMOVED = ("Removed {n} leftover virtual input device pair(s) of the agent's driver, so the live view's mouse and "
            "keyboard reach every app.")
-TRY_LATER = ("If the live view ignores your mouse or keyboard, run `metacomputer input-reset` in your own terminal.")
+TRY_LATER = ("If the live view ignores your mouse or keyboard, run `metacomputer input-reset` in your own terminal (it "
+             "also restarts the live view's server there if that has fallen behind).")
 # Why opening a handoff left the devices (at_handoff's detail): the waiting command makes the reset later only for the
 # first (the second can't be known, so it's never made automatically).
 PENDING_RUNNING = "one of its actions was still running in the virtual computer"
@@ -271,7 +278,21 @@ def at_open_handoff(transport, hid):
     return ("removed" if n else "none"), n
 
 
-def for_view(transport, out=print):
+def view_open(transport, out=print):
+    """`metacomputer view --open`: the driver's leftover devices (for_view), then the live view's server
+    (lib/live_view_reset.py for_view: restarted when it has fallen behind; during a handoff only at the user's own
+    terminal). Always returns 0: view --open goes on."""
+    user = owners.at_user_terminal((0,))
+    for_view(transport, out, user)
+    try:
+        handoff_open = bool(owners.open_handoff())
+    except Exception:
+        handoff_open = True                  # can't tell: leave the live view as it is, unless it's the user's terminal
+    live_view_reset.for_view(transport, user, handoff_open, out)
+    return 0
+
+
+def for_view(transport, out=print, user=None):
     """`metacomputer view --open`: remove the pairs before Screen Sharing opens, when that can't disturb an agent.
     Under the dispatch lock held exclusively (no acting call is sent while it looks and resets):
       - a handoff open: only at the user's own terminal (its owner's own reset; opening it reset already);
@@ -279,7 +300,7 @@ def for_view(transport, out=print):
         runs, as `metacomputer handoff` does), not while another controller is active (owners.others);
       - never while an agent call is in flight in the hub.
     Says what it did in one line (nothing when there was nothing to remove). Always returns 0: view --open goes on."""
-    user = owners.at_user_terminal((0,))
+    user = owners.at_user_terminal((0,)) if user is None else user
     try:
         with owners.dispatch(shared=False, timeout=owners.DISPATCH_WAIT_S):
             h = owners.open_handoff()
@@ -309,21 +330,23 @@ def for_view(transport, out=print):
     return 0
 
 
-def for_cli(transport, check=False):
+def for_cli(transport, check=False, emit=None, user=None):
     """`metacomputer input-reset [--check]`. --check only counts (it reads). Otherwise the reset is made the way every
     reset is: under the dispatch lock held exclusively, never while an agent call is in flight (or when that can't be
     known), recorded first (reset_now). While a handoff is open only the user's own terminal goes ahead (their own mouse
-    and keyboard); anyone else stops with exit 4. Prints the count; exit 0, 1 failed, 3 not now, 4 the user has it."""
+    and keyboard); anyone else stops with exit 4. Prints the count (emit: hands it over instead); exit 0, 1 failed, 3
+    not now, 4 the user has it."""
     def err(t):
         print("metacomputer: " + t, file=sys.stderr, flush=True)
+    emit = emit or (lambda n: print(n, flush=True))
     if check:
         n, why = run_guest(transport, check=True)
         if n is None:
             err(f"couldn't count the leftover virtual input devices ({why})")
             return 1
-        print(n, flush=True)
+        emit(n)
         return 0
-    user = owners.at_user_terminal((0,))
+    user = owners.at_user_terminal((0,)) if user is None else user
     try:
         with owners.dispatch(shared=False, timeout=owners.DISPATCH_WAIT_S):
             h = owners.open_handoff()
@@ -346,18 +369,44 @@ def for_cli(transport, check=False):
     if n is None:
         err(f"input reset failed ({why}); the driver will start again before its next background input anyway")
         return 1
-    print(n, flush=True)
+    emit(n)
     return 0
+
+
+def cli(transport, check=False, as_json=False, out=None):
+    """`metacomputer input-reset [--check] [--json]`: the driver's devices (for_cli), then, unless the user has the
+    computer (exit 4: nothing more is done), the live view's server (lib/live_view_reset.py for_cli: restarted at the
+    user's own terminal when it has fallen behind, read otherwise). The count stays alone on stdout; what the live view's
+    part says goes to stderr. --json: one object on stdout instead ({"devices": count or null, "live_view": its answer,
+    {"error": why} or null}). The devices' exit status, else 1 when the live view's part couldn't be checked."""
+    import json
+    out = out or (lambda t: print(t, flush=True))
+    user = owners.at_user_terminal((0,))
+    got = {}
+    rc = for_cli(transport, check, emit=(lambda n: got.__setitem__("devices", n)) if as_json else None, user=user)
+    if rc == 4:
+        return rc
+    ok, ans, line = live_view_reset.for_cli(transport, check, user)
+    if line:
+        print("metacomputer: " + line, file=sys.stderr, flush=True)
+    if as_json:
+        lv = None if ok is None else dict(ans) if ans else {"error": line}
+        out(json.dumps({"devices": got.get("devices"), "live_view": lv}))
+    return rc if rc or ok is not False else 1
 
 
 def main(argv):
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import strictargs           # its command line, by metacomputer's rules, before anything is done
-    strictargs.expect(argv, ["view --transport N ~WORD...", "reset [--check] --transport N ~WORD..."], prog="input_reset.py")
-    check = False
+    strictargs.expect(argv, ["view --transport N ~WORD...", "reset [--check] [--json] --transport N ~WORD..."],
+                      prog="input_reset.py")
+    check = as_json = False
     if argv[:1] == ["reset"]:
-        check = argv[1:2] == ["--check"]
-        argv = ["reset"] + argv[2 if check else 1:]
+        rest = argv[1:]
+        while rest[:1] in (["--check"], ["--json"]):
+            check, as_json = check or rest[0] == "--check", as_json or rest[0] == "--json"
+            rest = rest[1:]
+        argv = ["reset"] + rest
     transport = []
     if len(argv) >= 3 and argv[1] == "--transport":
         try:
@@ -371,9 +420,9 @@ def main(argv):
     else:
         rest = argv[1:]
     if argv[:1] not in (["view"], ["reset"]) or rest:
-        print("usage: input_reset.py view|reset [--check] --transport N WORD...", file=sys.stderr)
+        print("usage: input_reset.py view|reset [--check] [--json] --transport N WORD...", file=sys.stderr)
         return 2
-    return for_view(transport) if argv[0] == "view" else for_cli(transport, check)
+    return view_open(transport) if argv[0] == "view" else cli(transport, check, as_json)
 
 
 if __name__ == "__main__":
