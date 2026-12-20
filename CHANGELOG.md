@@ -6,6 +6,27 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **The key guard: keys and typing aimed at a window that changed since the session read it** (`KEY_GUARD`, default
+  `note`; `lib/hubguards/key_guard.py`; SECURITY.md "The hub and its guards", architecture.md, DESKTOP.md).
+  `type_text`, `press_key` and `hotkey` with no x,y and no element go wherever the keyboard focus is. The hub now keeps
+  the window's state from its own window list at each read a session makes (`get_window_state`, `verify_state`, a
+  `run_steps` observation; the top window at `get_desktop_state`), with titles only as digests, and before such keys
+  compares it with the live list: the window gone, minimized or off screen; its title changed (not a document's
+  modified marker or a page's count of new items, and not after only the session's own keys in that window); a window
+  of the same app now in front of it; for desktop keys, another window on top. `KEY_GUARD=note` sends the keys and
+  puts what changed in front of the answer; `on` refuses before anything is sent (code `window_changed_since_read`,
+  hint "read the window again", the read to make next); `off` records nothing. Keys with x,y stay the coordinate
+  guard's; typing aimed at an element isn't checked. In a batch, key steps after a step that can open a window or
+  change a title (a button's click, Return, Space, Ctrl+T/Tab/R, Alt+Left/Right, the coordinate guard's steps) aren't
+  checked. Measured on 274 recorded sessions (4,679 driver calls, 1,951 batches): `on` would have refused 7 of 864
+  checkable key calls, each after the agent's own change and none wrongly aimed, so the default is `note`. Which field
+  has the focus inside a window isn't in the driver's reads, so that stays unchecked (SECURITY.md, "Where it ends").
+  The window layouts the coordinate guard keeps now carry each window's pid and title digests. Tests:
+  `tests/test_hubguards.py` and `tests/test_hub.py`'s key guard checks; `tests/test_hub_parity.py` runs with it off
+  (its corpus predates it) and is unchanged.
+
 ### Changed
 
 - **A new tagline: "Give your agents a computer of their own."** (`coding-agents/listing.json`, synced into the plugin

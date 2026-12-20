@@ -132,7 +132,7 @@ Microsoft's Hybrid Computer Use study: one daemon per desktop that the MCP
 server, the CLI and an SDK share, so references and state carry over.
 
 Its guards are modules in `lib/hubguards/`, one per guard (`controller.py`,
-`runtime_ids.py`, `bounded.py`, `coordinate.py`, `human_checks.py`,
+`runtime_ids.py`, `bounded.py`, `coordinate.py`, `key_guard.py`, `human_checks.py`,
 `chrome_guard.py`, `devices.py`, `human_pacing.py`, `tracing.py`,
 `hidden_marks.py`, `cards.py`, `site_secrets.py`, `capture_requests.py`, with
 `targets.py`, the model of where input goes that they share). The hub keeps the
@@ -142,9 +142,9 @@ guards' steps at fixed points, in the order `lib/hubguards/registry.py` lists:
 ```
 tools/call ─▶ CALL (every call) ─▶ ACTING (acting calls) ─▶ EVERY ─▶ SEND (acting:  ─▶ the driver
              sitting, normalise,   bounded launch, coordinate,  screens,  dispatch lock,
-             bounded, status,      bot check, Chrome guard,     layout,   one controller,
-             connect, ids, claim,  foreground-only, pacing,     hidden    input reset)
-             session               trace                        text      SEND_READ (reads)
+             bounded, status,      keys, bot check, Chrome      layout,   one controller,
+             connect, ids, claim,  guard, foreground-only,      hidden    input reset)
+             session               pacing, trace                text      SEND_READ (reads)
 driver ─▶ MESSAGE (every message: card masks, then secret masks) ─▶ RESULT (the bot check's look,
           what the hub learns, marks, notes) ─▶ ANSWER (a retry, the masks' notes, the hub's ids) ─▶ the client
           TEXT: the hub's own text with the VM's words (the relay's closing reason), masked as results are
@@ -491,6 +491,41 @@ button an app draws inside its window, or Return accepting a dialog, can still
 change what later pixels in the same batch hit; the driver's own frame checks
 are what's left for those. The refusal says to send the steps up to
 that one on their own, take a fresh screenshot and aim from it.
+
+Keys and typing that name no point and no element (`type_text`, `press_key`,
+`hotkey` without x,y, `element_token`, role, name or label) go to the keyboard
+focus, and the driver doesn't check where that is. So with `KEY_GUARD=on` or
+`note` (`note` is the default) the key guard (`lib/hubguards/key_guard.py`)
+records, at every read of a window a session makes (`get_window_state`,
+`verify_state`, a `run_steps` observation), the hub's own window list: the
+coordinate guard's layout when the read has a screenshot, else a `list_windows`
+asked for just before the read, without waiting. Titles are kept only as two
+8-byte digests, of the title and of it without a modified marker or a leading
+count. For `get_desktop_state` it keeps which window was on top. Before it
+passes on focus-based keys it reads the live list (the coordinate guard's for
+the same call, never one from before the call arrived) and compares, for the
+window the keys are aimed at (by `window_id`, an element token's read, or the
+app or title the driver would pick):
+- (a) the window is gone, or minimized or off screen when it wasn't;
+- (b) both title digests changed, unless every acting call the hub passed since
+  the read was this session's keys or typing in that window (its own Return or
+  save);
+- (c) a visible window of the same pid is in front of it that wasn't;
+- (d) for keys with no window (desktop scope or no window named), the top window
+  isn't the one the session's last `get_desktop_state` showed.
+
+`on` refuses before anything is sent (code `window_changed_since_read`, effect
+"refused", hint "read the window again", `change` with what changed and
+`next_call` the read to make); `note` sends the call and puts a note in front of
+the answer saying what changed; `off` records nothing. In a batch, key steps are
+checked up to the first step that can open or close a window or change a title
+(`may_change`: what the coordinate guard counts, plus a click on a button, menu
+item or link named by role, Return or a typed newline, Space, the menu key,
+Ctrl+T/Tab/PageUp/PageDown/R and Alt+Left/Right); the rest of the batch isn't.
+What it costs: one `list_windows` at each read without a screenshot, and one
+live list per call that sends focus-based keys to a window the session read.
+Which field has the focus inside a window isn't in the driver's reads, so that
+isn't checked (SECURITY.md, "Where it ends").
 
 The direct bridge, `bin/metacomputer mcp` with `MCOMP_DIRECT_BRIDGE=1`, is
 `ssh -T` with the `mcp` key to `cua@127.0.0.1:2277`. It's the hub's own

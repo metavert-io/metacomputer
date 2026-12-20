@@ -2385,7 +2385,7 @@ registry live in a temporary folder):
 
 ## The hub and the coordinate guard: `tests/test_hub.py`, `tests/test_options.py G`
 
-`python3 tests/test_hub.py` needs no VM (360 checks, about 3 min). A stand-in
+`python3 tests/test_hub.py` needs no VM (462 checks, about 3 min). A stand-in
 driver speaks MCP over stdio, keeps element tokens, driver sessions and
 recordings for as long as it runs, and logs every message it gets; the test
 moves its windows around in a file. Hubs run in a thread of the test (so their
@@ -2646,7 +2646,20 @@ insides can be checked) or as their own process, in a temporary RUN_DIR. It chec
   clicks (a shift-click, a Bold button), typing (newlines too), Return and Ctrl+A
   between pixel steps, pixels before such a step and role/name targets after it
   pass; with more windows open than a layout keeps, pixels are refused
-  (`too_many_windows`) and role/name targets pass.
+  (`too_many_windows`) and role/name targets pass;
+- the key guard (`KEY_GUARD`): the setting (on, note, off; note by default and for an unknown value; in the hub's
+  status); a tree read asks for one window list right before it goes; with `on`, keys and typing with no element or
+  point to a window whose title changed since the session's read are refused (`window_changed_since_read`, effect,
+  hint, the read as `next_call` in that session, no title in its words, no key reaching the driver), with `type_text`,
+  `press_key` and `hotkey` alike, and allowed again after a fresh read; a change only in the document's modified marker
+  passes, and so does a change after only this session's own keys in that window, but not after a click or another
+  session's keys since; the window closed or minimized since the read, or a window of the same app in front of it,
+  refused, and passed after a read that shows the dialog; another app's window coming or going passes; typing aimed at
+  an element and a window the session never read aren't checked; keys with x,y are the coordinate guard's (one
+  `list_windows`); in a batch a key step whose window changed is refused before any step runs, and one after a click
+  isn't; a `run_steps` observation and `verify_state` are reads of their window; desktop keys against
+  `get_desktop_state`'s top window, both ways; `note` sends the keys with the note on the answer; `off` asks for no
+  window list at all.
 
 `MCOMP_CONFIG=test-vm.env python3 tests/test_options.py G` (19 checks) runs
 against a running test VM. It opens Mousepad, the calculator and a throwaway
@@ -2677,12 +2690,13 @@ The hub's guards are modules in `lib/hubguards/` (one per guard; `targets.py` is
 share), run by `lib/mcp_hub.py` at fixed points in the order `lib/hubguards/registry.py` lists (CLAUDE.md, the hub's
 bullet; architecture.md, "The hub").
 
-`python3 tests/test_hubguards.py` needs no VM and no driver (145 checks, a few seconds). It checks:
+`python3 tests/test_hubguards.py` needs no VM and no driver (192 checks, a few seconds). It checks:
 - the order: every point's steps, by name, in the order the hub ran its guards before they were modules (ORDER: a change
   here is a change of the guards' behaviour); every hub step a method of the hub's, every other a guard module's
   function; class `Hub` made of exactly the registry's parts, no two of them defining one method, none overridden by
   the hub; every module in the folder plugged in; and the order as it shows: a point stops at its first refusal, the
-  coordinate guard refuses before the bot check and the bot check before the Chrome guard, a call's notes go bounded
+  coordinate guard refuses before the key guard, the key guard before the bot check and the bot check before the
+  Chrome guard, a call's notes go bounded
   mode's first, then the Chrome guard's, foreground-only's, pacing's and the screen shield's, card masking runs before
   the secret masks on every message, and an answer reads the secret, recording, shield and card notes in that order;
 - each guard's module on a small stand-in hub: targets (the step model, the window list's rules, what the hub learns,
@@ -2692,6 +2706,21 @@ bullet; architecture.md, "The hub").
   renewal, pacing, traces (a trace that fails skips its record, never the call), hidden text (a check that fails says
   so in front), card masking and the secret masks (a message they can't finish is dropped or becomes an error), the
   capture requests' names;
+- the key guard's module: titles kept as digests (no text; none for no title; a huge title cut before it's read), the
+  markers `unmarked` drops (`*`, `●`, "(modified)", "[modified]", " - modified", a leading count) and what still
+  counts (a page's new title, a renamed document, a number that isn't a leading count); which key calls are
+  focus-based (x,y and element-addressed ones aren't; desktop scope); which batch steps can open a window or change a
+  title (`may_change`: a button's or link's click, Return, a typed newline, Space, Escape, F5, Ctrl+R/T/Tab, Ctrl+S as
+  `press_key`'s modifiers too, Alt+Left, a double click, a drag, another tool) and which can't (a plain click by
+  token, at x,y or on a field, typing, Tab, Shift+Tab, Ctrl+A/L/V, arrows, scroll, `set_value`); each rule both ways
+  (gone, minimized, off screen, a title change and a marker-only one, the own-keys exception, a same-app window in
+  front and one already there, another app's; rule (c) with no own-keys exception); the refusal's shape and words (no
+  title); the read's record (the coordinate guard's list reused for a screenshot, its own asked otherwise, none for a
+  display-only picture); `on`, `note` and `off`; another session's read; the own-keys count over sessions, other
+  windows, clicks and a memory too short; a batch's key steps up to its first changing step (a plain click still
+  checked, a button's click and Return ending the check, Tab not; `note` in a batch); which window a call sends only
+  keys to; desktop keys against `get_desktop_state`'s top window, both ways; and `list_windows` failing: the keys pass
+  unchecked, logged;
 - the dispatch on the real Hub: a step that raises at CALL, ACTING, EVERY or SEND takes the call with it (nothing is
   sent); the dispatch lock that can't be had refuses; a handoff open at the send refuses with `user_has_computer`; a
   note a step adds at SEND or SEND_READ reaches the answer (what the hub keeps of a call is made after those points);
@@ -2726,7 +2755,8 @@ bullet; architecture.md, "The hub").
 `python3 tests/test_hub_parity.py` needs no VM (22 checks over 218 steps, about a minute). It replays a corpus recorded
 against v0.8.0's hub, before its guards were modules (`tests/fixtures/hub_parity/corpus.json`; since then, two steps'
 hub.log line, a claim that can't be recorded, carries the exception's type only, as the hub now logs it), through the
-hub and a stand-in driver, in 8 scenarios (standard; bounded mode; a computer without background input; the
+hub and a stand-in driver (with the key guard off: the corpus predates it, and off it asks the driver for nothing), in
+8 scenarios (standard; bounded mode; a computer without background input; the
 coordinate guard, hidden text and pacing off; the bot check off; the action log on; a guest's owner approvals; a client
 with other settings), and compares every step byte for byte: the answer (or the error) whole, every message the driver got (the
 call as the guards left it, the hub's own reads, the action log's notes), the events, hub.log's lines, and for a few
