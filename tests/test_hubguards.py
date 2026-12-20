@@ -90,22 +90,22 @@ def call_of(name, args=None, acting=True, **kw):
 ORDER = {
     "CALL": ["controller.sitting", "hub.normalise", "bounded.ended", "controller.status_reads", "hub.connect",
              "runtime_ids.untag", "controller.one_controller", "hub.session"],
-    "ACTING": ["bounded.launch", "coordinate.check", "human_checks.gate", "chrome_guard.check", "devices.foreground",
-               "human_pacing.pace_call", "tracing.record_call", "coordinate.acted"],
+    "ACTING": ["bounded.launch", "coordinate.check", "human_checks.gate", "replay.gate", "chrome_guard.check",
+               "devices.foreground", "human_pacing.pace_call", "tracing.record_call", "coordinate.acted"],
     "EVERY": ["site_secrets.screens", "coordinate.ask_layout", "hidden_marks.prepare"],
-    "SEND": ["controller.one_controller_again", "devices.renew"],
+    "SEND": ["controller.one_controller_again", "devices.renew", "replay.inflight"],
     "SEND_READ": ["runtime_ids.stale"],
     "MESSAGE": ["cards.mask", "site_secrets.mask"],
     # human_checks.look, first, only reads (the bot check's look at a read before a step reshapes it): the corpus is the
     # same byte for byte, recorded again or not.
     "RESULT": ["human_checks.look", "bounded.result", "targets.learn", "chrome_guard.devices_used", "hub.sessions",
-               "coordinate.keep_layout", "hidden_marks.mark", "human_checks.mark", "tracing.record_result",
-               "hub.call_note", "hub.approvals", "hub.health"],
+               "coordinate.keep_layout", "hidden_marks.mark", "human_checks.mark", "replay.settle",
+               "tracing.record_result", "hub.call_note", "hub.approvals", "hub.health"],
     "ANSWER": ["hub.retry", "cards.note", "site_secrets.notes", "runtime_ids.tag"],
     "TEXT": ["cards.mask_text", "site_secrets.mask_text"],
 }
 PARTS = ["Targets", "Controller", "RuntimeIds", "Bounded", "Coordinate", "HumanChecks", "ChromeGuard", "Devices",
-         "Pacing", "Tracing", "HiddenMarks", "Cards", "SiteSecrets", "CaptureRequests"]
+         "Pacing", "Tracing", "HiddenMarks", "Cards", "SiteSecrets", "CaptureRequests", "Replay"]
 
 
 def order_checks():
@@ -156,7 +156,7 @@ def order_checks():
     out = hubguards.run((step("a", note="one"), step("b", Refusal("no")), step("c", Refusal("later"))), Stand(), c)
     check("a point stops at its first refusal: nothing after it runs", ran == ["a", "b"] and out.text == "no"
           and c.joined_notes() == "one", (ran, c.notes))
-    hub = Stand(coord_on=True, bot_mode="on", bot_marks={7: ("recaptcha", 1, 0)}, foreground_only=False,
+    hub = Stand(coord_on=True, bot_mode="on", bot_marks={7: ("recaptcha", 1, 0)}, foreground_only=False, replay_mode="off",
                 pacing_on=False, bounded_mode=False, act_seq=0, coord_guard=lambda *a: ("coordinate's", {"code": "c"}),
                 bot_target=lambda *a: (7, "recaptcha"), chrome_guard=lambda *a: ("chrome's", None),
                 trace_call=lambda *a: None)
@@ -167,9 +167,21 @@ def order_checks():
     out = hubguards.run(registry.ACTING, hub, call_of("click", {"x": 1, "y": 1}))
     check("…then the bot check's before the Chrome guard's", isinstance(out, Refusal)
           and out.structured.get("code") == "bot_check", getattr(out, "structured", out))
+    seven = frozenset([("w", 7)])
+    hub.replay_mode, hub.replay_overdue, hub.replay_record = "on", lambda: None, lambda *a, **k: None
+    hub.replay_acts = lambda n, a: [(None, n, "0" * 32, seven)]
+    hub.replay_hit = lambda acts: (acts[0], seven, False)
+    out = hubguards.run(registry.ACTING, hub, call_of("click", {"x": 1, "y": 1}))
+    check("…the bot check's before the replay guard's", isinstance(out, Refusal)
+          and (out.structured or {}).get("code") == "bot_check", getattr(out, "text", out))
+    hub.bot_target = lambda *a: None
+    out = hubguards.run(registry.ACTING, hub, call_of("click", {"x": 1, "y": 1}))
+    check("…and the replay guard's before the Chrome guard's", isinstance(out, Refusal)
+          and (out.structured or {}).get("code") == replay.REPLAY_CODE, getattr(out, "text", out))
 
     # Notes: the bounded launch note first, then the Chrome guard's, foreground-only's, pacing's, the screen shield's.
     hub = Stand(coord_on=False, bot_mode="off", bot_marks={}, foreground_only=True, pacing_on=True, bounded_mode=True,
+                replay_mode="off",
                 act_seq=0, hidden_on=False, coord_guard=lambda *a: None,
                 chrome_guard=lambda n, a: (None, "metacomputer bridge (C): chrome note"),
                 pace=lambda *a: "pacing note", trace_call=lambda *a: None,
@@ -1248,6 +1260,569 @@ def exception_text_lint():
           exception_text_sites(planted))
 
 
+# --- the replay guard (lib/hubguards/replay.py) -------------------------------------------------------------------------
+from hubguards import replay  # noqa: E402
+
+TYPED = "a phrase typed into window 7"     # the text a call types: never kept in clear anywhere
+
+
+class ReplayHub:
+    """lib/mcp_hub.py's Hub for the replay guard (REPLAY_GUARD=mode), the driver's side replaced: what the hub sends up
+    is kept, and an answer goes through on_upstream as the driver's would. Windows 7 and 8 of pid 50 are known (a plain
+    editor's: no browser guard applies)."""
+
+    def __init__(self, name, mode="on", run=None, local=False, **env):
+        self.run = run or os.path.join(TD, name)
+        e = dict(os.environ, MCOMP_RUN_DIR=self.run, MCOMP_REPLAY_GUARD=mode, MCOMP_COORD_GUARD="off",
+                 MCOMP_BOT_CHECK="off", MCOMP_HIDDEN_TEXT="off")
+        e.update(env)
+        self.hub = hub = mcp_hub.Hub(env=e, inject_sessions=False, local=local)
+        self.up, self.every_up, self.answers, self.logged = [], [], [], []
+        hub.send_up = lambda *m: (self.up.extend(m), self.every_up.extend(m))[0] or True
+        hub.connect = lambda: None
+        real_note = hub.note
+        hub.note = lambda text, kind=None: (self.logged.append(text), real_note(text, kind=kind))[1]
+        self.client = mcp_hub.Client(hub, None, os.getpid())
+        self.client.kind, self.client.hello, self.client.cwd = "sdk", True, TD
+        self.client.send = lambda m: self.answers.append(m) or True
+        self.n = 0
+        self.seed()
+
+    def seed(self):
+        for w in (7, 8):
+            self.hub.window_pid[w] = 50
+        self.hub.app_of[50] = "Mousepad"
+        self.hub.snapshots["s00000001"] = (50, 7, "Mousepad")     # the tokens below: a read of window 7's
+
+    def send(self, name, args):
+        """The call through ACTING, EVERY and the dispatch: (its refusal's answer or None, the upstream id or None, its
+        id)."""
+        self.n += 1
+        rid = f"rp-{self.n}"
+        call = hubguards.Call(self.client, {"jsonrpc": "2.0", "id": rid, "method": "tools/call",
+                                            "params": {"name": name, "arguments": args}})
+        call.name, call.args, call.acting = name, args, name not in mcp_hub.READ_ONLY
+        self.hub.step_session(call)
+        del self.up[:]
+        if (call.acting and self.hub.run_point(registry.ACTING, call)) or self.hub.run_point(registry.EVERY, call):
+            return self.answers[-1], None, rid
+        self.hub.dispatch(call)
+        out = [m for m in self.up if m.get("method") == "tools/call"]
+        if not out:                             # refused at the send
+            return next((a for a in reversed(self.answers) if a.get("id") == rid), {}), None, rid
+        return None, out[0]["id"], rid
+
+    def answer(self, key, rid, result):
+        self.hub.on_upstream({"jsonrpc": "2.0", "id": key, "result": result})
+        return next((a for a in reversed(self.answers) if a.get("id") == rid), {})
+
+    def call(self, name, args, result=None):
+        """(the answer the client got, whether the call was sent)."""
+        refused, key, rid = self.send(name, args)
+        if refused is not None:
+            return refused, False
+        return (self.answer(key, rid, result if result is not None else effect("confirmed")) if key else {}), bool(key)
+
+    def read(self, name="get_window_state", args=None, result=None):
+        args = {"pid": 50, "window_id": 7, "query": "Save"} if args is None else args
+        return self.call(name, args, result if result is not None else
+                         {"content": [{"type": "text", "text": "tree"}], "structuredContent": {
+                             "window_id": args.get("window_id"), "pid": args.get("pid")}})
+
+    def markers(self):
+        d = os.path.join(self.run, "hub", "inflight")
+        return sorted(os.listdir(d)) if os.path.isdir(d) else []
+
+
+def effect(e, text="done"):
+    return {"content": [{"type": "text", "text": text}], "structuredContent": {"effect": e}}
+
+
+def code_of(ans):
+    return (((ans or {}).get("result") or {}).get("structuredContent") or {}).get("code")
+
+
+def texts_of(ans):
+    return [c.get("text", "") for c in ((ans or {}).get("result") or {}).get("content") or [] if isinstance(c, dict)]
+
+
+def batch_result(steps, observe_window=None, ok=True):
+    sc = {"ok": ok, "executed": len(steps), "total": len(steps), "failed_step": None, "steps": steps}
+    if observe_window is not None:
+        sc["observation"] = {"ok": True, "tool": "get_window_state", "state": {"window_id": observe_window, "pid": 50}}
+    return {"content": [{"type": "text", "text": "batch"}], "structuredContent": sc}
+
+
+def step_res(i, tool, message, window=7):
+    s = {"index": i, "tool": tool, "ok": True, "message": message}
+    if window is not None:
+        s["target"] = {"window": {"pid": 50, "window_id": window, "app": "Mousepad", "title": "t"}}
+    return s
+
+
+T7 = {"pid": 50, "window_id": 7}
+
+
+def replay_unit_checks():
+    print("replay.py: which calls are covered, what makes two calls the same, and the hash")
+    check("covered: typing, clicks (token, role and name, pixels), Return and other keys, invoke_menu, set_value, the "
+          "page tools' click and type", all(replay.covered(t, a) for t, a in (
+              ("type_text", {"text": "x"}), ("click", {"element_token": "s00000001:3"}),
+              ("click", {"role": "button", "name": "Send"}), ("click", {"x": 5, "y": 5}), ("double_click", {"x": 1}),
+              ("right_click", {"x": 1}), ("press_key", {"key": "Return"}), ("hotkey", {"keys": ["ctrl", "v"]}),
+              ("press_key", {"key": "Escape"}), ("invoke_menu", {"path": ["File", "Save"]}),
+              ("set_value", {"value": "x"}), ("browser_click", {"ref": "e1"}), ("browser_type", {"text": "x"}))))
+    check("exempt: navigation keys alone or with Shift or Ctrl (arrows, Tab, Page Down, Home, End), and scroll; not "
+          "with Alt or Super, nor drag or the cursor", not any(replay.covered(t, a) for t, a in (
+              ("press_key", {"key": "Down"}), ("press_key", {"key": "Tab", "modifiers": ["shift"]}),
+              ("hotkey", {"keys": "shift+tab"}), ("press_key", {"key": "Page_Down"}), ("hotkey", {"keys": ["ctrl", "End"]}),
+              ("hotkey", {"keys": ["Control_L", "Next"]}), ("scroll", {"direction": "down"}), ("drag", {}),
+              ("move_cursor", {"x": 1, "y": 1})))
+          and replay.covered("hotkey", {"keys": ["alt", "tab"]}) and replay.covered("hotkey", {"keys": ["super", "Up"]}))
+    form = replay.act_form
+    check("the same act: press_key Return and hotkey [Enter]; ctrl+s and [Control, S]; 100 and 100.0; a different "
+          "session label, delivery mode, timeout or window aside", form("press_key", {"key": "Return"})
+          == form("hotkey", {"keys": ["Enter"]}) and form("hotkey", {"keys": "ctrl+s"}) == form("hotkey", {"keys": ["Control", "s"]})
+          and form("click", {"x": 100, "y": 5}) == form("click", {"x": 100.0, "y": 5, "session": "a", "delivery_mode":
+                                                            "foreground", "timeout_ms": 9, "pid": 1, "window_id": 2}))
+    check("…and not the same: other text, another element, another key, another tool",
+          len({form("type_text", {"text": "a"}), form("type_text", {"text": "b"}), form("click", {"element_token": "s00000001:1"}),
+               form("click", {"element_token": "s00000001:2"}), form("press_key", {"key": "Return"}),
+               form("press_key", {"key": "Escape"}), form("double_click", {"element_token": "s00000001:1"})}) == 7)
+    a, b = ReplayHub("rp-unit-a"), ReplayHub("rp-unit-b")
+    try:
+        da, db = a.hub.replay_digest("type_text", {"text": TYPED}), b.hub.replay_digest("type_text", {"text": TYPED})
+        check("the hash: 32 hex digits, the same within a process, another in another (its key is the process's own)",
+              len(da) == 32 and all(c in "0123456789abcdef" for c in da) and da == a.hub.replay_digest(
+                  "type_text", {"text": TYPED, "session": "z"}) and da != db, (da, db))
+    finally:
+        a.hub.shutdown()
+        b.hub.shutdown()
+
+
+def replay_source_checks():
+    print("replay.py on lib/mcp_hub.py's Hub: each source of an uncertain outcome, and the same call refused")
+    rh = ReplayHub("rp-sources", MCOMP_ACTION_LOG="on")
+    hub = rh.hub
+    hub.connected = lambda: True
+    try:
+        # The driver's structured effect.
+        ans, sent = rh.call("type_text", dict(T7, text=TYPED), effect("unverifiable"))
+        first_text = (texts_of(ans) or [""])[0]
+        check("effect unverifiable: the answer carries the hub's note, first: the hub refuses the same call there until "
+              "a read", sent and first_text.startswith("metacomputer hub: uncertain outcome: this call may or may not "
+                                                       "have taken effect. Read window 7") and "the hub refuses the same "
+              "call there" in first_text, texts_of(ans))
+        ans, sent = rh.call("type_text", dict(T7, text=TYPED, session="other", delivery_mode="foreground"))
+        sc = (ans.get("result") or {}).get("structuredContent") or {}
+        check("…the same call again (another session label and delivery mode) is refused: uncertain_outcome_replay, "
+              "effect refused, the hint, window 7, a read of it as the next call; nothing sent", not sent
+              and sc.get("code") == replay.REPLAY_CODE and sc.get("effect") == "refused" and sc.get("hint") ==
+              replay.REPLAY_HINT and sc.get("window_id") == 7 and sc.get("next_call") == {
+                  "tool": "get_window_state", "arguments": {"pid": 50, "window_id": 7, "session": "other"}}
+              and not [m for m in rh.up if m.get("method") == "tools/call"], ans)
+        check("…its words: read window 7 and check whether the earlier call took effect; if it did, don't send it again",
+              "Read window 7 and check whether the earlier call took effect; if it did, don't send it again."
+              in (texts_of(ans) or [""])[0], texts_of(ans))
+        _a, sent_text = rh.call("type_text", dict(T7, text="other text"))
+        _a, sent_win = rh.call("type_text", {"pid": 50, "window_id": 8, "text": TYPED})
+        check("…another text, or the same text in another window, is sent", sent_text and sent_win)
+        rh.read()
+        _a, sent = rh.call("type_text", dict(T7, text=TYPED))
+        check("…and after a read of window 7 the same call is sent", sent)
+        for eff, refused in (("suspected_noop", True), ("partial", True), ("confirmed", False), ("refused", False)):
+            rh.read()
+            rh.call("press_key", dict(T7, key="Return"), effect(eff))
+            _a, sent = rh.call("press_key", dict(T7, key="Return"))
+            check(f"effect {eff}: the same call again is " + ("refused" if refused else "sent"), sent != refused)
+        rh.read()
+        rh.call("invoke_menu", dict(T7, path=["Edit", "Paste"]), {"content": [{"type": "text", "text":
+                                                                              "pasted; the menu did not settle"}]})
+        _a, sent_words = rh.call("invoke_menu", dict(T7, path=["Edit", "Paste"]))
+        rh.read()
+        rh.call("invoke_menu", dict(T7, path=["Edit", "Copy"]), {"content": [{"type": "text", "text": "copied"}]})
+        _a, sent_plain = rh.call("invoke_menu", dict(T7, path=["Edit", "Copy"]))
+        check("no structured effect: the driver's words (did not settle) make it uncertain; without them, not",
+              not sent_words and sent_plain, (sent_words, sent_plain))
+        rh.read()
+        rh.call("click", dict(T7, element_token="s00000001:4"), {"content": [{"type": "text", "text": "clicked "
+                                                                                                       "(unverifiable)"}],
+                                                                  "structuredContent": {"effect": "confirmed"}})
+        _a, sent = rh.call("click", dict(T7, element_token="s00000001:4"))
+        check("…and a structured effect wins over words in the text (confirmed, though the text says unverifiable)", sent)
+
+        # The connection to the driver drops with the call in flight.
+        rh.read()
+        _r, key, rid = rh.send("type_text", dict(T7, text=TYPED))
+        real_end = hub._end_transport
+        hub._end_transport = lambda *a, **k: None
+        hub._upstream_closed(object(), hub.up_gen)
+        hub._end_transport = real_end
+        rh.seed()
+        dropped = next((a for a in rh.answers if a.get("id") == rid), {})
+        _a, sent = rh.call("type_text", dict(T7, text=TYPED))
+        check("the driver connection drops with the call in flight: it fails, and the same call is refused",
+              "closed during this call" in json.dumps(dropped) and not sent, dropped)
+        # The write to the driver fails.
+        rh.read()
+        hub.send_up = lambda *m: False
+        _r, key, rid = rh.send("click", dict(T7, role="button", name="Send"))
+        hub.send_up = lambda *m: (rh.up.extend(m), rh.every_up.extend(m))[0] or True
+        _a, sent = rh.call("click", dict(T7, role="button", name="Send"))
+        check("the write to the driver fails: the same call is refused", not sent)
+        # The answer is too complex for the hub.
+        rh.read()
+        _r, key, rid = rh.send("click", dict(T7, x=10, y=10))
+        line = ('{"jsonrpc":"2.0","id":"%s","result":' % key + "[" * 3000 + "]" * 3000 + "}\n").encode()
+        took = hub._answer_refused(line, hub.up_gen)
+        _a, sent = rh.call("click", dict(T7, x=10, y=10))
+        check("an answer too complex for the hub (answered with its limit): the same call is refused", took and not sent,
+              took)
+        # The answer is withheld (the hub's checks of it couldn't run).
+        rh.read()
+        _r, key, rid = rh.send("set_value", dict(T7, element_token="s00000001:9", value=TYPED))
+        real_observe = hub.observe
+        hub.observe = secret_boom
+        got = rh.answer(key, rid, effect("confirmed"))
+        hub.observe = real_observe
+        _a, sent = rh.call("set_value", dict(T7, element_token="s00000001:9", value=TYPED))
+        check("an answer withheld: the same call is refused", hubguards.WITHHELD in json.dumps(got) and not sent, got)
+        # The client cancels it: refused while it runs; its late answer counts from its end (a read before shows nothing).
+        rh.read()
+        _r, key, rid = rh.send("hotkey", dict(T7, keys=["ctrl", "v"]))
+        hub.handle(rh.client, {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": rid}})
+        _a, sent_running = rh.call("hotkey", dict(T7, keys=["ctrl", "v"]))
+        rh.read()
+        _a, sent_read_running = rh.call("hotkey", dict(T7, keys=["ctrl", "v"]))
+        rh.answer(key, rid, effect("confirmed"))
+        _a, sent_after_late = rh.call("hotkey", dict(T7, keys=["ctrl", "v"]))
+        rh.read()
+        _a, sent_after_read = rh.call("hotkey", dict(T7, keys=["ctrl", "v"]))
+        check("the client cancels the call: the same call is refused while it runs (a read meanwhile too), again after "
+              "its late answer (a read before it ended doesn't count), and sent after a read", not sent_running
+              and not sent_read_running and not sent_after_late and sent_after_read,
+              (sent_running, sent_read_running, sent_after_late, sent_after_read))
+        # The hub's deadline.
+        rh.read()
+        _r, key, rid = rh.send("type_text", dict(T7, text="slow"))
+        hub.pending[key]["t0"] -= replay.REPLAY_DEADLINE_S + 5
+        _a, sent_late = rh.call("type_text", dict(T7, text="slow"))
+        check("a call still running past the hub's deadline: the same call is refused", not sent_late)
+        rh.answer(key, rid, effect("confirmed"))
+        # The client goes with the call running.
+        rh.read()
+        other = mcp_hub.Client(hub, None, os.getpid())
+        other.kind, other.hello, other.cwd = "sdk", True, TD
+        other.send = lambda m: True
+        saved = rh.client
+        rh.client = other
+        _r, key, rid = rh.send("press_key", dict(T7, key="Delete"))
+        rh.client = saved
+        hub._detach(other)
+        _a, sent = rh.call("press_key", dict(T7, key="Delete"))
+        check("the client goes with the call running: another client's same call is refused (the marks are the hub's)",
+              not sent)
+        rh.answer(key, rid, effect("confirmed"))
+
+        # The action log: records with no text, and the refusal through the refusal path.
+        for _ in range(50):
+            if any(m.get("method") == "notifications/metacomputer/record" for m in rh.every_up):
+                break
+            __import__("time").sleep(0.05)
+        recs = [m["params"] for m in rh.every_up if m.get("method") == "notifications/metacomputer/record"]
+        kinds = {r.get("kind") for r in recs}
+        sources = {r.get("source") for r in recs if r.get("kind") == "uncertain_outcome"}
+        check("the action log gets uncertain_outcome and replay_refused records, each source named",
+              kinds == {"uncertain_outcome", "replay_refused"} and {"driver", "dropped", "answer_too_complex", "withheld",
+                                                                     "cancelled", "deadline", "client_gone"} <= sources,
+              (kinds, sources))
+        check("…and none holds text: names, numbers and fixed words only", TYPED not in json.dumps(recs)
+              and all(set(r) <= {"kind", "tool", "window_id", "step", "steps", "source", "mode"} for r in recs), recs)
+        refused = [m["params"] for m in rh.every_up if m.get("method") == "notifications/metacomputer/refused"]
+        check("…and each refusal goes through the hub's refusal path (notifications/metacomputer/refused)",
+              any("uncertain outcome" in r.get("reason", "") for r in refused), len(refused))
+        check("the hash never keeps the call's text: not in the marks, the reads, the records waiting, hub.log's lines",
+              TYPED not in repr((hub.replay_marks, hub.replay_whole, hub.replay_reads, list(hub.replay_queue)))
+              and not [x for x in rh.logged if TYPED in x], rh.logged[-5:])
+    finally:
+        hub.shutdown()
+
+
+def replay_read_checks():
+    print("replay.py: what ends it (a read of the window), and what doesn't")
+    rh = ReplayHub("rp-reads")
+    hub = rh.hub
+    try:
+        def uncertain(w=7):
+            rh.call("type_text", {"pid": 50, "window_id": w, "text": TYPED}, effect("unverifiable"))
+
+        def again(w=7):
+            return rh.call("type_text", {"pid": 50, "window_id": w, "text": TYPED})[1]
+        for label, name, args in (("get_window_state (with a query)", "get_window_state", {"pid": 50, "window_id": 7, "query": "x"}),
+                                  ("get_window_state (a screenshot)", "get_window_state", {"pid": 50, "window_id": 7}),
+                                  ("verify_state", "verify_state", {"pid": 50, "window_id": 7, "expect": {"title": "x"}}),
+                                  ("zoom", "zoom", {"pid": 50, "window_id": 7, "x1": 0, "y1": 0, "x2": 9, "y2": 9}),
+                                  ("get_browser_state of it", "get_browser_state", {"pid": 50, "window_id": 7})):
+            uncertain()
+            refused_before = not again()
+            rh.read(name, args)
+            check(f"a read of window 7 ends it: {label}", refused_before and again())
+        uncertain(7)
+        uncertain(8)
+        rh.read("get_desktop_state", {}, {"content": [{"type": "text", "text": "desktop"}], "structuredContent": {}})
+        check("get_desktop_state ends it for every window", again(7) and again(8))
+        uncertain(7)
+        rh.read(args={"pid": 50, "window_id": 8})
+        rh.read(result={"content": [{"type": "text", "text": "no such window"}], "isError": True})
+        check("a read of another window, or a read that failed, doesn't", not again(7))
+        rh.read()
+        # A read sent before the uncertain answer arrived doesn't count.
+        _r, rkey, rrid = rh.send("get_window_state", {"pid": 50, "window_id": 7})
+        uncertain(7)
+        rh.answer(rkey, rrid, {"content": [{"type": "text", "text": "tree"}], "structuredContent": {"window_id": 7}})
+        check("a read sent before the uncertain outcome's answer doesn't end it", not again(7))
+        rh.read()
+        # The page tools: a target bound to window 7 by get_browser_state.
+        rh.read("get_browser_state", {"pid": 50, "window_id": 7}, {"content": [{"type": "text", "text": "bound"}],
+                                                                   "structuredContent": {"target_id": "bt-1", "tabs": [
+                                                                       {"tab_id": "tab-1"}]}})
+        click = {"target_id": "bt-1", "tab_id": "tab-1", "ref": "e12"}
+        rh.call("browser_click", click, effect("unverifiable"))
+        refused = not rh.call("browser_click", click)[1]
+        rh.read("get_browser_state", {"target_id": "bt-1", "tab_id": "tab-1"},
+                {"content": [{"type": "text", "text": "page"}], "structuredContent": {}})
+        check("browser_click on a bound tab: refused until a read of its page (get_browser_state of its target)",
+              refused and rh.call("browser_click", click)[1])
+        rh.call("browser_type", dict(click, text=TYPED), effect("unverifiable"))
+        refused = not rh.call("browser_type", dict(click, text=TYPED))[1]
+        rh.read()
+        check("browser_type there: refused until a read, a read of window 7 too (the window it's bound to)",
+              refused and rh.call("browser_type", dict(click, text=TYPED))[1])
+    finally:
+        hub.shutdown()
+
+
+def replay_batch_checks():
+    print("replay.py: run_steps batches (the steps the driver couldn't confirm, across calls and batches)")
+    rh = ReplayHub("rp-batch")
+    hub = rh.hub
+    try:
+        paste = {"tool": "hotkey", "args": {"keys": ["ctrl", "v"]}}
+        typed = {"tool": "type_text", "args": {"text": TYPED}}
+        res = batch_result([step_res(0, "hotkey", "sent (not verified)"), step_res(1, "type_text", "typed 28 chars")])
+        ans, _sent = rh.call("run_steps", dict(T7, steps=[paste, typed]), res)
+        check("a batch step whose message says it wasn't verified: the answer's note names that step",
+              (texts_of(ans) or [""])[0].startswith("metacomputer hub: uncertain outcome: step 1 (hotkey) may or may not"),
+              texts_of(ans))
+        ans, sent = rh.call("run_steps", dict(T7, steps=[{"tool": "press_key", "args": {"key": "Tab"}}, paste]))
+        sc = (ans.get("result") or {}).get("structuredContent") or {}
+        check("a later batch repeating that step on the same window is refused, its failed_step the repeat's index",
+              not sent and sc.get("code") == replay.REPLAY_CODE and sc.get("failed_step") == 1, ans)
+        _a, sent_single = rh.call("hotkey", dict(T7, keys="Control+v"))
+        _a, sent_typed = rh.call("type_text", dict(T7, text=TYPED))
+        check("…so is the same act as a call of its own; the batch's confirmed step isn't", not sent_single and sent_typed,
+              (sent_single, sent_typed))
+        rh.read()
+        rh.call("press_key", dict(T7, key="Return"), effect("unverifiable"))
+        _a, sent = rh.call("run_steps", dict(T7, steps=[{"tool": "press_key", "args": {"key": "Return"}}]))
+        check("a call's uncertain outcome counts for a batch that repeats it as a step", not sent)
+        rh.read()
+        _a, sent = rh.call("run_steps", dict(T7, steps=[paste, paste]), batch_result(
+            [step_res(0, "hotkey", "sent"), step_res(1, "hotkey", "sent")]))
+        check("the same step twice in one batch, with no uncertain outcome before it, is sent", sent)
+        rh.read()
+        failed = {"content": [{"type": "text", "text": "run_steps: step 2 of 2 failed\n1. press_key ok: Return sent "
+                                                       "(unverifiable)\n2. click ERROR: no such element"}], "isError": True}
+        rh.call("run_steps", dict(T7, steps=[{"tool": "press_key", "args": {"key": "Return"}},
+                                             {"tool": "click", "args": {"role": "button", "name": "OK"}}]), failed)
+        _a, sent_return = rh.call("press_key", dict(T7, key="Return"))
+        _a, sent_click = rh.call("click", dict(T7, role="button", name="OK"))
+        check("a failed batch (its lines, no structured steps): the step it says wasn't verified is marked, the failed "
+              "one not", not sent_return and sent_click, (sent_return, sent_click))
+        rh.read()
+        checked = dict(T7, steps=[dict(paste, expect={"title": "x"})])
+        rh.call("run_steps", checked, batch_result([dict(step_res(0, "hotkey", "sent (not verified)"), expect=True)]))
+        _a, sent_own = rh.call("hotkey", dict(T7, keys=["ctrl", "v"]))
+        rh.read()
+        later = dict(T7, steps=[paste, {"tool": "press_key", "args": {"key": "Tab"}, "wait_for": {"title": "x"}}])
+        rh.call("run_steps", later, batch_result([step_res(0, "hotkey", "sent (not verified)"), step_res(1, "press_key", "ok")]))
+        _a, sent_later = rh.call("hotkey", dict(T7, keys=["ctrl", "v"]))
+        check("a check the batch held at or after the step (its own expect, a later wait_for) settles it",
+              sent_own and sent_later, (sent_own, sent_later))
+        rh.read()
+        rh.call("run_steps", dict(T7, steps=[paste], observe={}), batch_result([step_res(0, "hotkey", "not verified")],
+                                                                              observe_window=7))
+        _a, sent_obs7 = rh.call("hotkey", dict(T7, keys=["ctrl", "v"]))
+        rh.read()
+        rh.call("run_steps", dict(T7, steps=[paste], observe={"window_id": 8}),
+                batch_result([step_res(0, "hotkey", "not verified")], observe_window=8))
+        _a, sent_obs8 = rh.call("hotkey", dict(T7, keys=["ctrl", "v"]))
+        check("the batch's observe of the step's window settles it; an observe of another window doesn't",
+              sent_obs7 and not sent_obs8, (sent_obs7, sent_obs8))
+        rh.read()
+        # The window the driver says a step ran in counts (here 8, though the batch inherits 7).
+        rh.call("run_steps", dict(T7, steps=[paste]), batch_result([step_res(0, "hotkey", "not verified", window=8)]))
+        _a, sent7 = rh.call("hotkey", dict(T7, keys=["ctrl", "v"]))
+        _a, sent8 = rh.call("hotkey", {"pid": 50, "window_id": 8, "keys": ["ctrl", "v"]})
+        check("the step's own window as the driver reports it is the one marked", sent7 and not sent8, (sent7, sent8))
+    finally:
+        hub.shutdown()
+
+
+def replay_exempt_checks():
+    print("replay.py: the exemptions (navigation keys, scroll)")
+    rh = ReplayHub("rp-exempt")
+    hub = rh.hub
+    try:
+        for label, name, args in (("Down", "press_key", dict(T7, key="Down")),
+                                  ("Shift+Tab", "hotkey", dict(T7, keys=["shift", "tab"])),
+                                  ("Page Down", "press_key", dict(T7, key="Page_Down")),
+                                  ("scroll", "scroll", dict(T7, direction="down", amount=3))):
+            rh.call(name, args, effect("unverifiable"))
+            _a, sent = rh.call(name, args)
+            check(f"{label} again after an uncertain outcome is sent (exempt)", sent)
+        rh.call("hotkey", dict(T7, keys=["alt", "tab"]), effect("unverifiable"))
+        _a, sent = rh.call("hotkey", dict(T7, keys=["alt", "tab"]))
+        check("…Alt+Tab isn't (it switches windows): refused", not sent)
+    finally:
+        hub.shutdown()
+
+
+def replay_mode_checks():
+    print("replay.py: REPLAY_GUARD=note and off")
+    rh = ReplayHub("rp-note", mode="note")
+    try:
+        ans, _s = rh.call("type_text", dict(T7, text=TYPED), effect("unverifiable"))
+        note = (texts_of(ans) or [""])[0]
+        ans, sent = rh.call("type_text", dict(T7, text=TYPED))
+        check("note: the uncertain result's note says the hub notes a call sent again; the call is sent, with the hub's "
+              "note in front", note.startswith("metacomputer hub: uncertain outcome:") and "REPLAY_GUARD=note" in note
+              and sent and (texts_of(ans) or [""])[0].startswith("metacomputer hub: uncertain outcome: this call "
+                                                                 "(type_text) repeats a call on window 7"), texts_of(ans))
+    finally:
+        rh.hub.shutdown()
+    rh = ReplayHub("rp-off", mode="off")
+    try:
+        ans, _s = rh.call("type_text", dict(T7, text=TYPED), effect("unverifiable"))
+        _r, key, rid = rh.send("type_text", dict(T7, text=TYPED))
+        check("off: no note, the same call sent, no marker", not any("uncertain outcome" in t for t in texts_of(ans))
+              and key is not None and not rh.markers(), (texts_of(ans), rh.markers()))
+        rh.answer(key, rid, effect("confirmed"))
+    finally:
+        rh.hub.shutdown()
+    check("an unknown value is the default, on", mcp_hub.settings_of({"MCOMP_REPLAY_GUARD": "maybe"})["replay_guard"]
+          == "on" == mcp_hub.settings_of({})["replay_guard"])
+
+
+def replay_restart_checks():
+    print("replay.py: the restart markers (a call in flight when the hub stopped)")
+    import time as _time
+    run = os.path.join(TD, "rp-restart")
+    rh = ReplayHub("rp-restart", run=run)
+    hub = rh.hub
+    _r, key, rid = rh.send("type_text", dict(T7, text=TYPED))
+    marks = rh.markers()
+    raw = open(os.path.join(run, "hub", "inflight", marks[0])).read() if marks else ""
+    check("a covered call in flight has a marker in the hub's state folder (RUN_DIR/hub/inflight), holding when and "
+          "where, none of its arguments", len(marks) == 1 and TYPED not in raw and json.loads(raw).get("w") == [7]
+          and oct(os.stat(os.path.join(run, "hub", "inflight", marks[0])).st_mode & 0o777) == "0o600", (marks, raw))
+    rh.answer(key, rid, effect("confirmed"))
+    check("…removed when its answer comes", not rh.markers(), rh.markers())
+    _r, key, rid = rh.send("type_text", dict(T7, text=TYPED))
+    hub.shutdown()
+    real_end = hub._end_transport
+    hub._end_transport = lambda *a, **k: None
+    hub._upstream_closed(object(), hub.up_gen)
+    hub._end_transport = real_end
+    check("…and kept when the hub stops with it in flight", len(rh.markers()) == 1, rh.markers())
+    rh2 = ReplayHub("rp-restart-2", run=run)
+    try:
+        n = rh2.hub.replay_start()
+        ans, sent_other = rh2.call("type_text", dict(T7, text="a different call"))
+        _a, sent8 = rh2.call("type_text", {"pid": 50, "window_id": 8, "text": TYPED})
+        check("the next hub reads it: any covered call on window 7, a different one too, is refused (from every "
+              "client); window 8 isn't", n == 1 and not sent_other and code_of(ans) == replay.REPLAY_CODE
+              and "still running when the hub stopped" in (texts_of(ans) or [""])[0] and sent8, (n, ans))
+        check("…the marker is gone", not rh2.markers(), rh2.markers())
+        rh2.read()
+        _a, sent = rh2.call("type_text", dict(T7, text="a different call"))
+        check("…and a read of window 7 ends it", sent)
+        d = os.path.join(run, "hub", "inflight")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "0123456789abcdef.json"), "w") as f:
+            json.dump({"v": 1, "t": _time.time() - replay.REPLAY_MARK_MAX_S - 60, "w": [7], "pid": [50], "any": False}, f)
+        check("a marker older than 30 minutes is ignored (and removed)", rh2.hub.replay_start() == 0 and not rh2.markers()
+              and rh2.call("type_text", dict(T7, text="x"))[1])
+    finally:
+        rh2.hub.shutdown()
+    d = os.path.join(TD, "rp-restart-off", "hub", "inflight")
+    os.makedirs(d)
+    with open(os.path.join(d, "fedcba9876543210.json"), "w") as f:
+        json.dump({"v": 1, "t": _time.time(), "w": [7], "pid": [50], "any": False}, f)
+    rh3 = ReplayHub("rp-restart-off", mode="off")
+    try:
+        check("REPLAY_GUARD=off: markers left are removed, and mark nothing", rh3.hub.replay_start() == 0
+              and not rh3.markers() and rh3.call("type_text", dict(T7, text=TYPED))[1])
+    finally:
+        rh3.hub.shutdown()
+    rh4 = ReplayHub("rp-restart-bad")
+    try:
+        rh4.hub.replay_load_markers = secret_boom
+        rh4.hub.replay_start()
+        ans, sent = rh4.call("click", dict(T7, role="button", name="Send"))
+        rh4.read(args={"pid": 50, "window_id": 8})
+        _a, sent_after = rh4.call("click", dict(T7, role="button", name="Send"))
+        check("markers that can't be read: every covered call is refused until any read (fails closed), in words that "
+              "don't name a window the marker didn't, and without the error's text", not sent and sent_after
+              and "(uncertain outcome, click): a call was still running when the hub stopped" in (texts_of(ans) or [""])[0]
+              and not leaked(rh4.logged), (sent, sent_after, texts_of(ans)))
+    finally:
+        rh4.hub.shutdown()
+    bad = os.path.join(TD, "rp-marker-bad")
+    os.makedirs(os.path.join(bad, "hub"))
+    open(os.path.join(bad, "hub", "inflight"), "w").close()      # a file where the folder goes: no marker can be written
+    rh6 = ReplayHub("rp-marker-bad", run=bad)
+    try:
+        ans, sent = rh6.call("type_text", dict(T7, text=TYPED))
+        _r, sent_read = rh6.read()
+        check("a marker that can't be written: the covered call is refused, saying why (reads still go)",
+              not sent and (texts_of(ans) or [""])[0] == replay.MARKER_FAILED and sent_read, (sent, texts_of(ans)))
+    finally:
+        rh6.hub.shutdown()
+    rh7 = ReplayHub("rp-marker-bad-note", mode="note", run=bad)
+    try:
+        ans, sent = rh7.call("type_text", dict(T7, text=TYPED))
+        check("…REPLAY_GUARD=note: sent, with a note that it has no marker", sent and any(
+            "in-flight marker couldn't be written" in t for t in texts_of(ans)), texts_of(ans))
+    finally:
+        rh7.hub.shutdown()
+    rh5 = ReplayHub("rp-local", local=True)
+    try:
+        _r, key, rid = rh5.send("type_text", dict(T7, text=TYPED))
+        check("a client's own core (MCP_HUB=off) writes no marker: there's no hub to start", key and not rh5.markers())
+        rh5.answer(key, rid, effect("confirmed"))
+    finally:
+        rh5.hub.shutdown()
+
+
+def replay_fail_closed_checks():
+    print("replay.py: settle fails closed")
+    rh = ReplayHub("rp-fail")
+    hub = rh.hub
+    try:
+        real = hub.replay_settle
+        hub.replay_settle = secret_boom
+        ans, _s = rh.call("type_text", dict(T7, text=TYPED), effect("confirmed"))
+        hub.replay_settle = real
+        _a, sent = rh.call("type_text", dict(T7, text=TYPED))
+        check("settle raises: the answer says the hub couldn't check the outcome, the call counts as uncertain (the same "
+              "call refused), and the exception's text is nowhere", (texts_of(ans) or [""])[0].startswith(
+                  "metacomputer hub: uncertain outcome: " + replay.UNCHECKED) and not sent
+              and not leaked(rh.logged + texts_of(ans)), texts_of(ans))
+    finally:
+        hub.shutdown()
+
+
 def main():
     order_checks()
     targets_checks()
@@ -1270,6 +1845,14 @@ def main():
     decided_checks()
     answer_shape_checks()
     error_text_checks()
+    replay_unit_checks()
+    replay_source_checks()
+    replay_read_checks()
+    replay_batch_checks()
+    replay_exempt_checks()
+    replay_mode_checks()
+    replay_restart_checks()
+    replay_fail_closed_checks()
     exception_text_lint()
     print(f"{sum(results)}/{len(results)} passed")
     return 0 if all(results) else 1

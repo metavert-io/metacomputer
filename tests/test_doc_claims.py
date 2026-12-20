@@ -119,7 +119,7 @@ with clean_env():
     import hidden_text  # noqa: E402
     import hub_notes  # noqa: E402
     import mcp_hub  # noqa: E402
-    from hubguards import coordinate, human_pacing, runtime_ids, targets  # noqa: E402  (the hub's guards)
+    from hubguards import coordinate, human_pacing, replay, runtime_ids, targets  # noqa: E402  (the hub's guards)
     import owners  # noqa: E402
     import pacing  # noqa: E402
     import vm_claude  # noqa: E402
@@ -3302,6 +3302,85 @@ CLAIMS = [
      lambda m: all(not re.search(r'"allow"|a\.names|pats|wider\b(?!\))|st\["allow"\](?!\))', c.split("{", 1)[1])
                    for c in re.findall(r'emit\("net_allowlist_\w+".*?\}', raw("lib/netpolicy.py"), re.S))
      and len(re.findall(r'emit\("net_allowlist_\w+"', raw("lib/netpolicy.py"))) >= 6),
+    # Uncertain outcomes (lib/hubguards/replay.py, the hub's REPLAY_GUARD)
+    ("config/defaults.env", r"REPLAY_GUARD=(\w+) # on: after an acting call whose outcome is uncertain",
+     lambda m: m[1] == "on" and D["REPLAY_GUARD"] == "on"
+     and 'out["replay_guard"] = rg if rg in ("on", "note", "off") else "on"' in hub_src()
+     and mcp_hub.settings_of({})["replay_guard"] == "on"),
+    ("SECURITY.md", r"With `REPLAY_GUARD=on` \(the default\) the hub enforces it \(`lib/hubguards/replay\.py`\)",
+     lambda m: D["REPLAY_GUARD"] == "on" and "replay.gate" in pipeline("ACTING") and "replay.settle" in pipeline("RESULT")),
+    ("SECURITY.md", r"the same acting call aimed at that window is refused before anything is sent "
+                    r"\(`(\w+)`, effect `refused`, the hint \"([^\"]+)\", and the read to make as `next_call`\)",
+     lambda m: m[1] == replay.REPLAY_CODE and m[2] == replay.REPLAY_HINT
+     and 'sc = {"code": REPLAY_CODE, "effect": "refused", "hint": REPLAY_HINT}' in raw("lib/hubguards/replay.py")
+     and 'sc["next_call"] = nxt' in raw("lib/hubguards/replay.py")),
+    ("SECURITY.md", r"a result's structured `effect` of `(\w+)`, `(\w+)` or `(\w+)`\. Its words \(\"unverifiable\", "
+                    r"\"not verified\", \"did not settle\", \"suspected_noop\"\) are read only where there's nothing "
+                    r"structured",
+     lambda m: {m[1], m[2], m[3]} == replay.UNCERTAIN_EFFECTS
+     and all(replay.UNCERTAIN_WORDS.search(w) for w in ("unverifiable", "not verified", "did not settle", "suspected_noop"))
+     and "return acts if eff in UNCERTAIN_EFFECTS else []" in raw("lib/hubguards/replay.py")),
+    ("SECURITY.md", r"or it was still running (\d+) s after it was sent \(the hub's deadline",
+     lambda m: float(m[1]) == replay.REPLAY_DEADLINE_S and "hub.replay_overdue()" in step_src("replay.gate")),
+    ("SECURITY.md", r"While such a call still runs, no read counts",
+     lambda m: 'pend.get("replay_unsure")' in hub_fn("replay_hit")),
+    ("SECURITY.md", r"\(`RUN_DIR/hub/inflight/`, a 0600 file in a 0700 folder\) holding when it was sent and the window "
+                    r"ids and pids it could reach, nothing of its arguments",
+     lambda m: 'os.path.join(self.paths["dir"], "inflight")' in raw("lib/hubguards/replay.py")
+     and 'rec = {"v": 1, "t": time.time(), "w": ws, "pid": pids, "any": ANY in places or not (ws or pids)}'
+     in hub_fn("replay_write_marker") and "0o600" in hub_fn("replay_write_marker")
+     and "os.makedirs(d, mode=0o700, exist_ok=True)" in hub_fn("replay_write_marker")),
+    ("SECURITY.md", r"A hub that starts and finds one younger than (\d+) minutes marks those windows for every covered "
+                    r"call, from every client, until a read of them; older ones are ignored, and all of them are removed",
+     lambda m: int(m[1]) * 60 == replay.REPLAY_MARK_MAX_S and "self.hub.replay_start()" in hub_fn("run")
+     and "safedelete.remove_records(d, names, MARKER_RE)" in hub_fn("replay_load_markers")),
+    ("SECURITY.md", r"When the folder can't be read, every window counts as uncertain until a read \(fails closed\); when "
+                    r"a marker can't be written, the call isn't sent",
+     lambda m: "self.replay_whole[frozenset([ANY])] = time.time()" in hub_fn("replay_start")
+     and "return Refusal(MARKER_FAILED)" in step_src("replay.inflight")),
+    ("SECURITY.md", r"Navigation keys \(arrows, Tab, Page Up/Down, Home, End, alone or with Shift or Ctrl\) and scroll "
+                    r"are exempt: in the sessions measured they were (\d+) of the (\d+) steps repeated inside a batch",
+     lambda m: replay.NAV_MODIFIERS == {"shift", "ctrl"} and "scroll" not in replay.COVERED
+     and {"up", "down", "left", "right", "tab", "page_up", "page_down", "home", "end"} <= replay.NAV_KEYS
+     and not replay.covered("press_key", {"key": "Page_Down"}) and replay.covered("hotkey", {"keys": ["alt", "tab"]})),
+    ("SECURITY.md", r"Covered: typing, clicks \(by element token, role and name, or pixels; double and right clicks "
+                    r"too\), keys other than navigation \(Return, Escape, Delete, shortcuts\), `invoke_menu`, "
+                    r"`set_value`, and the page tools' `browser_click` and `browser_type`",
+     lambda m: replay.COVERED == {"type_text", "click", "double_click", "right_click", "press_key", "hotkey",
+                                  "invoke_menu", "set_value", "browser_click", "browser_type"}),
+    ("SECURITY.md", r"\"The same call\" is a keyed hash: an HMAC-SHA256 with a key the hub draws at random when it starts, "
+                    r"over the tool and its arguments in canonical form",
+     lambda m: "hmac.new(self.replay_key, act_form(tool, a).encode(), hashlib.sha256)" in hub_fn("replay_digest")
+     and "self.replay_key = secrets.token_bytes(32)" in hub_src()
+     and {"session", "delivery_mode", "timeout_ms", "pid", "window_id", "expect", "wait_for"} <= replay.IGNORED
+     and replay.act_form("press_key", {"key": "Return"}) == replay.act_form("hotkey", {"keys": ["Enter"]})),
+    ("SECURITY.md", r"at most (\d+) are kept, each for at most (\d+) minutes",
+     lambda m: int(m[1]) == replay.MAX_REPLAY_MARKS and int(m[2]) * 60 == replay.REPLAY_MARK_MAX_S),
+    ("SECURITY.md", r"A read of the window, sent after the uncertain outcome and answered without an error: "
+                    r"`get_window_state` \(any arguments, a `query` or `since` too\), `verify_state`, `get_browser_state` "
+                    r"of the window or of a page bound to it, a screenshot or `zoom` of it; `get_desktop_state` ends it "
+                    r"for every window",
+     lambda m: replay.READ_TOOLS == {"get_window_state", "verify_state", "get_browser_state", "zoom", "get_desktop_state"}
+     and 'if r.orphan or res.get("isError"):' in hub_fn("replay_settle")
+     and 'whole=tool == "get_desktop_state"' in hub_fn("replay_settle")),
+    ("SECURITY.md", r"each uncertain outcome is an `(\w+)` record \(the tool's name, the window id, the batch's step "
+                    r"numbers and why: `driver`, `deadline`, `dropped`, `cancelled`, `client_gone`, `answer_too_complex`, "
+                    r"`withheld` or `restart`\) and each refusal a `(\w+)` record \(the tool, window, step, mode and "
+                    r"whether it was a `repeat` or a `restart`\), never any text",
+     lambda m: (m[1], m[2]) == actionlog.HUB_RECORDS and set(actionlog.HUB_RECORD_SOURCES) == {
+         "driver", "deadline", "dropped", "cancelled", "client_gone", "answer_too_complex", "withheld", "restart", "repeat"}
+     and actionlog.hub_record({"kind": "uncertain_outcome", "text": "x", "args": {"text": "x"}}) == ("uncertain_outcome", {})),
+    ("skills/metacomputer/SKILL.md", r"After an uncertain outcome the hub refuses the same call on that window until you "
+                                     r"read it \(`(\w+)`\)",
+     lambda m: m[1] == replay.REPLAY_CODE
+     and "after an uncertain outcome the hub refuses the same call on that window until you read it" in mcp_hub.HABITS
+     and "never resend to make sure (the hub refuses that until a read)" in mcp_hub.rules_note()),
+    ("architecture.md", r"the replay guard \(`replay\.py`; SECURITY\.md, \"Uncertain outcomes\"\): at acting calls after "
+                        r"the bot check, last at the send \(a covered call's in-flight marker\), and at a call's result "
+                        r"after the bot check's marks",
+     lambda m: pipeline("ACTING").index("replay.gate") == pipeline("ACTING").index("human_checks.gate") + 1
+     and pipeline("SEND")[-1] == "replay.inflight"
+     and pipeline("RESULT").index("replay.settle") == pipeline("RESULT").index("human_checks.mark") + 1),
     # Human checks on screen (lib/botcheck.py, the hub's BOT_CHECK)
     ("config/defaults.env", r"BOT_CHECK=(\w+) # on: a window read that shows a human check",
      lambda m: m[1] == "on" and D["BOT_CHECK"] == "on" and 'out["bot_check"] = bc if bc in ("on", "note", "off") else "on"' in hub_src()),
@@ -5226,7 +5305,8 @@ def owner_rechecked_at_dispatch():
     admission, before before_send (renewal) and the send; a successful stop_recording clears every session's marker."""
     again = step_src(STEP["claim_again"])
     return ("if hub.refuse_unless_owner(client, msg, name, hub.check_and_claim(client, name)):" in again
-            and pipeline("SEND") == [STEP["claim_again"], STEP["before_send"]] and pipeline_then_dispatch()
+            and pipeline("SEND") == [STEP["claim_again"], STEP["before_send"], "replay.inflight"]   # (its marker: last)
+            and pipeline_then_dispatch()
             and "hub.before_send(" in step_src(STEP["before_send"])
             and "self.recordings.clear()" in hub_fn("step_sessions"))
 
@@ -5830,7 +5910,7 @@ def settings_tables():
 
 
 SECURITY_SETTINGS = ("ACTION_LOG", "ACTION_LOG_TEXT", "SSH_AUTH", "DRIVER_MODE", "VM_SHELL", "SHELL_LOG", "COORD_GUARD",
-                     "HIDDEN_TEXT", "MCP_HUB", "LESSONS", "SHARE_CLIPBOARD", "SHARE_AUDIO", "SHARE_ROSETTA",
+                     "HIDDEN_TEXT", "REPLAY_GUARD", "MCP_HUB", "LESSONS", "SHARE_CLIPBOARD", "SHARE_AUDIO", "SHARE_ROSETTA",
                      "RECORD_TO", "TASK_SYNC_INTERVAL", "VIEW_REMEMBER", "INTERACTIVE_PROMPTS")
 FALLBACKS = (re.compile(r"\$\{(?:MCOMP_)?([A-Z][A-Z0-9_]+):-([^}$]+)\}"),
              re.compile(r"""\.get\(\s*["'](?:MCOMP_)?([A-Z][A-Z0-9_]+)["']\s*,\s*["']([^"']+)["']\s*\)"""),

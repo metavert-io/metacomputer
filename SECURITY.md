@@ -477,6 +477,8 @@ the hub, and the hub applies, to each one:
 - bounded mode's launch rewrite, its refusal events and the end of a bounded
   session (every client attached to it has to reconnect);
 - the coordinate guard (below);
+- the replay guard: the same call again after an uncertain outcome, with no read of its window since
+  ([below](#uncertain-outcomes-replay_guard));
 - human pacing for browser windows ([below](#human-mode-and-human-pacing-browser_pacing)), after every guard;
 - a handoff ([below](#handing-the-computer-to-you-metacomputer-handoff)): while the user has the
   computer, every acting call waits, from every client, the session that asked included;
@@ -489,24 +491,24 @@ connection.
 
 **Where the guards live, and their order.** Each guard is a module in `lib/hubguards/`: `controller.py` (one
 controller, the user's handoff, the owner's sitting), `runtime_ids.py` (the hub's own snapshot ids), `bounded.py`,
-`coordinate.py`, `human_checks.py` (the bot check), `chrome_guard.py`, `devices.py` (foreground-only input, the
-driver after an input reset), `human_pacing.py`, `tracing.py`, `hidden_marks.py`, `cards.py` (card masking),
-`site_secrets.py` and `capture_requests.py` (keys a site makes), and `targets.py`, the model of where a call's input
-goes that they all read. `lib/mcp_hub.py` runs them at fixed points of each call (every call, acting calls, right
-before the send) and of each message from the VM (every message, a call's result, its answer, the hub's own text), in
-the order `lib/hubguards/registry.py` lists. That order is the one this document describes; it's fixed, and tested:
-`tests/test_hubguards.py` fails when it changes, and `tests/test_hub_parity.py` replays a recorded corpus of every
-guard's allowing and refusing calls through the hub. At a call's result each step runs on its own: one that fails is
-logged by its name and the exception's type and the rest still run, and the checks there fail closed (hidden page text
-and human checks, below: the answer says it wasn't checked, and is withheld if even that can't be said). A check that
-had already put its word on the answer and in the hub's marks when something after it failed (its log line, its event)
-keeps it, and the answer gets no note saying it wasn't checked. A withheld answer is made anew: the call's id and the
-hub's words, nothing of the driver's message (an error or any other field beside its result). When handling
-a client's request raises inside the hub, the client's error is fixed words with the exception's type, and `hub.log`
-gets the type: an exception's own text, which can hold a call's arguments or the VM's words, reaches neither. The same
-holds wherever else the hub logs or answers with an exception (the dispatch lock, a claim, the lease, an event, the
-tools refresh, its other failures), and for one nothing caught, in any of the hub's threads: its type is logged, not
-Python's traceback.
+`coordinate.py`, `human_checks.py` (the bot check), `chrome_guard.py`, `devices.py` (foreground-only input, the driver
+after an input reset), `human_pacing.py`, `tracing.py`, `hidden_marks.py`, `cards.py` (card masking),
+`site_secrets.py` and `capture_requests.py` (keys a site makes), `replay.py` (uncertain outcomes), and `targets.py`,
+the model of where a call's input goes that they all read. `lib/mcp_hub.py` runs them at fixed points of each call
+(every call, acting calls, right before the send) and of each message from the VM (every message, a call's result, its
+answer, the hub's own text), in the order `lib/hubguards/registry.py` lists. That order is the one this document
+describes; it's fixed, and tested: `tests/test_hubguards.py` fails when it changes, and `tests/test_hub_parity.py`
+replays a recorded corpus of every guard's allowing and refusing calls through the hub. At a call's result each step
+runs on its own: one that fails is logged by its name and the exception's type and the rest still run, and the checks
+there fail closed (hidden page text and human checks, below: the answer says it wasn't checked, and is withheld if
+even that can't be said). A check that had already put its word on the answer and in the hub's marks when something
+after it failed (its log line, its event) keeps it, and the answer gets no note saying it wasn't checked. A withheld
+answer is made anew: the call's id and the hub's words, nothing of the driver's message (an error or any other field
+beside its result). When handling a client's request raises inside the hub, the client's error is fixed words with the
+exception's type, and `hub.log` gets the type: an exception's own text, which can hold a call's arguments or the VM's
+words, reaches neither. The same holds wherever else the hub logs or answers with an exception (the dispatch lock, a
+claim, the lease, an event, the tools refresh, its other failures), and for one nothing caught, in any of the hub's
+threads: its type is logged, not Python's traceback.
 
 **The socket.** `RUN_DIR/hub/sock`, in a folder only you can open (0700), the
 socket itself 0600 (when that path is too long for a Unix socket, the same in a
@@ -645,6 +647,83 @@ checks.
   Code it's held like `metacomputer sh`'s: in the name of the shell that ran it,
   kept for the activity window after the last call even when that shell exits,
   and the same controller for later calls from the same terminal session.
+
+## Uncertain outcomes (`REPLAY_GUARD`)
+
+An acting call can end without anyone knowing whether it took effect, and sending it again "to make sure" can do it
+twice: a second paste, a second order, Return pressed on the next screen. The hub's instructions have long said to
+check instead: read the window, then decide (reconciliation instead of replay). With `REPLAY_GUARD=on` (the default)
+the hub enforces it (`lib/hubguards/replay.py`).
+
+**What makes an outcome uncertain.**
+- The driver says so: a result's structured `effect` of `unverifiable`, `suspected_noop` or `partial`. Its words
+  ("unverifiable", "not verified", "did not settle", "suspected_noop") are read only where there's nothing
+  structured: a `run_steps` step's message (Cua Driver 0.53.0's steps carry no effect of their own), or the lines of
+  a batch that failed (`N. tool ok: message`). A structured effect wins over words in the text.
+- Its answer never came: the driver connection closed with the call in flight, or the write to it failed; the
+  answer was too complex for the hub (`answer_too_complex`), or the hub withheld it because its checks couldn't run.
+- Its client gave up on it while it ran (cancelled it, or went away), or it was still running 120 s after it was
+  sent (the hub's deadline: about three times the slowest batch measured, 43 s at the 99.9th percentile, 65 s at
+  most). While such a call still runs, no read counts (a read can't show what hasn't happened yet); when it ends,
+  its mark starts again from then.
+- The hub stopped with it in flight. While a covered call runs, it has a small marker in the hub's own folder on
+  your Mac (`RUN_DIR/hub/inflight/`, a 0600 file in a 0700 folder) holding when it was sent and the window ids and
+  pids it could reach, nothing of its arguments; the marker goes when the call ends. A hub that starts and finds
+  one younger than 30 minutes marks those windows for every covered call, from every client, until a read of them;
+  older ones are ignored, and all of them are removed. When the folder can't be read, every window counts as
+  uncertain until a read (fails closed); when a marker can't be written, the call isn't sent (with
+  `REPLAY_GUARD=note` it's sent, with a note).
+
+The uncertain result gets the hub's note, first in its text and under `metacomputer_note`: the call (or which of a
+batch's steps) may or may not have taken effect; read the window and check whether it did; if it did, don't send it
+again; until a read, the hub refuses the same call there.
+
+**What's refused.** After an uncertain outcome on a window, the same acting call aimed at that window is refused
+before anything is sent (`uncertain_outcome_replay`, effect `refused`, the hint "read the window and check whether
+the earlier call took effect; if it did, don't send it again", and the read to make as `next_call`). Covered:
+typing, clicks (by element token, role and name, or pixels; double and right clicks too), keys other than
+navigation (Return, Escape, Delete, shortcuts), `invoke_menu`, `set_value`, and the page tools' `browser_click` and
+`browser_type`. It counts across separate calls and `run_steps` steps, both ways: a later batch that repeats the
+step (`failed_step` names the repeat), or the step sent as a call of its own. Navigation keys (arrows, Tab, Page
+Up/Down, Home, End, alone or with Shift or Ctrl) and scroll are exempt: in the sessions measured they were 280 of the
+325 steps repeated inside a batch (stepping through a list or a page), and doubled they only move a position or the
+focus. Keys with Alt or Super (Alt+Tab) aren't exempt.
+
+"The same call" is a keyed hash: an HMAC-SHA256 with a key the hub draws at random when it starts, over the tool and
+its arguments in canonical form (key names as the driver reads them, so Return and Enter, or `press_key` and a
+one-key `hotkey`, are the same; 100 and 100.0 too), without where it's aimed (that's the mark's place), the session
+label, the delivery mode, timeouts or a step's own checks. No argument is kept in clear, in memory or on disk, and the
+hashes mean nothing to another process. The marks are the hub's, for every client, and outlast a driver reconnect
+(a reconnect doesn't undo an uncertain outcome); at most 256 are kept, each for at most 30 minutes.
+
+**What ends it.** A read of the window, sent after the uncertain outcome and answered without an error:
+`get_window_state` (any arguments, a `query` or `since` too), `verify_state`, `get_browser_state` of the window or
+of a page bound to it, a screenshot or `zoom` of it; `get_desktop_state` ends it for every window. Inside a batch, a
+check the batch held at or after the uncertain step (its own `expect`, a later step's `expect` or `wait_for`), or the
+batch's `observe` of that step's window, settles it at once: the driver read the window after the step. Where the
+driver reports the window a step ran in, that's the window marked. A mark the hub can't place on a window (the
+desktop, a window named only by app or title) ends at any read.
+
+`REPLAY_GUARD=note` keeps the notes and puts one on a repeated call instead of refusing it; `off` does neither and
+writes no markers. With the action log on (`ACTION_LOG=on`), each uncertain outcome is an `uncertain_outcome` record
+(the tool's name, the window id, the batch's step numbers and why: `driver`, `deadline`, `dropped`, `cancelled`,
+`client_gone`, `answer_too_complex`, `withheld` or `restart`) and each refusal a `replay_refused` record (the tool,
+window, step, mode and whether it was a `repeat` or a `restart`), never any text; a refusal also goes through the
+hub's refusal path like every other (`refused` in the log, which the action log keeps as it keeps every call).
+
+**Where it ends:**
+- Only the same call is caught. A different call with the same effect (the same text typed with `set_value`, the
+  same button clicked by pixels after a token click, a menu path instead of its shortcut) isn't: the hub can't tell
+  that two different calls do the same thing.
+- A read ends it whether or not the agent looked at what it showed: the guard makes the agent read, not reconcile.
+- An outcome the driver reports as confirmed isn't uncertain to the hub, and its words count only where it gave
+  nothing structured, and only the ones above.
+- A call aimed by pid alone (no window id) overlaps every window of that app, and is refused after an uncertain
+  outcome on any of them.
+- The deadline is checked when the next acting call arrives, not on a timer.
+- The markers cover the hub stopping, not the driver: a driver that restarts inside the VM while the hub runs shows
+  as a dropped connection. With `MCP_HUB=off` each client keeps its own marks and writes no markers (there's no hub
+  to restart).
 
 ## Human mode and human pacing (`BROWSER_PACING`)
 

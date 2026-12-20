@@ -6,6 +6,29 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Uncertain outcomes are reconciled, never replayed: the hub enforces it** (`REPLAY_GUARD=on`; SECURITY.md,
+  "Uncertain outcomes"). "Never resend to make sure" was only words in the hub's instructions. Now, when an acting
+  call's outcome is uncertain, its result gets the hub's note, and the same call on that window is refused
+  (`uncertain_outcome_replay`, nothing sent) until a read of it. Uncertain: the driver's `effect` is `unverifiable`,
+  `suspected_noop` or `partial` (where it gives nothing structured, a `run_steps` step's or a failed batch's words
+  that it wasn't verified); its answer never came (the driver connection dropped, a write failed, the answer was too
+  complex or withheld); its client cancelled it or went away; it ran past the hub's new 120 s deadline; or the hub
+  stopped with it in flight, which a marker in `RUN_DIR/hub/inflight/` (when and which windows, none of its
+  arguments) tells the next hub, for every client, for up to 30 minutes. Covered: typing, clicks, keys other than
+  navigation, `invoke_menu`, `set_value`, `browser_click` and `browser_type`, as calls and as `run_steps` steps, across
+  both; navigation keys and scroll are exempt. "The same call" is an HMAC with a key each hub draws at random, over
+  the canonical arguments without the session label: nothing is kept in clear. Any read of the window ends it
+  (`get_window_state`, `verify_state`, `get_browser_state`, a screenshot, `zoom`, `get_desktop_state`), and so do a
+  batch's own `expect`/`wait_for` at or after the step and its `observe` of that window. The action log gets
+  `uncertain_outcome` and `replay_refused` records, with no text. `note` notes the repeat instead of refusing; `off`
+  turns it off. Measured first on 277 recorded sessions (2,604 acting calls, 5,705 acts): the guard would have
+  refused 7 calls (0.27%) in 5 sessions, each costing one read, and 14 if a batch's own checks didn't count as reads;
+  of 325 steps repeated within a batch, 280 were navigation keys or scroll. The idea is the one known as
+  reconciliation instead of replay. `tests/test_hubguards.py` covers each source, the restart markers, the reads,
+  batches, exemptions and modes, and that no hash, mark, marker or record holds the call's text.
+
 ### Changed
 
 - **A new tagline: "Give your agents a computer of their own."** (`coding-agents/listing.json`, synced into the plugin

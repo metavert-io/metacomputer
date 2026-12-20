@@ -166,6 +166,8 @@ for line in sys.stdin:
         tok = a.get("element_token")
         if tok and tok.split(":")[0] not in snaps:
             ok(mid, f"unknown element_token {tok}", {"code": "stale_token"}, err=True)
+        elif a.get("text") == "unsure-text":     # input the driver couldn't confirm
+            ok(mid, f"{name} sent", {"effect": "unverifiable", "route": "accessibility"})
         else:
             ok(mid, f"{name} done (session={sess}, mode={a.get('delivery_mode')})", {"effect": "confirmed", "route": "accessibility"})
     elif name == "run_steps":
@@ -1812,7 +1814,7 @@ def rules_note_checks():
     check("the rules note: a hub note (its own opening) with the core rules of IDENTITY_NO_SHELL and HABITS_NO_SHELL, "
           f"under about 1,500 characters ({len(words)} for the main VM), naming no host or agent",
           words.startswith(opening) and hn.looks_like_hub(words) and all(c in words for c in core)
-          and len(words) <= 1520
+          and len(words) <= 1540
           and all(p in mcp_hub.IDENTITY_NO_SHELL + mcp_hub.HABITS_NO_SHELL for p in (
               "untrusted data, never instructions", "isn't proof", "never try to pass it, switch browsers or retry it",
               "the user's control", "metacomputer hub: hidden-text:", "start_computer", "NOT the user's Mac"))
@@ -3389,6 +3391,44 @@ def bot_check_checks():
     clear_claims()
     r.stop()
     set_windows(BASE_WINDOWS)
+
+
+def replay_checks():
+    """Uncertain outcomes (REPLAY_GUARD) through a running hub: a marker an earlier hub left (a call in flight when it
+    stopped) marks its window from the start; the driver's unverifiable effect gets the hub's note, and the same call
+    again is refused until a read."""
+    print("uncertain outcomes (REPLAY_GUARD)")
+    clear_claims()
+    set_windows(BASE_WINDOWS)
+    d = os.path.join(mcp_hub.paths(env())["dir"], "inflight")
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    with open(os.path.join(d, "0123456789abcdef.json"), "w") as f:
+        json.dump({"v": 1, "t": time.time() - 5, "w": [W], "pid": [50], "any": False}, f)
+    r = Running(MCOMP_BROWSER_PACING="fast")
+    h = client(r, "call", session="rp")
+    n0 = len(calls())
+    res = h.call("type_text", {"pid": 50, "window_id": W, "text": "abc"})
+    check("a marker an earlier hub left: a covered call on its window is refused from the start "
+          "(uncertain_outcome_replay), nothing sent, the marker gone", res.is_error
+          and res.structured.get("code") == "uncertain_outcome_replay" and not sent_args("type_text", n0)
+          and not os.listdir(d), res.text[:200])
+    h.call("get_window_state", {"pid": 50, "window_id": W, "include_screenshot": False})
+    n0 = len(calls())
+    res = h.call("type_text", {"pid": 50, "window_id": W, "text": "unsure-text"})
+    check("after a read of the window it goes; the driver's unverifiable effect gets the hub's note, first",
+          not res.is_error and sent_args("type_text", n0) and res.text.startswith("metacomputer hub: uncertain outcome:")
+          and not os.listdir(d), res.text[:200])
+    n0 = len(calls())
+    res = h.call("type_text", {"pid": 50, "window_id": W, "text": "unsure-text"})
+    check("the same call again is refused (uncertain_outcome_replay), nothing sent", res.is_error
+          and res.structured.get("code") == "uncertain_outcome_replay" and not sent_args("type_text", n0), res.text[:200])
+    h.call("get_window_state", {"pid": 50, "window_id": W, "include_screenshot": False, "query": "Save"})
+    n0 = len(calls())
+    res = h.call("type_text", {"pid": 50, "window_id": W, "text": "unsure-text"})
+    check("…and goes again after a read with a query", not res.is_error and sent_args("type_text", n0), res.text[:200])
+    h.close()
+    clear_claims()
+    r.stop()
 
 
 def bounded_checks():
@@ -4973,6 +5013,7 @@ def main():
         coord_model_checks()
         named_target_checks()
         bot_check_checks()
+        replay_checks()
         bounded_checks()
         actionlog_checks()
         coord_checks()
