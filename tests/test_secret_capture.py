@@ -63,6 +63,7 @@ sys.path.insert(0, os.path.join(LAB, "lib"))
 import actionlog  # noqa: E402
 import mcp_hub  # noqa: E402
 from hubguards import capture_requests  # noqa: E402  (the hub's capture requests: lib/hubguards/)
+from hubguards import site_secrets as site_secrets_mod  # noqa: E402
 import mcomp_sdk  # noqa: E402
 import owners  # noqa: E402
 import secretmask  # noqa: E402
@@ -168,8 +169,9 @@ for line in sys.stdin:
     W = world()
     w = W["windows"].get(str(a.get("window_id")))
     if name == "list_windows":
-        ws = [{"window_id": int(k), "pid": v["pid"], "app_name": v["app"], "title": v["title"],
-               "bounds": {"x": 0, "y": 0, "width": 800, "height": 600}, "is_on_screen": True} for k, v in W["windows"].items()]
+        ws = [dict({"window_id": int(k), "pid": v["pid"], "app_name": v["app"], "title": v["title"],
+                    "bounds": v.get("bounds") or {"x": 0, "y": 0, "width": 800, "height": 600}, "is_on_screen": True},
+                   **({"z_index": v["z"]} if "z" in v else {})) for k, v in W["windows"].items()]
         # As the real driver: pid and app filter (pid 0 owns no window; app "" is in every name).
         if a.get("pid") is not None:
             ws = [x for x in ws if str(x["pid"]) == str(a["pid"])]
@@ -3547,11 +3549,27 @@ def fix18_checks():
                                                                                     None in zero))
 
 
-def fix18_desktop_checks():
-    print("# round 18 (every window's shield): the guest's own desktop windows that show no text count as read")
-    V1 = "Pc3Kq7Wz1Ln5" + "Vb8Rd2Tm6Hx4"
-    lab = "Secret access key "
-    W_DESK, W_TOP, W_LAUNCH, W_STRIP, W_ODD, W_SPOOF = 20971560, 61, 62, 14680079, 64, 65
+def desk_probe(pid):
+    """The guest's answer to the hub's check of a desktop pid's program (site_secrets PID_EXE_COMMAND), as the live VM's
+    desktop would give it: uid, mode, path."""
+    return {1088: "0 755 /usr/bin/xfdesktop\n", 1076: "0 755 /usr/bin/xfce4-panel\n", 1090: "0 755 /usr/bin/xfdesktop\n",
+            90: "1000 755 /opt/other/app\n", 91: "0 777 /usr/bin/xfdesktop\n"}.get(pid)
+
+
+def wait_desktop_pids(hub, t=3.0):
+    """Until the hub's background checks of the desktop pids a list recorded have answered."""
+    end = time.time() + t
+    while time.time() < end:
+        with hub.desk_lock:
+            if all(v is not None for v in hub.desktop_exe.values()):
+                return
+        time.sleep(0.02)
+
+
+def live_desktop():
+    """The live Ubuntu VM's desktop (2026-12-08): (the desktop window's reply, the panels' strip's reply, the world's
+    windows: Firefox, the desktop window, the top and launcher panels, the strip), with their bounds and stacking."""
+    W_DESK, W_TOP, W_LAUNCH, W_STRIP = 20971560, 61, 62, 14680079
     # (the live VM's replies, 2026-12-08, read with tree_format both: the desktop window with no element, and the
     # 3-pixel autohide strip with only the driver's metadata fallback, verbatim; the top and launcher panels read whole)
     desk_reply = {"pid": 1088, "window_id": W_DESK, "app_name": "Xfdesktop", "window_title": "Desktop",
@@ -3571,19 +3589,33 @@ def fix18_desktop_checks():
                    "tree_markdown": "- [0] window \"xfce4-panel\" [actions=[activate]]\n"}
     desk = {
         str(W_FF): {"pid": 70, "app": "firefox", "title": "Docs", "url": "https://docs.example.org/guide",
-                    "selection": None, "rows": [("text", "Row", "item")]},
+                    "selection": None, "rows": [("text", "Row", "item")], "z": 3,
+                    "bounds": {"x": 100, "y": 100, "width": 1280, "height": 947}},
         str(W_DESK): {"pid": 1088, "app": "Xfdesktop", "title": "Desktop", "url": None, "selection": None, "rows": [],
-                      "verbatim": desk_reply},
+                      "verbatim": desk_reply, "z": 0, "bounds": {"x": 0, "y": 0, "width": 1920, "height": 1080}},
         str(W_TOP): {"pid": 1076, "app": "Xfce4-panel", "title": "xfce4-panel", "url": None, "selection": None,
-                     "rows": [("push button", f"Item {i}", "") for i in range(4)]},
+                     "rows": [("push button", f"Item {i}", "") for i in range(4)], "z": 5,
+                     "bounds": {"x": 0, "y": 0, "width": 1920, "height": 27}},
         str(W_LAUNCH): {"pid": 1076, "app": "Xfce4-panel", "title": "xfce4-panel", "url": None, "selection": None,
-                        "rows": [("push button", f"Launcher {i}", "") for i in range(2)]},
+                        "rows": [("push button", f"Launcher {i}", "") for i in range(2)], "z": 6,
+                        "bounds": {"x": 800, "y": 1032, "width": 320, "height": 48}},
         str(W_STRIP): {"pid": 1076, "app": "Xfce4-panel", "title": "xfce4-panel", "url": None, "selection": None,
-                       "rows": [], "verbatim": strip_reply}}
+                       "rows": [], "verbatim": strip_reply, "z": 7,
+                       "bounds": {"x": 807, "y": 1077, "width": 306, "height": 3}}}
+    return desk_reply, strip_reply, desk
+
+
+def fix18_desktop_checks():
+    print("# round 18 (every window's shield): the guest's own desktop windows that show no text count as read")
+    V1 = "Pc3Kq7Wz1Ln5" + "Vb8Rd2Tm6Hx4"
+    lab = "Secret access key "
+    W_DESK, W_TOP, W_LAUNCH, W_STRIP, W_ODD, W_SPOOF = 20971560, 61, 62, 14680079, 64, 65
+    desk_reply, strip_reply, desk = live_desktop()
     world(windows=desk, steps_text=None)
     r = Running()
     h = mcomp_sdk.Hub(env=dict(r.env), kind="sdk", timeout=60).connect()
     cap = r.hub.capture
+    r.hub.pid_exe_probe = desk_probe                    # (the guest's answers: the desktop's own programs)
     out = {}
     try:
         def reset():
@@ -3605,6 +3637,7 @@ def fix18_desktop_checks():
                 agent.append(tool)
                 return read(h, tool, args)
             step("list_windows", {})
+            wait_desktop_pids(r.hub)
             for w_ in sorted(windows):
                 a_ = {"pid": windows[w_]["pid"], "window_id": int(w_), "include_screenshot": False,
                       "max_elements": 5000}
@@ -3676,17 +3709,273 @@ def fix18_desktop_checks():
         reset()
         world(windows=desk)
         batch_key()
-        saved_guest = os.environ.get("MCOMP_GUEST")
-        os.environ["MCOMP_GUEST"] = "macos"
+        saved_guest = r.hub.env.get("MCOMP_GUEST")
+        r.hub.env["MCOMP_GUEST"] = "macos"                 # (the hub's own environment says which guest it runs)
         try:
             cycle(desk)
         finally:
-            os.environ.pop("MCOMP_GUEST", None) if saved_guest is None else os.environ.__setitem__("MCOMP_GUEST",
-                                                                                                   saved_guest)
+            r.hub.env.pop("MCOMP_GUEST", None) if saved_guest is None else r.hub.env.__setitem__("MCOMP_GUEST",
+                                                                                                 saved_guest)
         out["a guest naming no desktop apps"] = None in cap.displays
         check("it doesn't count for an app that isn't the desktop's, a desktop app's tree read in part, an app the call "
               "and reply name the desktop's (the hub's list names another), or a guest that names none: every window's "
               "shield stays on", all(out.values()), out)
+    finally:
+        try:
+            h.close()
+        except Exception:      # noqa: BLE001
+            pass
+        r.stop()
+        world(steps_text=None)
+        base_world()
+
+
+def fix19_checks():
+    print("# review fixes, round 19 (every window's shield): page tools' unclean replies, a reused window id, tab calls "
+          "alone, a browser known by a window that closed")
+    V1 = "Rk2Wq8Zx4Mn6" + "Tb3Vd7Lc9Hp5"
+    lab = "Secret access key "
+    chrome = {"pid": 50, "app": "google-chrome", "title": "Plain", "url": "https://plain.example.com/",
+              "selection": None, "rows": [("text", "Status", "ready")]}
+    term = {"pid": 52, "app": "terminal", "title": "Terminal", "url": None, "selection": None,
+            "rows": [("text", "Output", "make: done")]}
+    both = {str(W_CONSOLE): chrome, str(W_TERM): term}
+    world(windows=both)
+    r = Running()
+    h = mcomp_sdk.Hub(env=dict(r.env), kind="sdk", timeout=60).connect()
+    cap = r.hub.capture
+    try:
+        def fake(key, tool, args, result):
+            r.hub.pending[key] = {"client": None, "id": key, "method": "tools/call", "gen": r.hub.up_gen,
+                                  "t0": time.time(), "seq": cap.next_seq(), "tool": tool, "args": args}
+            try:
+                m = {"jsonrpc": "2.0", "id": key, "result": result}
+                r.hub.mask_secrets(m)
+                return m
+            finally:
+                r.hub.pending.pop(key, None)
+
+        def clear():
+            with cap.lock:
+                cap.displays.clear()
+                for x in list(cap.handles.values()):
+                    cap.handles.pop(x.hid).value = ""
+                cap._sync_shields()
+
+        def cycle(ws):
+            read(h, "list_windows", {})
+            for w_, v in sorted(ws.items()):
+                read(h, "get_window_state", {"pid": v["pid"], "window_id": int(w_), "include_screenshot": False})
+            read(h, "list_windows", {})
+        def key_tabs():
+            return {"content": [{"type": "text", "text": "tabs " + CONSOLE + "/cb?token=" + V1}],
+                    "structuredContent": {"target_id": "bt-11", "tabs": [
+                        {"tab_id": "tab-1", "url": "https://plain.example.com/", "active": True},
+                        {"tab_id": "tab-2", "url": CONSOLE + "/cb?token=" + V1}]}}
+        # 3. a page tool's reply that isn't clean (a pid only; a token of another window) still holds its browser
+        out = {}
+        for name, tool, args in (("page by pid only", "page", {"pid": 50, "action": "get_text"}),
+                                 ("bind read with another window's token", "get_browser_state", None),
+                                 ("bind read by pid only", "get_browser_state", {"pid": 50})):
+            clear()
+            world(windows=both)
+            read(h, "get_window_state", {"pid": 52, "window_id": W_TERM, "include_screenshot": False})
+            if args is None:
+                args = {"pid": 50, "window_id": W_CONSOLE, "element_token": "s00000001:0"}
+            fake("c113." + name, tool, args, key_tabs())
+            cycle(both)
+            out[name] = None in cap.displays
+        check("audit 18 #2: a page tool's reply that isn't a clean read of one window (a pid only, another window's "
+              "token) and shows a key keeps every window's shield on through reads and lists while the browser can't "
+              "be told gone", all(out.values()), out)
+        # (recheck 18 #1: a bind read carrying another browser's target: both browsers held, and the reads needed too)
+        clear()
+        world(windows=both)
+        read(h, "list_windows", {})
+        r.hub.target_pid["bt-other"] = 99
+        fake("c113.3", "get_browser_state", {"pid": 50, "window_id": W_CONSOLE, "target_id": "bt-other"}, key_tabs())
+        d_ = dict(cap.displays.get(None) or {})
+        check("recheck 18 #1: a bind read carrying another browser's target id that shows a key holds both browsers and "
+              "needs the window reads too", {50, 99} <= set(d_.get("browsers") or ()) and d_.get("reads") is True,
+              (d_.get("browsers"), d_.get("reads")))
+        # 4. a reused window id: the call's pid disagrees with the hub's record, so the browser is learned from the list
+        clear()
+        world(windows=both)
+        read(h, "list_windows", {})
+        chrome_b = dict(chrome, pid=60)
+        world(windows={str(W_CONSOLE): chrome_b, str(W_TERM): term})
+        fake("c113.4", "get_browser_state", {"pid": 60, "window_id": W_CONSOLE}, key_tabs())
+        read(h, "get_window_state", {"pid": 60, "window_id": W_CONSOLE, "include_screenshot": False})
+        read(h, "list_windows", {})
+        on_b = None in cap.displays
+        world(windows={str(W_TERM): term})
+        read(h, "list_windows", {})
+        check("audit 18 #4: a bind read whose pid disagrees with the hub's record of the window (its id reused) holds "
+              "the browser the next list names, not the old one: on while it's open, ended once it quits",
+              on_b and None not in cap.displays, (on_b, None in cap.displays))
+        # 6. tab calls alone: not browser_prepare, not a call naming an app, a window or an element token
+        alone = [site_secrets_mod.tab_call_alone(t_, a_) for t_, a_ in (
+            ("browser_prepare", {"target_id": "bt-11", "tab_id": "tab-1"}),
+            ("browser_click", {"target_id": "bt-11", "tab_id": "tab-1", "app": "google-chrome"}),
+            ("browser_click", {"target_id": "bt-11", "tab_id": "tab-1", "window": "Plain"}),
+            ("browser_click", {"target_id": "bt-11", "tab_id": "tab-1", "element_token": "s00000001:0"}))]
+        check("audit 18 #6: browser_prepare, or a tab call naming an app, a window or an element token, isn't a tab's "
+              "call alone (its key needs the reads too)", not any(alone) and site_secrets_mod.tab_call_alone(
+                  "browser_click", {"target_id": "bt-11", "tab_id": "tab-1"}), alone)
+        # 7a. a browser known only by a window that then closed: a later window given that id is another
+        clear()
+        world(windows=both)
+        r.hub._reset_runtime()
+        fake("c113.5", "get_browser_state", {"pid": 50, "window_id": W_CONSOLE}, {
+            "content": [{"type": "text", "text": "bound"}], "structuredContent": {"target_id": "bt-11", "tabs": [
+                {"tab_id": "tab-1", "url": "https://plain.example.com/", "active": True}]}})
+        fake("c113.6", "get_browser_state", {"target_id": "bt-11", "tab_id": "tab-1"},
+             {"content": [{"type": "text", "text": lab + V1}]})
+        world(windows={str(W_TERM): term})
+        read(h, "list_windows", {})                            # (window 11 closed)
+        dropped = "bt-11" not in r.hub.target_win
+        world(windows={str(W_CONSOLE): dict(chrome, pid=70), str(W_TERM): term})
+        read(h, "list_windows", {})                            # (another app's window given id 11)
+        world(windows={str(W_TERM): term})
+        read(h, "list_windows", {})
+        words = cap.every_window_words()
+        check("recheck 18 #3: a browser known only by a window that a complete list no longer names can't be told: a "
+              "window later given that id doesn't stand for it, so every window's shield stays on (a restart ends it); "
+              "the target's window is forgotten", dropped and None in cap.displays and "can't tell" in words,
+              (dropped, None in cap.displays, words[:200]))
+    finally:
+        try:
+            h.close()
+        except Exception:      # noqa: BLE001
+            pass
+        r.stop()
+        base_world()
+
+
+def fix19_desktop_checks():
+    print("# round 19 (every window's shield): a desktop window is the desktop's own program's, shaped as its kind, "
+          "read at least as strictly as a whole read")
+    V1 = "Wd6Kq1Zx9Mn3" + "Tb7Vc2Lp5Hr8"
+    lab = "Secret access key "
+    W_DESK, W_TOP, W_STRIP, W_FAKE = 20971560, 61, 14680079, 77
+    desk_reply, strip_reply, desk = live_desktop()
+    world(windows=desk, steps_text=None)
+    r = Running()
+    h = mcomp_sdk.Hub(env=dict(r.env), kind="sdk", timeout=60).connect()
+    cap = r.hub.capture
+    r.hub.pid_exe_probe = desk_probe
+    try:
+        def reset():
+            with cap.lock:
+                cap.displays.clear()
+                for x in list(cap.handles.values()):
+                    cap.handles.pop(x.hid).value = ""
+                cap._sync_shields()
+
+        def batch_key():
+            world(steps_text=lab + V1)
+            read(h, "run_steps", {"window_id": W_FF, "steps": [{"tool": "press_key", "args": {"key": "Shift_L"}}]})
+            world(steps_text=None)
+
+        def ends(ws, extra=None):
+            reset()
+            world(windows=ws)
+            batch_key()
+            read(h, "list_windows", {})
+            wait_desktop_pids(r.hub)
+            for w_ in sorted(ws):
+                a_ = {"pid": ws[w_]["pid"], "window_id": int(w_), "include_screenshot": False, "max_elements": 5000}
+                a_.update((extra or {}).get(int(w_), {}))
+                read(h, "get_window_state", a_)
+            read(h, "list_windows", {})
+            return None not in cap.displays
+        base = ends(desk)
+        no_desk = {k: v for k, v in desk.items() if k != str(W_DESK)}
+        full = {"x": 0, "y": 0, "width": 1920, "height": 1080}
+
+        def fake_desk(pid, title, bounds=full, z=0):
+            reply = dict(desk_reply, pid=pid, window_id=W_FAKE, window_title=title,
+                         tree_markdown='- frame = "%s"\n' % title)
+            return dict(no_desk, **{str(W_FAKE): {"pid": pid, "app": "Xfdesktop", "title": title, "url": None,
+                                                  "selection": None, "rows": [], "verbatim": reply, "z": z,
+                                                  "bounds": bounds}})
+        spoof = {
+            "another program naming itself the desktop (WM_CLASS), titled Console": ends(fake_desk(90, "Console")),
+            "another program naming itself the desktop, titled Desktop": ends(fake_desk(90, "Desktop")),
+            "the desktop's program, writable by anyone": ends(fake_desk(91, "Desktop")),
+            "the desktop's program, with another title": ends(fake_desk(1090, "Console")),
+            "the desktop's program, not covering the screen": ends(fake_desk(1090, "Desktop",
+                                                                             {"x": 0, "y": 0, "width": 800,
+                                                                              "height": 600})),
+            "the desktop's program, not under every window": ends(fake_desk(1090, "Desktop", full, z=9)),
+        }
+        genuine = ends(fake_desk(1090, "Desktop"))
+        check("audit 18 #1: a desktop window counts only when its pid runs the manifest's program (root's, no one else "
+              "may write it), with one of its titles, covering the screen under every other window: the live desktop "
+              "ends the shield, a program naming itself the desktop doesn't", base and genuine and not any(spoof.values()),
+              (base, genuine, spoof))
+        # audit 18 #3: at least as strict as a whole read; the metadata fallback only for a strip
+        timed_out = {"total_element_count": 0, "returned_element_count": 0, "elements_complete": False, "truncated": True,
+                     "tree_markdown": ""}
+        top = dict(desk[str(W_TOP)])
+        strict = {
+            "a desktop read that timed out (its elements asked for)": ends(dict(desk, **{str(W_DESK): dict(
+                desk[str(W_DESK)], verbatim=dict(desk_reply, **timed_out))}), {W_DESK: {"tree_format": "both"}}),
+            "a top panel read that timed out": ends(dict(desk, **{str(W_TOP): dict(top, rows=[], verbatim=dict(
+                desk_reply, pid=1076, window_id=W_TOP, window_title="xfce4-panel", **timed_out))})),
+            "the metadata fallback on a full-width panel": ends(dict(desk, **{str(W_TOP): dict(top, rows=[], verbatim=dict(
+                strip_reply, window_id=W_TOP))})),
+            "a desktop read with no tree in it": ends(dict(desk, **{str(W_DESK): dict(desk[str(W_DESK)], verbatim={
+                k_: v_ for k_, v_ in desk_reply.items() if k_ not in ("elements", "tree_markdown")})})),
+            "a reply titled otherwise": ends(dict(desk, **{str(W_DESK): dict(desk[str(W_DESK)], verbatim=dict(
+                desk_reply, window_title="Console"))})),
+            "counts that aren't numbers": ends(dict(desk, **{str(W_DESK): dict(desk[str(W_DESK)], verbatim=dict(
+                desk_reply, total_element_count=False, returned_element_count=False))})),
+            "a diff": ends(dict(desk, **{str(W_DESK): dict(desk[str(W_DESK)], verbatim=dict(
+                desk_reply, since_status="unchanged"))})),
+        }
+        check("audit 18 #3: a desktop window's read counts only when it's as whole as a read can be without a tree (not "
+              "cut, not a diff, counts given, its title its own, a tree in the answer), and the metadata fallback only "
+              "for a strip", not any(strict.values()), strict)
+        # recheck 18 #5: an elements-only fallback with more than the markdown allows
+        fmt = {"tree_format": "elements"}
+        more = {
+            "another action": ends(desk, {W_STRIP: fmt}) and not ends(dict(desk, **{str(W_STRIP): dict(
+                desk[str(W_STRIP)], verbatim=dict(strip_reply, elements=[dict(strip_reply["elements"][0],
+                                                                                actions=["activate", "press"])]))}),
+                {W_STRIP: fmt}),
+            "another field": not ends(dict(desk, **{str(W_STRIP): dict(desk[str(W_STRIP)], verbatim=dict(
+                strip_reply, elements=[dict(strip_reply["elements"][0], value_description="x")]))}), {W_STRIP: fmt}),
+        }
+        check("recheck 18 #5: the metadata fallback read as elements counts only with what its markdown may show (its "
+              "one action or none, no other field)", all(more.values()), more)
+        # audit 18 #5: the hub's own record of a window goes by request order, and a whole list prunes it
+        reset()
+        world(windows=desk)
+
+        def reply(key, seq, result):
+            r.hub.pending[key] = {"client": None, "id": key, "method": "tools/call", "gen": r.hub.up_gen,
+                                  "t0": time.time(), "seq": seq, "tool": "list_windows", "args": {}}
+            try:
+                r.hub.mask_secrets({"jsonrpc": "2.0", "id": key, "result": result})
+            finally:
+                r.hub.pending.pop(key, None)
+        rows = [{"window_id": int(k), "pid": v["pid"], "app_name": v["app"], "title": v["title"], "bounds": v["bounds"],
+                 "z_index": v["z"]} for k, v in desk.items()]
+        s1, s2 = cap.next_seq(), cap.next_seq()
+        keyed = [dict(x, title=lab + V1) if x["window_id"] == W_DESK else x for x in rows]
+        reply("c114.2", s2, {"content": [{"type": "text", "text": "windows"}], "structuredContent": {"windows": keyed}})
+        reply("c114.1", s1, {"content": [{"type": "text", "text": "windows"}], "structuredContent": {"windows": rows}})
+        stale_kept = (r.hub.listed_apps.get(W_DESK) or (0, None))[1] is not None
+        reply("c114.3", cap.next_seq(), {"content": [{"type": "text", "text": "windows"}],
+                                         "structuredContent": {"windows": rows}})
+        recorded = (r.hub.listed_apps.get(W_DESK) or (0, None))[1] is not None
+        reply("c114.4", cap.next_seq(), {"content": [{"type": "text", "text": "windows"}],
+                                         "structuredContent": {"windows": [x for x in rows if x["window_id"] != W_DESK]}})
+        pruned = (r.hub.listed_apps.get(W_DESK) or (0, None))[1] is None
+        check("audit 18 #5: an older list's reply after a newer one that showed a key in the desktop's title doesn't "
+              "record it again; a later clean list does; a whole list that doesn't name it leaves it unrecorded",
+              not stale_kept and recorded and pruned, (stale_kept, recorded, pruned))
     finally:
         try:
             h.close()
@@ -5480,6 +5769,9 @@ def main():
         safe("review fixes, round 18 (every window's shield: batches, held values, the cap, bind reads, targets)",
              fix18_checks)
         safe("round 18 (every window's shield: the guest's own desktop windows)", fix18_desktop_checks)
+        safe("review fixes, round 19 (every window's shield: page tools, reused window ids, tab calls alone)",
+             fix19_checks)
+        safe("round 19 (every window's shield: the desktop's own windows, read strictly)", fix19_desktop_checks)
         safe("review fixes, round 16 (every window's shield: a tab's picture)", fix16_shield_checks)
         scan_checks()
     finally:

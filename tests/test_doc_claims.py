@@ -5399,25 +5399,27 @@ def capture_claims():
          and 'if isinstance(a, dict) and tab_snapshot(tool, a) and files(a) and tool != "run_steps":' in hub
          and "tab_call = tab_snapshot(tool, args)" in hub
          and "self.capture.any_shield() or (tab_call and self.capture.held()))):" in hub),
-        ("SECURITY.md", r"A key a browser tab's call showed \(any call with a `tab_id` or `target_id`, a batch's steps too\), or a read\s+"
-         r"of a browser window that lists its tabs \(`get_browser_state` by `pid` and `window_id`, `page`: their urls and titles,\s+"
-         r"which no window read shows\), keeps it on whatever reads show.*?a target bound before\s+the hub knew its window's pid gets it "
-         r"from the next such list that names the window; at most (\d+) targets kept,\s+cleared on a driver reconnect; at most (\d+) "
-         r"browsers, a pid of 0 or past that counting as one it can't place\), and for a\s+target the hub can't place only on a restart "
-         r"of the hub or the owner's `metacomputer secrets release --all`; a key\s+only a tab's call alone \(not a batch, naming no window\)\s+or such a read showed ends with that list, any "
-         r"other also needs the reads below",
+        ("SECURITY.md", r"A key a browser tab's call showed \(any call with a `tab_id` or `target_id`, a batch's steps too\), or any reply\s+"
+         r"of a page tool \(`get_browser_state` and `page`.*?at most (\d+) targets kept, cleared on a driver reconnect; at most (\d+)\s+"
+         r"browsers, a pid of 0 or past that counting as one it can't place\), and for a browser the hub can't place only on a\s+"
+         r"restart of the hub or the owner's `metacomputer secrets release --all`; a key only a tab's call alone \(not a batch, not `browser_prepare`, naming no pid, window, app or\s+"
+         r"element token\) or a clean read of one window by a page tool showed ends with that list, any other also needs the reads\s+below",
          lambda m: "MAX_TARGETS = %d " % int(m[1]) in hub and secretmask.MAX_BROWSERS == int(m[2])
          and "tab_pids = ({self.target_browser(t) for t in tab_targets(tool, args)} if tab_snapshot(tool, args) else None)" in hub
-         and "bind_pids = ({self.window_pid.get(wid) or (\"w\", wid)}" in hub
-         and "if clean and tool in secretmask.URL_SITE_TOOLS and wid is not None else None)" in hub
+         and "bind_pids = ({self.browser_of(wid, args.get(\"pid\")) if wid is not None else None}" in hub
+         and "if tool in secretmask.URL_SITE_TOOLS and not tab_call_alone(tool, args) else None)" in hub
+         and "and (call_pid is None or call_pid == bp):" in hub
+         and "p = pids.get(p[1], p) if p[1] in ints else None" in sm
+         and "elif w not in listed:           # (its window closed" in hub
+         and 'tool not in ("run_steps", "browser_prepare")' in hub
+         and 'for k in ("pid", "window_id", "app", "window", "element_token")))' in hub
          and "target, bp = sc.get(\"target_id\"), self.window_pid.get(wid)" in hub
          and "self._keep_target(self.target_win, target[:200], wid)" in hub
-         and "if w in listed_pids:            # (its window's pid, from the hub's own list)" in hub
+         and "if listed_pids is not None and w in listed_pids:    # (its window's pid, from the hub's own list)" in hub
          and "self.target_pid.clear()" in raw("lib/mcp_hub.py") and "self.target_win.clear()" in raw("lib/mcp_hub.py")
-         and "p = pids.get(p[1], p)       # (its window's pid, from this list)" in sm
          and "elif not d[\"reads\"]:\n                    self.displays.pop(None)" in sm
          and "if not ((tab_pids is not None and tab_only) or (bind_pids is not None and window is not None)):" in sm
-         and "tab_only=tab_call_alone(tool, args)," in hub and "and args.get(\"pid\") is None and args.get(\"window_id\") is None)" in hub
+         and "tab_only=tab_call_alone(tool, args)," in hub
          and "return p > 0" in sm and "if p in d[\"browsers\"]:\n                                continue" in sm
          and "def fix17_shield_checks():" in raw("tests/test_secret_capture.py")
          and "def fix18_checks():" in raw("tests/test_secret_capture.py")),
@@ -5436,28 +5438,35 @@ def capture_claims():
          lambda m: '"bound", {"target_id": "bt-%s" % a.get("window_id"), "tabs": [' in raw("tests/test_secret_capture.py")),
         ("SECURITY.md", r"then only that window closing \(a list without it\), the owner's `metacomputer secrets release --all` or a restart of\s+the hub ends it",
          lambda m: "            if hid is None:\n                self.displays.clear()\n" in sm),
-        ("SECURITY.md", r"The one exception is the guest's\s+own desktop: a window of an app its manifest names as part of it \(`desktop_apps`; on Ubuntu the desktop window and the\s+"
-         r"panels\), by the app the hub's own list of windows names for that window id and pid \(never the call's or the reply's\s+"
-         r"words; matched whole, in any case\), counts as read for every window's shield alone when its read shows no text: no\s+"
-         r"`query`, `since`, `max_depth` or `display_only`, its tree asked for, not an error, and no element at all or only the\s+"
-         r"driver's metadata fallback \(its `(\w+)` code, one element: the window itself, labelled with\s+its title in the list\), its "
-         r"markdown at most one line, exactly the frame's \(`- frame = \"TITLE\"`, no element\) or the\s+window's with its activate "
-         r"action or none \(`- \[0\] window \"TITLE\" \[actions=\[activate\]\]`\), TITLE the list's",
-         lambda m: 'METADATA_ONLY = "%s"' % m[1] in hub and 'DESK_NOT = ("query", "since", "max_depth", "display_only")' in hub
-         and """DESK_FRAME_LINE = '- frame = "{title}"'""" in hub
-         and """DESK_WINDOW_LINES = ('- [0] window "{title}"', '- [0] window "{title}" [actions=[activate]]')""" in hub
-         and "return not lines or (len(lines) == 1 and lines[0] == DESK_FRAME_LINE.format(title=title))" in hub
-         and "return not lines or lines[0] in [f.format(title=title) for f in DESK_WINDOW_LINES]" in hub
+        ("SECURITY.md", r"The one exception is the guest's\s+own desktop\. A list's app name is the window's own WM_CLASS, which any program sets for itself, so it proves nothing\s+"
+         r"alone.*?Its pid runs that app's program: the hub asks the guest over its own SSH route which program the pid's `/proc` entry\s+"
+         r"points to, and only a root-owned one no one else may write, at the manifest's path, ties it.*?a panel counts only for a strip at most (\d+) px high or wide"
+         r".*?only the driver's metadata fallback \(its `(\w+)` code, one element: the window,\s+labelled with the title, carrying only its role, label, "
+         r"description, depth, index, token, frame and actions, its\s+actions none or exactly `activate`\), its markdown empty or exactly the window's line",
+         lambda m: "STRIP_PX = %d" % int(m[1]) in hub and 'METADATA_ONLY = "%s"' % m[2] in hub
+         and 'FALLBACK_KEYS = {"role", "label", "description", "depth", "element_index", "element_token", "frame", "actions"}' in hub
+         and 'FALLBACK_ACTIONS = ["activate"]' in hub
+         and """PID_EXE_COMMAND = 'p=$(readlink -e /proc/{pid}/exe) && stat -c "%u %a %n" -- "$p"'""" in hub
+         and 'f[0] == "0" and re.fullmatch(r"[0-7]{3,4}", f[1]) and not int(f[1], 8) & 0o022' in hub
+         and 'or rec["title"] not in spec["titles"] or not exe or exe != spec["exe"]:' in hub
+         and 'if rec["shape"] != want:' in hub and "def desktop_shapes(rows, apps):" in hub
+         and "if old is not None and old[0] > seq:" in hub
+         and 'if sc.get("truncated") is not False or sc.get("since") or sc.get("since_status"):' in hub
+         and 'if total != 0 or sc.get("elements_complete") is not True or els not in (None, []):' in hub
+         and 'apps = _guest_manifests.manifest(_guests.of_env(env)).get("desktop_apps") or ()' in hub
          and "desk = clean and self.desktop_blank(tool, args, res, wid, own)" in hub
-         and "if rec is None or rec[1] not in desktop_apps():" in hub
-         and 'apps = _guest_manifests.manifest(_guests.of_env()).get("desktop_apps") or ()' in hub
-         and "self.listed_apps[wid] = (pid, app.strip().lower(), title)" in hub
          and "elif (whole or (desk_read and not n)) and not every[\"full\"]:" in sm
-         and '"desktop_apps": ["Xfdesktop", "Xfce4-panel"]' in raw("guests/ubuntu/manifest.json")
+         and '{"app": "Xfdesktop", "exe": "/usr/bin/xfdesktop", "titles": ["Desktop"], "kind": "desktop"}' in raw("guests/ubuntu/manifest.json")
+         and '{"app": "Xfce4-panel", "exe": "/usr/bin/xfce4-panel", "titles": ["xfce4-panel"], "kind": "panel"}' in raw("guests/ubuntu/manifest.json")
          and "desktop_apps" not in raw("guests/macos/manifest.json")
-         and "def fix18_desktop_checks():" in raw("tests/test_secret_capture.py")),
+         and "def fix19_desktop_checks():" in raw("tests/test_secret_capture.py")),
+        ("SECURITY.md", r"its markdown empty or exactly the frame's line \(`- frame = \"TITLE\"`\)",
+         lambda m: """DESK_FRAME_LINE = '- frame = "{title}"'""" in hub
+         and "return not lines or (len(lines) == 1 and lines[0] == DESK_FRAME_LINE.format(title=title))" in hub
+         and """DESK_WINDOW_LINES = ('- [0] window "{title}"', '- [0] window "{title}" [actions=[activate]]')""" in hub
+         and "return not lines or lines[0] in [f.format(title=title) for f in DESK_WINDOW_LINES]" in hub),
         ("skills/metacomputer/SECRETS.md", r"on Ubuntu the desktop and its panels count as read when they show no text",
-         lambda m: '"desktop_apps": ["Xfdesktop", "Xfce4-panel"]' in raw("guests/ubuntu/manifest.json")),
+         lambda m: '"app": "Xfdesktop"' in raw("guests/ubuntu/manifest.json")),
         ("SECURITY.md", r"`metacomputer get` and `task finish` refuse while the hub holds a value or a window is on display",
          lambda m: 'capture_gate check --what "metacomputer get" || gate=$?' in cli
          and 'capture_gate check --what "metacomputer task finish' in cli and "def live(env=None):" in gate),

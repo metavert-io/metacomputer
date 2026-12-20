@@ -1355,12 +1355,16 @@ class CaptureState:
                 self.listed_ever.popitem(last=False)
             d = self.displays.get(None)
             if d is not None and seq is not None and seq > d["seq"]:
+                if d["browsers"] and pids is None:
+                    d["browsers"] = {None if isinstance(p, tuple) and p[1] not in ints else p for p in d["browsers"]}
                 if d["browsers"] and pids is not None:
                     now_pids = set(pids.values())
                     still = set()
                     for p in d["browsers"]:
                         if isinstance(p, tuple):
-                            p = pids.get(p[1], p)       # (its window's pid, from this list)
+                            # (its window's pid, from this list; a window it doesn't name closed, and one given its id
+                            # later is another: then the browser can't be told)
+                            p = pids.get(p[1], p) if p[1] in ints else None
                         if p is None or isinstance(p, tuple) or p in now_pids:
                             still.add(p)                # (a browser gone, quit, drops out)
                     d["browsers"] = still

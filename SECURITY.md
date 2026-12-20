@@ -3809,16 +3809,18 @@ each of those with line breaks, tabs, quotes and backslashes escaped as
 the driver's markdown rows and JSON write them, non-ASCII as `\uXXXX` too, with its line breaks as spaces, and
 both), and finds it again by an exact
 search of every string of a message, at every position: a value inside a path, quotes, brackets or a sentence is
-found. A key a browser tab's call showed (any call with a `tab_id` or `target_id`, a batch's steps too), or a read
-of a browser window that lists its tabs (`get_browser_state` by `pid` and `window_id`, `page`: their urls and titles,
-which no window read shows), keeps it on whatever reads show, since a read of a browser window shows only its active
-tab: it ends only on a list of every window, sent after that call and checked, that shows no window of that browser (it
-quit: its pid from the bind read that minted the tab's target, the hub's own for that window; a target bound before
-the hub knew its window's pid gets it from the next such list that names the window; at most 256 targets kept,
-cleared on a driver reconnect; at most 64 browsers, a pid of 0 or past that counting as one it can't place), and for a
-target the hub can't place only on a restart of the hub or the owner's `metacomputer secrets release --all`; a key
-only a tab's call alone (not a batch, naming no window)
-or such a read showed ends with that list, any other also needs the reads below. Otherwise it ends on reads alone, never on a clock: after a list of every window
+found. A key a browser tab's call showed (any call with a `tab_id` or `target_id`, a batch's steps too), or any reply
+of a page tool (`get_browser_state` and `page`, which list a window's tabs, their urls and titles, which no window read
+shows; one that names no window, or a pid only, holds a browser the hub can't tell), keeps it on whatever reads show,
+since a read of a browser window shows only its active tab: it ends only on a list of every window, sent after that
+call and checked, that shows no window of that browser (it quit: its pid from the bind read that minted the tab's
+target, the hub's own for that window when the call names no other pid; a window whose pid the hub didn't know yet, or
+one the call's pid disagrees with, gets it from the next such list that names the window, and if that list doesn't
+name it, it closed and the browser can't be told; at most 256 targets kept, cleared on a driver reconnect; at most 64
+browsers, a pid of 0 or past that counting as one it can't place), and for a browser the hub can't place only on a
+restart of the hub or the owner's `metacomputer secrets release --all`; a key only a tab's call alone (not a batch, not `browser_prepare`, naming no pid, window, app or
+element token) or a clean read of one window by a page tool showed ends with that list, any other also needs the reads
+below. Otherwise it ends on reads alone, never on a clock: after a list of every window
 (`list_windows` with no `app`, `pid` or `on_screen_only`) sent after the last such read, a whole read of each window it
 names, searched whole, that shows none of those values, and then a list sent after those reads' replies arrived that
 names no window not so read (a window that appears joins them; a list counts only once its own reply was checked and
@@ -3837,16 +3839,29 @@ passed on, `sh`'s and `inspect`'s output included, and a list that isn't ends no
 handle, doesn't end it, and a window that can't be read whole (no accessibility tree, a refused read) keeps it on:
 then only that window closing (a list without it), the owner's `metacomputer secrets release --all` or a restart of
 the hub ends it. The one exception is the guest's
-own desktop: a window of an app its manifest names as part of it (`desktop_apps`; on Ubuntu the desktop window and the
-panels), by the app the hub's own list of windows names for that window id and pid (never the call's or the reply's
-words; matched whole, in any case), counts as read for every window's shield alone when its read shows no text: no
-`query`, `since`, `max_depth` or `display_only`, its tree asked for, not an error, and no element at all or only the
-driver's metadata fallback (its `x11_property_fallback_partial` code, one element: the window itself, labelled with
-its title in the list), its markdown at most one line, exactly the frame's (`- frame = "TITLE"`, no element) or the
-window's with its activate action or none (`- [0] window "TITLE" [actions=[activate]]`), TITLE the list's. The
-element's description (WM_CLASS-like metadata, which an app sets for itself) isn't read: the pid and app tie the window
-to the desktop's own process. Such a read ends no window's own display, binds no handle and sets no site, and doesn't count
-when it or the list showed a key; a window of any other app, or one whose read shows anything more, is judged as any. While it's on, the note on a withheld
+own desktop. A list's app name is the window's own WM_CLASS, which any program sets for itself, so it proves nothing
+alone: a window counts as read for every window's shield alone only when all of these hold.
+- The hub's own record of it, from a whole list of every window (newer than any reply that changed it; a list that
+  showed a key, or a whole list that no longer names it, leaves it unrecorded), names an app the guest's manifest
+  lists as part of its desktop (`desktop_apps`; on Ubuntu the desktop window and the panels; matched whole, in any
+  case), with one of that app's exact titles.
+- Its pid runs that app's program: the hub asks the guest over its own SSH route which program the pid's `/proc` entry
+  points to, and only a root-owned one no one else may write, at the manifest's path, ties it (asked in the background
+  once per pid, forgotten when the pid leaves a whole list or the driver reconnects; until the answer, and when there
+  is none, nothing counts).
+- It's shaped as its kind in that list: the desktop is the one window of its app, at 0,0 covering every listed window,
+  stacked under every window that has a stacking index; a panel counts only for a strip at most 8 px high or wide.
+- Its read is as whole as a read can be without a tree: no `query`, `since`, `max_depth`, `display_only` or vision
+  capture, its tree asked for, an element cap above its count, not an error, not truncated, not a diff, its counts
+  whole numbers and equal, its window title (when given) the listed one; the desktop's with no element, its elements
+  complete and a tree in the answer, its markdown empty or exactly the frame's line (`- frame = "TITLE"`); a panel
+  strip's only the driver's metadata fallback (its `x11_property_fallback_partial` code, one element: the window,
+  labelled with the title, carrying only its role, label, description, depth, index, token, frame and actions, its
+  actions none or exactly `activate`), its markdown empty or exactly the window's line with that action or none
+  (`- [0] window "TITLE" [actions=[activate]]`).
+
+Such a read ends no window's own display, binds no handle and sets no site, and doesn't count when it showed a key;
+anything else is judged as any window. While it's on, the note on a withheld
 screenshot and the refusals name each window still to read and why its last read didn't count. The hub's own clipboard read for a `--from clipboard` or
 `--from selection` capture is that capture's window's, never every window's. While one is
 (or a `--begin` shield is on):
