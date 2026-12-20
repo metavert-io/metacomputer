@@ -111,6 +111,8 @@ PROGRAMS = {
     "lib/events.py": P("py", [["status"], ["needs-watcher"], ["watch"]], synth=True),
     "lib/guest_import.py": P("py", [["dest"], ["dest", "--quiet", "--timeout", "5", "--", "ssh", "-T", "h"]], synth=True),
     "guests/ubuntu/guest_inspect.py": P("py", [["system"], ["browser"], ["--render"], ["--json-out"], ["all", "--minutes", "5", "--top", "3"]]),
+    "guests/ubuntu/read_only_confine.py": P("py", [["--status-fd", "5", "--", "bash", "--noprofile", "--norc",
+                                                   "/tmp/mcsh.x/script", "a"], ["--status-fd=9", "--", "true"]]),
     "lib/guest_profiles.py": P("py", [["new", "firefox", "p"], ["check", "chrome", "p"], ["delete", "firefox", "p"]]),
     # (bin/metacomputer's put passes the ops SSH command, which names the computer's SSH folder: its known-hosts file)
     "lib/guest_put.py": P("py", [["--transport", "4", "ssh", "-o", "UserKnownHostsFile={BOX}/home/.ssh/metacomputer/known_hosts",

@@ -6,7 +6,33 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **`metacomputer sh --read-only` is confined on Ubuntu computers** (SECURITY.md "`--read-only`, confined";
+  docs/shell.md). It was a promise, not a sandbox: the script ran as the desktop user and could reach the desktop. Now
+  the VM runs it only through the guest's confinement program (`guests/ubuntu/read_only_confine.py`, the manifest's
+  new `parts.read_only_confine`), which the Mac sends with every run, so existing computers get it with no rebuild.
+  The script gets Landlock (reads everywhere, writes only in a fresh scratch folder, its `$TMPDIR`, removed after; TCP
+  connects only to ports 80 and 443 on kernels whose Landlock can limit them, and no IPv4 or IPv6 socket at all on
+  older ones) and a seccomp filter (no Unix sockets, so no display, session or accessibility bus; no `ptrace`,
+  `process_vm_*`, io_uring, BPF or `perf_event_open`; signals only to its own process group; no `chmod`, `chown`,
+  times or attributes), and nothing it starts outlives the run. It fails closed: a run it can't confine (a kernel
+  without Landlock, for one) is refused with exit 125 (`kind` `confine`) and nothing runs. `--json` and the action
+  log's result say how a run was confined (`confined`). `tests/live/read_only_confine_check.sh` checks it on a running
+  computer (`metacomputer sh --read-only --timeout 120 --file tests/live/read_only_confine_check.sh`). macOS
+  computers keep the unconfined `--read-only`, and say so.
+
 ### Changed
+
+- **A weaker promise during a handoff: an agent's confined `sh --read-only` goes ahead while the user has the
+  computer.** It was refused, since an unconfined script could reach the desktop. On a computer whose guest confines
+  it (Ubuntu) it can't, so it runs, and it no longer waits for the dispatch lock a handoff takes. A run whose
+  confinement fails in the guest is still refused during a handoff, and on a guest that doesn't confine it (macOS) an
+  agent's `--read-only` is refused as before, re-checked under the dispatch lock.
+- **On Ubuntu, `--read-only` scripts can do less:** `chmod`, `touch`, `cp -p`, `tar x` restoring file times (`tar
+  xmf` doesn't), and writes anywhere but `$TMPDIR` fail (with "Operation not permitted" or "Permission denied"), as do `kill PID` and job
+  control's `kill %N` (signal the script's own group with `kill 0`, or use `timeout`, which does). Run a script that
+  needs them without `--read-only`, which takes the computer.
 
 - **A new tagline: "Give your agents a computer of their own."** (`coding-agents/listing.json`, synced into the plugin
   marketplaces and `server.json`; the other listings take it at the next release). The README's introduction now leads

@@ -1586,7 +1586,7 @@ The GUI suite also runs under the `desktop` profile: put
 
 ## The shell channel: `tests/test_vm_shell.py`, `tests/test_options.py F`
 
-`python3 tests/test_vm_shell.py` needs no VM (98 checks). `bash -c` stands in
+`python3 tests/test_vm_shell.py` needs no VM (122 checks, about a minute). `bash -c` stands in
 for SSH, so the Mac's half (`lib/vm_shell.py`) and the VM's half
 (`lib/vm_shell_guest.py`) both run locally; a fake, hostile VM stands in for
 the rest. It checks:
@@ -1614,6 +1614,15 @@ the rest. It checks:
 - control characters reach a terminal only escaped (checked on a
   pseudo-terminal), `--raw` passes them, a pipe gets exact bytes, and the
   VM's diagnostics are escaped in messages;
+- the `--read-only` confinement's Mac side: the confined answer's schema (`confined`, 9 malformed reports and 7
+  malformed refusals rejected), the Mac's words for every step the program can name, the VM half's strict reading of
+  its status lines (14 cases), and the program sent being the computer's guest's own part, byte for byte (none for a
+  guest without one); end to end, the real program on the Mac fails closed (125, `kind` `confine`, nothing ran), a
+  confined run's request carries the program after the header (its size and SHA-256 checked), runs that aren't
+  `--read-only` send none, a run without a network gets a note, `confine_failed` maps to a refusal and is logged,
+  malformed answers exit 255, and a part that can't be read refuses; the VM half with stand-in programs (`ok`,
+  `none`, `fail`, silent, garbage): the program run as `python3 -I` with the script beside it, nothing left behind,
+  every failure a refusal, a timeout still confined, and six bad requests refused;
 - another session's claim refuses a run, `--read-only` and `--override` still
   run, and a run claims the computer; the check and claim wait for the owners
   lock; concurrent claim writes don't collide; a claim that can't be written
@@ -1797,7 +1806,18 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   shared code (bin/, scripts/, lib/ but lib/guestkit, install.sh, get.sh, sinks/, bench/ but its tasks, results and
   guest side, the agents' folders, tools/) names a guest, the lint's pattern tried on known lines first and every
   allowance still needed and saying why. The guest's own behaviour is the existing suites' (guests/ubuntu/README.md
-  lists them), on the moved files.
+  lists them), on the moved files. The `--read-only` confinement (`parts.read_only_confine`; 30 checks): its
+  seccomp program decoded and run in a BPF interpreter for aarch64 and x86_64 at each Landlock ABI from 1 to 7 (126
+  cases: another architecture and x32 killed, every refused call EPERM, sockets by family and type, signals only 0 or
+  to its own group, the `fcntl` and `ioctl` commands it refuses, `MSG_FASTOPEN`, the plain calls allowed; loads inside
+  `seccomp_data`, forward jumps only, a return last), its system call tables per architecture, its Landlock
+  structures and rights at each ABI, every step before exec in order and each of 21 failures ending at its own step
+  without running the command, and the program's parent in real processes on the Mac with a stand-in kernel (the
+  exit code relayed, what the script left in its group ended, a stop signal ending the run at once, the scratch
+  folder removed without following a link, each refusal exit 97 with one status line), a link where a folder was
+  listed refused when it opens one, its real descriptor closer keeping only the status descriptor; the program itself
+  on the Mac fails closed. Its live check on a running computer is `metacomputer sh --read-only --timeout 120 --file
+  tests/live/read_only_confine_check.sh`: one line per check, `ALL PASSED` or the number that failed.
 - `python3 tests/test_guest_profiles.py`: `lib/guest_profiles.py`, which makes and deletes browser profile
   folders inside the VM (`metacomputer browser profiles --new|--delete`), run against a temporary home and a
   stand-in `/proc`. A profiles folder that is a link (to the home folder), a link further up the way, and a profile
@@ -1848,7 +1868,7 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
 - `python3 tests/test_build_refusals.py` (12 checks): each refused `build` (the VM
   exists without `--replace`, a bad `EXTRA_PACKAGES` or `VIRTUAL_AUDIO`) leaves every
   key and `known_hosts` byte for byte unchanged and deletes nothing.
-- `python3 tests/test_handoff.py` (347 checks, about two minutes): `metacomputer handoff` and
+- `python3 tests/test_handoff.py` (361 checks, about three minutes): `metacomputer handoff` and
   `view --open`, with stand-ins (no VM). The handoff: open, done from elsewhere (the
   waiting command returns 0 with the user's note escaped), cancel (4), the time limit
   (124, recorded once even with nobody waiting), a stopped waiter (5) and `wait`, Enter,
@@ -1932,10 +1952,14 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   `put` at the user's own terminal go ahead and say why; `HANDOFF_HELD=1` in the environment and an `MCOMP_HUB_PID`
   that isn't this VM's hub skip nothing; with a stand-in hub holding the hub's record and the dispatch lock
   exclusively, its own child gets through at once when no handoff is open (and is refused when one is), while a
-  grandchild with the same `MCOMP_HUB_PID` waits for the lock and is refused; `sh --read-only` from an agent session
-  (no terminal, or a terminal of its own) is refused (125, nothing run), also when the handoff opens after its first
-  look (the dispatch gate), the user's own at a pseudo-terminal runs (also with the script on stdin and their terminal
-  on stderr, while an agent session's that way is refused), and with no handoff open it runs as before.
+  grandchild with the same `MCOMP_HUB_PID` waits for the lock and is refused; on a guest that confines `--read-only`
+  (a stand-in VM that answers as a confined run), an agent session's `sh --read-only` goes ahead during a handoff,
+  sent with its confinement, without waiting for the dispatch lock a handoff holds, and is refused (125, with the
+  handoff's words) when its confinement fails in the guest; on a guest that doesn't, `sh --read-only` from an agent
+  session (no terminal, or a terminal of its own) is refused (125, nothing run), also when the handoff opens after
+  its first look (the dispatch gate), the user's own at a pseudo-terminal runs (also with the script on stdin and
+  their terminal on stderr, while an agent session's that way is refused), and with no handoff open it runs as
+  before.
   `guest_command_checks` (a stand-in VM runner and ssh that notes every run): `record start` with a frame rate that
   carries a command, 0, 999 or a name with a quote refused before anything reaches the VM (with `RECORD_TO=guest`
   too); a forged `_record-pipe` (no such command now) refused with nothing sent, while `record start` streams with

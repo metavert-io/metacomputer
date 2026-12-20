@@ -26,6 +26,15 @@ The operating systems metacomputer sets its computers up with. Each is a folder 
 | macOS | guest firewall | `pf` | `/opt/metacomputer/bin/guest-firewall` | a pf anchor in the guest: private ranges, link-local and every inbound port but SSH refused, a second layer behind this Mac's gateway |
 | macOS | marking | `menu-and-desktop` |  | VIRTUAL COMPUTER in the menu bar and a generated desktop picture, from a LaunchAgent in cua's session |
 
+## `metacomputer sh --read-only`
+
+A guest whose manifest names a `read_only_confine` part runs every `--read-only` script through it (sent with each run, so its computers need no rebuild): it still reads files and reaches web ports, but it can't reach the desktop, another TCP port or another process, or write outside its own scratch folder, so an agent's run goes ahead while the user has the computer. A run it can't confine is refused, never run without it. A guest without one runs `--read-only` unconfined: a promise, not a sandbox, and an agent's run waits during a handoff ([docs/shell.md](shell.md), [SECURITY.md](../SECURITY.md)).
+
+| Guest | `--read-only` | Its confinement |
+|---|---|---|
+| Ubuntu | confined | [guests/ubuntu/read_only_confine.py](../guests/ubuntu/read_only_confine.py) |
+| macOS | unconfined |  |
+
 ## Accounts
 
 Ubuntu:

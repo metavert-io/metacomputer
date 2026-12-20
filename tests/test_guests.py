@@ -15,13 +15,17 @@
 
   python3 tests/test_guests.py
 """
+import errno
 import json
 import os
 import re
 import shutil
+import signal
+import struct
 import subprocess
 import sys
 import tempfile
+import time
 
 LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(LAB, "lib"))
@@ -873,6 +877,630 @@ def macos_status_rows_check():
           and '(f"   doctor rc={gs[\'driver_doctor_rc\']}" if gs.get("driver_doctor_rc") is not None else "")' in st)
 
 
+# --- the read-only confinement (a guest's parts.read_only_confine) ----------------------------------------------------
+# The test's own constants, written from the kernel's headers apart from the program's (a typo there isn't copied here).
+BPF_LD_W_ABS, BPF_JEQ_K, BPF_JGE_K, BPF_JSET_K, BPF_RET_K = 0x20, 0x15, 0x35, 0x45, 0x06
+SECCOMP_DATA_SIZE = 64          # int nr; u32 arch; u64 instruction_pointer; u64 args[6]
+RET_ALLOW, RET_EPERM, RET_KILL = 0x7FFF0000, 0x00050001, 0x80000000
+AUDIT = {"x86_64": 0xC000003E, "aarch64": 0xC00000B7}
+OTHER_AUDIT = {"i386": 0x40000003, "arm": 0x40000028, "riscv64": 0xC00000F3, "ppc64le": 0xC0000015}
+# Calls every run needs, by number (x86_64: syscall_64.tbl; aarch64: asm-generic/unistd.h): never refused.
+PLAIN_CALLS = {
+    "x86_64": {"read": 0, "write": 1, "openat": 257, "execve": 59, "clone": 56, "exit_group": 231, "connect": 42,
+               "bind": 49, "getpid": 39, "setpgid": 109, "ftruncate": 77, "fchdir": 81, "flock": 73, "wait4": 61},
+    "aarch64": {"read": 63, "write": 64, "openat": 56, "execve": 221, "clone": 220, "exit_group": 94, "connect": 203,
+                "bind": 200, "getpid": 172, "setpgid": 154, "ftruncate": 46, "fchdir": 50, "flock": 32, "wait4": 260},
+}
+# Refused whatever their arguments (the brief's list and what Landlock leaves open on a file it can only read).
+MUST_REFUSE = ("io_uring_setup", "io_uring_enter", "io_uring_register", "ptrace", "process_vm_readv",
+               "process_vm_writev", "pidfd_getfd", "bpf", "perf_event_open", "setsid", "shmget", "shmat", "msgget",
+               "msgsnd", "semget", "mq_open", "add_key", "keyctl", "chmod", "fchmod", "fchmodat", "fchmodat2", "chown",
+               "fchown", "lchown", "fchownat", "setxattr", "lsetxattr", "fsetxattr", "removexattr", "lremovexattr",
+               "fremovexattr", "setxattrat", "removexattrat", "utime", "utimes", "futimesat", "utimensat")
+X86_64_ONLY_CALLS = {"chmod", "chown", "lchown", "utime", "utimes", "futimesat"}
+FILE_IOCTLS = (0x40086602, 0x40046602, 0x40087602, 0x40047602, 0x401C5820, 0x800C6613, 0x40806685)
+
+
+def confiners():
+    """[(guest, module)]: each guest whose manifest names a read-only confinement, and that program as a module."""
+    out = []
+    for n in registry.GUESTS:
+        p = manifests.part(n, "read_only_confine")
+        if p:
+            out.append((n, registry.module(n, os.path.splitext(os.path.basename(p))[0])))
+    return out
+
+
+def bpf_decode(prog):
+    """The program's instructions [(code, jt, jf, k)], checked as seccomp's checker would and more: only absolute word
+    loads inside seccomp_data, JEQ/JGE/JSET against a constant and RET of a constant; jumps forward and inside the
+    program; at most 4096 instructions; the last one a RET (so every path ends at one). ValueError otherwise."""
+    if not prog or len(prog) % 8 or len(prog) // 8 > 4096:
+        raise ValueError(f"size {len(prog)}")
+    ins = [struct.unpack_from("<HBBI", prog, i) for i in range(0, len(prog), 8)]
+    for i, (code, jt, jf, k) in enumerate(ins):
+        if code == BPF_LD_W_ABS:
+            if jt or jf or k % 4 or k + 4 > SECCOMP_DATA_SIZE:
+                raise ValueError(f"{i}: a load outside seccomp_data ({k})")
+        elif code in (BPF_JEQ_K, BPF_JGE_K, BPF_JSET_K):
+            if i + 1 + max(jt, jf) >= len(ins):
+                raise ValueError(f"{i}: a jump past the end")
+        elif code == BPF_RET_K:
+            if jt or jf:
+                raise ValueError(f"{i}: a return with jumps")
+        else:
+            raise ValueError(f"{i}: opcode {code:#x}")
+    if ins[-1][0] != BPF_RET_K:
+        raise ValueError("it doesn't end with a return")
+    return ins
+
+
+def bpf_run(ins, data):
+    """What the program returns for one seccomp_data (a classic BPF interpreter: the accumulator and these opcodes)."""
+    a, pc = 0, 0
+    while True:
+        code, jt, jf, k = ins[pc]
+        if code == BPF_RET_K:
+            return k
+        if code == BPF_LD_W_ABS:
+            a = struct.unpack_from("<I", data, k)[0]
+            pc += 1
+            continue
+        hit = a == k if code == BPF_JEQ_K else a >= k if code == BPF_JGE_K else bool(a & k)
+        pc += 1 + (jt if hit else jf)
+
+
+def seccomp_data(nr, arch, *args):
+    args = [x & 0xFFFFFFFFFFFFFFFF for x in args] + [0] * (6 - len(args))
+    return struct.pack("<IIQ6Q", nr & 0xFFFFFFFF, arch, 0x400000, *args)
+
+
+def bpf_cases():
+    """(call, args, expected at ABI abi): the rules that look at arguments."""
+    A, E = (lambda _abi: RET_ALLOW), (lambda _abi: RET_EPERM)
+    web = lambda abi: RET_ALLOW if abi >= 4 else RET_EPERM     # noqa: E731
+    c = [("socket", (1, 1, 0), E), ("socket", (1, 2, 0), E), ("socket", (2, 1, 0), web), ("socket", (10, 2, 17), web),
+         ("socket", (1 << 32 | 2, 1, 0), web), ("socket", (16, 3, 0), A), ("socket", (16, 3, 2), E),
+         ("socket", (17, 3, 0), E), ("socket", (40, 1, 0), E), ("socket", (38, 5, 0), E), ("socket", (31, 1, 0), E),
+         ("socketpair", (1, 1, 0), A), ("socketpair", (1, 1 | 0x80000 | 0x800, 0), A), ("socketpair", (1, 5, 0), A),
+         ("socketpair", (1, 2, 0), E), ("socketpair", (1, 2 | 0x80000, 0), E), ("socketpair", (2, 1, 0), E),
+         ("kill", (1234, 15), E), ("kill", (1234, 0), A), ("kill", (0, 9), A), ("kill", (0, 0), A),
+         ("kill", (-1, 9), E), ("kill", (-1234, 9), E), ("kill", (1 << 32 | 1234, 9), E),
+         ("tkill", (1234, 0), A), ("tkill", (1234, 9), E), ("rt_sigqueueinfo", (1234, 10, 0), E),
+         ("rt_sigqueueinfo", (1234, 0, 0), A), ("pidfd_send_signal", (5, 9, 0, 0), E),
+         ("pidfd_send_signal", (5, 0, 0, 0), A), ("tgkill", (1234, 1235, 9), E), ("tgkill", (1234, 1235, 0), A),
+         ("tgkill", (0, 0, 9), E), ("rt_tgsigqueueinfo", (1234, 1235, 9, 0), E),
+         ("rt_tgsigqueueinfo", (1234, 1235, 0, 0), A),
+         ("fcntl", (3, 8, 1234), E), ("fcntl", (3, 15, 0), E), ("fcntl", (3, 1024, 1), E),
+         ("fcntl", (3, 1 << 32 | 8, 1234), E), ("fcntl", (3, 3), A), ("fcntl", (3, 4, 0o4000), A),
+         ("fcntl", (3, 6, 0), A), ("fcntl", (3, 1030, 0), A),
+         ("ioctl", (0, 0x5412, 0), E), ("ioctl", (0, 1 << 32 | 0x5412, 0), E), ("ioctl", (0, 0x541C, 0), E),
+         ("ioctl", (3, 0x8901, 0), E), ("ioctl", (3, 0x8902, 0), E), ("ioctl", (0, 0x5401, 0), A),
+         ("ioctl", (3, 0x541B, 0), A), ("ioctl", (3, 0x80086601, 0), A)]
+    c += [("ioctl", (3, v, 0), E) for v in FILE_IOCTLS]
+    c += [("sendto", (3, 0, 1, 0x20000000, 0, 0), E), ("sendto", (3, 0, 1, 0x20004000, 0, 0), E),
+          ("sendto", (3, 0, 1, 0, 0, 0), A), ("sendto", (3, 0, 1, 0x4000, 0, 0), A),
+          ("sendmmsg", (3, 0, 1, 0x20000000), E), ("sendmmsg", (3, 0, 1, 0), A),
+          ("sendmsg", (3, 0, 0x20000000), E), ("sendmsg", (3, 0, 0x4040), A),
+          ("setpriority", (0, 0, 10), A), ("setpriority", (1, 0, 10), A), ("setpriority", (2, 0, 10), E),
+          ("setpriority", (0, 1234, 10), E), ("setpriority", (1, 1234, 10), E),
+          ("ioprio_set", (1, 0, 4), A), ("ioprio_set", (2, 0, 4), A), ("ioprio_set", (3, 0, 4), E),
+          ("ioprio_set", (1, 1234, 4), E),
+          ("prlimit64", (0, 7, 0x1000, 0), A), ("prlimit64", (1234, 7, 0, 0x1000), A),
+          ("prlimit64", (1234, 7, 0x1000, 0), E), ("prlimit64", (1234, 7, 1 << 32, 0), E),
+          ("truncate", (0x1000, 0), lambda abi: RET_EPERM if abi < 3 else RET_ALLOW)]
+    for n in ("sched_setaffinity", "sched_setscheduler", "sched_setparam", "sched_setattr"):
+        c += [(n, (0, 0, 0), A), (n, (1234, 0, 0), E)]
+    c += [(n, (0, 0, 0, 0), E) for n in MUST_REFUSE]
+    return c
+
+
+def bpf_checks(name, m):
+    print(f"the read-only confinement's seccomp filter ({name})")
+    t = m.SYSCALLS
+    check("its tables: the same calls on both architectures but x86_64's own legacy ones, each number once, and the "
+          "unified numbers (403 on) the same on both",
+          set(t["x86_64"]) - set(t["aarch64"]) == X86_64_ONLY_CALLS and set(t["aarch64"]) <= set(t["x86_64"])
+          and all(len(set(v.values())) == len(v) for v in t.values())
+          and all(t["x86_64"][n] == v for n, v in t["aarch64"].items() if v >= 403),
+          (set(t["x86_64"]) ^ set(t["aarch64"])))
+    check("every call the rules name is in its tables (no rule for a call it can't find)",
+          {c for c, _a, _e in bpf_cases()} <= set(t["x86_64"]) and set(m.ALWAYS_DENIED) <= set(t["x86_64"]))
+    for machine in ("x86_64", "aarch64"):
+        bad = []
+        for abi in range(1, m.KNOWN_ABI + 1):
+            try:
+                ins = bpf_decode(m.seccomp_program(machine, abi))
+            except ValueError as e:
+                bad.append((abi, "decode", str(e)))
+                continue
+            arch = AUDIT[machine]
+            for call, args, want in bpf_cases():
+                if call not in t[machine]:
+                    continue                    # (x86_64's own legacy calls)
+                got = bpf_run(ins, seccomp_data(t[machine][call], arch, *args))
+                if got != want(abi):
+                    bad.append((abi, call, args, hex(got)))
+            for call, nr in PLAIN_CALLS[machine].items():
+                if bpf_run(ins, seccomp_data(nr, arch, 1, 2, 3)) != RET_ALLOW:
+                    bad.append((abi, call, "not allowed"))
+            for other in list(OTHER_AUDIT.values()) + [a for k, a in AUDIT.items() if k != machine]:
+                for nr in (0, 1, 41, 59, 62, 198, 221, 425):
+                    if bpf_run(ins, seccomp_data(nr, other)) != RET_KILL:
+                        bad.append((abi, hex(other), nr, "not killed"))
+            if machine == "x86_64":
+                for nr in (0x40000000, 0x40000000 | 41, 0x40000000 | 62, 0x7FFFFFFF):
+                    if bpf_run(ins, seccomp_data(nr, arch)) != RET_KILL:
+                        bad.append((abi, hex(nr), "x32 not killed"))
+        check(f"{machine}, Landlock ABI 1 to {m.KNOWN_ABI}: the program decodes (loads inside seccomp_data, forward "
+              f"jumps, a return last) and, run on a BPF interpreter, kills every other architecture"
+              + (" and x32" if machine == "x86_64" else "") + f", allows the plain calls and gives each of its "
+              f"{len(bpf_cases())} rules' cases the right answer (EPERM or allowed)", not bad, bad[:6])
+    check("an architecture it doesn't know: KeyError (the caller fails closed), never a program",
+          raises(KeyError, lambda: m.seccomp_program("riscv64", 4)) and raises(KeyError, lambda: m.seccomp_program("", 4)))
+    a = m.Asm()
+    a.jeq(1, "far")
+    for _ in range(300):
+        a.ret(0)
+    a.label("far")
+    a.ret(0)
+    check("the assembler refuses a jump it can't make (over 255 ahead)", raises(ValueError, a.assemble))
+    a = m.Asm()
+    a.label("back")
+    a.ret(0)
+    a.jeq(1, "back")
+    check("...and a jump backwards", raises(ValueError, a.assemble))
+
+
+def raises(exc, fn):
+    try:
+        fn()
+    except exc:
+        return True
+    except Exception:       # noqa: BLE001
+        return False
+    return False
+
+
+def landlock_checks(name, m):
+    print(f"the read-only confinement's Landlock rules ({name})")
+    want_fs = {1: 0x1FFF, 2: 0x3FFF, 3: 0x7FFF, 4: 0x7FFF, 5: 0xFFFF, 6: 0xFFFF, 7: 0xFFFF}
+    check("every filesystem right of each ABI is handled (13 at ABI 1, REFER at 2, TRUNCATE at 3, IOCTL_DEV at 5)",
+          all(m.fs_rights(abi) == v for abi, v in want_fs.items()), {a: hex(m.fs_rights(a)) for a in want_fs})
+    sizes = {abi: len(m.ruleset_attr(abi)) for abi in range(1, 8)}
+    attrs_ok = all(struct.unpack_from("<Q", m.ruleset_attr(abi))[0] == want_fs[abi] for abi in range(1, 8))
+    net_ok = all(struct.unpack_from("<Q", m.ruleset_attr(abi), 8)[0] == 3 for abi in range(4, 8))
+    scoped_ok = all(struct.unpack_from("<Q", m.ruleset_attr(abi), 16)[0] == 3 for abi in (6, 7))
+    check("struct landlock_ruleset_attr by ABI: 8 bytes (1-3), 16 with handled_access_net (4-5: BIND_TCP and "
+          "CONNECT_TCP), 24 with scoped (6-7: abstract Unix sockets and signals)",
+          sizes == {1: 8, 2: 8, 3: 8, 4: 16, 5: 16, 6: 24, 7: 24} and attrs_ok and net_ok and scoped_ok, sizes)
+    check("struct landlock_path_beneath_attr is packed (12 bytes: u64 allowed_access, s32 parent_fd) and "
+          "landlock_net_port_attr is two u64s",
+          m.path_beneath(0x1234, 7) == (0x1234).to_bytes(8, "little") + (7).to_bytes(4, "little")
+          and m.net_port(2, 443) == (2).to_bytes(8, "little") + (443).to_bytes(8, "little"))
+    top = [("bin", True), ("etc", True), ("home", True), ("proc", True), ("tmp", True), ("vmlinuz", False)]
+    bad = []
+    for abi in range(1, 8):
+        plan = m.landlock_plan(abi, "/tmp/mcsh.ro.x", top)
+        paths = {r[1]: r for r in plan if r[0] == "path"}
+        ports = sorted((r[1], r[2]) for r in plan if r[0] == "port")
+        write = 0x2 | 0x10 | 0x20 | 0x40 | 0x80 | 0x100 | 0x200 | 0x400 | 0x800 | 0x1000 | 0x2000 | 0x4000 | 0x8000
+        writers = sorted(p for p, r in paths.items() if r[2] & write)
+        if writers != ["/dev/null", "/tmp/mcsh.ro.x"]:
+            bad.append((abi, "write rights outside the scratch folder", writers))
+        if paths["/"][2] != 0x8 or paths["/tmp/mcsh.ro.x"][2] != want_fs[abi]:
+            bad.append((abi, "/ or the scratch folder", hex(paths["/"][2]), hex(paths["/tmp/mcsh.ro.x"][2])))
+        if any(p == "/dev" or (p.startswith("/dev/") and p not in ("/dev/null", "/dev/zero", "/dev/full",
+                                                                    "/dev/random", "/dev/urandom")) for p in paths):
+            bad.append((abi, "a device it shouldn't reach", sorted(paths)))
+        if paths["/dev/null"][2] != (0x2 | 0x4 | (0x4000 if abi >= 3 else 0)):
+            bad.append((abi, "/dev/null", hex(paths["/dev/null"][2])))
+        if any(r[2] & ~m.FS_FILE_RIGHTS for r in paths.values() if not r[3]):
+            bad.append((abi, "a file's rule with a folder's right"))
+        if any(r[2] & ~want_fs[abi] for r in paths.values()):
+            bad.append((abi, "a right the ruleset doesn't handle"))
+        if paths["/bin"][2] != 0x1 | 0x4 | 0x8 or paths["/vmlinuz"][2] != 0x1 | 0x4:
+            bad.append((abi, "read and run at the top", hex(paths["/bin"][2]), hex(paths["/vmlinuz"][2])))
+        if ports != ([(80, 2), (443, 2)] if abi >= 4 else []):
+            bad.append((abi, "ports", ports))
+    check("the plan at each ABI: / listed only, read and run everywhere at its top, write only in the scratch folder "
+          "(every right there) and /dev/null, no other device but zero, full, random and urandom (read), a file's rule "
+          "only a file's rights, nothing the ruleset doesn't handle; TCP connect to 80 and 443 only from ABI 4 (and no "
+          "bind)", not bad, bad[:4])
+    check("a name that isn't one at the top of / (dev, a/b, ., empty) is refused",
+          all(raises(ValueError, lambda n=n: m.landlock_plan(4, "/s", [(n, True)])) for n in ("dev", "a/b", ".", "")))
+    root = tempfile.mkdtemp(prefix="mcomp-roc-")
+    try:
+        for d in ("dev/pts", "bin", "home"):
+            os.makedirs(os.path.join(root, d))
+        open(os.path.join(root, "vmlinuz"), "w").close()
+        os.symlink(os.path.join(root, "dev"), os.path.join(root, "devices"))
+        os.symlink(os.path.join(root, "dev", "pts"), os.path.join(root, "ptys"))
+        os.symlink(root, os.path.join(root, "self"))
+        os.symlink(os.path.join(root, "nowhere"), os.path.join(root, "dangling"))
+        got = m.Kernel().top_entries(root)
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+    check("the top of / it reads from: folders and files, but dev, a link into dev, a link back to / itself and a "
+          "link to nothing", got == [("bin", True), ("home", True), ("vmlinuz", False)], got)
+
+
+def fake_kernel(m, **over):
+    """A stand-in for the kernel's calls: records them; o["fail"] names the ones that fail."""
+
+    class K(m.Kernel):
+        def __init__(self):
+            super().__init__()
+            self.calls, self.paths, self.nfd = [], {}, 100
+            self.o = {"machine": "aarch64", "abi": 4, "nnp": 1, "fail": set(), "missing": set(), "kind": {},
+                      "top": [("bin", True), ("etc", True), ("vmlinuz", False)],
+                      "status": {"Seccomp": "\t2", "NoNewPrivs": "\t1"}, "real": False}
+            self.o.update(over)
+
+        def _do(self, what, *info):
+            self.calls.append((what,) + info)
+            if what in self.o["fail"]:
+                raise OSError(1, f"{what} refused (a test)")
+
+        def setsid(self):
+            self._do("setsid")
+            if self.o["real"]:
+                os.setsid()
+
+        def prctl(self, option, arg2=0, arg3=0, arg4=0, arg5=0):
+            names = {m.PR_SET_PDEATHSIG: "pdeathsig", m.PR_SET_CHILD_SUBREAPER: "subreaper",
+                     m.PR_SET_NO_NEW_PRIVS: "nnp", m.PR_GET_NO_NEW_PRIVS: "get_nnp", m.PR_SET_SECCOMP: "prctl_seccomp"}
+            self._do(names.get(option, f"prctl{option}"), arg2)
+            return self.o["nnp"] if option == m.PR_GET_NO_NEW_PRIVS else 0
+
+        def machine(self):
+            return self.o["machine"]
+
+        def landlock_abi(self):
+            self.calls.append(("abi",))
+            return self.o["abi"]
+
+        def landlock_create_ruleset(self, attr):
+            self._do("create", attr)
+            return 7
+
+        def landlock_add_rule(self, ruleset, rule_type, attr):
+            self._do("add_port" if rule_type == m.LANDLOCK_RULE_NET_PORT else "add_path", rule_type, attr)
+
+        def landlock_restrict_self(self, ruleset):
+            self._do("restrict", ruleset)
+
+        def seccomp(self, program):
+            self._do("seccomp", program)
+
+        def open_path(self, path):
+            if path in self.o["missing"]:
+                raise FileNotFoundError(2, "missing (a test)", path)
+            self.nfd += 1
+            self.paths[self.nfd] = path
+            self.calls.append(("open", path))
+            return self.nfd
+
+        def is_dir(self, fd):
+            p = self.paths[fd]
+            return self.o["kind"].get(p, not p.startswith("/dev/") and p != "/vmlinuz")
+
+        def close(self, fd):
+            self.calls.append(("close", fd))
+
+        def top_entries(self, root="/"):
+            return self.o["top"]
+
+        def close_from(self, low, keep):
+            self._do("close_from", low, keep)
+
+        def proc_status(self):
+            self._do("proc_status")
+            return self.o["status"]
+
+        def children(self):
+            return []
+
+        def exec(self, cmd, env):
+            self._do("exec", cmd)
+            if self.o["real"]:
+                os.execvpe(cmd[0], cmd, env)
+
+    return K()
+
+
+def confine_checks(name, m):
+    print(f"the read-only confinement's steps before exec ({name})")
+    r, w = os.pipe()
+    environ = {"PATH": "/usr/bin:/bin", "HOME": "/home/u", "DISPLAY": ":0", "WAYLAND_DISPLAY": "wayland-0",
+               "XAUTHORITY": "/home/u/.Xauthority", "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus",
+               "AT_SPI_BUS_ADDRESS": "unix:path=/run/user/1000/at-spi/bus", "SSH_AUTH_SOCK": "/tmp/agent",
+               "TMPDIR": "/tmp", "LANG": "C.UTF-8"}
+    scratch = "/tmp/mcsh.ro.test"
+    try:
+        for machine in ("aarch64", "x86_64"):
+            for abi in (1, 3, 4, 6, 9):
+                k = fake_kernel(m, machine=machine, abi=abi)
+                env, got_abi, network = m.confine(k, w, scratch, os.getppid(), environ)
+                order = [c[0] for c in k.calls if c[0] not in ("open", "close", "add_path", "add_port")]
+                used = min(abi, m.KNOWN_ABI)
+                ok = (order == ["setsid", "pdeathsig", "close_from", "nnp", "get_nnp", "abi", "create", "restrict",
+                                "seccomp", "proc_status"]
+                      and next(c for c in k.calls if c[0] == "create")[1] == m.ruleset_attr(used)
+                      and next(c for c in k.calls if c[0] == "seccomp")[1] == m.seccomp_program(machine, used)
+                      and got_abi == used and network == ("web" if used >= 4 else "none")
+                      and env == {"PATH": "/usr/bin:/bin", "HOME": "/home/u", "TMPDIR": scratch, "LANG": "C.UTF-8"}
+                      and ("close_from", 3, w) in k.calls and not os.get_inheritable(w)
+                      and ("pdeathsig", signal.SIGKILL) in k.calls
+                      and sum(c[0] == "add_port" for c in k.calls) == (2 if used >= 4 else 0)
+                      and all(("close", fd) in k.calls for fd in list(k.paths) + [7]))
+                if not ok:
+                    break
+            if not ok:
+                break
+        check("confined, in order: its own session, PDEATHSIG, descriptors above 2 closed (the status one kept, closed "
+              "at exec), the desktop's variables out and TMPDIR the scratch folder, NO_NEW_PRIVS (read back), the "
+              "Landlock ruleset at the kernel's ABI (at most the newest it knows), every rule, restrict_self, then the "
+              "seccomp filter for that architecture and ABI, then the check; each descriptor it opened closed",
+              ok, (machine, abi, [c[0] for c in k.calls]))
+
+        def fails(step_want, **over):
+            k = fake_kernel(m, **over)
+            try:
+                m.confine(k, w, scratch, os.getppid(), environ)
+            except m.Fail as f:
+                return f.step == step_want and not any(c[0] == "exec" for c in k.calls), (f.step, f.detail, k)
+            return False, ("confined", None, k)
+
+        cases = {
+            "its own session can't be had": ("process", {"fail": {"setsid"}}),
+            "PDEATHSIG can't be set": ("process", {"fail": {"pdeathsig"}}),
+            "descriptors can't be closed": ("descriptors", {"fail": {"close_from"}}),
+            "NO_NEW_PRIVS can't be set": ("no_new_privs", {"fail": {"nnp"}}),
+            "NO_NEW_PRIVS reads back unset": ("no_new_privs", {"nnp": 0}),
+            "an architecture it doesn't know": ("arch", {"machine": "riscv64"}),
+            "not Linux": ("arch", {"machine": ""}),
+            "no Landlock (ABI 0)": ("landlock_abi", {"abi": 0}),
+            "Landlock's ABI not a number": ("landlock_abi", {"abi": None}),
+            "the ruleset can't be made": ("landlock", {"fail": {"create"}}),
+            "a path rule can't be added": ("landlock", {"fail": {"add_path"}}),
+            "a port rule can't be added": ("landlock", {"fail": {"add_port"}}),
+            "restrict_self fails": ("landlock", {"fail": {"restrict"}}),
+            "/ can't be opened": ("landlock", {"missing": {"/"}}),
+            "the scratch folder can't be opened": ("landlock", {"missing": {scratch}}),
+            "a path changed kind between the listing and the rule": ("landlock", {"kind": {"/etc": False}}),
+            "the seccomp filter can't be installed": ("seccomp", {"fail": {"seccomp"}}),
+            "/proc/self/status can't be read": ("check", {"fail": {"proc_status"}}),
+            "Seccomp isn't 2": ("check", {"status": {"Seccomp": "\t0", "NoNewPrivs": "\t1"}}),
+            "NoNewPrivs isn't 1": ("check", {"status": {"Seccomp": "\t2", "NoNewPrivs": "\t0"}}),
+            "neither is there": ("check", {"status": {}}),
+        }
+        bad = {}
+        for what, (step, over) in cases.items():
+            ok, info = fails(step, **over)
+            if not ok:
+                bad[what] = info[:2]
+        check(f"fail closed: each of {len(cases)} failures (every step) ends at its own step, never running the "
+              "command", not bad, bad)
+        ok, info = fails("landlock", fail={"restrict"})
+        k = info[2]
+        check("...and nothing after a failed step runs (restrict_self failed: no seccomp, no check)",
+              ok and not any(c[0] in ("seccomp", "proc_status") for c in k.calls), [c[0] for c in k.calls])
+        k = fake_kernel(m, missing={"/vmlinuz", "/etc"})
+        m.confine(k, w, scratch, os.getppid(), environ)
+        check("a path at the top that's gone by the time it's opened is left out (less to read), not refused",
+              not any(c[0] == "open" and c[1] in ("/vmlinuz", "/etc") for c in k.calls))
+    finally:
+        os.close(r)
+        os.close(w)
+
+
+def fd_open(n):
+    try:
+        os.fstat(n)
+        return True
+    except OSError:
+        return False
+
+
+def status_lines(fd):
+    out = b""
+    while True:
+        chunk = os.read(fd, 4096)
+        if not chunk:
+            return out.decode()
+        out += chunk
+
+
+def run_in_child(m, k, cmd, tmp, before=None, stop_after=None, pidfile=None):
+    """run() in a forked process (it sets signal handlers and forks itself), the way the VM's half runs the program:
+    (its exit code, its status lines). STOP_AFTER: SIGTERM to it once PIDFILE says the script is up."""
+    r, w = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        try:
+            os.close(r)
+            tempfile.tempdir = tmp
+            if before:
+                before()
+            code = m.run(w, cmd, k)
+        except BaseException:       # noqa: BLE001
+            code = 120
+        os._exit(code)
+    os.close(w)
+    if stop_after is not None:
+        deadline = time.monotonic() + 20
+        while not (os.path.exists(pidfile) and open(pidfile).read().strip()) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        time.sleep(stop_after)
+        os.kill(pid, signal.SIGTERM)
+    _, status = os.waitpid(pid, 0)
+    lines = status_lines(r)
+    os.close(r)
+    return os.waitstatus_to_exitcode(status), lines
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def lifecycle_checks(name, m):
+    print(f"the read-only confinement's run: its parent's side ({name}, on this Mac with a stand-in kernel)")
+    td = tempfile.mkdtemp(prefix="mcomp-roc-")
+    try:
+        tmp = os.path.join(td, "tmp")
+        os.makedirs(tmp)
+        out = os.path.join(td, "out")
+        code, lines = run_in_child(m, fake_kernel(m, real=True), ["sh", "-c", f'echo "$TMPDIR|${{DISPLAY-}}" > {out}; '
+                                                                  'test -d "$TMPDIR" && exit 7'], tmp,
+                                   before=lambda: os.environ.update(DISPLAY=":0"))
+        said = open(out).read().strip() if os.path.exists(out) else ""
+        check("the script's exit code is the run's; it said ok (the ABI and network) before the script started; the "
+              "scratch folder was the script's TMPDIR, and is gone after; DISPLAY wasn't passed on",
+              code == 7 and lines == "ok 4 web\n" and said.startswith(os.path.join(tmp, m.SCRATCH_PREFIX))
+              and said.endswith("|") and os.listdir(tmp) == [], (code, lines, said, os.listdir(tmp)))
+        code, _ = run_in_child(m, fake_kernel(m, real=True), ["sh", "-c", "kill -KILL $$"], tmp)
+        check("a script killed by a signal: 128 plus it", code == 137, code)
+        pidfile = os.path.join(td, "left.pid")
+        code, _ = run_in_child(m, fake_kernel(m, real=True), ["sh", "-c", f"sleep 31.7 & echo $! > {pidfile}; exit 0"],
+                               tmp)
+        left = int(open(pidfile).read())
+        deadline = time.monotonic() + 5
+        while alive(left) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        check("what the script left running in its group is ended with it", code == 0 and not alive(left), left)
+        pidfile = os.path.join(td, "stop.pid")
+        t0 = time.monotonic()
+        code, _ = run_in_child(m, fake_kernel(m, real=True), ["sh", "-c", f"echo $$ > {pidfile}; sleep 31.8; exit 0"],
+                               tmp, stop_after=0.3, pidfile=pidfile)
+        script = int(open(pidfile).read())
+        check("stopped (SIGTERM: the Mac's deadline, ssh gone): 128+15, the script ended at once, its scratch folder "
+              "gone", code == 143 and not alive(script) and time.monotonic() - t0 < 10 and os.listdir(tmp) == [],
+              (code, alive(script), os.listdir(tmp)))
+        keep = os.path.join(td, "keep")
+        os.makedirs(os.path.join(keep, "inner"))
+        open(os.path.join(keep, "inner", "file"), "w").write("mine")
+        script = (f'cd "$TMPDIR" && ln -s {keep} folder && ln -s {keep}/inner/file file && mkdir -p a/b/c && '
+                  f'ln -s {keep} a/b/c/back && touch a/b/c/x && chmod 000 a/b/c a && mkdir deep && cd deep && '
+                  'for i in $(seq 60); do mkdir d && cd d; done; touch end; exit 0')
+        code, _ = run_in_child(m, fake_kernel(m, real=True), ["sh", "-c", script], tmp)
+        check("the scratch folder is removed without following a link: links to folders and files outside, a folder "
+              "the script made unreadable, 60 levels deep; what the links led to is still there",
+              code == 0 and os.listdir(tmp) == [] and open(os.path.join(keep, "inner", "file")).read() == "mine",
+              (code, os.listdir(tmp)))
+        os.symlink(keep, os.path.join(td, "swapped"))   # a folder swapped for a link after it was listed
+        base = os.open(td, os.O_RDONLY)
+        try:
+            m._open_dir("swapped", base)
+            opened = "opened"
+        except OSError as e:
+            opened = errno.errorcode.get(e.errno, e.errno)
+        finally:
+            os.close(base)
+        check("...and a folder it opens is opened without following a link (a link where a folder was listed is "
+              "refused)", opened in ("ELOOP", "ENOTDIR"), opened)
+        r3, w3 = os.pipe()
+        pid = os.fork()
+        if pid == 0:                                    # the real descriptor closer: only the status one stays
+            try:
+                os.close(r3)
+                held = [os.dup2(w3, n) for n in (5, 9, 40, 200)] + [os.dup(w3)]
+                keep_fd = os.dup2(w3, 7)
+                os.close(w3)
+                m.Kernel().close_from(3, keep_fd)
+                left = [n for n in held if fd_open(n)]
+                os.write(keep_fd, json.dumps({"left": left, "kept": fd_open(keep_fd)}).encode())
+                os._exit(0)
+            except BaseException:   # noqa: BLE001
+                os._exit(3)
+        os.close(w3)
+        got = status_lines(r3)
+        os.close(r3)
+        os.waitpid(pid, 0)
+        check("its descriptor closer closes every one from 3 up but the status descriptor", got == '{"left": [], '
+              '"kept": true}', got)
+        marker = os.path.join(td, "ran")
+        bad = {}
+        for step, over, before in (("arch", {"machine": "riscv64"}, None), ("process", {"fail": {"pdeathsig"}}, None),
+                                   ("process", {"fail": {"subreaper"}}, None),
+                                   ("scratch", {}, lambda: setattr(tempfile, "tempdir", os.path.join(td, "nope"))),
+                                   ("landlock_abi", {"abi": 0}, None), ("landlock", {"fail": {"restrict"}}, None),
+                                   ("seccomp", {"fail": {"seccomp"}}, None),
+                                   ("check", {"status": {"Seccomp": "\t0"}}, None)):
+            code, lines = run_in_child(m, fake_kernel(m, real=True, **over), ["touch", marker], tmp, before=before)
+            if not (code == m.CANT_CONFINE and lines.startswith(f"fail {step} ") and lines.count("\n") == 1
+                    and not os.path.exists(marker) and os.listdir(tmp) == []):
+                bad[step] = (code, lines, os.path.exists(marker), os.listdir(tmp))
+        check(f"refused at each step: exit {m.CANT_CONFINE}, one line saying the step, the command never ran, no "
+              "scratch folder left", not bad, bad)
+        sr, sw = os.pipe()
+        try:
+            r = subprocess.run([sys.executable, "-I", m.__file__, "--status-fd", str(sw), "--", "touch", marker],
+                               pass_fds=(sw,), capture_output=True, text=True, timeout=30)
+            os.close(sw)
+            sw = None
+            said = status_lines(sr)
+        finally:
+            os.close(sr)
+            if sw is not None:
+                os.close(sw)
+        check("the program itself on this Mac: refused (not Linux), exit 97, the line on its status descriptor; nothing "
+              "ran", r.returncode == m.CANT_CONFINE and said == "fail arch not Linux\n" and not os.path.exists(marker),
+              (r.returncode, said, r.stderr[-200:]))
+        bad = {}
+        for argv in ([], ["--status-fd", "3"], ["--status-fd", "2", "--", "true"], ["--status-fd", "x", "--", "true"],
+                     ["--status-fd", "3", "--status-fd", "4", "--", "true"], ["--frob", "--", "true"],
+                     ["--status-fd", "3", "--"]):
+            r = subprocess.run([sys.executable, "-I", m.__file__, *argv], capture_output=True, text=True, timeout=30)
+            if r.returncode != 2 or "usage:" not in r.stderr:
+                bad[" ".join(argv) or "(none)"] = r.returncode
+        r = subprocess.run([sys.executable, "-I", m.__file__, "--status-fd=5", "--", "true"], capture_output=True,
+                           text=True, timeout=30, env=dict(os.environ, MCOMP_PARSE_ONLY="1"))
+        check("its command line: --status-fd N (3 or more) once, then -- and the command; anything else is a usage "
+              "error (exit 2)", not bad and r.returncode == 99 and "parse-only: read_only_confine.py: taken" in r.stdout,
+              (bad, r.returncode))
+        proc = os.path.join(td, "proc")
+        me = os.getpid()
+        for n, stat_line in (("10", f"10 (sh) S {me} 10 10"), ("11", f"11 (a) b) S {me} 11 11"),
+                             ("12", "12 (x) S 1 12 12"), ("self", f"99 (y) S {me} 1 1"), ("13", "garbage")):
+            os.makedirs(os.path.join(proc, n))
+            open(os.path.join(proc, n, "stat"), "w").write(stat_line + " 0 0\n")
+        got = sorted(m.children_left(proc))
+        check("its children, by their parent in /proc/N/stat (a name with a parenthesis in it too)", got == [10, 11], got)
+        said = []
+        r2, w2 = os.pipe()
+        m.say(w2, "fail landlock \x1b[2J" + "é" * 400)
+        os.close(w2)
+        said = status_lines(r2)
+        os.close(r2)
+        check("a status line is printable ASCII, at most 300 characters, one line", said.count("\n") == 1
+              and len(said) <= 301 and all(" " <= ch <= "~" for ch in said.rstrip("\n")), said[:80])
+    finally:
+        for d, _ds, _fs in os.walk(td):
+            try:
+                os.chmod(d, 0o700)
+            except OSError:
+                pass
+        shutil.rmtree(td, ignore_errors=True)
+
+
+def read_only_confine_checks():
+    found = confiners()
+    check("at least one guest confines --read-only (its manifest's parts.read_only_confine), and macOS's doesn't",
+          found and manifests.part("macos", "read_only_confine") is None, [n for n, _ in found])
+    for name, m in found:
+        bpf_checks(name, m)
+        landlock_checks(name, m)
+        confine_checks(name, m)
+        lifecycle_checks(name, m)
+
+
 def main():
     packages()
     bash_hooks()
@@ -889,6 +1517,7 @@ def main():
     macos_baseline_checks()
     macos_type_checks()
     macos_status_rows_check()
+    read_only_confine_checks()
     print()
     if FAILS:
         print(f"FAILED: {len(FAILS)}: " + "; ".join(FAILS))

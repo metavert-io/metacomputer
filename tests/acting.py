@@ -125,6 +125,7 @@ PROGRAMS = {
     "lib/guest_import.py": THROUGH,                         # the caller's command after `--` (a read of the guest)
     "guests/ubuntu/guest_inspect.py": GUEST,                # (--render only formats the guest's answer on the Mac)
     "guests/macos/guest_inspect.py": GUEST,                 # (as Ubuntu's)
+    "guests/ubuntu/read_only_confine.py": GUEST,            # (--read-only's confinement: lib/vm_shell_guest.py runs it)
     "lib/guest_profiles.py": GUEST,
     "lib/guest_put.py": ACTS,
     # the handoff's own commands (open, done, cancel, wait, status, the guard, the dialog, the panel): the pause itself

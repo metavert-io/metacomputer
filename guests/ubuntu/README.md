@@ -27,6 +27,8 @@ build.sh               its build steps (bash hooks, gs_ubuntu_*): the cloud imag
                        image server's check at install
 guest.py               the #cloud-config a provider's VM is given (user_data)
 guest_inspect.py       `metacomputer inspect`'s snapshot (/proc, wmctrl, xprop, ss) and its rendering
+read_only_confine.py   `metacomputer sh --read-only`'s confinement (Landlock, a seccomp filter, the run's end), sent
+                       with every run: no rebuild (SECURITY.md, "`--read-only`, confined")
 ```
 
 Firefox's and Chrome's files in the guest (rootfs/etc/firefox/policies/, rootfs/usr/lib/firefox/defaults/pref/,
@@ -35,7 +37,10 @@ and the APT keys build.sh fetches) are this guest's today; a browser package may
 
 ## Its tests
 
-- `python3 tests/test_guests.py`: the package (manifest, parts, hooks, generated files, the lint).
+- `python3 tests/test_guests.py`: the package (manifest, parts, hooks, generated files, the lint) and the `--read-only`
+  confinement (its seccomp program in a BPF interpreter, its Landlock rules, every step failing closed, its run).
+- `metacomputer sh --read-only --timeout 120 --file tests/live/read_only_confine_check.sh`: the confinement on a
+  running computer, one line per check.
 - `python3 tests/test_remote.py`, `tests/test_sprites.py`, `tests/test_vercel.py`, `tests/test_cloudflare.py`: the
   setup over SSH, the bootstrap, the guest firewall and the providers' targets in provision.sh.
 - `python3 tests/test_ssh_options.py`: the guest's sshd settings and key lists.

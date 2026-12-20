@@ -27,7 +27,8 @@ metacomputer sh -c 'COMMANDS' | --file SCRIPT | -   [options] [-- ARGS...]
   --cwd DIR            folder in the VM to run in (default: the desktop user's home)
   --timeout SECONDS    stop the script after this long (default 120, at most 3600)
   --max-output BYTES   keep at most this much of stdout and of stderr (default 65536, at most 1048576)
-  --read-only          a check that changes nothing (see "One controller at a time")
+  --read-only          a check that changes nothing (see "One controller at a time"); confined where the
+                       computer's guest confines it ("`--read-only`, confined")
   --override           run even though another session is using the computer
   --json               the result as one JSON object
   --raw                print the output exactly as it came, even to a terminal
@@ -38,7 +39,7 @@ metacomputer sh -c 'COMMANDS' | --file SCRIPT | -   [options] [-- ARGS...]
 | --- | --- |
 | 0-255 | The script's own exit status (bash's 126/127/128+N included) |
 | 124 | `--timeout` passed; the script was stopped |
-| 125 | Refused, nothing ran: `VM_SHELL`, the bounded driver, another session, an invalid setting, a claim on the computer that couldn't be written, or an action log that couldn't be opened or signed |
+| 125 | Refused, nothing ran: `VM_SHELL`, the bounded driver, another session, an invalid setting, a claim on the computer that couldn't be written, an action log that couldn't be opened or signed, or a `--read-only` run its guest couldn't confine |
 | 255 | Couldn't run or finish: the VM is off, SSH failed, no such `--cwd`, a malformed or oversized answer from the VM, or a run whose final log signature failed |
 | 130 | Interrupted on the Mac; the script was stopped in the VM too |
 | 2 | Usage error |
@@ -54,8 +55,9 @@ desktop's environment was loaded), `held_open` (a program the script left
 running still had its output), `max_output`, `logged` (the action-log file,
 if any), `message`, and when they apply `kind` (`timeout`, `protocol`,
 `connection`, `guest`, `log`, `interrupted`, `vm_off`, `vm_unknown`: the VM runner says stopped while the VM's
-own run process still runs), `notes`, `warnings`
-and `remote` (the VM's own diagnostics).
+own run process still runs; `confine`: a `--read-only` run its guest couldn't confine, with `step`), `notes`,
+`warnings`, `remote` (the VM's own diagnostics) and, for a confined `--read-only` run, `confined`
+(`{"landlock": ABI, "network": "web"|"none"}`; `null` for a run stopped before it could say).
 
 On a terminal, control characters in the output (but newline and tab), C1
 controls and bidirectional overrides are shown escaped (`\x1b`, `\u202e`), so
@@ -204,15 +206,56 @@ like a click:
 
 `--read-only` is for a second session that only needs to look: read a saved
 file, list a folder, check a process. It isn't refused for another session and
-claims nothing. While a handoff is open it waits like any run when an agent
-session runs it (yours at your own terminal still runs): it runs as the desktop
-user, so nothing keeps it off the desktop.
-It runs without the desktop's environment (no `DISPLAY`, no session-bus
-address), so a program can't open on the desktop by accident. It's a promise,
-not a sandbox: the script can still change files or signal processes, like
-`metacomputer ssh ops` can. The skill says to use it only for commands that
-change nothing; `metacomputer inspect` and `metacomputer get` remain the
-read-only tools by construction.
+claims nothing. It runs without the desktop's environment (no `DISPLAY`, no
+session-bus address), so a program can't open on the desktop by accident.
+What else it is depends on the computer's guest ([guests.md](guests.md)):
+
+- **Confined** (Ubuntu): the VM runs the script only through its guest's
+  confinement program, below. It can't reach the desktop or change the
+  computer, so an agent session's goes ahead during a handoff too. When the
+  confinement can't be made (a kernel without Landlock, for one), the run is
+  refused (125, `kind` `confine`) and nothing ran: run it without
+  `--read-only`, which takes the computer.
+- **Unconfined** (macOS): a promise, not a sandbox. The script can still change
+  files or signal processes, like `metacomputer ssh ops` can. While a handoff is
+  open an agent session's waits like any run (yours at your own terminal still
+  runs): it runs as the desktop user, so nothing keeps it off the desktop.
+
+The skill says to use it only for commands that change nothing;
+`metacomputer inspect` and `metacomputer get` remain the read-only tools by
+construction.
+
+### `--read-only`, confined
+
+On a guest whose manifest names a `read_only_confine` part, the Mac sends that
+program with every `--read-only` run (so a computer built before it needs no
+rebuild), and the VM's half runs the script only through it, with `python3 -I`.
+The script runs as the desktop user, in its own session and process group,
+with a fresh scratch folder as `$TMPDIR`, and:
+
+| It can | It can't |
+| --- | --- |
+| read what the desktop user can read | write anywhere but `$TMPDIR` (and `/dev/null`) |
+| run programs, with pipes and socket pairs between them | reach the display, the session bus, the accessibility bus or any other Unix socket |
+| connect to TCP ports 80 and 443, and use DNS | connect to any other TCP port (the live view's 5900, a local service), or listen on one |
+| signal its own process group (`kill 0`, as `timeout` does) | signal, `ptrace` or read the memory of another process; start a new session |
+| write, create and remove files in `$TMPDIR` (`: > FILE` makes an empty one; `tar xmf` unpacks without the times) | change a file's mode, owner, times or attributes, even in `$TMPDIR` (`chmod`, `touch`, `cp -p`, `tar x` without `-m`) |
+| | use io_uring, BPF or `perf_event_open`; leave anything running |
+
+`DISPLAY`, `WAYLAND_DISPLAY`, `XAUTHORITY`, `DBUS_SESSION_BUS_ADDRESS`,
+`AT_SPI_BUS_ADDRESS` and `SSH_AUTH_SOCK` are out of its environment. When it
+ends (or the run is stopped), every process it started is ended and `$TMPDIR` is
+removed. On a kernel whose Landlock can't limit TCP (ABI 1-3) it gets no IPv4 or
+IPv6 socket at all, and the result's note says so. `kill PID` and job control
+can't stop one of its children by itself: signal the group (`kill 0`) or use
+`timeout`. It still reads anything the desktop user can, and can send it out on
+ports 80 and 443: confinement keeps a read from acting, not from reading.
+SECURITY.md ("`--read-only`, confined") has the details and what it doesn't
+stop; `tests/live/read_only_confine_check.sh` checks it on a running computer:
+
+```bash
+metacomputer sh --read-only --timeout 120 --file tests/live/read_only_confine_check.sh
+```
 
 ## The action log
 
@@ -225,7 +268,7 @@ form as a driver connection ([SECURITY.md](../SECURITY.md)):
 | `start` | who ran it (`via: "shell"`), from which project, the VM and its settings |
 | `call`, tool `vm_shell` | the script's keyed hash (`script_hmac`) and size, how it was given (`command`, `file`, `stdin`), `cwd`, timeout, cap, `read_only`, `override`; the script and its arguments only with `ACTION_LOG_TEXT=keep`, otherwise their length |
 | `checkpoint` | a signature over the call, made before anything runs |
-| `result`, tool `vm_shell` | status, `kind`, exit code, duration, `desktop`, `held_open`, and each stream's full size and keyed hash (`hmac`; and whether it was capped); a message written by the Mac; the VM's own diagnostics (its error text, ssh's stderr) as `remote` size and keyed hash. The output text and diagnostics as text (`remote_text`) only with `ACTION_LOG_TEXT=keep` |
+| `result`, tool `vm_shell` | status, `kind`, exit code, duration, `desktop`, `held_open`, `confined` (a confined `--read-only` run's), and each stream's full size and keyed hash (`hmac`; and whether it was capped); a message written by the Mac; the VM's own diagnostics (its error text, ssh's stderr) as `remote` size and keyed hash. The output text and diagnostics as text (`remote_text`) only with `ACTION_LOG_TEXT=keep` |
 | `refused` | the call's arguments as above and why |
 | `end`, final `checkpoint` | the signature over the whole file |
 

@@ -53,6 +53,7 @@ for k in ("MCOMP_CONFIG", "MCOMP_VM_STATE"):
 sys.path.insert(0, os.path.join(LAB, "lib"))
 import owners  # noqa: E402
 import handoff  # noqa: E402
+from guestkit import manifests as guest_manifests, registry as guest_registry  # noqa: E402
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import userterm  # noqa: E402
 
@@ -713,6 +714,83 @@ def event_checks():
           "Not sent again" in o, o)
 
 
+# Guests that do and don't confine `sh --read-only` (a manifest's parts.read_only_confine).
+CONFINED_GUEST = next(n for n in guest_registry.GUESTS if guest_manifests.part(n, "read_only_confine"))
+UNCONFINED_GUEST = next(n for n in guest_registry.GUESTS if not guest_manifests.part(n, "read_only_confine"))
+# A stand-in VM for a confined run: reads the request as the VM's half does (the guest half, the header, the
+# confinement program, the script), notes what came, and answers as FAKE_ANSWER says: confined, or confine_failed.
+CONFINED_VM = r'''
+import json, os, sys
+sys.path.insert(0, os.path.join(sys.argv[1], "lib"))
+import vm_shell_guest
+b = sys.stdin.buffer
+n = int(b.readline()); b.read(n)
+hdr = json.loads(b.readline()); helper = b.read(hdr.get("confine_bytes", 0)); script = b.read(hdr["script_bytes"])
+open(sys.argv[2], "w").write(json.dumps({"confine": hdr.get("confine"), "bytes": len(helper)}))
+if os.environ["FAKE_ANSWER"] == "fail":
+    ans = {"metacomputer_sh": 1, "status": "error", "code": "confine_failed", "step": "landlock_abi", "message": "no"}
+else:
+    c = vm_shell_guest.Capture(65536); c.add(b"looked\n")
+    e = vm_shell_guest.Capture(65536)
+    ans = {"metacomputer_sh": 1, "status": "exited", "exit_code": 0, "duration_s": 0.1, "desktop": False,
+           "held_open": False, "stdout": c.summary(), "stderr": e.summary(), "confined": {"landlock": 4, "network": "web"}}
+sys.stdout.write(json.dumps(ans) + "\n"); sys.stdout.flush()
+'''
+
+
+def confined_read_checks(e):
+    """2b: on a guest that confines --read-only, an agent's goes ahead while the user has the computer (the script
+    can't reach the desktop or change the computer); if its confinement fails, it's refused as an unconfined one is."""
+    fake = os.path.join(TD, "confined_vm.py")
+    open(fake, "w").write(CONFINED_VM)
+    seen = os.path.join(TD, "confined-seen.json")
+    e = dict(e, MCOMP_GUEST=CONFINED_GUEST, FAKE_ANSWER="ok")
+    ro = [sys.executable, os.path.join(LAB, "lib", "vm_shell.py"), "--transport", "4", sys.executable, fake, LAB, seen,
+          "--read-only", "-c", "true", "--timeout", "5", "--json"]
+    r = subprocess.run(ro, env=e, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+    res = json.loads(r.stdout or "{}")
+    got = json.load(open(seen)) if os.path.exists(seen) else {}
+    size = os.path.getsize(guest_manifests.part(CONFINED_GUEST, "read_only_confine"))
+    check("sh --read-only from an agent session (no terminal) goes ahead while the user has the computer on a guest "
+          "that confines it: sent with its confinement, and its answer says it was confined",
+          r.returncode == 0 and res.get("stdout") == "looked\n" and got == {"confine": True, "bytes": size}
+          and res.get("confined") == {"landlock": 4, "network": "web"}, (r.returncode, r.stdout[-300:], got))
+    # It doesn't take the dispatch lock either: a handoff being opened (or an input reset) holds it exclusively, and
+    # nothing a confined run does acts on the desktop, so there's nothing to look at again under it.
+    if os.path.exists(seen):        # (a check that failed may have left none)
+        os.remove(seen)
+    flag = os.path.join(TD, "dispatch-held")
+    holder = ("import os, sys, time; sys.path.insert(0, os.path.join(sys.argv[1], 'lib')); import owners\n"
+              "with owners.dispatch(shared=False):\n    open(sys.argv[2], 'w').close(); time.sleep(4)\n")
+    p = subprocess.Popen([sys.executable, "-c", holder, LAB, flag], env=e)
+    try:
+        while not os.path.exists(flag) and p.poll() is None:
+            time.sleep(0.02)
+        t0 = time.monotonic()
+        r = subprocess.run(ro, env=e, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        el = time.monotonic() - t0
+        held = p.poll() is None
+    finally:
+        p.wait(timeout=30)
+        if os.path.exists(flag):
+            os.remove(flag)
+    check("...and it doesn't wait for the dispatch lock (held exclusively, as a handoff being opened holds it): it "
+          "ran while the lock was held", r.returncode == 0 and os.path.exists(seen) and held and el < 3.5,
+          (r.returncode, el, held))
+    now = time.time()
+    if os.path.exists(seen):        # (a check that failed may have left none)
+        os.remove(seen)
+    r = subprocess.run(ro, env=dict(e, FAKE_ANSWER="fail"), capture_output=True, text=True, timeout=60,
+                       stdin=subprocess.DEVNULL)
+    res = json.loads(r.stdout or "{}")
+    check("...but when its confinement fails in the guest, it's refused (125) as an unconfined one is, saying the user "
+          "has the computer and why it waits", r.returncode == 125 and res.get("kind") == "confine"
+          and "the user has the computer" in res.get("message", "")
+          and "waits too when this computer can't confine it" in res.get("message", ""), (r.returncode, r.stdout[-300:]))
+    handoff.write_record({"v": 1, "id": "h-bbbbbbbbbbbb", "status": "open", "why": "captcha", "say": "x",
+                          "opened": now, "deadline": now + 120, "timeout_s": 120, "cwd": TD, "claude_pid": None})
+
+
 def shell_checks():
     print("metacomputer sh while the user has the computer")
     clear()
@@ -727,17 +805,20 @@ def shell_checks():
         check(f"sh {' '.join(extra) or '(plain)'}: refused (125) while the user has the computer",
               r.returncode == 125 and "the user has the computer" in res.get("message", ""), (r.returncode, r.stdout,
                                                                                                r.stderr))
-    # --read-only is a promise, not a sandbox: the script runs as the desktop user and could still reach the desktop, so
-    # an agent's waits during a handoff too; the person at their own terminal keeps theirs (a stand-in transport that
-    # notes it ran: the shell channel's VM side is test_vm_shell's).
+    # On a guest without a confinement for --read-only, it's a promise, not a sandbox: the script runs as the desktop
+    # user and could still reach the desktop, so an agent's waits during a handoff too; the person at their own
+    # terminal keeps theirs (a stand-in transport that notes it ran: the shell channel's VM side is test_vm_shell's).
+    confined_read_checks(e)
+    e = dict(e, MCOMP_GUEST=UNCONFINED_GUEST)
     ran = os.path.join(TD, "ro-ran")
     ro = [sys.executable, os.path.join(LAB, "lib", "vm_shell.py"), "--transport", "3", "/bin/sh", "-c",
           f"touch {ran}; exit 3", "--read-only", "-c", "true", "--timeout", "5", "--json"]
     r = subprocess.run(ro, env=e, capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
     res = json.loads(r.stdout or "{}")
-    check("sh --read-only from an agent session (no terminal) is refused (125) while the user has the computer, and "
-          "says what reads still work; nothing ran", r.returncode == 125 and "the user has the computer" in
-          res.get("message", "") and "--read-only script waits too" in res.get("message", "")
+    check("sh --read-only from an agent session (no terminal) is refused (125) while the user has the computer, on a "
+          "guest that doesn't confine it, and says so and what reads still work; nothing ran", r.returncode == 125
+          and "the user has the computer" in res.get("message", "") and "--read-only script waits too" in
+          res.get("message", "") and "isn't confined" in res.get("message", "")
           and "metacomputer inspect" in res.get("message", "") and not os.path.exists(ran), (r.returncode, r.stdout[-300:]))
     m, s = pty.openpty()
     p = userterm.spawn(ro, env=e, stdin=s, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -793,7 +874,7 @@ def shell_checks():
     if os.path.exists(ran):
         os.remove(ran)
     r = subprocess.run(ro, env=e, capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
-    check("with no handoff open, an agent's --read-only run goes ahead as before", os.path.exists(ran)
+    check("with no handoff open, an agent's --read-only run goes ahead as before (unconfined)", os.path.exists(ran)
           and "the user has the computer" not in r.stdout, (r.returncode, r.stdout[-300:]))
     # A handoff that opens after its admission check (here: as that check looks), before the run starts: the last look
     # under the dispatch lock (the gate) stops an agent's --read-only run too.
@@ -814,7 +895,7 @@ def shell_checks():
                        capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
     res = json.loads(r.stdout or "{}")
     check("sh --read-only: a handoff that opens after the admission check, before the run starts, still stops an "
-          "agent's run (125, nothing ran)", r.returncode == 125 and "the user has the computer" in res.get("message", "")
+          "agent's unconfined run (the gate under the dispatch lock: 125, nothing ran)", r.returncode == 125 and "the user has the computer" in res.get("message", "")
           and not os.path.exists(ran), (r.returncode, r.stdout[-300:], r.stderr[-200:], os.path.exists(ran)))
     clear()
     # Admitted with no handoff open; one opens right after (here: as the claim is written), before the run starts.

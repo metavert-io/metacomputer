@@ -99,7 +99,18 @@ VM's home). Output comes back when the script ends.
                        (default 65536, at most 1048576; the start and end are kept)
   --read-only          for checks that change nothing: runs without the desktop's
                        environment and doesn't take over the computer, so it works
-                       while another session uses it. A promise, not a sandbox.
+                       while another session uses it. Where the computer's guest
+                       confines it (docs/guests.md), the script can't reach the
+                       desktop (no display, session or accessibility bus, no
+                       local TCP port, no signal or ptrace to another process),
+                       write outside its scratch folder ($TMPDIR, removed after),
+                       change a file's mode, owner or times (chmod, touch, cp -p,
+                       tar x without -m: not even in $TMPDIR) or leave anything
+                       running; it still reads files and reaches web ports (80,
+                       443) and DNS. Signals reach only its own process group
+                       (`kill 0`, as `timeout` sends them): `kill PID` and job
+                       control can't stop one child by itself. Elsewhere it's a
+                       promise, not a sandbox.
   --override           run even though another session is using the computer
                        (ask the user first)
   --json               the result as one JSON object
@@ -314,7 +325,24 @@ def read_script(o, stdin=None):
 # --- the VM's answer -------------------------------------------------------------
 GUEST_ERRORS = {"bad_request": "the virtual computer's side couldn't read the request",
                 "no_such_folder": "no such folder in the virtual computer: {cwd}",
-                "internal": "the virtual computer's side failed"}
+                "internal": "the virtual computer's side failed",
+                "confine_failed": "this computer can't confine a --read-only run: {step}; nothing ran. Run it without "
+                                  "--read-only, which takes the computer."}
+# The steps a guest's --read-only confinement reports when it can't confine a run (lib/vm_shell_guest.py
+# confine_failed; a guest's parts.read_only_confine), in this Mac's own words: the VM's text is never the message.
+CONFINE_STEPS = {
+    "arch": "its processor architecture isn't one the confinement knows",
+    "scratch": "it couldn't make the run's scratch folder",
+    "process": "it couldn't set up the run's processes",
+    "descriptors": "it couldn't close the descriptors the script would inherit",
+    "no_new_privs": "it couldn't turn on no_new_privs",
+    "landlock_abi": "its kernel has no Landlock, or it's turned off",
+    "landlock": "its Landlock rules couldn't be applied",
+    "seccomp": "its seccomp filter couldn't be applied",
+    "check": "the confinement didn't check out before the script was to start",
+    "no_report": "its confinement program ended without saying it had confined the script",
+}
+CONFINE_NETWORKS = ("web", "none")
 STATUSES = ("exited", "timeout", "cancelled")
 OK_KEYS = {"metacomputer_sh", "status", "exit_code", "duration_s", "desktop", "held_open", "stdout", "stderr"}
 STREAM_KEYS = {"bytes", "sha256", "truncated", "head"}
@@ -381,8 +409,21 @@ def check_stream(d, cap, what):
     return {"bytes": n, "sha256": sha, "truncated": t, "head": head, "tail": tail}
 
 
-def parse_reply(raw, cap, timeout):
-    """The VM's answer as checked data, or Protocol. raw is already bounded by wire_limit."""
+def check_confined(c, status):
+    """A confined run's "confined": {landlock: ABI, network: web|none}; null only for a run stopped before it could
+    say (timeout, cancelled)."""
+    if c is None and status in ("timeout", "cancelled"):
+        return None
+    if (not isinstance(c, dict) or set(c) != {"landlock", "network"} or type(c["landlock"]) is not int
+            or not 1 <= c["landlock"] <= 999 or c["network"] not in CONFINE_NETWORKS):
+        raise Protocol("confined: not what a confined run reports")
+    return {"landlock": c["landlock"], "network": c["network"]}
+
+
+def parse_reply(raw, cap, timeout, confine=False):
+    """The VM's answer as checked data, or Protocol. raw is already bounded by wire_limit. confine: the run was sent
+    to be confined, so a finished answer must say it was ("confined"), and only such a run may be refused by its
+    confinement (confine_failed, with its step)."""
     if not raw.endswith(b"\n") or raw.count(b"\n") != 1:
         raise Protocol("not exactly one line")
     try:
@@ -393,17 +434,23 @@ def parse_reply(raw, cap, timeout):
         raise Protocol("not a metacomputer sh answer")
     st = d.get("status")
     if st == "error":
-        if not {"metacomputer_sh", "status", "code"} <= set(d) <= {"metacomputer_sh", "status", "code", "message"}:
+        step = d.get("code") == "confine_failed"
+        allowed = {"metacomputer_sh", "status", "code", "message"} | ({"step"} if step else set())
+        if not {"metacomputer_sh", "status", "code"} | ({"step"} if step else set()) <= set(d) <= allowed:
             raise Protocol("unexpected fields")
         if not isinstance(d["code"], str) or d["code"] not in GUEST_ERRORS:
             raise Protocol("unknown error code")
+        if step and not confine:
+            raise Protocol("a confinement's refusal for a run that wasn't to be confined")
+        if step and (not isinstance(d["step"], str) or d["step"] not in CONFINE_STEPS):
+            raise Protocol("unknown confinement step")
         msg = d.get("message", "")
         if not isinstance(msg, str) or len(msg) > MAX_MESSAGE:
             raise Protocol("bad error message")
-        return {"status": "error", "code": d["code"], "message": msg}
+        return {"status": "error", "code": d["code"], "message": msg, **({"step": d["step"]} if step else {})}
     if not isinstance(st, str) or st not in STATUSES:
         raise Protocol("unknown status")
-    if set(d) != OK_KEYS:
+    if set(d) != OK_KEYS | ({"confined"} if confine else set()):
         raise Protocol("unexpected fields")
     ec = d["exit_code"]
     if st == "exited":
@@ -417,9 +464,12 @@ def parse_reply(raw, cap, timeout):
     for k in ("desktop", "held_open"):
         if type(d[k]) is not bool:
             raise Protocol(f"{k}: not true or false")
-    return {"status": st, "exit_code": ec, "duration_s": float(dur), "desktop": d["desktop"],
-            "held_open": d["held_open"], "stdout": check_stream(d["stdout"], cap, "stdout"),
-            "stderr": check_stream(d["stderr"], cap, "stderr")}
+    out = {"status": st, "exit_code": ec, "duration_s": float(dur), "desktop": d["desktop"],
+           "held_open": d["held_open"], "stdout": check_stream(d["stdout"], cap, "stdout"),
+           "stderr": check_stream(d["stderr"], cap, "stderr")}
+    if confine:
+        out["confined"] = check_confined(d["confined"], st)
+    return out
 
 
 # --- output ----------------------------------------------------------------------
@@ -506,6 +556,8 @@ def result_fields(res, keep_text, mac_key=None):
     out = {"status": res["status"], "kind": res.get("kind"), "exit_code": res.get("exit_code"),
            "error": res["status"] != "exited" or res.get("exit_code") != 0 or bool(res.get("kind")),
            "desktop": res.get("desktop"), "held_open": res.get("held_open")}
+    if "confined" in res:
+        out["confined"] = res["confined"]
     if res.get("message"):
         out["message"] = res["message"][:300]
     for k in ("stdout", "stderr"):
@@ -705,10 +757,14 @@ def _exchange(p, payload, deadline, limits, on_tick, out, held):
     return bytes(out["stdout"]), bytes(out["stderr"]), problem
 
 
-def execute(o, transport, header, script, deadline, base, on_tick, gate=None):
-    """Run it and turn whatever came back into (result, exit code)."""
+def execute(o, transport, header, script, deadline, base, on_tick, gate=None, confine=None):
+    """Run it and turn whatever came back into (result, exit code). confine: the guest's confinement program (bytes),
+    sent after the header (whose confine and confine_bytes say so) for a --read-only run to go through."""
     guest = open(GUEST_PART, "rb").read()
-    payload = str(len(guest)).encode() + b"\n" + guest + json.dumps(header).encode() + b"\n" + script
+    if confine is not None:
+        header = {**header, "confine": True, "confine_bytes": len(confine)}
+    payload = (str(len(guest)).encode() + b"\n" + guest + json.dumps(header).encode() + b"\n" + (confine or b"")
+               + script)
     cap = o["max_output"]
     limits = {"stdout": wire_limit(cap), "stderr": STDERR_WIRE}
     raw, remote, problem = run_remote(transport, payload, deadline, limits, on_tick, gate)
@@ -727,16 +783,25 @@ def execute(o, transport, header, script, deadline, base, on_tick, gate=None):
     if not raw:
         return {**err, "kind": "connection", "message": "no answer from the virtual computer (metacomputer status)"}, EXIT_FAILED
     try:
-        rep = parse_reply(raw, cap, o["timeout"])
+        rep = parse_reply(raw, cap, o["timeout"], confine=confine is not None)
     except Protocol as e:
         return {**err, "kind": "protocol", "message":
                 f"the virtual computer's answer was malformed ({e}); nothing from it is shown"}, EXIT_FAILED
     if rep["status"] == "error":
+        said = rep["message"].encode() + (b"\n" + remote if remote else b"")
+        if rep["code"] == "confine_failed":       # its confinement couldn't be made: refused, and nothing ran
+            return {**err, "status": "refused", "kind": "confine", "step": rep["step"], "_remote": said, "message":
+                    GUEST_ERRORS["confine_failed"].format(step=CONFINE_STEPS[rep["step"]])}, EXIT_REFUSED
         return {**err, "kind": "guest", "message": GUEST_ERRORS[rep["code"]].format(cwd=base["cwd"]),
-                "_remote": rep["message"].encode() + (b"\n" + remote if remote else b"")}, EXIT_FAILED
+                "_remote": said}, EXIT_FAILED
     res = {**base, "status": rep["status"], "exit_code": rep["exit_code"], "duration_s": rep["duration_s"],
            "desktop": rep["desktop"], "held_open": rep["held_open"],
            "_streams": {k: rep[k] for k in ("stdout", "stderr")}, "notes": []}
+    if confine is not None:
+        res["confined"] = rep["confined"]
+        if rep["confined"] and rep["confined"]["network"] == "none":
+            res["notes"].append(f"this computer's kernel can't limit TCP to web ports (Landlock ABI "
+                                f"{rep['confined']['landlock']}), so the confined run had no network at all")
     if rep["status"] == "exited":
         code = rep["exit_code"]
         if not o["read_only"] and not rep["desktop"]:
@@ -904,6 +969,27 @@ def main(argv):
     return finish(o, res, code)
 
 
+UNCONFINED_WAITS = (" A --read-only script waits too on this computer: its --read-only isn't confined (its guest has no "
+                    "confinement), so the script runs as the desktop user and can still reach the desktop. Reads that "
+                    "can't act still work: the desktop tools' reads, `metacomputer inspect`, `get`, `shot` and "
+                    "`input-reset --check`.")
+
+
+def read_only_confine():
+    """The computer's guest's confinement for --read-only (its manifest's parts.read_only_confine), as the bytes the
+    VM's half runs a --read-only script through, or None when its guest has none. OSError or ValueError when it names
+    one that can't be read; KeyError/ValueError for a guest this checkout doesn't have."""
+    from guestkit import manifests as _gm, registry as _gr
+    path = _gm.part(_gr.of_env(), "read_only_confine")
+    if not path:
+        return None
+    with open(path, "rb") as f:
+        data = f.read(vm_shell_guest.MAX_CONFINE + 1)
+    if not data or len(data) > vm_shell_guest.MAX_CONFINE:
+        raise ValueError("its size is out of bounds")
+    return data
+
+
 def run_guarded(o, transport, script, tool=TOOL, log_args=None, header_extra=None, user_script=False):
     """Run a script in the VM under every rule `metacomputer sh` keeps, and return (result, exit code)
     without printing anything: VM_SHELL and the bounded driver, the one-controller check and claim (unless
@@ -915,8 +1001,10 @@ def run_guarded(o, transport, script, tool=TOOL, log_args=None, header_extra=Non
     - header_extra is merged into the request header the VM's half reads. It is never logged or shown:
       vm_claude.py passes a token there ("env"), which the VM's half puts in the script's environment.
     - user_script: the script is the caller's own (`metacomputer sh`), not one of metacomputer's fixed ones
-      (vm_claude.py's read and status): then a --read-only run waits during a handoff too, unless the person runs it
-      at their own terminal, since it runs as the desktop user and nothing keeps it off the desktop."""
+      (vm_claude.py's read and status): then a --read-only run is confined where the guest confines it
+      (read_only_confine) and goes ahead during a handoff; on a guest that doesn't, it waits during a handoff too,
+      unless the person runs it at their own terminal, since it runs as the desktop user and nothing keeps it off the
+      desktop."""
     s = settings()
     user = os.environ.get("MCOMP_GUEST_USER") or "cua"
     cwd = guest_cwd(o["cwd"], user)
@@ -979,19 +1067,30 @@ def run_guarded(o, transport, script, tool=TOOL, log_args=None, header_extra=Non
     if os.environ.get("MCOMP_VM_STATE", "running") != "running":
         return {**base, "status": "error", "kind": "vm_off",
                 "message": "the virtual computer is off (metacomputer start)"}, EXIT_FAILED
-    # --read-only is a promise, not a sandbox: the script runs as the desktop user and can still reach the desktop
-    # (DISPLAY, the X cookie, the session bus are that user's). While the user has the computer, an agent's waits like
-    # any acting run, here and once more under the dispatch lock right before it starts (gate, below); the person at
-    # their own terminal keeps theirs: their terminal on stdin, or on stderr when stdin brings the script
+    # A --read-only script of the caller's own (`metacomputer sh --read-only`) runs confined on a guest whose manifest
+    # names a confinement (parts.read_only_confine): the VM's half runs it only through that program, which refuses to
+    # run it unconfined (confine_failed: refused here). Confined, it can't reach the desktop or change the computer, so
+    # an agent's goes ahead while the user has the computer too: nothing it does acts, so there's no handoff to check
+    # again under the dispatch lock either (the decision is the guest's manifest, which nothing changes meanwhile).
+    # Without one, --read-only is a promise, not a sandbox: the script runs as the desktop user and can still reach
+    # the desktop (DISPLAY, the X cookie, the session bus are that user's). While the user has the computer, an agent's
+    # waits like any acting run, here and once more under the dispatch lock right before it starts (gate, below); the
+    # person at their own terminal keeps theirs: their terminal on stdin, or on stderr when stdin brings the script
     # (`sh --read-only - <<'SCRIPT'`), with the same check that no agent session is above this process.
+    # metacomputer's own fixed read-only steps (vm_claude.py's read and status: not user_script) aren't confined.
+    confine = None
+    if o["read_only"] and user_script:
+        try:
+            confine = read_only_confine()
+        except (OSError, ValueError, KeyError) as e:
+            return refuse(f"this computer's --read-only confinement couldn't be read ({type(e).__name__}); not running "
+                          "it unconfined")
     agent_read = (o["read_only"] and user_script
                   and not (owners.at_user_terminal((0,)) or owners.at_user_terminal((2,))))
-    if agent_read:
+    if agent_read and confine is None:
         handoff = owners.open_handoff()
         if handoff:
-            return refuse(owners.handoff_refusal(handoff) + " A --read-only script waits too: it runs as the desktop "
-                          "user and can still reach the desktop. Reads that can't act still work: the desktop tools' "
-                          "reads, `metacomputer inspect`, `get`, `shot` and `input-reset --check`.")
+            return refuse(owners.handoff_refusal(handoff) + UNCONFINED_WAITS)
 
     # One controller at a time: look for others and claim the computer as one step.
     who = None
@@ -1066,7 +1165,13 @@ def run_guarded(o, transport, script, tool=TOOL, log_args=None, header_extra=Non
         try:
             res, code = execute(o, transport, header, script, deadline, base,
                                 None if o["read_only"] else refresh,
-                                gate if (not o["read_only"] or agent_read) else None)
+                                gate if (not o["read_only"] or (agent_read and confine is None)) else None,
+                                confine)
+            if res.get("kind") == "confine" and agent_read:     # couldn't be confined: during a handoff, refused as
+                handoff = owners.open_handoff()                 # an unconfined one is
+                if handoff:
+                    res = {**res, "message": owners.handoff_refusal(handoff) + " A --read-only script waits too "
+                           "when this computer can't confine it (" + CONFINE_STEPS.get(res.get("step"), "") + ")."}
         finally:
             sig_state["defer"] = True
     except owners.HandoffOpen as e:

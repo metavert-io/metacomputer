@@ -39,6 +39,8 @@ guests/<name>/
                        count in what a VM's guest is built from (lib/update.py guest_digest)
   claims.tsv           optional: its promises in the docs, pinned to its own files (tests/test_doc_claims.py)
   guest_inspect.py     the snapshot program `metacomputer inspect` sends to the guest, and renders here
+  read_only_confine.py optional: the program `metacomputer sh --read-only` runs a script through (its manifest's
+                       parts.read_only_confine)
   README.md            its page for contributors: what's where, its tests
 ```
 
@@ -94,6 +96,17 @@ Shared code finds a guest's own behaviour by what its folder brings, never by it
 - **The snapshot** (`guest_inspect.py`): run in the guest (`python3 -I -`, standard library only), it prints the
   sections `metacomputer inspect` shows as JSON; here, `--render`, `--render-profiles` and `--json-out` show that
   JSON, escaped for the terminal.
+- **The `--read-only` confinement** (`parts.read_only_confine`, optional): a program the Mac sends with every
+  `metacomputer sh --read-only` run (lib/vm_shell.py `read_only_confine`), which the shell channel's VM half
+  (lib/vm_shell_guest.py) writes beside the script and runs as `python3 -I PROGRAM --status-fd N -- bash --noprofile
+  --norc SCRIPT ARGS`, never the script without it. Standard library only, at most 1 MB
+  (`vm_shell_guest.MAX_CONFINE`). It confines the script before it starts and writes one line on the status
+  descriptor: `ok ABI NETWORK` (NETWORK `web` or `none`) right before the script starts, or `fail STEP DETAIL` and
+  exit code 97 when it can't (STEP one of the words the Mac has in `vm_shell.CONFINE_STEPS`; DETAIL is only the VM's
+  diagnostics, `remote`, never the message). No line is a failure too. A guest without one runs `--read-only`
+  unconfined, and an agent's `--read-only` waits during a handoff there. Ubuntu's,
+  `guests/ubuntu/read_only_confine.py`, says what it confines; its checks are in tests/test_guests.py and
+  tests/live/read_only_confine_check.sh (on a running computer).
 - **Words and checks** (`manifest.json`): what the build checks before it finishes and what it says while it waits
   (`health.build`, `desktop`), metacomputer status's rows, the hub's description of the computer, the event watcher's
   health report, the package names `EXTRA_PACKAGES` takes, and the command that says the guest's architecture.

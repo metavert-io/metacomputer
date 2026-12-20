@@ -139,6 +139,25 @@ def docs_index():
             "|---|---|---|---|---|"]
     out += ["| " + " | ".join(r) + " |" for r in kinds]
     out += ["",
+            "## `metacomputer sh --read-only`",
+            "",
+            "A guest whose manifest names a `read_only_confine` part runs every `--read-only` script through it (sent "
+            "with each run, so its computers need no rebuild): it still reads files and reaches web ports, but it "
+            "can't reach the desktop, another TCP port or another process, or write outside its own scratch folder, "
+            "so an agent's run goes ahead while the user has the computer. A run it can't confine is refused, never "
+            "run without it. A guest without one runs "
+            "`--read-only` unconfined: a promise, not a sandbox, and an agent's run waits during a handoff "
+            "([docs/shell.md](shell.md), [SECURITY.md](../SECURITY.md)).",
+            "",
+            "| Guest | `--read-only` | Its confinement |",
+            "|---|---|---|"]
+    for n in registry.GUESTS:
+        m = manifests.manifest(n)
+        rel = m["parts"].get("read_only_confine")
+        out.append("| " + " | ".join((gensafe.md_text(m["label"]), "confined" if rel else "unconfined",
+                                      gensafe.md_link(f"guests/{n}/{rel}", f"../guests/{n}/{rel}") if rel else ""))
+                   + " |")
+    out += ["",
             "## Accounts",
             ""]
     for n in registry.GUESTS:

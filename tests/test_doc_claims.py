@@ -21,6 +21,7 @@ import json
 import os
 import re
 import shlex
+import struct
 import subprocess
 import sys
 
@@ -2033,9 +2034,52 @@ CLAIMS = [
      lambda m: f'"code": "{m[1]}"' in hub_src()
      and owners.handoff_refusal({"why": "captcha", "opened": 0, "deadline": 1e12}).startswith(
          "Paused: the user has the computer")),
-    ("SECURITY.md", r"`metacomputer sh` refuses every run that isn't `--read-only`, with or without\s+`--override`, and a "
-                    r"`--read-only` one too when an agent session runs it",
-     lambda m: handoff_before_override() and read_only_held()),
+    ("SECURITY.md", r"`metacomputer sh` refuses every run that isn't `--read-only`, with or without\s+`--override`\. A "
+                    r"`--read-only` one from an agent session goes ahead only on a computer whose guest confines it\s+"
+                    r"\(Ubuntu's: .{0,80}?\), since it can't reach the desktop or change the computer; one whose "
+                    r"confinement can't be made in the guest is refused like the rest\. On a guest that doesn't confine "
+                    r"it \(macOS\), an agent's `--read-only` is refused too",
+     lambda m: handoff_before_override() and read_only_held() and ro_guests()),
+    # `--read-only`, confined (guests/ubuntu/read_only_confine.py, lib/vm_shell.py, lib/vm_shell_guest.py)
+    ("SECURITY.md", r"the VM's half of the shell channel runs a `--read-only` script only through it, never without it\. "
+                    r"The Mac sends the program with every run, so a computer built before it existed gets it too, with "
+                    r"no rebuild",
+     lambda m: ro_wired()),
+    ("SECURITY.md", r"Landlock, at the best ABI the kernel has, handling every filesystem right of that ABI: read and run "
+                    r"everywhere but `/dev`; every right in a fresh scratch folder \(the script's `\$TMPDIR`, removed "
+                    r"after the run without following a link\); in `/dev`, `/dev/null` \(read and write\) and "
+                    r"`/dev/zero`, `full`, `random` and `urandom` \(read\), and no other device",
+     lambda m: ro_files()),
+    ("SECURITY.md", r"Landlock doesn't govern a file's mode, owner, times or extended attributes, so its seccomp filter "
+                    r"refuses those calls everywhere \(the scratch folder included\), and the `ioctl`s that set a file's "
+                    r"flags; below Landlock ABI 3 it refuses `truncate` by path too",
+     lambda m: ro_metadata()),
+    ("SECURITY.md", r"No Unix socket but a stream socket pair between its own processes \(so no display, session bus or "
+                    r"accessibility bus, by path or abstract name\); the desktop's variables \(`DISPLAY`, "
+                    r"`WAYLAND_DISPLAY`, `XAUTHORITY`, `DBUS_SESSION_BUS_ADDRESS`, `AT_SPI_BUS_ADDRESS`, `SSH_AUTH_SOCK`\) "
+                    r"left out; no `ptrace`, `process_vm_readv` or `process_vm_writev`, `pidfd_getfd`; a signal only as a "
+                    r"check \(signal 0\) or to the sender's own process group; no SysV shared memory, message queues or "
+                    r"semaphores \(the display's shared memory among them\), no POSIX message queues or keyrings; no "
+                    r"`io_uring`, `bpf` or `perf_event_open`; no new session",
+     lambda m: ro_desktop()),
+    ("SECURITY.md", r"With Landlock ABI (4) or later \(Ubuntu 24\.04's kernel\), TCP connects only to ports (80) and (443) "
+                    r"and binds nowhere, so the live view \(5900\) and a browser's DevTools port are out of reach; a TCP "
+                    r"Fast Open send, a connect Landlock's rule doesn't see, is refused\. Below ABI 4 it gets no IPv4 or "
+                    r"IPv6 socket at all, and the run's answer says so",
+     lambda m: ro_network(int(m[1]), (int(m[2]), int(m[3])))),
+    ("SECURITY.md", r"the confinement's parent ends the script's process group and then every process left, round by "
+                    r"round \(it's their subreaper\)",
+     lambda m: ro_leaves_nothing()),
+    ("SECURITY.md", r"No Landlock, an architecture other than aarch64 or x86_64 \(another's calls, i386 and x32 among "
+                    r"them, are killed\), or any step that fails: the script doesn't run, and `sh` refuses it \(exit "
+                    r"(\d+), \"(this computer can't confine a --read-only run: )STEP(; nothing ran\. Run it without "
+                    r"--read-only, which takes the computer)\"",
+     lambda m: ro_fails_closed(int(m[1]), m[2] + "{step}" + m[3] + ".")),
+    ("SECURITY.md", r"Right before the script starts, the program checks that Landlock was applied and that "
+                    r"`/proc/self/status` says `Seccomp: 2`",
+     lambda m: ro_checked()),
+    ("SECURITY.md", r"or over UDP, which isn't limited \(DNS needs it\)",
+     lambda m: ro_bpf("aarch64", 4, "socket", 2, 2, 17) == "allow" and ro_bpf("x86_64", 4, "socket", 10, 2, 17) == "allow"),
     ("SECURITY.md", r"`put`, `ssh` \(any role\), `rename`, `task start`, `browser profiles --new\|--delete`, `security apply`, "
                     r"`record\s+start\|stop`, `build --replace` \(and a computer elsewhere's `build`\) and `volume sync`, which "
                     r"reach the guest outside\s+the hub and the shell channel, refuse the same way",
@@ -4995,17 +5039,183 @@ def every_reset_rules():
 
 
 def read_only_held():
-    """An agent's `sh --read-only` (its own script: user_script) waits during a handoff, checked again under the
-    dispatch lock right before it starts (gate); the person at their terminal and metacomputer's own fixed read
-    scripts (vm_claude's) don't."""
+    """An agent's `sh --read-only` (its own script: user_script) waits during a handoff where its guest doesn't confine
+    it (no confinement read), checked again under the dispatch lock right before it starts (gate); a confined one goes
+    ahead, refused after the run when its confinement failed while a handoff is open; the person at their terminal and
+    metacomputer's own fixed read scripts (vm_claude's) don't wait."""
     rg = raw("lib/vm_shell.py")
     i = rg.index('    agent_read = (o["read_only"] and user_script\n'
                  '                  and not (owners.at_user_terminal((0,)) or owners.at_user_terminal((2,))))')
+    c = rg.index('    confine = None\n    if o["read_only"] and user_script:\n        try:\n'
+                 '            confine = read_only_confine()\n')
     return ("res, code = run_guarded(o, transport, script, user_script=True)" in rg
-            and "    if agent_read:\n        handoff = owners.open_handoff()\n        if handoff:" in rg[i:i + 500]
-            and 'gate if (not o["read_only"] or agent_read) else None)' in rg
+            and c < i
+            and "    if agent_read and confine is None:\n        handoff = owners.open_handoff()\n        if handoff:" in rg[i:i + 500]
+            and 'gate if (not o["read_only"] or (agent_read and confine is None)) else None,' in rg
+            and 'if res.get("kind") == "confine" and agent_read:' in rg
             and "            with owners.acting():\n                yield" in rg
             and "user_script=True" not in raw("lib/vm_claude.py"))
+
+
+_ro_mod = []
+
+
+def ro_confiner():
+    """The Ubuntu guest's --read-only confinement program, loaded as a module (it runs nothing on import)."""
+    if not _ro_mod:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("ro_confine_claims",
+                                                      os.path.join(LAB, "guests", "ubuntu", "read_only_confine.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _ro_mod.append(mod)
+    return _ro_mod[0]
+
+
+def ro_bpf(machine, abi, call, *args, arch=None):
+    """What the confinement's seccomp program answers to one call: allow, eperm, kill or a number (a small classic
+    BPF interpreter: loads from seccomp_data, jumps, returns)."""
+    m = ro_confiner()
+    prog = m.seccomp_program(machine, abi)
+    ins = [struct.unpack("<HBBI", prog[i:i + 8]) for i in range(0, len(prog), 8)]
+    nr = m.SYSCALLS[machine][call] if isinstance(call, str) else call
+    args = [x & 0xFFFFFFFFFFFFFFFF for x in args] + [0] * (6 - len(args))
+    data = struct.pack("<IIQ6Q", nr & 0xFFFFFFFF, m.ARCHES[machine] if arch is None else arch, 0, *args)
+    a = pc = 0
+    while True:
+        code, jt, jf, k = ins[pc]
+        if code == 0x06:
+            return {m.RET_ALLOW: "allow", m.DENIED: "eperm", m.RET_KILL_PROCESS: "kill"}.get(k, k)
+        if code == 0x20:
+            a = struct.unpack_from("<I", data, k)[0]
+            pc += 1
+            continue
+        hit = a == k if code == 0x15 else a >= k if code == 0x35 else bool(a & k)
+        pc += 1 + (jt if hit else jf)
+
+
+def ro_both(abi, call, *args):
+    return {ro_bpf(mach, abi, call, *args) for mach in ("aarch64", "x86_64")}
+
+
+def ro_guests():
+    """Ubuntu's manifest names the confinement (its program in its folder); macOS's names none."""
+    from guestkit import manifests as gm
+    path = gm.part("ubuntu", "read_only_confine")
+    return (bool(path) and os.path.realpath(path) == os.path.join(os.path.realpath(LAB), "guests", "ubuntu",
+                                                                  "read_only_confine.py")
+            and gm.part("macos", "read_only_confine") is None)
+
+
+def ro_wired():
+    """The Mac reads the guest's part on every --read-only run of the caller's own and sends it after the header; the
+    VM's half runs the script through it (python3 -I, a status descriptor) and only through it when asked to confine,
+    and a run that didn't say it was confined is a refusal."""
+    rg, g = raw("lib/vm_shell.py"), raw("lib/vm_shell_guest.py")
+    run = g[g.index("        if confine:\n            prog = os.path.join(d, CONFINE_NAME)"):]
+    return ('header = {**header, "confine": True, "confine_bytes": len(confine)}' in rg
+            and 'json.dumps(header).encode() + b"\\n" + (confine or b"")' in rg
+            and 'path = _gm.part(_gr.of_env(), "read_only_confine")' in rg
+            and 'argv = [sys.executable or "python3", "-I", prog, "--status-fd", str(status_w), "--", *argv]' in run[:600]
+            and run.index("argv = [sys.executable") < run.index("proc = subprocess.Popen(argv,")
+            and "if failed or (ok is None and status == \"exited\"):" in g
+            and ro_guests())
+
+
+def ro_files():
+    m = ro_confiner()
+    ok = True
+    for abi in range(1, m.KNOWN_ABI + 1):
+        plan = m.landlock_plan(abi, "/s", [("usr", True), ("etc", True), ("vmlinuz", False)])
+        paths = {r[1]: r[2] for r in plan if r[0] == "path"}
+        ok = ok and (paths["/"] == m.FS_READ_DIR and paths["/usr"] == m.READ | m.FS_READ_DIR
+                     and paths["/vmlinuz"] == m.READ and paths["/s"] == m.fs_rights(abi)
+                     and paths["/dev/null"] & m.FS_WRITE_FILE and paths["/dev/null"] & m.FS_READ_FILE
+                     and {p for p in paths if p.startswith("/dev")} == {"/dev/null"} | {"/dev/" + n for n in m.DEV_READ}
+                     and all(paths["/dev/" + n] == m.FS_READ_FILE for n in m.DEV_READ)
+                     and not any(v & m.FS_WRITE_FILE for p, v in paths.items() if p not in ("/s", "/dev/null")))
+    return (ok and m.DEV_READ == ("zero", "full", "random", "urandom")
+            and m.scrubbed_env({"HOME": "/h"}, "/s").get("TMPDIR") == "/s"
+            and 'DIR_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)'
+            in raw("guests/ubuntu/read_only_confine.py"))
+
+
+def ro_metadata():
+    m = ro_confiner()
+    calls = ("chmod", "fchmod", "fchmodat", "fchmodat2", "chown", "fchown", "lchown", "fchownat", "setxattr",
+             "lsetxattr", "fsetxattr", "removexattr", "lremovexattr", "fremovexattr", "utime", "utimes", "futimesat",
+             "utimensat")
+    return (all(c in m.ALWAYS_DENIED for c in calls)
+            and all(ro_bpf("x86_64", 4, c) == "eperm" for c in calls)
+            and all(ro_bpf("aarch64", 4, c) == "eperm" for c in calls if c in m.SYSCALLS["aarch64"])
+            and all(ro_both(4, "ioctl", 3, v) == {"eperm"} for v in m.FS_IOCTLS.values())
+            and "FS_IOC_SETFLAGS" in m.FS_IOCTLS
+            and ro_both(2, "truncate") == {"eperm"} and ro_both(3, "truncate") == {"allow"})
+
+
+def ro_desktop():
+    m = ro_confiner()
+    return (m.DESKTOP_ENV == ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS",
+                              "AT_SPI_BUS_ADDRESS", "SSH_AUTH_SOCK")
+            and not set(m.DESKTOP_ENV) & set(m.scrubbed_env({v: "x" for v in m.DESKTOP_ENV}, "/s"))
+            and ro_both(4, "socket", 1, 1, 0) == {"eperm"} and ro_both(4, "socket", 1, 2, 0) == {"eperm"}
+            and ro_both(4, "socketpair", 1, 1, 0) == {"allow"} and ro_both(4, "socketpair", 1, 2, 0) == {"eperm"}
+            and all(ro_both(4, c) == {"eperm"} for c in ("ptrace", "process_vm_readv", "process_vm_writev",
+                                                          "pidfd_getfd", "shmget", "shmat", "msgget", "semget",
+                                                          "mq_open", "add_key", "keyctl", "io_uring_setup", "bpf",
+                                                          "perf_event_open", "setsid"))
+            and ro_both(4, "kill", 1234, 15) == {"eperm"} and ro_both(4, "kill", 1234, 0) == {"allow"}
+            and ro_both(4, "kill", 0, 9) == {"allow"} and ro_both(4, "kill", -1, 9) == {"eperm"}
+            and ro_both(4, "tgkill", 1234, 1235, 9) == {"eperm"} and ro_both(4, "pidfd_send_signal", 5, 9, 0, 0) == {"eperm"})
+
+
+def ro_network(abi, ports):
+    m = ro_confiner()
+    at = m.landlock_plan(abi, "/s", [])
+    below = m.landlock_plan(abi - 1, "/s", [])
+    return (m.WEB_PORTS == ports and abi == 4
+            and [r for r in at if r[0] == "port"] == [("port", p, m.NET_CONNECT_TCP) for p in ports]
+            and not [r for r in below if r[0] == "port"]
+            and struct.unpack("<QQ", m.ruleset_attr(abi))[1] == m.NET_BIND_TCP | m.NET_CONNECT_TCP
+            and ro_both(abi, "socket", 2, 1, 0) == {"allow"} and ro_both(abi - 1, "socket", 2, 1, 0) == {"eperm"}
+            and ro_both(abi - 1, "socket", 10, 1, 0) == {"eperm"}
+            and ro_both(abi, "sendto", 3, 0, 1, m.MSG_FASTOPEN, 0, 0) == {"eperm"}
+            and "so the confined run had no network at all" in raw("lib/vm_shell.py"))
+
+
+def ro_leaves_nothing():
+    src = raw("guests/ubuntu/read_only_confine.py")
+    run = src[src.index("def run(status_fd, cmd, k=None):"):src.index("USAGE = ")]
+    return ("k.prctl(PR_SET_CHILD_SUBREAPER, 1)" in run and "kill_group(pid)" in run
+            and "end_all(children=k.children)" in run and run.index("end_all(children=k.children)") < run.index("remove_tree(scratch)")
+            and "PR_SET_PDEATHSIG, signal.SIGKILL" in src)
+
+
+GETPID = {"x86_64": 39, "aarch64": 172}
+
+
+def ro_fails_closed(code, words):
+    m = ro_confiner()
+    import vm_shell
+    return (code == vm_shell.EXIT_REFUSED == 125
+            and vm_shell.GUEST_ERRORS["confine_failed"] == words
+            and set(m.STEPS) | {"no_report"} == set(vm_shell.CONFINE_STEPS)
+            and set(m.ARCHES) == {"x86_64", "aarch64"}
+            and all(ro_bpf(mach, 4, nr, arch=other) == "kill" for mach, nr in GETPID.items()
+                    for other in (0x40000003, 0xC00000F3))      # i386, riscv64
+            and ro_bpf("x86_64", 4, GETPID["x86_64"] | m.X32_SYSCALL_BIT) == "kill"
+            and all(ro_bpf(mach, 4, nr) == "allow" for mach, nr in GETPID.items())
+            and 'raise Fail("landlock_abi", "no Landlock in this kernel (or it\'s turned off)")' in raw("guests/ubuntu/read_only_confine.py")
+            and 'return {**err, "status": "refused", "kind": "confine", "step": rep["step"]' in raw("lib/vm_shell.py"))
+
+
+def ro_checked():
+    src = raw("guests/ubuntu/read_only_confine.py")
+    body = src[src.index("def confine(k, status_fd, scratch, parent, environ):"):src.index("def child(")]
+    return (body.index("apply_landlock(k, abi, scratch)") < body.index("k.seccomp(seccomp_program(machine, abi))")
+            < body.index("st = k.proc_status()")
+            < body.index('if st.get("Seccomp", "").strip() != "2" or st.get("NoNewPrivs", "").strip() != "1":')
+            and "k.landlock_restrict_self(" in src)
 
 
 def guest_commands_held():

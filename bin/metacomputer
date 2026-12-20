@@ -131,7 +131,9 @@
 #                                  --remember: save it for Screen Sharing now; --forget: remove what it saved
 #   sh -c CMD | --file SCRIPT | -  [--cwd DIR] [--timeout S] [--max-output B] [--read-only] [--json] [--raw] [-- ARGS]
 #                                  run bash in the VM as the desktop user, with the desktop's environment;
-#                                  exit status = the script's (124 timeout, 125 refused, 255 couldn't run)
+#                                  exit status = the script's (124 timeout, 125 refused, 255 couldn't run);
+#                                  --read-only: without it, not taking the computer, and confined where the
+#                                  computer's guest confines it (docs/shell.md)
 #   claude [start] [--token NAME] [--ttl 1h] [--model M] [--skip-permissions] [--session NAME] [--show] [-- ARGS]
 #          | send TEXT [--wait] | read [--lines N] | wait | keys KEY... | show | status | renew [--ttl D]
 #          | stop [--revoke]
