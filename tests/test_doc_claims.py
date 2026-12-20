@@ -5404,28 +5404,35 @@ def capture_claims():
         ("skills/metacomputer/SECRETS.md", r"page-mode Chrome shows its page only in a tab snapshot \(`get_browser_state` with `target_id` and `tab_id`; the bind "
          r"read, with `pid` and `window_id`, returns only the target and its tabs, never the page\)",
          lambda m: '"bound", {"target_id": "bt-%s" % a.get("window_id"), "tabs": [' in raw("tests/test_secret_capture.py")),
-        ("SECURITY.md", r"The one exception is the guest's\s+own desktop: a window of an app its manifest names as part of it \(`desktop_apps`; on Ubuntu the desktop window and the\s+"
-         r"panels\), by the app the hub's own list of windows names for that window id and pid \(never the call's or the reply's\s+"
-         r"words; matched whole, in any case\), counts as read for every window's shield alone when its read shows no text: no\s+"
-         r"`query`, `since`, `max_depth` or `display_only`, its tree asked for, not an error, and no element at all or only the\s+"
-         r"driver's metadata fallback \(its `(\w+)` code, one element: the window itself, labelled with\s+its title in the list\), its "
-         r"markdown at most one line, exactly the frame's \(`- frame = \"TITLE\"`, no element\) or the\s+window's with its activate "
-         r"action or none \(`- \[0\] window \"TITLE\" \[actions=\[activate\]\]`\), TITLE the list's",
-         lambda m: 'METADATA_ONLY = "%s"' % m[1] in hub and 'DESK_NOT = ("query", "since", "max_depth", "display_only")' in hub
-         and """DESK_FRAME_LINE = '- frame = "{title}"'""" in hub
-         and """DESK_WINDOW_LINES = ('- [0] window "{title}"', '- [0] window "{title}" [actions=[activate]]')""" in hub
-         and "return not lines or (len(lines) == 1 and lines[0] == DESK_FRAME_LINE.format(title=title))" in hub
-         and "return not lines or lines[0] in [f.format(title=title) for f in DESK_WINDOW_LINES]" in hub
+        ("SECURITY.md", r"The one exception is the guest's\s+own desktop\. A list's app name is the window's own WM_CLASS, which any program sets for itself, so it proves nothing\s+"
+         r"alone.*?Its pid runs that app's program: the hub asks the guest over its own SSH route which program the pid's `/proc` entry\s+"
+         r"points to, and only a root-owned one no one else may write, at the manifest's path, ties it.*?a panel counts only for a strip at most (\d+) px high or wide"
+         r".*?only the driver's metadata fallback \(its `(\w+)` code, one element: the window,\s+labelled with the title, carrying only its role, label, "
+         r"description, depth, index, token, frame and actions, its\s+actions none or exactly `activate`\), its markdown empty or exactly the window's line",
+         lambda m: "STRIP_PX = %d" % int(m[1]) in hub and 'METADATA_ONLY = "%s"' % m[2] in hub
+         and 'FALLBACK_KEYS = {"role", "label", "description", "depth", "element_index", "element_token", "frame", "actions"}' in hub
+         and 'FALLBACK_ACTIONS = ["activate"]' in hub
+         and """PID_EXE_COMMAND = 'p=$(readlink -e /proc/{pid}/exe) && stat -c "%u %a %n" -- "$p"'""" in hub
+         and 'f[0] == "0" and re.fullmatch(r"[0-7]{3,4}", f[1]) and not int(f[1], 8) & 0o022' in hub
+         and 'or rec["title"] not in spec["titles"] or not exe or exe != spec["exe"]:' in hub
+         and 'if rec["shape"] != want:' in hub and "def desktop_shapes(rows, apps):" in hub
+         and "if old is not None and old[0] > seq:" in hub
+         and 'if sc.get("truncated") is not False or sc.get("since") or sc.get("since_status"):' in hub
+         and 'if total != 0 or sc.get("elements_complete") is not True or els not in (None, []):' in hub
+         and 'apps = _guest_manifests.manifest(_guests.of_env(env)).get("desktop_apps") or ()' in hub
          and "desk = clean and self.desktop_blank(tool, args, res, wid, own)" in hub
-         and "if rec is None or rec[1] not in desktop_apps():" in hub
-         and 'apps = _guest_manifests.manifest(_guests.of_env()).get("desktop_apps") or ()' in hub
-         and "self.listed_apps[wid] = (pid, app.strip().lower(), title)" in hub
          and "elif (whole or (desk_read and not n)) and not every[\"full\"]:" in sm
-         and '"desktop_apps": ["Xfdesktop", "Xfce4-panel"]' in raw("guests/ubuntu/manifest.json")
+         and '{"app": "Xfdesktop", "exe": "/usr/bin/xfdesktop", "titles": ["Desktop"], "kind": "desktop"}' in raw("guests/ubuntu/manifest.json")
+         and '{"app": "Xfce4-panel", "exe": "/usr/bin/xfce4-panel", "titles": ["xfce4-panel"], "kind": "panel"}' in raw("guests/ubuntu/manifest.json")
          and "desktop_apps" not in raw("guests/macos/manifest.json")
-         and "def fix18_desktop_checks():" in raw("tests/test_secret_capture.py")),
+         and "def fix19_desktop_checks():" in raw("tests/test_secret_capture.py")),
+        ("SECURITY.md", r"its markdown empty or exactly the frame's line \(`- frame = \"TITLE\"`\)",
+         lambda m: """DESK_FRAME_LINE = '- frame = "{title}"'""" in hub
+         and "return not lines or (len(lines) == 1 and lines[0] == DESK_FRAME_LINE.format(title=title))" in hub
+         and """DESK_WINDOW_LINES = ('- [0] window "{title}"', '- [0] window "{title}" [actions=[activate]]')""" in hub
+         and "return not lines or lines[0] in [f.format(title=title) for f in DESK_WINDOW_LINES]" in hub),
         ("skills/metacomputer/SECRETS.md", r"on Ubuntu the desktop and its panels count as read when they show no text",
-         lambda m: '"desktop_apps": ["Xfdesktop", "Xfce4-panel"]' in raw("guests/ubuntu/manifest.json")),
+         lambda m: '"app": "Xfdesktop"' in raw("guests/ubuntu/manifest.json")),
         ("SECURITY.md", r"`metacomputer get` and `task finish` refuse while the hub holds a value or a window is on display",
          lambda m: 'capture_gate check --what "metacomputer get" || gate=$?' in cli
          and 'capture_gate check --what "metacomputer task finish' in cli and "def live(env=None):" in gate),

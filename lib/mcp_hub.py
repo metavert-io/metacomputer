@@ -840,7 +840,9 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
         self.window_pid = collections.OrderedDict()  # window id -> guest pid
         self.target_pid = collections.OrderedDict()  # browser target id (a bind read's) -> its browser's guest pid
         self.target_win = collections.OrderedDict()  # ... its window id, while that window's pid isn't known yet
-        self.listed_apps = collections.OrderedDict()  # window id -> (pid, app name, title), from the hub's own lists
+        self.listed_apps = collections.OrderedDict()  # window id -> (request number, its record or None): own lists
+        self.desktop_exe = collections.OrderedDict()  # a desktop app's pid -> the program it runs ("": not tied)
+        self.desk_lock = threading.Lock()
         self.window_title = collections.OrderedDict()  # window id -> (app name, title), trimmed and case folded
         self.snapshots = collections.OrderedDict()   # snapshot id -> (pid, window id, app name): whose tokens
         self.mpx_dirty = None       # None = unknown since connecting; True = a virtual-device route was used
@@ -1588,6 +1590,8 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
         self.target_pid.clear()         # (a new runtime's target ids are new)
         self.target_win.clear()
         self.listed_apps.clear()
+        with self.desk_lock:
+            self.desktop_exe.clear()
         self.window_title.clear()
         self.snapshots.clear()          # a new driver runtime: earlier element tokens mean nothing
         self.mpx_dirty = None

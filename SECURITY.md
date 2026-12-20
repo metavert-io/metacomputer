@@ -3838,16 +3838,29 @@ passed on, `sh`'s and `inspect`'s output included, and a list that isn't ends no
 (fail-closed): a handle pushed out by others, dropped as its window moved on or past its time, or a key too long for a
 handle, doesn't end it, and a window that can't be read whole (no accessibility tree, a refused read) keeps it on:
 then only that window closing (a list without it) or a restart of the hub ends it. The one exception is the guest's
-own desktop: a window of an app its manifest names as part of it (`desktop_apps`; on Ubuntu the desktop window and the
-panels), by the app the hub's own list of windows names for that window id and pid (never the call's or the reply's
-words; matched whole, in any case), counts as read for every window's shield alone when its read shows no text: no
-`query`, `since`, `max_depth` or `display_only`, its tree asked for, not an error, and no element at all or only the
-driver's metadata fallback (its `x11_property_fallback_partial` code, one element: the window itself, labelled with
-its title in the list), its markdown at most one line, exactly the frame's (`- frame = "TITLE"`, no element) or the
-window's with its activate action or none (`- [0] window "TITLE" [actions=[activate]]`), TITLE the list's. The
-element's description (WM_CLASS-like metadata, which an app sets for itself) isn't read: the pid and app tie the window
-to the desktop's own process. Such a read ends no window's own display, binds no handle and sets no site, and doesn't count
-when it or the list showed a key; a window of any other app, or one whose read shows anything more, is judged as any. While it's on, the note on a withheld
+own desktop. A list's app name is the window's own WM_CLASS, which any program sets for itself, so it proves nothing
+alone: a window counts as read for every window's shield alone only when all of these hold.
+- The hub's own record of it, from a whole list of every window (newer than any reply that changed it; a list that
+  showed a key, or a whole list that no longer names it, leaves it unrecorded), names an app the guest's manifest
+  lists as part of its desktop (`desktop_apps`; on Ubuntu the desktop window and the panels; matched whole, in any
+  case), with one of that app's exact titles.
+- Its pid runs that app's program: the hub asks the guest over its own SSH route which program the pid's `/proc` entry
+  points to, and only a root-owned one no one else may write, at the manifest's path, ties it (asked in the background
+  once per pid, forgotten when the pid leaves a whole list or the driver reconnects; until the answer, and when there
+  is none, nothing counts).
+- It's shaped as its kind in that list: the desktop is the one window of its app, at 0,0 covering every listed window,
+  stacked under every window that has a stacking index; a panel counts only for a strip at most 8 px high or wide.
+- Its read is as whole as a read can be without a tree: no `query`, `since`, `max_depth`, `display_only` or vision
+  capture, its tree asked for, an element cap above its count, not an error, not truncated, not a diff, its counts
+  whole numbers and equal, its window title (when given) the listed one; the desktop's with no element, its elements
+  complete and a tree in the answer, its markdown empty or exactly the frame's line (`- frame = "TITLE"`); a panel
+  strip's only the driver's metadata fallback (its `x11_property_fallback_partial` code, one element: the window,
+  labelled with the title, carrying only its role, label, description, depth, index, token, frame and actions, its
+  actions none or exactly `activate`), its markdown empty or exactly the window's line with that action or none
+  (`- [0] window "TITLE" [actions=[activate]]`).
+
+Such a read ends no window's own display, binds no handle and sets no site, and doesn't count when it showed a key;
+anything else is judged as any window. While it's on, the note on a withheld
 screenshot and the refusals name each window still to read and why its last read didn't count. The hub's own clipboard read for a `--from clipboard` or
 `--from selection` capture is that capture's window's, never every window's. While one is
 (or a `--begin` shield is on):

@@ -71,9 +71,12 @@ A manifest is a JSON object, checked by check():
                    an agent (handoff.py --for approval), which ends that handoff itself. A command in backticks that
                    starts `metacomputer ` gets the computer's name when it isn't the default (handoff.py cli_words).
                    Without it, the shared words.
-    desktop_apps   optional: the apps that make up its own desktop (a desktop window, its panels), as list_windows names
-                   them (app_name, matched whole and case-insensitively): a window of one whose read shows no text
-                   counts as read for every window's shield (lib/hubguards/site_secrets.py desktop_blank)
+    desktop_apps   optional: the apps that make up its own desktop, each {"app": its name as list_windows gives it
+                   (app_name, matched whole and case-insensitively), "exe": its program's path in the guest (a root-owned
+                   file the hub checks each window's pid runs), "titles": its windows' exact titles, "kind": "desktop"
+                   (the one window under every other, covering the screen) or "panel" (counts only for a strip at most
+                   8 px high or wide)}: a window of one whose read shows no text counts as read for every window's
+                   shield (lib/hubguards/site_secrets.py desktop_blank)
     owners         who reviews its folder (.github/CODEOWNERS)
 Only lib/guestkit and scripts/gen-guests.py read it; bash reads it through lib/guestkit/guests.sh (generated). A
 manifest is a contributor's input (a pull request may touch its folder only), and its values reach generated shell,
@@ -146,7 +149,7 @@ def manifest(name):
     out["codename"] = raw.get("codename") or ""
     out["max_running"] = raw.get("max_running") or 0     # 0: no limit of the system's own
     out["copy_keys"] = tuple(raw.get("copy_keys") or ("ctrl", "c"))
-    out["desktop_apps"] = tuple(raw.get("desktop_apps") or ())
+    out["desktop_apps"] = tuple(dict(a) for a in raw.get("desktop_apps") or () if isinstance(a, dict))
     return out
 
 
@@ -216,6 +219,21 @@ def _field(v, rule):
     """None when v passes rule (FIELDS' form), else what it should be."""
     import gensafe              # lib/gensafe.py: only checks need it
     return gensafe.text(v, rule) if isinstance(rule, int) else gensafe.matches(v, rule[0], rule[1], rule[2])
+
+
+def _desktop_apps_ok(da):
+    """Whether desktop_apps is a list of {"app", "exe", "titles", "kind"} (see the module's words)."""
+    if not (isinstance(da, list) and 1 <= len(da) <= 16 and all(isinstance(a, dict) for a in da)):
+        return False
+    if len({str(a.get("app", "")).lower() for a in da}) != len(da):
+        return False
+    for a in da:
+        t = a.get("titles")
+        if (set(a) != {"app", "exe", "titles", "kind"} or _field(a["app"], NAME_WORD) or _field(a["exe"], GUEST_PATH)
+                or a["kind"] not in ("desktop", "panel") or not (isinstance(t, list) and 1 <= len(t) <= 4)
+                or any(_field(x, NAME_WORDS) for x in t)):
+            return False
+    return True
 
 
 def _rows(v, empty=False):
@@ -320,10 +338,10 @@ def check(name):
     if "copy_keys" in raw and not (isinstance(ck, list) and 2 <= len(ck) <= 3
                                    and all(isinstance(k, str) and re.fullmatch(r"[a-z][a-z0-9]{0,11}", k) for k in ck)):
         bad.append("'copy_keys' isn't a list of two or three key names (lowercase letters and digits)")
-    da = raw.get("desktop_apps")
-    if "desktop_apps" in raw and not (isinstance(da, list) and 1 <= len(da) <= 16 and len({str(a).lower() for a in da})
-                                      == len(da) and not any(_field(a, NAME_WORD) for a in da)):
-        bad.append(f"'desktop_apps' isn't a list of one to sixteen app names, each {NAME_WORD[1]} (each once, in any case)")
+    if "desktop_apps" in raw and not _desktop_apps_ok(raw.get("desktop_apps")):
+        bad.append("'desktop_apps' isn't a list of one to sixteen {\"app\": an app name (each once, in any case), \"exe\": "
+                   "an absolute path in the guest, \"titles\": one to four window titles (each a name of one to three "
+                   "words), \"kind\": \"desktop\" or \"panel\"}")
     if "max_running" in raw and gensafe.number(raw["max_running"], 1, 64):
         bad.append(f"'max_running' isn't {gensafe.number(raw['max_running'], 1, 64)}")
     nc = raw.get("not_copied")
