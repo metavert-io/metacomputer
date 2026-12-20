@@ -63,6 +63,7 @@ sys.path.insert(0, os.path.join(LAB, "lib"))
 import actionlog  # noqa: E402
 import mcp_hub  # noqa: E402
 from hubguards import capture_requests  # noqa: E402  (the hub's capture requests: lib/hubguards/)
+from hubguards import site_secrets as site_secrets_mod  # noqa: E402
 import mcomp_sdk  # noqa: E402
 import owners  # noqa: E402
 import secretmask  # noqa: E402
@@ -3499,6 +3500,128 @@ def fix18_desktop_checks():
         base_world()
 
 
+def fix19_checks():
+    print("# review fixes, round 19 (every window's shield): page tools' unclean replies, a reused window id, tab calls "
+          "alone, a browser known by a window that closed")
+    V1 = "Rk2Wq8Zx4Mn6" + "Tb3Vd7Lc9Hp5"
+    lab = "Secret access key "
+    chrome = {"pid": 50, "app": "google-chrome", "title": "Plain", "url": "https://plain.example.com/",
+              "selection": None, "rows": [("text", "Status", "ready")]}
+    term = {"pid": 52, "app": "terminal", "title": "Terminal", "url": None, "selection": None,
+            "rows": [("text", "Output", "make: done")]}
+    both = {str(W_CONSOLE): chrome, str(W_TERM): term}
+    world(windows=both)
+    r = Running()
+    h = mcomp_sdk.Hub(env=dict(r.env), kind="sdk", timeout=60).connect()
+    cap = r.hub.capture
+    try:
+        def fake(key, tool, args, result):
+            r.hub.pending[key] = {"client": None, "id": key, "method": "tools/call", "gen": r.hub.up_gen,
+                                  "t0": time.time(), "seq": cap.next_seq(), "tool": tool, "args": args}
+            try:
+                m = {"jsonrpc": "2.0", "id": key, "result": result}
+                r.hub.mask_secrets(m)
+                return m
+            finally:
+                r.hub.pending.pop(key, None)
+
+        def clear():
+            with cap.lock:
+                cap.displays.clear()
+                for x in list(cap.handles.values()):
+                    cap.handles.pop(x.hid).value = ""
+                cap._sync_shields()
+
+        def cycle(ws):
+            read(h, "list_windows", {})
+            for w_, v in sorted(ws.items()):
+                read(h, "get_window_state", {"pid": v["pid"], "window_id": int(w_), "include_screenshot": False})
+            read(h, "list_windows", {})
+        def key_tabs():
+            return {"content": [{"type": "text", "text": "tabs " + CONSOLE + "/cb?token=" + V1}],
+                    "structuredContent": {"target_id": "bt-11", "tabs": [
+                        {"tab_id": "tab-1", "url": "https://plain.example.com/", "active": True},
+                        {"tab_id": "tab-2", "url": CONSOLE + "/cb?token=" + V1}]}}
+        # 3. a page tool's reply that isn't clean (a pid only; a token of another window) still holds its browser
+        out = {}
+        for name, tool, args in (("page by pid only", "page", {"pid": 50, "action": "get_text"}),
+                                 ("bind read with another window's token", "get_browser_state", None),
+                                 ("bind read by pid only", "get_browser_state", {"pid": 50})):
+            clear()
+            world(windows=both)
+            read(h, "get_window_state", {"pid": 52, "window_id": W_TERM, "include_screenshot": False})
+            if args is None:
+                args = {"pid": 50, "window_id": W_CONSOLE, "element_token": "s00000001:0"}
+            fake("c113." + name, tool, args, key_tabs())
+            cycle(both)
+            out[name] = None in cap.displays
+        check("audit 18 #2: a page tool's reply that isn't a clean read of one window (a pid only, another window's "
+              "token) and shows a key keeps every window's shield on through reads and lists while the browser can't "
+              "be told gone", all(out.values()), out)
+        # (recheck 18 #1: a bind read carrying another browser's target: both browsers held, and the reads needed too)
+        clear()
+        world(windows=both)
+        read(h, "list_windows", {})
+        r.hub.target_pid["bt-other"] = 99
+        fake("c113.3", "get_browser_state", {"pid": 50, "window_id": W_CONSOLE, "target_id": "bt-other"}, key_tabs())
+        d_ = dict(cap.displays.get(None) or {})
+        check("recheck 18 #1: a bind read carrying another browser's target id that shows a key holds both browsers and "
+              "needs the window reads too", {50, 99} <= set(d_.get("browsers") or ()) and d_.get("reads") is True,
+              (d_.get("browsers"), d_.get("reads")))
+        # 4. a reused window id: the call's pid disagrees with the hub's record, so the browser is learned from the list
+        clear()
+        world(windows=both)
+        read(h, "list_windows", {})
+        chrome_b = dict(chrome, pid=60)
+        world(windows={str(W_CONSOLE): chrome_b, str(W_TERM): term})
+        fake("c113.4", "get_browser_state", {"pid": 60, "window_id": W_CONSOLE}, key_tabs())
+        read(h, "get_window_state", {"pid": 60, "window_id": W_CONSOLE, "include_screenshot": False})
+        read(h, "list_windows", {})
+        on_b = None in cap.displays
+        world(windows={str(W_TERM): term})
+        read(h, "list_windows", {})
+        check("audit 18 #4: a bind read whose pid disagrees with the hub's record of the window (its id reused) holds "
+              "the browser the next list names, not the old one: on while it's open, ended once it quits",
+              on_b and None not in cap.displays, (on_b, None in cap.displays))
+        # 6. tab calls alone: not browser_prepare, not a call naming an app, a window or an element token
+        alone = [site_secrets_mod.tab_call_alone(t_, a_) for t_, a_ in (
+            ("browser_prepare", {"target_id": "bt-11", "tab_id": "tab-1"}),
+            ("browser_click", {"target_id": "bt-11", "tab_id": "tab-1", "app": "google-chrome"}),
+            ("browser_click", {"target_id": "bt-11", "tab_id": "tab-1", "window": "Plain"}),
+            ("browser_click", {"target_id": "bt-11", "tab_id": "tab-1", "element_token": "s00000001:0"}))]
+        check("audit 18 #6: browser_prepare, or a tab call naming an app, a window or an element token, isn't a tab's "
+              "call alone (its key needs the reads too)", not any(alone) and site_secrets_mod.tab_call_alone(
+                  "browser_click", {"target_id": "bt-11", "tab_id": "tab-1"}), alone)
+        # 7a. a browser known only by a window that then closed: a later window given that id is another
+        clear()
+        world(windows=both)
+        r.hub._reset_runtime()
+        fake("c113.5", "get_browser_state", {"pid": 50, "window_id": W_CONSOLE}, {
+            "content": [{"type": "text", "text": "bound"}], "structuredContent": {"target_id": "bt-11", "tabs": [
+                {"tab_id": "tab-1", "url": "https://plain.example.com/", "active": True}]}})
+        fake("c113.6", "get_browser_state", {"target_id": "bt-11", "tab_id": "tab-1"},
+             {"content": [{"type": "text", "text": lab + V1}]})
+        world(windows={str(W_TERM): term})
+        read(h, "list_windows", {})                            # (window 11 closed)
+        dropped = "bt-11" not in r.hub.target_win
+        world(windows={str(W_CONSOLE): dict(chrome, pid=70), str(W_TERM): term})
+        read(h, "list_windows", {})                            # (another app's window given id 11)
+        world(windows={str(W_TERM): term})
+        read(h, "list_windows", {})
+        words = cap.every_window_words()
+        check("recheck 18 #3: a browser known only by a window that a complete list no longer names can't be told: a "
+              "window later given that id doesn't stand for it, so every window's shield stays on (a restart ends it); "
+              "the target's window is forgotten", dropped and None in cap.displays and "can't tell" in words,
+              (dropped, None in cap.displays, words[:200]))
+    finally:
+        try:
+            h.close()
+        except Exception:      # noqa: BLE001
+            pass
+        r.stop()
+        base_world()
+
+
 # --- review fixes, round 8: every window's shield (its own group) ----------------------------------------------------
 def fix8_shield_state_checks():
     print("# review fixes, round 8 (every window's shield, the state): every candidate counted, forms both ways, the "
@@ -5281,6 +5404,8 @@ def main():
         safe("review fixes, round 18 (every window's shield: batches, held values, the cap, bind reads, targets)",
              fix18_checks)
         safe("round 18 (every window's shield: the guest's own desktop windows)", fix18_desktop_checks)
+        safe("review fixes, round 19 (every window's shield: page tools, reused window ids, tab calls alone)",
+             fix19_checks)
         safe("review fixes, round 16 (every window's shield: a tab's picture)", fix16_shield_checks)
         scan_checks()
     finally:

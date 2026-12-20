@@ -82,12 +82,12 @@ def desktop_apps():
 
 def tab_call_alone(tool, args):
     """Whether a call is a browser tab's call and nothing else: get_browser_state or a browser_* tab tool naming its
-    tab (tab_id or target_id), not a batch and naming no pid or window_id. Only such a call's key leaves every window's
-    display to its browsers alone; any other (a batch with a tab step, a call naming a window too) also needs the
-    window reads."""
-    return (isinstance(args, dict) and isinstance(tool, str) and tool != "run_steps"
+    tab (tab_id or target_id), not a batch, not browser_prepare, and naming no pid, window_id, app, window or element
+    token. Only such a call's key leaves every window's display to its browsers alone; any other (a batch with a tab
+    step, a call naming a window too) also needs the window reads."""
+    return (isinstance(args, dict) and isinstance(tool, str) and tool not in ("run_steps", "browser_prepare")
             and (tool == "get_browser_state" or tool.startswith("browser_")) and tab_snapshot(tool, args)
-            and args.get("pid") is None and args.get("window_id") is None)
+            and all(args.get(k) in (None, "") for k in ("pid", "window_id", "app", "window", "element_token")))
 
 
 def single_tab(res, tool):
@@ -267,8 +267,10 @@ class SiteSecrets:
         desk = clean and self.desktop_blank(tool, args, res, wid, own)
         # A read of a browser window that lists its tabs (their urls and titles: a background tab's, or the address
         # bar's, which no window read shows): a key it shows keeps every window's display on until that browser goes.
-        bind_pids = ({self.window_pid.get(wid) or ("w", wid)}
-                     if clean and tool in secretmask.URL_SITE_TOOLS and wid is not None else None)
+        # Any other reply of a page tool (one that isn't a tab's call alone: a read with a pid only, a token of another
+        # window, a stray target id) adds its window's browser, or one the hub can't tell, and needs the reads too.
+        bind_pids = ({self.browser_of(wid, args.get("pid")) if wid is not None else None}
+                     if tool in secretmask.URL_SITE_TOOLS and not tab_call_alone(tool, args) else None)
         # (an unclean read is a reply from no one window: it drains no display and counts no window as read whole; its
         # own site still counts for strength)
         n, _made, newly = self.capture.mask_message(msg, wid if clean else None, pid, bind_site,
@@ -311,10 +313,13 @@ class SiteSecrets:
                 self._keep_target(self.target_win, target[:200], wid)
         # A list of every window counts only once its own reply was checked, and only when it showed nothing (a key in
         # a window's title keeps every display as it was).
-        if listed is not None and not n and listed_pids is not None:
+        if (listed is not None and not n
+                and all(isinstance(i, int) and not isinstance(i, bool) for i in listed)):
             for t, w in list(self.target_win.items()):
-                if w in listed_pids:            # (its window's pid, from the hub's own list)
+                if listed_pids is not None and w in listed_pids:    # (its window's pid, from the hub's own list)
                     self._keep_target(self.target_pid, t, listed_pids[w])
+                    self.target_win.pop(t, None)
+                elif w not in listed:           # (its window closed: a window given its id later is another one)
                     self.target_win.pop(t, None)
         if listed is not None and not n:
             self.capture.windows_listed(set(listed), seq, complete=all(
@@ -389,6 +394,13 @@ class SiteSecrets:
         if len(lines) > 1 or (els is None and not lines):
             return False
         return not lines or lines[0] in [f.format(title=title) for f in DESK_WINDOW_LINES]
+    def browser_of(self, wid, call_pid=None):
+        """The browser a window is in, for every window's display: the hub's own pid for it when the call names no pid
+        or the same one; else ("w", window id), which a later list of every window gives a pid (windows_listed)."""
+        bp = self.window_pid.get(wid)
+        if isinstance(bp, int) and not isinstance(bp, bool) and (call_pid is None or call_pid == bp):
+            return bp
+        return ("w", wid)
     def target_browser(self, target):
         """The browser a tab's target is in: its pid (the bind read that minted it), ("w", its window id) when only its
         window is known yet, None when the hub can't tell."""

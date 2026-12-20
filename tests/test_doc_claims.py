@@ -5367,25 +5367,27 @@ def capture_claims():
          and 'if isinstance(a, dict) and tab_snapshot(tool, a) and files(a) and tool != "run_steps":' in hub
          and "tab_call = tab_snapshot(tool, args)" in hub
          and "self.capture.any_shield() or (tab_call and self.capture.held()))):" in hub),
-        ("SECURITY.md", r"A key a browser tab's call showed \(any call with a `tab_id` or `target_id`, a batch's steps too\), or a read\s+"
-         r"of a browser window that lists its tabs \(`get_browser_state` by `pid` and `window_id`, `page`: their urls and titles,\s+"
-         r"which no window read shows\), keeps it on whatever reads show.*?a target bound before\s+the hub knew its window's pid gets it "
-         r"from the next such list that names the window; at most (\d+) targets kept,\s+cleared on a driver reconnect; at most (\d+) "
-         r"browsers, a pid of 0 or past that counting as one it can't place\), and for a\s+target the hub can't place only on a restart "
-         r"of the hub; a key only a tab's call alone \(not a batch, naming no window\)\s+or such a read showed ends with that list, any "
-         r"other also needs the reads below",
+        ("SECURITY.md", r"A key a browser tab's call showed \(any call with a `tab_id` or `target_id`, a batch's steps too\), or any reply\s+"
+         r"of a page tool \(`get_browser_state` and `page`.*?at most (\d+) targets kept, cleared on a driver reconnect; at most (\d+)\s+"
+         r"browsers, a pid of 0 or past that counting as one it can't place\), and for a browser the hub can't place only on a\s+"
+         r"restart of the hub; a key only a tab's call alone \(not a batch, not `browser_prepare`, naming no pid, window, app or\s+"
+         r"element token\) or a clean read of one window by a page tool showed ends with that list, any other also needs the reads\s+below",
          lambda m: "MAX_TARGETS = %d " % int(m[1]) in hub and secretmask.MAX_BROWSERS == int(m[2])
          and "tab_pids = ({self.target_browser(t) for t in tab_targets(tool, args)} if tab_snapshot(tool, args) else None)" in hub
-         and "bind_pids = ({self.window_pid.get(wid) or (\"w\", wid)}" in hub
-         and "if clean and tool in secretmask.URL_SITE_TOOLS and wid is not None else None)" in hub
+         and "bind_pids = ({self.browser_of(wid, args.get(\"pid\")) if wid is not None else None}" in hub
+         and "if tool in secretmask.URL_SITE_TOOLS and not tab_call_alone(tool, args) else None)" in hub
+         and "and (call_pid is None or call_pid == bp):" in hub
+         and "p = pids.get(p[1], p) if p[1] in ints else None" in sm
+         and "elif w not in listed:           # (its window closed" in hub
+         and 'tool not in ("run_steps", "browser_prepare")' in hub
+         and 'for k in ("pid", "window_id", "app", "window", "element_token")))' in hub
          and "target, bp = sc.get(\"target_id\"), self.window_pid.get(wid)" in hub
          and "self._keep_target(self.target_win, target[:200], wid)" in hub
-         and "if w in listed_pids:            # (its window's pid, from the hub's own list)" in hub
+         and "if listed_pids is not None and w in listed_pids:    # (its window's pid, from the hub's own list)" in hub
          and "self.target_pid.clear()" in raw("lib/mcp_hub.py") and "self.target_win.clear()" in raw("lib/mcp_hub.py")
-         and "p = pids.get(p[1], p)       # (its window's pid, from this list)" in sm
          and "elif not d[\"reads\"]:\n                    self.displays.pop(None)" in sm
          and "if not ((tab_pids is not None and tab_only) or (bind_pids is not None and window is not None)):" in sm
-         and "tab_only=tab_call_alone(tool, args)," in hub and "and args.get(\"pid\") is None and args.get(\"window_id\") is None)" in hub
+         and "tab_only=tab_call_alone(tool, args)," in hub
          and "return p > 0" in sm and "if p in d[\"browsers\"]:\n                                continue" in sm
          and "def fix17_shield_checks():" in raw("tests/test_secret_capture.py")
          and "def fix18_checks():" in raw("tests/test_secret_capture.py")),

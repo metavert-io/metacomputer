@@ -3809,15 +3809,18 @@ each of those with line breaks, tabs, quotes and backslashes escaped as
 the driver's markdown rows and JSON write them, non-ASCII as `\uXXXX` too, with its line breaks as spaces, and
 both), and finds it again by an exact
 search of every string of a message, at every position: a value inside a path, quotes, brackets or a sentence is
-found. A key a browser tab's call showed (any call with a `tab_id` or `target_id`, a batch's steps too), or a read
-of a browser window that lists its tabs (`get_browser_state` by `pid` and `window_id`, `page`: their urls and titles,
-which no window read shows), keeps it on whatever reads show, since a read of a browser window shows only its active
-tab: it ends only on a list of every window, sent after that call and checked, that shows no window of that browser (it
-quit: its pid from the bind read that minted the tab's target, the hub's own for that window; a target bound before
-the hub knew its window's pid gets it from the next such list that names the window; at most 256 targets kept,
-cleared on a driver reconnect; at most 64 browsers, a pid of 0 or past that counting as one it can't place), and for a
-target the hub can't place only on a restart of the hub; a key only a tab's call alone (not a batch, naming no window)
-or such a read showed ends with that list, any other also needs the reads below. Otherwise it ends on reads alone, never on a clock: after a list of every window
+found. A key a browser tab's call showed (any call with a `tab_id` or `target_id`, a batch's steps too), or any reply
+of a page tool (`get_browser_state` and `page`, which list a window's tabs, their urls and titles, which no window read
+shows; one that names no window, or a pid only, holds a browser the hub can't tell), keeps it on whatever reads show,
+since a read of a browser window shows only its active tab: it ends only on a list of every window, sent after that
+call and checked, that shows no window of that browser (it quit: its pid from the bind read that minted the tab's
+target, the hub's own for that window when the call names no other pid; a window whose pid the hub didn't know yet, or
+one the call's pid disagrees with, gets it from the next such list that names the window, and if that list doesn't
+name it, it closed and the browser can't be told; at most 256 targets kept, cleared on a driver reconnect; at most 64
+browsers, a pid of 0 or past that counting as one it can't place), and for a browser the hub can't place only on a
+restart of the hub; a key only a tab's call alone (not a batch, not `browser_prepare`, naming no pid, window, app or
+element token) or a clean read of one window by a page tool showed ends with that list, any other also needs the reads
+below. Otherwise it ends on reads alone, never on a clock: after a list of every window
 (`list_windows` with no `app`, `pid` or `on_screen_only`) sent after the last such read, a whole read of each window it
 names, searched whole, that shows none of those values, and then a list sent after those reads' replies arrived that
 names no window not so read (a window that appears joins them; a list counts only once its own reply was checked and

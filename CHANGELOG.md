@@ -160,7 +160,10 @@ All notable changes to metacomputer are recorded here. The format follows
   restart; the desktop recording's blanking and `get` see it throughout. A key a bind read shows in its tabs' urls or
   titles does the same; a batch with a tab step, or a tab call naming a window, also needs the window reads; at most 64
   browsers are kept (a pid of 0 is one the hub can't tell), and a tab call's screenshot file or zoom is refused while a
-  value is held. On a real Ubuntu computer the desktop window (no accessibility tree) and the panels' autohide strip
+  value is held. Any reply of a page tool holds its browser, not only a clean read (one naming no window: one the hub
+  can't tell; and it needs the reads too); a window's pid the call disagrees with is learned from the next list; a
+  browser known only by a window that a complete list no longer names can't be told; `browser_prepare` and a tab call
+  naming a pid, window, app or element token aren't a tab's call alone. On a real Ubuntu computer the desktop window (no accessibility tree) and the panels' autohide strip
   (only the window's metadata) never read whole, so every window's shield from a key read outside one window never
   ended there: a guest's manifest now names the apps of its own desktop (`desktop_apps`; Ubuntu: the desktop and the
   panels), and a read of one of their windows (by the hub's own list) that shows no text counts as read for every
