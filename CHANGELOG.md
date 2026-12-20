@@ -58,9 +58,12 @@ All notable changes to metacomputer are recorded here. The format follows
   handoff and `metacomputer view --open` now restart x11vnc with `-allinput` when more than 64 KiB is waiting in a
   viewer's socket or it runs without it, through a program sent over SSH (the guest manifest's new optional part
   `parts.live_view_reset`; macOS's live view has none), and say so in one line: the restart drops every viewer and the
-  input queued for it, so reconnect if yours was open. `metacomputer input-reset` in your own terminal does the same
-  (an agent's only reads it and says what you can run), and takes `--json`. Failing to run it is a note, never a reason
-  a handoff doesn't open. Tests: `tests/test_handoff.py` (the guest's answer, the handoff, `view --open` and
+  input queued for it, so reconnect if yours was open; the handoff says it after its instructions, once the restart is
+  done. From an agent, `view --open` decides under the dispatch lock: nothing during a handoff, only a read while another
+  session is using the computer. `metacomputer input-reset` in your own terminal does the same (an agent's only reads it
+  and says what you can run), and takes `--json` (always one object; `--check` comes first). Failing to run it is a
+  note, never a reason a handoff doesn't open; an answer that doesn't come in time after a restart was asked for says
+  the server may have restarted. Tests: `tests/test_handoff.py` (the guest's answer, the handoff, `view --open` and
   `input-reset` with a stand-in guest), `tests/test_guests.py` (the manifest part, session-init's `-allinput` and the
   restart's flags matching it).
 - **A Shop purchase waits for the required audit sinks, as a card purchase does** (`payments/shop/vault/ShopServer.swift`;

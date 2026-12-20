@@ -883,9 +883,11 @@ a viewer's input (a Screen Sharing window left open for days): each click or key
 then waits behind hours of old ones. Opening a handoff, and `metacomputer view
 --open`, restart the server when that has happened (or when it runs without the
 setting that keeps it from happening, on a VM built before this): the message says
-so in one line, and a viewer that was open needs to reconnect. `metacomputer
-input-reset` in your own terminal does the same (Claude's own `input-reset` only
-looks, since you may be watching).
+so in one line, and a viewer that was open needs to reconnect (the handoff says
+it after its instructions, once the restart is done). `metacomputer input-reset`
+in your own terminal does the same. Claude's own `input-reset` only looks, and its
+`view --open` only looks while another session is using the computer and does
+nothing during a handoff, since you may be watching.
 
 It ends when you run `handoff done` or `handoff cancel`, or at its time limit
 (15 minutes unless Claude chose another, at most 2 hours); then the computer is

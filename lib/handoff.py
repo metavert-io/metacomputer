@@ -28,9 +28,9 @@ that can't be known) it leaves them, since removing them could cut that action o
 pending; the command that waits for the handoff (this one, or `handoff wait`) then makes it as soon as nothing of the
 agent's runs in the driver any more, while the handoff is open (input_reset.at_open_handoff), since until then Chrome
 ignores the live view's keyboard. When it fails, the handoff opens anyway and its message says how to do it by hand.
-Then, once the dispatch lock is let go (it doesn't touch the driver), it restarts the live view's server when it has
-fallen behind on its viewers' input (lib/live_view_reset.py, for a guest that declares it), and the message says so in
-one line; failing to run it is a note in the message, never a reason not to open.
+Then, once its message is out and the dispatch lock let go (it doesn't touch the driver), it restarts the live view's
+server when it has fallen behind on its viewers' input (lib/live_view_reset.py, for a guest that declares it), and says
+so in one more line when that ends; failing to run it is a note, never a reason not to open.
 bin/metacomputer passes the SSH command for it first: --transport N WORD... (for `handoff wait` too).
 
 With INTERACTIVE_PROMPTS=on (off by default: dialogs that wait for the user), opening one for an agent also shows a
@@ -465,15 +465,13 @@ def reset_line(reset, who):
     return said
 
 
-def instructions(rec, interactive, reset=("skipped", None, False), steps=None, live_view=None):
+def instructions(rec, interactive, reset=("skipped", None, False), steps=None):
     out(f"metacomputer: handed the virtual computer to you ({rec['why']}). {agent_word(rec)}'s desktop actions are "
         "paused until you hand it back.")
     out_raw("  What to do: " + termsafe.escape_for_terminal(rec["say"]))
     line = reset_line(reset, agent_word(rec))
     if line:
         out("  " + line)
-    if live_view:                       # lib/live_view_reset.py's line: its own words, numbers and fixed words only
-        out("  " + live_view)
     if steps:
         for i, step in enumerate(steps, 1):
             out(f"  {i}. {step}")
@@ -1065,15 +1063,11 @@ def open_and_wait(a, say, timeout, interactive, opened, steps=None):
     if reset[0] == "pending" and reset[1] == input_reset.PENDING_RUNNING:
         # The command that waits for it (this one, or `handoff wait`) makes the reset once that call has ended.
         mark_reset(rec["id"], "pending")
-    # The live view's server, restarted when it has fallen behind on its viewers' input (lib/live_view_reset.py), before
-    # the person looks: outside the dispatch lock (it doesn't touch the driver), the handoff open whatever it does.
-    # (Not when SSH couldn't be set up: the reset's line says so already.)
-    live_view = None if TRANSPORT_PROBLEM else live_view_reset.at_handoff(TRANSPORT)[1]
     told = announce(rec, interactive, a.purpose)
     off = dialog_off_reason(interactive)
     shown = off is None and start_dialog(rec["id"])
     panel = panel_off_reason() is None and start_panel(rec["id"])
-    instructions(rec, interactive, reset, steps, live_view)
+    instructions(rec, interactive, reset, steps)
     if older:
         out("  This VM's hub runs older code than this checkout (it started before the code changed), so the handoff "
             "is recorded in the form every version reads. `metacomputer hub stop --if-idle` restarts it on the current "
@@ -1089,6 +1083,13 @@ def open_and_wait(a, say, timeout, interactive, opened, steps=None):
         out("  For you, the agent: tell the user the same in your reply, then wait for this command to end. Exit 0: they're "
             "done, read the screen again and carry on; 4: cancelled, stop and ask; 124: time limit, ask (don't "
             "try the check yourself).")
+    # The live view's server, restarted when it has fallen behind on its viewers' input (lib/live_view_reset.py): once
+    # the person has been told (the announcement, the dialog, the panel, the instructions), outside the dispatch lock
+    # (it doesn't touch the driver), the handoff open whatever it does; its line when it ends. (Not when SSH couldn't
+    # be set up: the reset's line says so already.)
+    live_view = None if TRANSPORT_PROBLEM else live_view_reset.at_handoff(TRANSPORT)[1]
+    if live_view:                       # lib/live_view_reset.py's line: its own words, numbers and fixed words only
+        out("  " + live_view)
     return wait_for(rec["id"], interactive, a.json)
 
 

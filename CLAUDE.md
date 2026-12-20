@@ -282,10 +282,11 @@ project; its [DESKTOP.md](skills/metacomputer/DESKTOP.md) holds the desktop rule
   own terminal (`for_cli`); a reset opening left pending (an agent call still running) is made by the command that
   waits for that handoff once nothing runs (`at_open_handoff`), the same way. The live view's server
   (`lib/live_view_reset.py`, the guest's `parts.live_view_reset` sent over SSH) is restarted when it has fallen behind
-  on its viewers' input only at moments a person takes over: opening a handoff (after the input reset, outside the
-  lock), `view --open` (during a handoff only at the user's terminal) and the user's own `input-reset`; an agent's
-  `input-reset` only reads it (never drop a live view a person may be watching), and its answer is numbers and fixed
-  words only. Keep session-init's x11vnc flags and the program's the same (test_guests). While a handoff is open the hub keeps a
+  on its viewers' input only at moments a person takes over: opening a handoff (after its message, outside the lock),
+  `view --open` (at the user's terminal always; anyone else under the dispatch lock held shared from the look to the
+  answer, never during a handoff, only a read while another controller is active) and the user's own `input-reset`; an
+  agent's `input-reset` only reads it (never drop a live view a person may be watching), and its answer is numbers and
+  fixed words only; an interrupted run ends its SSH command's process group. Keep session-init's x11vnc flags and the program's the same (test_guests). While a handoff is open the hub keeps a
   browser `browser_prepare` launched alive with a read in its driver session (Cua Driver ends idle sessions after 5
   minutes; it looks at the handoff again under the owners lock right before each read). The Hand back panel
   (`HANDBACK_PANEL`; lib/handoff.py `run_panel`, `lib/handback_panel.js`) answers only to a click in its macOS window:

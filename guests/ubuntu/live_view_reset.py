@@ -40,8 +40,10 @@ LISTEN_FILE = "/etc/metacomputer/vnc-listen"
 FLAGS = ("-forever", "-shared", "-repeat", "-noxdamage", "-quiet", "-allinput")
 DEFAULT_LIMIT = 65536
 SS_MAX_LINES = 1024
-STOP_WAIT_S = 5.0
-START_WAIT_S = 8.0
+STOP_WAIT_S = 3.0             # SIGTERM, then SIGKILL and 1 s more
+START_WAIT_S = 6.0            # after session-run returns (at most START_RUN_S)
+START_RUN_S = 8.0
+SS_TIMEOUT_S = 5.0            # all of it within lib/live_view_reset.py GUEST_WORST_S
 USAGE = "usage: live_view_reset.py [--check] [--upgrade] [--limit BYTES]   (in the VM, as python3 -I -)"
 
 
@@ -79,7 +81,7 @@ def backlog():
     None when `ss` can't say."""
     try:
         p = subprocess.run(["ss", "-Htn", "state", "established", f"( sport = :{PORT} )"], stdin=subprocess.DEVNULL,
-                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10)
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=SS_TIMEOUT_S)
     except (OSError, subprocess.SubprocessError):
         return None
     if p.returncode != 0:
@@ -128,7 +130,7 @@ def stop(procs):
             os.kill(pid, signal.SIGKILL)
         except OSError:
             pass
-    end = time.monotonic() + 2.0
+    end = time.monotonic() + 1.0
     while servers() and time.monotonic() < end:
         time.sleep(0.1)
 
@@ -138,7 +140,7 @@ def start():
     os.makedirs(os.path.dirname(LOG), exist_ok=True)
     try:
         subprocess.run([SESSION_RUN] + x11vnc_argv(session_display(), loopback_only()), stdin=subprocess.DEVNULL,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=START_WAIT_S + 5,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=START_RUN_S,
                        start_new_session=True)
     except (OSError, subprocess.SubprocessError):
         pass

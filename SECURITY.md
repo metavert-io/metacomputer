@@ -1004,11 +1004,17 @@ small program over SSH (`guests/ubuntu/live_view_reset.py`, the guest's `parts.l
 image) that reads the largest receive queue on the live view's port and, when it's over 64 KiB or x11vnc runs without
 `-allinput`, stops x11vnc and starts it again as session-init does, with `-allinput`: every viewer is dropped, and the
 input queued for it with them, and the message says so in one line (reconnect if your viewer was open). The handoff
-runs it after the input reset, once the dispatch lock is let go (it doesn't touch the driver); `view --open` runs it
-before Screen Sharing opens, during a handoff only at your own terminal. `metacomputer input-reset` at your own
-terminal does it too; an agent's `input-reset` only reads the queue and says what you can run, so an agent never drops
-a live view a person may be watching. Its answer is one line read with a size limit and a deadline, of which only
-numbers and fixed words are taken; failing to run it is a note in the message, never a reason a handoff doesn't open.
+runs it after the input reset, once its message is out (the announcement, the dialog, the panel, the instructions) and
+the dispatch lock is let go (it doesn't touch the driver), and prints that line when it ends. `view --open` runs it
+before Screen Sharing opens: at your own terminal always; from anything else (an agent, the dialog's button) under the
+dispatch lock held shared from its look until the guest has answered, so a handoff can't open in between, never while
+a handoff is open, and only a read while another controller is active, as view --open's input reset (for any guest
+that has the program, whether or not it has an input reset to do).
+`metacomputer input-reset` at your own terminal does it too; an agent's `input-reset` only reads the queue and says what
+you can run. So an agent's command doesn't drop a live view a person may be watching. Its answer is one line read with
+a size limit and a deadline (SSH's connect time for the place, the program's slowest case and a margin: an answer that
+doesn't come in time after it was asked to restart says the server may have restarted), of which only numbers and fixed
+words are taken; failing to run it is a note in the message, never a reason a handoff doesn't open.
 
 **A panel on the Mac (`HANDBACK_PANEL`, `on` by default).** While a handoff is open, a small floating panel at
 the top right of the Mac's screen has **Hand back to Claude** (the same as `handoff done`) and **Call it off**

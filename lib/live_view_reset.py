@@ -11,10 +11,12 @@ server runs, and restarts the server when the queue is over LIMIT_BYTES or (upgr
 keeps it from falling behind. Restarting drops every viewer and the input queued for it.
 
 Who runs it (each for a guest that declares it; failing to run it is a note, never a refusal):
-  - opening a handoff (lib/handoff.py, after the input reset, outside the dispatch lock: it doesn't touch the driver),
-    with upgrade;
-  - `metacomputer view --open`, before Screen Sharing opens (lib/input_reset.py view), with upgrade; while a handoff
-    is open, only at the user's own terminal (opening it restarted the server already);
+  - opening a handoff (lib/handoff.py), with upgrade: once its message is out (the announcement, the dialog, the
+    panel and the instructions), outside the dispatch lock (it doesn't touch the driver); its line follows when it ends;
+  - `metacomputer view --open`, before Screen Sharing opens (lib/input_reset.py view), with upgrade: at the user's own
+    terminal always; anyone else (an agent, the dialog's button) under the dispatch lock held shared from its look to
+    the guest's answer, and only when no handoff is open (opening it saw to the server; then nothing is run) and no
+    other controller is active (then it only reads, and says what the person can run), as view --open's input reset;
   - `metacomputer input-reset` (lib/input_reset.py reset): at the user's own terminal it restarts, with upgrade;
     anyone else (an agent) only reads, and is told the person's ways; `--check` only reads. While a handoff is open,
     only the user's own terminal gets this far (exit 4 before anything).
@@ -33,13 +35,17 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 LIMIT_BYTES = 64 * 1024       # a receive queue over this restarts the server (minutes of input at the rate seen)
-TIMEOUT_S = 45.0              # SSH (5 s to connect), ss, stopping the server and starting it again
+GUEST_WORST_S = 25.0          # the guest's program at its slowest: ss (5 s), stopping x11vnc (4 s), starting it (14 s)
+MARGIN_S = 5.0
+CONNECT_DEFAULT_S = 15        # SSH's ConnectTimeout when the transport doesn't say (a computer elsewhere's)
+LOCK_BUDGET_S = 35.0          # the most view --open holds the dispatch lock for it (a handoff opening waits 40 s)
 OUT_MAX = 256                 # the guest prints one line
 PROGRAM_MAX = 64 * 1024       # the guest's program, sent on stdin
 PARSE = re.compile(rb"live-view backlog ([0-9]{1,12}|unknown) allinput (yes|no|none) "
                    rb"result (ok|needed|restarted|started|failed|cannot)\n?")
 RESULTS = ("ok", "needed", "restarted", "started", "failed", "cannot")
 TRY = "run `metacomputer input-reset` in your own terminal"
+LATE = "late"                 # run_guest's why when the answer didn't come in time after the program was sent
 
 
 def guest_program(environ=None):
@@ -77,10 +83,26 @@ def _kill(p):
         pass
 
 
-def run_guest(transport, check=False, upgrade=False, timeout=TIMEOUT_S, program=None, env=None):
+def deadline_for(transport):
+    """How long the guest's answer is waited for over transport: SSH's own ConnectTimeout there (5 s on this Mac, 15 s
+    for a computer elsewhere; the default when it doesn't say), the program's worst case and a margin."""
+    connect, words = CONNECT_DEFAULT_S, list(transport or [])
+    for i, w in enumerate(words):
+        v = w[len("ConnectTimeout="):] if w.startswith("ConnectTimeout=") else None
+        if v is None and w.startswith("-oConnectTimeout="):
+            v = w[len("-oConnectTimeout="):]
+        if v is not None and v.isdigit() and 0 < int(v) <= 300 and (i == 0 or words[i - 1] == "-o" or w.startswith("-o")):
+            connect = int(v)
+    return connect + GUEST_WORST_S + MARGIN_S
+
+
+def run_guest(transport, check=False, upgrade=False, timeout=None, program=None, env=None):
     """The guest's program over transport (an SSH command line without the remote command). Returns (answer, None),
     or (None, why) when it couldn't be run or its answer isn't the line it prints (then whether it restarted anything
-    isn't known). Only stdout is read (a size limit, a deadline); its stderr is dropped: it's the VM's text."""
+    isn't known; LATE as why: no answer within the deadline, deadline_for's unless TIMEOUT is given, after the program
+    was sent: it may have restarted the server). Only stdout is read (a size limit, a deadline); its stderr is dropped:
+    it's the VM's text. Interrupted (a signal, Ctrl-C), it ends its SSH command's process group before going on."""
+    timeout = deadline_for(transport) if timeout is None else timeout
     if not transport:
         return None, "no connection to the virtual computer was given"
     path = program or guest_program(env)
@@ -114,7 +136,7 @@ def run_guest(transport, check=False, upgrade=False, timeout=TIMEOUT_S, program=
             left = deadline - time.monotonic()
             if left <= 0:
                 _kill(p)
-                return None, f"no answer within {int(timeout)} s"
+                return None, LATE if not check else f"no answer within {int(timeout)} s"
             if not select.select([p.stdout], [], [], min(left, 0.5))[0]:
                 continue
             chunk = os.read(p.stdout.fileno(), 4096)
@@ -129,7 +151,10 @@ def run_guest(transport, check=False, upgrade=False, timeout=TIMEOUT_S, program=
             rc = p.wait(max(0.1, deadline - time.monotonic()))
         except subprocess.TimeoutExpired:
             _kill(p)
-            return None, f"no answer within {int(timeout)} s"
+            return None, LATE if not check else f"no answer within {int(timeout)} s"
+    except BaseException:           # interrupted: its SSH command doesn't outlive it
+        _kill(p)
+        raise
     finally:
         try:
             p.stdout.close()
@@ -161,13 +186,17 @@ def say(ans):
                 "and keys; reconnect if your viewer was open.")
     if r == "started":
         return "The live view's server wasn't running, so it was started."
+    if r == "failed" and ans["allinput"] == "none":
+        return f"Note: the live view's server wasn't running, and it couldn't be started: {TRY} to try again."
     if r == "failed":
         return (f"Note: the live view's server was stopped to restart it{f' ({waiting})' if behind else ''}, but it "
                 f"didn't come back: {TRY} to try again.")
     if r == "cannot":
-        return (f"Note: the live view's server has fallen behind ({waiting}), but it couldn't be restarted (its "
-                "password file or the desktop session isn't there); if the live view ignores your mouse or keyboard, "
-                "restart the computer (`metacomputer restart`).")
+        why = (f"has fallen behind ({waiting})" if behind else
+               "runs without the setting that keeps it from falling behind on your clicks and keys")
+        return (f"Note: the live view's server {why}, but it couldn't be restarted (its password file or the desktop "
+                "session isn't there); if the live view ignores your mouse or keyboard, restart the computer "
+                "(`metacomputer restart`).")
     if r == "needed" and behind:
         return (f"The live view's server has fallen behind ({waiting}): each click or key waits behind them. It's "
                 "restarted when a handoff opens, at `metacomputer view --open`, or when the user runs `metacomputer "
@@ -176,12 +205,16 @@ def say(ans):
 
 
 def failed_line(why):
+    if why == LATE:
+        return ("Note: the live view's server didn't answer in time, after it was asked to restart if it had fallen "
+                "behind: it may have restarted (reconnect if your viewer was open). If the live view ignores your mouse "
+                f"or keyboard, {TRY}.")
     return (f"Note: metacomputer couldn't check the live view's server ({why}). If the live view ignores your mouse or "
             f"keyboard, {TRY}.")
 
 
 def at_handoff(transport):
-    """Opening a handoff (lib/handoff.py, once the input reset is done and the dispatch lock let go): restart the
+    """Opening a handoff (lib/handoff.py, once its message is out and the dispatch lock let go): restart the
     live view's server when it has fallen behind or lacks the setting that keeps it from it. Returns (status, line):
     ("skipped", None) for a guest that has none or without a transport, ("said", line or None) after it ran, or
     ("failed", line). Never raises: the handoff is open whatever this does."""
@@ -196,14 +229,32 @@ def at_handoff(transport):
     return "said", say(ans)
 
 
-def for_view(transport, user, handoff_open, out=print):
-    """`metacomputer view --open`, before Screen Sharing opens (lib/input_reset.py for_view calls it). While a handoff
-    is open only at the user's own terminal (opening it restarted the server); otherwise for anyone, since the live
-    view is about to open. Says what it did in one line (nothing when there was nothing to do). Never raises."""
+def for_view(transport, user, out=print):
+    """`metacomputer view --open`, before Screen Sharing opens (lib/input_reset.py view_open calls it). At the user's
+    own terminal: checked and restarted when it has fallen behind or lacks the setting (upgrade), handoff or not.
+    Anyone else (an agent, the dialog's button), as view --open's input reset: under the dispatch lock held shared from
+    its look until the guest has answered (so a handoff can't open between them; LOCK_BUDGET_S at most), nothing while
+    a handoff is open (opening it saw to the server, and the person may be watching), only a read while another
+    controller is active (and what the person can run), else the same as the user's. Says what it did in one line
+    (nothing when there was nothing to do). Never raises."""
     try:
-        if not transport or not guest_program() or (handoff_open and not user):
+        if not transport or not guest_program():
             return
-        ans, why = run_guest(transport, upgrade=True)
+        if user:
+            ans, why = run_guest(transport, upgrade=True)
+        else:
+            import owners
+            with owners.dispatch(shared=True, timeout=owners.DISPATCH_WAIT_S):
+                if owners.open_handoff():
+                    return
+                if [o for o in owners.others() if o["active"]]:
+                    ans, why = run_guest(transport, check=True, timeout=min(deadline_for(transport), LOCK_BUDGET_S))
+                else:
+                    ans, why = run_guest(transport, upgrade=True, timeout=min(deadline_for(transport), LOCK_BUDGET_S))
+    except (TimeoutError, OSError):
+        out("Left the live view's server as it is: an action was on its way to the virtual computer, or a handoff is "
+            f"being opened. If the live view ignores your mouse or keyboard, {TRY}.")
+        return
     except Exception as e:  # view --open goes on whatever happens here
         out(failed_line(f"unexpected error: {type(e).__name__}"))
         return

@@ -715,7 +715,7 @@ or Keychain is read or touched.
   live view, and no input reset tried in the guest; for `macos approve` from an agent its own steps (run it in Terminal
   on the Mac's screen; it ends the handoff itself), never `handoff done`, and `--for approval` where the guest has none
   is refused; the default guest keeps its words and its reset. What the guest needs is worked out before anything is
-  recorded.
+  recorded. `input-reset --json` on a macOS computer (none needed) still prints one JSON object.
 - A handoff's commands name the computer (lib/handoff.py `cli_words`) when a command that names none wouldn't reach it:
   a macOS VM's and a non-default Ubuntu VM's (`view --open`, `handoff done` and `cancel`, the input-reset note, the
   needs_you action), `MCOMP_CONFIG=FILE` for a settings file elsewhere; the default computer's stay bare, and with
@@ -1852,7 +1852,7 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
 - `python3 tests/test_build_refusals.py` (12 checks): each refused `build` (the VM
   exists without `--replace`, a bad `EXTRA_PACKAGES` or `VIRTUAL_AUDIO`) leaves every
   key and `known_hosts` byte for byte unchanged and deletes nothing.
-- `python3 tests/test_handoff.py` (391 checks, about three minutes): `metacomputer handoff` and
+- `python3 tests/test_handoff.py` (403 checks, about three minutes): `metacomputer handoff` and
   `view --open`, with stand-ins (no VM). The handoff: open, done from elsewhere (the
   waiting command returns 0 with the user's note escaped), cancel (4), the time limit
   (124, recorded once even with nobody waiting), a stopped waiter (5) and `wait`, Enter,
@@ -1887,14 +1887,20 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   (lib/live_view_reset.py, a stand-in guest that reads the program it's sent): its one line parsed strictly (a backlog
   or unknown, how the server ran, what was done; garbage, another word, a second line, too long a number and escapes
   refused), the program sent to `python3 -I -` with the limit and `--upgrade` or `--check`, its answer read with limits
-  (SSH failing, not its line, too long, too slow), the person's line for each outcome (fallen behind: how many KB were
-  waiting and to reconnect), opening a handoff running it once after the input reset with the handoff open and the
-  dispatch lock let go (said in one line; nothing said when there's nothing to do; a note for SSH failing or an answer
-  with escapes, the handoff open anyway; not tried with `--transport 0`), `view --open` running it before Screen
-  Sharing opens (each outcome said before it opens, none of the VM's text in the output; not during a handoff but at
-  the user's own terminal), and `input-reset` (an agent's only reads it and says on stderr what the person can run,
-  the count alone on stdout; the user's own restarts with `--upgrade`, during their handoff too; `--check` only reads;
-  `--json` one object; exit 1 when it couldn't be checked; nothing at all past exit 4), `secrets approve` of a waiting one-time code request stopped too
+  (SSH failing, not its line, too long, too slow: after a restart was asked for, "may have restarted"), the deadline
+  from SSH's connect time for the place, the person's line for each outcome (fallen behind: how many KB were waiting
+  and to reconnect; failed with none running; couldn't restart for the setting alone), opening a handoff running it
+  once after the input reset with the handoff open and the dispatch lock let go, its line after the instructions
+  (nothing said when there's nothing to do; a note for SSH failing or an answer with escapes, the handoff open anyway;
+  not tried with `--transport 0`), `view --open` running it before Screen Sharing opens (each outcome said before it
+  opens, none of the VM's text in the output; from an agent under the dispatch lock held to the answer, only a read
+  while another controller is active, nothing during a handoff or when one opens while it looks; at the user's own
+  terminal always; for a guest without an input reset too, and only that part), `input-reset` (an agent's only reads
+  it and says on stderr what the person can run, the count alone on stdout; the user's own restarts with `--upgrade`,
+  during their handoff too; `--check` only reads; `--json` one object, at exit 4 too; `--json --check` a usage error;
+  exit 1 when it couldn't be checked; nothing at all past exit 4), and an interrupted wait ending its SSH command's
+  process group (the live view's and the input reset's),
+  `secrets approve` of a waiting one-time code request stopped too
   (`--json` before or after the id, `--scope`, a list that can't be read, an id it doesn't show) while an approval
   the list shows as another kind goes on, `give`, `fill --request` and a code `approve` passing this VM to the vault
   (and `approve` naming another VM refused), a fill naming another VM refused, a handoff that can't open

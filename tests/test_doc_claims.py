@@ -2851,21 +2851,37 @@ CLAIMS = [
     ("docs/commands.md", r"in your own terminal it's restarted when it has fallen behind on its viewers' input \(over "
                          r"(\d+) KiB waiting\)",
      lambda m: int(m[1]) * 1024 == live_view_reset.LIMIT_BYTES),
-    ("SECURITY.md", r"The handoff\s+runs it after the input reset, once the dispatch lock is let go",
+    ("SECURITY.md", r"The handoff\s+runs it after the input reset, once its message is out \(the announcement, the dialog, "
+                    r"the panel, the instructions\) and\s+the dispatch lock is let go",
      lambda m: (lambda h: 0 < h.find("input_reset.at_handoff(TRANSPORT))") < h.find("held.__exit__(None, None, None)")
-                < h.find("live_view_reset.at_handoff(TRANSPORT)") < h.find("instructions(rec, interactive, reset, steps, "
-                                                                           "live_view)"))(raw("lib/handoff.py"))),
-    ("SECURITY.md", r"an agent's `input-reset` only reads the queue and says what you can run, so an agent never drops\s+"
-                    r"a live view a person may be watching",
+                < h.find("told = announce(rec, interactive, a.purpose)") < h.find("instructions(rec, interactive, reset, steps)")
+                < h.find("live_view_reset.at_handoff(TRANSPORT)") < h.find('return wait_for(rec["id"], interactive, a.json)'))(
+                    py_top_fn("lib/handoff.py", "open_and_wait"))),
+    ("SECURITY.md", r"an agent's `input-reset` only reads the queue and says what\s+you can run",
      lambda m: "act = user and not check" in py_top_fn("lib/live_view_reset.py", "for_cli")
      and "run_guest(transport, check=not act, upgrade=act)" in py_top_fn("lib/live_view_reset.py", "for_cli")
-     and "if rc == 4:\n        return rc" in py_top_fn("lib/input_reset.py", "cli")),
-    ("SECURITY.md", r"`view --open` runs it\s+before Screen Sharing opens, during a handoff only at your own terminal",
-     lambda m: "(handoff_open and not user)" in py_top_fn("lib/live_view_reset.py", "for_view")
+     and (lambda c: c.index("if rc == 4:\n") < c.index("        return rc\n") < c.index("live_view_reset.for_cli("))(
+         py_top_fn("lib/input_reset.py", "cli"))),
+    ("SECURITY.md", r"`view --open` runs it\s+before Screen Sharing opens: at your own terminal always; from anything else "
+                    r"\(an agent, the dialog's button\) under the\s+dispatch lock held shared from its look until the guest "
+                    r"has answered, so a handoff can't open in between, never while\s+a handoff is open, and only a read "
+                    r"while another controller is active",
+     lambda m: (lambda f: f.index("with owners.dispatch(shared=True") < f.index("if owners.open_handoff():\n")
+                < f.index('if [o for o in owners.others() if o["active"]]:') < f.index("run_guest(transport, check=True")
+                < f.index("run_guest(transport, upgrade=True, timeout="))(py_top_fn("lib/live_view_reset.py", "for_view"))
      and raw("bin/metacomputer").find('"$LAB_ROOT/lib/input_reset.py" view') < raw("bin/metacomputer").find(
          'open "vnc://127.0.0.1:$VNC_PORT" || die')),
-    ("SECURITY.md", r"Its answer is one line read with a size limit and a deadline, of which only\s+numbers and fixed "
-                    r"words are taken",
+    ("SECURITY.md", r"as view --open's input reset \(for any guest\s+that has the program, whether or not it has an "
+                    r"input reset to do\)",
+     lambda m: view_open_live_view_own()),
+    ("SECURITY.md", r"a size limit and a deadline \(SSH's connect time for the place, the program's slowest case and a "
+                    r"margin: an answer that\s+doesn't come in time after it was asked to restart says the server may have "
+                    r"restarted\)",
+     lambda m: "return connect + GUEST_WORST_S + MARGIN_S" in py_top_fn("lib/live_view_reset.py", "deadline_for")
+     and "if why == LATE:" in py_top_fn("lib/live_view_reset.py", "failed_line")
+     and "it may have restarted" in py_top_fn("lib/live_view_reset.py", "failed_line")),
+    ("SECURITY.md", r"Its answer is one line read with\s+a size limit and a deadline .{0,260}?, of which only numbers and "
+                    r"fixed\s+words are taken",
      lambda m: live_view_reset.OUT_MAX <= 256 and live_view_reset.PARSE.pattern.startswith(rb"live-view backlog ([0-9]{1,12}|unknown)")
      and "m = PARSE.fullmatch(out or b\"\")" in py_top_fn("lib/live_view_reset.py", "parse")),
     ("SECURITY.md", r"A provider's computer gets a host key made\s+on your Mac, given to cloud-init and pinned before the first connection",
@@ -5233,6 +5249,18 @@ def view_reset_rules():
             and "lib/input_reset.py\" view --transport" in b and b.index("input_reset.py") < b.index('open "vnc://'))
 
 
+def view_open_live_view_own():
+    """view --open's live view part for any guest that has the program: bin/metacomputer runs lib/input_reset.py view
+    unless the guest has neither part (its SSH warning names both), and view_open runs the devices' part only for a
+    guest that has an input reset, the live view's part whatever it has."""
+    b = fn_src("bin/metacomputer", "view_open")
+    vo = py_top_fn("lib/input_reset.py", "view_open")
+    return ('if [ "$(mc_guest input_reset)" = none ] && [ -z "$(mc_guest live_view_reset)" ]; then' in b
+            and "virtual input devices and the live view's server were left as they are" in b
+            and ("    if guest_has_devices():\n        for_view(transport, out, user)\n"
+                 "    live_view_reset.for_view(transport, user, out)\n") in vo)
+
+
 def hub_reset_rules():
     """The hub's Chrome-guard reset: dispatch lock exclusively, the handoff, its own running calls, reset_now."""
     hb = hub_fn("input_reset")
@@ -5298,7 +5326,7 @@ def input_reset_guarded():
     return ('exec "$PY" "$LAB_ROOT/lib/input_reset.py" reset "$@" --transport' in fn_src("bin/metacomputer", "do_input_reset")
             and "user = owners.at_user_terminal((0,)) if user is None else user" in fc
             and "user = owners.at_user_terminal((0,))\n" in cl and "user=user)" in cl
-            and cl.index("if rc == 4:\n        return rc") < cl.index("live_view_reset.for_cli(")
+            and cl.index("if rc == 4:\n") < cl.index("        return rc\n") < cl.index("live_view_reset.for_cli(")
             and "if h and not user:" in fc and fc.index("if h and not user:") < fc.index("reset_now(") and "return 4" in fc)
 
 

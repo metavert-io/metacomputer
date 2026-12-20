@@ -691,6 +691,14 @@ def misc_checks():
         check("view --open from an agent, the VM running without its window: refused (it would restart it, closing its "
               "apps), naming the command for the user", r.returncode == 1 and "ask the user to run metacomputer --vm "
               "mac1 view --open in Terminal on the Mac's screen" in r.stderr and not b.acted(), r.stderr[-300:])
+        r = b.run("--vm", "mac1", "input-reset", "--json")
+        try:
+            j = json.loads(r.stdout)
+        except ValueError:
+            j = None
+        check("input-reset --json on a macOS computer (no input reset needed): still one JSON object, exit 0",
+              r.returncode == 0 and isinstance(j, dict) and j.get("devices") is None and j.get("live_view") is None
+              and "needs no input reset" in j.get("note", ""), (r.returncode, r.stdout[-300:]))
         if ARM:
             for args, words in (
                     # where a macOS computer can be is each place's manifest's word now (lib/placement.py os-ok)

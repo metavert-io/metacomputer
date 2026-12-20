@@ -115,6 +115,9 @@ def run_guest(transport, check=False, timeout=RESET_TIMEOUT_S, env=None, capture
         except subprocess.TimeoutExpired:
             _kill(p)
             return None, f"no answer within {int(timeout)} s"
+    except BaseException:           # interrupted (a signal, Ctrl-C): its SSH command doesn't outlive it
+        _kill(p)
+        raise
     finally:
         try:
             p.stdout.close()
@@ -278,17 +281,25 @@ def at_open_handoff(transport, hid):
     return ("removed" if n else "none"), n
 
 
-def view_open(transport, out=print):
-    """`metacomputer view --open`: the driver's leftover devices (for_view), then the live view's server
-    (lib/live_view_reset.py for_view: restarted when it has fallen behind; during a handoff only at the user's own
-    terminal). Always returns 0: view --open goes on."""
-    user = owners.at_user_terminal((0,))
-    for_view(transport, out, user)
+def guest_has_devices():
+    """Whether the computer's guest has an input reset (its manifest's provides.input_reset isn't "none"); unknown
+    counts as yes (the guest's own command then says what it found)."""
     try:
-        handoff_open = bool(owners.open_handoff())
+        from guestkit import manifests, registry
+        return manifests.manifest(registry.of_env())["provides"]["input_reset"]["kind"] != "none"
     except Exception:
-        handoff_open = True                  # can't tell: leave the live view as it is, unless it's the user's terminal
-    live_view_reset.for_view(transport, user, handoff_open, out)
+        return True
+
+
+def view_open(transport, out=print):
+    """`metacomputer view --open`: the driver's leftover devices (for_view, for a guest that has an input reset), then
+    the live view's server (lib/live_view_reset.py for_view, for a guest that declares it; it decides on its own: at the
+    user's own terminal always, anyone else under the dispatch lock, never during a handoff, only a read while another
+    controller is active). Always returns 0: view --open goes on."""
+    user = owners.at_user_terminal((0,))
+    if guest_has_devices():
+        for_view(transport, out, user)
+    live_view_reset.for_view(transport, user, out)
     return 0
 
 
@@ -377,14 +388,18 @@ def cli(transport, check=False, as_json=False, out=None):
     """`metacomputer input-reset [--check] [--json]`: the driver's devices (for_cli), then, unless the user has the
     computer (exit 4: nothing more is done), the live view's server (lib/live_view_reset.py for_cli: restarted at the
     user's own terminal when it has fallen behind, read otherwise). The count stays alone on stdout; what the live view's
-    part says goes to stderr. --json: one object on stdout instead ({"devices": count or null, "live_view": its answer,
-    {"error": why} or null}). The devices' exit status, else 1 when the live view's part couldn't be checked."""
+    part says goes to stderr. --json: one object on stdout instead, whatever happens ({"devices": count or null,
+    "live_view": its answer, {"error": why} or null}, and "refused" at exit 4). The devices' exit status, else 1 when
+    the live view's part couldn't be checked."""
     import json
     out = out or (lambda t: print(t, flush=True))
     user = owners.at_user_terminal((0,))
     got = {}
     rc = for_cli(transport, check, emit=(lambda n: got.__setitem__("devices", n)) if as_json else None, user=user)
     if rc == 4:
+        if as_json:
+            out(json.dumps({"devices": None, "live_view": None,
+                            "refused": "the user has the computer (a handoff is open): only their own terminal goes on"}))
         return rc
     ok, ans, line = live_view_reset.for_cli(transport, check, user)
     if line:
