@@ -1139,12 +1139,42 @@ content wasn't one, can't make a read it couldn't look at seem whole. A page
 that only talks about CAPTCHAs carries none of the marks it looks for. `BOT_CHECK=note`
 keeps the note and the event without refusing; `off` turns both off.
 
+A check built into a form (a sign-up or contact form's "I'm not a robot" box) stays on the
+page whether it's ticked or not, so a whole read never stops showing it. When you end a
+`metacomputer handoff --why captcha` by handing the computer back (**Hand back** in the panel,
+`metacomputer handoff done` at your own terminal, or Enter where `handoff` waits there), each
+window marked at that moment counts as cleared by you, if the hub's last read of it showed the
+check in full. The hub learns how a handoff ended only from its record, which only
+`lib/handoff.py` writes and which ends as done only from those routes of yours (never from an
+agent's session or a process without your terminal), never from a call's arguments or a page's
+text: a cancel, the time limit or the agent's own cancel clears nothing. For a cleared window it
+keeps, in memory, the check's kind, the window's title and site (from the browser's own address
+bar) at that read, and the texts the marks matched (at most 8, each cut to 120 characters). A
+read that shows the same kind with the same title and site and only those texts doesn't mark the
+window again: its note says you handled the check (and when), that its widget is still on the
+page and mustn't be clicked, ticked or typed into, and to hand the computer back to you when the
+site needs it ticked again or for the final submit. The rest of the form can then be filled. What
+stays refused there (`bot_check`, with a `reason`): an element token on the check's widget (each
+row a mark matched, the rows inside it, and the rows it sits in up to the nearest frame or
+document, as the whole read that handed the token out showed them; the hub keeps these rows for
+the last 64 reads), `set_value` on those rows, pixel input aimed at the window or at the desktop
+(clicks, drags, the mouse-button tools, and typing or keys with x and y: the hub can't tell where
+the widget is), and whatever it can't place (an element token from a read it didn't see whole
+showing the check, an element named by role, name, index or page ref, a step or name it can't
+resolve). Scrolling and moving the cursor stay allowed. The clearance ends, and the next read
+that shows a check marks the window again, when the window's title or site changes, a text the
+marks match appears that wasn't there (the image challenge's frame, say), the kind changes, the
+window goes, a new driver runtime starts, 30 minutes have passed since the hand-back, or
+`BOT_CHECK` changes; a whole read without the check ends it too.
+
 This is for the agent's sake (no flailing at a check it mustn't pass), not a boundary:
 a page can hide the marks, or fake them to stop Claude in that window, and the hub sees
 only what the accessibility tree and the title say in that read (a check drawn only in
 pixels isn't seen, nor one past where the driver cut a read short or outside its `query`;
 the hub's own look stops after a read's first 400,000 characters of text and 256 content
 parts, and a read longer than that lifts no mark). Page-mode tools addressed by `target_id` aren't matched to the window.
+On a window you cleared, keys sent to the focused element aren't policed: Tab, then Space,
+could reach the check's box. The hub refuses only what it can place on the widget.
 
 ## Browsers of their own (`metacomputer web gpu|debug|read|page`) and traces
 
@@ -1220,7 +1250,11 @@ content"):
 
 Rows inside a marked row are covered by it. Right after a page opens, rows in plain view
 can lack frames for a moment; the driver doesn't call those off-screen, so they aren't
-marked, while the frames that are there are already right. Text hidden with `display:none`,
+marked, while the frames that are there are already right. The driver's own note on a row
+it calls off-screen isn't page text: the row's description when it starts "off-screen:", and
+a label or value that is that note word for word ("off-screen: scroll it into view before a
+pixel action; element actions still reach it", which a row with no text of its own gets as
+its label); a label or value that only starts like it still counts. Text hidden with `display:none`,
 `visibility:hidden` or `aria-hidden` never reached either browser's tree in our
 tests, and Chrome's page snapshots leave out CSS-hidden text themselves, so Claude
 doesn't read it and there is nothing to mark.

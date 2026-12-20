@@ -7,14 +7,22 @@ tells the agent to hand the computer to the user (`metacomputer handoff --why ca
 and (BOT_CHECK=on) refuses acting calls aimed at that window until a fresh read of it no longer shows the check.
 A page that only talks about CAPTCHAs (an article, docs) carries none of these marks.
 
-Only fixed wording is matched, and only the kind found leaves this module: never page text. The check is for the
-agent's sake (not flailing at a check it mustn't pass), not a security boundary: a page can hide or fake the marks.
+Only fixed wording is matched, and only the kind found leaves this module for anything outside the hub: never page
+text. The hub keeps, in memory, the short texts the marks matched (scan: at most MAX_MATCHES of MATCH_MAX characters)
+and which rows of a read are the check's widget (widget_rows), to tell whether a check the person handled is still the
+one they handled. The check is for the agent's sake (not flailing at a check it mustn't pass), not a security
+boundary: a page can hide or fake the marks.
 """
 import json
 import re
+import time
 
 MAX_SCAN = 400_000                      # characters of a read's text looked at: a read with more isn't checked whole
 MAX_BLOCKS = 256                        # content parts looked at: likewise
+MAX_MATCHES = 8                         # distinct texts the marks matched that scan reports (more: it says so)
+MATCH_MAX = 120                         # characters kept of each
+MAX_WIDGET_ROWS = 1024                  # rows a widget can have (widget_rows): more, and its rows aren't told apart
+MAX_WIDGET_MATCHES = 64                 # rows a mark matches that widget_rows walks from: likewise
 
 # (kind, what it is for a person, pattern). Matched case-insensitively against each tree row and the title.
 # The rows look like `- [12] check box "I'm not a robot" [actions=[...]]`; names are in double quotes. A challenge's
@@ -90,40 +98,122 @@ def title_of(res):
 
 
 def scan(res):
-    """(kind, checked): the kind of human check a window read shows, or None, and whether the whole read was looked
-    at. checked is False when a part that holds its text isn't in a read's shape or isn't looked at (_texts), when the
-    read holds no text at all (no text part, no tree: nothing of the window to look at), when its text runs past
-    MAX_SCAN (what's past it isn't looked at), or when the scan failed: then None means "couldn't tell", never "nothing
-    there" (a kind found in what was looked at still counts). An error result is checked and shows none. Never
-    raises."""
+    """(kind, checked, matches): the kind of human check a window read shows, or None, whether the whole read was
+    looked at, and the texts the marks matched in it. checked is False when a part that holds its text isn't in a
+    read's shape or isn't looked at (_texts), when the read holds no text at all (no text part, no tree: nothing of
+    the window to look at), when its text runs past MAX_SCAN (what's past it isn't looked at), or when the scan failed:
+    then None means "couldn't tell", never "nothing there" (a kind found in what was looked at still counts). The kind
+    is the first one found, in the read's order and then MARKS's. matches: every distinct text a mark (the title's
+    included) matched, each cut to MATCH_MAX characters, in the order found, () when none did; None when there were
+    more than MAX_MATCHES, or when not all of the read was looked at, so it's never taken for all there is. An error
+    result is checked and shows none. Never raises."""
     try:
         if not isinstance(res, dict):
-            return None, False
+            return None, False, None
         if res.get("isError"):
-            return None, True
+            return None, True, ()
         texts, whole = _texts(res)
-        if TITLE_RX.search(title_of(res)):
-            return "cloudflare_title", whole
+        found, over = [], False
+
+        def add(text):
+            nonlocal over
+            text = text[:MATCH_MAX]
+            if text not in found:
+                if len(found) >= MAX_MATCHES:
+                    over = True
+                else:
+                    found.append(text)
+        kind = None
+        m = TITLE_RX.search(title_of(res))
+        if m:
+            kind = "cloudflare_title"
+            add(m.group(0).strip())
         if not any(texts):
-            return None, False
-        budget = MAX_SCAN
+            return (None, False, None) if kind is None else (kind, whole, tuple(found) if whole else None)
+        budget, cut = MAX_SCAN, False
         for i, t in enumerate(texts):
             chunk = t[:budget]
             budget -= len(chunk)
-            for kind, _label, rx in _RX:
-                if rx.search(chunk):
-                    return kind, whole
+            for k, _label, rx in _RX:
+                for hit in rx.finditer(chunk):
+                    kind = kind or k            # the first kind found, as it always was
+                    add(hit.group(0))
+                    if over:
+                        break
+                if over:
+                    break
+            if over:
+                break
             if len(chunk) < len(t) or (budget <= 0 and any(texts[i + 1:])):
-                return None, False
-        return None, whole
+                if kind is None:
+                    return None, False, None
+                cut = True
+                break
+        if kind is None:
+            return None, whole, () if whole else None
+        return kind, whole, (tuple(found) if whole and not cut and not over else None)
     except Exception:
-        return None, False
+        return None, False, None
 
 
 def detect(res):
     """The kind of human check a window read shows, or None (also when it couldn't be checked: scan tells the two
     apart). Never raises."""
     return scan(res)[0]
+
+
+# A tree row as Cua Driver writes it: indentation, "- ", "[N] " when it can be acted on, the role, then its name and the
+# rest (`- [184] check box "I'm not a robot" value="..." [actions=[click]]`, `- internal frame = "reCAPTCHA"`).
+ROW_LINE = re.compile(r"( *)- (?:\[(\d{1,9})\] )?([a-z][a-z ]{0,40}?)(?: = \"| \"| \[|$)[^\n]*")
+FRAME_ROLES = re.compile(r"(?:internal )?frame|iframe|document(?: [a-z]+)?")
+
+
+def widget_rows(tree):
+    """The rows of a read's whole tree (tree_markdown) that are a human check's widget, by their [N]: each row a mark
+    matches, every row inside one, and the rows one sits in up to the nearest frame, document or internal-frame row
+    (that row included: the widget's own frame or document). frozenset() when no row matches; None when the tree
+    can't be read row by row (not text, more than MAX_SCAN characters, a line that isn't a row), a mark matches more
+    than MAX_WIDGET_MATCHES rows or the widget has more than MAX_WIDGET_ROWS rows: then no row of it can be told apart
+    from the widget. Each matched row's walk is bounded by the tree, so the whole costs at most MAX_WIDGET_MATCHES
+    passes over it. Never raises."""
+    try:
+        if not isinstance(tree, str) or len(tree) > MAX_SCAN:
+            return None
+        rows = []                                    # (indent, [N] or None, role, the line)
+        for line in tree.split("\n"):
+            if not line.strip():
+                continue
+            m = ROW_LINE.fullmatch(line)
+            if not m:
+                return None
+            rows.append((len(m.group(1)), int(m.group(2)) if m.group(2) else None, m.group(3).strip(), line))
+        out, hits = set(), 0
+        for i, (depth, n, _role, line) in enumerate(rows):
+            if not any(rx.search(line) for _k, _l, rx in _RX):
+                continue
+            hits += 1
+            if hits > MAX_WIDGET_MATCHES:
+                return None
+            out.add(n)
+            j = i + 1
+            while j < len(rows) and rows[j][0] > depth:      # the rows inside it
+                out.add(rows[j][1])
+                j += 1
+            level, j = depth, i - 1
+            while j >= 0 and level > 0:                      # the rows it sits in, up to its frame or document
+                d2, n2, r2, _l2 = rows[j]
+                if d2 < level:
+                    out.add(n2)
+                    level = d2
+                    if FRAME_ROLES.fullmatch(r2):
+                        break
+                j -= 1
+            if len(out) > MAX_WIDGET_ROWS + 1:
+                return None
+        out.discard(None)
+        return frozenset(out) if len(out) <= MAX_WIDGET_ROWS else None
+    except Exception:
+        return None
 
 
 # For a client whose agent has no shell on the Mac (the hub's host "no-shell": lib/mcp_hub.py words_for): the same
@@ -173,6 +263,56 @@ REFUSED_NO_SHELL = ("Refused by the metacomputer hub (bot check): {where} showed
 def refusal(kind, window_id, host="shell"):
     return (REFUSED_NO_SHELL if host == "no-shell" else REFUSED).format(
         where=f"window {window_id}" if isinstance(window_id, int) else "the window", what=LABEL.get(kind, "a human check"))
+
+
+# A check the person handled: they ended a `handoff --why captcha` with Hand back or `handoff done` while the window
+# showed it, and its widget is still on the page (a form's built-in check stays whether it's ticked or not). The hub
+# keeps refusing the widget and pixel input there (lib/hubguards/human_checks.py cleared_why) and says so here.
+HAND_BACK = "hand the computer back to them with `metacomputer handoff --why captcha --say \"<what to do, and where>\"`"
+
+
+def clock(at):
+    """A hand-back's time as this Mac shows it (HH:MM), or "?" when it isn't one."""
+    try:
+        return time.strftime("%H:%M", time.localtime(at))
+    except (TypeError, ValueError, OverflowError, OSError):
+        return "?"
+
+
+def cleared_note(kind, window_id, at, host="shell"):
+    """The note on a read of a window whose check the person handled at `at`, and which still shows the same check."""
+    what = LABEL.get(kind, "a human check")
+    where = f"window {window_id}" if isinstance(window_id, int) else "this window"
+    step = NO_SHELL_STEP if host == "no-shell" else HAND_BACK
+    return (f"metacomputer hub: bot check: {where} shows {what} that the person handled at {clock(at)} (they handed the "
+            "computer back). Its widget is still on the page: don't click, tick or type into it. The rest of the window "
+            "is yours: act through element tokens from a whole read of it (no query, no since); the widget's own rows "
+            "and pixel input aimed there stay refused (the hub can't tell where the widget is), and scrolling works. "
+            f"When the site needs the check ticked again, or for the final submit, {step}. Checked: the check's kind, "
+            "the window's title and site, and the check's wording are what they were at the hand-back; a change marks "
+            "the window again.")
+
+
+CLEARED_REFUSED = {
+    "widget": ("Refused by the metacomputer hub (bot check): this call's element is part of {what} in {where}, which "
+               "the person handled at {at}; its widget is still on the page. Don't click, tick or type into it: when the "
+               "site needs it ticked again, or for the final submit, {step}. Nothing was sent."),
+    "pixels": ("Refused by the metacomputer hub (bot check): {where} still shows {what}, which the person handled at "
+               "{at}, and the hub can't tell where its widget is, so pixel input aimed there is refused. Act through "
+               "element tokens from a whole read of the window (no query, no since); scrolling works. Nothing was "
+               "sent."),
+    "unclear": ("Refused by the metacomputer hub (bot check): {where} still shows {what}, which the person handled at "
+                "{at}, and the hub can't tell whether this call reaches its widget (an element token from a read it "
+                "didn't see whole, a target by role, name or page ref, or a step it can't resolve). Read the window "
+                "whole (no query, no since) and act through an element token from that read. Nothing was sent."),
+}
+
+
+def cleared_refusal(kind, window_id, at, why, host="shell"):
+    """What an acting call gets on a window whose check the person handled: why is "widget", "pixels" or "unclear"."""
+    return CLEARED_REFUSED.get(why, CLEARED_REFUSED["unclear"]).format(
+        where=f"window {window_id}" if isinstance(window_id, int) else "the window", what=LABEL.get(kind, "a human check"),
+        at=clock(at), step=NO_SHELL_STEP if host == "no-shell" else HAND_BACK)
 
 
 def event_of(kind, host=None):

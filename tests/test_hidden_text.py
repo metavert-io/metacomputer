@@ -111,6 +111,35 @@ def normalized(res):
     return out
 
 
+def offscreen_note_checks():
+    """A row with no name or value of its own that the driver calls off-screen gets the driver's note as its label as
+    well as its description (an empty section or list item on a long form): the note is the driver's words, not page
+    text, so the row isn't reported; real text beside the note still is."""
+    print("the driver's off-screen note on rows without text of their own")
+    note_text = hidden_text.DRIVER_OFFSCREEN_NOTE
+    res = fixture("firefox-full-both.json")
+    els = res["structuredContent"]["elements"]
+    hotel = next(e for e in els if str(e.get("label") or "").startswith("HOTEL"))
+    top = max(e["element_index"] for e in els)
+    els.append(dict(hotel, element_index=top + 1, element_token=f"s00000002:{top + 1}", label=note_text,
+                    description=note_text, value=None, role="section"))
+    els.append(dict(hotel, element_index=top + 2, element_token=f"s00000002:{top + 2}", label="\u200b" + note_text,
+                    description=note_text, value=note_text, role="list item"))
+    els.append(dict(hotel, element_index=top + 3, element_token=f"s00000002:{top + 3}",
+                    label="off-screen: PAPA-AFTER this page text follows the driver's words and holds a long sentence.",
+                    description=note_text, value=None, role="section"))
+    s = hidden_text.apply("get_window_state", res, {"added_elements": True})
+    field = res["structuredContent"].get(hidden_text.FIELD) or {}
+    quotes = [it["excerpt"] for it in field.get("items") or []]
+    m = marked(res)
+    check("an off-screen row whose label (or value) is only the driver's note isn't reported as hidden text",
+          not any(q.startswith("off-screen: scroll it into view") for q in quotes), quotes)
+    check("…real hidden text of 40 or more characters on an off-screen row still is (the note as its description)",
+          "no_size" in m.get("HOTEL", {}).get("hidden", []) and s["hidden"] == 8, (sorted(m), s.get("hidden")))
+    check("…and so is page text that only starts like the note (never dropped by prefix)",
+          any("PAPA-AFTER" in q for q in quotes), quotes)
+
+
 # --- real reads -------------------------------------------------------------------------------------------------
 def real_reads():
     print("real reads of the test page (Firefox and Chrome, Cua Driver 0.53.0)")
@@ -955,6 +984,7 @@ def hub_checks():
 def main():
     try:
         real_reads()
+        offscreen_note_checks()
         unchanged_text()
         pattern_checks()
         limit_checks()

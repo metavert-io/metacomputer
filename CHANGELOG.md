@@ -49,6 +49,28 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ### Fixed
 
+- **A form whose human check is built into the page can be filled after you hand the computer back** (`BOT_CHECK=on`;
+  `lib/hubguards/human_checks.py`, `lib/botcheck.py`, `lib/owners.py`; SECURITY.md "Human checks on screen"). A sign-up
+  or contact form's "I'm not a robot" box stays on the page whether it's ticked or not, so every read marked the window
+  again and its form stayed locked, even after `metacomputer handoff --why captcha` and your Hand back. Now, when you end
+  such a handoff with Hand back, `handoff done` at your terminal or Enter where it waits (the handoff's record, which
+  only those routes of yours end as done; a cancel, the time limit or the agent's own cancel clear nothing), each window
+  marked then counts as cleared by you: a read that shows the same check, with the same title and site and only the
+  texts the marks matched then (at most 8, kept in memory), gets a note saying you handled it at that time and to hand
+  the computer back for the check and the submit, instead of a mark. Only the check's widget stays refused there (its
+  rows by element token, from the whole read that handed the token out), with pixel input aimed at the window and what
+  the hub can't place; scrolling and keys to the focused element aren't (a stated limit). A change of title, site,
+  kind or wording, the window going, a new driver runtime, 30 minutes or a change of `BOT_CHECK` ends it, and the next
+  read that shows a check marks the window again. The skill and the hub's instructions say how to work such a form:
+  hand over first ("look it over and hand back"), fill it, then hand over again for the check and the submit.
+  `BOT_CHECK=note` and `off` are unchanged. Tests: `tests/test_hub.py` ("a human check the person handled"),
+  `tests/test_botcheck.py` (what the marks matched, the widget's rows; a fixture with a real widget's rows on an
+  invented form), `tests/test_doc_claims.py`; the parity corpus's hub instructions recorded again.
+- **Empty rows a long form has off-screen aren't reported as hidden text** (`lib/hidden_text.py`; SECURITY.md "Hidden
+  page text"). The driver gives a row with no name or value of its own (an empty section or list item) its own
+  off-screen note as its label, so on a long form each such row was reported as hidden text quoting that note. That
+  note, word for word, isn't page text any more; text a page puts after "off-screen:" still is. Tests:
+  `tests/test_hidden_text.py` ("the driver's off-screen note on rows without text of their own").
 - **A Shop purchase waits for the required audit sinks, as a card purchase does** (`payments/shop/vault/ShopServer.swift`;
   SECURITY.md "The audit log, and sending it off this Mac" and "Paying for things", docs/payments.md "The audit trail").
   With a required audit sink (`secrets audit-sink add NAME ... --required`) every use must reach it before it goes ahead,

@@ -420,6 +420,21 @@ def human_checks_checks():
     human_checks.mark(Stand(bot_mode="off", mark_bot_check=lambda *a: marked.append(1)),
                       hubguards.Result({"tool": "get_window_state", "client": None}, {}, {}, None))
     check("BOT_CHECK=off marks nothing", not marked)
+    # A window whose check the person handled (bot_cleared): only what reaches its widget is refused, saying why.
+    for why in ("widget", "pixels", "unclear"):
+        hub = Stand(bot_mode="on", bot_marks={}, bot_cleared={7: {}}, host_of=lambda c: "shell",
+                    bot_cleared_target=lambda n, a, why=why: (7, "recaptcha", why, 1766250000.0))
+        out = human_checks.gate(hub, call_of("click", {"window_id": 7}))
+        check(f"a call that could reach a handled check's widget is refused ({why}): bot_check, with the reason, when it "
+              "was handled, and a hint that names no command", isinstance(out, Refusal)
+              and out.structured["code"] == "bot_check" and out.structured["reason"] == why
+              and out.structured["handled_at"] == 1766250000 and out.structured["hint"] == human_checks.CLEARED_HINTS[why]
+              and "metacomputer" not in out.structured["hint"] and out.text.endswith("Nothing was sent."), out and out.text)
+    hub = Stand(bot_mode="on", bot_marks={}, bot_cleared={7: {}}, bot_cleared_target=lambda n, a: None)
+    check("…and one that doesn't (a field beside it, scrolling) goes on",
+          human_checks.gate(hub, call_of("click", {"window_id": 7})) is None)
+    hub.bot_mode, hub.bot_cleared_target = "note", lambda n, a: (7, "recaptcha", "widget", 0.0)
+    check("…BOT_CHECK=note refuses nothing there either", human_checks.gate(hub, call_of("click", {"window_id": 7})) is None)
 
 
 def chrome_guard_checks():

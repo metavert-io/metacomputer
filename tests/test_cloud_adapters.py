@@ -536,7 +536,7 @@ LINT_ALLOW = [
      "a website's bot check, as above"),
     ('lib/botcheck.py', 'LABEL["cloudflare_title"] = "Cloudflare\'s \\"Just a moment\\" page"',
      "a website's bot check, as above"),
-    ('lib/botcheck.py', 'return "cloudflare_title"',
+    ('lib/botcheck.py', 'kind = "cloudflare_title"',
      "a website's bot check, as above"),
     ('lib/storage.py', 'return "Cloudflare"',
      'Cloudflare R2 named as an S3-compatible store for a storage folder, not the provider'),

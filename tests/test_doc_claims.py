@@ -3316,7 +3316,7 @@ CLAIMS = [
                     r"can't make a read it couldn't look at seem whole",
      lambda m: pipeline("RESULT")[0] == "human_checks.look" and masks_first()
      and "r.bot_scan = botcheck.scan(r.res)" in step_src("human_checks.look")
-     and "kind, checked = r.bot_scan if r.bot_scan is not None else (None, False)" in hub_fn("mark_bot_check")
+     and "kind, checked, matches = r.bot_scan if r.bot_scan is not None else (None, False, None)" in hub_fn("mark_bot_check")
      and "botcheck.scan(" not in hub_fn("mark_bot_check")),
     ("SECURITY.md", r"A read the check can't look at in full lifts no mark: a part of it that isn't in a read's shape "
                     r"\(content that isn't a list, say\), more than ([\d,]+) characters of text or (\d+) content parts "
@@ -3325,6 +3325,37 @@ CLAIMS = [
     ("SECURITY.md", r"the hub's own look stops after a read's first ([\d,]+) characters of text and (\d+) content parts, "
                     r"and a read longer than that lifts no mark",
      lambda m: bot_limits(m) and unchecked_reads()),
+    # A check the person handled (lib/hubguards/human_checks.py bot_handed_back, cleared_why; owners.handed_back)
+    ("SECURITY.md", r"each window marked at that moment counts as cleared by you, if the hub's last read of it showed the "
+                    r"check in full",
+     lambda m: 'owners.handed_back(rec, why="captcha", now=now)' in hub_fn("bot_handed_back")
+     and 'seen["matches"] is None' in hub_fn("bot_handed_back") and "t > at" in hub_fn("bot_handed_back")
+     and "self.bot_handed_back(now)" in hub_fn("mark_bot_check") and "self.bot_handed_back(now)" in hub_fn("bot_target")),
+    ("SECURITY.md", r"The hub learns how a handoff ended only from its record, which only `lib/handoff.py` writes and which "
+                    r"ends as done only from those routes of yours \(never from an agent's session or a process without "
+                    r"your terminal\), never from a call's arguments or a page's text: a cancel, the time limit or the "
+                    r"agent's own cancel clears nothing",
+     lambda m: handed_back_only_by_the_person()),
+    ("SECURITY.md", r"and the texts the marks matched \(at most (\d+), each cut to (\d+) characters\)",
+     lambda m: int(m[1]) == botcheck_mod().MAX_MATCHES and int(m[2]) == botcheck_mod().MATCH_MAX
+     and "set(matches) <= clear[\"matches\"]" in hub_fn("mark_bot_check")
+     and "title == clear[\"title\"] and site == clear[\"site\"]" in hub_fn("mark_bot_check")),
+    ("SECURITY.md", r"the hub keeps these rows for the last (\d+) reads",
+     lambda m: int(m[1]) == human_checks_mod().MAX_ROW_READS
+     and "self._remember(self.bot_rows, sid, (wid, rows), MAX_ROW_READS)" in hub_fn("keep_rows")),
+    ("SECURITY.md", r"Scrolling and moving the cursor stay allowed",
+     lambda m: human_checks_mod().FREE_TOOLS == ("scroll", "move_cursor") and "if tool in FREE_TOOLS" in hub_fn("cleared_why")),
+    ("SECURITY.md", r"(\d+) minutes have passed since the hand-back, or `BOT_CHECK` changes",
+     lambda m: int(m[1]) * 60 == human_checks_mod().BOT_MARK_MAX_S
+     and 'c["mode"] == self.bot_mode and 0 <= now - c["at"] <= BOT_MARK_MAX_S' in hub_fn("clearance_holds")
+     and "self.page_site(wid) == c[\"site\"]" in hub_fn("clearance_holds")
+     and "self.bot_cleared.clear()" in hub_fn("_reset_runtime")),
+    ("SECURITY.md", r"On a window you cleared, keys sent to the focused element aren't policed",
+     lambda m: "if tool in KEY_TOOLS:\n            return None" in hub_fn("cleared_why")),
+    ("SECURITY.md", r'a label or value that is that note word for word \("([^"]+)"',
+     lambda m: m[1] == hidden_text.DRIVER_OFFSCREEN_NOTE and hidden_text._driver_note("\u200b" + m[1])
+     and not hidden_text._driver_note("off-screen: " + "x" * 50)
+     and "not _driver_note(e.get(\"label\"))" in raw("lib/hidden_text.py")),
     ("SECURITY.md", r"with the kind only, never page text",
      lambda m: 'return (f"Claude is stopped at {LABEL.get(kind, \'a human check\')}: it needs you to complete it",' in raw("lib/botcheck.py")
      and '{"kind": kind if kind in KINDS else "generic"})' in raw("lib/botcheck.py")),
@@ -4793,12 +4824,46 @@ def step_src(name):
     return m.group(1) if m else ""
 
 
+def botcheck_mod():
+    import botcheck
+    return botcheck
+
+
+def human_checks_mod():
+    from hubguards import human_checks
+    return human_checks
+
+
+def handed_back_only_by_the_person():
+    """owners.handed_back counts a record only when the person ended it as done from their own routes (lib/handoff.py
+    writes "done" only from the user's terminal, Enter where it waits there, and the panel), for the reason asked; the hub
+    asks the record and nothing else (no call's arguments, no page)."""
+    t = 1_000_000.0
+    base = {"v": 1, "id": "h-000000000001", "status": "done", "why": "captcha", "opened": t, "deadline": t + 600,
+            "ended": t + 60, "ended_from": "mac_panel"}
+    yes = [dict(base, ended_from=f) for f in ("terminal", "enter", "mac_panel")]
+    no = [dict(base, status="cancelled", ended_from="terminal"), dict(base, status="cancelled", ended_from="claude_session"),
+          dict(base, status="timed_out", ended_from="time_limit"), dict(base, ended_from="process"),
+          dict(base, ended_from="claude_session"), dict(base, why="login"), dict(base, unreadable=True),
+          dict(base, ended=t + 9999), None]
+    body = hub_fn("bot_handed_back")
+    hand = raw("lib/handoff.py")
+    return (owners.HANDOFF_PERSON_DONE == ("terminal", "enter", "mac_panel")
+            and all(owners.handed_back(r, why="captcha", now=t + 120) for r in yes)
+            and not any(owners.handed_back(r, why="captcha", now=t + 120) for r in no)
+            and "rec = owners.handoff_record()" in body and "args" not in body
+            and 'ended_from = "terminal" if interactive else ("claude_session" if own_session else "process")' in hand
+            and 'if to == "done" and not interactive:' in hand and 'end(hid, to, "mac_panel")' in hand
+            and '"done", "enter")' in hand)
+
+
 def decided_before_logs():
     """Each check marks itself decided (r.decided) right after its word is on the answer, before its log line: the bot
-    check in each of its three branches, the hidden-text check after apply() and after its failure note."""
+    check in each of its five branches (unchecked, a check the person handled, a check, a mark lifted, a clearance
+    ended), the hidden-text check after apply() and after its failure note."""
     bot, hidden = hub_fn("mark_bot_check"), hub_fn("mark_hidden_text")
     dec = "r.decided.add(name_of(mark))"
-    ok = bot.count(dec) == 3 and hidden.count(dec) == 2
+    ok = bot.count(dec) == 5 and hidden.count(dec) == 2
     for body in (bot, hidden):
         for part in body.split(dec)[1:]:
             ok = ok and part.lstrip().startswith(("self.note(", "if not summary:"))
@@ -4931,8 +4996,8 @@ def unchecked_reads():
              {"structuredContent": {"window_id": 7}},
              {"content": {"bad": "shape"}, "structuredContent": {"tree_markdown": "- [1] text \"hello\""}})
     body = hub_fn("mark_bot_check")
-    return (all(botcheck.scan(r) == (None, False) for r in reads)
-            and botcheck.scan({"content": [plain]}) == (None, True)
+    return (all(botcheck.scan(r) == (None, False, None) for r in reads)
+            and botcheck.scan({"content": [plain]}) == (None, True, ())
             and 0 <= body.find("if not checked and not kind:") < body.find("self.bot_marks.pop(wid, None)"))
 
 
