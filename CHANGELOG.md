@@ -17,8 +17,8 @@ All notable changes to metacomputer are recorded here. The format follows
   gone, minimized or off screen; its title changed (not a document's modified marker or a page's leading count of new
   items, and not after the session's own keys in that window when one of them could change a title, its Return or a
   save: plain typing never excuses it); a window of the same app now in front of it; for keys with no pid and no
-  window, another window on top (after the session's own desktop click, launch or window switch, compared with the
-  list right after it; not checked where the window list gives no stacking order). Desktop scope with a pid or a window
+  window, another window on top (after the session's own press on the desktop with no window named, launch or window
+  switch, compared with the list right after it; not checked where the window list gives no stacking order). Desktop scope with a pid or a window
   is that window's input, and checked as it. `KEY_GUARD=note` sends the keys and puts what changed in front of the
   answer; `on` refuses before anything is sent (code `window_changed_since_read`, hint "read the window again", the
   read to make next with the refused window's own pid, none when it isn't known); `off` records nothing. More than 256

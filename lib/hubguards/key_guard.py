@@ -13,8 +13,8 @@ compares it with the live list before passing on focus-based keys aimed at it:
       change a title (may_change: its own Return, a save);
   (c) a window of the same app is now in front of it that wasn't;
   (d) for desktop keys (no pid and no window named), the top window isn't the one the session's last
-      get_desktop_state showed (or, after the session's own desktop click, launch or window switch, the list asked
-      right after it); with no stacking order known, rule (d) isn't checked.
+      get_desktop_state showed (or, after the session's own press on the desktop with no window named, launch or
+      window switch, the list asked right after it); with no stacking order known, rule (d) isn't checked.
 KEY_GUARD=on refuses the call (window_changed_since_read; too_many_windows when a list was cut at its cap), note
 sends it with a note on the answer, off asks the driver for nothing more. Keys with x,y are the coordinate guard's
 (they click that point first); typing aimed at an element goes there. Which field has the focus inside a window isn't
@@ -25,8 +25,9 @@ import collections
 import threading
 
 from hubguards import Refusal, clean
-from hubguards.coordinate import (CTRL_NAMES, LAYOUT_WAIT_S, MAX_LAYOUT_WINDOWS, MAX_LAYOUT_WINDOWS_TOTAL, _find,
-                                  _name, _visible, compact_windows, geometry_step, held_keys, key_names, pixel_target)
+from hubguards.coordinate import (CTRL_NAMES, DRAG_TOOLS, LAYOUT_WAIT_S, MAX_LAYOUT_WINDOWS, MAX_LAYOUT_WINDOWS_TOTAL,
+                                  PRESS_TOOLS, _find, _name, _visible, compact_windows, geometry_step, held_keys,
+                                  key_names, pixel_target)
 from hubguards.targets import KEY_TOOLS, window_keys
 
 KEY_CODE = "window_changed_since_read"
@@ -49,7 +50,9 @@ BATCH_TOOLS = {"click", "double_click", "right_click", "set_value", "type_text",
 # the driver's generic names (button, link, menuitem) and the accessibility toolkit's spellings it also takes (push
 # button, toggle button, menu item, check menu item, radio menu item). A platform's own role names aren't listed here.
 BUTTON_ROLES = {"button", "pushbutton", "togglebutton", "link", "menuitem", "checkmenuitem", "radiomenuitem"}
-CLICK_TOOLS = ("click", "double_click", "right_click")
+# A press on the desktop at x,y (pixel_target "desktop"): clicks, keys and typing with x,y (they click there first) and
+# the pointer's drags and button presses (the coordinate guard's PRESS_TOOLS and DRAG_TOOLS); not a button's release.
+DESKTOP_PRESS_TOOLS = (PRESS_TOOLS | DRAG_TOOLS) - {"mouse_button_up"}
 RAISE_TOOLS = ("launch_app", "bring_to_front")   # calls that bring a window to the top themselves
 
 
@@ -300,20 +303,23 @@ class KeyGuard:
             changing = changing or bool(may_change(t, a, dwid, args if name == "run_steps" else None))
         return found, changing
     def raises_window(self, name, args):
-        """Can this call bring another window to the top of the desktop (a desktop-scope click, desktop keys that can
-        change a window, launch_app, bring_to_front)? After the session's own such call, its desktop record is the
-        list asked right after it (rule d)."""
+        """Can this call bring another window to the top of the desktop: a press on the desktop that targets no window
+        (a click, keys or typing at x,y, which click there first, a drag or a button press: DESKTOP_PRESS_TOOLS),
+        desktop keys that can change a window, launch_app, bring_to_front? After the session's own such call, its
+        desktop record is the list asked right after it (rule d). A call or step that names or inherits a window (a
+        pid, a window) isn't one, even with desktop coordinates: the driver delivers it to that window, without
+        raising anything, so a refresh after it would adopt a top window the session didn't bring up."""
         if name in RAISE_TOOLS:
             return True
         dwid = args.get("window_id") if name == "run_steps" else None
         for _i, t, a, wins in self.call_steps(name, args):
-            if not isinstance(a, dict):
-                continue
-            if t in CLICK_TOOLS:
+            if not isinstance(a, dict) or wins:
+                continue                         # aimed at a window: not a raise from the desktop
+            if t in DESKTOP_PRESS_TOOLS:
                 tg = pixel_target(t, a, dwid, args if name == "run_steps" else None)
                 if tg and tg[0] == "desktop":
                     return True
-            if focus_key(t, a) is not None and not wins and may_change(t, a, dwid, None):
+            if focus_key(t, a) is not None and may_change(t, a, dwid, None):
                 return True
         return False
     def own_keys_since(self, kn, sess, wid):

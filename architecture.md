@@ -504,9 +504,11 @@ observation, a list asked for as they return (they can wait for the window to
 change). A read that ends in an error keeps nothing. Titles are kept only as two
 8-byte digests, of the title and of it without a modified marker or a leading
 count. For `get_desktop_state` it keeps its window list, and after the
-session's own call that can raise a window from the desktop (a desktop-scope
-click, `launch_app`, `bring_to_front`, desktop keys that can change a window)
-the list asked for right after it. Before it passes on focus-based keys it
+session's own call that can raise a window from the desktop (a press on the
+desktop that names no window: a click, keys or typing at x,y, a drag or a
+button press; `launch_app`, `bring_to_front`, desktop keys that can change a
+window) the list asked for right after it; a press with a pid or a window, even
+in desktop coordinates, goes to that window and isn't one. Before it passes on focus-based keys it
 reads the live list (the coordinate guard's for the same call, never one asked
 for before the call arrived) and compares, for the window the keys are aimed at
 (by `window_id`, an element token's read, or the app or title the driver would

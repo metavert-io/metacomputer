@@ -2692,7 +2692,7 @@ The hub's guards are modules in `lib/hubguards/` (one per guard; `targets.py` is
 share), run by `lib/mcp_hub.py` at fixed points in the order `lib/hubguards/registry.py` lists (CLAUDE.md, the hub's
 bullet; architecture.md, "The hub").
 
-`python3 tests/test_hubguards.py` needs no VM and no driver (229 checks, a few seconds). It checks:
+`python3 tests/test_hubguards.py` needs no VM and no driver (231 checks, a few seconds). It checks:
 - the order: every point's steps, by name, in the order the hub ran its guards before they were modules (ORDER: a change
   here is a change of the guards' behaviour); every hub step a method of the hub's, every other a guard module's
   function; class `Hub` made of exactly the registry's parts, no two of them defining one method, none overridden by
@@ -2730,8 +2730,10 @@ bullet; architecture.md, "The hub").
   plain typing never excusing a title change while a Return or a batch's save does; a batch's key steps up to its
   first changing step (a plain click still checked, a button's click and Return ending the check, Tab not; `note` in a
   batch); which window a call sends only keys to, and whether one of its keys can change a title; desktop keys against
-  `get_desktop_state`'s top window, both ways; the desktop record after the session's own desktop click, launch,
-  window switch or batch's desktop click (and not after another session's, a failed click or keys to a window), with a
+  `get_desktop_state`'s top window, both ways; the desktop record after the session's own desktop press with no
+  window named (a click, typing or keys at x,y, a drag, a button press, a batch's desktop click), launch or window
+  switch, and the re-check's typing at a desktop point then Return (and not after another session's, a failed click,
+  keys to a window, or a click with desktop coordinates aimed at a window, as a call or in a batch), with a
   change after it still caught; no stacking order (`z_index` null): rule (d) unchecked, noted with `note`; a list cut
   at its cap, live, recorded or the desktop's: `too_many_windows` with `on`, a note with `note`; the records' lists
   within their total with a list still being asked for counted as full, and the capture callbacks trimming them; the

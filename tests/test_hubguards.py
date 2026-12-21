@@ -821,6 +821,42 @@ def key_guard_checks():
             break
     else:
         check("…launch_app, bring_to_front, desktop keys that can switch windows and a batch's desktop click too", True)
+    for tool, args in (("type_text", {"scope": "desktop", "x": 800, "y": 300, "text": "hello"}),
+                       ("press_key", {"scope": "desktop", "x": 800, "y": 300, "key": "a"}),
+                       ("hotkey", {"coordinate_frame": "desktop", "x": 800, "y": 300, "keys": ["ctrl", "a"]}),
+                       ("drag", {"scope": "desktop", "from_x": 800, "from_y": 300, "to_x": 900, "to_y": 300}),
+                       ("mouse_button_down", {"scope": "desktop", "x": 800, "y": 300}),
+                       ("run_steps", {"steps": [{"tool": "type_text", "args": {"scope": "desktop", "x": 800, "y": 300,
+                                                                              "text": "hello"}}]})):
+        h.live = list(live)
+        desktop_read(live)
+        h.live = list(raised)
+        act_result(tool, args)
+        if key_guard.check(h, call_of("press_key", {"scope": "desktop", "key": "Return"}, sess="s1")) is not None:
+            check(f"…a press on the desktop by {tool} raises a window too (it presses there first)", False, args)
+            break
+    else:
+        check("…and so does any other press on the desktop with no window named: typing or keys at x,y (they click "
+              "there first; the re-check's typing then Return), a drag, a button press, a batch's typing at x,y", True)
+    for tool, args in (("click", {"pid": 50, "window_id": W, "coordinate_frame": "desktop", "x": 100, "y": 100}),
+                       ("click", {"pid": 50, "window_id": W, "scope": "desktop", "x": 100, "y": 100}),
+                       ("click", {"pid": 50, "scope": "desktop", "x": 100, "y": 100}),
+                       ("type_text", {"pid": 50, "window_id": W, "scope": "desktop", "x": 100, "y": 100, "text": "a"}),
+                       ("run_steps", {"pid": 50, "window_id": W, "steps": [
+                           {"tool": "click", "args": {"scope": "desktop", "x": 100, "y": 100}}]})):
+        w_top = [kwin(W, 50, "notes.txt - Editor", 5), kwin(O, 77, "Other", 2)]   # the re-check's: W on top at the read
+        h.live = list(w_top)
+        desktop_read(w_top)
+        h.live = [kwin(W, 50, "notes.txt - Editor", 5), kwin(O, 77, "Other", 9)]  # another app raised O meanwhile
+        act_result(tool, args)
+        out = key_guard.check(h, call_of("press_key", {"scope": "desktop", "key": "Return"}, sess="s1"))
+        if not isinstance(out, Refusal):
+            check(f"…but a {tool} with desktop coordinates aimed at a window doesn't move the record", False, args)
+            break
+    else:
+        check("…but a press with desktop coordinates aimed at a window (a pid, a window, or a batch's) doesn't move the "
+              "record: the driver delivers it there and raises nothing, and a window raised meanwhile still counts",
+              True)
     h.live = [kwin(W, 50, "a", None), kwin(O, 77, "b", None)]
     desktop_read(h.live)
     out = key_guard.check(h, call_of("press_key", dk, sess="s1"))
