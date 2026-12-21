@@ -1370,6 +1370,16 @@ class CaptureState:
                         self.displays.pop(None)
             self._sync_shields()
 
+    def stale_reply(self, msg):
+        """An answer from a driver connection a reconnect replaced (mcp_hub stale_reply), scanned once with no window,
+        pid or site: it can't say which window it came from. Every value found (strongly while any rule or display
+        exists, as any message from a window the hub can't place) or kept is masked in it, and when it shows any,
+        every window's display starts as for a browser the hub can't tell ({None}), its reads needed too. Returns (how
+        many, whether a window newly went on display)."""
+        n, _made, newly = self.mask_message(msg, None, None, None, tool_answer=True, unsure=True, tab_pids={None},
+                                            tab_only=False)
+        return n, newly
+
     def every_window_words(self):
         """While every window is on display: how it ends and what's left, in words for a note or a refusal (never a
         value); "" otherwise."""

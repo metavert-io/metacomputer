@@ -11,7 +11,9 @@ recorded and never passed on to the driver:
 - `notifications/metacomputer/client` names the client (a Claude Code session,
   `metacomputer call`, a script) of the tools/call that follows it, since one hub
   connection carries every client's calls;
-- `notifications/metacomputer/refused` is a call the hub refused.
+- `notifications/metacomputer/refused` is a call the hub refused;
+- `notifications/metacomputer/withheld` is a call whose answer the hub withheld because the driver connection it went
+  out on was replaced (its id, tool and why; never any of the answer).
 
 It is the last hop on the Mac, and signing a record can take a while, so it looks for a handoff once more right
 before it forwards each acting call (under the dispatch lock, owners.acting(), held across the write): while the
@@ -38,6 +40,7 @@ except Exception:  # never let it stop the relay
     events = None
 
 REFUSED = "notifications/metacomputer/refused"
+WITHHELD_NOTE = "notifications/metacomputer/withheld"   # an answer the hub withheld: its driver connection was replaced
 CLOSING = "notifications/metacomputer/closing"     # to the client: why the relay is closing the connection
 MAX_MSG = 64 << 20          # one message either way (the VM is untrusted: a line must end within this)
 CLIENT = "notifications/metacomputer/client"
@@ -240,6 +243,12 @@ def main(cmd):
                 p = msg.get("params") or {}
                 log.refused(str(p.get("tool", "")), p.get("args") or {}, str(p.get("reason", "")),
                             client=p.get("client") if isinstance(p.get("client"), dict) else None)
+                continue
+            if method == WITHHELD_NOTE:
+                p = msg.get("params") or {}
+                if isinstance(p.get("id"), (str, int)) and not isinstance(p.get("id"), bool):
+                    log.event("withheld", id=p["id"], tool=str(p.get("tool", ""))[:100],
+                              reason=str(p.get("reason", ""))[:300])
                 continue
             if method == CLIENT:
                 p = msg.get("params") or {}

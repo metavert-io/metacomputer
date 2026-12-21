@@ -63,6 +63,7 @@ sys.path.insert(0, os.path.join(LAB, "lib"))
 import actionlog  # noqa: E402
 import mcp_hub  # noqa: E402
 from hubguards import capture_requests  # noqa: E402  (the hub's capture requests: lib/hubguards/)
+import hubguards  # noqa: E402  (its answers in the hub's words: STALE)
 from hubguards import site_secrets as site_secrets_mod  # noqa: E402
 import mcomp_sdk  # noqa: E402
 import owners  # noqa: E402
@@ -4375,6 +4376,205 @@ def fix22_checks():
         base_world()
 
 
+def fix23_checks():
+    print("# review fixes, round 23 (an answer from a replaced driver connection is withheld whole, before any step)")
+    V1 = "Hq6Zt2Wk8Rm4" + "Bc9Xn3Lp7Vd1"
+    lab = "Secret access key "
+    W_DESK = 20971560
+    desk_reply, strip_reply, desk = live_desktop()
+    chrome = {"pid": 50, "app": "google-chrome", "title": "Plain", "url": "https://plain.example.com/",
+              "selection": None, "rows": [("text", "Status", "ready")]}
+    term = {"pid": 52, "app": "terminal", "title": "Terminal", "url": None, "selection": None,
+            "rows": [("text", "Output", "make: done")]}
+    both = {str(W_CONSOLE): chrome, str(W_TERM): term}
+    world(windows=both, steps_text=None)
+    r = Running()
+    h = mcomp_sdk.Hub(env=dict(r.env), kind="sdk", timeout=60).connect()
+    cap = r.hub.capture
+
+    class Cl:
+        """A client of the hub's, as far as an answer goes: what it was sent."""
+        def __init__(self):
+            self.out = []
+
+        def send(self, m):
+            self.out.append(m)
+
+        def __getattr__(self, name):
+            return None
+    try:
+        def reset():
+            with cap.lock:
+                cap.displays.clear()
+                for x in list(cap.handles.values()):
+                    cap.handles.pop(x.hid).value = ""
+                cap._sync_shields()
+
+        def stale(n, tool, args, result, old, sent_seq=None):
+            """The answer to a call that went out on connection old, arriving after a reconnect (gen old + 1), through
+            the hub's own handling of a driver message: (what its client got, whether it's still pending)."""
+            cl, key = Cl(), "c999.%s" % n
+            r.hub.pending[key] = {"client": cl, "id": 7, "method": "tools/call", "gen": old, "t0": time.time(),
+                                  "seq": cap.next_seq() if sent_seq is None else sent_seq, "tool": tool,
+                                  "args": args}
+            r.hub.on_upstream({"jsonrpc": "2.0", "id": key, "result": result})
+            pending = key in r.hub.pending
+            r.hub.pending.pop(key, None)
+            return cl.out, pending
+
+        def got_stale(out):
+            return (len(out) == 1 and out[0].get("id") == 7 and out[0]["result"].get("isError") is True
+                    and out[0]["result"]["content"] == [{"type": "text", "text": hubguards.STALE}])
+
+        def key_tabs(target, **sc):
+            return {"content": [{"type": "text", "text": "tabs " + CONSOLE + "/cb?token=" + V1}],
+                    "structuredContent": dict({"target_id": target, "tabs": [
+                        {"tab_id": "tab-1", "url": "https://plain.example.com/", "active": True},
+                        {"tab_id": "tab-2", "url": CONSOLE + "/cb?token=" + V1}]}, **sc)}
+
+        def browsers():
+            return set((cap.displays.get(None) or {}).get("browsers") or ())
+
+        def rows_of(ws):
+            return {"content": [{"type": "text", "text": "%d windows" % len(ws)}], "structuredContent": {"windows": [
+                {"window_id": int(k), "pid": v["pid"], "app_name": v["app"], "title": v["title"],
+                 "bounds": v.get("bounds") or {"x": 0, "y": 0, "width": 800, "height": 600},
+                 **({"z_index": v["z"]} if "z" in v else {})} for k, v in ws.items()]}}
+
+        def term_read(text, snap="s00000009"):
+            return {"content": [{"type": "text", "text": text}], "structuredContent": {
+                "pid": 52, "window_id": W_TERM, "app_name": "terminal", "window_title": "Terminal",
+                "snapshot_id": snap, "tree_markdown": text, "truncated": False, "elements_complete": True,
+                "returned_element_count": 1, "total_element_count": 1}}
+        read(h, "list_windows", {})                      # (the hub connected to the driver: its first call)
+        old = r.hub.up_gen
+        out = {}
+        # recheck 22 G1: a page tool's answer on the old connection, its window id now another browser's
+        reset()
+        r.hub.up_gen = old + 1
+        try:
+            r.hub._reset_runtime()
+            r.hub.window_pid[W_CONSOLE] = 60             # (the new runtime's list: window 11 is browser B's)
+            got, still = stale(1, "get_browser_state", {"window_id": W_CONSOLE}, key_tabs("bt-23a"), old)
+            out["G1 page tool"] = (got_stale(got), not still, browsers() == {None},
+                                   (cap.displays.get(None) or {}).get("reads") is True,
+                                   r.hub.window_pid.get(W_CONSOLE) == 60, "bt-23a" not in r.hub.target_pid
+                                   and "bt-23a" not in r.hub.target_win)
+        finally:
+            r.hub.up_gen = old
+        # recheck 22 G2: an old element token, its snapshot id the new runtime's for another window
+        reset()
+        r.hub.up_gen = old + 1
+        try:
+            r.hub._reset_runtime()
+            r.hub.snapshots["s00000001"] = (52, W_TERM, "terminal")
+            got, still = stale(2, "run_steps", {"steps": [{"tool": "click", "args": {"element_token": "s00000001:0"}}]},
+                               {"content": [{"type": "text", "text": lab + V1}]}, old)
+            out["G2 element token"] = (got_stale(got), not still, browsers() == {None}, W_TERM not in cap.displays,
+                                       r.hub.snapshots.get("s00000001") == (52, W_TERM, "terminal"))
+        finally:
+            r.hub.up_gen = old
+        # recheck 22 G3: an old list's answer would teach the new runtime its window's old pid
+        reset()
+        r.hub.up_gen = old + 1
+        try:
+            r.hub._reset_runtime()
+            r.hub.window_pid[W_CONSOLE] = 60
+            got, still = stale(3, "list_windows", {}, rows_of(both), old)
+            out["G3 learn"] = (got_stale(got), not still, r.hub.window_pid.get(W_CONSOLE) == 60,
+                               not r.hub.listed_apps, None not in cap.displays)
+        finally:
+            r.hub.up_gen = old
+        # recheck 22 G4: an old list's answer would take the desktop windows the new connection read out of the shield
+        world(windows=desk)
+        reset()
+        world(steps_text=lab + V1)
+        read(h, "run_steps", {"window_id": W_FF, "steps": [{"tool": "press_key", "args": {"key": "Shift_L"}}]})
+        world(steps_text=None)
+        sent = cap.next_seq()                            # (the old connection's list, sent after the key)
+        read(h, "list_windows", {})
+        for w_ in sorted(desk):
+            read(h, "get_window_state", {"pid": desk[w_]["pid"], "window_id": int(w_), "include_screenshot": False,
+                                         "max_elements": 5000})
+        r.hub.up_gen = old + 1
+        try:
+            got, still = stale(4, "list_windows", {}, rows_of(desk), old, sent_seq=sent)
+            d_ = cap.displays.get(None) or {}
+            kept = W_DESK in d_.get("clean", set()) and W_DESK in d_.get("desk", {})
+        finally:
+            r.hub.up_gen = old
+        read(h, "list_windows", {})
+        out["G4 desktop records"] = (got_stale(got), not still, kept, None not in cap.displays)
+        check("recheck 22 G1-G4: an answer to a call sent on a driver connection a reconnect replaced is withheld whole "
+              "(its client gets the hub's words, the call is done): it binds no browser by the new runtime's window "
+              "pids, resolves no element token by its snapshots, teaches it no pid, and takes no desktop window out "
+              "of every window's shield; a key in it raises every window's shield as a browser the hub can't tell",
+              all(all(v) for v in out.values()), out)
+        # a withheld answer with a key raises every window's shield (reads needed too); one without changes nothing
+        world(windows=both)
+        reset()
+        r.hub.up_gen = old + 1
+        try:
+            got, _s = stale(5, "get_window_state", {"pid": 52, "window_id": W_TERM}, term_read(lab + V1), old)
+            d_ = dict(cap.displays.get(None) or {})
+            keyed = (got_stale(got), set(d_.get("browsers") or ()) == {None}, d_.get("reads") is True,
+                     W_TERM not in cap.displays)
+        finally:
+            r.hub.up_gen = old
+        check("a withheld answer from a replaced connection that shows a key raises every window's shield, as a "
+              "browser the hub can't tell with every window's reads needed, and no one window's",
+              all(keyed), keyed)
+        reset()
+        before = (dict(r.hub.window_pid), dict(r.hub.snapshots), len(cap.handles))
+        r.hub.up_gen = old + 1
+        try:
+            got, _s = stale(6, "get_window_state", {"pid": 52, "window_id": W_TERM}, term_read("make: done"), old)
+            after = (dict(r.hub.window_pid), dict(r.hub.snapshots), len(cap.handles))
+        finally:
+            r.hub.up_gen = old
+        live = read(h, "get_window_state", {"pid": 52, "window_id": W_TERM, "include_screenshot": False})
+        plain = (got_stale(got), before == after, not cap.displays, "s00000009" not in r.hub.snapshots,
+                 hubguards.STALE not in json.dumps(live.raw) and "make: done" in json.dumps(live.raw)
+                 and r.hub.window_pid.get(W_TERM) == 52)
+        check("a withheld answer from a replaced connection with no key changes nothing (no display, no handle, no "
+              "pid or element token learnt) and its client gets the hub's words; the same read on the current "
+              "connection is answered and learnt from as before", all(plain), plain)
+        # the hub's own request (a capture's read) on a replaced connection gets no answer: the capture fails closed
+        ev, box = threading.Event(), []
+        r.hub.internal["mcomp-hub-9999"] = (ev, box, None, old)
+        r.hub.up_gen = old + 1
+        try:
+            r.hub.on_upstream({"jsonrpc": "2.0", "id": "mcomp-hub-9999", "result": term_read("make: done")})
+        finally:
+            r.hub.up_gen = old
+            r.hub.internal.pop("mcomp-hub-9999", None)
+        check("the hub's own request (a capture's read) on a replaced connection gets no answer, so it fails closed",
+              ev.is_set() and box == [], (ev.is_set(), len(box)))
+        # with the action log on, the relay hears that the call's answer was withheld (its id and tool, no text)
+        notes, saved = [], (r.hub.action_log, r.hub.send_up, r.hub.connected)
+        r.hub.action_log, r.hub.send_up, r.hub.connected = True, (lambda *m: notes.extend(m) or True), (lambda: True)
+        r.hub.up_gen = old + 1
+        try:
+            got, _s = stale(7, "get_window_state", {"pid": 52, "window_id": W_TERM}, term_read("make: done"), old)
+        finally:
+            r.hub.up_gen = old
+            r.hub.action_log, r.hub.send_up, r.hub.connected = saved
+            reset()
+        note = [n_ for n_ in notes if n_.get("method") == "notifications/metacomputer/withheld"]
+        check("with the action log on, a withheld answer from a replaced connection is noted to the relay as withheld: "
+              "the call's id and tool, nothing of the answer", got_stale(got) and len(note) == 1
+              and note[0]["params"].get("id") == "c999.7" and note[0]["params"].get("tool") == "get_window_state"
+              and "make: done" not in json.dumps(note), notes)
+    finally:
+        try:
+            h.close()
+        except Exception:      # noqa: BLE001
+            pass
+        r.stop()
+        world(steps_text=None)
+        base_world()
+
+
 # --- review fixes, round 8: every window's shield (its own group) ----------------------------------------------------
 def fix8_shield_state_checks():
     print("# review fixes, round 8 (every window's shield, the state): every candidate counted, forms both ways, the "
@@ -6166,6 +6366,7 @@ def main():
         safe("review fixes, round 21 (an empty list of every window; the browser targets and a reconnect)",
              fix21_checks)
         safe("review fixes, round 22 (a reply on an older driver connection after a reconnect)", fix22_checks)
+        safe("review fixes, round 23 (an answer from a replaced driver connection, withheld whole)", fix23_checks)
         safe("review fixes, round 16 (every window's shield: a tab's picture)", fix16_shield_checks)
         scan_checks()
     finally:
