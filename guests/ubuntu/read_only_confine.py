@@ -11,12 +11,14 @@ and runs a --read-only script on this guest no other way. It is the script's par
   it reaps every other child it has (the run's orphans: it's their subreaper), so none stays a zombie;
 - once the script ends, or once it's stopped itself (SIGTERM, SIGINT or SIGHUP: the Mac's deadline, ssh going away;
   the VM half going away: its own PR_SET_PDEATHSIG), it ends the script's session (end_session: every process the run
-  started is in it, since setsid is refused there): each stopped, round by round until a full look finds none running
-  (a stopped process can't fork), then each killed and reaped, round by round until a look finds none, within END_S.
-  Then it removes the scratch folder without following a link (within REMOVE_S), and says how the end went on the
-  status descriptor: "end clean", or "end left N" ("end unknown": /proc couldn't be read) when processes of the run
-  were still there at the deadline: then the scratch folder is kept (the VM half's day-old sweep removes it) and the
-  Mac says so.
+  started is in it, since setsid is refused there): each stopped, round by round until two full looks in a row find
+  none running and none new (a stopped process can't fork, and nothing in the run can continue one: no SIGCONT), then
+  each killed and reaped, round by round until a look finds none, within END_S. Then it removes the scratch folder
+  without following a link (within REMOVE_S), and says how the end went on the status descriptor: "end clean"; "end
+  kept" when every process ended but the scratch folder couldn't all be removed in time; "end left N" ("end unknown":
+  /proc couldn't be read) when processes of the run were still there at the deadline, and then the scratch folder is
+  kept. What's kept, the VM half's day-old sweep removes, and the Mac says so. A process still there keeps the
+  confinement (Landlock and seccomp stay with it, and can't be dropped).
 
 The child, before it runs the command: its own session (setsid: the script's session and process group are its own),
 PR_SET_PDEATHSIG, every descriptor above 2 closed, DISPLAY, WAYLAND_DISPLAY, XAUTHORITY, DBUS_SESSION_BUS_ADDRESS,
@@ -41,7 +43,11 @@ AT_SPI_BUS_ADDRESS and SSH_AUTH_SOCK out of its environment and TMPDIR the scrat
   thread's signal (tkill, tgkill) and a queued one (rt_sigqueueinfo, rt_tgsigqueueinfo) with any signal from ABI 6,
   where Landlock keeps every signal inside the run, and below it only a check, or SIGURG for tkill and tgkill (ignored
   unless a program asks for it; Go's runtime preempts its own threads with it), so raise() and pthread_kill with any
-  other signal fail there; F_SETOWN, F_SETOWN_EX, FIOSETOWN and SIOCSPGRP (SIGIO to another process), TIOCSTI and
+  other signal fail there; never a signal that stops or continues a process (SIGCONT, SIGSTOP, SIGTSTP, SIGTTIN,
+  SIGTTOU: STOP_CONT_FIRST to _LAST), by kill, tkill, tgkill or the queued calls, nor as the signal a parent gets when
+  its child ends (clone's), a process gets when its parent does (PR_SET_PDEATHSIG) or for its I/O (F_SETSIG); clone3
+  and timer_create, whose signal is in memory the filter can't read, get ENOSYS (glibc falls back to clone, coreutils
+  timeout to alarm); F_SETOWN, F_SETOWN_EX, FIOSETOWN and SIOCSPGRP (SIGIO to another process), TIOCSTI and
   TIOCLINUX; MSG_FASTOPEN (a TCP connect made by a send, which Landlock's connect rule doesn't see); and the priority,
   scheduling, I/O priority and resource limits of any process but its own.
 - before exec, a check: Landlock applied (restrict_self succeeded), and /proc/self/status says Seccomp 2 and
@@ -80,6 +86,7 @@ DESKTOP_ENV = ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADD
                "SSH_AUTH_SOCK")
 END_S = 15.0                # the end's bound: the run's processes stopped, then killed and reaped (end_session)
 KILL_S = 3.0                # the part of END_S kept for killing, however long stopping took
+FULL_EVERY = 8              # a full look (the stopped ones checked again) at least every this many rounds
 REMOVE_S = 4.0              # removing the scratch folder, after the end (what's left then is the day-old sweep's)
 
 # --- prctl -----------------------------------------------------------------------------------------------------------
@@ -153,8 +160,10 @@ def landlock_plan(abi, scratch, top):
 AUDIT_ARCH_X86_64, AUDIT_ARCH_AARCH64 = 0xC000003E, 0xC00000B7
 X32_SYSCALL_BIT = 0x40000000
 RET_KILL_PROCESS, RET_ERRNO, RET_ALLOW = 0x80000000, 0x00050000, 0x7FFF0000
-EPERM = 1
+EPERM, ENOSYS = 1, 38
 DENIED = RET_ERRNO | EPERM
+NOT_HERE = RET_ERRNO | ENOSYS   # (a call its callers can do without: glibc falls back from clone3 to clone, coreutils
+                                # timeout from timer_create to alarm, each on ENOSYS)
 # Classic BPF (linux/filter.h, linux/bpf_common.h).
 LD_W_ABS, ALU_AND_K, JEQ_K, JGE_K, JSET_K, RET_K = 0x20, 0x54, 0x15, 0x35, 0x45, 0x06
 # struct seccomp_data: int nr; __u32 arch; __u64 instruction_pointer; __u64 args[6] (little-endian on both).
@@ -175,7 +184,11 @@ SOCK_STREAM, SOCK_DGRAM = 1, 2   # (SOCK_DGRAM's bit is set in SOCK_RAW, SOCK_DC
 SOCK_NONBLOCK, SOCK_CLOEXEC = 0o4000, 0o2000000     # a socket's type flags (both architectures)
 IPPROTO_ICMP, IPPROTO_TCP, IPPROTO_UDP, IPPROTO_ICMPV6 = 1, 6, 17, 58
 SIGURG = 23                 # Linux's number on both architectures (not this module's host's: a Mac's is 16)
-F_SETOWN, F_SETOWN_EX, F_SETLEASE = 8, 15, 1024
+# SIGCONT, SIGSTOP, SIGTSTP, SIGTTIN and SIGTTOU (18 to 22, both architectures): the signals that stop or continue a
+# process. Only the run's end (unconfined) stops and continues the run's processes, so the run sends none of them.
+STOP_CONT_FIRST, STOP_CONT_LAST = 18, 22
+CSIGNAL = 0xFF              # clone's flags: the signal its parent gets when the child ends
+F_SETOWN, F_SETOWN_EX, F_SETSIG, F_SETLEASE = 8, 15, 10, 1024
 TIOCSTI, TIOCLINUX, FIOSETOWN, SIOCSPGRP = 0x5412, 0x541C, 0x8901, 0x8902
 # A file's flags, version, fsxattr, encryption policy and verity, which its owner may change through a descriptor
 # open only for reading (Landlock doesn't govern a regular file's ioctls).
@@ -190,31 +203,32 @@ IOPRIO_WHO_PROCESS, IOPRIO_WHO_PGRP = 1, 2
 # generic table, include/uapi/asm-generic/unistd.h).
 SYSCALLS = {
     "x86_64": {
-        "ioctl": 16, "shmget": 29, "shmat": 30, "shmctl": 31, "socket": 41, "sendto": 44, "sendmsg": 46,
-        "listen": 50, "socketpair": 53, "kill": 62, "semget": 64, "semop": 65, "semctl": 66, "shmdt": 67, "msgget": 68,
-        "msgsnd": 69, "msgrcv": 70, "msgctl": 71, "fcntl": 72, "chmod": 90, "fchmod": 91,
-        "chown": 92, "fchown": 93, "lchown": 94, "ptrace": 101, "setsid": 112, "rt_sigqueueinfo": 129, "utime": 132,
-        "setpriority": 141, "sched_setparam": 142, "sched_setscheduler": 144, "setxattr": 188, "lsetxattr": 189,
+        "ioctl": 16, "shmget": 29, "shmat": 30, "shmctl": 31, "socket": 41, "sendto": 44, "sendmsg": 46, "listen": 50,
+        "socketpair": 53, "clone": 56, "kill": 62, "semget": 64, "semop": 65, "semctl": 66, "shmdt": 67, "msgget": 68,
+        "msgsnd": 69, "msgrcv": 70, "msgctl": 71, "fcntl": 72, "chmod": 90, "fchmod": 91, "chown": 92, "fchown": 93,
+        "lchown": 94, "ptrace": 101, "setsid": 112, "rt_sigqueueinfo": 129, "utime": 132, "setpriority": 141,
+        "sched_setparam": 142, "sched_setscheduler": 144, "prctl": 157, "setxattr": 188, "lsetxattr": 189,
         "fsetxattr": 190, "removexattr": 197, "lremovexattr": 198, "fremovexattr": 199, "tkill": 200,
-        "sched_setaffinity": 203, "semtimedop": 220, "tgkill": 234, "utimes": 235, "mq_open": 240, "mq_unlink": 241,
-        "add_key": 248, "request_key": 249, "keyctl": 250, "ioprio_set": 251, "fchownat": 260, "futimesat": 261,
-        "fchmodat": 268, "utimensat": 280, "rt_tgsigqueueinfo": 297, "perf_event_open": 298, "prlimit64": 302,
-        "sendmmsg": 307, "process_vm_readv": 310, "process_vm_writev": 311, "sched_setattr": 314, "bpf": 321,
-        "pidfd_send_signal": 424, "io_uring_setup": 425, "io_uring_enter": 426, "io_uring_register": 427,
-        "pidfd_getfd": 438, "fchmodat2": 452, "setxattrat": 463, "removexattrat": 466,
+        "sched_setaffinity": 203, "semtimedop": 220, "timer_create": 222, "tgkill": 234, "utimes": 235, "mq_open": 240,
+        "mq_unlink": 241, "add_key": 248, "request_key": 249, "keyctl": 250, "ioprio_set": 251, "fchownat": 260,
+        "futimesat": 261, "fchmodat": 268, "utimensat": 280, "rt_tgsigqueueinfo": 297, "perf_event_open": 298,
+        "prlimit64": 302, "sendmmsg": 307, "process_vm_readv": 310, "process_vm_writev": 311, "sched_setattr": 314,
+        "bpf": 321, "pidfd_send_signal": 424, "io_uring_setup": 425, "io_uring_enter": 426, "io_uring_register": 427,
+        "clone3": 435, "pidfd_getfd": 438, "fchmodat2": 452, "setxattrat": 463, "removexattrat": 466,
     },
     "aarch64": {
         "setxattr": 5, "lsetxattr": 6, "fsetxattr": 7, "removexattr": 14, "lremovexattr": 15, "fremovexattr": 16,
-        "fcntl": 25, "ioctl": 29, "ioprio_set": 30, "fchmod": 52, "fchmodat": 53, "fchownat": 54,
-        "fchown": 55, "utimensat": 88, "ptrace": 117, "sched_setparam": 118, "sched_setscheduler": 119,
-        "sched_setaffinity": 122, "kill": 129, "tkill": 130, "tgkill": 131, "rt_sigqueueinfo": 138,
-        "setpriority": 140, "setsid": 157, "mq_open": 180, "mq_unlink": 181, "msgget": 186, "msgctl": 187,
-        "msgrcv": 188, "msgsnd": 189, "semget": 190, "semctl": 191, "semtimedop": 192, "semop": 193, "shmget": 194,
-        "shmctl": 195, "shmat": 196, "shmdt": 197, "socket": 198, "socketpair": 199, "listen": 201, "sendto": 206, "sendmsg": 211,
-        "add_key": 217, "request_key": 218, "keyctl": 219, "rt_tgsigqueueinfo": 240, "perf_event_open": 241,
-        "prlimit64": 261, "sendmmsg": 269, "process_vm_readv": 270, "process_vm_writev": 271, "sched_setattr": 274,
-        "bpf": 280, "pidfd_send_signal": 424, "io_uring_setup": 425, "io_uring_enter": 426,
-        "io_uring_register": 427, "pidfd_getfd": 438, "fchmodat2": 452, "setxattrat": 463, "removexattrat": 466,
+        "fcntl": 25, "ioctl": 29, "ioprio_set": 30, "fchmod": 52, "fchmodat": 53, "fchownat": 54, "fchown": 55,
+        "utimensat": 88, "timer_create": 107, "ptrace": 117, "sched_setparam": 118, "sched_setscheduler": 119,
+        "sched_setaffinity": 122, "kill": 129, "tkill": 130, "tgkill": 131, "rt_sigqueueinfo": 138, "setpriority": 140,
+        "setsid": 157, "prctl": 167, "mq_open": 180, "mq_unlink": 181, "msgget": 186, "msgctl": 187, "msgrcv": 188,
+        "msgsnd": 189, "semget": 190, "semctl": 191, "semtimedop": 192, "semop": 193, "shmget": 194, "shmctl": 195,
+        "shmat": 196, "shmdt": 197, "socket": 198, "socketpair": 199, "listen": 201, "sendto": 206, "sendmsg": 211,
+        "add_key": 217, "request_key": 218, "keyctl": 219, "clone": 220, "rt_tgsigqueueinfo": 240,
+        "perf_event_open": 241, "prlimit64": 261, "sendmmsg": 269, "process_vm_readv": 270, "process_vm_writev": 271,
+        "sched_setattr": 274, "bpf": 280, "pidfd_send_signal": 424, "io_uring_setup": 425, "io_uring_enter": 426,
+        "io_uring_register": 427, "clone3": 435, "pidfd_getfd": 438, "fchmodat2": 452, "setxattrat": 463,
+        "removexattrat": 466,
     },
 }
 # The calls only x86_64 has (the generic table, aarch64's, has only their *at forms).
@@ -233,6 +247,10 @@ ALWAYS_DENIED = ("io_uring_setup", "io_uring_enter", "io_uring_register", "ptrac
                  "chmod", "fchmod", "fchmodat", "fchmodat2", "chown", "fchown", "lchown", "fchownat",
                  "setxattr", "lsetxattr", "fsetxattr", "removexattr", "lremovexattr", "fremovexattr", "setxattrat",
                  "removexattrat", "utime", "utimes", "futimesat", "utimensat")
+# Refused with ENOSYS, so callers take their fallback: the two calls that name a signal where the filter can't read it
+# (clone3's exit signal and timer_create's, in a struct in memory). Either could otherwise have SIGCONT sent to a
+# stopped process of the run (its parent when a child ends; itself when a timer fires).
+NOT_HERE_CALLS = ("clone3", "timer_create")
 
 
 class Asm:
@@ -283,10 +301,18 @@ class Asm:
         return b"".join(out)
 
 
+def not_stop_or_cont(a):
+    """The accumulator a signal: refused when it stops or continues a process (STOP_CONT_FIRST to _LAST), else
+    allowed."""
+    a.jge(STOP_CONT_FIRST, None, "allow")
+    a.jge(STOP_CONT_LAST + 1, "allow", "deny")
+
+
 def seccomp_program(machine, abi):
     """The filter's bytes for MACHINE ("aarch64" or "x86_64") under Landlock ABI `abi`: IPv4 and IPv6 sockets (TCP, UDP
-    and ping only) from ABI 4 (Landlock limits their TCP); a thread's and a queued signal with any signal from ABI 6
-    (Landlock scopes signals). KeyError for an architecture it doesn't know, ValueError below MIN_ABI."""
+    and ping only) from ABI 4 (Landlock limits their TCP); a thread's and a queued signal with any signal but a stop or
+    continue from ABI 6 (Landlock scopes signals). KeyError for an architecture it doesn't know, ValueError below
+    MIN_ABI."""
     if abi < MIN_ABI:
         raise ValueError(f"Landlock ABI {abi} is older than {MIN_ABI}")
     t, audit = SYSCALLS[machine], ARCHES[machine]
@@ -297,10 +323,12 @@ def seccomp_program(machine, abi):
     a.ld(NR_OFF)
     if machine == "x86_64":
         a.jge(X32_SYSCALL_BIT, "kill")              # x32's numbers: killed
-    signals = () if scoped else (("tkill", "thread1"), ("tgkill", "thread2"), ("rt_sigqueueinfo", "sig1"),
-                                 ("rt_tgsigqueueinfo", "sig2"))    # (from ABI 6: any signal, Landlock keeps it inside)
+    # (from ABI 6: any signal but a stop or continue, Landlock keeps it inside the run; below it, a check or SIGURG)
+    signals = ((("tkill", "any1"), ("tgkill", "any2"), ("rt_sigqueueinfo", "any1"), ("rt_tgsigqueueinfo", "any2"))
+               if scoped else (("tkill", "thread1"), ("tgkill", "thread2"), ("rt_sigqueueinfo", "sig1"),
+                               ("rt_tgsigqueueinfo", "sig2")))
     for name, where in (("socket", "socket"), ("socketpair", "pair"), ("kill", "kill_sig"),
-                        ("pidfd_send_signal", "sig1")) + signals + (
+                        ("pidfd_send_signal", "sig1")) + signals + (("prctl", "prctl"), ("clone", "clone"),
                         ("fcntl", "fcntl"), ("ioctl", "ioctl"), ("sendto", "flags3"), ("sendmmsg", "flags3"),
                         ("sendmsg", "flags2"), ("setpriority", "prio"), ("ioprio_set", "ioprio"),
                         ("sched_setaffinity", "self0"), ("sched_setscheduler", "self0"), ("sched_setparam", "self0"),
@@ -309,6 +337,8 @@ def seccomp_program(machine, abi):
     for name in ALWAYS_DENIED:
         if name in t:                               # (X86_64_ONLY's aren't in aarch64's table)
             a.jeq(t[name], "deny")
+    for name in NOT_HERE_CALLS:
+        a.jeq(t[name], "nosys")
     a.ret(RET_ALLOW)                                # every other call
     a.label("socket")                               # socket(domain, type, protocol)
     a.ld(arg_lo(0))
@@ -338,9 +368,9 @@ def seccomp_program(machine, abi):
     a.jeq(AF_UNIX, None, "deny")
     a.ld(arg_lo(1))
     a.jset(SOCK_DGRAM, "deny", "allow")
-    a.label("kill_sig")                             # kill(pid, sig): its own group (pid 0), or a check (sig 0)
-    a.ld(arg_lo(0))
-    a.jeq(0, "allow")
+    a.label("kill_sig")                             # kill(pid, sig): its own group (pid 0) with any signal but a
+    a.ld(arg_lo(0))                                 # stop or continue, or a check (sig 0)
+    a.jeq(0, "any1")
     a.label("sig1")                                 # pidfd_send_signal(fd, sig, ...), rt_sigqueueinfo(tgid, sig, ...):
     a.ld(arg_lo(1))                                 # a check only
     a.jeq(0, "allow", "deny")
@@ -356,11 +386,27 @@ def seccomp_program(machine, abi):
         a.ld(arg_lo(2))
         a.jeq(0, "allow")
         a.jeq(SIGURG, "allow", "deny")
+    a.label("prctl")                                # prctl(option, arg2, ...): PR_SET_PDEATHSIG's signal
+    a.ld(arg_lo(0))
+    a.jeq(PR_SET_PDEATHSIG, "any1", "allow")
+    a.label("clone")                                # clone(flags, ...): the signal its parent gets at the child's end
+    a.ld(arg_lo(0))
+    a.and_(CSIGNAL)
+    not_stop_or_cont(a)
+    a.label("any1")                                 # a signal (argument 1, then 2): any but a stop or continue
+    a.ld(arg_lo(1))
+    not_stop_or_cont(a)
+    a.label("any2")
+    a.ld(arg_lo(2))
+    not_stop_or_cont(a)
     a.label("fcntl")                                # fcntl(fd, cmd, ...): who gets the descriptor's SIGIO
     a.ld(arg_lo(1))
     a.jeq(F_SETOWN, "deny")
     a.jeq(F_SETOWN_EX, "deny")
-    a.jeq(F_SETLEASE, "deny", "allow")              # (a lease holds up another process's open)
+    a.jeq(F_SETLEASE, "deny")                       # (a lease holds up another process's open)
+    a.jeq(F_SETSIG, None, "allow")                  # F_SETSIG: the signal for its I/O (and dnotify's), sent to the
+    a.ld(arg_lo(2))                                 # process itself (dnotify sets it the owner)
+    not_stop_or_cont(a)
     a.label("ioctl")                                # ioctl(fd, cmd, ...): the kernel reads cmd's low 32 bits
     a.ld(arg_lo(1))
     a.jeq(TIOCSTI, "deny")
@@ -401,6 +447,8 @@ def seccomp_program(machine, abi):
     a.ret(RET_ALLOW)
     a.label("deny")
     a.ret(DENIED)
+    a.label("nosys")
+    a.ret(NOT_HERE)
     a.label("kill")
     a.ret(RET_KILL_PROCESS)
     return a.assemble()
@@ -667,10 +715,6 @@ def child(k, status_fd, scratch, cmd, parent):
 
 
 # --- the parent's end of a run ------------------------------------------------------------------------------------------
-LINUX_SIGKILL, LINUX_SIGSTOP = 9, 19     # (/proc's pending masks: Linux's numbers, both architectures)
-PENDING_END = 1 << (LINUX_SIGKILL - 1) | 1 << (LINUX_SIGSTOP - 1)
-
-
 def kill_group(pgid):
     """SIGKILL to the script's process group (its leader's pid), and to the leader itself (before its setsid). Only
     while the leader is unreaped (its zombie keeps the number)."""
@@ -698,9 +742,9 @@ def proc_session(pid, proc="/proc"):
 
 def proc_member(pid, sid, proc="/proc"):
     """(parent, state) of process PID when it's in session SID, else None. State, from each of its threads
-    (PROC/PID/task/*/stat) and what's pending for it (PROC/PID/status): "dead" (a zombie), "stopped" (every live
-    thread stopped), "stopping" (a stop or a kill is pending: it can't run its own code, or fork, again before it) or
-    "run"."""
+    (PROC/PID/task/*/stat) alone: "dead" (every one Z or X), "stopped" (every live one T or t) or "run" (anything
+    else). A signal pending for it doesn't count: a thread still running with a stop pending may be in the middle of
+    a fork, whose child isn't in /proc yet."""
     try:
         with open(f"{proc}/{pid}/stat", "rb") as f:
             fields = _after_comm(f.read(4096))
@@ -716,14 +760,7 @@ def proc_member(pid, sid, proc="/proc"):
         states = states or {fields[0][:1]}
         if states <= {b"Z", b"X"}:
             return parent, "dead"
-        if states <= {b"T", b"t", b"Z", b"X"}:
-            return parent, "stopped"
-        pending = 0
-        with open(f"{proc}/{pid}/status", "rb") as f:
-            for line in f.read(16384).splitlines():
-                if line.startswith((b"SigPnd:", b"ShdPnd:")):
-                    pending |= int(line.split()[1], 16)
-        return parent, "stopping" if pending & PENDING_END else "run"
+        return parent, "stopped" if states <= {b"T", b"t", b"Z", b"X"} else "run"
     except (OSError, ValueError, IndexError):
         return None
 
@@ -762,12 +799,15 @@ def _reap(pid):
 
 def end_session(k, sid, keep, wait_s=None, kill_s=None):
     """End every process of the script's session SID: every process the run started is in it, whatever its group, since
-    setsid is refused there. First each is stopped, round by round, until a full look finds none running (a stopped
-    process can't fork; each round looks only at what it hasn't seen stopped, newest first, so a chain that forks as
-    fast as it can is caught); then each is killed, and reaped, round by round until a look finds none. KEEP, the
-    script's leader, is neither counted nor reaped once it's a zombie: it holds the session's number (no process
-    outside can take it) until the caller reaps it. Bounded by WAIT_S (END_S), KILL_S (KILL_S) of it kept for killing.
-    How many are left: 0 when none is, -1 when /proc couldn't be read."""
+    setsid is refused there. First each is stopped, round by round (a stopped process can't fork), until two full
+    looks in a row find none running and no process the first didn't (a fork that lands between two looks is seen);
+    then each is killed, and reaped, round by round until a look finds none. A round looks only at what it hasn't
+    seen stopped, newest first, so a chain that forks as fast as it can is caught; every FULL_EVERY rounds, and before
+    the end of the stopping, a full look checks the stopped ones again, and one running again (nothing in the run can
+    continue it, but the kernel continues a stopped group it orphans) is stopped again. KEEP, the script's leader, is
+    neither counted nor reaped once it's a zombie: it holds the session's number (no process outside can take it)
+    until the caller reaps it. Bounded by WAIT_S (END_S), KILL_S (KILL_S) of it kept for killing. How many are left:
+    0 when none is, -1 when /proc couldn't be read."""
     wait_s, kill_s = END_S if wait_s is None else wait_s, KILL_S if kill_s is None else kill_s
     start = time.monotonic()
     stop_by, kill_by = start + wait_s - kill_s, start + wait_s
@@ -777,18 +817,29 @@ def end_session(k, sid, keep, wait_s=None, kill_s=None):
         return {p: k.member(p, sid) for p in k.pids() if p not in skip}
 
     try:
-        skip = set()
+        skip, quiet, full, rounds = set(), None, True, 0
         while time.monotonic() < stop_by:
-            seen = look(skip)
+            rounds += 1
+            full = full or rounds % FULL_EVERY == 0
+            seen = look() if full else look(skip)
             running = [p for p, m in seen.items() if m and m[1] == "run"]
-            if not running:
-                if not skip:
-                    break                               # a full look found none running
-                skip = set()                            # the next look, a full one, decides
-                continue
             for p in running:
                 k.send(p, sid, signal.SIGSTOP)
-            skip |= {p for p, m in seen.items() if not m or m[1] != "run"}
+            still = {p for p, m in seen.items() if not m or m[1] != "run"}
+            if not full:
+                skip |= still
+                full = not running                      # none new running: a full look decides
+                if running:
+                    quiet = None
+                continue
+            skip = still                                # (one running again leaves it, and was stopped again)
+            members = {p for p, m in seen.items() if m}
+            if running:
+                quiet, full = None, False
+            elif quiet is not None and members <= quiet:
+                break                                   # two full looks in a row: none running, none new
+            else:
+                quiet = members                         # the next look, a full one too, confirms
         while True:
             left = {p: m for p, m in look().items() if m and not (p == keep and m[1] == "dead")}
             if not left:
@@ -843,7 +894,8 @@ def _open_unreadable(name, dir_fd):
 def remove_tree(path, deadline=None):
     """Remove PATH and everything in it, never following a link: by descriptor, one folder at a time (the way back up
     is each folder's own ..), so any depth takes a few descriptors. True when it's gone; on any error, or once DEADLINE
-    (time.monotonic) has passed, it stops."""
+    (time.monotonic) has passed (looked at before each entry, so a folder of many files doesn't run past it), it
+    stops, and what's left stays."""
     parent, name = os.path.split(os.path.abspath(path))
     try:
         base = os.open(parent, DIR_FLAGS & ~getattr(os, "O_NOFOLLOW", 0))
@@ -864,6 +916,8 @@ def remove_tree(path, deadline=None):
                 frame[1] = []
                 with os.scandir(cur) as it:
                     for e in it:
+                        if deadline is not None and time.monotonic() > deadline:
+                            return False
                         if e.is_dir(follow_symlinks=False):
                             frame[1].append(e.name)
                         else:
@@ -950,9 +1004,9 @@ def run(status_fd, cmd, k=None):
             st["child"] = None                          # (the leader's number is free once it's reaped)
             if pid:
                 _reap(pid)
-            if left == 0:
-                remove_tree(scratch, time.monotonic() + REMOVE_S)
-            say(status_fd, "end clean" if left == 0 else f"end left {left}" if left > 0 else "end unknown")
+            gone = left == 0 and remove_tree(scratch, time.monotonic() + REMOVE_S)
+            say(status_fd, "end clean" if gone else "end kept" if left == 0 else f"end left {left}" if left > 0
+                else "end unknown")
 
 
 USAGE = ("usage: read_only_confine.py --status-fd N -- COMMAND [ARGS...]\n"

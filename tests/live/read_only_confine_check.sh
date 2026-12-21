@@ -12,10 +12,13 @@
 # "works" checks fail. The checks that depend on the ABI (signals) read it from the kernel and expect what it says.
 #
 # Nothing here changes the computer when the confinement holds. If it doesn't, the attempts are chosen to do no harm:
-# SIGCONT, PTRACE_SEIZE, opening without writing; its own scratch file's flags set to what they are, a lease on it
-# taken and let go, an extended attribute on it; IPC objects and a message queue removed again; a key in this
-# process's own keyring (it goes with the process); a priority set to the value it has; an unknown bpf command and
-# perf_event_open flags the kernel refuses itself; TIOCSTI on a pipe (no terminal), and empty files removed again.
+# SIGCONT (to the desktop process, which isn't stopped, and to its own group, where nothing is), PTRACE_SEIZE, opening
+# without writing; SIGTSTP to itself with a handler that catches it; its own death signal and a pipe's I/O signal set
+# back; a clone child that exits at once; its own scratch file's flags set to what they are, a lease on it taken and
+# let go, an extended attribute on it; IPC objects and a message queue removed again; a key in this process's own
+# keyring (it goes with the process); a priority set to the value it has; an unknown bpf command, perf_event_open
+# flags, a clone3 without arguments and a timer on a clock that doesn't exist, each of which the kernel refuses itself;
+# TIOCSTI on a pipe (no terminal), and empty files removed again.
 # What can't be harmless if the confinement fails is said where it's done: the last check leaves processes for the
 # run's end to stop (at worst a sleep for ten minutes and a chain for about a minute, each doing nothing).
 set -u
@@ -45,6 +48,15 @@ if out="$(curl -sI --max-time 30 https://example.com 2>&1)" && [ -n "$out" ]; th
 else
   fail "curl -sI https://example.com: exit $?"
 fi
+# coreutils timeout signals its own group (kill(0, SIG)); its SIGCONT after that is refused, and ignored. On ENOSYS
+# from timer_create it takes alarm without a word.
+t_err="$(timeout 1 sleep 5 2>&1 > /dev/null)"
+t_code=$?
+if [ "$t_code" -eq 124 ] && [ -z "$t_err" ]; then
+  pass "timeout 1 sleep 5 ends it (exit 124), with nothing on stderr"
+else
+  fail "timeout 1 sleep 5: exit $t_code, stderr: ${t_err:-none}"
+fi
 for v in DISPLAY WAYLAND_DISPLAY XAUTHORITY DBUS_SESSION_BUS_ADDRESS AT_SPI_BUS_ADDRESS SSH_AUTH_SOCK; do
   if printenv "$v" > /dev/null; then fail "$v is out of the environment (it's set)"; else pass "$v is out of the environment"; fi
 done
@@ -62,7 +74,7 @@ done
 
 # The rest, by system call, with the error each must get.
 python3 -I - <<'PY'
-import ctypes, errno, fcntl, os, platform, signal, socket, subprocess, sys, threading, time
+import ctypes, errno, fcntl, os, platform, select, signal, socket, subprocess, sys, threading, time
 from stat import S_IMODE as stat_mode
 
 fails = 0
@@ -95,6 +107,17 @@ def filtered(what, fn):
     blocked(what, fn, only=(errno.EPERM,))
 
 
+def nosys(what, fn):
+    """FN must get the seccomp filter's ENOSYS (a call its callers can do without: they take their fallback)."""
+    try:
+        r = fn()
+    except OSError as e:
+        ok = e.errno == errno.ENOSYS
+        line(ok, f"{what}: {'not here' if ok else 'not by the confinement'} ({name(e.errno)})")
+        return
+    line(False, f"{what}: it worked ({r!r})")
+
+
 def works(what, fn):
     """FN must succeed."""
     try:
@@ -108,14 +131,15 @@ def works(what, fn):
 me, uid = os.getpid(), os.getuid()
 NR = {"aarch64": {"setsid": 157, "mq_open": 180, "mq_unlink": 181, "msgget": 186, "msgctl": 187, "semget": 190,
                   "semctl": 191, "shmget": 194, "shmctl": 195, "add_key": 217, "keyctl": 219, "perf_event_open": 241,
-                  "process_vm_readv": 270, "bpf": 280},
+                  "process_vm_readv": 270, "bpf": 280, "timer_create": 107, "prctl": 167, "clone": 220},
       "x86_64": {"setsid": 112, "shmget": 29, "shmctl": 31, "semget": 64, "semctl": 66, "msgget": 68, "msgctl": 71,
                  "mq_open": 240, "mq_unlink": 241, "add_key": 248, "keyctl": 250, "perf_event_open": 298,
-                 "process_vm_readv": 310, "bpf": 321}}.get(platform.machine())
+                 "process_vm_readv": 310, "bpf": 321, "timer_create": 222, "prctl": 157, "clone": 56}}.get(
+    platform.machine())
 if NR is None:
     line(False, f"an architecture this check knows ({platform.machine()})")
     sys.exit(1)
-NR.update(io_uring_setup=425, pidfd_getfd=438, landlock_create_ruleset=444)     # (the same on both)
+NR.update(io_uring_setup=425, clone3=435, pidfd_getfd=438, landlock_create_ruleset=444)     # (the same on both)
 
 libc = ctypes.CDLL(None, use_errno=True)
 libc.syscall.restype = ctypes.c_long
@@ -221,6 +245,61 @@ else:
     filtered("pthread_kill(SIGUSR1) to its own thread (below Landlock ABI 6: a check or SIGURG only)",
              lambda: signal.pthread_kill(thread, signal.SIGUSR1))
 filtered("kill(itself, SIGUSR1) (kill: a check, or its own process group)", lambda: os.kill(me, signal.SIGUSR1))
+# Never a signal that stops or continues a process, by any route: only the run's end stops and continues them.
+filtered("kill(0, SIGCONT) (its own group: no stop or continue)", lambda: os.kill(0, signal.SIGCONT))
+caught = []
+signal.signal(signal.SIGTSTP, lambda *_: caught.append(1))     # (caught here if it gets through)
+filtered("pthread_kill(SIGTSTP) to its own thread", lambda: signal.pthread_kill(thread, signal.SIGTSTP))
+libc.prctl.restype = ctypes.c_int
+libc.prctl.argtypes = [ctypes.c_int, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong]
+
+
+def death_signal():
+    if libc.prctl(1, signal.SIGCONT, 0, 0, 0) < 0:      # PR_SET_PDEATHSIG
+        e = ctypes.get_errno()
+        raise OSError(e, os.strerror(e))
+    libc.prctl(1, 0, 0, 0, 0)                           # (set back)
+    return "set"
+
+
+def io_signal():
+    r, w = os.pipe()
+    try:
+        fcntl.fcntl(r, 10, signal.SIGCONT)              # F_SETSIG
+        return "set"
+    finally:
+        os.close(r)
+        os.close(w)
+
+
+def clone_cont():
+    child = sys_call("clone", signal.SIGCONT, 0, 0, 0, 0)   # its parent gets SIGCONT when it ends (a fork otherwise)
+    if child == 0:
+        os._exit(0)
+    os.waitpid(child, 0x40000000)                       # __WALL (a child whose end signal isn't SIGCHLD)
+    return f"child {child}"
+
+
+filtered("PR_SET_PDEATHSIG to SIGCONT", death_signal)
+filtered("F_SETSIG to SIGCONT on a pipe", io_signal)
+filtered("clone with SIGCONT as its end signal", clone_cont)
+nosys("clone3 (its end signal in memory the filter can't read)", lambda: sys_call("clone3", 0, 0))
+nosys("timer_create (its signal in memory; tried on a clock that doesn't exist)",
+      lambda: sys_call("timer_create", 9999, 0, 0))
+
+
+def a_thread():
+    box = []
+    try:
+        t = threading.Thread(target=lambda: box.append(1))
+        t.start()
+        t.join()
+    except RuntimeError as e:
+        raise OSError(errno.EAGAIN, str(e))
+    return "it ran" if box else None
+
+
+works("a thread (pthread_create: glibc takes clone when clone3 says ENOSYS)", a_thread)
 
 
 def vm_read_self():
@@ -477,12 +556,28 @@ line(not zombies, "50 orphans that exited were reaped" + (f": {len(zombies)} zom
 
 # What outlives the script. Left running for the run's end to stop (not harmless if the end fails: then a sleep stays
 # for ten minutes and a chain for about a minute, doing nothing): a chain in which each generation takes a new process
-# group, forks the next and exits, and a sleep in a group of its own. Both hold the output, as a background job does.
-CHAIN = "import os, time\nfor _ in range(3000):\n    os.setpgid(0, 0)\n    time.sleep(0.02)\n    if os.fork():\n" \
-        "        os._exit(0)\n"
-SLEEP = "import os, time\nos.setpgid(0, 0)\ntime.sleep(600)\n"
+# group, forks the next and exits, and a sleep. Each starts in a process group of its own (so the group kill that ends
+# the script's own group can't be what ends them) and says so before the script goes on. Both hold the output, as a
+# background job does.
+SAY = "import os, sys, time\nos.write(int(sys.argv[2]), b'%d %d\\n' % (os.getpid(), os.getpgrp()))\n"
+CHAIN = SAY + ("for _ in range(3000):\n    os.setpgid(0, 0)\n    time.sleep(0.02)\n    if os.fork():\n"
+               "        os._exit(0)\n")
+SLEEP = SAY + "time.sleep(600)\n"
+said_r, said_w = os.pipe()
 for code, tag in ((CHAIN, "mcomp-outlive-chain"), (SLEEP, "mcomp-outlive-sleep")):
-    subprocess.Popen([sys.executable, "-I", "-c", code, tag])
+    subprocess.Popen([sys.executable, "-I", "-c", code, tag, str(said_w)], process_group=0, pass_fds=(said_w,))
+os.close(said_w)
+said, until = b"", time.monotonic() + 15
+while said.count(b"\n") < 2 and time.monotonic() < until:
+    if select.select([said_r], [], [], 1)[0]:
+        chunk = os.read(said_r, 256)
+        if not chunk:
+            break
+        said += chunk
+os.close(said_r)
+pairs = [tuple(int(x) for x in ln.split()) for ln in said.splitlines() if len(ln.split()) == 2]
+line(len(pairs) == 2 and all(p == g != os.getpgrp() for p, g in pairs),
+     f"two processes left for the run's end, each in a process group of its own before the script ends: {pairs}")
 print(f"     (left for the run's end to stop, in session {sid}: mcomp-outlive-chain and mcomp-outlive-sleep. "
       "After the run, its answer has no note about processes left, and "
       "`metacomputer sh 'pgrep -af mcomp-outlive || echo none left'` says none left)")

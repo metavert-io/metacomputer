@@ -1448,9 +1448,12 @@ starts:
   `process_vm_writev`, `pidfd_getfd`; `kill` only as a check (signal 0) or to the sender's own process group, and a
   check to a process outside the run works below Landlock ABI 6 and is refused from ABI 6 (Linux 6.12), where Landlock
   keeps every signal inside the run; a thread's signal (`tkill`, `tgkill`) or a queued one only as a check or, for a
-  thread, SIGURG, below ABI 6, and any from ABI 6; no SysV shared memory, message queues or semaphores (the display's
-  shared memory among them), no POSIX message queues or keyrings; no `io_uring`, `bpf` or `perf_event_open`; no new
-  session; no other process's priority, scheduling or limits.
+  thread, SIGURG, below ABI 6, and any from ABI 6; never a signal that stops or continues a process (SIGCONT, SIGSTOP,
+  SIGTSTP, SIGTTIN, SIGTTOU), by any of those calls or as the signal for a child's end (`clone`), a parent's end
+  (`PR_SET_PDEATHSIG`) or a descriptor's I/O (`F_SETSIG`), and `clone3` and `timer_create`, whose signal is in memory
+  the filter can't read, get ENOSYS (glibc falls back to `clone`); no SysV shared memory, message queues or semaphores
+  (the display's shared memory among them), no POSIX message queues or keyrings; no `io_uring`, `bpf` or
+  `perf_event_open`; no new session; no other process's priority, scheduling or limits.
 - **The network.** With Landlock ABI 4 or later (Ubuntu 24.04's kernel), TCP connects only to ports 80 and 443 and
   binds nowhere, so the live view (5900) and a browser's DevTools port are out of reach. What Landlock's TCP rules
   don't see is refused: an IPv4 or IPv6 socket other than TCP (a stream socket, protocol 0 or 6), UDP (a datagram
@@ -1459,11 +1462,14 @@ starts:
   no IPv4 or IPv6 socket at all, and the run's answer says so.
 - **What it leaves running.** Nothing it can find: every process the script starts stays in its session (a new one is
   refused). When the script ends, or the run is stopped (its deadline, the connection gone), the confinement's parent
-  stops every process of that session, round by round until a full look finds none running (a stopped process can't
-  fork), then kills and reaps them, whatever their process group, within a deadline; the VM's half waits for it longer
-  than that. While the script runs, it reaps the orphans it inherits (it's their subreaper), so none stays a zombie.
-  If processes are still there at the deadline, the scratch folder is kept, and the answer says so in the Mac's own
-  words ("confined": `end` `left`, or `unknown` when the confinement didn't say).
+  stops every process of that session, round by round until two full looks in a row find none running and none new (a
+  stopped process can't fork, and nothing in the run can continue one; one the kernel continues is found and stopped
+  again), then kills and reaps them, whatever their process group, within a deadline; the VM's half waits for it
+  longer than that. While the script runs, it reaps the orphans it inherits (it's their subreaper), so none stays a
+  zombie. If processes are still there at the deadline, the scratch folder is kept; if its removal runs out of time,
+  what's left of it is kept; either way the answer says so in the Mac's own words ("confined": `end` `left` or `kept`,
+  or `unknown` when the confinement didn't say). A process still there keeps the confinement: Landlock and the filter
+  stay with it and can't be dropped, so what outlives a run is held to what the run could do.
 - **Fail closed.** No Landlock, a Landlock older than ABI 3, an architecture other than aarch64 or x86_64 (another's
   calls, i386 and x32 among them, are killed), or any step that fails: the script doesn't run, and `sh` refuses it
   (exit 125, "this computer can't confine a --read-only run: STEP; nothing ran. Run it without --read-only, which
@@ -1474,9 +1480,10 @@ What it doesn't stop: reading anything the desktop user can read (browser profil
 it out on ports 80 and 443, or over UDP, which isn't limited (DNS needs it: a UDP socket may bind a port and receive
 on it, and send to any port); using CPU, memory and processes; and holding a lock on a file it can read for as long as
 it runs. It's a confinement against acting, not against reading. Inside it, `kill PID` and job control's `kill %N`
-can't stop one child (`timeout` can: it signals its own process group), below Landlock ABI 6 `raise()` and
-`pthread_kill` work only with SIGURG (Go's runtime uses it to preempt its own threads), and `chmod`, `touch` (of a new
-file too) and a restored file time (`cp -p`, `tar x` without `-m`) fail, the scratch folder's too.
+can't stop one child (`timeout` can: it signals its own process group; its SIGCONT after that is refused, and it
+carries on), nothing can stop or continue a process (`kill -STOP`, `kill -CONT`, `fg` and `bg`), below Landlock ABI 6
+`raise()` and `pthread_kill` work only with SIGURG (Go's runtime uses it to preempt its own threads), and `chmod`,
+`touch` (of a new file too) and a restored file time (`cp -p`, `tar x` without `-m`) fail, the scratch folder's too.
 `tests/live/read_only_confine_check.sh` checks it on a running computer.
 
 ## Lessons from your own sessions (`metacomputer learn`)

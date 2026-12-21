@@ -18,9 +18,10 @@ All notable changes to metacomputer are recorded here. The format follows
   socket but TCP, UDP and ping, so no MPTCP or SCTP, and no `listen`; no `ptrace`, `process_vm_*`, io_uring, BPF or
   `perf_event_open`; signals only to its own process group; no `chmod`, `chown`, times or attributes). Nothing it
   starts outlives the run: all of it stays in the script's session, which the end stops and then kills, and a run whose
-  end ran out of time says so. It fails closed: a run it can't confine (a kernel without Landlock, or with one older
-  than ABI 3, Linux 6.2) is refused with exit 125 (`kind` `confine`) and nothing runs. `--json` and the action log's
-  result say how a run was confined (`confined`: its Landlock ABI, its network and how its end went).
+  end ran out of time, or whose scratch folder couldn't all be removed in time, says so; what's left stays confined.
+  It fails closed: a run it can't confine (a kernel without Landlock, or with one older than ABI 3, Linux 6.2) is
+  refused with exit 125 (`kind` `confine`) and nothing runs. `--json` and the action log's result say how a run was
+  confined (`confined`: its Landlock ABI, its network and how its end went: `clean`, `left`, `kept` or `unknown`).
   `tests/live/read_only_confine_check.sh` checks it on a running computer (`metacomputer sh --read-only --timeout 120
   --file tests/live/read_only_confine_check.sh`). macOS computers keep the unconfined `--read-only`, and say so.
 
@@ -34,10 +35,12 @@ All notable changes to metacomputer are recorded here. The format follows
 - **On Ubuntu, `--read-only` scripts can do less:** `chmod`, `touch`, `cp -p`, `tar x` restoring file times (`tar
   xmf` doesn't), and writes anywhere but `$TMPDIR` fail (with "Operation not permitted" or "Permission denied"), as do
   `kill PID` and job control's `kill %N` (signal the script's own group with `kill 0`, or use `timeout`, which does),
-  `listen` and sockets other than TCP, UDP and ping (MPTCP, SCTP, raw). Below Landlock ABI 6, `raise()` and
-  `pthread_kill` work only with SIGURG; from ABI 6 (Linux 6.12), `kill -0` to a process outside the run is refused.
-  A computer whose kernel's Landlock is older than ABI 3 (Linux 6.2) refuses `--read-only`. Run a script that needs
-  them without `--read-only`, which takes the computer.
+  `listen` and sockets other than TCP, UDP and ping (MPTCP, SCTP, raw), and any signal that stops or continues a
+  process (`kill -STOP`, `kill -CONT`, Ctrl-Z, `fg`, `bg`; `timeout` still ends its command). `clone3` and
+  `timer_create` say ENOSYS (glibc's threads and `timeout` fall back without them). Below Landlock ABI 6, `raise()`
+  and `pthread_kill` work only with SIGURG; from ABI 6 (Linux 6.12), `kill -0` to a process outside the run is
+  refused. A computer whose kernel's Landlock is older than ABI 3 (Linux 6.2) refuses `--read-only`. Run a script
+  that needs them without `--read-only`, which takes the computer.
 
 - **A new tagline: "Give your agents a computer of their own."** (`coding-agents/listing.json`, synced into the plugin
   marketplaces and `server.json`; the other listings take it at the next release). The README's introduction now leads

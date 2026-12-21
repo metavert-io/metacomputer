@@ -1615,18 +1615,18 @@ the rest. It checks:
   pseudo-terminal), `--raw` passes them, a pipe gets exact bytes, and the
   VM's diagnostics are escaped in messages;
 - the `--read-only` confinement's Mac side: the confined answer's schema (`confined` with its `end`, 13 malformed
-  reports and 7 malformed refusals rejected), the Mac's words for every step the program can name, the VM half's
-  strict reading of its status lines (24 cases: `ok`, `fail` and the first `end` line), a confined run's grace longer
-  than the confinement's whole end and inside the Mac's wait, and the program sent being the computer's guest's own
-  part, byte for byte (none for a guest without one); end to end, the real program on the Mac fails closed (125,
-  `kind` `confine`, nothing ran), a confined run's request carries the program after the header (its size and SHA-256
-  checked), runs that aren't `--read-only` send none, a run without a network gets a note, an end that left processes
-  or wasn't reported gets one in the Mac's words (the script's exit code kept), a Landlock older than ABI 3 is refused
-  in the Mac's words, `confine_failed` maps to a refusal and is logged, malformed answers exit 255, and a part that
-  can't be read refuses; the VM half with stand-in programs (`ok`, `none`, `fail`, silent, garbage, an end that left
-  processes, no end line, a slow end): the program run as `python3 -I` with the script beside it, nothing left behind,
-  every failure a refusal, a timeout still confined, an end slower than `KILL_AFTER` still reported, and six bad
-  requests refused;
+  reports and 7 malformed refusals rejected), the Mac's words for every step the program can name, the VM half's strict
+  reading of its status lines (26 cases: `ok`, `fail` and the first `end` line), a confined run's grace longer than the
+  confinement's whole end and inside the Mac's wait, and the program sent being the computer's guest's own part, byte
+  for byte (none for a guest without one); end to end, the real program on the Mac fails closed (125, `kind` `confine`,
+  nothing ran), a confined run's request carries the program after the header (its size and SHA-256 checked), runs that
+  aren't `--read-only` send none, a run without a network gets a note, an end that left processes, kept its scratch
+  folder or wasn't reported gets one in the Mac's words (the script's exit code kept), a Landlock older than ABI 3 is
+  refused in the Mac's words, `confine_failed` maps to a refusal and is logged, malformed answers exit 255, and a part
+  that can't be read refuses; the VM half with stand-in programs (`ok`, `none`, `fail`, silent, garbage, an end that
+  left processes, a kept scratch folder, no end line, a slow end): the program run as `python3 -I` with the script
+  beside it, nothing left behind, every failure a refusal, a timeout still confined, an end slower than `KILL_AFTER`
+  still reported, and six bad requests refused;
 - another session's claim refuses a run, `--read-only` and `--override` still
   run, and a run claims the computer; the check and claim wait for the owners
   lock; concurrent claim writes don't collide; a claim that can't be written
@@ -1810,25 +1810,31 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   shared code (bin/, scripts/, lib/ but lib/guestkit, install.sh, get.sh, sinks/, bench/ but its tasks, results and
   guest side, the agents' folders, tools/) names a guest, the lint's pattern tried on known lines first and every
   allowance still needed and saying why. The guest's own behaviour is the existing suites' (guests/ubuntu/README.md
-  lists them), on the moved files. The `--read-only` confinement (`parts.read_only_confine`; 39 checks): its
-  seccomp program decoded and run in a BPF interpreter for aarch64 and x86_64 at each Landlock ABI from 3 to 7 (168
-  cases: another architecture and x32 killed, every refused call EPERM, sockets by family, type (its flags masked)
-  and protocol (no MPTCP, SCTP, UDP-Lite, raw or seqpacket), `listen`, signals only 0 or to its own group, a thread's
-  by ABI (0 or SIGURG below 6, any from 6), the `fcntl` and `ioctl` commands it refuses, `MSG_FASTOPEN`, the plain
-  calls allowed; loads inside `seccomp_data`, forward jumps only, a return last), no program or Landlock plan below
-  ABI 3, its system call tables per architecture, its Landlock structures and rights at each ABI, every step before
-  exec in order and each of 23 failures ending at its own step without running the command, and the program's
-  parent in real processes on the Mac with a stand-in kernel (the exit code relayed, what the script left in its
-  group ended, a stop signal ending the run at once; by session: a chain that forks as fast as it can
-  (`f(){ f & wait; }; f`, each in its own group) stopped while it grows, and a 300-generation `setpgid` chain left by
-  a script that ended, every process ended and `end clean`, each stopped before any is killed; 50 orphans reaped while the script runs, none a zombie;
-  a process it can't end reported as `end left N` with the scratch folder kept; the scratch folder removed without
-  following a link, a folder it can't read swapped for a link never changed through it; each refusal exit 97 with
-  its status line), a link where a folder was listed refused when it opens one, its real descriptor closer keeping
-  only the status descriptor, a process of the session read from a stand-in `/proc` (every thread's state, a
-  pending stop or kill); the program itself on the Mac fails closed. Its live check on a running computer is `metacomputer sh --read-only --timeout 120 --file
-  tests/live/read_only_confine_check.sh` (65 checks): one line per check, `ALL PASSED` or the number that failed;
-  it leaves two processes for the run's end to stop, which `pgrep -af mcomp-outlive` must not find afterwards.
+  lists them), on the moved files. The `--read-only` confinement (`parts.read_only_confine`; 43 checks): its seccomp
+  program decoded and run in a BPF interpreter for aarch64 and x86_64 at each Landlock ABI from 3 to 7 (216 cases:
+  another architecture and x32 killed, every refused call EPERM, sockets by family, type (its flags masked) and protocol
+  (no MPTCP, SCTP, UDP-Lite, raw or seqpacket), `listen`, signals only 0 or to its own group, a thread's by ABI (0 or
+  SIGURG below 6, any from 6), never a stop or continue (SIGCONT to SIGTTOU) by `kill`, `tkill`, `tgkill`, the queued
+  calls, `pidfd_send_signal`, `clone`'s end signal, `PR_SET_PDEATHSIG` or `F_SETSIG`, `clone3` and `timer_create`
+  ENOSYS, the `fcntl` and `ioctl` commands it refuses, `MSG_FASTOPEN`, the plain calls allowed; loads inside
+  `seccomp_data`, forward jumps only, a return last), no program or Landlock plan below ABI 3, its system call tables
+  per architecture, its Landlock structures and rights at each ABI, every step before exec in order and each of 23
+  failures ending at its own step without running the command, and the program's parent in real processes on the Mac
+  with a stand-in kernel (the exit code relayed, what the script left in its group ended, a stop signal ending the run
+  at once; by session: a chain that forks as fast as it can (`f(){ f & wait; }; f`, each in its own group) stopped while
+  it grows, and a 300-generation `setpgid` chain left by a script that ended, every process ended and `end clean`, each
+  stopped before any is killed; with a stand-in session, a stopped process continued by another (the re-check's SIGCONT
+  loop) found running and stopped again, and a fork that lands between two looks stopped before it's killed (two full
+  looks in a row decide); 50 orphans reaped while the script runs, none a zombie; a process it can't end reported as
+  `end left N` with the scratch folder kept; a folder of 5000 files removed until its deadline, inside the folder too,
+  and a run whose removal ran out of time reported as `end kept`; the scratch folder removed without following a link, a
+  folder it can't read swapped for a link never changed through it; each refusal exit 97 with its status line), a link
+  where a folder was listed refused when it opens one, its real descriptor closer keeping only the status descriptor, a
+  process of the session read from a stand-in `/proc` (every thread's state; one still running with a stop or kill
+  pending counted as running); the program itself on the Mac fails closed. Its live check on a running computer is `metacomputer sh
+  --read-only --timeout 120 --file tests/live/read_only_confine_check.sh` (75 checks): one line per check, `ALL PASSED`
+  or the number that failed; it leaves two processes for the run's end to stop, which `pgrep -af mcomp-outlive` must not
+  find afterwards.
 - `python3 tests/test_guest_profiles.py`: `lib/guest_profiles.py`, which makes and deletes browser profile
   folders inside the VM (`metacomputer browser profiles --new|--delete`), run against a temporary home and a
   stand-in `/proc`. A profiles folder that is a link (to the home folder), a link further up the way, and a profile

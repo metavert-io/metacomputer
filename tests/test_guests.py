@@ -882,7 +882,7 @@ def macos_status_rows_check():
 # The test's own constants, written from the kernel's headers apart from the program's (a typo there isn't copied here).
 BPF_LD_W_ABS, BPF_ALU_AND_K, BPF_JEQ_K, BPF_JGE_K, BPF_JSET_K, BPF_RET_K = 0x20, 0x54, 0x15, 0x35, 0x45, 0x06
 SECCOMP_DATA_SIZE = 64          # int nr; u32 arch; u64 instruction_pointer; u64 args[6]
-RET_ALLOW, RET_EPERM, RET_KILL = 0x7FFF0000, 0x00050001, 0x80000000
+RET_ALLOW, RET_EPERM, RET_ENOSYS, RET_KILL = 0x7FFF0000, 0x00050001, 0x00050026, 0x80000000
 AUDIT = {"x86_64": 0xC000003E, "aarch64": 0xC00000B7}
 OTHER_AUDIT = {"i386": 0x40000003, "arm": 0x40000028, "riscv64": 0xC00000F3, "ppc64le": 0xC0000015}
 # Calls every run needs, by number (x86_64: syscall_64.tbl; aarch64: asm-generic/unistd.h): never refused.
@@ -964,7 +964,7 @@ def seccomp_data(nr, arch, *args):
 
 def bpf_cases():
     """(call, args, expected at ABI abi): the rules that look at arguments."""
-    A, E = (lambda _abi: RET_ALLOW), (lambda _abi: RET_EPERM)
+    A, E, N = (lambda _abi: RET_ALLOW), (lambda _abi: RET_EPERM), (lambda _abi: RET_ENOSYS)
     web = lambda abi: RET_ALLOW if abi >= 4 else RET_EPERM     # noqa: E731
     scoped = lambda abi: RET_ALLOW if abi >= 6 else RET_EPERM  # noqa: E731
     nb, cx = 0o4000, 0o2000000                                  # SOCK_NONBLOCK, SOCK_CLOEXEC
@@ -988,6 +988,25 @@ def bpf_cases():
          ("socketpair", (2, 1, 262), E), ("socketpair", (10, 1, 132), E),
          ("kill", (1234, 15), E), ("kill", (1234, 0), A), ("kill", (0, 9), A), ("kill", (0, 0), A),
          ("kill", (-1, 9), E), ("kill", (-1234, 9), E), ("kill", (1 << 32 | 1234, 9), E), ("kill", (1234, 23), E),
+         # never a stop or continue (SIGCONT 18, SIGSTOP 19, SIGTSTP 20, SIGTTIN 21, SIGTTOU 22), by any route
+         ("kill", (0, 18), E), ("kill", (0, 19), E), ("kill", (0, 20), E), ("kill", (0, 21), E), ("kill", (0, 22), E),
+         ("kill", (0, 17), A), ("kill", (0, 23), A), ("kill", (0, 1 << 32 | 18), E), ("kill", (1234, 18), E),
+         ("tkill", (1234, 18), E), ("tkill", (1234, 19), E), ("tkill", (1234, 22), E), ("tkill", (1234, 17), scoped),
+         ("tgkill", (1234, 1235, 18), E), ("tgkill", (1234, 1235, 20), E), ("tgkill", (1234, 1235, 24), scoped),
+         ("rt_sigqueueinfo", (1234, 18, 0), E), ("rt_sigqueueinfo", (1234, 19, 0), E),
+         ("rt_tgsigqueueinfo", (1234, 1235, 18, 0), E), ("rt_tgsigqueueinfo", (1234, 1235, 21, 0), E),
+         ("pidfd_send_signal", (5, 18, 0, 0), E),
+         ("prctl", (1, 18), E), ("prctl", (1, 19), E), ("prctl", (1, 22), E), ("prctl", (1, 1 << 32 | 18), E),
+         ("prctl", (1, 9), A), ("prctl", (1, 15), A), ("prctl", (1, 0), A), ("prctl", (15, 18), A),
+         ("prctl", (36, 1), A), ("prctl", (38, 1), A),
+         ("clone", (0x01200011, 0, 0), A), ("clone", (0x3D0F00, 0, 0), A), ("clone", (0x4000 | 23, 0, 0), A),
+         ("clone", (18, 0, 0), E), ("clone", (0x01200012, 0, 0), E), ("clone", (0x100 | 22, 0, 0), E),
+         ("clone", (0x4000 | 19, 0, 0), E),
+         ("fcntl", (3, 10, 18), E), ("fcntl", (3, 10, 19), E), ("fcntl", (3, 10, 1 << 32 | 20), E),
+         ("fcntl", (3, 10, 0), A), ("fcntl", (3, 10, 29), A), ("fcntl", (3, 11, 0), A),
+         # the two whose signal is in memory: ENOSYS, so callers take their fallback
+         ("clone3", (0, 88), N), ("clone3", (0x7FFF, 88), N), ("timer_create", (1, 0, 0), N),
+         ("timer_create", (0, 0x7FFF0000, 0x7FFF0010), N),
          # a thread's signal: a check or SIGURG (23) below ABI 6, any from it (Landlock keeps it inside the run)
          ("tkill", (1234, 0), A), ("tkill", (1234, 9), scoped), ("tkill", (1234, 23), A), ("tkill", (1234, 10), scoped),
          ("tgkill", (1234, 1235, 9), scoped), ("tgkill", (1234, 1235, 0), A), ("tgkill", (1234, 1235, 23), A),
@@ -1060,7 +1079,7 @@ def bpf_checks(name, m):
         check(f"{machine}, Landlock ABI {m.MIN_ABI} to {m.KNOWN_ABI}: the program decodes (loads inside seccomp_data, "
               f"AND, forward jumps, a return last) and, run on a BPF interpreter, kills every other architecture"
               + (" and x32" if machine == "x86_64" else "") + f", allows the plain calls and gives each of its "
-              f"{len(bpf_cases())} rules' cases the right answer (EPERM or allowed)", not bad, bad[:6])
+              f"{len(bpf_cases())} rules' cases the right answer (EPERM, ENOSYS or allowed)", not bad, bad[:6])
     check("an architecture it doesn't know: KeyError (the caller fails closed), never a program",
           raises(KeyError, lambda: m.seccomp_program("riscv64", 4)) and raises(KeyError, lambda: m.seccomp_program("", 4)))
     check(f"a Landlock ABI below {m.MIN_ABI} (an open with O_TRUNC isn't governed there): ValueError, never a program",
@@ -1581,6 +1600,26 @@ def lifecycle_checks(name, m):
               "folder kept (not removed while something of the run could still change it), the script's exit code",
               code == 3 and lines == "ok 4 web\nend left 1\n" and len(kept) == 1
               and kept[0].startswith(m.SCRATCH_PREFIX), (code, lines, kept))
+        flat = os.path.join(td, "flat")
+        os.makedirs(flat)
+        for i in range(5000):
+            os.close(os.open(os.path.join(flat, f"f{i}"), os.O_CREAT | os.O_WRONLY, 0o600))
+        t0 = time.monotonic()
+        gone = m.remove_tree(flat, time.monotonic() + 0.005)
+        took, still = time.monotonic() - t0, len(os.listdir(flat)) if os.path.isdir(flat) else 0
+        m.remove_tree(flat)
+        check("removing a folder of 5000 files with 5 ms left stops at its deadline inside the folder (looked at "
+              "before each entry), and what's left stays", gone is False and still > 0 and took < 0.5,
+              (gone, still, round(took, 3)))
+        many = 'cd "$TMPDIR" && for i in $(seq 5000); do : > f$i; done; exit 4'
+        code, lines = run_in_child(m, fake_kernel(m, real=True), ["bash", "-c", many], tmp,
+                                   before=lambda: setattr(m, "REMOVE_S", 0.005))
+        kept = os.listdir(tmp)
+        for n in kept:
+            m.remove_tree(os.path.join(tmp, n))
+        check("...and a run whose scratch folder isn't all removed in time says so: 'end kept' (every process ended, "
+              "the folder kept), the script's exit code", code == 4 and lines == "ok 4 web\nend kept\n"
+              and len(kept) == 1 and kept[0].startswith(m.SCRATCH_PREFIX), (code, lines, kept))
         keep = os.path.join(td, "keep")
         os.makedirs(os.path.join(keep, "inner"))
         open(os.path.join(keep, "inner", "file"), "w").write("mine")
@@ -1708,12 +1747,78 @@ def lifecycle_checks(name, m):
                 open(os.path.join(proc, str(pid), "task", str(tid), "stat"), "w").write(f"{tid} (t) {st} 1 1 500 0\n")
             open(os.path.join(proc, str(pid), "status"), "w").write(f"SigPnd:\t0000000000000000\nShdPnd:\t{pending:016x}\n")
         got = {p: m.proc_member(p, 500, proc) for p in range(10, 22)}
-        want = {10: (7, "run"), 11: (7, "stopping"), 12: (10, "stopped"), 13: None, 14: (10, "dead"), 15: (10, "run"),
-                16: None, 17: None, 18: (10, "stopping"), 19: (10, "run"), 20: None, 21: (10, "stopped")}
+        want = {10: (7, "run"), 11: (7, "run"), 12: (10, "stopped"), 13: None, 14: (10, "dead"), 15: (10, "run"),
+                16: None, 17: None, 18: (10, "run"), 19: (10, "run"), 20: None, 21: (10, "stopped")}
         check("a process of the session, from /proc: its parent and state from every thread (a name with a parenthesis "
-              "in it, a leader thread gone with another running, one thread stopped of two), a pending stop or kill; "
-              "another session's, a missing or garbled one, not one", got == want and m.proc_session(10, proc) == 500
+              "in it, a leader thread gone with another running, one thread stopped of two); a stop or kill pending "
+              "for a thread still running doesn't make it stopped (it may be in the middle of a fork); another "
+              "session's, a missing or garbled one, not one", got == want and m.proc_session(10, proc) == 500
               and m.proc_session(17, proc) is None, {p: g for p, g in got.items() if g != want[p]})
+        stop, kill = signal.SIGSTOP, signal.SIGKILL
+
+        class Session:
+            """A stand-in kernel's view of a run's session, for end_session: PROCS {pid: [parent, state]}; a killed
+            process is gone at the next look. ON_LOOK(n) runs at each look (n from 1), ON_STOP(pid) when a stop is
+            sent: what the processes do meanwhile."""
+
+            def __init__(self, procs, on_look=None, on_stop=None):
+                self.procs, self.looks, self.on_look, self.on_stop = procs, 0, on_look, on_stop
+                self.stopped_first, self.killed_running = set(), []
+
+            def pids(self):
+                self.looks += 1
+                if self.on_look:
+                    self.on_look(self)
+                return sorted(self.procs, reverse=True)
+
+            def member(self, pid, sid):
+                v = self.procs.get(pid)
+                return (v[0], v[1]) if v else None
+
+            def send(self, pid, sid, sig):
+                v = self.procs.get(pid)
+                if v is None:
+                    return False
+                if sig == stop:
+                    self.stopped_first.add(pid)
+                    if not (self.on_stop and self.on_stop(self, pid)):
+                        v[1] = "stopped"
+                elif sig == kill:
+                    if v[1] == "run":
+                        self.killed_running.append(pid)
+                    del self.procs[pid]
+                return True
+
+        def resumed(k):                             # A (100) runs again and forks a child at every look
+            if k.procs.get(100, [0, ""])[1] == "run" and k.looks > 2:
+                k.procs[k.looks + 1000] = [100, "run"]
+
+        def late(k, pid):                           # B (101): its first stop is late; its second resumes A first
+            if pid != 101:
+                return False
+            k.b = getattr(k, "b", 0) + 1
+            if k.b == 1:
+                return True                         # (still running)
+            if k.b == 2 and 100 in k.procs:
+                k.procs[100][1] = "run"             # SIGCONT to A, stopped and already looked at, from B
+            return False
+        k = Session({100: [1, "run"], 101: [1, "run"]}, on_look=resumed, on_stop=late)
+        t0 = time.monotonic()
+        left = m.end_session(k, 500, keep=0, wait_s=2.0, kill_s=0.5)
+        took = time.monotonic() - t0
+        check("the run's end checks the processes it stopped again: one continued by another (the re-check's "
+              "two-process SIGCONT loop) is found running and stopped again, so every process is stopped before any "
+              "is killed, long before the stop's deadline", left == 0 and not k.killed_running and took < 1.0,
+              (left, k.killed_running[:5], round(took, 2)))
+
+        def forked(k):                              # P (100) looked stopped, but its fork lands after the first look
+            if k.looks == 2:
+                k.procs[101] = [100, "run"]
+        k = Session({100: [1, "stopped"]}, on_look=forked)
+        left = m.end_session(k, 500, keep=0, wait_s=2.0, kill_s=0.5)
+        check("...and a fork that lands between two looks: the stopping ends only after two full looks in a row find "
+              "none running and none new, so the child is stopped before it's killed", left == 0
+              and not k.killed_running and 101 in k.stopped_first and k.looks >= 5, (left, k.killed_running, k.looks))
         said = []
         r2, w2 = os.pipe()
         m.say(w2, "fail landlock \x1b[2J" + "é" * 400)

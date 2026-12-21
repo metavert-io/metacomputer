@@ -238,23 +238,28 @@ with a fresh scratch folder as `$TMPDIR`, and:
 | read what the desktop user can read | write anywhere but `$TMPDIR` (and `/dev/null`) |
 | run programs, with pipes and socket pairs between them | reach the display, the session bus, the accessibility bus or any other Unix socket |
 | connect to TCP ports 80 and 443, and use DNS (UDP, which may bind and receive too) | connect to any other TCP port (the live view's 5900, a local service), or listen on one; open an MPTCP, SCTP, raw or other socket but TCP, UDP and ping |
-| signal its own process group (`kill 0`, as `timeout` does); check another process with `kill -0` (below Landlock ABI 6) | signal, `ptrace` or read the memory of another process (`kill -0` too from ABI 6); start a new session |
+| signal its own process group (`kill 0`, as `timeout` does); check another process with `kill -0` (below Landlock ABI 6) | signal, `ptrace` or read the memory of another process (`kill -0` too from ABI 6); stop or continue any process, its own too (`kill -STOP`, `kill -CONT`, `fg`, `bg`); start a new session |
 | write, create and remove files in `$TMPDIR` (`: > FILE` makes an empty one; `tar xmf` unpacks without the times) | change a file's mode, owner, times or attributes, even in `$TMPDIR` (`chmod`, `touch`, `cp -p`, `tar x` without `-m`) |
 | | use io_uring, BPF or `perf_event_open`; leave anything running |
 
 `DISPLAY`, `WAYLAND_DISPLAY`, `XAUTHORITY`, `DBUS_SESSION_BUS_ADDRESS`,
 `AT_SPI_BUS_ADDRESS` and `SSH_AUTH_SOCK` are out of its environment. When it
 ends (or the run is stopped), every process it started is ended and `$TMPDIR` is
-removed: all of them stay in its session, so they're found whatever their process
-group, and if some are still there when that end runs out of time, the result's
-note says so (and `$TMPDIR` is kept). A kernel whose Landlock is older than ABI 3
-(Linux 6.2) can't confine it: the run is refused. On one whose Landlock can't
-limit TCP (ABI 3) it gets no IPv4 or IPv6 socket at all, and the result's note
-says so. `kill PID` and job control can't stop one of its children by itself:
-signal the group (`kill 0`) or use `timeout`; below Landlock ABI 6, `raise()` and
-`pthread_kill` work only with SIGURG. It still reads anything the desktop user
-can, and can send it out on ports 80 and 443: confinement keeps a read from
-acting, not from reading.
+removed: all of them stay in its session, so they're found whatever their
+process group, and if some are still there when that end runs out of time, or
+`$TMPDIR` isn't all removed in time, the result's note says so (and what's left
+of `$TMPDIR` is kept). Whatever is still there stays confined. A kernel whose
+Landlock is older than ABI 3 (Linux 6.2) can't confine it: the run is refused.
+On one whose Landlock can't limit TCP (ABI 3) it gets no IPv4 or IPv6 socket at
+all, and the result's note says so. `kill PID` and job control can't stop one of
+its children by itself: signal the group (`kill 0`) or use `timeout`, which ends
+its command (the SIGCONT it sends after its signal is refused, and it carries
+on). Nothing can stop or continue a process (only the run's end does), so `kill
+-STOP`, `kill -CONT`, Ctrl-Z's SIGTSTP, `fg` and `bg` fail; `clone3` and
+`timer_create` say ENOSYS (glibc's threads and `timeout` fall back without
+them). Below Landlock ABI 6, `raise()` and `pthread_kill` work only with SIGURG.
+It still reads anything the desktop user can, and can send it out on ports 80
+and 443: confinement keeps a read from acting, not from reading.
 SECURITY.md ("`--read-only`, confined") has the details and what it doesn't
 stop; `tests/live/read_only_confine_check.sh` checks it on a running computer:
 

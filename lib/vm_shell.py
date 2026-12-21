@@ -344,9 +344,11 @@ CONFINE_STEPS = {
     "no_report": "its confinement program ended without saying it had confined the script",
 }
 CONFINE_NETWORKS = ("web", "none")
-CONFINE_ENDS = ("clean", "left", "unknown")
+CONFINE_ENDS = ("clean", "left", "kept", "unknown")
 # A confined run whose end didn't finish, in this Mac's own words (never silently: a note on every answer).
 CONFINE_END_NOTES = {
+    "kept": "the confined run's processes all ended, but its scratch folder couldn't all be removed in time: what's "
+            "left of it stays in the computer until a day-old sweep removes it",
     "left": "processes the confined run started were still there when its end ran out of time: some may still be "
             "running in the computer (confined as they were), and its scratch folder was kept",
     "unknown": "the confinement didn't say it had ended the processes the run started: some may still be running in "

@@ -2064,10 +2064,15 @@ CLAIMS = [
                     r"check \(signal 0\) or to the sender's own process group, and a check to a process outside the run "
                     r"works below Landlock ABI (6) and is refused from ABI 6 \(Linux 6\.12\), where Landlock keeps every "
                     r"signal inside the run; a thread's signal \(`tkill`, `tgkill`\) or a queued one only as a check or, "
-                    r"for a thread, SIGURG, below ABI 6, and any from ABI 6; no SysV shared memory, message queues or "
-                    r"semaphores \(the display's shared memory among them\), no POSIX message queues or keyrings; no "
-                    r"`io_uring`, `bpf` or `perf_event_open`; no new session",
-     lambda m: ro_desktop() and ro_signals(int(m[1]))),
+                    r"for a thread, SIGURG, below ABI 6, and any from ABI 6;",
+     lambda m: ro_signals(int(m[1]))),
+    ("SECURITY.md", r"never a signal that stops or continues a process \(SIGCONT, SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU\), by "
+                    r"any of those calls or as the signal for a child's end \(`clone`\), a parent's end "
+                    r"\(`PR_SET_PDEATHSIG`\) or a descriptor's I/O \(`F_SETSIG`\), and `clone3` and `timer_create`, whose "
+                    r"signal is in memory the filter can't read, get ENOSYS \(glibc falls back to `clone`\); no SysV "
+                    r"shared memory, message queues or semaphores \(the display's shared memory among them\), no POSIX "
+                    r"message queues or keyrings; no `io_uring`, `bpf` or `perf_event_open`; no new session",
+     lambda m: ro_no_stop_cont() and ro_desktop()),
     ("SECURITY.md", r"With Landlock ABI (4) or later \(Ubuntu 24\.04's kernel\), TCP connects only to ports (80) and (443) "
                     r"and binds nowhere, so the live view \(5900\) and a browser's DevTools port are out of reach\.",
      lambda m: ro_network(int(m[1]), (int(m[2]), int(m[3])))),
@@ -2079,12 +2084,17 @@ CLAIMS = [
      lambda m: ro_inet_kinds(int(m[1]))),
     ("SECURITY.md", r"every process the script starts stays in its session \(a new one is refused\)\. When the script ends, "
                     r"or the run is stopped \(its deadline, the connection gone\), the confinement's parent stops every "
-                    r"process of that session, round by round until a full look finds none running \(a stopped process "
-                    r"can't fork\), then kills and reaps them, whatever their process group, within a deadline; the VM's "
-                    r"half waits for it longer than that\. While the script runs, it reaps the orphans it inherits \(it's "
-                    r"their subreaper\), so none stays a zombie\. If processes are still there at the deadline, the "
-                    r"scratch folder is kept, and the answer says so in the Mac's own words",
-     lambda m: ro_leaves_nothing()),
+                    r"process of that session, round by round until two full looks in a row find none running and none "
+                    r"new \(a stopped process can't fork, and nothing in the run can continue one; one the kernel "
+                    r"continues is found and stopped again\), then kills and reaps them, whatever their process group, "
+                    r"within a deadline; the VM's half waits for it longer than that\. While the script runs, it reaps "
+                    r"the orphans it inherits \(it's their subreaper\), so none stays a zombie\. If processes are still "
+                    r"there at the deadline, the scratch folder is kept; if its removal runs out of time, what's left of "
+                    r"it is kept; either way the answer says so in the Mac's own words",
+     lambda m: ro_leaves_nothing() and ro_no_stop_cont()),
+    ("SECURITY.md", r"A process still there keeps the confinement: Landlock and the filter stay with it and can't be "
+                    r"dropped, so what outlives a run is held to what the run could do\.",
+     lambda m: ro_survivor_confined()),
     ("SECURITY.md", r"No Landlock, a Landlock older than ABI (3), an architecture other than aarch64 or x86_64 \(another's "
                     r"calls, i386 and x32 among them, are killed\), or any step that fails: the script doesn't run, and "
                     r"`sh` refuses it \(exit "
@@ -5103,7 +5113,7 @@ def ro_bpf(machine, abi, call, *args, arch=None):
     while True:
         code, jt, jf, k = ins[pc]
         if code == 0x06:
-            return {m.RET_ALLOW: "allow", m.DENIED: "eperm", m.RET_KILL_PROCESS: "kill"}.get(k, k)
+            return {m.RET_ALLOW: "allow", m.DENIED: "eperm", m.NOT_HERE: "enosys", m.RET_KILL_PROCESS: "kill"}.get(k, k)
         if code == 0x20:
             a = struct.unpack_from("<I", data, k)[0]
             pc += 1
@@ -5265,6 +5275,39 @@ def ro_signals(scoped):
                     and ro_both(a, "rt_tgsigqueueinfo", 1, 2, 10, 0) == {"allow"} for a in at))
 
 
+def ro_no_stop_cont():
+    """No signal that stops or continues a process (18 to 22) at any ABI: not by kill (its own group's too), tkill,
+    tgkill, the queued calls or pidfd_send_signal, nor as clone's end signal, PR_SET_PDEATHSIG's or F_SETSIG's; other
+    signals there still allowed; clone3 and timer_create ENOSYS."""
+    m = ro_confiner()
+    abis = range(m.MIN_ABI, m.KNOWN_ABI + 1)
+    return ((m.STOP_CONT_FIRST, m.STOP_CONT_LAST) == (18, 22) and set(m.NOT_HERE_CALLS) == {"clone3", "timer_create"}
+            and all(ro_both(a, "kill", 0, s) == {"eperm"} and ro_both(a, "tkill", 5, s) == {"eperm"}
+                    and ro_both(a, "tgkill", 5, 6, s) == {"eperm"} and ro_both(a, "rt_sigqueueinfo", 5, s, 0) == {"eperm"}
+                    and ro_both(a, "rt_tgsigqueueinfo", 5, 6, s, 0) == {"eperm"}
+                    and ro_both(a, "pidfd_send_signal", 3, s, 0, 0) == {"eperm"}
+                    and ro_both(a, "clone", 0x01200000 | s) == {"eperm"} and ro_both(a, "prctl", 1, s) == {"eperm"}
+                    and ro_both(a, "fcntl", 3, 10, s) == {"eperm"} for a in abis for s in range(18, 23))
+            and all(ro_both(a, "kill", 0, 15) == {"allow"} and ro_both(a, "clone", 0x01200011) == {"allow"}
+                    and ro_both(a, "prctl", 1, 9) == {"allow"} and ro_both(a, "fcntl", 3, 10, 29) == {"allow"}
+                    and ro_both(a, "clone3", 0, 88) == {"enosys"} and ro_both(a, "timer_create", 1, 0, 0) == {"enosys"}
+                    for a in abis))
+
+
+def ro_survivor_confined():
+    """Landlock's restrict_self and the seccomp filter come before the script's exec, after NO_NEW_PRIVS (each is the
+    process's for good: inherited by every child, never lifted), and the run's end leaves the processes it can't end
+    as they are."""
+    src = raw("guests/ubuntu/read_only_confine.py")
+    conf = src[src.index("def confine("):src.index("def child(")]
+    child = src[src.index("def child("):src.index("def run(")]
+    ll = src[src.index("def apply_landlock("):]
+    return (conf.index("k.prctl(PR_SET_NO_NEW_PRIVS, 1)") < conf.index("apply_landlock(k, abi, scratch)")
+            < conf.index("k.seccomp(seccomp_program(machine, abi))")
+            and "k.landlock_restrict_self(" in ll[:ll.index("\ndef ")]
+            and child.index("confine(") < child.index("k.exec(cmd, env)"))
+
+
 def ro_network(abi, ports):
     m = ro_confiner()
     at = m.landlock_plan(abi, "/s", [])
@@ -5310,14 +5353,17 @@ def ro_leaves_nothing():
     end = src[src.index("def end_session("):src.index("DIR_FLAGS = ")]
     return ("setsid" in m.ALWAYS_DENIED and "k.prctl(PR_SET_CHILD_SUBREAPER, 1)" in run
             and run.index("r = wait_leader(pid)") < run.index("left = end_session(k, pid, keep=pid)")
-            < run.index("if left == 0:\n                remove_tree(scratch") < run.index('say(status_fd, "end clean"')
+            < run.index("gone = left == 0 and remove_tree(scratch") < run.index('say(status_fd, "end clean"')
             and "waitid(os.P_ALL, 0, os.WEXITED | os.WNOWAIT)" in src
             and end.index("k.send(p, sid, signal.SIGSTOP)") < end.index("k.send(p, sid, signal.SIGKILL)")
             and "PR_SET_PDEATHSIG, signal.SIGKILL" in src
             and vm_shell_guest.CONFINED_KILL_AFTER > m.END_S + m.REMOVE_S + 2
             and vm_shell_guest.CONFINED_KILL_AFTER + vm_shell_guest.KILL_WAIT + vm_shell_guest.DRAIN_S + 3 <= 30
             and "CONFINED_KILL_AFTER if confine else KILL_AFTER" in raw("lib/vm_shell_guest.py")
-            and set(vm_shell.CONFINE_END_NOTES) == {"left", "unknown"} and vm_shell.CONFINE_ENDS[0] == "clean")
+            and set(vm_shell.CONFINE_END_NOTES) == {"left", "kept", "unknown"} and vm_shell.CONFINE_ENDS[0] == "clean"
+            and "SigPnd" not in src and "members <= quiet" in end and "if full" in end
+            and 'if deadline is not None and time.monotonic() > deadline:\n                            return False' in src
+            and '"end kept" if left == 0' in run)
 
 
 GETPID = {"x86_64": 39, "aarch64": 172}

@@ -271,8 +271,9 @@ def confine_unit_checks():
     web = {"landlock": 4, "network": "web", "end": "clean"}
     got = vm_shell.parse_reply(reply(confined=web), 65536, 120, confine=True)
     check("schema, confined: the answer says how it was confined (Landlock's ABI, its network, how its end went), and "
-          "is kept", got.get("confined") == web and all(err(reply(confined={"landlock": 3, "network": "none", "end": e}),
-                                                            True) is None for e in ("clean", "left", "unknown")), got)
+          "is kept", got.get("confined") == web
+          and all(err(reply(confined={"landlock": 3, "network": "none", "end": e}), True) is None
+                  for e in ("clean", "left", "kept", "unknown")), got)
     check("schema, confined: an answer that doesn't say so is rejected, and one that says so for a run that wasn't "
           "sent to be confined", err(reply(), True) and err(reply(confined=web), False))
     check("schema, confined: null only for a run stopped before it could say (timeout, cancelled)",
@@ -317,12 +318,13 @@ def confine_unit_checks():
              b"ok 4 web\nend unknown\n": (w4, None, u), b"ok 4 web\nend left 0\n": (w4, None, u),
              b"ok 4 web\nend left x\n": (w4, None, u), b"ok 4 web\nend clean now\n": (w4, None, u),
              b"ok 4 web\nend left 99999999\n": (w4, None, u), b"ok 4 web\nend\n": (w4, None, u),
-             b"ok 4 web\nend left 2\nend clean\n": (w4, None, "left"),
+             b"ok 4 web\nend left 2\nend clean\n": (w4, None, "left"), b"ok 4 web\nend kept\n": (w4, None, "kept"),
+             b"ok 4 web\nend kept 2\n": (w4, None, u),
              b"fail landlock_old Landlock ABI 2\nend clean\n": (None, ("landlock_old", "Landlock ABI 2"), "clean")}
     got = {k: cs(k) for k in cases}
     check(f"the VM half reads the confinement's status lines strictly ({len(cases)} cases: ok ABI NETWORK, fail STEP "
-          "DETAIL, end clean or left N (the first end line; no end line, or one it can't read, is unknown), anything "
-          "else is no line)", got == cases, {k: v for k, v in got.items() if v != cases[k]})
+          "DETAIL, end clean, kept or left N (the first end line; no end line, or one it can't read, is unknown), "
+          "anything else is no line)", got == cases, {k: v for k, v in got.items() if v != cases[k]})
     saved = os.environ.pop("MCOMP_SH_GRACE_S", None)
     grace = vm_shell._grace()                   # (its default: the Mac's wait past the timeout)
     if saved is not None:
@@ -665,7 +667,7 @@ here = os.path.dirname(os.path.abspath(__file__))
 open(os.environ["FAKE_ARGV"], "w").write(json.dumps({"argv": a, "isolated": sys.flags.isolated, "name":
     os.path.basename(__file__), "folder": sorted(os.listdir(here)), "script": os.path.join(here, "script")}))
 cmd = a[a.index("--") + 1:]
-if mode in ("ok", "left", "noend", "slow"):
+if mode in ("ok", "left", "kept", "noend", "slow"):
     os.write(fd, b"ok 4 web\n")
 elif mode == "none":
     os.write(fd, b"ok 3 none\n")
@@ -688,7 +690,7 @@ if pid == 0:
 _, st = os.waitpid(pid, 0)
 if mode == "slow":                                      # its end takes 4 s, past KILL_AFTER
     time.sleep(4)
-os.write(fd, b"end left 2\n" if mode == "left" else b"end clean\n")
+os.write(fd, b"end left 2\n" if mode == "left" else b"end kept\n" if mode == "kept" else b"end clean\n")
 os._exit(os.waitstatus_to_exitcode(st) & 0xFF)
 '''
 
@@ -773,15 +775,18 @@ def confine_run_checks(td):
     check("a run confined with no network (Landlock below ABI 4) says so in a note",
           r.returncode == 0 and any("no network at all" in n and "ABI 3" in n for n in js(r).get("notes") or []), js(r))
     ends = {}
-    for end in ("clean", "left", "unknown"):
+    for end in ("clean", "left", "kept", "unknown"):
         r = answered(reply(confined={"landlock": 4, "network": "web", "end": end}))
         ends[end] = (r.returncode, js(r).get("notes") or [], js(r).get("confined", {}).get("end"), r.stderr)
-    check("a run whose confinement's end didn't finish (processes left, or no end reported) says so in the Mac's own "
-          "words, in --json's notes and on stderr, its exit code its script's; a clean one says nothing of it",
+    check("a run whose confinement's end didn't finish (processes left, its scratch folder kept, or no end reported) "
+          "says so in the Mac's own words, in --json's notes and on stderr, its exit code its script's; a clean one "
+          "says nothing of it",
           all(ends[e][0] == 0 and ends[e][2] == e for e in ends) and not ends["clean"][1]
-          and all(ends[e][1] == [vm_shell.CONFINE_END_NOTES[e]] for e in ("left", "unknown"))
+          and all(ends[e][1] == [vm_shell.CONFINE_END_NOTES[e]] for e in ("left", "kept", "unknown"))
           and all("still be running" in vm_shell.CONFINE_END_NOTES[e] for e in ("left", "unknown"))
-          and "scratch folder was kept" in vm_shell.CONFINE_END_NOTES["left"],
+          and "scratch folder was kept" in vm_shell.CONFINE_END_NOTES["left"]
+          and "scratch folder" in vm_shell.CONFINE_END_NOTES["kept"]
+          and "still be running" not in vm_shell.CONFINE_END_NOTES["kept"],
           {e: v[:3] for e, v in ends.items()})
     r = answered(confined_error(step="landlock_old", message="Landlock ABI 2; 3 (Linux 6.2) or later is needed"))
     check("a kernel whose Landlock is older than ABI 3: refused (125, kind confine) in the Mac's words for that step",
@@ -834,11 +839,12 @@ def confine_run_checks(td):
     rc, ans, _ = guest_half(td, b"true\n", fake, FAKE_ARGV=argv_file, FAKE_CONFINE="none")
     check("...a run it confined with no network says so (network none)", ans.get("confined") ==
           {"landlock": 3, "network": "none", "end": "clean"}, ans)
-    got = {mode: guest_half(td, b"exit 4\n", fake, FAKE_ARGV=argv_file, FAKE_CONFINE=mode)[1] for mode in ("left", "noend")}
-    check("...and how its end went: processes left (end left N) is left, no end line is unknown; the script's exit "
-          "code either way", all(got[mm].get("exit_code") == 4 for mm in got)
-          and got["left"].get("confined", {}).get("end") == "left" and got["noend"].get("confined", {}).get("end") == "unknown",
-          got)
+    got = {mode: guest_half(td, b"exit 4\n", fake, FAKE_ARGV=argv_file, FAKE_CONFINE=mode)[1]
+           for mode in ("left", "kept", "noend")}
+    check("...and how its end went: processes left (end left N) is left, a scratch folder kept (end kept) is kept, no "
+          "end line is unknown; the script's exit code either way", all(got[mm].get("exit_code") == 4 for mm in got)
+          and {mm: got[mm].get("confined", {}).get("end") for mm in got} == {"left": "left", "kept": "kept",
+                                                                             "noend": "unknown"}, got)
     vm_marker = os.path.join(td, "vm-ran")
     bad = {}
     for mode, step, ran_ok in (("fail", "seccomp", False), ("silent", "no_report", False),

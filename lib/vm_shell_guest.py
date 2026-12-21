@@ -41,9 +41,10 @@ stream its size, SHA-256 and the kept bytes (base64).
   writes its lines on that descriptor (a pipe read here once it has ended): "ok ABI
   NETWORK" right before the script starts, confined, or "fail STEP DETAIL" when it
   couldn't confine it (nothing ran); then, once it has ended the run's processes,
-  "end clean", or "end left N" / "end unknown" when it couldn't. The answer then
-  carries "confined" ({landlock, network, end: clean, left or unknown (no end
-  line)}), or is the error confine_failed with that step; a run that ended with
+  "end clean", "end kept" (its scratch folder not all removed in time), or "end
+  left N" / "end unknown" when it couldn't. The answer then carries "confined"
+  ({landlock, network, end: clean, kept, left or unknown (no end line)}), or is
+  the error confine_failed with that step; a run that ended with
   neither ok nor fail is confine_failed too (step no_report).
 
 The Mac treats everything this prints as untrusted (vm_shell.py validates
@@ -78,7 +79,7 @@ CONFINE_NAME = "confine.py"     # its fixed name in the run's private folder, be
 STATUS_MAX = 4096      # what's read of its status lines
 CONFINE_STEP = re.compile(r"[a-z][a-z_]{0,31}")
 CONFINE_NETWORK = ("web", "none")
-CONFINE_END = ("clean", "left", "unknown")
+CONFINE_END = ("clean", "left", "kept", "unknown")
 # Header "env": the only names a script may be given that way. An allowlist, so nothing that changes how a program
 # runs (PATH, BASH_ENV, LD_*, PYTHON*, ...) can arrive through it. vm_shell.py checks the same before sending.
 ENV_NAME = re.compile(r"(?:MCOMP_CLAUDE|CLAUDE|ANTHROPIC)_[A-Z0-9_]{1,56}")
@@ -196,8 +197,9 @@ def sweep(base):
 
 def confine_status(data):
     """The confinement program's status lines: (ok, fail, end). ok: {"landlock": ABI, "network": "web"|"none"} from
-    "ok ABI NETWORK"; fail: (step, detail) from "fail STEP DETAIL"; end: "clean" from "end clean", "left" from "end
-    left N", else "unknown" (no end line: its end didn't finish, or "end unknown"). Anything else is no line at all."""
+    "ok ABI NETWORK"; fail: (step, detail) from "fail STEP DETAIL"; end: "clean" from "end clean", "kept" from "end
+    kept", "left" from "end left N", else "unknown" (no end line: its end didn't finish, or "end unknown"). Anything
+    else is no line at all."""
     ok = fail = end = None
     for line in data.decode("ascii", "replace").split("\n")[:8]:
         words = line.split(" ", 2)
@@ -207,7 +209,8 @@ def confine_status(data):
               and 1 <= int(words[1]) and words[2] in CONFINE_NETWORK and ok is None):
             ok = {"landlock": int(words[1]), "network": words[2]}
         elif words[0] == "end" and end is None:
-            end = ("clean" if words[1:] == ["clean"] else "left" if len(words) == 3 and words[1] == "left"
+            end = ("clean" if words[1:] == ["clean"] else "kept" if words[1:] == ["kept"]
+                   else "left" if len(words) == 3 and words[1] == "left"
                    and words[2].isdigit() and len(words[2]) <= 7 and int(words[2]) > 0 else "unknown")
     return ok, fail, end or "unknown"
 
