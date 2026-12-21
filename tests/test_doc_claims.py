@@ -2851,12 +2851,12 @@ CLAIMS = [
     ("docs/commands.md", r"in your own terminal it's restarted when it has fallen behind on its viewers' input \(over "
                          r"(\d+) KiB waiting\)",
      lambda m: int(m[1]) * 1024 == live_view_reset.LIMIT_BYTES),
-    ("SECURITY.md", r"The handoff\s+runs it after the input reset, once its message is out \(the announcement, the dialog, "
-                    r"the panel, the instructions\) and\s+the dispatch lock is let go",
-     lambda m: (lambda h: 0 < h.find("input_reset.at_handoff(TRANSPORT))") < h.find("held.__exit__(None, None, None)")
-                < h.find("told = announce(rec, interactive, a.purpose)") < h.find("instructions(rec, interactive, reset, steps)")
-                < h.find("live_view_reset.at_handoff(TRANSPORT)") < h.find('return wait_for(rec["id"], interactive, a.json)'))(
-                    py_top_fn("lib/handoff.py", "open_and_wait"))),
+    ("SECURITY.md", r"The handoff runs it after the input reset and the announcement, with the dispatch lock let go "
+                    r"\(it doesn't touch the driver; it holds the lock shared while it runs, and sends nothing once that "
+                    r"handoff has ended\), and before the dialog, the panel and the instructions: one line says it's "
+                    r"checking first, one more what it did, so you have nothing to click while it runs, and the handoff's "
+                    r"time limit counts from when it has ended",
+     lambda m: handoff_live_view_order()),
     ("SECURITY.md", r"an agent's `input-reset` only reads the queue and says what\s+you can run",
      lambda m: "act = user and not check" in py_top_fn("lib/live_view_reset.py", "for_cli")
      and "run_guest(transport, check=not act, upgrade=act)" in py_top_fn("lib/live_view_reset.py", "for_cli")
@@ -2872,8 +2872,8 @@ CLAIMS = [
      and raw("bin/metacomputer").find('"$LAB_ROOT/lib/input_reset.py" view') < raw("bin/metacomputer").find(
          'open "vnc://127.0.0.1:$VNC_PORT" || die')),
     ("SECURITY.md", r"as view --open's input reset \(for any guest\s+that has the program, whether or not it has an "
-                    r"input reset to do\)",
-     lambda m: view_open_live_view_own()),
+                    r"input reset to do; so does `input-reset`\)",
+     lambda m: view_open_live_view_own() and input_reset_live_view_own()),
     ("SECURITY.md", r"a size limit and a deadline \(SSH's connect time for the place, the program's slowest case and a "
                     r"margin: an answer that\s+doesn't come in time after it was asked to restart says the server may have "
                     r"restarted\)",
@@ -5259,6 +5259,31 @@ def view_open_live_view_own():
             and "virtual input devices and the live view's server were left as they are" in b
             and ("    if guest_has_devices():\n        for_view(transport, out, user)\n"
                  "    live_view_reset.for_view(transport, user, out)\n") in vo)
+
+
+def handoff_live_view_order():
+    """Opening a handoff: the input reset under the exclusive lock, the lock let go, the announcement, the live view's
+    check (one line first, its own after), the time limit restarted, and only then the dialog, the panel and the
+    instructions; lib/live_view_reset.py at_handoff holds the lock shared and sends nothing once that handoff ended."""
+    h, a = py_top_fn("lib/handoff.py", "open_and_wait"), py_top_fn("lib/live_view_reset.py", "at_handoff")
+    return (0 < h.find("input_reset.at_handoff(TRANSPORT))") < h.find("held.__exit__(None, None, None)")
+            < h.find("told = announce(rec, interactive, a.purpose)") < h.find("checking the live view's server first")
+            < h.find('live_view_reset.at_handoff(TRANSPORT, rec["id"])') < h.find('rec = start_clock(rec["id"], timeout)')
+            < h.find("shown = off is None and start_dialog(") < h.find("panel = panel_off_reason() is None")
+            < h.find("instructions(rec, interactive, reset, steps)") < h.find('return wait_for(rec["id"], interactive, a.json)')
+            and '"opened": now, "deadline": now + timeout' in py_top_fn("lib/handoff.py", "start_clock")
+            and a.find("with owners.dispatch(shared=True") < a.find('if hid is not None and (not h or h.get("id") != hid):')
+            < a.find("run_guest(transport, upgrade=True)"))
+
+
+def input_reset_live_view_own():
+    """`input-reset` for a guest with only the live view's part: bin/metacomputer stops up front only for a guest with
+    neither part, and lib/input_reset.py cli runs the devices' part only for a guest that has it, the handoff rule
+    either way."""
+    nr, cl = fn_src("bin/metacomputer", "mc_no_input_reset"), py_top_fn("lib/input_reset.py", "cli")
+    return ('[ "$(mc_guest input_reset)" = none ] && [ -z "$(mc_guest live_view_reset)" ] || return 0' in nr
+            and "    if guest_has_devices():\n        rc = for_cli(" in cl and "rc = 0 if check else handoff_rule(user)" in cl
+            and "if h and not user:" in py_top_fn("lib/input_reset.py", "handoff_rule"))
 
 
 def hub_reset_rules():

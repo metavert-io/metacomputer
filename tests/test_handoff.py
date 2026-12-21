@@ -992,9 +992,21 @@ except BlockingIOError:
 if sys.argv[1:2] == ["python3"]:
     sent = sys.stdin.buffer.read()
     if os.environ.get("FAKE_LV_LOG"):
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        fd2 = os.open(owners.dispatch_path(), os.O_RDWR)
+        try:
+            fcntl.flock(fd2, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            any_held = False
+        except BlockingIOError:
+            any_held = True
+        finally:
+            os.close(fd2)
         with open(os.environ["FAKE_LV_LOG"], "a") as f:
             f.write(json.dumps({"argv": sys.argv[1:], "dispatch_held": held, "handoff_open": bool(owners.open_handoff()),
-                                "sent": len(sent), "program": b"live-view backlog" in sent}) + "\n")
+                                "sent": len(sent), "program": b"live-view backlog" in sent,
+                                "dispatch_shared": any_held and not held, "t": time.time()}) + "\n")
+    if os.environ.get("FAKE_LV_DELAY"):
+        time.sleep(float(os.environ["FAKE_LV_DELAY"]))
     lv = os.environ.get("FAKE_LV", "live-view backlog 0 allinput yes result ok")
     if lv == "ssh_fail":
         sys.exit(255)
@@ -2435,7 +2447,9 @@ def live_view_checks():
     check("...couldn't be restarted for the setting alone: says it runs without the setting, not that it fell behind",
           "runs without the setting" in plain_cannot and "fallen behind (" not in plain_cannot, plain_cannot)
 
-    # Opening a handoff: after the input reset, once the dispatch lock is let go, the handoff open.
+    # Opening a handoff: after the input reset and the announcement, with the exclusive dispatch lock let go (held
+    # shared while it runs), the handoff open; before the dialog, the panel and the instructions, whose time limit
+    # counts from when it has ended.
     for lv, want, failed in (("live-view backlog 4381991 allinput no result restarted",
                               "The live view's server had fallen behind (4,279 KB of old clicks and keys waiting)", False),
                              ("live-view backlog 0 allinput yes result ok", None, False),
@@ -2445,22 +2459,34 @@ def live_view_checks():
                                                                                      "check the live view's server", True)):
         open(lvlog, "w").close()
         open(log, "w").close()
-        p = start(*T, "--why", "captcha", "--say", SAY, FAKE_RESET="0", FAKE_LV=lv)
+        p = start(*T, "--why", "captcha", "--say", SAY, FAKE_RESET="0", FAKE_LV=lv, FAKE_LV_DELAY="1")
         h = wait_open()
+        end = time.time() + 15
+        while not lv_entries() and time.time() < end:
+            time.sleep(0.05)
         o = waiting(p)
+        now_rec = owners.handoff_record() or {}
         run("cancel", claude=SESSION_A)
         rc, rest, e = finish(p)
         ent = lv_entries()
+        both = o + rest
+        first, told = both.find("metacomputer: checking the live view's server first (up to "), both.find(
+            "metacomputer: handed the virtual computer to you")
         check(f"opening a handoff ({lv.split(' result ')[-1][:12] if ' result ' in lv else lv}): the live view's "
-              "program runs once, with --upgrade, the handoff open and the dispatch lock let go, after the input reset; "
-              + ("its message says so in one line, after the person was told (instructions first)" if want
-                 and not failed else "nothing said" if not want else "a note, and the handoff opens anyway"),
+              "program runs once, with --upgrade, the handoff open, the exclusive dispatch lock let go (held shared "
+              "while it runs), after the input reset; first one line saying it checks, then "
+              + ("one line saying what it did" if want and not failed else "nothing more" if not want else
+                 "a note, and the handoff opens anyway") + ", all before the instructions (nothing to click meanwhile)",
               h and len(ent) == 1 and ent[0]["handoff_open"] and not ent[0]["dispatch_held"]
-              and ent[0]["argv"][-1] == "--upgrade" and len(read(log).splitlines()) == 1
-              and ((want in o + rest and (o + rest).find("Waiting up to") < (o + rest).find(want)) if want else
-                   ("The live view's server" not in o + rest and "check the live view" not in o + rest))
-              and "\x1b" not in o + rest
-              and "evil" not in o + rest, (ent, o[:900]))
+              and ent[0]["dispatch_shared"] and ent[0]["argv"][-1] == "--upgrade" and len(read(log).splitlines()) == 1
+              and 0 <= first < told and both.find("Waiting up to") > told
+              and ((first < both.find(want) < told) if want else
+                   ("The live view's server" not in both and "check the live view" not in both))
+              and "\x1b" not in both
+              and "evil" not in both, (ent, o[:900]))
+        check("...and the time limit counts from when it ended (its opened and deadline moved past the guest's answer, "
+              "the same length)", ent and now_rec.get("opened", 0) >= ent[0]["t"] + 1
+              and abs(now_rec["deadline"] - now_rec["opened"] - now_rec["timeout_s"]) < 0.01, (ent, now_rec))
     open(lvlog, "w").close()
     p = start("--transport", "0", "--why", "login", "--say", SAY)
     wait_open()
@@ -2469,6 +2495,39 @@ def live_view_checks():
     finish(p)
     check("...when SSH couldn't be set up (--transport 0): not tried (the input reset's line says what to run)",
           lv_entries() == [] and "The live view's server" not in o and "check the live view" not in o, o[:600])
+    os.environ["FAKE_LV"] = "live-view backlog 0 allinput yes result ok"
+    try:
+        t0 = time.time()
+        handoff.write_record({"v": 1, "id": "h-a1a1a1a1a1a1", "status": "open", "why": "login", "say": "x",
+                              "opened": t0, "deadline": t0 + 60, "timeout_s": 60, "cwd": TD, "claude_pid": None})
+        open(lvlog, "w").close()
+        mine = lvr.at_handoff(transport, "h-a1a1a1a1a1a1")
+        sent_open = len(lv_entries())
+        open(lvlog, "w").close()
+        other = lvr.at_handoff(transport, "h-b2b2b2b2b2b2")
+        handoff.end("h-a1a1a1a1a1a1", "cancelled", "terminal")
+        ended = lvr.at_handoff(transport, "h-a1a1a1a1a1a1")
+        clear()
+        gone = lvr.at_handoff(transport, "h-a1a1a1a1a1a1")
+        check("the handoff's live view check asks the guest only while that handoff is still the open one: once it was "
+              "called off, or with another one open, or none, nothing is sent",
+              mine[0] == "said" and sent_open == 1 and other == ("skipped", None) and ended == ("skipped", None)
+              and gone == ("skipped", None) and lv_entries() == [], (mine, sent_open, other, ended, gone, lv_entries()))
+    finally:
+        os.environ.pop("FAKE_LV", None)
+        clear()
+    t0 = time.time() - 30
+    handoff.write_record({"v": 1, "id": "h-c3c3c3c3c3c3", "status": "open", "why": "login", "say": "x",
+                          "opened": t0, "deadline": t0 + 60, "timeout_s": 60, "cwd": TD, "claude_pid": None})
+    moved = handoff.start_clock("h-c3c3c3c3c3c3", 60) or {}
+    stored = owners.handoff_record() or {}
+    handoff.end("h-c3c3c3c3c3c3", "cancelled", "terminal")
+    after_end = handoff.start_clock("h-c3c3c3c3c3c3", 60)
+    clear()
+    check("start_clock: the open handoff's time limit counted from now (opened and deadline moved, the same length), "
+          "nothing once it has ended", moved.get("opened", 0) >= t0 + 29 and stored.get("opened") == moved.get("opened")
+          and abs(stored.get("deadline", 0) - stored.get("opened", 0) - 60) < 0.01 and after_end is None,
+          (moved, stored, after_end))
     check("the handoff's advice to run `input-reset` says it also restarts the live view's server",
           "restarts the live view's server" in handoff.reset_line(("failed", "x", False), "Claude")
           and "restarts the live view's server" in input_reset.TRY_LATER)
@@ -2615,6 +2674,43 @@ def live_view_checks():
         j = json.loads(got[2][0]) if len(got[2]) == 1 else {}
         check("...and with --json, exit 4 still gives one JSON object, saying it was refused", got[0] == 4
               and got[1] == [] and got[3] == "" and j.get("devices") is None and "refused" in j, got)
+
+        # A guest whose manifest declares only the live view's part (no input reset of its own): input-reset runs that
+        # part, never the devices', and the handoff rule holds for it.
+        from guestkit import manifests as gk_manifests
+        real_manifest, real_for_cli, devices_asked = gk_manifests.manifest, input_reset.for_cli, []
+
+        def lv_only(*a, **k):
+            m = __import__("copy").deepcopy(real_manifest(*a, **k))
+            m["provides"]["input_reset"]["kind"] = "none"
+            return m
+        gk_manifests.manifest = lv_only
+        input_reset.for_cli = lambda *a, **k: devices_asked.append(a) or 0
+        try:
+            lv_one = {key: ccase(*args) for key, args in (
+                ("user", (True, False, False, restarted)), ("agent_json", (False, False, True, needed)),
+                ("agent_handoff", (False, False, False, restarted, (1, None), True)),
+                ("agent_handoff_json", (False, False, True, restarted, (1, None), True)),
+                ("user_handoff", (True, False, False, restarted, (1, None), True)))}
+            u = lv_one["user"]
+            check("a guest with only the live view's part (its manifest): input-reset at the user's own terminal restarts "
+                  "the live view's server, runs no devices' part, prints no count, and says the guest needs no input reset",
+                  input_reset.guest_has_devices() is False and u[0] == 0 and u[1] == [(False, True)] and u[3] == ""
+                  and input_reset.NO_DEVICES in u[4] and "had fallen behind" in u[4], u)
+            aj = lv_one["agent_json"]
+            j = json.loads(aj[2][0]) if len(aj[2]) == 1 else {}
+            check("...an agent's --json: one object, devices null with a note, the live view's part only read",
+                  aj[0] == 0 and aj[1] == [(True, False)] and j.get("devices") is None
+                  and (j.get("live_view") or {}).get("result") == "needed" and j.get("note") == input_reset.NO_DEVICES, aj)
+            ah, ahj, uh = lv_one["agent_handoff"], lv_one["agent_handoff_json"], lv_one["user_handoff"]
+            j = json.loads(ahj[2][0]) if len(ahj[2]) == 1 else {}
+            check("...while the user has the computer, an agent's stops at exit 4 (with --json, one object saying it "
+                  "was refused), the live view untouched; the user's own goes ahead",
+                  ah[0] == 4 and ah[1] == [] and ahj[0] == 4 and ahj[1] == [] and "refused" in j
+                  and uh[0] == 0 and uh[1] == [(False, True)], (ah, ahj, uh))
+            check("...and the devices' part is never asked for", devices_asked == [], devices_asked)
+        finally:
+            gk_manifests.manifest, input_reset.for_cli = real_manifest, real_for_cli
     finally:
         (owners.at_user_terminal, owners.others, input_reset.in_flight, input_reset.run_guest, lvr.run_guest) = real
         os.environ.pop("FAKE_LV_LOG", None)
@@ -2655,6 +2751,27 @@ def live_view_checks():
                 pass
         check(f"{name} SSH command interrupted while it waits: its process group is ended before the interrupt goes on",
               raised and pids and not alive, (raised, pids, alive))
+
+    # bin/metacomputer's mc_no_input_reset, for a guest's two parts as its manifest declares them: only a guest with
+    # neither stops there (with --json, one object); one with the live view's part goes on to lib/input_reset.py.
+    src = open(os.path.join(LAB, "bin", "metacomputer")).read()
+    fn = re.search(r"^mc_no_input_reset\(\) \{.*?^\}$", src, re.S | re.M)
+    stops = {}
+    for shape, lv_part in (("neither", ""), ("live view only", "guests/x/live_view_reset.py")):
+        for words in ((), ("--json",)):
+            script = ('mc_guest() { case "$1" in input_reset) printf none ;; live_view_reset) printf %s "$LVP" ;; '
+                      'label) printf Guest ;; esac; }\nVM_NAME=t\n' + (fn.group(0) if fn else "false") +
+                      '\nmc_no_input_reset "$@"\necho "went on"\n')
+            r = subprocess.run(["bash", "-c", script, "bash", *words], env=dict(os.environ, LVP=lv_part),
+                               capture_output=True, text=True, timeout=30)
+            stops[(shape, words)] = (r.returncode, r.stdout)
+    nj = stops[("neither", ("--json",))][1]
+    check("input-reset for a guest with no input reset: refused up front only when it has no live view's part either "
+          "(with --json, one object); one with that part goes on to lib/input_reset.py",
+          "needs no input reset" in stops[("neither", ())][1] and "went on" not in stops[("neither", ())][1]
+          and nj.startswith("{") and json.loads(nj).get("live_view", 1) is None
+          and stops[("live view only", ())] == (0, "went on\n")
+          and stops[("live view only", ("--json",))] == (0, "went on\n"), stops)
 
     # input-reset --json --check: --check counts only first, so the other order is a usage error before anything.
     vd, stub, lume, ssh = view_setup("lvjson")

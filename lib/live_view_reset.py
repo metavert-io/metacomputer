@@ -11,8 +11,10 @@ server runs, and restarts the server when the queue is over LIMIT_BYTES or (upgr
 keeps it from falling behind. Restarting drops every viewer and the input queued for it.
 
 Who runs it (each for a guest that declares it; failing to run it is a note, never a refusal):
-  - opening a handoff (lib/handoff.py), with upgrade: once its message is out (the announcement, the dialog, the
-    panel and the instructions), outside the dispatch lock (it doesn't touch the driver); its line follows when it ends;
+  - opening a handoff (lib/handoff.py), with upgrade: once the announcement is out and the exclusive dispatch lock
+    let go (it doesn't touch the driver), before the dialog, the panel and the instructions (so the person has nothing
+    to click while it runs, and the time limit counts from when it ends); under the dispatch lock held shared, and only
+    while that handoff is still the open one;
   - `metacomputer view --open`, before Screen Sharing opens (lib/input_reset.py view), with upgrade: at the user's own
     terminal always; anyone else (an agent, the dialog's button) under the dispatch lock held shared from its look to
     the guest's answer, and only when no handoff is open (opening it saw to the server; then nothing is run) and no
@@ -213,15 +215,25 @@ def failed_line(why):
             f"keyboard, {TRY}.")
 
 
-def at_handoff(transport):
-    """Opening a handoff (lib/handoff.py, once its message is out and the dispatch lock let go): restart the
-    live view's server when it has fallen behind or lacks the setting that keeps it from it. Returns (status, line):
-    ("skipped", None) for a guest that has none or without a transport, ("said", line or None) after it ran, or
-    ("failed", line). Never raises: the handoff is open whatever this does."""
+def at_handoff(transport, hid=None):
+    """Opening a handoff (lib/handoff.py, once the announcement is out and the exclusive dispatch lock let go, before
+    the dialog, the panel and the instructions): restart the live view's server when it has fallen behind or lacks the
+    setting that keeps it from it. Under the dispatch lock held shared from its look until the guest has answered, as
+    view --open's (no other handoff can open meanwhile), and only while handoff hid is still the open one: once it has
+    ended, nothing is sent. Returns (status, line): ("skipped", None) for a guest that has none, without a transport or
+    once the handoff ended, ("said", line or None) after it ran, or ("failed", line). Never raises: the handoff is open
+    whatever this does."""
     try:
         if not transport or not guest_program():
             return "skipped", None
-        ans, why = run_guest(transport, upgrade=True)
+        import owners
+        with owners.dispatch(shared=True, timeout=owners.DISPATCH_WAIT_S):
+            h = owners.open_handoff()
+            if hid is not None and (not h or h.get("id") != hid):
+                return "skipped", None
+            ans, why = run_guest(transport, upgrade=True)
+    except (TimeoutError, OSError):
+        return "failed", failed_line("another command held the virtual computer's dispatch lock")
     except Exception as e:  # the handoff goes on whatever happens here
         return "failed", failed_line(f"unexpected error: {type(e).__name__}")
     if ans is None:

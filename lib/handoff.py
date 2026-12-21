@@ -28,9 +28,11 @@ that can't be known) it leaves them, since removing them could cut that action o
 pending; the command that waits for the handoff (this one, or `handoff wait`) then makes it as soon as nothing of the
 agent's runs in the driver any more, while the handoff is open (input_reset.at_open_handoff), since until then Chrome
 ignores the live view's keyboard. When it fails, the handoff opens anyway and its message says how to do it by hand.
-Then, once its message is out and the dispatch lock let go (it doesn't touch the driver), it restarts the live view's
-server when it has fallen behind on its viewers' input (lib/live_view_reset.py, for a guest that declares it), and says
-so in one more line when that ends; failing to run it is a note, never a reason not to open.
+Then, once the announcement is out and the exclusive dispatch lock let go (it doesn't touch the driver), it restarts
+the live view's server when it has fallen behind on its viewers' input (lib/live_view_reset.py, for a guest that
+declares it): one line says it's checking first, one more what it did. Only then come the dialog, the panel and the
+instructions, so the person has nothing to click while it runs, and the time limit counts from there (start_clock).
+Failing to run it is a note, never a reason not to open.
 bin/metacomputer passes the SSH command for it first: --transport N WORD... (for `handoff wait` too).
 
 With INTERACTIVE_PROMPTS=on (off by default: dialogs that wait for the user), opening one for an agent also shows a
@@ -316,6 +318,26 @@ def mark_reset(hid, state):
             return True
     except (OSError, TimeoutError):
         return False
+
+
+def start_clock(hid, timeout):
+    """The open handoff hid's time limit counted from now: once the live view's check has ended, before the person is
+    shown anything to click, its opened and deadline move to now and now + timeout, under the owners lock. Returns the
+    record as it is now (as it was when it couldn't be written), or None when the handoff isn't open any more."""
+    try:
+        with owners.lock():
+            rec = owners.handoff_record()
+            if not rec or rec.get("unreadable") or rec.get("id") != hid or rec["status"] != "open":
+                return None
+            now = time.time()
+            try:
+                write_record({**rec, "opened": now, "deadline": now + timeout})
+            except OSError:
+                return rec
+            return {**rec, "opened": now, "deadline": now + timeout}
+    except (OSError, TimeoutError):
+        rec = owners.handoff_record()
+        return rec if rec and rec.get("id") == hid and rec.get("status") == "open" else None
 
 
 def mark_panel(hid, state):
@@ -1064,6 +1086,21 @@ def open_and_wait(a, say, timeout, interactive, opened, steps=None):
         # The command that waits for it (this one, or `handoff wait`) makes the reset once that call has ended.
         mark_reset(rec["id"], "pending")
     told = announce(rec, interactive, a.purpose)
+    # The live view's server, restarted when it has fallen behind on its viewers' input (lib/live_view_reset.py): once
+    # the announcement is out, with the exclusive dispatch lock let go (it doesn't touch the driver; it holds the lock
+    # shared, as view --open's, and sends nothing once this handoff has ended), and before the dialog, the panel and the
+    # instructions, so nothing the person can click there (Open live view, Call it off) meets a restart still on its
+    # way. It says it's checking first, and the time limit counts from when it has ended. (Not when SSH couldn't be
+    # set up: the input reset's line says so already.)
+    if not TRANSPORT_PROBLEM and live_view_reset.guest_program():
+        out(f"metacomputer: checking the live view's server first (up to "
+            f"{owners.fmt_s(live_view_reset.deadline_for(TRANSPORT))}).")
+        live_view = live_view_reset.at_handoff(TRANSPORT, rec["id"])[1]
+        if live_view:                   # lib/live_view_reset.py's line: its own words, numbers and fixed words only
+            out("  " + live_view)
+        rec = start_clock(rec["id"], timeout)
+        if rec is None:                 # it ended meanwhile (cancelled, done): say how
+            return wait_for(opened["id"], interactive, a.json)
     off = dialog_off_reason(interactive)
     shown = off is None and start_dialog(rec["id"])
     panel = panel_off_reason() is None and start_panel(rec["id"])
@@ -1083,13 +1120,6 @@ def open_and_wait(a, say, timeout, interactive, opened, steps=None):
         out("  For you, the agent: tell the user the same in your reply, then wait for this command to end. Exit 0: they're "
             "done, read the screen again and carry on; 4: cancelled, stop and ask; 124: time limit, ask (don't "
             "try the check yourself).")
-    # The live view's server, restarted when it has fallen behind on its viewers' input (lib/live_view_reset.py): once
-    # the person has been told (the announcement, the dialog, the panel, the instructions), outside the dispatch lock
-    # (it doesn't touch the driver), the handoff open whatever it does; its line when it ends. (Not when SSH couldn't
-    # be set up: the reset's line says so already.)
-    live_view = None if TRANSPORT_PROBLEM else live_view_reset.at_handoff(TRANSPORT)[1]
-    if live_view:                       # lib/live_view_reset.py's line: its own words, numbers and fixed words only
-        out("  " + live_view)
     return wait_for(rec["id"], interactive, a.json)
 
 

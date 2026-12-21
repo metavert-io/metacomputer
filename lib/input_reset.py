@@ -384,29 +384,60 @@ def for_cli(transport, check=False, emit=None, user=None):
     return 0
 
 
+NO_DEVICES = "this computer needs no input reset: the driver's input leaves nothing behind"
+NO_LIVE_VIEW = "this computer's live view has no server to restart"
+
+
+def handoff_rule(user):
+    """for_cli's handoff rule, for a guest with no devices' part (only the live view's server to see to): while a
+    handoff is open only the user's own terminal goes on; anyone else stops with exit 4. 0 to go on."""
+    h = owners.open_handoff()
+    if h and not user:
+        print("metacomputer: " + owners.handoff_refusal(h), file=sys.stderr, flush=True)
+        return 4
+    if h:
+        print("metacomputer: your handoff is open, and this runs at your own terminal: going ahead.", file=sys.stderr,
+              flush=True)
+    return 0
+
+
 def cli(transport, check=False, as_json=False, out=None):
-    """`metacomputer input-reset [--check] [--json]`: the driver's devices (for_cli), then, unless the user has the
-    computer (exit 4: nothing more is done), the live view's server (lib/live_view_reset.py for_cli: restarted at the
-    user's own terminal when it has fallen behind, read otherwise). The count stays alone on stdout; what the live view's
-    part says goes to stderr. --json: one object on stdout instead, whatever happens ({"devices": count or null,
-    "live_view": its answer, {"error": why} or null}, and "refused" at exit 4). The devices' exit status, else 1 when
-    the live view's part couldn't be checked."""
+    """`metacomputer input-reset [--check] [--json]`: each part the computer's guest has. The driver's devices
+    (for_cli, for a guest with an input reset), then, unless the user has the computer (exit 4: nothing more is done;
+    the same rule, handoff_rule, when the guest has only the live view's part), the live view's server
+    (lib/live_view_reset.py for_cli, for a guest that declares it: restarted at the user's own terminal when it has
+    fallen behind, read otherwise). The count stays alone on stdout; what the live view's part says, and a note for a
+    part the guest lacks, go to stderr. --json: one object on stdout instead, whatever happens ({"devices": count or
+    null, "live_view": its answer, {"error": why} or null}, "note" when the guest lacks a part, and "refused" at exit
+    4). The devices' exit status, else 1 when the live view's part couldn't be checked."""
     import json
     out = out or (lambda t: print(t, flush=True))
     user = owners.at_user_terminal((0,))
-    got = {}
-    rc = for_cli(transport, check, emit=(lambda n: got.__setitem__("devices", n)) if as_json else None, user=user)
+    got, notes = {}, []
+    if guest_has_devices():
+        rc = for_cli(transport, check, emit=(lambda n: got.__setitem__("devices", n)) if as_json else None, user=user)
+    else:
+        notes.append(NO_DEVICES)
+        rc = 0 if check else handoff_rule(user)
     if rc == 4:
         if as_json:
             out(json.dumps({"devices": None, "live_view": None,
                             "refused": "the user has the computer (a handoff is open): only their own terminal goes on"}))
         return rc
     ok, ans, line = live_view_reset.for_cli(transport, check, user)
+    if ok is None:
+        notes.append(NO_LIVE_VIEW)
+    if not as_json:
+        for note in notes:
+            print("metacomputer: " + note, file=sys.stderr, flush=True)
     if line:
         print("metacomputer: " + line, file=sys.stderr, flush=True)
     if as_json:
         lv = None if ok is None else dict(ans) if ans else {"error": line}
-        out(json.dumps({"devices": got.get("devices"), "live_view": lv}))
+        obj = {"devices": got.get("devices"), "live_view": lv}
+        if notes:
+            obj["note"] = "; ".join(notes)
+        out(json.dumps(obj))
     return rc if rc or ok is not False else 1
 
 

@@ -3670,7 +3670,9 @@ fi
 # (Functions, not command substitutions in the case below: macOS's bash 3.2 misparses some inside a case.)
 mc_no_feature() { die "metacomputer $1 isn't available for $(mc_guest label) computers yet ($VM_NAME is one; docs/$MC_GUEST.md, What isn't supported yet)${2:+. $2}"; }   # FEATURE [WHAT TO USE]
 mc_no_input_reset() { # ARGS: input-reset's (--json: one object, as everywhere else)
-  [ "$(mc_guest input_reset)" = none ] || return 0
+  # Only for a guest with neither part: one with a live view's server to restart (parts.live_view_reset) goes on to
+  # lib/input_reset.py, which runs each part the guest has.
+  [ "$(mc_guest input_reset)" = none ] && [ -z "$(mc_guest live_view_reset)" ] || return 0
   case " $* " in *" --json "*)
     echo '{"devices": null, "live_view": null, "note": "this computer needs no input reset: the driver'"'"'s input leaves nothing behind"}'; exit 0 ;;
   esac

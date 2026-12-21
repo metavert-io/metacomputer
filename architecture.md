@@ -321,8 +321,11 @@ against 20.2 turns, no refusals; per-task records in
   the record and once acting calls already in the driver have ended (when one is
   still running after 10 s, or that can't be known, it leaves them and says the
   reset is pending), so the live view's mouse and keyboard work; `view --open` does
-  the same when no agent call is in flight. Then, once its message is out and the lock
-  let go, it restarts the live view's server when that has fallen behind on its viewers'
+  the same when no agent call is in flight. Then, once the announcement is out and the
+  lock let go (held shared while it runs; nothing sent once that handoff has ended), and
+  before the dialog, the panel and the instructions (so nothing can be clicked meanwhile;
+  the time limit counts from when it has ended), it restarts the live view's server when
+  that has fallen behind on its viewers'
   input (over 64 KiB in its socket's receive queue) or runs without `-allinput`:
   `lib/live_view_reset.py` sends the guest's `parts.live_view_reset` program over SSH, so
   VMs built before it get it too; `view --open` (at the user's own terminal always; from
