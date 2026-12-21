@@ -39,6 +39,10 @@ guests/<name>/
                        count in what a VM's guest is built from (lib/update.py guest_digest)
   claims.tsv           optional: its promises in the docs, pinned to its own files (tests/test_doc_claims.py)
   guest_inspect.py     the snapshot program `metacomputer inspect` sends to the guest, and renders here
+  live_view_reset.py   optional (parts.live_view_reset): the program lib/live_view_reset.py sends to the guest before a
+                       person takes over (opening a handoff, `view --open`, their own `input-reset`), which restarts a
+                       live view server that has fallen behind on its viewers' input; one line back, numbers and fixed
+                       words only
   README.md            its page for contributors: what's where, its tests
 ```
 

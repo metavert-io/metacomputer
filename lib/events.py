@@ -1683,17 +1683,17 @@ def _config_drift():
     return journaled
 
 
-def config_guard():
+def config_guard(deliver=True):
     """Notice events.json changed other than through `events sink ...`: tell the sinks of the last
-    configuration it wrote (security.sink_config_changed). Best effort: a program running as you can also
-    change what this compares against."""
+    configuration it wrote (security.sink_config_changed; deliver False: journaled only, for the next delivery to
+    send). Best effort: a program running as you can also change what this compares against."""
     try:
         with global_lock():
             journaled = _config_drift()
     except Exception as e:
         note_error(f"config check: {e!r}")
         return
-    if journaled:
+    if journaled and deliver:
         flush_admin(EMIT_BUDGET)
 
 

@@ -202,6 +202,13 @@ def money(v, tokens, fmt="{:.2f}"):
     return "n/a" if tokens else fmt.format(v)
 
 
+def key_guard_of(sw):
+    """The run's key guard (KEY_GUARD) as the report says it: a run from before the switch had none."""
+    if not sw.get("key_guard"):
+        return "off (not recorded: the run predates the switch)"
+    return sw["key_guard"] + ("" if sw.get("key_guard_in_bridge") else " (the bridge does not read it)")
+
+
 def header(meta):
     sw = meta.get("switches") or {}
     g = meta.get("metacomputer") or {}
@@ -211,6 +218,7 @@ def header(meta):
             f"{(meta.get('agent_version') or agent_name(meta) + ', version not recorded') if tokens_run(meta) else version_of(meta)}\n"
             f"- skill `{sw.get('skill')}` (hash {sw.get('skill_hash')}); shell {sw.get('shell')}; "
             f"coordinate guard {sw.get('coord_guard')}{'' if sw.get('coord_guard_in_bridge') else ' (the bridge does not read it yet)'}; "
+            f"key guard {key_guard_of(sw)}; "
             f"hub {sw.get('hub') or 'as configured'}; "
             f"screen {sw.get('screen') or 'VM default'}; "
             f"lessons {sw.get('lessons') or 'off'}"
@@ -328,6 +336,7 @@ def public_summary(rdir):
         "metacomputer": {"commit": g.get("sha"), "uncommitted_changes": bool(g.get("dirty"))},
         "task_set": ", ".join(meta.get("task_sets") or ["standard"]),
         "switches": {"hub": sw.get("hub") or "the VM's setting (MCP_HUB)", "coord_guard": sw.get("coord_guard"),
+                     "key_guard": sw.get("key_guard") or "off",
                      "shell": sw.get("shell"), "lessons": sw.get("lessons"), "lessons_count": sw.get("lessons_count", 0),
                      "lessons_ids": sw.get("lessons_ids") or []},
         "tasks": tasks,

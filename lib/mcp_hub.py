@@ -65,7 +65,7 @@ import secretmask  # noqa: E402  (keys a site makes: handles, shields; SECURITY.
 import traces  # noqa: E402
 import hub_notes  # noqa: E402
 import hubguards  # noqa: E402  (the guards as a pipeline: lib/hubguards/registry.py says the order)
-from hubguards import CLI, MCOMP_CLI, Refusal, clean, registry as pipeline  # noqa: E402
+from hubguards import CLI, MCOMP_CLI, Refusal, clean, key_guard, registry as pipeline  # noqa: E402
 from hubguards.bounded import BOUNDED_END  # noqa: E402
 from hubguards.controller import HANDOFF_REFUSED, READ_ONLY  # noqa: E402
 from hubguards.human_checks import BOT_CHECK_HINT  # noqa: E402
@@ -433,6 +433,8 @@ def settings_of(env=None):
     out["hidden_text"] = onoff(env.get("MCOMP_HIDDEN_TEXT"), "on")
     bc = (env.get("MCOMP_BOT_CHECK") or "on").strip().lower()
     out["bot_check"] = bc if bc in ("on", "note", "off") else "on"   # an unknown value: the default
+    kg = (env.get("MCOMP_KEY_GUARD") or "note").strip().lower()
+    out["key_guard"] = kg if kg in ("on", "note", "off") else "note"   # an unknown value: the default
     out["replay_guard"] = replay_mode(env)               # an unknown value: the default (on)
     out["browser_pacing"] = pacing.mode(env)
     out["driver_cmd"] = env.get("MCOMP_HUB_DRIVER_CMD", "")
@@ -817,6 +819,11 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
         self.hidden_on = self.settings["hidden_text"] == "on"
         self.pacing_on = self.settings["browser_pacing"] == "human"
         self.bot_mode = self.settings["bot_check"]       # BOT_CHECK: on (note, event, refuse), note, off
+        self.key_mode = self.settings["key_guard"]       # KEY_GUARD: on (refuse), note (send, with a note), off
+        # The key guard's records of each session's window reads, the reads whose window list it asked for itself, the
+        # acting calls it counted and the lock on that count (lib/hubguards/key_guard.py).
+        self.key_records, self.key_pending, self.key_acts, self.key_lock = key_guard.new_state()
+        self.key_n = 0
         self.bot_marks = collections.OrderedDict()       # window id -> (kind, pid, when): a human check at its last read
         self.bot_events = collections.OrderedDict()      # window id -> when its needs_you.captcha last went out
         self.handoff_seen = 0.0                          # the last time a call met an open handoff
@@ -1637,6 +1644,8 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
         self.layouts.clear()
         self.layout_pending.clear()
         self.zooms.clear()
+        self.key_records.clear()        # (window ids of an earlier runtime's reads)
+        self.key_pending.clear()
         self.recordings.clear()
         self._live = (0.0, -1, None)
         self.bot_marks.clear()          # window ids and pids of an earlier runtime: they may be reused
@@ -1873,6 +1882,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
                     return False
                 self.pending.pop(key, None)
             self.layout_pending.pop(key, None)
+            self.key_pending.pop(key, None)
             self._pend_finished(key, pend)
             self.replay_uncertain(pend, "answer_too_complex")   # it reached the driver; whether it acted is unknown
             if not pend.get("orphan"):
@@ -1921,6 +1931,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
                 with self.lease_lock:
                     self.pending.pop(key, None)
                 self.layout_pending.pop(key, None)
+                self.key_pending.pop(key, None)
                 self._pend_finished(key, pend)      # the connection ended: so did its calls (and their lease)
                 self.replay_uncertain(pend, "dropped")   # in flight when it ended: whether it acted is unknown
                 if not pend.get("orphan"):
@@ -2015,9 +2026,11 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
                     except Exception as e:  # never let bookkeeping break the relay; unchecked, the answer doesn't go
                         self.note(f"observe failed ({type(e).__name__}): the answer is withheld",
                                   kind="result step failed")
+                        self.key_pending.pop(key, None)
                         instead = hubguards.WITHHELD
                 else:
                     self.layout_pending.pop(key, None)   # (what observe would have taken)
+                    self.key_pending.pop(key, None)
             if instead is not None:
                 self.replay_uncertain(pend, "withheld")   # it ran; its answer isn't passed on
             elif "result" not in msg:
@@ -2208,6 +2221,8 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
             with self.lease_lock:
                 self.pending.pop(key, None)
             self.layout_pending.pop(key, None)
+            self.key_pending.pop(key, None)
+            self.key_unsent(key)                 # the key guard counts only calls that went (own-keys exception)
             self._pend_finished(key, pend)
             self.replay_uncertain(pend, "dropped")   # a write cut short may have reached the driver
             if out.get("method") == "tools/call":
@@ -2404,6 +2419,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
         rec = self.layout_pending.pop(key, None)
         res = msg.get("result")
         if not isinstance(res, dict):
+            self.key_pending.pop(key, None)      # (the key guard's keep_record takes it from an answer)
             return False
         r = hubguards.Result(pend, msg, res, rec)
         hubguards.run_each(pipeline.RESULT, self, r)   # the RESULT point
@@ -2554,7 +2570,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
                            "acting": sum(1 for p in list(self.pending.values()) if p.get("acting")),
                            "left_running": sum(len(lease["keys"]) for lease in list(self.leases.values()))},
                 "recordings": len(self.recordings), "coord_guard": "on" if self.coord_on else "off",
-                "replay_guard": self.replay_mode,
+                "key_guard": self.key_mode, "replay_guard": self.replay_mode,
                 "browser_pacing": self.settings["browser_pacing"],
                 "socket": None if self.local else self.paths["sock"], "lessons": lessons_status(self.env)}
 
@@ -3144,6 +3160,10 @@ def describe_status(st, brief=False):
     if left:
         parts.append(f"{left} call(s) a disconnected client left running (the hub holds the computer for them)")
     parts.append(f"coordinate guard {st.get('coord_guard')}")
+    if st.get("key_guard"):
+        parts.append(f"key guard {st['key_guard']}")
+    if st.get("replay_guard"):
+        parts.append(f"replay guard {st['replay_guard']}")
     if st.get("browser_pacing"):
         parts.append(f"browser pacing {st['browser_pacing']}")
     line = ", ".join(parts)

@@ -477,6 +477,7 @@ the hub, and the hub applies, to each one:
 - bounded mode's launch rewrite, its refusal events and the end of a bounded
   session (every client attached to it has to reconnect);
 - the coordinate guard (below);
+- the key guard (below);
 - the replay guard: the same call again after an uncertain outcome, with no read of its window since
   ([below](#uncertain-outcomes-replay_guard));
 - human pacing for browser windows ([below](#human-mode-and-human-pacing-browser_pacing)), after every guard;
@@ -491,24 +492,29 @@ connection.
 
 **Where the guards live, and their order.** Each guard is a module in `lib/hubguards/`: `controller.py` (one
 controller, the user's handoff, the owner's sitting), `runtime_ids.py` (the hub's own snapshot ids), `bounded.py`,
-`coordinate.py`, `human_checks.py` (the bot check), `chrome_guard.py`, `devices.py` (foreground-only input, the driver
-after an input reset), `human_pacing.py`, `tracing.py`, `hidden_marks.py`, `cards.py` (card masking),
+`coordinate.py`, `key_guard.py`, `human_checks.py` (the bot check), `chrome_guard.py`, `devices.py` (foreground-only
+input, the driver after an input reset), `human_pacing.py`, `tracing.py`, `hidden_marks.py`, `cards.py` (card masking),
 `site_secrets.py` and `capture_requests.py` (keys a site makes), `replay.py` (uncertain outcomes), and `targets.py`,
 the model of where a call's input goes that they all read. `lib/mcp_hub.py` runs them at fixed points of each call
 (every call, acting calls, right before the send) and of each message from the VM (every message, a call's result, its
 answer, the hub's own text), in the order `lib/hubguards/registry.py` lists. That order is the one this document
 describes; it's fixed, and tested: `tests/test_hubguards.py` fails when it changes, and `tests/test_hub_parity.py`
-replays a recorded corpus of every guard's allowing and refusing calls through the hub. At a call's result each step
-runs on its own: one that fails is logged by its name and the exception's type and the rest still run, and the checks
-there fail closed (hidden page text and human checks, below: the answer says it wasn't checked, and is withheld if
-even that can't be said). A check that had already put its word on the answer and in the hub's marks when something
-after it failed (its log line, its event) keeps it, and the answer gets no note saying it wasn't checked. A withheld
-answer is made anew: the call's id and the hub's words, nothing of the driver's message (an error or any other field
-beside its result). When handling a client's request raises inside the hub, the client's error is fixed words with the
-exception's type, and `hub.log` gets the type: an exception's own text, which can hold a call's arguments or the VM's
-words, reaches neither. The same holds wherever else the hub logs or answers with an exception (the dispatch lock, a
-claim, the lease, an event, the tools refresh, its other failures), and for one nothing caught, in any of the hub's
-threads: its type is logged, not Python's traceback.
+replays a recorded corpus of every guard's allowing and refusing calls through the hub. Of an acting call's guards, the
+first refusal is the only one given, and the read that the coordinate guard, the key guard or the bot check asks for
+also ends the replay guard's mark; so the replay guard runs before them. When the same call is a repeat after an
+uncertain outcome and one of them would refuse it too, the replay guard's refusal is the one given, with its words
+(check whether the earlier call took effect; if it did, don't send it again), which another guard's refusal and its
+read would skip; what the others check is still checked on the call after the read. At a call's result each step runs on its own: one that fails is
+logged by its name and the exception's type and the rest still run, and the checks there fail closed (hidden page text
+and human checks, below: the answer says it wasn't checked, and is withheld if even that can't be said). A check that
+had already put its word on the answer and in the hub's marks when something after it failed (its log line, its event)
+keeps it, and the answer gets no note saying it wasn't checked. A withheld answer is made anew: the call's id and the
+hub's words, nothing of the driver's message (an error or any other field beside its result). When handling
+a client's request raises inside the hub, the client's error is fixed words with the exception's type, and `hub.log`
+gets the type: an exception's own text, which can hold a call's arguments or the VM's words, reaches neither. The same
+holds wherever else the hub logs or answers with an exception (the dispatch lock, a claim, the lease, an event, the
+tools refresh, its other failures), and for one nothing caught, in any of the hub's threads: its type is logged, not
+Python's traceback.
 
 **The socket.** `RUN_DIR/hub/sock`, in a folder only you can open (0700), the
 socket itself 0600 (when that path is too long for a Unix socket, the same in a
@@ -598,6 +604,48 @@ refused the same way when the hub can't read the window list, or not whole. The
 live layout is read again for each call it checks. `COORD_GUARD=off` leaves only the driver's own
 checks.
 
+**Keys and typing: the key guard (`KEY_GUARD=note`, the default).** `type_text`, `press_key` and `hotkey` with no x,y
+and no element (no `element_token`, role, name or label), as calls or `run_steps` steps, go wherever the keyboard focus
+is when they arrive, and the agent sent them from what its last read of the window showed. So the hub keeps the window's
+state from its own window list at each read of it a session makes (`get_window_state`, the list asked for beside the
+read: the coordinate guard's when the read has a screenshot, otherwise one `list_windows` not waited for; `verify_state`
+and a `run_steps` observation, a list asked for as they return, since they can wait for the window to change; a read
+that ends in an error keeps nothing): whether it's open and on screen, the windows in front of it, and digests of its
+title, never the title. Before such keys reach the VM it reads the live list (asked for after the call arrived, shared
+with the coordinate guard's for the same call) and looks for four changes: (a) the window is gone, or minimized or off
+screen when it wasn't; (b) its title changed; (c) a window of the same app is in front of it that wasn't (a dialog); (d)
+for keys with no window at all (no pid and no window named, with or without desktop scope: desktop scope with a pid or a
+window is input to that window, and checked as it), the top window isn't the one the session's last `get_desktop_state`
+showed, or, after the session's own press on the desktop that names no window (a click, keys or typing at x,y, which
+click there first, a drag or a button press; with a pid or a window, even in desktop coordinates, the driver delivers it
+to that window and raises nothing), launch or window switch (`launch_app`, `bring_to_front`, desktop keys that can
+change a window), the one the list asked for right after it showed. Rule (d) needs a stacking order: when a visible
+window's `z_index` is null, the top isn't known (it's never taken from the list's order) and rule (d) isn't checked
+(with `note`, the answer says so). Rule (b) leaves out what the agent's own keys do: a change only in a document's
+modified marker (`*`, `●`, "(modified)", " - modified", in any case) or a page's leading count of new items ("(3) "),
+and any change when every acting call sent since the read was this session's own keys or typing in that window and one
+of them could change a title (its own Return or a typed newline, a save: the keys that end a batch's checks, below).
+Plain typing never excuses a title change: a page that moves on while the agent types is what the guard is for. A call
+counts as sent when it goes to the driver, not when it passes the guards: one refused after them, or whose send failed,
+doesn't count. With `KEY_GUARD=on` the call is refused before anything reaches the VM (code `window_changed_since_read`,
+effect "refused", hint "read the window again", and the `get_window_state` call to make next, with the refused window's
+own pid from the window lists or what the hub learned of it, never the call's; with no pid known, no `next_call`, and
+the words say to read the window); with `note` it's sent, and the answer says the window changed since the read and what
+changed; `off` asks for nothing more. When a window list was cut at its cap (more than 256 windows), the check can't
+run: `on` refuses as the coordinate guard does (code `too_many_windows`), `note` sends the keys with a note that it
+couldn't check. Keys with x,y click that point first, so they're the coordinate guard's; typing aimed at an element goes
+to it. Inside one `run_steps` batch the hub can't look between steps: the key steps up to the first step that can open
+or close a window or change a title are checked against the windows as they are before the batch runs, and the key steps
+after it aren't. Those steps are the coordinate guard's (above) and a click on a button, a menu item or a link named by
+role (the driver's generic names, `menuitem` and the like, and the accessibility toolkit's spellings, `menu item`, `push
+button`: not a platform's own role names), Return or a typed newline, Space, the menu key, Ctrl+T, Ctrl+Tab, Ctrl+PageUp
+or PageDown, Ctrl+R, and Alt+Left or Right (modifiers given as a list count with their key, here and in the coordinate
+guard's steps). The default comes from a measurement of 274 recorded sessions (4,679 driver calls, 1,951 batches; 864
+key calls with a read to check against): rules (a), (c) and (d) never fired, and rule (b) with its two exceptions would
+have refused 7 calls, each after the agent's own change (a Save As that renamed the document, its own double click into
+another folder, its typing into a page's title field), and none where the keys went somewhere they weren't meant to.
+Refusing would have cost a read each and stopped nothing there; the note tells the agent where to look.
+
 **Where it ends:**
 - The socket and the uid checks keep out other users of this Mac. They don't keep
   out programs running as you, which can connect to the hub, or run
@@ -643,6 +691,23 @@ checks.
   type, press Return, click the next field). Of the 373 recorded benchmark
   batches, counting single clicks would refuse 10, Return 3 and typed newlines 2.
   For those, the driver's own frame checks are what's left.
+- The key guard sees windows, not fields. Which field has the focus inside a window isn't in the driver's reads (on
+  Linux the focused element isn't in the tree), so keys meant for one field that land in another field of the same
+  window, under the same title, aren't caught; nor is a page that changed without changing its title, or a popup menu
+  (not in `list_windows`). Titles also change on their own (a page loading, a count in a title); that's why the
+  default is `note`. A tooltip of the window's app that shows up between the read and the keys counts as a window in
+  front of it.
+- In a batch, key steps after a step that can open a window or change a title aren't checked (above): 179 of the 1,035
+  recorded batches that send keys have one, and 2,442 of their 2,808 key steps are checked. A plain click isn't counted
+  (counting it would leave 63% of those batches unchecked), and it can still press a button the hub can't name.
+- The key guard passes keys on unchecked (logged in `hub.log`) when the session has no read of the window, when the
+  call names its window only by pid (or by an app or title the hub can't resolve), when the read's window list didn't
+  come within 5 s and when `list_windows` fails. More than 256 windows open refuses with `on` and notes with `note`. On
+  a computer whose window list gives no stacking order, rule (d) isn't checked. The own-keys exception is the
+  session's own: another session's acting call in between makes a title change count. After the session's own press
+  on the desktop that names no window (or a launch or window switch), the top window it compares desktop keys with is
+  the one right after that call: a window another program raised before the call returned counts as the one the press
+  raised.
 - `metacomputer call`'s claim belongs to its Claude Code process. Outside Claude
   Code it's held like `metacomputer sh`'s: in the name of the shell that ran it,
   kept for the activity window after the last call even when that shell exits,
@@ -843,7 +908,11 @@ The VM runs a VNC server (x11vnc) for its desktop. The gateway forwards it to
 `127.0.0.1:VNC_PORT` on your Mac only, and the VM's firewall admits it only from
 the gateway. Lume's own VNC server as Lume starts it, which listens on every
 interface, is never started: a macOS computer's live view is mcomp-vm's loopback
-mode of it ([below](#a-macos-computers-live-view)).
+mode of it ([below](#a-macos-computers-live-view)). x11vnc runs with `-allinput`, so it
+keeps up with a viewer's input; one that has fallen behind anyway (or a VM built before
+that) is restarted before a person takes over
+([below](#handing-the-computer-to-you-metacomputer-handoff), "A live view server that has
+fallen behind").
 
 **The password** is random, 8 characters (VNC's own authentication uses at most
 8), made at each build and kept where `VNC_PASSWORD_STORE` says: the login
@@ -1142,6 +1211,38 @@ reaches a wrong element. While an answer's ids are translated, every mapping it 
 make room for a new one without forgetting one of them, the answer is refused whole. Reads never restart the driver and never claim the computer (they
 don't use its input devices): a token read before the restart is refused at its first use after it, and reading
 again then gives tokens that work. Nothing else restarts the driver for a reset.
+
+**A live view server that has fallen behind.** x11vnc reads a viewer's input (pointer motion, keys, update requests)
+more slowly than a viewer can send it unless it runs with `-allinput`: a viewer left connected for days builds a
+backlog in its socket's receive queue (megabytes, drained at a few hundred bytes a second), and each click or key then
+waits behind hours of old input, which still lands later in whatever window is in front. New builds start it with
+`-allinput` (session-init). For VMs built before that too, opening a handoff and `metacomputer view --open` send a
+small program over SSH (`guests/ubuntu/live_view_reset.py`, the guest's `parts.live_view_reset`; it isn't part of the
+image) that reads the largest receive queue on the live view's port and, when it's over 64 KiB or x11vnc runs without
+`-allinput`, stops x11vnc and starts it again as session-init does, with `-allinput`: every viewer is dropped, and the
+input queued for it with them, and the message says so in one line (reconnect if your viewer was open). The handoff
+runs it after the input reset and the announcement, with the dispatch lock let go (it doesn't touch the driver; it
+holds the lock shared while it runs, and sends nothing once that handoff has ended), and before the dialog, the panel
+and the instructions: one line says it's checking first, one more what it did, so you have nothing to click while it
+runs, and the handoff's time limit counts from when it has ended. Until then its record has 100 s more than that
+limit (the slowest the input reset and this check can take, and a margin; never more than 2 h in all), so a short
+limit can't run out during them and let an agent act; a time limit is never given again to a handoff that has ended
+or run out. A stop of the command before you were shown the handoff shows it then (the dialog, the panel, the
+instructions), and announces it then if that hadn't happened yet (recorded, and queued for the sinks rather than
+waited for; an event recorded before the stop, even while it waited for a sink, isn't recorded again), so a handoff
+never stays open with nothing shown or told. With no SSH to the VM, a guest with no input reset of its own still
+says its live view's server couldn't be checked. `view --open` runs it before Screen Sharing opens: at your own
+terminal always; from anything else (an agent, the dialog's button) under the dispatch lock held shared from its
+look until the guest has answered, so a handoff can't open in between, never while a handoff is open, and only a read
+while another controller is active, as view --open's input reset (for any guest that has the program, whether or not
+it has an input reset to do; so does `input-reset`).
+`metacomputer input-reset` at your own terminal does it too; an agent's `input-reset` only reads the queue and says what
+you can run. It looks at the handoff again itself, under the dispatch lock held shared until the guest has answered,
+and isn't run at all once the devices' part has said not now (exit 3) or that you have the computer (exit 4). So an
+agent's command doesn't drop a live view a person may be watching. Its answer is one line read with
+a size limit and a deadline (SSH's connect time for the place, the program's slowest case and a margin: an answer that
+doesn't come in time after it was asked to restart says the server may have restarted), of which only numbers and fixed
+words are taken; failing to run it is a note in the message, never a reason a handoff doesn't open.
 
 **A panel on the Mac (`HANDBACK_PANEL`, `on` by default).** While a handoff is open, a small floating panel at
 the top right of the Mac's screen has **Hand back to Claude** (the same as `handoff done`) and **Call it off**

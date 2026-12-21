@@ -119,7 +119,8 @@ with clean_env():
     import hidden_text  # noqa: E402
     import hub_notes  # noqa: E402
     import mcp_hub  # noqa: E402
-    from hubguards import coordinate, human_pacing, replay, runtime_ids, targets  # noqa: E402  (the hub's guards)
+    from hubguards import coordinate, human_pacing, key_guard, replay, runtime_ids, targets  # noqa: E402  (the guards)
+    import hubguards  # noqa: E402  (unmarked: the key guard's title markers)
     import owners  # noqa: E402
     import pacing  # noqa: E402
     import vm_claude  # noqa: E402
@@ -127,6 +128,7 @@ with clean_env():
     import wirelimits  # noqa: E402
     import handoff  # noqa: E402
     import input_reset  # noqa: E402
+    import live_view_reset  # noqa: E402
 
 PROXY, CMDS, IMPORT, APPROVALS, CRYPTO, SERVER = (f"vault/{f}.swift" for f in
                                                   ("Proxy", "Commands", "Import", "Approvals", "Crypto", "Server"))
@@ -1649,6 +1651,44 @@ CLAIMS = [
      lambda m: {"drag", "scroll", "type_text", "press_key", "hotkey"} <= coordinate.PIXEL_TOOLS),
     ("SECURITY.md", r"`run_script`'s `\[x, y\]` targets and `parallel_mouse_drag`'s paths aren't checked",
      lambda m: not ({"run_script", "parallel_mouse_drag"} & coordinate.PIXEL_TOOLS)),
+    # The key guard: its default, its code, what it checks and what it keeps
+    ("SECURITY.md", r"\*\*Keys and typing: the key guard \(`KEY_GUARD=note`, the default\)\.\*\*",
+     lambda m: D["KEY_GUARD"] == "note" and mcp_hub.settings_of({})["key_guard"] == "note"
+     and mcp_hub.settings_of({"MCOMP_KEY_GUARD": "bogus"})["key_guard"] == "note"),
+    ("SECURITY.md", r"\(code `(window_changed_since_read)`, effect \"refused\", hint \"(read the window again)\"",
+     lambda m: (key_guard.KEY_CODE, key_guard.KEY_HINT) == (m[1], m[2])),
+    ("docs/commands.md", r"they're refused \(`(window_changed_since_read)`\)", lambda m: key_guard.KEY_CODE == m[1]),
+    ("config/defaults.env", r"KEY_GUARD=note # on: keys and typing with no x,y and no element \(they go to the focus\)",
+     lambda m: key_guard.focus_key("type_text", {"text": "a"}) == "focus"
+     and key_guard.focus_key("press_key", {"key": "a", "x": 1, "y": 2}) is None
+     and key_guard.focus_key("type_text", {"text": "a", "element_token": "s:1"}) is None),
+    ("SECURITY.md", r"and digests of its title, never the title",
+     lambda m: kept_title("a window title") == [bytes, bytes]),
+    ("SECURITY.md", r"when the read's window list didn't come within (\d+) s and when `list_windows` fails\. More than "
+                    r"(\d+) windows open refuses with `on` and notes with `note`",
+     lambda m: (int(m[1]), int(m[2])) == (key_guard.LAYOUT_WAIT_S, coordinate.MAX_LAYOUT_WINDOWS)
+     and key_guard.incomplete_refusal(1, None, "type_text")[1]["code"]
+     == coordinate.incomplete_refusal(1, None, "click")[1]["code"] == key_guard.INCOMPLETE_CODE),
+    ("SECURITY.md", r"desktop scope with a pid or a window is input to that window, and checked as it",
+     lambda m: key_guard.focus_key("type_text", {"text": "a", "scope": "desktop", "pid": 3}) == "focus"
+     and key_guard.focus_key("type_text", {"text": "a", "scope": "desktop", "window_id": 3}) == "focus"
+     and key_guard.focus_key("type_text", {"text": "a", "scope": "desktop"}) == "desktop"),
+    ("SECURITY.md", r"when a visible window's `z_index` is null, the top isn't known \(it's never taken from the list's "
+                    r"order\) and rule \(d\) isn't checked",
+     lambda m: key_guard.top_window([{"window_id": 1, "z_index": None, "bounds": {"x": 0, "y": 0, "width": 9,
+                                                                                  "height": 9}},
+                                     {"window_id": 2, "z_index": 4, "bounds": {"x": 0, "y": 0, "width": 9,
+                                                                               "height": 9}}]) == (False, None)),
+    ("SECURITY.md", r"Plain typing never excuses a title change",
+     lambda m: key_guard.may_change("type_text", {"text": "user name"}) is None
+     and key_guard.may_change("type_text", {"text": "x\n"}) and key_guard.may_change("press_key", {"key": "return"})
+     and key_guard.may_change("press_key", {"key": "s", "modifiers": ["ctrl"]})),
+    ("docs/commands.md", r"a page's leading count of new items",
+     lambda m: hubguards.unmarked("(3) Inbox") == "Inbox" and hubguards.unmarked("Inbox (3)") != "Inbox"),
+    ("docs/commands.md", r"more than (\d+) windows open refuses too \(`(too_many_windows)`\)",
+     lambda m: (int(m[1]), m[2]) == (coordinate.MAX_LAYOUT_WINDOWS, key_guard.INCOMPLETE_CODE)),
+    ("SECURITY.md", r"Keys with x,y click that point first, so they're the coordinate guard's",
+     lambda m: {"type_text", "press_key", "hotkey"} <= coordinate.PIXEL_TOOLS),
     # Hidden page text (lib/hidden_text.py, the hub's HIDDEN_TEXT)
     ("SECURITY.md", r"\*\*Hidden page text \(`HIDDEN_TEXT=on`, the default\)\.\*\*",
      lambda m: D["HIDDEN_TEXT"] == "on" and mcp_hub.settings_of({})["hidden_text"] == "on"),
@@ -2837,6 +2877,65 @@ CLAIMS = [
      in raw("guests/ubuntu/provision/rootfs/opt/metacomputer/bin/session-init")
      and "printf '127.0.0.1\\n' > /etc/metacomputer/vnc-listen" in raw("guests/ubuntu/provision/provision.sh")
      and 'permitopen="127.0.0.1:5900"' in raw("lib/cloud/guest.py")),
+    # The live view's server, restarted when it has fallen behind (lib/live_view_reset.py, the guest's program)
+    ("SECURITY.md", r"New builds start it with\s+`-allinput` \(session-init\)",
+     lambda m: "-forever -shared -repeat -noxdamage -quiet -allinput" in raw(
+         "guests/ubuntu/provision/rootfs/opt/metacomputer/bin/session-init")
+     and '"-forever", "-shared", "-repeat", "-noxdamage", "-quiet", "-allinput"' in raw("guests/ubuntu/live_view_reset.py")),
+    ("SECURITY.md", r"when it's over 64 KiB or x11vnc runs without\s+`-allinput`, stops x11vnc and starts it again as "
+                    r"session-init does",
+     lambda m: live_view_reset.LIMIT_BYTES == 64 * 1024
+     and 'needed = bool(procs) and ((queued is not None and queued > limit) or (upgrade and allin == "no"))'
+     in raw("guests/ubuntu/live_view_reset.py") and "stop(procs)\n" in raw("guests/ubuntu/live_view_reset.py")
+     and '"--limit", str(LIMIT_BYTES)' in raw("lib/live_view_reset.py")),
+    ("docs/commands.md", r"in your own terminal it's restarted when it has fallen behind on its viewers' input \(over "
+                         r"(\d+) KiB waiting\)",
+     lambda m: int(m[1]) * 1024 == live_view_reset.LIMIT_BYTES),
+    ("SECURITY.md", r"The handoff runs it after the input reset and the announcement, with the dispatch lock let go "
+                    r"\(it doesn't touch the driver; it holds the lock shared while it runs, and sends nothing once that "
+                    r"handoff has ended\), and before the dialog, the panel and the instructions: one line says it's "
+                    r"checking first, one more what it did, so you have nothing to click while it runs, and the handoff's "
+                    r"time limit counts from when it has ended",
+     lambda m: handoff_live_view_order()),
+    ("SECURITY.md", r"Until then its record has (\d+) s more than that limit \(the slowest the input reset and this check "
+                    r"can take, and a margin; never more than (\d+) h in all\), so a short limit can't run out during "
+                    r"them and let an agent act; a time limit is never given again to a handoff that has ended or run "
+                    r"out\. A stop of the command before you were shown the handoff shows it then",
+     lambda m: int(m[1]) == 100 and int(m[2]) * 3600 == owners.HANDOFF_MAX_S and handoff_checks_clock()),
+    ("SECURITY.md", r"an agent's `input-reset` only reads the queue and says what\s+you can run",
+     lambda m: "act = user and not check" in py_top_fn("lib/live_view_reset.py", "for_cli")
+     and "run_guest(transport, check=not act, upgrade=act," in py_top_fn("lib/live_view_reset.py", "for_cli")
+     and input_reset_stops_first()),
+    ("SECURITY.md", r"It looks at the handoff again itself, under the dispatch lock held shared until the guest has "
+                    r"answered, and isn't run at all once the devices' part has said not now \(exit 3\) or that you "
+                    r"have the computer \(exit 4\)",
+     lambda m: input_reset_stops_first() and input_reset_live_view_looks()),
+    ("SECURITY.md", r"and announces it then if that hadn't happened yet \(recorded, and queued for the sinks rather than "
+                    r"waited for; an event recorded before the stop, even while it waited for a sink, isn't recorded "
+                    r"again\), so a handoff never stays open with nothing shown or told",
+     lambda m: handoff_stop_announces()),
+    ("SECURITY.md", r"`view --open` runs it\s+before Screen Sharing opens: at your own terminal always; from anything else "
+                    r"\(an agent, the dialog's button\) under the\s+dispatch lock held shared from its look until the guest "
+                    r"has answered, so a handoff can't open in between, never while\s+a handoff is open, and only a read "
+                    r"while another controller is active",
+     lambda m: (lambda f: f.index("with owners.dispatch(shared=True") < f.index("if owners.open_handoff():\n")
+                < f.index('if [o for o in owners.others() if o["active"]]:') < f.index("run_guest(transport, check=True")
+                < f.index("run_guest(transport, upgrade=True, timeout="))(py_top_fn("lib/live_view_reset.py", "for_view"))
+     and raw("bin/metacomputer").find('"$LAB_ROOT/lib/input_reset.py" view') < raw("bin/metacomputer").find(
+         'open "vnc://127.0.0.1:$VNC_PORT" || die')),
+    ("SECURITY.md", r"as view --open's input reset \(for any guest\s+that has the program, whether or not it has an "
+                    r"input reset to do; so does `input-reset`\)",
+     lambda m: view_open_live_view_own() and input_reset_live_view_own()),
+    ("SECURITY.md", r"a size limit and a deadline \(SSH's connect time for the place, the program's slowest case and a "
+                    r"margin: an answer that\s+doesn't come in time after it was asked to restart says the server may have "
+                    r"restarted\)",
+     lambda m: "return connect + GUEST_WORST_S + MARGIN_S" in py_top_fn("lib/live_view_reset.py", "deadline_for")
+     and "if why == LATE:" in py_top_fn("lib/live_view_reset.py", "failed_line")
+     and "it may have restarted" in py_top_fn("lib/live_view_reset.py", "failed_line")),
+    ("SECURITY.md", r"Its answer is one line read with\s+a size limit and a deadline .{0,260}?, of which only numbers and "
+                    r"fixed\s+words are taken",
+     lambda m: live_view_reset.OUT_MAX <= 256 and live_view_reset.PARSE.pattern.startswith(rb"live-view backlog ([0-9]{1,12}|unknown)")
+     and "m = PARSE.fullmatch(out or b\"\")" in py_top_fn("lib/live_view_reset.py", "parse")),
     ("SECURITY.md", r"A provider's computer gets a host key made\s+on your Mac, given to cloud-init and pinned before the first connection",
      lambda m: 'ssh-keygen -q -t ed25519 -N \'\' -C "mcomp-$VM_NAME-host" -f "$SSH_DIR/hostkey"' in raw("scripts/remote-build.sh")
      and (lambda made: made.index('> "$KNOWN_HOSTS"') < made.index("remote_py create"))(
@@ -3598,12 +3697,26 @@ CLAIMS = [
      lambda m: m[1] == replay.REPLAY_CODE
      and "after an uncertain outcome the hub refuses the same call on that window until you read it" in mcp_hub.HABITS
      and "never resend to make sure (the hub refuses that until a read)" in mcp_hub.rules_note(replay="on")),
-    ("architecture.md", r"the replay guard \(`replay\.py`; SECURITY\.md, \"Uncertain outcomes\"\): at acting calls after "
-                        r"the bot check, last at the send \(a covered call's in-flight marker\), and at a call's result "
-                        r"after the bot check's marks",
-     lambda m: pipeline("ACTING").index("replay.gate") == pipeline("ACTING").index("human_checks.gate") + 1
+    ("architecture.md", r"the replay guard \(`replay\.py`; SECURITY\.md, \"Uncertain outcomes\"\):\s+at acting calls first "
+                        r"of the guards a read of the window satisfies \(before the\s+coordinate guard, the key guard and "
+                        r"the bot check, so its refusal is the one given\s+when one of them would refuse too\), last at "
+                        r"the send \(a covered call's in-flight\s+marker\), and at a call's result after the bot check's "
+                        r"marks",
+     lambda m: pipeline("ACTING").index("replay.gate") + 1 == pipeline("ACTING").index("coordinate.check")
+     < pipeline("ACTING").index("key_guard.check") < pipeline("ACTING").index("human_checks.gate")
      and pipeline("SEND")[-1] == "replay.inflight"
      and pipeline("RESULT").index("replay.settle") == pipeline("RESULT").index("human_checks.mark") + 1),
+    ("SECURITY.md", r"Of an acting call's guards, the\s+first refusal is the only one given, and the read that the "
+                    r"coordinate guard, the key guard or the bot check asks for\s+also ends the replay guard's mark; so "
+                    r"the replay guard runs before them",
+     lambda m: pipeline("ACTING").index("replay.gate") < min(pipeline("ACTING").index(k) for k in (
+         "coordinate.check", "key_guard.check", "human_checks.gate"))
+     and "replay_and_key_guard_checks()" in raw("tests/test_hub.py")),
+    ("CHANGELOG.md", r"It runs first of the guards a read of the window\s+satisfies \(before the coordinate guard, the "
+                     r"key guard and the bot check\), so when one of them would refuse the same\s+call too, the replay "
+                     r"guard's refusal is the one given",
+     lambda m: pipeline("ACTING")[:5] == ["bounded.launch", "replay.gate", "coordinate.check", "key_guard.check",
+                                          "human_checks.gate"]),
     # Human checks on screen (lib/botcheck.py, the hub's BOT_CHECK)
     ("config/defaults.env", r"BOT_CHECK=(\w+) # on: a window read that shows a human check",
      lambda m: m[1] == "on" and D["BOT_CHECK"] == "on" and 'out["bot_check"] = bc if bc in ("on", "note", "off") else "on"' in hub_src()),
@@ -5265,7 +5378,7 @@ def reset_at_open():
     """Opening a handoff resets the guest's input devices after writing the record, before letting go of the dispatch
     lock it holds exclusively (lib/handoff.py open_and_wait), over the SSH command bin/metacomputer passes."""
     h = raw("lib/handoff.py")
-    i, w, x = h.find("input_reset.at_handoff(TRANSPORT))"), h.find("write_record(rec)\n"), \
+    i, w, x = h.find("reset = reset or input_reset.at_handoff(TRANSPORT)\n"), h.find("write_record(rec)\n"), \
         h.find("held.__exit__(None, None, None)")
     return (0 < w < i < x
             and 'exec "$PY" "$LAB_ROOT/lib/handoff.py" --transport $(( ${#SSH_ARGS[@]} + 2 )) ssh -T "${SSH_ARGS[@]}" "$@"'
@@ -5503,6 +5616,106 @@ def view_reset_rules():
             and "lib/input_reset.py\" view --transport" in b and b.index("input_reset.py") < b.index('open "vnc://'))
 
 
+def view_open_live_view_own():
+    """view --open's live view part for any guest that has the program: bin/metacomputer runs lib/input_reset.py view
+    unless the guest has neither part (its SSH warning names both), and view_open runs the devices' part only for a
+    guest that has an input reset, the live view's part whatever it has."""
+    b = fn_src("bin/metacomputer", "view_open")
+    vo = py_top_fn("lib/input_reset.py", "view_open")
+    return ('if [ "$(mc_guest input_reset)" = none ] && [ -z "$(mc_guest live_view_reset)" ]; then' in b
+            and "virtual input devices and the live view's server were left as they are" in b
+            and ("    if guest_has_devices():\n        for_view(transport, out, user)\n"
+                 "    live_view_reset.for_view(transport, user, out)\n") in vo)
+
+
+def handoff_live_view_order():
+    """Opening a handoff: the input reset under the exclusive lock, the lock let go, the announcement, the live view's
+    check (one line first, its own after), the time limit restarted, and only then the dialog, the panel and the
+    instructions; lib/live_view_reset.py at_handoff holds the lock shared and sends nothing once that handoff ended."""
+    h, a = py_top_fn("lib/handoff.py", "open_and_wait"), py_top_fn("lib/live_view_reset.py", "at_handoff")
+    cl, sh = py_top_fn("lib/handoff.py", "check_live_view"), py_top_fn("lib/handoff.py", "show")
+    return (0 < h.find("reset = reset or input_reset.at_handoff(TRANSPORT)\n") < h.find("held.__exit__(None, None, None)")
+            < h.find('told = announce(rec, interactive, a.purpose, done=opened["unshown"]["done"])')
+            < h.find('check_live_view(rec["id"], skip_reset)')
+            < h.find('rec = start_clock(rec["id"], timeout)') < h.find("show(rec, interactive, reset, steps, older, told)")
+            < h.find('return wait_for(rec["id"], interactive, a.json)')
+            and 0 < cl.find("checking the live view's server first") < cl.find("live_view_reset.at_handoff(TRANSPORT, hid)")
+            and 0 < sh.find("start_dialog(") < sh.find("start_panel(") < sh.find("instructions(rec, interactive, reset, steps)")
+            and '"opened": now, "deadline": min(now + timeout,' in py_top_fn("lib/handoff.py", "start_clock")
+            and a.find("with owners.dispatch(shared=True") < a.find('if hid is not None and (not h or h.get("id") != hid):')
+            < a.find("run_guest(transport, upgrade=True, timeout=handoff_wait(transport))"))
+
+
+def handoff_checks_clock():
+    """The first record's deadline covers the checks (CHECKS_S, 100 s, more; capped at HANDOFF_MAX_S); start_clock
+    counts from when they ended, never for a handoff that has ended or run out; a stop before it was shown shows it."""
+    import handoff
+    sc, ow = py_top_fn("lib/handoff.py", "start_clock"), py_top_fn("lib/handoff.py", "open_and_wait")
+    co = py_top_fn("lib/handoff.py", "cmd_open")
+    return (handoff.CHECKS_S == 100 and "return now + min(timeout + CHECKS_S, owners.HANDOFF_MAX_S)"
+            in py_top_fn("lib/handoff.py", "first_deadline") and '"deadline": first_deadline(now, timeout)' in ow
+            and 'or now >= rec["deadline"]:' in sc and 'min(now + timeout, rec["opened"] + owners.HANDOFF_MAX_S)' in sc
+            and 0 < co.find("show_unshown(opened)") < co.find("return stopped(opened[\"id\"], a.json)")
+            and "if skip_reset:" in py_top_fn("lib/handoff.py", "check_live_view"))
+
+
+def input_reset_stops_first():
+    """lib/input_reset.py cli: exit 3 or 4 from the devices' part (or its handoff rule) stops it before the live view's
+    part, whatever the guest has, with one JSON object saying why; so does the live view's own not now or refusal."""
+    cl = py_top_fn("lib/input_reset.py", "cli")
+    return (0 < cl.find("    if rc in (3, 4):\n        return stop(rc,") < cl.find("live_view_reset.for_cli(")
+            < cl.find("    if ok in (live_view_reset.NOT_NOW, live_view_reset.REFUSED):\n")
+            and 'obj["refused" if rc == 4 else "not_now"] = why' in cl)
+
+
+def input_reset_live_view_looks():
+    """lib/live_view_reset.py for_cli looks at the handoff itself, under the dispatch lock held shared from that look
+    until the guest has answered (LOCK_BUDGET_S at most): refused for anyone but the user's own terminal or a --check,
+    not now when the lock isn't let go in time."""
+    f = py_top_fn("lib/live_view_reset.py", "for_cli")
+    return (0 < f.find("with owners.dispatch(shared=True, timeout=owners.DISPATCH_WAIT_S):")
+            < f.find("h = owners.open_handoff()") < f.find("if h and not (user or check):")
+            < f.find("return REFUSED, None,") < f.find("run_guest(transport,")
+            < f.find("timeout=min(deadline_for(transport), LOCK_BUDGET_S))")
+            < f.find("except (TimeoutError, OSError):\n        return NOT_NOW, None,"))
+
+
+def handoff_stop_announces():
+    """A stop before the handoff was shown: show_unshown announces it when that hadn't happened (deliver_now=False:
+    recorded and queued), each event only if it wasn't recorded already (announce records each, and notes it in done,
+    in one step a stop can't cut, before anything waits for the sinks); what it needs is there from before the record's
+    write."""
+    su, ow = py_top_fn("lib/handoff.py", "show_unshown"), py_top_fn("lib/handoff.py", "open_and_wait")
+    an, st = py_top_fn("lib/handoff.py", "announce"), py_top_fn("lib/handoff.py", "stoppable")
+    flush = an.find("        if deliver_now:\n            events.flush_all(")
+    return ('told = u["told"] if u["announced"] else announce(rec, u["interactive"], u["purpose"], deliver_now=False,'
+            in su and 'done=u["done"])' in su and 0 < su.find("rec = start_clock(") < su.find("told = ")
+            < su.find("show(rec,")
+            and an.count("deliver_now=False)") == 2 and "deliver_now=deliver_now" not in an
+            and 0 < an.find('if not interactive and "needs_you" not in done:') < an.find("with stops_held():")
+            < an.find('done["needs_you"] = events.emit(') < an.find('if "handoff_opened" not in done:')
+            < an.rfind("with stops_held():") < an.find('done["handoff_opened"] = events.emit(') < flush
+            and 'if HELD["depth"]:\n            HELD["signal"] = signum\n            return' in st
+            and 0 < ow.find('opened["id"] = rec["id"]') < ow.find('opened["unshown"] = {') < ow.find("write_record(rec)\n")
+            and '"purpose": a.purpose, "announced": False, "done": {},' in ow
+            and '"reset": reset or ("failed", "stopped before it ended", False)}' in ow
+            and 0 < ow.find('told = announce(rec, interactive, a.purpose, done=opened["unshown"]["done"])')
+            < ow.find('opened["unshown"].update(announced=True'))
+
+
+def input_reset_live_view_own():
+    """`input-reset` for a guest with only the live view's part: bin/metacomputer stops up front only for a guest with
+    neither part, and lib/input_reset.py cli runs the devices' part only for a guest that has it, the handoff rule
+    either way."""
+    nr, cl = fn_src("bin/metacomputer", "mc_no_input_reset"), py_top_fn("lib/input_reset.py", "cli")
+    return ('[ "$(mc_guest input_reset)" = none ] && [ -z "$(mc_guest live_view_reset)" ] || return 0' in nr
+            and "has_devices = {}, [], [], guest_has_devices()" in cl and "    if has_devices:\n        rc = for_cli(" in cl
+            and "rc = 0 if check else handoff_rule(user)" in cl
+            and "with owners.dispatch(shared=False, timeout=owners.DISPATCH_WAIT_S):" in py_top_fn("lib/input_reset.py",
+                                                                                                "handoff_rule")
+            and "if h and not user:" in py_top_fn("lib/input_reset.py", "handoff_rule"))
+
+
 def hub_reset_rules():
     """The hub's Chrome-guard reset: dispatch lock exclusively, the handoff, its own running calls, reset_now."""
     hb = hub_fn("input_reset")
@@ -5562,12 +5775,15 @@ def tokens_per_runtime():
 
 
 def input_reset_guarded():
-    """bin/metacomputer's input-reset hands over to lib/input_reset.py for_cli: --check only counts; otherwise, while a
-    handoff is open, only the user's own terminal (owners.at_user_terminal) goes ahead, anyone else exits 4."""
-    fc = ir_fn("for_cli")
-    return ('exec "$PY" "$LAB_ROOT/lib/input_reset.py" reset ${1:+"$1"} --transport' in fn_src("bin/metacomputer", "do_input_reset")
-            and "user = owners.at_user_terminal((0,))" in fc and "if h and not user:" in fc
-            and fc.index("if h and not user:") < fc.index("reset_now(") and "return 4" in fc)
+    """bin/metacomputer's input-reset hands over to lib/input_reset.py cli, then for_cli: --check only counts; otherwise,
+    while a handoff is open, only the user's own terminal (owners.at_user_terminal) goes ahead, anyone else exits 4,
+    and nothing more (the live view's part) is done."""
+    fc, cl = ir_fn("for_cli"), ir_fn("cli")
+    return ('exec "$PY" "$LAB_ROOT/lib/input_reset.py" reset "$@" --transport' in fn_src("bin/metacomputer", "do_input_reset")
+            and "user = owners.at_user_terminal((0,)) if user is None else user" in fc
+            and "user = owners.at_user_terminal((0,))\n" in cl and "user=user,\n" in cl
+            and input_reset_stops_first()
+            and "if h and not user:" in fc and fc.index("if h and not user:") < fc.index("reset_now(") and "return 4" in fc)
 
 
 def dispatch_gates():
@@ -6132,8 +6348,16 @@ def settings_tables():
     check("the settings tables were read (rows found)", rows >= 50, rows)
 
 
+def kept_title(title):
+    """What the window lists the hub keeps hold of a window's title: the types of what's kept, never the text."""
+    w = coordinate.compact_windows([{"window_id": 1, "title": title, "bounds": {"x": 0, "y": 0, "width": 9, "height": 9}}])
+    kept = w[0]["title"] if w else None
+    return None if kept is None or title in repr(kept) else [type(d) for d in kept]
+
+
 SECURITY_SETTINGS = ("ACTION_LOG", "ACTION_LOG_TEXT", "SSH_AUTH", "DRIVER_MODE", "VM_SHELL", "SHELL_LOG", "COORD_GUARD",
-                     "HIDDEN_TEXT", "REPLAY_GUARD", "MCP_HUB", "LESSONS", "SHARE_CLIPBOARD", "SHARE_AUDIO", "SHARE_ROSETTA",
+                     "KEY_GUARD", "HIDDEN_TEXT", "REPLAY_GUARD", "MCP_HUB", "LESSONS", "SHARE_CLIPBOARD", "SHARE_AUDIO",
+                     "SHARE_ROSETTA",
                      "RECORD_TO", "TASK_SYNC_INTERVAL", "VIEW_REMEMBER", "INTERACTIVE_PROMPTS")
 FALLBACKS = (re.compile(r"\$\{(?:MCOMP_)?([A-Z][A-Z0-9_]+):-([^}$]+)\}"),
              re.compile(r"""\.get\(\s*["'](?:MCOMP_)?([A-Z][A-Z0-9_]+)["']\s*,\s*["']([^"']+)["']\s*\)"""),
