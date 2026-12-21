@@ -31,8 +31,11 @@ ignores the live view's keyboard. When it fails, the handoff opens anyway and it
 Then, once the announcement is out and the exclusive dispatch lock let go (it doesn't touch the driver), it restarts
 the live view's server when it has fallen behind on its viewers' input (lib/live_view_reset.py, for a guest that
 declares it): one line says it's checking first, one more what it did. Only then come the dialog, the panel and the
-instructions, so the person has nothing to click while it runs, and the time limit counts from there (start_clock).
-Failing to run it is a note, never a reason not to open.
+instructions, so the person has nothing to click while it runs, and the time limit counts from there (start_clock):
+until then the record has CHECKS_S more (first_deadline, within HANDOFF_MAX_S), so a short limit can't run out during
+the checks, and a handoff that ended or ran out is never given its time again. A stop before the person was shown it
+shows it then (show_unshown): a handoff never stays open with nothing shown. Failing to run the live view's check is
+a note, never a reason not to open; without SSH, a guest with no input reset of its own says so in that note.
 bin/metacomputer passes the SSH command for it first: --transport N WORD... (for `handoff wait` too).
 
 With INTERACTIVE_PROMPTS=on (off by default: dialogs that wait for the user), opening one for an agent also shows a
@@ -48,10 +51,11 @@ macOS window (run_panel). Nothing in the VM can reach it, and no metacomputer co
 
 At a terminal, Enter where `handoff` waits is "done", and c then Enter (or Ctrl-C) is "cancel".
 
-Exit status of the commands that wait: 0 done, 4 cancelled, 124 time limit (the computer is the agent's again),
-5 stopped waiting while it stays open (a signal), 3 refused (one is open already, or another controller is
-active), 2 usage, 1 couldn't record it. The record (.run/owners/handoff.state, owners.py) is written only here,
-under the owners lock; each change of state is made once, by whoever makes it, and that process sends its event.
+Exit status of the commands that wait: 0 done, 4 cancelled, 124 time limit (the computer is the agent's again), 5
+stopped waiting while it stays open (a signal; shown first if it hadn't been), 3 refused (one is open already, or
+another controller is active), 2 usage, 1 couldn't record it. The record (.run/owners/handoff.state, owners.py) is
+written only here, under the owners lock; each change of state is made once, by whoever makes it, and that process
+sends its event.
 """
 import argparse
 import contextlib
@@ -81,6 +85,13 @@ from guestkit import manifests as _guest_manifests, registry as _guests  # noqa:
 DEFAULT_TIMEOUT_S = 900
 MIN_TIMEOUT_S = 30
 OPEN_WAIT_S = 40          # opening waits this long for actions on their way (the hub's input reset takes up to 30 s)
+# The checks opening a handoff makes before the person is shown it, at their slowest: the input reset (an acting call's
+# end, then the guest's xinput), the live view's (its lock, then the guest's answer), and a margin for the announcement.
+# The record written first has this much more time (capped at HANDOFF_MAX_S), so it can't run out meanwhile; once they
+# have ended, start_clock gives it its own time limit.
+CHECKS_MARGIN_S = 15.0
+CHECKS_S = (input_reset.INFLIGHT_WAIT_S + input_reset.RESET_TIMEOUT_S + owners.DISPATCH_WAIT_S
+            + live_view_reset.HANDOFF_S + CHECKS_MARGIN_S)
 RESET_RETRY_S = 2.0       # a pending input reset is tried this often while the handoff waits
 POLL_S = 0.25
 TEXT_MAX = 500
@@ -320,24 +331,35 @@ def mark_reset(hid, state):
         return False
 
 
+def first_deadline(now, timeout):
+    """The deadline of a handoff's record when it's first written: its time limit and CHECKS_S more, for the checks
+    made before the person is shown it (start_clock then counts the time limit from when they ended). Capped at
+    HANDOFF_MAX_S, so no handoff lasts longer than that from its first record."""
+    return now + min(timeout + CHECKS_S, owners.HANDOFF_MAX_S)
+
+
 def start_clock(hid, timeout):
-    """The open handoff hid's time limit counted from now: once the live view's check has ended, before the person is
-    shown anything to click, its opened and deadline move to now and now + timeout, under the owners lock. Returns the
-    record as it is now (as it was when it couldn't be written), or None when the handoff isn't open any more."""
+    """The open handoff hid's time limit counted from now: once the checks have ended (or a stop cut them short), before
+    the person is shown anything, its opened and deadline move to now and now + timeout (no later than HANDOFF_MAX_S
+    after it was first written), under the owners lock. Returns the record as it is now (as it was when it couldn't be
+    written), or None when the handoff isn't open any more: ended, or past its deadline (never opened again)."""
     try:
         with owners.lock():
             rec = owners.handoff_record()
-            if not rec or rec.get("unreadable") or rec.get("id") != hid or rec["status"] != "open":
-                return None
             now = time.time()
+            if not rec or rec.get("unreadable") or rec.get("id") != hid or rec["status"] != "open" \
+                    or now >= rec["deadline"]:
+                return None
+            new = {**rec, "opened": now, "deadline": min(now + timeout, rec["opened"] + owners.HANDOFF_MAX_S)}
             try:
-                write_record({**rec, "opened": now, "deadline": now + timeout})
+                write_record(new)
             except OSError:
                 return rec
-            return {**rec, "opened": now, "deadline": now + timeout}
+            return new
     except (OSError, TimeoutError):
         rec = owners.handoff_record()
-        return rec if rec and rec.get("id") == hid and rec.get("status") == "open" else None
+        return rec if rec and rec.get("id") == hid and rec.get("status") == "open" \
+            and time.time() < rec["deadline"] else None
 
 
 def mark_panel(hid, state):
@@ -955,6 +977,7 @@ def cmd_open(a):
         except Stop:
             h = owners.open_handoff()
             if opened.get("id") and h and h.get("id") == opened["id"]:
+                show_unshown(opened)             # never left open with nothing shown
                 return stopped(opened["id"], a.json)
             err("stopped before anything was handed over")
             return EXIT_ERROR
@@ -1064,13 +1087,18 @@ def open_and_wait(a, say, timeout, interactive, opened, steps=None):
             older = hub_on_other_code()
             why = a.why if not older or a.why in owners.HANDOFF_WHY_EVERY_VERSION else "other"
             rec = {"v": 1, "id": "h-" + secrets.token_hex(6), "status": "open", "why": why, "say": say,
-                   "opened": now, "deadline": now + timeout, "timeout_s": int(timeout), "opener_pid": os.getpid(),
+                   "opened": now, "deadline": first_deadline(now, timeout), "timeout_s": int(timeout),
+                   "opener_pid": os.getpid(),
                    "claude_pid": agent_pid, "agent": owners.agent_of(agent_pid, table) if agent_pid and not older else None,
                    "claude_start": owners._session_start(agent_pid) if agent_pid else None,
                    "cwd": os.getcwd(), "sid": owners.my_sid(), "interactive": interactive,
                    "ended": None, "ended_from": None, "note": None}
             opened["id"] = rec["id"]             # before the write: a signal during it still finds the record
             write_record(rec)
+            # Until the person is shown it, a stop (cmd_open) shows it then (show_unshown): a handoff never stays open
+            # with nothing shown. The input reset's outcome isn't known yet.
+            opened["unshown"] = {"timeout": timeout, "interactive": interactive, "steps": steps, "older": older,
+                                 "told": None, "reset": ("failed", "stopped before it ended", False)}
         # The driver's leftover virtual input devices go before the user takes the mouse (lib/input_reset.py): still
         # under the dispatch lock held exclusively, so no agent call is sent meanwhile, and after the record, so every
         # one after it finds the handoff. The handoff is open whatever this does.
@@ -1085,22 +1113,62 @@ def open_and_wait(a, say, timeout, interactive, opened, steps=None):
     if reset[0] == "pending" and reset[1] == input_reset.PENDING_RUNNING:
         # The command that waits for it (this one, or `handoff wait`) makes the reset once that call has ended.
         mark_reset(rec["id"], "pending")
+    opened["unshown"]["reset"] = reset
     told = announce(rec, interactive, a.purpose)
+    opened["unshown"]["told"] = told
     # The live view's server, restarted when it has fallen behind on its viewers' input (lib/live_view_reset.py): once
     # the announcement is out, with the exclusive dispatch lock let go (it doesn't touch the driver; it holds the lock
     # shared, as view --open's, and sends nothing once this handoff has ended), and before the dialog, the panel and the
     # instructions, so nothing the person can click there (Open live view, Call it off) meets a restart still on its
-    # way. It says it's checking first, and the time limit counts from when it has ended. (Not when SSH couldn't be
-    # set up: the input reset's line says so already.)
-    if not TRANSPORT_PROBLEM and live_view_reset.guest_program():
-        out(f"metacomputer: checking the live view's server first (up to "
-            f"{owners.fmt_s(live_view_reset.deadline_for(TRANSPORT))}).")
-        live_view = live_view_reset.at_handoff(TRANSPORT, rec["id"])[1]
-        if live_view:                   # lib/live_view_reset.py's line: its own words, numbers and fixed words only
-            out("  " + live_view)
-        rec = start_clock(rec["id"], timeout)
-        if rec is None:                 # it ended meanwhile (cancelled, done): say how
-            return wait_for(opened["id"], interactive, a.json)
+    # way. Then the time limit counts from when the checks have ended (start_clock).
+    check_live_view(rec["id"], skip_reset)
+    rec = start_clock(rec["id"], timeout)
+    if rec is None:                     # it ended meanwhile (cancelled, done, its time): say how
+        opened.pop("unshown", None)
+        return wait_for(opened["id"], interactive, a.json)
+    opened.pop("unshown", None)
+    show(rec, interactive, reset, steps, older, told)
+    return wait_for(rec["id"], interactive, a.json)
+
+
+def check_live_view(hid, skip_reset):
+    """Opening handoff hid: the live view's check (lib/live_view_reset.py at_handoff), for a guest that declares it,
+    before the person is shown anything: one line saying it's checking (and for how long at most), one more with what it
+    did. When SSH couldn't be set up, its note instead, for a guest with no input reset of its own (otherwise the input
+    reset's line says it already); without a transport (handoff.py run by itself) nothing."""
+    if not live_view_reset.guest_program():
+        return
+    if TRANSPORT_PROBLEM:
+        if skip_reset:
+            out("  " + live_view_reset.failed_line(TRANSPORT_PROBLEM[0]))
+        return
+    if not TRANSPORT:
+        return
+    out(f"metacomputer: checking the live view's server first (up to "
+        f"{owners.fmt_s(live_view_reset.handoff_wait(TRANSPORT))}).")
+    line = live_view_reset.at_handoff(TRANSPORT, hid)[1]
+    if line:                            # lib/live_view_reset.py's line: its own words, numbers and fixed words only
+        out("  " + line)
+
+
+def show_unshown(opened):
+    """A stop (cmd_open) before the handoff opened["id"] was shown: its time limit starts now and it's shown now (the
+    dialog, the panel, the instructions; none of them waits), so it never stays open with nothing shown. Nothing when
+    it was shown already or has ended. A second stop meanwhile cuts this short."""
+    u = opened.pop("unshown", None)
+    if not u or not opened.get("id"):
+        return
+    try:
+        rec = start_clock(opened["id"], u["timeout"])
+        if rec is not None:
+            show(rec, u["interactive"], u["reset"], u["steps"], u["older"], u["told"])
+    except Stop:
+        pass
+
+
+def show(rec, interactive, reset, steps, older, told):
+    """What the person is shown once the checks have ended: the dialog, the panel, the instructions and the lines after
+    them. None of it waits."""
     off = dialog_off_reason(interactive)
     shown = off is None and start_dialog(rec["id"])
     panel = panel_off_reason() is None and start_panel(rec["id"])
@@ -1120,7 +1188,6 @@ def open_and_wait(a, say, timeout, interactive, opened, steps=None):
         out("  For you, the agent: tell the user the same in your reply, then wait for this command to end. Exit 0: they're "
             "done, read the screen again and carry on; 4: cancelled, stop and ask; 124: time limit, ask (don't "
             "try the check yourself).")
-    return wait_for(rec["id"], interactive, a.json)
 
 
 def cmd_end(a, to):

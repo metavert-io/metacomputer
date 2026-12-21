@@ -1007,7 +1007,12 @@ input queued for it with them, and the message says so in one line (reconnect if
 runs it after the input reset and the announcement, with the dispatch lock let go (it doesn't touch the driver; it
 holds the lock shared while it runs, and sends nothing once that handoff has ended), and before the dialog, the panel
 and the instructions: one line says it's checking first, one more what it did, so you have nothing to click while it
-runs, and the handoff's time limit counts from when it has ended. `view --open` runs it
+runs, and the handoff's time limit counts from when it has ended. Until then its record has 100 s more than that
+limit (the slowest the input reset and this check can take, and a margin; never more than 2 h in all), so a short
+limit can't run out during them and let an agent act; a time limit is never given again to a handoff that has ended
+or run out. A stop of the command before you were shown the handoff shows it then (the dialog, the panel, the
+instructions), so a handoff never stays open with nothing shown. With no SSH to the VM, a guest with no input reset
+of its own still says its live view's server couldn't be checked. `view --open` runs it
 before Screen Sharing opens: at your own terminal always; from anything else (an agent, the dialog's button) under the
 dispatch lock held shared from its look until the guest has answered, so a handoff can't open in between, never while
 a handoff is open, and only a read while another controller is active, as view --open's input reset (for any guest

@@ -59,12 +59,13 @@ All notable changes to metacomputer are recorded here. The format follows
   socket or it runs without it, through a program sent over SSH (the guest manifest's new optional part
   `parts.live_view_reset`; macOS's live view has none), and say so in one line: the restart drops every viewer and the
   input queued for it, so reconnect if yours was open; the handoff checks it right after its announcement, before the
-  dialog, the panel and the instructions (nothing to click while it runs; its time limit counts from then). From an
-  agent, `view --open` decides under the dispatch lock: nothing during a handoff, only a read while another session is
-  using the computer. `metacomputer input-reset` in your own terminal does the same (an agent's only reads it and says
-  what you can run), runs each part the computer has, and takes `--json` (always one object; `--check` comes first).
-  Failing to run it is a note, never a reason a handoff doesn't open; an answer that doesn't come in time after a
-  restart was asked for says the server may have restarted. Tests: `tests/test_handoff.py` (the guest's answer, the
+  dialog, the panel and the instructions (nothing to click while it runs; its time limit counts from then, and until
+  then its record has 100 s more, so a short limit can't run out meanwhile; a stop before then shows it all first). From
+  an agent, `view --open` decides under the dispatch lock: nothing during a handoff, only a read while another session
+  is using the computer. `metacomputer input-reset` in your own terminal does the same (an agent's only reads it and
+  says what you can run), runs each part the computer has, and takes `--json` (always one object; `--check` comes
+  first). Failing to run it is a note, never a reason a handoff doesn't open; an answer that doesn't come in time after
+  a restart was asked for says the server may have restarted. Tests: `tests/test_handoff.py` (the guest's answer, the
   handoff, `view --open` and `input-reset` with a stand-in guest), `tests/test_guests.py` (the manifest part,
   session-init's `-allinput` and the restart's flags matching it).
 - **A Shop purchase waits for the required audit sinks, as a card purchase does** (`payments/shop/vault/ShopServer.swift`;

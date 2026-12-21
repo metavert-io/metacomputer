@@ -41,6 +41,7 @@ GUEST_WORST_S = 25.0          # the guest's program at its slowest: ss (5 s), st
 MARGIN_S = 5.0
 CONNECT_DEFAULT_S = 15        # SSH's ConnectTimeout when the transport doesn't say (a computer elsewhere's)
 LOCK_BUDGET_S = 35.0          # the most view --open holds the dispatch lock for it (a handoff opening waits 40 s)
+HANDOFF_S = CONNECT_DEFAULT_S + GUEST_WORST_S + MARGIN_S   # the most opening a handoff waits for the guest's answer
 OUT_MAX = 256                 # the guest prints one line
 PROGRAM_MAX = 64 * 1024       # the guest's program, sent on stdin
 PARSE = re.compile(rb"live-view backlog ([0-9]{1,12}|unknown) allinput (yes|no|none) "
@@ -215,6 +216,12 @@ def failed_line(why):
             f"keyboard, {TRY}.")
 
 
+def handoff_wait(transport):
+    """How long opening a handoff waits for the guest's answer over transport: deadline_for's, at most HANDOFF_S (what
+    lib/handoff.py CHECKS_S counts on)."""
+    return min(deadline_for(transport), HANDOFF_S)
+
+
 def at_handoff(transport, hid=None):
     """Opening a handoff (lib/handoff.py, once the announcement is out and the exclusive dispatch lock let go, before
     the dialog, the panel and the instructions): restart the live view's server when it has fallen behind or lacks the
@@ -231,7 +238,7 @@ def at_handoff(transport, hid=None):
             h = owners.open_handoff()
             if hid is not None and (not h or h.get("id") != hid):
                 return "skipped", None
-            ans, why = run_guest(transport, upgrade=True)
+            ans, why = run_guest(transport, upgrade=True, timeout=handoff_wait(transport))
     except (TimeoutError, OSError):
         return "failed", failed_line("another command held the virtual computer's dispatch lock")
     except Exception as e:  # the handoff goes on whatever happens here

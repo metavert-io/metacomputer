@@ -324,7 +324,9 @@ against 20.2 turns, no refusals; per-task records in
   the same when no agent call is in flight. Then, once the announcement is out and the
   lock let go (held shared while it runs; nothing sent once that handoff has ended), and
   before the dialog, the panel and the instructions (so nothing can be clicked meanwhile;
-  the time limit counts from when it has ended), it restarts the live view's server when
+  the time limit counts from when it has ended: until then the record has 100 s more,
+  `CHECKS_S`, within 2 h, and a stop before it's shown shows it), it restarts the live
+  view's server when
   that has fallen behind on its viewers'
   input (over 64 KiB in its socket's receive queue) or runs without `-allinput`:
   `lib/live_view_reset.py` sends the guest's `parts.live_view_reset` program over SSH, so

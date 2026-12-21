@@ -2528,6 +2528,113 @@ def live_view_checks():
           "nothing once it has ended", moved.get("opened", 0) >= t0 + 29 and stored.get("opened") == moved.get("opened")
           and abs(stored.get("deadline", 0) - stored.get("opened", 0) - 60) < 0.01 and after_end is None,
           (moved, stored, after_end))
+    # The first record covers the checks: its time limit and CHECKS_S more, capped at HANDOFF_MAX_S (so valid at the
+    # longest time limit too); start_clock counts from now, no later than HANDOFF_MAX_S after the first record, and
+    # never opens again one past its deadline; the handoff's wait for the guest is bounded whatever the transport says.
+    t = time.time()
+    rec_max = {"v": 1, "id": "h-e5e5e5e5e5e5", "status": "open", "why": "login", "say": "x", "opened": t,
+               "deadline": handoff.first_deadline(t, owners.HANDOFF_MAX_S), "timeout_s": owners.HANDOFF_MAX_S, "cwd": TD,
+               "claude_pid": None}
+    seen_wait, real_rg = [], lvr.run_guest
+    lvr.run_guest = lambda tr, check=False, upgrade=False, timeout=None, **kw: (
+        seen_wait.append(timeout) or ({"backlog": 0, "allinput": "yes", "result": "ok"}, None))
+    try:
+        lvr.at_handoff(["ssh", "-o", "ConnectTimeout=120"])
+    finally:
+        lvr.run_guest = real_rg
+    check("a handoff's first record has its time limit and CHECKS_S more (the input reset's, the live view's lock and "
+          "answer, a margin), capped at HANDOFF_MAX_S: valid at the longest time limit too; the live view's wait there is "
+          "HANDOFF_S at most, whatever the transport's connect time",
+          handoff.first_deadline(t, 30) == t + 30 + handoff.CHECKS_S
+          and handoff.CHECKS_S >= input_reset.INFLIGHT_WAIT_S + input_reset.RESET_TIMEOUT_S + owners.DISPATCH_WAIT_S
+          + lvr.HANDOFF_S and rec_max["deadline"] == t + owners.HANDOFF_MAX_S and owners.handoff_valid(rec_max)
+          and seen_wait == [lvr.HANDOFF_S], (handoff.CHECKS_S, rec_max, seen_wait))
+    handoff.write_record(dict(rec_max, opened=t - 60, deadline=t - 60 + owners.HANDOFF_MAX_S))
+    capped = handoff.start_clock("h-e5e5e5e5e5e5", owners.HANDOFF_MAX_S) or {}
+    handoff.write_record(dict(rec_max, opened=t - 200, deadline=t - 1))
+    expired = handoff.start_clock("h-e5e5e5e5e5e5", 30)
+    clear()
+    check("start_clock: the time limit from now, no later than HANDOFF_MAX_S after the first record (still a valid "
+          "record); one past its deadline isn't opened again", abs(capped.get("deadline", 0) - (t - 60 + owners.HANDOFF_MAX_S))
+          < 0.01 and owners.handoff_valid(capped) and expired is None, (capped, expired))
+
+    # A 30 s time limit and a live view's check slower than that: open through it, agents paused, a `status` doesn't
+    # end it, and the instructions give the whole 30 s once it has ended.
+    open(lvlog, "w").close()
+    open(log, "w").close()
+    p = start(*T, "--why", "captcha", "--say", SAY, "--timeout", "30", FAKE_RESET="0",
+              FAKE_LV="live-view backlog 0 allinput yes result ok", FAKE_LV_DELAY="33")
+    h = wait_open() or {}
+    end = time.time() + 15
+    while not lv_entries() and time.time() < end:
+        time.sleep(0.05)
+    while time.time() < h.get("opened", 0) + 31:
+        time.sleep(0.2)
+    mid_open, mid_guard = owners.open_handoff(), run("guard").returncode
+    st = run("status")
+    after = owners.handoff_record() or {}
+    o = waiting(p, timeout=60)
+    run("cancel", claude=SESSION_A)
+    finish(p)
+    check("a 30 s time limit and a live view's check that takes longer: the handoff stays open through it (an acting "
+          "call is refused), a `status` meanwhile doesn't end it, and once the check has ended the instructions give "
+          "the whole 30 s", h and mid_open and mid_open.get("id") == h.get("id") and mid_guard == 4
+          and after.get("status") == "open" and "Waiting up to 30 s" in o,
+          (h, mid_open, mid_guard, after.get("status"), st.stdout[-300:], o[-500:]))
+
+    # A stop while the live view is checked, before anything was shown: shown then (the instructions, the time limit
+    # from then), exit 5 with the handoff open and the way to wait again.
+    open(lvlog, "w").close()
+    p = start(*T, "--why", "login", "--say", SAY, FAKE_RESET="0", FAKE_LV="live-view backlog 0 allinput yes result ok",
+              FAKE_LV_DELAY="20")
+    h = wait_open() or {}
+    end = time.time() + 15
+    while not lv_entries() and time.time() < end:
+        time.sleep(0.05)
+    time.sleep(0.3)
+    p.send_signal(signal.SIGTERM)
+    rc, o, e = finish(p)
+    still = owners.open_handoff() or {}
+    run("cancel", claude=SESSION_A)
+    check("a stop while the live view is checked (nothing shown yet): the handoff is shown before the command ends (the "
+          "instructions, its time limit from then), exit 5 with it open and `metacomputer handoff wait` to wait again",
+          rc == handoff.EXIT_STOPPED and still.get("id") == h.get("id") and h.get("id")
+          and "metacomputer: handed the virtual computer to you" in (o or "") and "Waiting up to 15 min" in (o or "")
+          and "`metacomputer handoff wait`" in (o or "")
+          and abs(still.get("deadline", 0) - still.get("opened", 0) - still.get("timeout_s", -1)) < 0.01,
+          (rc, (o or "")[-900:], (e or "")[-300:], still))
+
+    # Without SSH (--transport 0) a guest with only the live view's part gets the live view's note (one with an input
+    # reset gets it in that part's line); without a transport at all (handoff.py by itself) nothing, not even the
+    # "checking" line.
+    said, asked = [], []
+    real_out, real_ah = handoff.out, lvr.at_handoff
+    real_t, real_tp = list(handoff.TRANSPORT), list(handoff.TRANSPORT_PROBLEM)
+    handoff.out = said.append
+    lvr.at_handoff = lambda tr, hid=None: asked.append(list(tr)) or ("said", None)
+    try:
+        handoff.TRANSPORT[:], handoff.TRANSPORT_PROBLEM[:] = [], ["couldn't set up SSH to the VM"]
+        handoff.check_live_view("h-f6f6f6f6f6f6", True)
+        lv_only_no_ssh, said[:] = list(said), []
+        handoff.check_live_view("h-f6f6f6f6f6f6", False)
+        both_no_ssh, said[:] = list(said), []
+        handoff.TRANSPORT_PROBLEM[:] = []
+        handoff.check_live_view("h-f6f6f6f6f6f6", False)
+        no_transport, said[:] = list(said), []
+        handoff.TRANSPORT[:] = ["ssh"]
+        handoff.check_live_view("h-f6f6f6f6f6f6", False)
+        with_transport = list(said)
+    finally:
+        handoff.out, lvr.at_handoff = real_out, real_ah
+        handoff.TRANSPORT[:], handoff.TRANSPORT_PROBLEM[:] = real_t, real_tp
+    check("without SSH (--transport 0), a guest with only the live view's part: the live view's note (couldn't check "
+          "it, `metacomputer input-reset`); with an input reset too, that part's line says it instead",
+          len(lv_only_no_ssh) == 1 and "couldn't check the live view's server (couldn't set up SSH to the VM)"
+          in lv_only_no_ssh[0] and "metacomputer input-reset" in lv_only_no_ssh[0] and both_no_ssh == [],
+          (lv_only_no_ssh, both_no_ssh))
+    check("...without a transport at all: no 'checking' line and nothing tried; with one: the line, then the check",
+          no_transport == [] and asked == [["ssh"]] and len(with_transport) == 1
+          and "checking the live view's server first" in with_transport[0], (no_transport, asked, with_transport))
     check("the handoff's advice to run `input-reset` says it also restarts the live view's server",
           "restarts the live view's server" in handoff.reset_line(("failed", "x", False), "Claude")
           and "restarts the live view's server" in input_reset.TRY_LATER)
@@ -2709,6 +2816,41 @@ def live_view_checks():
                   ah[0] == 4 and ah[1] == [] and ahj[0] == 4 and ahj[1] == [] and "refused" in j
                   and uh[0] == 0 and uh[1] == [(False, True)], (ah, ahj, uh))
             check("...and the devices' part is never asked for", devices_asked == [], devices_asked)
+            # handoff_rule under the dispatch lock held exclusively, as for_cli's: a handoff being opened is waited for
+            # and then seen (exit 4); a lock that isn't let go in time: exit 3, nothing done.
+            took, rule = threading.Event(), {}
+
+            def opening_rule():
+                with owners.dispatch(shared=False, timeout=10):
+                    took.set()
+                    time.sleep(0.6)
+                    t = time.time()
+                    handoff.write_record({"v": 1, "id": "h-d4d4d4d4d4d4", "status": "open", "why": "login",
+                                          "say": "x", "opened": t, "deadline": t + 60, "timeout_s": 60, "cwd": TD,
+                                          "claude_pid": None})
+
+            def holding_rule():
+                with owners.dispatch(shared=False, timeout=10):
+                    took.set()
+                    time.sleep(2.0)
+            real_wait = owners.DISPATCH_WAIT_S
+            try:
+                for key, target in (("opening", opening_rule), ("held", holding_rule)):
+                    took.clear()
+                    clear()
+                    th = threading.Thread(target=target)
+                    th.start()
+                    took.wait(5)
+                    owners.DISPATCH_WAIT_S = 0.5 if key == "held" else real_wait
+                    with contextlib.redirect_stderr(__import__("io").StringIO()):
+                        rule[key] = input_reset.handoff_rule(False)
+                    owners.DISPATCH_WAIT_S = real_wait
+                    th.join(10)
+            finally:
+                owners.DISPATCH_WAIT_S = real_wait
+                clear()
+            check("...its handoff rule is looked at under the dispatch lock: a handoff being opened is waited for and "
+                  "seen (exit 4), a lock not let go in time is exit 3", rule == {"opening": 4, "held": 3}, rule)
         finally:
             gk_manifests.manifest, input_reset.for_cli = real_manifest, real_for_cli
     finally:

@@ -2857,6 +2857,11 @@ CLAIMS = [
                     r"checking first, one more what it did, so you have nothing to click while it runs, and the handoff's "
                     r"time limit counts from when it has ended",
      lambda m: handoff_live_view_order()),
+    ("SECURITY.md", r"Until then its record has (\d+) s more than that limit \(the slowest the input reset and this check "
+                    r"can take, and a margin; never more than (\d+) h in all\), so a short limit can't run out during "
+                    r"them and let an agent act; a time limit is never given again to a handoff that has ended or run "
+                    r"out\. A stop of the command before you were shown the handoff shows it then",
+     lambda m: int(m[1]) == 100 and int(m[2]) * 3600 == owners.HANDOFF_MAX_S and handoff_checks_clock()),
     ("SECURITY.md", r"an agent's `input-reset` only reads the queue and says what\s+you can run",
      lambda m: "act = user and not check" in py_top_fn("lib/live_view_reset.py", "for_cli")
      and "run_guest(transport, check=not act, upgrade=act)" in py_top_fn("lib/live_view_reset.py", "for_cli")
@@ -5266,14 +5271,29 @@ def handoff_live_view_order():
     check (one line first, its own after), the time limit restarted, and only then the dialog, the panel and the
     instructions; lib/live_view_reset.py at_handoff holds the lock shared and sends nothing once that handoff ended."""
     h, a = py_top_fn("lib/handoff.py", "open_and_wait"), py_top_fn("lib/live_view_reset.py", "at_handoff")
+    cl, sh = py_top_fn("lib/handoff.py", "check_live_view"), py_top_fn("lib/handoff.py", "show")
     return (0 < h.find("input_reset.at_handoff(TRANSPORT))") < h.find("held.__exit__(None, None, None)")
-            < h.find("told = announce(rec, interactive, a.purpose)") < h.find("checking the live view's server first")
-            < h.find('live_view_reset.at_handoff(TRANSPORT, rec["id"])') < h.find('rec = start_clock(rec["id"], timeout)')
-            < h.find("shown = off is None and start_dialog(") < h.find("panel = panel_off_reason() is None")
-            < h.find("instructions(rec, interactive, reset, steps)") < h.find('return wait_for(rec["id"], interactive, a.json)')
-            and '"opened": now, "deadline": now + timeout' in py_top_fn("lib/handoff.py", "start_clock")
+            < h.find("told = announce(rec, interactive, a.purpose)") < h.find('check_live_view(rec["id"], skip_reset)')
+            < h.find('rec = start_clock(rec["id"], timeout)') < h.find("show(rec, interactive, reset, steps, older, told)")
+            < h.find('return wait_for(rec["id"], interactive, a.json)')
+            and 0 < cl.find("checking the live view's server first") < cl.find("live_view_reset.at_handoff(TRANSPORT, hid)")
+            and 0 < sh.find("start_dialog(") < sh.find("start_panel(") < sh.find("instructions(rec, interactive, reset, steps)")
+            and '"opened": now, "deadline": min(now + timeout,' in py_top_fn("lib/handoff.py", "start_clock")
             and a.find("with owners.dispatch(shared=True") < a.find('if hid is not None and (not h or h.get("id") != hid):')
-            < a.find("run_guest(transport, upgrade=True)"))
+            < a.find("run_guest(transport, upgrade=True, timeout=handoff_wait(transport))"))
+
+
+def handoff_checks_clock():
+    """The first record's deadline covers the checks (CHECKS_S, 100 s, more; capped at HANDOFF_MAX_S); start_clock
+    counts from when they ended, never for a handoff that has ended or run out; a stop before it was shown shows it."""
+    import handoff
+    sc, ow = py_top_fn("lib/handoff.py", "start_clock"), py_top_fn("lib/handoff.py", "open_and_wait")
+    co = py_top_fn("lib/handoff.py", "cmd_open")
+    return (handoff.CHECKS_S == 100 and "return now + min(timeout + CHECKS_S, owners.HANDOFF_MAX_S)"
+            in py_top_fn("lib/handoff.py", "first_deadline") and '"deadline": first_deadline(now, timeout)' in ow
+            and 'or now >= rec["deadline"]:' in sc and 'min(now + timeout, rec["opened"] + owners.HANDOFF_MAX_S)' in sc
+            and 0 < co.find("show_unshown(opened)") < co.find("return stopped(opened[\"id\"], a.json)")
+            and "if skip_reset:" in py_top_fn("lib/handoff.py", "check_live_view"))
 
 
 def input_reset_live_view_own():
@@ -5282,7 +5302,10 @@ def input_reset_live_view_own():
     either way."""
     nr, cl = fn_src("bin/metacomputer", "mc_no_input_reset"), py_top_fn("lib/input_reset.py", "cli")
     return ('[ "$(mc_guest input_reset)" = none ] && [ -z "$(mc_guest live_view_reset)" ] || return 0' in nr
-            and "    if guest_has_devices():\n        rc = for_cli(" in cl and "rc = 0 if check else handoff_rule(user)" in cl
+            and "has_devices = {}, [], guest_has_devices()" in cl and "    if has_devices:\n        rc = for_cli(" in cl
+            and "rc = 0 if check else handoff_rule(user)" in cl
+            and "with owners.dispatch(shared=False, timeout=owners.DISPATCH_WAIT_S):" in py_top_fn("lib/input_reset.py",
+                                                                                                "handoff_rule")
             and "if h and not user:" in py_top_fn("lib/input_reset.py", "handoff_rule"))
 
 

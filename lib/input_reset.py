@@ -389,9 +389,17 @@ NO_LIVE_VIEW = "this computer's live view has no server to restart"
 
 
 def handoff_rule(user):
-    """for_cli's handoff rule, for a guest with no devices' part (only the live view's server to see to): while a
-    handoff is open only the user's own terminal goes on; anyone else stops with exit 4. 0 to go on."""
-    h = owners.open_handoff()
+    """for_cli's handoff rule, for a guest with no devices' part (only the live view's server to see to), looked at
+    under the dispatch lock held exclusively as for_cli's (a handoff being opened is waited for): while a handoff is
+    open only the user's own terminal goes on; anyone else stops with exit 4; 3 when the lock can't be had. 0 to go
+    on."""
+    try:
+        with owners.dispatch(shared=False, timeout=owners.DISPATCH_WAIT_S):
+            h = owners.open_handoff()
+    except (TimeoutError, OSError):
+        print("metacomputer: not now: an action is on its way to the virtual computer, or a handoff is being opened. "
+              "Try again.", file=sys.stderr, flush=True)
+        return 3
     if h and not user:
         print("metacomputer: " + owners.handoff_refusal(h), file=sys.stderr, flush=True)
         return 4
@@ -413,8 +421,8 @@ def cli(transport, check=False, as_json=False, out=None):
     import json
     out = out or (lambda t: print(t, flush=True))
     user = owners.at_user_terminal((0,))
-    got, notes = {}, []
-    if guest_has_devices():
+    got, notes, has_devices = {}, [], guest_has_devices()
+    if has_devices:
         rc = for_cli(transport, check, emit=(lambda n: got.__setitem__("devices", n)) if as_json else None, user=user)
     else:
         notes.append(NO_DEVICES)
@@ -423,6 +431,11 @@ def cli(transport, check=False, as_json=False, out=None):
         if as_json:
             out(json.dumps({"devices": None, "live_view": None,
                             "refused": "the user has the computer (a handoff is open): only their own terminal goes on"}))
+        return rc
+    if rc == 3 and not has_devices:     # the rule couldn't be looked at: nothing done
+        if as_json:
+            out(json.dumps({"devices": None, "live_view": None, "note": NO_DEVICES, "not_now": "an action is on its "
+                            "way to the virtual computer, or a handoff is being opened"}))
         return rc
     ok, ans, line = live_view_reset.for_cli(transport, check, user)
     if ok is None:
