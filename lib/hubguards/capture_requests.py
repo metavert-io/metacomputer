@@ -64,7 +64,7 @@ class CaptureRequests:
         iid = f"mcomp-hub-{next(self.ids)}"
         ev, box = threading.Event(), []
         self.capture_ctx[iid] = {"tool": tool, "args": dict(args), "seen": seen, "as_window": as_window,
-                                 "seq": self.capture.next_seq()}
+                                 "seq": self.capture.next_seq(), "gen": self.up_gen}
         self.internal[iid] = (ev, box, None, self.up_gen)
         try:
             if not self.send_up({"jsonrpc": "2.0", "id": iid, "method": "tools/call",
