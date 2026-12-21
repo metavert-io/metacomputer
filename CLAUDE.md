@@ -182,8 +182,8 @@ project; its [DESKTOP.md](skills/metacomputer/DESKTOP.md) holds the desktop rule
   `metacomputer call --session NAME` keeps element tokens and driver state
   between calls; `call TOOL -` takes the arguments on stdin (text with a `'` in a single-quoted argument loses it to
   the shell). Tests: `python3 tests/test_hub.py`, `tests/test_hubguards.py` (the order, each guard's module, the
-  fail-closed paths) and `tests/test_hub_parity.py` (a corpus recorded against v0.8.0's hub, replayed byte for byte)
-  (no VM), and `tests/test_options.py G` (VM).
+  fail-closed paths) and `tests/test_hub_parity.py` (a corpus recorded against v0.8.0's hub and again for the key
+  guard, replayed byte for byte) (no VM), and `tests/test_options.py G` (VM).
 - Hidden page text (`HIDDEN_TEXT=on`, `lib/hidden_text.py`, the hub's `lib/hubguards/hidden_marks.py`, SECURITY.md
   "Hidden page text"): the hub marks
   page text a person likely can't see, or that addresses AI agents, in the results that carry it; it labels,

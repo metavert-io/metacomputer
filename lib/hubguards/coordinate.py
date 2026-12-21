@@ -139,6 +139,18 @@ def key_names(a):
     return out
 
 
+def held_keys(a):
+    """The modifiers a step holds ("modifier" or "modifiers", a list or one name), lowercased."""
+    out = []
+    for k in ("modifier", "modifiers"):
+        v = a.get(k)
+        if isinstance(v, str):
+            v = [v]
+        if isinstance(v, list):
+            out += [str(m).strip().lower() for m in v if str(m).strip()]
+    return out
+
+
 def geometry_step(tool, a, default_wid=None, batch=None):
     """Why a run_steps step can move, resize, open, close or raise a window, or open or close a dialog over it (a
     few words), or None. Pixels in a later step of the same batch were aimed from a screenshot taken before it, so
@@ -157,8 +169,7 @@ def geometry_step(tool, a, default_wid=None, batch=None):
         return "a double click (click with count 2) can maximize a window"
     if tool in DRAG_TOOLS:
         return "a drag can move or resize a window"
-    mods = next((a[k] for k in ("modifier", "modifiers") if isinstance(a.get(k), list)), [])
-    held = [str(m).strip().lower() for m in mods]
+    held = held_keys(a)
     if tool in ("click", "right_click", "double_click") and any(m.startswith(WM_MODIFIERS) for m in held):
         return f"a click with {'+'.join(held)[:30]} held can move or resize a window"
     if tool in ("click", "right_click") and str(a.get("button") or "").lower() == "middle":
@@ -175,7 +186,7 @@ def geometry_step(tool, a, default_wid=None, batch=None):
             and WINDOW_BUTTON_RE.match(str(a.get("name") or "").strip()):
         return f"a click on \"{clean(a.get('name'), 30)}\" can maximize, minimize or restore a window"
     if tool in ("press_key", "hotkey"):
-        keys = key_names(a)
+        keys = key_names(a) + held                # press_key's modifiers list too (ctrl+s as key "s", ["ctrl"])
         combo = "+".join(keys)[:40]
         if any(k.startswith(WM_MODIFIERS) for k in keys):
             return f"{combo} can move, resize or switch windows"
@@ -411,6 +422,7 @@ class Coordinate:
             rec["windows"] = compact_windows((((m or {}).get("result") or {}).get("structuredContent") or {}).get("windows"))
             rec["ready"].set()
             self._trim_layouts()
+            self._trim_key_records()
         self.ask_up_async("tools/call", {"name": "list_windows", "arguments": {}}, got)
     def capture_after(self, rec):
         """A screenshot that came back inside a batch: its layout, asked for right away."""
@@ -418,6 +430,7 @@ class Coordinate:
             rec["windows"] = compact_windows((((m or {}).get("result") or {}).get("structuredContent") or {}).get("windows"))
             rec["ready"].set()
             self._trim_layouts()
+            self._trim_key_records()
         self.ask_up_async("tools/call", {"name": "list_windows", "arguments": {}}, got)
     def _trim_layouts(self):
         """Layouts keep only checked geometry (compact_windows), at most MAX_LAYOUT_WINDOWS_TOTAL windows in all:
@@ -437,11 +450,12 @@ class Coordinate:
         t, seq, ws = self._live
         if ws is not None and seq == self.act_seq and time.time() - t < LIVE_WINDOWS_TTL_S and t >= since:
             return ws
+        t, seq = time.time(), self.act_seq        # as of the request: the answer may show the windows as they were then
         r = self.ask_up("tools/call", {"name": "list_windows", "arguments": {}}, timeout=10)
         ws = compact_windows((((r or {}).get("result") or {}).get("structuredContent") or {}).get("windows"))
         if ws is None:
             return None
-        self._live = (time.time(), self.act_seq, ws)
+        self._live = (t, seq, ws)
         return ws
     def coord_guard(self, client, name, args, sess):
         """(text, structured) to refuse pixel input aimed from a screenshot whose window layout has changed,

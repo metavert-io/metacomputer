@@ -3661,6 +3661,12 @@ def key_guard_checks():
     res = typ()
     check("…and after another session's keys to that window", res.is_error, res.text[:160])
     other.close()
+    read()
+    typ()
+    set_windows(key_world("Moved on - Mousepad"))
+    res = typ()
+    check("…and after only plain typing of its own (typing can't change a title: the window changed by itself)",
+          res.is_error and res.structured.get("code") == "window_changed_since_read", res.text[:160])
 
     # rule (a): gone, minimized
     read()

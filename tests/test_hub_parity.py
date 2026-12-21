@@ -60,10 +60,10 @@ os.environ.update(MCOMP_RUN_DIR=RUN, MCOMP_LOG_DIR=os.path.join(TD, "logs"), MCO
                   MCOMP_ACTION_LOG="off", MCOMP_DRIVER_MODE="standard", MCOMP_COORD_GUARD="on", MCOMP_MCP_HUB="on",
                   MCOMP_ACTIVE_S="600", MCOMP_LESSONS="off", MCOMP_SESSIONS_DIR=os.path.join(TD, "sessions"),
                   MCOMP_HIDDEN_TEXT="on", MCOMP_BOT_CHECK="on", MCOMP_BROWSER_PACING="human",
-                  MCOMP_VAULT_DIR=os.path.join(TD, "vault"),
-                  MCOMP_KEY_GUARD="off")   # the key guard came after the corpus: off, the corpus is the same byte for byte
+                  MCOMP_VAULT_DIR=os.path.join(TD, "vault"))
+# KEY_GUARD at its default (note): unset, as a user's would be.
 for k in ("MCOMP_CONFIG", "MCOMP_DIRECT_BRIDGE", "MCOMP_HUB_PID", "MCOMP_VM_VAULT_DIR", "MCOMP_HOST", "VM_NAME",
-          "MCOMP_BACKGROUND_INPUT", "MCOMP_HUB_DRIVER_CMD"):
+          "MCOMP_BACKGROUND_INPUT", "MCOMP_HUB_DRIVER_CMD", "MCOMP_KEY_GUARD"):
     os.environ.pop(k, None)
 os.makedirs(os.environ["MCOMP_VAULT_DIR"])
 sys.path.insert(0, os.path.join(LAB, "lib"))

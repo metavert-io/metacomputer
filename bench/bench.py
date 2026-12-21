@@ -19,6 +19,8 @@ baseline before every task). Switches (flag or environment variable):
   --skill / BENCH_SKILL            skill directory (default: this checkout's skills/metacomputer)
   --shell / BENCH_SHELL            allow | forbid  (shell inside the VM: metacomputer ssh / sh)
   --coord-guard / BENCH_COORD_GUARD  off | on     (passed to the bridge as MCOMP_COORD_GUARD)
+  --key-guard / BENCH_KEY_GUARD    off | note | on (passed to the bridge as MCOMP_KEY_GUARD; default off, as
+                                                   runs before the key guard had it)
   --hub / BENCH_HUB                on | off       (passed as MCOMP_MCP_HUB; default: the VM config's MCP_HUB)
   --screen / BENCH_SCREEN          WxH, set with xrandr after each reset (default: the VM's own)
   --effort / BENCH_EFFORT          Claude Code effort level (default: the model's default)
@@ -116,7 +118,7 @@ PREFIX = ("Use your virtual computer (the metacomputer) for this. Leave the virt
 SHELL_FORBID = ("\n\nDon't use a shell inside the virtual computer for this (no `metacomputer ssh` or "
                 "`metacomputer sh`): work through its desktop.")
 DEFAULTS = {"model": hooks(DEFAULT_AGENT).DEFAULT_MODEL, "skill": os.path.join(LAB, "skills", "metacomputer"), "shell": "allow",
-            "coord_guard": "off", "hub": "", "screen": "", "effort": "", "budget": "3", "cap": "60", "reset": "each",
+            "coord_guard": "off", "key_guard": "off", "hub": "", "screen": "", "effort": "", "budget": "3", "cap": "60", "reset": "each",
             "lessons": "off", "agent": DEFAULT_AGENT, "pass_env": ""}
 
 
@@ -376,7 +378,8 @@ def prepare_workdir(run_id, sw):
     for launcher in agent_launchers(work):
         os.symlink(launcher, os.path.join(shim, os.path.basename(launcher)))
     cfg = os.path.join(work, "mcp.json")
-    env = {"MCOMP_CONFIG": os.environ["MCOMP_CONFIG"], "MCOMP_COORD_GUARD": sw["coord_guard"]}
+    env = {"MCOMP_CONFIG": os.environ["MCOMP_CONFIG"], "MCOMP_COORD_GUARD": sw["coord_guard"],
+           "MCOMP_KEY_GUARD": sw.get("key_guard") or "off"}
     if os.environ.get("MCOMP_EXPECT_VM"):
         env["MCOMP_EXPECT_VM"] = os.environ["MCOMP_EXPECT_VM"]
     if sw.get("hub"):
@@ -551,6 +554,7 @@ def _session(t, sw, work, cfg, shim, tdir, prog, home):
     if not home:
         env["PATH"] = shim + os.pathsep + env.get("PATH", "")
     env["MCOMP_COORD_GUARD"] = sw["coord_guard"]
+    env["MCOMP_KEY_GUARD"] = sw.get("key_guard") or "off"
     if sw.get("hub"):
         env["MCOMP_MCP_HUB"] = sw.get("hub")
     env.update(lessons_env(sw))
@@ -664,9 +668,10 @@ def switches_from(a):
         label, why = NOT_YET[sw["agent"]]
         sys.exit(f"bench doesn't run {label} yet ({why}); --agent takes {'|'.join(AGENTS)}")
     if sw["shell"] not in ("allow", "forbid") or sw["coord_guard"] not in ("on", "off") or sw["reset"] not in ("each", "none") \
+            or sw["key_guard"] not in ("on", "note", "off") \
             or sw["hub"] not in ("", "on", "off") or sw["lessons"] not in ("on", "off") or sw["agent"] not in AGENTS:
-        sys.exit("bad switch value (shell allow|forbid, coord-guard on|off, hub on|off, reset each|none, lessons on|off, "
-                 f"agent {'|'.join(AGENTS)})")
+        sys.exit("bad switch value (shell allow|forbid, coord-guard on|off, key-guard on|note|off, hub on|off, reset "
+                 f"each|none, lessons on|off, agent {'|'.join(AGENTS)})")
     if any(not ENV_NAME.fullmatch(n) for n in pass_env_names(sw)):
         sys.exit("--pass-env takes variable names (NAME[,NAME...]), never values")
     if hasattr(hooks(sw["agent"]), "model"):     # the agent's own default model unless --model names one it runs
@@ -823,7 +828,9 @@ def cmd_run(a):
             **({h.VERSION_KEY: agent_v} if getattr(h, "VERSION_KEY", None) else {}),
             "switches": dict(sw, skill_hash=skill_hash(sw["skill"]), **lessons_record(sw),
                              coord_guard_in_bridge=os.path.exists(os.path.join(LAB, "lib", "mcp_hub.py"))
-                             and "MCOMP_COORD_GUARD" in open(os.path.join(LAB, "lib", "mcp_hub.py")).read()),
+                             and "MCOMP_COORD_GUARD" in open(os.path.join(LAB, "lib", "mcp_hub.py")).read(),
+                             key_guard_in_bridge=os.path.exists(os.path.join(LAB, "lib", "mcp_hub.py"))
+                             and "MCOMP_KEY_GUARD" in open(os.path.join(LAB, "lib", "mcp_hub.py")).read()),
             "tasks": [t["id"] for t in tasks],
             "task_sets": sorted({t.get("set", "standard") for t in tasks}),
             "vm_options": status().get("options")}   # the optional hardening (action log, SSH, driver mode)

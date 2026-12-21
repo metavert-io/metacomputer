@@ -1833,6 +1833,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
                     return False
                 self.pending.pop(key, None)
             self.layout_pending.pop(key, None)
+            self.key_pending.pop(key, None)
             self._pend_finished(key, pend)
             if not pend.get("orphan"):
                 limit = self.words(pend["client"], LIMIT_MSG)
@@ -1880,6 +1881,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
                 with self.lease_lock:
                     self.pending.pop(key, None)
                 self.layout_pending.pop(key, None)
+                self.key_pending.pop(key, None)
                 self._pend_finished(key, pend)      # the connection ended: so did its calls (and their lease)
                 if not pend.get("orphan"):
                     pend["client"].send({"jsonrpc": "2.0", "id": pend["id"], "error": {
@@ -1973,9 +1975,11 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
                     except Exception as e:  # never let bookkeeping break the relay; unchecked, the answer doesn't go
                         self.note(f"observe failed ({type(e).__name__}): the answer is withheld",
                                   kind="result step failed")
+                        self.key_pending.pop(key, None)
                         instead = hubguards.WITHHELD
                 else:
                     self.layout_pending.pop(key, None)   # (what observe would have taken)
+                    self.key_pending.pop(key, None)
             if not pend.get("orphan") and instead is not None:
                 # Made fresh: the call's id and the hub's words; nothing of the driver's message (an error beside the
                 # result, any other field) goes, and no ANSWER step adds to it.
@@ -2158,6 +2162,8 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
             with self.lease_lock:
                 self.pending.pop(key, None)
             self.layout_pending.pop(key, None)
+            self.key_pending.pop(key, None)
+            self.key_unsent(key)                 # the key guard counts only calls that went (own-keys exception)
             self._pend_finished(key, pend)
             if out.get("method") == "tools/call":
                 self.tool_error(client, msg, DROPPED_MSG)
@@ -2265,7 +2271,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
         made right before the send, after every point, so a step at SEND or SEND_READ adds to it too."""
         return {"tool": call.name, "args": call.args, "session": call.sess, "note": call.joined_notes(),
                 "acting": call.acting, "hidden_text": call.hidden_text, "retry_msg": call.retry_msg,
-                "retried": call.retried, "key_n": call.key_n}
+                "retried": call.retried}
 
     def dispatch(self, call):
         """The call to the driver, once every guard has passed it."""
@@ -2352,6 +2358,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
         rec = self.layout_pending.pop(key, None)
         res = msg.get("result")
         if not isinstance(res, dict):
+            self.key_pending.pop(key, None)      # (the key guard's keep_record takes it from an answer)
             return False
         r = hubguards.Result(pend, msg, res, rec)
         hubguards.run_each(pipeline.RESULT, self, r)   # the RESULT point

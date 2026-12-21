@@ -55,7 +55,8 @@ def clean(s, n=60):
 
 TITLE_KEEP = 4096                   # a window title's first characters are what its digests cover
 TITLE_MARKS = "*●• \t"              # a document's modified marker at either end of a title (and the space beside it)
-TITLE_MARK_WORDS = ("(modified)", "[modified]")
+TITLE_MARK_WORDS = re.compile(r"\(modified\)|\[modified\]", re.I)   # anywhere in a title, any case
+TITLE_MARK_TAIL = re.compile(r" - modified\Z", re.I)
 
 
 def unmarked(title):
@@ -65,17 +66,15 @@ def unmarked(title):
     s = title[:TITLE_KEEP].lstrip()
     if s.startswith("("):
         end = s.find(")", 1, 12)
-        if end > 1 and s[1:end].rstrip("+").isdigit():
+        n = s[1:end].rstrip("+") if end > 1 else ""
+        if n and all("0" <= c <= "9" for c in n):   # ASCII digits only
             s = s[end + 1:]
-    low = s.lower()
-    for word in TITLE_MARK_WORDS:
-        i = low.find(word)
-        while i >= 0:
-            s, low = s[:i] + " " + s[i + len(word):], low[:i] + " " + low[i + len(word):]
-            i = low.find(word, i)
-    s = s.strip(TITLE_MARKS)
-    if s.lower().endswith(" - modified"):
-        s = s[:-len(" - modified")].strip(TITLE_MARKS)
+    # Matched on the title itself (case-insensitively), never on a lowered copy: lowering can change a string's length
+    # ("İ" is two characters lowered), and indices taken from the copy would cut the title in the wrong place.
+    s = TITLE_MARK_WORDS.sub(" ", s).strip(TITLE_MARKS)
+    m = TITLE_MARK_TAIL.search(s)
+    if m:
+        s = s[:m.start()].strip(TITLE_MARKS)
     return " ".join(s.split())
 
 
@@ -147,7 +146,6 @@ class Call:
         self.sess = None             # the driver session it runs in
         self.notes = []
         self.pre = None              # called with the request's id right before it's sent (a screenshot's layout)
-        self.key_n = None            # its number among the acting calls the key guard counted (key_guard.acted)
         self.hidden_text = None      # what the hidden-text check takes out of the answer again
 
     def note(self, text):

@@ -15,6 +15,7 @@ import socket
 import sys
 import tempfile
 import threading
+import time
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
 LAB = os.path.dirname(TESTS)
@@ -90,8 +91,7 @@ def call_of(name, args=None, acting=True, **kw):
 # lib/mcp_hub.py), recorded in tests/fixtures/hub_parity/corpus.json too. A change here is a change of the guards' order:
 # it needs SECURITY.md's word and a new corpus (tests/test_hub_parity.py --record), never just this list. The key guard's
 # steps (key_guard.*) came later, each right after the coordinate guard's at its point (and its count of acting calls
-# right before the coordinate guard's): with KEY_GUARD=off, as the corpus runs, they do nothing and the corpus is the
-# same byte for byte.
+# right before the coordinate guard's); the corpus was recorded again with them at their default (KEY_GUARD=note).
 ORDER = {
     "CALL": ["controller.sitting", "hub.normalise", "bounded.ended", "controller.status_reads", "hub.connect",
              "runtime_ids.untag", "controller.one_controller", "hub.session"],
@@ -472,6 +472,11 @@ def key_guard_checks():
           all(d(a)[1] != d(b)[1] for a, b in (("Inbox - Mail", "Sent - Mail"), ("*Untitled 1", "*report.txt"),
                                               ("a.txt - Editor", "b.txt - Editor"), ("Page 2 - Docs", "Page 3 - Docs"),
                                               ("(draft) notes", "notes"))))
+    check("…markers are matched on the title itself in any case, never on a lowered copy (one whose lowered form is "
+          "longer would be cut in the wrong place), and a leading count is ASCII digits only",
+          d("İİ notes (Modified) - Editor")[1] == d("İİ notes - Editor")[1]
+          and d("İstanbul [MODIFIED] x")[1] == d("İstanbul x")[1] and d("İİ report - Modified")[1] == d("İİ report")[1]
+          and d("(²) Inbox")[1] != d("Inbox")[1] and d("(١٢) Inbox")[1] != d("Inbox")[1])
     check("…no title is (None, None), and a huge title is cut before it's read (the VM's text)",
           d(None) == (None, None) and d("x" * 5_000_000)[0] == d("x" * hubguards.TITLE_KEEP)[0])
     check("focus_key: keys with no point and no element go to the focus; scope or target desktop to the desktop",
@@ -479,6 +484,10 @@ def key_guard_checks():
           and key_guard.focus_key("press_key", {"key": "return", "pid": 3}) == "focus"
           and key_guard.focus_key("hotkey", {"keys": ["ctrl", "v"], "scope": "desktop"}) == "desktop"
           and key_guard.focus_key("press_key", {"key": "a", "target": {"kind": "desktop"}}) == "desktop")
+    check("…desktop scope (or a desktop target) with a pid or a window named is input to that window, not desktop keys",
+          key_guard.focus_key("type_text", {"text": "a", "scope": "desktop", "pid": 50}) == "focus"
+          and key_guard.focus_key("press_key", {"key": "a", "scope": "desktop", "window_id": 3}) == "focus"
+          and key_guard.focus_key("press_key", {"key": "a", "target": {"kind": "desktop"}, "pid": 3}) == "focus")
     check("…not keys with x,y (the coordinate guard's), typing aimed at an element, or other tools",
           all(key_guard.focus_key(t, a) is None for t, a in (
               ("type_text", {"text": "a", "window_id": 3, "x": 5, "y": 6}), ("type_text", {"text": "a", "element_token": "s1:2"}),
@@ -500,6 +509,17 @@ def key_guard_checks():
           "(as press_key's modifiers too), F5, Alt+Left, Ctrl+Tab, a double click, a drag, another tool can open or close "
           "a window or change a title",
           all(key_guard.may_change(t, a) for t, a in changers), [c for c in changers if not key_guard.may_change(*c)])
+    roles = ("button", "Push Button", "toggle_button", "link", "menuitem", "Menu Item", "menu_item", "check menu item",
+             "radiomenuitem")
+    check("…a click on a button, link or menu item named by the driver's generic role names or the toolkit's, in any "
+          "spelling (menuitem, Menu Item, menu_item, check menu item, radiomenuitem)",
+          all(key_guard.may_change("click", {"role": r, "name": "Recent"}) for r in roles),
+          [r for r in roles if not key_guard.may_change("click", {"role": r, "name": "Recent"})])
+    check("geometry_step: press_key's modifiers count with its key (Ctrl+S as key s, modifiers [ctrl]; a window-manager "
+          "key as modifier), and Ctrl with another key doesn't",
+          coordinate.geometry_step("press_key", {"key": "s", "modifiers": ["ctrl"]})
+          and coordinate.geometry_step("press_key", {"key": "left", "modifier": "super"})
+          and not coordinate.geometry_step("press_key", {"key": "a", "modifiers": ["ctrl"]}))
     check("…typing, Tab, Backspace, Ctrl+A, Ctrl+V, Shift+Tab, Ctrl+L, arrows, scroll, set_value, a pointer move and a "
           "plain click (by token, at x,y, on a field by role) don't, as for the coordinate guard",
           not any(key_guard.may_change(t, a) for t, a in still), [c for c in still if key_guard.may_change(*c)])
@@ -532,16 +552,38 @@ def key_guard_checks():
     check("…nor for own keys: rule (c) has no exception (a dialog the agent's own Ctrl+S opened takes the keys)",
           (wc(base, front, W, True) or {}).get("change") == "window_in_front")
 
-    text, sc = key_guard.key_refusal({"change": "title", "detail": "its title changed"}, W, 2, "type_text",
-                                     {"pid": 50}, "s1")
-    check("the refusal: code window_changed_since_read, effect refused, hint 'read the window again', the read to make",
+    text, sc = key_guard.key_refusal({"change": "title", "detail": "its title changed", "pid": 50}, W, 2, "type_text",
+                                     "s1")
+    check("the refusal: code window_changed_since_read, effect refused, hint 'read the window again', the read to make "
+          "with the refused window's own pid",
           sc["code"] == "window_changed_since_read" and sc["effect"] == "refused"
           and sc["hint"] == "read the window again" and sc["failed_step"] == 2
           and sc["next_call"] == {"tool": "get_window_state", "arguments": {"window_id": W, "include_screenshot": False,
                                                                             "pid": 50, "session": "s1"}}
+          and sc["change"] == {"change": "title", "window_id": W}
           and "nothing was sent" in text and "(step 3, type_text)" in text, (text, sc))
-    text, sc = key_guard.key_refusal({"change": "top_window", "detail": "x"}, None, None, "press_key", {}, None)
+    text, sc = key_guard.key_refusal({"change": "gone", "detail": "it's no longer open", "pid": None}, W, None,
+                                     "type_text", "s1")
+    check("…with no pid known for the window, no next_call: the words say to read the window with its pid",
+          "next_call" not in sc and "get_window_state with its pid and window_id" in text, (text, sc))
+    text, sc = key_guard.key_refusal({"change": "top_window", "detail": "x"}, None, None, "press_key", None)
     check("…for desktop keys, the desktop read", sc["next_call"] == {"tool": "get_desktop_state", "arguments": {}})
+
+    keyno = iter(range(1, 10 ** 6))
+
+    def sent(h, call):
+        """The call as the hub sends it: counted at ACTING (acted), then sent (call.pre, inside the send)."""
+        key_guard.acted(h, call)
+        key = f"c1.{next(keyno)}"
+        if call.pre is not None:
+            call.pre(key)
+        return key
+
+    def record(h, wid, ws, kn=None, sess="s1"):
+        """The session's read of window wid (None: of the desktop), its list ws, as at the read."""
+        lst = {"ready": threading.Event(), "windows": ws}
+        lst["ready"].set()
+        h.key_record((sess, "desktop") if wid is None else (sess, "w", wid), lst, h.key_n if kn is None else kn)
 
     # The steps, on a stand-in hub: the record at a read, the check before the keys, the count of acting calls.
     live = [kwin(W, 50, "notes.txt - Editor", 1), kwin(O, 77, "Other", 2)]
@@ -567,11 +609,28 @@ def key_guard_checks():
     check("…a screenshot read reuses the coordinate guard's list (one list_windows for both)",
           lay.get("kn") == 0 and h.asked == ["list"], (lay, h.asked))
 
-    ty = call_of("type_text", {"pid": 50, "window_id": W, "text": "x"}, sess="s1")
+    ty = call_of("type_text", {"pid": 999, "window_id": W, "text": "x"}, sess="s1")
     h.live = [kwin(W, 50, "other.txt - Editor", 1), kwin(O, 77, "Other", 2)]
     out = key_guard.check(h, ty)
     check("KEY_GUARD=on: focus-based keys to a window whose title changed since the read are refused",
           isinstance(out, Refusal) and out.structured["code"] == key_guard.KEY_CODE, getattr(out, "text", out))
+    check("…and the read it names has the window's own pid (from the window list), never the call's",
+          out.structured["next_call"]["arguments"]["pid"] == 50, out.structured.get("next_call"))
+    h.live = [kwin(O, 77, "Other", 2)]
+    h.window_pid = {W: 51}
+    out = key_guard.check(h, call_of("type_text", {"pid": 999, "window_id": W, "text": "x"}, sess="s1"))
+    check("…a window gone from the live list: the pid from the read's list", isinstance(out, Refusal)
+          and out.structured["next_call"]["arguments"]["pid"] == 50, getattr(out, "structured", out))
+    h.key_records[("s1", "w", W)]["list"]["windows"] = [dict(kwin(W, None, "notes.txt - Editor", 1)), live[1]]
+    out = key_guard.check(h, call_of("type_text", {"pid": 999, "window_id": W, "text": "x"}, sess="s1"))
+    check("…no list shows its pid: the one the hub learned for that window id (window_pid)", isinstance(out, Refusal)
+          and out.structured["next_call"]["arguments"]["pid"] == 51, getattr(out, "structured", out))
+    h.window_pid = {}
+    out = key_guard.check(h, call_of("type_text", {"pid": 999, "window_id": W, "text": "x"}, sess="s1"))
+    check("…none known: no next_call (the call's pid may be another app's)", isinstance(out, Refusal)
+          and "next_call" not in out.structured, getattr(out, "structured", out))
+    h.key_records[("s1", "w", W)]["list"]["windows"] = list(live)
+    h.live = [kwin(W, 50, "other.txt - Editor", 1), kwin(O, 77, "Other", 2)]
     h.key_mode = "note"
     ty = call_of("type_text", {"pid": 50, "window_id": W, "text": "x"}, sess="s1")
     out = key_guard.check(h, ty)
@@ -585,7 +644,7 @@ def key_guard_checks():
     c = call_of("get_window_state", {"pid": 50, "window_id": W}, acting=False)
     key_guard.ask_record(h, c)
     check("KEY_GUARD=off: no check, no count, no list asked for at a read", out is None and not ty.notes
-          and h.key_n == 0 and c.pre is None and not h.asked)
+          and h.key_n == 0 and ty.pre is None and c.pre is None and not h.asked)
     h.key_mode = "on"
     out = key_guard.check(h, call_of("type_text", {"pid": 50, "window_id": W, "text": "x"}, sess="other"))
     check("another session's read isn't this session's: no record, not checked", out is None)
@@ -593,37 +652,64 @@ def key_guard_checks():
     check("keys with x,y are left to the coordinate guard (not checked twice)", out is None)
     out = key_guard.check(h, call_of("type_text", {"element_token": "s00000001:3", "text": "x"}, sess="s1"))
     check("typing aimed at an element isn't checked", out is None)
+    out = key_guard.check(h, call_of("type_text", {"scope": "desktop", "pid": 50, "window_id": W, "text": "x"},
+                                     sess="s1"))
+    check("desktop scope with a window named: checked as that window (refused here: its title changed)",
+          isinstance(out, Refusal) and out.structured["change"]["window_id"] == W
+          and h.key_targets("type_text", {"scope": "desktop", "pid": 50, "window_id": W, "text": "x"})
+          == [(None, "type_text", W)], getattr(out, "structured", out))
+    check("…a batch's inherited pid and window with a desktop-scope step count as that window too (the driver's step "
+          "model)", h.key_targets("run_steps", {"pid": 50, "window_id": W, "steps": [
+              {"tool": "press_key", "args": {"key": "a", "scope": "desktop"}}]}) == [(0, "press_key", W)],
+          h.key_targets("run_steps", {"pid": 50, "window_id": W, "steps": [
+              {"tool": "press_key", "args": {"key": "a", "scope": "desktop"}}]}))
 
-    # The own-keys exception, by the count of acting calls since the read.
+    # The own-keys exception, by the count of acting calls sent since the read.
     h.live = list(live)
     h.key_records.clear()
-    h.key_record("s1", W, {"ready": threading.Event(), "windows": list(live)}, h.key_n)
-    h.key_records[("s1", "w", W)]["list"]["ready"].set()
+    record(h, W, list(live))
     ret = call_of("press_key", {"pid": 50, "window_id": W, "key": "return"}, sess="s1")
     key_guard.check(h, ret)
     key_guard.acted(h, ret)
+    check("an acting call is counted as it's sent (call.pre), not when it passes the guards", h.key_n == 0
+          and ret.pre is not None, h.key_n)
+    ret.pre("c9.1")
     h.live = [kwin(W, 50, "Results - Browser", 1), kwin(O, 77, "Other", 2)]
     out = key_guard.check(h, call_of("type_text", {"pid": 50, "window_id": W, "text": "x"}, sess="s1"))
     check("own Return: the title its own Return changed doesn't refuse the next keys to that window",
-          out is None and ret.key_n == h.key_n == 1, (getattr(out, "text", out), h.key_n))
-    click = call_of("click", {"pid": 50, "window_id": W, "element_token": "s00000001:4"}, sess="s1")
-    key_guard.acted(h, click)
+          out is None and h.key_n == 1, (getattr(out, "text", out), h.key_n))
+    kn = h.key_n
+    record(h, W, list(live))
+    sent(h, call_of("type_text", {"pid": 50, "window_id": W, "text": "user"}, sess="s1"))
+    out = key_guard.check(h, call_of("type_text", {"pid": 50, "window_id": W, "text": "x"}, sess="s1"))
+    check("…but plain typing never excuses a title change (a page that moved on while the agent typed): refused",
+          isinstance(out, Refusal) and not h.own_keys_since(kn, "s1", W), getattr(out, "text", out))
+    record(h, W, list(live))
+    kn = h.key_n
+    sent(h, call_of("type_text", {"pid": 50, "window_id": W, "text": "user"}, sess="s1"))
+    sent(h, call_of("run_steps", {"pid": 50, "window_id": W, "steps": [
+        {"tool": "hotkey", "args": {"keys": ["ctrl", "s"]}}]}, sess="s1"))
+    check("…typing, then its own save (a batch's Ctrl+S): excused", h.own_keys_since(kn, "s1", W))
+    record(h, W, list(live))
+    kn = h.key_n
+    sent(h, call_of("press_key", {"pid": 50, "window_id": W, "key": "return"}, sess="s1"))
+    k = sent(h, call_of("type_text", {"pid": 50, "window_id": W, "text": "y"}, sess="other"))
+    check("…another session's keys to that window since the read: no exception", not h.own_keys_since(kn, "s1", W))
+    h.key_unsent(k)
+    check("…unless their send failed (key_unsent): a call that never went doesn't count", h.own_keys_since(kn, "s1", W))
+    key_guard.acted(h, call_of("click", {"pid": 50, "window_id": W, "element_token": "s00000001:4"}, sess="other"))
+    check("…nor one refused after the guards (at SEND, a handoff open): counted only as it's sent",
+          h.own_keys_since(kn, "s1", W) and h.key_n == kn + 2, h.key_n)
+    sent(h, call_of("click", {"pid": 50, "window_id": W, "element_token": "s00000001:4"}, sess="s1"))
     out = key_guard.check(h, call_of("type_text", {"pid": 50, "window_id": W, "text": "x"}, sess="s1"))
     check("…but a click since then (it isn't keys): refused", isinstance(out, Refusal), out)
-    h.key_record("s1", W, {"ready": threading.Event(), "windows": list(live)}, h.key_n)
-    h.key_records[("s1", "w", W)]["list"]["ready"].set()
-    key_guard.acted(h, call_of("type_text", {"pid": 50, "window_id": W, "text": "y"}, sess="other"))
-    out = key_guard.check(h, call_of("type_text", {"pid": 50, "window_id": W, "text": "x"}, sess="s1"))
-    check("…and another session's keys to that window since the read: refused", isinstance(out, Refusal), out)
-    h.key_record("s1", W, {"ready": threading.Event(), "windows": list(live)}, h.key_n)
-    h.key_records[("s1", "w", W)]["list"]["ready"].set()
-    key_guard.acted(h, call_of("type_text", {"pid": 50, "window_id": O, "text": "y"}, sess="s1"))
+    record(h, W, list(live))
+    sent(h, call_of("press_key", {"pid": 50, "window_id": O, "key": "return"}, sess="s1"))
     out = key_guard.check(h, call_of("type_text", {"pid": 50, "window_id": W, "text": "x"}, sess="s1"))
     check("…and its own keys to another window since the read: refused", isinstance(out, Refusal), out)
     for _ in range(key_guard.MAX_KEY_ACTS + 1):
-        key_guard.acted(h, call_of("type_text", {"pid": 50, "window_id": W, "text": "y"}, sess="s1"))
-    h.key_record("s1", W, {"ready": threading.Event(), "windows": list(live)}, 0)
-    h.key_records[("s1", "w", W)]["list"]["ready"].set()
+        sent(h, call_of("press_key", {"pid": 50, "window_id": W, "key": "return"}, sess="s1"))
+    record(h, W, list(live), kn=0)
     check("…and own keys further back than the hub remembers don't count as own", not h.own_keys_since(0, "s1", W))
     check("…while those it remembers do", h.own_keys_since(h.key_n - 3, "s1", W))
 
@@ -631,8 +717,7 @@ def key_guard_checks():
     h.key_records.clear()
     h.live = list(live)
     for wid in (W, O):
-        h.key_record("s1", wid, {"ready": threading.Event(), "windows": list(live)}, h.key_n)
-        h.key_records[("s1", "w", wid)]["list"]["ready"].set()
+        record(h, wid, list(live))
     h.live = [kwin(W, 50, "notes.txt - Editor", 1), kwin(O, 77, "Changed", 2)]
     b = {"steps": [{"tool": "type_text", "args": {"pid": 50, "window_id": W, "text": "a"}},
                    {"tool": "type_text", "args": {"pid": 77, "window_id": O, "text": "b"}}]}
@@ -660,37 +745,199 @@ def key_guard_checks():
     check("…and with KEY_GUARD=note the batch is sent with the step's note", out is None
           and "(step 1, type_text)" in (bc.joined_notes() or ""), bc.notes)
     h.key_mode = "on"
-    check("keys_window: a batch of keys and typing to one window is that window's; a click, x,y or two windows aren't",
+    check("keys_window: a batch of keys and typing to one window is that window's, with whether a key can change a "
+          "title; a click, x,y or two windows aren't",
           h.keys_window("run_steps", {"steps": [{"tool": "type_text", "args": {"window_id": W, "text": "a"}},
-                                                {"tool": "press_key", "args": {"window_id": W, "key": "return"}}]}) == W
+                                                {"tool": "press_key", "args": {"window_id": W, "key": "return"}}]})
+          == (W, True)
+          and h.keys_window("type_text", {"window_id": W, "text": "a"}) == (W, False)
           and h.keys_window("run_steps", {"steps": [{"tool": "type_text", "args": {"window_id": W, "text": "a"}},
                                                     {"tool": "click", "args": {"window_id": W, "element_token": "s1:2"}}]})
-          is None
-          and h.keys_window("type_text", {"window_id": W, "text": "a", "x": 1, "y": 2}) is None
+          == (None, False)
+          and h.keys_window("type_text", {"window_id": W, "text": "a", "x": 1, "y": 2}) == (None, False)
           and h.keys_window("run_steps", {"steps": [{"tool": "type_text", "args": {"window_id": W, "text": "a"}},
-                                                    {"tool": "type_text", "args": {"window_id": O, "text": "a"}}]}) is None)
+                                                    {"tool": "type_text", "args": {"window_id": O, "text": "a"}}]})
+          == (None, False))
 
     # Desktop keys (rule d): the top window at the session's last get_desktop_state.
     h.key_records.clear()
-    dr = hubguards.Result({"tool": "get_desktop_state", "client": None, "session": "s1", "args": {}}, {"id": "c1.9"},
-                          {"structuredContent": {"windows": [dict(w, title="t", bounds=w["bounds"]) for w in live]}},
-                          None)
-    key_guard.keep_record(h, dr)
+
+    def desktop_read(ws, sess="s1", err=False):
+        res = {"structuredContent": {"windows": [dict(w, title="t", bounds=w["bounds"]) for w in ws]}}
+        if err:
+            res["isError"] = True
+        key_guard.keep_record(h, hubguards.Result({"tool": "get_desktop_state", "client": None, "session": sess,
+                                                   "args": {}}, {"id": "c1.9"}, res, None))
+    desktop_read(live)
     h.live = list(live)
     dk = {"scope": "desktop", "key": "return"}
     check("rule (d): desktop keys pass while the top window is the one get_desktop_state showed",
           key_guard.check(h, call_of("press_key", dk, sess="s1")) is None)
-    h.live = [kwin(W, 50, "notes.txt - Editor", 9), kwin(O, 77, "Other", 2)]
+    raised = [kwin(W, 50, "notes.txt - Editor", 9), kwin(O, 77, "Other", 2)]
+    h.live = list(raised)
     out = key_guard.check(h, call_of("press_key", dk, sess="s1"))
     check("…and are refused when another window is on top now", isinstance(out, Refusal)
           and out.structured["change"]["change"] == "top_window"
           and out.structured["next_call"]["tool"] == "get_desktop_state", getattr(out, "structured", out))
+    check("top_window: the frontmost visible window by z_index; none visible is (known, None); any visible window "
+          "with no z_index is unknown, never taken from the list's order",
+          key_guard.top_window(live) == (True, O) and key_guard.top_window([]) == (True, None)
+          and key_guard.top_window([kwin(W, 50, "a", None), kwin(O, 77, "b", None)]) == (False, None)
+          and key_guard.top_window([kwin(W, 50, "a", 3), kwin(O, 77, "b", None)]) == (False, None))
+
+    def act_result(tool, args, sess="s1", err=False):
+        res = {"structuredContent": {}}
+        if err:
+            res["isError"] = True
+        key_guard.keep_record(h, hubguards.Result({"tool": tool, "client": None, "session": sess, "args": args},
+                                                  {"id": "c1.10"}, res, None))
+    h.live = list(live)
+    desktop_read(live)
+    h.live = list(raised)
+    act_result("click", {"scope": "desktop", "x": 5, "y": 5}, sess="s2")
+    act_result("click", {"scope": "desktop", "x": 5, "y": 5}, err=True)
+    act_result("type_text", {"pid": 50, "window_id": W, "text": "a\n"})
+    out = key_guard.check(h, call_of("press_key", dk, sess="s1"))
+    check("…another session's desktop click, a click that failed, or keys to a window don't move the session's record",
+          isinstance(out, Refusal), getattr(out, "structured", out))
+    h.asked = []
+    act_result("click", {"scope": "desktop", "x": 5, "y": 5})
+    out = key_guard.check(h, call_of("press_key", dk, sess="s1"))
+    check("…after the session's own desktop click, its desktop record is the list asked right after it: the window "
+          "its click raised doesn't refuse its next desktop keys", out is None and h.asked == ["list", "live"],
+          (getattr(out, "structured", out), h.asked))
+    h.live = list(live)
+    out = key_guard.check(h, call_of("press_key", dk, sess="s1"))
+    check("…while a change after that still does", isinstance(out, Refusal), getattr(out, "structured", out))
+    for tool, args in (("launch_app", {"name": "x"}), ("bring_to_front", {"pid": 50}),
+                       ("press_key", {"keys": ["alt", "tab"]}),
+                       ("run_steps", {"steps": [{"tool": "click", "args": {"scope": "desktop", "x": 1, "y": 2}}]})):
+        h.live = list(live)
+        desktop_read(live)
+        h.live = list(raised)
+        act_result(tool, args)
+        if key_guard.check(h, call_of("press_key", dk, sess="s1")) is not None:
+            check(f"…{tool} raises a window too", False, args)
+            break
+    else:
+        check("…launch_app, bring_to_front, desktop keys that can switch windows and a batch's desktop click too", True)
+    h.live = [kwin(W, 50, "a", None), kwin(O, 77, "b", None)]
+    desktop_read(h.live)
+    out = key_guard.check(h, call_of("press_key", dk, sess="s1"))
+    check("no stacking order (z_index null): rule (d) isn't checked; with KEY_GUARD=on the keys pass", out is None)
+    h.key_mode = "note"
+    pk = call_of("press_key", dk, sess="s1")
+    out = key_guard.check(h, pk)
+    check("…with note, sent with a note that the top window couldn't be compared", out is None
+          and "no stacking order" in (pk.joined_notes() or ""), pk.notes)
+    h.key_mode = "on"
+
+    # A list cut at its cap: the check can't run.
+    cut = coordinate.WindowList(live)
+    cut.complete = False
+    h.key_records.clear()
+    record(h, W, list(live))
+    h.live = cut
+    out = key_guard.check(h, call_of("type_text", {"pid": 50, "window_id": W, "text": "x"}, sess="s1"))
+    check("KEY_GUARD=on: a live list cut at its cap refuses (too_many_windows, the coordinate guard's code and hint)",
+          isinstance(out, Refusal) and out.structured["code"] == "too_many_windows"
+          and out.structured["max_windows"] == coordinate.MAX_LAYOUT_WINDOWS
+          and out.structured["hint"] == "use role/name or element-token targets, or close windows",
+          getattr(out, "structured", out))
+    h.live = list(live)
+    record(h, W, cut)
+    out = key_guard.check(h, call_of("type_text", {"pid": 50, "window_id": W, "text": "x"}, sess="s1"))
+    check("…and so does a recorded one", isinstance(out, Refusal) and out.structured["code"] == "too_many_windows",
+          getattr(out, "structured", out))
+    desktop_read(live)
+    h.key_records[("s1", "desktop")]["list"]["windows"] = cut
+    out = key_guard.check(h, call_of("press_key", dk, sess="s1"))
+    check("…and a desktop one", isinstance(out, Refusal) and out.structured["code"] == "too_many_windows",
+          getattr(out, "structured", out))
+    h.key_mode = "note"
+    ty = call_of("type_text", {"pid": 50, "window_id": W, "text": "x"}, sess="s1")
+    out = key_guard.check(h, ty)
+    check("…with note, sent with a note that the check couldn't run", out is None
+          and "couldn't check" in (ty.joined_notes() or ""), ty.notes)
+    h.key_mode = "on"
+
+    # Which reads keep a record, and when their list and count are taken.
+    h.key_records.clear()
+    h.live = list(live)
+    lst = {"ready": threading.Event(), "windows": list(live)}
+    lst["ready"].set()
+    for tool, args, sc in (("get_window_state", {"pid": 50, "window_id": W}, {"window_id": W}),
+                           ("verify_state", {"pid": 50, "window_id": W}, {}),
+                           ("get_desktop_state", {}, {"windows": [dict(w, title="t") for w in live]}),
+                           ("run_steps", {"pid": 50, "window_id": W, "steps": []},
+                            {"observation": {"state": {"window_id": W}}})):
+        key_guard.keep_record(h, hubguards.Result({"tool": tool, "client": None, "session": "s1", "args": args},
+                                                  {"id": "c1.30"}, {"isError": True, "structuredContent": sc}, lst))
+    check("an answer that is an error (isError) keeps no record, whatever the read (verify_state, a batch's "
+          "observation and get_desktop_state too)", not h.key_records, list(h.key_records))
+    c = call_of("verify_state", {"pid": 50, "window_id": W}, acting=False)
+    key_guard.ask_record(h, c)
+    check("verify_state asks for nothing as it goes (it can wait for the window to change)", c.pre is None)
+    sent(h, call_of("press_key", {"pid": 50, "window_id": O, "key": "a"}, sess="s1"))
+    h.asked = []
+    key_guard.keep_record(h, hubguards.Result({"tool": "verify_state", "client": None, "session": "s1",
+                                               "args": c.args}, {"id": "c1.31"}, {"structuredContent": {}}, None))
+    check("…its list is asked when it returns, with the count of acting calls then",
+          h.asked == ["list"] and h.key_records[("s1", "w", W)]["kn"] == h.key_n, (h.asked, h.key_n))
+    rs = call_of("run_steps", {"pid": 50, "window_id": W, "steps": [{"tool": "press_key", "args": {"key": "tab"}}],
+                               "observe": {}}, sess="s1")
+    sent(h, rs)
+    sent(h, call_of("press_key", {"pid": 50, "window_id": W, "key": "a"}, sess="s1"))   # pipelined behind it
+    key_guard.keep_record(h, hubguards.Result({"tool": "run_steps", "client": None, "session": "s1", "args": rs.args},
+                                              {"id": "c1.32"}, {"structuredContent": {"observation": {"state": {
+                                                  "window_id": W}}}}, None))
+    check("a batch's observation keeps the count as its list is asked (after a call sent behind the batch), not the "
+          "batch's own", h.key_records[("s1", "w", W)]["kn"] == h.key_n, (h.key_records[("s1", "w", W)]["kn"], h.key_n))
+
+    # Memory: the records' lists stay within MAX_LAYOUT_WINDOWS_TOTAL, a list still being asked for counted as full.
+    h2 = KeyHub("on")
+    for i in range(200):
+        h2.key_record(("s1", "w", i), {"ready": threading.Event(), "windows": None}, 0)
+    check("a list still being asked for counts as a full list (MAX_LAYOUT_WINDOWS) against the total",
+          len(h2.key_records) == coordinate.MAX_LAYOUT_WINDOWS_TOTAL // coordinate.MAX_LAYOUT_WINDOWS,
+          len(h2.key_records))
+    trims = []
+    st = Stand(layouts=collections.OrderedDict(), layout_pending={}, _trim_layouts=lambda: None,
+               _trim_key_records=lambda: trims.append(1),
+               ask_up_async=lambda m, p, cb: cb({"result": {"structuredContent": {"windows": []}}}))
+    coordinate.Coordinate.capture_after(st, {"ready": threading.Event(), "windows": None})
+    coordinate.Coordinate.capture_layout(st, "k1")
+    check("…and each list as it comes trims the key guard's records too (the capture callbacks)", trims == [1, 1],
+          trims)
+    src = open(os.path.join(LAB, "lib", "mcp_hub.py"), encoding="utf-8").read().splitlines()
+    pops = [i for i, ln in enumerate(src) if "self.layout_pending.pop(key, None)" in ln and "rec =" not in ln]
+    check("the hub drops a read's own list (key_pending) wherever it drops its layout: a failed send, an oversize "
+          "answer, the driver gone, a malformed answer", len(pops) == 4
+          and all("self.key_pending.pop(key, None)" in src[i + 1] for i in pops), [src[i + 1].strip() for i in pops])
+    obs = next(i for i, ln in enumerate(src) if "def observe(self, pend, msg, key):" in ln)
+    check("…and an answer with no result (observe)", any("self.key_pending.pop(key, None)" in ln
+                                                         for ln in src[obs:obs + 12]))
+    fwd = next(i for i, ln in enumerate(src) if "def _forward(self, client, msg" in ln)
+    check("a failed send takes the call back from the key guard's count (key_unsent: it never went)",
+          any("self.key_unsent(key)" in ln for ln in src[fwd:fwd + 40]))
+
+    # The live list: stamped as it was asked for.
+    marks = []
+
+    def ask_up(*a, **k):
+        marks.append(time.time())
+        st.act_seq += 1                          # an acting call passes while the list is on its way
+        time.sleep(0.05)
+        return {"result": {"structuredContent": {"windows": []}}}
+    st = Stand(_live=(0.0, -1, None), act_seq=3, ask_up=ask_up)
+    coordinate.Coordinate.live_windows(st)
+    check("live_windows: the list is stamped with the time and count it was asked at, not when it came",
+          st._live[0] <= marks[0] and st._live[1] == 3, (st._live[:2], marks))
 
     # Fail open, logged: no list for the read, or list_windows failing now.
     h.key_records.clear()
     h.notes = []
-    h.key_record("s1", W, {"ready": threading.Event(), "windows": list(live)}, h.key_n)
-    h.key_records[("s1", "w", W)]["list"]["ready"].set()
+    record(h, W, list(live))
     h.live = None
     out = key_guard.check(h, call_of("type_text", {"pid": 50, "window_id": W, "text": "x"}, sess="s1"))
     check("list_windows failing: the keys pass unchecked, and hub.log says so", out is None

@@ -120,6 +120,7 @@ with clean_env():
     import hub_notes  # noqa: E402
     import mcp_hub  # noqa: E402
     from hubguards import coordinate, human_pacing, key_guard, runtime_ids, targets  # noqa: E402  (the hub's guards)
+    import hubguards  # noqa: E402  (unmarked: the key guard's title markers)
     import owners  # noqa: E402
     import pacing  # noqa: E402
     import vm_claude  # noqa: E402
@@ -1661,9 +1662,29 @@ CLAIMS = [
      and key_guard.focus_key("type_text", {"text": "a", "element_token": "s:1"}) is None),
     ("SECURITY.md", r"and digests of its title, never the title",
      lambda m: kept_title("a window title") == [bytes, bytes]),
-    ("SECURITY.md", r"when the read's window list didn't come within (\d+) s, when `list_windows` fails, and when more than "
-                    r"(\d+) windows are open",
-     lambda m: (int(m[1]), int(m[2])) == (key_guard.LAYOUT_WAIT_S, coordinate.MAX_LAYOUT_WINDOWS)),
+    ("SECURITY.md", r"when the read's window list didn't come within (\d+) s and when `list_windows` fails\. More than "
+                    r"(\d+) windows open refuses with `on` and notes with `note`",
+     lambda m: (int(m[1]), int(m[2])) == (key_guard.LAYOUT_WAIT_S, coordinate.MAX_LAYOUT_WINDOWS)
+     and key_guard.incomplete_refusal(1, None, "type_text")[1]["code"]
+     == coordinate.incomplete_refusal(1, None, "click")[1]["code"] == key_guard.INCOMPLETE_CODE),
+    ("SECURITY.md", r"desktop scope with a pid or a window is input to that window, and checked as it",
+     lambda m: key_guard.focus_key("type_text", {"text": "a", "scope": "desktop", "pid": 3}) == "focus"
+     and key_guard.focus_key("type_text", {"text": "a", "scope": "desktop", "window_id": 3}) == "focus"
+     and key_guard.focus_key("type_text", {"text": "a", "scope": "desktop"}) == "desktop"),
+    ("SECURITY.md", r"when a visible window's `z_index` is null, the top isn't known \(it's never taken from the list's "
+                    r"order\) and rule \(d\) isn't checked",
+     lambda m: key_guard.top_window([{"window_id": 1, "z_index": None, "bounds": {"x": 0, "y": 0, "width": 9,
+                                                                                  "height": 9}},
+                                     {"window_id": 2, "z_index": 4, "bounds": {"x": 0, "y": 0, "width": 9,
+                                                                               "height": 9}}]) == (False, None)),
+    ("SECURITY.md", r"Plain typing never excuses a title change",
+     lambda m: key_guard.may_change("type_text", {"text": "user name"}) is None
+     and key_guard.may_change("type_text", {"text": "x\n"}) and key_guard.may_change("press_key", {"key": "return"})
+     and key_guard.may_change("press_key", {"key": "s", "modifiers": ["ctrl"]})),
+    ("docs/commands.md", r"a page's leading count of new items",
+     lambda m: hubguards.unmarked("(3) Inbox") == "Inbox" and hubguards.unmarked("Inbox (3)") != "Inbox"),
+    ("docs/commands.md", r"more than (\d+) windows open refuses too \(`(too_many_windows)`\)",
+     lambda m: (int(m[1]), m[2]) == (coordinate.MAX_LAYOUT_WINDOWS, key_guard.INCOMPLETE_CODE)),
     ("SECURITY.md", r"Keys with x,y click that point first, so they're the coordinate guard's",
      lambda m: {"type_text", "press_key", "hotkey"} <= coordinate.PIXEL_TOOLS),
     # Hidden page text (lib/hidden_text.py, the hub's HIDDEN_TEXT)
