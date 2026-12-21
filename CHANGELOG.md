@@ -90,8 +90,9 @@ All notable changes to metacomputer are recorded here. The format follows
   x,y, a batch step), which lands on whatever window is there, and an element token whose read the hub can't place
   (out of its memory, or a read that named no window). A mark that ends (30 minutes on, its window gone) takes what its
   reads showed of the check with it; while a `--why captcha` handoff that opened within 30 minutes of a mark is open,
-  the mark's age counts only until the handoff opened, and a mark the hand-back couldn't clear counts its 30 minutes
-  from the hand-back. The mark also stays through the hub's own reconnect after an input reset, where
+  the mark's age counts only until the handoff opened, a mark the hand-back couldn't clear counts its 30 minutes from
+  the hand-back (a read without the check after the handoff still lifts it), and a handoff record that can't be read
+  holds every mark. The mark also stays through the hub's own reconnect after an input reset, where
   it was dropped with that connection's ids before. Tests: `tests/test_hub.py` ("a human check the person handled:
   routes", "a human check: a missed hand-back, the desktop, page targets, a mark's end, tokens it can't place", "a
   human check's mark: its 30 minutes and the handoff"),

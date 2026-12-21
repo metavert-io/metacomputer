@@ -4140,6 +4140,46 @@ def bot_mark_life_checks():
         read(h, wid=1)
         check("…nor an open captcha handoff that opened more than 30 minutes after the mark",
               W not in r.hub.bot_marks and W not in r.hub.bot_seen, (list(r.hub.bot_marks), list(r.hub.bot_seen)))
+
+        # A handoff record that can't be read reads as open: it holds every mark (its time is the file's, not the
+        # handoff's opening).
+        fresh(r)
+        read(h)
+        aged(r, 31)
+        with open(owners.handoff_path(), "w") as f:
+            f.write("not a record")
+        read(h, wid=1)
+        held = W in r.hub.bot_marks and W in r.hub.bot_seen
+        handoff.remove_record()
+        read(h, wid=1)
+        check("a handoff record that can't be read holds every mark: a read 31 minutes after the mark doesn't end it; "
+              "once the record is gone, the next read does", held and W not in r.hub.bot_marks,
+              (held, list(r.hub.bot_marks)))
+
+        # A Cloudflare page the person got past: the mark the hand-back kept (no whole read) still lifts on a narrow
+        # read without the check after the handoff (the mark's own time is unchanged; only its life restarts).
+        fresh(r)
+        page["tree"] = ('- [0] document "Just a moment..." [actions=[]]\n'
+                        '  - [1] check box "Verify you are human" [actions=[click]]')
+        page["title"] = "Just a moment..."
+        set_windows([others[0], page, others[1]])
+        read(h, query="human")
+        marked = W in r.hub.bot_marks and W not in r.hub.bot_seen
+        hid = opened(5)
+        h.call("press_key", {"pid": 50, "window_id": W, "key": "Tab"})      # meets the open handoff
+        handoff.end(hid, "done", "mac_panel")
+        page["tree"] = '- [0] document "Example shop" [actions=[]]\n  - [1] link "Home" [actions=[jump]]'
+        page["title"] = "Example shop"
+        set_windows([others[0], page, others[1]])
+        read(h, since="latest")
+        n0 = len(calls())
+        res = h.call("press_key", {"pid": 50, "window_id": W, "key": "Tab"})
+        check("a Cloudflare page the person got past: after the hand-back (which kept the mark: no whole read), a "
+              "narrow read without the check lifts the mark, and acting calls go through", marked
+              and W not in r.hub.bot_marks and not refused(res) and sent_args("press_key", n0),
+              (marked, res.text[:160]))
+        page["tree"], page["title"] = form, "Join the Garden Club"
+        set_windows([others[0], page, others[1]])
         h.close()
         r.stop()
     finally:

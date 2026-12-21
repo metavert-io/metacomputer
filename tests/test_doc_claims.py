@@ -3330,8 +3330,10 @@ CLAIMS = [
     ("SECURITY.md", r"A mark lasts at most (\d+) minutes and ends when its window goes; what its reads showed of the check "
                     r"goes with it\. While a `--why captcha` handoff that opened within (\d+) minutes of a mark is "
                     r"open, the mark's age counts only until the handoff opened \(a read during it ends nothing\), and "
-                    r"a mark the hand-back couldn't clear counts its (\d+) minutes from the hand-back; a handoff that "
-                    r"ended any other way, or one for another reason, changes nothing",
+                    r"a mark the hand-back couldn't clear counts its (\d+) minutes from the hand-back \(a read without "
+                    r"the check after the handoff still lifts it\); a handoff that ended any other way, or one for "
+                    r"another reason, changes nothing\. A handoff record that can't be read, which counts as open "
+                    r"until its time limit, holds every mark",
      lambda m: int(m[1]) * 60 == int(m[2]) * 60 == int(m[3]) * 60 == human_checks_mod().BOT_MARK_MAX_S
      and marks_end_whole() and mark_life_with_handoff()),
     ("SECURITY.md", r"The check looks at a read as the VM sent it \(masked\), before any other step on the result changes "
@@ -4963,17 +4965,24 @@ def marks_end_whole():
 
 def mark_life_with_handoff():
     """A mark's life and the handoff (human_checks.expire_marks, mark_ended, open_captcha; bot_handed_back): an open
-    captcha handoff (or a record that can't be read) holds a mark it opened within 30 minutes of; a mark the hand-back
-    couldn't clear restarts at the hand-back; an ended handoff or one for another reason holds nothing."""
+    captcha handoff holds a mark it opened within 30 minutes of, and a record that can't be read holds every mark; a
+    mark the hand-back couldn't clear restarts its life at the hand-back (bot_life), its own time, which the lift after
+    a handoff reads, unchanged; an ended handoff or one for another reason holds nothing."""
     hc = human_checks_mod()
     n, m = 1766250000.0, 60
     return (hc.mark_ended(n - 31 * m, n, None) and not hc.mark_ended(n - 31 * m, n, n - 29 * m)
             and hc.mark_ended(n - 62 * m, n, n - 31 * m) and not hc.mark_ended(n - 31 * m, n, hc.HOLD_ALL)
-            and 'if rec and (rec.get("unreadable") or rec.get("why") == "captcha"):' in hc_fn("open_captcha")
+            and 'if rec and rec.get("unreadable"):\n        return HOLD_ALL' in hc_fn("open_captcha")
+            and 'if rec and rec.get("why") == "captcha":' in hc_fn("open_captcha")
             and "rec = owners.open_handoff(now)" in hc_fn("open_captcha")
-            and "if mark_ended(self.bot_marks[w][2], now, opened):" in hub_fn("expire_marks")
-            and "self.bot_marks[wid] = (kind, pid, max(t, at))" in hub_fn("bot_handed_back")
-            and "mark_ended(held[2], now, open_captcha(now))" in hc_fn("mark_failed"))
+            and "if w in self.bot_marks and mark_ended(self.mark_start(w), now, opened):" in hub_fn("expire_marks")
+            and "self.bot_life[wid] = max(t, at)" in hub_fn("bot_handed_back")
+            and "self.bot_marks[wid] =" not in hub_fn("bot_handed_back")
+            and "return max(t, self.bot_life.get(wid, t))" in hub_fn("mark_start")
+            and "self.handoff_seen > self.bot_marks[wid][2]" in hub_fn("mark_bot_check")
+            and "self.bot_life.pop(wid, None)" in hub_fn("mark_bot_check")
+            and "self.bot_life.pop(wid, None)" in hub_fn("drop_mark")
+            and "mark_ended(start, now, open_captcha(now))" in hc_fn("mark_failed"))
 
 
 def targets_learned_from_binds():

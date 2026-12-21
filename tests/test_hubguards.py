@@ -471,7 +471,7 @@ def human_checks_checks():
     import time as _time
 
     def failed_note(when):
-        hub = Stand(bot_marks={7: ("recaptcha", 50, when)})
+        hub = Stand(bot_marks={7: ("recaptcha", 50, when)}, bot_life={})
         r = hubguards.Result({"tool": "get_window_state", "client": None, "args": {"window_id": 7}}, {},
                              {"content": [{"type": "text", "text": "x"}], "structuredContent": {"window_id": 7}}, None)
         human_checks.mark_failed(hub, r)
@@ -500,6 +500,33 @@ def human_checks_checks():
         answers["error"] = human_checks.open_captcha(n)
     finally:
         owners.open_handoff = real_open
+    # Another thread drops a mark while expire_marks reads the handoff record (open_captcha): it waits for bot_lock,
+    # and expire_marks goes on with the marks that are still there.
+    hub = Stand(bot_marks=collections.OrderedDict({7: ("recaptcha", 50, n - 31 * m), 8: ("recaptcha", 51, n - 31 * m)}),
+                bot_seen={7: {}, 8: {}}, bot_missed={}, bot_life={}, bot_lock=threading.RLock())
+    for meth in ("expire_marks", "drop_mark", "mark_start"):
+        setattr(hub, meth, getattr(human_checks.HumanChecks, meth).__get__(hub))
+    real_captcha, seen_inside, err = human_checks.open_captcha, [], []
+
+    def racing(now):
+        t = threading.Thread(target=hub.drop_mark, args=(7,))
+        t.start()
+        t.join(0.3)
+        seen_inside.append((t.is_alive(), 7 in hub.bot_marks))
+        hub.racer = t
+        return None
+    human_checks.open_captcha = racing
+    try:
+        hub.expire_marks(n)
+    except Exception as e:
+        err.append(type(e).__name__)
+    finally:
+        human_checks.open_captcha = real_captcha
+    hub.racer.join(5)
+    check("expire_marks: a mark another thread drops while it reads the handoff record waits for bot_lock (no "
+          "KeyError), and every mark past its life ends", not err and seen_inside == [(True, True)]
+          and not hub.racer.is_alive() and not hub.bot_marks and not hub.bot_seen,
+          (err, seen_inside, dict(hub.bot_marks)))
     try:
         owners.open_handoff = lambda now=None: {"why": "captcha", "opened": _time.time() - 29 * 60}
         held_note = failed_note(_time.time() - 31 * 60)
@@ -508,18 +535,19 @@ def human_checks_checks():
     check("mark_failed: while a captcha handoff that opened within 30 minutes of the mark is open, the mark still "
           "stays",
           "still counts as showing" in held_note, held_note[:200])
-    check("open_captcha: an open captcha handoff's opening, or a record that can't be read (it reads as open); nothing "
-          "for another reason or none; HOLD_ALL when the record can't be asked",
-          answers == {"captcha": n - 29 * m, "unreadable": n - 5 * m, "login": None, "none": None,
-                      "error": human_checks.HOLD_ALL}, answers)
+    check("open_captcha: an open captcha handoff's opening; HOLD_ALL (every mark held) for a record that can't be read "
+          "(its time is the file's, not the handoff's opening) and when the record can't be asked; nothing for another "
+          "reason or none", answers == {"captcha": n - 29 * m, "unreadable": human_checks.HOLD_ALL, "login": None,
+                                        "none": None, "error": human_checks.HOLD_ALL}, answers)
     # The marked window's gate and the cleared one's read pixel input on the desktop alike (desktop_pixels).
     hub = Stand(bot_mode="on", bot_marks=collections.OrderedDict({7: ("recaptcha", 50, 1e18)}), bot_cleared={},
-                bot_missed={}, bot_seen={}, snapshots={}, bot_handed_back=lambda now: None,
+                bot_missed={}, bot_seen={}, bot_life={}, bot_lock=threading.RLock(), snapshots={},
+                bot_handed_back=lambda now: None,
                 named_windows=lambda: None, named_complete=lambda: False, step_windows=lambda a: [
                     (0, t, s, [targets.window_keys(s)]) for t, s in targets.steps_of(a)],
                 page_window=lambda a: None)
     for meth in ("bot_target", "call_specs", "call_parts", "token_unplaced", "spec_windows", "expire_marks",
-                 "drop_mark"):
+                 "drop_mark", "mark_start"):
         setattr(hub, meth, getattr(human_checks.HumanChecks, meth).__get__(hub))
     desk = [("click", {"scope": "desktop", "x": 300, "y": 400}), ("click", {"scope": "desktop"}),
             ("drag", {"scope": "desktop", "from_x": 10, "from_y": 10, "to_x": 300, "to_y": 400}),

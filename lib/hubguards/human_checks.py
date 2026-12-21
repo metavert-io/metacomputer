@@ -11,6 +11,7 @@ then, whose check the hub saw in a whole read, is cleared by them instead (bot_h
 the same check (its kind, the window's title and site, the check's wording) gets a note rather than a mark, and only
 what could reach the check's widget stays refused (cleared_why: its rows by element token, pixel input aimed there, page
 input there, a script, and what the hub can't place). BOT_CHECK=note notes only; off does neither."""
+import collections
 import re
 import time
 
@@ -78,100 +79,115 @@ class HumanChecks:
         if wid is None:
             return
         kind, checked, matches = r.bot_scan if r.bot_scan is not None else (None, False, None)
-        now = time.time()
-        self.bot_handed_back(now)
-        self.expire_marks(now)                    # a mark past its 30 minutes ends before this read is looked at
-        clear = self.bot_cleared.get(wid)
-        if clear is not None and not self.clearance_holds(wid, clear, now):
-            self.drop_clearance(wid)
-            clear = None
-        whole = whole_read(args, res)
-        if not checked and not kind:
-            held = self.bot_marks.get(wid)
-            hub_notes.add(res, botcheck.unchecked_note(wid, held[0] if held else None,
-                                                       self.host_of(pend.get("client"))), front=True)
-            r.decided.add(name_of(mark))
-            self.note(f"bot check: a read of window {wid} couldn't be checked" + ("; its mark stays" if held else ""),
-                      kind="bot check failed")
-        elif kind:
-            title, site = botcheck.title_of(res), self.page_site(wid)
-            if clear is not None:
-                if (kind == clear["kind"] and title == clear["title"] and site == clear["site"] and checked
-                        and matches is not None and set(matches) <= clear["matches"]):
-                    self.keep_rows(sc, args, res, wid, r.bot_rows)
-                    hub_notes.add(res, botcheck.cleared_note(kind, wid, clear["at"], self.host_of(pend.get("client"))),
-                                  front=True)
-                    r.decided.add(name_of(mark))
-                    self.note(f"human check in window {wid}: {kind}, handled by the person", kind="bot check cleared")
-                    return
+        with self.bot_lock:                     # the bot check's state (lib/mcp_hub.py): this read's decision, one step
+            now = time.time()
+            self.bot_handed_back(now)
+            self.expire_marks(now)                    # a mark past its 30 minutes ends before this read is looked at
+            clear = self.bot_cleared.get(wid)
+            if clear is not None and not self.clearance_holds(wid, clear, now):
                 self.drop_clearance(wid)
-                self.note(f"bot check: window {wid} changed since the person handled its check", kind="bot check")
-            pid = args.get("pid") if isinstance(args.get("pid"), int) else self.window_pid.get(wid)
-            on = self.bot_mode == "on"
-            missed, unseen = None, False
-            if on:
-                while wid not in self.bot_marks and len(self.bot_marks) >= MAX_MARKS:
-                    self.drop_mark(next(iter(self.bot_marks)))
-                self._remember(self.bot_marks, wid, (kind, pid, now), MAX_MARKS)
-                if whole:            # only a whole read says what the check is; a narrow one never replaces it
-                    self._remember(self.bot_seen, wid, {
-                        "kind": kind, "title": title, "site": site,
-                        "matches": frozenset(matches) if checked and matches is not None else None}, MAX_SEEN)
-                self.keep_rows(sc, args, res, wid, r.bot_rows)
-                seen = self.bot_seen.get(wid)
-                unseen = seen is None or seen["matches"] is None or seen["kind"] != kind
-                # A hand-back that couldn't clear it (bot_missed) is settled only once a whole read has shown the check
-                # in full; until then each note says so, and to read the window whole first.
-                missed = self.bot_missed.get(wid) if unseen else self.bot_missed.pop(wid, None)
-            hub_notes.add(res, botcheck.note(kind, wid, on, self.host_of(pend.get("client")), unseen=unseen,
-                                             missed_at=missed), front=True)
-            r.decided.add(name_of(mark))
-            self.note(f"human check in window {wid}: {kind}", kind="bot check")
-            if now - self.bot_events.get(wid, 0.0) > 600:
-                self._remember(self.bot_events, wid, now, 64)
-                message, data = botcheck.event_of(kind)
-                self.event(pend.get("client"), "needs_you", "captcha", message, "warn",
-                           action="Open the live view (metacomputer view --open), complete the check, then tell "
-                                  "your agent (or run `metacomputer handoff done` if it handed you the computer)",
-                           data=data, debounce=f"botcheck{wid}")
-        elif wid in self.bot_marks:
-            if whole or (self.handoff_seen > self.bot_marks[wid][2] and not res.get("isError")):
-                self.drop_mark(wid)
+                clear = None
+            whole = whole_read(args, res)
+            if not checked and not kind:
+                held = self.bot_marks.get(wid)
+                hub_notes.add(res, botcheck.unchecked_note(wid, held[0] if held else None,
+                                                           self.host_of(pend.get("client"))), front=True)
+                r.decided.add(name_of(mark))
+                self.note(f"bot check: a read of window {wid} couldn't be checked"
+                          + ("; its mark stays" if held else ""), kind="bot check failed")
+            elif kind:
+                title, site = botcheck.title_of(res), self.page_site(wid)
+                if clear is not None:
+                    if (kind == clear["kind"] and title == clear["title"] and site == clear["site"] and checked
+                            and matches is not None and set(matches) <= clear["matches"]):
+                        self.keep_rows(sc, args, res, wid, r.bot_rows)
+                        hub_notes.add(res, botcheck.cleared_note(kind, wid, clear["at"],
+                                                                 self.host_of(pend.get("client"))), front=True)
+                        r.decided.add(name_of(mark))
+                        self.note(f"human check in window {wid}: {kind}, handled by the person",
+                                  kind="bot check cleared")
+                        return
+                    self.drop_clearance(wid)
+                    self.note(f"bot check: window {wid} changed since the person handled its check", kind="bot check")
+                pid = args.get("pid") if isinstance(args.get("pid"), int) else self.window_pid.get(wid)
+                on = self.bot_mode == "on"
+                missed, unseen = None, False
+                if on:
+                    while wid not in self.bot_marks and len(self.bot_marks) >= MAX_MARKS:
+                        self.drop_mark(next(iter(self.bot_marks)))
+                    self._remember(self.bot_marks, wid, (kind, pid, now), MAX_MARKS)
+                    self.bot_life.pop(wid, None)  # its life starts now (a hand-back's restart is earlier)
+                    if whole:            # only a whole read says what the check is; a narrow one never replaces it
+                        self._remember(self.bot_seen, wid, {
+                            "kind": kind, "title": title, "site": site,
+                            "matches": frozenset(matches) if checked and matches is not None else None}, MAX_SEEN)
+                    self.keep_rows(sc, args, res, wid, r.bot_rows)
+                    seen = self.bot_seen.get(wid)
+                    unseen = seen is None or seen["matches"] is None or seen["kind"] != kind
+                    # A hand-back that couldn't clear it (bot_missed) is settled only once a whole read has shown the
+                    # check in full; until then each note says so, and to read the window whole first.
+                    missed = self.bot_missed.get(wid) if unseen else self.bot_missed.pop(wid, None)
+                hub_notes.add(res, botcheck.note(kind, wid, on, self.host_of(pend.get("client")), unseen=unseen,
+                                                 missed_at=missed), front=True)
+                r.decided.add(name_of(mark))
+                self.note(f"human check in window {wid}: {kind}", kind="bot check")
+                if now - self.bot_events.get(wid, 0.0) > 600:
+                    self._remember(self.bot_events, wid, now, 64)
+                    message, data = botcheck.event_of(kind)
+                    self.event(pend.get("client"), "needs_you", "captcha", message, "warn",
+                               action="Open the live view (metacomputer view --open), complete the check, then tell "
+                                      "your agent (or run `metacomputer handoff done` if it handed you the computer)",
+                               data=data, debounce=f"botcheck{wid}")
+            elif wid in self.bot_marks:
+                if whole or (self.handoff_seen > self.bot_marks[wid][2] and not res.get("isError")):
+                    self.drop_mark(wid)
+                    r.decided.add(name_of(mark))
+                    self.note(f"human check gone from window {wid}", kind="bot check")
+            elif clear is not None and whole:
+                self.drop_clearance(wid)
                 r.decided.add(name_of(mark))
                 self.note(f"human check gone from window {wid}", kind="bot check")
-        elif clear is not None and whole:
-            self.drop_clearance(wid)
-            r.decided.add(name_of(mark))
-            self.note(f"human check gone from window {wid}", kind="bot check")
-        elif whole and checked:
-            self.drop_mark(wid)                   # a whole read without a check: what an earlier one showed is gone
+            elif whole and checked:
+                self.drop_mark(wid)                   # a whole read without a check: what an earlier one showed is gone
 
     def drop_mark(self, wid):
-        """A window's mark ends (lifted, 30 minutes on, its window gone): what the check showed (bot_seen) and a
-        hand-back it missed (bot_missed) go with it. Every path that drops a mark goes through here."""
-        self.bot_marks.pop(wid, None)
-        self.bot_seen.pop(wid, None)
-        self.bot_missed.pop(wid, None)
+        """A window's mark ends (lifted, 30 minutes on, its window gone): what the check showed (bot_seen), a hand-back
+        it missed (bot_missed) and its life's restart (bot_life) go with it. Every path that drops a mark goes through
+        here."""
+        with self.bot_lock:
+            self.bot_marks.pop(wid, None)
+            self.bot_seen.pop(wid, None)
+            self.bot_missed.pop(wid, None)
+            self.bot_life.pop(wid, None)
 
     def expire_marks(self, now):
         """Marks past their life end (mark_ended: BOT_MARK_MAX_S, measured at an open captcha handoff's opening while
         it's open), through drop_mark (with what their check showed and a hand-back they missed), so a read or a call
         after them starts afresh. Run after bot_handed_back, which measures a mark's age at the handoff's opening and
         restarts a mark it couldn't clear at the hand-back."""
-        old = [w for w, m in self.bot_marks.items() if now - m[2] > BOT_MARK_MAX_S]
-        if not old:
-            return
-        opened = open_captcha(now)
-        for w in old:
-            if mark_ended(self.bot_marks[w][2], now, opened):
-                self.drop_mark(w)
+        with self.bot_lock:
+            old = [w for w in list(self.bot_marks) if now - self.mark_start(w) > BOT_MARK_MAX_S]
+            if not old:
+                return
+            opened = open_captcha(now)
+            for w in old:
+                if w in self.bot_marks and mark_ended(self.mark_start(w), now, opened):
+                    self.drop_mark(w)
+
+    def mark_start(self, wid):
+        """When a mark's life started: its own time (the read that marked it last), or the hand-back that kept it
+        (bot_life), whichever is later. The lift after a handoff reads the mark's own time, never this."""
+        m = self.bot_marks.get(wid)
+        t = m[2] if m else 0.0
+        return max(t, self.bot_life.get(wid, t))
 
     def drop_clearance(self, wid):
         """A window's clearance ends (a change, the check gone, BOT_CHECK, 30 minutes, its window gone): with what its
         check showed and any hand-back missed there."""
-        self.bot_cleared.pop(wid, None)
-        self.bot_seen.pop(wid, None)
-        self.bot_missed.pop(wid, None)
+        with self.bot_lock:
+            self.bot_cleared.pop(wid, None)
+            self.bot_seen.pop(wid, None)
+            self.bot_missed.pop(wid, None)
 
     def keep_rows(self, sc, args, res, wid, rows):
         """Which rows of this read are the check's widget and which it can't place (look's r.bot_rows:
@@ -203,36 +219,38 @@ class HumanChecks:
         at that moment, read at most BOT_MARK_MAX_S before the handoff opened, is cleared by them (bot_cleared) when a
         whole read showed its check (bot_seen), with the check's kind, the window's title and site, and what the marks
         matched; one with no whole read of its check stays marked (bot_missed: its next mark's note says why), its 30
-        minutes restarted at the hand-back, so expire_marks doesn't end it at once. Once per handoff (bot_handback)."""
-        if self.bot_mode != "on" or not self.bot_marks:
-            return
-        try:
-            rec = owners.handoff_record()
-        except Exception:
-            return
-        now = time.time() if now is None else now
-        if not owners.handed_back(rec, why="captcha", now=now) or rec["id"] == self.bot_handback:
-            return
-        self.bot_handback = rec["id"]
-        at = rec["ended"]
-        for wid, (kind, pid, t) in list(self.bot_marks.items()):
-            if t > at or rec["opened"] - t > BOT_MARK_MAX_S or now - at > BOT_MARK_MAX_S:
-                continue
-            seen = self.bot_seen.get(wid)
-            if not seen or seen["kind"] != kind or seen["matches"] is None:
-                self._remember(self.bot_missed, wid, at, MAX_SEEN)
-                self.bot_marks[wid] = (kind, pid, max(t, at))   # it stays marked, its 30 minutes from the hand-back
-                self.note(f"bot check: the person handed the computer back, but no whole read showed the check in "
-                          f"window {wid}: it stays marked", kind="bot check")
-                continue
-            self.drop_mark(wid)                       # what it showed is the clearance's now: a later mark needs a new one
-            while len(self.bot_cleared) >= MAX_SEEN and wid not in self.bot_cleared:
-                self.drop_clearance(next(iter(self.bot_cleared)))
-            self._remember(self.bot_cleared, wid, {"kind": kind, "pid": pid, "at": at, "title": seen["title"],
-                                                   "site": seen["site"], "matches": seen["matches"],
-                                                   "mode": self.bot_mode}, MAX_SEEN)
-            self.note(f"bot check: the person handled the check in window {wid} (they handed the computer back)",
-                      kind="bot check")
+        minutes restarted at the hand-back (bot_life; its own time, which the lift after a handoff reads, stays), so
+        expire_marks doesn't end it at once. Once per handoff (bot_handback). Under bot_lock."""
+        with self.bot_lock:
+            if self.bot_mode != "on" or not self.bot_marks:
+                return
+            try:
+                rec = owners.handoff_record()
+            except Exception:
+                return
+            now = time.time() if now is None else now
+            if not owners.handed_back(rec, why="captcha", now=now) or rec["id"] == self.bot_handback:
+                return
+            self.bot_handback = rec["id"]
+            at = rec["ended"]
+            for wid, (kind, pid, t) in list(self.bot_marks.items()):
+                if t > at or rec["opened"] - t > BOT_MARK_MAX_S or now - at > BOT_MARK_MAX_S:
+                    continue
+                seen = self.bot_seen.get(wid)
+                if not seen or seen["kind"] != kind or seen["matches"] is None:
+                    self._remember(self.bot_missed, wid, at, MAX_SEEN)
+                    self.bot_life[wid] = max(t, at)   # it stays marked: its 30 minutes from the hand-back
+                    self.note(f"bot check: the person handed the computer back, but no whole read showed the check in "
+                              f"window {wid}: it stays marked", kind="bot check")
+                    continue
+                self.drop_mark(wid)                   # what it showed is the clearance's now: a new mark needs its own
+                while len(self.bot_cleared) >= MAX_SEEN and wid not in self.bot_cleared:
+                    self.drop_clearance(next(iter(self.bot_cleared)))
+                self._remember(self.bot_cleared, wid, {"kind": kind, "pid": pid, "at": at, "title": seen["title"],
+                                                       "site": seen["site"], "matches": seen["matches"],
+                                                       "mode": self.bot_mode}, MAX_SEEN)
+                self.note(f"bot check: the person handled the check in window {wid} (they handed the computer back)",
+                          kind="bot check")
 
     def call_specs(self, name, args):
         """The target specs of every part of an acting call, by bot_target's rules: run_steps' steps (step_windows) and
@@ -274,16 +292,23 @@ class HumanChecks:
         if name not in ACTING:
             return None
         now = time.time()
-        self.bot_handed_back(now)
-        self.expire_marks(now)                        # 30 minutes on, it's no longer the check that was seen
+        with self.bot_lock:
+            self.bot_handed_back(now)
+            self.expire_marks(now)                    # 30 minutes on, it's no longer the check that was seen
+            if not self.bot_marks:
+                return None
+        # A request to the driver: never under bot_lock (its answer comes on the reader that marks reads under it).
         live = self.named_windows()
-        if live is not None and self.named_complete():
-            ids = {w["window_id"] for w in live}
-            for w in [w for w in self.bot_marks if w not in ids]:
-                self.drop_mark(w)                     # the window has gone (closed, or a new runtime)
-        if not self.bot_marks:
+        complete = live is not None and self.named_complete()
+        with self.bot_lock:
+            if complete:
+                ids = {w["window_id"] for w in live}
+                for w in [w for w in list(self.bot_marks) if w not in ids]:
+                    self.drop_mark(w)                     # the window has gone (closed, or a new runtime)
+            marks = collections.OrderedDict(self.bot_marks)   # what this call is decided on
+        if not marks:
             return None
-        first = next(iter(self.bot_marks.items()))
+        first = next(iter(marks.items()))
         if name == "run_script":
             return first[0], first[1][0]              # a script can reach any window: the hub can't place its calls
         if any(desktop_pixels(t, a, batch) for t, a, _s, batch in self.call_parts(name, args)):
@@ -296,18 +321,18 @@ class HumanChecks:
             wins = self.spec_windows(spec)
             if wins:
                 for w in wins:
-                    if w in self.bot_marks:
-                        return w, self.bot_marks[w][0]
+                    if w in marks:
+                        return w, marks[w][0]
                 continue
             pid = spec.get("pid")
             if _int(pid):
-                for w, (kind, mpid, _t) in self.bot_marks.items():
+                for w, (kind, mpid, _t) in marks.items():
                     if mpid == pid:
                         return w, kind
             if any(isinstance(spec.get(k), str) and spec.get(k).strip() for k in ("app", "window")):
                 for w in self.resolve_named(spec, every=True) or []:
-                    if w["window_id"] in self.bot_marks:
-                        return w["window_id"], self.bot_marks[w["window_id"]][0]
+                    if w["window_id"] in marks:
+                        return w["window_id"], marks[w["window_id"]][0]
         return None
 
     def spec_windows(self, spec):
@@ -332,53 +357,60 @@ class HumanChecks:
         if name not in ACTING:
             return None
         now = time.time()
-        for w in [w for w, c in self.bot_cleared.items() if not self.clearance_holds(w, c, now)]:
-            self.drop_clearance(w)
-        live = self.named_windows()
-        if live is not None and self.named_complete():
-            ids = {w["window_id"] for w in live}
-            for w in [w for w in self.bot_cleared if w not in ids]:
-                self.drop_clearance(w)                # the window has gone (closed, or a new runtime)
-        if not self.bot_cleared:
+        with self.bot_lock:
+            for w in [w for w, c in list(self.bot_cleared.items()) if not self.clearance_holds(w, c, now)]:
+                self.drop_clearance(w)
+            if not self.bot_cleared:
+                return None
+        live = self.named_windows()                   # a request to the driver: never under bot_lock (bot_target)
+        complete = live is not None and self.named_complete()
+        with self.bot_lock:
+            if complete:
+                ids = {w["window_id"] for w in live}
+                for w in [w for w in list(self.bot_cleared) if w not in ids]:
+                    self.drop_clearance(w)            # the window has gone (closed, or a new runtime)
+            cleared = collections.OrderedDict(self.bot_cleared)   # what this call is decided on
+            rows = dict(self.bot_rows)
+        if not cleared:
             return None
-        w, c = next(iter(self.bot_cleared.items()))
+        w, c = next(iter(cleared.items()))
         if name == "run_script":
             return w, c["kind"], "unclear", c["at"]   # its calls can't be placed or told apart from the widget
         for tool, a, specs, batch in self.call_parts(name, args):
             if desktop_pixels(tool, a, batch):
                 return w, c["kind"], "pixels", c["at"]
             for spec in specs:
-                for cw in self.cleared_reach(spec):
-                    why = self.cleared_why(cw, tool, a)
+                for cw in self.cleared_reach(spec, cleared):
+                    why = self.cleared_why(cw, tool, a, rows)
                     if why:
-                        cc = self.bot_cleared[cw]
+                        cc = cleared[cw]
                         return cw, cc["kind"], why, cc["at"]
         return None
 
-    def cleared_reach(self, spec):
-        """The cleared windows a target spec could reach, by bot_target's rules: its window_id and its element token's
-        window (spec_windows), else the windows of its pid and those an app or title could resolve to. A token whose read
-        the hub can't place (token_unplaced), a name it can't resolve against a whole window list, or a part it can't
-        place (UNPLACED) could be any of them."""
+    def cleared_reach(self, spec, cleared):
+        """The cleared windows (cleared: bot_cleared as this call is decided on) a target spec could reach, by
+        bot_target's rules: its window_id and its element token's window (spec_windows), else the windows of its pid and
+        those an app or title could resolve to. A token whose read the hub can't place (token_unplaced), a name it can't
+        resolve against a whole window list, or a part it can't place (UNPLACED) could be any of them."""
         if not isinstance(spec, dict):
             return []
         if spec is UNPLACED or self.token_unplaced(spec):
-            return list(self.bot_cleared)
+            return list(cleared)
         wins = self.spec_windows(spec)
         if wins:
-            return [w for w in wins if w in self.bot_cleared]
+            return [w for w in wins if w in cleared]
         out = []
         pid = spec.get("pid")
         if _int(pid):
-            out += [w for w, c in self.bot_cleared.items() if c["pid"] == pid]
+            out += [w for w, c in cleared.items() if c["pid"] == pid]
         if any(isinstance(spec.get(k), str) and spec.get(k).strip() for k in ("app", "window")):
             found = self.resolve_named(spec, every=True)
             if found is None or not self.named_complete():
-                return list(self.bot_cleared)
-            out += [w["window_id"] for w in found if w["window_id"] in self.bot_cleared]
+                return list(cleared)
+            out += [w["window_id"] for w in found if w["window_id"] in cleared]
         return list(dict.fromkeys(out))
 
-    def cleared_why(self, wid, tool, a):
+    def cleared_why(self, wid, tool, a, rows):
         """Why a call (or step) of tool with args a, reaching window wid whose check the person handled, is refused, or
         None: "widget" for an element token on one of the widget's rows (as the whole read that handed the token out
         showed them: bot_rows, botcheck.widget_rows); "pixels" for pixel input (the hub can't tell where the widget is)
@@ -386,7 +418,8 @@ class HumanChecks:
         named any other way (a role, name, index or page ref: a page tool's input there), a token from a read the hub
         didn't see whole showing the check or a row that read couldn't place, or set_value with no element. Scrolling
         and pointer moves (FREE_TOOLS, a page's scroll), keys sent to the focused element, and navigating or answering
-        a page's dialog stay allowed: those aren't policed (SECURITY.md "Human checks on screen")."""
+        a page's dialog stay allowed: those aren't policed (SECURITY.md "Human checks on screen"). rows: bot_rows as
+        this call is decided on (bot_cleared_target's snapshot)."""
         if tool in FREE_TOOLS or not isinstance(a, dict):
             return None
         if tool in PAGE_TOOLS:
@@ -405,7 +438,7 @@ class HumanChecks:
         tok = a.get("element_token")
         if tok not in (None, ""):
             m = TOKEN_RE.match(tok) if isinstance(tok, str) else None
-            seen = self.bot_rows.get(m.group(1)) if m else None
+            seen = rows.get(m.group(1)) if m else None
             if seen is None or seen[0] != wid:
                 return "unclear"
             why = botcheck.row_verdict(seen[1], int(tok.rsplit(":", 1)[1]))
@@ -451,14 +484,17 @@ HOLD_ALL = float("-inf")           # open_captcha when the handoff record can't 
 
 
 def open_captcha(now):
-    """The opening time of the captcha handoff open now (or of a handoff record that can't be read, which reads as
-    open: it fails closed), which a mark's age is measured at while it's open; None when there's none; HOLD_ALL when
-    the record can't be asked. A handoff that ended (done, cancelled, timed out) holds nothing."""
+    """The opening time of the captcha handoff open now, which a mark's age is measured at while it's open; None when
+    there's none; HOLD_ALL (every mark held: it fails closed) for a handoff record that can't be read, which reads as
+    open until its deadline, and when the record can't be asked. A handoff that ended (done, cancelled, timed out)
+    holds nothing."""
     try:
         rec = owners.open_handoff(now)
     except Exception:
         return HOLD_ALL
-    if rec and (rec.get("unreadable") or rec.get("why") == "captcha"):
+    if rec and rec.get("unreadable"):
+        return HOLD_ALL                           # its opening isn't known (that time is the file's): hold every mark
+    if rec and rec.get("why") == "captcha":
         opened = rec.get("opened")
         return opened if isinstance(opened, (int, float)) and not isinstance(opened, bool) else HOLD_ALL
     return None
@@ -508,7 +544,8 @@ def mark_failed(hub, r):
     wid = window_of(r.sc, r.args)
     held = hub.bot_marks.get(wid) if wid is not None else None
     now = time.time()
-    if held and now - held[2] > BOT_MARK_MAX_S and mark_ended(held[2], now, open_captcha(now)):
+    start = max(held[2], hub.bot_life.get(wid, held[2])) if held else 0.0
+    if held and now - start > BOT_MARK_MAX_S and mark_ended(start, now, open_captcha(now)):
         held = None                               # past its life: the next read or call ends it (expire_marks)
     hub_notes.add(r.res, botcheck.unchecked_note(wid, held[0] if held else None, hub.host_of(r.client)), front=True)
 

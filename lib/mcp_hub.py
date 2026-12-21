@@ -792,7 +792,12 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
         self.bot_cleared = collections.OrderedDict()     # window id -> a check the person handled (a hand-back)
         self.bot_rows = collections.OrderedDict()        # snapshot id -> (window id, the check's widget rows there)
         self.bot_missed = collections.OrderedDict()      # window id -> a hand-back that couldn't clear it (no whole read)
+        self.bot_life = collections.OrderedDict()        # window id -> when a hand-back that kept its mark restarted it
         self.bot_handback = None                         # the last handoff whose hand-back was applied
+        # The bot check's state (bot_marks, bot_seen, bot_cleared, bot_rows, bot_missed, bot_life, bot_handback): every
+        # change, and every decision on more than one entry, holds bot_lock (reads at RESULT on the driver's reader,
+        # acting calls on their clients' threads, a runtime's reset); never held across a request to the driver.
+        self.bot_lock = threading.RLock()
         self.renewing = False                            # the hub's own reconnect after an input reset (renew_after_reset)
         self.handoff_seen = 0.0                          # the last time a call met an open handoff
         self.tracer = traces.Recorder(self.settings["run_dir"])   # metacomputer trace (lib/traces.py)
@@ -1602,15 +1607,18 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
         self.recordings.clear()
         self._live = (0.0, -1, None)
         self.browser_targets.clear()    # the page tools' target ids are the earlier connection's
-        self.bot_rows.clear()           # snapshot ids of the earlier connection: tokens from a whole read after it
-        if not self.renewing:
-            # A new runtime: window ids and pids of an earlier one may be reused. The hub's own reconnect after an input
-            # reset (renew_after_reset) is the same computer with the same windows: their marks, the checks they showed
-            # and the person's clearances stay, tied to the window, its site and its check (never a snapshot id).
-            self.bot_marks.clear()
-            self.bot_seen.clear()
-            self.bot_cleared.clear()
-            self.bot_missed.clear()
+        with self.bot_lock:
+            self.bot_rows.clear()       # snapshot ids of the earlier connection: tokens from a whole read after it
+            if not self.renewing:
+                # A new runtime: window ids and pids of an earlier one may be reused. The hub's own reconnect after an
+                # input reset (renew_after_reset) is the same computer with the same windows: their marks, the checks
+                # they showed and the person's clearances stay, tied to the window, its site and its check (never a
+                # snapshot id).
+                self.bot_marks.clear()
+                self.bot_seen.clear()
+                self.bot_cleared.clear()
+                self.bot_missed.clear()
+                self.bot_life.clear()
 
     def connect(self):
         """None when connected, else a message for the caller."""
