@@ -3971,6 +3971,32 @@ def bot_check_recheck_checks():
               "read then says to read it whole, and a hand-back clears nothing", gone
               and "read it whole before you hand it over" in res.text and "didn't clear it" not in res.text
               and W in r.hub.bot_marks and W not in r.hub.bot_cleared, (gone, res.text[:400]))
+        # A read after a mark's 30 minutes, with no call between: the mark ends first, with what it showed.
+        fresh(r)
+        read(h)
+        r.hub.bot_missed[W] = time.time()
+        kind, pid, _t = r.hub.bot_marks[W]
+        r.hub.bot_marks[W] = (kind, pid, time.time() - 31 * 60)
+        res, _sid = read(h, query="robot")
+        stale = W in r.hub.bot_seen or "didn't clear it" in res.text
+        handed()
+        read(h)
+        check("a read 31 minutes after a mark, with no call between, ends that mark first, with what its check showed "
+              "and a missed hand-back: the narrow read's note says to read it whole, and a hand-back then clears "
+              "nothing",
+              not stale and "read it whole before you hand it over" in res.text and W in r.hub.bot_marks
+              and W not in r.hub.bot_cleared, (stale, res.text[:400]))
+        fresh(r)
+        read(h)
+        kind, pid, _t = r.hub.bot_marks[W]
+        r.hub.bot_marks[W] = (kind, pid, time.time() - 31 * 60)
+        page["tree"] = "x" * (botcheck.MAX_SCAN + 1)
+        set_windows([others[0], page, others[1]])
+        res, _sid = read(h)
+        check("…and a read it can't check after those 30 minutes doesn't say the mark stays: it has ended",
+              W not in r.hub.bot_marks and "still counts as showing" not in res.text
+              and "couldn't check all of this read" in res.text, res.text[:300])
+        show()
         fresh(r)
         read(h)
         r.hub.bot_missed[W] = time.time()

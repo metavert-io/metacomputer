@@ -467,13 +467,26 @@ def human_checks_checks():
           and human_checks.desktop_pixels("click", {}, {"scope": "desktop"})
           and not human_checks.desktop_pixels("move_cursor", {"scope": "desktop", "x": 1, "y": 1})
           and not human_checks.desktop_pixels("click", {"window_id": 7}))
+    # mark's failure step: a mark past its 30 minutes isn't one that stays.
+    import time as _time
+
+    def failed_note(when):
+        hub = Stand(bot_marks={7: ("recaptcha", 50, when)})
+        r = hubguards.Result({"tool": "get_window_state", "client": None, "args": {"window_id": 7}}, {},
+                             {"content": [{"type": "text", "text": "x"}], "structuredContent": {"window_id": 7}}, None)
+        human_checks.mark_failed(hub, r)
+        return r.res["content"][0]["text"]
+    check("mark_failed: a read that couldn't be checked says a live mark stays, never one past its 30 minutes",
+          "still counts as showing" in failed_note(_time.time() - 60)
+          and "still counts as showing" not in failed_note(_time.time() - human_checks.BOT_MARK_MAX_S - 60))
     # The marked window's gate and the cleared one's read pixel input on the desktop alike (desktop_pixels).
     hub = Stand(bot_mode="on", bot_marks=collections.OrderedDict({7: ("recaptcha", 50, 1e18)}), bot_cleared={},
                 bot_missed={}, bot_seen={}, snapshots={}, bot_handed_back=lambda now: None,
                 named_windows=lambda: None, named_complete=lambda: False, step_windows=lambda a: [
                     (0, t, s, [targets.window_keys(s)]) for t, s in targets.steps_of(a)],
                 page_window=lambda a: None)
-    for meth in ("bot_target", "call_specs", "call_parts", "token_unplaced", "spec_windows"):
+    for meth in ("bot_target", "call_specs", "call_parts", "token_unplaced", "spec_windows", "expire_marks",
+                 "drop_mark"):
         setattr(hub, meth, getattr(human_checks.HumanChecks, meth).__get__(hub))
     desk = [("click", {"scope": "desktop", "x": 300, "y": 400}), ("click", {"scope": "desktop"}),
             ("drag", {"scope": "desktop", "from_x": 10, "from_y": 10, "to_x": 300, "to_y": 400}),

@@ -4943,13 +4943,17 @@ def widget_rule():
 
 def marks_end_whole():
     """Every path that drops a bot-check mark or clearance drops what its check showed and a missed hand-back with it
-    (drop_mark, drop_clearance): lifted, 30 minutes on, its window gone, the clearance ended."""
+    (drop_mark, drop_clearance): lifted, 30 minutes on (expire_marks, at a call and at a read, after the hand-back is
+    applied and before the read's mark), its window gone, the clearance ended."""
     hc = raw("lib/hubguards/human_checks.py")
     body = hub_fn("drop_mark")
     return (all(f"self.{t}.pop(wid, None)" in body for t in ("bot_marks", "bot_seen", "bot_missed"))
             and all(f"self.{t}.pop(wid, None)" in hub_fn("drop_clearance") for t in ("bot_cleared", "bot_seen", "bot_missed"))
             and hc.count("self.bot_marks.pop(") == 1 and hc.count("self.bot_cleared.pop(") == 1
-            and "self.drop_mark(w)                         # 30 minutes on" in hub_fn("bot_target")
+            and "self.drop_mark(w)" in hub_fn("expire_marks") and "self.expire_marks(now)" in hub_fn("bot_target")
+            and 0 <= hub_fn("mark_bot_check").find("self.bot_handed_back(now)")
+            < hub_fn("mark_bot_check").find("self.expire_marks(now)")
+            < hub_fn("mark_bot_check").find("self._remember(self.bot_marks")
             and "self.drop_mark(w)                     # the window has gone" in hub_fn("bot_target"))
 
 

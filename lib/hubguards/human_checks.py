@@ -80,6 +80,7 @@ class HumanChecks:
         kind, checked, matches = r.bot_scan if r.bot_scan is not None else (None, False, None)
         now = time.time()
         self.bot_handed_back(now)
+        self.expire_marks(now)                    # a mark past its 30 minutes ends before this read is looked at
         clear = self.bot_cleared.get(wid)
         if clear is not None and not self.clearance_holds(wid, clear, now):
             self.drop_clearance(wid)
@@ -151,6 +152,13 @@ class HumanChecks:
         self.bot_marks.pop(wid, None)
         self.bot_seen.pop(wid, None)
         self.bot_missed.pop(wid, None)
+
+    def expire_marks(self, now):
+        """Marks older than BOT_MARK_MAX_S end, through drop_mark (with what their check showed and a hand-back they
+        missed), so a read or a call after them starts afresh. Run after bot_handed_back, which measures a mark's age
+        at the handoff's opening."""
+        for w in [w for w, m in self.bot_marks.items() if now - m[2] > BOT_MARK_MAX_S]:
+            self.drop_mark(w)
 
     def drop_clearance(self, wid):
         """A window's clearance ends (a change, the check gone, BOT_CHECK, 30 minutes, its window gone): with what its
@@ -260,8 +268,7 @@ class HumanChecks:
             return None
         now = time.time()
         self.bot_handed_back(now)
-        for w in [w for w, m in self.bot_marks.items() if now - m[2] > BOT_MARK_MAX_S]:
-            self.drop_mark(w)                         # 30 minutes on, it's no longer the check that was seen
+        self.expire_marks(now)                        # 30 minutes on, it's no longer the check that was seen
         live = self.named_windows()
         if live is not None and self.named_complete():
             ids = {w["window_id"] for w in live}
@@ -468,6 +475,8 @@ def mark_failed(hub, r):
     """mark's failure step (run_each): the read says it wasn't checked, and a mark the window has stays."""
     wid = window_of(r.sc, r.args)
     held = hub.bot_marks.get(wid) if wid is not None else None
+    if held and time.time() - held[2] > BOT_MARK_MAX_S:
+        held = None                               # past its 30 minutes: the next read or call ends it (expire_marks)
     hub_notes.add(r.res, botcheck.unchecked_note(wid, held[0] if held else None, hub.host_of(r.client)), front=True)
 
 
