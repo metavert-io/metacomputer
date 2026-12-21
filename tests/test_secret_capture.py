@@ -4281,6 +4281,100 @@ def fix21_checks():
         base_world()
 
 
+def fix22_checks():
+    print("# review fixes, round 22 (a reply on an older driver connection reads nothing of the new runtime's)")
+    V1 = "Tz5Kq1Wm9Rb3" + "Xc7Nd2Hp6Lv8"
+    lab = "Secret access key "
+    W_DESK = 20971560
+    desk_reply, strip_reply, desk = live_desktop()
+    chrome = {"pid": 50, "app": "google-chrome", "title": "Plain", "url": "https://plain.example.com/",
+              "selection": None, "rows": [("text", "Status", "ready")]}
+    term = {"pid": 52, "app": "terminal", "title": "Terminal", "url": None, "selection": None,
+            "rows": [("text", "Output", "make: done")]}
+    both = {str(W_CONSOLE): chrome, str(W_TERM): term}
+    world(windows=both, steps_text=None)
+    r = Running()
+    h = mcomp_sdk.Hub(env=dict(r.env), kind="sdk", timeout=60).connect()
+    cap = r.hub.capture
+    try:
+        def fake(key, tool, args, result, gen=None):
+            r.hub.pending[key] = {"client": None, "id": key, "method": "tools/call",
+                                  "gen": r.hub.up_gen if gen is None else gen, "t0": time.time(),
+                                  "seq": cap.next_seq(), "tool": tool, "args": args}
+            try:
+                r.hub.mask_secrets({"jsonrpc": "2.0", "id": key, "result": result})
+            finally:
+                r.hub.pending.pop(key, None)
+
+        def reset():
+            with cap.lock:
+                cap.displays.clear()
+                for x in list(cap.handles.values()):
+                    cap.handles.pop(x.hid).value = ""
+                cap._sync_shields()
+
+        def rows_of(ws):
+            return {"content": [{"type": "text", "text": "%d windows" % len(ws)}], "structuredContent": {"windows": [
+                {"window_id": int(k), "pid": v["pid"], "app_name": v["app"], "title": v["title"],
+                 "bounds": v.get("bounds") or {"x": 0, "y": 0, "width": 800, "height": 600},
+                 **({"z_index": v["z"]} if "z" in v else {})} for k, v in ws.items()]}}
+        read(h, "list_windows", {})                      # (the hub connected to the driver: its first call)
+        # The re-check's scenario: browser A (pid 50) bound to bt-22 on the old connection; its tab call's reply, with a
+        # key, finishes after a reconnect whose runtime bound bt-22 to browser B (pid 60)
+        old = r.hub.up_gen
+        out = {}
+        for name, gen in (("an older connection's reply", old), ("the current connection's reply", None)):
+            reset()
+            r.hub.up_gen = old + 1
+            try:
+                r.hub._reset_runtime()
+                r.hub.target_pid["bt-22"] = 60           # (the new runtime's own bind read, minting the same id)
+                fake("c122.1" + name[:4], "get_browser_state", {"target_id": "bt-22", "tab_id": "tab-1"},
+                     {"content": [{"type": "text", "text": lab + V1}]}, gen=gen)
+                held = set((cap.displays.get(None) or {}).get("browsers") or ())
+                fake("c122.2" + name[:4], "list_windows", {}, rows_of(both))    # (browser B closed; A still open)
+                out[name] = (held, None in cap.displays)
+            finally:
+                r.hub.up_gen = old
+                r.hub._reset_runtime()
+        check("recheck 21 G1: a tab call's reply an older driver connection's reader finishes after a reconnect looks "
+              "up no target in the new runtime's tables: it holds a browser the hub can't tell, so a list without the "
+              "new runtime's browser doesn't end every window's shield; the current connection's reply holds that "
+              "browser", out["an older connection's reply"] == ({None}, True)
+              and out["the current connection's reply"] == ({60}, False), out)
+        # The same rule for the desktop's records: an older connection's read of the desktop window doesn't count
+        world(windows=desk)
+        counted = {}
+        for name, gen in (("an older connection's read", old), ("the current connection's read", None)):
+            reset()
+            world(steps_text=lab + V1)
+            read(h, "run_steps", {"window_id": W_FF, "steps": [{"tool": "press_key", "args": {"key": "Shift_L"}}]})
+            world(steps_text=None)
+            r.hub.up_gen = old + 1
+            try:
+                r.hub._reset_runtime()
+                fake("c122.3" + name[:4], "list_windows", {}, rows_of(desk))     # (the new runtime's list)
+                fake("c122.4" + name[:4], "get_window_state", {"pid": 1088, "window_id": W_DESK,
+                                                                "include_screenshot": False, "max_elements": 5000},
+                     {"content": [{"type": "text", "text": "window_id=%d pid=1088\n\n- frame = \"Desktop\"\n" % W_DESK}],
+                      "structuredContent": dict(desk_reply)}, gen=(old if gen is not None else None))
+                counted[name] = W_DESK in ((cap.displays.get(None) or {}).get("clean") or set())
+            finally:
+                r.hub.up_gen = old
+                r.hub._reset_runtime()
+        check("recheck 21 G1, the same rule: a desktop window's read an older driver connection's reader finishes "
+              "after a reconnect doesn't count by the new runtime's records; the current connection's does",
+              counted == {"an older connection's read": False, "the current connection's read": True}, counted)
+    finally:
+        try:
+            h.close()
+        except Exception:      # noqa: BLE001
+            pass
+        r.stop()
+        world(steps_text=None)
+        base_world()
+
+
 # --- review fixes, round 8: every window's shield (its own group) ----------------------------------------------------
 def fix8_shield_state_checks():
     print("# review fixes, round 8 (every window's shield, the state): every candidate counted, forms both ways, the "
@@ -6071,6 +6165,7 @@ def main():
         safe("review fixes, round 20 (every window's shield: a page tool's browser)", fix20_browser_checks)
         safe("review fixes, round 21 (an empty list of every window; the browser targets and a reconnect)",
              fix21_checks)
+        safe("review fixes, round 22 (a reply on an older driver connection after a reconnect)", fix22_checks)
         safe("review fixes, round 16 (every window's shield: a tab's picture)", fix16_shield_checks)
         scan_checks()
     finally:

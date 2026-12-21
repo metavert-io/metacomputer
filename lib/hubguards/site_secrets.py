@@ -348,13 +348,15 @@ class SiteSecrets:
         # tab's title or url isn't the active tab's (strength still counts every tab it lists).
         bind_site = site if clean and single_tab(res, tool) else None
         # A browser tab's call: the browsers its tabs are in (the bind read that minted each target said; None: can't
-        # be told). A key it shows keeps every window's display on until a list shows none of them.
-        with self.desk_lock:
-            tab_pids = ({self.target_browser(t) for t in tab_targets(tool, args)} if tab_snapshot(tool, args)
-                        else None)
+        # be told). A key it shows keeps every window's display on until a list shows none of them. A reply on an older
+        # driver connection than the current one looks nothing up: its target ids are that runtime's, and the tables
+        # now hold the new runtime's (a reused id would be another browser), so its browsers can't be told.
+        with self.desk_lock:            # (the targets, read for a tab call's reply)
+            tab_pids = (({self.target_browser(t) for t in tab_targets(tool, args)} if self.same_gen(gen) else {None})
+                        if tab_snapshot(tool, args) else None)
         # A read of one of the guest's own desktop windows that shows no text: read, for every window's shield alone
-        # (its record's request number and the record: desktop_blank).
-        desk = self.desktop_blank(tool, args, res, wid, own) if clean else None
+        # (its record's request number and the record: desktop_blank; none for a reply on an older connection).
+        desk = self.desktop_blank(tool, args, res, wid, own, gen) if clean else None
         # The pid the call names (a nested target's too) and the one its reply names: a page tool's browser is the
         # hub's own pid for its window only when neither disagrees (browser_of).
         sc_ = res.get("structuredContent") if isinstance(res, dict) and isinstance(res.get("structuredContent"),
@@ -497,7 +499,7 @@ class SiteSecrets:
             while len(self.listed_apps) > MAX_LISTED_APPS:
                 self.listed_apps.popitem(last=False)
         return now
-    def desktop_blank(self, tool, args, res, wid, own):
+    def desktop_blank(self, tool, args, res, wid, own, gen=None):
         """(its record's request number, its desk_key) when a read is of one of the guest's own desktop windows and
         shows no text, at least as strictly as a whole read (secretmask.read_problem) bar the missing tree; else None.
         The window is trusted by what the hub's list says of it (its app name, which is its WM_CLASS, its title, its
@@ -514,8 +516,9 @@ class SiteSecrets:
         - a panel's strip: only the driver's metadata fallback (its degraded_reason code, one element: the window, with
           only FALLBACK_KEYS, its actions absent, none or exactly FALLBACK_ACTIONS, labelled with the title), the
           markdown empty or exactly the window's line with the title and that action or none.
-        Anything else fails closed. Such a read counts for every window's shield alone: it ends no window's own
-        display, binds no handle and sets no site."""
+        Anything else fails closed, and so does a reply on an older driver connection than the current one (gen: its
+        call's; the records are the new runtime's). Such a read counts for every window's shield alone: it ends no
+        window's own display, binds no handle and sets no site."""
         if tool != "get_window_state" or own is not None or not isinstance(res, dict) or res.get("isError"):
             return None
         if not isinstance(wid, int) or isinstance(wid, bool):
@@ -525,6 +528,8 @@ class SiteSecrets:
         if args.get("include_accessibility_tree") is False or args.get("capture_mode") == "vision":
             return None
         with self.desk_lock:
+            if not self.same_gen(gen):
+                return None             # (a reply on an older driver connection: the records are the new runtime's)
             ent = self.listed_apps.get(wid)
             rec_seq, rec = (ent[0], dict(ent[1])) if ent is not None and ent[1] is not None else (None, None)
         key = desk_key(rec, desktop_apps(self.env)) if rec else None

@@ -3825,7 +3825,7 @@ hub didn't know yet, or one the call's or the reply's pid disagrees with (its id
 list sent after that read that names the window, and if that list doesn't name it, it closed: then the browser is the
 pid the reply named, gone once a list names no window of it, and without one it can't be told; a list that names no
 window changes no target; at most 256 targets kept, cleared on a driver reconnect, and a reply an older connection's
-reader finishes after that changes none; at most 64
+reader finishes after that changes none (a tab call's reply among them holds a browser it can't tell); at most 64
 browsers, a pid of 0 or past that counting as one it can't place), and for a browser the hub can't place only on a
 restart of the hub; a key only a tab's call alone (not a batch, not `browser_prepare`, naming no pid, window, app or
 element token) or a clean read of one window by a page tool showed ends with that list, any other also needs the reads
@@ -3851,9 +3851,10 @@ own desktop, whose windows the hub trusts by what its own list says of them: the
 title, place and stacking. A window counts as read for every window's shield alone only when all of these hold.
 - The hub's own record of it, from a whole list of every window sent after every window's shield (re)started (newer
   than any reply that changed it; a list that showed a key, or a whole list that no longer names it, leaves it
-  unrecorded; a list that names no window, or a reply on a driver connection a reconnect replaced, changes nothing),
-  names an app the guest's manifest lists as part of its desktop (`desktop_apps`; on Ubuntu the desktop
-  window and the panels; matched whole, in any case), with one of that app's exact titles.
+  unrecorded; a list that names no window, or a reply on a driver connection a reconnect replaced, changes nothing,
+  and such a reply's read of it doesn't count), names an app the guest's manifest lists as part of its desktop
+  (`desktop_apps`; on Ubuntu the desktop window and the panels; matched whole, in any case), with one of that app's
+  exact titles.
 - It's shaped as its kind in that list: the desktop is the only window of its app, at 0,0, at least as wide and as
   high as every other window, every other window's box overlapping it (a window partly past an edge of the screen still
   does) and stacked over it where the list gives a stacking index; a panel counts only for a strip at most 8 px high
