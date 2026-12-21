@@ -1247,7 +1247,8 @@ def session_left(sid):
 
 
 def fake_kernel(m, **over):
-    """A stand-in for the kernel's calls: records them; o["fail"] names the ones that fail. Its view of processes (the
+    """A stand-in for the kernel's calls: records them; o["fail"] names the ones that fail; only o["real"] (used in a
+    forked child, never this test process) makes setsid and setpgid for real. Its view of processes (the
     run's end) is this Mac's own, through libproc (on Linux, the program's own /proc and pidfds); o["stubborn"] adds one
     in the run's session that never stops or dies; o["sendlog"], a file, gets a line "PID SIGNAL" for each signal sent."""
 
@@ -1275,6 +1276,9 @@ def fake_kernel(m, **over):
             self._do("setpgid")
             if self.o["real"]:
                 os.setpgid(0, 0)
+
+        def getsid(self):                           # (real: its own; else as if it led its session)
+            return os.getsid(0) if self.o["real"] else os.getpid()
 
         def prctl(self, option, arg2=0, arg3=0, arg4=0, arg5=0):
             names = {m.PR_SET_PDEATHSIG: "pdeathsig", m.PR_SET_CHILD_SUBREAPER: "subreaper",

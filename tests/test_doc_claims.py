@@ -5171,14 +5171,30 @@ def ro_abi_floor(abi):
     handled: the scratch folder and /dev/null alone get it."""
     m = ro_confiner()
     import vm_shell
+    group = os.getpgrp()                            # (this test process's own: never moved by the stand-in)
 
     def refused(have):
         class K(m.Kernel):
+            """A stand-in: nothing here reaches the real calls (setpgid would move this test process to a group of
+            its own, and fails when it leads its session); any call with an effect it doesn't expect fails."""
+
             def setsid(self):
                 pass
 
+            def setpgid(self):
+                pass
+
+            def getsid(self):
+                return os.getpid()
+
             def prctl(self, option, *a):
                 return 1
+
+            def went_on(self, *a, **kw):
+                raise AssertionError("went on")
+
+            syscall = landlock_add_rule = landlock_restrict_self = seccomp = open_path = close = went_on
+            top_entries = proc_status = pids = member = send = exec = went_on
 
             def machine(self):
                 return "aarch64"
@@ -5203,7 +5219,8 @@ def ro_abi_floor(abi):
             os.close(w)
         return False
     plan = m.landlock_plan(abi, "/s", [("etc", True), ("vmlinuz", False)])
-    return (m.MIN_ABI == abi == 3 and refused(1) and refused(2) and "landlock_old" in vm_shell.CONFINE_STEPS
+    return (m.MIN_ABI == abi == 3 and refused(1) and refused(2) and os.getpgrp() == group
+            and "landlock_old" in vm_shell.CONFINE_STEPS
             and "Linux 6.2" in vm_shell.CONFINE_STEPS["landlock_old"]
             and all(raises_value(lambda a=a: m.landlock_plan(a, "/s", [])) and raises_value(
                 lambda a=a: m.seccomp_program("x86_64", a)) for a in (1, 2))
