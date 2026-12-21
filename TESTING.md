@@ -2686,7 +2686,7 @@ The hub's guards are modules in `lib/hubguards/` (one per guard; `targets.py` is
 share), run by `lib/mcp_hub.py` at fixed points in the order `lib/hubguards/registry.py` lists (CLAUDE.md, the hub's
 bullet; architecture.md, "The hub").
 
-`python3 tests/test_hubguards.py` needs no VM and no driver (268 checks, a few seconds). It checks:
+`python3 tests/test_hubguards.py` needs no VM and no driver (274 checks, a few seconds). It checks:
 - the order: every point's steps, by name, in the order the hub ran its guards before they were modules (ORDER: a change
   here is a change of the guards' behaviour); every hub step a method of the hub's, every other a guard module's
   function; class `Hub` made of exactly the registry's parts, no two of them defining one method, none overridden by
@@ -2766,7 +2766,13 @@ bullet; architecture.md, "The hub").
   line, a failed batch's answer that can't be read step by step, and a batch refused before running anything;
   quotes read line by line (`15" Laptop`, `C:\`, `Buy "now` hiding none of the driver's words, in a failed batch and
   in one that ran; a confirmed step whose line keeps a quote it can't pair uncertain, `C:\` not; a name that runs
-  past a line break; the VM's text after `observation:` read for the words only); where a failing step failed
+  past a line break; the VM's text after `observation:` read for the words only); a batch's read begun only at
+  the driver's own line (no step lines, or after the last step's): a line in it that looks like a step line never
+  one (a batch with no step lines whose read holds `1. click ok: done` still uncertain by its words, fake `ERROR`
+  lines in a failed batch's recovery read adding nothing), `observation: x` not a read, a three-line name holding a
+  read's line uncertain in a call's own answer, a structured message and an earlier step's lines (the batch unclear),
+  and in the last step's name read like the read (its words counted, with quotes left in where they don't pair);
+  where a failing step failed
   (`expect` after a click on "Pay", `action`, or no phase: uncertain; `wait_for` and `find`: not) and a structured
   step reported as not ok; a batch
   that ran with no structured steps (nothing uncertain without the driver's words; by its lines, one per step, where
@@ -2919,7 +2925,8 @@ update the row with the doc's new wording. What it pins:
   files it lists on this checkout, the same in both copies;
 - the replay guard (SECURITY.md, "Uncertain outcomes"): its setting, code, hint and `next_call`; what makes an outcome
   uncertain (the driver's effects, its words only in their fixed forms outside quotes, quotes read line by line, a
-  batch's answer accounted for step by step, a failing step's phase, a structured step not ok, JSON-RPC errors, a
+  batch's read begun only at the driver's own line and never holding a step line, a batch's answer accounted for
+  step by step, a failing step's phase, a structured step not ok, JSON-RPC errors, a
   cancelled call's 30-minute cap and its late answer read by nobody, the deadline left to the driver's answer with no
   cap while the client waits); human pacing's steps mapped back to the caller's; a mark per place; what counts as a
   read and the read-only tools that don't, a batch's own reads (only those the driver runs), and its checks only on

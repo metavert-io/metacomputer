@@ -80,10 +80,12 @@ UNCERTAIN_WORDS = re.compile(
 # The driver puts a name inside "..." as it is, without escaping it: a quote pairs only within its line, and a
 # backslash is no escape. A line left with a quote it can't pair (a name holding one: 15" Laptop) can't be read.
 QUOTED = re.compile(r'"[^"\n]*"|“[^”\n]*”')
-# Where an answer's own read begins, on a line of its own after the driver's lines: "observation: ..." (a batch's
-# observe) or "recovery read: ..." (the read after a failed step). What follows is the VM's text, whose quotes are
-# its own and needn't pair; the driver's words still count there.
-OBSERVED = re.compile(r"(?:observation|recovery read):")
+# Where a batch's read begins, on a line of the driver's own after its step lines, in one of its forms (Cua Driver
+# 0.53.0): "observation: ..." (the batch's observe) or "recovery read: window N ..." (the read after a failed step).
+# What follows is the VM's text: never a step line, and its quotes are its own (they needn't pair); the driver's
+# words still count there (unsure_line). Only a batch's text has one.
+READ_HEAD = re.compile(r"observation: (?:get_window_state (?:ok|ERROR)\b|full read \(|changed since s\w+: \d+ added|"
+                       r"no change since s\w+ \(below\))|recovery read: window \d+ ")
 # A failed batch's answer (no structured steps): its first line, then one line per step that ran, "N. tool ok:
 # message", and the failing one "N. tool ERROR (phase): reason", the phase where it failed: wait_for and find before
 # anything was sent, action while it was being sent, expect after it was. A batch the driver refused as a whole:
@@ -198,43 +200,63 @@ def strip_line(line):
     return s, s.count('"') == 2 * n and "“" not in s and "”" not in s
 
 
-def unsure_line(s, clean, obs):
-    """Does one line (strip_line's) leave an outcome uncertain: the driver's words outside quoted names, or, on a line
-    of the driver's own (before the answer's read: obs False), a quote it can't pair (its words can't be told from a
-    name's)?"""
-    return bool(UNCERTAIN_WORDS.search(s)) or not (clean or obs)
+def read_head(line):
+    """Is this line, of a batch's text, where its read begins (READ_HEAD, at the start of the line, quotes paired)?"""
+    return READ_HEAD.match(line) is not None and strip_line(line)[1]
 
 
-def uncertain_words(text):
-    """Does the driver's text leave an outcome uncertain (unsure_line), read line by line?"""
+def unsure_line(line, read=False):
+    """Does one line leave an outcome uncertain? A line of the driver's own: its words outside quoted names, or a quote
+    it can't pair (its words can't be told from a name's). A line of a batch's read (read: the VM's text, or the rest of
+    a step's name that holds a line in READ_HEAD's form): its quotes needn't pair, and its words count outside quoted
+    names when every quote pairs, anywhere when one doesn't."""
+    s, clean = strip_line(line)
+    if read:
+        return UNCERTAIN_WORDS.search(s if clean else line) is not None
+    return not clean or UNCERTAIN_WORDS.search(s) is not None
+
+
+def uncertain_words(text, batch=False):
+    """Does the driver's text leave an outcome uncertain (unsure_line), read line by line? batch: a batch's text with
+    no step lines, whose read begins at its first line, after the first, in READ_HEAD's form; a step's message or a
+    call's own answer has no read."""
     if not isinstance(text, str):
         return False
-    obs = False
-    for line in text.split("\n"):
-        s, clean = strip_line(line)
-        obs = obs or (clean and bool(OBSERVED.match(s)))
-        if unsure_line(s, clean, obs):
+    read = False
+    for i, line in enumerate(text.split("\n")):
+        read = read or (batch and i > 0 and read_head(line))
+        if unsure_line(line, read):
             return True
     return False
 
 
-def step_lines(text):
+def step_lines(text, final):
     """A batch's step lines ("N. tool ok: message", "N. tool ERROR (phase): reason") by step index: {index: [[tool,
-    "ok:" or "ERROR", the rest of its line, sure]]}, each line read on its own (strip_line). The lines after a step
-    line, up to the next one, are that step's too (a name can run on past a line break): it isn't sure when any of
-    them leaves the outcome uncertain (unsure_line; the VM's text after the answer's read begins is read for the words
-    only)."""
-    out, last, obs = {}, None, False
-    for line in text.split("\n"):
+    "ok:" or "ERROR", the rest of its line, sure]]}, each line read on its own (strip_line), or None when the text
+    can't be read that way. final: the index of the step whose line comes last (the failing step, or the batch's last).
+    The lines after a step line, up to the next one, are that step's too (a name can run on past a line break): it
+    isn't sure when one of them leaves the outcome uncertain (unsure_line). The read begins at the first line, after
+    the first, in READ_HEAD's form once the final step's line (or no step line) came before it; from there no line is a
+    step line, and its words count for the step before it. Such a line before the final step's line could be a line of
+    a step's own name or the read begun early: the text can't be read (None: fails toward uncertain)."""
+    out, last, read = {}, None, False
+    for i, line in enumerate(text.split("\n")):
+        if not read and i > 0 and read_head(line):
+            if last is not None and last < final:
+                return None
+            read = True
+        if read:
+            if last is not None and unsure_line(line, read=True):
+                out[last][-1][3] = False
+            continue
         s, clean = strip_line(line)
         x = FAILED_BATCH_LINE.fullmatch(s if clean else line)
         if x:
-            last, obs = int(x.group(1)) - 1, False
+            last = int(x.group(1)) - 1
             out.setdefault(last, []).append([x.group(2), x.group(3), x.group(4), True])
         elif last is None:
             continue
-        obs = obs or (clean and bool(OBSERVED.match(s)))
-        if unsure_line(s, clean, obs):
+        if unsure_line(line):
             out[last][-1][3] = False
     return out
 
@@ -813,9 +835,10 @@ class Replay:
         steps), "steps": {index: {"ok", "unsure", "win"}}}. Fails toward uncertain: a step its answer doesn't account
         for, accounts for twice, or names with another tool is unsure, and not ok; so is one it reports as not ok
         without saying where it failed (a structured step), a failing step whose phase is action or expect (or isn't
-        given), and a step whose line can't be read (a quote that doesn't pair). A batch that ran without an error and
-        has no structured steps ("run_steps: N/N steps ok"): each step by its line where the text has them, else the
-        text's words for all of them."""
+        given), and a step whose line can't be read (a quote that doesn't pair); a text with a line in its read's form
+        before the last step's line (step_lines) is unclear. A batch that ran without an error and has no structured
+        steps ("run_steps: N/N steps ok"): each step by its line where the text has them, else the text's words for all
+        of them."""
         steps = args.get("steps") if isinstance(args.get("steps"), list) else []
         n = len(steps)
         tools = [pacing.step_parts(st)[0] if isinstance(st, dict) else None for st in steps]
@@ -841,13 +864,16 @@ class Replay:
                 out[k] = {"ok": done and same, "unsure": unsure or not same or not done,
                           "win": win if isinstance(win, dict) else None}
             return {"whole": None, "steps": out}
-        lines = step_lines(text_of(res))
+        text = text_of(res)
 
         def unsure_of(g):
             return not all(x[3] for x in g)
         if not res.get("isError"):
+            lines = step_lines(text, n - 1)
+            if lines is None:
+                return {"whole": "unclear", "steps": {}}
             if not lines:                             # the driver says every step ran: its words decide for all
-                unsure = uncertain_words(text_of(res))
+                unsure = uncertain_words(text, batch=True)
                 return {"whole": None, "steps": {j: {"ok": True, "unsure": unsure, "win": None} for j in range(n)}}
             for j in range(n):                        # one line each, "N. tool ok: ...", with that step's tool
                 g = lines.get(j, [])
@@ -863,6 +889,9 @@ class Replay:
             return {"whole": "unclear", "steps": {}}
         k, total, ran, not_run = (int(x) for x in m.groups())
         if not (1 <= k <= total and ran == k - 1 and total == k + not_run and total == n):
+            return {"whole": "unclear", "steps": {}}
+        lines = step_lines(text, k - 1)
+        if lines is None:
             return {"whole": "unclear", "steps": {}}
         for j in range(n):
             g = lines.get(j, [])

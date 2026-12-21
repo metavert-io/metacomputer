@@ -667,9 +667,14 @@ the hub enforces it (`lib/hubguards/replay.py`).
   it: it puts a name inside quotes as it is, without escaping it, so a quote pairs only within its line and a
   backslash is no escape (`C:\`). A line of the driver's own that keeps a quote it can't pair (a name like
   `15" Laptop`) makes its step uncertain, since its words can't be told from the name's. The lines after a step's
-  line, up to the next step's, are that step's too (a name can run past a line break). The read at the end of a
-  batch's answer (`observation: …`, `recovery read: …`) is the VM's text: its quotes needn't pair, but the driver's
-  words there still count, for the step before it. A batch's answer has to account for each step it was
+  line, up to the next step's, are that step's too (a name can run past a line break). A batch's answer ends with
+  the VM's text when it read a window: its read begins at a line of the driver's own in one of its forms
+  (`observation: full read (…`, `observation: get_window_state ok …`, `recovery read: window N …` and the like),
+  after the last step's line, or after the first line when there are no step lines. Nothing in the read is a step
+  line and its quotes needn't pair, but the driver's words there still count, for the step before it (with the
+  quotes left in, on a line whose quotes don't pair). A step's message and a call's own answer have no read, and a
+  line in the read's form inside a step's name before the last step's line makes the batch's answer unclear (every
+  covered step uncertain). A batch's answer has to account for each step it was
   sent, once and with that step's tool: a step it leaves out, reports twice or names with another tool is uncertain,
   and a later line never clears an earlier one; so is a structured step it reports as not ok, which doesn't say where
   it failed. A failed batch's first line has to agree with the batch (its step count, the failing step, the steps
@@ -772,7 +777,9 @@ connection is ready, tried again every 5 seconds while any wait.
   nothing structured, and only in the forms above. A step message, or the VM's text in a batch's read, whose own
   unquoted text copies one of those forms makes a confirmed step uncertain, as does a name holding a quote on the
   driver's line: that costs a read, never a resend. Where a failing step failed is the driver's word too: a step
-  that failed at `wait_for` or `find` counts as never sent.
+  that failed at `wait_for` or `find` counts as never sent. A line in the read's form inside the last step's own
+  name can't be told from the read: the rest of that step's text is read like the read (the driver's words still
+  count there; its quotes needn't pair).
 - A call aimed by pid alone (no window id) overlaps every window of that app, and is refused after an uncertain
   outcome on any of them.
 - The deadline is checked when the next acting call arrives, not on a timer.

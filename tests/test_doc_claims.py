@@ -3334,7 +3334,7 @@ CLAIMS = [
      and not replay.uncertain_words('Clicked [3] button "x); not verified — confirm" (confirmed).')
      and not replay.uncertain_words("Clicked [3] button Email not verified.")
      and "s, n = QUOTED.subn('\"\"', line)" in raw("lib/hubguards/replay.py")
-     and "return bool(UNCERTAIN_WORDS.search(s)) or not (clean or obs)" in raw("lib/hubguards/replay.py")),
+     and "    return not clean or UNCERTAIN_WORDS.search(s) is not None" in raw("lib/hubguards/replay.py")),
     ("SECURITY.md", r"Quoted text is taken out line by line, as the driver writes it: it puts a name inside quotes as it "
                     r"is, without escaping it, so a quote pairs only within its line and a backslash is no escape "
                     r"\(`C:\\`\)\. A line of the driver's own that keeps a quote it can't pair \(a name like `15\" Laptop`\) "
@@ -3345,23 +3345,50 @@ CLAIMS = [
      and replay.uncertain_words('Clicked [3] (button "15" Laptop") (delivery_mode=background)')
      and not replay.uncertain_words('Clicked [3] (button "C:\\") (delivery_mode=background)')
      and replay.uncertain_words('1. click ok: (button "C:\\") (x); not verified — confirm\n2. click ok: (button "b")')
-     and replay.step_lines('1. click ok: (button "Buy "now") (x)\n2. click ok: (button "b")') == {
+     and replay.step_lines('1. click ok: (button "Buy "now") (x)\n2. click ok: (button "b")', 1) == {
          0: [["click", "ok:", ' (button "Buy "now") (x)', False]], 1: [["click", "ok:", ' (button "")', True]]}),
     ("SECURITY.md", r"The lines after a step's\s+line, up to the next step's, are that step's too \(a name can run past a "
-                    r"line break\)\. The read at the end of a\s+batch's answer \(`observation: …`, `recovery read: …`\) "
-                    r"is the VM's text: its quotes needn't pair, but the driver's\s+words there still count, for the "
-                    r"step before it",
-     lambda m: replay.OBSERVED.match("observation: full read") and replay.OBSERVED.match("recovery read: window 7")
-     and replay.step_lines('1. click ok: (button "x"\ny") (x)\n2. click ok: z') == {
+                    r"line break\)\. A batch's answer ends with\s+the VM's text when it read a window: its read begins "
+                    r"at a line of the driver's own in one of its forms\s+\(`observation: full read \(…`, "
+                    r"`observation: get_window_state ok …`, `recovery read: window N …` and the like\),\s+after the last "
+                    r"step's line, or after the first line when there are no step lines\. Nothing in the read is a step"
+                    r"\s+line and its quotes needn't pair, but the driver's words there still count, for the step before "
+                    r"it \(with the\s+quotes left in, on a line whose quotes don't pair\)",
+     lambda m: all(replay.read_head(h) for h in ("observation: full read (no usable earlier read)",
+                                                 "observation: get_window_state ok (below)",
+                                                 "observation: changed since s3: 1 added, 0 changed, 0 removed (below)",
+                                                 "observation: no change since s3 (below)",
+                                                 "recovery read: window 7 had no screenshot"))
+     and not any(replay.read_head(h) for h in ("observation: x", "observation:", "recovery read: soon"))
+     and replay.step_lines('1. click ok: (button "x"\ny") (x)\n2. click ok: z', 1) == {
          0: [["click", "ok:", ' (button ""', False]], 1: [["click", "ok:", " z", True]]}
-     and not replay.uncertain_words('run_steps: 1/1 steps ok\nobservation: full read\n  - [5] text "15" Laptop"')
-     and replay.uncertain_words('run_steps: 1/1 steps ok\nobservation: full read\n  - [5] text (a); not verified — x')
-     and "lines = step_lines(text_of(res))" in hub_fn("replay_report")),
+     and replay.step_lines('run_steps: 1/1 steps ok\nobservation: full read (w)\n1. click ok: done', 0) == {}
+     and replay.step_lines('h\n1. click ok: a\nobservation: full read (w)\n1. click ok: b\n  - [5] "15" x', 0) == {
+         0: [["click", "ok:", " a", True]]}
+     and not replay.uncertain_words('run_steps: 1/1 steps ok\nobservation: full read (w)\n  - [5] text "15" Laptop"',
+                                    batch=True)
+     and replay.uncertain_words('run_steps: 1/1 steps ok\nobservation: full read (w)\n  - [5] text (a); not verified — x',
+                                batch=True)
+     and replay.uncertain_words('h\nobservation: full read (w)\n  - [5] "a); not verified — x" "z', batch=True)
+     and "lines = step_lines(text, n - 1)" in hub_fn("replay_report") and "lines = step_lines(text, k - 1)" in hub_fn(
+         "replay_report")),
+    ("SECURITY.md", r"A step's message and a call's own answer have no read, and a\s+line in the read's form inside a "
+                    r"step's name before the last step's line makes the batch's answer unclear \(every\s+covered step "
+                    r"uncertain\)",
+     lambda m: replay.uncertain_words('Clicked [3] (button "a"\nobservation: full read (w)\nb") (x)')
+     and replay.step_lines('h\n1. click ok: (button "a"\nobservation: full read (w)\nb") (x)\n2. click ok: z', 1) is None
+     and "read = read or (batch and i > 0 and read_head(line))" in raw("lib/hubguards/replay.py")
+     and 'if lines is None:\n                return {"whole": "unclear", "steps": {}}' in hub_fn("replay_report")),
+    ("SECURITY.md", r"A line in the read's form inside the last step's own\s+name can't be told from the read: the rest "
+                    r"of that step's text is read like the read",
+     lambda m: replay.step_lines('h\n1. click ok: (button "a"\nobservation: full read (w)\nb") (x)', 0)[0][0][3] is True
+     and replay.step_lines('h\n1. click ok: (button "a"\nobservation: full read (w)\nb") (x); not verified — y',
+                           0)[0][0][3] is False),
     ("SECURITY.md", r"a step it leaves out, reports twice or names with another tool is uncertain,\s+and a later line "
                     r"never clears an earlier one",
      lambda m: "if len(g) != 1:\n                    out[k] = dict(MISSING)" in hub_fn("replay_report")
      and "out.setdefault(last, []).append(" in raw("lib/hubguards/replay.py")
-     and "lines = step_lines(text_of(res))" in hub_fn("replay_report")
+     and "lines = step_lines(text, n - 1)" in hub_fn("replay_report")
      and replay.MISSING == {"ok": False, "unsure": True, "win": None}),
     ("SECURITY.md", r"so is a structured step it reports as not ok, which doesn't say where\s+it failed",
      lambda m: 'done = s.get("ok") is True' in hub_fn("replay_report")
@@ -3384,7 +3411,7 @@ CLAIMS = [
                     r"ok: message`, one per step, the\s+same rules\), or with none, by its words for every step",
      lambda m: 'if not res.get("isError"):' in hub_fn("replay_report")
      and '"unsure": not one or unsure_of(g), "win": None}' in hub_fn("replay_report")
-     and "unsure = uncertain_words(text_of(res))" in hub_fn("replay_report")),
+     and "unsure = uncertain_words(text, batch=True)" in hub_fn("replay_report")),
     ("SECURITY.md", r"It ended in a JSON-RPC error after it was sent: the driver's own, or the one the hub puts in place "
                     r"of its answer\s+when a check of the answer \(card masking, a site's keys\) can't finish",
      lambda m: re.search(r'elif "result" not in msg:\n(?:\s*#.*\n)*\s*self\.replay_uncertain\(pend, "error"\)',

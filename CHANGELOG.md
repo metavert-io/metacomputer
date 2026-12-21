@@ -15,6 +15,8 @@ All notable changes to metacomputer are recorded here. The format follows
   `suspected_noop` or `partial` (where it gives nothing structured, a `run_steps` step's or a failed batch's words
   that it wasn't verified, only in the driver's fixed forms and with quoted names taken out line by line, since the
   driver doesn't escape them: a line of its own that keeps a quote it can't pair counts as uncertain; a batch's
+  read of a window, which begins only at the driver's own line after its step lines, is the VM's text, never a step
+  line, where the driver's words still count; a batch's
   answer that leaves a step out, repeats one or can't be matched to the steps counts as uncertain, and so do a
   structured step it reports as not ok and a failing step that failed in its `action` or `expect` phase or names
   none, but not one that failed at `wait_for` or `find`, before anything was sent); it ended in a JSON-RPC error
