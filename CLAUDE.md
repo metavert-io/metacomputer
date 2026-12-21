@@ -280,7 +280,16 @@ project; its [DESKTOP.md](skills/metacomputer/DESKTOP.md) holds the desktop rule
   never cuts a running call off; element tokens and snapshot ids are the hub's own per driver runtime (`tag_ids` /
   `untag_ids`; another runtime's are refused before any guard); `input-reset` runs during a handoff only at the user's
   own terminal (`for_cli`); a reset opening left pending (an agent call still running) is made by the command that
-  waits for that handoff once nothing runs (`at_open_handoff`), the same way. While a handoff is open the hub keeps a
+  waits for that handoff once nothing runs (`at_open_handoff`), the same way. The live view's server
+  (`lib/live_view_reset.py`, the guest's `parts.live_view_reset` sent over SSH) is restarted when it has fallen behind
+  on its viewers' input only at moments a person takes over: opening a handoff (after the announcement, before the
+  dialog, the panel and the instructions, the lock held shared and only while that handoff is open; its time limit
+  counts from then),
+  `view --open` (at the user's terminal always; anyone else under the dispatch lock held shared from the look to the
+  answer, never during a handoff, only a read while another controller is active) and the user's own `input-reset`; an
+  agent's `input-reset` only reads it (never drop a live view a person may be watching; it looks at the handoff again
+  under the lock held shared, and isn't run after the devices' part's exit 3 or 4), and its answer is numbers and
+  fixed words only; an interrupted run ends its SSH command's process group. Keep session-init's x11vnc flags and the program's the same (test_guests). While a handoff is open the hub keeps a
   browser `browser_prepare` launched alive with a read in its driver session (Cua Driver ends idle sessions after 5
   minutes; it looks at the handoff again under the owners lock right before each read). The Hand back panel
   (`HANDBACK_PANEL`; lib/handoff.py `run_panel`, `lib/handback_panel.js`) answers only to a click in its macOS window:

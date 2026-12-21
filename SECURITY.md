@@ -751,7 +751,11 @@ The VM runs a VNC server (x11vnc) for its desktop. The gateway forwards it to
 `127.0.0.1:VNC_PORT` on your Mac only, and the VM's firewall admits it only from
 the gateway. Lume's own VNC server as Lume starts it, which listens on every
 interface, is never started: a macOS computer's live view is mcomp-vm's loopback
-mode of it ([below](#a-macos-computers-live-view)).
+mode of it ([below](#a-macos-computers-live-view)). x11vnc runs with `-allinput`, so it
+keeps up with a viewer's input; one that has fallen behind anyway (or a VM built before
+that) is restarted before a person takes over
+([below](#handing-the-computer-to-you-metacomputer-handoff), "A live view server that has
+fallen behind").
 
 **The password** is random, 8 characters (VNC's own authentication uses at most
 8), made at each build and kept where `VNC_PASSWORD_STORE` says: the login
@@ -1050,6 +1054,38 @@ reaches a wrong element. While an answer's ids are translated, every mapping it 
 make room for a new one without forgetting one of them, the answer is refused whole. Reads never restart the driver and never claim the computer (they
 don't use its input devices): a token read before the restart is refused at its first use after it, and reading
 again then gives tokens that work. Nothing else restarts the driver for a reset.
+
+**A live view server that has fallen behind.** x11vnc reads a viewer's input (pointer motion, keys, update requests)
+more slowly than a viewer can send it unless it runs with `-allinput`: a viewer left connected for days builds a
+backlog in its socket's receive queue (megabytes, drained at a few hundred bytes a second), and each click or key then
+waits behind hours of old input, which still lands later in whatever window is in front. New builds start it with
+`-allinput` (session-init). For VMs built before that too, opening a handoff and `metacomputer view --open` send a
+small program over SSH (`guests/ubuntu/live_view_reset.py`, the guest's `parts.live_view_reset`; it isn't part of the
+image) that reads the largest receive queue on the live view's port and, when it's over 64 KiB or x11vnc runs without
+`-allinput`, stops x11vnc and starts it again as session-init does, with `-allinput`: every viewer is dropped, and the
+input queued for it with them, and the message says so in one line (reconnect if your viewer was open). The handoff
+runs it after the input reset and the announcement, with the dispatch lock let go (it doesn't touch the driver; it
+holds the lock shared while it runs, and sends nothing once that handoff has ended), and before the dialog, the panel
+and the instructions: one line says it's checking first, one more what it did, so you have nothing to click while it
+runs, and the handoff's time limit counts from when it has ended. Until then its record has 100 s more than that
+limit (the slowest the input reset and this check can take, and a margin; never more than 2 h in all), so a short
+limit can't run out during them and let an agent act; a time limit is never given again to a handoff that has ended
+or run out. A stop of the command before you were shown the handoff shows it then (the dialog, the panel, the
+instructions), and announces it then if that hadn't happened yet (recorded, and queued for the sinks rather than
+waited for; an event recorded before the stop, even while it waited for a sink, isn't recorded again), so a handoff
+never stays open with nothing shown or told. With no SSH to the VM, a guest with no input reset of its own still
+says its live view's server couldn't be checked. `view --open` runs it before Screen Sharing opens: at your own
+terminal always; from anything else (an agent, the dialog's button) under the dispatch lock held shared from its
+look until the guest has answered, so a handoff can't open in between, never while a handoff is open, and only a read
+while another controller is active, as view --open's input reset (for any guest that has the program, whether or not
+it has an input reset to do; so does `input-reset`).
+`metacomputer input-reset` at your own terminal does it too; an agent's `input-reset` only reads the queue and says what
+you can run. It looks at the handoff again itself, under the dispatch lock held shared until the guest has answered,
+and isn't run at all once the devices' part has said not now (exit 3) or that you have the computer (exit 4). So an
+agent's command doesn't drop a live view a person may be watching. Its answer is one line read with
+a size limit and a deadline (SSH's connect time for the place, the program's slowest case and a margin: an answer that
+doesn't come in time after it was asked to restart says the server may have restarted), of which only numbers and fixed
+words are taken; failing to run it is a note in the message, never a reason a handoff doesn't open.
 
 **A panel on the Mac (`HANDBACK_PANEL`, `on` by default).** While a handoff is open, a small floating panel at
 the top right of the Mac's screen has **Hand back to Claude** (the same as `handoff done`) and **Call it off**

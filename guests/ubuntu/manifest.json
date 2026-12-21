@@ -41,7 +41,8 @@
     "remote": "remote",
     "bootstrap": "remote/bootstrap.sh",
     "firewall": "remote/rootfs/opt/metacomputer/bin/guest-firewall",
-    "inspect": "guest_inspect.py"
+    "inspect": "guest_inspect.py",
+    "live_view_reset": "live_view_reset.py"
   },
   "settings": ["UBUNTU_IMAGE", "UBUNTU_RELEASE"],
   "provides": {

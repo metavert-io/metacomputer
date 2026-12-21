@@ -111,6 +111,8 @@ PROGRAMS = {
     "lib/events.py": P("py", [["status"], ["needs-watcher"], ["watch"]], synth=True),
     "lib/guest_import.py": P("py", [["dest"], ["dest", "--quiet", "--timeout", "5", "--", "ssh", "-T", "h"]], synth=True),
     "guests/ubuntu/guest_inspect.py": P("py", [["system"], ["browser"], ["--render"], ["--json-out"], ["all", "--minutes", "5", "--top", "3"]]),
+    # (lib/live_view_reset.py sends it to the guest, as `python3 -I -`, with these words)
+    "guests/ubuntu/live_view_reset.py": P("py", [["--limit", "65536", "--upgrade"], ["--limit", "65536", "--check"], []]),
     "lib/guest_profiles.py": P("py", [["new", "firefox", "p"], ["check", "chrome", "p"], ["delete", "firefox", "p"]]),
     # (bin/metacomputer's put passes the ops SSH command, which names the computer's SSH folder: its known-hosts file)
     "lib/guest_put.py": P("py", [["--transport", "4", "ssh", "-o", "UserKnownHostsFile={BOX}/home/.ssh/metacomputer/known_hosts",
@@ -124,7 +126,9 @@ PROGRAMS = {
                                # hub's own input reset's ssh; the Hand back panel's helper (start_panel, view --open)
                                ["guard", "--hold-fd", "6", "--user-ok"], ["guard", "--hold-fd", "6", "--user-ok", "--hub-child"],
                                ["guard", "--hold-fd", "5", "--user-ok"], ["_panel", "h-0123456789ab"], ["_panel-open"]]),
-    "lib/input_reset.py": P("py", [["view", "--transport", "2", "ssh", "-T"], ["reset", "--check", "--transport", "1", "ssh"]],
+    "lib/input_reset.py": P("py", [["view", "--transport", "2", "ssh", "-T"], ["reset", "--check", "--transport", "1", "ssh"],
+                                   ["reset", "--json", "--transport", "1", "ssh"],
+                                   ["reset", "--check", "--json", "--transport", "1", "ssh"]],
                             synth=True),
     "lib/learn.py": P("py", [["list", "--json"], ["report", "--since", "7d"]], synth=True),
     "lib/liveview.py": P("py", [["gui"], ["remembered", "--port", "5901"], ["remember", "--port", "5901", "--from-view"]],

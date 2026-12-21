@@ -29,6 +29,9 @@ A manifest is a JSON object, checked by check():
                    its last step, run by the build), "remote" (optional: the folder a computer elsewhere also gets),
                    "bootstrap" and "firewall" (optional: a computer elsewhere's first step and its own firewall),
                    "inspect" (the snapshot program `metacomputer inspect` sends the guest and renders here),
+                   "live_view_reset" (optional: the program lib/live_view_reset.py sends the guest the same way, which
+                   restarts a live view server that has fallen behind on its viewers' input before a person takes over;
+                   a guest whose live view isn't a VNC server in the guest has none),
                    "compiled" (optional: a folder of sources the build compiles into the payload, which count in what a
                    VM's guest is built from, lib/update.py guest_digest); each a path in the guest's folder
     settings       the settings (config/defaults.env) the build puts in a guest of this kind, besides every guest's:
@@ -92,7 +95,8 @@ FEATURES = ("storage", "secrets", "guest_vnc", "runner_vnc", "admin_password", "
             "desktop_restart", "browser_profiles", "desktop_shot")
 ACCOUNT_KEYS = ("desktop", "admin", "after_setup", "ssh")
 HEALTH_KEYS = {"program", "build", "watch", "desktop", "accessibility", "live_view", "not_ready"}
-PART_KEYS = {"provision", "entry", "finalize", "remote", "bootstrap", "firewall", "inspect", "compiled"}
+PART_KEYS = {"provision", "entry", "finalize", "remote", "bootstrap", "firewall", "inspect", "live_view_reset",
+             "compiled"}
 PART_REQUIRED = ("provision", "entry", "finalize", "inspect")
 PROVIDES = ("recorder", "input_reset", "fill_reader", "live_view", "guest_firewall", "marking")
 FAMILIES = ("linux", "macos")
