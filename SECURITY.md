@@ -3646,6 +3646,11 @@ What is out of scope, and isn't engineered around:
   copying it into another site there, and the same done by a page that has the key. Masking is for accidental exposure;
   what stops a key leaving is the network allowlist (`metacomputer net allow ...`, "Network allowlists"), which the
   skill says to start before a key is made.
+- **A program running in the VM that poses as the guest's own desktop, or puts a key on it.** Every window's shield
+  counts the desktop's windows as read by what the hub's list says of them (their app name, title, place and
+  stacking: below), and a program in the VM sets all of those for itself; it can also draw on the real desktop, whose
+  wallpaper and icons aren't in its accessibility tree (a file on the desktop named with a key shows there while the
+  desktop window's read stays empty). That is the case above: an agent, or code it started, setting out to move a key.
 
 **What happens.**
 1. **The hub masks it.** Every message from the driver passes through `lib/secretmask.py` in the hub
@@ -3811,12 +3816,15 @@ both), and finds it again by an exact
 search of every string of a message, at every position: a value inside a path, quotes, brackets or a sentence is
 found. A key a browser tab's call showed (any call with a `tab_id` or `target_id`, a batch's steps too), or any reply
 of a page tool (`get_browser_state` and `page`, which list a window's tabs, their urls and titles, which no window read
-shows; one that names no window, or a pid only, holds a browser the hub can't tell), keeps it on whatever reads show,
+shows; one that names a pid and no window holds that pid when its reply names the same pid or none, and any other that
+names no window holds a browser the hub can't tell), keeps it on whatever reads show,
 since a read of a browser window shows only its active tab: it ends only on a list of every window, sent after that
 call and checked, that shows no window of that browser (it quit: its pid from the bind read that minted the tab's
-target, the hub's own for that window when the call names no other pid; a window whose pid the hub didn't know yet, or
-one the call's pid disagrees with, gets it from the next such list that names the window, and if that list doesn't
-name it, it closed and the browser can't be told; at most 256 targets kept, cleared on a driver reconnect; at most 64
+target, the hub's own for that window when neither the call nor its reply names another pid; a window whose pid the
+hub didn't know yet, or one the call's or the reply's pid disagrees with (its id reused), gets it from the next such
+list sent after that read that names the window, and if that list doesn't name it, it closed: then the browser is the
+pid the reply named, gone once a list names no window of it, and without one it can't be told;
+at most 256 targets kept, cleared on a driver reconnect; at most 64
 browsers, a pid of 0 or past that counting as one it can't place), and for a browser the hub can't place only on a
 restart of the hub; a key only a tab's call alone (not a batch, not `browser_prepare`, naming no pid, window, app or
 element token) or a clean read of one window by a page tool showed ends with that list, any other also needs the reads
@@ -3838,26 +3846,34 @@ passed on, `sh`'s and `inspect`'s output included, and a list that isn't ends no
 (fail-closed): a handle pushed out by others, dropped as its window moved on or past its time, or a key too long for a
 handle, doesn't end it, and a window that can't be read whole (no accessibility tree, a refused read) keeps it on:
 then only that window closing (a list without it) or a restart of the hub ends it. The one exception is the guest's
-own desktop. A list's app name is the window's own WM_CLASS, which any program sets for itself, so it proves nothing
-alone: a window counts as read for every window's shield alone only when all of these hold.
-- The hub's own record of it, from a whole list of every window (newer than any reply that changed it; a list that
-  showed a key, or a whole list that no longer names it, leaves it unrecorded), names an app the guest's manifest
-  lists as part of its desktop (`desktop_apps`; on Ubuntu the desktop window and the panels; matched whole, in any
-  case), with one of that app's exact titles.
-- Its pid runs that app's program: the hub asks the guest over its own SSH route which program the pid's `/proc` entry
-  points to, and only a root-owned one no one else may write, at the manifest's path, ties it (asked in the background
-  once per pid, forgotten when the pid leaves a whole list or the driver reconnects; until the answer, and when there
-  is none, nothing counts).
-- It's shaped as its kind in that list: the desktop is the one window of its app, at 0,0 covering every listed window,
-  stacked under every window that has a stacking index; a panel counts only for a strip at most 8 px high or wide.
+own desktop, whose windows the hub trusts by what its own list says of them: their app name (the window's WM_CLASS),
+title, place and stacking. A window counts as read for every window's shield alone only when all of these hold.
+- The hub's own record of it, from a whole list of every window sent after every window's shield (re)started (newer
+  than any reply that changed it; a list that showed a key, or a whole list that no longer names it, leaves it
+  unrecorded), names an app the guest's manifest lists as part of its desktop (`desktop_apps`; on Ubuntu the desktop
+  window and the panels; matched whole, in any case), with one of that app's exact titles.
+- It's shaped as its kind in that list: the desktop is the only window of its app, at 0,0, at least as wide and as
+  high as every other window, every other window's box overlapping it (a window partly past an edge of the screen still
+  does) and stacked over it where the list gives a stacking index; a panel counts only for a strip at most 8 px high
+  or wide. A list of more than 4096 windows shapes none.
 - Its read is as whole as a read can be without a tree: no `query`, `since`, `max_depth`, `display_only` or vision
   capture, its tree asked for, an element cap above its count, not an error, not truncated, not a diff, its counts
   whole numbers and equal, its window title (when given) the listed one; the desktop's with no element, its elements
   complete and a tree in the answer, its markdown empty or exactly the frame's line (`- frame = "TITLE"`); a panel
   strip's only the driver's metadata fallback (its `x11_property_fallback_partial` code, one element: the window,
   labelled with the title, carrying only its role, label, description, depth, index, token, frame and actions, its
-  actions none or exactly `activate`), its markdown empty or exactly the window's line with that action or none
-  (`- [0] window "TITLE" [actions=[activate]]`).
+  actions absent, none or exactly `activate`), its markdown empty or exactly the window's line with that action or
+  none (`- [0] window "TITLE" [actions=[activate]]`).
+- The list that ends the shield still shows it so: a window counted this way whose pid, app, title or shape that list
+  no longer gives (an autohide panel that expanded) is read again.
+
+A program running in the VM sets its own app name, title, place and stacking, and can draw on the real desktop, whose
+wallpaper and icons aren't in its tree: it could pose as the desktop or put a key there. That is out of scope
+([What is out of scope](#keys-a-site-makes-capture)). An ordinary app or a page can't: an app that doesn't set out to
+pose carries its own WM_CLASS, and named as the desktop it would also need the desktop's exact title, its place at
+0,0 under every window and as the largest, and no tree, as the only window of that app (two windows of the desktop's
+app count as none); a page sets only its tab's title, never its browser window's app name, place or stacking, and a
+browser window has a tree.
 
 Such a read ends no window's own display, binds no handle and sets no site, and doesn't count when it showed a key;
 anything else is judged as any window. While it's on, the note on a withheld

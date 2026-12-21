@@ -25,10 +25,11 @@ guests/<name>/
                        each of the parts below is); settings (its own, in what a VM's guest is built from); provides
                        (the kind of recorder, input reset, fill reader, live view, guest firewall and marking it
                        brings); quirks; desktop_apps (optional: the apps that make up its own desktop, each its name
-                       as list_windows gives it, its program's path, its windows' exact titles and its kind, desktop or
-                       panel: a window of one that shows no text, run by that program and shaped as its kind, counts as
-                       read for every window's shield); words (more words that name it, for the lint); owners
-                       (CODEOWNERS)
+                       as list_windows gives it, its windows' exact titles and its kind, desktop or panel: a window of
+                       one that shows no text and is shaped as its kind counts as read for every window's shield; the
+                       hub trusts these windows by what a list says of them, which a program in the VM sets for itself,
+                       so SECURITY.md puts one posing as the desktop out of scope); words (more words that name it, for
+                       the lint); owners (CODEOWNERS)
   provision/           the payload: copied as it is into every computer's setup, so what lands in the VM is exactly
                        this folder's files, modes and names (with the build's keys, pins and settings beside them); its
                        setup ("entry") runs as root at the first boot or over SSH, and its last step ("finalize") once

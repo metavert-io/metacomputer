@@ -6,15 +6,13 @@ can't finish isn't passed on, and a window newly showing one stops the driver's 
 While a window shows a secret (or a `secrets capture --begin` shield is on), no screenshot of it or of the desktop is
 taken, no driver recording starts and no script runs, in a call or in any step of a batch; a read's screenshot is
 turned off instead, with a note. The hub's own text with the VM's words in it is masked with every value it holds."""
+import collections
 import json
-import re
-import subprocess
-import threading
 
 import hub_notes
 import secretmask
 from guestkit import manifests as _guest_manifests, registry as _guests
-from hubguards import DONE, MCOMP_CLI, Refusal, answer_ok
+from hubguards import DONE, Refusal, answer_ok
 from hubguards.targets import TOKEN_RE, steps_of, window_keys
 
 SECRET_CHECK_FAILED = ("metacomputer couldn't check this answer for secrets a site made, so it isn't passed on. Call the "
@@ -70,62 +68,94 @@ DESK_NOT = ("query", "since", "max_depth", "display_only")
 # with no element names its frame; the metadata fallback names the window, with its one action or none.
 DESK_FRAME_LINE = '- frame = "{title}"'
 DESK_WINDOW_LINES = ('- [0] window "{title}"', '- [0] window "{title}" [actions=[activate]]')
-MAX_LISTED_APPS = 4096      # windows whose app and title the hub keeps from its lists (oldest out first)
+MAX_LISTED_APPS = 4096      # windows whose app and title the hub keeps from its lists (oldest out first); a list
+                            # longer than this shapes no desktop window (desktop_shapes)
 # The fields an element of the metadata fallback may carry (anything else fails closed), its one action, and the most a
 # strip of a panel measures across (px).
 FALLBACK_KEYS = {"role", "label", "description", "depth", "element_index", "element_token", "frame", "actions"}
 FALLBACK_ACTIONS = ["activate"]
 STRIP_PX = 8
-# What a desktop window's pid runs, asked in the guest over the hub's own SSH route (the input reset's): the program
-# its /proc entry points to, with its owner and mode. Only a root-owned program no one else may write, at the path
-# the manifest names, ties the window to the desktop's own process (its app name is its WM_CLASS, which any program
-# sets for itself).
-PID_EXE_COMMAND = 'p=$(readlink -e /proc/{pid}/exe) && stat -c "%u %a %n" -- "$p"'
-PID_EXE_TIMEOUT_S = 15
-MAX_DESKTOP_PIDS = 64
+# The shape each kind of desktop app's window must have in a whole list to count (desktop_shapes).
+KIND_SHAPE = {"desktop": "desktop", "panel": "strip"}
 
 
 def desktop_apps(env=None):
-    """{app name, lowercased: {"exe", "titles", "kind"}} of this computer's own desktop, from its guest's manifest (the
-    guest from env: the hub's own); none for a guest that names none, or when it can't be read."""
+    """{app name, lowercased: {"titles", "kind"}} of this computer's own desktop, from its guest's manifest (the guest
+    from env: the hub's own); none for a guest that names none, or when it can't be read."""
     try:
         apps = _guest_manifests.manifest(_guests.of_env(env)).get("desktop_apps") or ()
-        return {a["app"].strip().lower(): {"exe": a["exe"], "titles": tuple(a["titles"]), "kind": a["kind"]}
+        return {a["app"].strip().lower(): {"titles": tuple(a["titles"]), "kind": a["kind"]}
                 for a in apps if isinstance(a, dict) and isinstance(a.get("app"), str) and a["app"].strip()}
     except Exception:      # noqa: BLE001  (no manifest: no desktop windows)
         return {}
 
 
+def desk_key(rec, apps):
+    """(pid, app, title, shape) of the hub's record of a window (remember_listed) when it's one of the desktop's
+    windows as its list gave it: a desktop app's, with one of its titles, shaped as its kind; else None."""
+    spec = apps.get(rec["app"]) if isinstance(rec, dict) else None
+    if spec is None or rec["title"] not in spec["titles"] or rec["shape"] is None:
+        return None
+    if KIND_SHAPE.get(spec["kind"]) != rec["shape"]:
+        return None
+    return (rec["pid"], rec["app"], rec["title"], rec["shape"])
+
+
 def desktop_shapes(rows, apps):
     """{window id: "desktop" | "strip"} for the windows of a whole list (rows: (id, pid, app, title, bounds, z)) shaped
-    as their desktop app's kind: a desktop app's one window in the list, at 0,0 and covering every listed window, with
-    a stacking index under every other window's that has one; a panel's window at most STRIP_PX high or wide. Anything
-    the list doesn't say (no bounds, no index) shapes nothing."""
+    as their desktop app's kind: a desktop app's only window in the list, at 0,0, its box at least as wide and as high
+    as every other window's and every other window's box overlapping it (a window partly past an edge of the screen
+    still does), with a stacking index under every other window's that has one; a panel's window at most STRIP_PX high
+    or wide. Anything the list doesn't say (no bounds, no index) shapes nothing, and neither does a list of more than
+    MAX_LISTED_APPS windows. Linear: the windows are counted per app once, and each desktop app's only window checked
+    against the others in one pass."""
+    if not isinstance(rows, list) or len(rows) > MAX_LISTED_APPS:
+        return {}
+
     def box(b):
         if not isinstance(b, dict):
             return None
         v = [b.get(k) for k in ("x", "y", "width", "height")]
         return v if all(isinstance(x, int) and not isinstance(x, bool) for x in v) else None
-    out = {}
+
+    def index(z):
+        return z if isinstance(z, int) and not isinstance(z, bool) else None
+    names = [r[2].strip().lower() if isinstance(r[2], str) else None for r in rows]
     boxes = [box(r[4]) for r in rows]
-    for i, (wid, _pid, app, _title, _b, z) in enumerate(rows):
-        spec = apps.get(app.strip().lower()) if isinstance(app, str) else None
+    count = collections.Counter(names)
+    out, desks = {}, []
+    for i, r in enumerate(rows):
+        spec = apps.get(names[i]) if names[i] is not None else None
         bx = boxes[i]
         if spec is None or bx is None:
             continue
         if spec["kind"] == "panel" and 0 < min(bx[2], bx[3]) <= STRIP_PX:
-            out[wid] = "strip"
-        elif spec["kind"] == "desktop":
-            same = [r for r in rows if isinstance(r[2], str) and r[2].strip().lower() == app.strip().lower()]
-            if len(same) != 1 or not isinstance(z, int) or isinstance(z, bool) or bx[0] != 0 or bx[1] != 0:
+            out[r[0]] = "strip"
+        elif spec["kind"] == "desktop" and count[names[i]] == 1:
+            desks.append(i)         # (its app's only window: at most one per desktop app)
+    for i in desks:
+        x, y, w, h = boxes[i]
+        z = index(rows[i][5])
+        if x != 0 or y != 0 or w <= 0 or h <= 0 or z is None:
+            continue
+        ok = True
+        for j, r in enumerate(rows):
+            if j == i:
                 continue
-            if any(b is None or b[0] + b[2] > bx[2] or b[1] + b[3] > bx[3] for b in boxes):
-                continue
-            if any(isinstance(r[5], int) and not isinstance(r[5], bool) and r[5] <= z for j, r in enumerate(rows)
-                   if j != i):
-                continue
-            out[wid] = "desktop"
+            b, zj = boxes[j], index(r[5])
+            if (b is None or b[2] > w or b[3] > h or not (b[0] < w and b[1] < h and b[0] + max(b[2], 1) > 0
+                                                         and b[1] + max(b[3], 1) > 0)
+                    or (zj is not None and zj <= z)):
+                ok = False
+                break
+        if ok:
+            out[rows[i][0]] = "desktop"
     return out
+
+
+def _int(v):
+    """v when it's a whole number (not a bool), else None."""
+    return v if isinstance(v, int) and not isinstance(v, bool) else None
 
 
 def tab_call_alone(tool, args):
@@ -311,14 +341,27 @@ class SiteSecrets:
         # A browser tab's call: the browsers its tabs are in (the bind read that minted each target said; None: can't
         # be told). A key it shows keeps every window's display on until a list shows none of them.
         tab_pids = ({self.target_browser(t) for t in tab_targets(tool, args)} if tab_snapshot(tool, args) else None)
-        # A read of one of the guest's own desktop windows that shows no text: read, for every window's shield alone.
-        desk = clean and self.desktop_blank(tool, args, res, wid, own)
+        # A read of one of the guest's own desktop windows that shows no text: read, for every window's shield alone
+        # (its record's request number and the record: desktop_blank).
+        desk = self.desktop_blank(tool, args, res, wid, own) if clean else None
+        # The pid the call names (a nested target's too) and the one its reply names: a page tool's browser is the
+        # hub's own pid for its window only when neither disagrees (browser_of).
+        sc_ = res.get("structuredContent") if isinstance(res, dict) and isinstance(res.get("structuredContent"),
+                                                                                  dict) else {}
+        call_pid, reply_pid = _int(window_keys(args).get("pid")), _int(sc_.get("pid"))
         # A read of a browser window that lists its tabs (their urls and titles: a background tab's, or the address
         # bar's, which no window read shows): a key it shows keeps every window's display on until that browser goes.
         # Any other reply of a page tool (one that isn't a tab's call alone: a read with a pid only, a token of another
-        # window, a stray target id) adds its window's browser, or one the hub can't tell, and needs the reads too.
-        bind_pids = ({self.browser_of(wid, args.get("pid")) if wid is not None else None}
-                     if tool in secretmask.URL_SITE_TOOLS and not tab_call_alone(tool, args) else None)
+        # window, a stray target id) adds its window's browser, or one the hub can't tell, and needs the reads too. One
+        # that names a pid and no window holds that pid when its reply names the same one or none.
+        bind_pids = None
+        if tool in secretmask.URL_SITE_TOOLS and not tab_call_alone(tool, args):
+            if wid is not None:
+                bind_pids = {self.browser_of(wid, call_pid, reply_pid)}
+            elif call_pid is not None and call_pid > 0 and reply_pid in (None, call_pid):
+                bind_pids = {call_pid}
+            else:
+                bind_pids = {None}
         # (an unclean read is a reply from no one window: it drains no display and counts no window as read whole; its
         # own site still counts for strength)
         n, _made, newly = self.capture.mask_message(msg, wid if clean else None, pid, bind_site,
@@ -332,8 +375,9 @@ class SiteSecrets:
                                                     shown_site=site, more_sites=secretmask.tab_sites(res, tool),
                                                     tab_pids=tab_pids, tab_only=tab_call_alone(tool, args),
                                                     bind_pids=bind_pids, desk_read=desk)
+        desk_now = None         # ({window id: its desk_key} by this list: what its closing list says of each window)
         if list_rows is not None:
-            self.remember_listed(list_rows, n, seq, whole=listed is not None and all(
+            desk_now = self.remember_listed(list_rows, n, seq, whole=listed is not None and all(
                 isinstance(i, int) and not isinstance(i, bool) for i in listed))
         # What a reply says of windows changes the hub's state only once it was checked (mask_message raises when it
         # can't be: nothing changes then). The reply's own site went to mask_message directly. The hub's own read
@@ -353,26 +397,38 @@ class SiteSecrets:
             # A bind read: the target it minted is that window's browser's (the hub's own pid for the window, never the
             # call's alone). Its pid not known yet (a bind read before any list, after a reconnect): its window is
             # kept, and a later list of every window gives that window's pid (learn_target_pids).
-            sc = res.get("structuredContent") if isinstance(res.get("structuredContent"), dict) else {}
-            target, bp = sc.get("target_id"), self.window_pid.get(wid)
-            if isinstance(target, str) and target and isinstance(bp, int) and (pid is None or pid == bp):
-                self._keep_target(self.target_pid, target[:200], bp)
-                self.target_win.pop(target[:200], None)
-            elif isinstance(target, str) and target and bp is None:
-                self._keep_target(self.target_win, target[:200], wid)
+            target = sc_.get("target_id")
+            if isinstance(target, str) and target:
+                b = self.browser_of(wid, call_pid, reply_pid)
+                if isinstance(b, int) and not isinstance(b, bool):
+                    self._keep_target(self.target_pid, target[:200], b)
+                    self.target_win.pop(target[:200], None)
+                else:
+                    # Its window's pid not known yet, or the call's or the reply's disagrees with it (a reused window
+                    # id): its window, this read's request number and the reply's pid, for a later list.
+                    self._keep_target(self.target_win, target[:200], (wid, seq, b[2]))
+                    self.target_pid.pop(target[:200], None)
         # A list of every window counts only once its own reply was checked, and only when it showed nothing (a key in
         # a window's title keeps every display as it was).
         if (listed is not None and not n
                 and all(isinstance(i, int) and not isinstance(i, bool) for i in listed)):
-            for t, w in list(self.target_win.items()):
+            now_pids = set(listed_pids.values()) if listed_pids is not None else None
+            for t, (w, s_, rp) in list(self.target_win.items()):
+                if seq <= s_:
+                    continue                    # (a list sent before the bind read: it says nothing of its window)
                 if listed_pids is not None and w in listed_pids:    # (its window's pid, from the hub's own list)
-                    self._keep_target(self.target_pid, t, listed_pids[w])
-                    self.target_win.pop(t, None)
-                elif w not in listed:           # (its window closed: a window given its id later is another one)
+                    if rp is None or rp == listed_pids[w]:
+                        self._keep_target(self.target_pid, t, listed_pids[w])
+                        self.target_win.pop(t, None)
+                elif w not in listed:
+                    # (its window closed: a window given its id later is another one. Its browser is the reply's pid
+                    # while that pid has a window, or when the list can't say; else it's gone, and so is the target.)
+                    if rp is not None and (now_pids is None or rp in now_pids):
+                        self._keep_target(self.target_pid, t, rp)
                     self.target_win.pop(t, None)
         if listed is not None and not n:
             self.capture.windows_listed(set(listed), seq, complete=all(
-                isinstance(i, int) and not isinstance(i, bool) for i in listed), pids=listed_pids)
+                isinstance(i, int) and not isinstance(i, bool) for i in listed), pids=listed_pids, desk=desk_now)
         shots = 0
         # A message that showed a secret loses its own screenshots whatever is on display after it (a value no handle
         # holds, too long for one, puts no window on display for long); and any while a window is.
@@ -386,11 +442,13 @@ class SiteSecrets:
         """What a list_windows reply (its request numbered seq) says of each window it names: {pid, app, title, shape},
         the hub's own record for desktop_blank, kept only from a whole list (every window, each with an id). A reply
         to an older request than a window's record changes nothing for it; one that showed a key or kept value leaves
-        each window it names unrecorded; a whole list leaves unrecorded every window it doesn't name. Each desktop
-        app's pid it records is checked in the guest (check_desktop_pid)."""
+        each window it names unrecorded; a whole list leaves unrecorded every window it doesn't name. Returns, for a
+        whole list that showed nothing, {window id: its desk_key} for each window it shows as one of the desktop's (what
+        windows_listed checks the windows counted through the exemption against); else None."""
         apps = desktop_apps(self.env)
         named = set()
         shapes = desktop_shapes(rows, apps) if whole and not n else {}
+        now = {} if whole and not n else None
         with self.desk_lock:
             def put(wid, rec):
                 old = self.listed_apps.get(wid)
@@ -405,7 +463,11 @@ class SiteSecrets:
                 ok = (not n and whole and isinstance(pid, int) and not isinstance(pid, bool) and pid > 0
                       and isinstance(app, str) and isinstance(title, str))
                 if ok:
-                    put(wid, {"pid": pid, "app": app.strip().lower(), "title": title, "shape": shapes.get(wid)})
+                    rec = {"pid": pid, "app": app.strip().lower(), "title": title, "shape": shapes.get(wid)}
+                    put(wid, rec)
+                    key = desk_key(rec, apps)
+                    if key is not None:
+                        now[wid] = key
                 elif n or whole or (wid in self.listed_apps and self.listed_apps[wid][1] is not None
                                     and (self.listed_apps[wid][1]["pid"], self.listed_apps[wid][1]["title"])
                                     != (pid, title)):
@@ -413,141 +475,98 @@ class SiteSecrets:
             if whole and not n:
                 for wid in [w for w, (s_, r_) in self.listed_apps.items() if w not in named and s_ < seq]:
                     self.listed_apps[wid] = (seq, None)
-                live = {r[1] for r in rows}
-                for pid in [p for p in self.desktop_exe if p not in live]:
-                    self.desktop_exe.pop(pid, None)     # (a pid that left the list may be another process later)
             while len(self.listed_apps) > MAX_LISTED_APPS:
                 self.listed_apps.popitem(last=False)
-            check = sorted({r["pid"] for _s, r in self.listed_apps.values() if r is not None and r["app"] in apps
-                            and r["pid"] not in self.desktop_exe})
-        for pid in check:
-            self.check_desktop_pid(pid)
-    def check_desktop_pid(self, pid):
-        """Ask the guest, in the background, which program a desktop app's window's pid runs (PID_EXE_COMMAND): until
-        it answers, and when it can't, the pid ties no window to the desktop (desktop_blank fails closed)."""
-        with self.desk_lock:
-            if pid in self.desktop_exe:
-                return
-            self.desktop_exe[pid] = None            # (asked: no answer yet)
-            while len(self.desktop_exe) > MAX_DESKTOP_PIDS:
-                self.desktop_exe.popitem(last=False)
-
-        def run():
-            path = ""
-            try:
-                out = self.pid_exe_probe(pid)
-                f = out.strip().split(" ", 2) if isinstance(out, str) and "\n" not in out.strip() else []
-                if (len(f) == 3 and f[0] == "0" and re.fullmatch(r"[0-7]{3,4}", f[1]) and not int(f[1], 8) & 0o022
-                        and f[2].startswith("/")):
-                    path = f[2]
-            except Exception:      # noqa: BLE001  (no answer: no tie)
-                path = ""
-            with self.desk_lock:
-                if pid in self.desktop_exe:
-                    self.desktop_exe[pid] = path
-        threading.Thread(target=run, daemon=True, name="hub-desktop-pid").start()
-    def pid_exe_probe(self, pid):
-        """The guest's answer to PID_EXE_COMMAND for pid over the hub's own SSH route (`metacomputer ssh ops`, as the
-        input reset runs), or None: none for a hub with a stand-in driver (no guest to ask) or of a core alone."""
-        if self.env.get("MCOMP_HUB_DRIVER_CMD") or getattr(self, "local", False):
-            return None
-        if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
-            return None
-        try:
-            p = subprocess.run([MCOMP_CLI, "ssh", "ops", PID_EXE_COMMAND.format(pid=pid)], capture_output=True,
-                               text=True, timeout=PID_EXE_TIMEOUT_S, stdin=subprocess.DEVNULL,
-                               env=self.cli_env(MCOMP_HUB_PID=str(self.pid)))
-        except (OSError, subprocess.TimeoutExpired):
-            return None
-        return p.stdout[:4096] if p.returncode == 0 else None
+        return now
     def desktop_blank(self, tool, args, res, wid, own):
-        """Whether a read is of one of the guest's own desktop windows and shows no text, at least as strictly as a
-        whole read (secretmask.read_problem) bar the missing tree:
+        """(its record's request number, its desk_key) when a read is of one of the guest's own desktop windows and
+        shows no text, at least as strictly as a whole read (secretmask.read_problem) bar the missing tree; else None.
+        The window is trusted by what the hub's list says of it (its app name, which is its WM_CLASS, its title, its
+        place and its stacking), which a program in the guest sets for itself (SECURITY.md: out of scope):
         - the window: the hub's own record from a whole list for that window id (never the call's or the reply's
-          words), its app one of the manifest's desktop_apps, its title one of that app's, its pid running that app's
-          program (checked in the guest: check_desktop_pid), shaped as its kind (desktop_shapes);
+          words), its app one of the manifest's desktop_apps, its title one of that app's, shaped as its kind
+          (desktop_shapes); every window's shield counts it only when that list was sent after the shield (re)started
+          (mask_message), and the list that ends the shield must still show it so (windows_listed);
         - the read: get_window_state with no query, since, max_depth, display_only or capture_mode vision, its tree
           asked for, an element cap above its count, not an error; truncated false, no since or since_status, its
           counts whole numbers and equal, its window_title (when given) the listed title, its pid and window its own;
         - a desktop's: no element (its elements complete, its tree there: an element list or markdown), the markdown
           empty or exactly the frame's line with the title;
         - a panel's strip: only the driver's metadata fallback (its degraded_reason code, one element: the window, with
-          only FALLBACK_KEYS, its actions absent or exactly FALLBACK_ACTIONS, labelled with the title), the markdown
-          empty or exactly the window's line with the title and that action or none.
+          only FALLBACK_KEYS, its actions absent, none or exactly FALLBACK_ACTIONS, labelled with the title), the
+          markdown empty or exactly the window's line with the title and that action or none.
         Anything else fails closed. Such a read counts for every window's shield alone: it ends no window's own
         display, binds no handle and sets no site."""
         if tool != "get_window_state" or own is not None or not isinstance(res, dict) or res.get("isError"):
-            return False
+            return None
         if not isinstance(wid, int) or isinstance(wid, bool):
-            return False
+            return None
         if any(args.get(k) not in (None, False, "") for k in DESK_NOT) or args.get("max_depth") is not None:
-            return False
+            return None
         if args.get("include_accessibility_tree") is False or args.get("capture_mode") == "vision":
-            return False
+            return None
         with self.desk_lock:
             ent = self.listed_apps.get(wid)
-            rec = dict(ent[1]) if ent is not None and ent[1] is not None else None
-            exe = self.desktop_exe.get(rec["pid"]) if rec else None
-        spec = desktop_apps(self.env).get(rec["app"]) if rec else None
-        if rec is None or spec is None or rec["title"] not in spec["titles"] or not exe or exe != spec["exe"]:
-            return False
-        lpid, title = rec["pid"], rec["title"]
-        want = {"desktop": "desktop", "panel": "strip"}[spec["kind"]]
-        if rec["shape"] != want:
-            return False
+            rec_seq, rec = (ent[0], dict(ent[1])) if ent is not None and ent[1] is not None else (None, None)
+        key = desk_key(rec, desktop_apps(self.env)) if rec else None
+        if key is None:
+            return None
+        found = (rec_seq, key)
+        lpid, title, want = rec["pid"], rec["title"], rec["shape"]
         sc = res.get("structuredContent") if isinstance(res.get("structuredContent"), dict) else {}
         if args.get("pid") not in (None, lpid) or sc.get("pid") not in (None, lpid) or sc.get("window_id") not in (None,
                                                                                                                   wid):
-            return False
+            return None
         if sc.get("truncated") is not False or sc.get("since") or sc.get("since_status"):
-            return False
+            return None
         if sc.get("window_title") is not None and sc.get("window_title") != title:
-            return False
+            return None
         total, got = sc.get("total_element_count"), sc.get("returned_element_count")
         if not (isinstance(total, int) and isinstance(got, int) and not isinstance(total, bool)
                 and not isinstance(got, bool) and got == total):
-            return False
+            return None
         cap = args.get("max_elements")
         if cap is not None and not (isinstance(cap, int) and not isinstance(cap, bool) and cap > total):
-            return False
+            return None
         els = sc.get("elements")
         md = sc.get("tree_markdown")
         lines = [x for x in md.splitlines() if x != ""] if isinstance(md, str) else []
         if want == "desktop":
             if total != 0 or sc.get("elements_complete") is not True or els not in (None, []):
-                return False
+                return None
             if not (isinstance(els, list) or isinstance(md, str) and md != ""):
-                return False            # (no tree in the answer: a read that timed out says nothing)
-            return not lines or (len(lines) == 1 and lines[0] == DESK_FRAME_LINE.format(title=title))
+                return None            # (no tree in the answer: a read that timed out says nothing)
+            return found if not lines or (len(lines) == 1 and lines[0] == DESK_FRAME_LINE.format(title=title)) else None
         reason = sc.get("degraded_reason")
         if not isinstance(reason, str) or reason.split(":", 1)[0].strip() != METADATA_ONLY or total != 1:
-            return False
+            return None
         if els is not None:
             if not (isinstance(els, list) and len(els) == 1 and isinstance(els[0], dict)):
-                return False
+                return None
             e = els[0]
             if (set(e) - FALLBACK_KEYS or str(e.get("role", "")).strip().lower() != "window" or e.get("label") != title
-                    or e.get("actions", FALLBACK_ACTIONS) != FALLBACK_ACTIONS):
-                return False
+                    or e.get("actions") not in (None, [], FALLBACK_ACTIONS)):
+                return None
         if len(lines) > 1 or (els is None and not lines):
-            return False
-        return not lines or lines[0] in [f.format(title=title) for f in DESK_WINDOW_LINES]
-    def browser_of(self, wid, call_pid=None):
-        """The browser a window is in, for every window's display: the hub's own pid for it when the call names no pid
-        or the same one; else ("w", window id), which a later list of every window gives a pid (windows_listed)."""
+            return None
+        return found if not lines or lines[0] in [f.format(title=title) for f in DESK_WINDOW_LINES] else None
+    def browser_of(self, wid, call_pid=None, reply_pid=None):
+        """The browser a window is in, for every window's display: the hub's own pid for it when neither the call nor
+        its reply names another pid; else ("w", window id, the reply's pid or None), which a later list of every window
+        gives a pid (windows_listed: the window's, or once the window has closed, the reply's)."""
         bp = self.window_pid.get(wid)
-        if isinstance(bp, int) and not isinstance(bp, bool) and (call_pid is None or call_pid == bp):
+        if isinstance(bp, int) and not isinstance(bp, bool) and call_pid in (None, bp) and reply_pid in (None, bp):
             return bp
-        return ("w", wid)
+        return ("w", wid, reply_pid if _int(reply_pid) is not None and reply_pid > 0 else None)
     def target_browser(self, target):
-        """The browser a tab's target is in: its pid (the bind read that minted it), ("w", its window id) when only its
-        window is known yet, None when the hub can't tell."""
+        """The browser a tab's target is in: its pid (the bind read that minted it), ("w", its window id, the bind
+        reply's pid or None) when only its window is known yet, None when the hub can't tell."""
         if target is None:
             return None
         if target in self.target_pid:
             return self.target_pid[target]
         w = self.target_win.get(target)
-        return ("w", w) if isinstance(w, int) and not isinstance(w, bool) else None
+        return ("w", w[0], w[2]) if isinstance(w, tuple) and len(w) == 3 and _int(w[0]) is not None else None
     @staticmethod
     def _keep_target(table, target, value):
         table[target] = value
