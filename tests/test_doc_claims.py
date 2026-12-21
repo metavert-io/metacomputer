@@ -3350,10 +3350,7 @@ CLAIMS = [
     ("SECURITY.md", r"The lines after a step's\s+line, up to the next step's, are that step's too \(a name can run past a "
                     r"line break\)\. A batch's answer ends with\s+the VM's text when it read a window: its read begins "
                     r"at a line of the driver's own in one of its forms\s+\(`observation: full read \(…`, "
-                    r"`observation: get_window_state ok …`, `recovery read: window N …` and the like\),\s+after the last "
-                    r"step's line, or after the first line when there are no step lines\. Nothing in the read is a step"
-                    r"\s+line and its quotes needn't pair, but the driver's words there still count, for the step before "
-                    r"it \(with the\s+quotes left in, on a line whose quotes don't pair\)",
+                    r"`observation: get_window_state ok …`, `recovery read: window N …` and the like\)",
      lambda m: all(replay.read_head(h) for h in ("observation: full read (no usable earlier read)",
                                                  "observation: get_window_state ok (below)",
                                                  "observation: changed since s3: 1 added, 0 changed, 0 removed (below)",
@@ -3362,32 +3359,54 @@ CLAIMS = [
      and not any(replay.read_head(h) for h in ("observation: x", "observation:", "recovery read: soon"))
      and replay.step_lines('1. click ok: (button "x"\ny") (x)\n2. click ok: z', 1) == {
          0: [["click", "ok:", ' (button ""', False]], 1: [["click", "ok:", " z", True]]}
-     and replay.step_lines('run_steps: 1/1 steps ok\nobservation: full read (w)\n1. click ok: done', 0) == {}
-     and replay.step_lines('h\n1. click ok: a\nobservation: full read (w)\n1. click ok: b\n  - [5] "15" x', 0) == {
-         0: [["click", "ok:", " a", True]]}
-     and not replay.uncertain_words('run_steps: 1/1 steps ok\nobservation: full read (w)\n  - [5] text "15" Laptop"',
-                                    batch=True)
+     and "lines = step_lines(text, n - 1)" in hub_fn("replay_report") and "lines = step_lines(text, k - 1)" in hub_fn(
+         "replay_report")),
+    ("SECURITY.md", r"a batch's text is\s+taken only when its whole shape is the driver's: its step lines numbered from 1, "
+                    r"each once and in order, the last\s+of them the last step's \(the failing one, or the batch's "
+                    r"last\), the read only after that line \(or after the first\s+line when there are no step lines\), "
+                    r"and no step-shaped line in the read\. Anything else makes the batch's answer\s+unclear: every "
+                    r"covered step is uncertain",
+     lambda m: replay.step_lines("h\n1. click ok: a\n2. click ok: b\nobservation: full read (w)\n  - x", 1) == {
+         0: [["click", "ok:", " a", True]], 1: [["click", "ok:", " b", True]]}
+     and replay.step_lines("run_steps: 1/1 steps ok\nobservation: full read (w)\n  - x", 0) == {}
+     and all(replay.step_lines(t, 1) is None for t in (
+         "h\n1. click ok: a\n1. click ok: a\n2. click ok: b",                     # twice
+         "h\n2. click ok: b\n1. click ok: a",                                     # out of order
+         "h\n0. click ok: x\n1. click ok: a\n2. click ok: b",                     # a step 0
+         "h\n1. click ok: a\n2. click ok: b\n3. click ok: c",                     # past the last
+         "h\n1. click ok: a",                                                     # the last missing
+         "h\n1. click ok: a\nobservation: full read (w)\n  - x",                  # the read before the last
+         "h\n1. click ok: a\n2. click ok: b\nobservation: full read (w)\n1. click ok: done"))  # a step line in the read
+     and replay.step_lines("run_steps: 1/1 steps ok\nobservation: full read (w)\n1. click ok: done", 0) is None
+     and 'if not lines:                                 # not one whole sequence, or no failing step\'s line'
+     in hub_fn("replay_report")
+     and 'if lines is None:\n                return {"whole": "unclear", "steps": {}}' in hub_fn("replay_report")
+     and 'if report["whole"] == "unclear":\n            return list(acts)' in hub_fn("replay_batch_uncertain")),
+    ("SECURITY.md", r"The read's quotes needn't pair, but the driver's words there still\s+count, for the step before it "
+                    r"\(with the quotes left in, on a line whose quotes don't pair\)\. A step's message and a\s+call's own "
+                    r"answer have no read",
+     lambda m: not replay.uncertain_words('run_steps: 1/1 steps ok\nobservation: full read (w)\n  - [5] text "15" Laptop"',
+                                          batch=True)
      and replay.uncertain_words('run_steps: 1/1 steps ok\nobservation: full read (w)\n  - [5] text (a); not verified — x',
                                 batch=True)
      and replay.uncertain_words('h\nobservation: full read (w)\n  - [5] "a); not verified — x" "z', batch=True)
-     and "lines = step_lines(text, n - 1)" in hub_fn("replay_report") and "lines = step_lines(text, k - 1)" in hub_fn(
-         "replay_report")),
-    ("SECURITY.md", r"A step's message and a call's own answer have no read, and a\s+line in the read's form inside a "
-                    r"step's name before the last step's line makes the batch's answer unclear \(every\s+covered step "
-                    r"uncertain\)",
-     lambda m: replay.uncertain_words('Clicked [3] (button "a"\nobservation: full read (w)\nb") (x)')
-     and replay.step_lines('h\n1. click ok: (button "a"\nobservation: full read (w)\nb") (x)\n2. click ok: z', 1) is None
-     and "read = read or (batch and i > 0 and read_head(line))" in raw("lib/hubguards/replay.py")
-     and 'if lines is None:\n                return {"whole": "unclear", "steps": {}}' in hub_fn("replay_report")),
-    ("SECURITY.md", r"A line in the read's form inside the last step's own\s+name can't be told from the read: the rest "
-                    r"of that step's text is read like the read",
+     and replay.uncertain_words('Clicked [3] (button "a"\nobservation: full read (w)\nb") (x)')
+     and "read = read or (batch and i > 0 and read_head(line))" in raw("lib/hubguards/replay.py")),
+    ("SECURITY.md", r"A page whose text in a batch's read holds a line shaped\s+like a step line \(`1\. click ok: done`\) "
+                    r"makes that batch's answer unclear, which costs a read for each covered\s+step",
+     lambda m: replay.step_lines('h\n1. click ok: a\nobservation: get_window_state ok (below)\n  - [5] document "N" '
+                                 'value:\n1. click ok: done\n  - [6] button "Save"', 0) is None),
+    ("SECURITY.md", r"A line in the read's form inside the last step's own name can't be\s+told from the read: the rest of "
+                    r"that step's text is read like the read \(the driver's words still count there, its\s+quotes needn't "
+                    r"pair, and a step-shaped line there makes the answer unclear\)",
      lambda m: replay.step_lines('h\n1. click ok: (button "a"\nobservation: full read (w)\nb") (x)', 0)[0][0][3] is True
      and replay.step_lines('h\n1. click ok: (button "a"\nobservation: full read (w)\nb") (x); not verified — y',
-                           0)[0][0][3] is False),
+                           0)[0][0][3] is False
+     and replay.step_lines('h\n1. click ok: (button "a"\nobservation: full read (w)\n1. click ok: b") (x)', 0) is None),
     ("SECURITY.md", r"a step it leaves out, reports twice or names with another tool is uncertain,\s+and a later line "
                     r"never clears an earlier one",
      lambda m: "if len(g) != 1:\n                    out[k] = dict(MISSING)" in hub_fn("replay_report")
-     and "out.setdefault(last, []).append(" in raw("lib/hubguards/replay.py")
+     and "if k != (0 if last is None else last + 1):\n                return None" in raw("lib/hubguards/replay.py")
      and "lines = step_lines(text, n - 1)" in hub_fn("replay_report")
      and replay.MISSING == {"ok": False, "unsure": True, "win": None}),
     ("SECURITY.md", r"so is a structured step it reports as not ok, which doesn't say where\s+it failed",

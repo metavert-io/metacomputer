@@ -232,32 +232,42 @@ def uncertain_words(text, batch=False):
 
 def step_lines(text, final):
     """A batch's step lines ("N. tool ok: message", "N. tool ERROR (phase): reason") by step index: {index: [[tool,
-    "ok:" or "ERROR", the rest of its line, sure]]}, each line read on its own (strip_line), or None when the text
-    can't be read that way. final: the index of the step whose line comes last (the failing step, or the batch's last).
-    The lines after a step line, up to the next one, are that step's too (a name can run on past a line break): it
-    isn't sure when one of them leaves the outcome uncertain (unsure_line). The read begins at the first line, after
-    the first, in READ_HEAD's form once the final step's line (or no step line) came before it; from there no line is a
-    step line, and its words count for the step before it. Such a line before the final step's line could be a line of
-    a step's own name or the read begun early: the text can't be read (None: fails toward uncertain)."""
+    "ok:" or "ERROR", the rest of its line, sure]]}, each line read on its own (strip_line); {} when it has none; None
+    when it isn't one whole sequence (unclear: every covered step uncertain). final: the index of the step whose line
+    comes last (the failing step, or the batch's last). Clear only when (a) its step lines are numbered from 1 up, each
+    once and in order (no step 0, none repeated or skipped), (b) the last of them is final + 1's (so none goes past
+    it), (c) the read begins only after that line (or after the first line, with no step lines), and (d) no
+    step-shaped line comes after the read begins. A step's
+    name can hold anything, a line break and lines shaped like the driver's included, so the text is taken only when
+    its whole shape is the driver's. The lines after a step line, up to the next one, are that step's too: it isn't
+    sure when one of them leaves the outcome uncertain (unsure_line). The read begins at the first line, after the
+    first, in READ_HEAD's form; its words count for the step before it."""
     out, last, read = {}, None, False
     for i, line in enumerate(text.split("\n")):
+        s, clean = strip_line(line)
+        x = FAILED_BATCH_LINE.fullmatch(s if clean else line)
+        if read and x:
+            return None                                                   # (d) a step-shaped line in the read
         if not read and i > 0 and read_head(line):
-            if last is not None and last < final:
-                return None
+            if last is not None and last != final:
+                return None                                               # (c) the read before the last step's line
             read = True
         if read:
             if last is not None and unsure_line(line, read=True):
                 out[last][-1][3] = False
             continue
-        s, clean = strip_line(line)
-        x = FAILED_BATCH_LINE.fullmatch(s if clean else line)
         if x:
-            last = int(x.group(1)) - 1
-            out.setdefault(last, []).append([x.group(2), x.group(3), x.group(4), True])
+            k = int(x.group(1)) - 1
+            if k != (0 if last is None else last + 1):
+                return None                                               # (a) a step line out of turn
+            last = k
+            out[k] = [[x.group(2), x.group(3), x.group(4), True]]
         elif last is None:
             continue
         if unsure_line(line):
             out[last][-1][3] = False
+    if not read and last is not None and last != final:
+        return None                                                       # (b) the last step's line missing
     return out
 
 
@@ -835,10 +845,10 @@ class Replay:
         steps), "steps": {index: {"ok", "unsure", "win"}}}. Fails toward uncertain: a step its answer doesn't account
         for, accounts for twice, or names with another tool is unsure, and not ok; so is one it reports as not ok
         without saying where it failed (a structured step), a failing step whose phase is action or expect (or isn't
-        given), and a step whose line can't be read (a quote that doesn't pair); a text with a line in its read's form
-        before the last step's line (step_lines) is unclear. A batch that ran without an error and has no structured
-        steps ("run_steps: N/N steps ok"): each step by its line where the text has them, else the text's words for all
-        of them."""
+        given), and a step whose line can't be read (a quote that doesn't pair); a text whose step lines and read aren't
+        one whole sequence (step_lines) is unclear. A batch that ran without an error and has no structured steps
+        ("run_steps: N/N steps ok"): each step by its line where the text has them, else the text's words for all of
+        them."""
         steps = args.get("steps") if isinstance(args.get("steps"), list) else []
         n = len(steps)
         tools = [pacing.step_parts(st)[0] if isinstance(st, dict) else None for st in steps]
@@ -891,7 +901,7 @@ class Replay:
         if not (1 <= k <= total and ran == k - 1 and total == k + not_run and total == n):
             return {"whole": "unclear", "steps": {}}
         lines = step_lines(text, k - 1)
-        if lines is None:
+        if not lines:                                 # not one whole sequence, or no failing step's line
             return {"whole": "unclear", "steps": {}}
         for j in range(n):
             g = lines.get(j, [])
