@@ -2333,7 +2333,7 @@ def fix9_checks():
                 r.hub.pending.pop(key, None)
         seen = {}
         r.hub.capture_ctx["c98.0"] = {"tool": "get_browser_state", "args": {"pid": 60, "window_id": W_R9}, "seen": seen,
-                                      "as_window": None, "seq": cap.next_seq()}
+                                      "as_window": None, "seq": cap.next_seq(), "gen": r.hub.up_gen}
         try:
             r.hub.mask_secrets({"jsonrpc": "2.0", "id": "c98.0", "result": {
                 "content": [{"type": "text", "text": "a" * 100_009}], "structuredContent": {"url": CONSOLE + "/iam"}}})
@@ -4335,6 +4335,150 @@ def fix20_browser_checks():
         base_world()
 
 
+def fix21_checks():
+    print("# review fixes, round 21 (an empty list of every window says nothing; the browser targets and a reconnect)")
+    V1 = "Nc8Wq2Kz6Tb4" + "Rm9Xd3Lv7Hp1"
+    lab = "Secret access key "
+    W_DESK = 20971560
+    desk_reply, strip_reply, desk = live_desktop()
+    chrome = {"pid": 50, "app": "google-chrome", "title": "Plain", "url": "https://plain.example.com/",
+              "selection": None, "rows": [("text", "Status", "ready")]}
+    term = {"pid": 52, "app": "terminal", "title": "Terminal", "url": None, "selection": None,
+            "rows": [("text", "Output", "make: done")]}
+    both = {str(W_CONSOLE): chrome, str(W_TERM): term}
+    world(windows=desk, steps_text=None)
+    r = Running()
+    h = mcomp_sdk.Hub(env=dict(r.env), kind="sdk", timeout=60).connect()
+    cap = r.hub.capture
+    try:
+        def fake(key, tool, args, result, gen=None):
+            r.hub.pending[key] = {"client": None, "id": key, "method": "tools/call",
+                                  "gen": r.hub.up_gen if gen is None else gen, "t0": time.time(),
+                                  "seq": cap.next_seq(), "tool": tool, "args": args}
+            try:
+                r.hub.mask_secrets({"jsonrpc": "2.0", "id": key, "result": result})
+            finally:
+                r.hub.pending.pop(key, None)
+
+        def reset():
+            with cap.lock:
+                cap.displays.clear()
+                for x in list(cap.handles.values()):
+                    cap.handles.pop(x.hid).value = ""
+                cap._sync_shields()
+
+        def bound(target, **sc):
+            return {"content": [{"type": "text", "text": "bound"}], "structuredContent": dict({
+                "target_id": target, "tabs": [{"tab_id": "tab-1", "url": "https://plain.example.com/",
+                                               "active": True}]}, **sc)}
+
+        def rows_of(ws):
+            return {"content": [{"type": "text", "text": "%d windows" % len(ws)}], "structuredContent": {"windows": [
+                {"window_id": int(k), "pid": v["pid"], "app_name": v["app"], "title": v["title"],
+                 "bounds": v.get("bounds") or {"x": 0, "y": 0, "width": 800, "height": 600},
+                 **({"z_index": v["z"]} if "z" in v else {})} for k, v in ws.items()]}}
+        empty = {"content": [{"type": "text", "text": "0 windows"}], "structuredContent": {"windows": []}}
+        # 1. an empty list of every window: a target waiting for its window's pid stays, and so do the desktop's records
+        world(windows={str(W_CONSOLE): dict(chrome, pid=60), str(W_TERM): term})
+        read(h, "list_windows", {})                      # (the hub connected to the driver: its first call)
+        r.hub._reset_runtime()                           # (after a reconnect: the window's pid not known yet)
+        fake("c121.1", "get_browser_state", {"pid": 60, "window_id": W_CONSOLE}, bound("bt-21a", pid=60))
+        waiting = r.hub.target_win.get("bt-21a")
+        fake("c121.2", "list_windows", {}, empty)        # (a transient answer: no window at all)
+        kept = "bt-21a" in r.hub.target_win and "bt-21a" not in r.hub.target_pid
+        read(h, "list_windows", {})
+        resolved = r.hub.target_pid.get("bt-21a")
+        check("recheck 20 G1: an empty list of every window says nothing of a target waiting for its window's pid (it "
+              "stays, and the next list that names the window gives it)", isinstance(waiting, tuple) and kept
+              and resolved == 60, (waiting, kept, resolved))
+        world(windows=desk)
+        reset()
+        world(steps_text=lab + V1)
+        read(h, "run_steps", {"window_id": W_FF, "steps": [{"tool": "press_key", "args": {"key": "Shift_L"}}]})
+        world(steps_text=None)
+        read(h, "list_windows", {})
+        fake("c121.3", "list_windows", {}, empty)        # (sent after that list: newer, and empty)
+        recorded = (r.hub.listed_apps.get(W_DESK) or (0, None))[1] is not None
+        for w_ in sorted(desk):
+            read(h, "get_window_state", {"pid": desk[w_]["pid"], "window_id": int(w_), "include_screenshot": False,
+                                         "max_elements": 5000})
+        read(h, "list_windows", {})
+        check("recheck 20 G1: an empty list of every window leaves the hub's record of the desktop's windows as it was: "
+              "the reads after it and a list still end every window's shield", recorded and None not in cap.displays,
+              (recorded, None in cap.displays))
+        # 2a. an old connection's reader finishing a reply after a reconnect changes no target and no record
+        world(windows=both)
+        read(h, "list_windows", {})
+        old = r.hub.up_gen
+        r.hub.up_gen = old + 1                           # (a new driver connection...)
+        try:
+            r.hub._reset_runtime()                       # (...whose runtime starts empty)
+            r.hub.target_win["bt-21c"] = (W_CONSOLE, cap.next_seq(), None)    # (the new connection's own bind read)
+            fake("c121.4", "get_browser_state", {"pid": 50, "window_id": W_CONSOLE}, bound("bt-21b", pid=50), gen=old)
+            fake("c121.5", "list_windows", {}, rows_of(both), gen=old)
+            late = {"its bind read's target": "bt-21b" in r.hub.target_pid or "bt-21b" in r.hub.target_win,
+                    "the new connection's target resolved": "bt-21c" in r.hub.target_pid,
+                    "window records": bool(r.hub.listed_apps)}
+            fake("c121.6", "get_browser_state", {"pid": 50, "window_id": W_CONSOLE}, bound("bt-21d", pid=50))
+            fake("c121.7", "list_windows", {}, rows_of(both))
+            now = {"its bind read's target": "bt-21d" in r.hub.target_pid or "bt-21d" in r.hub.target_win,
+                   "the new connection's target resolved": r.hub.target_pid.get("bt-21c") == 50,
+                   "window records": bool(r.hub.listed_apps)}
+        finally:
+            r.hub.up_gen = old
+            r.hub._reset_runtime()
+        check("recheck 20 G2: a reply an old driver connection's reader finishes after a reconnect leaves no target and "
+              "no window record behind, and resolves none of the new connection's; the same replies on the current "
+              "connection do", not any(late.values()) and all(now.values()), (late, now))
+        # 2b. the targets are read and changed only under the lock a reconnect's clear takes
+        held, seen = [False], []
+
+        class Watch:
+            def __enter__(self):
+                held[0] = True
+
+            def __exit__(self, *a):
+                held[0] = False
+
+        class Rec(collections.OrderedDict):
+            pass
+        for name in ("__setitem__", "__getitem__", "__contains__", "__len__", "get", "pop", "popitem", "items",
+                     "move_to_end", "clear"):
+            def wrap(name=name):
+                base = getattr(collections.OrderedDict, name)
+
+                def f(self, *a, **k):
+                    seen.append((name, held[0]))
+                    return base(self, *a, **k)
+                return f
+            setattr(Rec, name, wrap())
+        saved = (r.hub.desk_lock, r.hub.target_pid, r.hub.target_win)
+        r.hub.desk_lock, r.hub.target_pid, r.hub.target_win = Watch(), Rec(), Rec()
+        try:
+            world(windows=both)
+            r.hub.window_pid.clear()                     # (a bind read before any list: its window waits for one)
+            fake("c121.8", "get_browser_state", {"pid": 50, "window_id": W_CONSOLE}, bound("bt-21e", pid=50))
+            fake("c121.9", "get_browser_state", {"target_id": "bt-21e", "tab_id": "tab-1"},
+                 {"content": [{"type": "text", "text": "page text"}]})
+            fake("c121.10", "list_windows", {}, rows_of(both))
+            fake("c121.11", "get_browser_state", {"pid": 50, "window_id": W_CONSOLE}, bound("bt-21f", pid=50))
+            r.hub._reset_runtime()
+        finally:
+            r.hub.desk_lock, r.hub.target_pid, r.hub.target_win = saved
+        unlocked = sorted({n_ for n_, h_ in seen if not h_})
+        check("recheck 20 G2: a bind read, a tab call, a list and a reconnect read and change the browser targets only "
+              "under the lock (desk_lock)", len(seen) > 6 and not unlocked
+              and {"__setitem__", "clear"} <= {n_ for n_, _h in seen}, (len(seen), unlocked))
+    finally:
+        try:
+            h.close()
+        except Exception:      # noqa: BLE001
+            pass
+        r.stop()
+        world(steps_text=None)
+        base_world()
+
+
 # --- review fixes, round 8: every window's shield (its own group) ----------------------------------------------------
 def fix8_shield_state_checks():
     print("# review fixes, round 8 (every window's shield, the state): every candidate counted, forms both ways, the "
@@ -6124,6 +6268,8 @@ def main():
         safe("review fixes, round 20 (every window's shield: the desktop exemption's records and shapes)",
              fix20_desktop_checks)
         safe("review fixes, round 20 (every window's shield: a page tool's browser)", fix20_browser_checks)
+        safe("review fixes, round 21 (an empty list of every window; the browser targets and a reconnect)",
+             fix21_checks)
         safe("review fixes, round 16 (every window's shield: a tab's picture)", fix16_shield_checks)
         scan_checks()
     finally:

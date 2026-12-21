@@ -153,6 +153,14 @@ def desktop_shapes(rows, apps):
     return out
 
 
+def whole_list(ids):
+    """Whether the ids of an unfiltered list_windows reply say something of every window: at least one, each a whole
+    number. An empty list says nothing of any window (a transient or odd answer is likelier than a desktop with no
+    window at all), as secretmask's windows_listed reads it: it records, resolves and drops nothing."""
+    return (isinstance(ids, list) and bool(ids)
+            and all(isinstance(i, int) and not isinstance(i, bool) for i in ids))
+
+
 def _int(v):
     """v when it's a whole number (not a bool), else None."""
     return v if isinstance(v, int) and not isinstance(v, bool) else None
@@ -298,6 +306,7 @@ class SiteSecrets:
         ctx = pend if pend else (self.capture_ctx.get(key) if key is not None else None)
         tool = (ctx or {}).get("tool")
         args = (ctx or {}).get("args") if isinstance((ctx or {}).get("args"), dict) else {}
+        gen = (ctx or {}).get("gen")    # (the driver connection its call went out on: an older one changes nothing)
         seq = (ctx or {}).get("seq") or 0      # (its request's number; 0: none of the hub's, which ends nothing)
         res = msg.get("result") if isinstance(msg.get("result"), dict) else None
         one = tool in ONE_WINDOW_READS
@@ -340,7 +349,9 @@ class SiteSecrets:
         bind_site = site if clean and single_tab(res, tool) else None
         # A browser tab's call: the browsers its tabs are in (the bind read that minted each target said; None: can't
         # be told). A key it shows keeps every window's display on until a list shows none of them.
-        tab_pids = ({self.target_browser(t) for t in tab_targets(tool, args)} if tab_snapshot(tool, args) else None)
+        with self.desk_lock:
+            tab_pids = ({self.target_browser(t) for t in tab_targets(tool, args)} if tab_snapshot(tool, args)
+                        else None)
         # A read of one of the guest's own desktop windows that shows no text: read, for every window's shield alone
         # (its record's request number and the record: desktop_blank).
         desk = self.desktop_blank(tool, args, res, wid, own) if clean else None
@@ -377,8 +388,7 @@ class SiteSecrets:
                                                     bind_pids=bind_pids, desk_read=desk)
         desk_now = None         # ({window id: its desk_key} by this list: what its closing list says of each window)
         if list_rows is not None:
-            desk_now = self.remember_listed(list_rows, n, seq, whole=listed is not None and all(
-                isinstance(i, int) and not isinstance(i, bool) for i in listed))
+            desk_now = self.remember_listed(list_rows, n, seq, whole=whole_list(listed), gen=gen)
         # What a reply says of windows changes the hub's state only once it was checked (mask_message raises when it
         # can't be: nothing changes then). The reply's own site went to mask_message directly. The hub's own read
         # learns the site it showed (read before anything was masked) only now, and only from a result that isn't an
@@ -393,42 +403,47 @@ class SiteSecrets:
                 self.capture.forget_site(wid, seq)     # a whole read that shows no site the hub trusts
         if seen_ids is not None:
             self.capture.windows_seen(seen_ids)
-        if clean and tool == "get_browser_state" and res is not None and not res.get("isError"):
-            # A bind read: the target it minted is that window's browser's (the hub's own pid for the window, never the
-            # call's alone). Its pid not known yet (a bind read before any list, after a reconnect): its window is
-            # kept, and a later list of every window gives that window's pid (learn_target_pids).
-            target = sc_.get("target_id")
-            if isinstance(target, str) and target:
-                b = self.browser_of(wid, call_pid, reply_pid)
-                if isinstance(b, int) and not isinstance(b, bool):
-                    self._keep_target(self.target_pid, target[:200], b)
-                    self.target_win.pop(target[:200], None)
-                else:
-                    # Its window's pid not known yet, or the call's or the reply's disagrees with it (a reused window
-                    # id): its window, this read's request number and the reply's pid, for a later list.
-                    self._keep_target(self.target_win, target[:200], (wid, seq, b[2]))
-                    self.target_pid.pop(target[:200], None)
-        # A list of every window counts only once its own reply was checked, and only when it showed nothing (a key in
-        # a window's title keeps every display as it was).
-        if (listed is not None and not n
-                and all(isinstance(i, int) and not isinstance(i, bool) for i in listed)):
-            now_pids = set(listed_pids.values()) if listed_pids is not None else None
-            for t, (w, s_, rp) in list(self.target_win.items()):
-                if seq <= s_:
-                    continue                    # (a list sent before the bind read: it says nothing of its window)
-                if listed_pids is not None and w in listed_pids:    # (its window's pid, from the hub's own list)
-                    if rp is None or rp == listed_pids[w]:
-                        self._keep_target(self.target_pid, t, listed_pids[w])
+        # The browser targets (target_pid, target_win) change only under desk_lock, and only for a reply on the driver
+        # connection that's current: a reconnect clears them under the same lock, so an old connection's reader still
+        # finishing a reply leaves nothing behind (same_gen).
+        with self.desk_lock:            # (the targets: a bind read's, a list's)
+            live = self.same_gen(gen)
+            if live and clean and tool == "get_browser_state" and res is not None and not res.get("isError"):
+                # A bind read: the target it minted is that window's browser's (the hub's own pid for the window, never
+                # the call's alone). Its pid not known yet (a bind read before any list, after a reconnect): its window
+                # is kept, and a later list of every window gives that window's pid.
+                target = sc_.get("target_id")
+                if isinstance(target, str) and target:
+                    b = self.browser_of(wid, call_pid, reply_pid)
+                    if isinstance(b, int) and not isinstance(b, bool):
+                        self._keep_target(self.target_pid, target[:200], b)
+                        self.target_win.pop(target[:200], None)
+                    else:
+                        # Its window's pid not known yet, or the call's or the reply's disagrees with it (a reused
+                        # window id): its window, this read's request number and the reply's pid, for a later list.
+                        self._keep_target(self.target_win, target[:200], (wid, seq, b[2]))
+                        self.target_pid.pop(target[:200], None)
+            # A list of every window counts only once its own reply was checked, only when it showed nothing (a key in
+            # a window's title keeps every display as it was), and only when it names a window (whole_list).
+            if live and not n and whole_list(listed):
+                now_pids = set(listed_pids.values()) if listed_pids is not None else None
+                for t, (w, s_, rp) in list(self.target_win.items()):
+                    if seq <= s_:
+                        continue                # (a list sent before the bind read: it says nothing of its window)
+                    if listed_pids is not None and w in listed_pids:    # (its window's pid, from the hub's own list)
+                        if rp is None or rp == listed_pids[w]:
+                            self._keep_target(self.target_pid, t, listed_pids[w])
+                            self.target_win.pop(t, None)
+                    elif w not in listed:
+                        # (its window closed: a window given its id later is another one. Its browser is the reply's
+                        # pid while that pid has a window, or when the list can't say; else it's gone, and so is the
+                        # target.)
+                        if rp is not None and (now_pids is None or rp in now_pids):
+                            self._keep_target(self.target_pid, t, rp)
                         self.target_win.pop(t, None)
-                elif w not in listed:
-                    # (its window closed: a window given its id later is another one. Its browser is the reply's pid
-                    # while that pid has a window, or when the list can't say; else it's gone, and so is the target.)
-                    if rp is not None and (now_pids is None or rp in now_pids):
-                        self._keep_target(self.target_pid, t, rp)
-                    self.target_win.pop(t, None)
         if listed is not None and not n:
-            self.capture.windows_listed(set(listed), seq, complete=all(
-                isinstance(i, int) and not isinstance(i, bool) for i in listed), pids=listed_pids, desk=desk_now)
+            self.capture.windows_listed(set(listed), seq, complete=whole_list(listed), pids=listed_pids,
+                                        desk=desk_now)
         shots = 0
         # A message that showed a secret loses its own screenshots whatever is on display after it (a value no handle
         # holds, too long for one, puts no window on display for long); and any while a window is.
@@ -438,18 +453,22 @@ class SiteSecrets:
                                       self.capture.any_shield() or (tab_call and self.capture.held()))):
             shots = secretmask.strip_screens(res)
         return n, newly, shots
-    def remember_listed(self, rows, n, seq, whole=False):
+    def remember_listed(self, rows, n, seq, whole=False, gen=None):
         """What a list_windows reply (its request numbered seq) says of each window it names: {pid, app, title, shape},
         the hub's own record for desktop_blank, kept only from a whole list (every window, each with an id). A reply
         to an older request than a window's record changes nothing for it; one that showed a key or kept value leaves
         each window it names unrecorded; a whole list leaves unrecorded every window it doesn't name. Returns, for a
         whole list that showed nothing, {window id: its desk_key} for each window it shows as one of the desktop's (what
-        windows_listed checks the windows counted through the exemption against); else None."""
+        windows_listed checks the windows counted through the exemption against); else None. gen: the driver connection
+        its call went out on: a reply on an older one records nothing (same_gen)."""
         apps = desktop_apps(self.env)
         named = set()
         shapes = desktop_shapes(rows, apps) if whole and not n else {}
         now = {} if whole and not n else None
         with self.desk_lock:
+            if not self.same_gen(gen):
+                return None             # (an old connection's reader, after a reconnect cleared the records)
+
             def put(wid, rec):
                 old = self.listed_apps.get(wid)
                 if old is not None and old[0] > seq:
@@ -560,13 +579,19 @@ class SiteSecrets:
         return ("w", wid, reply_pid if _int(reply_pid) is not None and reply_pid > 0 else None)
     def target_browser(self, target):
         """The browser a tab's target is in: its pid (the bind read that minted it), ("w", its window id, the bind
-        reply's pid or None) when only its window is known yet, None when the hub can't tell."""
+        reply's pid or None) when only its window is known yet, None when the hub can't tell. Called under desk_lock
+        (the target tables' lock)."""
         if target is None:
             return None
         if target in self.target_pid:
             return self.target_pid[target]
         w = self.target_win.get(target)
         return ("w", w[0], w[2]) if isinstance(w, tuple) and len(w) == 3 and _int(w[0]) is not None else None
+    def same_gen(self, gen):
+        """Whether a reply's call went out on the driver connection that's current (its pending entry's gen): only then
+        may it change what the hub keeps of one driver runtime (its window records, its browser targets). Taken under
+        desk_lock, which a reconnect's clear of them takes too (mcp_hub _reset_runtime, after the new gen is set)."""
+        return gen is not None and gen == getattr(self, "up_gen", None)
     @staticmethod
     def _keep_target(table, target, value):
         table[target] = value
