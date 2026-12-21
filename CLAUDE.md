@@ -155,14 +155,14 @@ project; its [DESKTOP.md](skills/metacomputer/DESKTOP.md) holds the desktop rule
   all go through it, and it applies every guard to every client: one controller
   (check and claim under `owners.lock()`, a lease for calls a client left
   running), the Chrome guard, bounded mode, the coordinate guard
-  (`COORD_GUARD`), human pacing (`BROWSER_PACING`), action-log notes, events. A refusal from any of them is the
+  (`COORD_GUARD`), the key guard (`KEY_GUARD`), human pacing (`BROWSER_PACING`), action-log notes, events. A refusal from any of them is the
   user's control: report it, never route around it (`call`, a script,
   `MCOMP_DIRECT_BRIDGE=1`, the shell). The raw driver connection is for the hub
   and transport tests only (`MCPClient(transport_test=True)`). New guards go in
   the hub, never in one client, and read the call `lib/batch_steps.py` normalised at the hub's entry (the driver's
   own step shorthand, aliases and string scalars, mirrored for the pinned driver: re-check it on a driver update).
   Each guard is a module in `lib/hubguards/` (its `__init__.py` is the interface): `controller.py` (one controller,
-  the user's handoff, the owner's sitting), `runtime_ids.py` (the hub's snapshot ids), `bounded.py`, `coordinate.py`,
+  the user's handoff, the owner's sitting), `runtime_ids.py` (the hub's snapshot ids), `bounded.py`, `coordinate.py`, `key_guard.py`,
   `human_checks.py` (the bot check), `chrome_guard.py`, `devices.py` (foreground-only input, the input reset's fresh
   driver), `human_pacing.py`, `tracing.py`, `hidden_marks.py`, `cards.py`, `site_secrets.py`, `capture_requests.py`
   (`secrets capture`'s requests) and `targets.py` (the model of where input goes they share): its part of the hub (a
@@ -182,8 +182,8 @@ project; its [DESKTOP.md](skills/metacomputer/DESKTOP.md) holds the desktop rule
   `metacomputer call --session NAME` keeps element tokens and driver state
   between calls; `call TOOL -` takes the arguments on stdin (text with a `'` in a single-quoted argument loses it to
   the shell). Tests: `python3 tests/test_hub.py`, `tests/test_hubguards.py` (the order, each guard's module, the
-  fail-closed paths) and `tests/test_hub_parity.py` (a corpus recorded against v0.8.0's hub, replayed byte for byte)
-  (no VM), and `tests/test_options.py G` (VM).
+  fail-closed paths) and `tests/test_hub_parity.py` (a corpus recorded against v0.8.0's hub and again for the key
+  guard, replayed byte for byte) (no VM), and `tests/test_options.py G` (VM).
 - Hidden page text (`HIDDEN_TEXT=on`, `lib/hidden_text.py`, the hub's `lib/hubguards/hidden_marks.py`, SECURITY.md
   "Hidden page text"): the hub marks
   page text a person likely can't see, or that addresses AI agents, in the results that carry it; it labels,

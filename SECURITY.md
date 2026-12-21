@@ -477,6 +477,7 @@ the hub, and the hub applies, to each one:
 - bounded mode's launch rewrite, its refusal events and the end of a bounded
   session (every client attached to it has to reconnect);
 - the coordinate guard (below);
+- the key guard (below);
 - human pacing for browser windows ([below](#human-mode-and-human-pacing-browser_pacing)), after every guard;
 - a handoff ([below](#handing-the-computer-to-you-metacomputer-handoff)): while the user has the
   computer, every acting call waits, from every client, the session that asked included;
@@ -489,8 +490,8 @@ connection.
 
 **Where the guards live, and their order.** Each guard is a module in `lib/hubguards/`: `controller.py` (one
 controller, the user's handoff, the owner's sitting), `runtime_ids.py` (the hub's own snapshot ids), `bounded.py`,
-`coordinate.py`, `human_checks.py` (the bot check), `chrome_guard.py`, `devices.py` (foreground-only input, the
-driver after an input reset), `human_pacing.py`, `tracing.py`, `hidden_marks.py`, `cards.py` (card masking),
+`coordinate.py`, `key_guard.py`, `human_checks.py` (the bot check), `chrome_guard.py`, `devices.py` (foreground-only
+input, the driver after an input reset), `human_pacing.py`, `tracing.py`, `hidden_marks.py`, `cards.py` (card masking),
 `site_secrets.py` and `capture_requests.py` (keys a site makes), and `targets.py`, the model of where a call's input
 goes that they all read. `lib/mcp_hub.py` runs them at fixed points of each call (every call, acting calls, right
 before the send) and of each message from the VM (every message, a call's result, its answer, the hub's own text), in
@@ -596,6 +597,48 @@ refused the same way when the hub can't read the window list, or not whole. The
 live layout is read again for each call it checks. `COORD_GUARD=off` leaves only the driver's own
 checks.
 
+**Keys and typing: the key guard (`KEY_GUARD=note`, the default).** `type_text`, `press_key` and `hotkey` with no x,y
+and no element (no `element_token`, role, name or label), as calls or `run_steps` steps, go wherever the keyboard focus
+is when they arrive, and the agent sent them from what its last read of the window showed. So the hub keeps the window's
+state from its own window list at each read of it a session makes (`get_window_state`, the list asked for beside the
+read: the coordinate guard's when the read has a screenshot, otherwise one `list_windows` not waited for; `verify_state`
+and a `run_steps` observation, a list asked for as they return, since they can wait for the window to change; a read
+that ends in an error keeps nothing): whether it's open and on screen, the windows in front of it, and digests of its
+title, never the title. Before such keys reach the VM it reads the live list (asked for after the call arrived, shared
+with the coordinate guard's for the same call) and looks for four changes: (a) the window is gone, or minimized or off
+screen when it wasn't; (b) its title changed; (c) a window of the same app is in front of it that wasn't (a dialog); (d)
+for keys with no window at all (no pid and no window named, with or without desktop scope: desktop scope with a pid or a
+window is input to that window, and checked as it), the top window isn't the one the session's last `get_desktop_state`
+showed, or, after the session's own press on the desktop that names no window (a click, keys or typing at x,y, which
+click there first, a drag or a button press; with a pid or a window, even in desktop coordinates, the driver delivers it
+to that window and raises nothing), launch or window switch (`launch_app`, `bring_to_front`, desktop keys that can
+change a window), the one the list asked for right after it showed. Rule (d) needs a stacking order: when a visible
+window's `z_index` is null, the top isn't known (it's never taken from the list's order) and rule (d) isn't checked
+(with `note`, the answer says so). Rule (b) leaves out what the agent's own keys do: a change only in a document's
+modified marker (`*`, `●`, "(modified)", " - modified", in any case) or a page's leading count of new items ("(3) "),
+and any change when every acting call sent since the read was this session's own keys or typing in that window and one
+of them could change a title (its own Return or a typed newline, a save: the keys that end a batch's checks, below).
+Plain typing never excuses a title change: a page that moves on while the agent types is what the guard is for. A call
+counts as sent when it goes to the driver, not when it passes the guards: one refused after them, or whose send failed,
+doesn't count. With `KEY_GUARD=on` the call is refused before anything reaches the VM (code `window_changed_since_read`,
+effect "refused", hint "read the window again", and the `get_window_state` call to make next, with the refused window's
+own pid from the window lists or what the hub learned of it, never the call's; with no pid known, no `next_call`, and
+the words say to read the window); with `note` it's sent, and the answer says the window changed since the read and what
+changed; `off` asks for nothing more. When a window list was cut at its cap (more than 256 windows), the check can't
+run: `on` refuses as the coordinate guard does (code `too_many_windows`), `note` sends the keys with a note that it
+couldn't check. Keys with x,y click that point first, so they're the coordinate guard's; typing aimed at an element goes
+to it. Inside one `run_steps` batch the hub can't look between steps: the key steps up to the first step that can open
+or close a window or change a title are checked against the windows as they are before the batch runs, and the key steps
+after it aren't. Those steps are the coordinate guard's (above) and a click on a button, a menu item or a link named by
+role (the driver's generic names, `menuitem` and the like, and the accessibility toolkit's spellings, `menu item`, `push
+button`: not a platform's own role names), Return or a typed newline, Space, the menu key, Ctrl+T, Ctrl+Tab, Ctrl+PageUp
+or PageDown, Ctrl+R, and Alt+Left or Right (modifiers given as a list count with their key, here and in the coordinate
+guard's steps). The default comes from a measurement of 274 recorded sessions (4,679 driver calls, 1,951 batches; 864
+key calls with a read to check against): rules (a), (c) and (d) never fired, and rule (b) with its two exceptions would
+have refused 7 calls, each after the agent's own change (a Save As that renamed the document, its own double click into
+another folder, its typing into a page's title field), and none where the keys went somewhere they weren't meant to.
+Refusing would have cost a read each and stopped nothing there; the note tells the agent where to look.
+
 **Where it ends:**
 - The socket and the uid checks keep out other users of this Mac. They don't keep
   out programs running as you, which can connect to the hub, or run
@@ -641,6 +684,23 @@ checks.
   type, press Return, click the next field). Of the 373 recorded benchmark
   batches, counting single clicks would refuse 10, Return 3 and typed newlines 2.
   For those, the driver's own frame checks are what's left.
+- The key guard sees windows, not fields. Which field has the focus inside a window isn't in the driver's reads (on
+  Linux the focused element isn't in the tree), so keys meant for one field that land in another field of the same
+  window, under the same title, aren't caught; nor is a page that changed without changing its title, or a popup menu
+  (not in `list_windows`). Titles also change on their own (a page loading, a count in a title); that's why the
+  default is `note`. A tooltip of the window's app that shows up between the read and the keys counts as a window in
+  front of it.
+- In a batch, key steps after a step that can open a window or change a title aren't checked (above): 179 of the 1,035
+  recorded batches that send keys have one, and 2,442 of their 2,808 key steps are checked. A plain click isn't counted
+  (counting it would leave 63% of those batches unchecked), and it can still press a button the hub can't name.
+- The key guard passes keys on unchecked (logged in `hub.log`) when the session has no read of the window, when the
+  call names its window only by pid (or by an app or title the hub can't resolve), when the read's window list didn't
+  come within 5 s and when `list_windows` fails. More than 256 windows open refuses with `on` and notes with `note`. On
+  a computer whose window list gives no stacking order, rule (d) isn't checked. The own-keys exception is the
+  session's own: another session's acting call in between makes a title change count. After the session's own press
+  on the desktop that names no window (or a launch or window switch), the top window it compares desktop keys with is
+  the one right after that call: a window another program raised before the call returned counts as the one the press
+  raised.
 - `metacomputer call`'s claim belongs to its Claude Code process. Outside Claude
   Code it's held like `metacomputer sh`'s: in the name of the shell that ran it,
   kept for the activity window after the last call even when that shell exits,

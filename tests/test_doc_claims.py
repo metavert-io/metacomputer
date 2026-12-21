@@ -119,7 +119,8 @@ with clean_env():
     import hidden_text  # noqa: E402
     import hub_notes  # noqa: E402
     import mcp_hub  # noqa: E402
-    from hubguards import coordinate, human_pacing, runtime_ids, targets  # noqa: E402  (the hub's guards)
+    from hubguards import coordinate, human_pacing, key_guard, runtime_ids, targets  # noqa: E402  (the hub's guards)
+    import hubguards  # noqa: E402  (unmarked: the key guard's title markers)
     import owners  # noqa: E402
     import pacing  # noqa: E402
     import vm_claude  # noqa: E402
@@ -1648,6 +1649,44 @@ CLAIMS = [
      lambda m: {"drag", "scroll", "type_text", "press_key", "hotkey"} <= coordinate.PIXEL_TOOLS),
     ("SECURITY.md", r"`run_script`'s `\[x, y\]` targets and `parallel_mouse_drag`'s paths aren't checked",
      lambda m: not ({"run_script", "parallel_mouse_drag"} & coordinate.PIXEL_TOOLS)),
+    # The key guard: its default, its code, what it checks and what it keeps
+    ("SECURITY.md", r"\*\*Keys and typing: the key guard \(`KEY_GUARD=note`, the default\)\.\*\*",
+     lambda m: D["KEY_GUARD"] == "note" and mcp_hub.settings_of({})["key_guard"] == "note"
+     and mcp_hub.settings_of({"MCOMP_KEY_GUARD": "bogus"})["key_guard"] == "note"),
+    ("SECURITY.md", r"\(code `(window_changed_since_read)`, effect \"refused\", hint \"(read the window again)\"",
+     lambda m: (key_guard.KEY_CODE, key_guard.KEY_HINT) == (m[1], m[2])),
+    ("docs/commands.md", r"they're refused \(`(window_changed_since_read)`\)", lambda m: key_guard.KEY_CODE == m[1]),
+    ("config/defaults.env", r"KEY_GUARD=note # on: keys and typing with no x,y and no element \(they go to the focus\)",
+     lambda m: key_guard.focus_key("type_text", {"text": "a"}) == "focus"
+     and key_guard.focus_key("press_key", {"key": "a", "x": 1, "y": 2}) is None
+     and key_guard.focus_key("type_text", {"text": "a", "element_token": "s:1"}) is None),
+    ("SECURITY.md", r"and digests of its title, never the title",
+     lambda m: kept_title("a window title") == [bytes, bytes]),
+    ("SECURITY.md", r"when the read's window list didn't come within (\d+) s and when `list_windows` fails\. More than "
+                    r"(\d+) windows open refuses with `on` and notes with `note`",
+     lambda m: (int(m[1]), int(m[2])) == (key_guard.LAYOUT_WAIT_S, coordinate.MAX_LAYOUT_WINDOWS)
+     and key_guard.incomplete_refusal(1, None, "type_text")[1]["code"]
+     == coordinate.incomplete_refusal(1, None, "click")[1]["code"] == key_guard.INCOMPLETE_CODE),
+    ("SECURITY.md", r"desktop scope with a pid or a window is input to that window, and checked as it",
+     lambda m: key_guard.focus_key("type_text", {"text": "a", "scope": "desktop", "pid": 3}) == "focus"
+     and key_guard.focus_key("type_text", {"text": "a", "scope": "desktop", "window_id": 3}) == "focus"
+     and key_guard.focus_key("type_text", {"text": "a", "scope": "desktop"}) == "desktop"),
+    ("SECURITY.md", r"when a visible window's `z_index` is null, the top isn't known \(it's never taken from the list's "
+                    r"order\) and rule \(d\) isn't checked",
+     lambda m: key_guard.top_window([{"window_id": 1, "z_index": None, "bounds": {"x": 0, "y": 0, "width": 9,
+                                                                                  "height": 9}},
+                                     {"window_id": 2, "z_index": 4, "bounds": {"x": 0, "y": 0, "width": 9,
+                                                                               "height": 9}}]) == (False, None)),
+    ("SECURITY.md", r"Plain typing never excuses a title change",
+     lambda m: key_guard.may_change("type_text", {"text": "user name"}) is None
+     and key_guard.may_change("type_text", {"text": "x\n"}) and key_guard.may_change("press_key", {"key": "return"})
+     and key_guard.may_change("press_key", {"key": "s", "modifiers": ["ctrl"]})),
+    ("docs/commands.md", r"a page's leading count of new items",
+     lambda m: hubguards.unmarked("(3) Inbox") == "Inbox" and hubguards.unmarked("Inbox (3)") != "Inbox"),
+    ("docs/commands.md", r"more than (\d+) windows open refuses too \(`(too_many_windows)`\)",
+     lambda m: (int(m[1]), m[2]) == (coordinate.MAX_LAYOUT_WINDOWS, key_guard.INCOMPLETE_CODE)),
+    ("SECURITY.md", r"Keys with x,y click that point first, so they're the coordinate guard's",
+     lambda m: {"type_text", "press_key", "hotkey"} <= coordinate.PIXEL_TOOLS),
     # Hidden page text (lib/hidden_text.py, the hub's HIDDEN_TEXT)
     ("SECURITY.md", r"\*\*Hidden page text \(`HIDDEN_TEXT=on`, the default\)\.\*\*",
      lambda m: D["HIDDEN_TEXT"] == "on" and mcp_hub.settings_of({})["hidden_text"] == "on"),
@@ -5829,8 +5868,15 @@ def settings_tables():
     check("the settings tables were read (rows found)", rows >= 50, rows)
 
 
+def kept_title(title):
+    """What the window lists the hub keeps hold of a window's title: the types of what's kept, never the text."""
+    w = coordinate.compact_windows([{"window_id": 1, "title": title, "bounds": {"x": 0, "y": 0, "width": 9, "height": 9}}])
+    kept = w[0]["title"] if w else None
+    return None if kept is None or title in repr(kept) else [type(d) for d in kept]
+
+
 SECURITY_SETTINGS = ("ACTION_LOG", "ACTION_LOG_TEXT", "SSH_AUTH", "DRIVER_MODE", "VM_SHELL", "SHELL_LOG", "COORD_GUARD",
-                     "HIDDEN_TEXT", "MCP_HUB", "LESSONS", "SHARE_CLIPBOARD", "SHARE_AUDIO", "SHARE_ROSETTA",
+                     "KEY_GUARD", "HIDDEN_TEXT", "MCP_HUB", "LESSONS", "SHARE_CLIPBOARD", "SHARE_AUDIO", "SHARE_ROSETTA",
                      "RECORD_TO", "TASK_SYNC_INTERVAL", "VIEW_REMEMBER", "INTERACTIVE_PROMPTS")
 FALLBACKS = (re.compile(r"\$\{(?:MCOMP_)?([A-Z][A-Z0-9_]+):-([^}$]+)\}"),
              re.compile(r"""\.get\(\s*["'](?:MCOMP_)?([A-Z][A-Z0-9_]+)["']\s*,\s*["']([^"']+)["']\s*\)"""),

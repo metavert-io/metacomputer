@@ -4,7 +4,7 @@ is a reviewed line; tests/test_hubguards.py fails when the order changes. The hu
 lib/mcp_hub.py's step_NAME) are listed too, so each point's whole order is here."""
 from hubguards import HubStep as hub
 from hubguards import (bounded, capture_requests, cards, chrome_guard, controller, coordinate, devices,
-                       hidden_marks, human_checks, human_pacing, runtime_ids, site_secrets, targets, tracing)
+                       hidden_marks, human_checks, human_pacing, key_guard, runtime_ids, site_secrets, targets, tracing)
 
 # The guards' parts of the hub (lib/mcp_hub.py: class Hub(*PARTS)): their methods, self being the hub.
 PARTS = (
@@ -13,6 +13,7 @@ PARTS = (
     runtime_ids.RuntimeIds,
     bounded.Bounded,
     coordinate.Coordinate,
+    key_guard.KeyGuard,
     human_checks.HumanChecks,
     chrome_guard.ChromeGuard,
     devices.Devices,
@@ -40,11 +41,13 @@ CALL = (
 ACTING = (
     bounded.launch,                 # bounded mode: an app launched by its path (its note first)
     coordinate.check,               # the coordinate guard: pixels aimed from a screenshot whose windows changed
+    key_guard.check,                # the key guard: keys to the focus of a window that changed since its read
     human_checks.gate,              # a window that showed a human check
     chrome_guard.check,             # the Chrome guard: foreground input, set_value and run_script refused, input reset
     devices.foreground,             # a computer without background input
     human_pacing.pace_call,         # human pacing, after every guard: only delays and pointer moves
     tracing.record_call,            # the call as it goes, into a trace being recorded
+    key_guard.acted,                # an acting call passed: counted, with the window it only sends keys to
     coordinate.acted,               # an acting call passed: a window list read before it may be stale
 )
 
@@ -52,6 +55,7 @@ ACTING = (
 EVERY = (
     site_secrets.screens,           # no screenshot or recording of a window showing a secret
     coordinate.ask_layout,          # a screenshot's window layout, asked for right before it goes
+    key_guard.ask_record,           # a window read's window list (the screenshot's, when there is one)
     hidden_marks.prepare,           # a read asks for its element list too
 )
 
@@ -80,6 +84,7 @@ RESULT = (
     chrome_guard.devices_used,      # the driver's virtual-device route was used
     hub("sessions"),                # recordings and browsers the driver holds
     coordinate.keep_layout,         # a screenshot's layout, for the coordinate guard
+    key_guard.keep_record,          # a window read's state, for the key guard (a batch observation's list asked now)
     hidden_marks.mark,              # hidden page text marked (the VM's own words, before the hub's notes)
     human_checks.mark,              # a human check on screen: the note, the mark
     tracing.record_result,          # the read, into a trace being recorded
