@@ -587,6 +587,7 @@ vm_lookup() { case "$1" in src-baseline) echo present ;; *) echo absent ;; esac;
 vm_status() { echo stopped; }
 vm_running_limit_ok() { step "limit $1"; [ "${LIMIT:-ok}" = ok ] && return 0; MC_REFUSAL="macOS allows at most 2 (a and b)"; return 1; }
 lume_field() { echo none; }
+mc_sa() { MC_SA=(); }; mc_clone_args() { MC_CA=(); }; mc_create_args() { MC_CR=(); }   # no VM_STORAGE: as before
 vm_start() { step "start $1"; }; vm_stop() { step "stop $1"; }
 wait_ssh() { return 0; }; wait_session() { return 0; }
 sleep() { step "sleep $1"; SECONDS=$(( SECONDS + ${1%.*} )); }      # the harness's clock moves with its sleeps

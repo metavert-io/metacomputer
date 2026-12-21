@@ -62,6 +62,10 @@ esac
 # runner's storage can't be known). Checked here, again before the downloads, and again before the first deletion.
 build_identity_check() { mc_identity_check --no-ports || die "not building $VM_NAME: $MC_REFUSAL. Nothing was deleted"; }
 build_identity_check
+# Its storage location (VM_STORAGE, docs/storage.md "Where VMs live"), when it has one: in the runner's list, its drive
+# there now, and nothing of this VM's kept in another location (scripts/lib.sh mc_storage_need). Checked again before
+# the create and the baseline's copy.
+mc_storage_need "not building $VM_NAME"
 # A listing that fails is never "absent": nothing is created or deleted on a guess.
 for vm in "$VM_NAME" "$BASELINE_NAME"; do
   st="$(vm_lookup "$vm")" || die "couldn't list the VMs with $LUME, so it can't tell whether $vm exists; nothing was changed"
@@ -115,10 +119,11 @@ say "creating $VM_NAME ($VM_CPU vCPU, $VM_MEMORY, $VM_DISPLAY)"
 if mc_gs_has lume_create; then
   mc_gs_opt lume_create    # the guest's own way (guests/OS/build.sh): an installer, say
 else
+mc_create_args     # MC_CR: its storage location (VM_STORAGE), checked again now; nothing for Lume's default
 "$LUME" create "$VM_NAME" --os "$(mc_guest lume_os)" --cpu "$VM_CPU" --memory "$VM_MEMORY" \
-  --disk-size "$((VM_DISK_BYTES / 1024 / 1024 / 1024))GB" --display "$VM_DISPLAY" --network nat
+  --disk-size "$((VM_DISK_BYTES / 1024 / 1024 / 1024))GB" --display "$VM_DISPLAY" --network nat ${MC_CR[@]+"${MC_CR[@]}"}
 fi
-# The new VM's folder, from Lume's own settings (~/.lume unless you configured another storage location).
+# The new VM's folder, from Lume's own settings (~/.lume, or its storage location: VM_STORAGE).
 # Its empty disk is replaced only when the folder is certainly this VM's: found without guessing, and with
 # the MAC address Lume reports for $VM_NAME.
 VMDIR="$(vm_dir "$VM_NAME")" || die "couldn't tell which folder holds $VM_NAME (above); nothing was replaced"
@@ -209,7 +214,8 @@ gssh ops 'rm -rf ~/metacomputer-runs/* 2>/dev/null; true'
 vm_stop "$VM_NAME"
 # A copy of a VM that may still run (its run process there 10 s after its stop: vm_status "unknown") is no baseline.
 vm_known_or_die "$VM_NAME" "copying it to the baseline" "The VM is built, but its baseline wasn't made: once it has stopped, run $(mc_cmd) baseline"
-"$LUME" clone "$VM_NAME" "$BASELINE_NAME"
+mc_clone_args "$VM_NAME" "$BASELINE_NAME"   # MC_CA: both in its storage location (VM_STORAGE), checked again now
+"$LUME" clone "$VM_NAME" "$BASELINE_NAME" ${MC_CA[@]+"${MC_CA[@]}"}
 rm -f "$RUN_DIR/seed.iso"
 ok "baseline $BASELINE_NAME created"
 # Which version and guest files built this VM (metacomputer version, update: whether a rebuild would add something),

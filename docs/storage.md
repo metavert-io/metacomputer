@@ -403,6 +403,53 @@ of them or none; if anything fails, `start` stops the VM again and says why.
   drops while the VM writes, the volume can be damaged, and locks don't hold across
   computers. Prefer a local or directly attached drive for read-write volumes.
 
+## Where VMs live
+
+The VMs themselves (each VM, its baseline, the baseline's `-prev` and its checkpoints) are the runner's, kept in one of
+its storage locations: `~/.lume` unless you set another default. A VM can live in a location of its own, an external
+drive say, when the internal disk is short of space:
+
+```bash
+mcomp-vm config storage add external /Volumes/External/vms   # once, the drive connected: a location of the runner's
+metacomputer vm move work --storage external --dry-run       # what it copies, from and to where, sizes, free space
+metacomputer vm move work --storage external                 # copy, check, write VM_STORAGE, delete the originals
+metacomputer vm create other --storage external              # or make a new VM there from the start
+```
+
+- **The setting.** `VM_STORAGE` in the VM's settings file (`config/vms/NAME.env`, or `config/local.env` for the main VM)
+  names the location; empty is the runner's default, as before. With it set, every runner call about that VM's own names
+  (create, copy, run, stop, delete, look up) names the location: the runner would otherwise take a bare name to the
+  first location, in its settings' order, that has it. Its baseline and checkpoints stay with it: `reset`, `restore`,
+  `checkpoint` and `baseline` copy within that location.
+- **Checked where it's used.** Before anything is built, copied, started or deleted: the location must be in the
+  runner's own list (`mcomp-vm config get`); its folder must be there now (a drive that isn't connected refuses, saying
+  so, rather than look like a missing VM); it can't be a VM's folder of metacomputer's (keys, runtime, logs, vault),
+  inside one or holding one, nor this checkout, inside it or holding it; and none of that VM's copies may be in another
+  location (the refusal says the `vm move` that fixes it). A path in place of a location's name is refused when the
+  settings are read.
+- **`vm move NAME --storage LOC`** is refused while the VM runs, while a session holds it or during a handoff (as `vm
+  delete` is), and while the location it's kept in now isn't there (its drive not connected), and asks for the VM's name
+  (`--confirm NAME` without a terminal; `--yes` doesn't count). It copies the VM, its baseline (and `-prev`) and its
+  checkpoints into the location under their own names, and checks each copy: the runner lists it there, with the
+  original's disk size, and its MAC address is the original's (a copy gets a new one, which it sets back: metacomputer
+  finds the VM's address by it; a macOS VM's machine identifier too). Then it writes `VM_STORAGE=LOC`, and only then
+  deletes the originals, through the same checked delete as every other. A failure before that last step deletes the
+  copies made so far and leaves the originals and the settings as they were; an original that can't be deleted
+  afterwards is listed, and running the move again deletes it. `--dry-run` says what it would copy, from and to where,
+  the sizes and the free space there, and refuses (exit 1) when there isn't room for everything with a margin
+  (`IMPORT_MIN_FREE_GB`, plus a tenth). A copy to another volume is written whole: the runner's copy doesn't keep a disk
+  image sparse there, so a 50 GB disk that holds 5 GB takes 50 GB on the drive. Copies within that drive afterwards (a
+  reset, a checkpoint) are clones, as before, on an APFS drive.
+- **The drive must be connected whenever the VM is used.** macOS may ask once whether the program that runs the VM may
+  use files on a removable volume, at its first start from that drive (System Settings → Privacy & Security → Files and
+  Folders, or Full Disk Access, for the terminal or app that runs `metacomputer`). On a Mac without a screen of its own,
+  answer it once through the live view of the Mac itself (Screen Sharing or a remote desktop), or grant the access in
+  System Settings ahead of time. A drive formatted APFS keeps copies within it cheap (clones); on another format,
+  every copy there is written whole.
+- `metacomputer list` and `vm list` show each VM's location in a STORAGE column when one isn't in the runner's default
+  (`-` is the default), and `--json` gives `storage`, `storage_setting` and `storage_default` for each; a VM whose
+  settings name another location than the one the runner has it in is listed as a problem.
+
 ## What may not go into the VM
 
 A folder volume, or a folder packed into a reference disk, is refused when it is,

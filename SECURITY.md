@@ -1947,8 +1947,8 @@ another VM:
   if the rule fails, and so is every `config/vms/` VM while the main VM's settings break it.
   Every command that deletes, replaces or rotates a VM, its baseline or a checkpoint checks
   it after taking the VM's lock and before anything is deleted, for whichever VM it is,
-  the main one and an `MCOMP_CONFIG` one included: `build`, `vm delete`, `reset`, `restore`,
-  `checkpoint` (deleting or replacing one) and `baseline`. A refusal names the settings file
+  the main one and an `MCOMP_CONFIG` one included: `build`, `vm delete`, `vm move`, `reset`,
+  `restore`, `checkpoint` (deleting or replacing one) and `baseline`. A refusal names the settings file
   and the folder at fault. The one sharing allowed is the old one: the main VM and
   `MCOMP_CONFIG` VMs may share the account's own vault folder and spool.
 - **The documented limit: your own settings are trusted where nothing is deleted.** Folders

@@ -1286,7 +1286,8 @@ CLAIMS = [
      lambda m: "deviceOwnerAuthentication" in raw("vault/Approvals.swift")
      and "Type \\(name) to allow (\\(name) session / \\(name) unlock); anything else refuses" in raw("vault/Server.swift")),
     ("bench/README.md", r"Gemini CLI, Hermes Agent and OpenClaw sessions each run in a throwaway HOME,\s+made for that session.*?"
-                        r"deleted\s+afterwards through `lib/safedelete.py`, whether the session ends, times out\s+or fails"
+                        r"deleted\s+afterwards through `lib/safedelete.py`, whether the session ends, times out\s+"
+                        r"or fails"
                         r".*?None runs with a yolo or approve-everything mode",
      lambda m: all("ISOLATED = True" in raw(f"coding-agents/{n}/bench.py") for n in ("gemini", "hermes", "openclaw"))
      and all("ISOLATED = False" in raw(f"coding-agents/{n}/bench.py") for n in ("claude-code", "codex"))
@@ -1299,7 +1300,8 @@ CLAIMS = [
      and '"exec": {"mode": "allowlist"}' in function_src("coding-agents/openclaw/bench.py", "isolate")
      and '("approvals.mode", "manual")' in raw("coding-agents/hermes/bench.py")),
     ("bench/README.md", r"\*\*Hermes Agent: nothing loaded from outside its home.\*\* Hermes loads its\s+installation's own `.env`"
-                        r".*?the administrator-managed `/etc/hermes` \(`.env`,\s+`config.yaml`\).*?the run stops before it "
+                        r".*?the administrator-managed `/etc/hermes` \(`.env`,\s+"
+                        r"`config.yaml`\).*?the run stops before it "
                         r"starts, naming the\s+file",
      lambda m: 'HERMES_MANAGED = "/etc/hermes"' in raw("coding-agents/hermes/bench.py")
      and 'for f in (os.path.join(m[1], ".env"), os.path.join(HERMES_MANAGED, ".env"), os.path.join(HERMES_MANAGED, "config.yaml")):'
@@ -2346,11 +2348,13 @@ CLAIMS = [
     ("SECURITY.md", r"A `config/vms/` VM's settings are refused when they're read if the rule fails, and so is every `config/vms/` VM while the main VM's settings break it",
      lambda m: 'mc_identity_check || { MC_REFUSAL="config/vms/$name.env: $MC_REFUSAL"; return 1; }' in raw("scripts/lib.sh")
      and '[ "$1" = "$VM_NAME" ] || mc_identity_records "$2" main' in raw("scripts/lib.sh")),
-    ("SECURITY.md", r"Every command that deletes, replaces or rotates a VM, its baseline or a checkpoint checks it after taking the VM's lock and before anything is deleted, for whichever VM it is, the main one and an `MCOMP_CONFIG` one included: `build`, `vm delete`, `reset`, `restore`, `checkpoint` \(deleting or replacing one\) and `baseline`\. A refusal names the settings file and the folder at fault",
+    ("SECURITY.md", r"Every command that deletes, replaces or rotates a VM, its baseline or a checkpoint checks it after taking the VM's lock and before anything is deleted, for whichever VM it is, the main one and an `MCOMP_CONFIG` one included: `build`, `vm delete`, `vm move`, `reset`, `restore`, `checkpoint` \(deleting or replacing one\) and `baseline`\. A refusal names the settings file and the folder at fault",
      lambda m: re.search(r'vm_change_lock\(\) \{ # WHAT\n  vm_lock_or_die "\$1"\n  mc_identity_check --no-ports \|\| die', raw("scripts/lib.sh")) is not None
      and all(f'vm_change_lock "metacomputer {c}' in raw("bin/metacomputer") for c in ("reset", "checkpoint", "restore", "baseline"))
      and all("vm_change_lock" in fn_src("bin/metacomputer", f) for f in ("do_reset", "do_restore", "do_checkpoint", "do_baseline"))
      and "mc_identity_check --no-ports || die" in vm_delete_src() and "build_identity_check() { mc_identity_check --no-ports" in raw("scripts/build-vm.sh")
+     and (lambda f: 0 < f.index('vm_lock_or_die "metacomputer vm move $VM_NAME"') < f.index("mc_identity_check --no-ports || die")
+          < f.index("vm_move_plan"))(fn_src("scripts/vm-commands.sh", "vm_move"))
      and "raise Refused(f\"its {shown(f[0])} ({f[1]}) {rel} {owner}'s {shown(t[0])} ({t[1]})" in raw("lib/vms.py")),
     ("SECURITY.md", r"Folders you set yourself in `config/local.env` or an `MCOMP_CONFIG` file are used as they are by `start`, `stop`, `status` and the other commands that delete nothing, as before there was more than one VM; they aren't checked against the rule there",
      lambda m: load_settings_src().count("mc_identity_check ||") == 1 and "MC_SETTINGS_KIND=vm\n    mc_identity_check ||" in load_settings_src()
@@ -4349,9 +4353,61 @@ CLAIMS = [
                     r"it and saying how to clear a stale one, never read as nobody's \(`volume list` only shows\)",
      lambda m: held_read_strictly()),
     ("docs/storage.md", r"They're read strictly wherever something is decided from them \(a start, a reservation, a "
-                        r"delete\): a record, the\s+folder or an image's `NAME.img.lock` that's there but can't be read "
+                        r"delete\): a record, the\s+"
+                        r"folder or an image's `NAME.img.lock` that's there but can't be read "
                         r"or parsed refuses, naming it",
      lambda m: held_read_strictly()),
+    # Where VMs live (VM_STORAGE): every runner call about a VM's own names names its location; the location is
+    # checked where it's used; vm move's order (copies checked, the setting, only then the originals) and its undo.
+    ("docs/storage.md", r"With\s+it\s+set,\s+every\s+runner\s+call\s+about\s+that\s+VM's\s+own\s+names\s+"
+                        r"\(create,\s+copy,\s+run,\s+stop,\s+delete,\s+"
+                        r"look\s+up\)\s+names\s+the\s+location",
+     lambda m: all('${MC_SA[@]+"${MC_SA[@]}"}' in fn_src("scripts/lib.sh", f)
+                   for f in ("lume_json", "vm_exists", "vm_lookup", "vm_info", "runner_delete", "vm_start", "vm_force_stop"))
+     and raw("bin/metacomputer").count('${MC_CA[@]+"${MC_CA[@]}"}') == 4 and '"$LUME" clone' not in
+     re.sub(r'"\$LUME" clone [^\n]*MC_CA[^\n]*', "", raw("bin/metacomputer"))
+     and '--network nat ${MC_CR[@]+"${MC_CR[@]}"}' in raw("scripts/build-vm.sh")
+     and 'clone "$VM_NAME" "$BASELINE_NAME" ${MC_CA[@]+"${MC_CA[@]}"}' in raw("scripts/build-vm.sh")
+     and 'mc_own_name "$1"; then MC_SA=(--storage "$VM_STORAGE")' in fn_src("scripts/lib.sh", "mc_sa")),
+    ("docs/storage.md", r"its\s+folder\s+must\s+be\s+there\s+now\s+\(a\s+drive\s+that\s+isn't\s+connected\s+"
+                        r"refuses,\s+saying\s+so,\s+rather\s+than\s+"
+                        r"look\s+like\s+a\s+missing\s+VM\)",
+     lambda m: "if not os.path.isdir(p):" in function_src("lib/vms.py", "storage_check")
+     and "is its drive connected?" in function_src("lib/vms.py", "storage_check")
+     and 'mc_storage_check "$VM_STORAGE" || die' in fn_src("scripts/lib.sh", "mc_storage_need")
+     and 'mc_storage_need "$1"' in fn_src("scripts/lib.sh", "vm_change_lock")
+     and 'mc_storage_need "not starting $name"' in fn_src("scripts/lib.sh", "vm_start")
+     and 'mc_storage_need "not building $VM_NAME"' in raw("scripts/build-vm.sh")
+     and fn_src("bin/metacomputer", "do_start").index("mc_storage_need") < fn_src("bin/metacomputer", "do_start").index("vm_exists")
+     and 'mc_storage_need "not deleting $VM_NAME"' in fn_src("scripts/vm-commands.sh", "vm_delete")),
+    ("docs/storage.md", r"it\s+can't\s+be\s+a\s+VM's\s+folder\s+of\s+metacomputer's\s+\(keys,\s+runtime,\s+"
+                        r"logs,\s+vault\),\s+inside\s+one\s+or\s+"
+                        r"holding\s+one,\s+nor\s+this\s+checkout,\s+inside\s+it\s+or\s+holding\s+it",
+     lambda m: "rel = relation(loc, f[:4])" in function_src("lib/vms.py", "storage_check")
+     and '("CHECKOUT", lab' in function_src("lib/vms.py", "storage_check")
+     and "folders_of(ids, home, who)" in function_src("lib/vms.py", "storage_check")
+     and 'mc_identity_input "$main_vm" "$label" | "$MC_PY" "$LAB_ROOT/lib/vms.py" storage-check' in fn_src("scripts/lib.sh", "mc_storage_check")),
+    ("docs/storage.md", r"A\s+path\s+in\s+place\s+of\s+a\s+location's\s+name\s+is\s+refused\s+when\s+the\s+"
+                        r"settings\s+are\s+read",
+     lambda m: 'case "$VM_STORAGE" in -*|ephemeral|*[!A-Za-z0-9_-]*)' in load_settings_src()),
+    ("docs/storage.md", r"Then\s+it\s+writes\s+`VM_STORAGE=LOC`,\s+and\s+only\s+then\s+deletes\s+the\s+"
+                        r"originals,\s+through\s+the\s+same\s+checked\s+"
+                        r"delete\s+as\s+every\s+other",
+     lambda m: (lambda f: 0 < f.index('"$LUME" clone "$n" "$n" --source-storage "$from" --dest-storage "$loc"')
+                < f.index("vm_move_check_copy \"$n\"") < f.index("vm_move_set_storage ||")
+                < f.index('MC_LOC="$from" runner_delete "$n"'))(fn_src("scripts/vm-commands.sh", "vm_move"))
+     and fn_src("scripts/vm-commands.sh", "vm_move").count('runner_delete "') == 1),
+    ("docs/storage.md", r"A\s+failure\s+before\s+that\s+last\s+step\s+deletes\s+the\s+copies\s+made\s+so\s+far\s+"
+                        r"and\s+leaves\s+the\s+originals\s+and\s+"
+                        r"the\s+settings\s+as\s+they\s+were",
+     lambda m: 'MC_LOC="$loc" runner_delete "$n"' in fn_src("scripts/vm-commands.sh", "vm_move_undo")
+     and 'safe-rmtree.sh" --quiet "$dest/$n"' in fn_src("scripts/vm-commands.sh", "vm_move_undo")
+     and 'mv "$back" "$f"' in fn_src("scripts/vm-commands.sh", "vm_move_set_storage")
+     and fn_src("scripts/vm-commands.sh", "vm_move").count("|| vm_move_undo") == 5),
+    ("docs/storage.md", r"its\s+MAC\s+address\s+is\s+the\s+original's\s+\(a\s+copy\s+gets\s+a\s+new\s+one,\s+"
+                        r"which\s+it\s+sets\s+back",
+     lambda m: '[ "$gm" = "$mac" ] || set+=(--mac-address "$mac")' in fn_src("scripts/vm-commands.sh", "vm_move_check_copy")
+     and '[ "$gm" = "$mac" ] || { MC_REFUSAL=' in fn_src("scripts/vm-commands.sh", "vm_move_check_copy")),
     ("SECURITY.md", r"Some changes reach several computers, and wait for each that can be told,\s+in one order: `volume "
                     r"sync` for every computer that the holder records show with the volume, or a folder inside or\s+"
                     r"around its copy, attached \(records that are there and can't be read refuse, and so does a holder "

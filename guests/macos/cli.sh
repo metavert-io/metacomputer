@@ -523,7 +523,7 @@ gs_macos_cli_run() { # SUB ARGS...
 # baseline of its own. The setup admin's password is the source's (kept for this VM too).
 gs_macos_approved_marker() { printf '%s/macos-approved' "$1"; }    # RUN_DIR -> the marker macos approve leaves
 gs_macos_clone_from() { # APPROVED
-  local src="$1" s_ssh s_run s_port tmpk a r c k
+  local src="$1" s_ssh s_run s_port s_store tmpk a r c k
   [[ "$src" =~ ^[a-z0-9][a-z0-9-]{0,23}$ ]] || die "--from: a VM's name"
   vm_lock_or_die "metacomputer vm create $VM_NAME --from $src"
   # Its source's lock too, from here to the end: the clone of its baseline, the copy's first boot on the source's keys
@@ -539,9 +539,9 @@ gs_macos_clone_from() { # APPROVED
   esac
   handoff_hold_unless_user     # as a build holds it (scripts/build-vm.sh): nothing of $VM_NAME's while the user has it
   # The source's own settings, read as every command reads them (in a subshell: these stay this VM's).
-  a="$(mc_load_settings "$src" "" >/dev/null 2>&1 && printf '%s\t%s\t%s\t%s\n' "${GUEST:-}" "$SSH_DIR" "$RUN_DIR" "$SSH_PORT")" \
+  a="$(mc_load_settings "$src" "" >/dev/null 2>&1 && printf '%s\t%s\t%s\t%s\t%s\n' "${GUEST:-}" "$SSH_DIR" "$RUN_DIR" "$SSH_PORT" "${VM_STORAGE:-}")" \
     || die "--from $src: this checkout has no settings for it (metacomputer vm list)"
-  IFS=$'\t' read -r k s_ssh s_run s_port <<<"$a"
+  IFS=$'\t' read -r k s_ssh s_run s_port s_store <<<"$a"
   [ "$k" = macos ] || die "--from $src: it isn't a macOS computer"
   [ -s "$(gs_macos_approved_marker "$s_run")" ] || die "--from $src: its baseline wasn't approved here (metacomputer --vm $src macos approve first)"
   [ "$(vm_lookup "$src-baseline")" = present ] || die "--from $src: it has no baseline"
@@ -553,9 +553,18 @@ gs_macos_clone_from() { # APPROVED
   for k in admin ops mcp hostkey; do
     [ -f "$SSH_DIR/$k" ] || { mkdir -p -m 700 "$SSH_DIR"; rm -f "${SSH_DIR:?}/${k:?}.pub"; ssh-keygen -q -t ed25519 -N '' -C "mcomp-$k" -f "$SSH_DIR/$k"; }
   done
-  say "copying $src's approved baseline to $VM_NAME (an APFS clone: nearly no disk until they differ)"
-  "$LUME" clone "$src-baseline" "$VM_NAME" >/dev/null || die "couldn't clone $src-baseline"
-  [ "$(lume_field "$VM_NAME" networkMode 2>/dev/null)" = none ] || "$LUME" set "$VM_NAME" --network none >/dev/null \
+  # Where the copy goes and where it comes from (VM_STORAGE: this VM's, and the source's as the runner's own list says,
+  # never guessed), when either has a storage location of its own; otherwise as before (Lume's own lookup and default).
+  local ca=()
+  if [ -n "${VM_STORAGE:-}" ] || [ -n "$s_store" ]; then
+    a="$(mc_loc_of "$src-baseline")" || die "--from $src: where its baseline is kept can't be told: $MC_REFUSAL; nothing was copied"
+    ca=(--source-storage "$a")
+    mc_create_args; [ ${#MC_CR[@]} -eq 0 ] || ca+=(--dest-storage "$VM_STORAGE")
+  fi
+  say "copying $src's approved baseline to $VM_NAME (on the same volume, an APFS clone: nearly no disk until they differ)"
+  "$LUME" clone "$src-baseline" "$VM_NAME" ${ca[@]+"${ca[@]}"} >/dev/null || die "couldn't clone $src-baseline"
+  mc_sa "$VM_NAME"
+  [ "$(lume_field "$VM_NAME" networkMode 2>/dev/null)" = none ] || "$LUME" set "$VM_NAME" --network none ${MC_SA[@]+"${MC_SA[@]}"} >/dev/null \
     || die "couldn't store network none for $VM_NAME"
   vm_start "$VM_NAME"
   # Its first connection: the source's admin key and the source's host key (the copy still has both), at this VM's port.
@@ -608,7 +617,8 @@ gs_macos_clone_from() { # APPROVED
   # Its consents first: a copy without them gets no baseline (a reset would bring back an unapproved computer).
   [ "$a$r$c" = yesyesyes ] || die "the copy $VM_NAME doesn't have all three consents (Accessibility $a, Screen Recording $r, direct screen capture $c), so no baseline was taken: approve it (metacomputer --vm $VM_NAME macos approve), or remove it (metacomputer vm delete $VM_NAME)"
   hub_stop; vm_stop "$VM_NAME"
-  "$LUME" clone "$VM_NAME" "$BASELINE_NAME" >/dev/null || die "couldn't make $BASELINE_NAME (above)"
+  mc_clone_args "$VM_NAME" "$BASELINE_NAME"   # MC_CA: both in its storage location (VM_STORAGE), checked again now
+  "$LUME" clone "$VM_NAME" "$BASELINE_NAME" ${MC_CA[@]+"${MC_CA[@]}"} >/dev/null || die "couldn't make $BASELINE_NAME (above)"
   # Only now, with its baseline taken: the copy's approved mark (another copy may be made from it), and the source's
   # build record (the same guest, built by the same version: metacomputer list and update read it; no VM is asked).
   date -u +%Y-%m-%dT%H:%M:%SZ > "$(gs_macos_approved_marker "$RUN_DIR")"

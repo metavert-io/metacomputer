@@ -23,14 +23,15 @@ vc_once() { # OPTION: dies when OPTION was given already in this command (VC_SEE
   case " ${VC_SEEN:-} " in *" $1 "*) die "${1%%=*} given twice (one value, please)" ;; esac
   VC_SEEN="${VC_SEEN:-} $1"
 }
-do_vm() { # list [--on PLACE] [--json] | create NAME ... | delete NAME ...
+do_vm() { # list [--on PLACE] [--json] | create NAME ... | delete NAME ... | move NAME --storage LOC ...
   local sub="${1:-list}"; [ $# -gt 0 ] && shift
   case "$sub" in
     list)   vm_list "$@" ;;
     create) vm_create "$@" ;;
     delete) vm_delete "$@" ;;
+    move)   vm_move "$@" ;;
     help|-h|--help) sed -n '/^#   --vm NAME/,/^#   start /p' "$SELF" | sed '$d' | sed 's/^# \{0,1\}//' ;;
-    *) die "usage: metacomputer vm list [--on PLACE] [--json] | create NAME [--ssh-port P --vnc-port P] [--no-build] [--yes] | create NAME --on server --host ADDRESS --user ACCOUNT [--port P] | create NAME --on oci|hetzner|digitalocean|vultr [--size SIZE] [--region REGION] [--egress internet|off] | create NAME --on sprites --org ORG [--sprite SPRITE] [--egress internet|off] | delete NAME [--confirm NAME] [--force] [--delete-vault] [--delete-volumes] [--checked-provider] [--forget]" ;;
+    *) die "usage: metacomputer vm list [--on PLACE] [--json] | create NAME [--ssh-port P --vnc-port P] [--storage LOC] [--no-build] [--yes] | move NAME --storage LOC [--confirm NAME] [--dry-run] | create NAME --on server --host ADDRESS --user ACCOUNT [--port P] | create NAME --on oci|hetzner|digitalocean|vultr [--size SIZE] [--region REGION] [--egress internet|off] | create NAME --on sprites --org ORG [--sprite SPRITE] [--egress internet|off] | delete NAME [--confirm NAME] [--force] [--delete-vault] [--delete-volumes] [--checked-provider] [--forget]" ;;
   esac
 }
 
@@ -50,11 +51,11 @@ vm_settings_row() {
       fi
       "$PY" -c 'import json, sys
 k = ["file", "kind", "vm", "baseline", "ssh_port", "vnc_port", "vault", "spool", "volumes", "ssh_dir", "run_dir", "log_dir",
-     "place", "remote_state", "provider", "guest"]
+     "place", "remote_state", "provider", "guest", "storage"]
 print(json.dumps(dict(zip(k, sys.argv[1:]), ok=True)))' \
         "$MC_SETTINGS_LABEL" "$MC_SETTINGS_KIND" "$VM_NAME" "$BASELINE_NAME" "$SSH_PORT" "$VNC_PORT" "$(mc_vault_dir)" \
         "${EVENTS_SPOOL:-}" "${VOLUMES:-}" "$SSH_DIR" "${RUN_DIR:-$LAB_ROOT/.run}" "${LOG_DIR:-$LAB_ROOT/logs}" \
-        "${PLACE:-local}" "$rstate" "${PROVIDER:-local-lume}" "${GUEST:-$MC_GUEST_DEFAULT}"
+        "${PLACE:-local}" "$rstate" "${PROVIDER:-local-lume}" "${GUEST:-$MC_GUEST_DEFAULT}" "${VM_STORAGE:-}"
     else
       # Refused, but still a VM's settings: its names and folders as the file says them (unchecked) go in the row,
       # so nothing that's that VM's can be deleted with another; `vm delete` refuses folders it can't know.
@@ -107,8 +108,13 @@ vm_list() { # [--on PLACE] [--os OS] [--json]
   fi
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/mcomp-vms.XXXXXX")" || die "couldn't make a temporary folder"
   vm_all_settings > "$tmp/settings.jsonl"
-  local runner=(--runner-failed)
+  local runner=(--runner-failed) dstore=""
   if command -v "$LUME" >/dev/null 2>&1 && "$LUME" ls --format json > "$tmp/runner.json" 2>/dev/null; then runner=(--runner "$tmp/runner.json"); fi
+  # The runner's default storage location (its config get), so the listing shows where a VM is kept when it isn't there.
+  if [ "${runner[0]}" = --runner ]; then
+    dstore="$("$LUME" config get </dev/null 2>/dev/null | mc_lume_locations | awk -F '\t' '$2 == "default" { print $1; exit }')" || dstore=""
+    case "$dstore" in -*|*[!A-Za-z0-9_-]*) dstore="" ;; esac
+  fi
   # With no settings file and no --vm, nothing is chosen when there's more than one VM to choose from; nor when the
   # default computer (config/default-vm) doesn't resolve (scripts/lib.sh loaded the main VM's settings for this
   # listing only).
@@ -139,7 +145,7 @@ vm_list() { # [--on PLACE] [--os OS] [--json]
   elif [ -n "${MC_ENV_NODEF:-}" ] && { [ -n "${MC_DEFAULT_PTR:-}" ] || [ -n "$problem" ]; }; then ovr="MCOMP_NO_DEFAULT_VM=$MC_ENV_NODEF"
   fi
   "$PY" "$LAB_ROOT/lib/vms.py" list --settings "$tmp/settings.jsonl" "${runner[@]}" --selected "$sel" --default "$def" \
-    --default-problem "$problem" --overridden-by "$ovr" ${on[@]+"${on[@]}"} ${os[@]+"${os[@]}"} \
+    --default-problem "$problem" --overridden-by "$ovr" --default-storage "$dstore" ${on[@]+"${on[@]}"} ${os[@]+"${os[@]}"} \
     ${osdef[@]+"${osdef[@]}"} ${json[@]+"${json[@]}"} || rc=$?
   "$LAB_ROOT/scripts/safe-rmtree.sh" --quiet "$tmp"
   return $rc
@@ -526,8 +532,8 @@ vm_create_mh_abort() {
   else "pv_${MC_MH_PROVIDER//-/_}_vm_mac_host" unreserve "$MC_MH_HOST"; fi
   exit "$rc"
 }
-vm_create() { # NAME [--os OS] [--ssh-port P] [--vnc-port P] [--no-build] [--yes] | NAME --on PLACE [--host H --user U --port P] [--size S] [--region R] [--egress E]
-  local name="" ssh="" vnc="" build=1 a a2 used p f vault rows k v def tmp rc o ov only="" os="" own="" nc="" left="" MH_MADE=""
+vm_create() { # NAME [--os OS] [--ssh-port P] [--vnc-port P] [--storage LOC] [--no-build] [--yes] | NAME --on PLACE [--host H --user U --port P] [--size S] [--region R] [--egress E]
+  local name="" ssh="" vnc="" build=1 a a2 used p f vault rows k v def tmp rc o ov only="" os="" own="" nc="" left="" MH_MADE="" storage=""
   # A guest's own options (--os macos: its setup help and when its approvals are asked: guests/OS/cli.sh's
   # gs_OS_cli_create_check reads them).
   local opt_setup_help="" opt_after_setup="" opt_approve="" opt_from="" GS_CREATE_LINES=() GS_CREATE_INSTEAD=() GS_CREATE_AGAIN=""
@@ -542,7 +548,7 @@ vm_create() { # NAME [--os OS] [--ssh-port P] [--vnc-port P] [--no-build] [--yes
   for o in $MC_PROVIDER_CREATE_FLAGS; do ov="opt_${o#--}"; ov="${ov//-/_}"; local "$ov="; done
   # Every option once, a value that's never an option (`--org --help` took the request for usage as the organization).
   sa_check metacomputer "vm create NAME [--on PLACE] [OPTIONS]   (metacomputer help: vm create)" 1 1 "--no-build --yes -y $MC_PROVIDER_CREATE_FLAGS" \
-    "--on= --host --user --port --size --region --egress --idle-stop $MC_PROVIDER_CREATE_OPTIONS --ssh-port= --vnc-port= --os= --setup-help= --after-setup= --approve= --from=" "$@" || return 0
+    "--on= --host --user --port --size --region --egress --idle-stop $MC_PROVIDER_CREATE_OPTIONS --ssh-port= --vnc-port= --os= --setup-help= --after-setup= --approve= --from= --storage=" "$@" || return 0
   while [ $# -gt 0 ]; do
     if [ "${1#--}" != "$1" ] && case " $MC_PROVIDER_CREATE_OPTIONS " in *" $1 "*) true ;; *) false ;; esac; then
       vc_once "$1"; [ $# -ge 2 ] || die "$1 needs $(mc_pv_option "$1" needs)"
@@ -575,6 +581,8 @@ vm_create() { # NAME [--os OS] [--ssh-port P] [--vnc-port P] [--no-build] [--yes
       --approve=*) vc_once --approve; opt_approve="${1#*=}" ;;
       --from) vc_once --from; [ $# -ge 2 ] || die "--from needs an approved VM's name"; opt_from="$2"; shift ;;
       --from=*) vc_once --from; opt_from="${1#*=}" ;;
+      --storage) vc_once --storage; [ $# -ge 2 ] || die "--storage needs one of the runner's storage locations (lume config get lists them)"; storage="$2"; shift ;;
+      --storage=*) vc_once --storage; storage="${1#*=}" ;;
       --no-build) build=0 ;;
       --yes|-y) ASSUME_YES=1 ;;
       -*) die "unknown option $1 (metacomputer vm create NAME [--ssh-port P --vnc-port P] [--no-build] [--yes]; elsewhere: --on server --host ADDRESS --user ACCOUNT [--port P], --on oci [--size SIZE], --on hetzner|digitalocean|vultr [--size SIZE] [--region REGION], or --on sprites --org ORG [--sprite SPRITE]; all: [--egress internet|off])" ;;
@@ -727,6 +735,13 @@ except Exception as e: print(e); sys.exit(1)' "$LAB_ROOT/lib" "$on" "$size" "$re
     [ "$rprov" = "$a" ] || [ -z "${!ov}" ] || { [ -n "$mh" ] && [ "$mh" = "$a" ]; } || die "$o is for --on $a"
   done
   case "${egress:-internet}" in internet|off) ;; *) die "--egress: internet or off" ;; esac
+  # --storage LOC (VM_STORAGE, docs/storage.md "Where VMs live"): one of the runner's storage locations on this Mac, there
+  # now and in no VM's folder or this checkout (scripts/lib.sh mc_storage_check); its build checks it again.
+  if [ -n "$storage" ]; then
+    [ -z "$rprov" ] && [ -z "$hosted_for" ] \
+      || die "--storage is for a VM on this Mac (the runner's storage locations here); nothing was written"
+    mc_storage_check "$storage" || die "--storage $storage: $MC_REFUSAL; nothing was written"
+  fi
   # A size the provider has may still not be one for its operating system (its manifest's os entry: sizes).
   if [ -n "$rprov" ] && [ "$rprov" != mac-host ] && [ -n "$size" ]; then
     a="$("$PY" "$LAB_ROOT/lib/placement.py" os-ok --on "$on" --os "${os:-$MC_GUEST_DEFAULT}" --size "$size")" \
@@ -780,6 +795,8 @@ except Exception as e: print(e); sys.exit(1)' "$LAB_ROOT/lib" "$on" "$size" "$re
       "# Used by: metacomputer --vm $name COMMAND (or MCOMP_VM=$name). Read after config/defaults.env, on its own:" \
       "# config/local.env isn't read for this VM. Plain NAME=value lines only; anything else refuses. Its own names and ports:" \
       "VM_NAME=$name" "BASELINE_NAME=$name-baseline" "SSH_PORT=$ssh" "VNC_PORT=$vnc" \
+      ${storage:+"# Where its copies are kept (the VM, baseline, checkpoints): the runner's storage location (vm move moves it):"} \
+      ${storage:+"VM_STORAGE=$storage"} \
       ${rprov:+"# Where it is: a computer reached over SSH ($( [ "$rprov" = mac-host ] && echo "on a Mac host you control: docs/hosts.md" || mc_pv_docs)). SSH_PORT is kept only so no two"} \
       ${rprov:+"# computers here share a port; VNC_PORT is where its live view's $( [ "$rprov" = mac-host ] && echo relay || echo "SSH tunnel") listens on this Mac."} \
       ${rlines[@]+"${rlines[@]}"} \
@@ -822,7 +839,7 @@ except Exception as e: print(e); sys.exit(1)' "$LAB_ROOT/lib" "$on" "$size" "$re
   if [ -n "$rprov" ]; then
     printf '%s\n' "metacomputer: new computer $name ($(if [ "$rprov" = ubuntu-vm ]; then echo "your own server, $huser@$host"; elif [ "$rprov" = mac-host ]; then echo "on $rlabel, a Mac you control${os:+, $(mc_gs "$os" label)}"; elif mc_pv_has vm_said "$rprov"; then "pv_${rprov//-/_}_vm_said"; else echo "$rlabel, $size${region:+ in $region}"; fi)): config/vms/$name.env, live view through SSH on 127.0.0.1:$vnc, vault $(mc_tilde "$vault")" >&2
   else
-  printf '%s\n' "metacomputer: new VM $name: config/vms/$name.env, SSH 127.0.0.1:$ssh, live view 127.0.0.1:$vnc, vault $(mc_tilde "$vault")" >&2
+  printf '%s\n' "metacomputer: new VM $name: config/vms/$name.env, SSH 127.0.0.1:$ssh, live view 127.0.0.1:$vnc, vault $(mc_tilde "$vault")${storage:+, kept in the storage location $storage ($MC_STORAGE_PATH)}" >&2
   [ -z "$left" ] || printf '%s\n' "metacomputer: not copied from $MC_SETTINGS_LABEL: $left ($(mc_gs "$os" label) computers don't take them; $name has the defaults)" >&2
   fi
   emit_event lifecycle vm_created info "Settings for a new VM $name were made (config/vms/$name.env)" "metacomputer --vm $name build" "name=$name"
@@ -955,6 +972,9 @@ vm_delete() { # NAME [--confirm NAME] [--force] [--delete-vault] [--delete-volum
   [ "$remove_from_server" = 0 ] || die "--remove-from-server is for your own server (a computer reached over SSH); nothing was deleted"
   [ "$forget" = 0 ] || die "--forget is for a VM on a Mac host you control whose host can't be reached; nothing was deleted"
   command -v "$LUME" >/dev/null 2>&1 || die "the VM runner $LUME isn't installed; nothing was deleted"
+  # Its storage location (VM_STORAGE): a drive that isn't there refuses, rather than delete its settings and leave its
+  # disks there unknown.
+  mc_storage_need "not deleting $VM_NAME"
   local settings_file="" own_vault="$MC_VMS_APP_DIR/$VM_NAME" lab_p first v hosted_mark=""
   [ "$MC_SETTINGS_KIND" = vm ] && settings_file="$LOCAL_CONFIG"
   lab_p="$(cd "$LAB_ROOT" && pwd -P)" || die "can't read the checkout's folder; nothing was deleted"
@@ -1228,7 +1248,9 @@ vm_delete_plan() {
   local out facts line w why=() a
   DP_VM=absent; DP_STATE=absent; DP_VM_BYTES=""; DP_BASE=absent; DP_BASE_BYTES=""; DP_PREV=absent; DP_PREV_BYTES=""
   DP_CKPTS=""; DP_VOLS=""; DP_RUN=0
-  out="$("$LUME" ls --format json 2>/dev/null)" || die "couldn't list the VMs with $LUME, so it can't tell what exists; nothing was deleted"
+  # (In its storage location, VM_STORAGE, when it has one: what's there is what this deletes. vm delete checked it first.)
+  mc_sa "$VM_NAME"
+  out="$("$LUME" ls --format json ${MC_SA[@]+"${MC_SA[@]}"} 2>/dev/null)" || die "couldn't list the VMs with $LUME, so it can't tell what exists; nothing was deleted"
   facts="$(printf '%s' "$out" | "$PY" "$LAB_ROOT/lib/vms.py" facts "$VM_NAME" "$BASELINE_NAME")" \
     || die "couldn't read $LUME's list of VMs; nothing was deleted"
   while IFS= read -r line; do
@@ -1313,6 +1335,247 @@ vm_delete_os_default() {
   elif [ "$MC_OS_DEFAULT_PTR" = "$VM_NAME" ]; then
     why+=("it's your default $(mc_guest label) computer (config/default-vm-$MC_GUEST; metacomputer default --os $MC_GUEST NAME chooses another, or --clear removes it)")
   fi
+}
+# `vm move NAME --storage LOC` (docs/storage.md, "Where VMs live"): a VM on this Mac, its baseline (and -prev) and its
+# checkpoints, to another of the runner's storage locations. It runs with NAME's own settings, as vm delete does, and
+# is refused as vm delete is: while the VM runs, while a session holds it, during a handoff (its lock, the handoff
+# hold, its owners lock), and when LOC isn't a place for them (scripts/lib.sh mc_storage_check) or hasn't room for
+# every copy with a margin. In order: each copied into LOC under the same name (the runner keeps a name per location,
+# and a bare name means the first location that has it, so every call here names its location) and checked there
+# (the runner lists it in LOC, its disk size, its folder, its MAC address: a clone gets a new one, set back to the
+# original's, as is its machine identifier when it has one); then VM_STORAGE=LOC in its settings file, read back as
+# every command reads it; only then the originals deleted, each through runner_delete. A failure before that last step
+# deletes the copies made so far (a partial one too), leaves the originals and the settings as they were, and says so;
+# an original a failed delete leaves is deleted by running it again. --dry-run says what it would copy, from and to
+# where, the sizes and the free space, and changes nothing (exit 1 when there isn't room).
+vm_move() { # NAME --storage LOC [--confirm NAME] [--dry-run]
+  local name="" loc="" confirm_name="" dry=0 yes_given=0 args=("$@") v a first item n from full used mac mid TAB=$'\t'
+  local usage="vm move NAME --storage LOC [--confirm NAME] [--dry-run]"
+  sa_check metacomputer "$usage" 1 1 "--dry-run --yes -y" "--storage= --confirm=" "$@" || return 0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --storage) vc_once --storage; [ $# -ge 2 ] || die "--storage needs one of the runner's storage locations"; loc="$2"; shift ;;
+      --storage=*) vc_once --storage; loc="${1#*=}" ;;
+      --confirm) vc_once --confirm; [ $# -ge 2 ] || die "--confirm needs the VM's name"; confirm_name="$2"; shift ;;
+      --confirm=*) vc_once --confirm; confirm_name="${1#*=}" ;;
+      --dry-run) dry=1 ;;
+      --yes|-y) yes_given=1 ;;
+      -*) die "unknown option $1 (metacomputer $usage)" ;;
+      *) [ -z "$name" ] || die "one VM at a time (got '$name' and '$1')"; name="$1" ;;
+    esac
+    shift
+  done
+  [ -n "$name" ] && [ -n "$loc" ] || die "usage: metacomputer $usage"
+  mc_valid_vm_name "$name" || die "'$name' isn't a VM name"
+  case "$loc" in -*|ephemeral|*[!A-Za-z0-9_-]*)
+    die "--storage: '$loc' isn't the name of one of the runner's storage locations (letters, digits, - and _: $LUME config get lists them); nothing was moved" ;;
+  esac
+  # NAME's own settings (its baseline, lock, runtime folders and settings file), read as vm delete reads them.
+  if [ "$VM_NAME" != "$name" ] || [ "${MC_IMPLICIT:-0}" = 1 ]; then
+    [ -z "${MC_VM_MOVE_HOP:-}" ] || die "the settings for $name name the VM $VM_NAME; nothing was moved"
+    local main_vm=""; [ -f "$MC_MAIN_CONFIG" ] && main_vm="$(mc_file_vm_name "$MC_MAIN_CONFIG")"
+    if [ ! -f "$MC_VMS_DIR/$name.env" ] && [ "$main_vm" != "$name" ] && { [ -f "$MC_MAIN_CONFIG" ] || [ "$name" != "$MC_DEFAULT_VM" ]; }; then
+      die "this checkout has no settings for a VM named $name, so it doesn't know its baseline, lock or settings file; nothing was moved. metacomputer vm list shows the VMs it has settings for"
+    fi
+    unset MCOMP_CONFIG MCOMP_VM MCOMP_VM_NOTICE; export MC_VM_MOVE_HOP=1
+    exec "$SELF" --vm "$name" vm move ${args[@]+"${args[@]}"}
+  fi
+  vm_notice
+  [ "${MC_REMOTE:-0}" != 1 ] || die "$VM_NAME is a computer elsewhere ($(remote_where)); vm move moves a VM on this Mac between the runner's storage locations. Nothing was moved"
+  [ "$MC_SETTINGS_KIND" != defaults ] || die "the main VM has no settings file (config/local.env) to keep its storage location in; ./install.sh writes one. Nothing was moved"
+  command -v "$LUME" >/dev/null 2>&1 || die "the VM runner $LUME isn't installed; nothing was moved"
+  if [ "$dry" = 0 ]; then
+    # Its lock from here to the end (no build, reset, start or delete of it meanwhile), then the handoff hold: while the
+    # user has it, it waits (but at their own terminal), held to the end (scripts/lib.sh script_handoff_hold).
+    vm_lock_or_die "metacomputer vm move $VM_NAME"
+    script_handoff_hold || exit 4
+  fi
+  # The identity rule (every other settings file read cleanly, no VM's folder in the runner's storage), then LOC.
+  mc_identity_check --no-ports || die "not moving $VM_NAME: $MC_REFUSAL. Nothing was copied"
+  # Where it's kept now (VM_STORAGE), when that's another location: there too, or its copies there aren't seen (the
+  # runner leaves out a location whose folder isn't there) and it would look like a VM with nothing to move.
+  if [ -n "${VM_STORAGE:-}" ] && [ "$VM_STORAGE" != "$loc" ]; then
+    mc_storage_check "$VM_STORAGE" || die "not moving $VM_NAME: where it's kept now (VM_STORAGE=$VM_STORAGE): $MC_REFUSAL. Nothing was copied"
+  fi
+  mc_storage_check "$loc" || die "not moving $VM_NAME: --storage $loc: $MC_REFUSAL. Nothing was copied"
+  local dest="$MC_STORAGE_PATH"
+  vm_move_plan
+  printf '%s\n' "This moves $VM_NAME to the runner's storage location $loc ($dest):"
+  if [ ${#MV_COPY[@]} -gt 0 ]; then
+    printf '%s\n' "It copies, checks each copy (its MAC address kept), and then deletes the originals:" "$MV_ROOM"
+  fi
+  [ ${#MV_THERE[@]} -eq 0 ] || printf '%s\n' "  kept there already: ${MV_THERE[*]}"
+  for item in ${MV_LEFT[@]+"${MV_LEFT[@]}"}; do
+    printf '%s\n' "  deletes ${item%%"$TAB"*}'s original in ${item#*"$TAB"}, left by an earlier move (its copy in $loc is the same)"
+  done
+  if [ ${#MV_COPY[@]} -eq 0 ] && [ ${#MV_LEFT[@]} -eq 0 ]; then
+    if [ "${VM_STORAGE:-}" = "$loc" ]; then ok "$VM_NAME is kept in $loc already; nothing to do"; return 0; fi
+    [ ${#MV_THERE[@]} -gt 0 ] || printf '%s\n' "  nothing of it is in the runner yet: its next build goes to $loc"
+  fi
+  printf '%s\n' "Then $MC_SETTINGS_LABEL says VM_STORAGE=$loc (each copy is checked before that, and the originals are deleted only after it)."
+  if [ "$dry" = 1 ]; then
+    [ "$MV_ROOM_OK" = 1 ] || die "not enough room in $loc for this move (above); nothing was copied"
+    ok "dry run: nothing was copied, written or deleted"
+    return 0
+  fi
+  [ "$MV_ROOM_OK" = 1 ] || die "not enough room in $loc for this move (above); nothing was copied"
+  # The typed name guards against a slip, not against a program (as vm delete's). Never --yes.
+  if [ -n "$confirm_name" ]; then
+    [ "$confirm_name" = "$VM_NAME" ] || die "--confirm names '$confirm_name', not $VM_NAME; nothing was moved"
+  else
+    [ -t 0 ] || die "moving a VM needs its name typed: run this in a terminal, or add --confirm $VM_NAME$([ "$yes_given" = 0 ] || echo ' (--yes doesn'"'"'t count)'). Nothing was moved"
+    printf 'Type the name of the VM to move it (%s): ' "$VM_NAME"
+    IFS= read -r v || v=""
+    [ "$v" = "$VM_NAME" ] || die "that isn't $VM_NAME; nothing was moved"
+  fi
+  expect_guard
+  # Its owners lock from here to the end, so no session can claim it; then everything is checked again: whatever
+  # changed while you were confirming refuses.
+  ( umask 077; mkdir -p "$RUN_DIR/owners" ) 2>/dev/null
+  exec 6>>"$RUN_DIR/owners/.lock" || die "can't open $VM_NAME's owners lock; nothing was moved"
+  lock_fd_take 6 "${MCOMP_LOCK_WAIT:-10}" || die "a session holds $VM_NAME's owners lock; nothing was moved (metacomputer --vm $VM_NAME who)"
+  first="$MV_SIG"
+  mc_storage_check "$loc" || die "not moving $VM_NAME: --storage $loc: $MC_REFUSAL. Nothing was copied"
+  dest="$MC_STORAGE_PATH"
+  vm_move_plan
+  [ "$MV_SIG" = "$first" ] || die "$VM_NAME changed while you were confirming; nothing was moved. Run this again"
+  [ "$MV_ROOM_OK" = 1 ] || die "not enough room in $loc for this move (above); nothing was copied"
+  # 1. The copies, each checked. A failure deletes the ones made so far (vm_move_undo) and stops.
+  MV_MADE=()
+  for item in ${MV_COPY[@]+"${MV_COPY[@]}"}; do
+    IFS=$'\t' read -r n from full used mac mid <<<"$item"
+    mc_storage_check "$loc" || vm_move_undo "the storage location $loc: $MC_REFUSAL"
+    { [ ! -e "$dest/$n" ] && [ ! -L "$dest/$n" ]; } || vm_move_undo "$dest/$n appeared meanwhile (not this move's)"
+    say "copying $n from $from to $loc (up to $(vm_human "$full") written)"
+    MV_MADE+=("$n")
+    "$LUME" clone "$n" "$n" --source-storage "$from" --dest-storage "$loc" >/dev/null || vm_move_undo "copying $n to $loc failed (above)"
+    vm_move_check_copy "$n" "$full" "$mac" "$mid" || vm_move_undo "the copy of $n in $loc didn't check out: $MC_REFUSAL"
+    ok "$n copied to $loc and checked (its MAC address $mac kept)"
+  done
+  # 2. The setting, read back as every command reads it. A failure puts the file back and deletes the copies.
+  vm_move_set_storage || vm_move_undo "VM_STORAGE=$loc couldn't be written in $MC_SETTINGS_LABEL ($MC_REFUSAL); the file is as it was"
+  ok "$MC_SETTINGS_LABEL: VM_STORAGE=$loc"
+  # 3. Only now the originals, each through runner_delete (its folder checked first), named by their location.
+  local gone=() kept=()
+  for item in ${MV_COPY[@]+"${MV_COPY[@]}"} ${MV_LEFT[@]+"${MV_LEFT[@]}"}; do
+    n="${item%%"$TAB"*}"; from="${item#*"$TAB"}"; from="${from%%"$TAB"*}"
+    if MC_LOC="$from" runner_delete "$n" >/dev/null; then gone+=("$n"); else kept+=("$n (in $from)"); fi
+  done
+  emit_event lifecycle vm_moved info "The VM $VM_NAME was moved to the storage location $loc" "" "name=$VM_NAME" "storage=$loc"
+  [ ${#gone[@]} -eq 0 ] || ok "deleted the originals: ${gone[*]}"
+  if [ ${#kept[@]} -gt 0 ]; then
+    warn "$VM_NAME is kept in $loc now, but these originals couldn't be deleted (above) and still take space: ${kept[*]}. metacomputer vm move $VM_NAME --storage $loc deletes them once it can"
+    return 1
+  fi
+  say "$VM_NAME is kept in $loc ($dest). Its drive must be connected whenever it's used (docs/storage.md, \"Where VMs live\")"
+}
+# What vm move does, from the runner's list, before its prompt and again after it (under the owners lock): MV_COPY
+# (NAME FROM FULL USED MAC MACHINE_ID, tab-separated), MV_THERE, MV_LEFT (NAME FROM), MV_ROOM (what it writes and the
+# room there) and MV_ROOM_OK, MV_SIG to compare. Dies with the reason: a name the runner keeps in two locations, the VM
+# running or in a session's hands, an original its delete would refuse (a link, say: checked now, before anything is
+# copied), or something in LOC already where a copy would go. Uses vm_move's loc and dest.
+vm_move_plan() {
+  local out plan kind n from full used mac mid st d why=() items="" a TAB=$'\t'
+  MV_COPY=(); MV_THERE=(); MV_LEFT=(); MV_ROOM=""; MV_ROOM_OK=1
+  out="$("$LUME" ls --format json 2>/dev/null)" || die "couldn't list the VMs with $LUME, so it can't tell what to move; nothing was copied"
+  plan="$(printf '%s' "$out" | "$PY" "$LAB_ROOT/lib/vms.py" move-plan --vm "$VM_NAME" --baseline "$BASELINE_NAME" \
+            --dest "$loc" --setting "${VM_STORAGE:-}")" || die "not moving $VM_NAME: ${plan:-lib/vms.py gave no answer}"
+  while IFS=$'\t' read -r kind n from full used mac mid st; do
+    case "$kind" in
+      copy)  MV_COPY+=("$n$TAB$from$TAB$full$TAB$used$TAB$mac$TAB$mid")
+             [ "$st" = stopped ] || why+=("$n is $st") ;;
+      there) MV_THERE+=("$n")
+             [ "$st" = stopped ] || why+=("$n is $st") ;;
+      left)  MV_LEFT+=("$n$TAB$from")
+             [ "$st" = stopped ] || why+=("$n (in $from) is $st") ;;
+    esac
+  done <<<"$plan"
+  # A VM whose state can't be told (its run process still there) may be running: never copied or deleted then.
+  [ "$(vm_lookup "$VM_NAME" 2>/dev/null)" != present ] || vm_known_or_die "$VM_NAME" "moving it" "Nothing was copied"
+  "$PY" "$LAB_ROOT/lib/owners.py" check >/dev/null 2>&1 || why+=("a session is using it (metacomputer --vm $VM_NAME who)")
+  if [ ${#why[@]} -gt 0 ]; then
+    a=""; for d in "${why[@]}"; do a="${a:+$a; }$d"; done
+    die "not moving $VM_NAME: $a. Stop it, or wait for the session to end, then run this again; nothing was copied"
+  fi
+  for d in ${MV_COPY[@]+"${MV_COPY[@]}"} ${MV_LEFT[@]+"${MV_LEFT[@]}"}; do
+    n="${d%%"$TAB"*}"; from="${d#*"$TAB"}"; from="${from%%"$TAB"*}"
+    # Its original's folder, from the runner's own word, and runner_delete's own check of it, now: one it would refuse
+    # to delete afterwards (a link into another drive, say) refuses the move before anything is copied.
+    a="$(MC_LOC="$from" vm_dir "$n" 2>&1)" || die "not moving $VM_NAME: where $n is kept in $from can't be told ($a); nothing was copied"
+    "$PY" -B "$LAB_ROOT/lib/safedelete.py" check-runner -- "$a" \
+      || die "not moving $VM_NAME: $n's folder in $from ($a) couldn't be deleted after the copy (above); nothing was copied"
+    case "$d" in *"$TAB"*"$TAB"*)     # a copy (not an original left behind): nothing in LOC where it would go
+      { [ ! -e "$dest/$n" ] && [ ! -L "$dest/$n" ]; } \
+        || die "not moving $VM_NAME: $dest/$n exists already (not a VM the runner lists there: a folder of that name, or half a copy); move it out of the way first. Nothing was copied"
+      IFS=$'\t' read -r n from full used mac mid <<<"$d"
+      items="$items$n$TAB$from$TAB$a$TAB$full$TAB$used"$'\n' ;;
+    esac
+  done
+  if [ -n "$items" ]; then
+    a=0; MV_ROOM="$(printf '%s' "$items" | "$PY" "$LAB_ROOT/lib/vms.py" move-room --dest-path "$dest" \
+                     --min-free-gb "${IMPORT_MIN_FREE_GB:-10}")" || a=$?
+    case "$a" in 0) ;; 3) MV_ROOM_OK=0 ;; *) die "not moving $VM_NAME: ${MV_ROOM:-lib/vms.py gave no answer about the room it needs}; nothing was copied" ;; esac
+  fi
+  MV_SIG="copy=${MV_COPY[*]:-} there=${MV_THERE[*]:-} left=${MV_LEFT[*]:-} settings=$(shasum -a 256 "$LOCAL_CONFIG" 2>/dev/null | cut -c1-16)"
+}
+# NAME FULL MAC MACHINE_ID: the copy vm move made of NAME in its loc, checked: the runner lists it there with the
+# original's disk size; its MAC address (and its machine identifier, when the original has one: "-" for none) set
+# back to the original's when the clone got new ones, and read back; its folder the runner's own word for it, in
+# LOC's, a VM's folder of its own with that MAC address (vm_dir_is). Status 1 with the reason in MC_REFUSAL.
+vm_move_check_copy() {
+  local n="$1" full="$2" mac="$3" mid="$4" got gl gf gm gi set=() d
+  got="$("$LUME" get "$n" --storage "$loc" --format json 2>/dev/null | "$PY" "$LAB_ROOT/lib/vms.py" copy-facts --name "$n")" \
+    || { MC_REFUSAL="the runner doesn't describe it in $loc (${got:-no answer})"; return 1; }
+  IFS=$'\t' read -r gl gf gm gi <<<"$got"
+  [ "$gl" = "$loc" ] || { MC_REFUSAL="the runner keeps it in $gl, not $loc"; return 1; }
+  [ "$gf" = "$full" ] || { MC_REFUSAL="its disk is $gf bytes, the original's $full"; return 1; }
+  [ "$gm" = "$mac" ] || set+=(--mac-address "$mac")
+  [ "$mid" = - ] || [ "$gi" = "$mid" ] || set+=(--machine-identifier "$mid")
+  if [ ${#set[@]} -gt 0 ]; then
+    "$LUME" set "$n" --storage "$loc" "${set[@]}" >/dev/null 2>&1 || { MC_REFUSAL="its MAC address couldn't be set back to $mac"; return 1; }
+    got="$("$LUME" get "$n" --storage "$loc" --format json 2>/dev/null | "$PY" "$LAB_ROOT/lib/vms.py" copy-facts --name "$n")" \
+      || { MC_REFUSAL="the runner doesn't describe it in $loc after its MAC address was set"; return 1; }
+    IFS=$'\t' read -r gl gf gm gi <<<"$got"
+    [ "$gm" = "$mac" ] || { MC_REFUSAL="its MAC address is $gm, not the original's $mac"; return 1; }
+    [ "$mid" = - ] || [ "$gi" = "$mid" ] || { MC_REFUSAL="its machine identifier isn't the original's"; return 1; }
+  fi
+  d="$(MC_LOC="$loc" vm_dir "$n" 2>/dev/null)" || { MC_REFUSAL="the runner's folder for it in $loc can't be told"; return 1; }
+  [ "$d" = "$dest/$n" ] || { MC_REFUSAL="the runner keeps it at $d, not in $dest"; return 1; }
+  MC_LOC="$loc" vm_dir_is "$d" "$n" || { MC_REFUSAL="$d isn't a VM's own folder with its disk and that MAC address"; return 1; }
+}
+# REASON: vm move's failure before its settings say VM_STORAGE=LOC: every copy it made (or began) in LOC deleted again
+# (one the runner lists through runner_delete, in LOC; a partial folder it doesn't through lib/safedelete.py), the
+# originals and the settings left as they were; then it stops, saying so.
+vm_move_undo() {
+  local n gone=() kept=()
+  for n in ${MV_MADE[@]+"${MV_MADE[@]}"}; do
+    if [ "$(MC_LOC="$loc" vm_lookup "$n" 2>/dev/null)" = present ]; then
+      if MC_LOC="$loc" runner_delete "$n" >/dev/null 2>&1; then gone+=("$n"); else kept+=("$n"); fi
+    elif [ -e "$dest/$n" ] || [ -L "$dest/$n" ]; then
+      if "$LAB_ROOT/scripts/safe-rmtree.sh" --quiet "$dest/$n" >/dev/null 2>&1; then gone+=("$n (partial)"); else kept+=("$n (partial, $dest/$n)"); fi
+    fi
+  done
+  die "$1. The originals are untouched and $VM_NAME stays where it was$([ ${#gone[@]} -eq 0 ] || printf '; the copies made in %s were deleted: %s' "$loc" "${gone[*]}")$([ ${#kept[@]} -eq 0 ] || printf '; these copies in %s could NOT be deleted, so delete them by hand: %s' "$loc" "${kept[*]}")"
+}
+# VM_STORAGE=LOC in this VM's settings file (vm move): written whole (a temporary file in its folder, renamed over it,
+# its mode kept), every other line as it was, then read back as every command reads it. On a failure the file is put
+# back as it was. Status 1 with the reason in MC_REFUSAL.
+vm_move_set_storage() {
+  local f="$LOCAL_CONFIG" tmp="$LOCAL_CONFIG.tmp.$$" back="$LOCAL_CONFIG.move-backup.$$" mode=600 sel="" cfg="" got
+  [ -f "$f" ] || { MC_REFUSAL="there's no settings file to write it in"; return 1; }
+  mode="$(stat -f %Lp "$f" 2>/dev/null)" || mode=600
+  cp -p "$f" "$back" || { MC_REFUSAL="couldn't keep a copy of it first"; return 1; }
+  if ! ( grep -v -E '^[[:space:]]*(export[[:space:]]+)?VM_STORAGE=' "$f"; [ $? -le 1 ] || exit 1
+         printf 'VM_STORAGE=%s\n' "$loc" ) > "$tmp" || ! chmod "$mode" "$tmp" || ! mv "$tmp" "$f"; then
+    rm -f "$tmp" "$back"; MC_REFUSAL="couldn't write it"; return 1
+  fi
+  case "$MC_SETTINGS_KIND" in vm) sel="$VM_NAME" ;; config) cfg="$f" ;; esac
+  got="$( (unset MCOMP_VM MCOMP_CONFIG; mc_load_settings "$sel" "$cfg" >/dev/null 2>&1 && printf '%s:%s' "$VM_NAME" "${VM_STORAGE:-}") )"
+  if [ "$got" != "$VM_NAME:$loc" ]; then
+    mv "$back" "$f" || cp -p "$back" "$f"
+    MC_REFUSAL="the file it wrote didn't read back as VM_STORAGE=$loc for $VM_NAME"; return 1
+  fi
+  rm -f "$back"
 }
 vm_path() { case "$1" in "$LAB_ROOT"/*) printf '%s' "${1#"$LAB_ROOT"/}" ;; *) mc_tilde "$1" ;; esac; }
 vm_human() { "$PY" -c 'import sys

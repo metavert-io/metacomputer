@@ -34,7 +34,8 @@ def function(src, name):
 
 def run(case):
     src = open(os.path.join(LAB, "scripts", "lib.sh")).read()
-    funcs = function(src, "vm_stop") + function(src, "vm_force_stop")
+    # (mc_sa: the runner's --storage for the VM's own names; none here, as no VM_STORAGE is set)
+    funcs = function(src, "vm_stop") + function(src, "vm_force_stop") + function(src, "mc_sa")
     td = tempfile.mkdtemp(prefix="mcomp-vmstop-")
     # Stand-ins: the VM is "running" for the first few checks, then stops.
     stub = f'''

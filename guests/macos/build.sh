@@ -112,8 +112,9 @@ local ipsw
   || die "$LUME can't install macOS without a network ($($LUME --version 2>/dev/null)): metacomputer needs mcomp-vm 0.7.2-mcomp.3 or later (./install.sh)"
 ipsw="$(gs_macos_ipsw_file)" && [ -s "$ipsw" ] || die "no restore image to install from (scripts/fetch-artifacts.sh)"
 say "installing macOS from $(basename "$ipsw") (no network device; about 3 minutes)"
+mc_create_args     # MC_CR: its storage location (VM_STORAGE), checked again now; nothing for Lume's default
 "$LUME" create "$VM_NAME" --os macos --ipsw "$ipsw" --isolated-install --cpu "$VM_CPU" --memory "$VM_MEMORY" \
-  --disk-size "$((VM_DISK_BYTES / 1024 / 1024 / 1024))GB" --display "$VM_DISPLAY"
+  --disk-size "$((VM_DISK_BYTES / 1024 / 1024 / 1024))GB" --display "$VM_DISPLAY" ${MC_CR[@]+"${MC_CR[@]}"}
 [ "$(lume_field "$VM_NAME" networkMode 2>/dev/null)" != nat ] || die "$VM_NAME is stored on NAT; not booting it"
 }
 # One boot on the gateway (never NAT) to the setup screen, then off: macOS makes its first-boot state (the admin group
@@ -182,7 +183,8 @@ mc_key_lines admin 'restrict,pty' > "$O/private/etc/ssh/metacomputer-keys/$ADMIN
 chmod 644 "$O/private/etc/ssh/metacomputer-keys/"*
 rm -f "$RUN_DIR/first-login.sh"
 say "offline setup: the setup admin ($ADMIN_USER), its password, sshd and the pinned host key (the VM isn't booted)"
-"$LUME" setup "$VM_NAME" --no-boot --admin-password-file "$pw" --overlay "$O" --first-login-script "$RUN_DIR/first-login.sh" \
+mc_sa "$VM_NAME"   # MC_SA: its storage location (VM_STORAGE), or nothing
+"$LUME" setup "$VM_NAME" ${MC_SA[@]+"${MC_SA[@]}"} --no-boot --admin-password-file "$pw" --overlay "$O" --first-login-script "$RUN_DIR/first-login.sh" \
   || { "$LAB_ROOT/scripts/safe-rmtree.sh" --quiet "$O"; die "mcomp-vm's offline setup failed (above)"; }
 "$LAB_ROOT/scripts/safe-rmtree.sh" "$O" || die "not deleting the overlay (it holds the VM's host key; above)"
 [ -s "$RUN_DIR/first-login.sh" ] || die "mcomp-vm's offline setup wrote no first-login script"

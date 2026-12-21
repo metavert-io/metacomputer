@@ -3691,7 +3691,16 @@ def delete_inventory(td):
                     ok = "vm_change_lock" in re.search(r"^%s\(\) \{.*?^\}$" % fn, text, re.S | re.M).group(0)
             elif rel == "scripts/vm-commands.sh":
                 plan = re.search(r"^vm_delete_plan\(\) \{.*?^\}$", text, re.S | re.M).group(0)
-                ok = fn == "vm_delete" and "mc_identity_check --no-ports" in plan and "vm_other_identities" in plan
+                move = re.search(r"^vm_move\(\) \{.*?^\}$", text, re.S | re.M).group(0)
+                if fn in ("vm_move", "vm_move_undo"):
+                    # vm move: its lock, then the identity rule, before its plan (so before any copy or delete); its
+                    # undo (the copies it made) runs only from it
+                    undo_callers = {shell_function(text, j) for j, l2 in enumerate(text.splitlines(), 1)
+                                    if re.search(r"\bvm_move_undo \"", l2)}
+                    ok = (0 < move.index('vm_lock_or_die "metacomputer vm move') < move.index("mc_identity_check --no-ports")
+                          < move.index("vm_move_plan") and undo_callers == {"vm_move"})
+                else:
+                    ok = fn == "vm_delete" and "mc_identity_check --no-ports" in plan and "vm_other_identities" in plan
             elif rel == "scripts/build-vm.sh":
                 lines = text.splitlines()
                 last_check = max(j for j, l2 in enumerate(lines, 1) if l2.startswith("build_identity_check"))

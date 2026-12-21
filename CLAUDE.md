@@ -338,6 +338,7 @@ project; its [DESKTOP.md](skills/metacomputer/DESKTOP.md) holds the desktop rule
 metacomputer start | stop | status | reset | test [A-F] | record start|stop|moments | recordings [--sync] | view [--open|--print|--tailnet|--forget] | where
 metacomputer handoff --why captcha|login|2fa|payment|other --say "…" | handoff done|cancel|wait|status   # the user's step; Claude waits
 metacomputer --vm NAME COMMAND | vm list | vm create NAME | vm delete NAME   # more than one VM (config/vms/NAME.env)
+metacomputer vm move NAME --storage LOC [--dry-run]   # a VM to another of the runner's storage locations (VM_STORAGE)
 metacomputer list [--on PLACE] [--os OS] | default [--os OS] [NAME] | --on local COMMAND | --os macos COMMAND   # what each runs and where, the defaults (config/default-vm, config/default-vm-OS)
 metacomputer inspect [windows|processes|ports|files|browser] [--json]   # read-only VM snapshot, no GUI
 metacomputer notify "TEXT" --why login --action "…" | events status|tail|sink list   # optional event stream
@@ -560,7 +561,11 @@ metacomputer learn report | review | approve ID | list   # lessons from your own
   list as every delete, less that VM's own) and checks everything again after its prompt, under the
   owners lock. A program's own records go through `safedelete.remove_records` (own names only, the
   folder checked). The runner's delete of a VM, baseline or checkpoint is only ever `runner_delete`
-  (`scripts/lib.sh`), which checks the VM's folder with `safedelete.py check-runner` first; an event
+  (`scripts/lib.sh`), which checks the VM's folder with `safedelete.py check-runner` first. A VM's storage location
+  (`VM_STORAGE`, docs/storage.md "Where VMs live"; empty = the runner's default, unchanged): every runner call about
+  its own names passes it (`mc_sa` for get/ls/run/stop/delete/set, `mc_clone_args` and `mc_create_args`, which check it
+  again first: `mc_storage_check`, `mc_storage_need`), since the runner takes a bare name to the first location that
+  has it; `config get` is read only through `mc_lume_locations`; an event
   spool is consumed only after `check_spool`, and a file that can't be quarantined is never deleted. `lib/safedelete.py` must work under any python3, macOS's 3.9 included
   (`scripts/safe-rmtree.sh` may run it there; `final6_fixes` checks it). A VM chosen
   by name is passed on to children as `MCOMP_CONFIG`. Its vault folder and spool
@@ -704,7 +709,7 @@ metacomputer learn report | review | approve ID | list   # lessons from your own
   `python3 tests/test_vault_ops.py`, `python3 tests/test_vault_tokens.py`, `python3 tests/test_vault_approvals.py`, `python3 tests/test_vault_import.py`, `python3 tests/test_secret_fill.py`, `python3 tests/test_vault_payments.py`, and the boundary checks
   `test_guest_import`, `test_termsafe`, `test_key_pinning`, `test_build_refusals`, `test_owners`,
   `test_bench_workdir`, `test_bench_checks`, `test_vm_runner`, `test_vm_stop`, `test_reset_sync`, `test_plugin`, `test_mcpb`, `test_learn`, `test_storage`,
-  `test_install`, `test_events`, `test_doc_claims`, `test_release`, `test_handoff`, `test_tasks`, `test_hidden_text`, `test_multi_vm`, `test_vault_codes`, `test_secret_capture`, `test_secret_mint`, `test_guest_profiles`, `test_guests`, `test_macos`, `test_netpolicy`, `test_botcheck`, `test_browsers`, `test_traces`, `test_page_guest`, `test_update`, `test_agents`, `test_cloud_adapters`, `test_session_guard`, `test_remote`, `test_sprites`, `test_payments`, `test_agent_setup`, `test_vault_payments`, `test_help`, `test_acting`, `test_vercel`, `test_cloudflare`, `test_hosts`, `test_aws` (no VM;
+  `test_install`, `test_events`, `test_doc_claims`, `test_release`, `test_handoff`, `test_tasks`, `test_hidden_text`, `test_multi_vm`, `test_vault_codes`, `test_secret_capture`, `test_secret_mint`, `test_guest_profiles`, `test_guests`, `test_macos`, `test_netpolicy`, `test_botcheck`, `test_browsers`, `test_traces`, `test_page_guest`, `test_update`, `test_agents`, `test_cloud_adapters`, `test_session_guard`, `test_remote`, `test_sprites`, `test_payments`, `test_agent_setup`, `test_vault_payments`, `test_help`, `test_acting`, `test_vercel`, `test_cloudflare`, `test_hosts`, `test_aws`, `test_vm_storage` (no VM;
   `scripts/release.sh` runs exactly these; the multi-VM one uses a fake runner, never this Mac's VMs),
   `tests/test_options.py` (test VM only; it switches the VM's SSH and driver settings),
   `tests/test_storage_vm.py` (test VM only; it stops, starts and resets it), and

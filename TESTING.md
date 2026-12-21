@@ -286,6 +286,49 @@ runner's does.
   and name, what it starts as `$MCOMP_SELF` (the keeper's probes, its `secrets` calls) acts on demo too,
   and an acting subcommand prints the VM and vault first (`status` doesn't).
 
+## Where VMs live: `tests/test_vm_storage.py`
+
+`python3 tests/test_vm_storage.py` (144 checks, about four minutes; `python3 tests/test_vm_storage.py move_checks ...`
+runs only those sections) needs no VM: test_multi_vm's copy of the checkout, with a stand-in runner that keeps VMs in
+two storage locations (`home`, its default, and `ext`, a folder standing in for an external drive), takes a bare name
+to the first location that has it as Lume does, gives a clone a new MAC address and machine identifier, logs every
+call with its arguments, and fails where a check asks it to.
+- With `VM_STORAGE=ext` and without, for a VM of `config/vms/` and the main VM: `checkpoint`, `checkpoints`,
+  `restore`, `reset`, `baseline` and `vm delete` (every clone with `--source-storage` and `--dest-storage`, every get,
+  ls and delete of the VM's own names with `--storage`, the copies kept with the VM), and without it the same calls as
+  before, naming no location; the run and the forced stop (scripts/lib.sh `vm_start`, `vm_force_stop`, with the gateway
+  stood in for); the build's create (its tools and downloads stood in for), and its baseline's clone line.
+- Refused where it's used: a location the runner doesn't have (naming those it has), its folder not there (the
+  drive unplugged: the build before anything is created or any of the VM's own files changes (its known_hosts, its
+  features, a build marker), `start` saying so rather than "no VM", `status` saying why),
+  the runner's list that can't be had, one of the VM's copies kept in another location (with the `vm move` that fixes
+  it), a location in the checkout, holding a VM's folder or being the checkout (`vm create --storage` before it writes
+  anything, and a command that uses it); a path, `ephemeral`, `-x` or a space as `VM_STORAGE`, and `VM_STORAGE` for a
+  computer elsewhere, refused when the settings are read (`where`, which reads nothing else, refuses them).
+- `vm move`, for a VM of `config/vms/` and the main VM: each of the VM, its baseline, `-prev` and a checkpoint copied
+  under its own name from its location to `ext`, each copy's MAC address set back to the original's (none to set when
+  the copy kept it), a macOS VM's machine identifier too, `VM_STORAGE=ext` written with every other line kept, the
+  originals deleted only after every copy was checked, each named by its location; again: nothing to do; back to
+  `home`; a VM not built yet (only the setting).
+- `--dry-run`: every copy with where it's from, its sizes, what it writes and the free space; nothing copied, written
+  or deleted; without room for everything and its margin, exit 1, and the move refuses before copying.
+- Each failure before the setting (the second copy failing, half-made, the last one, the MAC address not set or not
+  taking, a copy whose size differs, the settings file that can't be written): refused, the originals and the
+  settings file as they were, the copies (and a half-made folder) deleted. The setting written but not read back as
+  it should be: the file put back byte for byte, its mode too, no copy left beside it. An original whose delete fails after the
+  setting: exit 1 naming it; run again, it's deleted.
+- Refused, nothing copied: the VM running (also when it runs in the location already and only its baseline would be
+  copied), an original an earlier move left behind running, where it's kept now not connected (nothing written), a
+  session holding its owners lock, its lock held (a build), an open handoff (exit 4), no terminal without `--confirm` (and `--yes` not counting), `--confirm` naming another VM, a
+  location the runner doesn't have, a path, its drive unplugged (and the dry run too), a name already in two
+  locations, a folder of that name in the location, an original whose folder is a link (its delete would refuse
+  afterwards), a computer elsewhere, a VM with no settings here.
+- `vm create --storage ext --no-build` writes `VM_STORAGE=ext`; an unknown location or one with `--on` elsewhere is
+  refused with nothing written; without it, no line. `list` shows a STORAGE column (`-` for the default location, a VM
+  the runner keeps there without settings too), `vm list --json` gives `storage`, `storage_setting` and
+  `storage_default`, a VM whose settings name another location than the runner's is a problem with the move that
+  fixes it, and with every VM in the default location there's no column (as before).
+
 ## Vercel Sandbox: `tests/test_vercel.py`
 
 `python3 tests/test_vercel.py` needs no VM, no network and no Vercel account: a stand-in answers for Vercel's REST API in
@@ -832,7 +875,7 @@ copy's VMs (off) and are stopped at the end.
 
 ## `--help` and `-h` everywhere: `tests/test_help.py`
 
-`python3 tests/test_help.py` (about 12,000 checks, a few minutes) needs no VM. Each worker has its own copy of the checkout
+`python3 tests/test_help.py` (about 17,000 checks, a few minutes) needs no VM. Each worker has its own copy of the checkout
 (tests/test_multi_vm.py's Box) with a throwaway HOME and four computers' settings: the main VM, another VM on this
 Mac, your own server and a Fly Sprite. Stand-ins on PATH record every call of the programs that reach a VM, the VM
 runner, SSH, a provider, the vault, the network or this Mac's settings (ssh, the runner, sprite, oci, curl, git,

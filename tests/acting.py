@@ -275,7 +275,9 @@ BIN = {
     "refdisk": NONE,
     "net": lambda a, remote=False: ((LIFECYCLE if remote else ACTS) if _first(a) in ("allow", "remove", "clear", "egress")
                                     else NONE),
-    "vm": lambda a: ACTS if _first(a) == "delete" else THROUGH if _first(a) == "create" else NONE,
+    # vm move NAME --storage LOC copies, writes and deletes (held as vm delete is); with --dry-run it only reads
+    "vm": lambda a: (ACTS if _first(a) == "delete" or (_first(a) == "move" and "--dry-run" not in a)
+                     else THROUGH if _first(a) == "create" else NONE),
     "cloud": lambda a: (USER if ("teardown" in a or any(w.startswith("--forget") for w in a)) and "sprites" not in a
                         else SHARED if _first(a) == "setup" else NONE),
     "secrets": _secrets,

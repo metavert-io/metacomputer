@@ -8,6 +8,23 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ### Added
 
+- **A VM's own storage location: `VM_STORAGE`, `vm move NAME --storage LOC`, `vm create NAME --storage LOC`**
+  (docs/storage.md "Where VMs live", docs/commands.md). A VM, its baseline (and `-prev`) and its checkpoints can be kept
+  in one of the runner's storage locations other than its default (an external drive, say), named in its settings
+  file; empty, the default, changes nothing. With it set, every runner call about that VM's own names (create, clone,
+  run, stop, delete, get, set, ls) names the location, since the runner takes a bare name to the first location in its
+  settings that has it; reset, restore, checkpoints and the baseline stay in it. The location is checked where it's
+  used: in the runner's list, its folder there now (a drive that isn't connected refuses, saying so, before anything
+  is built, copied, started or deleted), not a VM's folder or the checkout, in one or around one, and none of the VM's
+  copies kept in another location; a path in its place is refused when the settings are read. `vm move` copies each
+  into the location under its own name, checks each copy (listed there, the original's disk size, the original's MAC
+  address set back on it, and a macOS VM's machine identifier), writes `VM_STORAGE` and reads it back, and only then
+  deletes the originals through the checked delete; a failure before that deletes its copies and leaves the originals
+  and the settings as they were. It's refused while the VM runs, a session holds it or a handoff is open, wants the
+  name typed (`--confirm NAME`), and `--dry-run` shows the copies, sizes and free space, refusing without room for
+  everything and a margin. `list` and `vm list` show the location (a STORAGE column, `storage` fields in `--json`), and
+  the event stream has `lifecycle.vm_moved`. The parsing of the runner's `config get` is one function now
+  (`mc_lume_locations`), used by the identity rule, `vm_dir` and the new check. Tests: `tests/test_vm_storage.py`.
 - **The key guard: keys and typing aimed at a window that changed since the session read it** (`KEY_GUARD`, default
   `note`; `lib/hubguards/key_guard.py`; SECURITY.md "The hub and its guards", architecture.md, DESKTOP.md).
   `type_text`, `press_key` and `hotkey` with no x,y and no element go wherever the keyboard focus is. The hub now keeps

@@ -1,0 +1,802 @@
+#!/usr/bin/env python3
+"""Where a VM's copies live (VM_STORAGE; docs/storage.md, "Where VMs live"): every runner call about a VM's own names
+names its storage location when it has one, and nothing changes when it hasn't; the location is checked where it's
+used (in the runner's list, its drive there, not in a VM's folder or the checkout); `vm move` (copied, checked, the
+setting written, only then the originals deleted; any failure before that leaves the originals and deletes the
+copies); `vm create --storage`; and the listings.
+
+No VM: a copy of the checkout (tests/test_multi_vm.py's Box) with a stand-in runner that keeps VMs in two storage
+locations, records every argument it's given, and fails where a test asks it to. Nothing of this Mac's VMs, runner
+settings, vault or keys is read or changed.
+
+    python3 tests/test_vm_storage.py [SECTION ...]     (plumbing_checks, move_checks, ...: those only)
+"""
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_multi_vm import Box, PY, hold_lock, release, write  # noqa: E402
+
+LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+FAILS = []
+
+# The stand-in runner: Lume's storage locations as Lume has them (a name per location, a bare name meaning the first
+# location, in its settings' order, that has it; a clone gets a new MAC address and machine identifier), every call
+# logged (one line, its arguments), and failures on request (FAKE_FAIL: what=NAME[@LOC], comma-separated).
+RUNNER = r'''#!/usr/bin/env python3
+import json, os, shutil, sys
+S, LOG = os.environ["FAKE_STATE"], os.environ["FAKE_LOG"]
+a = sys.argv[1:]
+with open(LOG, "a") as f:
+    f.write(" ".join(a) + "\n")
+st = json.load(open(S))
+fails = [x for x in os.environ.get("FAKE_FAIL", "").split(",") if x]
+def save():
+    json.dump(st, open(S, "w"))
+def opt(name):
+    return a[a.index(name) + 1] if name in a else None
+def path(loc):
+    return next(l["path"] for l in st["locations"] if l["name"] == loc)
+def known(loc):
+    return any(l["name"] == loc for l in st["locations"])
+def order():
+    return [l["name"] for l in st["locations"]]
+def find(name, loc=None):
+    for l in ([loc] if loc else order()):
+        if not os.path.isdir(path(l)):
+            continue        # a location whose folder isn't there: Lume skips it
+        for v in st["vms"]:
+            if v["name"] == name and v["loc"] == l:
+                return v
+    return None
+def entry(v):
+    return {"name": v["name"], "status": v["status"], "locationName": v["loc"], "macAddress": v["mac"],
+            "machineIdentifier": v.get("mid"), "os": v.get("os", "linux"),
+            "diskSize": {"total": v["total"], "allocated": v["alloc"]}}
+def make_dir(v):
+    d = os.path.join(path(v["loc"]), v["name"])
+    os.makedirs(d)
+    for f in ("disk.img", "nvram.bin"):
+        open(os.path.join(d, f), "w").write("x")
+    json.dump({"macAddress": v["mac"]}, open(os.path.join(d, "config.json"), "w"))
+def fail(what, name, loc=None):
+    return what + ":" + name in fails or (loc and what + ":" + name + "@" + loc in fails)
+st["n"] = st.get("n", 0) + 1
+def new_mac():
+    return "02:00:00:00:%02x:%02x" % (st["n"] // 256 % 256, st["n"] % 256)
+c = a[0] if a else ""
+if c == "config" and a[1:2] == ["get"]:
+    if os.environ.get("FAKE_CONFIG_FAIL"):
+        sys.exit(1)
+    print("Default VM storage: %s (%s)\n\nConfigured VM storage locations:" % (st["default"], path(st["default"])))
+    for l in sorted(st["locations"], key=lambda l: l["name"]):
+        print("  - %s: %s%s" % (l["name"], l["path"], " (default)" if l["name"] == st["default"] else ""))
+    print()
+elif c == "ls":
+    loc = opt("--storage")
+    print(json.dumps([entry(v) for l in order() if os.path.isdir(path(l)) and (loc is None or l == loc)
+                      for v in st["vms"] if v["loc"] == l]))
+elif c == "get":
+    loc = opt("--storage")
+    if loc and not known(loc):
+        sys.exit(1)
+    v = find(a[1], loc)
+    if not v:
+        sys.exit(1)
+    print(json.dumps([entry(v)]))
+elif c == "create":
+    loc = opt("--storage") or st["default"]
+    if not known(loc) or find(a[1], loc) or fail("create", a[1]):
+        sys.exit(1)
+    v = {"name": a[1], "loc": loc, "status": "stopped", "mac": new_mac(), "total": 53687091200, "alloc": 10 ** 9}
+    st["vms"].append(v); make_dir(v); save()
+elif c == "clone":
+    src, dst = a[1], a[2]
+    s = find(src, opt("--source-storage"))
+    dloc = opt("--dest-storage") or st["default"]
+    if not s or not known(dloc) or os.path.exists(os.path.join(path(dloc), dst)):
+        sys.exit(1)
+    if fail("clone-partial", dst):
+        os.makedirs(os.path.join(path(dloc), dst)); open(os.path.join(path(dloc), dst, "config.json"), "w").write("{}")
+        save(); sys.exit(1)
+    if fail("clone", dst):
+        save(); sys.exit(1)
+    v = dict(s, name=dst, loc=dloc, status="stopped", mac=s["mac"] if "keep-mac" in fails else new_mac())
+    if s.get("mid"):
+        v["mid"] = "TmV3TWFjaGluZQ=="
+    if fail("clone-size", dst):
+        v["total"] = s["total"] + 1
+    st["vms"].append(v); make_dir(v); save()
+elif c == "set":
+    v = find(a[1], opt("--storage"))
+    if not v or fail("set", a[1]):
+        sys.exit(1)
+    if opt("--mac-address") and "set-ignored" not in fails:
+        v["mac"] = opt("--mac-address")
+        d = os.path.join(path(v["loc"]), v["name"])
+        json.dump({"macAddress": v["mac"]}, open(os.path.join(d, "config.json"), "w"))
+    if opt("--machine-identifier"):
+        v["mid"] = opt("--machine-identifier")
+    if opt("--network"):
+        v["network"] = opt("--network")
+    save()
+elif c == "delete":
+    v = find(a[1], opt("--storage"))
+    if not v or fail("delete", a[1], v["loc"]):
+        sys.exit(1)
+    st["vms"].remove(v)
+    shutil.rmtree(os.path.join(path(v["loc"]), v["name"]), ignore_errors=True)
+    save()
+elif c == "stop":
+    v = find(a[1], opt("--storage"))
+    if v:
+        v["status"] = "stopped"; save()
+elif c == "run" and "--help" in a:
+    print("--no-host-sharing")
+else:
+    sys.exit(1)
+'''
+
+
+def check(name, cond, detail=""):
+    print(("PASS " if cond else "FAIL ") + name + (f"  ({detail})" if detail and not cond else ""))
+    if not cond:
+        FAILS.append(name)
+
+
+class Lab(Box):
+    """A Box whose runner keeps VMs in two storage locations: home (its default) and ext (an external drive)."""
+
+    def __init__(self, td, tag):
+        super().__init__(td, tag)
+        write(os.path.join(self.home, ".local", "bin", "mcomp-vm"), RUNNER.replace("/usr/bin/env python3", PY), 0o755)
+        self.loc = {"home": os.path.join(self.root, "lume-home"), "ext": os.path.join(self.root, "drive", "vms")}
+        for p in self.loc.values():
+            os.makedirs(p, exist_ok=True)
+        self.reset([])
+        self.settings("config/local.env", "VM_NAME=mainvm\nBASELINE_NAME=mainvm-baseline\n")
+        self.settings("config/vms/demo.env", "SSH_PORT=2401\nVNC_PORT=6101\n")
+
+    def reset(self, vms, locations=None):
+        for p in self.loc.values():          # the stand-in's folders start empty (this test's own temporary folders)
+            if os.path.isdir(p):
+                shutil.rmtree(p)
+                os.makedirs(p)
+        st = {"default": "home", "vms": [],
+              "locations": locations or [{"name": "home", "path": self.loc["home"]}, {"name": "ext", "path": self.loc["ext"]}]}
+        json.dump(st, open(self.state, "w"))
+        for v in vms:
+            self.add(**v)
+        open(self.log, "w").close()
+
+    def add(self, name, loc="home", mac=None, status="stopped", total=2 * 10 ** 9, alloc=10 ** 9, mid=None):
+        st = json.load(open(self.state))
+        v = {"name": name, "loc": loc, "status": status, "mac": mac or "aa:00:00:00:00:%02x" % (len(st["vms"]) + 1),
+             "total": total, "alloc": alloc}
+        if mid:
+            v["mid"] = mid
+        st["vms"].append(v)
+        json.dump(st, open(self.state, "w"))
+        lp = next(x["path"] for x in st["locations"] if x["name"] == loc)
+        d = os.path.join(lp, name)
+        if os.path.isdir(lp) and not os.path.exists(d):
+            os.makedirs(d)
+            for f in ("disk.img", "nvram.bin"):
+                open(os.path.join(d, f), "w").write("x")
+            json.dump({"macAddress": v["mac"]}, open(os.path.join(d, "config.json"), "w"))
+
+    def vms_at(self):
+        """{(name, location): MAC} the runner has."""
+        return {(v["name"], v["loc"]): v["mac"] for v in json.load(open(self.state))["vms"]}
+
+    def calls(self):
+        return open(self.log).read().splitlines()
+
+    def setting(self, rel):
+        return open(os.path.join(self.co, rel)).read()
+
+
+def named(calls, verb, name):
+    """The runner calls of VERB whose first argument is NAME."""
+    return [c for c in calls if c.split()[:2] == [verb, name]]
+
+
+# --- every runner call names the location when VM_STORAGE is set, and nothing changes when it isn't ---------------
+def plumbing_checks(td):
+    print("\nthe runner's calls about a VM's own names, with VM_STORAGE and without")
+    b = Lab(td, "plumb")
+    try:
+        for kind, vmarg, rel, name, base in (("a named VM", ["--vm", "demo"], "config/vms/demo.env", "demo", "demo-baseline"),
+                                             ("the main VM", [], "config/local.env", "mainvm", "mainvm-baseline")):
+            for setting in ("ext", ""):
+                text = b.setting(rel)
+                text = re.sub(r"(?m)^VM_STORAGE=.*\n", "", text) + (f"VM_STORAGE={setting}\n" if setting else "")
+                b.settings(rel, text)
+                loc = setting or "home"
+                say = f"{kind}, VM_STORAGE={setting or '(empty)'}"
+                b.reset([dict(name=name, loc=loc), dict(name=base, loc=loc)])
+                r = b.run(*vmarg, "checkpoint", "c1")
+                calls = b.calls()
+                ck = named(calls, "clone", name)
+                want = f" --source-storage {setting} --dest-storage {setting}" if setting else ""
+                check(f"{say}: checkpoint: the clone {'names the location both ways' if setting else 'is as before (no location)'}",
+                      r.returncode == 0 and ck == [f"clone {name} {name}-ckpt-c1{want}"], (r.returncode, ck, r.stderr[-300:]))
+                check(f"{say}: ...the checkpoint is kept with the VM", (f"{name}-ckpt-c1", loc) in b.vms_at(), b.vms_at())
+                own = [c for c in calls if c.split()[:1] in (["get"], ["ls"], ["delete"], ["stop"], ["run"])
+                       and len(c.split()) > 1]
+                if setting:
+                    bare = [c for c in calls if c.split()[:1] in (["get"], ["delete"], ["stop"])
+                            and c.split()[1:2] and c.split()[1] in (name, base, f"{name}-ckpt-c1") and "--storage ext" not in c]
+                    check(f"{say}: ...every get of its own names names the location", own and not bare, bare)
+                else:
+                    check(f"{say}: ...and no call names a location", not any("storage" in c for c in calls), calls)
+                b.reset([dict(name=name, loc=loc), dict(name=base, loc=loc), dict(name=f"{name}-ckpt-c1", loc=loc)])
+                r = b.run(*vmarg, "checkpoints")
+                check(f"{say}: checkpoints lists it", r.returncode == 0 and "c1" in r.stdout
+                      and all(("--storage ext" in c) == bool(setting) for c in b.calls() if c.startswith("ls")),
+                      (r.stdout, b.calls()))
+                # restore: the VM deleted and cloned again from the checkpoint, in its location; its start (which needs
+                # the gateway this copy hasn't) gets as far as the VM's MAC address, read from that location too.
+                b.reset([dict(name=name, loc=loc), dict(name=base, loc=loc), dict(name=f"{name}-ckpt-c1", loc=loc)])
+                r = b.run(*vmarg, "restore", "c1", "--yes")
+                calls = b.calls()
+                ds = named(calls, "delete", name)
+                cl = named(calls, "clone", f"{name}-ckpt-c1")
+                check(f"{say}: restore: the VM's delete and the clone back {'name the location' if setting else 'are as before'}",
+                      ds == [f"delete {name} --force" + (f" --storage {setting}" if setting else "")]
+                      and cl == [f"clone {name}-ckpt-c1 {name}{want}"], (ds, cl, r.stderr[-300:]))
+                check(f"{say}: ...the restored VM is in its location", (name, loc) in b.vms_at()
+                      and len([k for k in b.vms_at() if k[0] == name]) == 1, b.vms_at())
+                gets = named(calls, "get", name)
+                check(f"{say}: ...and its start reads it from there", gets and all(("--storage ext" in g) == bool(setting)
+                                                                                   for g in gets), gets)
+                b.reset([dict(name=name, loc=loc), dict(name=base, loc=loc)])
+                r = b.run(*vmarg, "reset", "--yes")
+                cl = named(b.calls(), "clone", base)
+                check(f"{say}: reset: the clone from the baseline {'names the location' if setting else 'is as before'}",
+                      cl == [f"clone {base} {name}{want}"], (cl, r.stderr[-300:]))
+                b.reset([dict(name=name, loc=loc), dict(name=base, loc=loc)])
+                r = b.run(*vmarg, "baseline", "--yes")
+                calls = b.calls()
+                cl = [c for c in calls if c.startswith("clone ")]
+                check(f"{say}: baseline: the -prev kept and the new baseline made {'in the location' if setting else 'as before'}",
+                      r.returncode == 0 and cl == [f"clone {base} {base}-prev{want}", f"clone {name} {base}{want}"]
+                      and named(calls, "delete", base) == [f"delete {base} --force" + (f" --storage {setting}" if setting else "")],
+                      (r.returncode, cl, r.stderr[-300:]))
+                check(f"{say}: ...all of them kept in its location", {(base, loc), (f"{base}-prev", loc), (name, loc)}
+                      <= set(b.vms_at()), b.vms_at())
+            b.settings(rel, re.sub(r"(?m)^VM_STORAGE=.*\n", "", b.setting(rel)))
+        # vm delete: the VM, its baseline and -prev deleted where they're kept.
+        b.settings("config/vms/demo.env", "SSH_PORT=2401\nVNC_PORT=6101\nVM_STORAGE=ext\n")
+        b.reset([dict(name="demo", loc="ext"), dict(name="demo-baseline", loc="ext")])
+        r = b.run("vm", "delete", "demo", "--confirm", "demo")
+        dl = [c for c in b.calls() if c.startswith("delete ")]
+        check("VM_STORAGE=ext: vm delete deletes its VM and baseline in ext, naming it",
+              r.returncode == 0 and dl == ["delete demo --force --storage ext", "delete demo-baseline --force --storage ext"]
+              and not b.vms_at(), (r.returncode, dl, r.stderr[-300:]))
+    finally:
+        b.close()
+
+
+def start_stop_checks(td):
+    print("\nrun and stop (scripts/lib.sh vm_start, vm_force_stop): the location on the runner's command line")
+    b = Lab(td, "run")
+    try:
+        out = os.path.join(b.root, "run-args")
+        for setting in ("ext", ""):
+            b.settings("config/vms/demo.env", "SSH_PORT=2401\nVNC_PORT=6101\n" + (f"VM_STORAGE={setting}\n" if setting else ""))
+            b.reset([dict(name="demo", loc=setting or "home")])
+            if os.path.exists(out):
+                os.remove(out)
+            script = ('. "$1/scripts/lib.sh"; netgw_start() { :; }; runner_vnc_args() { MC_RUN_VNC=(--vnc disabled); }; '
+                      'host_sharing_args() { :; }; daemonize() { shift; printf "%s\\n" "$*" > "$2"; }; '
+                      'vm_running() { [ -s "$2" ]; }; vm_start demo && vm_force_stop demo && echo DONE')
+            r = subprocess.run(["/bin/bash", "-c", script.replace('"$2"', f'"{out}"'), "_", b.co], capture_output=True,
+                               text=True, timeout=120, env=b.env(MCOMP_VM="demo"))
+            run = open(out).read().strip() if os.path.exists(out) else ""
+            stops = [c for c in b.calls() if c.startswith("stop ")]
+            say = f"VM_STORAGE={setting or '(empty)'}"
+            check(f"{say}: the run {'names the location' if setting else 'names none (as before)'}",
+                  "DONE" in r.stdout and " run demo " in f" {run} " and (" --storage ext " in f" {run} ") == bool(setting),
+                  (r.stdout[-200:], r.stderr[-300:], run))
+            check(f"{say}: ...and so does the forced stop", stops == ["stop demo --force" + (" --storage ext" if setting else "")],
+                  stops)
+    finally:
+        b.close()
+
+
+def build_checks(td):
+    print("\nthe build (scripts/build-vm.sh): the VM created in its location, after the location is checked")
+    b = Lab(td, "build")
+    try:
+        for s in ("build-tools.sh", "fetch-artifacts.sh"):        # stand-ins: no downloads, no tools built
+            write(os.path.join(b.co, "scripts", s), "#!/bin/sh\nexit 0\n", 0o755)
+        for setting in ("ext", ""):
+            b.settings("config/vms/demo.env", "SSH_PORT=2401\nVNC_PORT=6101\n" + (f"VM_STORAGE={setting}\n" if setting else ""))
+            b.reset([])
+            r = b.run("--vm", "demo", "build")
+            cr = named(b.calls(), "create", "demo")
+            say = f"VM_STORAGE={setting or '(empty)'}"
+            check(f"{say}: the create {'names the location' if setting else 'names none (as before)'}",
+                  len(cr) == 1 and cr[0].endswith("--network nat" + (" --storage ext" if setting else "")),
+                  (cr, r.stderr[-300:]))
+            check(f"{say}: ...the VM is made there", ("demo", setting or "home") in b.vms_at(), b.vms_at())
+        src = open(os.path.join(b.co, "scripts", "build-vm.sh")).read()
+        check("the build's baseline is cloned with the location's options, checked again right before",
+              re.search(r'mc_clone_args "\$VM_NAME" "\$BASELINE_NAME"[^\n]*\n"\$LUME" clone "\$VM_NAME" "\$BASELINE_NAME" '
+                        r'\$\{MC_CA\[@\]\+"\$\{MC_CA\[@\]\}"\}\n', src) is not None)
+        # The drive isn't there: refused before anything is created or deleted.
+        b.settings("config/vms/demo.env", "SSH_PORT=2401\nVNC_PORT=6101\nVM_STORAGE=ext\n")
+        b.reset([])
+        ssh = os.path.join(b.home, ".ssh", "metacomputer-demo")
+        kept = {os.path.join(ssh, "known_hosts"): "[127.0.0.1]:2401 ssh-ed25519 AAAAkept\n",
+                os.path.join(ssh, "guest-features"): "storage=1\nbuild=kept\n"}
+        for p, t in kept.items():
+            write(p, t)
+        marker = os.path.join(b.co, ".run-vms", "demo", "build-unfinished-demo")
+        if os.path.exists(marker):
+            os.remove(marker)              # (the builds above stopped at the disk step and left theirs)
+        os.rename(os.path.join(b.root, "drive"), os.path.join(b.root, "drive-unplugged"))
+        r = b.run("--vm", "demo", "build")
+        os.rename(os.path.join(b.root, "drive-unplugged"), os.path.join(b.root, "drive"))
+        check("its drive not connected: the build refuses, saying so, before anything is created",
+              r.returncode != 0 and "isn't there: is its drive connected?" in r.stdout + r.stderr
+              and not [c for c in b.calls() if c.split()[:1] in (["create"], ["delete"], ["clone"])], (r.stderr[-300:], b.calls()))
+        check("...and before anything of the VM's own changes (its known_hosts, its features, no build marker)",
+              all(os.path.exists(p) and open(p).read() == t for p, t in kept.items())
+              and not os.path.exists(marker),
+              {p: os.path.exists(p) and open(p).read() for p in kept})
+    finally:
+        b.close()
+
+
+# --- the location, checked where it's used -------------------------------------------------------------------------
+def location_checks(td):
+    print("\nVM_STORAGE refused when it isn't a place for the VM's copies")
+    b = Lab(td, "loc")
+    try:
+        base = "SSH_PORT=2401\nVNC_PORT=6101\n"
+
+        def ckpt(setting, vms, **env):
+            b.settings("config/vms/demo.env", base + f"VM_STORAGE={setting}\n")
+            b.reset(vms)
+            r = b.run("--vm", "demo", "checkpoint", "c1", env=b.env(**env))
+            changed = [c for c in b.calls() if c.split()[:1] in (["clone"], ["delete"], ["create"], ["set"])]
+            return r, changed
+        here = [dict(name="demo", loc="ext"), dict(name="demo-baseline", loc="ext")]
+        r, ch = ckpt("nosuch", here)
+        check("a location the runner doesn't have: refused, naming the ones it has, nothing changed",
+              r.returncode != 0 and "no storage location named nosuch" in r.stderr and "ext, home" in r.stderr and not ch,
+              (r.stderr[-300:], ch))
+        os.rename(os.path.join(b.root, "drive"), os.path.join(b.root, "drive-unplugged"))
+        try:
+            r, ch = ckpt("ext", here)
+            check("its drive not connected: refused, saying so, nothing changed", r.returncode != 0
+                  and "isn't there: is its drive connected?" in r.stderr and not ch, (r.stderr[-300:], ch))
+            r = b.run("--vm", "demo", "start")
+            check("...start says so too (not \"no VM\")", r.returncode != 0 and "is its drive connected?" in r.stderr
+                  and "no VM" not in r.stderr, r.stderr[-300:])
+            r = b.run("--vm", "demo", "status")
+            check("...and status says why the VM looks missing", "is its drive connected?" in r.stderr, r.stderr[-300:])
+        finally:
+            os.rename(os.path.join(b.root, "drive-unplugged"), os.path.join(b.root, "drive"))
+        r, ch = ckpt("ext", here, FAKE_CONFIG_FAIL="1")
+        check("the runner's list of locations can't be had: refused", r.returncode != 0 and not ch, r.stderr[-300:])
+        r, ch = ckpt("ext", [dict(name="demo", loc="home"), dict(name="demo-baseline", loc="ext")])
+        check("one of its copies kept in another location: refused, saying where and how to move it",
+              r.returncode != 0 and "demo in home" in r.stderr and "vm move demo --storage ext" in r.stderr and not ch,
+              (r.stderr[-300:], ch))
+        for bad in ("/tmp/vms", "../x", "ephemeral", "-x", "a b"):
+            b.settings("config/vms/demo.env", base + f"VM_STORAGE='{bad}'\n")
+            r = b.run("--vm", "demo", "where")
+            check(f"VM_STORAGE={bad!r} (not a location's name): the settings are refused when they're read",
+                  r.returncode != 0 and "VM_STORAGE" in r.stderr and "not a folder" in r.stderr, r.stderr[-300:])
+        # A location inside the checkout, or holding a VM's folder: refused (checked before vm create writes anything,
+        # and again where it's used: the identity rule refuses the second too, as a VM's folder in the runner's storage).
+        for what, p, said in (("inside this checkout", os.path.join(b.co, "vms-here"), "is inside this checkout"),
+                              ("holding a VM's folder", os.path.join(b.home, ".ssh"), "holds this VM's SSH_DIR folder"),
+                              ("that is the checkout", b.co, "is this checkout")):
+            os.makedirs(p, exist_ok=True)
+            st = json.load(open(b.state))
+            st["locations"].append({"name": "bad", "path": p})
+            json.dump(st, open(b.state, "w"))
+            r = b.run("vm", "create", "badloc", "--storage", "bad", "--no-build")
+            check(f"a location {what}: vm create --storage refuses it, saying why, nothing written", r.returncode != 0
+                  and "the storage location bad" in r.stderr and said in r.stderr
+                  and not os.path.exists(os.path.join(b.co, "config/vms/badloc.env")), r.stderr[-300:])
+            b.settings("config/vms/demo.env", base + "VM_STORAGE=bad\n")
+            r = b.run("--vm", "demo", "checkpoint", "c1")
+            check(f"a location {what}: a command that uses it refuses too", r.returncode != 0
+                  and ("the storage location bad" in r.stderr or "runner's VM storage" in r.stderr), r.stderr[-300:])
+            b.reset([])
+        b.settings("config/vms/demo.env", base + "PLACE=server\nPROVIDER=ubuntu-vm\nSSH_HOST=192.0.2.9\nVM_STORAGE=ext\n")
+        r = b.run("--vm", "demo", "status")
+        check("VM_STORAGE for a computer elsewhere: refused", r.returncode != 0 and "for a VM on this Mac" in r.stderr,
+              r.stderr[-300:])
+    finally:
+        b.close()
+
+
+# --- vm move --------------------------------------------------------------------------------------------------------
+FULL = [("demo", "aa:00:00:00:00:11"), ("demo-baseline", "aa:00:00:00:00:12"), ("demo-baseline-prev", "aa:00:00:00:00:13"),
+        ("demo-ckpt-one", "aa:00:00:00:00:14")]
+
+
+def move_setup(b, loc="home", vms=FULL, rel="config/vms/demo.env", text="SSH_PORT=2401\nVNC_PORT=6101\n", **kw):
+    b.settings(rel, text)
+    b.reset([dict(name=n, loc=loc, mac=m, **kw) for n, m in vms])
+
+
+def unchanged(b, before, rel, text):
+    """The originals where they were (same MAC addresses), no copy in ext, and the settings file as it was."""
+    left = os.listdir(b.loc["ext"]) if os.path.isdir(b.loc["ext"]) else []
+    return b.vms_at() == before and b.setting(rel) == text and not [n for n in left if not n.startswith(".")]
+
+
+def move_checks(td):
+    print("\nvm move: the happy path, a named VM and the main VM")
+    b = Lab(td, "move")
+    try:
+        for kind, rel, name, text in (("a named VM", "config/vms/demo.env", "demo", "SSH_PORT=2401\nVNC_PORT=6101\n"),
+                                      ("the main VM", "config/local.env", "mainvm",
+                                       "VM_NAME=mainvm\nBASELINE_NAME=mainvm-baseline\n")):
+            vms = [(n.replace("demo", name), m) for n, m in FULL]
+            move_setup(b, vms=vms, rel=rel, text=text)
+            r = b.run("vm", "move", name, "--storage", "ext", "--confirm", name)
+            at = b.vms_at()
+            check(f"{kind}: moved (exit 0), saying where", r.returncode == 0 and "is kept in ext" in r.stdout,
+                  (r.returncode, r.stdout[-300:], r.stderr[-300:]))
+            check(f"{kind}: ...the VM, its baseline, -prev and checkpoint are all in ext, none left in home",
+                  set(at) == {(n, "ext") for n, _ in vms}, at)
+            check(f"{kind}: ...each with its original MAC address", all(at.get((n, "ext")) == m for n, m in vms), at)
+            check(f"{kind}: ...and its settings say VM_STORAGE=ext, every other line kept",
+                  b.setting(rel) == text + "VM_STORAGE=ext\n", b.setting(rel))
+            calls = b.calls()
+            clones = [c for c in calls if c.startswith("clone ")]
+            check(f"{kind}: ...each copied under its own name, from its location to ext (named both ways)",
+                  clones == [f"clone {n} {n} --source-storage home --dest-storage ext" for n, _ in vms], clones)
+            sets = [c for c in calls if c.startswith("set ")]
+            check(f"{kind}: ...each copy's new MAC address set back to the original's, in ext",
+                  sets == [f"set {n} --storage ext --mac-address {m}" for n, m in vms], sets)
+            dl = [c for c in calls if c.startswith("delete ")]
+            last_set = max(i for i, c in enumerate(calls) if c.startswith("set "))
+            check(f"{kind}: ...the originals deleted only after every copy was checked, each named by its location",
+                  dl == [f"delete {n} --force --storage home" for n, _ in vms]
+                  and all(i > last_set for i, c in enumerate(calls) if c.startswith("delete ")), dl)
+            r = b.run("vm", "move", name, "--storage", "ext", "--confirm", name)
+            check(f"{kind}: moving it again: nothing to do", r.returncode == 0 and "already" in r.stdout
+                  and not [c for c in b.calls()[len(calls):] if c.split()[:1] in (["clone"], ["delete"], ["set"])],
+                  (r.stdout[-200:], r.stderr[-200:]))
+        # A macOS VM's machine identifier is kept too.
+        move_setup(b, vms=FULL[:2], mid="T3JpZ2luYWw=")
+        r = b.run("vm", "move", "demo", "--storage", "ext", "--confirm", "demo")
+        st = json.load(open(b.state))
+        check("a VM with a machine identifier: the copy gets the original's back",
+              r.returncode == 0 and all(v.get("mid") == "T3JpZ2luYWw=" for v in st["vms"]) and len(st["vms"]) == 2,
+              (r.stderr[-300:], st["vms"]))
+        # A clone that kept its MAC address: nothing set.
+        move_setup(b, vms=FULL[:2])
+        r = b.run("vm", "move", "demo", "--storage", "ext", "--confirm", "demo", env=b.env(FAKE_FAIL="keep-mac"))
+        check("a copy that kept its MAC address: nothing to set back", r.returncode == 0
+              and not [c for c in b.calls() if c.startswith("set ")], (r.stderr[-300:], b.calls()))
+        # And back again.
+        r = b.run("vm", "move", "demo", "--storage", "home", "--confirm", "demo")
+        check("and back to home: moved, VM_STORAGE=home", r.returncode == 0 and set(b.vms_at()) ==
+              {("demo", "home"), ("demo-baseline", "home")} and "VM_STORAGE=home\n" in b.setting("config/vms/demo.env")
+              and "VM_STORAGE=ext" not in b.setting("config/vms/demo.env"), (r.stderr[-300:], b.vms_at()))
+        # Nothing built yet: only the setting.
+        move_setup(b, vms=[])
+        r = b.run("vm", "move", "demo", "--storage", "ext", "--confirm", "demo")
+        check("a VM not built yet: only VM_STORAGE is written (its next build goes there)", r.returncode == 0
+              and "VM_STORAGE=ext" in b.setting("config/vms/demo.env") and "next build goes to ext" in r.stdout,
+              (r.stdout[-300:], r.stderr[-300:]))
+    finally:
+        b.close()
+
+
+def move_dry_run_checks(td):
+    print("\nvm move --dry-run: what, where, the sizes and the room; nothing changes")
+    b = Lab(td, "dry")
+    try:
+        text = "SSH_PORT=2401\nVNC_PORT=6101\n"
+        move_setup(b)
+        before = b.vms_at()
+        r = b.run("vm", "move", "demo", "--storage", "ext", "--dry-run")
+        out = r.stdout
+        check("dry run: exit 0, every copy listed with where it's from and its sizes, and the free space there",
+              r.returncode == 0 and all(n + ": from home" in out for n, _ in FULL) and "1.0 GB used of 2.0 GB" in out
+              and "It writes up to 8.0 GB at " + os.path.realpath(b.loc["ext"]) in out and "free there" in out
+              and "room enough" in out, (out[-600:], r.stderr[-300:]))
+        check("...and nothing was copied, written or deleted", unchanged(b, before, "config/vms/demo.env", text)
+              and not [c for c in b.calls() if c.split()[:1] in (["clone"], ["delete"], ["set"])], b.calls())
+        move_setup(b, total=10 ** 18)
+        before = b.vms_at()
+        r = b.run("vm", "move", "demo", "--storage", "ext", "--dry-run")
+        check("dry run without room for everything and its margin: refused (exit 1), saying so",
+              r.returncode == 1 and "not enough room" in r.stdout + r.stderr, (r.stdout[-300:], r.stderr[-300:]))
+        r = b.run("vm", "move", "demo", "--storage", "ext", "--confirm", "demo")
+        check("...and the move itself refuses before copying anything", r.returncode != 0
+              and unchanged(b, before, "config/vms/demo.env", text) and not [c for c in b.calls() if c.startswith("clone")],
+              (r.stderr[-300:], b.calls()))
+    finally:
+        b.close()
+
+
+def move_failure_checks(td):
+    print("\nvm move: a failure before the setting is written leaves the originals and deletes the copies")
+    b = Lab(td, "fail")
+    try:
+        rel, text = "config/vms/demo.env", "SSH_PORT=2401\nVNC_PORT=6101\n"
+        for what, fail in (("the second copy fails", "clone:demo-baseline"),
+                           ("the second copy fails half-made (a folder the runner doesn't list)", "clone-partial:demo-baseline"),
+                           ("the last copy fails", "clone:demo-ckpt-one"),
+                           ("setting a copy's MAC address back fails", "set:demo-baseline"),
+                           ("the MAC address doesn't take", "set-ignored"),
+                           ("a copy's disk size differs", "clone-size:demo-baseline-prev")):
+            move_setup(b)
+            before = b.vms_at()
+            r = b.run("vm", "move", "demo", "--storage", "ext", "--confirm", "demo", env=b.env(FAKE_FAIL=fail))
+            check(f"{what}: refused, saying the originals are untouched and the copies were deleted",
+                  r.returncode != 0 and "The originals are untouched" in r.stderr and "could NOT" not in r.stderr,
+                  (r.returncode, r.stderr[-400:]))
+            check(f"{what}: ...the originals as they were, nothing left in ext, the settings unchanged",
+                  unchanged(b, before, rel, text), (b.vms_at(), os.listdir(b.loc["ext"]), b.setting(rel)))
+            check(f"{what}: ...and no original was deleted", not [c for c in b.calls() if c.startswith("delete")
+                                                                 and "--storage home" in c], b.calls())
+        # The setting can't be written: the copies go, the file stays as it was.
+        move_setup(b)
+        before = b.vms_at()
+        vmsdir = os.path.join(b.co, "config", "vms")
+        os.chmod(vmsdir, 0o555)
+        try:
+            r = b.run("vm", "move", "demo", "--storage", "ext", "--confirm", "demo")
+        finally:
+            os.chmod(vmsdir, 0o755)
+        check("VM_STORAGE can't be written: refused, the copies deleted, the originals and the file as they were",
+              r.returncode != 0 and "couldn't be written" in r.stderr and unchanged(b, before, rel, text)
+              and not [f for f in os.listdir(vmsdir) if f != "demo.env"], (r.stderr[-300:], b.vms_at(), os.listdir(vmsdir)))
+        # The setting written but not read back as it should be (scripts/vm-commands.sh vm_move_set_storage, with the
+        # reading stood in for): the file goes back to what it was, byte for byte, and no copy of it is left beside it.
+        for reads, want in (("return 1", "back"), ("VM_STORAGE=ext", "written")):
+            write(os.path.join(b.co, rel), text + "# a comment kept as it is\n", 0o640)
+            script = ('. "$1/scripts/lib.sh"; . "$1/scripts/vm-commands.sh"; loc=ext; '
+                      f'mc_load_settings() {{ {reads}; }}; vm_move_set_storage; echo "rc=$?"')
+            r = subprocess.run(["/bin/bash", "-c", script, "_", b.co], capture_output=True, text=True, timeout=120,
+                               env=b.env(MCOMP_VM="demo"))
+            got = b.setting(rel)
+            left = [f for f in os.listdir(os.path.dirname(os.path.join(b.co, rel))) if ".move-backup." in f or ".tmp." in f]
+            mode = stat.S_IMODE(os.stat(os.path.join(b.co, rel)).st_mode)
+            if want == "back":
+                check("VM_STORAGE written but not read back: the settings file put back as it was (its mode too), "
+                      "no copy left beside it", "rc=1" in r.stdout and got == text + "# a comment kept as it is\n"
+                      and not left and mode == 0o640, (r.stdout, r.stderr[-300:], got, left, oct(mode)))
+            else:
+                check("...read back: VM_STORAGE=ext added, every other line and its mode kept, no copy left beside it",
+                      "rc=0" in r.stdout and got == text + "# a comment kept as it is\nVM_STORAGE=ext\n" and not left
+                      and mode == 0o640, (r.stdout, r.stderr[-300:], got, left, oct(mode)))
+        # An original that can't be deleted after the setting: the move says so; running it again finishes it.
+        move_setup(b)
+        r = b.run("vm", "move", "demo", "--storage", "ext", "--confirm", "demo", env=b.env(FAKE_FAIL="delete:demo-baseline@home"))
+        at = b.vms_at()
+        check("an original's delete fails after the setting: exit 1, saying which is left and how to finish",
+              r.returncode == 1 and "couldn't be deleted" in r.stderr and "demo-baseline (in home)" in r.stderr
+              and "VM_STORAGE=ext" in b.setting(rel) and ("demo-baseline", "home") in at
+              and all((n, "ext") in at for n, _ in FULL), (r.stderr[-300:], at))
+        r = b.run("vm", "move", "demo", "--storage", "ext", "--confirm", "demo")
+        at = b.vms_at()
+        check("...run again: the original left behind is deleted (its copy in ext the same), nothing copied again",
+              r.returncode == 0 and set(at) == {(n, "ext") for n, _ in FULL}
+              and [c for c in b.calls() if c.startswith("delete")][-1] == "delete demo-baseline --force --storage home"
+              and not [c for c in b.calls() if c.startswith("clone")][len(FULL):], (r.stderr[-300:], at))
+    finally:
+        b.close()
+
+
+def move_refusal_checks(td):
+    print("\nvm move: refused while it's in use, without its name, and for a location that won't do")
+    b = Lab(td, "refuse")
+    try:
+        rel, text = "config/vms/demo.env", "SSH_PORT=2401\nVNC_PORT=6101\n"
+
+        def attempt(*extra, env=None, **kw):
+            move_setup(b, **kw)
+            before = b.vms_at()
+            r = b.run("vm", "move", "demo", *extra, env=env)
+            return r, unchanged(b, before, rel, text) and not [c for c in b.calls()
+                                                               if c.split()[:1] in (["clone"], ["delete"], ["set"])]
+        r, same = attempt("--storage", "ext", "--confirm", "demo", status="running")
+        check("the VM running: refused, nothing copied", r.returncode != 0 and "demo is running" in r.stderr and same,
+              r.stderr[-300:])
+        b.settings(rel, text + "VM_STORAGE=ext\n")
+        b.reset([dict(name="demo", loc="ext", status="running"), dict(name="demo-baseline", loc="home")])
+        before = b.vms_at()
+        r = b.run("vm", "move", "demo", "--storage", "ext", "--confirm", "demo")
+        check("...also when it runs in the location already and only its baseline would be copied",
+              r.returncode != 0 and "demo is running" in r.stderr and b.vms_at() == before
+              and not [c for c in b.calls() if c.split()[:1] in (["clone"], ["delete"], ["set"])], r.stderr[-300:])
+        b.reset([dict(name="demo", loc="ext", mac="aa:00:00:00:00:21"), dict(name="demo-baseline", loc="ext"),
+                 dict(name="demo", loc="home", mac="aa:00:00:00:00:21", status="running")])
+        before = b.vms_at()
+        r = b.run("vm", "move", "demo", "--storage", "ext", "--confirm", "demo")
+        check("...and when an original an earlier move left behind runs: refused, not deleted",
+              r.returncode != 0 and "demo (in home) is running" in r.stderr and b.vms_at() == before
+              and not [c for c in b.calls() if c.split()[:1] in (["clone"], ["delete"], ["set"])], r.stderr[-300:])
+        b.reset([dict(name="demo", loc="ext"), dict(name="demo-baseline", loc="ext")])
+        os.rename(os.path.join(b.root, "drive"), os.path.join(b.root, "drive-unplugged"))
+        try:
+            r = b.run("vm", "move", "demo", "--storage", "home", "--confirm", "demo")
+        finally:
+            os.rename(os.path.join(b.root, "drive-unplugged"), os.path.join(b.root, "drive"))
+        check("where it's kept now (VM_STORAGE=ext) not connected: refused, nothing written (not a VM with nothing to move)",
+              r.returncode != 0 and "where it's kept now" in r.stderr and "VM_STORAGE=ext" in b.setting(rel)
+              and set(b.vms_at()) == {("demo", "ext"), ("demo-baseline", "ext")}, r.stderr[-300:])
+        h = hold_lock(os.path.join(b.co, ".run-vms", "demo", "owners", ".lock"))
+        try:
+            r, same = attempt("--storage", "ext", "--confirm", "demo", env=b.env(MCOMP_LOCK_WAIT="1"))
+        finally:
+            release(h)
+        check("a session holding its owners lock: refused, nothing copied", r.returncode != 0 and "owners lock" in r.stderr
+              and same, r.stderr[-300:])
+        hold = hold_lock(os.path.join(b.root, "locks", "vm-demo.lock"))
+        try:
+            r, same = attempt("--storage", "ext", "--confirm", "demo", env=b.env(MCOMP_LOCK_WAIT="1"))
+        finally:
+            release(hold)
+        check("a build or change of it running (its lock): refused, nothing copied", r.returncode != 0
+              and "another build or change" in r.stderr and same, r.stderr[-300:])
+        d = os.path.join(b.co, ".run-vms", "demo", "owners")
+        os.makedirs(d, exist_ok=True)
+        now = time.time()
+        write(os.path.join(d, "handoff.state"), json.dumps({
+            "v": 1, "id": "h-%012x" % (int(now * 1000) & 0xFFFFFFFFFFFF), "status": "open", "why": "captcha", "say": "x",
+            "opened": now, "deadline": now + 1800, "timeout_s": 1800, "cwd": d, "claude_pid": None}), 0o600)
+        try:
+            r, same = attempt("--storage", "ext", "--confirm", "demo")
+        finally:
+            os.remove(os.path.join(d, "handoff.state"))
+        check("during a handoff: exit 4, saying so, nothing copied", r.returncode == 4 and same, (r.returncode, r.stderr[-300:]))
+        r, same = attempt("--storage", "ext")
+        check("no terminal and no --confirm: refused, asking for its name, nothing copied", r.returncode != 0
+              and "needs its name typed" in r.stderr and same, r.stderr[-300:])
+        r, same = attempt("--storage", "ext", "--yes")
+        check("--yes doesn't count for the name", r.returncode != 0 and "doesn't count" in r.stderr and same, r.stderr[-300:])
+        r, same = attempt("--storage", "ext", "--confirm", "other")
+        check("--confirm naming another VM: refused", r.returncode != 0 and "not demo" in r.stderr and same, r.stderr[-300:])
+        r, same = attempt("--storage", "nosuch", "--confirm", "demo")
+        check("a location the runner doesn't have: refused, nothing copied", r.returncode != 0
+              and "no storage location named nosuch" in r.stderr and same, r.stderr[-300:])
+        r, same = attempt("--storage", "/tmp/x", "--confirm", "demo")
+        check("a path instead of a location's name: refused", r.returncode != 0 and "isn't the name" in r.stderr and same,
+              r.stderr[-300:])
+        os.rename(os.path.join(b.root, "drive"), os.path.join(b.root, "drive-unplugged"))
+        try:
+            r, same = attempt("--storage", "ext", "--confirm", "demo")
+            r2 = b.run("vm", "move", "demo", "--storage", "ext", "--dry-run")
+        finally:
+            os.rename(os.path.join(b.root, "drive-unplugged"), os.path.join(b.root, "drive"))
+        check("its drive not connected: refused, saying so (and the dry run too)", r.returncode != 0
+              and "is its drive connected?" in r.stderr and r2.returncode != 0 and "is its drive connected?" in r2.stderr,
+              (r.stderr[-300:], r2.stderr[-300:]))
+        move_setup(b)
+        b.add("demo-baseline", loc="ext", mac="aa:00:00:00:00:99")
+        open(b.log, "w").close()
+        before = b.vms_at()
+        r = b.run("vm", "move", "demo", "--storage", "ext", "--confirm", "demo")
+        check("its baseline already in two locations (which is the VM can't be told): refused, nothing changed",
+              r.returncode != 0 and "more than one storage location" in r.stderr and b.vms_at() == before
+              and not [c for c in b.calls() if c.split()[:1] in (["clone"], ["delete"], ["set"])], r.stderr[-300:])
+        move_setup(b)
+        before = b.vms_at()
+        os.makedirs(os.path.join(b.loc["ext"], "demo-baseline"))
+        r = b.run("vm", "move", "demo", "--storage", "ext", "--confirm", "demo")
+        os.rmdir(os.path.join(b.loc["ext"], "demo-baseline"))
+        check("a folder of that name in the location already: refused before anything is copied",
+              r.returncode != 0 and "exists already" in r.stderr and b.vms_at() == before
+              and not [c for c in b.calls() if c.startswith("clone")], r.stderr[-300:])
+        # An original its delete would refuse afterwards (a link to its folder elsewhere): refused before any copy.
+        move_setup(b)
+        before = b.vms_at()
+        real = os.path.join(b.root, "elsewhere", "demo-baseline")
+        os.makedirs(os.path.dirname(real))
+        shutil.move(os.path.join(b.loc["home"], "demo-baseline"), real)
+        os.symlink(real, os.path.join(b.loc["home"], "demo-baseline"))
+        r = b.run("vm", "move", "demo", "--storage", "ext", "--confirm", "demo")
+        check("an original whose folder is a link (its delete would refuse): refused before anything is copied",
+              r.returncode != 0 and "couldn't be deleted after the copy" in r.stderr and b.vms_at() == before
+              and not [c for c in b.calls() if c.startswith("clone")], r.stderr[-300:])
+        b.settings("config/vms/far.env", "SSH_PORT=2402\nVNC_PORT=6102\nPLACE=server\nPROVIDER=ubuntu-vm\nSSH_HOST=192.0.2.9\n")
+        r = b.run("vm", "move", "far", "--storage", "ext", "--confirm", "far")
+        check("a computer elsewhere: refused", r.returncode != 0 and "computer elsewhere" in r.stderr, r.stderr[-300:])
+        os.remove(os.path.join(b.co, "config/vms/far.env"))
+        r = b.run("vm", "move", "nosuch", "--storage", "ext", "--confirm", "nosuch")
+        check("a VM this checkout has no settings for: refused", r.returncode != 0 and "no settings for a VM named nosuch"
+              in r.stderr, r.stderr[-300:])
+    finally:
+        b.close()
+
+
+# --- vm create --storage, and the listings ----------------------------------------------------------------------------
+def create_and_list_checks(td):
+    print("\nvm create --storage, and where list and vm list say each VM is kept")
+    b = Lab(td, "create")
+    try:
+        r = b.run("vm", "create", "newvm", "--storage", "ext", "--no-build")
+        f = os.path.join(b.co, "config/vms/newvm.env")
+        check("vm create NAME --storage ext --no-build: VM_STORAGE=ext in its settings", r.returncode == 0
+              and os.path.exists(f) and "\nVM_STORAGE=ext\n" in open(f).read(), (r.stderr[-300:],))
+        r = b.run("vm", "create", "other", "--storage", "nosuch", "--no-build")
+        check("...a location the runner doesn't have: refused, nothing written", r.returncode != 0
+              and "no storage location named nosuch" in r.stderr and not os.path.exists(os.path.join(b.co, "config/vms/other.env")),
+              r.stderr[-300:])
+        r = b.run("vm", "create", "other", "--storage", "ext", "--on", "server", "--host", "192.0.2.9", "--user", "u",
+                  "--no-build")
+        check("...with --on elsewhere: refused, nothing written", r.returncode != 0 and "--storage is for a VM on this Mac" in r.stderr
+              and not os.path.exists(os.path.join(b.co, "config/vms/other.env")), r.stderr[-300:])
+        r = b.run("vm", "create", "plain", "--no-build")
+        check("...without --storage: no VM_STORAGE line (Lume's default, as before)", r.returncode == 0
+              and "VM_STORAGE" not in open(os.path.join(b.co, "config/vms/plain.env")).read(), r.stderr[-300:])
+        b.settings("config/vms/demo.env", "SSH_PORT=2401\nVNC_PORT=6101\nVM_STORAGE=ext\n")
+        b.reset([dict(name="mainvm"), dict(name="demo", loc="ext"), dict(name="demo-baseline", loc="ext"),
+                 dict(name="loose", loc="ext")])
+        r = b.run("list")
+        lines = r.stdout.splitlines()
+        head = next((ln for ln in lines if ln.lstrip().startswith("VM ")), "")
+        row = next((ln for ln in lines if ln.split()[:1] == ["demo"] or ln.split()[1:2] == ["demo"]), "")
+        mainrow = next((ln for ln in lines if "mainvm" in ln.split()), "")
+        check("list: a STORAGE column, demo's in ext, the main VM's the default (-)",
+              r.returncode == 0 and "STORAGE" in head.split() and " ext " in f" {row} " and " - " in f" {mainrow} ",
+              r.stdout[-800:])
+        check("...and a VM the runner keeps there without settings here shows its location too",
+              any("loose" in ln and " ext" in ln for ln in lines), r.stdout[-500:])
+        r = b.run("vm", "list", "--json")
+        d = json.loads(r.stdout) if r.returncode == 0 else {}
+        demo = next((v for v in d.get("vms", []) if v.get("name") == "demo"), {})
+        main = next((v for v in d.get("vms", []) if v.get("name") == "mainvm"), {})
+        check("vm list --json: storage, storage_setting and storage_default for each",
+              demo.get("storage") == "ext" and demo.get("storage_setting") == "ext" and demo.get("storage_default") is False
+              and main.get("storage") == "home" and main.get("storage_setting") == "" and main.get("storage_default") is True,
+              (demo, main))
+        b.reset([dict(name="mainvm"), dict(name="demo", loc="home"), dict(name="demo-baseline", loc="home")])
+        r = b.run("list")
+        check("its settings say ext but the runner has it in home: listed as a problem, with the move that fixes it",
+              "settings keep it in the storage location ext" in r.stdout and "vm move demo --storage ext" in r.stdout,
+              r.stdout[-500:])
+        b.settings("config/vms/demo.env", "SSH_PORT=2401\nVNC_PORT=6101\n")
+        os.remove(os.path.join(b.co, "config/vms/newvm.env"))
+        b.reset([dict(name="mainvm"), dict(name="demo"), dict(name="demo-baseline")])
+        r = b.run("list")
+        check("no VM_STORAGE anywhere and everything in the default location: no STORAGE column (as before)",
+              r.returncode == 0 and "STORAGE" not in r.stdout, r.stdout[-500:])
+    finally:
+        b.close()
+
+
+SECTIONS = (plumbing_checks, start_stop_checks, build_checks, location_checks, move_checks, move_dry_run_checks,
+            move_failure_checks, move_refusal_checks, create_and_list_checks)
+
+
+def main(argv):
+    """Every section, or those named (python3 tests/test_vm_storage.py move_checks location_checks)."""
+    pick = [f for f in SECTIONS if not argv or f.__name__ in argv]
+    if argv and len(pick) != len(set(argv)):
+        print(f"sections: {', '.join(f.__name__ for f in SECTIONS)}")
+        return 2
+    td = tempfile.mkdtemp(prefix="mcomp-vmstorage-")
+    try:
+        for f in pick:
+            f(td)
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
+    print(f"\n{'all passed' if not FAILS else str(len(FAILS)) + ' failed'}")
+    return 1 if FAILS else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
