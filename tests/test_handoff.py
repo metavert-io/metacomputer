@@ -733,7 +733,8 @@ else:
     c = vm_shell_guest.Capture(65536); c.add(b"looked\n")
     e = vm_shell_guest.Capture(65536)
     ans = {"metacomputer_sh": 1, "status": "exited", "exit_code": 0, "duration_s": 0.1, "desktop": False,
-           "held_open": False, "stdout": c.summary(), "stderr": e.summary(), "confined": {"landlock": 4, "network": "web"}}
+           "held_open": False, "stdout": c.summary(), "stderr": e.summary(),
+           "confined": {"landlock": 4, "network": "web", "end": "clean"}}
 sys.stdout.write(json.dumps(ans) + "\n"); sys.stdout.flush()
 '''
 
@@ -754,7 +755,8 @@ def confined_read_checks(e):
     check("sh --read-only from an agent session (no terminal) goes ahead while the user has the computer on a guest "
           "that confines it: sent with its confinement, and its answer says it was confined",
           r.returncode == 0 and res.get("stdout") == "looked\n" and got == {"confine": True, "bytes": size}
-          and res.get("confined") == {"landlock": 4, "network": "web"}, (r.returncode, r.stdout[-300:], got))
+          and res.get("confined") == {"landlock": 4, "network": "web", "end": "clean"},
+          (r.returncode, r.stdout[-300:], got))
     # It doesn't take the dispatch lock either: a handoff being opened (or an input reset) holds it exclusively, and
     # nothing a confined run does acts on the desktop, so there's nothing to look at again under it.
     if os.path.exists(seen):        # (a check that failed may have left none)

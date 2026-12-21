@@ -21,6 +21,7 @@ import os
 import re
 import shutil
 import signal
+import stat
 import struct
 import subprocess
 import sys
@@ -879,7 +880,7 @@ def macos_status_rows_check():
 
 # --- the read-only confinement (a guest's parts.read_only_confine) ----------------------------------------------------
 # The test's own constants, written from the kernel's headers apart from the program's (a typo there isn't copied here).
-BPF_LD_W_ABS, BPF_JEQ_K, BPF_JGE_K, BPF_JSET_K, BPF_RET_K = 0x20, 0x15, 0x35, 0x45, 0x06
+BPF_LD_W_ABS, BPF_ALU_AND_K, BPF_JEQ_K, BPF_JGE_K, BPF_JSET_K, BPF_RET_K = 0x20, 0x54, 0x15, 0x35, 0x45, 0x06
 SECCOMP_DATA_SIZE = 64          # int nr; u32 arch; u64 instruction_pointer; u64 args[6]
 RET_ALLOW, RET_EPERM, RET_KILL = 0x7FFF0000, 0x00050001, 0x80000000
 AUDIT = {"x86_64": 0xC000003E, "aarch64": 0xC00000B7}
@@ -887,13 +888,15 @@ OTHER_AUDIT = {"i386": 0x40000003, "arm": 0x40000028, "riscv64": 0xC00000F3, "pp
 # Calls every run needs, by number (x86_64: syscall_64.tbl; aarch64: asm-generic/unistd.h): never refused.
 PLAIN_CALLS = {
     "x86_64": {"read": 0, "write": 1, "openat": 257, "execve": 59, "clone": 56, "exit_group": 231, "connect": 42,
-               "bind": 49, "getpid": 39, "setpgid": 109, "ftruncate": 77, "fchdir": 81, "flock": 73, "wait4": 61},
+               "bind": 49, "getpid": 39, "setpgid": 109, "ftruncate": 77, "fchdir": 81, "flock": 73, "wait4": 61,
+               "truncate": 76, "accept4": 288},
     "aarch64": {"read": 63, "write": 64, "openat": 56, "execve": 221, "clone": 220, "exit_group": 94, "connect": 203,
-                "bind": 200, "getpid": 172, "setpgid": 154, "ftruncate": 46, "fchdir": 50, "flock": 32, "wait4": 260},
+                "bind": 200, "getpid": 172, "setpgid": 154, "ftruncate": 46, "fchdir": 50, "flock": 32, "wait4": 260,
+                "truncate": 45, "accept4": 242},
 }
 # Refused whatever their arguments (the brief's list and what Landlock leaves open on a file it can only read).
 MUST_REFUSE = ("io_uring_setup", "io_uring_enter", "io_uring_register", "ptrace", "process_vm_readv",
-               "process_vm_writev", "pidfd_getfd", "bpf", "perf_event_open", "setsid", "shmget", "shmat", "msgget",
+               "process_vm_writev", "pidfd_getfd", "bpf", "perf_event_open", "setsid", "listen", "shmget", "shmat", "msgget",
                "msgsnd", "semget", "mq_open", "add_key", "keyctl", "chmod", "fchmod", "fchmodat", "fchmodat2", "chown",
                "fchown", "lchown", "fchownat", "setxattr", "lsetxattr", "fsetxattr", "removexattr", "lremovexattr",
                "fremovexattr", "setxattrat", "removexattrat", "utime", "utimes", "futimesat", "utimensat")
@@ -913,8 +916,9 @@ def confiners():
 
 def bpf_decode(prog):
     """The program's instructions [(code, jt, jf, k)], checked as seccomp's checker would and more: only absolute word
-    loads inside seccomp_data, JEQ/JGE/JSET against a constant and RET of a constant; jumps forward and inside the
-    program; at most 4096 instructions; the last one a RET (so every path ends at one). ValueError otherwise."""
+    loads inside seccomp_data, AND with a constant, JEQ/JGE/JSET against a constant and RET of a constant; jumps forward
+    and inside the program; at most 4096 instructions; the last one a RET (so every path ends at one). ValueError
+    otherwise."""
     if not prog or len(prog) % 8 or len(prog) // 8 > 4096:
         raise ValueError(f"size {len(prog)}")
     ins = [struct.unpack_from("<HBBI", prog, i) for i in range(0, len(prog), 8)]
@@ -922,6 +926,9 @@ def bpf_decode(prog):
         if code == BPF_LD_W_ABS:
             if jt or jf or k % 4 or k + 4 > SECCOMP_DATA_SIZE:
                 raise ValueError(f"{i}: a load outside seccomp_data ({k})")
+        elif code == BPF_ALU_AND_K:
+            if jt or jf:
+                raise ValueError(f"{i}: an AND with jumps")
         elif code in (BPF_JEQ_K, BPF_JGE_K, BPF_JSET_K):
             if i + 1 + max(jt, jf) >= len(ins):
                 raise ValueError(f"{i}: a jump past the end")
@@ -942,8 +949,8 @@ def bpf_run(ins, data):
         code, jt, jf, k = ins[pc]
         if code == BPF_RET_K:
             return k
-        if code == BPF_LD_W_ABS:
-            a = struct.unpack_from("<I", data, k)[0]
+        if code in (BPF_LD_W_ABS, BPF_ALU_AND_K):
+            a = struct.unpack_from("<I", data, k)[0] if code == BPF_LD_W_ABS else a & k
             pc += 1
             continue
         hit = a == k if code == BPF_JEQ_K else a >= k if code == BPF_JGE_K else bool(a & k)
@@ -959,18 +966,37 @@ def bpf_cases():
     """(call, args, expected at ABI abi): the rules that look at arguments."""
     A, E = (lambda _abi: RET_ALLOW), (lambda _abi: RET_EPERM)
     web = lambda abi: RET_ALLOW if abi >= 4 else RET_EPERM     # noqa: E731
+    scoped = lambda abi: RET_ALLOW if abi >= 6 else RET_EPERM  # noqa: E731
+    nb, cx = 0o4000, 0o2000000                                  # SOCK_NONBLOCK, SOCK_CLOEXEC
     c = [("socket", (1, 1, 0), E), ("socket", (1, 2, 0), E), ("socket", (2, 1, 0), web), ("socket", (10, 2, 17), web),
          ("socket", (1 << 32 | 2, 1, 0), web), ("socket", (16, 3, 0), A), ("socket", (16, 3, 2), E),
          ("socket", (17, 3, 0), E), ("socket", (40, 1, 0), E), ("socket", (38, 5, 0), E), ("socket", (31, 1, 0), E),
+         # IPv4 and IPv6: TCP (stream, 0 or 6), UDP (datagram, 0 or 17), ping (datagram, ICMP / ICMPv6), flags aside
+         ("socket", (2, 1, 6), web), ("socket", (10, 1, 0), web), ("socket", (10, 1, 6), web), ("socket", (2, 2, 0), web),
+         ("socket", (2, 2, 17), web), ("socket", (2, 2, 1), web), ("socket", (10, 2, 58), web),
+         ("socket", (2, 1 | nb | cx, 0), web), ("socket", (10, 2 | nb, 17), web), ("socket", (2, 1 | cx, 6), web),
+         ("socket", (2, 1 << 32 | 1, 0), web), ("socket", (2, 1, 1 << 32 | 6), web),
+         # ...and nothing else: MPTCP, SCTP, seqpacket, raw, UDP-Lite, DCCP, packet, the wrong ICMP or protocol
+         ("socket", (2, 1, 262), E), ("socket", (10, 1, 262), E), ("socket", (2, 1 | nb | cx, 262), E),
+         ("socket", (2, 1, 1 << 32 | 262), E), ("socket", (2, 1, 132), E), ("socket", (10, 1, 132), E),
+         ("socket", (10, 5, 132), E), ("socket", (2, 5, 0), E), ("socket", (2, 3, 1), E), ("socket", (10, 3, 58), E),
+         ("socket", (2, 3, 255), E), ("socket", (2, 2, 136), E), ("socket", (10, 2, 136), E), ("socket", (2, 6, 0), E),
+         ("socket", (2, 10, 0), E), ("socket", (2, 2, 58), E), ("socket", (10, 2, 1), E), ("socket", (2, 1, 17), E),
+         ("socket", (2, 2, 6), E), ("socket", (2, 1 | 0x100, 0), E), ("socket", (2, 4, 0), E),
          ("socketpair", (1, 1, 0), A), ("socketpair", (1, 1 | 0x80000 | 0x800, 0), A), ("socketpair", (1, 5, 0), A),
          ("socketpair", (1, 2, 0), E), ("socketpair", (1, 2 | 0x80000, 0), E), ("socketpair", (2, 1, 0), E),
+         ("socketpair", (2, 1, 262), E), ("socketpair", (10, 1, 132), E),
          ("kill", (1234, 15), E), ("kill", (1234, 0), A), ("kill", (0, 9), A), ("kill", (0, 0), A),
-         ("kill", (-1, 9), E), ("kill", (-1234, 9), E), ("kill", (1 << 32 | 1234, 9), E),
-         ("tkill", (1234, 0), A), ("tkill", (1234, 9), E), ("rt_sigqueueinfo", (1234, 10, 0), E),
-         ("rt_sigqueueinfo", (1234, 0, 0), A), ("pidfd_send_signal", (5, 9, 0, 0), E),
-         ("pidfd_send_signal", (5, 0, 0, 0), A), ("tgkill", (1234, 1235, 9), E), ("tgkill", (1234, 1235, 0), A),
-         ("tgkill", (0, 0, 9), E), ("rt_tgsigqueueinfo", (1234, 1235, 9, 0), E),
-         ("rt_tgsigqueueinfo", (1234, 1235, 0, 0), A),
+         ("kill", (-1, 9), E), ("kill", (-1234, 9), E), ("kill", (1 << 32 | 1234, 9), E), ("kill", (1234, 23), E),
+         # a thread's signal: a check or SIGURG (23) below ABI 6, any from it (Landlock keeps it inside the run)
+         ("tkill", (1234, 0), A), ("tkill", (1234, 9), scoped), ("tkill", (1234, 23), A), ("tkill", (1234, 10), scoped),
+         ("tgkill", (1234, 1235, 9), scoped), ("tgkill", (1234, 1235, 0), A), ("tgkill", (1234, 1235, 23), A),
+         ("tgkill", (0, 0, 9), scoped), ("tgkill", (1234, 1235, 1 << 32 | 23), A),
+         # a queued one: a check below ABI 6, any from it; pidfd_send_signal a check only
+         ("rt_sigqueueinfo", (1234, 10, 0), scoped), ("rt_sigqueueinfo", (1234, 0, 0), A),
+         ("rt_sigqueueinfo", (1234, 23, 0), scoped), ("rt_tgsigqueueinfo", (1234, 1235, 9, 0), scoped),
+         ("rt_tgsigqueueinfo", (1234, 1235, 0, 0), A), ("pidfd_send_signal", (5, 9, 0, 0), E),
+         ("pidfd_send_signal", (5, 23, 0, 0), E), ("pidfd_send_signal", (5, 0, 0, 0), A),
          ("fcntl", (3, 8, 1234), E), ("fcntl", (3, 15, 0), E), ("fcntl", (3, 1024, 1), E),
          ("fcntl", (3, 1 << 32 | 8, 1234), E), ("fcntl", (3, 3), A), ("fcntl", (3, 4, 0o4000), A),
          ("fcntl", (3, 6, 0), A), ("fcntl", (3, 1030, 0), A),
@@ -987,8 +1013,7 @@ def bpf_cases():
           ("ioprio_set", (1, 0, 4), A), ("ioprio_set", (2, 0, 4), A), ("ioprio_set", (3, 0, 4), E),
           ("ioprio_set", (1, 1234, 4), E),
           ("prlimit64", (0, 7, 0x1000, 0), A), ("prlimit64", (1234, 7, 0, 0x1000), A),
-          ("prlimit64", (1234, 7, 0x1000, 0), E), ("prlimit64", (1234, 7, 1 << 32, 0), E),
-          ("truncate", (0x1000, 0), lambda abi: RET_EPERM if abi < 3 else RET_ALLOW)]
+          ("prlimit64", (1234, 7, 0x1000, 0), E), ("prlimit64", (1234, 7, 1 << 32, 0), E)]
     for n in ("sched_setaffinity", "sched_setscheduler", "sched_setparam", "sched_setattr"):
         c += [(n, (0, 0, 0), A), (n, (1234, 0, 0), E)]
     c += [(n, (0, 0, 0, 0), E) for n in MUST_REFUSE]
@@ -1008,7 +1033,7 @@ def bpf_checks(name, m):
           {c for c, _a, _e in bpf_cases()} <= set(t["x86_64"]) and set(m.ALWAYS_DENIED) <= set(t["x86_64"]))
     for machine in ("x86_64", "aarch64"):
         bad = []
-        for abi in range(1, m.KNOWN_ABI + 1):
+        for abi in range(m.MIN_ABI, m.KNOWN_ABI + 1):
             try:
                 ins = bpf_decode(m.seccomp_program(machine, abi))
             except ValueError as e:
@@ -1032,12 +1057,15 @@ def bpf_checks(name, m):
                 for nr in (0x40000000, 0x40000000 | 41, 0x40000000 | 62, 0x7FFFFFFF):
                     if bpf_run(ins, seccomp_data(nr, arch)) != RET_KILL:
                         bad.append((abi, hex(nr), "x32 not killed"))
-        check(f"{machine}, Landlock ABI 1 to {m.KNOWN_ABI}: the program decodes (loads inside seccomp_data, forward "
-              f"jumps, a return last) and, run on a BPF interpreter, kills every other architecture"
+        check(f"{machine}, Landlock ABI {m.MIN_ABI} to {m.KNOWN_ABI}: the program decodes (loads inside seccomp_data, "
+              f"AND, forward jumps, a return last) and, run on a BPF interpreter, kills every other architecture"
               + (" and x32" if machine == "x86_64" else "") + f", allows the plain calls and gives each of its "
               f"{len(bpf_cases())} rules' cases the right answer (EPERM or allowed)", not bad, bad[:6])
     check("an architecture it doesn't know: KeyError (the caller fails closed), never a program",
           raises(KeyError, lambda: m.seccomp_program("riscv64", 4)) and raises(KeyError, lambda: m.seccomp_program("", 4)))
+    check(f"a Landlock ABI below {m.MIN_ABI} (an open with O_TRUNC isn't governed there): ValueError, never a program",
+          m.MIN_ABI == 3 and all(raises(ValueError, lambda a=a: m.seccomp_program(mach, a)) for a in (0, 1, 2)
+                                 for mach in ("x86_64", "aarch64")))
     a = m.Asm()
     a.jeq(1, "far")
     for _ in range(300):
@@ -1080,7 +1108,7 @@ def landlock_checks(name, m):
           and m.net_port(2, 443) == (2).to_bytes(8, "little") + (443).to_bytes(8, "little"))
     top = [("bin", True), ("etc", True), ("home", True), ("proc", True), ("tmp", True), ("vmlinuz", False)]
     bad = []
-    for abi in range(1, 8):
+    for abi in range(m.MIN_ABI, 8):
         plan = m.landlock_plan(abi, "/tmp/mcsh.ro.x", top)
         paths = {r[1]: r for r in plan if r[0] == "path"}
         ports = sorted((r[1], r[2]) for r in plan if r[0] == "port")
@@ -1093,7 +1121,7 @@ def landlock_checks(name, m):
         if any(p == "/dev" or (p.startswith("/dev/") and p not in ("/dev/null", "/dev/zero", "/dev/full",
                                                                     "/dev/random", "/dev/urandom")) for p in paths):
             bad.append((abi, "a device it shouldn't reach", sorted(paths)))
-        if paths["/dev/null"][2] != (0x2 | 0x4 | (0x4000 if abi >= 3 else 0)):
+        if paths["/dev/null"][2] != 0x2 | 0x4 | 0x4000:
             bad.append((abi, "/dev/null", hex(paths["/dev/null"][2])))
         if any(r[2] & ~m.FS_FILE_RIGHTS for r in paths.values() if not r[3]):
             bad.append((abi, "a file's rule with a folder's right"))
@@ -1107,6 +1135,8 @@ def landlock_checks(name, m):
           "(every right there) and /dev/null, no other device but zero, full, random and urandom (read), a file's rule "
           "only a file's rights, nothing the ruleset doesn't handle; TCP connect to 80 and 443 only from ABI 4 (and no "
           "bind)", not bad, bad[:4])
+    check(f"...and below ABI {m.MIN_ABI}, no plan: ValueError (the caller refuses the run)",
+          all(raises(ValueError, lambda a=a: m.landlock_plan(a, "/s", top)) for a in (0, 1, 2)))
     check("a name that isn't one at the top of / (dev, a/b, ., empty) is refused",
           all(raises(ValueError, lambda n=n: m.landlock_plan(4, "/s", [(n, True)])) for n in ("dev", "a/b", ".", "")))
     root = tempfile.mkdtemp(prefix="mcomp-roc-")
@@ -1125,8 +1155,71 @@ def landlock_checks(name, m):
           "link to nothing", got == [("bin", True), ("home", True), ("vmlinuz", False)], got)
 
 
+_LIBPROC = []
+STUBBORN = 0x3FFFFF00      # a stand-in process that's always running in the run's session (o["stubborn"])
+
+
+def libproc():
+    """This Mac's libproc (the stand-in kernel's view of processes here: no /proc on a Mac)."""
+    if not _LIBPROC:
+        import ctypes
+        lib = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
+        lib.proc_listallpids.restype = ctypes.c_int
+        lib.proc_listallpids.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        lib.proc_pidinfo.restype = ctypes.c_int
+        lib.proc_pidinfo.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int]
+        _LIBPROC.append(lib)
+    return _LIBPROC[0]
+
+
+def mac_pids():
+    import ctypes
+    n = 8192
+    while True:
+        buf = (ctypes.c_int * n)()
+        got = libproc().proc_listallpids(buf, ctypes.sizeof(buf))
+        if got < 0:
+            raise OSError(ctypes.get_errno(), "proc_listallpids")
+        if got < n:
+            return sorted((p for p in buf[:got] if p > 0), reverse=True)
+        n *= 2
+
+
+def mac_member(pid, sid):
+    """(parent, state) of a process of session SID on this Mac (getsid; proc_pidinfo's BSD info: SSTOP 4, SZOMB 5),
+    else None. A zombie isn't seen here (getsid refuses it): this Mac's orphans aren't the run's to reap anyway."""
+    import ctypes
+    try:
+        if os.getsid(pid) != sid:
+            return None
+    except OSError:
+        return None
+    buf = ctypes.create_string_buffer(136)
+    if libproc().proc_pidinfo(pid, 3, 0, buf, 136) != 136:     # PROC_PIDTBSDINFO
+        return None
+    _flags, status, _x, _pid, parent = struct.unpack_from("<5I", buf.raw)
+    return parent, {4: "stopped", 5: "dead"}.get(status, "run")
+
+
+def session_left(sid):
+    """The processes still in session SID (this Mac's view, or /proc's)."""
+    if sys.platform == "darwin":
+        return [p for p in mac_pids() if mac_member(p, sid)]
+    out = []
+    for p in os.listdir("/proc"):
+        if p.isdigit() and os.path.exists(f"/proc/{p}/stat"):
+            try:
+                if os.getsid(int(p)) == sid:
+                    out.append(int(p))
+            except OSError:
+                pass
+    return out
+
+
 def fake_kernel(m, **over):
-    """A stand-in for the kernel's calls: records them; o["fail"] names the ones that fail."""
+    """A stand-in for the kernel's calls: records them; o["fail"] names the ones that fail. Its view of processes (the
+    run's end) is this Mac's own, through libproc (on Linux, the program's own /proc and pidfds); o["stubborn"] adds one
+    in the run's session that never stops or dies; o["sendlog"], a file, gets a line "PID SIGNAL" for each signal sent."""
 
     class K(m.Kernel):
         def __init__(self):
@@ -1134,7 +1227,8 @@ def fake_kernel(m, **over):
             self.calls, self.paths, self.nfd = [], {}, 100
             self.o = {"machine": "aarch64", "abi": 4, "nnp": 1, "fail": set(), "missing": set(), "kind": {},
                       "top": [("bin", True), ("etc", True), ("vmlinuz", False)],
-                      "status": {"Seccomp": "\t2", "NoNewPrivs": "\t1"}, "real": False}
+                      "status": {"Seccomp": "\t2", "NoNewPrivs": "\t1"}, "real": False, "stubborn": False,
+                      "sendlog": None}
             self.o.update(over)
 
         def _do(self, what, *info):
@@ -1198,8 +1292,30 @@ def fake_kernel(m, **over):
             self._do("proc_status")
             return self.o["status"]
 
-        def children(self):
-            return []
+        def pids(self):
+            got = mac_pids() if sys.platform == "darwin" else super().pids()
+            return ([STUBBORN] if self.o["stubborn"] else []) + got
+
+        def member(self, pid, sid):
+            if pid == STUBBORN:
+                return (1, "run") if self.o["stubborn"] else None
+            return mac_member(pid, sid) if sys.platform == "darwin" else super().member(pid, sid)
+
+        def send(self, pid, sid, sig):
+            if self.o["sendlog"]:
+                with open(self.o["sendlog"], "a") as f:
+                    f.write(f"{pid} {int(sig)}\n")
+            if pid == STUBBORN:
+                return True
+            if sys.platform != "darwin":
+                return super().send(pid, sid, sig)
+            try:
+                if os.getsid(pid) != sid:
+                    return False
+                os.kill(pid, sig)
+                return True
+            except OSError:
+                return False
 
         def exec(self, cmd, env):
             self._do("exec", cmd)
@@ -1219,7 +1335,7 @@ def confine_checks(name, m):
     scratch = "/tmp/mcsh.ro.test"
     try:
         for machine in ("aarch64", "x86_64"):
-            for abi in (1, 3, 4, 6, 9):
+            for abi in (3, 4, 6, 9):
                 k = fake_kernel(m, machine=machine, abi=abi)
                 env, got_abi, network = m.confine(k, w, scratch, os.getppid(), environ)
                 order = [c[0] for c in k.calls if c[0] not in ("open", "close", "add_path", "add_port")]
@@ -1262,6 +1378,8 @@ def confine_checks(name, m):
             "not Linux": ("arch", {"machine": ""}),
             "no Landlock (ABI 0)": ("landlock_abi", {"abi": 0}),
             "Landlock's ABI not a number": ("landlock_abi", {"abi": None}),
+            "Landlock ABI 1 (Linux 5.13): no TRUNCATE": ("landlock_old", {"abi": 1}),
+            "Landlock ABI 2 (Linux 5.19): no TRUNCATE": ("landlock_old", {"abi": 2}),
             "the ruleset can't be made": ("landlock", {"fail": {"create"}}),
             "a path rule can't be added": ("landlock", {"fail": {"add_path"}}),
             "a port rule can't be added": ("landlock", {"fail": {"add_port"}}),
@@ -1361,9 +1479,9 @@ def lifecycle_checks(name, m):
                                                                   'test -d "$TMPDIR" && exit 7'], tmp,
                                    before=lambda: os.environ.update(DISPLAY=":0"))
         said = open(out).read().strip() if os.path.exists(out) else ""
-        check("the script's exit code is the run's; it said ok (the ABI and network) before the script started; the "
-              "scratch folder was the script's TMPDIR, and is gone after; DISPLAY wasn't passed on",
-              code == 7 and lines == "ok 4 web\n" and said.startswith(os.path.join(tmp, m.SCRATCH_PREFIX))
+        check("the script's exit code is the run's; it said ok (the ABI and network) before the script started and "
+              "'end clean' after; the scratch folder was the script's TMPDIR, and is gone after; DISPLAY wasn't passed on",
+              code == 7 and lines == "ok 4 web\nend clean\n" and said.startswith(os.path.join(tmp, m.SCRATCH_PREFIX))
               and said.endswith("|") and os.listdir(tmp) == [], (code, lines, said, os.listdir(tmp)))
         code, _ = run_in_child(m, fake_kernel(m, real=True), ["sh", "-c", "kill -KILL $$"], tmp)
         check("a script killed by a signal: 128 plus it", code == 137, code)
@@ -1383,6 +1501,86 @@ def lifecycle_checks(name, m):
         check("stopped (SIGTERM: the Mac's deadline, ssh gone): 128+15, the script ended at once, its scratch folder "
               "gone", code == 143 and not alive(script) and time.monotonic() - t0 < 10 and os.listdir(tmp) == [],
               (code, alive(script), os.listdir(tmp)))
+        for what, script, stop in (
+                # C3's chain, each process in a group of its own (set -m), forking as fast as it can (to a depth of
+                # 600 at most, kept alive there, so a failure can't fill this computer's process table)
+                ("a chain that forks as fast as it can (`f(){ f & wait; }; f`), each in a group of its own (set -m), "
+                 "stopped while it grows",
+                 'echo $$ > "$PIDFILE"; set -m; f(){ if [ "$1" -lt 600 ]; then f $(($1 + 1)) & wait; else sleep 30; '
+                 'fi; }; f 0', 0.3),
+                # Codex's: 300 generations, each its own group (setpgid), the script gone once they're up
+                ("a 300-generation chain, each generation in a group of its own (setpgid), left by a script that "
+                 "ended", f'echo $$ > "$PIDFILE"; "{sys.executable}" "$CHAIN" "$READY" & '
+                 'while [ ! -s "$READY" ]; do sleep 0.05; done; exit 0', None)):
+            pidfile, ready, log = (os.path.join(td, n) for n in ("chain.pid", "chain.ready", "sends"))
+            for f in (pidfile, ready, log):
+                if os.path.exists(f):
+                    os.remove(f)
+            chain = os.path.join(td, "chain.py")
+            with open(chain, "w") as f:
+                f.write("import os, sys, time\nfor i in range(300):\n    if os.fork():\n        time.sleep(30)\n"
+                        "        os._exit(0)\n    os.setpgid(0, 0)\nopen(sys.argv[1], 'w').write('up')\ntime.sleep(30)\n")
+            t0 = time.monotonic()
+            code, lines = run_in_child(m, fake_kernel(m, real=True, sendlog=log), ["bash", "-c", script], tmp,
+                                       before=lambda c=chain, p=pidfile, r=ready: os.environ.update(
+                                           CHAIN=c, PIDFILE=p, READY=r), stop_after=stop, pidfile=pidfile)
+            leader = int(open(pidfile).read())
+            left = session_left(leader)
+            for p in left:                              # (a failure's processes, ended here)
+                try:
+                    os.kill(p, signal.SIGKILL)
+                except OSError:
+                    pass
+            check(f"{what}: every process of the run's session ended, 'end clean', its scratch folder gone",
+                  not left and lines == "ok 4 web\nend clean\n" and code == (143 if stop else 0)
+                  and os.listdir(tmp) == [], (len(left), lines, code, round(time.monotonic() - t0, 1), os.listdir(tmp)))
+        sends = [tuple(int(x) for x in ln.split()) for ln in open(log)] if os.path.exists(log) else []
+        stops = {p for p, sig in sends if sig == signal.SIGSTOP}
+        first_kill = next((i for i, (_p, sig) in enumerate(sends) if sig == signal.SIGKILL), len(sends))
+        check("...each of its processes stopped before any is killed (a stopped process can't fork): SIGSTOP to every "
+              "generation, then SIGKILL to each, none stopped after the first kill",
+              len(stops) >= 300 and {p for p, sig in sends if sig == signal.SIGKILL} == stops
+              and all(sig != signal.SIGSTOP for _p, sig in sends[first_kill:]), (len(stops), len(sends), first_kill))
+        out = os.path.join(td, "zombies")
+
+        def orphans():                                  # 50 children of the run's parent that end while it waits: the
+            for _ in range(50):                         # run's orphans, as its subreaper gets them
+                if os.fork() == 0:
+                    time.sleep(0.2)
+                    os._exit(0)
+        code, _ = run_in_child(m, fake_kernel(m, real=True), ["sh", "-c", f'sleep 1.5; ps -A -o ppid=,stat= | awk -v p=$PPID '
+                                                                           f'\'$1 == p && $2 ~ /^Z/\' | wc -l > {out}'],
+                               tmp, before=orphans)
+        zombies = open(out).read().strip() if os.path.exists(out) else "?"
+        check("while it waits for the script, its other children (the run's orphans) are reaped as they end: none of 50 "
+              "stays a zombie", code == 0 and zombies == "0", (code, zombies))
+        exited = list(range(1000, 1050)) + [999]
+        reaped = []
+
+        class Got:
+            def __init__(self, pid):
+                self.si_pid, self.si_code, self.si_status = pid, os.CLD_EXITED, 0
+
+        def waitid(idtype, _id, options):
+            assert idtype == os.P_ALL and options & os.WNOWAIT and options & os.WEXITED
+            return Got(exited[0])
+
+        def waitpid(pid, _options):
+            reaped.append(pid)
+            exited.remove(pid)
+            return pid, 0
+        r = m.wait_leader(999, waitid=waitid, waitpid=waitpid)
+        check("...each reaped by its pid, the script's leader not (its zombie holds the session's number to the end)",
+              r.si_pid == 999 and reaped == list(range(1000, 1050)) and exited == [999], (reaped[-3:], exited))
+        code, lines = run_in_child(m, fake_kernel(m, real=True, stubborn=True), ["sh", "-c", "exit 3"], tmp,
+                                   before=lambda: (setattr(m, "END_S", 1.0), setattr(m, "KILL_S", 0.4)))
+        kept = os.listdir(tmp)
+        for n in kept:
+            m.remove_tree(os.path.join(tmp, n))
+        check("a process of the run still there when its end runs out of time: 'end left N' (never silent), the scratch "
+              "folder kept (not removed while something of the run could still change it), the script's exit code",
+              code == 3 and lines == "ok 4 web\nend left 1\n" and len(kept) == 1
+              and kept[0].startswith(m.SCRATCH_PREFIX), (code, lines, kept))
         keep = os.path.join(td, "keep")
         os.makedirs(os.path.join(keep, "inner"))
         open(os.path.join(keep, "inner", "file"), "w").write("mine")
@@ -1405,6 +1603,34 @@ def lifecycle_checks(name, m):
             os.close(base)
         check("...and a folder it opens is opened without following a link (a link where a folder was listed is "
               "refused)", opened in ("ELOOP", "ENOTDIR"), opened)
+        outside = os.path.join(td, "outside")
+        os.makedirs(outside)
+        os.chmod(outside, 0o500)
+        swap = os.path.join(td, "swap")
+        os.makedirs(os.path.join(swap, "sub"))
+        real_open, done = os.open, []
+
+        def racing_open(path, flags, mode=0o777, *, dir_fd=None):     # unreadable, then a link, as it's looked at
+            if path == "sub" and not done:
+                done.append(1)
+                os.rmdir(os.path.join(swap, "sub"))
+                os.symlink(outside, os.path.join(swap, "sub"))
+                raise PermissionError(errno.EACCES, "unreadable (a test)", path)
+            return real_open(path, flags, mode, dir_fd=dir_fd)
+        base = os.open(swap, os.O_RDONLY)
+        os.open = racing_open
+        try:
+            m._open_dir("sub", base)
+            got = "opened"
+        except OSError as e:
+            got = errno.errorcode.get(e.errno, e.errno)
+        finally:
+            os.open = real_open
+            os.close(base)
+        mode = stat.S_IMODE(os.stat(outside).st_mode)
+        check("...and a folder it can't read, swapped for a link before it's made readable, is never changed through "
+              "the link: the folder outside keeps its mode, and the link isn't opened",
+              got != "opened" and mode == 0o500, (got, oct(mode)))
         r3, w3 = os.pipe()
         pid = os.fork()
         if pid == 0:                                    # the real descriptor closer: only the status one stays
@@ -1430,15 +1656,17 @@ def lifecycle_checks(name, m):
         for step, over, before in (("arch", {"machine": "riscv64"}, None), ("process", {"fail": {"pdeathsig"}}, None),
                                    ("process", {"fail": {"subreaper"}}, None),
                                    ("scratch", {}, lambda: setattr(tempfile, "tempdir", os.path.join(td, "nope"))),
-                                   ("landlock_abi", {"abi": 0}, None), ("landlock", {"fail": {"restrict"}}, None),
+                                   ("landlock_abi", {"abi": 0}, None), ("landlock_old", {"abi": 2}, None),
+                                   ("landlock", {"fail": {"restrict"}}, None),
                                    ("seccomp", {"fail": {"seccomp"}}, None),
                                    ("check", {"status": {"Seccomp": "\t0"}}, None)):
             code, lines = run_in_child(m, fake_kernel(m, real=True, **over), ["touch", marker], tmp, before=before)
-            if not (code == m.CANT_CONFINE and lines.startswith(f"fail {step} ") and lines.count("\n") == 1
+            first, _, rest = lines.partition("\n")
+            if not (code == m.CANT_CONFINE and first.startswith(f"fail {step} ") and rest in ("", "end clean\n")
                     and not os.path.exists(marker) and os.listdir(tmp) == []):
                 bad[step] = (code, lines, os.path.exists(marker), os.listdir(tmp))
-        check(f"refused at each step: exit {m.CANT_CONFINE}, one line saying the step, the command never ran, no "
-              "scratch folder left", not bad, bad)
+        check(f"refused at each step: exit {m.CANT_CONFINE}, one line saying the step (then the end's, once a child "
+              "was made), the command never ran, no scratch folder left", not bad, bad)
         sr, sw = os.pipe()
         try:
             r = subprocess.run([sys.executable, "-I", m.__file__, "--status-fd", str(sw), "--", "touch", marker],
@@ -1466,13 +1694,26 @@ def lifecycle_checks(name, m):
               "error (exit 2)", not bad and r.returncode == 99 and "parse-only: read_only_confine.py: taken" in r.stdout,
               (bad, r.returncode))
         proc = os.path.join(td, "proc")
-        me = os.getpid()
-        for n, stat_line in (("10", f"10 (sh) S {me} 10 10"), ("11", f"11 (a) b) S {me} 11 11"),
-                             ("12", "12 (x) S 1 12 12"), ("self", f"99 (y) S {me} 1 1"), ("13", "garbage")):
-            os.makedirs(os.path.join(proc, n))
-            open(os.path.join(proc, n, "stat"), "w").write(stat_line + " 0 0\n")
-        got = sorted(m.children_left(proc))
-        check("its children, by their parent in /proc/N/stat (a name with a parenthesis in it too)", got == [10, 11], got)
+        stop_bit, kill_bit = 1 << 18, 1 << 8            # SIGSTOP (19), SIGKILL (9) in a pending mask
+        for pid, stat_line, tasks, pending in (
+                (10, "10 (sh) S 7 10 500", {10: "S"}, 0), (11, "11 (a) b) R 7 11 500", {11: "R"}, stop_bit),
+                (12, "12 (x) T 10 12 500", {12: "T", 13: "T"}, 0), (14, "14 (y) Z 10 14 500", {14: "Z"}, 0),
+                (15, "15 (thr) Z 10 15 500", {15: "Z", 16: "R"}, 0), (16, "16 (o) S 1 16 501", {16: "S"}, 0),
+                (17, "garbage", {}, 0), (18, "18 (k) D 10 18 500", {18: "D"}, kill_bit),
+                (19, "19 (m) S 10 19 500", {19: "T", 20: "S"}, 0), (21, "21 (n) t 10 21 500", {21: "t"}, 0)):
+            os.makedirs(os.path.join(proc, str(pid), "task"))
+            open(os.path.join(proc, str(pid), "stat"), "w").write(stat_line + " 0 0\n")
+            for tid, st in tasks.items():
+                os.makedirs(os.path.join(proc, str(pid), "task", str(tid)))
+                open(os.path.join(proc, str(pid), "task", str(tid), "stat"), "w").write(f"{tid} (t) {st} 1 1 500 0\n")
+            open(os.path.join(proc, str(pid), "status"), "w").write(f"SigPnd:\t0000000000000000\nShdPnd:\t{pending:016x}\n")
+        got = {p: m.proc_member(p, 500, proc) for p in range(10, 22)}
+        want = {10: (7, "run"), 11: (7, "stopping"), 12: (10, "stopped"), 13: None, 14: (10, "dead"), 15: (10, "run"),
+                16: None, 17: None, 18: (10, "stopping"), 19: (10, "run"), 20: None, 21: (10, "stopped")}
+        check("a process of the session, from /proc: its parent and state from every thread (a name with a parenthesis "
+              "in it, a leader thread gone with another running, one thread stopped of two), a pending stop or kill; "
+              "another session's, a missing or garbled one, not one", got == want and m.proc_session(10, proc) == 500
+              and m.proc_session(17, proc) is None, {p: g for p, g in got.items() if g != want[p]})
         said = []
         r2, w2 = os.pipe()
         m.say(w2, "fail landlock \x1b[2J" + "é" * 400)

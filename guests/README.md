@@ -103,8 +103,10 @@ Shared code finds a guest's own behaviour by what its folder brings, never by it
   (`vm_shell_guest.MAX_CONFINE`). It confines the script before it starts and writes one line on the status
   descriptor: `ok ABI NETWORK` (NETWORK `web` or `none`) right before the script starts, or `fail STEP DETAIL` and
   exit code 97 when it can't (STEP one of the words the Mac has in `vm_shell.CONFINE_STEPS`; DETAIL is only the VM's
-  diagnostics, `remote`, never the message). No line is a failure too. A guest without one runs `--read-only`
-  unconfined, and an agent's `--read-only` waits during a handoff there. Ubuntu's,
+  diagnostics, `remote`, never the message). No line is a failure too. Once the script ends, it ends every process
+  the run started within the VM half's grace (`vm_shell_guest.CONFINED_KILL_AFTER`) and writes `end clean`, or `end
+  left N` when some were still there (no end line is reported as unknown; the Mac says both in its own words). A guest
+  without one runs `--read-only` unconfined, and an agent's `--read-only` waits during a handoff there. Ubuntu's,
   `guests/ubuntu/read_only_confine.py`, says what it confines; its checks are in tests/test_guests.py and
   tests/live/read_only_confine_check.sh (on a running computer).
 - **Words and checks** (`manifest.json`): what the build checks before it finishes and what it says while it waits

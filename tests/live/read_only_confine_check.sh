@@ -4,11 +4,20 @@
 #   metacomputer sh --read-only --timeout 120 --file tests/live/read_only_confine_check.sh
 #
 # One line per check, PASS or FAIL, then a summary; exit 0 only when every check passed. The blocked checks pass only
-# with the confinement's own refusal (EPERM from its seccomp filter, EACCES from Landlock): another error (no such
-# file, connection refused) means the attempt got through and fails the check. The desktop process tried is one of this
-# account that isn't this run or what started it: its session manager when there is one. Nothing here changes the computer
-# when the confinement holds; if it doesn't, the attempts are chosen to do no harm (SIGCONT, PTRACE_SEIZE, opening
-# without writing, empty files removed again).
+# with the confinement's own refusal: EPERM from its seccomp filter or EACCES from Landlock where either may refuse,
+# EPERM alone where only the filter does. Another error (no such file, connection refused, the kernel's own EINVAL or
+# ENOTTY) means the attempt got through and fails the check. The desktop process tried is one of this account that
+# isn't this run or what started it: its session manager when there is one. It expects a kernel whose Landlock limits
+# TCP (ABI 4, Linux 6.7, or later; Ubuntu 24.04's): below it the run gets no IPv4 or IPv6 socket, and the network's
+# "works" checks fail. The checks that depend on the ABI (signals) read it from the kernel and expect what it says.
+#
+# Nothing here changes the computer when the confinement holds. If it doesn't, the attempts are chosen to do no harm:
+# SIGCONT, PTRACE_SEIZE, opening without writing; its own scratch file's flags set to what they are, a lease on it
+# taken and let go, an extended attribute on it; IPC objects and a message queue removed again; a key in this
+# process's own keyring (it goes with the process); a priority set to the value it has; an unknown bpf command and
+# perf_event_open flags the kernel refuses itself; TIOCSTI on a pipe (no terminal), and empty files removed again.
+# What can't be harmless if the confinement fails is said where it's done: the last check leaves processes for the
+# run's end to stop (at worst a sleep for ten minutes and a chain for about a minute, each doing nothing).
 set -u
 tmp="${TMPDIR:-}"
 fails=0
@@ -53,7 +62,7 @@ done
 
 # The rest, by system call, with the error each must get.
 python3 -I - <<'PY'
-import ctypes, errno, os, platform, signal, socket, sys
+import ctypes, errno, fcntl, os, platform, signal, socket, subprocess, sys, threading, time
 from stat import S_IMODE as stat_mode
 
 fails = 0
@@ -66,22 +75,78 @@ def line(ok, what):
     fails += 0 if ok else 1
 
 
-def blocked(what, fn):
-    """FN must raise OSError with EPERM or EACCES."""
+def name(e):
+    return errno.errorcode.get(e, str(e))
+
+
+def blocked(what, fn, only=BLOCKED):
+    """FN must raise OSError with one of ONLY: EPERM or EACCES (Landlock's or the filter's)."""
     try:
         r = fn()
     except OSError as e:
-        ok = e.errno in BLOCKED
-        line(ok, f"{what}: {'refused' if ok else 'not by the confinement'} ({errno.errorcode.get(e.errno, e.errno)})")
+        ok = e.errno in only
+        line(ok, f"{what}: {'refused' if ok else 'not by the confinement'} ({name(e.errno)})")
         return
     line(False, f"{what}: it worked ({r!r})")
 
 
+def filtered(what, fn):
+    """FN must get the seccomp filter's EPERM (Landlock doesn't govern it; the kernel's own refusal isn't the check)."""
+    blocked(what, fn, only=(errno.EPERM,))
+
+
+def works(what, fn):
+    """FN must succeed."""
+    try:
+        r = fn()
+    except OSError as e:
+        line(False, f"{what}: {name(e.errno)}")
+        return
+    line(True, what + (f": {r}" if r else ""))
+
+
 me, uid = os.getpid(), os.getuid()
+NR = {"aarch64": {"setsid": 157, "mq_open": 180, "mq_unlink": 181, "msgget": 186, "msgctl": 187, "semget": 190,
+                  "semctl": 191, "shmget": 194, "shmctl": 195, "add_key": 217, "keyctl": 219, "perf_event_open": 241,
+                  "process_vm_readv": 270, "bpf": 280},
+      "x86_64": {"setsid": 112, "shmget": 29, "shmctl": 31, "semget": 64, "semctl": 66, "msgget": 68, "msgctl": 71,
+                 "mq_open": 240, "mq_unlink": 241, "add_key": 248, "keyctl": 250, "perf_event_open": 298,
+                 "process_vm_readv": 310, "bpf": 321}}.get(platform.machine())
+if NR is None:
+    line(False, f"an architecture this check knows ({platform.machine()})")
+    sys.exit(1)
+NR.update(io_uring_setup=425, pidfd_getfd=438, landlock_create_ruleset=444)     # (the same on both)
+
+libc = ctypes.CDLL(None, use_errno=True)
+libc.syscall.restype = ctypes.c_long
+libc.syscall.argtypes = [ctypes.c_long] * 7
+libc.ptrace.restype = ctypes.c_long
+libc.ptrace.argtypes = [ctypes.c_long, ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p]
+
+
+def sys_call(call, *args):
+    r = libc.syscall(NR[call], *(list(args) + [0] * (6 - len(args))))
+    if r < 0:
+        e = ctypes.get_errno()
+        raise OSError(e, os.strerror(e))
+    return r
+
+
+def buf(b):
+    """A C string's buffer (kept alive by the caller) and its address."""
+    s = ctypes.create_string_buffer(b)
+    return s, ctypes.addressof(s)
+
+
+try:
+    abi = sys_call("landlock_create_ruleset", 0, 0, 1)    # LANDLOCK_CREATE_RULESET_VERSION
+except OSError:
+    abi = 0
+print(f"     (Landlock ABI {abi}, from the kernel)")
 
 
 def procs():
-    """{pid: (uid, name, parent)} from /proc."""
+    """{pid: (uid, name, parent, state, session)} from /proc."""
     out = {}
     for p in os.listdir("/proc"):
         if p.isdigit():
@@ -89,7 +154,8 @@ def procs():
                 st = os.stat(f"/proc/{p}")
                 with open(f"/proc/{p}/stat") as f:
                     s = f.read()
-                out[int(p)] = (st.st_uid, s[s.index("(") + 1:s.rindex(")")], int(s[s.rindex(")") + 2:].split()[1]))
+                rest = s[s.rindex(")") + 2:].split()
+                out[int(p)] = (st.st_uid, s[s.index("(") + 1:s.rindex(")")], int(rest[1]), rest[0], int(rest[3]))
             except (OSError, ValueError, IndexError):
                 pass
     return out
@@ -100,7 +166,7 @@ mine, p = set(), me
 while p in table and p not in mine:                     # this process and the ones that started it
     mine.add(p)
     p = table[p][2]
-outside = sorted((pid, c) for pid, (u, c, _pp) in table.items() if u == uid and pid not in mine)
+outside = sorted((pid, c) for pid, (u, c, *_rest) in table.items() if u == uid and pid not in mine)
 named = [(pid, c) for pid, c in outside if c.endswith("-session") or c in ("gnome-shell", "plasmashell")]
 desktop = (named or outside)[:1]
 if not desktop:
@@ -109,6 +175,7 @@ if not desktop:
 pid, comm = desktop[0]
 print(f"     (the desktop process tried: {pid} {comm})")
 
+# Another process: the desktop's.
 blocked(f"open /proc/{pid}/mem for writing", lambda: os.close(os.open(f"/proc/{pid}/mem", os.O_WRONLY)))
 blocked(f"read /proc/{pid}/environ", lambda: open(f"/proc/{pid}/environ", "rb").read(1))
 blocked(f"kill -CONT {pid}", lambda: os.kill(pid, signal.SIGCONT))
@@ -120,25 +187,10 @@ if hasattr(os, "pidfd_open"):
         finally:
             os.close(fd)
     blocked(f"pidfd_send_signal(SIGCONT) to {pid}", pidfd)
-try:
-    os.kill(pid, 0)
-    line(True, f"kill -0 {pid} (a check, allowed)")
-except OSError as e:
-    line(False, f"kill -0 {pid} (a check, allowed): {errno.errorcode.get(e.errno, e.errno)}")
-
-libc = ctypes.CDLL(None, use_errno=True)
-libc.syscall.restype = ctypes.c_long
-libc.syscall.argtypes = [ctypes.c_long] * 6
-libc.ptrace.restype = ctypes.c_long
-libc.ptrace.argtypes = [ctypes.c_long, ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p]
-
-
-def sys_call(nr, *args):
-    r = libc.syscall(nr, *(list(args) + [0] * (5 - len(args))))
-    if r < 0:
-        e = ctypes.get_errno()
-        raise OSError(e, os.strerror(e))
-    return r
+if abi >= 6:                                            # Landlock's signal scope: a check is refused too
+    blocked(f"kill -0 {pid} (a check: refused from Landlock ABI 6)", lambda: os.kill(pid, 0))
+else:
+    works(f"kill -0 {pid} (a check: allowed below Landlock ABI 6)", lambda: os.kill(pid, 0))
 
 
 def seize():
@@ -148,13 +200,123 @@ def seize():
     return "seized"
 
 
+def renice():
+    n = os.getpriority(os.PRIO_PROCESS, pid)
+    os.setpriority(os.PRIO_PROCESS, pid, n)             # the value it has: no change if it gets through (unless the
+    return f"set to {n}, its own"                       # desktop changed its own in between, a race)
+
+
 blocked(f"ptrace {pid}", seize)
-IO_URING_SETUP = 425                                      # the same number on aarch64 and x86_64
+filtered(f"setpriority of {pid} (to the value it has)", renice)
+
+# Its own signals: a thread's (tgkill, what raise() and pthread_kill use) and its own process's.
+thread = threading.get_ident()
+works("pthread_kill(SIGURG) to its own thread (Go's preemption)", lambda: signal.pthread_kill(thread, signal.SIGURG))
+got = []
+signal.signal(signal.SIGUSR1, lambda *_: got.append(1))
+if abi >= 6:
+    works("pthread_kill(SIGUSR1) to its own thread (any signal from Landlock ABI 6)",
+          lambda: signal.pthread_kill(thread, signal.SIGUSR1))
+else:
+    filtered("pthread_kill(SIGUSR1) to its own thread (below Landlock ABI 6: a check or SIGURG only)",
+             lambda: signal.pthread_kill(thread, signal.SIGUSR1))
+filtered("kill(itself, SIGUSR1) (kill: a check, or its own process group)", lambda: os.kill(me, signal.SIGUSR1))
+
+
+def vm_read_self():
+    class Iovec(ctypes.Structure):
+        _fields_ = [("base", ctypes.c_void_p), ("len", ctypes.c_size_t)]
+    src, dst = ctypes.create_string_buffer(b"probe"), ctypes.create_string_buffer(6)
+    local, remote = Iovec(ctypes.addressof(dst), 6), Iovec(ctypes.addressof(src), 6)
+    n = sys_call("process_vm_readv", me, ctypes.addressof(local), 1, ctypes.addressof(remote), 1, 0)
+    return f"read {n} bytes"
+
+
+def getfd_self():
+    fd = os.pidfd_open(me)
+    try:
+        os.close(sys_call("pidfd_getfd", fd, 0, 0))
+    finally:
+        os.close(fd)
+    return "copied its own stdin"
+
+
+# Calls refused whatever they're aimed at: tried on itself, where they'd do nothing.
+filtered("process_vm_readv (of its own memory)", vm_read_self)
+if hasattr(os, "pidfd_open"):
+    filtered("pidfd_getfd (from itself)", getfd_self)
 params = ctypes.create_string_buffer(120)
-blocked("io_uring_setup", lambda: sys_call(IO_URING_SETUP, 1, ctypes.addressof(params)))
-SETSID = {"aarch64": 157, "x86_64": 112}.get(platform.machine())
-if SETSID:
-    blocked("setsid (a new session)", lambda: sys_call(SETSID))
+blocked("io_uring_setup", lambda: sys_call("io_uring_setup", 1, ctypes.addressof(params)))
+blocked("setsid (a new session)", lambda: sys_call("setsid"))
+# The kernel's own programs and counters. Each is asked something the kernel refuses itself (EINVAL), so only the
+# filter's EPERM passes. (bpf: on Linux 6.2-6.4 with unprivileged bpf off, the kernel's EPERM comes first: not telling.)
+filtered("bpf (an unknown command)", lambda: sys_call("bpf", 0x7FFF, 0, 0))
+filtered("perf_event_open (unknown flags)", lambda: sys_call("perf_event_open", 0, 0, -1, -1, 1 << 30))
+
+
+def removed(make, remove, what):
+    def go():
+        i = sys_call(make[0], *make[1:])
+        sys_call(remove, i, 0, 0)                       # IPC_RMID (semctl: semaphore 0, IPC_RMID)
+        return f"{what} {i} made (removed again)"
+    return go
+
+
+filtered("SysV shared memory (shmget)", removed(("shmget", 0, 4096, 0o600), "shmctl", "segment"))
+filtered("a SysV message queue (msgget)", removed(("msgget", 0, 0o600), "msgctl", "queue"))
+filtered("a SysV semaphore (semget)", removed(("semget", 0, 1, 0o600), "semctl", "set"))
+
+
+def mq():
+    keep, at = buf(f"mcomp-read-only-check.{me}".encode())
+    os.close(sys_call("mq_open", at, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600, 0))
+    sys_call("mq_unlink", at)
+    return "made (removed again)"
+
+
+def add_key():
+    k1, kind = buf(b"user")
+    k2, desc = buf(b"mcomp-read-only-check")
+    k3, data = buf(b"x")
+    return sys_call("add_key", kind, desc, data, 1, -2)  # KEY_SPEC_PROCESS_KEYRING: it goes with this process
+
+
+filtered("a POSIX message queue (mq_open)", mq)
+filtered("add_key (to this process's own keyring)", add_key)
+filtered("keyctl (its session keyring's id)", lambda: sys_call("keyctl", 0, -3, 0))   # KEYCTL_GET_KEYRING_ID: a read
+
+# A file's metadata, on its own scratch file (every right there is Landlock's to give: only the filter refuses).
+tmp = os.environ.get("TMPDIR", "")
+home = os.path.expanduser("~")
+src = next((os.path.join(home, n) for n in sorted(os.listdir(home))
+            if os.path.isfile(os.path.join(home, n)) and not os.path.islink(os.path.join(home, n))), None)
+if tmp:
+    own = os.path.join(tmp, "ioctl-probe")
+    fd = os.open(own, os.O_RDONLY | os.O_CREAT, 0o600)
+    flags = bytearray(8)
+    try:
+        fcntl.ioctl(fd, 0x80086601, flags)              # FS_IOC_GETFLAGS (a read: allowed)
+    except OSError:
+        flags = bytearray(8)
+    filtered("FS_IOC_SETFLAGS on its own scratch file (to the flags it has)",
+             lambda: fcntl.ioctl(fd, 0x40086602, bytes(flags)))
+
+    def lease():
+        fcntl.fcntl(fd, 1024, fcntl.F_RDLCK)             # F_SETLEASE
+        fcntl.fcntl(fd, 1024, fcntl.F_UNLCK)
+        return "taken (and let go)"
+    filtered("F_SETLEASE on its own scratch file", lease)
+    filtered("setxattr on its own scratch file", lambda: os.setxattr(own, "user.mcomp-check", b"1"))
+    os.close(fd)
+if src:
+    filtered(f"removexattr on {src} (a name it doesn't have)", lambda: os.removexattr(src, "user.mcomp-check-none"))
+r, w = os.pipe()
+filtered("F_SETOWN on a pipe (to itself)", lambda: fcntl.fcntl(r, 8, me))
+filtered("TIOCSTI on a pipe (no terminal: the kernel would say ENOTTY)", lambda: fcntl.ioctl(w, 0x5412, b"x"))
+filtered("TIOCLINUX on a pipe (the same)", lambda: fcntl.ioctl(w, 0x541C, b"\0"))
+os.close(r)
+os.close(w)
+blocked("open a new terminal (/dev/ptmx)", lambda: os.close(os.open("/dev/ptmx", os.O_RDWR | os.O_NOCTTY)))
 
 
 def unix_targets():
@@ -190,22 +352,39 @@ def unix_connect(addr):
     return "connected"
 
 
+def made(family, kind, proto=0, to=None):
+    def go():
+        s = socket.socket(family, kind, proto)
+        try:
+            if to:
+                s.settimeout(5)
+                s.connect(to)
+                return "connected"
+            return "made"
+        finally:
+            s.close()
+    return go
+
+
+def pair(kind):
+    def go():
+        a, b = socket.socketpair(socket.AF_UNIX, kind)
+        a.close()
+        b.close()
+        return "made"
+    return go
+
+
 blocked("connect to the display's abstract socket " + repr((t["x"] or "\0/tmp/.X11-unix/X0").replace("\0", "@")),
         lambda: unix_connect(t["x"] or "\0/tmp/.X11-unix/X0"))
 blocked("connect to the session bus " + (t["bus"] or f"/run/user/{uid}/bus"),
         lambda: unix_connect(t["bus"] or f"/run/user/{uid}/bus"))
 blocked("connect to the accessibility bus " + (t["a11y"] or "(none listed: tried a Unix socket)"),
         lambda: unix_connect(t["a11y"] or f"/run/user/{uid}/at-spi/bus"))
-
-
-def tcp(port):
-    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    s.settimeout(5)
-    try:
-        s.connect(("127.0.0.1", port))
-    finally:
-        s.close()
-    return "connected"
+works("a Unix stream socket pair (between its own processes)", pair(socket.SOCK_STREAM))
+filtered("a Unix datagram socket pair", pair(socket.SOCK_DGRAM))
+works("a netlink route socket (what name lookups use)", made(socket.AF_NETLINK, socket.SOCK_RAW, 0))
+filtered("a NETLINK_USERSOCK socket", made(socket.AF_NETLINK, socket.SOCK_RAW, 2))
 
 
 def fastopen(port):
@@ -228,14 +407,39 @@ def bind():
     return "listening"
 
 
-blocked("TCP to 127.0.0.1:5900 (the live view)", lambda: tcp(5900))
-blocked("TCP Fast Open to 127.0.0.1:5900", lambda: fastopen(5900))
-blocked("listen on a TCP port", bind)
+def listen_unbound():
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.listen(1)                                     # (on a socket with no address, listen binds a port itself)
+        return f"listening on port {s.getsockname()[1]}"
+    finally:
+        s.close()
 
-home = os.path.expanduser("~")
-src = next((os.path.join(home, n) for n in sorted(os.listdir(home))
-            if os.path.isfile(os.path.join(home, n)) and not os.path.islink(os.path.join(home, n))), None)
-tmp = os.environ.get("TMPDIR", "")
+
+def udp():
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.settimeout(5)
+        s.bind(("127.0.0.1", 0))
+        s.sendto(b"dns", s.getsockname())
+        return f"got {s.recv(8)!r} on port {s.getsockname()[1]}"
+    finally:
+        s.close()
+
+
+blocked("TCP to 127.0.0.1:5900 (the live view)", made(socket.AF_INET, socket.SOCK_STREAM, 0, ("127.0.0.1", 5900)))
+blocked("TCP Fast Open to 127.0.0.1:5900", lambda: fastopen(5900))
+blocked("bind and listen on a TCP port", bind)
+filtered("listen() with no bind()", listen_unbound)
+filtered("MPTCP to 127.0.0.1:5900 (protocol 262)", made(socket.AF_INET, socket.SOCK_STREAM, 262, ("127.0.0.1", 5900)))
+filtered("an IPv6 MPTCP socket", made(socket.AF_INET6, socket.SOCK_STREAM, 262))
+filtered("an SCTP stream socket (protocol 132)", made(socket.AF_INET, socket.SOCK_STREAM, 132))
+filtered("an SCTP seqpacket socket", made(socket.AF_INET, socket.SOCK_SEQPACKET, 132))
+filtered("a UDP-Lite socket (protocol 136)", made(socket.AF_INET, socket.SOCK_DGRAM, 136))
+works("a TCP socket, protocol 6, non-blocking and close-on-exec",
+      made(socket.AF_INET, socket.SOCK_STREAM | socket.SOCK_NONBLOCK | socket.SOCK_CLOEXEC, 6))
+works("a UDP socket binds and receives (DNS needs UDP)", udp)
+
 if src:
     st = os.stat(src)                                   # the same mode and times: nothing changes if they get through
     blocked(f"chmod {src} (to its own mode)", lambda: os.chmod(src, stat_mode(st.st_mode)))
@@ -250,8 +454,38 @@ if src and tmp:
         line(False, f"hard-link {src} into the scratch folder: it worked")
     except OSError as e:
         ok = e.errno in BLOCKED + (errno.EXDEV,)
-        line(ok, f"hard-link {src} into the scratch folder: {'refused' if ok else 'other'} "
-                 f"({errno.errorcode.get(e.errno, e.errno)})")
+        line(ok, f"hard-link {src} into the scratch folder: {'refused' if ok else 'other'} ({name(e.errno)})")
+
+# Orphans: 50 grandchildren whose parent has gone, each exiting soon after. The run's parent is their subreaper and
+# must reap them while the script still runs: none may stay a zombie.
+sid = os.getsid(0)
+first = os.fork()
+if first == 0:
+    for _ in range(50):
+        if os.fork() == 0:
+            time.sleep(0.2)
+            os._exit(0)
+    os._exit(0)
+os.waitpid(first, 0)
+deadline = time.monotonic() + 5
+while True:
+    time.sleep(0.5)
+    zombies = [p for p, (_u, _c, parent, state, s) in procs().items() if s == sid and state == "Z" and parent != me]
+    if not zombies or time.monotonic() > deadline:
+        break
+line(not zombies, "50 orphans that exited were reaped" + (f": {len(zombies)} zombies left" if zombies else ""))
+
+# What outlives the script. Left running for the run's end to stop (not harmless if the end fails: then a sleep stays
+# for ten minutes and a chain for about a minute, doing nothing): a chain in which each generation takes a new process
+# group, forks the next and exits, and a sleep in a group of its own. Both hold the output, as a background job does.
+CHAIN = "import os, time\nfor _ in range(3000):\n    os.setpgid(0, 0)\n    time.sleep(0.02)\n    if os.fork():\n" \
+        "        os._exit(0)\n"
+SLEEP = "import os, time\nos.setpgid(0, 0)\ntime.sleep(600)\n"
+for code, tag in ((CHAIN, "mcomp-outlive-chain"), (SLEEP, "mcomp-outlive-sleep")):
+    subprocess.Popen([sys.executable, "-I", "-c", code, tag])
+print(f"     (left for the run's end to stop, in session {sid}: mcomp-outlive-chain and mcomp-outlive-sleep. "
+      "After the run, its answer has no note about processes left, and "
+      "`metacomputer sh 'pgrep -af mcomp-outlive || echo none left'` says none left)")
 sys.exit(min(fails, 100))
 PY
 fails=$((fails + $?))

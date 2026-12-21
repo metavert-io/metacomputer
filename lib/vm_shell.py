@@ -337,12 +337,21 @@ CONFINE_STEPS = {
     "descriptors": "it couldn't close the descriptors the script would inherit",
     "no_new_privs": "it couldn't turn on no_new_privs",
     "landlock_abi": "its kernel has no Landlock, or it's turned off",
+    "landlock_old": "its kernel's Landlock is too old (ABI 3, Linux 6.2, or later is needed)",
     "landlock": "its Landlock rules couldn't be applied",
     "seccomp": "its seccomp filter couldn't be applied",
     "check": "the confinement didn't check out before the script was to start",
     "no_report": "its confinement program ended without saying it had confined the script",
 }
 CONFINE_NETWORKS = ("web", "none")
+CONFINE_ENDS = ("clean", "left", "unknown")
+# A confined run whose end didn't finish, in this Mac's own words (never silently: a note on every answer).
+CONFINE_END_NOTES = {
+    "left": "processes the confined run started were still there when its end ran out of time: some may still be "
+            "running in the computer (confined as they were), and its scratch folder was kept",
+    "unknown": "the confinement didn't say it had ended the processes the run started: some may still be running in "
+               "the computer (confined as they were)",
+}
 STATUSES = ("exited", "timeout", "cancelled")
 OK_KEYS = {"metacomputer_sh", "status", "exit_code", "duration_s", "desktop", "held_open", "stdout", "stderr"}
 STREAM_KEYS = {"bytes", "sha256", "truncated", "head"}
@@ -410,14 +419,15 @@ def check_stream(d, cap, what):
 
 
 def check_confined(c, status):
-    """A confined run's "confined": {landlock: ABI, network: web|none}; null only for a run stopped before it could
-    say (timeout, cancelled)."""
+    """A confined run's "confined": {landlock: ABI, network: web|none, end: clean|left|unknown (how the end of the
+    run's processes went)}; null only for a run stopped before it could say (timeout, cancelled)."""
     if c is None and status in ("timeout", "cancelled"):
         return None
-    if (not isinstance(c, dict) or set(c) != {"landlock", "network"} or type(c["landlock"]) is not int
-            or not 1 <= c["landlock"] <= 999 or c["network"] not in CONFINE_NETWORKS):
+    if (not isinstance(c, dict) or set(c) != {"landlock", "network", "end"} or type(c["landlock"]) is not int
+            or not 1 <= c["landlock"] <= 999 or c["network"] not in CONFINE_NETWORKS
+            or not isinstance(c["end"], str) or c["end"] not in CONFINE_ENDS):
         raise Protocol("confined: not what a confined run reports")
-    return {"landlock": c["landlock"], "network": c["network"]}
+    return {"landlock": c["landlock"], "network": c["network"], "end": c["end"]}
 
 
 def parse_reply(raw, cap, timeout, confine=False):
@@ -802,6 +812,8 @@ def execute(o, transport, header, script, deadline, base, on_tick, gate=None, co
         if rep["confined"] and rep["confined"]["network"] == "none":
             res["notes"].append(f"this computer's kernel can't limit TCP to web ports (Landlock ABI "
                                 f"{rep['confined']['landlock']}), so the confined run had no network at all")
+        if rep["confined"] and rep["confined"]["end"] != "clean":
+            res["notes"].append(CONFINE_END_NOTES[rep["confined"]["end"]])
     if rep["status"] == "exited":
         code = rep["exit_code"]
         if not o["read_only"] and not rep["desktop"]:

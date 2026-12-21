@@ -49,7 +49,7 @@ EOF
 - **`--json`** returns `status`, `exit_code`, `exit`, `stdout`, `stderr`, their `_bytes`, `_sha256` and `_truncated`, `duration_s`, `cwd`, `desktop`, `held_open` and `logged`; on errors also `kind` and `message`.
 - **Exit status:** the script's own; 124 timed out; 125 refused; 255 couldn't run or finish (VM off, SSH, no such folder, a malformed answer from the VM); 130 interrupted; 2 usage.
 - **The script runs from a fixed path,** so `$0` isn't the file's name on the Mac.
-- **`--read-only` on an Ubuntu computer is confined:** it reads anything and reaches web ports (80, 443), but writes only in `$TMPDIR` (a scratch folder removed after the run), can't reach the desktop or another TCP port, and `chmod`, `touch`, `cp -p` and `tar x` fail even there (`: > FILE` makes a file; `tar xmf` unpacks). Nothing it starts outlives the run. For anything else, run it without `--read-only`.
+- **`--read-only` on an Ubuntu computer is confined:** it reads anything and reaches web ports (80, 443), but writes only in `$TMPDIR` (a scratch folder removed after the run), can't reach the desktop or another TCP port or listen on one, and `chmod`, `touch`, `cp -p` and `tar x` fail even there (`: > FILE` makes a file; `tar xmf` unpacks). Nothing it starts outlives the run (if its end can't make sure of that, the answer says so). For anything else, run it without `--read-only`.
 
 ## Starting a GUI app from the shell
 

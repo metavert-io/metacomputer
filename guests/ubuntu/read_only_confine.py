@@ -7,46 +7,60 @@ before it existed gets it too, with no rebuild. The VM half runs it as
 
 and runs a --read-only script on this guest no other way. It is the script's parent (not confined itself):
 
-- it makes a fresh scratch folder (the script's TMPDIR), forks, waits and relays the script's exit code;
+- it makes a fresh scratch folder (the script's TMPDIR), forks, waits and relays the script's exit code; while it waits
+  it reaps every other child it has (the run's orphans: it's their subreaper), so none stays a zombie;
 - once the script ends, or once it's stopped itself (SIGTERM, SIGINT or SIGHUP: the Mac's deadline, ssh going away;
-  the VM half going away: its own PR_SET_PDEATHSIG), it kills the script's process group, then every process left,
-  round by round (it's their subreaper: each is its child once its parent has gone), and removes the scratch folder
-  without following a link. Nothing the script started outlives the run.
+  the VM half going away: its own PR_SET_PDEATHSIG), it ends the script's session (end_session: every process the run
+  started is in it, since setsid is refused there): each stopped, round by round until a full look finds none running
+  (a stopped process can't fork), then each killed and reaped, round by round until a look finds none, within END_S.
+  Then it removes the scratch folder without following a link (within REMOVE_S), and says how the end went on the
+  status descriptor: "end clean", or "end left N" ("end unknown": /proc couldn't be read) when processes of the run
+  were still there at the deadline: then the scratch folder is kept (the VM half's day-old sweep removes it) and the
+  Mac says so.
 
-The child, before it runs the command: its own session (setsid: its process group is the script's own),
+The child, before it runs the command: its own session (setsid: the script's session and process group are its own),
 PR_SET_PDEATHSIG, every descriptor above 2 closed, DISPLAY, WAYLAND_DISPLAY, XAUTHORITY, DBUS_SESSION_BUS_ADDRESS,
 AT_SPI_BUS_ADDRESS and SSH_AUTH_SOCK out of its environment and TMPDIR the scratch folder, PR_SET_NO_NEW_PRIVS, then:
 
-- Landlock, at the best ABI the kernel reports, handling every filesystem right that ABI has: read and execute
-  everywhere but /dev (there, /dev/null readable and writable, /dev/zero, full, random and urandom readable, and
-  nothing else: no terminal, input, sound or other device); every right in the scratch folder. With ABI 4 or later, TCP
+- Landlock, at the best ABI the kernel reports (MIN_ABI, 3: Linux 6.2, or later; below it an open with O_TRUNC could
+  empty a file it can only read, so it refuses), handling every filesystem right that ABI has: read and execute
+  everywhere but /dev (there, /dev/null readable and writable, /dev/zero, full, random and urandom readable, and nothing
+  else: no terminal, input, sound or other device); every right in the scratch folder. With ABI 4 or later, TCP
   connect only to ports 80 and 443 and no TCP bind; with ABI 6 or later, abstract Unix sockets and signals scoped to
-  the run too.
+  the run too (then a signal to a process outside the run is refused, a check with signal 0 too).
 - seccomp, a BPF program built here for aarch64 or x86_64 (any other architecture, i386 and x32 included, is killed):
-  EPERM for sockets of any family but IPv4 and IPv6 (only when Landlock can limit TCP: ABI 4) and netlink (but
-  NETLINK_USERSOCK), and socket pairs but Unix stream and seqpacket ones; for io_uring, ptrace,
-  process_vm_readv/writev, pidfd_getfd, bpf, perf_event_open, setsid, SysV IPC, POSIX message queues and keyrings;
-  for what Landlock leaves open on a file the script can only read: chmod, chown, extended attributes, times (the
-  utime calls), the FS_IOCTLS (flags, version, fsxattr, encryption, verity), a lease (F_SETLEASE) and, below ABI 3,
-  truncate(2); signals only 0 (a check) or to the sender's own process group (kill(0, SIG): setpgid is allowed, so
-  `timeout` ends what it started); F_SETOWN, F_SETOWN_EX, FIOSETOWN and SIOCSPGRP (SIGIO to another process),
-  TIOCSTI and TIOCLINUX; MSG_FASTOPEN (a TCP connect made by a send, which Landlock's connect rule doesn't see); and
-  the priority, scheduling, I/O priority and resource limits of any process but its own.
+  EPERM for sockets of any family but IPv4 and IPv6 (only when Landlock can limit TCP: ABI 4; then only TCP, as a
+  stream socket of protocol 0 or 6, UDP, a datagram socket of protocol 0 or 17, and ping's ICMP datagram socket: no
+  MPTCP, SCTP, UDP-Lite, raw or seqpacket socket, which Landlock's TCP rules don't see) and netlink (but
+  NETLINK_USERSOCK), listen (a listen on an unbound socket binds a port Landlock doesn't check), and socket pairs but
+  Unix stream and seqpacket ones; for io_uring, ptrace, process_vm_readv/writev, pidfd_getfd, bpf, perf_event_open,
+  setsid, SysV IPC, POSIX message queues and keyrings; for what Landlock leaves open on a file the script can only
+  read: chmod, chown, extended attributes, times (the utime calls), the FS_IOCTLS (flags, version, fsxattr,
+  encryption, verity) and a lease (F_SETLEASE); signals: kill and pidfd_send_signal only as a check (signal 0) or, for
+  kill, to the sender's own process group (kill(0, SIG): setpgid is allowed, so `timeout` ends what it started); a
+  thread's signal (tkill, tgkill) and a queued one (rt_sigqueueinfo, rt_tgsigqueueinfo) with any signal from ABI 6,
+  where Landlock keeps every signal inside the run, and below it only a check, or SIGURG for tkill and tgkill (ignored
+  unless a program asks for it; Go's runtime preempts its own threads with it), so raise() and pthread_kill with any
+  other signal fail there; F_SETOWN, F_SETOWN_EX, FIOSETOWN and SIOCSPGRP (SIGIO to another process), TIOCSTI and
+  TIOCLINUX; MSG_FASTOPEN (a TCP connect made by a send, which Landlock's connect rule doesn't see); and the priority,
+  scheduling, I/O priority and resource limits of any process but its own.
 - before exec, a check: Landlock applied (restrict_self succeeded), and /proc/self/status says Seccomp 2 and
   NoNewPrivs 1.
 
-It fails closed: no Landlock, an architecture it doesn't know, or any step that fails ends the run before the command
-runs, with exit code CANT_CONFINE and one line on the status descriptor, "fail STEP DETAIL" (STEP one of STEPS, which
-the Mac says in its own words before it refuses the run). A confined run writes "ok ABI NETWORK" there right before
-exec (NETWORK "web", or "none" when the kernel's Landlock can't limit TCP (ABI 1-3): then the run gets no IPv4 or IPv6
-socket at all). The descriptor closes at exec: the script never has it.
+It fails closed: no Landlock, a Landlock older than ABI 3, an architecture it doesn't know, or any step that fails ends
+the run before the command runs, with exit code CANT_CONFINE and one line on the status descriptor, "fail STEP DETAIL"
+(STEP one of STEPS, which the Mac says in its own words before it refuses the run). A confined run writes "ok ABI
+NETWORK" there right before exec (NETWORK "web", or "none" when the kernel's Landlock can't limit TCP (ABI 3): then the
+run gets no IPv4 or IPv6 socket at all). The descriptor closes at exec: the script never has it.
 
 What it doesn't limit: reading (anything the desktop user can read, sent anywhere on ports 80 and 443), UDP (DNS needs
-it), CPU, memory and processes, and a lock (flock, a read lock) held on a file it can read while it runs.
+it: a UDP socket may bind a port and receive on it, and send to any port), CPU, memory and processes, and a lock
+(flock, a read lock) held on a file it can read while it runs.
 
 Standard library only (ctypes). Linux only: anywhere else it fails closed.
 """
 import ctypes
+import errno
 import json
 import os
 import platform
@@ -58,12 +72,15 @@ import tempfile
 import time
 
 CANT_CONFINE = 97           # exit code: the run couldn't be confined, and nothing ran
-STEPS = ("arch", "scratch", "process", "descriptors", "no_new_privs", "landlock_abi", "landlock", "seccomp", "check")
+STEPS = ("arch", "scratch", "process", "descriptors", "no_new_privs", "landlock_abi", "landlock_old", "landlock",
+         "seccomp", "check")
 SCRATCH_PREFIX = "mcsh.ro."     # (the VM half's sweep removes mcsh.* folders over a day old: one a killed run left)
 STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 DESKTOP_ENV = ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "AT_SPI_BUS_ADDRESS",
                "SSH_AUTH_SOCK")
-REAP_S = 5.0                # how long the end waits for the script's processes to be gone
+END_S = 15.0                # the end's bound: the run's processes stopped, then killed and reaped (end_session)
+KILL_S = 3.0                # the part of END_S kept for killing, however long stopping took
+REMOVE_S = 4.0              # removing the scratch folder, after the end (what's left then is the day-old sweep's)
 
 # --- prctl -----------------------------------------------------------------------------------------------------------
 PR_SET_PDEATHSIG, PR_SET_SECCOMP, PR_SET_CHILD_SUBREAPER = 1, 22, 36
@@ -80,6 +97,8 @@ FS_FILE_RIGHTS = FS_EXECUTE | FS_WRITE_FILE | FS_READ_FILE | FS_TRUNCATE | FS_IO
 NET_BIND_TCP, NET_CONNECT_TCP = 1 << 0, 1 << 1
 SCOPE_ABSTRACT_UNIX_SOCKET, SCOPE_SIGNAL = 1 << 0, 1 << 1
 KNOWN_ABI = 7               # the newest ABI whose rights this knows; a newer kernel is used at this one
+MIN_ABI = 3                 # the oldest it confines with (Linux 6.2): TRUNCATE, without which an open with O_TRUNC
+                            # empties a file the script can only read
 WEB_PORTS = (80, 443)
 READ = FS_READ_FILE | FS_EXECUTE
 DEV_READ = ("zero", "full", "random", "urandom")
@@ -114,13 +133,15 @@ def landlock_plan(abi, scratch, top):
     """The rules, in order: ("path", PATH, ACCESS, IS_DIR) and ("port", PORT, ACCESS). TOP: [(name, is_dir)], the
     folders and files at the top of / but dev (top_entries). Listing is allowed anywhere (/dev too); reading and
     running everywhere but /dev; in /dev, only null (written too), zero, full, random and urandom; the scratch folder
-    gets every right; TCP (ABI 4 or later) connects to 80 and 443 only, and binds nowhere."""
+    gets every right; TCP (ABI 4 or later) connects to 80 and 443 only, and binds nowhere. ValueError below MIN_ABI."""
+    if abi < MIN_ABI:
+        raise ValueError(f"Landlock ABI {abi} is older than {MIN_ABI}")
     rules = [("path", "/", FS_READ_DIR, True)]
     for name, is_dir in top:
         if not name or "/" in name or name in (".", "..", "dev"):
             raise ValueError(f"not a name at the top of /: {name!r}")
         rules.append(("path", "/" + name, READ | (FS_READ_DIR if is_dir else 0), is_dir))
-    rules.append(("path", "/dev/null", FS_READ_FILE | FS_WRITE_FILE | (FS_TRUNCATE if abi >= 3 else 0), False))
+    rules.append(("path", "/dev/null", FS_READ_FILE | FS_WRITE_FILE | FS_TRUNCATE, False))
     rules += [("path", "/dev/" + n, FS_READ_FILE, False) for n in DEV_READ]
     rules.append(("path", scratch, fs_rights(abi), True))
     if abi >= 4:
@@ -135,7 +156,7 @@ RET_KILL_PROCESS, RET_ERRNO, RET_ALLOW = 0x80000000, 0x00050000, 0x7FFF0000
 EPERM = 1
 DENIED = RET_ERRNO | EPERM
 # Classic BPF (linux/filter.h, linux/bpf_common.h).
-LD_W_ABS, JEQ_K, JGE_K, JSET_K, RET_K = 0x20, 0x15, 0x35, 0x45, 0x06
+LD_W_ABS, ALU_AND_K, JEQ_K, JGE_K, JSET_K, RET_K = 0x20, 0x54, 0x15, 0x35, 0x45, 0x06
 # struct seccomp_data: int nr; __u32 arch; __u64 instruction_pointer; __u64 args[6] (little-endian on both).
 NR_OFF, ARCH_OFF = 0, 4
 
@@ -150,7 +171,10 @@ def arg_hi(i):
 
 AF_UNIX, AF_INET, AF_INET6, AF_NETLINK = 1, 2, 10, 16
 NETLINK_USERSOCK = 2
-SOCK_DGRAM = 2            # (its bit is set in SOCK_DGRAM, SOCK_RAW, SOCK_DCCP and SOCK_PACKET: not STREAM, SEQPACKET)
+SOCK_STREAM, SOCK_DGRAM = 1, 2   # (SOCK_DGRAM's bit is set in SOCK_RAW, SOCK_DCCP and SOCK_PACKET too: not SEQPACKET)
+SOCK_NONBLOCK, SOCK_CLOEXEC = 0o4000, 0o2000000     # a socket's type flags (both architectures)
+IPPROTO_ICMP, IPPROTO_TCP, IPPROTO_UDP, IPPROTO_ICMPV6 = 1, 6, 17, 58
+SIGURG = 23                 # Linux's number on both architectures (not this module's host's: a Mac's is 16)
 F_SETOWN, F_SETOWN_EX, F_SETLEASE = 8, 15, 1024
 TIOCSTI, TIOCLINUX, FIOSETOWN, SIOCSPGRP = 0x5412, 0x541C, 0x8901, 0x8902
 # A file's flags, version, fsxattr, encryption policy and verity, which its owner may change through a descriptor
@@ -167,8 +191,8 @@ IOPRIO_WHO_PROCESS, IOPRIO_WHO_PGRP = 1, 2
 SYSCALLS = {
     "x86_64": {
         "ioctl": 16, "shmget": 29, "shmat": 30, "shmctl": 31, "socket": 41, "sendto": 44, "sendmsg": 46,
-        "socketpair": 53, "kill": 62, "semget": 64, "semop": 65, "semctl": 66, "shmdt": 67, "msgget": 68,
-        "msgsnd": 69, "msgrcv": 70, "msgctl": 71, "fcntl": 72, "truncate": 76, "chmod": 90, "fchmod": 91,
+        "listen": 50, "socketpair": 53, "kill": 62, "semget": 64, "semop": 65, "semctl": 66, "shmdt": 67, "msgget": 68,
+        "msgsnd": 69, "msgrcv": 70, "msgctl": 71, "fcntl": 72, "chmod": 90, "fchmod": 91,
         "chown": 92, "fchown": 93, "lchown": 94, "ptrace": 101, "setsid": 112, "rt_sigqueueinfo": 129, "utime": 132,
         "setpriority": 141, "sched_setparam": 142, "sched_setscheduler": 144, "setxattr": 188, "lsetxattr": 189,
         "fsetxattr": 190, "removexattr": 197, "lremovexattr": 198, "fremovexattr": 199, "tkill": 200,
@@ -181,12 +205,12 @@ SYSCALLS = {
     },
     "aarch64": {
         "setxattr": 5, "lsetxattr": 6, "fsetxattr": 7, "removexattr": 14, "lremovexattr": 15, "fremovexattr": 16,
-        "fcntl": 25, "ioctl": 29, "ioprio_set": 30, "truncate": 45, "fchmod": 52, "fchmodat": 53, "fchownat": 54,
+        "fcntl": 25, "ioctl": 29, "ioprio_set": 30, "fchmod": 52, "fchmodat": 53, "fchownat": 54,
         "fchown": 55, "utimensat": 88, "ptrace": 117, "sched_setparam": 118, "sched_setscheduler": 119,
         "sched_setaffinity": 122, "kill": 129, "tkill": 130, "tgkill": 131, "rt_sigqueueinfo": 138,
         "setpriority": 140, "setsid": 157, "mq_open": 180, "mq_unlink": 181, "msgget": 186, "msgctl": 187,
         "msgrcv": 188, "msgsnd": 189, "semget": 190, "semctl": 191, "semtimedop": 192, "semop": 193, "shmget": 194,
-        "shmctl": 195, "shmat": 196, "shmdt": 197, "socket": 198, "socketpair": 199, "sendto": 206, "sendmsg": 211,
+        "shmctl": 195, "shmat": 196, "shmdt": 197, "socket": 198, "socketpair": 199, "listen": 201, "sendto": 206, "sendmsg": 211,
         "add_key": 217, "request_key": 218, "keyctl": 219, "rt_tgsigqueueinfo": 240, "perf_event_open": 241,
         "prlimit64": 261, "sendmmsg": 269, "process_vm_readv": 270, "process_vm_writev": 271, "sched_setattr": 274,
         "bpf": 280, "pidfd_send_signal": 424, "io_uring_setup": 425, "io_uring_enter": 426,
@@ -198,19 +222,17 @@ X86_64_ONLY = ("chmod", "chown", "lchown", "utime", "utimes", "futimesat")
 ARCHES = {"x86_64": AUDIT_ARCH_X86_64, "aarch64": AUDIT_ARCH_AARCH64}
 # Refused whatever their arguments: io_uring (its operations open sockets and send without these checks), reaching
 # another process (ptrace, process_vm_*, pidfd_getfd), the kernel's own programs and counters (bpf, perf_event_open),
-# a new session (setsid), what outlives a run outside the filesystem (SysV IPC, POSIX message queues, keyrings), and
-# what Landlock doesn't govern on a file the script can only read: its mode, owner, times and extended attributes
-# (the scratch folder's too: a call can't be told apart by where its file is).
+# a new session (setsid: the run's end finds every process it started by its session), listening (listen on a socket
+# with no address binds a port Landlock's bind rule never sees), what outlives a run outside the filesystem (SysV IPC,
+# POSIX message queues, keyrings), and what Landlock doesn't govern on a file the script can only read: its mode,
+# owner, times and extended attributes (the scratch folder's too: a call can't be told apart by where its file is).
 ALWAYS_DENIED = ("io_uring_setup", "io_uring_enter", "io_uring_register", "ptrace", "process_vm_readv",
-                 "process_vm_writev", "pidfd_getfd", "bpf", "perf_event_open", "setsid",
+                 "process_vm_writev", "pidfd_getfd", "bpf", "perf_event_open", "setsid", "listen",
                  "shmget", "shmat", "shmctl", "shmdt", "msgget", "msgsnd", "msgrcv", "msgctl", "semget", "semop",
                  "semtimedop", "semctl", "mq_open", "mq_unlink", "add_key", "request_key", "keyctl",
                  "chmod", "fchmod", "fchmodat", "fchmodat2", "chown", "fchown", "lchown", "fchownat",
                  "setxattr", "lsetxattr", "fsetxattr", "removexattr", "lremovexattr", "fremovexattr", "setxattrat",
                  "removexattrat", "utime", "utimes", "futimesat", "utimensat")
-# Refused below Landlock ABI 3, which can't govern truncate(2) by path (its ftruncate needs a descriptor open for
-# writing: the scratch folder's alone).
-DENIED_BELOW_ABI3 = ("truncate",)
 
 
 class Asm:
@@ -226,6 +248,9 @@ class Asm:
 
     def ld(self, off):
         self.ins.append((LD_W_ABS, None, None, off))
+
+    def and_(self, k):
+        self.ins.append((ALU_AND_K, None, None, k))
 
     def jeq(self, k, jt, jf=None):
         self.ins.append((JEQ_K, jt, jf, k))
@@ -259,40 +284,55 @@ class Asm:
 
 
 def seccomp_program(machine, abi):
-    """The filter's bytes for MACHINE ("aarch64" or "x86_64") under Landlock ABI `abi`: IPv4 and IPv6 sockets only
-    from ABI 4 (Landlock limits their TCP), truncate(2) refused below ABI 3. KeyError for an architecture it doesn't
-    know."""
+    """The filter's bytes for MACHINE ("aarch64" or "x86_64") under Landlock ABI `abi`: IPv4 and IPv6 sockets (TCP, UDP
+    and ping only) from ABI 4 (Landlock limits their TCP); a thread's and a queued signal with any signal from ABI 6
+    (Landlock scopes signals). KeyError for an architecture it doesn't know, ValueError below MIN_ABI."""
+    if abi < MIN_ABI:
+        raise ValueError(f"Landlock ABI {abi} is older than {MIN_ABI}")
     t, audit = SYSCALLS[machine], ARCHES[machine]
-    web = abi >= 4
+    web, scoped = abi >= 4, abi >= 6
     a = Asm()
     a.ld(ARCH_OFF)
     a.jeq(audit, None, "kill")                      # another architecture's calls (i386, arm32): killed
     a.ld(NR_OFF)
     if machine == "x86_64":
         a.jge(X32_SYSCALL_BIT, "kill")              # x32's numbers: killed
-    for name, where in (("socket", "socket"), ("socketpair", "pair"), ("kill", "kill_sig"), ("tkill", "sig1"),
-                        ("rt_sigqueueinfo", "sig1"),
-                        ("pidfd_send_signal", "sig1"), ("tgkill", "sig2"), ("rt_tgsigqueueinfo", "sig2"),
+    signals = () if scoped else (("tkill", "thread1"), ("tgkill", "thread2"), ("rt_sigqueueinfo", "sig1"),
+                                 ("rt_tgsigqueueinfo", "sig2"))    # (from ABI 6: any signal, Landlock keeps it inside)
+    for name, where in (("socket", "socket"), ("socketpair", "pair"), ("kill", "kill_sig"),
+                        ("pidfd_send_signal", "sig1")) + signals + (
                         ("fcntl", "fcntl"), ("ioctl", "ioctl"), ("sendto", "flags3"), ("sendmmsg", "flags3"),
                         ("sendmsg", "flags2"), ("setpriority", "prio"), ("ioprio_set", "ioprio"),
                         ("sched_setaffinity", "self0"), ("sched_setscheduler", "self0"), ("sched_setparam", "self0"),
                         ("sched_setattr", "self0"), ("prlimit64", "prlimit")):
         a.jeq(t[name], where)
-    for name in ALWAYS_DENIED + (DENIED_BELOW_ABI3 if abi < 3 else ()):
+    for name in ALWAYS_DENIED:
         if name in t:                               # (X86_64_ONLY's aren't in aarch64's table)
             a.jeq(t[name], "deny")
     a.ret(RET_ALLOW)                                # every other call
     a.label("socket")                               # socket(domain, type, protocol)
     a.ld(arg_lo(0))
-    a.jeq(AF_INET, "inet")
-    a.jeq(AF_INET6, "inet")
-    a.jeq(AF_NETLINK, "netlink")
-    a.ret(DENIED)                                   # AF_UNIX and every other family
-    a.label("inet")
-    a.ret(RET_ALLOW if web else DENIED)
-    a.label("netlink")
+    if web:                                         # (below ABI 4: no IPv4 or IPv6 socket at all)
+        a.jeq(AF_INET, "inet4")
+        a.jeq(AF_INET6, "inet6")
+    a.jeq(AF_NETLINK, None, "deny")                 # AF_UNIX and every other family
     a.ld(arg_lo(2))
     a.jeq(NETLINK_USERSOCK, "deny", "allow")
+    if web:                                         # TCP, UDP and ping's ICMP only: Landlock's TCP rules see TCP
+        for family, icmp in (("inet4", IPPROTO_ICMP), ("inet6", IPPROTO_ICMPV6)):     # alone (not MPTCP, SCTP...)
+            a.label(family)
+            a.ld(arg_lo(1))
+            a.and_(~(SOCK_NONBLOCK | SOCK_CLOEXEC))     # the type without its flags
+            a.jeq(SOCK_STREAM, "tcp")
+            a.jeq(SOCK_DGRAM, None, "deny")             # (raw, seqpacket, DCCP, packet: refused)
+            a.ld(arg_lo(2))
+            a.jeq(0, "allow")
+            a.jeq(IPPROTO_UDP, "allow")
+            a.jeq(icmp, "allow", "deny")                # (UDP-Lite and the rest: refused)
+        a.label("tcp")
+        a.ld(arg_lo(2))
+        a.jeq(0, "allow")
+        a.jeq(IPPROTO_TCP, "allow", "deny")             # (MPTCP, SCTP and the rest: refused)
     a.label("pair")                                 # socketpair(domain, type, ...): a Unix stream or seqpacket pair
     a.ld(arg_lo(0))                                 # (a datagram one could send to any datagram socket by its path)
     a.jeq(AF_UNIX, None, "deny")
@@ -301,12 +341,21 @@ def seccomp_program(machine, abi):
     a.label("kill_sig")                             # kill(pid, sig): its own group (pid 0), or a check (sig 0)
     a.ld(arg_lo(0))
     a.jeq(0, "allow")
-    a.label("sig1")                                 # tkill(tid, sig), rt_sigqueueinfo(tgid, sig, ...), pidfd_send_signal
-    a.ld(arg_lo(1))
+    a.label("sig1")                                 # pidfd_send_signal(fd, sig, ...), rt_sigqueueinfo(tgid, sig, ...):
+    a.ld(arg_lo(1))                                 # a check only
     a.jeq(0, "allow", "deny")
-    a.label("sig2")                                 # tgkill(tgid, tid, sig), rt_tgsigqueueinfo(tgid, tid, sig, ...)
-    a.ld(arg_lo(2))
-    a.jeq(0, "allow", "deny")
+    if not scoped:
+        a.label("sig2")                             # rt_tgsigqueueinfo(tgid, tid, sig, ...): a check only
+        a.ld(arg_lo(2))
+        a.jeq(0, "allow", "deny")
+        a.label("thread1")                          # tkill(tid, sig): a check, or SIGURG (Go's preemption)
+        a.ld(arg_lo(1))
+        a.jeq(0, "allow")
+        a.jeq(SIGURG, "allow", "deny")
+        a.label("thread2")                          # tgkill(tgid, tid, sig): the same
+        a.ld(arg_lo(2))
+        a.jeq(0, "allow")
+        a.jeq(SIGURG, "allow", "deny")
     a.label("fcntl")                                # fcntl(fd, cmd, ...): who gets the descriptor's SIGIO
     a.ld(arg_lo(1))
     a.jeq(F_SETOWN, "deny")
@@ -418,8 +467,29 @@ class Kernel:
     def setsid(self):
         return os.setsid()
 
-    def children(self):
-        return children_left()
+    def pids(self):
+        """Every process's number, newest (highest) first."""
+        return sorted((int(n) for n in os.listdir("/proc") if n.isdigit()), reverse=True)
+
+    def member(self, pid, sid):
+        return proc_member(pid, sid)
+
+    def send(self, pid, sid, sig):
+        """SIG to process PID only while it's in session SID: through a pidfd opened first, its session read after,
+        so a number taken by another process meanwhile is never signalled. True when it was sent."""
+        try:
+            fd = os.pidfd_open(pid)
+        except OSError:
+            return False
+        try:
+            if proc_session(pid) != sid:
+                return False
+            signal.pidfd_send_signal(fd, sig)
+            return True
+        except OSError:
+            return False
+        finally:
+            os.close(fd)
 
     def open_path(self, path):
         return os.open(path, getattr(os, "O_PATH", 0) | os.O_CLOEXEC)
@@ -550,6 +620,8 @@ def confine(k, status_fd, scratch, parent, environ):
     abi = k.landlock_abi()
     if not isinstance(abi, int) or abi < 1:
         raise Fail("landlock_abi", "no Landlock in this kernel (or it's turned off)")
+    if abi < MIN_ABI:
+        raise Fail("landlock_old", f"Landlock ABI {abi}; {MIN_ABI} (Linux 6.2) or later is needed")
     abi = min(abi, KNOWN_ABI)
     try:
         apply_landlock(k, abi, scratch)
@@ -595,6 +667,10 @@ def child(k, status_fd, scratch, cmd, parent):
 
 
 # --- the parent's end of a run ------------------------------------------------------------------------------------------
+LINUX_SIGKILL, LINUX_SIGSTOP = 9, 19     # (/proc's pending masks: Linux's numbers, both architectures)
+PENDING_END = 1 << (LINUX_SIGKILL - 1) | 1 << (LINUX_SIGSTOP - 1)
+
+
 def kill_group(pgid):
     """SIGKILL to the script's process group (its leader's pid), and to the leader itself (before its setsid). Only
     while the leader is unreaped (its zombie keeps the number)."""
@@ -607,59 +683,140 @@ def kill_group(pgid):
             pass
 
 
-def children_left(proc="/proc"):
-    """This process's children (every orphan of the run's is one: the subreaper), by their parent in PROC/N/stat."""
-    me, out = os.getpid(), []
+def _after_comm(stat_line):
+    return stat_line[stat_line.rindex(b")") + 2:].split()
+
+
+def proc_session(pid, proc="/proc"):
+    """Process PID's session (PROC/PID/stat), or None."""
     try:
-        names = os.listdir(proc)
-    except OSError:
-        return out
-    for n in names:
-        if n.isdigit():
+        with open(f"{proc}/{pid}/stat", "rb") as f:
+            return int(_after_comm(f.read(4096))[3])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def proc_member(pid, sid, proc="/proc"):
+    """(parent, state) of process PID when it's in session SID, else None. State, from each of its threads
+    (PROC/PID/task/*/stat) and what's pending for it (PROC/PID/status): "dead" (a zombie), "stopped" (every live
+    thread stopped), "stopping" (a stop or a kill is pending: it can't run its own code, or fork, again before it) or
+    "run"."""
+    try:
+        with open(f"{proc}/{pid}/stat", "rb") as f:
+            fields = _after_comm(f.read(4096))
+        if int(fields[3]) != sid:
+            return None
+        parent, states = int(fields[1]), set()
+        for t in os.listdir(f"{proc}/{pid}/task"):
             try:
-                with open(f"{proc}/{n}/stat", "rb") as f:
-                    st = f.read(4096)
-                if int(st[st.rindex(b")") + 2:].split()[1]) == me:
-                    out.append(int(n))
+                with open(f"{proc}/{pid}/task/{t}/stat", "rb") as f:
+                    states.add(_after_comm(f.read(4096))[0][:1])
             except (OSError, ValueError, IndexError):
                 pass
-    return out
+        states = states or {fields[0][:1]}
+        if states <= {b"Z", b"X"}:
+            return parent, "dead"
+        if states <= {b"T", b"t", b"Z", b"X"}:
+            return parent, "stopped"
+        pending = 0
+        with open(f"{proc}/{pid}/status", "rb") as f:
+            for line in f.read(16384).splitlines():
+                if line.startswith((b"SigPnd:", b"ShdPnd:")):
+                    pending |= int(line.split()[1], 16)
+        return parent, "stopping" if pending & PENDING_END else "run"
+    except (OSError, ValueError, IndexError):
+        return None
 
 
-def end_all(wait_s=REAP_S, children=children_left):
-    """End every process the run left, round by round until there's none or WAIT_S has passed: each child of this
-    process killed by its pid, and reaped. A process in another group (setpgid: `timeout`, job control) or deeper
-    down is this one's child once its parent has gone, so the next round ends it. Never by process group: once the
-    script's leader is reaped, its number could be another's. True when none is left."""
-    deadline = time.monotonic() + wait_s
+def wait_leader(pid, waitid=os.waitid, waitpid=os.waitpid):
+    """Wait for the script's leader to end, reaping every other child meanwhile: the run's orphans are this process's
+    (the subreaper's), and each would otherwise stay a zombie, holding one of the desktop user's processes, until the
+    run ends. The leader's own zombie is left (WNOWAIT): it holds the session's number through the end. Its waitid
+    result, or None when it isn't a child."""
     while True:
-        for pid in children():
-            try:
-                os.kill(pid, signal.SIGKILL)
-            except OSError:
-                pass
         try:
-            while True:
-                pid, _ = os.waitpid(-1, os.WNOHANG)
-                if pid == 0:
-                    break
+            r = waitid(os.P_ALL, 0, os.WEXITED | os.WNOWAIT)
         except ChildProcessError:
-            return True
-        if time.monotonic() >= deadline:
-            return False
-        time.sleep(0.02)
+            return None
+        if r is None or r.si_pid == pid:
+            return r
+        try:
+            waitpid(r.si_pid, 0)
+        except ChildProcessError:
+            pass
+
+
+def exit_code(r):
+    """The run's exit code from the leader's waitid result: its own, or 128 plus the signal that ended it."""
+    if r is None:
+        return CANT_CONFINE
+    return r.si_status & 0xFF if r.si_code == os.CLD_EXITED else 128 + r.si_status
+
+
+def _reap(pid):
+    try:
+        os.waitpid(pid, os.WNOHANG)
+    except ChildProcessError:
+        pass
+
+
+def end_session(k, sid, keep, wait_s=None, kill_s=None):
+    """End every process of the script's session SID: every process the run started is in it, whatever its group, since
+    setsid is refused there. First each is stopped, round by round, until a full look finds none running (a stopped
+    process can't fork; each round looks only at what it hasn't seen stopped, newest first, so a chain that forks as
+    fast as it can is caught); then each is killed, and reaped, round by round until a look finds none. KEEP, the
+    script's leader, is neither counted nor reaped once it's a zombie: it holds the session's number (no process
+    outside can take it) until the caller reaps it. Bounded by WAIT_S (END_S), KILL_S (KILL_S) of it kept for killing.
+    How many are left: 0 when none is, -1 when /proc couldn't be read."""
+    wait_s, kill_s = END_S if wait_s is None else wait_s, KILL_S if kill_s is None else kill_s
+    start = time.monotonic()
+    stop_by, kill_by = start + wait_s - kill_s, start + wait_s
+    me = os.getpid()
+
+    def look(skip=frozenset()):
+        return {p: k.member(p, sid) for p in k.pids() if p not in skip}
+
+    try:
+        skip = set()
+        while time.monotonic() < stop_by:
+            seen = look(skip)
+            running = [p for p, m in seen.items() if m and m[1] == "run"]
+            if not running:
+                if not skip:
+                    break                               # a full look found none running
+                skip = set()                            # the next look, a full one, decides
+                continue
+            for p in running:
+                k.send(p, sid, signal.SIGSTOP)
+            skip |= {p for p, m in seen.items() if not m or m[1] != "run"}
+        while True:
+            left = {p: m for p, m in look().items() if m and not (p == keep and m[1] == "dead")}
+            if not left:
+                return 0
+            if time.monotonic() >= kill_by:
+                return len(left)
+            for p, (parent, state) in left.items():
+                if state != "dead":
+                    k.send(p, sid, signal.SIGKILL)
+                elif parent == me:
+                    _reap(p)
+            time.sleep(0.005)
+    except OSError:
+        return -1
 
 
 DIR_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+O_PATH = getattr(os, "O_PATH", 0)
 
 
 def _open_dir(name, dir_fd):
-    """A folder in DIR_FD, never through a link; one the script made unreadable is made the owner's first."""
+    """A folder in DIR_FD, never through a link (O_NOFOLLOW). One the script made unreadable (mkdir with mode 0) is
+    made the owner's first through a descriptor of that very entry, never by its name again: O_PATH|O_NOFOLLOW (a link
+    there is the link itself, and refused), checked to be a folder, chmodded and opened again through /proc/self/fd."""
     try:
         fd = os.open(name, DIR_FLAGS, dir_fd=dir_fd)
     except PermissionError:
-        os.chmod(name, 0o700, dir_fd=dir_fd)        # (seen as a folder, not a link, and nothing of the run is left)
-        fd = os.open(name, DIR_FLAGS, dir_fd=dir_fd)
+        fd = _open_unreadable(name, dir_fd)
     try:
         if stat.S_IMODE(os.fstat(fd).st_mode) & 0o700 != 0o700:
             os.fchmod(fd, 0o700)
@@ -669,9 +826,24 @@ def _open_dir(name, dir_fd):
     return fd
 
 
-def remove_tree(path):
+def _open_unreadable(name, dir_fd):
+    if not O_PATH:          # (no O_PATH: not Linux, this Mac's tests) the entry itself, a link never followed
+        os.chmod(name, 0o700, dir_fd=dir_fd, follow_symlinks=False)
+        return os.open(name, DIR_FLAGS, dir_fd=dir_fd)
+    pfd = os.open(name, O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dir_fd)
+    try:
+        if not stat.S_ISDIR(os.fstat(pfd).st_mode):
+            raise NotADirectoryError(errno.ENOTDIR, "not a folder", name)
+        os.chmod(f"/proc/self/fd/{pfd}", 0o700)
+        return os.open(f"/proc/self/fd/{pfd}", DIR_FLAGS & ~os.O_NOFOLLOW)
+    finally:
+        os.close(pfd)
+
+
+def remove_tree(path, deadline=None):
     """Remove PATH and everything in it, never following a link: by descriptor, one folder at a time (the way back up
-    is each folder's own ..), so any depth takes a few descriptors. True when it's gone; on any error it stops."""
+    is each folder's own ..), so any depth takes a few descriptors. True when it's gone; on any error, or once DEADLINE
+    (time.monotonic) has passed, it stops."""
     parent, name = os.path.split(os.path.abspath(path))
     try:
         base = os.open(parent, DIR_FLAGS & ~getattr(os, "O_NOFOLLOW", 0))
@@ -685,6 +857,8 @@ def remove_tree(path):
         cur = _open_dir(name, base)
         stack = [[name, None]]                      # [folder's name, its subfolders still to remove]
         while True:
+            if deadline is not None and time.monotonic() > deadline:
+                return False
             frame = stack[-1]
             if frame[1] is None:
                 frame[1] = []
@@ -754,7 +928,7 @@ def run(status_fd, cmd, k=None):
         scratch = tempfile.mkdtemp(prefix=SCRATCH_PREFIX)
     except OSError as e:
         return fail(status_fd, "scratch", e)
-    me = os.getpid()
+    me, pid = os.getpid(), None
     try:
         try:
             pid = os.fork()
@@ -765,26 +939,20 @@ def run(status_fd, cmd, k=None):
         st["child"] = pid
         if st["stop"]:
             kill_group(pid)
-        try:
-            os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
-        except ChildProcessError:
-            pass
+        r = wait_leader(pid)                            # (every other child reaped meanwhile)
         kill_group(pid)                                 # its group, while the leader's zombie still holds its id
-        try:
-            _, status = os.waitpid(pid, 0)
-            st["child"] = None
-            code = os.waitstatus_to_exitcode(status) if hasattr(os, "waitstatus_to_exitcode") else (
-                os.WEXITSTATUS(status) if os.WIFEXITED(status) else -os.WTERMSIG(status))
-        except ChildProcessError:
-            st["child"] = None
-            code = CANT_CONFINE
         if st["stop"]:
             return 128 + st["stop"]
-        return 128 - code if code < 0 else code
+        return exit_code(r)
     finally:
         if os.getpid() == me:
-            end_all(children=k.children)
-            remove_tree(scratch)
+            left = end_session(k, pid, keep=pid) if pid else 0
+            st["child"] = None                          # (the leader's number is free once it's reaped)
+            if pid:
+                _reap(pid)
+            if left == 0:
+                remove_tree(scratch, time.monotonic() + REMOVE_S)
+            say(status_fd, "end clean" if left == 0 else f"end left {left}" if left > 0 else "end unknown")
 
 
 USAGE = ("usage: read_only_confine.py --status-fd N -- COMMAND [ARGS...]\n"

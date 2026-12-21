@@ -2045,41 +2045,59 @@ CLAIMS = [
                     r"The Mac sends the program with every run, so a computer built before it existed gets it too, with "
                     r"no rebuild",
      lambda m: ro_wired()),
-    ("SECURITY.md", r"Landlock, at the best ABI the kernel has, handling every filesystem right of that ABI: read and run "
-                    r"everywhere but `/dev`; every right in a fresh scratch folder \(the script's `\$TMPDIR`, removed "
-                    r"after the run without following a link\); in `/dev`, `/dev/null` \(read and write\) and "
-                    r"`/dev/zero`, `full`, `random` and `urandom` \(read\), and no other device",
+    ("SECURITY.md", r"Landlock, at the best ABI the kernel has \(ABI (3), Linux 6\.2, or later: an older one can't keep an "
+                    r"open with `O_TRUNC` from emptying a file the script can only read, so the run is refused\)",
+     lambda m: ro_abi_floor(int(m[1]))),
+    ("SECURITY.md", r"handling every filesystem right of that ABI: read and run everywhere but `/dev`; every right in a "
+                    r"fresh scratch folder \(the script's `\$TMPDIR`, removed after the run without following a link\); "
+                    r"in `/dev`, `/dev/null` \(read and write\) and `/dev/zero`, `full`, `random` and `urandom` \(read\), "
+                    r"and no other device",
      lambda m: ro_files()),
     ("SECURITY.md", r"Landlock doesn't govern a file's mode, owner, times or extended attributes, so its seccomp filter "
                     r"refuses those calls everywhere \(the scratch folder included\), and the `ioctl`s that set a file's "
-                    r"flags; below Landlock ABI 3 it refuses `truncate` by path too",
+                    r"flags\.",
      lambda m: ro_metadata()),
     ("SECURITY.md", r"No Unix socket but a stream socket pair between its own processes \(so no display, session bus or "
                     r"accessibility bus, by path or abstract name\); the desktop's variables \(`DISPLAY`, "
                     r"`WAYLAND_DISPLAY`, `XAUTHORITY`, `DBUS_SESSION_BUS_ADDRESS`, `AT_SPI_BUS_ADDRESS`, `SSH_AUTH_SOCK`\) "
-                    r"left out; no `ptrace`, `process_vm_readv` or `process_vm_writev`, `pidfd_getfd`; a signal only as a "
-                    r"check \(signal 0\) or to the sender's own process group; no SysV shared memory, message queues or "
+                    r"left out; no `ptrace`, `process_vm_readv` or `process_vm_writev`, `pidfd_getfd`; `kill` only as a "
+                    r"check \(signal 0\) or to the sender's own process group, and a check to a process outside the run "
+                    r"works below Landlock ABI (6) and is refused from ABI 6 \(Linux 6\.12\), where Landlock keeps every "
+                    r"signal inside the run; a thread's signal \(`tkill`, `tgkill`\) or a queued one only as a check or, "
+                    r"for a thread, SIGURG, below ABI 6, and any from ABI 6; no SysV shared memory, message queues or "
                     r"semaphores \(the display's shared memory among them\), no POSIX message queues or keyrings; no "
                     r"`io_uring`, `bpf` or `perf_event_open`; no new session",
-     lambda m: ro_desktop()),
+     lambda m: ro_desktop() and ro_signals(int(m[1]))),
     ("SECURITY.md", r"With Landlock ABI (4) or later \(Ubuntu 24\.04's kernel\), TCP connects only to ports (80) and (443) "
-                    r"and binds nowhere, so the live view \(5900\) and a browser's DevTools port are out of reach; a TCP "
-                    r"Fast Open send, a connect Landlock's rule doesn't see, is refused\. Below ABI 4 it gets no IPv4 or "
-                    r"IPv6 socket at all, and the run's answer says so",
+                    r"and binds nowhere, so the live view \(5900\) and a browser's DevTools port are out of reach\.",
      lambda m: ro_network(int(m[1]), (int(m[2]), int(m[3])))),
-    ("SECURITY.md", r"the confinement's parent ends the script's process group and then every process left, round by "
-                    r"round \(it's their subreaper\)",
+    ("SECURITY.md", r"What Landlock's TCP rules don't see is refused: an IPv4 or IPv6 socket other than TCP \(a stream "
+                    r"socket, protocol 0 or 6\), UDP \(a datagram socket, protocol 0 or 17\) and ping's ICMP, so no MPTCP, "
+                    r"SCTP, UDP-Lite, raw or seqpacket socket; `listen` \(on a socket with no address it binds a port "
+                    r"itself\); a TCP Fast Open send, a connect made by a send\. Below ABI (4) it gets no IPv4 or IPv6 "
+                    r"socket at all, and the run's answer says so",
+     lambda m: ro_inet_kinds(int(m[1]))),
+    ("SECURITY.md", r"every process the script starts stays in its session \(a new one is refused\)\. When the script ends, "
+                    r"or the run is stopped \(its deadline, the connection gone\), the confinement's parent stops every "
+                    r"process of that session, round by round until a full look finds none running \(a stopped process "
+                    r"can't fork\), then kills and reaps them, whatever their process group, within a deadline; the VM's "
+                    r"half waits for it longer than that\. While the script runs, it reaps the orphans it inherits \(it's "
+                    r"their subreaper\), so none stays a zombie\. If processes are still there at the deadline, the "
+                    r"scratch folder is kept, and the answer says so in the Mac's own words",
      lambda m: ro_leaves_nothing()),
-    ("SECURITY.md", r"No Landlock, an architecture other than aarch64 or x86_64 \(another's calls, i386 and x32 among "
-                    r"them, are killed\), or any step that fails: the script doesn't run, and `sh` refuses it \(exit "
+    ("SECURITY.md", r"No Landlock, a Landlock older than ABI (3), an architecture other than aarch64 or x86_64 \(another's "
+                    r"calls, i386 and x32 among them, are killed\), or any step that fails: the script doesn't run, and "
+                    r"`sh` refuses it \(exit "
                     r"(\d+), \"(this computer can't confine a --read-only run: )STEP(; nothing ran\. Run it without "
                     r"--read-only, which takes the computer)\"",
-     lambda m: ro_fails_closed(int(m[1]), m[2] + "{step}" + m[3] + ".")),
+     lambda m: ro_fails_closed(int(m[2]), m[3] + "{step}" + m[4] + ".") and ro_abi_floor(int(m[1]))),
     ("SECURITY.md", r"Right before the script starts, the program checks that Landlock was applied and that "
                     r"`/proc/self/status` says `Seccomp: 2`",
      lambda m: ro_checked()),
-    ("SECURITY.md", r"or over UDP, which isn't limited \(DNS needs it\)",
-     lambda m: ro_bpf("aarch64", 4, "socket", 2, 2, 17) == "allow" and ro_bpf("x86_64", 4, "socket", 10, 2, 17) == "allow"),
+    ("SECURITY.md", r"or over UDP, which isn't limited \(DNS needs it: a UDP socket may bind a port and receive on it, and "
+                    r"send to any port\)",
+     lambda m: ro_bpf("aarch64", 4, "socket", 2, 2, 17) == "allow" and ro_bpf("x86_64", 4, "socket", 10, 2, 17) == "allow"
+     and "bind" not in ro_confiner().SYSCALLS["x86_64"] and "connect" not in ro_confiner().SYSCALLS["aarch64"]),
     ("SECURITY.md", r"`put`, `ssh` \(any role\), `rename`, `task start`, `browser profiles --new\|--delete`, `security apply`, "
                     r"`record\s+start\|stop`, `build --replace` \(and a computer elsewhere's `build`\) and `volume sync`, which "
                     r"reach the guest outside\s+the hub and the shell channel, refuse the same way",
@@ -5074,7 +5092,7 @@ def ro_confiner():
 
 def ro_bpf(machine, abi, call, *args, arch=None):
     """What the confinement's seccomp program answers to one call: allow, eperm, kill or a number (a small classic
-    BPF interpreter: loads from seccomp_data, jumps, returns)."""
+    BPF interpreter: loads from seccomp_data, AND with a constant, jumps, returns)."""
     m = ro_confiner()
     prog = m.seccomp_program(machine, abi)
     ins = [struct.unpack("<HBBI", prog[i:i + 8]) for i in range(0, len(prog), 8)]
@@ -5088,6 +5106,10 @@ def ro_bpf(machine, abi, call, *args, arch=None):
             return {m.RET_ALLOW: "allow", m.DENIED: "eperm", m.RET_KILL_PROCESS: "kill"}.get(k, k)
         if code == 0x20:
             a = struct.unpack_from("<I", data, k)[0]
+            pc += 1
+            continue
+        if code == 0x54:
+            a &= k
             pc += 1
             continue
         hit = a == k if code == 0x15 else a >= k if code == 0x35 else bool(a & k)
@@ -5122,10 +5144,63 @@ def ro_wired():
             and ro_guests())
 
 
+def ro_abi_floor(abi):
+    """Landlock ABI ABI (3) or later, or the run is refused (its own step, in the Mac's words), and from it TRUNCATE is
+    handled: the scratch folder and /dev/null alone get it."""
+    m = ro_confiner()
+    import vm_shell
+
+    def refused(have):
+        class K(m.Kernel):
+            def setsid(self):
+                pass
+
+            def prctl(self, option, *a):
+                return 1
+
+            def machine(self):
+                return "aarch64"
+
+            def landlock_abi(self):
+                return have
+
+            def close_from(self, low, keep):
+                pass
+
+            def landlock_create_ruleset(self, attr):
+                raise AssertionError("went on")
+        r, w = os.pipe()
+        try:
+            m.confine(K(), w, "/s", os.getppid(), {})
+        except m.Fail as f:
+            return f.step == "landlock_old"
+        except AssertionError:
+            return False
+        finally:
+            os.close(r)
+            os.close(w)
+        return False
+    plan = m.landlock_plan(abi, "/s", [("etc", True), ("vmlinuz", False)])
+    return (m.MIN_ABI == abi == 3 and refused(1) and refused(2) and "landlock_old" in vm_shell.CONFINE_STEPS
+            and "Linux 6.2" in vm_shell.CONFINE_STEPS["landlock_old"]
+            and all(raises_value(lambda a=a: m.landlock_plan(a, "/s", [])) and raises_value(
+                lambda a=a: m.seccomp_program("x86_64", a)) for a in (1, 2))
+            and m.fs_rights(abi) & m.FS_TRUNCATE
+            and sorted(r[1] for r in plan if r[0] == "path" and r[2] & m.FS_TRUNCATE) == ["/dev/null", "/s"])
+
+
+def raises_value(fn):
+    try:
+        fn()
+    except ValueError:
+        return True
+    return False
+
+
 def ro_files():
     m = ro_confiner()
     ok = True
-    for abi in range(1, m.KNOWN_ABI + 1):
+    for abi in range(m.MIN_ABI, m.KNOWN_ABI + 1):
         plan = m.landlock_plan(abi, "/s", [("usr", True), ("etc", True), ("vmlinuz", False)])
         paths = {r[1]: r[2] for r in plan if r[0] == "path"}
         ok = ok and (paths["/"] == m.FS_READ_DIR and paths["/usr"] == m.READ | m.FS_READ_DIR
@@ -5149,8 +5224,7 @@ def ro_metadata():
             and all(ro_bpf("x86_64", 4, c) == "eperm" for c in calls)
             and all(ro_bpf("aarch64", 4, c) == "eperm" for c in calls if c in m.SYSCALLS["aarch64"])
             and all(ro_both(4, "ioctl", 3, v) == {"eperm"} for v in m.FS_IOCTLS.values())
-            and "FS_IOC_SETFLAGS" in m.FS_IOCTLS
-            and ro_both(2, "truncate") == {"eperm"} and ro_both(3, "truncate") == {"allow"})
+            and "FS_IOC_SETFLAGS" in m.FS_IOCTLS)
 
 
 def ro_desktop():
@@ -5164,9 +5238,31 @@ def ro_desktop():
                                                           "pidfd_getfd", "shmget", "shmat", "msgget", "semget",
                                                           "mq_open", "add_key", "keyctl", "io_uring_setup", "bpf",
                                                           "perf_event_open", "setsid"))
-            and ro_both(4, "kill", 1234, 15) == {"eperm"} and ro_both(4, "kill", 1234, 0) == {"allow"}
-            and ro_both(4, "kill", 0, 9) == {"allow"} and ro_both(4, "kill", -1, 9) == {"eperm"}
-            and ro_both(4, "tgkill", 1234, 1235, 9) == {"eperm"} and ro_both(4, "pidfd_send_signal", 5, 9, 0, 0) == {"eperm"})
+            and "setsid" in m.ALWAYS_DENIED)
+
+
+def ro_signals(scoped):
+    """kill: a check or its own group, at every ABI; a check to outside refused by Landlock from ABI SCOPED (6:
+    SCOPE_SIGNAL); tkill/tgkill a check or SIGURG (23) below it, any from it; the queued ones a check below it, any
+    from it; pidfd_send_signal a check only."""
+    m = ro_confiner()
+    below = [a for a in range(m.MIN_ABI, scoped)]
+    at = [a for a in range(scoped, m.KNOWN_ABI + 1)]
+    every = below + at
+    return (scoped == 6 and m.SIGURG == 23
+            and all(len(m.ruleset_attr(a)) == 24 and struct.unpack("<QQQ", m.ruleset_attr(a))[2] & m.SCOPE_SIGNAL
+                    for a in at) and all(len(m.ruleset_attr(a)) < 24 for a in below)
+            and all(ro_both(a, "kill", 1234, 15) == {"eperm"} and ro_both(a, "kill", 1234, 0) == {"allow"}
+                    and ro_both(a, "kill", 0, 9) == {"allow"} and ro_both(a, "kill", -1, 9) == {"eperm"}
+                    and ro_both(a, "pidfd_send_signal", 5, 9, 0, 0) == {"eperm"}
+                    and ro_both(a, "pidfd_send_signal", 5, 0, 0, 0) == {"allow"} for a in every)
+            and all(ro_both(a, "tkill", 1234, 9) == {"eperm"} and ro_both(a, "tkill", 1234, 23) == {"allow"}
+                    and ro_both(a, "tkill", 1234, 0) == {"allow"} and ro_both(a, "tgkill", 1, 2, 9) == {"eperm"}
+                    and ro_both(a, "tgkill", 1, 2, 23) == {"allow"} and ro_both(a, "rt_sigqueueinfo", 1, 23, 0) == {"eperm"}
+                    and ro_both(a, "rt_tgsigqueueinfo", 1, 2, 10, 0) == {"eperm"} for a in below)
+            and all(ro_both(a, "tkill", 1234, 9) == {"allow"} and ro_both(a, "tgkill", 1, 2, 15) == {"allow"}
+                    and ro_both(a, "rt_sigqueueinfo", 1, 10, 0) == {"allow"}
+                    and ro_both(a, "rt_tgsigqueueinfo", 1, 2, 10, 0) == {"allow"} for a in at))
 
 
 def ro_network(abi, ports):
@@ -5179,16 +5275,49 @@ def ro_network(abi, ports):
             and struct.unpack("<QQ", m.ruleset_attr(abi))[1] == m.NET_BIND_TCP | m.NET_CONNECT_TCP
             and ro_both(abi, "socket", 2, 1, 0) == {"allow"} and ro_both(abi - 1, "socket", 2, 1, 0) == {"eperm"}
             and ro_both(abi - 1, "socket", 10, 1, 0) == {"eperm"}
-            and ro_both(abi, "sendto", 3, 0, 1, m.MSG_FASTOPEN, 0, 0) == {"eperm"}
             and "so the confined run had no network at all" in raw("lib/vm_shell.py"))
 
 
+def ro_inet_kinds(abi):
+    """From ABI ABI (4): IPv4 and IPv6 sockets only TCP (stream, 0 or 6), UDP (datagram, 0 or 17) and ping (datagram,
+    ICMP for IPv4, ICMPv6 for IPv6), the type's NONBLOCK and CLOEXEC flags aside; listen and a Fast Open send refused at
+    every ABI; below ABI 4 no IPv4 or IPv6 socket."""
+    m = ro_confiner()
+    flags = m.SOCK_NONBLOCK | m.SOCK_CLOEXEC
+    allowed = [(2, 1, 0), (2, 1, 6), (10, 1, 0), (10, 1, 6), (2, 2, 0), (2, 2, 17), (10, 2, 17), (2, 2, 1), (10, 2, 58),
+               (2, 1 | flags, 0), (10, 2 | m.SOCK_NONBLOCK, 17), (2, 1 | m.SOCK_CLOEXEC, 6)]
+    refused = [(2, 1, 262), (10, 1, 262), (2, 1 | flags, 262), (2, 1, 132), (10, 5, 132), (2, 5, 0), (2, 3, 1),
+               (10, 3, 58), (2, 2, 136), (10, 2, 136), (2, 6, 0), (2, 10, 0), (2, 2, 58), (10, 2, 1), (2, 1, 17),
+               (2, 2, 6), (2, 1 | 0x100, 0), (2, 1, 1 << 32 | 262)]
+    return (abi == 4 and all(ro_both(abi, "socket", *a) == {"allow"} for a in allowed)
+            and all(ro_both(a, "socket", *r) == {"eperm"} for a in range(abi, m.KNOWN_ABI + 1) for r in refused)
+            and all(ro_both(abi - 1, "socket", *a) == {"eperm"} for a in allowed)
+            and all(ro_both(a, "listen", 3, 1) == {"eperm"} for a in range(m.MIN_ABI, m.KNOWN_ABI + 1))
+            and ro_both(abi, "sendto", 3, 0, 1, m.MSG_FASTOPEN, 0, 0) == {"eperm"}
+            and ro_both(abi, "sendmsg", 3, 0, m.MSG_FASTOPEN) == {"eperm"})
+
+
 def ro_leaves_nothing():
+    """setsid refused, so the session holds the run; the run waits through wait_leader (every other child reaped),
+    ends the session (end_session: SIGSTOP rounds, then SIGKILL and reaping) before the scratch folder goes, only when
+    none is left, and says how it went; the VM half waits longer than that whole end, and the Mac words what isn't
+    clean."""
+    m = ro_confiner()
+    import vm_shell
+    import vm_shell_guest
     src = raw("guests/ubuntu/read_only_confine.py")
     run = src[src.index("def run(status_fd, cmd, k=None):"):src.index("USAGE = ")]
-    return ("k.prctl(PR_SET_CHILD_SUBREAPER, 1)" in run and "kill_group(pid)" in run
-            and "end_all(children=k.children)" in run and run.index("end_all(children=k.children)") < run.index("remove_tree(scratch)")
-            and "PR_SET_PDEATHSIG, signal.SIGKILL" in src)
+    end = src[src.index("def end_session("):src.index("DIR_FLAGS = ")]
+    return ("setsid" in m.ALWAYS_DENIED and "k.prctl(PR_SET_CHILD_SUBREAPER, 1)" in run
+            and run.index("r = wait_leader(pid)") < run.index("left = end_session(k, pid, keep=pid)")
+            < run.index("if left == 0:\n                remove_tree(scratch") < run.index('say(status_fd, "end clean"')
+            and "waitid(os.P_ALL, 0, os.WEXITED | os.WNOWAIT)" in src
+            and end.index("k.send(p, sid, signal.SIGSTOP)") < end.index("k.send(p, sid, signal.SIGKILL)")
+            and "PR_SET_PDEATHSIG, signal.SIGKILL" in src
+            and vm_shell_guest.CONFINED_KILL_AFTER > m.END_S + m.REMOVE_S + 2
+            and vm_shell_guest.CONFINED_KILL_AFTER + vm_shell_guest.KILL_WAIT + vm_shell_guest.DRAIN_S + 3 <= 30
+            and "CONFINED_KILL_AFTER if confine else KILL_AFTER" in raw("lib/vm_shell_guest.py")
+            and set(vm_shell.CONFINE_END_NOTES) == {"left", "unknown"} and vm_shell.CONFINE_ENDS[0] == "clean")
 
 
 GETPID = {"x86_64": 39, "aarch64": 172}
@@ -5206,6 +5335,7 @@ def ro_fails_closed(code, words):
             and ro_bpf("x86_64", 4, GETPID["x86_64"] | m.X32_SYSCALL_BIT) == "kill"
             and all(ro_bpf(mach, 4, nr) == "allow" for mach, nr in GETPID.items())
             and 'raise Fail("landlock_abi", "no Landlock in this kernel (or it\'s turned off)")' in raw("guests/ubuntu/read_only_confine.py")
+            and 'raise Fail("landlock_old", ' in raw("guests/ubuntu/read_only_confine.py")
             and 'return {**err, "status": "refused", "kind": "confine", "step": rep["step"]' in raw("lib/vm_shell.py"))
 
 

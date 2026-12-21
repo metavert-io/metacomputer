@@ -1435,38 +1435,49 @@ On a computer whose guest names a confinement in its manifest (`parts.read_only_
 before it existed gets it too, with no rebuild. It runs as the script's parent and confines the script before it
 starts:
 
-- **Files.** Landlock, at the best ABI the kernel has, handling every filesystem right of that ABI: read and run
-  everywhere but `/dev`; every right in a fresh scratch folder (the script's `$TMPDIR`, removed after the run without
-  following a link); in `/dev`, `/dev/null` (read and write) and `/dev/zero`, `full`, `random` and `urandom` (read),
-  and no other device. Landlock doesn't govern a file's mode, owner, times or extended attributes, so its seccomp
-  filter refuses those calls everywhere (the scratch folder included), and the `ioctl`s that set a file's flags; below
-  Landlock ABI 3 it refuses `truncate` by path too.
+- **Files.** Landlock, at the best ABI the kernel has (ABI 3, Linux 6.2, or later: an older one can't keep an open
+  with `O_TRUNC` from emptying a file the script can only read, so the run is refused), handling every filesystem
+  right of that ABI: read and run everywhere but `/dev`; every right in a fresh scratch folder (the script's
+  `$TMPDIR`, removed after the run without following a link); in `/dev`, `/dev/null` (read and write) and
+  `/dev/zero`, `full`, `random` and `urandom` (read), and no other device. Landlock doesn't govern a file's mode,
+  owner, times or extended attributes, so its seccomp filter refuses those calls everywhere (the scratch folder
+  included), and the `ioctl`s that set a file's flags.
 - **The desktop.** No Unix socket but a stream socket pair between its own processes (so no display, session bus or
   accessibility bus, by path or abstract name); the desktop's variables (`DISPLAY`, `WAYLAND_DISPLAY`, `XAUTHORITY`,
   `DBUS_SESSION_BUS_ADDRESS`, `AT_SPI_BUS_ADDRESS`, `SSH_AUTH_SOCK`) left out; no `ptrace`, `process_vm_readv` or
-  `process_vm_writev`, `pidfd_getfd`; a signal only as a check (signal 0) or to the sender's own process group; no
-  SysV shared memory, message queues or semaphores (the display's shared memory among them), no POSIX message queues
-  or keyrings; no `io_uring`, `bpf` or `perf_event_open`; no new session; no other process's priority, scheduling or
-  limits.
+  `process_vm_writev`, `pidfd_getfd`; `kill` only as a check (signal 0) or to the sender's own process group, and a
+  check to a process outside the run works below Landlock ABI 6 and is refused from ABI 6 (Linux 6.12), where Landlock
+  keeps every signal inside the run; a thread's signal (`tkill`, `tgkill`) or a queued one only as a check or, for a
+  thread, SIGURG, below ABI 6, and any from ABI 6; no SysV shared memory, message queues or semaphores (the display's
+  shared memory among them), no POSIX message queues or keyrings; no `io_uring`, `bpf` or `perf_event_open`; no new
+  session; no other process's priority, scheduling or limits.
 - **The network.** With Landlock ABI 4 or later (Ubuntu 24.04's kernel), TCP connects only to ports 80 and 443 and
-  binds nowhere, so the live view (5900) and a browser's DevTools port are out of reach; a TCP Fast Open send, a
-  connect Landlock's rule doesn't see, is refused. Below ABI 4 it gets no IPv4 or IPv6 socket at all, and the run's
-  answer says so.
-- **What it leaves running.** Nothing: when the script ends, or the run is stopped (its deadline, the connection
-  gone), the confinement's parent ends the script's process group and then every process left, round by round (it's
-  their subreaper).
-- **Fail closed.** No Landlock, an architecture other than aarch64 or x86_64 (another's calls, i386 and x32 among
-  them, are killed), or any step that fails: the script doesn't run, and `sh` refuses it (exit 125, "this computer
-  can't confine a --read-only run: STEP; nothing ran. Run it without --read-only, which takes the computer", STEP in
-  the Mac's own words). Right before the script starts, the program checks that Landlock was applied and that
-  `/proc/self/status` says `Seccomp: 2`.
+  binds nowhere, so the live view (5900) and a browser's DevTools port are out of reach. What Landlock's TCP rules
+  don't see is refused: an IPv4 or IPv6 socket other than TCP (a stream socket, protocol 0 or 6), UDP (a datagram
+  socket, protocol 0 or 17) and ping's ICMP, so no MPTCP, SCTP, UDP-Lite, raw or seqpacket socket; `listen` (on a
+  socket with no address it binds a port itself); a TCP Fast Open send, a connect made by a send. Below ABI 4 it gets
+  no IPv4 or IPv6 socket at all, and the run's answer says so.
+- **What it leaves running.** Nothing it can find: every process the script starts stays in its session (a new one is
+  refused). When the script ends, or the run is stopped (its deadline, the connection gone), the confinement's parent
+  stops every process of that session, round by round until a full look finds none running (a stopped process can't
+  fork), then kills and reaps them, whatever their process group, within a deadline; the VM's half waits for it longer
+  than that. While the script runs, it reaps the orphans it inherits (it's their subreaper), so none stays a zombie.
+  If processes are still there at the deadline, the scratch folder is kept, and the answer says so in the Mac's own
+  words ("confined": `end` `left`, or `unknown` when the confinement didn't say).
+- **Fail closed.** No Landlock, a Landlock older than ABI 3, an architecture other than aarch64 or x86_64 (another's
+  calls, i386 and x32 among them, are killed), or any step that fails: the script doesn't run, and `sh` refuses it
+  (exit 125, "this computer can't confine a --read-only run: STEP; nothing ran. Run it without --read-only, which
+  takes the computer", STEP in the Mac's own words). Right before the script starts, the program checks that Landlock
+  was applied and that `/proc/self/status` says `Seccomp: 2`.
 
 What it doesn't stop: reading anything the desktop user can read (browser profiles, the display's cookie) and sending
-it out on ports 80 and 443, or over UDP, which isn't limited (DNS needs it); using CPU, memory and processes; and
-holding a lock on a file it can read for as long as it runs. It's a confinement against acting, not against reading.
-Inside it, `kill PID` and job control's `kill %N` can't stop one child (`timeout` can: it signals its own process
-group), and `chmod`, `touch` (of a new file too) and a restored file time (`cp -p`, `tar x` without `-m`) fail, the
-scratch folder's too. `tests/live/read_only_confine_check.sh` checks it on a running computer.
+it out on ports 80 and 443, or over UDP, which isn't limited (DNS needs it: a UDP socket may bind a port and receive
+on it, and send to any port); using CPU, memory and processes; and holding a lock on a file it can read for as long as
+it runs. It's a confinement against acting, not against reading. Inside it, `kill PID` and job control's `kill %N`
+can't stop one child (`timeout` can: it signals its own process group), below Landlock ABI 6 `raise()` and
+`pthread_kill` work only with SIGURG (Go's runtime uses it to preempt its own threads), and `chmod`, `touch` (of a new
+file too) and a restored file time (`cp -p`, `tar x` without `-m`) fail, the scratch folder's too.
+`tests/live/read_only_confine_check.sh` checks it on a running computer.
 
 ## Lessons from your own sessions (`metacomputer learn`)
 
