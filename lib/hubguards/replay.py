@@ -1,7 +1,8 @@
 """Uncertain outcomes are reconciled, never replayed (REPLAY_GUARD; SECURITY.md "Uncertain outcomes").
 
 An acting call can end without anyone knowing whether it took effect: the driver says it couldn't confirm it (its
-structured effect, or the fixed words of a run_steps step's message where there's none), the call ended in an error
+structured effect, the fixed words of a run_steps step's message where there's none, or a batch step that failed once
+its input could have gone out: its action or expect phase), the call ended in an error
 after it may have reached the driver (the driver's own, or a check of the hub's that rewrote its answer), its answer
 never arrived (the driver connection dropped, the answer was too complex for the hub or was withheld), its client gave
 up on it (cancelled, or went away), or the hub stopped with it in flight. A call still running past the hub's deadline
@@ -22,8 +23,9 @@ A mark is kept per place (replay_units): each window it could be on, a browser t
 with no window named, or a place the hub can't name (ANY), each ended by its own read. What counts as a read
 (READ_TOOLS): get_window_state, verify_state, get_browser_state (the tabs it names or reports too), zoom and
 get_desktop_state (every place), each answered without an error to a client still waiting for it, from when it was
-sent; inside a batch, a read written as a step, a check (expect, wait_for) after the step on its window, and the
-batch's observe of its window. get_accessibility_tree (a list of processes and windows), list_windows and
+sent; inside a batch, its observe, a zoom written after its last action (the one read step the driver runs: it skips
+a read between actions, batch_steps.reads_run), and a check (expect, wait_for) after the step on its window.
+get_accessibility_tree (a list of processes and windows), list_windows and
 parse_visual_regions (it parses an earlier capture) show no window's current contents, so they don't count.
 
 For the hub's own restart, each covered call leaves a small marker in the hub's state folder (RUN_DIR/hub/inflight/:
@@ -70,18 +72,28 @@ UNCERTAIN_EFFECTS = {"unverifiable", "suspected_noop", "partial"}
 # structured effect (a run_steps step's message, a failed batch's lines), and only in its fixed forms: "...); not
 # verified — confirm with a screenshot", "dispatched, not verified —", "so no pointer was moved. Not verified —..."
 # (cut short too), "the scroll position is not verified, so confirm", "— the write may not have committed.", and its
-# effect names. Quoted parts (element names, the VM's words) are taken out first (strip_quoted).
+# effect names. Quoted parts (element names, the VM's words) are taken out first, line by line (strip_line).
 UNCERTAIN_WORDS = re.compile(
     r"(?i)(?:\);|\bdispatched,|\bwas moved\.|\bposition is)\s+not verified(?=\s*(?:—|–|-{1,2}|\.{3}|…)|,\s*so confirm\b)"
     r"|— the write may not have committed\."
     r"|\bunverifiable\b|\bdid not settle\b|\bsuspected_noop\b")
-QUOTED = re.compile(r'"(?:[^"\\]|\\.)*"|“[^”]*”')
+# The driver puts a name inside "..." as it is, without escaping it: a quote pairs only within its line, and a
+# backslash is no escape. A line left with a quote it can't pair (a name holding one: 15" Laptop) can't be read.
+QUOTED = re.compile(r'"[^"\n]*"|“[^”\n]*”')
+# Where an answer's own read begins, on a line of its own after the driver's lines: "observation: ..." (a batch's
+# observe) or "recovery read: ..." (the read after a failed step). What follows is the VM's text, whose quotes are
+# its own and needn't pair; the driver's words still count there.
+OBSERVED = re.compile(r"(?:observation|recovery read):")
 # A failed batch's answer (no structured steps): its first line, then one line per step that ran, "N. tool ok:
-# message", and the failing one "N. tool ERROR (kind): message". A batch the driver refused as a whole: nothing ran.
+# message", and the failing one "N. tool ERROR (phase): reason", the phase where it failed: wait_for and find before
+# anything was sent, action while it was being sent, expect after it was. A batch the driver refused as a whole:
+# nothing ran.
 FAILED_BATCH_HEAD = re.compile(r"run_steps: step (\d{1,3}) of (\d{1,3}) failed; (\d{1,3}) step\(s\) ran before it, "
                                r"(\d{1,3}) not run")
 REJECTED_HEAD = re.compile(r"run_steps rejected before running anything")
-FAILED_BATCH_LINE = re.compile(r"(?m)^(\d{1,3})\. ([a-z_]{1,40}) (ok:|ERROR\b)(.*)$")
+FAILED_BATCH_LINE = re.compile(r"(\d{1,3})\. ([a-z_]{1,40}) (ok:|ERROR\b)(.*)")
+FAILED_PHASE = re.compile(r" \((wait_for|find|action|expect)\):")
+NOTHING_SENT = ("wait_for", "find")             # the phases that fail before the step's input goes out
 # What doesn't make two calls different: where they're aimed (the mark's place), the session label, how the input
 # is delivered, and a step's own checks.
 IGNORED = {"session", "delivery_mode", "foreground_fallback", "delay_ms", "timeout_ms", "pid", "window_id", "app",
@@ -100,7 +112,7 @@ KEY_ALIASES = {"enter": "return", "kp_enter": "return", "esc": "escape", "contro
 ANY = ("any",)                     # a place the hub can't name (the desktop, a window named by app or title, none)
 # The reads that end a mark (the module's docstring says what counts, and why the other read-only tools don't).
 READ_TOOLS = {"get_window_state", "verify_state", "get_browser_state", "zoom", "get_desktop_state"}
-STEP_READS = READ_TOOLS | {"screenshot"}   # a read written as a batch step (batch_steps.read_step's names)
+STEP_READS = READ_TOOLS | {"screenshot"}   # a read written as a batch step (batch_steps.read_step's), when it runs
 MISSING = {"ok": False, "unsure": True, "win": None}   # a step the driver's answer doesn't account for: can't tell
 
 
@@ -179,13 +191,52 @@ def overlaps(a, b):
     return True
 
 
-def strip_quoted(text):
-    """The driver's text with its quoted parts (element names, a field's words: the VM's) taken out."""
-    return QUOTED.sub('""', text)
+def strip_line(line):
+    """(one line of the driver's text with its quoted parts (element names, a field's words: the VM's) taken out,
+    whether every quote in it paired)."""
+    s, n = QUOTED.subn('""', line)
+    return s, s.count('"') == 2 * n and "“" not in s and "”" not in s
+
+
+def unsure_line(s, clean, obs):
+    """Does one line (strip_line's) leave an outcome uncertain: the driver's words outside quoted names, or, on a line
+    of the driver's own (before the answer's read: obs False), a quote it can't pair (its words can't be told from a
+    name's)?"""
+    return bool(UNCERTAIN_WORDS.search(s)) or not (clean or obs)
 
 
 def uncertain_words(text):
-    return isinstance(text, str) and bool(UNCERTAIN_WORDS.search(strip_quoted(text)))
+    """Does the driver's text leave an outcome uncertain (unsure_line), read line by line?"""
+    if not isinstance(text, str):
+        return False
+    obs = False
+    for line in text.split("\n"):
+        s, clean = strip_line(line)
+        obs = obs or (clean and bool(OBSERVED.match(s)))
+        if unsure_line(s, clean, obs):
+            return True
+    return False
+
+
+def step_lines(text):
+    """A batch's step lines ("N. tool ok: message", "N. tool ERROR (phase): reason") by step index: {index: [[tool,
+    "ok:" or "ERROR", the rest of its line, sure]]}, each line read on its own (strip_line). The lines after a step
+    line, up to the next one, are that step's too (a name can run on past a line break): it isn't sure when any of
+    them leaves the outcome uncertain (unsure_line; the VM's text after the answer's read begins is read for the words
+    only)."""
+    out, last, obs = {}, None, False
+    for line in text.split("\n"):
+        s, clean = strip_line(line)
+        x = FAILED_BATCH_LINE.fullmatch(s if clean else line)
+        if x:
+            last, obs = int(x.group(1)) - 1, False
+            out.setdefault(last, []).append([x.group(2), x.group(3), x.group(4), True])
+        elif last is None:
+            continue
+        obs = obs or (clean and bool(OBSERVED.match(s)))
+        if unsure_line(s, clean, obs):
+            out[last][-1][3] = False
+    return out
 
 
 def _where(places):
@@ -431,14 +482,16 @@ class Replay:
 
     def replay_running(self):
         """[(hash, places)] of the calls the hub counts as uncertain while they still run (cancelled, their client gone,
-        past the deadline): no read ends those, since a read can't show what hasn't happened yet. Each counts for at most
-        REPLAY_MARK_MAX_S from when it was sent; after that it's an ordinary mark from then, which a read ends."""
+        past the deadline): no read ends those, since a read can't show what hasn't happened yet. One whose client gave
+        up on it counts for at most REPLAY_MARK_MAX_S from when it was sent; after that it's an ordinary mark from then,
+        which a read ends. One past the deadline whose client still waits counts until its answer, which then decides
+        (no mark of the hub's own is left for the driver's word to undo)."""
         now, out = time.time(), []
         for pend in list(self.pending.values()):
             if not (pend.get("replay_unsure") or pend.get("replay_late")) or pend.get("replay_capped"):
                 continue
             t0 = pend.get("t0")
-            if not _time(t0) or now - t0 > REPLAY_MARK_MAX_S:
+            if pend.get("replay_unsure") and (not _time(t0) or now - t0 > REPLAY_MARK_MAX_S):
                 pend["replay_capped"] = True
                 self.replay_mark(pend.get("replay") or [], t0 + REPLAY_MARK_MAX_S if _time(t0) else now)
                 continue
@@ -758,9 +811,11 @@ class Replay:
         """The driver's word on each step it was sent (pacing's steps, as numbered for the driver): {"whole": None,
         "nothing" (it refused the batch before running anything) or "unclear" (its answer can't be matched to the
         steps), "steps": {index: {"ok", "unsure", "win"}}}. Fails toward uncertain: a step its answer doesn't account
-        for, accounts for twice, or names with another tool is unsure, and not ok. A batch that ran without an error
-        and has no structured steps ("run_steps: N/N steps ok"): each step by its line where the text has them, else
-        the text's words for all of them."""
+        for, accounts for twice, or names with another tool is unsure, and not ok; so is one it reports as not ok
+        without saying where it failed (a structured step), a failing step whose phase is action or expect (or isn't
+        given), and a step whose line can't be read (a quote that doesn't pair). A batch that ran without an error and
+        has no structured steps ("run_steps: N/N steps ok"): each step by its line where the text has them, else the
+        text's words for all of them."""
         steps = args.get("steps") if isinstance(args.get("steps"), list) else []
         n = len(steps)
         tools = [pacing.step_parts(st)[0] if isinstance(st, dict) else None for st in steps]
@@ -782,12 +837,14 @@ class Replay:
                 unsure = eff in UNCERTAIN_EFFECTS if isinstance(eff, str) else uncertain_words(s.get("message"))
                 same = tools[k] is None or not isinstance(s.get("tool"), str) or s["tool"] == tools[k]
                 win = (s.get("target") or {}).get("window") if isinstance(s.get("target"), dict) else None
-                out[k] = {"ok": s.get("ok") is True and same, "unsure": unsure or not same,
+                done = s.get("ok") is True
+                out[k] = {"ok": done and same, "unsure": unsure or not same or not done,
                           "win": win if isinstance(win, dict) else None}
             return {"whole": None, "steps": out}
-        lines = {}
-        for x in FAILED_BATCH_LINE.finditer(strip_quoted(text_of(res))):
-            lines.setdefault(int(x.group(1)) - 1, []).append((x.group(2), x.group(3), x.group(4)))
+        lines = step_lines(text_of(res))
+
+        def unsure_of(g):
+            return not all(x[3] for x in g)
         if not res.get("isError"):
             if not lines:                             # the driver says every step ran: its words decide for all
                 unsure = uncertain_words(text_of(res))
@@ -795,7 +852,7 @@ class Replay:
             for j in range(n):                        # one line each, "N. tool ok: ...", with that step's tool
                 g = lines.get(j, [])
                 one = len(g) == 1 and g[0][1] == "ok:" and (tools[j] is None or g[0][0] == tools[j])
-                out[j] = {"ok": one, "unsure": not one or any(uncertain_words(x[2]) for x in g), "win": None}
+                out[j] = {"ok": one, "unsure": not one or unsure_of(g), "win": None}
             return {"whole": None, "steps": out}
         blocks = text_blocks(res)
         head = blocks[0].lstrip() if blocks else ""
@@ -814,14 +871,16 @@ class Replay:
                 out[j] = {"ok": False, "unsure": bool(g), "win": None}
                 continue
             one = len(g) == 1 and g[0][1] == want and (tools[j] is None or g[0][0] == tools[j])
-            out[j] = {"ok": one and want == "ok:", "unsure": not one or any(uncertain_words(x[2]) for x in g),
-                      "win": None}
+            if want == "ERROR":                       # where it failed: before its input went out, or not
+                ph = FAILED_PHASE.match(g[0][2]) if one else None
+                one = one and ph is not None and ph.group(1) in NOTHING_SENT
+            out[j] = {"ok": one and want == "ok:", "unsure": not one or unsure_of(g), "win": None}
         return {"whole": None, "steps": out}
 
     def replay_batch_reads(self, report, args, sc, t0):
         """A batch's own reads, as reads from when it was sent: its observe of a window (unless the observe failed), and
-        each read written as a step that ran, of the one window it looked at (get_desktop_state's: every place).
-        Returns the window the observe read, or None."""
+        each read written as a step that the driver runs as one (step_walk's "read": a zoom after the last action) and
+        that ran, of the one window it looked at. Returns the window the observe read, or None."""
         observed = None
         obs = sc.get("observation") if isinstance(sc.get("observation"), dict) else None
         st = obs.get("state") if obs is not None and isinstance(obs.get("state"), dict) else None
@@ -831,9 +890,6 @@ class Replay:
         steps = (report or {}).get("steps") or {}
         for kind, j, tool, _a, wins in self.step_walk(args):
             if kind != "read" or tool not in STEP_READS or not (steps.get(j) or {}).get("ok"):
-                continue
-            if tool == "get_desktop_state":
-                self.replay_read(set(), t0, whole=True)
                 continue
             w = self.replay_one_window(wins)
             if w is not None:
@@ -883,9 +939,9 @@ class Replay:
 
     def replay_checked(self, places, last, checks, got, observed):
         """Did the batch read the one window this step ran on after it (last: its last step as sent)? Its observe of
-        that window; an expect at or after the step, or a wait_for or a read step after it, that passed and looked at
-        exactly that window (step_walk's candidates: the window it names, else the step's; for an expect that names
-        none, the window the driver says its step ran in)."""
+        that window; an expect at or after the step, or a wait_for or a read step that runs (step_walk's) after it,
+        that passed and looked at exactly that window (step_walk's candidates: the window it names, else the step's;
+        for an expect that names none, the window the driver says its step ran in)."""
         ws = {p[1] for p in places if p[0] == "w"}
         if len(ws) != 1 or ANY in places:
             return False
@@ -896,8 +952,6 @@ class Replay:
             info = got.get(j)
             if not info or not info["ok"] or (j < last if kind == "expect" else j <= last):
                 continue
-            if kind == "read" and tool == "get_desktop_state":
-                return True                               # a read of every place
             named = any(isinstance(c, dict) and c.get(k) not in (None, "") for k in ("pid", "window_id", "app", "window"))
             if kind == "expect" and not named and info["win"] is not None and _int(info["win"].get("window_id")):
                 if info["win"]["window_id"] == w:

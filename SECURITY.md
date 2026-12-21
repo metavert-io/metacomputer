@@ -663,13 +663,22 @@ the hub enforces it (`lib/hubguards/replay.py`).
   in the driver's own fixed forms ("…); not verified — confirm with a screenshot", "dispatched, not verified —",
   "— the write may not have committed.", and its effect names), once quoted text is taken out, so a button named
   "Email not verified" doesn't make a confirmed click uncertain (every uncertain step message and failed-batch line
-  in the sessions measured is in one of those forms). A batch's answer has to account for each step it was
+  in the sessions measured is in one of those forms). Quoted text is taken out line by line, as the driver writes
+  it: it puts a name inside quotes as it is, without escaping it, so a quote pairs only within its line and a
+  backslash is no escape (`C:\`). A line of the driver's own that keeps a quote it can't pair (a name like
+  `15" Laptop`) makes its step uncertain, since its words can't be told from the name's. The lines after a step's
+  line, up to the next step's, are that step's too (a name can run past a line break). The read at the end of a
+  batch's answer (`observation: …`, `recovery read: …`) is the VM's text: its quotes needn't pair, but the driver's
+  words there still count, for the step before it. A batch's answer has to account for each step it was
   sent, once and with that step's tool: a step it leaves out, reports twice or names with another tool is uncertain,
-  and a later line never clears an earlier one. A failed batch's first line has to agree with the batch (its step
-  count, the failing step, the steps that ran); a failed batch whose answer can't be matched to its steps makes all
-  of its covered steps uncertain. A batch the driver refused before running anything isn't. A batch that ran
-  without an error but gave no structured steps is read by its lines (`N. tool ok: message`, one per step, the
-  same rules), or with none, by its words for every step.
+  and a later line never clears an earlier one; so is a structured step it reports as not ok, which doesn't say where
+  it failed. A failed batch's first line has to agree with the batch (its step count, the failing step, the steps
+  that ran); a failed batch whose answer can't be matched to its steps makes all of its covered steps uncertain. Its
+  failing step's line says where it failed (`N. tool ERROR (phase): reason`): at `wait_for` or `find` nothing was
+  sent, so it isn't uncertain; at `action` (while its input went out) or `expect` (after it did: an expect that
+  timed out after a click on "Pay"), or with no phase named, it is. A batch the driver refused before running
+  anything isn't. A batch that ran without an error but gave no structured steps is read by its lines
+  (`N. tool ok: message`, one per step, the same rules), or with none, by its words for every step.
 - It ended in a JSON-RPC error after it was sent: the driver's own, or the one the hub puts in place of its answer
   when a check of the answer (card masking, a site's keys) can't finish. An error the hub made before sending it (a
   refusal) isn't.
@@ -680,8 +689,9 @@ the hub enforces it (`lib/hubguards/replay.py`).
   mark, from then, which a read ends. When its answer comes, its mark starts again from then, and nothing in that
   answer is a read: nobody saw it (a cancelled read, or a cancelled batch's `observe`, ends nothing).
 - It was still running 120 s after it was sent (the hub's deadline: about three times the slowest batch measured,
-  43 s at the 99.9th percentile, 65 s at most). While such a call still runs, no read counts either; its client is
-  still waiting, so when its answer comes, the driver's word decides, as for any call.
+  43 s at the 99.9th percentile, 65 s at most). While such a call still runs, no read counts either, however long it
+  runs: its client is still waiting, so when its answer comes, the driver's word decides, as for any call. It has no
+  30-minute limit, so it never leaves a mark of the hub's own that a confirmed answer would have to undo.
 - The hub stopped with it in flight. While a covered call runs, it has a small marker in the hub's own folder on
   your Mac (`RUN_DIR/hub/inflight/`, a 0600 file in a 0700 folder) holding when it was sent and the places it could
   reach (each window id with its pids, pids with no window named, or "any" for a browser tab or a place the hub
@@ -731,12 +741,16 @@ and binds its target to the window it read, so a refusal on a tab whose window t
 (it parses an earlier capture) don't count: none of them shows a window's contents now.
 
 A batch's own reads count as reads from when it was sent: its `observe` of a window (whether or not the batch held a
-covered step) and a read written as a step that ran (`get_window_state`, a screenshot, `zoom` and the like) of the
-one window it names. Inside a batch, an uncertain step is settled at once only by a check that read that step's own
-window after the step: its own `expect`, a later step's `expect` or `wait_for`, or a later read step, that passed
-and looked at exactly that window, or the batch's `observe` of it. A check of another window, or of windows the hub
-can't narrow to one, settles nothing. Where the driver reports the window a step ran in, that's the window marked. A
-mark the hub can't place on a window (the desktop, a window named only by app or title) ends at any read.
+covered step) and a `zoom` written after its last action that ran, of the one window it names. Only the reads the
+driver runs count: it skips a read written between actions, and after the last action the latest `get_window_state`
+or screenshot is the observation, a `zoom` runs after it, and any other read is dropped (`get_desktop_state` as a
+step never runs); `lib/batch_steps.py` reads a batch that way for the hub's other guards too. Inside a batch, an
+uncertain step is settled at once only by a check that read that step's own window after the step: its own
+`expect`, a later step's `expect` or `wait_for`, or a later `zoom` that ran, that passed and looked at exactly that
+window, or the batch's `observe` of it. A step's own `wait_for` is checked before its input goes out, so it settles
+nothing. A check of another window, or of windows the hub can't narrow to one, settles nothing. Where the driver
+reports the window a step ran in, that's the window marked. A mark the hub can't place on a window (the desktop, a
+window named only by app or title) ends at any read.
 
 `REPLAY_GUARD=note` keeps the notes and puts one on a repeated call instead of refusing it; `off` does neither and
 writes no markers. The hub's instructions to its clients (the habits line, and the rules note for a client with no
@@ -755,13 +769,17 @@ connection is ready, tried again every 5 seconds while any wait.
   that two different calls do the same thing.
 - A read ends it whether or not the agent looked at what it showed: the guard makes the agent read, not reconcile.
 - An outcome the driver reports as confirmed isn't uncertain to the hub, and its words count only where it gave
-  nothing structured, and only in the forms above. A step message whose own unquoted text copies one of those forms
-  makes a confirmed step uncertain: that costs a read, never a resend.
+  nothing structured, and only in the forms above. A step message, or the VM's text in a batch's read, whose own
+  unquoted text copies one of those forms makes a confirmed step uncertain, as does a name holding a quote on the
+  driver's line: that costs a read, never a resend. Where a failing step failed is the driver's word too: a step
+  that failed at `wait_for` or `find` counts as never sent.
 - A call aimed by pid alone (no window id) overlaps every window of that app, and is refused after an uncertain
   outcome on any of them.
 - The deadline is checked when the next acting call arrives, not on a timer.
 - A cancelled call that's still running 30 minutes after it was sent becomes an ordinary mark, which a read ends,
-  although it could still act later.
+  although it could still act later. A call past the deadline whose client still waits has no such limit: while the
+  driver doesn't answer it on a connection that stays open, the same call stays refused on that window, whatever is
+  read, until the client gives up on it or the connection closes (each then as above).
 - A batch's check settles a step only on the step's one window: a step the hub can't place on a single window stays
   marked until a read made outside the batch, or the batch's own `observe` of it.
 - The markers cover the hub stopping, not the driver: a driver that restarts inside the VM while the hub runs shows

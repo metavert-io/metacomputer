@@ -2686,7 +2686,7 @@ The hub's guards are modules in `lib/hubguards/` (one per guard; `targets.py` is
 share), run by `lib/mcp_hub.py` at fixed points in the order `lib/hubguards/registry.py` lists (CLAUDE.md, the hub's
 bullet; architecture.md, "The hub").
 
-`python3 tests/test_hubguards.py` needs no VM and no driver (258 checks, a few seconds). It checks:
+`python3 tests/test_hubguards.py` needs no VM and no driver (268 checks, a few seconds). It checks:
 - the order: every point's steps, by name, in the order the hub ran its guards before they were modules (ORDER: a change
   here is a change of the guards' behaviour); every hub step a method of the hub's, every other a guard module's
   function; class `Hub` made of exactly the registry's parts, no two of them defining one method, none overridden by
@@ -2755,12 +2755,20 @@ bullet; architecture.md, "The hub").
   markers of one window, the later counts); JSON-RPC errors (the driver's own, an answer the card check couldn't
   finish, a cancelled call that ends in one, marked from its end); records made with no driver connection going once
   one is ready, and tried again; a cancelled call never answered refused for at most 30 minutes from when it was
-  sent; a call past the deadline decided by the driver's answer; a cancelled batch's `observe` and a cancelled
+  sent; a call past the deadline decided by the driver's answer, and one still running 30 minutes after it was sent
+  with its client waiting refused whatever was read until its answer; a cancelled batch's `observe` and a cancelled
   read's late answer not counting as reads; the browser tabs a `get_browser_state` answer lists, and its `next_call`
-  for a tab; a batch's `observe` with no covered step, and a read written as a step, counting as reads (settling a
-  step of its own batch only after it); the driver's words only in its fixed forms outside quotes (a button named
-  "Email not verified"), a later line or entry never clearing an earlier uncertain one, a step with no line, a
-  failed batch's answer that can't be read step by step, and a batch refused before running anything; a batch
+  for a tab; a batch's `observe` with no covered step, and a `zoom` after its last action, counting as reads
+  (settling a step of its own batch on that window), and a read written between its actions not (the driver skips
+  it: `get_desktop_state` then a scroll, `get_window_state` between an uncertain hotkey and a key); a step's own
+  `wait_for` and an earlier step's not settling it; the driver's words only in its fixed forms outside quotes (a
+  button named "Email not verified"), a later line or entry never clearing an earlier uncertain one, a step with no
+  line, a failed batch's answer that can't be read step by step, and a batch refused before running anything;
+  quotes read line by line (`15" Laptop`, `C:\`, `Buy "now` hiding none of the driver's words, in a failed batch and
+  in one that ran; a confirmed step whose line keeps a quote it can't pair uncertain, `C:\` not; a name that runs
+  past a line break; the VM's text after `observation:` read for the words only); where a failing step failed
+  (`expect` after a click on "Pay", `action`, or no phase: uncertain; `wait_for` and `find`: not) and a structured
+  step reported as not ok; a batch
   that ran with no structured steps (nothing uncertain without the driver's words; by its lines, one per step, where
   it has them; by its words for every step where it hasn't); the instructions' words for `on`, `note` and `off`,
   from the hub and from the bridge; markers that are truncated, too large, not JSON, of another version, without a
@@ -2910,10 +2918,12 @@ update the row with the doc's new wording. What it pins:
   hub's own words, and serve's hooks for an uncaught one), and the code digest's folders, settings files and the
   files it lists on this checkout, the same in both copies;
 - the replay guard (SECURITY.md, "Uncertain outcomes"): its setting, code, hint and `next_call`; what makes an outcome
-  uncertain (the driver's effects, its words only in their fixed forms outside quotes, a batch's answer accounted for
-  step by step, JSON-RPC errors, a cancelled call's 30-minute cap and its late answer read by nobody, the deadline
-  left to the driver's answer); human pacing's steps mapped back to the caller's; a mark per place; what counts as a
-  read and the read-only tools that don't, a batch's own reads, and its checks only on the step's own window; the
+  uncertain (the driver's effects, its words only in their fixed forms outside quotes, quotes read line by line, a
+  batch's answer accounted for step by step, a failing step's phase, a structured step not ok, JSON-RPC errors, a
+  cancelled call's 30-minute cap and its late answer read by nobody, the deadline left to the driver's answer with no
+  cap while the client waits); human pacing's steps mapped back to the caller's; a mark per place; what counts as a
+  read and the read-only tools that don't, a batch's own reads (only those the driver runs), and its checks only on
+  the step's own window; the
   markers (their places, written under a temporary name and renamed, unreadable ones failing closed, kept from the
   start of a stop); the instructions' words for each setting; the records' sources and their wait for a driver
   connection; and where in the pipeline it runs;

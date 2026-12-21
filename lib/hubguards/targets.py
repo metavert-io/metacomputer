@@ -277,8 +277,9 @@ class Targets:
     def step_walk(self, args):
         """step_windows' walk with what it passes over kept, as [(kind, index, tool, args, windows)] in step order:
         - "act": each action step, exactly as step_windows gives it;
-        - "read": a read written as a step (get_window_state and the like): the window it names, else the inherited
-          one (it changes nothing);
+        - "read": a read written as a step that the driver runs as one (batch_steps.reads_run: a zoom after the last
+          action; a read between actions is skipped, and a later one is the observation or dropped): the window it
+          names, else the inherited one (it changes nothing);
         - "wait_for": a step's precondition, checked before its action: the window it names, else the inherited one
           and, on a step with an action, the action's windows too (any of them);
         - "expect": each check of a step's expect, after its action: the window it names, else the action's windows,
@@ -290,6 +291,7 @@ class Targets:
             return []
         reads = [batch_steps.read_step(st) for st in steps]
         acts = any(rd is None for rd in reads)
+        runs = set(batch_steps.reads_run(steps))                             # the reads the driver runs as steps
         win_keys = ("pid", "window_id", "app", "window")
 
         def window(d):
@@ -301,9 +303,10 @@ class Targets:
             if not isinstance(st, dict):
                 continue
             if reads[i] is not None:
-                rd_own = window(reads[i][1])
-                out.append(("read", i, reads[i][0], reads[i][1],
-                            [rd_own] if rd_own else [ctx] if ctx is not None else []))
+                if i in runs:
+                    rd_own = window(reads[i][1])
+                    out.append(("read", i, reads[i][0], reads[i][1],
+                                [rd_own] if rd_own else [ctx] if ctx is not None else []))
                 if acts:
                     continue                                                  # a read between actions: skipped
             wf = st.get("wait_for")

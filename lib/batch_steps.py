@@ -229,6 +229,23 @@ def read_step(step):
     return tool, (copy.deepcopy(args) if isinstance(args, dict) else {})
 
 
+def trailing_reads(steps):
+    """The driver's trailing-read loop of parse, on a batch as sent: (the last action's index, -1 when there's none;
+    [(index, tool, args)] of the reads after it, in step order). A read written anywhere else doesn't run: the driver
+    skips a read between actions. After the last action, the latest get_window_state or screenshot is the observation,
+    a zoom runs after it, and any other read is dropped. With no action at all nothing is folded (normalize_batch)."""
+    reads = [read_step(st) for st in steps]
+    last = max((i for i, rd in enumerate(reads) if rd is None), default=-1)
+    return last, ([(i,) + reads[i] for i in range(last + 1, len(steps))] if last >= 0 else [])
+
+
+def reads_run(steps):
+    """The indexes of the reads written as steps that the driver runs as steps (trailing_reads): the zooms after the
+    last action, which run after the observation. No other read step runs: one between actions is skipped, and one
+    after the last action is the observation or dropped. The replay guard counts only these, and the observation."""
+    return [i for i, tool, _a in trailing_reads(steps)[1] if tool == "zoom"]
+
+
 def step_action(step):
     """(name, raw args, ok) of a step's action as the driver's parse_step reads it: `{tool, args}`, flat fields beside
     `tool`, or the shorthand `{name: args}`. name None: a check-only step. ok False: a shape the driver refuses."""
@@ -304,13 +321,11 @@ def normalize_batch(args, schemas):
         # The driver's first check, on the list as sent (before it folds trailing reads): refused the same way.
         raise Refused(f"`steps` must hold 1 to {MAX_STEPS} items, got "
                       f"{len(steps) if isinstance(steps, list) else 'none'}")
-    reads = [read_step(st) for st in steps]
-    last_act = max((i for i, rd in enumerate(reads) if rd is None), default=-1)
+    last_act, after = trailing_reads(steps)
     trailing, zooms = None, []
     if last_act >= 0:
         # Reads after the last action, latest first, as the driver's loop takes them (one pass).
-        for i in range(len(steps) - 1, last_act, -1):
-            tool, rargs = reads[i]
+        for i, tool, rargs in reversed(after):
             if tool in ("get_window_state", "screenshot"):
                 if trailing is None:                # the latest trailing read wins
                     trailing = {"include_screenshot": True} if tool == "screenshot" else rargs
