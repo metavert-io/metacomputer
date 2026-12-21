@@ -2665,6 +2665,77 @@ def live_view_checks():
           and "couldn't remove" in stops["no ssh"][1] and "couldn't set up SSH to the VM" in stops["no ssh"][1]
           and "stopped before it ended" in stops["reset"][1], {k: v[1][-700:] for k, v in stops.items()})
 
+    # A stop while the announcement waits for a sink that never answers (one taking needs_you, then one taking
+    # lifecycle): each event was recorded before that wait, so it's recorded once (not again when the handoff is shown
+    # then), the needs_you line says where it stands (never "not sent again"), and exit 5.
+    import base64
+    import socket
+    import events
+    lsock, conns, asked = socket.socket(), [], threading.Event()
+    lsock.bind(("127.0.0.1", 0))
+    lsock.listen(8)
+
+    def silent():                       # takes each request and never answers
+        while True:
+            try:
+                c, _ = lsock.accept()
+            except OSError:
+                return
+            conns.append(c)
+            asked.set()
+    threading.Thread(target=silent, daemon=True).start()
+
+    def slow_sink(families):
+        with events.global_lock():
+            cfg = events.load_config()
+            sinks = cfg.setdefault("sinks", {})
+            sinks.pop("slow", None)
+            if families:
+                sinks["slow"] = {"kind": "webhook", "url": f"http://127.0.0.1:{lsock.getsockname()[1]}/hook",
+                                 "headers": [], "hmac_key": base64.b64encode(b"k" * 32).decode(),
+                                 "families": families, "min_severity": "info"}
+            events.save_config(cfg)
+        events.remove_sink_files("slow", "g0")
+        for f in ("ratelimit.json", "phonelimit.json"):
+            try:
+                os.remove(os.path.join(events.state_dir(), f))
+            except OSError:
+                pass
+    waited = {}
+    try:
+        for fam in ("needs_you", "lifecycle"):
+            slow_sink([fam])
+            asked.clear()
+            n0 = len(events_log())
+            p = start(*T, "--why", "login", "--say", f"{SAY} (a stop while {fam} waits for its sink)", FAKE_RESET="0")
+            asked.wait(30)
+            time.sleep(0.3)
+            p.send_signal(signal.SIGTERM)
+            rc, o, e = finish(p)
+            still = owners.open_handoff() or {}
+            waited[fam] = (asked.is_set(), rc, o or "", announced(n0, still.get("id")))
+            slow_sink(None)
+            run("cancel", claude=SESSION_A)
+            for c in conns:
+                c.close()
+            conns.clear()
+    finally:
+        lsock.close()
+        slow_sink(None)
+    def recorded_once(fam):
+        sent, rc, o, evs = waited.get(fam, (False, None, "", []))
+        return (sent and rc == handoff.EXIT_STOPPED and evs.count(("needs_you", "login")) == 1
+                and evs.count(("lifecycle", "handoff_opened")) == 1 and "Not sent again" not in o
+                and "metacomputer: handed the virtual computer to you" in o)
+    check("a stop while the announcement waits for a sink taking needs_you: each event recorded once, not again when "
+          "the handoff is then shown, the needs_you line says it's queued (never 'not sent again'), exit 5",
+          recorded_once("needs_you") and "notified: slow queued" in waited["needs_you"][2],
+          (waited.get("needs_you", ())[:2], waited.get("needs_you", (0, 0, "", []))[3],
+           waited.get("needs_you", (0, 0, ""))[2][-300:]))
+    check("...and one taking lifecycle: handoff_opened recorded once, not a second time when the handoff is shown",
+          recorded_once("lifecycle"), (waited.get("lifecycle", ())[:2], waited.get("lifecycle", (0, 0, "", []))[3],
+                                       waited.get("lifecycle", (0, 0, ""))[2][-300:]))
+
     # Without SSH (--transport 0) a guest with only the live view's part gets the live view's note (one with an input
     # reset gets it in that part's line); without a transport at all (handoff.py by itself) nothing, not even the
     # "checking" line.

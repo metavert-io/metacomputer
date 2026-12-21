@@ -2871,7 +2871,8 @@ CLAIMS = [
                     r"have the computer \(exit 4\)",
      lambda m: input_reset_stops_first() and input_reset_live_view_looks()),
     ("SECURITY.md", r"and announces it then if that hadn't happened yet \(recorded, and queued for the sinks rather than "
-                    r"waited for\), so a handoff never stays open with nothing shown or told",
+                    r"waited for; an event recorded before the stop, even while it waited for a sink, isn't recorded "
+                    r"again\), so a handoff never stays open with nothing shown or told",
      lambda m: handoff_stop_announces()),
     ("SECURITY.md", r"`view --open` runs it\s+before Screen Sharing opens: at your own terminal always; from anything else "
                     r"\(an agent, the dialog's button\) under the\s+dispatch lock held shared from its look until the guest "
@@ -5279,7 +5280,8 @@ def handoff_live_view_order():
     h, a = py_top_fn("lib/handoff.py", "open_and_wait"), py_top_fn("lib/live_view_reset.py", "at_handoff")
     cl, sh = py_top_fn("lib/handoff.py", "check_live_view"), py_top_fn("lib/handoff.py", "show")
     return (0 < h.find("reset = reset or input_reset.at_handoff(TRANSPORT)\n") < h.find("held.__exit__(None, None, None)")
-            < h.find("told = announce(rec, interactive, a.purpose)") < h.find('check_live_view(rec["id"], skip_reset)')
+            < h.find('told = announce(rec, interactive, a.purpose, done=opened["unshown"]["done"])')
+            < h.find('check_live_view(rec["id"], skip_reset)')
             < h.find('rec = start_clock(rec["id"], timeout)') < h.find("show(rec, interactive, reset, steps, older, told)")
             < h.find('return wait_for(rec["id"], interactive, a.json)')
             and 0 < cl.find("checking the live view's server first") < cl.find("live_view_reset.at_handoff(TRANSPORT, hid)")
@@ -5325,16 +5327,25 @@ def input_reset_live_view_looks():
 
 def handoff_stop_announces():
     """A stop before the handoff was shown: show_unshown announces it when that hadn't happened (deliver_now=False:
-    recorded and queued, both events), and what it needs is there from before the record's write."""
+    recorded and queued), each event only if it wasn't recorded already (announce records each, and notes it in done,
+    in one step a stop can't cut, before anything waits for the sinks); what it needs is there from before the record's
+    write."""
     su, ow = py_top_fn("lib/handoff.py", "show_unshown"), py_top_fn("lib/handoff.py", "open_and_wait")
-    an = py_top_fn("lib/handoff.py", "announce")
-    return ('told = u["told"] if u["announced"] else announce(rec, u["interactive"], u["purpose"], deliver_now=False)'
-            in su and 0 < su.find("rec = start_clock(") < su.find("told = ") < su.find("show(rec,")
-            and an.count("deliver_now=deliver_now)") == 2
+    an, st = py_top_fn("lib/handoff.py", "announce"), py_top_fn("lib/handoff.py", "stoppable")
+    flush = an.find("        if deliver_now:\n            events.flush_all(")
+    return ('told = u["told"] if u["announced"] else announce(rec, u["interactive"], u["purpose"], deliver_now=False,'
+            in su and 'done=u["done"])' in su and 0 < su.find("rec = start_clock(") < su.find("told = ")
+            < su.find("show(rec,")
+            and an.count("deliver_now=False)") == 2 and "deliver_now=deliver_now" not in an
+            and 0 < an.find('if not interactive and "needs_you" not in done:') < an.find("with stops_held():")
+            < an.find('done["needs_you"] = events.emit(') < an.find('if "handoff_opened" not in done:')
+            < an.rfind("with stops_held():") < an.find('done["handoff_opened"] = events.emit(') < flush
+            and 'if HELD["depth"]:\n            HELD["signal"] = signum\n            return' in st
             and 0 < ow.find('opened["id"] = rec["id"]') < ow.find('opened["unshown"] = {') < ow.find("write_record(rec)\n")
-            and '"purpose": a.purpose, "announced": False,' in ow
+            and '"purpose": a.purpose, "announced": False, "done": {},' in ow
             and '"reset": reset or ("failed", "stopped before it ended", False)}' in ow
-            and ow.find("told = announce(rec, interactive, a.purpose)") < ow.find('opened["unshown"].update(announced=True'))
+            and 0 < ow.find('told = announce(rec, interactive, a.purpose, done=opened["unshown"]["done"])')
+            < ow.find('opened["unshown"].update(announced=True'))
 
 
 def input_reset_live_view_own():

@@ -235,11 +235,32 @@ class Stop(BaseException):
     can't swallow it."""
 
 
+HELD = {"depth": 0, "signal": None}     # stops_held: how deep, and a stop that came meanwhile
+
+
+@contextlib.contextmanager
+def stops_held():
+    """A step that mustn't be cut in two (an event recorded, and noted as recorded; no network, the events lock 10 s
+    at most): a stop that comes meanwhile raises Stop once it has ended."""
+    HELD["depth"] += 1
+    try:
+        yield
+    finally:
+        HELD["depth"] -= 1
+        if not HELD["depth"] and HELD["signal"] is not None:
+            signum, HELD["signal"] = HELD["signal"], None
+            raise Stop(signum)
+
+
 @contextlib.contextmanager
 def stoppable(interactive):
     """SIGTERM and SIGHUP (and SIGINT without a terminal: Ctrl-C at one is "cancel") raise Stop, for as long as
-    the handoff is being opened or waited for, so the command always says where it stopped."""
+    the handoff is being opened or waited for, so the command always says where it stopped (inside stops_held, once
+    that step has ended)."""
     def stop(signum, frame):
+        if HELD["depth"]:
+            HELD["signal"] = signum
+            return
         raise Stop(signum)
     sigs = [signal.SIGTERM, signal.SIGHUP] + ([] if interactive else [signal.SIGINT])
     old = {s: signal.signal(s, stop) for s in sigs}
@@ -615,33 +636,45 @@ def wait_for(hid, interactive, as_json):
 
 
 # --- commands -------------------------------------------------------------------------------------
-def announce(rec, interactive, purpose=None, deliver_now=True):
+def announce(rec, interactive, purpose=None, deliver_now=True, done=None):
     """The needs_you notice (as `metacomputer notify` sends it: the agent's words, cleaned, the same limits and
-    5-minute repeat rule) and lifecycle.handoff_opened. Best effort. deliver_now False (a stop that can't wait for the
-    sinks): both recorded and queued, sent by the next delivery (the watcher's, within 30 s). Returns a line on who was
-    told, or None."""
+    5-minute repeat rule) and lifecycle.handoff_opened. Each is recorded first, and noted in done (by name: the event,
+    or None when it wasn't recorded) in the same step (stops_held), before anything waits for the sinks; those done
+    names already are skipped. So a stop while the sinks are waited for never has one recorded twice (show_unshown
+    passes the same done). Then one delivery to the sinks; deliver_now False (a stop that can't wait for them): none,
+    the next delivery sends them (the watcher's, within 30 s). Best effort. Returns a line on who was told, or None."""
+    done = {} if done is None else done
     try:
         import events
-        line = None
-        if not interactive:                      # someone at this terminal handed it to themselves: no ping
-            ev = events.emit("needs_you", rec["why"], rec["say"], "warn", action_words(purpose),
-                             {"why": rec["why"], "declared_by": "claude", "handoff_id": rec["id"],
-                              "timeout_s": rec["timeout_s"]},
-                             project=rec.get("cwd"), debounce=events.content_key(rec["why"], rec["say"], action_words(purpose)),
-                             debounce_s=events.NOTIFY_DUP_S, origin="claude", deliver_now=deliver_now)
-            if ev is None:
-                line = (f"Not sent again: the same message went out within {events.NOTIFY_DUP_S // 60} minutes. "
-                        "Say it in your reply.")
-            else:
-                rep = events.delivery_report(events.load_config(), ev)
-                line = ("notified: " + "; ".join(f"{n} {s}" for n, s in rep)) if rep else \
-                    "No event sink takes needs_you events, so nobody was pinged: say it in your reply."
-        events.emit("lifecycle", "handoff_opened",
-                    f"{agent_word(rec)} handed the virtual computer to you ({rec['why']}); its desktop actions are paused until "
-                    f"you run `metacomputer handoff done` (or `cancel`), {owners.fmt_s(rec['timeout_s'])} at most",
+        if not interactive and "needs_you" not in done:     # someone at this terminal handed it to themselves: no ping
+            with stops_held():
+                done["needs_you"] = events.emit(
+                    "needs_you", rec["why"], rec["say"], "warn", action_words(purpose),
+                    {"why": rec["why"], "declared_by": "claude", "handoff_id": rec["id"],
+                     "timeout_s": rec["timeout_s"]},
+                    project=rec.get("cwd"), debounce=events.content_key(rec["why"], rec["say"], action_words(purpose)),
+                    debounce_s=events.NOTIFY_DUP_S, origin="claude", deliver_now=False)
+        if "handoff_opened" not in done:
+            with stops_held():
+                done["handoff_opened"] = events.emit(
+                    "lifecycle", "handoff_opened",
+                    f"{agent_word(rec)} handed the virtual computer to you ({rec['why']}); its desktop actions are "
+                    f"paused until you run `metacomputer handoff done` (or `cancel`), "
+                    f"{owners.fmt_s(rec['timeout_s'])} at most",
                     data={"handoff_id": rec["id"], "why": rec["why"], "timeout_s": rec["timeout_s"]},
-                    project=rec.get("cwd"), origin="cli", deliver_now=deliver_now)
-        return line
+                    project=rec.get("cwd"), origin="cli", deliver_now=False)
+        if deliver_now:
+            events.flush_all(events.config_safe())
+            events.flush_admin()
+        if interactive:
+            return None
+        ev = done["needs_you"]
+        if ev is None:
+            return (f"Not sent again: the same message went out within {events.NOTIFY_DUP_S // 60} minutes. "
+                    "Say it in your reply.")
+        rep = events.delivery_report(events.load_config(), ev)
+        return ("notified: " + "; ".join(f"{n} {s}" for n, s in rep)) if rep else \
+            "No event sink takes needs_you events, so nobody was pinged: say it in your reply."
     except Exception:
         return None
 
@@ -1103,7 +1136,7 @@ def open_and_wait(a, say, timeout, interactive, opened, steps=None):
             # hadn't been: a handoff never stays open with nothing shown or told. Set before the write too, so a stop
             # just after it finds it. The input reset's outcome, unless it's known already, isn't yet.
             opened["unshown"] = {"timeout": timeout, "interactive": interactive, "steps": steps, "older": older,
-                                 "purpose": a.purpose, "announced": False, "told": None,
+                                 "purpose": a.purpose, "announced": False, "done": {}, "told": None,
                                  "reset": reset or ("failed", "stopped before it ended", False)}
             write_record(rec)
         # The driver's leftover virtual input devices go before the user takes the mouse (lib/input_reset.py): still
@@ -1120,7 +1153,7 @@ def open_and_wait(a, say, timeout, interactive, opened, steps=None):
         # The command that waits for it (this one, or `handoff wait`) makes the reset once that call has ended.
         mark_reset(rec["id"], "pending")
     opened["unshown"]["reset"] = reset
-    told = announce(rec, interactive, a.purpose)
+    told = announce(rec, interactive, a.purpose, done=opened["unshown"]["done"])
     opened["unshown"].update(announced=True, told=told)
     # The live view's server, restarted when it has fallen behind on its viewers' input (lib/live_view_reset.py): once
     # the announcement is out, with the exclusive dispatch lock let go (it doesn't touch the driver; it holds the lock
@@ -1159,9 +1192,10 @@ def check_live_view(hid, skip_reset):
 
 def show_unshown(opened):
     """A stop (cmd_open) before the handoff opened["id"] was shown: its time limit starts now, it's announced now if it
-    hadn't been (needs_you and lifecycle.handoff_opened, recorded and queued: the sinks aren't waited for) and it's
-    shown now (the dialog, the panel, the instructions; none of them waits), so it never stays open with nothing shown
-    or told. Nothing when it was shown already or has ended. A second stop meanwhile cuts this short."""
+    hadn't been (needs_you and lifecycle.handoff_opened, each one not recorded yet, recorded and queued: the sinks
+    aren't waited for) and it's shown now (the dialog, the panel, the instructions; none of them waits), so it never
+    stays open with nothing shown or told. Nothing when it was shown already or has ended. A second stop meanwhile cuts
+    this short."""
     u = opened.pop("unshown", None)
     if not u or not opened.get("id"):
         return
@@ -1169,7 +1203,8 @@ def show_unshown(opened):
         rec = start_clock(opened["id"], u["timeout"])
         if rec is None:
             return
-        told = u["told"] if u["announced"] else announce(rec, u["interactive"], u["purpose"], deliver_now=False)
+        told = u["told"] if u["announced"] else announce(rec, u["interactive"], u["purpose"], deliver_now=False,
+                                                         done=u["done"])
         show(rec, u["interactive"], u["reset"], u["steps"], u["older"], told)
     except Stop:
         pass
