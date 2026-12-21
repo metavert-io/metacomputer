@@ -154,11 +154,17 @@ class HumanChecks:
         self.bot_missed.pop(wid, None)
 
     def expire_marks(self, now):
-        """Marks older than BOT_MARK_MAX_S end, through drop_mark (with what their check showed and a hand-back they
-        missed), so a read or a call after them starts afresh. Run after bot_handed_back, which measures a mark's age
-        at the handoff's opening."""
-        for w in [w for w, m in self.bot_marks.items() if now - m[2] > BOT_MARK_MAX_S]:
-            self.drop_mark(w)
+        """Marks past their life end (mark_ended: BOT_MARK_MAX_S, measured at an open captcha handoff's opening while
+        it's open), through drop_mark (with what their check showed and a hand-back they missed), so a read or a call
+        after them starts afresh. Run after bot_handed_back, which measures a mark's age at the handoff's opening and
+        restarts a mark it couldn't clear at the hand-back."""
+        old = [w for w, m in self.bot_marks.items() if now - m[2] > BOT_MARK_MAX_S]
+        if not old:
+            return
+        opened = open_captcha(now)
+        for w in old:
+            if mark_ended(self.bot_marks[w][2], now, opened):
+                self.drop_mark(w)
 
     def drop_clearance(self, wid):
         """A window's clearance ends (a change, the check gone, BOT_CHECK, 30 minutes, its window gone): with what its
@@ -196,8 +202,8 @@ class HumanChecks:
         only their routes end as done; never the agent's words, a call's arguments or a page's text): each window marked
         at that moment, read at most BOT_MARK_MAX_S before the handoff opened, is cleared by them (bot_cleared) when a
         whole read showed its check (bot_seen), with the check's kind, the window's title and site, and what the marks
-        matched; one with no whole read of its check stays marked (bot_missed: its next mark's note says why). Once per
-        handoff (bot_handback)."""
+        matched; one with no whole read of its check stays marked (bot_missed: its next mark's note says why), its 30
+        minutes restarted at the hand-back, so expire_marks doesn't end it at once. Once per handoff (bot_handback)."""
         if self.bot_mode != "on" or not self.bot_marks:
             return
         try:
@@ -215,6 +221,7 @@ class HumanChecks:
             seen = self.bot_seen.get(wid)
             if not seen or seen["kind"] != kind or seen["matches"] is None:
                 self._remember(self.bot_missed, wid, at, MAX_SEEN)
+                self.bot_marks[wid] = (kind, pid, max(t, at))   # it stays marked, its 30 minutes from the hand-back
                 self.note(f"bot check: the person handed the computer back, but no whole read showed the check in "
                           f"window {wid}: it stays marked", kind="bot check")
                 continue
@@ -440,6 +447,31 @@ def drag_specs(args):
     return out or [UNPLACED]
 
 
+HOLD_ALL = float("-inf")           # open_captcha when the handoff record can't be asked: no mark ends (fails closed)
+
+
+def open_captcha(now):
+    """The opening time of the captcha handoff open now (or of a handoff record that can't be read, which reads as
+    open: it fails closed), which a mark's age is measured at while it's open; None when there's none; HOLD_ALL when
+    the record can't be asked. A handoff that ended (done, cancelled, timed out) holds nothing."""
+    try:
+        rec = owners.open_handoff(now)
+    except Exception:
+        return HOLD_ALL
+    if rec and (rec.get("unreadable") or rec.get("why") == "captcha"):
+        opened = rec.get("opened")
+        return opened if isinstance(opened, (int, float)) and not isinstance(opened, bool) else HOLD_ALL
+    return None
+
+
+def mark_ended(t, now, opened):
+    """Whether a mark made (or restarted) at t has ended by now: BOT_MARK_MAX_S on, unless a captcha handoff that opened
+    within BOT_MARK_MAX_S of it is still open (opened: open_captcha's answer), as bot_handed_back measures it."""
+    if now - t <= BOT_MARK_MAX_S:
+        return False
+    return opened is None or opened - t > BOT_MARK_MAX_S
+
+
 def desktop_pixels(tool, a, batch=None):
     """Pixel input aimed at the desktop (scope or coordinate frame "desktop", or a desktop target), in this call or
     its batch, a click with no point there included: it lands on whatever window is there."""
@@ -475,8 +507,9 @@ def mark_failed(hub, r):
     """mark's failure step (run_each): the read says it wasn't checked, and a mark the window has stays."""
     wid = window_of(r.sc, r.args)
     held = hub.bot_marks.get(wid) if wid is not None else None
-    if held and time.time() - held[2] > BOT_MARK_MAX_S:
-        held = None                               # past its 30 minutes: the next read or call ends it (expire_marks)
+    now = time.time()
+    if held and now - held[2] > BOT_MARK_MAX_S and mark_ended(held[2], now, open_captcha(now)):
+        held = None                               # past its life: the next read or call ends it (expire_marks)
     hub_notes.add(r.res, botcheck.unchecked_note(wid, held[0] if held else None, hub.host_of(r.client)), front=True)
 
 

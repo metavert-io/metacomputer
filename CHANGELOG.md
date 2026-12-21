@@ -89,9 +89,12 @@ All notable changes to metacomputer are recorded here. The format follows
   window is marked, and so are pixel input aimed at the desktop (a click with or without a point, a drag, typing at
   x,y, a batch step), which lands on whatever window is there, and an element token whose read the hub can't place
   (out of its memory, or a read that named no window). A mark that ends (30 minutes on, its window gone) takes what its
-  reads showed of the check with it. The mark also stays through the hub's own reconnect after an input reset, where
+  reads showed of the check with it; while a `--why captcha` handoff that opened within 30 minutes of a mark is open,
+  the mark's age counts only until the handoff opened, and a mark the hand-back couldn't clear counts its 30 minutes
+  from the hand-back. The mark also stays through the hub's own reconnect after an input reset, where
   it was dropped with that connection's ids before. Tests: `tests/test_hub.py` ("a human check the person handled:
-  routes", "a human check: a missed hand-back, the desktop, page targets, a mark's end, tokens it can't place"),
+  routes", "a human check: a missed hand-back, the desktop, page targets, a mark's end, tokens it can't place", "a
+  human check's mark: its 30 minutes and the handoff"),
   `tests/test_hubguards.py`.
 - **Empty rows a long form has off-screen aren't reported as hidden text** (`lib/hidden_text.py`; SECURITY.md "Hidden
   page text"). The driver gives a row with no name or value of its own (an empty section or list item) its own

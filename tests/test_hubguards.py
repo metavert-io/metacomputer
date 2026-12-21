@@ -479,6 +479,39 @@ def human_checks_checks():
     check("mark_failed: a read that couldn't be checked says a live mark stays, never one past its 30 minutes",
           "still counts as showing" in failed_note(_time.time() - 60)
           and "still counts as showing" not in failed_note(_time.time() - human_checks.BOT_MARK_MAX_S - 60))
+    n, m = _time.time(), 60
+    ended = human_checks.mark_ended
+    check("mark_ended: a mark ends 30 minutes on, unless a captcha handoff that opened within 30 minutes of it is open "
+          "(or the handoff record can't be asked: HOLD_ALL, nothing ends)",
+          ended(n - 31 * m, n, None) and not ended(n - 10 * m, n, None) and not ended(n - 31 * m, n, n - 29 * m)
+          and ended(n - 62 * m, n, n - 31 * m) and not ended(n - 31 * m, n, human_checks.HOLD_ALL))
+    real_open = owners.open_handoff
+    try:
+        answers = {}
+        for name, rec in (("captcha", {"why": "captcha", "opened": n - 29 * m}),
+                          ("unreadable", {"why": "other", "unreadable": True, "opened": n - 5 * m}),
+                          ("login", {"why": "login", "opened": n - 29 * m}), ("none", None)):
+            owners.open_handoff = lambda now=None, rec=rec: rec
+            answers[name] = human_checks.open_captcha(n)
+
+        def boom(now=None):
+            raise OSError("no record")
+        owners.open_handoff = boom
+        answers["error"] = human_checks.open_captcha(n)
+    finally:
+        owners.open_handoff = real_open
+    try:
+        owners.open_handoff = lambda now=None: {"why": "captcha", "opened": _time.time() - 29 * 60}
+        held_note = failed_note(_time.time() - 31 * 60)
+    finally:
+        owners.open_handoff = real_open
+    check("mark_failed: while a captcha handoff that opened within 30 minutes of the mark is open, the mark still "
+          "stays",
+          "still counts as showing" in held_note, held_note[:200])
+    check("open_captcha: an open captcha handoff's opening, or a record that can't be read (it reads as open); nothing "
+          "for another reason or none; HOLD_ALL when the record can't be asked",
+          answers == {"captcha": n - 29 * m, "unreadable": n - 5 * m, "login": None, "none": None,
+                      "error": human_checks.HOLD_ALL}, answers)
     # The marked window's gate and the cleared one's read pixel input on the desktop alike (desktop_pixels).
     hub = Stand(bot_mode="on", bot_marks=collections.OrderedDict({7: ("recaptcha", 50, 1e18)}), bot_cleared={},
                 bot_missed={}, bot_seen={}, snapshots={}, bot_handed_back=lambda now: None,

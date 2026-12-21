@@ -4035,6 +4035,122 @@ def bot_check_recheck_checks():
         set_windows(BASE_WINDOWS)
 
 
+def bot_mark_life_checks():
+    """A mark's 30 minutes and the handoff: while a captcha handoff that opened within 30 minutes of a mark is open, the
+    mark doesn't end (its age counts until the handoff opened); a mark the hand-back couldn't clear counts from the
+    hand-back; a handoff that ended any other way, or for another reason, changes nothing."""
+    print("a human check's mark: its 30 minutes and the handoff")
+    import handoff
+    clear_claims()
+    form = open(os.path.join(LAB, "tests", "fixtures", "bot_check", "form-with-check.md"), encoding="utf-8").read()
+    page = win(W, 50, "Mousepad", 100, 100, 800, 600, "Join the Garden Club")
+    page["tree"] = form
+    others = [win(1, 10, "Xfdesktop", 0, 0, 1920, 1080), win(2, 11, "Xfce4-panel", 0, 0, 1920, 27)]
+    set_windows([others[0], page, others[1]])
+    seq = [0]
+
+    def opened(ago, why="captcha"):
+        """A handoff opened ago seconds before now, still open; its id."""
+        seq[0] += 1
+        hid = f"h-{0xabe000000000 + seq[0]:012x}"
+        now = time.time()
+        handoff.write_record({"v": 1, "id": hid, "status": "open", "why": why, "say": "Tick the box",
+                              "opened": now - ago, "deadline": now - ago + 3600, "timeout_s": 3600,
+                              "cwd": "/handoff/project", "claude_pid": None})
+        return hid
+
+    def refused(res):
+        return res.is_error and (res.structured or {}).get("code") == "bot_check"
+
+    def read(h, wid=W, **extra):
+        pid = 50 if wid == W else 10
+        return h.call("get_window_state", dict({"pid": pid, "window_id": wid, "include_screenshot": False}, **extra))
+
+    def fresh(r):
+        for table in (r.hub.bot_marks, r.hub.bot_seen, r.hub.bot_cleared, r.hub.bot_missed):
+            table.pop(W, None)
+        try:
+            handoff.remove_record()
+        except OSError:
+            pass
+
+    def aged(r, minutes):
+        kind, pid, _t = r.hub.bot_marks[W]
+        r.hub.bot_marks[W] = (kind, pid, time.time() - minutes * 60)
+
+    r = Running(MCOMP_BROWSER_PACING="fast")
+    h = client(r, "call", session="marklife")
+    try:
+        # An open captcha handoff: an unrelated read 31 minutes after the mark doesn't end it.
+        fresh(r)
+        read(h)
+        aged(r, 31)
+        hid = opened(29 * 60)
+        read(h, wid=1)
+        kept = W in r.hub.bot_marks and W in r.hub.bot_seen
+        handoff.end(hid, "done", "mac_panel")
+        res = read(h)
+        check("while a captcha handoff that opened within 30 minutes of a mark is open, a read 31 minutes after the "
+              "mark (of another window) doesn't end it: the hand-back then clears the window", kept
+              and W in r.hub.bot_cleared and "that the person handled at" in res.text, (kept, res.text[:200]))
+
+        # A 35-minute handoff after a narrow read: the mark it couldn't clear counts from the hand-back.
+        fresh(r)
+        read(h, query="robot")
+        aged(r, 35)
+        hid = opened(35 * 60 - 5)
+        handoff.end(hid, "done", "mac_panel")
+        res = read(h, query="robot")
+        check("a 35-minute handoff after a narrow read: the read after the hand-back keeps the mark it couldn't clear, "
+              "and its note says the hand-back didn't clear it and to read the window whole", W in r.hub.bot_marks
+              and W in r.hub.bot_missed and "didn't clear it" in res.text and "It still hasn't" in res.text,
+              res.text[:500])
+        fresh(r)
+        read(h, query="robot")
+        aged(r, 35)
+        hid = opened(35 * 60 - 5)
+        handoff.end(hid, "done", "mac_panel")
+        n0 = len(calls())
+        res = h.call("press_key", {"pid": 50, "window_id": W, "key": "Tab"})
+        check("…and an acting call first is refused: the kept mark's 30 minutes start at the hand-back",
+              refused(res) and W in r.hub.bot_marks and W in r.hub.bot_missed and not sent_args("press_key", n0),
+              res.text[:200])
+
+        # A handoff that ended any other way, or one for another reason: the mark ends at its 30 minutes, as before.
+        fresh(r)
+        read(h)
+        aged(r, 31)
+        hid = opened(29 * 60)
+        handoff.end(hid, "cancelled", "terminal")
+        read(h, wid=1)
+        check("a cancelled captcha handoff holds nothing: a read 31 minutes after the mark ends it, with what it "
+              "showed",
+              W not in r.hub.bot_marks and W not in r.hub.bot_seen, (list(r.hub.bot_marks), list(r.hub.bot_seen)))
+        fresh(r)
+        read(h)
+        aged(r, 31)
+        opened(29 * 60, why="login")
+        read(h, wid=1)
+        check("…nor does an open handoff for a sign-in", W not in r.hub.bot_marks and W not in r.hub.bot_seen,
+              (list(r.hub.bot_marks), list(r.hub.bot_seen)))
+        fresh(r)
+        read(h)
+        aged(r, 62)
+        opened(31 * 60)
+        read(h, wid=1)
+        check("…nor an open captcha handoff that opened more than 30 minutes after the mark",
+              W not in r.hub.bot_marks and W not in r.hub.bot_seen, (list(r.hub.bot_marks), list(r.hub.bot_seen)))
+        h.close()
+        r.stop()
+    finally:
+        try:
+            handoff.remove_record()
+        except OSError:
+            pass
+        clear_claims()
+        set_windows(BASE_WINDOWS)
+
+
 def bounded_checks():
     print("bounded mode")
     r = Running(MCOMP_DRIVER_MODE="bounded")
@@ -5620,6 +5736,7 @@ def main():
         bot_cleared_checks()
         bot_cleared_route_checks()
         bot_check_recheck_checks()
+        bot_mark_life_checks()
         bounded_checks()
         actionlog_checks()
         coord_checks()

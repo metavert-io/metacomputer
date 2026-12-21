@@ -1136,7 +1136,10 @@ out of its memory, or a read that named no window) are refused too: the hub can'
 So is pixel input aimed at the desktop (a click with or without a point, a drag, typing or keys
 at x and y, directly or in a batch): it lands on whatever window is there. Reads still work. A
 mark lasts at most 30 minutes and ends when its window goes; what its reads showed of the check
-goes with it. A read the check can't look
+goes with it. While a `--why captcha` handoff that opened within 30 minutes of a mark is open,
+the mark's age counts only until the handoff opened (a read during it ends nothing), and a mark
+the hand-back couldn't clear counts its 30 minutes from the hand-back; a handoff that ended any
+other way, or one for another reason, changes nothing. A read the check can't look
 at in full lifts no mark: a part of it that isn't in a read's shape (content that isn't
 a list, say), more than 400,000 characters of text or 256 content parts (it doesn't look
 past those), no text at all, or the check failing. Such a read gets the hub's note that

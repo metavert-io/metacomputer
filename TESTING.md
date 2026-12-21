@@ -2399,7 +2399,7 @@ registry live in a temporary folder):
 
 ## The hub and the coordinate guard: `tests/test_hub.py`, `tests/test_options.py G`
 
-`python3 tests/test_hub.py` needs no VM (498 checks, about 4 min). A stand-in
+`python3 tests/test_hub.py` needs no VM (504 checks, about 4 min). A stand-in
 driver speaks MCP over stdio, keeps element tokens, driver sessions and
 recordings for as long as it runs, and logs every message it gets; the test
 moves its windows around in a file. Hubs run in a thread of the test (so their
@@ -2469,8 +2469,14 @@ insides can be checked) or as their own process, in a temporary RUN_DIR. It chec
   marked window's evicted target stays unplaceable; another window's target isn't made unplaceable by a stale
   window_id); a mark that ends after 30 minutes or with its window takes what its check showed and a missed hand-back
   with it, and a read 31 minutes on, with no call between, ends it first (its narrow read's note says to read it whole,
-  a hand-back then clears nothing, and a read it can't check doesn't say the mark stays); and a token whose read the hub no longer holds, or whose read named no window, is refused whatever window_id
-  the call names, directly and in a step;
+  a hand-back then clears nothing, and a read it can't check doesn't say the mark stays); and a token whose read the
+  hub no longer holds, or whose read named no window, is refused whatever window_id the call names, directly and in a
+  step;
+- a human check's mark, its 30 minutes and the handoff: while a captcha handoff that opened within 30 minutes of the
+  mark is open, a read 31 minutes after the mark (of another window) doesn't end it, and the hand-back then clears the
+  window; after a 35-minute handoff that followed a narrow read, the mark the hand-back couldn't clear counts from the
+  hand-back (the next read keeps it and says why; an acting call first is refused); a cancelled captcha handoff, an
+  open one for a sign-in and one that opened more than 30 minutes after the mark hold nothing;
 - the rules note, for apps that drop a server's instructions (`mcp_hub.rules_note`, mcp-lazy's `add_rules`): its words
   are the core of IDENTITY_NO_SHELL and HABITS_NO_SHELL (each rule's phrase there too), about 1,500 characters, a hub
   note's opening, no host or agent named, still a VM's words for a guest it doesn't know. A no-shell mcp-lazy's first
@@ -2723,7 +2729,7 @@ The hub's guards are modules in `lib/hubguards/` (one per guard; `targets.py` is
 share), run by `lib/mcp_hub.py` at fixed points in the order `lib/hubguards/registry.py` lists (CLAUDE.md, the hub's
 bullet; architecture.md, "The hub").
 
-`python3 tests/test_hubguards.py` needs no VM and no driver (158 checks, a few seconds). It checks:
+`python3 tests/test_hubguards.py` needs no VM and no driver (161 checks, a few seconds). It checks:
 - the order: every point's steps, by name, in the order the hub ran its guards before they were modules (ORDER: a change
   here is a change of the guards' behaviour); every hub step a method of the hub's, every other a guard module's
   function; class `Hub` made of exactly the registry's parts, no two of them defining one method, none overridden by
@@ -2736,8 +2742,11 @@ bullet; architecture.md, "The hub").
   refuses), the hub's snapshot ids (another runtime's refused), bounded mode, the coordinate guard, the bot check (and
   a check the person handled: its widget's refusals with their reason and a hint that names no command; a desktop click
   with no point counted as pixel input; each of `parallel_mouse_drag`'s drags placed by its window, one with none
-  unplaced; while a window is marked, pixel input on the desktop refused, keys and pointer moves not; the failure
-  step's note never says a mark past its 30 minutes stays), a page tool's
+  unplaced; while a window is marked, pixel input on the desktop refused, keys and pointer moves not; a mark's life
+  (mark_ended: 30 minutes, held by an open captcha handoff that opened within 30 minutes of it, and by a handoff
+  record that can't be asked; open_captcha: an open captcha handoff or a record that can't be read, never one for
+  another reason or one that ended); the failure step's note never says a mark past its life stays, and says a mark an
+  open captcha handoff holds does), a page tool's
   target learned only from an exact bind (a snapshot, a call naming a target or tab, a bind that isn't exact or an
   answer naming another window teach nothing; a target bound to two windows can't be placed), the
   Chrome guard (unknown targets' codes, its event after its refusal), foreground-only input and the input reset's
