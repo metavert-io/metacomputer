@@ -1927,6 +1927,11 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
             return False
         if "params" in msg and msg["params"] is not None and not isinstance(msg["params"], dict):
             return False
+        # An answer to a call that went out on a driver connection a reconnect has since replaced: withheld whole,
+        # before the masks, the guards or any step sees it (stale_reply).
+        if method is None and isinstance(mid, (str, int)) and not isinstance(mid, bool):
+            if self.stale_reply(mid if isinstance(mid, str) else json.dumps(mid), msg):
+                return hubguards.answer_ok(msg)
         # The masks (the MESSAGE point), before anything else sees the message: the hub's own reads, guards, traces,
         # notes, events and every client. A message a mask can't finish isn't passed on (an answer becomes an error
         # saying so; a notification is dropped).
@@ -2019,6 +2024,60 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
         elif method is None:
             return False                             # neither an answer nor a notification
         # other notifications (log messages, ...) aren't any one client's: dropped
+        return True
+
+    def stale_reply(self, key, msg):
+        """An answer whose call (its pending entry, or the hub's own request) went out on a driver connection that a
+        reconnect has since replaced: True once it's handled here, whole; False for any other message. Such an answer
+        changes nothing of what the hub keeps of a driver runtime: no step learns from it (apps, windows, pids, titles,
+        element tokens), and it binds no handle, target or browser, sets no site, records no list or desktop window
+        and ends or drains no display. The new runtime's tables would read its ids as the new runtime's (window ids
+        and snapshot ids restart with each driver). It's scanned once with no window, pid or site
+        (CaptureState.stale_reply): a key, or a value every window's shield saw, in it starts every window's shield as
+        for a browser the hub can't tell, its reads needed too (it can't say which window it came from), and stops the
+        driver's recording as any new key does. Its call gets STALE, in the hub's words only; the hub's own request
+        (a capture's read) gets no answer, so it fails closed; with the action log on, the relay records the call's
+        answer as withheld (its id and tool, no text)."""
+        gen = self.up_gen
+        slot = self.internal.get(key)
+        pend = self.pending.get(key) if slot is None else None
+        if not ((slot is not None and slot[3] != gen) or (pend is not None and pend.get("gen") != gen)):
+            return False
+        try:
+            n, newly = self.capture.stale_reply(msg)
+        except Exception as e:      # (a scan that can't finish: withheld all the same, as any answer it can't check)
+            self.note(f"secret check failed on an answer from a replaced driver connection: {type(e).__name__}",
+                      kind="secrets")
+            n, newly = 0, False
+        if n:
+            self.note(f"an answer from a replaced driver connection showed {n} secret(s): every window is shielded",
+                      kind="secrets")
+            if newly:
+                self.stop_recordings_for_secret()
+        if slot is not None:
+            self.internal.pop(key, None)
+            if slot[0] is not None:
+                slot[0].set()                        # ask_up: no answer (None)
+            elif slot[2] is not None:
+                try:
+                    slot[2](None)
+                except Exception as e:
+                    self.note(f"internal callback failed: {type(e).__name__}", kind="internal callback failed")
+        else:
+            with self.settle_lock:
+                with self.lease_lock:
+                    pend = self.pending.pop(key, None)
+                if pend is None:
+                    return True
+                self.layout_pending.pop(key, None)
+                self._pend_finished(key, pend)
+            if not pend.get("orphan"):
+                pend["client"].send(hubguards.withheld_answer(pend["id"], hubguards.STALE))
+            if self.action_log and self.connected():
+                self.send_up({"jsonrpc": "2.0", "method": "notifications/metacomputer/withheld", "params": {
+                    "id": key, "tool": pend.get("tool") if isinstance(pend.get("tool"), str) else "",
+                    "reason": "its driver connection was replaced while the call ran"}})
+        self.note("an answer from a replaced driver connection was withheld", kind="driver answer stale")
         return True
 
     # --- client requests ----------------------------------------------------------------
