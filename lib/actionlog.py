@@ -449,8 +449,8 @@ def verify_file(path, base, pub):
 # outcome, and a call refused (or noted) as its replay. Their kinds, and the fields kept: names, numbers and fixed words,
 # never text from the call or the VM.
 HUB_RECORDS = ("uncertain_outcome", "replay_refused")
-HUB_RECORD_SOURCES = ("driver", "deadline", "dropped", "cancelled", "client_gone", "answer_too_complex", "withheld",
-                      "restart", "repeat")
+HUB_RECORD_SOURCES = ("driver", "error", "deadline", "dropped", "cancelled", "client_gone", "answer_too_complex",
+                      "withheld", "restart", "repeat")
 
 
 def hub_record(params):

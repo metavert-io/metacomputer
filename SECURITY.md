@@ -659,20 +659,40 @@ the hub enforces it (`lib/hubguards/replay.py`).
 - The driver says so: a result's structured `effect` of `unverifiable`, `suspected_noop` or `partial`. Its words
   ("unverifiable", "not verified", "did not settle", "suspected_noop") are read only where there's nothing
   structured: a `run_steps` step's message (Cua Driver 0.53.0's steps carry no effect of their own), or the lines of
-  a batch that failed (`N. tool ok: message`). A structured effect wins over words in the text.
+  a batch that failed (`N. tool ok: message`). A structured effect wins over words in the text. The words count only
+  in the driver's own fixed forms ("…); not verified — confirm with a screenshot", "dispatched, not verified —",
+  "— the write may not have committed.", and its effect names), once quoted text is taken out, so a button named
+  "Email not verified" doesn't make a confirmed click uncertain (every uncertain step message and failed-batch line
+  in the sessions measured is in one of those forms). A batch's answer has to account for each step it was
+  sent, once and with that step's tool: a step it leaves out, reports twice or names with another tool is uncertain,
+  and a later line never clears an earlier one. A failed batch's first line has to agree with the batch (its step
+  count, the failing step, the steps that ran); a failed batch whose answer can't be matched to its steps makes all
+  of its covered steps uncertain. A batch the driver refused before running anything isn't. A batch that ran
+  without an error but gave no structured steps is read by its lines (`N. tool ok: message`, one per step, the
+  same rules), or with none, by its words for every step.
+- It ended in a JSON-RPC error after it was sent: the driver's own, or the one the hub puts in place of its answer
+  when a check of the answer (card masking, a site's keys) can't finish. An error the hub made before sending it (a
+  refusal) isn't.
 - Its answer never came: the driver connection closed with the call in flight, or the write to it failed; the
   answer was too complex for the hub (`answer_too_complex`), or the hub withheld it because its checks couldn't run.
-- Its client gave up on it while it ran (cancelled it, or went away), or it was still running 120 s after it was
-  sent (the hub's deadline: about three times the slowest batch measured, 43 s at the 99.9th percentile, 65 s at
-  most). While such a call still runs, no read counts (a read can't show what hasn't happened yet); when it ends,
-  its mark starts again from then.
+- Its client gave up on it while it ran (cancelled it, or went away). While it still runs, no read counts (a read
+  can't show what hasn't happened yet), for at most 30 minutes from when it was sent; after that it's an ordinary
+  mark, from then, which a read ends. When its answer comes, its mark starts again from then, and nothing in that
+  answer is a read: nobody saw it (a cancelled read, or a cancelled batch's `observe`, ends nothing).
+- It was still running 120 s after it was sent (the hub's deadline: about three times the slowest batch measured,
+  43 s at the 99.9th percentile, 65 s at most). While such a call still runs, no read counts either; its client is
+  still waiting, so when its answer comes, the driver's word decides, as for any call.
 - The hub stopped with it in flight. While a covered call runs, it has a small marker in the hub's own folder on
-  your Mac (`RUN_DIR/hub/inflight/`, a 0600 file in a 0700 folder) holding when it was sent and the window ids and
-  pids it could reach, nothing of its arguments; the marker goes when the call ends. A hub that starts and finds
-  one younger than 30 minutes marks those windows for every covered call, from every client, until a read of them;
-  older ones are ignored, and all of them are removed. When the folder can't be read, every window counts as
-  uncertain until a read (fails closed); when a marker can't be written, the call isn't sent (with
-  `REPLAY_GUARD=note` it's sent, with a note).
+  your Mac (`RUN_DIR/hub/inflight/`, a 0600 file in a 0700 folder) holding when it was sent and the places it could
+  reach (each window id with its pids, pids with no window named, or "any" for a browser tab or a place the hub
+  can't name), nothing of its arguments. It's written whole under a temporary name and then renamed into place, and
+  it goes when the call ends; once the hub starts to stop, before any client goes, every call in flight keeps its
+  marker. A hub that starts and finds one younger than 30 minutes marks each of those places for every covered call,
+  from every client, until a read of it; older ones are ignored, and all of them are removed (a temporary one too:
+  its call was never sent). A marker that can't be opened, is too large or doesn't parse marks every place, and one
+  dated in the future counts from the start. When the folder can't be read, every window counts as uncertain until
+  a read (fails closed); when a marker can't be written, the call isn't sent (with `REPLAY_GUARD=note` it's sent,
+  with a note).
 
 The uncertain result gets the hub's note, first in its text and under `metacomputer_note`: the call (or which of a
 batch's steps) may or may not have taken effect; read the window and check whether it did; if it did, don't send it
@@ -684,32 +704,50 @@ the earlier call took effect; if it did, don't send it again", and the read to m
 typing, clicks (by element token, role and name, or pixels; double and right clicks too), keys other than
 navigation (Return, Escape, Delete, shortcuts), `invoke_menu`, `set_value`, and the page tools' `browser_click` and
 `browser_type`. It counts across separate calls and `run_steps` steps, both ways: a later batch that repeats the
-step (`failed_step` names the repeat), or the step sent as a call of its own. Navigation keys (arrows, Tab, Page
-Up/Down, Home, End, alone or with Shift or Ctrl) and scroll are exempt: in the sessions measured they were 280 of the
-325 steps repeated inside a batch (stepping through a list or a page), and doubled they only move a position or the
-focus. Keys with Alt or Super (Alt+Tab) aren't exempt.
+step (`failed_step` names the repeat), or the step sent as a call of its own. Human pacing's changes to a batch
+(pointer moves added before clicks, long typing split into runs) don't hide a step: each of the caller's steps is
+judged by every step it went out as, and is uncertain when any of them is, or when some of them ran and some didn't.
+Navigation keys (arrows, Tab, Page Up/Down, Home, End, alone or with Shift or Ctrl) and scroll are exempt: in the
+sessions measured they were 280 of the 325 steps repeated inside a batch (stepping through a list or a page), and
+doubled they only move a position or the focus. Keys with Alt or Super (Alt+Tab) aren't exempt.
 
 "The same call" is a keyed hash: an HMAC-SHA256 with a key the hub draws at random when it starts, over the tool and
 its arguments in canonical form (key names as the driver reads them, so Return and Enter, or `press_key` and a
 one-key `hotkey`, are the same; 100 and 100.0 too), without where it's aimed (that's the mark's place), the session
 label, the delivery mode, timeouts or a step's own checks. No argument is kept in clear, in memory or on disk, and the
-hashes mean nothing to another process. The marks are the hub's, for every client, and outlast a driver reconnect
-(a reconnect doesn't undo an uncertain outcome); at most 256 are kept, each for at most 30 minutes.
+hashes mean nothing to another process. A mark is kept per place, and each place is ended by its own read: a step
+that could have run in window 7 or 8 marks both, and a read of 7 leaves 8 marked; a browser tab bound to none of the
+windows, a process with no window named, and a place the hub can't name are places of their own. The marks are the
+hub's, for every client, and outlast a driver reconnect (a reconnect doesn't undo an uncertain outcome); at most 256
+are kept, each for at most 30 minutes.
 
 **What ends it.** A read of the window, sent after the uncertain outcome and answered without an error:
 `get_window_state` (any arguments, a `query` or `since` too), `verify_state`, `get_browser_state` of the window or
-of a page bound to it, a screenshot or `zoom` of it; `get_desktop_state` ends it for every window. Inside a batch, a
-check the batch held at or after the uncertain step (its own `expect`, a later step's `expect` or `wait_for`), or the
-batch's `observe` of that step's window, settles it at once: the driver read the window after the step. Where the
-driver reports the window a step ran in, that's the window marked. A mark the hub can't place on a window (the
-desktop, a window named only by app or title) ends at any read.
+of a page bound to it, a screenshot or `zoom` of it; `get_desktop_state` ends it for every window. The answer has to
+reach a client still waiting for it: a read that was cancelled, or whose client went away, ends nothing.
+`get_browser_state` also reads every browser tab it names or reports (its target, and those listed in its answer),
+and binds its target to the window it read, so a refusal on a tab whose window the hub knows names that read as
+`next_call`. `get_accessibility_tree` (a list of processes and windows), `list_windows` and `parse_visual_regions`
+(it parses an earlier capture) don't count: none of them shows a window's contents now.
+
+A batch's own reads count as reads from when it was sent: its `observe` of a window (whether or not the batch held a
+covered step) and a read written as a step that ran (`get_window_state`, a screenshot, `zoom` and the like) of the
+one window it names. Inside a batch, an uncertain step is settled at once only by a check that read that step's own
+window after the step: its own `expect`, a later step's `expect` or `wait_for`, or a later read step, that passed
+and looked at exactly that window, or the batch's `observe` of it. A check of another window, or of windows the hub
+can't narrow to one, settles nothing. Where the driver reports the window a step ran in, that's the window marked. A
+mark the hub can't place on a window (the desktop, a window named only by app or title) ends at any read.
 
 `REPLAY_GUARD=note` keeps the notes and puts one on a repeated call instead of refusing it; `off` does neither and
-writes no markers. With the action log on (`ACTION_LOG=on`), each uncertain outcome is an `uncertain_outcome` record
-(the tool's name, the window id, the batch's step numbers and why: `driver`, `deadline`, `dropped`, `cancelled`,
-`client_gone`, `answer_too_complex`, `withheld` or `restart`) and each refusal a `replay_refused` record (the tool,
-window, step, mode and whether it was a `repeat` or a `restart`), never any text; a refusal also goes through the
-hub's refusal path like every other (`refused` in the log, which the action log keeps as it keeps every call).
+writes no markers. The hub's instructions to its clients (the habits line, and the rules note for a client with no
+shell) say which: with `on`, that the hub refuses the same call until a read; with `note`, that it only notes it;
+with `off`, the habit alone. With the action log on (`ACTION_LOG=on`), each uncertain outcome is an
+`uncertain_outcome` record (the tool's name, the window id, the batch's step numbers and why: `driver`, `error`,
+`deadline`, `dropped`, `cancelled`, `client_gone`, `answer_too_complex`, `withheld` or `restart`) and each refusal a
+`replay_refused` record (the tool, window, step, mode and whether it was a `repeat` or a `restart`), never any text;
+a refusal also goes through the hub's refusal path like every other (`refused` in the log, which the action log keeps
+as it keeps every call). A record made while the driver connection is down waits (at most 64) and goes once a
+connection is ready, tried again every 5 seconds while any wait.
 
 **Where it ends:**
 - Only the same call is caught. A different call with the same effect (the same text typed with `set_value`, the
@@ -717,13 +755,19 @@ hub's refusal path like every other (`refused` in the log, which the action log 
   that two different calls do the same thing.
 - A read ends it whether or not the agent looked at what it showed: the guard makes the agent read, not reconcile.
 - An outcome the driver reports as confirmed isn't uncertain to the hub, and its words count only where it gave
-  nothing structured, and only the ones above.
+  nothing structured, and only in the forms above. A step message whose own unquoted text copies one of those forms
+  makes a confirmed step uncertain: that costs a read, never a resend.
 - A call aimed by pid alone (no window id) overlaps every window of that app, and is refused after an uncertain
   outcome on any of them.
 - The deadline is checked when the next acting call arrives, not on a timer.
+- A cancelled call that's still running 30 minutes after it was sent becomes an ordinary mark, which a read ends,
+  although it could still act later.
+- A batch's check settles a step only on the step's one window: a step the hub can't place on a single window stays
+  marked until a read made outside the batch, or the batch's own `observe` of it.
 - The markers cover the hub stopping, not the driver: a driver that restarts inside the VM while the hub runs shows
-  as a dropped connection. With `MCP_HUB=off` each client keeps its own marks and writes no markers (there's no hub
-  to restart).
+  as a dropped connection. A marker keeps a browser tab only as "any" (its id isn't written), so after a restart any
+  read ends that mark. With `MCP_HUB=off` each client keeps its own marks and writes no markers (there's no hub to
+  restart).
 
 ## Human mode and human pacing (`BROWSER_PACING`)
 

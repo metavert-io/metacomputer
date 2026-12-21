@@ -2387,7 +2387,7 @@ registry live in a temporary folder):
 
 ## The hub and the coordinate guard: `tests/test_hub.py`, `tests/test_options.py G`
 
-`python3 tests/test_hub.py` needs no VM (436 checks, about 3 min). A stand-in
+`python3 tests/test_hub.py` needs no VM (437 checks, about 3 min). A stand-in
 driver speaks MCP over stdio, keeps element tokens, driver sessions and
 recordings for as long as it runs, and logs every message it gets; the test
 moves its windows around in a file. Hubs run in a thread of the test (so their
@@ -2567,7 +2567,9 @@ insides can be checked) or as their own process, in a temporary RUN_DIR. It chec
   folder refuses a covered call on its window from the start
   (`uncertain_outcome_replay`, nothing sent) and is removed; after a read the call
   goes, a driver `effect: unverifiable` puts the hub's note first, the same call
-  again is refused, and a read with a query lets it go again;
+  again is refused, and a read with a query lets it go again; with the action
+  log on, the marker's record, made before any driver connection, reaches the
+  log once one is ready;
 - the action log through the hub (the real relay in front of the stand-in): one
   file, each call naming its client, refusals logged with the client and without
   the value, none of the hub's notes reaching the driver, a final signature that
@@ -2684,7 +2686,7 @@ The hub's guards are modules in `lib/hubguards/` (one per guard; `targets.py` is
 share), run by `lib/mcp_hub.py` at fixed points in the order `lib/hubguards/registry.py` lists (CLAUDE.md, the hub's
 bullet; architecture.md, "The hub").
 
-`python3 tests/test_hubguards.py` needs no VM and no driver (214 checks, a few seconds). It checks:
+`python3 tests/test_hubguards.py` needs no VM and no driver (258 checks, a few seconds). It checks:
 - the order: every point's steps, by name, in the order the hub ran its guards before they were modules (ORDER: a change
   here is a change of the guards' behaviour); every hub step a method of the hub's, every other a guard module's
   function; class `Hub` made of exactly the registry's parts, no two of them defining one method, none overridden by
@@ -2746,7 +2748,25 @@ bullet; architecture.md, "The hub").
   client, older than 30 minutes ignored, removed with `off`, a folder that can't be read failing closed, a marker
   that can't be written refusing the call or, with `note`, noting it, none in a client's own core); the action log's
   records (every source named, no text) and its refusals through the refusal path; and settle failing (the call
-  counts as uncertain, its note says it wasn't checked, no exception text);
+  counts as uncertain, its note says it wasn't checked, no exception text). Also: a paced batch (pointer moves added,
+  typing in runs) mapped back to the caller's steps, a step uncertain when any of its runs is or when only some ran;
+  a check on another window not settling a step, one on its own window settling it; a mark per place (a read of
+  window 7 leaves 8 marked; a marker's window and a place the hub can't name each ended by its own read; of two
+  markers of one window, the later counts); JSON-RPC errors (the driver's own, an answer the card check couldn't
+  finish, a cancelled call that ends in one, marked from its end); records made with no driver connection going once
+  one is ready, and tried again; a cancelled call never answered refused for at most 30 minutes from when it was
+  sent; a call past the deadline decided by the driver's answer; a cancelled batch's `observe` and a cancelled
+  read's late answer not counting as reads; the browser tabs a `get_browser_state` answer lists, and its `next_call`
+  for a tab; a batch's `observe` with no covered step, and a read written as a step, counting as reads (settling a
+  step of its own batch only after it); the driver's words only in its fixed forms outside quotes (a button named
+  "Email not verified"), a later line or entry never clearing an earlier uncertain one, a step with no line, a
+  failed batch's answer that can't be read step by step, and a batch refused before running anything; a batch
+  that ran with no structured steps (nothing uncertain without the driver's words; by its lines, one per step, where
+  it has them; by its words for every step where it hasn't); the instructions' words for `on`, `note` and `off`,
+  from the hub and from the bridge; markers that are truncated, too large, not JSON, of another version, without a
+  time or dated in the future failing closed, a temporary one removed and marking nothing, a failed write leaving no
+  file; and the stop keeping every marker before a client goes, and an answer that comes while the hub stops leaving
+  its call's marker;
 - a lint: no `except ... as e` in `lib/mcp_hub.py` or `lib/hubguards/` uses `e` other than as `type(e)`,
   `isinstance(e, ...)`, `e.rec` (a handoff's record), `raise e` or `x = e`; `EXC_TEXT_ALLOW` names the two exceptions
   whose text is the hub's own words (`batch_steps.Refused`, `HubError`) and why; it finds one planted in each form.
@@ -2889,6 +2909,14 @@ update the row with the doc's new wording. What it pins:
   shape), exception text by its type only (no `{e}`, `{e!r}`, `str(e)` in the hub's code but the two whose text is the
   hub's own words, and serve's hooks for an uncaught one), and the code digest's folders, settings files and the
   files it lists on this checkout, the same in both copies;
+- the replay guard (SECURITY.md, "Uncertain outcomes"): its setting, code, hint and `next_call`; what makes an outcome
+  uncertain (the driver's effects, its words only in their fixed forms outside quotes, a batch's answer accounted for
+  step by step, JSON-RPC errors, a cancelled call's 30-minute cap and its late answer read by nobody, the deadline
+  left to the driver's answer); human pacing's steps mapped back to the caller's; a mark per place; what counts as a
+  read and the read-only tools that don't, a batch's own reads, and its checks only on the step's own window; the
+  markers (their places, written under a temporary name and renamed, unreadable ones failing closed, kept from the
+  start of a stop); the instructions' words for each setting; the records' sources and their wait for a driver
+  connection; and where in the pipeline it runs;
 - the hub's limits (frame, write deadline, JSON depth and size, unusable messages,
   client message and backlog, tools refresh, windows per layout, stderr tail, the
   activity window and the kill grace, the socket's modes), the coordinate guard's codes and

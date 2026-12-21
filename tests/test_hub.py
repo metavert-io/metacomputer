@@ -3403,7 +3403,7 @@ def replay_checks():
     d = os.path.join(mcp_hub.paths(env())["dir"], "inflight")
     os.makedirs(d, mode=0o700, exist_ok=True)
     with open(os.path.join(d, "0123456789abcdef.json"), "w") as f:
-        json.dump({"v": 1, "t": time.time() - 5, "w": [W], "pid": [50], "any": False}, f)
+        json.dump({"v": 2, "t": time.time() - 5, "u": [{"w": W, "pid": [50]}]}, f)
     r = Running(MCOMP_BROWSER_PACING="fast")
     h = client(r, "call", session="rp")
     n0 = len(calls())
@@ -3429,6 +3429,32 @@ def replay_checks():
     h.close()
     clear_claims()
     r.stop()
+    # The action log: a marker's record, made when the hub started (no driver connection yet), goes once the first
+    # call connects, with nothing else to send it on its way.
+    adir = os.path.join(TD, "actions-replay")
+    key = os.path.join(TD, "keys", "alog-replay")
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    with open(os.path.join(d, "0123456789abcdee.json"), "w") as f:
+        json.dump({"v": 2, "t": time.time() - 5, "u": [{"w": W, "pid": [50]}]}, f)
+    r = Running(MCOMP_BROWSER_PACING="fast", MCOMP_ACTION_LOG="on", MCOMP_ACTION_LOG_DIR=adir,
+                MCOMP_ACTION_LOG_KEY=key)
+    r.hub.spawn = lambda: subprocess.Popen([PY, os.path.join(LAB, "lib", "mcp_relay.py"), PY, FAKE, STATE],
+                                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                           env=dict(r.env, MCOMP_ACTION_LOG="on"))
+    r.hub.input_reset = lambda: None
+    h = client(r, "call", session="rp-log")
+    h.call("list_windows", {})
+    time.sleep(1.5)
+    h.close()
+    clear_claims()
+    r.stop()
+    time.sleep(0.5)
+    import actionlog
+    files = actionlog.files(adir)
+    recs = [json.loads(x) for x in open(files[-1])] if files else []
+    check("a restart marker's record, made before any driver connection, reaches the action log once one is ready",
+          any(x.get("type") == "uncertain_outcome" and x.get("source") == "restart" for x in recs),
+          [x.get("type") for x in recs])
 
 
 def bounded_checks():

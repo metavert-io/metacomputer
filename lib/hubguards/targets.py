@@ -272,6 +272,19 @@ class Targets:
         - an expect that names a window makes it the inherited window only on a step with no action.
         windows is empty for a step with no window at all (nothing named, nothing inherited). The Chrome guard, the
         coordinate guard and pacing all read this one model (step_targets, coord_guard, browser_steps)."""
+        return [(i, tool, a, wins) for kind, i, tool, a, wins in self.step_walk(args) if kind == "act"]
+
+    def step_walk(self, args):
+        """step_windows' walk with what it passes over kept, as [(kind, index, tool, args, windows)] in step order:
+        - "act": each action step, exactly as step_windows gives it;
+        - "read": a read written as a step (get_window_state and the like): the window it names, else the inherited
+          one (it changes nothing);
+        - "wait_for": a step's precondition, checked before its action: the window it names, else the inherited one
+          and, on a step with an action, the action's windows too (any of them);
+        - "expect": each check of a step's expect, after its action: the window it names, else the action's windows,
+          or on a step with no action the inherited one.
+        tool and args are the step's (None for a check). The replay guard reads it (lib/hubguards/replay.py): which
+        window a batch's own check or read looked at."""
         steps = args.get("steps") or []
         if not isinstance(steps, list):
             return []
@@ -285,12 +298,20 @@ class Targets:
         ctx = window(args) or None                                            # None: no inherited window yet
         out = []
         for i, st in enumerate(steps):
-            if not isinstance(st, dict) or (acts and reads[i] is not None):
-                continue                                                      # a read between actions: skipped
+            if not isinstance(st, dict):
+                continue
+            if reads[i] is not None:
+                rd_own = window(reads[i][1])
+                out.append(("read", i, reads[i][0], reads[i][1],
+                            [rd_own] if rd_own else [ctx] if ctx is not None else []))
+                if acts:
+                    continue                                                  # a read between actions: skipped
             wf = st.get("wait_for")
+            before = ctx
             if window(wf):
                 ctx = window(wf)
             tool, a = pacing.step_parts(st)
+            wins = None
             if tool is not None:
                 own = window(a)
                 if own:
@@ -308,9 +329,16 @@ class Targets:
                     wins = [window(t)] + ([ctx] if ctx is not None else [])
                 else:
                     wins = [ctx] if ctx is not None else []
-                out.append((i, tool, a, wins))
+                out.append(("act", i, tool, a, wins))
+            if isinstance(wf, dict) and wf:
+                out.append(("wait_for", i, None, wf, [window(wf)] if window(wf) else
+                            ([before] if before is not None else []) + (wins or [])))
             ex = st.get("expect")
             checks = ex if isinstance(ex, list) else [ex] if isinstance(ex, dict) else []
+            for c in checks:
+                if isinstance(c, dict) and c:
+                    out.append(("expect", i, None, c, [window(c)] if window(c) else
+                                wins if wins is not None else [ctx] if ctx is not None else []))
             if tool is None:
                 for c in checks:
                     if window(c):

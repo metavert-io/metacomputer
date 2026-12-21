@@ -112,6 +112,7 @@ class Call:
         self.hidden_text = None      # what the hidden-text check takes out of the answer again
         self.replay = None           # its covered acts (replay.gate): marked when its outcome is uncertain
         self.replay_marker = None    # its restart marker (replay.inflight), removed when it ends
+        self.step_origin = None      # human pacing's: for each batch step sent, the caller's step it came from
 
     def note(self, text):
         if text:
