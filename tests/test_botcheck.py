@@ -142,26 +142,86 @@ check("scan: a check shown by the title alone is matched too",
       botcheck.scan(read("- [0] document web \"Just a moment...\"", title="Just a moment..."))[2]
       == ("Just a moment...",))
 
-# Which rows of a whole tree are the check's widget (widget_rows): the matched rows, the rows inside them, and the rows
-# they sit in up to the nearest frame, document or internal-frame row.
-rows = botcheck.widget_rows(FORM)
+# Which rows of a whole tree are the check's widget (widget_rows): the matched rows and the rows inside them, the rows
+# they sit in up to the page's own document, and all of the widget's own frame (or, for a check drawn in the page, its
+# nearest container); unknown: the rows the tree can't place.
+got = botcheck.widget_rows(FORM)
+rows = got.widget if got is not None else frozenset()
 check("widget_rows: the check box, the row inside it and the rows it sits in up to its own document",
-      rows is not None and {184, 185, 183, 182, 181, 180, 178} <= rows, sorted(rows or ()))
+      got is not None and {184, 185, 183, 182, 181, 180, 178} <= rows, sorted(rows))
 check("…the frame's own rows and the rows the frame sits in, up to the page's document",
       {177, 176, 8, 7, 6, 5, 3} <= rows and not {0, 1, 2, 4} & rows, sorted(rows))
+check("…every row of the widget's own frame, beside the matched row too",
+      set(range(177, 189)) <= rows, sorted(rows))
 check("…the form's other fields, the newsletter box beside the check and the submit button aren't the widget",
       not {9, 10, 11, 12, 13, 14, 15, 173, 174, 175, 189, 190, 191} & rows, sorted(rows))
-check("widget_rows: a tree without a check has no widget rows", botcheck.widget_rows('- [1] text "hello"') == frozenset())
-check("widget_rows: a tree it can't read row by row, too long, or not text: None (no row can be told apart)",
-      botcheck.widget_rows(FORM + "not a row\n") is None and botcheck.widget_rows(["x"]) is None
-      and botcheck.widget_rows("x" * (botcheck.MAX_SCAN + 1)) is None)
+check("…and a tree whose every line is a row has no unknown rows (top: its highest row)",
+      got.unknown == frozenset() and got.top == 191, (sorted(got.unknown), got.top))
+none = botcheck.widget_rows('- [1] text "hello"')
+check("widget_rows: a tree without a check has no widget rows", none is not None and none.widget == frozenset(), none)
+check("widget_rows: a tree too long, or not text: None (no row can be told apart)",
+      botcheck.widget_rows(["x"]) is None and botcheck.widget_rows("x" * (botcheck.MAX_SCAN + 1)) is None)
 huge = '- [0] document web "reCAPTCHA" [actions=[]]\n' + "".join(
     f'  - [{i}] section "" [actions=[]]\n' for i in range(1, botcheck.MAX_WIDGET_ROWS + 2))
 check("widget_rows: a widget of more than MAX_WIDGET_ROWS rows: None", botcheck.widget_rows(huge) is None)
 boxes = "".join(f'- [{i}] check box "I\'m not a robot" [actions=[click]]\n' for i in range(botcheck.MAX_WIDGET_MATCHES + 1))
+fewer = botcheck.widget_rows(boxes.split("\n", 1)[1])
 check("widget_rows: more than MAX_WIDGET_MATCHES rows a mark matches: None (its walks stay bounded)",
       botcheck.widget_rows(boxes) is None
-      and botcheck.widget_rows(boxes.split("\n", 1)[1]) == frozenset(range(1, botcheck.MAX_WIDGET_MATCHES + 1)))
+      and fewer is not None and fewer.widget == frozenset(range(1, botcheck.MAX_WIDGET_MATCHES + 1)))
+
+# A check drawn in the page itself (no frame of its own): its nearest container below the page's document is the widget.
+HOLD = ('- [0] frame "Sign up" [actions=[]]\n'
+        '  - [1] document web "Sign up" [actions=[]]\n'
+        '    - [2] form "" [actions=[]]\n'
+        '      - [3] heading "Press & Hold to confirm you are a human" [actions=[]]\n'
+        '      - [4] push button "Press & Hold" [actions=[press]]\n'
+        '      - [5] heading "Please verify you are human" [actions=[]]\n'
+        '      - [6] check box "" [actions=[click]]\n'
+        '    - [7] entry "Email" [actions=[click]]\n'
+        '    - [8] push button "Sign up" [actions=[press]]\n')
+got = botcheck.widget_rows(HOLD)
+check("widget_rows: a press-and-hold check drawn in the page: its button and check box beside the matched headings are "
+      "the widget (their container), the page's own fields aren't",
+      got is not None and got.widget == frozenset({1, 2, 3, 4, 5, 6}), got)
+
+# The driver's row grammar on each system, and what a line that isn't a row makes unknown.
+MAC = ('- [0] AXWindow "Join"\n'
+       '  - [1] AXWebArea "Join"\n'
+       '    - [2] AXTextField "Your name" [id=name]\n'
+       '    - [3] AXGroup\n'
+       '      - [4] AXWebArea "reCAPTCHA"\n'
+       '        - [5] AXCheckBox "I\'m not a robot"\n'
+       '        - [6] AXStaticText = "Privacy - Terms"\n'
+       '    - [7] AXButton "Join" [id=submit]\n')
+got = botcheck.widget_rows(MAC)
+check("widget_rows: a tree with prefixed role names (AXCheckBox, AXWebArea) is read row by row: the widget's frame "
+      "inside the page is the widget, the page's fields aren't, nothing unknown",
+      got is not None and got.widget == frozenset({1, 3, 4, 5, 6}) and got.unknown == frozenset(), got)
+MIXED = ('- [0] frame "Join" [actions=[]]\n'
+         '  - [1] document web "Join" [actions=[]]\n'
+         '    - [2] heading 2 "Join us" [actions=[]]\n'
+         '    - [3] entry value="ada" [actions=[click]]\n'
+         '    ~~ not a row [4] ~~\n'
+         '      - [5] push button "Hidden" [actions=[press]]\n'
+         '    - [6] section "" [actions=[]]\n'
+         '      - internal frame = "reCAPTCHA"\n'
+         '        - [7] document web "reCAPTCHA" [actions=[]]\n'
+         '          - [8] check box "I\'m not a robot" [actions=[click]]\n'
+         '    - [10] push button "Join" [actions=[press]]\n')
+got = botcheck.widget_rows(MIXED)
+verdicts = {n: botcheck.row_verdict(got, n) for n in range(12)} if got is not None else {}
+check("widget_rows: a role with a digit and a row with a value and no name are rows; a line that isn't one makes only "
+      "its own rows and those under it unknown, not the tree",
+      verdicts.get(2) is None and verdicts.get(3) is None and verdicts.get(10) is None
+      and verdicts.get(4) == "unclear" and verdicts.get(5) == "unclear", verdicts)
+check("…a row number no line has, or one past the highest, is unknown too; the widget is the widget",
+      verdicts.get(9) == "unclear" and verdicts.get(11) == "unclear" and verdicts.get(8) == "widget"
+      and verdicts.get(6) == "widget", verdicts)
+dup = botcheck.widget_rows(MIXED + '    - [2] push button "Again" [actions=[press]]\n')
+check("…a row number on two lines is unknown", dup is not None and botcheck.row_verdict(dup, 2) == "unclear", dup)
+gap = "".join(f'- [{i}] text "x" [actions=[]]\n' for i in (0, botcheck.MAX_UNKNOWN_ROWS + 2))
+check("widget_rows: more than MAX_UNKNOWN_ROWS rows it can't place: None", botcheck.widget_rows(gap) is None)
 
 # The words for a check the person handled (the hub's note and refusals: tests/test_hub.py has the rest).
 at = 1766250000.0

@@ -15,6 +15,7 @@ import pacing
 MAX_SNAPSHOTS = 2048                # snapshot ids remembered (an element token -> the window and app it came from)
 MAX_APPS = 4096                     # pid -> app name
 MAX_WINDOW_PIDS = 4096              # window id -> pid
+MAX_BROWSER_TARGETS = 256           # a page tool's target id -> the window get_browser_state bound it to
 TOKEN_RE = re.compile(r"^(s[0-9a-f]{8}):[0-9]+$")    # an element token: <snapshot_id>:<row>
 # The input tools, and those that send keys (the Chrome guard, foreground-only input and the bot check read them).
 INPUT_TOOLS = {"click", "double_click", "right_click", "drag", "type_text", "press_key", "hotkey", "scroll",
@@ -316,6 +317,20 @@ class Targets:
                     if window(c):
                         ctx = window(c)
         return out
+    def learn_target(self, args, res):
+        """A page tool's target id -> the window get_browser_state bound it to (its bind mode: the call's pid and
+        window_id, the answer's target_id). A target id bound to two windows is kept as None: it can't be placed."""
+        sc = res.get("structuredContent") if isinstance(res, dict) and not res.get("isError") else None
+        tid, wid = (sc or {}).get("target_id") if isinstance(sc, dict) else None, args.get("window_id")
+        if not (isinstance(tid, str) and 0 < len(tid) <= 200 and isinstance(wid, int) and not isinstance(wid, bool)):
+            return
+        if tid in self.browser_targets and self.browser_targets[tid] != wid:
+            wid = None
+        self._remember(self.browser_targets, tid, wid, MAX_BROWSER_TARGETS)
+    def page_window(self, args):
+        """The window a page tool's target_id was bound to (learn_target), or None when the hub can't place it."""
+        tid = args.get("target_id") if isinstance(args, dict) else None
+        return self.browser_targets.get(tid) if isinstance(tid, str) else None
     def step_targets(self, args, rx, strict=True):
         """[(index, tool, args, verdicts)]: step_windows with each window's app_verdict for rx (strict as there); a step
         with no window at all counts as not matching."""
@@ -325,9 +340,12 @@ class Targets:
 
 # --- its step (lib/hubguards/registry.py) ---------------------------------------------------------------------------
 def learn(hub, r):
-    """RESULT: what the hub learns from an answer (apps, windows, whose element tokens a read handed out)."""
+    """RESULT: what the hub learns from an answer (apps, windows, whose element tokens a read handed out, which window
+    a page tool's target was bound to)."""
     tool = r.tool
     if tool in ("list_windows", "launch_app", "get_window_state", "list_apps", "get_desktop_state", "run_steps"):
         # also whose element tokens a read handed out (guarded_target)
         hub.learn_apps(r.sc, by_name=tool not in ("get_desktop_state", "run_steps"))
+    elif tool == "get_browser_state":
+        hub.learn_target(r.args, r.res)             # which window a page tool's target is (the bot check)
     return None

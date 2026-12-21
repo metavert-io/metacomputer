@@ -435,6 +435,17 @@ def human_checks_checks():
           human_checks.gate(hub, call_of("click", {"window_id": 7})) is None)
     hub.bot_mode, hub.bot_cleared_target = "note", lambda n, a: (7, "recaptcha", "widget", 0.0)
     check("…BOT_CHECK=note refuses nothing there either", human_checks.gate(hub, call_of("click", {"window_id": 7})) is None)
+    # Pixel input on the desktop while a clearance holds: a click with no point lands wherever the pointer is.
+    check("desktop_pixels: a click, double or right click on the desktop with no point counts as pixel input; a pointer "
+          "move or scroll there doesn't",
+          all(human_checks.desktop_pixels(t, {"scope": "desktop"}) for t in human_checks.CLICK_TOOLS)
+          and human_checks.desktop_pixels("click", {}, {"scope": "desktop"})
+          and not human_checks.desktop_pixels("move_cursor", {"scope": "desktop", "x": 1, "y": 1})
+          and not human_checks.desktop_pixels("click", {"window_id": 7}))
+    check("drag_specs: each drag of parallel_mouse_drag by its window; one without a window id can't be placed",
+          human_checks.drag_specs({"drags": [{"window_id": 7}, {"window_id": True}, "x"]})
+          == [{"window_id": 7}, human_checks.UNPLACED, human_checks.UNPLACED]
+          and human_checks.drag_specs({}) == [human_checks.UNPLACED])
 
 
 def chrome_guard_checks():

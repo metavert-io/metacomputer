@@ -377,10 +377,16 @@ def _frame(e):
 DRIVER_OFFSCREEN_NOTE = "off-screen: scroll it into view before a pixel action; element actions still reach it"
 
 
+DRIVER_NOTE_SLACK = 8                # whitespace the driver's note may carry around it (_driver_note)
+
+
 def _driver_note(s):
-    """Is s exactly the driver's off-screen note (as the patterns see text: norm)? Only the whole note, never a prefix:
-    text a page puts after "off-screen:" is still page text."""
-    return bool(s) and norm(s) == DRIVER_OFFSCREEN_NOTE
+    """Is s exactly the driver's off-screen note? Only the whole note, as it is with its whitespace folded (norm's
+    whitespace rule alone), and only a string at most DRIVER_NOTE_SLACK characters longer: never a prefix, never text
+    norm would cut (it reads MAX_UNIT_CHARS) and never one with invisible characters, so text a page puts after the
+    note, past padding of any kind, is still page text."""
+    return (isinstance(s, str) and len(s) <= len(DRIVER_OFFSCREEN_NOTE) + DRIVER_NOTE_SLACK
+            and WS_RE.sub(" ", s).strip() == DRIVER_OFFSCREEN_NOTE)
 
 
 def _elem_text(e):

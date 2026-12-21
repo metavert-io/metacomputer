@@ -1778,11 +1778,15 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   the texts the marks matched (each once, in the order found; at most `MAX_MATCHES`, each cut to `MATCH_MAX`
   characters; none given past the cap or for a read it didn't look at in full); which rows of a whole tree are the
   check's widget, on `tests/fixtures/bot_check/form-with-check.md` (a real reCAPTCHA widget's rows on an invented
-  form): the rows the marks match, the rows inside them and those they sit in up to the page's document, never the
-  form's other fields, the box beside the check or the submit button, and none told apart for a tree it can't read row
-  by row, more than `MAX_WIDGET_ROWS` rows or more than `MAX_WIDGET_MATCHES` matched rows; and the words for a check
-  the person handled (the note, each refusal, a host without a shell). The hub's note and refusal are in
-  `test_hub.py` ("human checks on screen", "a human check the person handled").
+  form): the rows the marks match, the rows inside them and those they sit in up to the page's document, the whole of
+  the check's own frame inside the page, never the form's other fields, the box beside the check or the submit button;
+  a press-and-hold check the page draws (its button and box beside the matched headings: their container, not the
+  page); a tree in macOS's role names (`AXCheckBox`, `AXWebArea`) read row by row; a role with a digit and a row with
+  a value and no name read as rows; a line it can't read making only its own rows and those under it unknown
+  ("unclear"), as are a row number on two lines, a number no line has and one past the highest; none told apart for
+  more than `MAX_UNKNOWN_ROWS` unknown rows, more than `MAX_WIDGET_ROWS` rows or more than `MAX_WIDGET_MATCHES`
+  matched rows; and the words for a check the person handled (the note, each refusal, a host without a shell). The
+  hub's note and refusal are in `test_hub.py` ("human checks on screen", "a human check the person handled").
 - `python3 tests/test_netpolicy.py`: network allowlists (`lib/netpolicy.py`, `metacomputer net`) against a
   temporary run folder: names (subdomains, `--exact`, wildcards; addresses and malformed names refused), starting
   and narrowing a list without a terminal, widening it and lifting it early refused without one and accepted at a
@@ -2392,7 +2396,7 @@ registry live in a temporary folder):
 
 ## The hub and the coordinate guard: `tests/test_hub.py`, `tests/test_options.py G`
 
-`python3 tests/test_hub.py` needs no VM (470 checks, about 4 min). A stand-in
+`python3 tests/test_hub.py` needs no VM (486 checks, about 4 min). A stand-in
 driver speaks MCP over stdio, keeps element tokens, driver sessions and
 recordings for as long as it runs, and logs every message it gets; the test
 moves its windows around in a file. Hubs run in a thread of the test (so their
@@ -2444,6 +2448,17 @@ insides can be checked) or as their own process, in a temporary RUN_DIR. It chec
   whole read without the check each end it; a cancel (the person's or the agent's), the time limit, a "done" from a
   process or an agent's session, a login handoff and a claim in a call's arguments or the page's text clear nothing;
   with `BOT_CHECK=note` and `off` a hand-back changes nothing;
+- a human check the person handled, by route: through the real input reset and the hub's reconnect after it (the
+  call that reconnects refused as stale, the clearance kept, a token refused as unclear until a whole read, then the
+  note, the fields acting and the widget refused; a mark kept through the same reconnect); a narrow read first (marked,
+  its note saying to read it whole; a hand-back then clears nothing and the next note says why and to hand it over
+  again; a second hand-back after a whole read clears it) and one between the whole read and the hand-back (cleared);
+  a 35-minute handoff; a token of a cleared or marked window with another `window_id`, directly and in a `run_steps`
+  step; `run_script` and page tools while a window is marked (refused there, by the window `get_browser_state` bound
+  their target to) and on a cleared one (input by ref, at a point or on a target the hub can't place refused; a page
+  scroll, navigating, a dialog and keys with no ref allowed); `parallel_mouse_drag` and a desktop click with no point
+  on a cleared window, and the drags of a marked one; and the note kinds (the cleared note's own, a failed read's
+  "bot check failed");
 - the rules note, for apps that drop a server's instructions (`mcp_hub.rules_note`, mcp-lazy's `add_rules`): its words
   are the core of IDENTITY_NO_SHELL and HABITS_NO_SHELL (each rule's phrase there too), about 1,500 characters, a hub
   note's opening, no host or agent named, still a VM's words for a guest it doesn't know. A no-shell mcp-lazy's first
@@ -2696,7 +2711,7 @@ The hub's guards are modules in `lib/hubguards/` (one per guard; `targets.py` is
 share), run by `lib/mcp_hub.py` at fixed points in the order `lib/hubguards/registry.py` lists (CLAUDE.md, the hub's
 bullet; architecture.md, "The hub").
 
-`python3 tests/test_hubguards.py` needs no VM and no driver (150 checks, a few seconds). It checks:
+`python3 tests/test_hubguards.py` needs no VM and no driver (152 checks, a few seconds). It checks:
 - the order: every point's steps, by name, in the order the hub ran its guards before they were modules (ORDER: a change
   here is a change of the guards' behaviour); every hub step a method of the hub's, every other a guard module's
   function; class `Hub` made of exactly the registry's parts, no two of them defining one method, none overridden by
@@ -2707,7 +2722,9 @@ bullet; architecture.md, "The hub").
 - each guard's module on a small stand-in hub: targets (the step model, the window list's rules, what the hub learns,
   capped), one controller and the owner's sitting (a sitting check that fails refuses; a claim that can't be written
   refuses), the hub's snapshot ids (another runtime's refused), bounded mode, the coordinate guard, the bot check (and
-  a check the person handled: its widget's refusals with their reason and a hint that names no command), the
+  a check the person handled: its widget's refusals with their reason and a hint that names no command; a desktop click
+  with no point counted as pixel input; each of `parallel_mouse_drag`'s drags placed by its window, one with none
+  unplaced), the
   Chrome guard (unknown targets' codes, its event after its refusal), foreground-only input and the input reset's
   renewal, pacing, traces (a trace that fails skips its record, never the call), hidden text (a check that fails says
   so in front), card masking and the secret masks (a message they can't finish is dropped or becomes an error), the
@@ -2781,8 +2798,9 @@ the other usual ways of hiding text, beside visible text), kept in `tests/fixtur
   rows are marked with the right signals, visible text, text below the fold, short screen-reader labels and
   rows in view without a frame yet aren't, and colour and opacity (not in the driver's data) aren't claimed;
 - the driver's own off-screen note as the label or value of a row with no text of its own (an empty section or list
-  item on a long form) isn't reported, while real hidden text beside the note, and page text that only starts like
-  it, still are;
+  item on a long form) isn't reported, while real hidden text beside the note, page text that only starts like it,
+  the note followed by padding past the length the text rules read (spaces or zero-width spaces) and the note with
+  an invisible character in it, still are;
 - markdown and element reads of the same page, taken both ways on a test VM: with the marks taken out, the
   hub's answer is the driver's own markdown answer (the element list removed, the token line rebuilt), for a
   full, a query, a cut-short, a since-fallback and a one-row read;

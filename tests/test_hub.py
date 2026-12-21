@@ -55,6 +55,7 @@ for k in ("MCOMP_CONFIG", "MCOMP_DIRECT_BRIDGE", "MCOMP_HUB_PID"):
 sys.path.insert(0, os.path.join(LAB, "lib"))
 import mcp_client  # noqa: E402
 import input_reset  # noqa: E402
+import botcheck  # noqa: E402
 import mcp_hub  # noqa: E402
 from hubguards import coordinate, devices, human_checks, runtime_ids, targets  # noqa: E402  (the hub's guards)
 import mcomp_sdk  # noqa: E402
@@ -151,11 +152,17 @@ for line in sys.stdin:
               "window_bounds": b}
         if shot:
             sc.update(screenshot_width=b.get("width"), screenshot_height=b.get("height"), screenshot_frame_valid=True)
+        tree = w.get("tree")
+        if tree and a.get("query"):           # a query read: only the rows that hold it (as the driver's search does)
+            tree = "\n".join(l for l in tree.split("\n") if str(a["query"]).lower() in l.lower())
         if w.get("tree"):                     # a window whose tree the test set (bot checks)
-            sc["tree_markdown"] = w["tree"]
+            sc["tree_markdown"] = tree
             sc["window_title"] = w.get("title")
-        ok(mid, f"snapshot_id={sid} session={sess}" + ("\n" + w["tree"] if w.get("tree") else ""), sc,
+        ok(mid, f"snapshot_id={sid} session={sess}" + ("\n" + tree if tree else ""), sc,
            images=1 if shot else 0)
+    elif name == "get_browser_state" and a.get("window_id") is not None:   # bind mode: a target for the window
+        ok(mid, "bound", {"target_id": f"bt-{a['window_id']}", "tabs": [{"tab_id": "tab-1"}],
+                          "binding_quality": "exact"})
     elif name == "get_desktop_state":
         ok(mid, "desktop", {"windows": ranked(windows()), "screen_width": 1920, "screen_height": 1080,
                             "screenshot_width": 1920, "screenshot_height": 1080}, images=1)
@@ -3641,6 +3648,216 @@ def bot_cleared_checks():
         clear_claims()
         set_windows(BASE_WINDOWS)
 
+def bot_cleared_route_checks():
+    """The hand-back's clearance on every route to the window: it stays through the hub's own reconnect after the
+    handoff's input reset (widget rows from the next whole read), only a whole read says what the check is (a narrow one
+    never replaces it; without one a hand-back clears nothing and the note says so), a long handoff still clears, a
+    token is placed by its own read's window whatever window_id says, and run_script, the page tools, parallel_mouse_drag
+    and a desktop click are placed or refused; the routine note and the failure note keep their own kinds."""
+    print("a human check the person handled: every route to the window")
+    import handoff
+    clear_claims()
+    form = open(os.path.join(LAB, "tests", "fixtures", "bot_check", "form-with-check.md"), encoding="utf-8").read()
+    title = "Join the Garden Club"
+    page = win(W, 50, "Mousepad", 100, 100, 800, 600, title)
+    others = [win(1, 10, "Xfdesktop", 0, 0, 1920, 1080), win(2, 11, "Xfce4-panel", 0, 0, 1920, 27)]
+
+    def show(tree=form, name=title):
+        page["tree"], page["title"] = tree, name
+        set_windows([others[0], page, others[1]])
+
+    seq = [0]
+
+    def handed(opened_ago=5):
+        """A captcha handoff the person ended with Hand back (its record, as lib/handoff.py writes it)."""
+        seq[0] += 1
+        hid = f"h-{0xabc000000000 + seq[0]:012x}"
+        now = time.time()
+        handoff.write_record({"v": 1, "id": hid, "status": "open", "why": "captcha", "say": "Tick the box",
+                              "opened": now - opened_ago, "deadline": now + 120, "timeout_s": opened_ago + 120,
+                              "cwd": "/handoff/project", "claude_pid": None})
+        handoff.end(hid, "done", "mac_panel")
+
+    def refused(res, reason=None):
+        sc = res.structured or {}
+        return res.is_error and sc.get("code") == "bot_check" and (reason is None or sc.get("reason") == reason)
+
+    def read(h, **extra):
+        res = h.call("get_window_state", dict({"pid": 50, "window_id": W, "include_screenshot": False}, **extra))
+        return res, res.structured.get("snapshot_id")
+
+    def fresh(r):
+        for table in (r.hub.bot_marks, r.hub.bot_seen, r.hub.bot_cleared, r.hub.bot_missed):
+            table.pop(W, None)
+
+    def cleared(r, h):
+        """W marked by a whole read, then handed back: cleared, with a whole read's token."""
+        fresh(r)
+        show()
+        read(h)
+        handed()
+        res, sid = read(h)
+        return W in r.hub.bot_cleared and "that the person handled at" in res.text, sid
+
+    show()
+    r = Running(MCOMP_BROWSER_PACING="fast")
+    h = client(r, "call", session="routes")
+    try:
+        # The handoff's input reset: the next background input reconnects first; the clearance stays.
+        ok_before, sid = cleared(r, h)
+        h.call("press_key", {"pid": 10, "window_id": 1, "key": "Tab"})          # this connection uses the devices
+        time.sleep(0.02)
+        owners.mark_input_reset()
+        g = r.hub.up_gen
+        res = h.call("type_text", {"pid": 50, "window_id": W, "element_token": f"{sid}:10", "text": "Ada"})
+        check("after the handoff's input reset, the hub's reconnect keeps the person's clearance: the call that "
+              "reconnected is refused as stale (read again), and the window is still cleared, not marked",
+              ok_before and r.hub.up_gen == g + 1 and (res.structured or {}).get("code") == "element_token_stale"
+              and W in r.hub.bot_cleared and W not in r.hub.bot_marks and not r.hub.bot_rows,
+              (res.text[:160], r.hub.up_gen, g, list(r.hub.bot_cleared), list(r.hub.bot_marks)))
+        _q, qsid = read(h, query="Your name")
+        n0 = len(calls())
+        res = h.call("click", {"pid": 50, "window_id": W, "element_token": f"{qsid}:10"})
+        res2 = h.call("click", {"pid": 50, "window_id": W, "x": 300, "y": 400})
+        check("…until a whole read after the reconnect, a token is refused as unclear (no widget rows yet), and pixel "
+              "input stays refused", refused(res, "unclear") and refused(res2, "pixels") and not sent_args("click", n0),
+              (res.text[:160], res2.text[:120]))
+        res, sid = read(h)
+        n0 = len(calls())
+        res2 = h.call("click", {"pid": 50, "window_id": W, "element_token": f"{sid}:10"})
+        res3 = h.call("click", {"pid": 50, "window_id": W, "element_token": f"{sid}:184"})
+        check("…and a whole read then gets the note (not a mark), its field tokens act and its widget's are refused",
+              "that the person handled at" in res.text and W not in r.hub.bot_marks and not res2.is_error
+              and refused(res3, "widget") and len(sent_args("click", n0)) == 1, (res.text[:160], res2.text[:120]))
+        fresh(r)
+        read(h)
+        h.call("press_key", {"pid": 10, "window_id": 1, "key": "Tab"})
+        time.sleep(0.02)
+        owners.mark_input_reset()
+        g = r.hub.up_gen
+        h.call("press_key", {"pid": 10, "window_id": 1, "key": "Tab"})
+        res = h.call("press_key", {"pid": 50, "window_id": W, "key": "Tab"})
+        check("…and a window marked for a check stays marked through that reconnect",
+              r.hub.up_gen == g + 1 and W in r.hub.bot_marks and refused(res), (r.hub.up_gen, g, res.text[:120]))
+
+        # Only a whole read says what the check is: a narrow one never sets or replaces it.
+        fresh(r)
+        res, _sid = read(h, query="robot")
+        check("a narrow read (query) that shows the check marks the window, and the note says to read it whole before "
+              "handing it over (a hand-back clears only a check the hub saw whole)", W in r.hub.bot_marks
+              and W not in r.hub.bot_seen and "read it whole before you hand it over" in res.text, res.text[:400])
+        handed()
+        res, _sid = read(h)
+        check("…a hand-back then clears nothing: the whole read after it is marked, and its note says why and to hand "
+              "it over again", W in r.hub.bot_marks and W not in r.hub.bot_cleared and "didn't clear it" in res.text
+              and "hand it over again" in res.text, res.text[:400])
+        handed()
+        res, _sid = read(h)
+        check("…and the next hand-back, after that whole read, clears it", W in r.hub.bot_cleared
+              and "that the person handled at" in res.text, res.text[:200])
+        fresh(r)
+        read(h)
+        read(h, query="robot")
+        read(h, since="latest")
+        handed()
+        res, _sid = read(h)
+        check("a narrow read between the whole read and the hand-back doesn't replace what the whole read showed: the "
+              "hand-back clears the window", W in r.hub.bot_cleared and W not in r.hub.bot_marks
+              and "that the person handled at" in res.text, res.text[:200])
+
+        # A handoff longer than a mark's 30 minutes: the mark's age counts until the handoff opened.
+        fresh(r)
+        read(h)
+        kind, pid, _t = r.hub.bot_marks[W]
+        r.hub.bot_marks[W] = (kind, pid, time.time() - 35 * 60 - 5)
+        handed(opened_ago=35 * 60)
+        res, _sid = read(h)
+        check("a 35-minute handoff still clears a window read just before it opened", W in r.hub.bot_cleared
+              and "that the person handled at" in res.text, res.text[:200])
+
+        # A token is placed by its own read's window, whatever window_id says.
+        ok_before, sid = cleared(r, h)
+        n0 = len(calls())
+        res = h.call("click", {"pid": 10, "window_id": 1, "element_token": f"{sid}:184"})
+        res2 = h.call("run_steps", {"steps": [{"click": {"pid": 10, "window_id": 1, "element_token": f"{sid}:184"}}]})
+        check("a token on the cleared window's widget is refused when the call names another window_id: direct and in a "
+              "batch step", ok_before and refused(res, "widget") and refused(res2, "widget") and not sent_args("click", n0)
+              and not sent_args("run_steps", n0), (res.text[:160], res2.text[:160]))
+        fresh(r)
+        _res, sid = read(h)
+        n0 = len(calls())
+        res = h.call("click", {"pid": 10, "window_id": 1, "element_token": f"{sid}:10"})
+        res2 = h.call("run_steps", {"steps": [{"click": {"pid": 10, "window_id": 1, "element_token": f"{sid}:10"}}]})
+        check("…and a token of a marked window is refused when the call names another window_id: direct and in a step",
+              refused(res) and refused(res2) and not sent_args("click", n0) and not sent_args("run_steps", n0),
+              (res.text[:160], res2.text[:160]))
+
+        # run_script and the page tools.
+        h.call("get_browser_state", {"pid": 50, "window_id": W})
+        h.call("get_browser_state", {"pid": 10, "window_id": 1})
+        page_w, page_1 = {"target_id": f"bt-{W}", "tab_id": "tab-1"}, {"target_id": "bt-1", "tab_id": "tab-1"}
+        n0 = len(calls())
+        res = [h.call("run_script", {"script": "return 1"}),
+               h.call("browser_click", dict(page_w, ref="p1:3")),
+               h.call("browser_navigate", dict(page_w, url="https://example.com/")),
+               h.call("browser_type", {"target_id": "bt-unknown", "tab_id": "tab-1", "ref": "p1:3", "text": "a"})]
+        other = h.call("browser_click", dict(page_1, ref="p1:3"))
+        check("while a window is marked: run_script is refused (its calls can't be placed), and so is a page tool aimed "
+              "at it (by the window its target was bound to) or at a target the hub can't place; another window's page "
+              "tool isn't", all(refused(x) for x in res) and not refused(other) and not sent_args("run_script", n0)
+              and not sent_args("browser_navigate", n0), [x.text[:100] for x in res] + [other.text[:100]])
+        ok_before, sid = cleared(r, h)
+        h.call("get_browser_state", {"pid": 50, "window_id": W})
+        h.call("get_browser_state", {"pid": 10, "window_id": 1})
+        n0 = len(calls())
+        res = [(h.call("run_script", {"script": "return 1"}), "unclear"),
+               (h.call("browser_click", dict(page_w, ref="p1:3")), "unclear"),
+               (h.call("browser_click", dict(page_w, x=300, y=400)), "pixels"),
+               (h.call("browser_select", dict(page_w, ref="p1:4", value="a")), "unclear"),
+               (h.call("browser_click", {"target_id": "bt-unknown", "tab_id": "tab-1", "ref": "p1:3"}), "unclear")]
+        fine = [h.call("browser_pointer", dict(page_w, action="scroll", delta_y=200)),
+                h.call("browser_navigate", dict(page_w, url="https://example.com/join")),
+                h.call("browser_click", dict(page_1, ref="p1:3"))]
+        check("on a cleared window: run_script and page input there (by ref, at a point, a target the hub can't place) "
+              "are refused, saying why; a page scroll, navigating, and another window's page tool aren't",
+              ok_before and all(refused(x, why) for x, why in res) and not any(refused(x) for x in fine)
+              and not sent_args("run_script", n0), [x.text[:100] for x, _w in res] + [x.text[:100] for x in fine])
+
+        # parallel_mouse_drag's windows are in its drags; a desktop click with no point lands anywhere.
+        h.call("get_window_state", {"pid": 10, "window_id": 1})
+        drag = {"session": "d1", "from_x": 10, "from_y": 10, "to_x": 50, "to_y": 50}
+        n0 = len(calls())
+        res = h.call("parallel_mouse_drag", {"drags": [dict(drag, window_id=1), dict(drag, session="d2", window_id=W)]})
+        res2 = h.call("click", {"scope": "desktop"})
+        check("on a cleared window: parallel_mouse_drag with a drag in it, and a desktop click with no point, are "
+              "refused as pixel input", refused(res, "pixels") and refused(res2, "pixels")
+              and not sent_args("parallel_mouse_drag", n0) and not sent_args("click", n0), (res.text[:160], res2.text[:160]))
+        fresh(r)
+        read(h)
+        res = h.call("parallel_mouse_drag", {"drags": [dict(drag, window_id=1), dict(drag, session="d2", window_id=W)]})
+        res2 = h.call("parallel_mouse_drag", {"drags": [dict(drag, window_id=1), dict(drag, session="d2", window_id=1)]})
+        check("…and while it's marked, parallel_mouse_drag with a drag in it is refused; drags elsewhere aren't",
+              refused(res) and not refused(res2), (res.text[:160], res2.text[:160]))
+
+        # The notes' kinds: the routine cleared note never uses up the failure note's.
+        cleared(r, h)
+        read(h)
+        show("x" * (botcheck.MAX_SCAN + 1))
+        read(h)
+        kinds = set(r.hub._note_kinds)
+        check("the routine note on a cleared window has its own kind, and a read that couldn't be checked keeps "
+              "'bot check failed'", {"bot check cleared", "bot check failed"} <= kinds, sorted(kinds))
+        h.close()
+        r.stop()
+    finally:
+        try:
+            handoff.remove_record()
+        except OSError:
+            pass
+        clear_claims()
+        set_windows(BASE_WINDOWS)
+
+
 def bounded_checks():
     print("bounded mode")
     r = Running(MCOMP_DRIVER_MODE="bounded")
@@ -5224,6 +5441,7 @@ def main():
         named_target_checks()
         bot_check_checks()
         bot_cleared_checks()
+        bot_cleared_route_checks()
         bounded_checks()
         actionlog_checks()
         coord_checks()

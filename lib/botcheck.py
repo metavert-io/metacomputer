@@ -13,6 +13,7 @@ and which rows of a read are the check's widget (widget_rows), to tell whether a
 one they handled. The check is for the agent's sake (not flailing at a check it mustn't pass), not a security
 boundary: a page can hide or fake the marks.
 """
+import collections
 import json
 import re
 import time
@@ -163,57 +164,110 @@ def detect(res):
 
 
 # A tree row as Cua Driver writes it: indentation, "- ", "[N] " when it can be acted on, the role, then its name and the
-# rest (`- [184] check box "I'm not a robot" value="..." [actions=[click]]`, `- internal frame = "reCAPTCHA"`).
-ROW_LINE = re.compile(r"( *)- (?:\[(\d{1,9})\] )?([a-z][a-z ]{0,40}?)(?: = \"| \"| \[|$)[^\n]*")
-FRAME_ROLES = re.compile(r"(?:internal )?frame|iframe|document(?: [a-z]+)?")
+# rest. The role is the driver's role name for the system: lowercase words (`check box`, `document web`, `heading 2`),
+# or one word with a prefix (`AXCheckBox`, `AXWebArea`). After it: ` "name"`, ` = "value"`, ` value="..."`,
+# ` [id=...]`, ` [actions=[...]]`, ` (...)` or nothing (`- [184] check box "I'm not a robot" value="..." [actions=[click]]`,
+# `- internal frame = "reCAPTCHA"`, `- [5] AXTextArea = "text"`, `- [8] entry value="x"`).
+ROW_LINE = re.compile(r"( *)- (?:\[(\d{1,9})\] )?([A-Za-z][A-Za-z0-9 _.-]{0,60}?)(?= \"| = | value=| \[| \(|$)[^\n]*")
+ROW_NUMBER = re.compile(r"\[(\d{1,9})\]")                  # an [N] anywhere in a line that isn't a row (unknown_rows)
+DOC_ROLES = re.compile(r"document(?: [a-z]+)?|AXWebArea")   # a page's document, or a frame's own inside it
+FRAME_ROLES = re.compile(r"(?:internal )?frame|iframe|AXWindow|" + DOC_ROLES.pattern)
+MAX_UNKNOWN_ROWS = 4096                 # rows of a read that can't be told apart (a line that isn't a row): more, None
+WidgetRows = collections.namedtuple("WidgetRows", "widget unknown top")
 
 
 def widget_rows(tree):
-    """The rows of a read's whole tree (tree_markdown) that are a human check's widget, by their [N]: each row a mark
-    matches, every row inside one, and the rows one sits in up to the nearest frame, document or internal-frame row
-    (that row included: the widget's own frame or document). frozenset() when no row matches; None when the tree
-    can't be read row by row (not text, more than MAX_SCAN characters, a line that isn't a row), a mark matches more
-    than MAX_WIDGET_MATCHES rows or the widget has more than MAX_WIDGET_ROWS rows: then no row of it can be told apart
-    from the widget. Each matched row's walk is bounded by the tree, so the whole costs at most MAX_WIDGET_MATCHES
-    passes over it. Never raises."""
+    """Which rows of a read's whole tree (tree_markdown) are a human check's widget, by their [N]: WidgetRows(widget,
+    unknown, top). For each row a mark matches:
+    - the row and every row inside it;
+    - every row it sits in, up to and including the page's own document (the outermost document row; with none, up to
+      the nearest frame), so a token on a container whose middle could be the widget is never taken for a field;
+    - when it sits in a frame or document inside the page (the widget's own frame), every row of that frame;
+    - otherwise every row of its nearest container below the page's document (its parent, unless that is the page's
+      document or the window): a check drawn in the page itself, beside the parts the marks don't match.
+    The page's own fields outside those stay outside the widget. unknown: the rows the tree can't place, whose tokens
+    can't be told apart from the widget: each line that isn't a row as ROW_LINE reads it, with the [N]s in it and every
+    row under it; an [N] on two lines; and an [N] up to the highest one (top) that no line has. A token past top is
+    unknown too (row_verdict). widget is frozenset() when no row matches. None when no row can be told apart: the tree
+    isn't text or is more than MAX_SCAN characters, a mark matches more than MAX_WIDGET_MATCHES rows, the widget has
+    more than MAX_WIDGET_ROWS rows, or more than MAX_UNKNOWN_ROWS rows are unknown. Each matched row's walk is bounded by
+    the tree, so the whole costs at most MAX_WIDGET_MATCHES passes over it. Never raises."""
     try:
         if not isinstance(tree, str) or len(tree) > MAX_SCAN:
             return None
-        rows = []                                    # (indent, [N] or None, role, the line)
+        rows = []                                    # (indent, [N]s, role or None (a line that isn't a row), the line)
         for line in tree.split("\n"):
             if not line.strip():
                 continue
             m = ROW_LINE.fullmatch(line)
-            if not m:
-                return None
-            rows.append((len(m.group(1)), int(m.group(2)) if m.group(2) else None, m.group(3).strip(), line))
-        out, hits = set(), 0
-        for i, (depth, n, _role, line) in enumerate(rows):
+            if m:
+                rows.append((len(m.group(1)), [int(m.group(2))] if m.group(2) else [], m.group(3).strip(), line))
+            else:
+                rows.append((len(line) - len(line.lstrip(" ")), [int(x) for x in ROW_NUMBER.findall(line)], None, line))
+        count = len(rows)
+        parent, end, stack = [-1] * count, [count] * count, []
+        for i, row in enumerate(rows):               # rows are in tree order: each row's parent and where its rows end
+            while stack and rows[stack[-1]][0] >= row[0]:
+                end[stack.pop()] = i
+            parent[i] = stack[-1] if stack else -1
+            stack.append(i)
+        unknown, seen, until = set(), set(), -1
+        for i, (_d, ns, role, _l) in enumerate(rows):
+            if role is None:
+                until = max(until, end[i])           # a line that isn't a row: it and every row under it
+            for n in ns:
+                if n in seen or i < until:
+                    unknown.add(n)
+                seen.add(n)
+        top = max(seen) if seen else -1
+        if len(unknown) + (top + 1 - len(seen)) > MAX_UNKNOWN_ROWS:
+            return None
+        unknown |= set(range(top + 1)) - seen        # (bounded just above)
+
+        def rows_of(first, last):
+            return {n for k in range(first, last) for n in rows[k][1]}
+        widget, hits = set(), 0
+        for i, (_d, ns, _role, line) in enumerate(rows):
             if not any(rx.search(line) for _k, _l, rx in _RX):
                 continue
             hits += 1
-            if hits > MAX_WIDGET_MATCHES:
+            if hits > MAX_WIDGET_MATCHES or end[i] - i > MAX_WIDGET_ROWS:
                 return None
-            out.add(n)
-            j = i + 1
-            while j < len(rows) and rows[j][0] > depth:      # the rows inside it
-                out.add(rows[j][1])
-                j += 1
-            level, j = depth, i - 1
-            while j >= 0 and level > 0:                      # the rows it sits in, up to its frame or document
-                d2, n2, r2, _l2 = rows[j]
-                if d2 < level:
-                    out.add(n2)
-                    level = d2
-                    if FRAME_ROLES.fullmatch(r2):
-                        break
-                j -= 1
-            if len(out) > MAX_WIDGET_ROWS + 1:
+            widget |= rows_of(i, end[i])
+            chain, j = [], parent[i]
+            while j >= 0:                            # the rows it sits in, nearest first
+                chain.append(j)
+                j = parent[j]
+            docs = [k for k, j in enumerate(chain) if DOC_ROLES.fullmatch(rows[j][2] or "")]
+            frames = [k for k, j in enumerate(chain) if FRAME_ROLES.fullmatch(rows[j][2] or "")]
+            stop = docs[-1] if docs else frames[0] if frames else len(chain) - 1
+            for j in chain[:stop + 1]:
+                widget.update(rows[j][1])
+            if frames and docs and frames[0] < docs[-1]:
+                inner = chain[frames[0]]             # the widget's own frame, inside the page: all of it
+                if end[inner] - inner > MAX_WIDGET_ROWS:
+                    return None
+                widget |= rows_of(inner, end[inner])
+            elif chain and not FRAME_ROLES.fullmatch(rows[chain[0]][2] or "x"):
+                box = chain[0]                       # its container below the page's document: all of it
+                if end[box] - box > MAX_WIDGET_ROWS:
+                    return None
+                widget |= rows_of(box, end[box])
+            if len(widget) > MAX_WIDGET_ROWS:
                 return None
-        out.discard(None)
-        return frozenset(out) if len(out) <= MAX_WIDGET_ROWS else None
+        return WidgetRows(frozenset(widget), frozenset(unknown - widget), top)
     except Exception:
         return None
+
+
+def row_verdict(rows, n):
+    """What a read's widget rows (widget_rows) say about its row n: "widget", "unclear" (a row the tree can't place,
+    or one past its highest), or None (a row outside the widget)."""
+    if n in rows.widget:
+        return "widget"
+    if n in rows.unknown or n > rows.top or n < 0:
+        return "unclear"
+    return None
 
 
 # For a client whose agent has no shell on the Mac (the hub's host "no-shell": lib/mcp_hub.py words_for): the same
@@ -223,11 +277,20 @@ NO_SHELL_STEP = ("there's no handoff from here (no shell on the Mac): tell the u
                  "you when they're done")
 
 
-def note(kind, window_id, refusing, host="shell"):
+def note(kind, window_id, refusing, host="shell", unseen=False, missed_at=None):
+    """The note on a read that shows a human check. unseen: the hub hasn't seen all of it in a whole read of the window
+    (a query or since read), which a hand-back needs to clear it. missed_at: a hand-back at that time didn't clear it,
+    for that reason."""
     what = LABEL.get(kind, "a human check")
     where = f"window {window_id}" if isinstance(window_id, int) else "this window"
     tail = (f" Until a fresh read of {where} no longer shows it, the hub refuses acting calls aimed there"
             " (BOT_CHECK=on); reads still work." if refusing else "")
+    if refusing and missed_at is not None:
+        tail += (f" The person's hand-back at {clock(missed_at)} didn't clear it: the hub hadn't seen all of the check "
+                 f"in a whole read of {where} (no query, no since) before then. It has now: hand it over again.")
+    elif refusing and unseen:
+        tail += (" A hand-back clears a check like this only once the hub has seen all of it in a whole read of the "
+                 "window (no query, no since): read it whole before you hand it over.")
     if host == "no-shell":
         return (f"metacomputer hub: bot check: {where} shows {what}. Don't try to pass it, retry it or switch browsers, "
                 "modes or profiles to get around it: " + NO_SHELL_STEP + "." + tail)
@@ -303,8 +366,9 @@ CLEARED_REFUSED = {
                "sent."),
     "unclear": ("Refused by the metacomputer hub (bot check): {where} still shows {what}, which the person handled at "
                 "{at}, and the hub can't tell whether this call reaches its widget (an element token from a read it "
-                "didn't see whole, a target by role, name or page ref, or a step it can't resolve). Read the window "
-                "whole (no query, no since) and act through an element token from that read. Nothing was sent."),
+                "didn't see whole or a row it couldn't place, a target by role, name or page ref, a page tool's input, "
+                "a script, or a step it can't resolve). Read the window whole (no query, no since) and act through an "
+                "element token from that read. Nothing was sent."),
 }
 
 

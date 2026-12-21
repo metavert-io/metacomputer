@@ -1127,7 +1127,12 @@ handoff --why captcha`, `needs_you.captcha` goes out (once per window in 10 minu
 with the kind only, never page text), and acting calls aimed at that window (by window,
 element token, pid, or an app or title that could resolve to it) are refused with
 `bot_check` until a whole read of it (no `query`, no `since`) no longer shows the check,
-or any read does after a handoff opened. Reads still work. A read the check can't look
+or any read does after a handoff opened. An element token counts for its own read's window
+whatever `window_id` says, each drag of `parallel_mouse_drag` for its window, and a page
+tool (`browser_click`, `browser_type`, `browser_navigate` and the rest) for the window
+`get_browser_state` bound its target to. While any window is marked, `run_script` and a page
+tool whose target the hub didn't see bound are refused too: the hub can't place them. Reads
+still work. A read the check can't look
 at in full lifts no mark: a part of it that isn't in a read's shape (content that isn't
 a list, say), more than 400,000 characters of text or 256 content parts (it doesn't look
 past those), no text at all, or the check failing. Such a read gets the hub's note that
@@ -1143,8 +1148,12 @@ A check built into a form (a sign-up or contact form's "I'm not a robot" box) st
 page whether it's ticked or not, so a whole read never stops showing it. When you end a
 `metacomputer handoff --why captcha` by handing the computer back (**Hand back** in the panel,
 `metacomputer handoff done` at your own terminal, or Enter where `handoff` waits there), each
-window marked at that moment counts as cleared by you, if the hub's last read of it showed the
-check in full. The hub learns how a handoff ended only from its record, which only
+window marked at that moment and read at most 30 minutes before the handoff opened counts as
+cleared by you, if a whole read of it showed the check in full. Only a whole read (no `query`,
+no `since`) records what the check is: a narrow read (a `query` or `since`) never replaces what
+a whole one showed, and a window no whole read showed the check in stays marked after the
+hand-back, its note saying so and to hand it over again (it says to read the window whole
+first, too, when a narrow read marked it). The hub learns how a handoff ended only from its record, which only
 `lib/handoff.py` writes and which ends as done only from those routes of yours (never from an
 agent's session or a process without your terminal), never from a call's arguments or a page's
 text: a cancel, the time limit or the agent's own cancel clears nothing. For a cleared window it
@@ -1154,25 +1163,41 @@ read that shows the same kind with the same title and site and only those texts 
 window again: its note says you handled the check (and when), that its widget is still on the
 page and mustn't be clicked, ticked or typed into, and to hand the computer back to you when the
 site needs it ticked again or for the final submit. The rest of the form can then be filled. What
-stays refused there (`bot_check`, with a `reason`): an element token on the check's widget (each
-row a mark matched, the rows inside it, and the rows it sits in up to the nearest frame or
-document, as the whole read that handed the token out showed them; the hub keeps these rows for
-the last 64 reads), `set_value` on those rows, pixel input aimed at the window or at the desktop
-(clicks, drags, the mouse-button tools, and typing or keys with x and y: the hub can't tell where
-the widget is), and whatever it can't place (an element token from a read it didn't see whole
-showing the check, an element named by role, name, index or page ref, a step or name it can't
-resolve). Scrolling and moving the cursor stay allowed. The clearance ends, and the next read
-that shows a check marks the window again, when the window's title or site changes, a text the
-marks match appears that wasn't there (the image challenge's frame, say), the kind changes, the
-window goes, a new driver runtime starts, 30 minutes have passed since the hand-back, or
-`BOT_CHECK` changes; a whole read without the check ends it too.
+stays refused there (`bot_check`, with a `reason`): an element token on the check's widget, as
+the whole read that handed the token out showed it (the hub keeps these rows for the last 64
+reads), `set_value` on those rows, pixel input aimed at the window or at the desktop (clicks,
+drags, `parallel_mouse_drag`, the mouse-button tools, a click with no point, and typing or keys
+with x and y: the hub can't tell where the widget is), `run_script`, page input there by the
+page tools (by ref or at a point: the hub can't tell which of a page's refs is the widget), and
+whatever it can't place (an element token from a read it didn't see whole showing the check, or
+on a row that read couldn't place; an element named by role, name, index or page ref; a step,
+name or page target it can't resolve). The widget's rows are each row a mark matched and every
+row inside it; every row it sits in, up to and including the page's own document; and every row
+of the widget's own frame when it sits in a frame or document inside the page, or else (a check
+drawn in the page itself, such as a press-and-hold button) every row of its nearest container
+below the page's document. The page's own fields outside those stay usable. The hub reads a row
+in the driver's role names on either system (`check box`, `heading 2`, `AXCheckBox`), with a
+name, a value or neither; a line it can't read as a row makes only that line and the rows under
+it unplaceable, and so does a row number on two lines, one no line has, or one past the highest.
+Scrolling and moving the cursor stay allowed, and so do a page's scroll, navigating it and
+answering its dialog. The clearance ends, and the next read that shows a check marks the window
+again, when the window's title or site changes, a text the marks match appears that wasn't
+there (the image challenge's frame, say), the kind changes, the window goes, a new driver
+runtime starts, 30 minutes have passed since the hand-back, or `BOT_CHECK` changes; a whole read
+without the check ends it too. The hub's own reconnect after an input reset (the handoff's own
+reset, say, before the first background input after it) isn't a new runtime: the same windows
+are there, so their marks and clearances stay, tied to the window, its site and its check;
+tokens from before it are refused as stale, and the widget's rows come from the next whole
+read.
 
 This is for the agent's sake (no flailing at a check it mustn't pass), not a boundary:
 a page can hide the marks, or fake them to stop Claude in that window, and the hub sees
 only what the accessibility tree and the title say in that read (a check drawn only in
 pixels isn't seen, nor one past where the driver cut a read short or outside its `query`;
 the hub's own look stops after a read's first 400,000 characters of text and 256 content
-parts, and a read longer than that lifts no mark). Page-mode tools addressed by `target_id` aren't matched to the window.
+parts, and a read longer than that lifts no mark). A page tool's target is matched to its
+window only from `get_browser_state`'s own answer when it bound it, and the hub doesn't look for
+a check in a page tool's snapshot.
 On a window you cleared, keys sent to the focused element aren't policed: Tab, then Space,
 could reach the check's box. The hub refuses only what it can place on the widget.
 
@@ -1254,7 +1279,9 @@ marked, while the frames that are there are already right. The driver's own note
 it calls off-screen isn't page text: the row's description when it starts "off-screen:", and
 a label or value that is that note word for word ("off-screen: scroll it into view before a
 pixel action; element actions still reach it", which a row with no text of its own gets as
-its label); a label or value that only starts like it still counts. Text hidden with `display:none`,
+its label), with at most 8 characters of whitespace around it and nothing else; a label or
+value that only starts like it, carries an invisible character, or runs on past padding of
+any length still counts. Text hidden with `display:none`,
 `visibility:hidden` or `aria-hidden` never reached either browser's tree in our
 tests, and Chrome's page snapshots leave out CSS-hidden text themselves, so Claude
 doesn't read it and there is nothing to mark.
