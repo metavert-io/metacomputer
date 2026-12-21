@@ -106,6 +106,12 @@ EVERY_WINDOW_NOTE = ("Every window is shielded: a key was read from no one windo
 EVERY_WINDOW_OWNER = ("A window that can't be read whole keeps it on: then the owner ends it with `metacomputer secrets "
                       "release --all` in their own terminal (or restarts the hub: `metacomputer hub stop`, then "
                       "`metacomputer hub start`, which drops every value it holds).")
+# Why a guest's desktop window's read (site_secrets desktop_blank) didn't count, or no longer does, for every window's
+# shield.
+DESK_STALE = ("a desktop window whose last list came before the key was read: list every window (list_windows with no "
+              "filter), then read it again")
+DESK_CHANGED = ("a desktop window that the last list no longer shows as the desktop's (its pid, app, title or shape "
+                "changed): read it again")
 SECRET_NOTE = ("metacomputer hid {n} secret(s) in this result as handles (⟦secret h…⟧): the value stays in the hub. "
                "Store one with `metacomputer secrets capture HANDLE --as NS/NAME [--to DEST]`; never try to reveal it.")
 
@@ -486,12 +492,14 @@ MAX_BROWSERS = 64       # browsers a key a tab call showed can wait on (past it:
 
 
 def _browser_ok(p):
-    """A browser every window's display can wait on: a guest pid (> 0), or ("w", window id) for one whose window the
-    hub knew but not yet its pid (a later list of every window gives it: windows_listed)."""
+    """A browser every window's display can wait on: a guest pid (> 0), or ("w", window id, the pid its reply named or
+    None) for one whose window the hub knew but not yet its pid (a later list of every window gives it:
+    windows_listed)."""
     if isinstance(p, int) and not isinstance(p, bool):
         return p > 0
-    return (isinstance(p, tuple) and len(p) == 2 and p[0] == "w" and isinstance(p[1], int)
-            and not isinstance(p[1], bool))
+    return (isinstance(p, tuple) and len(p) == 3 and p[0] == "w" and isinstance(p[1], int)
+            and not isinstance(p[1], bool)
+            and (p[2] is None or (isinstance(p[2], int) and not isinstance(p[2], bool) and p[2] > 0)))
 TABS_READ = 256        # tabs of a bind read's list whose sites count (a longer list fails closed: tabs_unread)
 
 
@@ -1173,7 +1181,7 @@ class CaptureState:
             d = self.displays[window] = {"since": since, "strong": bool(strong), "seq": self._seq}
             if window is None:
                 d.update(index=({}, set(), set()), lengths=set(), clean=set(), listed=None, last_clean=self._seq, why={},
-                         full=False, browsers=set(), reads=False)
+                         full=False, browsers=set(), reads=False, desk={})
         else:
             d["strong"] = d["strong"] or bool(strong)
 
@@ -1326,7 +1334,7 @@ class CaptureState:
             while len(self.listed_ever) > 4096:
                 self.listed_ever.popitem(last=False)
 
-    def windows_listed(self, ids, seq=None, complete=True, pids=None):
+    def windows_listed(self, ids, seq=None, complete=True, pids=None, desk=None):
         """A list of every window (list_windows with no filter), its request numbered seq. complete: every entry in it
         had a window id the hub can read. A window on display that a list sent after it went on no longer has, and that
         an earlier list had (a popup or popover no list ever shows ends only on its own whole read), is gone, and so is
@@ -1334,11 +1342,15 @@ class CaptureState:
         read whole without the values it saw; once one sent after the last such read names none left, it ends. A list
         that names no window, or one the hub can't read whole, says nothing about any window (a desktop with no window
         at all is rare; a filtered or odd answer likelier). pids: {window id: its pid} for every listed window (None
-        when an entry has none the hub can read). A browser known only by its window ("w", window id) becomes that
-        window's pid here when the list names it. A key a browser tab's call showed keeps every window's display on, whatever reads show,
-        until a list sent after it names no window of that browser (its pid from the bind read that minted the tab's
-        target; unknown: never, until the hub restarts): a window read shows only its active tab, never a background
-        one."""
+        when an entry has none the hub can read). A browser known only by its window ("w", window id, its reply's pid
+        or None) becomes that window's pid here when the list names it; when it doesn't (the window closed), the pid
+        its reply named, gone when the list names no window of it, or without one a browser the hub can't tell. A key
+        a browser tab's call showed
+        keeps every window's display on, whatever reads show, until a list sent after it names no window of that
+        browser (its pid from the bind read that minted the tab's target; unknown: never, until the hub restarts): a
+        window read shows only its active tab, never a background one. desk: {window id: its record} for each window
+        this list shows as one of the guest's own desktop windows (site_secrets desk_key; None: none): a window counted
+        as read through that exemption whose record this list no longer gives is read again."""
         if seq is None:
             seq = self.next_seq()       # (a direct call: numbered now)
         ints = {w for w in ids if isinstance(w, int) and not isinstance(w, bool)}
@@ -1356,19 +1368,36 @@ class CaptureState:
             d = self.displays.get(None)
             if d is not None and seq is not None and seq > d["seq"]:
                 if d["browsers"] and pids is None:
-                    d["browsers"] = {None if isinstance(p, tuple) and p[1] not in ints else p for p in d["browsers"]}
+                    # (a window it doesn't name closed: its browser is the pid its reply named, or can't be told)
+                    d["browsers"] = {(p[2] if len(p) > 2 else None) if isinstance(p, tuple) and p[1] not in ints
+                                     else p for p in d["browsers"]}
                 if d["browsers"] and pids is not None:
                     now_pids = set(pids.values())
                     still = set()
                     for p in d["browsers"]:
+                        got = {p}
                         if isinstance(p, tuple):
-                            # (its window's pid, from this list; a window it doesn't name closed, and one given its id
-                            # later is another: then the browser can't be told)
-                            p = pids.get(p[1], p) if p[1] in ints else None
-                        if p is None or isinstance(p, tuple) or p in now_pids:
-                            still.add(p)                # (a browser gone, quit, drops out)
+                            # (its window's pid, from this list, and the pid its reply named while that has a window; a
+                            # window it doesn't name closed, and one given its id later is another: then its browser is
+                            # the reply's pid, gone when no window has it, or without one it can't be told)
+                            rp = p[2] if len(p) > 2 else None
+                            got = ({pids.get(p[1])} if p[1] in ints else set()) | (
+                                {rp} if rp is not None and rp in now_pids else set())
+                            if not got and rp is None:
+                                got = {None}
+                        for q in got:
+                            if q is None or isinstance(q, tuple) or q in now_pids:
+                                still.add(q)            # (a browser gone, quit, drops out)
                     d["browsers"] = still
+                # A window counted as read through the desktop exemption that this list no longer shows as one of the
+                # desktop's windows, with the record it was counted by, is read again.
+                for w in [w for w in d["desk"] if w in ints and w in d["clean"]]:
+                    if (desk or {}).get(w) != d["desk"][w]:
+                        d["clean"].discard(w)
+                        d["desk"].pop(w, None)
+                        d["why"][w] = DESK_CHANGED
                 d["clean"] &= ints      # (a window that left a list and came back, its id reused, is read again)
+                d["desk"] = {w: k for w, k in d["desk"].items() if w in d["clean"]}
                 d["listed"] = ints
                 if d["browsers"]:
                     pass                # (a browser whose tab showed a key is still open, or can't be told)
@@ -1412,7 +1441,7 @@ class CaptureState:
 
     def mask_message(self, msg, window=None, pid=None, site=None, whole=False, bind=None, tool_answer=True, shows=(),
                      seq=None, partial=None, capture=False, unsure=False, shown_site=None, more_sites=(), tab_pids=None,
-                     tab_only=False, bind_pids=None, desk_read=False):
+                     tab_only=False, bind_pids=None, desk_read=None):
         """A message from the driver with every secret found (and every live handle's value) replaced by its handle,
         in place. window: the one window the message is about (None: it may be any window's, like a batch's or a
         script's result); bind: the window a new handle is bound to when window is None (a batch's own window); shows:
@@ -1442,12 +1471,15 @@ class CaptureState:
         tool_answer: the message answers a tool call (not the driver's handshake or its tool list, where every long
         random string isn't masked: they're the driver's own words). tab_pids: for a browser tab's call (tab_id or
         target_id, in a batch too), the pids of the browsers its tabs are in (None for one the hub can't tell; ("w", a
-        window id) for one known only by its window): a key it shows keeps every window's display on until a list shows
-        none of them (windows_listed); tab_only: the call is a browser tab's call alone (no batch, no window named),
-        whose display needs no window reads besides. bind_pids: for a read of a browser window that lists its tabs
-        (their urls and titles, which no window read shows), its browser: a key it shows puts every window on display
-        too, ended as a tab call's is. desk_read: a read of window that is one of the guest's own desktop windows and
-        shows no text (site_secrets desktop_blank): read, for every window's display alone (none of its own ends)."""
+        window id, its reply's pid or None) for one known only by its window): a key it shows keeps every window's
+        display on until a list shows none of them (windows_listed); tab_only: the call is a browser tab's call alone
+        (no batch, no window named), whose display needs no window reads besides. bind_pids: for a read of a browser
+        window that lists its tabs (their urls and titles, which no window read shows), its browser: a key it shows
+        puts every window on display too, ended as a tab call's is. desk_read: for a read of window that is one of the
+        guest's own desktop windows and shows no text (site_secrets desktop_blank), (the request number of the list
+        the hub's record of it came from, that record): read, for every window's display alone (none of its own ends),
+        when that list was sent after the display (re)started; the list that ends it checks the record again
+        (windows_listed)."""
         self.sweep()
         if seq is None:
             seq = self.next_seq()
@@ -1572,7 +1604,7 @@ class CaptureState:
                     # to be read again after a list sent from now on.
                     d = self.displays[None]
                     self._keep_values(d, seen, kept)
-                    d.update(clean=set(), listed=None, last_clean=mark, why={})
+                    d.update(clean=set(), listed=None, last_clean=mark, why={}, desk={})
                     browsers = set(tab_pids or ()) | set(bind_pids or ())
                     if tab_pids is not None or bind_pids is not None:
                         for p in browsers or {None}:
@@ -1591,19 +1623,27 @@ class CaptureState:
                 every = self.displays.get(None)
                 if every is not None and seq > every["seq"]:
                     shown = bool(matched) or any(digs.get(v) in every["index"][1] for v in seen)
+                    # (a desktop window's read counts only by a record from a list sent after the display (re)started)
+                    desk_ok = desk_read is not None and not n and desk_read[0] > every["seq"]
                     if shown:
                         every["clean"].discard(window)
+                        every["desk"].pop(window, None)
                         every["why"][window] = "it showed a value the shield saw"
-                    elif (whole or (desk_read and not n)) and not every["full"]:
+                    elif (whole or desk_ok) and not every["full"]:
                         # Read whole, none of its values: counts, and the list that ends it must come after this
                         # reply arrived (its number now, not its request's).
                         every["clean"].add(window)
                         every["last_clean"] = max(every["last_clean"], self._seq)
                         every["why"].pop(window, None)
+                        if whole:
+                            every["desk"].pop(window, None)
+                        else:
+                            every["desk"][window] = desk_read[1]      # (what the list that ends it must still say)
                     elif window not in every["clean"]:
                         # (a read that isn't whole leaves a window read whole before as it was)
                         every["why"][window] = ("the shield can't search for what it saw (too many, too long, too "
                                                 "short or holding a control character)" if every["full"] else
+                                                DESK_STALE if desk_read is not None and not n else
                                                 partial or "not read whole")
             self._sync_shields()
         return n, bool(made), newly

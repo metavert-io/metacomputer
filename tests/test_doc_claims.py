@@ -5260,7 +5260,7 @@ def capture_claims():
          lambda m: secretmask.DIGEST_Q == 8 and "heads = map(hash, map(s.__getitem__, map(slice, count(), range(DIGEST_Q, len(s) + 1))))" in sm
          and "h = base.copy()" in sm and "if dg in digests:" in sm and "return hashlib.sha256(salt + value.encode(\"utf-8\", \"surrogateescape\")).digest()" in sm),
         ("SECURITY.md", r"a whole read of each window it\s+names, searched whole, that shows none of those values, and then a list sent after those reads' replies arrived that\s+names no window not so read \(a window that appears joins them; a list counts only once its own reply was checked and\s+showed no secret; a list that names no window ends nothing; a window that left a list and came back is read again; a\s+read that isn't whole leaves a window read whole before as it was, unless it shows one of the values\)",
-         lambda m: 'elif (whole or (desk_read and not n)) and not every["full"]:' in sm and 'every["last_clean"] = max(every["last_clean"], self._seq)' in sm
+         lambda m: 'elif (whole or desk_ok) and not every["full"]:' in sm and 'every["last_clean"] = max(every["last_clean"], self._seq)' in sm
          and 'if not ints - d["clean"]:' in sm and 'if seq > d["last_clean"]:' in sm and "if not complete or not ints:" in sm
          and "if listed is not None and not n:" in hub and 'elif window not in every["clean"]:' in sm
          and 'return (args.get("app") is None and args.get("pid") is None' in hub and 'd["until"]' not in sm),
@@ -5406,15 +5406,19 @@ def capture_claims():
          r"element token\) or a clean read of one window by a page tool showed ends with that list, any other also needs the reads\s+below",
          lambda m: "MAX_TARGETS = %d " % int(m[1]) in hub and secretmask.MAX_BROWSERS == int(m[2])
          and "tab_pids = ({self.target_browser(t) for t in tab_targets(tool, args)} if tab_snapshot(tool, args) else None)" in hub
-         and "bind_pids = ({self.browser_of(wid, args.get(\"pid\")) if wid is not None else None}" in hub
-         and "if tool in secretmask.URL_SITE_TOOLS and not tab_call_alone(tool, args) else None)" in hub
-         and "and (call_pid is None or call_pid == bp):" in hub
-         and "p = pids.get(p[1], p) if p[1] in ints else None" in sm
-         and "elif w not in listed:           # (its window closed" in hub
+         and "bind_pids = {self.browser_of(wid, call_pid, reply_pid)}" in hub
+         and "if tool in secretmask.URL_SITE_TOOLS and not tab_call_alone(tool, args):" in hub
+         and "elif call_pid is not None and call_pid > 0 and reply_pid in (None, call_pid):\n                bind_pids = {call_pid}" in hub
+         and 'call_pid, reply_pid = _int(window_keys(args).get("pid")), _int(sc_.get("pid"))' in hub
+         and "call_pid in (None, bp) and reply_pid in (None, bp):" in hub
+         and "got = ({pids.get(p[1])} if p[1] in ints else set()) | (" in sm
+         and "if not got and rp is None:\n                                got = {None}" in sm
+         and "if seq <= s_:\n                    continue" in hub
+         and "if rp is not None and (now_pids is None or rp in now_pids):" in hub
          and 'tool not in ("run_steps", "browser_prepare")' in hub
          and 'for k in ("pid", "window_id", "app", "window", "element_token")))' in hub
-         and "target, bp = sc.get(\"target_id\"), self.window_pid.get(wid)" in hub
-         and "self._keep_target(self.target_win, target[:200], wid)" in hub
+         and "b = self.browser_of(wid, call_pid, reply_pid)" in hub
+         and "self._keep_target(self.target_win, target[:200], (wid, seq, b[2]))" in hub
          and "if listed_pids is not None and w in listed_pids:    # (its window's pid, from the hub's own list)" in hub
          and "self.target_pid.clear()" in raw("lib/mcp_hub.py") and "self.target_win.clear()" in raw("lib/mcp_hub.py")
          and "elif not d[\"reads\"]:\n                    self.displays.pop(None)" in sm
@@ -5422,7 +5426,8 @@ def capture_claims():
          and "tab_only=tab_call_alone(tool, args)," in hub
          and "return p > 0" in sm and "if p in d[\"browsers\"]:\n                                continue" in sm
          and "def fix17_shield_checks():" in raw("tests/test_secret_capture.py")
-         and "def fix18_checks():" in raw("tests/test_secret_capture.py")),
+         and "def fix18_checks():" in raw("tests/test_secret_capture.py")
+         and "def fix20_browser_checks():" in raw("tests/test_secret_capture.py")),
         ("SECURITY.md", r"another tab or a bind read listing more than one tab \(a key in\s+another tab's title or url isn't the active tab's\) binds none",
          lambda m: "bind_site = site if clean and single_tab(res, tool) else None" in hub
          and "(isinstance(tabs, list) and len(tabs) == 1)" in hub),
@@ -5438,33 +5443,55 @@ def capture_claims():
          lambda m: '"bound", {"target_id": "bt-%s" % a.get("window_id"), "tabs": [' in raw("tests/test_secret_capture.py")),
         ("SECURITY.md", r"then only that window closing \(a list without it\), the owner's `metacomputer secrets release --all` or a restart of\s+the hub ends it",
          lambda m: "            if hid is None:\n                self.displays.clear()\n" in sm),
-        ("SECURITY.md", r"The one exception is the guest's\s+own desktop\. A list's app name is the window's own WM_CLASS, which any program sets for itself, so it proves nothing\s+"
-         r"alone.*?Its pid runs that app's program: the hub asks the guest over its own SSH route which program the pid's `/proc` entry\s+"
-         r"points to, and only a root-owned one no one else may write, at the manifest's path, ties it.*?a panel counts only for a strip at most (\d+) px high or wide"
-         r".*?only the driver's metadata fallback \(its `(\w+)` code, one element: the window,\s+labelled with the title, carrying only its role, label, "
-         r"description, depth, index, token, frame and actions, its\s+actions none or exactly `activate`\), its markdown empty or exactly the window's line",
-         lambda m: "STRIP_PX = %d" % int(m[1]) in hub and 'METADATA_ONLY = "%s"' % m[2] in hub
+        ("SECURITY.md", r"The one exception is the guest's\s+own desktop, whose windows the hub trusts by what its own list says of them: their app name "
+         r"\(the window's WM_CLASS\),\s+title, place and stacking\..*?from a whole list of every window sent after every window's shield "
+         r"\(re\)started.*?the desktop is the only window of its app, at 0,0, at least as wide and as\s+high as every other window, every "
+         r"other window's box overlapping it \(a window partly past an edge of the screen still\s+does\) and stacked over it where the list "
+         r"gives a stacking index; a panel counts only for a strip at most (\d+) px high\s+or wide\. A list of more than (\d+) windows "
+         r"shapes none\..*?only the driver's metadata fallback \(its `(\w+)` code, one element: the window,\s+labelled with the title, "
+         r"carrying only its role, label, description, depth, index, token, frame and actions, its\s+actions absent, none or exactly "
+         r"`activate`\), its markdown empty or exactly the window's line.*?The list that ends the shield still shows it so: a window "
+         r"counted this way whose pid, app, title or shape that list\s+no longer gives \(an autohide panel that expanded\) is read again\.",
+         lambda m: "STRIP_PX = %d" % int(m[1]) in hub and "MAX_LISTED_APPS = %d " % int(m[2]) in hub
+         and 'METADATA_ONLY = "%s"' % m[3] in hub
          and 'FALLBACK_KEYS = {"role", "label", "description", "depth", "element_index", "element_token", "frame", "actions"}' in hub
          and 'FALLBACK_ACTIONS = ["activate"]' in hub
-         and """PID_EXE_COMMAND = 'p=$(readlink -e /proc/{pid}/exe) && stat -c "%u %a %n" -- "$p"'""" in hub
-         and 'f[0] == "0" and re.fullmatch(r"[0-7]{3,4}", f[1]) and not int(f[1], 8) & 0o022' in hub
-         and 'or rec["title"] not in spec["titles"] or not exe or exe != spec["exe"]:' in hub
-         and 'if rec["shape"] != want:' in hub and "def desktop_shapes(rows, apps):" in hub
+         and 'or e.get("actions") not in (None, [], FALLBACK_ACTIONS)):' in hub
+         and 'KIND_SHAPE = {"desktop": "desktop", "panel": "strip"}' in hub
+         and "def desktop_shapes(rows, apps):" in hub
+         and "if not isinstance(rows, list) or len(rows) > MAX_LISTED_APPS:" in hub
+         and 'elif spec["kind"] == "desktop" and count[names[i]] == 1:' in hub
+         and "if x != 0 or y != 0 or w <= 0 or h <= 0 or z is None:" in hub
+         and "if (b is None or b[2] > w or b[3] > h or not (b[0] < w and b[1] < h and b[0] + max(b[2], 1) > 0" in hub
+         and "or (zj is not None and zj <= z)):" in hub
          and "if old is not None and old[0] > seq:" in hub
          and 'if sc.get("truncated") is not False or sc.get("since") or sc.get("since_status"):' in hub
          and 'if total != 0 or sc.get("elements_complete") is not True or els not in (None, []):' in hub
          and 'apps = _guest_manifests.manifest(_guests.of_env(env)).get("desktop_apps") or ()' in hub
-         and "desk = clean and self.desktop_blank(tool, args, res, wid, own)" in hub
-         and "elif (whole or (desk_read and not n)) and not every[\"full\"]:" in sm
-         and '{"app": "Xfdesktop", "exe": "/usr/bin/xfdesktop", "titles": ["Desktop"], "kind": "desktop"}' in raw("guests/ubuntu/manifest.json")
-         and '{"app": "Xfce4-panel", "exe": "/usr/bin/xfce4-panel", "titles": ["xfce4-panel"], "kind": "panel"}' in raw("guests/ubuntu/manifest.json")
+         and "desk = self.desktop_blank(tool, args, res, wid, own) if clean else None" in hub
+         and 'desk_ok = desk_read is not None and not n and desk_read[0] > every["seq"]' in sm
+         and 'elif (whole or desk_ok) and not every["full"]:' in sm
+         and 'every["desk"][window] = desk_read[1]' in sm
+         and 'if (desk or {}).get(w) != d["desk"][w]:' in sm
+         and "pids=listed_pids, desk=desk_now)" in hub
+         and "with self.desk_lock:            # (an old connection's reader may still be recording a list)\n"
+             "            self.listed_apps.clear()" in raw("lib/mcp_hub.py")
+         and '{"app": "Xfdesktop", "titles": ["Desktop"], "kind": "desktop"}' in raw("guests/ubuntu/manifest.json")
+         and '{"app": "Xfce4-panel", "titles": ["xfce4-panel"], "kind": "panel"}' in raw("guests/ubuntu/manifest.json")
          and "desktop_apps" not in raw("guests/macos/manifest.json")
-         and "def fix19_desktop_checks():" in raw("tests/test_secret_capture.py")),
+         and "def fix19_desktop_checks():" in raw("tests/test_secret_capture.py")
+         and "def fix20_desktop_checks():" in raw("tests/test_secret_capture.py")),
+        ("SECURITY.md", r"\*\*A program running in the VM that poses as the guest's own desktop, or puts a key on it\.\*\* Every window's "
+         r"shield\s+counts the desktop's windows as read by what the hub's list says of them \(their app name, title, place and\s+stacking",
+         lambda m: "PID_EXE" not in hub and "desktop_exe" not in hub and "pid_exe_probe" not in hub
+         and '"exe"' not in raw("guests/ubuntu/manifest.json")
+         and 'set(a) != {"app", "titles", "kind"}' in raw("lib/guestkit/manifests.py")
+         and "([What is out of scope](#keys-a-site-makes-capture))" in raw("SECURITY.md")),
         ("SECURITY.md", r"its markdown empty or exactly the frame's line \(`- frame = \"TITLE\"`\)",
          lambda m: """DESK_FRAME_LINE = '- frame = "{title}"'""" in hub
-         and "return not lines or (len(lines) == 1 and lines[0] == DESK_FRAME_LINE.format(title=title))" in hub
+         and "return found if not lines or (len(lines) == 1 and lines[0] == DESK_FRAME_LINE.format(title=title)) else None" in hub
          and """DESK_WINDOW_LINES = ('- [0] window "{title}"', '- [0] window "{title}" [actions=[activate]]')""" in hub
-         and "return not lines or lines[0] in [f.format(title=title) for f in DESK_WINDOW_LINES]" in hub),
+         and "return found if not lines or lines[0] in [f.format(title=title) for f in DESK_WINDOW_LINES] else None" in hub),
         ("skills/metacomputer/SECRETS.md", r"on Ubuntu the desktop and its panels count as read when they show no text",
          lambda m: '"app": "Xfdesktop"' in raw("guests/ubuntu/manifest.json")),
         ("SECURITY.md", r"`metacomputer get` and `task finish` refuse while the hub holds a value or a window is on display",

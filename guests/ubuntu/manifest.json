@@ -60,8 +60,8 @@
   },
   "quirks": ["focus-not-in-tree"],
   "desktop_apps": [
-    {"app": "Xfdesktop", "exe": "/usr/bin/xfdesktop", "titles": ["Desktop"], "kind": "desktop"},
-    {"app": "Xfce4-panel", "exe": "/usr/bin/xfce4-panel", "titles": ["xfce4-panel"], "kind": "panel"}
+    {"app": "Xfdesktop", "titles": ["Desktop"], "kind": "desktop"},
+    {"app": "Xfce4-panel", "titles": ["xfce4-panel"], "kind": "panel"}
   ],
   "words": ["noble", "xfce4", "xfwm4", "xfconf", "xfdesktop", "at-spi2", "atspi", "LightDM", "Xvfb", "apt-get", "dpkg",
             "dconf"],
