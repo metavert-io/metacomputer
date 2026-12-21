@@ -7,20 +7,26 @@ before it existed gets it too, with no rebuild. The VM half runs it as
 
 and runs a --read-only script on this guest no other way. It is the script's parent (not confined itself):
 
+- it leads the run's session (the VM half starts it in a new one; else it makes one), and every process of the run
+  stays in that session (setsid is refused there) and descends from it (it's their subreaper), each group made by
+  setpgid's own new group only (joining one is refused). So every group of the run has a member whose parent is in
+  the session but not the group (the parent itself, or another process of the run): no group is ever orphaned
+  while it lives, and the kernel never continues one (an orphaned group with a stopped process gets SIGHUP and
+  SIGCONT);
 - it makes a fresh scratch folder (the script's TMPDIR), forks, waits and relays the script's exit code; while it waits
   it reaps every other child it has (the run's orphans: it's their subreaper), so none stays a zombie;
 - once the script ends, or once it's stopped itself (SIGTERM, SIGINT or SIGHUP: the Mac's deadline, ssh going away;
-  the VM half going away: its own PR_SET_PDEATHSIG), it ends the script's session (end_session: every process the run
-  started is in it, since setsid is refused there): each stopped, round by round until two full looks in a row find
-  none running and none new (a stopped process can't fork, and nothing in the run can continue one: no SIGCONT), then
-  each killed and reaped, round by round until a look finds none, within END_S. Then it removes the scratch folder
+  the VM half going away: its own PR_SET_PDEATHSIG; the VM half signals it by its pid), it ends the run's session
+  (end_session): each process stopped, round by round until two full looks in a row find none running and none new
+  (a stopped process can't fork, and nothing in the run can continue one: no SIGCONT, no orphaned group), then each
+  killed and reaped, round by round until a full look finds none (one running again stopped first), within END_S. Then it removes the scratch folder
   without following a link (within REMOVE_S), and says how the end went on the status descriptor: "end clean"; "end
   kept" when every process ended but the scratch folder couldn't all be removed in time; "end left N" ("end unknown":
   /proc couldn't be read) when processes of the run were still there at the deadline, and then the scratch folder is
   kept. What's kept, the VM half's day-old sweep removes, and the Mac says so. A process still there keeps the
   confinement (Landlock and seccomp stay with it, and can't be dropped).
 
-The child, before it runs the command: its own session (setsid: the script's session and process group are its own),
+The child, before it runs the command: its own process group (setpgid(0, 0), in the session the parent leads),
 PR_SET_PDEATHSIG, every descriptor above 2 closed, DISPLAY, WAYLAND_DISPLAY, XAUTHORITY, DBUS_SESSION_BUS_ADDRESS,
 AT_SPI_BUS_ADDRESS and SSH_AUTH_SOCK out of its environment and TMPDIR the scratch folder, PR_SET_NO_NEW_PRIVS, then:
 
@@ -36,7 +42,8 @@ AT_SPI_BUS_ADDRESS and SSH_AUTH_SOCK out of its environment and TMPDIR the scrat
   MPTCP, SCTP, UDP-Lite, raw or seqpacket socket, which Landlock's TCP rules don't see) and netlink (but
   NETLINK_USERSOCK), listen (a listen on an unbound socket binds a port Landlock doesn't check), and socket pairs but
   Unix stream and seqpacket ones; for io_uring, ptrace, process_vm_readv/writev, pidfd_getfd, bpf, perf_event_open,
-  setsid, SysV IPC, POSIX message queues and keyrings; for what Landlock leaves open on a file the script can only
+  setsid, SysV IPC, POSIX message queues and keyrings; setpgid but to make a new group (its pgid 0, or its pid: never
+  joining another group, the parent's among them); for what Landlock leaves open on a file the script can only
   read: chmod, chown, extended attributes, times (the utime calls), the FS_IOCTLS (flags, version, fsxattr,
   encryption, verity) and a lease (F_SETLEASE); signals: kill and pidfd_send_signal only as a check (signal 0) or, for
   kill, to the sender's own process group (kill(0, SIG): setpgid is allowed, so `timeout` ends what it started); a
@@ -166,6 +173,7 @@ NOT_HERE = RET_ERRNO | ENOSYS   # (a call its callers can do without: glibc fall
                                 # timeout from timer_create to alarm, each on ENOSYS)
 # Classic BPF (linux/filter.h, linux/bpf_common.h).
 LD_W_ABS, ALU_AND_K, JEQ_K, JGE_K, JSET_K, RET_K = 0x20, 0x54, 0x15, 0x35, 0x45, 0x06
+MISC_TAX, JEQ_X = 0x07, 0x1D        # X = A; jump if A == X (seccomp's checker allows both)
 # struct seccomp_data: int nr; __u32 arch; __u64 instruction_pointer; __u64 args[6] (little-endian on both).
 NR_OFF, ARCH_OFF = 0, 4
 
@@ -206,9 +214,9 @@ SYSCALLS = {
         "ioctl": 16, "shmget": 29, "shmat": 30, "shmctl": 31, "socket": 41, "sendto": 44, "sendmsg": 46, "listen": 50,
         "socketpair": 53, "clone": 56, "kill": 62, "semget": 64, "semop": 65, "semctl": 66, "shmdt": 67, "msgget": 68,
         "msgsnd": 69, "msgrcv": 70, "msgctl": 71, "fcntl": 72, "chmod": 90, "fchmod": 91, "chown": 92, "fchown": 93,
-        "lchown": 94, "ptrace": 101, "setsid": 112, "rt_sigqueueinfo": 129, "utime": 132, "setpriority": 141,
-        "sched_setparam": 142, "sched_setscheduler": 144, "prctl": 157, "setxattr": 188, "lsetxattr": 189,
-        "fsetxattr": 190, "removexattr": 197, "lremovexattr": 198, "fremovexattr": 199, "tkill": 200,
+        "lchown": 94, "ptrace": 101, "setpgid": 109, "setsid": 112, "rt_sigqueueinfo": 129, "utime": 132,
+        "setpriority": 141, "sched_setparam": 142, "sched_setscheduler": 144, "prctl": 157, "setxattr": 188,
+        "lsetxattr": 189, "fsetxattr": 190, "removexattr": 197, "lremovexattr": 198, "fremovexattr": 199, "tkill": 200,
         "sched_setaffinity": 203, "semtimedop": 220, "timer_create": 222, "tgkill": 234, "utimes": 235, "mq_open": 240,
         "mq_unlink": 241, "add_key": 248, "request_key": 249, "keyctl": 250, "ioprio_set": 251, "fchownat": 260,
         "futimesat": 261, "fchmodat": 268, "utimensat": 280, "rt_tgsigqueueinfo": 297, "perf_event_open": 298,
@@ -221,10 +229,10 @@ SYSCALLS = {
         "fcntl": 25, "ioctl": 29, "ioprio_set": 30, "fchmod": 52, "fchmodat": 53, "fchownat": 54, "fchown": 55,
         "utimensat": 88, "timer_create": 107, "ptrace": 117, "sched_setparam": 118, "sched_setscheduler": 119,
         "sched_setaffinity": 122, "kill": 129, "tkill": 130, "tgkill": 131, "rt_sigqueueinfo": 138, "setpriority": 140,
-        "setsid": 157, "prctl": 167, "mq_open": 180, "mq_unlink": 181, "msgget": 186, "msgctl": 187, "msgrcv": 188,
-        "msgsnd": 189, "semget": 190, "semctl": 191, "semtimedop": 192, "semop": 193, "shmget": 194, "shmctl": 195,
-        "shmat": 196, "shmdt": 197, "socket": 198, "socketpair": 199, "listen": 201, "sendto": 206, "sendmsg": 211,
-        "add_key": 217, "request_key": 218, "keyctl": 219, "clone": 220, "rt_tgsigqueueinfo": 240,
+        "setpgid": 154, "setsid": 157, "prctl": 167, "mq_open": 180, "mq_unlink": 181, "msgget": 186, "msgctl": 187,
+        "msgrcv": 188, "msgsnd": 189, "semget": 190, "semctl": 191, "semtimedop": 192, "semop": 193, "shmget": 194,
+        "shmctl": 195, "shmat": 196, "shmdt": 197, "socket": 198, "socketpair": 199, "listen": 201, "sendto": 206,
+        "sendmsg": 211, "add_key": 217, "request_key": 218, "keyctl": 219, "clone": 220, "rt_tgsigqueueinfo": 240,
         "perf_event_open": 241, "prlimit64": 261, "sendmmsg": 269, "process_vm_readv": 270, "process_vm_writev": 271,
         "sched_setattr": 274, "bpf": 280, "pidfd_send_signal": 424, "io_uring_setup": 425, "io_uring_enter": 426,
         "io_uring_register": 427, "clone3": 435, "pidfd_getfd": 438, "fchmodat2": 452, "setxattrat": 463,
@@ -279,6 +287,12 @@ class Asm:
     def jset(self, k, jt, jf=None):
         self.ins.append((JSET_K, jt, jf, k))
 
+    def tax(self):
+        self.ins.append((MISC_TAX, None, None, 0))
+
+    def jeq_x(self, jt, jf=None):
+        self.ins.append((JEQ_X, jt, jf, 0))
+
     def ret(self, k):
         self.ins.append((RET_K, None, None, k))
 
@@ -329,6 +343,7 @@ def seccomp_program(machine, abi):
                                ("rt_tgsigqueueinfo", "sig2")))
     for name, where in (("socket", "socket"), ("socketpair", "pair"), ("kill", "kill_sig"),
                         ("pidfd_send_signal", "sig1")) + signals + (("prctl", "prctl"), ("clone", "clone"),
+                        ("setpgid", "setpgid"),
                         ("fcntl", "fcntl"), ("ioctl", "ioctl"), ("sendto", "flags3"), ("sendmmsg", "flags3"),
                         ("sendmsg", "flags2"), ("setpriority", "prio"), ("ioprio_set", "ioprio"),
                         ("sched_setaffinity", "self0"), ("sched_setscheduler", "self0"), ("sched_setparam", "self0"),
@@ -393,6 +408,12 @@ def seccomp_program(machine, abi):
     a.ld(arg_lo(0))
     a.and_(CSIGNAL)
     not_stop_or_cont(a)
+    a.label("setpgid")                              # setpgid(pid, pgid): only a new group, pgid 0 or pgid == pid
+    a.ld(arg_lo(0))                                 # (joining another would let it orphan, or un-orphan, a group:
+    a.tax()                                         # the kernel continues an orphaned group's stopped processes)
+    a.ld(arg_lo(1))
+    a.jeq(0, "allow")
+    a.jeq_x("allow", "deny")
     a.label("any1")                                 # a signal (argument 1, then 2): any but a stop or continue
     a.ld(arg_lo(1))
     not_stop_or_cont(a)
@@ -514,6 +535,12 @@ class Kernel:
 
     def setsid(self):
         return os.setsid()
+
+    def getsid(self):
+        return os.getsid(0)
+
+    def setpgid(self):
+        return os.setpgid(0, 0)
 
     def pids(self):
         """Every process's number, newest (highest) first."""
@@ -644,7 +671,7 @@ def apply_landlock(k, abi, scratch):
 def confine(k, status_fd, scratch, parent, environ):
     """Every step before exec, in order; Fail at the first that fails. Returns (env, abi, network)."""
     try:
-        k.setsid()
+        k.setpgid()                                 # its own group, in the session the parent leads
         k.prctl(PR_SET_PDEATHSIG, signal.SIGKILL)
         if os.getppid() != parent:
             raise Fail("process", "its parent is gone")
@@ -716,7 +743,7 @@ def child(k, status_fd, scratch, cmd, parent):
 
 # --- the parent's end of a run ------------------------------------------------------------------------------------------
 def kill_group(pgid):
-    """SIGKILL to the script's process group (its leader's pid), and to the leader itself (before its setsid). Only
+    """SIGKILL to the script's process group (its leader's pid), and to the leader itself (before its setpgid). Only
     while the leader is unreaped (its zombie keeps the number)."""
     if not pgid:
         return
@@ -798,14 +825,15 @@ def _reap(pid):
 
 
 def end_session(k, sid, keep, wait_s=None, kill_s=None):
-    """End every process of the script's session SID: every process the run started is in it, whatever its group, since
-    setsid is refused there. First each is stopped, round by round (a stopped process can't fork), until two full
+    """End every process of the run's session SID, the one this process leads (never looked at itself): every process
+    the run started is in it, whatever its group, since setsid is refused there. First each is stopped, round by round (a stopped process can't fork), until two full
     looks in a row find none running and no process the first didn't (a fork that lands between two looks is seen);
-    then each is killed, and reaped, round by round until a look finds none. A round looks only at what it hasn't
+    then each is killed, and reaped, round by round until a full look finds none (before each round's kills, one
+    found running again is stopped, as the stopping does). A round looks only at what it hasn't
     seen stopped, newest first, so a chain that forks as fast as it can is caught; every FULL_EVERY rounds, and before
     the end of the stopping, a full look checks the stopped ones again, and one running again (nothing in the run can
-    continue it, but the kernel continues a stopped group it orphans) is stopped again. KEEP, the script's leader, is
-    neither counted nor reaped once it's a zombie: it holds the session's number (no process outside can take it)
+    continue it, and no group of it can be orphaned while this process leads the session) is stopped again. KEEP,
+    the script's leader, is neither counted nor reaped once it's a zombie: it holds its group's number (kill_group's)
     until the caller reaps it. Bounded by WAIT_S (END_S), KILL_S (KILL_S) of it kept for killing. How many are left:
     0 when none is, -1 when /proc couldn't be read."""
     wait_s, kill_s = END_S if wait_s is None else wait_s, KILL_S if kill_s is None else kill_s
@@ -813,8 +841,8 @@ def end_session(k, sid, keep, wait_s=None, kill_s=None):
     stop_by, kill_by = start + wait_s - kill_s, start + wait_s
     me = os.getpid()
 
-    def look(skip=frozenset()):
-        return {p: k.member(p, sid) for p in k.pids() if p not in skip}
+    def look(skip=frozenset()):                     # (never itself: it leads the session)
+        return {p: k.member(p, sid) for p in k.pids() if p not in skip and p != me}
 
     try:
         skip, quiet, full, rounds = set(), None, True, 0
@@ -846,6 +874,9 @@ def end_session(k, sid, keep, wait_s=None, kill_s=None):
                 return 0
             if time.monotonic() >= kill_by:
                 return len(left)
+            for p, (_parent, state) in left.items():    # one running again is stopped first, as above
+                if state == "run":
+                    k.send(p, sid, signal.SIGSTOP)
             for p, (parent, state) in left.items():
                 if state != "dead":
                     k.send(p, sid, signal.SIGKILL)
@@ -974,6 +1005,10 @@ def run(status_fd, cmd, k=None):
         k.prctl(PR_SET_CHILD_SUBREAPER, 1)              # the script's orphans are reaped here
         if parent == 1 or os.getppid() != parent:
             return fail(status_fd, "process", "its parent is gone")
+        if k.getsid() != os.getpid():                   # it leads the run's session (the VM half starts it so; else
+            k.setsid()                                  # it makes one): no group of the run can be orphaned while it
+        if k.getsid() != os.getpid():                   # lives, so the kernel never continues one (an orphaned
+            return fail(status_fd, "process", "it doesn't lead its session")    # group's stopped get SIGCONT)
     except Exception as e:      # noqa: BLE001  (OSError, a missing call: refused, never run unconfined)
         return fail(status_fd, "process", e)
     if st["stop"]:
@@ -1000,7 +1035,7 @@ def run(status_fd, cmd, k=None):
         return exit_code(r)
     finally:
         if os.getpid() == me:
-            left = end_session(k, pid, keep=pid) if pid else 0
+            left = end_session(k, me, keep=pid) if pid else 0     # (its session: it leads it)
             st["child"] = None                          # (the leader's number is free once it's reaped)
             if pid:
                 _reap(pid)

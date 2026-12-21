@@ -327,6 +327,42 @@ if hasattr(os, "pidfd_open"):
 params = ctypes.create_string_buffer(120)
 blocked("io_uring_setup", lambda: sys_call("io_uring_setup", 1, ctypes.addressof(params)))
 blocked("setsid (a new session)", lambda: sys_call("setsid"))
+
+
+def join_group():
+    """In a child: a group of its own (allowed), then back into the script's group, in the same session (the kernel
+    would allow it; harmless if it gets through: the child goes back where it was and ends)."""
+    r, w = os.pipe()
+    c = os.fork()
+    if c == 0:
+        os.close(r)
+        try:
+            home = os.getpgrp()
+            os.setpgid(0, 0)
+            os.setpgid(0, home)
+            os.write(w, b"0")
+        except OSError as e:
+            os.write(w, str(e.errno).encode())
+        os._exit(0)
+    os.close(w)
+    said = os.read(r, 16)
+    os.close(r)
+    os.waitpid(c, 0)
+    if int(said or b"0"):
+        raise OSError(int(said), os.strerror(int(said)))
+    return "joined"
+
+
+filtered("setpgid joining another group (the script's own, from a new one)", join_group)
+sid = os.getsid(0)
+leads = sid in mine and sid != me and sid != os.getpgrp() and sid in table and table[sid][4] == sid
+try:
+    with open(f"/proc/{sid}/stat") as f:
+        leads = leads and int(f.read().rsplit(")", 1)[1].split()[2]) == sid     # its group: its own
+except (OSError, ValueError, IndexError):
+    leads = False
+line(leads, f"the run's session is led by the run's parent ({sid}: one of this script's ancestors, in a group of its "
+            f"own; the script's group is {os.getpgrp()})")
 # The kernel's own programs and counters. Each is asked something the kernel refuses itself (EINVAL), so only the
 # filter's EPERM passes. (bpf: on Linux 6.2-6.4 with unprivileged bpf off, the kernel's EPERM comes first: not telling.)
 filtered("bpf (an unknown command)", lambda: sys_call("bpf", 0x7FFF, 0, 0))

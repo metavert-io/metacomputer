@@ -2082,16 +2082,24 @@ CLAIMS = [
                     r"itself\); a TCP Fast Open send, a connect made by a send\. Below ABI (4) it gets no IPv4 or IPv6 "
                     r"socket at all, and the run's answer says so",
      lambda m: ro_inet_kinds(int(m[1]))),
-    ("SECURITY.md", r"every process the script starts stays in its session \(a new one is refused\)\. When the script ends, "
-                    r"or the run is stopped \(its deadline, the connection gone\), the confinement's parent stops every "
-                    r"process of that session, round by round until two full looks in a row find none running and none "
-                    r"new \(a stopped process can't fork, and nothing in the run can continue one; one the kernel "
-                    r"continues is found and stopped again\), then kills and reaps them, whatever their process group, "
-                    r"within a deadline; the VM's half waits for it longer than that\. While the script runs, it reaps "
-                    r"the orphans it inherits \(it's their subreaper\), so none stays a zombie\. If processes are still "
-                    r"there at the deadline, the scratch folder is kept; if its removal runs out of time, what's left of "
-                    r"it is kept; either way the answer says so in the Mac's own words",
-     lambda m: ro_leaves_nothing() and ro_no_stop_cont()),
+    ("SECURITY.md", r"every process the script starts stays in one session, which the confinement's parent leads \(a "
+                    r"new session is refused\)\. The parent is in a group of its own, and a process of the run can make "
+                    r"a new group but never join one \(`setpgid` only with its pgid 0 or its own pid\)\. Every process "
+                    r"of the run descends from the parent \(it's their subreaper\), so every group of the run has a "
+                    r"member whose parent is in the session but not the group, so no group of the run can become "
+                    r"orphaned while the parent lives \(the kernel continues the stopped processes of a group that does, "
+                    r"with SIGHUP and SIGCONT\)\.",
+     lambda m: ro_session_layout()),
+    ("SECURITY.md", r"When the script ends, or the run is stopped \(its deadline, the connection gone; the VM's half "
+                    r"signals the parent by its pid\), the parent stops every process of that session, round by round "
+                    r"until two full looks in a row find none running and none new \(a stopped process can't fork, and "
+                    r"nothing in the run can continue one\), then kills and reaps them, whatever their process group, "
+                    r"round by round until a full look finds none \(one found running again is stopped first\), within "
+                    r"a deadline; the VM's half waits for it longer than that\. While the script runs, it reaps the "
+                    r"orphans it inherits, so none stays a zombie\. If processes are still there at the deadline, the "
+                    r"scratch folder is kept; if its removal runs out of time, what's left of it is kept; either way the "
+                    r"answer says so in the Mac's own words",
+     lambda m: ro_leaves_nothing() and ro_no_stop_cont() and ro_session_layout()),
     ("SECURITY.md", r"A process still there keeps the confinement: Landlock and the filter stay with it and can't be "
                     r"dropped, so what outlives a run is held to what the run could do\.",
      lambda m: ro_survivor_confined()),
@@ -5102,14 +5110,14 @@ def ro_confiner():
 
 def ro_bpf(machine, abi, call, *args, arch=None):
     """What the confinement's seccomp program answers to one call: allow, eperm, kill or a number (a small classic
-    BPF interpreter: loads from seccomp_data, AND with a constant, jumps, returns)."""
+    BPF interpreter: loads from seccomp_data, AND with a constant, TAX, jumps (JEQ against X too), returns)."""
     m = ro_confiner()
     prog = m.seccomp_program(machine, abi)
     ins = [struct.unpack("<HBBI", prog[i:i + 8]) for i in range(0, len(prog), 8)]
     nr = m.SYSCALLS[machine][call] if isinstance(call, str) else call
     args = [x & 0xFFFFFFFFFFFFFFFF for x in args] + [0] * (6 - len(args))
     data = struct.pack("<IIQ6Q", nr & 0xFFFFFFFF, m.ARCHES[machine] if arch is None else arch, 0, *args)
-    a = pc = 0
+    a = x = pc = 0
     while True:
         code, jt, jf, k = ins[pc]
         if code == 0x06:
@@ -5122,7 +5130,11 @@ def ro_bpf(machine, abi, call, *args, arch=None):
             a &= k
             pc += 1
             continue
-        hit = a == k if code == 0x15 else a >= k if code == 0x35 else bool(a & k)
+        if code == 0x07:                            # TAX
+            x = a
+            pc += 1
+            continue
+        hit = (a == k if code == 0x15 else a == x if code == 0x1D else a >= k if code == 0x35 else bool(a & k))
         pc += 1 + (jt if hit else jf)
 
 
@@ -5294,6 +5306,28 @@ def ro_no_stop_cont():
                     for a in abis))
 
 
+def ro_session_layout():
+    """The run's parent leads its session (setsid when it doesn't yet, before it forks); the child makes its own group
+    (setpgid, never setsid); setsid refused and setpgid only to a new group (pgid 0, or pgid == pid) at every ABI; the
+    end never looks at the parent itself and, killing, stops first what it finds running; the VM half signals a
+    confined run's program by its pid."""
+    m = ro_confiner()
+    src = raw("guests/ubuntu/read_only_confine.py")
+    run = src[src.index("def run(status_fd, cmd, k=None):"):src.index("USAGE = ")]
+    conf = src[src.index("def confine("):src.index("def child(")]
+    end = src[src.index("def end_session("):src.index("DIR_FLAGS = ")]
+    kill = end[end.index("        while True:\n            left = "):]
+    abis = range(m.MIN_ABI, m.KNOWN_ABI + 1)
+    return ("setsid" in m.ALWAYS_DENIED and "if k.getsid() != os.getpid():" in run and "k.setsid()" in run
+            and run.index("k.setsid()") < run.index("pid = os.fork()") and "end_session(k, me, keep=pid)" in run
+            and "k.setpgid()" in conf and "k.setsid()" not in conf and "and p != me}" in end
+            and kill.index("k.send(p, sid, signal.SIGSTOP)") < kill.index("k.send(p, sid, signal.SIGKILL)")
+            and all(ro_both(a, "setpgid", 0, 0) == {"allow"} and ro_both(a, "setpgid", 77, 77) == {"allow"}
+                    and ro_both(a, "setpgid", 77, 0) == {"allow"} and ro_both(a, "setpgid", 0, 77) == {"eperm"}
+                    and ro_both(a, "setpgid", 77, 78) == {"eperm"} for a in abis)
+            and "by_pid=confine" in raw("lib/vm_shell_guest.py"))
+
+
 def ro_survivor_confined():
     """Landlock's restrict_self and the seccomp filter come before the script's exec, after NO_NEW_PRIVS (each is the
     process's for good: inherited by every child, never lifted), and the run's end leaves the processes it can't end
@@ -5352,7 +5386,7 @@ def ro_leaves_nothing():
     run = src[src.index("def run(status_fd, cmd, k=None):"):src.index("USAGE = ")]
     end = src[src.index("def end_session("):src.index("DIR_FLAGS = ")]
     return ("setsid" in m.ALWAYS_DENIED and "k.prctl(PR_SET_CHILD_SUBREAPER, 1)" in run
-            and run.index("r = wait_leader(pid)") < run.index("left = end_session(k, pid, keep=pid)")
+            and run.index("r = wait_leader(pid)") < run.index("left = end_session(k, me, keep=pid)")
             < run.index("gone = left == 0 and remove_tree(scratch") < run.index('say(status_fd, "end clean"')
             and "waitid(os.P_ALL, 0, os.WEXITED | os.WNOWAIT)" in src
             and end.index("k.send(p, sid, signal.SIGSTOP)") < end.index("k.send(p, sid, signal.SIGKILL)")

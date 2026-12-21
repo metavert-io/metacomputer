@@ -23,9 +23,10 @@ prints one JSON line: how it ended, its exit code and duration, and for each
 stream its size, SHA-256 and the kept bytes (base64).
 
 - Timeout: the script's process group gets SIGTERM, then SIGKILL 3 s later if
-  any of it is left (a confined run's confinement program, CONFINED_KILL_AFTER:
-  longer than its own end), while its output is still read. The answer waits
-  until the whole group is gone, not just bash.
+  any of it is left, while its output is still read. The answer waits until the
+  whole group is gone, not just bash. A confined run's confinement program, which
+  leads the run's session and ends its processes itself, gets them by its pid,
+  SIGKILL after CONFINED_KILL_AFTER (longer than its own end).
 - Stdin closes early (the Mac's command was interrupted or lost the
   connection): the same, reported as "cancelled", and this exits only after it.
 - After the script's own process ends, its output is read for DRAIN_S more.
@@ -179,6 +180,13 @@ def signal_group(pgid, sig):
         pass
 
 
+def signal_pid(pid, sig):
+    try:
+        os.kill(pid, sig)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
 def sweep(base):
     """Remove this user's run folders over a day old (left by a runner that was killed)."""
     try:
@@ -238,7 +246,7 @@ def emit(obj):
         pass
 
 
-def collect(proc, timeout, cap, cancel, kill_after=KILL_AFTER):
+def collect(proc, timeout, cap, cancel, kill_after=KILL_AFTER, by_pid=False):
     """The script's whole lifecycle, in one loop that never blocks on its output:
     - stdout and stderr are read as they come, into bounded captures;
     - the deadline and cancel (set when the Mac's side is gone) are checked whether
@@ -246,10 +254,13 @@ def collect(proc, timeout, cap, cancel, kill_after=KILL_AFTER):
     - to stop the script, its process group gets SIGTERM, then SIGKILL once
       kill_after (KILL_AFTER, a confined run's CONFINED_KILL_AFTER) has passed,
       and its output is still read meanwhile, so a TERM
-      handler that prints a lot isn't blocked;
+      handler that prints a lot isn't blocked; by_pid (a confined run): the
+      confinement program alone, by its pid (it leads the run's session, and
+      ends the run's processes itself);
     - it returns once the script's own process has ended and its output is read
       (or DRAIN_S has passed), and, when it was being stopped, once its whole group
-      is gone (or KILL_WAIT after SIGKILL): its own process ending isn't enough.
+      (by_pid: the program) is gone (or KILL_WAIT after SIGKILL): its own process
+      ending isn't enough.
     Returns (captures, "timeout" | "cancelled" | None, held_open)."""
     caps = {"stdout": Capture(cap), "stderr": Capture(cap)}
     sel = selectors.DefaultSelector()
@@ -258,6 +269,7 @@ def collect(proc, timeout, cap, cancel, kill_after=KILL_AFTER):
         sel.register(f.fileno(), selectors.EVENT_READ, name)
     deadline = time.monotonic() + timeout
     exited_at = term_at = kill_at = why = None
+    send = signal_pid if by_pid else signal_group
     try:
         while True:
             now = time.monotonic()
@@ -265,13 +277,14 @@ def collect(proc, timeout, cap, cancel, kill_after=KILL_AFTER):
                 exited_at = now
             if why is None and exited_at is None and (cancel.is_set() or now >= deadline):
                 why = "cancelled" if cancel.is_set() else "timeout"
-                signal_group(proc.pid, signal.SIGTERM)
+                send(proc.pid, signal.SIGTERM)
                 term_at = now
-            group_gone = term_at is not None and not group_alive(proc.pid, proc)
+            group_gone = term_at is not None and (proc.poll() is not None if by_pid
+                                                  else not group_alive(proc.pid, proc))
             if exited_at is None and proc.returncode is not None:
                 exited_at = now
             if term_at is not None and kill_at is None and not group_gone and now >= term_at + kill_after:
-                signal_group(proc.pid, signal.SIGKILL)
+                send(proc.pid, signal.SIGKILL)
                 kill_at = now
             killed_long_ago = kill_at is not None and now >= kill_at + KILL_WAIT
             if exited_at is not None:
@@ -391,7 +404,8 @@ def main():
                 cancel.set()   # collect() stops the script and waits until its group is gone
 
         threading.Thread(target=watch, daemon=True).start()
-        caps, why, held = collect(proc, timeout, cap, cancel, CONFINED_KILL_AFTER if confine else KILL_AFTER)
+        caps, why, held = collect(proc, timeout, cap, cancel, CONFINED_KILL_AFTER if confine else KILL_AFTER,
+                                  by_pid=confine)
         done.set()
         rc = proc.poll()
         status = why or "exited"

@@ -667,7 +667,7 @@ here = os.path.dirname(os.path.abspath(__file__))
 open(os.environ["FAKE_ARGV"], "w").write(json.dumps({"argv": a, "isolated": sys.flags.isolated, "name":
     os.path.basename(__file__), "folder": sorted(os.listdir(here)), "script": os.path.join(here, "script")}))
 cmd = a[a.index("--") + 1:]
-if mode in ("ok", "left", "kept", "noend", "slow"):
+if mode in ("ok", "left", "kept", "noend", "slow", "group"):
     os.write(fd, b"ok 4 web\n")
 elif mode == "none":
     os.write(fd, b"ok 3 none\n")
@@ -681,13 +681,37 @@ elif mode == "garbage":
 if mode in ("noend", "silent", "garbage", "fail"):     # (no end line: an end it never reported)
     os.close(fd)
     os.execvp(cmd[0], cmd)
-signal.signal(signal.SIGTERM, signal.SIG_IGN)           # (stopped, it ends the run: the script gets the TERM itself)
+signal.signal(signal.SIGTERM, signal.SIG_IGN)           # (until the script is up)
+by = None
+if mode == "group":                                     # a process in its own group, which the VM half must not signal
+    by = os.fork()
+    if by == 0:
+        def mark(*_):
+            open(os.environ["FAKE_MARK"], "a").write("a process in the program's group got the TERM\n")
+            os._exit(0)
+        signal.signal(signal.SIGTERM, mark)
+        while True:
+            time.sleep(1)
 pid = os.fork()
 if pid == 0:
     os.close(fd)
     signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    os.setpgid(0, 0)                                    # (the script's own group, as the real one makes)
     os.execvp(cmd[0], cmd)
+
+
+def forward(*_):                                        # stopped (by its pid), it stops the script's group, as the
+    try:                                                # real one does
+        os.killpg(pid, signal.SIGTERM)
+    except OSError:
+        pass
+
+
+signal.signal(signal.SIGTERM, forward)
 _, st = os.waitpid(pid, 0)
+if by:
+    os.kill(by, signal.SIGKILL)
+    os.waitpid(by, 0)
 if mode == "slow":                                      # its end takes 4 s, past KILL_AFTER
     time.sleep(4)
 os.write(fd, b"end left 2\n" if mode == "left" else b"end kept\n" if mode == "kept" else b"end clean\n")
@@ -861,6 +885,12 @@ def confine_run_checks(td):
     rc, ans, _ = guest_half(td, b"sleep 30\n", fake, timeout=1, FAKE_ARGV=argv_file)
     check("a confined run stopped at its deadline still says how it was confined", ans.get("status") == "timeout"
           and ans.get("confined") == {"landlock": 4, "network": "web", "end": "clean"}, ans)
+    mark = os.path.join(td, "group-mark")
+    rc, ans, _ = guest_half(td, b"sleep 30\n", fake, timeout=1, FAKE_ARGV=argv_file, FAKE_CONFINE="group", FAKE_MARK=mark)
+    check("...stopped by its pid, the confinement program alone (it leads the run's session and ends the run's "
+          "processes itself): a process in its group doesn't get the VM half's TERM", ans.get("status") == "timeout"
+          and ans.get("confined", {}).get("end") == "clean" and not os.path.exists(mark),
+          (ans.get("status"), ans.get("confined"), os.path.exists(mark) and open(mark).read()))
     t0 = time.monotonic()
     rc, ans, _ = guest_half(td, b"sleep 30\n", fake, timeout=1, FAKE_ARGV=argv_file, FAKE_CONFINE="slow")
     took = time.monotonic() - t0

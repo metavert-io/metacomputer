@@ -1453,23 +1453,29 @@ starts:
   (`PR_SET_PDEATHSIG`) or a descriptor's I/O (`F_SETSIG`), and `clone3` and `timer_create`, whose signal is in memory
   the filter can't read, get ENOSYS (glibc falls back to `clone`); no SysV shared memory, message queues or semaphores
   (the display's shared memory among them), no POSIX message queues or keyrings; no `io_uring`, `bpf` or
-  `perf_event_open`; no new session; no other process's priority, scheduling or limits.
+  `perf_event_open`; no new session, and no joining another process group; no other process's priority, scheduling or
+  limits.
 - **The network.** With Landlock ABI 4 or later (Ubuntu 24.04's kernel), TCP connects only to ports 80 and 443 and
   binds nowhere, so the live view (5900) and a browser's DevTools port are out of reach. What Landlock's TCP rules
   don't see is refused: an IPv4 or IPv6 socket other than TCP (a stream socket, protocol 0 or 6), UDP (a datagram
   socket, protocol 0 or 17) and ping's ICMP, so no MPTCP, SCTP, UDP-Lite, raw or seqpacket socket; `listen` (on a
   socket with no address it binds a port itself); a TCP Fast Open send, a connect made by a send. Below ABI 4 it gets
   no IPv4 or IPv6 socket at all, and the run's answer says so.
-- **What it leaves running.** Nothing it can find: every process the script starts stays in its session (a new one is
-  refused). When the script ends, or the run is stopped (its deadline, the connection gone), the confinement's parent
-  stops every process of that session, round by round until two full looks in a row find none running and none new (a
-  stopped process can't fork, and nothing in the run can continue one; one the kernel continues is found and stopped
-  again), then kills and reaps them, whatever their process group, within a deadline; the VM's half waits for it
-  longer than that. While the script runs, it reaps the orphans it inherits (it's their subreaper), so none stays a
-  zombie. If processes are still there at the deadline, the scratch folder is kept; if its removal runs out of time,
-  what's left of it is kept; either way the answer says so in the Mac's own words ("confined": `end` `left` or `kept`,
-  or `unknown` when the confinement didn't say). A process still there keeps the confinement: Landlock and the filter
-  stay with it and can't be dropped, so what outlives a run is held to what the run could do.
+- **What it leaves running.** Nothing it can find: every process the script starts stays in one session, which the
+  confinement's parent leads (a new session is refused). The parent is in a group of its own, and a process of the run
+  can make a new group but never join one (`setpgid` only with its pgid 0 or its own pid). Every process of the run
+  descends from the parent (it's their subreaper), so every group of the run has a member whose parent is in the session
+  but not the group, so no group of the run can become orphaned while the parent lives (the kernel continues the stopped
+  processes of a group that does, with SIGHUP and SIGCONT). When the script ends, or the run is stopped (its deadline,
+  the connection gone; the VM's half signals the parent by its pid), the parent stops every process of that session,
+  round by round until two full looks in a row find none running and none new (a stopped process can't fork, and nothing
+  in the run can continue one), then kills and reaps them, whatever their process group, round by round until a full
+  look finds none (one found running again is stopped first), within a deadline; the VM's half waits for it longer than
+  that. While the script runs, it reaps the orphans it inherits, so none stays a zombie. If processes are still there at
+  the deadline, the scratch folder is kept; if its removal runs out of time, what's left of it is kept; either way the
+  answer says so in the Mac's own words ("confined": `end` `left` or `kept`, or `unknown` when the confinement didn't
+  say). A process still there keeps the confinement: Landlock and the filter stay with it and can't be dropped, so what
+  outlives a run is held to what the run could do.
 - **Fail closed.** No Landlock, a Landlock older than ABI 3, an architecture other than aarch64 or x86_64 (another's
   calls, i386 and x32 among them, are killed), or any step that fails: the script doesn't run, and `sh` refuses it
   (exit 125, "this computer can't confine a --read-only run: STEP; nothing ran. Run it without --read-only, which
@@ -1481,7 +1487,9 @@ it out on ports 80 and 443, or over UDP, which isn't limited (DNS needs it: a UD
 on it, and send to any port); using CPU, memory and processes; and holding a lock on a file it can read for as long as
 it runs. It's a confinement against acting, not against reading. Inside it, `kill PID` and job control's `kill %N`
 can't stop one child (`timeout` can: it signals its own process group; its SIGCONT after that is refused, and it
-carries on), nothing can stop or continue a process (`kill -STOP`, `kill -CONT`, `fg` and `bg`), below Landlock ABI 6
+carries on), nothing can stop or continue a process (`kill -STOP`, `kill -CONT`, `fg` and `bg`), a process can't join
+another's group (under `set -m`, a pipeline's processes after the first stay in the shell's group, and bash says "child
+setpgid ... Operation not permitted"), below Landlock ABI 6
 `raise()` and `pthread_kill` work only with SIGURG (Go's runtime uses it to preempt its own threads), and `chmod`,
 `touch` (of a new file too) and a restored file time (`cp -p`, `tar x` without `-m`) fail, the scratch folder's too.
 `tests/live/read_only_confine_check.sh` checks it on a running computer.

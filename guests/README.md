@@ -106,7 +106,8 @@ Shared code finds a guest's own behaviour by what its folder brings, never by it
   diagnostics, `remote`, never the message). No line is a failure too. Once the script ends, it ends every process
   the run started within the VM half's grace (`vm_shell_guest.CONFINED_KILL_AFTER`) and writes `end clean`, `end kept`
   when its scratch folder couldn't all be removed in time, or `end left N` when some were still there (no end line is
-  reported as unknown; the Mac says each but clean in its own words). A guest
+  reported as unknown; the Mac says each but clean in its own words). The VM half starts it in a session of its own
+  and stops it by its pid alone (SIGTERM, then SIGKILL after that grace): it ends the run's processes itself. A guest
   without one runs `--read-only` unconfined, and an agent's `--read-only` waits during a handoff there. Ubuntu's,
   `guests/ubuntu/read_only_confine.py`, says what it confines; its checks are in tests/test_guests.py and
   tests/live/read_only_confine_check.sh (on a running computer).

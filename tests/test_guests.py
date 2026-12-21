@@ -881,6 +881,7 @@ def macos_status_rows_check():
 # --- the read-only confinement (a guest's parts.read_only_confine) ----------------------------------------------------
 # The test's own constants, written from the kernel's headers apart from the program's (a typo there isn't copied here).
 BPF_LD_W_ABS, BPF_ALU_AND_K, BPF_JEQ_K, BPF_JGE_K, BPF_JSET_K, BPF_RET_K = 0x20, 0x54, 0x15, 0x35, 0x45, 0x06
+BPF_MISC_TAX, BPF_JEQ_X = 0x07, 0x1D
 SECCOMP_DATA_SIZE = 64          # int nr; u32 arch; u64 instruction_pointer; u64 args[6]
 RET_ALLOW, RET_EPERM, RET_ENOSYS, RET_KILL = 0x7FFF0000, 0x00050001, 0x00050026, 0x80000000
 AUDIT = {"x86_64": 0xC000003E, "aarch64": 0xC00000B7}
@@ -888,10 +889,10 @@ OTHER_AUDIT = {"i386": 0x40000003, "arm": 0x40000028, "riscv64": 0xC00000F3, "pp
 # Calls every run needs, by number (x86_64: syscall_64.tbl; aarch64: asm-generic/unistd.h): never refused.
 PLAIN_CALLS = {
     "x86_64": {"read": 0, "write": 1, "openat": 257, "execve": 59, "clone": 56, "exit_group": 231, "connect": 42,
-               "bind": 49, "getpid": 39, "setpgid": 109, "ftruncate": 77, "fchdir": 81, "flock": 73, "wait4": 61,
+               "bind": 49, "getpid": 39, "ftruncate": 77, "fchdir": 81, "flock": 73, "wait4": 61,
                "truncate": 76, "accept4": 288},
     "aarch64": {"read": 63, "write": 64, "openat": 56, "execve": 221, "clone": 220, "exit_group": 94, "connect": 203,
-                "bind": 200, "getpid": 172, "setpgid": 154, "ftruncate": 46, "fchdir": 50, "flock": 32, "wait4": 260,
+                "bind": 200, "getpid": 172, "ftruncate": 46, "fchdir": 50, "flock": 32, "wait4": 260,
                 "truncate": 45, "accept4": 242},
 }
 # Refused whatever their arguments (the brief's list and what Landlock leaves open on a file it can only read).
@@ -916,7 +917,8 @@ def confiners():
 
 def bpf_decode(prog):
     """The program's instructions [(code, jt, jf, k)], checked as seccomp's checker would and more: only absolute word
-    loads inside seccomp_data, AND with a constant, JEQ/JGE/JSET against a constant and RET of a constant; jumps forward
+    loads inside seccomp_data, AND with a constant, TAX, JEQ/JGE/JSET against a constant, JEQ against X and RET of a
+    constant; jumps forward
     and inside the program; at most 4096 instructions; the last one a RET (so every path ends at one). ValueError
     otherwise."""
     if not prog or len(prog) % 8 or len(prog) // 8 > 4096:
@@ -926,10 +928,10 @@ def bpf_decode(prog):
         if code == BPF_LD_W_ABS:
             if jt or jf or k % 4 or k + 4 > SECCOMP_DATA_SIZE:
                 raise ValueError(f"{i}: a load outside seccomp_data ({k})")
-        elif code == BPF_ALU_AND_K:
+        elif code in (BPF_ALU_AND_K, BPF_MISC_TAX):
             if jt or jf:
-                raise ValueError(f"{i}: an AND with jumps")
-        elif code in (BPF_JEQ_K, BPF_JGE_K, BPF_JSET_K):
+                raise ValueError(f"{i}: an AND or TAX with jumps")
+        elif code in (BPF_JEQ_K, BPF_JGE_K, BPF_JSET_K, BPF_JEQ_X):
             if i + 1 + max(jt, jf) >= len(ins):
                 raise ValueError(f"{i}: a jump past the end")
         elif code == BPF_RET_K:
@@ -944,16 +946,20 @@ def bpf_decode(prog):
 
 def bpf_run(ins, data):
     """What the program returns for one seccomp_data (a classic BPF interpreter: the accumulator and these opcodes)."""
-    a, pc = 0, 0
+    a, x, pc = 0, 0, 0
     while True:
         code, jt, jf, k = ins[pc]
         if code == BPF_RET_K:
             return k
-        if code in (BPF_LD_W_ABS, BPF_ALU_AND_K):
-            a = struct.unpack_from("<I", data, k)[0] if code == BPF_LD_W_ABS else a & k
+        if code in (BPF_LD_W_ABS, BPF_ALU_AND_K, BPF_MISC_TAX):
+            if code == BPF_MISC_TAX:
+                x = a
+            else:
+                a = struct.unpack_from("<I", data, k)[0] if code == BPF_LD_W_ABS else a & k
             pc += 1
             continue
-        hit = a == k if code == BPF_JEQ_K else a >= k if code == BPF_JGE_K else bool(a & k)
+        hit = (a == k if code == BPF_JEQ_K else a == x if code == BPF_JEQ_X else a >= k if code == BPF_JGE_K
+               else bool(a & k))
         pc += 1 + (jt if hit else jf)
 
 
@@ -1004,6 +1010,11 @@ def bpf_cases():
          ("clone", (0x4000 | 19, 0, 0), E),
          ("fcntl", (3, 10, 18), E), ("fcntl", (3, 10, 19), E), ("fcntl", (3, 10, 1 << 32 | 20), E),
          ("fcntl", (3, 10, 0), A), ("fcntl", (3, 10, 29), A), ("fcntl", (3, 11, 0), A),
+         # setpgid only makes a new group (pgid 0, or pgid == pid): never joins one
+         ("setpgid", (0, 0), A), ("setpgid", (1234, 0), A), ("setpgid", (1234, 1234), A), ("setpgid", (0, 1234), E),
+         ("setpgid", (1234, 1235), E), ("setpgid", (1234, 1), E), ("setpgid", (1 << 32, 0), A),
+         ("setpgid", (1234, 1 << 32 | 1234), A), ("setpgid", (1 << 32 | 1234, 1234), A), ("setpgid", (0, 1 << 32), A),
+         ("setpgid", (5, 1 << 32 | 6), E),
          # the two whose signal is in memory: ENOSYS, so callers take their fallback
          ("clone3", (0, 88), N), ("clone3", (0x7FFF, 88), N), ("timer_create", (1, 0, 0), N),
          ("timer_create", (0, 0x7FFF0000, 0x7FFF0010), N),
@@ -1077,7 +1088,7 @@ def bpf_checks(name, m):
                     if bpf_run(ins, seccomp_data(nr, arch)) != RET_KILL:
                         bad.append((abi, hex(nr), "x32 not killed"))
         check(f"{machine}, Landlock ABI {m.MIN_ABI} to {m.KNOWN_ABI}: the program decodes (loads inside seccomp_data, "
-              f"AND, forward jumps, a return last) and, run on a BPF interpreter, kills every other architecture"
+              f"AND, TAX, forward jumps, a return last) and, run on a BPF interpreter, kills every other architecture"
               + (" and x32" if machine == "x86_64" else "") + f", allows the plain calls and gives each of its "
               f"{len(bpf_cases())} rules' cases the right answer (EPERM, ENOSYS or allowed)", not bad, bad[:6])
     check("an architecture it doesn't know: KeyError (the caller fails closed), never a program",
@@ -1260,6 +1271,11 @@ def fake_kernel(m, **over):
             if self.o["real"]:
                 os.setsid()
 
+        def setpgid(self):
+            self._do("setpgid")
+            if self.o["real"]:
+                os.setpgid(0, 0)
+
         def prctl(self, option, arg2=0, arg3=0, arg4=0, arg5=0):
             names = {m.PR_SET_PDEATHSIG: "pdeathsig", m.PR_SET_CHILD_SUBREAPER: "subreaper",
                      m.PR_SET_NO_NEW_PRIVS: "nnp", m.PR_GET_NO_NEW_PRIVS: "get_nnp", m.PR_SET_SECCOMP: "prctl_seccomp"}
@@ -1359,7 +1375,7 @@ def confine_checks(name, m):
                 env, got_abi, network = m.confine(k, w, scratch, os.getppid(), environ)
                 order = [c[0] for c in k.calls if c[0] not in ("open", "close", "add_path", "add_port")]
                 used = min(abi, m.KNOWN_ABI)
-                ok = (order == ["setsid", "pdeathsig", "close_from", "nnp", "get_nnp", "abi", "create", "restrict",
+                ok = (order == ["setpgid", "pdeathsig", "close_from", "nnp", "get_nnp", "abi", "create", "restrict",
                                 "seccomp", "proc_status"]
                       and next(c for c in k.calls if c[0] == "create")[1] == m.ruleset_attr(used)
                       and next(c for c in k.calls if c[0] == "seccomp")[1] == m.seccomp_program(machine, used)
@@ -1373,7 +1389,7 @@ def confine_checks(name, m):
                     break
             if not ok:
                 break
-        check("confined, in order: its own session, PDEATHSIG, descriptors above 2 closed (the status one kept, closed "
+        check("confined, in order: its own group (in the session the parent leads), PDEATHSIG, descriptors above 2 closed (the status one kept, closed "
               "at exec), the desktop's variables out and TMPDIR the scratch folder, NO_NEW_PRIVS (read back), the "
               "Landlock ruleset at the kernel's ABI (at most the newest it knows), every rule, restrict_self, then the "
               "seccomp filter for that architecture and ABI, then the check; each descriptor it opened closed",
@@ -1388,7 +1404,7 @@ def confine_checks(name, m):
             return False, ("confined", None, k)
 
         cases = {
-            "its own session can't be had": ("process", {"fail": {"setsid"}}),
+            "its own group can't be had": ("process", {"fail": {"setpgid"}}),
             "PDEATHSIG can't be set": ("process", {"fail": {"pdeathsig"}}),
             "descriptors can't be closed": ("descriptors", {"fail": {"close_from"}}),
             "NO_NEW_PRIVS can't be set": ("no_new_privs", {"fail": {"nnp"}}),
@@ -1449,11 +1465,16 @@ def status_lines(fd):
         out += chunk
 
 
+RUNS = []      # the pid of each run() run_in_child made (it leads the run's session)
+
+
 def run_in_child(m, k, cmd, tmp, before=None, stop_after=None, pidfile=None):
     """run() in a forked process (it sets signal handlers and forks itself), the way the VM's half runs the program:
-    (its exit code, its status lines). STOP_AFTER: SIGTERM to it once PIDFILE says the script is up."""
+    (its exit code, its status lines). STOP_AFTER: SIGTERM to it once PIDFILE says the script is up. Its pid goes in
+    RUNS (the run's session is that number)."""
     r, w = os.pipe()
     pid = os.fork()
+    RUNS.append(pid)
     if pid == 0:
         try:
             os.close(r)
@@ -1504,6 +1525,15 @@ def lifecycle_checks(name, m):
               and said.endswith("|") and os.listdir(tmp) == [], (code, lines, said, os.listdir(tmp)))
         code, _ = run_in_child(m, fake_kernel(m, real=True), ["sh", "-c", "kill -KILL $$"], tmp)
         check("a script killed by a signal: 128 plus it", code == 137, code)
+        said = os.path.join(td, "session")
+        code, _ = run_in_child(m, fake_kernel(m, real=True), [sys.executable, "-c", (
+            "import os, sys\nsid = os.getsid(0)\nopen(sys.argv[1], 'w').write(' '.join(str(v) for v in (sid, "
+            "os.getpgrp(), os.getpid(), os.getppid(), os.getpgid(sid))))\n"), said], tmp)
+        sid, pgrp, mine, parent, parent_group = (int(v) for v in open(said).read().split())
+        check("the run's processes are in a session the run's parent leads (its group its own), each group of the run "
+              "made by the run (the script's its own): no group of it can be orphaned while the parent lives",
+              code == 0 and sid == RUNS[-1] == parent == parent_group and pgrp == mine != sid,
+              (code, sid, RUNS[-1], pgrp, mine, parent, parent_group))
         pidfile = os.path.join(td, "left.pid")
         code, _ = run_in_child(m, fake_kernel(m, real=True), ["sh", "-c", f"sleep 31.7 & echo $! > {pidfile}; exit 0"],
                                tmp)
@@ -1544,7 +1574,7 @@ def lifecycle_checks(name, m):
                                        before=lambda c=chain, p=pidfile, r=ready: os.environ.update(
                                            CHAIN=c, PIDFILE=p, READY=r), stop_after=stop, pidfile=pidfile)
             leader = int(open(pidfile).read())
-            left = session_left(leader)
+            left = session_left(RUNS[-1])               # (the run's session: its parent's)
             for p in left:                              # (a failure's processes, ended here)
                 try:
                     os.kill(p, signal.SIGKILL)
@@ -1554,12 +1584,16 @@ def lifecycle_checks(name, m):
                   not left and lines == "ok 4 web\nend clean\n" and code == (143 if stop else 0)
                   and os.listdir(tmp) == [], (len(left), lines, code, round(time.monotonic() - t0, 1), os.listdir(tmp)))
         sends = [tuple(int(x) for x in ln.split()) for ln in open(log)] if os.path.exists(log) else []
+        first = {}
+        for i, (p, sig) in enumerate(sends):
+            first.setdefault((p, sig), i)
         stops = {p for p, sig in sends if sig == signal.SIGSTOP}
-        first_kill = next((i for i, (_p, sig) in enumerate(sends) if sig == signal.SIGKILL), len(sends))
+        kills = {p for p, sig in sends if sig == signal.SIGKILL}
+        first_kill = min((i for (_p, sig), i in first.items() if sig == signal.SIGKILL), default=len(sends))
         check("...each of its processes stopped before any is killed (a stopped process can't fork): SIGSTOP to every "
-              "generation, then SIGKILL to each, none stopped after the first kill",
-              len(stops) >= 300 and {p for p, sig in sends if sig == signal.SIGKILL} == stops
-              and all(sig != signal.SIGSTOP for _p, sig in sends[first_kill:]), (len(stops), len(sends), first_kill))
+              "generation, all of them before the first SIGKILL, then SIGKILL to each",
+              len(stops) >= 300 and kills == stops and all(first[(p, signal.SIGSTOP)] < first_kill for p in kills),
+              (len(stops), len(kills), first_kill))
         out = os.path.join(td, "zombies")
 
         def orphans():                                  # 50 children of the run's parent that end while it waits: the
@@ -1819,6 +1853,24 @@ def lifecycle_checks(name, m):
         check("...and a fork that lands between two looks: the stopping ends only after two full looks in a row find "
               "none running and none new, so the child is stopped before it's killed", left == 0
               and not k.killed_running and 101 in k.stopped_first and k.looks >= 5, (left, k.killed_running, k.looks))
+        sent = []
+
+        def stuck(k, pid):                          # 100 doesn't stop (in the kernel, say): still running at the kill
+            sent.append((pid, stop, k.looks))
+            return pid == 100
+        k = Session({100: [1, "run"], 101: [1, "stopped"]}, on_stop=stuck)
+        real_send = k.send
+
+        def logged(pid, sid, sig):
+            if sig == kill:
+                sent.append((pid, kill, k.looks))
+            return real_send(pid, sid, sig)
+        k.send = logged
+        left = m.end_session(k, 500, keep=0, wait_s=0.4, kill_s=0.2)
+        kills = {p: n for p, sig, n in sent if sig == kill}
+        check("...and when the killing starts with one running (it ran out the stopping), each round stops what it finds "
+              "running before it sends the kills", left == 0 and 100 in kills and (100, stop, kills[100]) in sent,
+              (left, sent[-3:]))
         said = []
         r2, w2 = os.pipe()
         m.say(w2, "fail landlock \x1b[2J" + "é" * 400)
