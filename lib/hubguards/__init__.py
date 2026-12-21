@@ -8,7 +8,8 @@ fails when it changes.
     CALL       every tools/call, before it's sent: the owner's sitting, the call as the driver reads it, a bounded
                session that ended, a status connection, the connection, the hub's snapshot ids, one controller, the
                driver session
-    ACTING     acting calls only (a tool not in READ_ONLY), after CALL: the guards that read where the input goes
+    ACTING     acting calls only (a tool not in READ_ONLY), after CALL: the guards that read where the input goes, and
+               the replay of an uncertain outcome
     EVERY      every call, after ACTING: what a screenshot or a read needs before it goes
     SEND       acting calls, right before the send: under the dispatch lock (owners.acting: a handoff that opened
                meanwhile refuses the call) and the hub's send gate, in the same critical section as the send
@@ -147,6 +148,9 @@ class Call:
         self.notes = []
         self.pre = None              # called with the request's id right before it's sent (a screenshot's layout)
         self.hidden_text = None      # what the hidden-text check takes out of the answer again
+        self.replay = None           # its covered acts (replay.gate): marked when its outcome is uncertain
+        self.replay_marker = None    # its restart marker (replay.inflight), removed when it ends
+        self.step_origin = None      # human pacing's: for each batch step sent, the caller's step it came from
 
     def note(self, text):
         if text:

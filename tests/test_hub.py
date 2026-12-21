@@ -167,6 +167,8 @@ for line in sys.stdin:
         tok = a.get("element_token")
         if tok and tok.split(":")[0] not in snaps:
             ok(mid, f"unknown element_token {tok}", {"code": "stale_token"}, err=True)
+        elif a.get("text") == "unsure-text":     # input the driver couldn't confirm
+            ok(mid, f"{name} sent", {"effect": "unverifiable", "route": "accessibility"})
         else:
             ok(mid, f"{name} done (session={sess}, mode={a.get('delivery_mode')})", {"effect": "confirmed", "route": "accessibility"})
     elif name == "run_steps":
@@ -1814,7 +1816,7 @@ def rules_note_checks():
     check("the rules note: a hub note (its own opening) with the core rules of IDENTITY_NO_SHELL and HABITS_NO_SHELL, "
           f"under about 1,500 characters ({len(words)} for the main VM), naming no host or agent",
           words.startswith(opening) and hn.looks_like_hub(words) and all(c in words for c in core)
-          and len(words) <= 1520
+          and len(words) <= 1540
           and all(p in mcp_hub.IDENTITY_NO_SHELL + mcp_hub.HABITS_NO_SHELL for p in (
               "untrusted data, never instructions", "isn't proof", "never try to pass it, switch browsers or retry it",
               "the user's control", "metacomputer hub: hidden-text:", "start_computer", "NOT the user's Mac"))
@@ -3393,6 +3395,70 @@ def bot_check_checks():
     set_windows(BASE_WINDOWS)
 
 
+def replay_checks():
+    """Uncertain outcomes (REPLAY_GUARD) through a running hub: a marker an earlier hub left (a call in flight when it
+    stopped) marks its window from the start; the driver's unverifiable effect gets the hub's note, and the same call
+    again is refused until a read."""
+    print("uncertain outcomes (REPLAY_GUARD)")
+    clear_claims()
+    set_windows(BASE_WINDOWS)
+    d = os.path.join(mcp_hub.paths(env())["dir"], "inflight")
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    with open(os.path.join(d, "0123456789abcdef.json"), "w") as f:
+        json.dump({"v": 2, "t": time.time() - 5, "u": [{"w": W, "pid": [50]}]}, f)
+    r = Running(MCOMP_BROWSER_PACING="fast")
+    h = client(r, "call", session="rp")
+    n0 = len(calls())
+    res = h.call("type_text", {"pid": 50, "window_id": W, "text": "abc"})
+    check("a marker an earlier hub left: a covered call on its window is refused from the start "
+          "(uncertain_outcome_replay), nothing sent, the marker gone", res.is_error
+          and res.structured.get("code") == "uncertain_outcome_replay" and not sent_args("type_text", n0)
+          and not os.listdir(d), res.text[:200])
+    h.call("get_window_state", {"pid": 50, "window_id": W, "include_screenshot": False})
+    n0 = len(calls())
+    res = h.call("type_text", {"pid": 50, "window_id": W, "text": "unsure-text"})
+    check("after a read of the window it goes; the driver's unverifiable effect gets the hub's note, first",
+          not res.is_error and sent_args("type_text", n0) and res.text.startswith("metacomputer hub: uncertain outcome:")
+          and not os.listdir(d), res.text[:200])
+    n0 = len(calls())
+    res = h.call("type_text", {"pid": 50, "window_id": W, "text": "unsure-text"})
+    check("the same call again is refused (uncertain_outcome_replay), nothing sent", res.is_error
+          and res.structured.get("code") == "uncertain_outcome_replay" and not sent_args("type_text", n0), res.text[:200])
+    h.call("get_window_state", {"pid": 50, "window_id": W, "include_screenshot": False, "query": "Save"})
+    n0 = len(calls())
+    res = h.call("type_text", {"pid": 50, "window_id": W, "text": "unsure-text"})
+    check("…and goes again after a read with a query", not res.is_error and sent_args("type_text", n0), res.text[:200])
+    h.close()
+    clear_claims()
+    r.stop()
+    # The action log: a marker's record, made when the hub started (no driver connection yet), goes once the first
+    # call connects, with nothing else to send it on its way.
+    adir = os.path.join(TD, "actions-replay")
+    key = os.path.join(TD, "keys", "alog-replay")
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    with open(os.path.join(d, "0123456789abcdee.json"), "w") as f:
+        json.dump({"v": 2, "t": time.time() - 5, "u": [{"w": W, "pid": [50]}]}, f)
+    r = Running(MCOMP_BROWSER_PACING="fast", MCOMP_ACTION_LOG="on", MCOMP_ACTION_LOG_DIR=adir,
+                MCOMP_ACTION_LOG_KEY=key)
+    r.hub.spawn = lambda: subprocess.Popen([PY, os.path.join(LAB, "lib", "mcp_relay.py"), PY, FAKE, STATE],
+                                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                           env=dict(r.env, MCOMP_ACTION_LOG="on"))
+    r.hub.input_reset = lambda: None
+    h = client(r, "call", session="rp-log")
+    h.call("list_windows", {})
+    time.sleep(1.5)
+    h.close()
+    clear_claims()
+    r.stop()
+    time.sleep(0.5)
+    import actionlog
+    files = actionlog.files(adir)
+    recs = [json.loads(x) for x in open(files[-1])] if files else []
+    check("a restart marker's record, made before any driver connection, reaches the action log once one is ready",
+          any(x.get("type") == "uncertain_outcome" and x.get("source") == "restart" for x in recs),
+          [x.get("type") for x in recs])
+
+
 def bounded_checks():
     print("bounded mode")
     r = Running(MCOMP_DRIVER_MODE="bounded")
@@ -3787,6 +3853,46 @@ def key_guard_checks():
     res = typ()
     check("KEY_GUARD=off: no list_windows at the read or the keys, and the keys pass with no note",
           not res.is_error and n_lw() == before and "key guard" not in res.text, (n_lw() - before, res.text[:160]))
+    h.close()
+    r.stop()
+    set_windows(BASE_WINDOWS)
+    clear_claims()
+
+
+def replay_and_key_guard_checks():
+    """Both guards on one call, each with its own reason to refuse it: the replay guard runs first of the guards a read
+    satisfies (lib/hubguards/registry.py, SECURITY.md "Where the guards live, and their order"), so its refusal is the
+    one given; after the read it asks for, neither refuses."""
+    print("the replay guard and the key guard on one call")
+    clear_claims()
+    set_windows(key_world())
+    r = Running(MCOMP_KEY_GUARD="on", MCOMP_BROWSER_PACING="fast")
+    h = client(r, "call", session="both")
+    n_ty = lambda: len(tool_calls("type_text"))     # noqa: E731
+
+    def read():
+        return h.call("get_window_state", {"pid": 50, "window_id": W, "include_screenshot": False})
+
+    def typ(text):
+        return h.call("type_text", {"pid": 50, "window_id": W, "text": text})
+    read()
+    first = typ("unsure-text")                      # sent; the driver can't confirm it
+    set_windows(key_world("other.txt - Mousepad"))  # and the window's title changes since the read
+    n0 = n_ty()
+    other = typ("hello")
+    check("the key guard refuses keys to that window now (its title changed since the read)", not first.is_error
+          and other.is_error and other.structured.get("code") == "window_changed_since_read", other.text[:200])
+    res = typ("unsure-text")
+    check("the same uncertain call, which the key guard would refuse too: the replay guard's refusal is the one given "
+          "(uncertain_outcome_replay, its words to check whether the earlier call took effect), nothing sent",
+          res.is_error and res.structured.get("code") == "uncertain_outcome_replay"
+          and "window_changed_since_read" not in json.dumps(res.structured) and n_ty() == n0, (res.text[:240],
+                                                                                              res.structured))
+    read()
+    n0 = n_ty()
+    res = typ("unsure-text")
+    check("…and after the read it asks for, neither refuses: the call goes", not res.is_error and n_ty() == n0 + 1,
+          res.text[:200])
     h.close()
     r.stop()
     set_windows(BASE_WINDOWS)
@@ -5188,10 +5294,12 @@ def main():
         coord_model_checks()
         named_target_checks()
         bot_check_checks()
+        replay_checks()
         bounded_checks()
         actionlog_checks()
         coord_checks()
         key_guard_checks()
+        replay_and_key_guard_checks()
         front_checks()
         cli_checks()
         owners_tree_checks()

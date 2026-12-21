@@ -99,7 +99,7 @@ On an Ubuntu computer Firefox is the default and Chrome is installed; on a macOS
 
 These hold in every app. [DESKTOP.md](DESKTOP.md) has the details.
 
-- **Accepted input is not evidence.** `ok`, "Typed N characters", "Clicked at", `executed: N`, `effect: unverifiable`, "did not settle" and every `invoke_menu` result prove only that the input was sent. Check the outcome itself before you report it or build on it. "Confirm with a screenshot" means confirm somehow: a query read or a check is usually cheaper. Never send the same input again "to make sure": it can toggle or fire twice.
+- **Accepted input is not evidence.** `ok`, "Typed N characters", "Clicked at", `executed: N`, `effect: unverifiable`, "did not settle" and every `invoke_menu` result prove only that the input was sent. Check the outcome itself before you report it or build on it. "Confirm with a screenshot" means confirm somehow: a query read or a check is usually cheaper. Never send the same input again "to make sure": it can toggle or fire twice. After an uncertain outcome the hub refuses the same call on that window until you read it (`uncertain_outcome_replay`).
 - **What counts as evidence:**
 
   | Result | Evidence |

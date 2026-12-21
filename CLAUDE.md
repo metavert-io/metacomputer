@@ -155,7 +155,8 @@ project; its [DESKTOP.md](skills/metacomputer/DESKTOP.md) holds the desktop rule
   all go through it, and it applies every guard to every client: one controller
   (check and claim under `owners.lock()`, a lease for calls a client left
   running), the Chrome guard, bounded mode, the coordinate guard
-  (`COORD_GUARD`), the key guard (`KEY_GUARD`), human pacing (`BROWSER_PACING`), action-log notes, events. A refusal from any of them is the
+  (`COORD_GUARD`), the key guard (`KEY_GUARD`), the replay guard (`REPLAY_GUARD`), human pacing
+  (`BROWSER_PACING`), action-log notes, events. A refusal from any of them is the
   user's control: report it, never route around it (`call`, a script,
   `MCOMP_DIRECT_BRIDGE=1`, the shell). The raw driver connection is for the hub
   and transport tests only (`MCPClient(transport_test=True)`). New guards go in
@@ -165,7 +166,8 @@ project; its [DESKTOP.md](skills/metacomputer/DESKTOP.md) holds the desktop rule
   the user's handoff, the owner's sitting), `runtime_ids.py` (the hub's snapshot ids), `bounded.py`, `coordinate.py`, `key_guard.py`,
   `human_checks.py` (the bot check), `chrome_guard.py`, `devices.py` (foreground-only input, the input reset's fresh
   driver), `human_pacing.py`, `tracing.py`, `hidden_marks.py`, `cards.py`, `site_secrets.py`, `capture_requests.py`
-  (`secrets capture`'s requests) and `targets.py` (the model of where input goes they share): its part of the hub (a
+  (`secrets capture`'s requests), `replay.py` (uncertain outcomes: the same call refused until a read) and
+  `targets.py` (the model of where input goes they share): its part of the hub (a
   class `Hub` is made of: `registry.PARTS`) and its steps. `lib/mcp_hub.py` keeps the transport, clients, driver
   sessions and dispatch, and runs the steps at fixed points (CALL, ACTING, EVERY, SEND, SEND_READ, MESSAGE, RESULT,
   ANSWER, TEXT) in the order `lib/hubguards/registry.py` lists, an explicit list: a new guard is its module and its
