@@ -34,8 +34,9 @@ declares it): one line says it's checking first, one more what it did. Only then
 instructions, so the person has nothing to click while it runs, and the time limit counts from there (start_clock):
 until then the record has CHECKS_S more (first_deadline, within HANDOFF_MAX_S), so a short limit can't run out during
 the checks, and a handoff that ended or ran out is never given its time again. A stop before the person was shown it
-shows it then (show_unshown): a handoff never stays open with nothing shown. Failing to run the live view's check is
-a note, never a reason not to open; without SSH, a guest with no input reset of its own says so in that note.
+shows it then (show_unshown), announced then if it hadn't been: a handoff never stays open with nothing shown or
+told. Failing to run the live view's check is a note, never a reason not to open; without SSH, a guest with no input
+reset of its own says so in that note.
 bin/metacomputer passes the SSH command for it first: --transport N WORD... (for `handoff wait` too).
 
 With INTERACTIVE_PROMPTS=on (off by default: dialogs that wait for the user), opening one for an agent also shows a
@@ -614,9 +615,11 @@ def wait_for(hid, interactive, as_json):
 
 
 # --- commands -------------------------------------------------------------------------------------
-def announce(rec, interactive, purpose=None):
+def announce(rec, interactive, purpose=None, deliver_now=True):
     """The needs_you notice (as `metacomputer notify` sends it: the agent's words, cleaned, the same limits and
-    5-minute repeat rule) and lifecycle.handoff_opened. Best effort. Returns a line on who was told, or None."""
+    5-minute repeat rule) and lifecycle.handoff_opened. Best effort. deliver_now False (a stop that can't wait for the
+    sinks): both recorded and queued, sent by the next delivery (the watcher's, within 30 s). Returns a line on who was
+    told, or None."""
     try:
         import events
         line = None
@@ -625,7 +628,7 @@ def announce(rec, interactive, purpose=None):
                              {"why": rec["why"], "declared_by": "claude", "handoff_id": rec["id"],
                               "timeout_s": rec["timeout_s"]},
                              project=rec.get("cwd"), debounce=events.content_key(rec["why"], rec["say"], action_words(purpose)),
-                             debounce_s=events.NOTIFY_DUP_S, origin="claude")
+                             debounce_s=events.NOTIFY_DUP_S, origin="claude", deliver_now=deliver_now)
             if ev is None:
                 line = (f"Not sent again: the same message went out within {events.NOTIFY_DUP_S // 60} minutes. "
                         "Say it in your reply.")
@@ -637,7 +640,7 @@ def announce(rec, interactive, purpose=None):
                     f"{agent_word(rec)} handed the virtual computer to you ({rec['why']}); its desktop actions are paused until "
                     f"you run `metacomputer handoff done` (or `cancel`), {owners.fmt_s(rec['timeout_s'])} at most",
                     data={"handoff_id": rec["id"], "why": rec["why"], "timeout_s": rec["timeout_s"]},
-                    project=rec.get("cwd"), origin="cli")
+                    project=rec.get("cwd"), origin="cli", deliver_now=deliver_now)
         return line
     except Exception:
         return None
@@ -1062,7 +1065,9 @@ def open_and_wait(a, say, timeout, interactive, opened, steps=None):
                 f"{owners.short(owners.OWNERS_DIR)}.)")
             return EXIT_REFUSED
         drop_marks(marks)
-        reset = ("skipped", None, False)
+        # The input reset's outcome when it's known before it runs (none to make, no SSH); else it's run below.
+        reset = (("skipped", None, False) if skip_reset else ("failed", TRANSPORT_PROBLEM[0], False)
+                 if TRANSPORT_PROBLEM else None)
         older = False
         with owners.lock():
             cur = owners.open_handoff()
@@ -1094,17 +1099,18 @@ def open_and_wait(a, say, timeout, interactive, opened, steps=None):
                    "cwd": os.getcwd(), "sid": owners.my_sid(), "interactive": interactive,
                    "ended": None, "ended_from": None, "note": None}
             opened["id"] = rec["id"]             # before the write: a signal during it still finds the record
-            write_record(rec)
-            # Until the person is shown it, a stop (cmd_open) shows it then (show_unshown): a handoff never stays open
-            # with nothing shown. The input reset's outcome isn't known yet.
+            # Until the person is shown it, a stop (cmd_open) shows it then (show_unshown), announced then if it
+            # hadn't been: a handoff never stays open with nothing shown or told. Set before the write too, so a stop
+            # just after it finds it. The input reset's outcome, unless it's known already, isn't yet.
             opened["unshown"] = {"timeout": timeout, "interactive": interactive, "steps": steps, "older": older,
-                                 "told": None, "reset": ("failed", "stopped before it ended", False)}
+                                 "purpose": a.purpose, "announced": False, "told": None,
+                                 "reset": reset or ("failed", "stopped before it ended", False)}
+            write_record(rec)
         # The driver's leftover virtual input devices go before the user takes the mouse (lib/input_reset.py): still
         # under the dispatch lock held exclusively, so no agent call is sent meanwhile, and after the record, so every
         # one after it finds the handoff. The handoff is open whatever this does.
         # (None at all for a guest whose input leaves nothing behind.)
-        reset = (("skipped", None, False) if skip_reset else ("failed", TRANSPORT_PROBLEM[0], False)
-                 if TRANSPORT_PROBLEM else input_reset.at_handoff(TRANSPORT))
+        reset = reset or input_reset.at_handoff(TRANSPORT)
     except (OSError, TimeoutError) as e:
         err(f"couldn't record the handoff ({e}); nothing was handed over")
         return EXIT_ERROR
@@ -1115,7 +1121,7 @@ def open_and_wait(a, say, timeout, interactive, opened, steps=None):
         mark_reset(rec["id"], "pending")
     opened["unshown"]["reset"] = reset
     told = announce(rec, interactive, a.purpose)
-    opened["unshown"]["told"] = told
+    opened["unshown"].update(announced=True, told=told)
     # The live view's server, restarted when it has fallen behind on its viewers' input (lib/live_view_reset.py): once
     # the announcement is out, with the exclusive dispatch lock let go (it doesn't touch the driver; it holds the lock
     # shared, as view --open's, and sends nothing once this handoff has ended), and before the dialog, the panel and the
@@ -1152,16 +1158,19 @@ def check_live_view(hid, skip_reset):
 
 
 def show_unshown(opened):
-    """A stop (cmd_open) before the handoff opened["id"] was shown: its time limit starts now and it's shown now (the
-    dialog, the panel, the instructions; none of them waits), so it never stays open with nothing shown. Nothing when
-    it was shown already or has ended. A second stop meanwhile cuts this short."""
+    """A stop (cmd_open) before the handoff opened["id"] was shown: its time limit starts now, it's announced now if it
+    hadn't been (needs_you and lifecycle.handoff_opened, recorded and queued: the sinks aren't waited for) and it's
+    shown now (the dialog, the panel, the instructions; none of them waits), so it never stays open with nothing shown
+    or told. Nothing when it was shown already or has ended. A second stop meanwhile cuts this short."""
     u = opened.pop("unshown", None)
     if not u or not opened.get("id"):
         return
     try:
         rec = start_clock(opened["id"], u["timeout"])
-        if rec is not None:
-            show(rec, u["interactive"], u["reset"], u["steps"], u["older"], u["told"])
+        if rec is None:
+            return
+        told = u["told"] if u["announced"] else announce(rec, u["interactive"], u["purpose"], deliver_now=False)
+        show(rec, u["interactive"], u["reset"], u["steps"], u["older"], told)
     except Stop:
         pass
 

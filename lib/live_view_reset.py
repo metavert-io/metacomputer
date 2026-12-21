@@ -21,7 +21,9 @@ Who runs it (each for a guest that declares it; failing to run it is a note, nev
     other controller is active (then it only reads, and says what the person can run), as view --open's input reset;
   - `metacomputer input-reset` (lib/input_reset.py reset): at the user's own terminal it restarts, with upgrade;
     anyone else (an agent) only reads, and is told the person's ways; `--check` only reads. While a handoff is open,
-    only the user's own terminal gets this far (exit 4 before anything).
+    only the user's own terminal gets this far (exit 4 before anything), and after the devices' part's exit 3 (not
+    now: the dispatch lock, an agent call running) nobody does; it looks again itself, under the dispatch lock held
+    shared from that look to the guest's answer.
 
 The VM is untrusted: the guest's answer is read with a size limit and a deadline, and only numbers and fixed words are
 taken from it (PARSE). Shared code: no guest is named here; the program is the guest's part.
@@ -40,7 +42,8 @@ LIMIT_BYTES = 64 * 1024       # a receive queue over this restarts the server (m
 GUEST_WORST_S = 25.0          # the guest's program at its slowest: ss (5 s), stopping x11vnc (4 s), starting it (14 s)
 MARGIN_S = 5.0
 CONNECT_DEFAULT_S = 15        # SSH's ConnectTimeout when the transport doesn't say (a computer elsewhere's)
-LOCK_BUDGET_S = 35.0          # the most view --open holds the dispatch lock for it (a handoff opening waits 40 s)
+LOCK_BUDGET_S = 35.0          # the most view --open or input-reset holds the dispatch lock for it (a handoff
+                              # opening waits 40 s)
 HANDOFF_S = CONNECT_DEFAULT_S + GUEST_WORST_S + MARGIN_S   # the most opening a handoff waits for the guest's answer
 OUT_MAX = 256                 # the guest prints one line
 PROGRAM_MAX = 64 * 1024       # the guest's program, sent on stdin
@@ -49,6 +52,7 @@ PARSE = re.compile(rb"live-view backlog ([0-9]{1,12}|unknown) allinput (yes|no|n
 RESULTS = ("ok", "needed", "restarted", "started", "failed", "cannot")
 TRY = "run `metacomputer input-reset` in your own terminal"
 LATE = "late"                 # run_guest's why when the answer didn't come in time after the program was sent
+NOT_NOW, REFUSED = "not now", "refused"   # for_cli: nothing was sent (the dispatch lock, the user has the computer)
 
 
 def guest_program(environ=None):
@@ -283,15 +287,28 @@ def for_view(transport, user, out=print):
 
 
 def for_cli(transport, check, user):
-    """`metacomputer input-reset [--check]`'s part (lib/input_reset.py reset calls it once the handoff check let it
-    through): at the user's own terminal (and not --check) it restarts the server when it has fallen behind or lacks
-    the setting; anyone else, and --check, only read. Returns (ok, answer or None, line or None): ok False when it
-    couldn't be checked; None for all three when the computer's guest has none."""
+    """`metacomputer input-reset [--check]`'s part (lib/input_reset.py cli calls it once the devices' part or its
+    handoff rule let it through, holding no lock): at the user's own terminal (and not --check) it restarts the server
+    when it has fallen behind or lacks the setting; anyone else, and --check, only read. It looks at the handoff again
+    itself, under the dispatch lock held shared from that look until the guest has answered (LOCK_BUDGET_S at most),
+    as at_handoff's and view --open's: while one is open only the user's own terminal (or a --check, which reads)
+    goes on. Returns (ok, answer or None, line or None): ok False when it couldn't be checked; NOT_NOW when the lock
+    wasn't let go in time and REFUSED while the user has the computer, nothing sent (the line says why); None for all
+    three when the computer's guest has none."""
     if not guest_program():
         return None, None, None
+    import owners
     act = user and not check
     try:
-        ans, why = run_guest(transport, check=not act, upgrade=act)
+        with owners.dispatch(shared=True, timeout=owners.DISPATCH_WAIT_S):
+            h = owners.open_handoff()
+            if h and not (user or check):
+                return REFUSED, None, owners.handoff_refusal(h)
+            ans, why = run_guest(transport, check=not act, upgrade=act,
+                                 timeout=min(deadline_for(transport), LOCK_BUDGET_S))
+    except (TimeoutError, OSError):
+        return NOT_NOW, None, ("not now: an action is on its way to the virtual computer, or a handoff is being "
+                               "opened. Try again.")
     except Exception as e:
         return False, None, failed_line(f"unexpected error: {type(e).__name__}")
     if ans is None:

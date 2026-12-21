@@ -1011,14 +1011,17 @@ runs, and the handoff's time limit counts from when it has ended. Until then its
 limit (the slowest the input reset and this check can take, and a margin; never more than 2 h in all), so a short
 limit can't run out during them and let an agent act; a time limit is never given again to a handoff that has ended
 or run out. A stop of the command before you were shown the handoff shows it then (the dialog, the panel, the
-instructions), so a handoff never stays open with nothing shown. With no SSH to the VM, a guest with no input reset
-of its own still says its live view's server couldn't be checked. `view --open` runs it
-before Screen Sharing opens: at your own terminal always; from anything else (an agent, the dialog's button) under the
+instructions), and announces it then if that hadn't happened yet (recorded, and queued for the sinks rather than
+waited for), so a handoff never stays open with nothing shown or told. With no SSH to the VM, a guest with no input
+reset of its own still says its live view's server couldn't be checked. `view --open` runs it before Screen Sharing
+opens: at your own terminal always; from anything else (an agent, the dialog's button) under the
 dispatch lock held shared from its look until the guest has answered, so a handoff can't open in between, never while
 a handoff is open, and only a read while another controller is active, as view --open's input reset (for any guest
 that has the program, whether or not it has an input reset to do; so does `input-reset`).
 `metacomputer input-reset` at your own terminal does it too; an agent's `input-reset` only reads the queue and says what
-you can run. So an agent's command doesn't drop a live view a person may be watching. Its answer is one line read with
+you can run. It looks at the handoff again itself, under the dispatch lock held shared until the guest has answered,
+and isn't run at all once the devices' part has said not now (exit 3) or that you have the computer (exit 4). So an
+agent's command doesn't drop a live view a person may be watching. Its answer is one line read with
 a size limit and a deadline (SSH's connect time for the place, the program's slowest case and a margin: an answer that
 doesn't come in time after it was asked to restart says the server may have restarted), of which only numbers and fixed
 words are taken; failing to run it is a note in the message, never a reason a handoff doesn't open.

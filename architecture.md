@@ -325,7 +325,8 @@ against 20.2 turns, no refusals; per-task records in
   lock let go (held shared while it runs; nothing sent once that handoff has ended), and
   before the dialog, the panel and the instructions (so nothing can be clicked meanwhile;
   the time limit counts from when it has ended: until then the record has 100 s more,
-  `CHECKS_S`, within 2 h, and a stop before it's shown shows it), it restarts the live
+  `CHECKS_S`, within 2 h, and a stop before it's shown shows it, announced then if it
+  hadn't been), it restarts the live
   view's server when
   that has fallen behind on its viewers'
   input (over 64 KiB in its socket's receive queue) or runs without `-allinput`:
@@ -333,7 +334,8 @@ against 20.2 turns, no refusals; per-task records in
   VMs built before it get it too; `view --open` (at the user's own terminal always; from
   an agent under the dispatch lock held shared to the answer, never during a handoff, only
   a read while another controller is active) and the user's own `input-reset` do the same,
-  an agent's `input-reset` only reads. The hub keeps its driver connection while one is
+  an agent's `input-reset` only reads (it looks at the handoff again under the lock held
+  shared, and isn't run after the devices' part's exit 3 or 4). The hub keeps its driver connection while one is
   open (no idle exit, restart or lease kill). It ends with `handoff done`, `handoff cancel` or
   its time limit; a record that can't be read counts as open, for at most 2 hours.
 - **Chrome** (docs/chrome-investigation.md). When the driver delivers

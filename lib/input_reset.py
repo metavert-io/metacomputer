@@ -31,7 +31,8 @@ The VM is untrusted: the guest's answer is read with a size limit and a deadline
 
 `view` and `reset` also see to the live view's server (lib/live_view_reset.py), for a guest that declares it: a server
 that has fallen behind on its viewers' input is restarted before the person looks (view --open), or when the person runs
-`input-reset` at their own terminal; an agent's `input-reset` only reads it and says what the person can do.
+`input-reset` at their own terminal; an agent's `input-reset` only reads it and says what the person can do. When the
+devices' part (or its handoff rule) stops `input-reset` (exit 3, not now; 4, the user has the computer), it's not run.
 
   input_reset.py view --transport N WORD...    view --open's reset (a line on stdout when it says something; exit 0)
   input_reset.py reset [--check] [--json] --transport N WORD...   `metacomputer input-reset` (for_cli, then the live
@@ -341,14 +342,20 @@ def for_view(transport, out=print, user=None):
     return 0
 
 
-def for_cli(transport, check=False, emit=None, user=None):
+def for_cli(transport, check=False, emit=None, user=None, why_not=None):
     """`metacomputer input-reset [--check]`. --check only counts (it reads). Otherwise the reset is made the way every
     reset is: under the dispatch lock held exclusively, never while an agent call is in flight (or when that can't be
     known), recorded first (reset_now). While a handoff is open only the user's own terminal goes ahead (their own mouse
     and keyboard); anyone else stops with exit 4. Prints the count (emit: hands it over instead); exit 0, 1 failed, 3
-    not now, 4 the user has it."""
+    not now (why_not, a list, gets the reason), 4 the user has it."""
     def err(t):
         print("metacomputer: " + t, file=sys.stderr, flush=True)
+
+    def not_now(why, then):
+        if why_not is not None:
+            why_not.append(why)
+        err(f"not now: {why}. {then}")
+        return 3
     emit = emit or (lambda n: print(n, flush=True))
     if check:
         n, why = run_guest(transport, check=True)
@@ -368,15 +375,13 @@ def for_cli(transport, check=False, emit=None, user=None):
                 err("your handoff is open, and this runs at your own terminal: going ahead.")
             busy = in_flight()
             if busy is None or busy > 0:
-                err("not now: " + ("an agent call is still running in the virtual computer" if busy else
-                                   "metacomputer couldn't tell whether an agent call is running (MCP_HUB=off, a client "
-                                   "with a hub of its own, or a hub that didn't answer)") + ", and removing the devices could cut it off. Try again "
-                    "once it has ended.")
-                return 3
+                return not_now(("an agent call is still running in the virtual computer" if busy else
+                                "metacomputer couldn't tell whether an agent call is running (MCP_HUB=off, a client "
+                                "with a hub of its own, or a hub that didn't answer)") + ", and removing the devices "
+                               "could cut it off", "Try again once it has ended.")
             n, why = reset_now(transport)
     except (TimeoutError, OSError):
-        err("not now: an action is on its way to the virtual computer, or a handoff is being opened. Try again.")
-        return 3
+        return not_now(NOT_NOW_LOCK, "Try again.")
     if n is None:
         err(f"input reset failed ({why}); the driver will start again before its next background input anyway")
         return 1
@@ -386,6 +391,8 @@ def for_cli(transport, check=False, emit=None, user=None):
 
 NO_DEVICES = "this computer needs no input reset: the driver's input leaves nothing behind"
 NO_LIVE_VIEW = "this computer's live view has no server to restart"
+NOT_NOW_LOCK = "an action is on its way to the virtual computer, or a handoff is being opened"
+REFUSED_WHY = "the user has the computer (a handoff is open): only their own terminal goes on"
 
 
 def handoff_rule(user):
@@ -397,8 +404,7 @@ def handoff_rule(user):
         with owners.dispatch(shared=False, timeout=owners.DISPATCH_WAIT_S):
             h = owners.open_handoff()
     except (TimeoutError, OSError):
-        print("metacomputer: not now: an action is on its way to the virtual computer, or a handoff is being opened. "
-              "Try again.", file=sys.stderr, flush=True)
+        print(f"metacomputer: not now: {NOT_NOW_LOCK}. Try again.", file=sys.stderr, flush=True)
         return 3
     if h and not user:
         print("metacomputer: " + owners.handoff_refusal(h), file=sys.stderr, flush=True)
@@ -411,33 +417,40 @@ def handoff_rule(user):
 
 def cli(transport, check=False, as_json=False, out=None):
     """`metacomputer input-reset [--check] [--json]`: each part the computer's guest has. The driver's devices
-    (for_cli, for a guest with an input reset), then, unless the user has the computer (exit 4: nothing more is done;
-    the same rule, handoff_rule, when the guest has only the live view's part), the live view's server
-    (lib/live_view_reset.py for_cli, for a guest that declares it: restarted at the user's own terminal when it has
-    fallen behind, read otherwise). The count stays alone on stdout; what the live view's part says, and a note for a
-    part the guest lacks, go to stderr. --json: one object on stdout instead, whatever happens ({"devices": count or
-    null, "live_view": its answer, {"error": why} or null}, "note" when the guest lacks a part, and "refused" at exit
-    4). The devices' exit status, else 1 when the live view's part couldn't be checked."""
+    (for_cli, for a guest with an input reset; the same rule, handoff_rule, when the guest has only the live view's
+    part), then the live view's server (lib/live_view_reset.py for_cli, for a guest that declares it: restarted at the
+    user's own terminal when it has fallen behind, read otherwise; it looks at the handoff again itself, under the
+    dispatch lock). When the user has the computer (exit 4) or it's not the time (exit 3: the dispatch lock wasn't let
+    go in time, or an agent call is running), from either part, nothing more is done. The count stays alone on stdout;
+    what the live view's part says, and a note for a part the guest lacks, go to stderr. --json: one object on stdout
+    instead, whatever happens ({"devices": count or null, "live_view": its answer, {"error": why} or null}, "note"
+    when the guest lacks a part, "refused" at exit 4 and "not_now" at exit 3). The devices' exit status, else 1 when
+    the live view's part couldn't be checked."""
     import json
     out = out or (lambda t: print(t, flush=True))
     user = owners.at_user_terminal((0,))
-    got, notes, has_devices = {}, [], guest_has_devices()
+    got, notes, why_not, has_devices = {}, [], [], guest_has_devices()
+
+    def stop(rc, why):                  # exit 4 or 3: nothing more is done
+        if as_json:
+            obj = {"devices": got.get("devices"), "live_view": None}
+            if notes:
+                obj["note"] = "; ".join(notes)
+            obj["refused" if rc == 4 else "not_now"] = why
+            out(json.dumps(obj))
+        return rc
     if has_devices:
-        rc = for_cli(transport, check, emit=(lambda n: got.__setitem__("devices", n)) if as_json else None, user=user)
+        rc = for_cli(transport, check, emit=(lambda n: got.__setitem__("devices", n)) if as_json else None, user=user,
+                     why_not=why_not)
     else:
         notes.append(NO_DEVICES)
         rc = 0 if check else handoff_rule(user)
-    if rc == 4:
-        if as_json:
-            out(json.dumps({"devices": None, "live_view": None,
-                            "refused": "the user has the computer (a handoff is open): only their own terminal goes on"}))
-        return rc
-    if rc == 3 and not has_devices:     # the rule couldn't be looked at: nothing done
-        if as_json:
-            out(json.dumps({"devices": None, "live_view": None, "note": NO_DEVICES, "not_now": "an action is on its "
-                            "way to the virtual computer, or a handoff is being opened"}))
-        return rc
+    if rc in (3, 4):
+        return stop(rc, REFUSED_WHY if rc == 4 else (why_not or [NOT_NOW_LOCK])[-1])
     ok, ans, line = live_view_reset.for_cli(transport, check, user)
+    if ok in (live_view_reset.NOT_NOW, live_view_reset.REFUSED):
+        print("metacomputer: " + line, file=sys.stderr, flush=True)
+        return stop(4, REFUSED_WHY) if ok == live_view_reset.REFUSED else stop(3, NOT_NOW_LOCK)
     if ok is None:
         notes.append(NO_LIVE_VIEW)
     if not as_json:

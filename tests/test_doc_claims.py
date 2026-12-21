@@ -2864,9 +2864,15 @@ CLAIMS = [
      lambda m: int(m[1]) == 100 and int(m[2]) * 3600 == owners.HANDOFF_MAX_S and handoff_checks_clock()),
     ("SECURITY.md", r"an agent's `input-reset` only reads the queue and says what\s+you can run",
      lambda m: "act = user and not check" in py_top_fn("lib/live_view_reset.py", "for_cli")
-     and "run_guest(transport, check=not act, upgrade=act)" in py_top_fn("lib/live_view_reset.py", "for_cli")
-     and (lambda c: c.index("if rc == 4:\n") < c.index("        return rc\n") < c.index("live_view_reset.for_cli("))(
-         py_top_fn("lib/input_reset.py", "cli"))),
+     and "run_guest(transport, check=not act, upgrade=act," in py_top_fn("lib/live_view_reset.py", "for_cli")
+     and input_reset_stops_first()),
+    ("SECURITY.md", r"It looks at the handoff again itself, under the dispatch lock held shared until the guest has "
+                    r"answered, and isn't run at all once the devices' part has said not now \(exit 3\) or that you "
+                    r"have the computer \(exit 4\)",
+     lambda m: input_reset_stops_first() and input_reset_live_view_looks()),
+    ("SECURITY.md", r"and announces it then if that hadn't happened yet \(recorded, and queued for the sinks rather than "
+                    r"waited for\), so a handoff never stays open with nothing shown or told",
+     lambda m: handoff_stop_announces()),
     ("SECURITY.md", r"`view --open` runs it\s+before Screen Sharing opens: at your own terminal always; from anything else "
                     r"\(an agent, the dialog's button\) under the\s+dispatch lock held shared from its look until the guest "
                     r"has answered, so a handoff can't open in between, never while\s+a handoff is open, and only a read "
@@ -5016,7 +5022,7 @@ def reset_at_open():
     """Opening a handoff resets the guest's input devices after writing the record, before letting go of the dispatch
     lock it holds exclusively (lib/handoff.py open_and_wait), over the SSH command bin/metacomputer passes."""
     h = raw("lib/handoff.py")
-    i, w, x = h.find("input_reset.at_handoff(TRANSPORT))"), h.find("write_record(rec)\n"), \
+    i, w, x = h.find("reset = reset or input_reset.at_handoff(TRANSPORT)\n"), h.find("write_record(rec)\n"), \
         h.find("held.__exit__(None, None, None)")
     return (0 < w < i < x
             and 'exec "$PY" "$LAB_ROOT/lib/handoff.py" --transport $(( ${#SSH_ARGS[@]} + 2 )) ssh -T "${SSH_ARGS[@]}" "$@"'
@@ -5272,7 +5278,7 @@ def handoff_live_view_order():
     instructions; lib/live_view_reset.py at_handoff holds the lock shared and sends nothing once that handoff ended."""
     h, a = py_top_fn("lib/handoff.py", "open_and_wait"), py_top_fn("lib/live_view_reset.py", "at_handoff")
     cl, sh = py_top_fn("lib/handoff.py", "check_live_view"), py_top_fn("lib/handoff.py", "show")
-    return (0 < h.find("input_reset.at_handoff(TRANSPORT))") < h.find("held.__exit__(None, None, None)")
+    return (0 < h.find("reset = reset or input_reset.at_handoff(TRANSPORT)\n") < h.find("held.__exit__(None, None, None)")
             < h.find("told = announce(rec, interactive, a.purpose)") < h.find('check_live_view(rec["id"], skip_reset)')
             < h.find('rec = start_clock(rec["id"], timeout)') < h.find("show(rec, interactive, reset, steps, older, told)")
             < h.find('return wait_for(rec["id"], interactive, a.json)')
@@ -5296,13 +5302,48 @@ def handoff_checks_clock():
             and "if skip_reset:" in py_top_fn("lib/handoff.py", "check_live_view"))
 
 
+def input_reset_stops_first():
+    """lib/input_reset.py cli: exit 3 or 4 from the devices' part (or its handoff rule) stops it before the live view's
+    part, whatever the guest has, with one JSON object saying why; so does the live view's own not now or refusal."""
+    cl = py_top_fn("lib/input_reset.py", "cli")
+    return (0 < cl.find("    if rc in (3, 4):\n        return stop(rc,") < cl.find("live_view_reset.for_cli(")
+            < cl.find("    if ok in (live_view_reset.NOT_NOW, live_view_reset.REFUSED):\n")
+            and 'obj["refused" if rc == 4 else "not_now"] = why' in cl)
+
+
+def input_reset_live_view_looks():
+    """lib/live_view_reset.py for_cli looks at the handoff itself, under the dispatch lock held shared from that look
+    until the guest has answered (LOCK_BUDGET_S at most): refused for anyone but the user's own terminal or a --check,
+    not now when the lock isn't let go in time."""
+    f = py_top_fn("lib/live_view_reset.py", "for_cli")
+    return (0 < f.find("with owners.dispatch(shared=True, timeout=owners.DISPATCH_WAIT_S):")
+            < f.find("h = owners.open_handoff()") < f.find("if h and not (user or check):")
+            < f.find("return REFUSED, None,") < f.find("run_guest(transport,")
+            < f.find("timeout=min(deadline_for(transport), LOCK_BUDGET_S))")
+            < f.find("except (TimeoutError, OSError):\n        return NOT_NOW, None,"))
+
+
+def handoff_stop_announces():
+    """A stop before the handoff was shown: show_unshown announces it when that hadn't happened (deliver_now=False:
+    recorded and queued, both events), and what it needs is there from before the record's write."""
+    su, ow = py_top_fn("lib/handoff.py", "show_unshown"), py_top_fn("lib/handoff.py", "open_and_wait")
+    an = py_top_fn("lib/handoff.py", "announce")
+    return ('told = u["told"] if u["announced"] else announce(rec, u["interactive"], u["purpose"], deliver_now=False)'
+            in su and 0 < su.find("rec = start_clock(") < su.find("told = ") < su.find("show(rec,")
+            and an.count("deliver_now=deliver_now)") == 2
+            and 0 < ow.find('opened["id"] = rec["id"]') < ow.find('opened["unshown"] = {') < ow.find("write_record(rec)\n")
+            and '"purpose": a.purpose, "announced": False,' in ow
+            and '"reset": reset or ("failed", "stopped before it ended", False)}' in ow
+            and ow.find("told = announce(rec, interactive, a.purpose)") < ow.find('opened["unshown"].update(announced=True'))
+
+
 def input_reset_live_view_own():
     """`input-reset` for a guest with only the live view's part: bin/metacomputer stops up front only for a guest with
     neither part, and lib/input_reset.py cli runs the devices' part only for a guest that has it, the handoff rule
     either way."""
     nr, cl = fn_src("bin/metacomputer", "mc_no_input_reset"), py_top_fn("lib/input_reset.py", "cli")
     return ('[ "$(mc_guest input_reset)" = none ] && [ -z "$(mc_guest live_view_reset)" ] || return 0' in nr
-            and "has_devices = {}, [], guest_has_devices()" in cl and "    if has_devices:\n        rc = for_cli(" in cl
+            and "has_devices = {}, [], [], guest_has_devices()" in cl and "    if has_devices:\n        rc = for_cli(" in cl
             and "rc = 0 if check else handoff_rule(user)" in cl
             and "with owners.dispatch(shared=False, timeout=owners.DISPATCH_WAIT_S):" in py_top_fn("lib/input_reset.py",
                                                                                                 "handoff_rule")
@@ -5373,8 +5414,8 @@ def input_reset_guarded():
     fc, cl = ir_fn("for_cli"), ir_fn("cli")
     return ('exec "$PY" "$LAB_ROOT/lib/input_reset.py" reset "$@" --transport' in fn_src("bin/metacomputer", "do_input_reset")
             and "user = owners.at_user_terminal((0,)) if user is None else user" in fc
-            and "user = owners.at_user_terminal((0,))\n" in cl and "user=user)" in cl
-            and cl.index("if rc == 4:\n") < cl.index("        return rc\n") < cl.index("live_view_reset.for_cli(")
+            and "user = owners.at_user_terminal((0,))\n" in cl and "user=user,\n" in cl
+            and input_reset_stops_first()
             and "if h and not user:" in fc and fc.index("if h and not user:") < fc.index("reset_now(") and "return 4" in fc)
 
 

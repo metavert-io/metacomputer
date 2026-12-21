@@ -287,7 +287,8 @@ project; its [DESKTOP.md](skills/metacomputer/DESKTOP.md) holds the desktop rule
   counts from then),
   `view --open` (at the user's terminal always; anyone else under the dispatch lock held shared from the look to the
   answer, never during a handoff, only a read while another controller is active) and the user's own `input-reset`; an
-  agent's `input-reset` only reads it (never drop a live view a person may be watching), and its answer is numbers and
+  agent's `input-reset` only reads it (never drop a live view a person may be watching; it looks at the handoff again
+  under the lock held shared, and isn't run after the devices' part's exit 3 or 4), and its answer is numbers and
   fixed words only; an interrupted run ends its SSH command's process group. Keep session-init's x11vnc flags and the program's the same (test_guests). While a handoff is open the hub keeps a
   browser `browser_prepare` launched alive with a read in its driver session (Cua Driver ends idle sessions after 5
   minutes; it looks at the handoff again under the owners lock right before each read). The Hand back panel
