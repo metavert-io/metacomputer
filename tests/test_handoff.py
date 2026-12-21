@@ -2701,7 +2701,7 @@ def live_view_checks():
                 os.remove(os.path.join(events.state_dir(), f))
             except OSError:
                 pass
-    waited = {}
+    waited, drift = {}, (None, None)
     try:
         for fam in ("needs_you", "lifecycle"):
             slow_sink([fam])
@@ -2719,9 +2719,25 @@ def live_view_checks():
             for c in conns:
                 c.close()
             conns.clear()
+        # A configuration changed outside `events sink` (announced to the sinks it had): an announcement that can't
+        # wait for the sinks (deliver_now False, as after a stop) leaves that one to the next delivery too, so nothing
+        # waits for a sink while a stop is held back.
+        slow_sink(["all"])
+        with open(events.config_path()) as f:
+            drifted = f.read().replace('"min_severity": "info"', '"min_severity": "warn"')
+        events.write_private(events.config_path(), drifted)
+        asked.clear()
+        t = time.time()
+        handoff.announce({"v": 1, "id": "h-dededededede", "status": "open", "why": "login", "opened": t,
+                          "say": SAY + " (a changed configuration)", "deadline": t + 60, "timeout_s": 60, "cwd": TD,
+                          "claude_pid": None}, False, None, deliver_now=False, done={})
+        drift = (round(time.time() - t, 2), asked.is_set())
+        slow_sink(None)
+        shutil.rmtree(events.admin_dir(), ignore_errors=True)    # that announcement: to a sink that's gone
     finally:
         lsock.close()
         slow_sink(None)
+
     def recorded_once(fam):
         sent, rc, o, evs = waited.get(fam, (False, None, "", []))
         return (sent and rc == handoff.EXIT_STOPPED and evs.count(("needs_you", "login")) == 1
@@ -2735,6 +2751,30 @@ def live_view_checks():
     check("...and one taking lifecycle: handoff_opened recorded once, not a second time when the handoff is shown",
           recorded_once("lifecycle"), (waited.get("lifecycle", ())[:2], waited.get("lifecycle", (0, 0, "", []))[3],
                                        waited.get("lifecycle", (0, 0, ""))[2][-300:]))
+    check("...a configuration changed outside `events sink`: an announcement that can't wait for the sinks doesn't "
+          "wait for the old sinks' announcement either (it's left to the next delivery)",
+          drift[0] < 2 and drift[1] is False, drift)
+
+    # A second stop that comes just as a held-back one is let go stands for both: nothing stale is raised later.
+    stale = "not reached"
+    try:
+        with handoff.stoppable(False):
+            try:
+                handoff.HELD["signal"] = signal.SIGTERM     # held back, and not raised yet
+                os.kill(os.getpid(), signal.SIGHUP)         # the second, with nothing held any more
+                time.sleep(2)
+            except handoff.Stop:
+                pass
+            try:
+                with handoff.stops_held():
+                    pass
+                stale = False
+            except handoff.Stop:
+                stale = True
+    finally:
+        handoff.HELD.update(depth=0, signal=None)
+    check("a stop that comes as one held back is let go stands for both: no stale stop is raised by a later step",
+          stale is False, stale)
 
     # Without SSH (--transport 0) a guest with only the live view's part gets the live view's note (one with an input
     # reset gets it in that part's line); without a transport at all (handoff.py by itself) nothing, not even the

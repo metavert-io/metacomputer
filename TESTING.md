@@ -1852,7 +1852,7 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
 - `python3 tests/test_build_refusals.py` (12 checks): each refused `build` (the VM
   exists without `--replace`, a bad `EXTRA_PACKAGES` or `VIRTUAL_AUDIO`) leaves every
   key and `known_hosts` byte for byte unchanged and deletes nothing.
-- `python3 tests/test_handoff.py` (428 checks, about four minutes): `metacomputer handoff` and
+- `python3 tests/test_handoff.py` (430 checks, about four minutes): `metacomputer handoff` and
   `view --open`, with stand-ins (no VM). The handoff: open, done from elsewhere (the
   waiting command returns 0 with the user's note escaped), cancel (4), the time limit
   (124, recorded once even with nobody waiting), a stopped waiter (5) and `wait`, Enter,
@@ -1901,21 +1901,22 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   stop (mid-check, during the input reset, or just after the record is written) showing the handoff before exit 5
   (announced then too when it hadn't been: needs_you and handoff_opened recorded; the input reset's line as it would
   have been where that's known: none for a guest without one, the SSH problem without SSH; a stop while the
-  announcement waits for a sink that never answers recording each event once, not again when it's shown), `view
-  --open` running it before Screen Sharing opens (each outcome said before it opens, none of the VM's text in the
-  output; from an agent under the dispatch lock held to the answer, only a read while another controller is active,
-  nothing during a handoff or when one opens while it looks; at the user's own terminal always; for a guest without an
-  input reset too, and only that part), `input-reset` (an agent's only reads it and says on stderr what the person can
-  run, the count alone on stdout; the user's own restarts with `--upgrade`, during their handoff too; `--check` only
-  reads; `--json` one object, at exit 4 too; `--json --check` a usage error; exit 1 when it couldn't be checked;
-  nothing at all past exit 3 or 4 (a guest with devices whose dispatch lock isn't let go or whose agent call runs: the
-  live view's part never asked for, `--json` one object saying not now and why); the live view's part looking at the
-  handoff again under the dispatch lock held shared (a lock not let go: not now, nothing sent; during a handoff an
-  agent's refused, a `--check` reading, the user's own restarting); for a guest whose manifest has only the live
-  view's part: that part alone, a note instead of a count, the handoff rule the same and under the dispatch lock (a
-  handoff being opened seen; exit 3 when the lock isn't let go), and bin/metacomputer stopping up front only for a
-  guest with neither part), and an interrupted wait ending its SSH command's process group (the live view's and the
-  input reset's),
+  announcement waits for a sink that never answers recording each event once, not again when it's shown, nor waiting
+  then for the announcement of an `events.json` changed by hand; a second stop as a held-back one is let go standing
+  for both, nothing stale raised later), `view --open` running it before Screen Sharing opens (each outcome said
+  before it opens, none of the VM's text in the output; from an agent under the dispatch lock held to the answer, only
+  a read while another controller is active, nothing during a handoff or when one opens while it looks; at the user's
+  own terminal always; for a guest without an input reset too, and only that part), `input-reset` (an agent's only
+  reads it and says on stderr what the person can run, the count alone on stdout; the user's own restarts with
+  `--upgrade`, during their handoff too; `--check` only reads; `--json` one object, at exit 4 too; `--json --check` a
+  usage error; exit 1 when it couldn't be checked; nothing at all past exit 3 or 4 (a guest with devices whose
+  dispatch lock isn't let go or whose agent call runs: the live view's part never asked for, `--json` one object
+  saying not now and why); the live view's part looking at the handoff again under the dispatch lock held shared (a
+  lock not let go: not now, nothing sent; during a handoff an agent's refused, a `--check` reading, the user's own
+  restarting); for a guest whose manifest has only the live view's part: that part alone, a note instead of a count,
+  the handoff rule the same and under the dispatch lock (a handoff being opened seen; exit 3 when the lock isn't let
+  go), and bin/metacomputer stopping up front only for a guest with neither part), and an interrupted wait ending its
+  SSH command's process group (the live view's and the input reset's),
   `secrets approve` of a waiting one-time code request stopped too
   (`--json` before or after the id, `--scope`, a list that can't be read, an id it doesn't show) while an approval
   the list shows as another kind goes on, `give`, `fill --request` and a code `approve` passing this VM to the vault

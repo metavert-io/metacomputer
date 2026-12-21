@@ -261,12 +261,14 @@ def stoppable(interactive):
         if HELD["depth"]:
             HELD["signal"] = signum
             return
+        HELD["signal"] = None           # this one stands for a stop held back too: it isn't raised again later
         raise Stop(signum)
     sigs = [signal.SIGTERM, signal.SIGHUP] + ([] if interactive else [signal.SIGINT])
     old = {s: signal.signal(s, stop) for s in sigs}
     try:
         yield
     finally:
+        HELD["signal"] = None
         for s, h in old.items():
             try:
                 signal.signal(s, h)
@@ -646,6 +648,9 @@ def announce(rec, interactive, purpose=None, deliver_now=True, done=None):
     done = {} if done is None else done
     try:
         import events
+        # A configuration changed outside `events sink` is announced first, outside the hold (its delivery may wait for
+        # a sink; none when deliver_now is False), so the emits below find nothing more to send then.
+        events.config_guard(deliver=deliver_now)
         if not interactive and "needs_you" not in done:     # someone at this terminal handed it to themselves: no ping
             with stops_held():
                 done["needs_you"] = events.emit(
