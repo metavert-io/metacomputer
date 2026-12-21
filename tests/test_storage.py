@@ -58,8 +58,15 @@ os.environ.update(MCOMP_STORAGE_HOME=os.path.join(TMP, "state"), MCOMP_STORAGE_D
                   MCOMP_SSH_DIR=os.path.join(TMP, "ssh"), MCOMP_VOLUMES="", MCOMP_REFDISKS="",
                   MCOMP_DRIVER_MODE="standard", MCOMP_DRIVER_MANIFEST="", MCOMP_EVENTS_DIR=os.path.join(TMP, "events"),
                   MCOMP_LOG_DIR=os.path.join(TMP, "logs"))
-for d in ("run", "ssh", "logs"):
+for d in ("run", "ssh", "logs", "runner-vms"):
     os.makedirs(os.path.join(TMP, d), exist_ok=True)
+# The VM runner, stood in for: where it keeps VMs (its `config get`), which no folder volume may reach
+# (lib/storage.py runner_storage). Never this Mac's runner or its settings.
+with open(os.path.join(TMP, "runner"), "w") as _f:
+    _f.write("#!/bin/sh\n[ \"$1 $2\" = \"config get\" ] || exit 1\n"
+             f"printf 'Configured VM storage locations:\\n  - home: {os.path.join(TMP, 'runner-vms')} (default)\\n'\n")
+os.chmod(os.path.join(TMP, "runner"), 0o755)
+os.environ["MCOMP_LUME"] = os.path.join(TMP, "runner")
 import storage  # noqa: E402
 H = storage.guest_home()   # the desktop user's home in the VM
 import guest_put  # noqa: E402
@@ -151,7 +158,10 @@ def test_refusals():
         "a link (inside an allowed folder) to .ssh": os.path.join(home, "project", "sneaky"),
         "/": "/", "/Volumes": "/Volumes", "/tmp itself": "/tmp", "/System": "/System", "/usr": "/usr",
         "/Applications": "/Applications", "STORAGE_DIR itself": where["data"],
+        "a storage location of the VM runner's (its config get)": os.path.join(TMP, "runner-vms"),
+        "inside one": os.path.join(TMP, "runner-vms", "sub"),
     }
+    os.makedirs(os.path.join(TMP, "runner-vms", "sub"), exist_ok=True)
     for what, p in refused.items():
         if os.path.isdir(p):
             check(f"refused: {what}", raises(storage.check_shareable, p, **where) is not None)

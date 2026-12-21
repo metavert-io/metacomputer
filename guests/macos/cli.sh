@@ -544,8 +544,13 @@ gs_macos_clone_from() { # APPROVED
   IFS=$'\t' read -r k s_ssh s_run s_port s_store <<<"$a"
   [ "$k" = macos ] || die "--from $src: it isn't a macOS computer"
   [ -s "$(gs_macos_approved_marker "$s_run")" ] || die "--from $src: its baseline wasn't approved here (metacomputer --vm $src macos approve first)"
-  [ "$(vm_lookup "$src-baseline")" = present ] || die "--from $src: it has no baseline"
-  [ "$(vm_status "$src-baseline")" = stopped ] || die "--from $src: its baseline isn't stopped"
+  # Its baseline where its settings keep it (VM_STORAGE: that location, checked now; never a same-named one elsewhere),
+  # else where the runner has it.
+  if [ -n "$s_store" ]; then
+    mc_storage_check "$s_store" || die "--from $src: where its settings keep it (VM_STORAGE=$s_store): $MC_REFUSAL; nothing was copied"
+  fi
+  [ "$(MC_LOC="$s_store" vm_lookup "$src-baseline")" = present ] || die "--from $src: it has no baseline${s_store:+ in $s_store, where its settings keep it}"
+  [ "$(MC_LOC="$s_store" vm_status "$src-baseline")" = stopped ] || die "--from $src: its baseline isn't stopped"
   [ "$(vm_lookup "$VM_NAME")" = absent ] || die "the runner has a VM named $VM_NAME already"
   # The copy starts once it's made: macOS's own limit of running VMs is checked before anything is copied, not at that
   # start (which would leave a clone that can't run).
@@ -553,14 +558,17 @@ gs_macos_clone_from() { # APPROVED
   for k in admin ops mcp hostkey; do
     [ -f "$SSH_DIR/$k" ] || { mkdir -p -m 700 "$SSH_DIR"; rm -f "${SSH_DIR:?}/${k:?}.pub"; ssh-keygen -q -t ed25519 -N '' -C "mcomp-$k" -f "$SSH_DIR/$k"; }
   done
-  # Where the copy goes and where it comes from (VM_STORAGE: this VM's, and the source's as the runner's own list says,
-  # never guessed), when either has a storage location of its own; otherwise as before (Lume's own lookup and default).
+  # Where the copy comes from (the source's VM_STORAGE, checked above; else, when this VM has a location of its own,
+  # where the runner's own list has it, never guessed) and where it goes (this VM's VM_STORAGE, checked again now);
+  # neither: as before (Lume's own lookup and default).
   local ca=()
-  if [ -n "${VM_STORAGE:-}" ] || [ -n "$s_store" ]; then
+  if [ -n "$s_store" ]; then
+    ca=(--source-storage "$s_store")
+  elif [ -n "${VM_STORAGE:-}" ]; then
     a="$(mc_loc_of "$src-baseline")" || die "--from $src: where its baseline is kept can't be told: $MC_REFUSAL; nothing was copied"
     ca=(--source-storage "$a")
-    mc_create_args; [ ${#MC_CR[@]} -eq 0 ] || ca+=(--dest-storage "$VM_STORAGE")
   fi
+  mc_create_args; [ ${#MC_CR[@]} -eq 0 ] || ca+=(--dest-storage "$VM_STORAGE")
   say "copying $src's approved baseline to $VM_NAME (on the same volume, an APFS clone: nearly no disk until they differ)"
   "$LUME" clone "$src-baseline" "$VM_NAME" ${ca[@]+"${ca[@]}"} >/dev/null || die "couldn't clone $src-baseline"
   mc_sa "$VM_NAME"

@@ -288,7 +288,7 @@ runner's does.
 
 ## Where VMs live: `tests/test_vm_storage.py`
 
-`python3 tests/test_vm_storage.py` (144 checks, about four minutes; `python3 tests/test_vm_storage.py move_checks ...`
+`python3 tests/test_vm_storage.py` (201 checks, about five minutes; `python3 tests/test_vm_storage.py move_checks ...`
 runs only those sections) needs no VM: test_multi_vm's copy of the checkout, with a stand-in runner that keeps VMs in
 two storage locations (`home`, its default, and `ext`, a folder standing in for an external drive), takes a bare name
 to the first location that has it as Lume does, gives a clone a new MAC address and machine identifier, logs every
@@ -328,6 +328,36 @@ call with its arguments, and fails where a check asks it to.
   the runner keeps there without settings too), `vm list --json` gives `storage`, `storage_setting` and
   `storage_default`, a VM whose settings name another location than the runner's is a problem with the move that
   fixes it, and with every VM in the default location there's no column (as before).
+- Anything of the VM running, in either location: `VM_STORAGE` naming the destination already while the VM runs in
+  the old location; the runner saying stopped while its run process is still there; an original left behind whose
+  copy in the destination runs; a copy with another machine identifier (they differ). Each refused, nothing copied.
+- Aliased locations (another of the runner's locations that is a link to the destination, the same folder spelled the
+  same, a folder inside it, a folder holding it): `vm move`, `vm create --storage` and a command using
+  `VM_STORAGE` refuse, naming the other location; one copy the runner lists under two names is never deleted as an
+  original left behind, nor by `--undo` as an earlier move's copy; a VM kept under the second name of the
+  destination's folder is refused and never deleted; `vms.py apart` on a link, a folder inside one and two folders
+  apart.
+- Folder volumes: a storage location's own folder, a folder inside one and a folder holding one refused, naming it; a
+  folder elsewhere made; and every folder refused when the runner's `config get` fails.
+- Interrupts, from the stand-in runner to the command's own process group: TERM during the first copy, INT during a
+  later one, HUP while a MAC address is set back (exit 143, 130, 129; the copies deleted, the originals and settings
+  as they were); TERM while the originals are deleted (the setting and copies kept, saying how to finish; run again,
+  finished). A move killed outright (copies in `ext` that check out, the setting not written): refused with both
+  offers, `--finish` (the copies checked again, the rest copied, the originals deleted) and `--undo` (the copies
+  deleted); a copy with another MAC address refused; a copy whose folder lost its disk refused by `--finish`'s second
+  check; `--undo` with nothing to undo refused.
+- Undo's real answers and the rest: a VM kept for a controlling Mac refused; a partial copy that can't be deleted, a
+  copy whose delete fails and one whose delete says done but leaves it listed, each named with its path and never
+  reported deleted; the destination drive gone mid-move, and the runner's list gone mid-move, every copy made named as
+  maybe left there; no `VM_STORAGE` with the runner's default location on a drive that isn't connected refused (not
+  "nothing to move"); `checkpoints` with the drive not connected, or the runner's list not to be had, refused (not "no
+  checkpoints"); `list` and `vm list --json` saying "drive not connected" (its `state` and `storage_problem`).
+- A macOS copy made `--from` an approved source (`gs_macos_clone_from`, in a harness): cloned from the source's
+  `VM_STORAGE`; refused when that location's drive isn't there, and when the baseline is only elsewhere under the same
+  name; as before with neither location; only the copy's: from where the runner has it, to the copy's.
+- `install.sh` (its `vm_storage_dir` and `vm_lookup`): with `VM_STORAGE=ext`, the disk-space check measures ext's
+  folder and the VM is looked up there; without it, the default location and every location, as before; with ext's
+  drive not connected, where can't be told and the VM's state is unknown (never "none", which would build it again).
 
 ## Vercel Sandbox: `tests/test_vercel.py`
 
@@ -2296,7 +2326,8 @@ registry and data folder and checks: `VOLUMES` / `REFDISKS` parsing (default and
 mount points; system folders, dot-folders and the home folder refused) and that the VM's
 helper agrees on every mount point; the folders that may never go into the VM (personal
 folders and their parents, Library and iCloud Drive, dot-folders, `SSH_DIR`, the checkout,
-system folders, the gateway's socket folders), with links resolved; locks (a live holder
+system folders, the gateway's socket folders, the runner's storage locations: a stand-in runner
+lists one), with links resolved; locks (a live holder
 refuses and is named, a dead or reused pid doesn't count, the same VM may take its own
 again, a lock file from another computer refuses, release); holder records read strictly (a
 running VM's record unreadable, not JSON, not a record or with a `vm` that isn't text: a

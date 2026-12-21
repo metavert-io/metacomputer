@@ -1817,7 +1817,9 @@ Common to every kind:
 - **Private folders are refused** for folder volumes and reference disks, links resolved first: your home
   folder and its personal folders (and their parents), `~/Library` with iCloud Drive and
   other cloud drives, home dot-folders such as `.ssh`, `SSH_DIR`, this checkout, Lume's
-  VMs, the storage registry and system folders ([the list](docs/storage.md#what-may-not-go-into-the-vm)).
+  VMs (`~/.lume` and every storage location the runner lists, so a VM's own `VM_STORAGE`
+  too: at one, inside one or holding one; when the runner's list can't be read, no folder
+  goes in), the storage registry and system folders ([the list](docs/storage.md#what-may-not-go-into-the-vm)).
 - **Mount points** in the VM are limited to `/volume`, `/mnt`, `/data`, `/srv`,
   `/workspace` and the desktop user's own folders, checked on the Mac and again in the VM,
   where the root helper opens every component without following links. So a link the
@@ -1951,6 +1953,14 @@ another VM:
   `restore`, `checkpoint` (deleting or replacing one) and `baseline`. A refusal names the settings file
   and the folder at fault. The one sharing allowed is the old one: the main VM and
   `MCOMP_CONFIG` VMs may share the account's own vault folder and spool.
+- **A VM's copy and its original are never one folder.** `vm move` deletes an original only
+  after its copy is checked and the VM's settings name the copy's location, and only when the
+  original's folder and the copy's are apart, compared the same way (links followed, device
+  and inode): never one folder under two names, nor one inside the other. A storage location
+  that is, is inside or holds another of the runner's locations is refused for a VM's copies
+  (`VM_STORAGE`, `vm create --storage`, `vm move --storage`), naming the other. The move is
+  refused while any copy of the VM runs, wherever the runner has it, or its state can't be
+  told, and for a VM this Mac keeps for a controlling Mac.
 - **The documented limit: your own settings are trusted where nothing is deleted.** Folders
   you set yourself in `config/local.env` or an `MCOMP_CONFIG` file are used as they are by
   `start`, `stop`, `status` and the other commands that delete nothing, as before there was

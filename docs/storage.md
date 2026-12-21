@@ -424,22 +424,40 @@ metacomputer vm create other --storage external              # or make a new VM 
 - **Checked where it's used.** Before anything is built, copied, started or deleted: the location must be in the
   runner's own list (`mcomp-vm config get`); its folder must be there now (a drive that isn't connected refuses, saying
   so, rather than look like a missing VM); it can't be a VM's folder of metacomputer's (keys, runtime, logs, vault),
-  inside one or holding one, nor this checkout, inside it or holding it; and none of that VM's copies may be in another
-  location (the refusal says the `vm move` that fixes it). A path in place of a location's name is refused when the
-  settings are read.
-- **`vm move NAME --storage LOC`** is refused while the VM runs, while a session holds it or during a handoff (as `vm
-  delete` is), and while the location it's kept in now isn't there (its drive not connected), and asks for the VM's name
+  inside one or holding one, nor this checkout, inside it or holding it; nor may it be the folder of another of the
+  runner's locations, inside one or holding one (a link, or a folder added twice under two names: the refusal names the
+  other location), since a copy and its original there would be one folder; and none of that VM's copies may be in another
+  location (the refusal says the `vm move` that fixes it). `checkpoints` checks it too, so a drive that isn't connected
+  isn't taken for "no checkpoints". A path in place of a location's name is refused when the settings are read.
+- **`vm move NAME --storage LOC`** is refused while the VM runs (each of its copies is asked in the location the runner
+  has it in, and in `LOC` too where a copy is there already, and the VM's own run process wherever it is: a state that
+  can't be told refuses as well), while a session holds it or during a handoff (as `vm delete` is), for a VM this Mac
+  keeps for a controlling Mac ([hosts.md](hosts.md)), and while the location it's kept in now isn't there (its drive not
+  connected; with `VM_STORAGE` empty, the runner's default location is checked the same way, so a default location on a
+  drive that isn't connected refuses rather than look like nothing to move), and asks for the VM's name
   (`--confirm NAME` without a terminal; `--yes` doesn't count). It copies the VM, its baseline (and `-prev`) and its
   checkpoints into the location under their own names, and checks each copy: the runner lists it there, with the
   original's disk size, and its MAC address is the original's (a copy gets a new one, which it sets back: metacomputer
   finds the VM's address by it; a macOS VM's machine identifier too). Then it writes `VM_STORAGE=LOC`, and only then
-  deletes the originals, through the same checked delete as every other. A failure before that last step deletes the
-  copies made so far and leaves the originals and the settings as they were; an original that can't be deleted
-  afterwards is listed, and running the move again deletes it. `--dry-run` says what it would copy, from and to where,
+  deletes the originals, through the same checked delete as every other, each only when its folder and its copy's are
+  apart (compared as the folders they physically are: links followed, then device and inode; never one folder under two
+  names, nor one inside the other). A failure before that last step deletes the copies made so far (each, too, only
+  when it and its original are apart) and leaves the originals and the settings as they were, and names, with its path, every copy it couldn't delete or can't tell is gone
+  ("may be left at PATH" when the drive went away); an original that can't be deleted afterwards is listed, and running
+  the move again deletes it. `--dry-run` says what it would copy, from and to where,
   the sizes and the free space there, and refuses (exit 1) when there isn't room for everything with a margin
   (`IMPORT_MIN_FREE_GB`, plus a tenth). A copy to another volume is written whole: the runner's copy doesn't keep a disk
   image sparse there, so a 50 GB disk that holds 5 GB takes 50 GB on the drive. Copies within that drive afterwards (a
   reset, a checkpoint) are clones, as before, on an APFS drive.
+- **An interrupted move.** Ctrl-C, a `TERM` or a closed terminal (`HUP`) before the setting is written deletes the
+  copies made so far, as a failure does, and exits with the signal's code (128 plus its number); after it, the move
+  stands (the VM is kept in `LOC`) and running it again deletes the originals left. A move whose process was killed
+  outright leaves copies in `LOC` with the setting not written: the next `vm move` to `LOC` finds them, checks each
+  against its original (the same MAC address, the same machine identifier and the same disk size: a copy that differs
+  in any of them refuses the move, as a name in two locations always has) and asks which, changing nothing until told:
+  `--finish --confirm NAME` keeps those copies, checks them again, copies the rest, writes the setting and deletes the
+  originals; `--undo --confirm NAME` deletes those copies (each only when it and its original are apart), the originals
+  and the setting as they were.
 - **The drive must be connected whenever the VM is used.** macOS may ask once whether the program that runs the VM may
   use files on a removable volume, at its first start from that drive (System Settings → Privacy & Security → Files and
   Folders, or Full Disk Access, for the terminal or app that runs `metacomputer`). On a Mac without a screen of its own,
@@ -447,8 +465,13 @@ metacomputer vm create other --storage external              # or make a new VM 
   System Settings ahead of time. A drive formatted APFS keeps copies within it cheap (clones); on another format,
   every copy there is written whole.
 - `metacomputer list` and `vm list` show each VM's location in a STORAGE column when one isn't in the runner's default
-  (`-` is the default), and `--json` gives `storage`, `storage_setting` and `storage_default` for each; a VM whose
-  settings name another location than the one the runner has it in is listed as a problem.
+  (`-` is the default), and `--json` gives `storage`, `storage_setting`, `storage_default` and `storage_problem` for
+  each; a VM whose settings name another location than the one the runner has it in is listed as a problem, and one
+  whose location's folder isn't there is listed as "drive not connected" (or "storage location not found", when the
+  runner has no location of that name), not as not built, in `--json` too (its `state` and `storage_problem`).
+- **Folder volumes never reach the runner's storage.** Every storage location the runner lists (`VM_STORAGE`'s among
+  them) is a protected folder: a folder volume or reference disk at one, inside one or holding one is refused, and
+  when the runner's list can't be read, every folder volume is refused ([below](#what-may-not-go-into-the-vm)).
 
 ## What may not go into the VM
 
@@ -462,8 +485,10 @@ or `/System/Volumes/Data/Users/you/Documents` are the folders they name:
 - anything in `~/Library` (iCloud Drive is `~/Library/Mobile Documents`, other cloud
   drives `~/Library/CloudStorage`), in a dot-folder of your home (`.ssh`, `.aws`,
   `.config`, ...) or in `SSH_DIR`;
-- this metacomputer checkout, Lume's VMs (`~/.lume`), `STORAGE_DIR` itself and the
-  storage registry;
+- this metacomputer checkout, Lume's VMs (`~/.lume` and every storage location the runner
+  lists, the one any VM's `VM_STORAGE` names among them: a VM's disks, baseline and
+  checkpoints are there; when they can't be read, no folder is shared), `STORAGE_DIR`
+  itself and the storage registry;
 - the folder holding any disk volume's or reference disk's image (a VM writing there
   could swap an image or a checkpoint snapshot for a link), and so any parent of it;
 - an S3 volume's staging folder (`.NAME.mcstage.noindex`, beside its local copy), and so

@@ -4386,7 +4386,8 @@ CLAIMS = [
      lambda m: "rel = relation(loc, f[:4])" in function_src("lib/vms.py", "storage_check")
      and '("CHECKOUT", lab' in function_src("lib/vms.py", "storage_check")
      and "folders_of(ids, home, who)" in function_src("lib/vms.py", "storage_check")
-     and 'mc_identity_input "$main_vm" "$label" | "$MC_PY" "$LAB_ROOT/lib/vms.py" storage-check' in fn_src("scripts/lib.sh", "mc_storage_check")),
+     and (lambda f: 0 < f.index('mc_identity_input "$main_vm" "$label"') < f.index('| "$MC_PY" "$LAB_ROOT/lib/vms.py" storage-check'))(
+         fn_src("scripts/lib.sh", "mc_storage_check"))),
     ("docs/storage.md", r"A\s+path\s+in\s+place\s+of\s+a\s+location's\s+name\s+is\s+refused\s+when\s+the\s+"
                         r"settings\s+are\s+read",
      lambda m: 'case "$VM_STORAGE" in -*|ephemeral|*[!A-Za-z0-9_-]*)' in load_settings_src()),
@@ -4394,16 +4395,81 @@ CLAIMS = [
                         r"originals,\s+through\s+the\s+same\s+checked\s+"
                         r"delete\s+as\s+every\s+other",
      lambda m: (lambda f: 0 < f.index('"$LUME" clone "$n" "$n" --source-storage "$from" --dest-storage "$loc"')
-                < f.index("vm_move_check_copy \"$n\"") < f.index("vm_move_set_storage ||")
+                < f.index('vm_move_check_copy "$n" "$full" "$mac" "$mid" || vm_move_undo "the copy of $n in $loc') < f.index("vm_move_set_storage ||")
                 < f.index('MC_LOC="$from" runner_delete "$n"'))(fn_src("scripts/vm-commands.sh", "vm_move"))
      and fn_src("scripts/vm-commands.sh", "vm_move").count('runner_delete "') == 1),
-    ("docs/storage.md", r"A\s+failure\s+before\s+that\s+last\s+step\s+deletes\s+the\s+copies\s+made\s+so\s+far\s+"
-                        r"and\s+leaves\s+the\s+originals\s+and\s+"
+    ("docs/storage.md", r"A\s+failure\s+before\s+that\s+last\s+step\s+deletes\s+the\s+copies\s+made\s+so\s+far\s+\(each,\s+too,\s+"
+                        r"only\s+when\s+it\s+and\s+its\s+original\s+are\s+apart\)\s+and\s+leaves\s+the\s+originals\s+and\s+"
                         r"the\s+settings\s+as\s+they\s+were",
      lambda m: 'MC_LOC="$loc" runner_delete "$n"' in fn_src("scripts/vm-commands.sh", "vm_move_undo")
-     and 'safe-rmtree.sh" --quiet "$dest/$n"' in fn_src("scripts/vm-commands.sh", "vm_move_undo")
+     and 'safe-rmtree.sh" "$dest/$n" 2>&1)" && [ ! -e "$dest/$n" ]' in fn_src("scripts/vm-commands.sh", "vm_move_undo")
      and 'mv "$back" "$f"' in fn_src("scripts/vm-commands.sh", "vm_move_set_storage")
-     and fn_src("scripts/vm-commands.sh", "vm_move").count("|| vm_move_undo") == 5),
+     and fn_src("scripts/vm-commands.sh", "vm_move").count("|| vm_move_undo") == 6),
+    # Round 1 of the review (PR #159): the location never another one under a second name; every copy's state, in its
+    # own location; a hosted VM; the default location checked; deletes only of folders apart; an interrupted or killed
+    # move; undo's real answers; checkpoints, list and folder volumes with the runner's storage.
+    ("docs/storage.md", r"nor\s+may\s+it\s+be\s+the\s+folder\s+of\s+another\s+of\s+the\s+runner's\s+locations,\s+inside\s+one\s+or\s+"
+                        r"holding\s+one",
+     lambda m: 'owners.pop("@loc", {})' in function_src("lib/vms.py", "storage_check")
+     and "rel = relation(loc, o)" in function_src("lib/vms.py", "storage_check")
+     and "printf '%s\\0' @loc" in fn_src("scripts/lib.sh", "mc_storage_check")),
+    ("docs/storage.md", r"`checkpoints`\s+checks\s+it\s+too",
+     lambda m: (lambda f: 0 < f.index('mc_storage_need "can\'t list') < f.index('"$LUME" ls --format json')
+                and "checkpoints can't be listed\"" in f)(fn_src("bin/metacomputer", "do_checkpoints"))),
+    ("docs/storage.md", r"each\s+of\s+its\s+copies\s+is\s+asked\s+in\s+the\s+location\s+the\s+runner\s+has\s+it\s+in,\s+and\s+in\s+"
+                        r"`LOC`\s+too\s+where\s+a\s+copy\s+is\s+there\s+already,\s+and\s+the\s+VM's\s+own\s+run\s+process",
+     lambda m: (lambda f: 'a="$(MC_LOC="$p" vm_settled_status "$n"' in f
+                and '[ "$kind" = left ] || [ "$kind" = match ] && printf \'%s\' "$loc"' in f
+                and '[ "$a" = stopped ] || why+=' in f and 'a="$(vm_run_pid "$VM_NAME")"' in f)(
+         fn_src("scripts/vm-commands.sh", "vm_move_plan"))),
+    ("docs/storage.md", r"for\s+a\s+VM\s+this\s+Mac\s+keeps\s+for\s+a\s+controlling\s+Mac\s+\(\[hosts\.md\]",
+     lambda m: (lambda f: 0 < f.index('[ -z "$(vm_hosted_mark "$LOCAL_CONFIG")" ]') < f.index("vm_move_plan"))(
+         fn_src("scripts/vm-commands.sh", "vm_move"))),
+    ("docs/storage.md", r"with\s+`VM_STORAGE`\s+empty,\s+the\s+runner's\s+default\s+location\s+is\s+checked\s+the\s+same\s+way",
+     lambda m: (lambda f: 0 < f.index('cur="$(mc_default_location)"') < f.index('mc_storage_check "$cur"'))(
+         fn_src("scripts/vm-commands.sh", "vm_move_places"))
+     and '$2 == "default" { print $1 }' in fn_src("scripts/lib.sh", "mc_default_location")),
+    ("docs/storage.md", r"each\s+only\s+when\s+its\s+folder\s+and\s+its\s+copy's\s+are\s+apart",
+     lambda m: (lambda f: 0 < f.index('lib/vms.py" apart --home "$MC_SYS_HOME" "$orig" "$copy"')
+                < f.index('MC_LOC="$from" runner_delete "$n"'))(fn_src("scripts/vm-commands.sh", "vm_move"))
+     and fn_src("scripts/vm-commands.sh", "vm_move_plan").count('lib/vms.py" apart --home "$MC_SYS_HOME"') == 2
+     and 'lib/vms.py" apart --home "$MC_SYS_HOME" "$orig" "$copy"' in fn_src("scripts/vm-commands.sh", "vm_move_undo_earlier")
+     and "rel = relation(fa, fb)" in py_top_fn("lib/vms.py", "apart")),
+    ("docs/storage.md", r"names,\s+with\s+its\s+path,\s+every\s+copy\s+it\s+couldn't\s+delete\s+or\s+can't\s+tell\s+is\s+gone",
+     lambda m: (lambda f: "may be left at $dest/$n (the drive wasn't reachable)" in f
+                and "may be left at $dest/$n (the runner's list of $loc couldn't be had)" in f and "--quiet" not in f
+                and '= absent ]; then' in f and "NOT deleted" in f
+                and f.index('lib/vms.py" apart --home "$MC_SYS_HOME" "$orig" "$dest/$n"') < f.index('runner_delete "$n"')
+                < f.index('safe-rmtree.sh" "$dest/$n"'))(fn_src("scripts/vm-commands.sh", "vm_move_undo"))),
+    ("docs/storage.md", r"Ctrl-C,\s+a\s+`TERM`\s+or\s+a\s+closed\s+terminal\s+\(`HUP`\)\s+before\s+the\s+setting\s+is\s+written\s+"
+                        r"deletes\s+the\s+copies\s+made\s+so\s+far",
+     lambda m: (lambda f: 0 < f.index("trap 'vm_move_interrupted INT 2' INT") < f.index('"$LUME" clone "$n" "$n"')
+                < f.index("vm_move_set_storage ||") < f.index("trap - INT TERM HUP"))(fn_src("scripts/vm-commands.sh", "vm_move"))
+     and (lambda f: f.index('if [ "${MV_SET:-0}" = 1 ]') < f.index("MV_UNDO_RC=$((128 + $2)) vm_move_undo"))(
+         fn_src("scripts/vm-commands.sh", "vm_move_interrupted"))
+     and (lambda f: f.index('! mv "$tmp" "$f"') < f.index("MV_SET=1"))(fn_src("scripts/vm-commands.sh", "vm_move_set_storage"))),
+    ("docs/storage.md", r"asks\s+which,\s+changing\s+nothing\s+until\s+told",
+     lambda m: '"left" if setting == dest else "match"' in py_top_fn("lib/vms.py", "move_plan")
+     and "if not same_copy(here, there):" in py_top_fn("lib/vms.py", "move_plan")
+     and "mid(a) == mid(b)" in py_top_fn("lib/vms.py", "same_copy")
+     and (lambda f: f.index('if [ "$finish$undo" = 00 ]; then\n      die') < f.index('MV_MADE=(); MV_SET=0')
+          and 'vm_move_check_copy "$n" "$full" "$mac" "$mid" || vm_move_undo "the copy of $n an earlier move left' in f)(
+         fn_src("scripts/vm-commands.sh", "vm_move"))),
+    ("docs/storage.md", r'is\s+listed\s+as\s+"drive\s+not\s+connected"\s+\(or\s+"storage\s+location\s+not\s+found"',
+     lambda m: 'item.update(state="drive not connected"' in py_top_fn("lib/vms.py", "build")
+     and 'item.update(state="storage location not found"' in py_top_fn("lib/vms.py", "build")
+     and 'locs+=(--location "$ln=$lp")' in fn_src("scripts/vm-commands.sh", "vm_list")),
+    ("docs/storage.md", r"Every\s+storage\s+location\s+the\s+runner\s+lists\s+\(`VM_STORAGE`'s\s+among\s+them\)\s+is\s+a\s+protected\s+"
+                        r"folder",
+     lambda m: runner_storage_protected()),
+    ("SECURITY.md", r"VMs\s+\(`~/\.lume`\s+and\s+every\s+storage\s+location\s+the\s+runner\s+lists,\s+so\s+a\s+VM's\s+own\s+"
+                    r"`VM_STORAGE`\s+too:\s+at\s+one,\s+inside\s+one\s+or\s+holding\s+one;\s+when\s+the\s+runner's\s+list\s+can't\s+be\s+"
+                    r"read,\s+no\s+folder\s+goes\s+in\)",
+     lambda m: runner_storage_protected()),
+    ("SECURITY.md", r"A\s+VM's\s+copy\s+and\s+its\s+original\s+are\s+never\s+one\s+folder",
+     lambda m: 'owners.pop("@loc", {})' in function_src("lib/vms.py", "storage_check")
+     and (lambda f: f.index('lib/vms.py" apart --home "$MC_SYS_HOME" "$orig" "$copy"')
+          < f.index('MC_LOC="$from" runner_delete "$n"'))(fn_src("scripts/vm-commands.sh", "vm_move"))),
     ("docs/storage.md", r"its\s+MAC\s+address\s+is\s+the\s+original's\s+\(a\s+copy\s+gets\s+a\s+new\s+one,\s+"
                         r"which\s+it\s+sets\s+back",
      lambda m: '[ "$gm" = "$mac" ] || set+=(--mac-address "$mac")' in fn_src("scripts/vm-commands.sh", "vm_move_check_copy")
@@ -5441,6 +5507,15 @@ def fn_src(path, name):
     """One shell function's source (NAME() { ... } at the start of a line, to the first } alone on one)."""
     m = re.search(r"^%s\(\) \{.*?^\}$" % re.escape(name), raw(path), re.S | re.M)
     return m.group(0) if m else ""
+
+
+def runner_storage_protected():
+    """lib/storage.py: every folder the runner keeps VMs in (scripts/lib.sh mc_place_records: ~/.lume, each location
+    its config get lists, those of Lume's settings file) among the folders nothing is shared from, failing closed."""
+    rs, pp = py_top_fn("lib/storage.py", "runner_storage"), py_top_fn("lib/storage.py", "protected_paths")
+    return ("mc_place_records" in rs and "if p.returncode != 0 or errors or not paths:" in rs and "raise StorageError(" in rs
+            and "trees += [c(p) for p in (runner_storage() if runner is None else runner)]" in pp
+            and "mc_lume_locations" in fn_src("scripts/lib.sh", "mc_place_records"))
 
 
 def load_settings_src():

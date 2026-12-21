@@ -537,11 +537,40 @@ def image_dirs():
     return out
 
 
-def protected_paths(home=None, lab=None, ssh_dir=None, data=None, state=None, images=None):
+def runner_storage():
+    """Every folder the VM runner keeps VMs in, as scripts/lib.sh's mc_place_records reads them (Lume's own ~/.lume,
+    each storage location its `config get` lists, through mc_lume_locations, and those in Lume's settings file): every
+    VM_STORAGE's location among them, wherever a VM's disks, baseline and checkpoints are, read by this program's own
+    scripts/lib.sh (whatever checkout is being protected). The runner is MCOMP_LUME (scripts/lib.sh exports its LUME),
+    else lib.sh's default. Fails closed: StorageError when they can't be known (no
+    runner, `config get` failing or listing none, a settings file of Lume's that can't be read), so no folder is
+    shared into a VM on a guess."""
+    env_ = dict(os.environ)
+    if os.environ.get("MCOMP_LUME"):
+        env_["LUME"] = os.environ["MCOMP_LUME"]
+    try:
+        p = subprocess.run(["/bin/bash", "-c", 'MC_LIB_DEFS_ONLY=1 . "$1/scripts/lib.sh" && mc_place_records', "storage",
+                            lab_root()], stdin=subprocess.DEVNULL, capture_output=True, timeout=60, env=env_)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise StorageError(f"where the VM runner keeps VMs can't be told ({e}), so no folder of this Mac's goes into a VM")
+    data = p.stdout.decode("utf-8", "surrogateescape").split("\0")
+    recs = [tuple(data[i:i + 3]) for i in range(0, len(data) - 2, 3)]
+    errors = [v for o, k, v in recs if o == "@runner" and k == "ERROR"]
+    paths = [v for o, k, v in recs if o == "@runner" and k == "PATH"]
+    if p.returncode != 0 or errors or not paths:
+        why = errors[0] if errors else (p.stderr.decode("utf-8", "replace").strip()[:200] or "no answer")
+        raise StorageError(f"where the VM runner keeps VMs can't be told ({why}), so no folder of this Mac's goes into a "
+                           "VM: the runner's storage holds VMs' disks")
+    return paths
+
+
+def protected_paths(home=None, lab=None, ssh_dir=None, data=None, state=None, images=None, runner=None):
     """(home, data, exact, trees): folders that may not be shared, and folders nothing inside may be shared
     from, each as (canonical spelling, identity or None). Their parents are refused as well (sharing a
     parent shares them). The folders holding images are among them: a VM that could write there could swap
-    an image (or a snapshot) for a link to any file, whatever the locks say at that moment."""
+    an image (or a snapshot) for a link to any file, whatever the locks say at that moment. So is every folder the
+    VM runner keeps VMs in (runner_storage, or `runner`, a list of them: every storage location, the ones VM_STORAGE
+    names among them), where a VM's disks, its baseline and other VMs' are; failing closed when they can't be known."""
     def c(p):
         try:
             return canon(p, directory=True)
@@ -560,6 +589,7 @@ def protected_paths(home=None, lab=None, ssh_dir=None, data=None, state=None, im
     trees = [c(p) for p in (j(home, "Library"), j(home, ".ssh"), ssh_dir, lab, j(home, ".lume"), state, "/System",
                             "/Library", "/Applications", "/usr", "/bin", "/sbin", "/etc", "/private/etc", "/var",
                             "/private/var", "/dev", "/cores", "/opt/homebrew")]
+    trees += [c(p) for p in (runner_storage() if runner is None else runner)]
     # S3 staging folders (stage_folder), where files bound for a shared copy are made before they're quarantined
     trees += [c(stage_folder(r)) for r in reg_all("volume") if r.get("kind") == "s3" and r.get("path")]
     return home, data, exact, trees
@@ -608,7 +638,7 @@ def check_shareable_id(path, **where):
         shown = path if real == path else f"{path} (that is {real})"
         raise StorageError(f"{shown} can't go into the VM: it is or holds {why}, which stays private "
                            "(personal folders, Library, keys, this checkout, system folders, the folders holding "
-                           "volume images). Use a folder of its own.")
+                           "volume images, the VM runner's storage locations). Use a folder of its own.")
     return real, ident
 
 

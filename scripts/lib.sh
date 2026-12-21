@@ -1032,8 +1032,9 @@ sys.exit(0 if str(json.load(open(sys.argv[1])).get("macAddress", "")).lower() ==
 # LOC: one of the runner's storage locations, checked now as a place for this VM's copies: listed once in the runner's
 # own list (`config get`, read by mc_lume_locations); its folder absolute, a folder, and there now (a drive that isn't
 # connected refuses, saying so); and, as the folder it physically is, neither any VM's folder (this one's too), nor
-# inside one or holding one, nor this checkout, inside it or holding it (lib/vms.py storage-check, with the identity
-# rule's own records). MC_STORAGE_PATH: its folder, canonical; status 1 with the reason in MC_REFUSAL.
+# inside one or holding one, nor this checkout, inside it or holding it, nor another of the runner's locations, inside
+# one or holding one (lib/vms.py storage-check, with the identity rule's own records). MC_STORAGE_PATH: its folder,
+# canonical; status 1 with the reason in MC_REFUSAL.
 mc_storage_check() {
   local loc="$1" cfg path n names main_vm label out
   MC_STORAGE_PATH=""
@@ -1054,7 +1055,15 @@ mc_storage_check() {
   case "$path" in "~") path="$MC_SYS_HOME" ;; "~/"*) path="$MC_SYS_HOME/${path#\~/}" ;; esac
   main_vm="$MC_DEFAULT_VM"; [ ! -f "$MC_MAIN_CONFIG" ] || main_vm="$(mc_file_vm_name "$MC_MAIN_CONFIG")"
   label="the main VM (the defaults)"; [ ! -f "$MC_MAIN_CONFIG" ] || label="the main VM (config/local.env)"
-  out="$(mc_identity_input "$main_vm" "$label" | "$MC_PY" "$LAB_ROOT/lib/vms.py" storage-check --home "$MC_SYS_HOME" \
+  # (with every location the runner lists, "@loc NAME FOLDER", so one that's another's folder, or in it, is refused;
+  # the fields split by hand, as one may be empty; no case statement or comment inside the substitution, which macOS's
+  # bash 3.2 misreads there)
+  out="$( { mc_identity_input "$main_vm" "$label"
+            printf '%s\n' "$cfg" | mc_lume_locations | while IFS= read -r l; do
+              ln="${l%%$'\t'*}"; lp="${l#*$'\t'}"; lp="${lp#*$'\t'}"
+              if [ "$lp" = "~" ]; then lp="$MC_SYS_HOME"; elif [ "${lp#\~/}" != "$lp" ]; then lp="$MC_SYS_HOME/${lp#\~/}"; fi
+              printf '%s\0' @loc "$ln" "$lp"
+            done; } | "$MC_PY" "$LAB_ROOT/lib/vms.py" storage-check --home "$MC_SYS_HOME" \
            --lab "$LAB_ROOT" --name "$loc" --path "$path" 2>&1 || printf '\n@mc-refused')"
   case "$out" in
     *@mc-refused) out="$(printf '%s' "${out%@mc-refused}")"; MC_REFUSAL="${out:-the storage location $loc could not be checked}"; return 1 ;;
@@ -1088,6 +1097,15 @@ mc_create_args() {
   [ -n "${VM_STORAGE:-}" ] && [ "${MC_REMOTE:-0}" != 1 ] || return 0
   mc_storage_need "not creating $VM_NAME"
   MC_CR=(--storage "$VM_STORAGE")
+}
+# -> the name of the runner's default storage location (where a VM without VM_STORAGE is kept), from its `config get`;
+# status 1, with the reason in MC_REFUSAL, when that can't be told (one marked default, exactly).
+mc_default_location() {
+  local cfg out
+  cfg="$("$LUME" config get </dev/null 2>/dev/null)" || { MC_REFUSAL="'$LUME config get' failed"; return 1; }
+  out="$(printf '%s\n' "$cfg" | mc_lume_locations | awk -F '\t' '$2 == "default" { print $1 }')"
+  case "$out" in ''|*[!A-Za-z0-9_-]*) MC_REFUSAL="the runner's settings don't name one default storage location"; return 1 ;; esac
+  printf '%s\n' "$out"
 }
 # NAME -> the storage location the runner keeps NAME in, from its own list (never guessed): status 1, with the reason
 # in MC_REFUSAL, when it has none of that name, or that name in more than one location.
@@ -1598,7 +1616,7 @@ export_options() {
          MCOMP_DRIVER_IDLE="$DRIVER_IDLE" MCOMP_BROWSERS="$BROWSERS" MCOMP_GUEST_USER="$GUEST_USER" \
          MCOMP_VM_SHELL="${VM_SHELL:-auto}" MCOMP_SHELL_LOG="${SHELL_LOG:-auto}" \
          MCOMP_STORAGE_DIR="${STORAGE_DIR:-}" MCOMP_VOLUMES="${VOLUMES:-}" MCOMP_REFDISKS="${REFDISKS:-}" \
-         MCOMP_VM_STORAGE="${VM_STORAGE:-}" \
+         MCOMP_VM_STORAGE="${VM_STORAGE:-}" MCOMP_LUME="$LUME" \
          MCOMP_VM_EVENTS_SPOOL="${EVENTS_SPOOL:-}" \
          MCOMP_VM_VAULT_DIR="${VAULT_DIR:-}" \
          MCOMP_HOSTKEY_NAME="$(mc_hostkey_name)"     # this VM's spool and vault folder (empty: the defaults); its pinned host key's name

@@ -338,7 +338,7 @@ project; its [DESKTOP.md](skills/metacomputer/DESKTOP.md) holds the desktop rule
 metacomputer start | stop | status | reset | test [A-F] | record start|stop|moments | recordings [--sync] | view [--open|--print|--tailnet|--forget] | where
 metacomputer handoff --why captcha|login|2fa|payment|other --say "…" | handoff done|cancel|wait|status   # the user's step; Claude waits
 metacomputer --vm NAME COMMAND | vm list | vm create NAME | vm delete NAME   # more than one VM (config/vms/NAME.env)
-metacomputer vm move NAME --storage LOC [--dry-run]   # a VM to another of the runner's storage locations (VM_STORAGE)
+metacomputer vm move NAME --storage LOC [--dry-run] [--finish|--undo]   # a VM to another of the runner's storage locations (VM_STORAGE)
 metacomputer list [--on PLACE] [--os OS] | default [--os OS] [NAME] | --on local COMMAND | --os macos COMMAND   # what each runs and where, the defaults (config/default-vm, config/default-vm-OS)
 metacomputer inspect [windows|processes|ports|files|browser] [--json]   # read-only VM snapshot, no GUI
 metacomputer notify "TEXT" --why login --action "…" | events status|tail|sink list   # optional event stream
@@ -565,7 +565,10 @@ metacomputer learn report | review | approve ID | list   # lessons from your own
   (`VM_STORAGE`, docs/storage.md "Where VMs live"; empty = the runner's default, unchanged): every runner call about
   its own names passes it (`mc_sa` for get/ls/run/stop/delete/set, `mc_clone_args` and `mc_create_args`, which check it
   again first: `mc_storage_check`, `mc_storage_need`), since the runner takes a bare name to the first location that
-  has it; `config get` is read only through `mc_lume_locations`; an event
+  has it; `config get` is read only through `mc_lume_locations`; a location that is, is in or holds another of the
+  runner's is refused (`mc_storage_check`'s `@loc` records), and `vm move` deletes a copy or an original only after
+  `vms.py apart` says its folder and the other's are apart; folder volumes refuse every location the runner lists
+  (`lib/storage.py runner_storage`, failing closed); an event
   spool is consumed only after `check_spool`, and a file that can't be quarantined is never deleted. `lib/safedelete.py` must work under any python3, macOS's 3.9 included
   (`scripts/safe-rmtree.sh` may run it there; `final6_fixes` checks it). A VM chosen
   by name is passed on to children as `MCOMP_CONFIG`. Its vault folder and spool

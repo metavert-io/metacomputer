@@ -25,6 +25,7 @@ command resolves them (scripts/lib.sh), and the runner's list (`lume ls --format
                                                what `vm move` copies (and from where), what's there already, and an
                                                original an earlier move left behind
     vms.py copy-facts --name NAME < GET.json    a copy's location, disk size, MAC address and machine identifier
+    vms.py apart --home HOME A B                whether two folders, as they physically are, are apart (exit 0)
     vms.py move-room --dest-path PATH [--min-free-gb N] < ITEMS
                                                the space a move needs at PATH (a copy to another volume is written in
                                                full), the free space there and the margin
@@ -334,8 +335,10 @@ def location_word(loc):
 def storage_check(owners, home, lab, name, path):
     """A storage location (NAME, its folder PATH as the runner lists it) as a place for a VM's copies: an absolute
     folder that's there now and can be written, and, as the folder it physically is, neither any VM's folder (the
-    VM's own among them), nor inside one or holding one, nor the checkout, inside it or holding it. Another VM whose
-    settings can't be read refuses: its folders aren't known. Returns its canonical path."""
+    VM's own among them), nor inside one or holding one, nor the checkout, inside it or holding it, nor any other of
+    the runner's locations ("@loc" records: NAME, its folder), inside one or holding one: two names for one folder
+    would let a copy and its original be one and the same, and deleting one would lose both. Another VM whose
+    settings can't be read, and another location whose folder can't be told, refuse. Returns its canonical path."""
     if not isinstance(name, str) or not LOC_NAME.fullmatch(name) or name == "ephemeral":
         raise Refused(f"{name!r} isn't the name of one of the runner's storage locations")
     p = absolute(path, home, f"the storage location {name}'s folder")
@@ -346,6 +349,19 @@ def storage_check(owners, home, lab, name, path):
         raise Refused(f"the storage location {name}'s folder, {p}, can't be written to (a drive that's read-only, or a "
                       "folder that isn't yours)")
     loc = ("LOCATION", p, *physical(p, home, f"the storage location {name}'s folder"))
+    for other, paths in sorted(owners.pop("@loc", {}).items()):
+        if other == name:
+            continue
+        for q in paths:
+            try:
+                o = ("LOCATION", q, *physical(q, home, f"the runner's storage location {other}'s folder"))
+            except Refused as e:
+                raise Refused(f"{e}, so whether it's the storage location {name}'s folder can't be told")
+            rel = relation(loc, o)
+            if rel:
+                raise Refused(f"the storage location {name} ({p}) {'is the same folder as' if rel == 'is' else rel} the "
+                              f"runner's storage location {esc(other or '(unnamed)')} ({esc(q)}): two names for one "
+                              "folder would let a copy and its original be one, so neither is used for a VM's copies")
     for owner in [o for o in owners if o.startswith("@")]:
         owners.pop(owner)              # the runner's own list (this location among them): not a VM's folder
     out = [("CHECKOUT", lab, *physical(lab, home, "this checkout"), "this checkout")]
@@ -404,9 +420,11 @@ def _size(v, key):
 def move_plan(runner, vm, base, dest, setting):
     """What `vm move` does with each of the VM's own names the runner has, in order (the VM, its baseline, the
     baseline's -prev, its checkpoints): ("copy", NAME, FROM, FULL, USED, MAC, MACHINE_ID, STATE) for one kept in another
-    location only; ("there", NAME, DEST, "-", "-", "-", "-", STATE) for one in dest only; ("left", NAME, FROM, "-", "-",
-    "-", "-", STATE) for an original an earlier move left behind (a copy in dest, its settings already dest, and both the same: MAC address and disk size). Anything else (a
-    name in two locations otherwise, a copy that differs, what the runner doesn't say) is Refused: nothing is guessed."""
+    location only; ("there", NAME, DEST, "-", "-", "-", "-", STATE) for one in dest only; ("left", NAME, FROM, FULL, "-",
+    MAC, MACHINE_ID, STATE) for an original an earlier move left behind (a copy in dest, its settings naming dest
+    already) and ("match", ...) the same for one whose settings don't yet (a move that stopped before it wrote them),
+    both only when the two are one VM's copy and original (same_copy). Anything else (a name in two locations
+    otherwise, a copy that differs, what the runner doesn't say) is Refused: nothing is guessed."""
     if not LOC_NAME.fullmatch(dest or "") or dest == "ephemeral":
         raise Refused(f"{dest!r} isn't the name of one of the runner's storage locations")
     by = {}
@@ -435,19 +453,44 @@ def move_plan(runner, vm, base, dest, setting):
             out.append(("copy", n, locs[0], str(full), str(used if used is not None else full), mac.lower(), mid or "-",
                         str(e.get("status") or "unknown")))
             continue
-        if len(es) == 2 and dest in locs and setting == dest:
+        if len(es) == 2 and dest in locs and locs[0] != locs[1]:
             here, there = (es[0], es[1]) if locs[0] == dest else (es[1], es[0])
-            same = (_size(here, "total") is not None and _size(here, "total") == _size(there, "total")
-                    and str(here.get("macAddress") or "").lower() == str(there.get("macAddress") or "x").lower())
-            if not same:
+            if not same_copy(here, there):
                 raise Refused(f"{esc(n)} is in {dest} and in {location_word(there.get('locationName'))}, and they differ "
-                              "(MAC address or disk size), so which is the VM can't be told; nothing was copied or deleted")
-            out.append(("left", n, there.get("locationName"), "-", "-", "-", "-", str(there.get("status") or "unknown")))
+                              "(MAC address, machine identifier or disk size), so which is the VM can't be told; nothing "
+                              "was copied or deleted")
+            mac, mid = there["macAddress"].lower(), there.get("machineIdentifier") or "-"
+            # Its settings name dest already: an original an earlier move left behind. Otherwise: an earlier move that
+            # stopped before its settings were written (its copy in dest checks out against the original).
+            out.append(("left" if setting == dest else "match", n, there.get("locationName"), str(_size(there, "total")),
+                        "-", mac, mid, str(there.get("status") or "unknown")))
             continue
         raise Refused(f"the runner has {esc(n)} in more than one storage location "
                       f"({', '.join(sorted(location_word(x) for x in locs))}), so which is the VM can't be told; "
                       "nothing was copied")
     return out
+
+
+def same_copy(a, b):
+    """Whether two of the runner's entries of one name are one VM's copy and its original: the same MAC address (a valid
+    one), the same machine identifier (or none on either) and the same disk size, both told. Nothing else passes."""
+    def mac(v):
+        m = v.get("macAddress")
+        return m.lower() if isinstance(m, str) and MAC.fullmatch(m) else None
+    def mid(v):
+        m = v.get("machineIdentifier") or ""
+        return m if m == "" or (isinstance(m, str) and MACHINE_ID.fullmatch(m)) else None
+    return (mac(a) is not None and mac(a) == mac(b) and mid(a) is not None and mid(a) == mid(b)
+            and _size(a, "total") is not None and _size(a, "total") == _size(b, "total"))
+
+
+def apart(home, a, b):
+    """None when folders a and b, as they physically are, are neither one folder nor one inside the other; else what
+    they are to each other ("is the same folder as", "is inside", "holds"). Refused when either can't be told."""
+    fa = ("A", a, *physical(a, home, a))
+    fb = ("B", b, *physical(b, home, b))
+    rel = relation(fa, fb)
+    return None if rel is None else ("is the same folder as" if rel == "is" else rel)
 
 
 def copy_facts(got, name):
@@ -545,7 +588,7 @@ def _os_of(guest, run_dir, place):
 
 
 def build(rows, runner, selected=None, default=None, on=None, default_problem=None, overridden_by=None, os_=None,
-          os_defaults=None, os_default_problems=None, os_pick=None, default_storage=None):
+          os_defaults=None, os_default_problems=None, os_pick=None, default_storage=None, locations=None):
     """The listing: this checkout's VMs (one per settings file), the runner's other VMs, and problems. Each VM has a
     place and an operating system (os, os_label, os_version, arch: lib/guestkit/about.py, from its build's record; no
     VM is asked) and says whether it's the default computer (`default`, a name) and its OS's default (`os_default`:
@@ -554,7 +597,10 @@ def build(rows, runner, selected=None, default=None, on=None, default_problem=No
     on ({"name", "how"}, or {"name": None, "problem"}: scripts/lib.sh's choice, as it would make it). Where the runner
     keeps each (VM_STORAGE: docs/storage.md, "Where VMs live"): `storage`, its storage location's name (None when the
     runner doesn't list it), `storage_setting` (VM_STORAGE; "" for Lume's default) and `storage_default` (whether
-    `storage` is the runner's default location, default_storage; None when that isn't known)."""
+    `storage` is the runner's default location, default_storage; None when that isn't known). A VM whose VM_STORAGE
+    the runner doesn't list, or whose location's folder isn't there (locations: {NAME: FOLDER}, the runner's list), is
+    in state "storage location not found" or "drive not connected", never "not built", with `storage_problem` saying
+    so (None otherwise)."""
     # Imported here, not above: lib/safedelete.py imports this module for the identity rule, under any python3.
     import placement
     from guestkit import about, manifests as gm, registry as guests
@@ -618,10 +664,21 @@ def build(rows, runner, selected=None, default=None, on=None, default_problem=No
                 "provider": r.get("provider") if remote else None,
                 "vault": r.get("vault"), "spool": r.get("spool"), "volumes": r.get("volumes") or ""})
             if remote:
-                item.update(storage=None, storage_setting="", storage_default=None)
+                item.update(storage=None, storage_setting="", storage_default=None, storage_problem=None)
             else:
                 setting = r.get("storage") or ""
-                item.update(where_kept(name), storage_setting=setting)
+                item.update(where_kept(name), storage_setting=setting, storage_problem=None)
+                if setting and name not in idx and runner is not None and locations is not None:
+                    # The runner leaves out a location whose folder isn't there: its VMs aren't "not built".
+                    if setting not in locations:
+                        item.update(state="storage location not found",
+                                    storage_problem=f"VM_STORAGE={setting}: the runner has no storage location of that name")
+                    elif not os.path.isdir(locations[setting]):
+                        item.update(state="drive not connected",
+                                    storage_problem=f"VM_STORAGE={setting}: its folder, {locations[setting]}, isn't there "
+                                                    "(is its drive connected?)")
+                    if item["storage_problem"]:
+                        problems.append(f"{name}: {item['storage_problem']}")
                 if setting and name in idx and idx[name].get("location") != setting:
                     problems.append(f"{name}'s settings keep it in the storage location {setting} (VM_STORAGE), but the "
                                     f"runner has it in {idx[name].get('location') or '?'}: metacomputer vm move {name} "
@@ -844,6 +901,7 @@ def main(argv=None):
     p.add_argument("--os-pick-how", default="")              # ...and how it was chosen (os-default, default, only)
     p.add_argument("--os-pick-problem", default="", action="text")   # ...or why --os OS can't choose one (may start with -)
     p.add_argument("--default-storage", default="")          # the runner's default storage location (its config get)
+    p.add_argument("--location", action="append", default=[])   # NAME=FOLDER: each storage location the runner lists
     p.add_argument("--json", action="store_true")
     p = sub.add_parser("facts")
     p.add_argument("name")
@@ -875,12 +933,28 @@ def main(argv=None):
     p.add_argument("--baseline", required=True)
     p.add_argument("--dest", required=True)
     p.add_argument("--setting", default="")
+    p = sub.add_parser("apart")
+    p.add_argument("--home", required=True)
+    p.add_argument("a")
+    p.add_argument("b")
     p = sub.add_parser("copy-facts")
     p.add_argument("--name", required=True)
     p = sub.add_parser("move-room")
     p.add_argument("--dest-path", required=True, action="text")
     p.add_argument("--min-free-gb", default="10")
     a = ap.parse_args(argv)
+    if a.cmd == "apart":
+        # Two folders that must be apart (a copy and its original, a location and another): exit 0 when they are, 1
+        # with what they are to each other, or why that can't be told (which never counts as apart).
+        try:
+            rel = apart(a.home, a.a, a.b)
+        except Refused as e:
+            print(str(e))
+            return 1
+        if rel:
+            print(f"{esc(a.a)} {rel} {esc(a.b)}")
+            return 1
+        return 0
     if a.cmd == "copy-facts":
         try:
             print("\t".join(copy_facts(json.load(sys.stdin), a.name)))
@@ -990,7 +1064,8 @@ def main(argv=None):
                     dict(x.split("=", 1) for x in a.os_default_problem if "=" in x),
                     ({"name": a.os_pick, "how": a.os_pick_how or None} if a.os_pick else
                      {"name": None, "problem": a.os_pick_problem} if a.os_pick_problem else None),
-                    a.default_storage or None)
+                    a.default_storage or None,
+                    dict(x.split("=", 1) for x in a.location if "=" in x) if a.location else None)
     print(json.dumps(listing, indent=2) if a.json else render(listing))
     return 0 if listing["runner_ok"] else 1
 

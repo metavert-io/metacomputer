@@ -15,16 +15,27 @@ All notable changes to metacomputer are recorded here. The format follows
   run, stop, delete, get, set, ls) names the location, since the runner takes a bare name to the first location in its
   settings that has it; reset, restore, checkpoints and the baseline stay in it. The location is checked where it's
   used: in the runner's list, its folder there now (a drive that isn't connected refuses, saying so, before anything
-  is built, copied, started or deleted), not a VM's folder or the checkout, in one or around one, and none of the VM's
-  copies kept in another location; a path in its place is refused when the settings are read. `vm move` copies each
-  into the location under its own name, checks each copy (listed there, the original's disk size, the original's MAC
-  address set back on it, and a macOS VM's machine identifier), writes `VM_STORAGE` and reads it back, and only then
-  deletes the originals through the checked delete; a failure before that deletes its copies and leaves the originals
-  and the settings as they were. It's refused while the VM runs, a session holds it or a handoff is open, wants the
-  name typed (`--confirm NAME`), and `--dry-run` shows the copies, sizes and free space, refusing without room for
-  everything and a margin. `list` and `vm list` show the location (a STORAGE column, `storage` fields in `--json`), and
-  the event stream has `lifecycle.vm_moved`. The parsing of the runner's `config get` is one function now
-  (`mc_lume_locations`), used by the identity rule, `vm_dir` and the new check. Tests: `tests/test_vm_storage.py`.
+  is built, copied, started, deleted or its checkpoints listed), not a VM's folder or the checkout, in one or around
+  one, not another of the runner's locations under a second name (a link, one inside the other: refused, naming it),
+  and none of the VM's copies kept in another location; a path in its place is refused when the settings are read.
+  `vm move` copies each into the location under its own name, checks each copy (listed there, the original's disk
+  size, the original's MAC address set back on it, and a macOS VM's machine identifier), writes `VM_STORAGE` and reads
+  it back, and only then deletes the originals through the checked delete, each only when its folder and its copy's
+  are physically apart (device and inode, links followed); a failure, Ctrl-C, TERM or HUP before that deletes its
+  copies (naming, with its path, any it couldn't delete or can't tell is gone) and leaves the originals and the
+  settings as they were. A move whose process was killed is found by the next one, its copies checked against their
+  originals (MAC address, machine identifier, disk size), and finished (`--finish`) or undone (`--undo`) only when
+  asked. It's refused while any copy of the VM runs (asked where the runner has each, and in the destination) or its
+  state can't be told, a session holds it or a handoff is open, for a VM kept for a controlling Mac, and while the
+  location it's kept in now (the runner's default too) isn't there; it wants the name typed (`--confirm NAME`), and
+  `--dry-run` shows the copies, sizes and free space, refusing without room for everything and a margin. `list` and
+  `vm list` show the location (a STORAGE column, `storage` fields in `--json`) and "drive not connected" for a VM
+  whose location's folder isn't there, and the event stream has `lifecycle.vm_moved`. A macOS VM made `--from` an
+  approved source clones it from the source's own location. `install.sh` measures the space and finds the VM in
+  `VM_STORAGE`'s location when it's set. Folder volumes and reference disks are refused at, inside or around every
+  storage location the runner lists (failing closed when the list can't be read). The parsing of the runner's
+  `config get` is one function now (`mc_lume_locations`), used by the identity rule, `vm_dir` and the new check.
+  Tests: `tests/test_vm_storage.py`.
 - **The key guard: keys and typing aimed at a window that changed since the session read it** (`KEY_GUARD`, default
   `note`; `lib/hubguards/key_guard.py`; SECURITY.md "The hub and its guards", architecture.md, DESKTOP.md).
   `type_text`, `press_key` and `hotkey` with no x,y and no element go wherever the keyboard focus is. The hub now keeps

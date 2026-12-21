@@ -78,10 +78,11 @@
 #                                  delete a VM, its baseline and config/vms/NAME.env, after you type its name
 #                                  (--yes doesn't count); volumes and the vault folder stay unless their flag asks;
 #                                  --forget (your own terminal): a VM on a Mac host that doesn't answer, here only
-#   vm move NAME --storage LOC [--confirm NAME] [--dry-run]
+#   vm move NAME --storage LOC [--confirm NAME] [--dry-run] [--finish | --undo]
 #                                  move a VM on this Mac, its baseline (and -prev) and checkpoints to the runner's storage
 #                                  location LOC: copied and checked, VM_STORAGE=LOC written, then the originals deleted,
-#                                  after you type its name (--yes doesn't count); --dry-run: what, where, sizes, free space
+#                                  after you type its name (--yes doesn't count); --dry-run: what, where, sizes, free space;
+#                                  --finish or --undo: a move that stopped before its settings were written
 #   start [--no-volumes] | stop [--force] | restart | status [--json] | reset [--yes] [--discard-unsynced]
 #   who | release                  who is using the virtual computer / hand it over
 #   where                          project, config, skill and results folders
@@ -1903,10 +1904,15 @@ do_checkpoint() { # NAME [--replace] [--with-volumes] | --delete NAME [--yes]
 }
 
 do_checkpoints() {
-  local names n vols
+  local names n vols out
+  # Its storage location (VM_STORAGE): a drive that isn't there says so, never "no checkpoints"; and a list the runner
+  # doesn't give is never an empty one.
+  mc_storage_need "can't list $VM_NAME's checkpoints"
   mc_sa "$VM_NAME"     # (its storage location's, VM_STORAGE: the checkpoints the runner keeps there)
-  names="$("$LUME" ls --format json ${MC_SA[@]+"${MC_SA[@]}"} 2>/dev/null | "$PY" -c 'import json, sys
-pre = sys.argv[1]; print("\n".join(sorted(v["name"][len(pre):] for v in json.load(sys.stdin) if v["name"].startswith(pre))))' "$CKPT_PREFIX")"
+  out="$("$LUME" ls --format json ${MC_SA[@]+"${MC_SA[@]}"} 2>/dev/null)" || die "couldn't list the VMs with $LUME, so $VM_NAME's checkpoints can't be listed"
+  names="$(printf '%s' "$out" | "$PY" -c 'import json, sys
+pre = sys.argv[1]; print("\n".join(sorted(v["name"][len(pre):] for v in json.load(sys.stdin) if v["name"].startswith(pre))))' "$CKPT_PREFIX")" \
+    || die "couldn't read $LUME's list of VMs, so $VM_NAME's checkpoints can't be listed"
   [ -n "$names" ] || { echo "no checkpoints (metacomputer checkpoint NAME, with the computer stopped)"; return 0; }
   while IFS= read -r n; do
     vols="$(storage_py checkpoint list "$n" 2>/dev/null)"
