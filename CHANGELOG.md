@@ -6,6 +6,35 @@ All notable changes to metacomputer are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **The key guard: keys and typing aimed at a window that changed since the session read it** (`KEY_GUARD`, default
+  `note`; `lib/hubguards/key_guard.py`; SECURITY.md "The hub and its guards", architecture.md, DESKTOP.md).
+  `type_text`, `press_key` and `hotkey` with no x,y and no element go wherever the keyboard focus is. The hub now keeps
+  the window's state from its own window list at each read a session makes (`get_window_state`; `verify_state` and a
+  `run_steps` observation, with a list asked for as they return; `get_desktop_state`'s windows; a read that ends in an
+  error keeps nothing), with titles only as digests, and before such keys compares it with the live list: the window
+  gone, minimized or off screen; its title changed (not a document's modified marker or a page's leading count of new
+  items, and not after the session's own keys in that window when one of them could change a title, its Return or a
+  save: plain typing never excuses it); a window of the same app now in front of it; for keys with no pid and no
+  window, another window on top (after the session's own press on the desktop with no window named, launch or window
+  switch, compared with the list right after it; not checked where the window list gives no stacking order). Desktop scope with a pid or a window
+  is that window's input, and checked as it. `KEY_GUARD=note` sends the keys and puts what changed in front of the
+  answer; `on` refuses before anything is sent (code `window_changed_since_read`, hint "read the window again", the
+  read to make next with the refused window's own pid, none when it isn't known); `off` records nothing. More than 256
+  windows open: `on` refuses (`too_many_windows`, as the coordinate guard), `note` says it couldn't check. Keys with x,y
+  stay the coordinate guard's; typing aimed at an element isn't checked. In a batch, key steps after a step that can
+  open a window or change a title (a click on a button, link or menu item by role, Return, Space, Ctrl+T/Tab/R,
+  Alt+Left/Right, the coordinate guard's steps) aren't checked. Measured on 274 recorded sessions (4,679 driver calls,
+  1,951 batches): `on` would have refused 7 of 864 checkable key calls, each after the agent's own change and none
+  wrongly aimed, so the default is `note`. Which field has the focus inside a window isn't in the driver's reads, so
+  that stays unchecked (SECURITY.md, "Where it ends"). The window layouts the coordinate guard keeps now carry each
+  window's pid and title digests; the coordinate guard counts press_key's modifiers list with its key (Ctrl+S given as
+  key `s` with modifiers `ctrl`), and its live window list is dated when it was asked for. `bench.py --key-guard`
+  (`BENCH_KEY_GUARD`, default `off` as earlier runs) passes `MCOMP_KEY_GUARD` and records it in the run and its
+  report. Tests: `tests/test_hubguards.py` and `tests/test_hub.py`'s key guard checks; `tests/test_hub_parity.py`'s
+  corpus is recorded again with the key guard at its default (`note`).
+
 ### Changed
 
 - **A new tagline: "Give your agents a computer of their own."** (`coding-agents/listing.json`, synced into the plugin
