@@ -318,11 +318,20 @@ class Targets:
                         ctx = window(c)
         return out
     def learn_target(self, args, res):
-        """A page tool's target id -> the window get_browser_state bound it to (its bind mode: the call's pid and
-        window_id, the answer's target_id). A target id bound to two windows is kept as None: it can't be placed."""
+        """A page tool's target id -> the window get_browser_state bound it to. Only its bind mode teaches it: the call
+        names a window_id and no target_id or tab_id, and the answer (not an error, not a snapshot) binds exactly
+        (binding_quality "exact") and names no other window. A snapshot names a target the call gave, whatever window_id
+        came with it. A target id bound to two windows is kept as None: it can't be placed."""
         sc = res.get("structuredContent") if isinstance(res, dict) and not res.get("isError") else None
-        tid, wid = (sc or {}).get("target_id") if isinstance(sc, dict) else None, args.get("window_id")
+        if not isinstance(sc, dict) or not isinstance(args, dict):
+            return
+        tid, wid = sc.get("target_id"), args.get("window_id")
         if not (isinstance(tid, str) and 0 < len(tid) <= 200 and isinstance(wid, int) and not isinstance(wid, bool)):
+            return
+        said = sc.get("window_id", wid)
+        if (any(args.get(k) not in (None, "") for k in ("target_id", "tab_id")) or sc.get("mode") == "snapshot"
+                or sc.get("binding_quality") != "exact"
+                or not (isinstance(said, int) and not isinstance(said, bool) and said == wid)):
             return
         if tid in self.browser_targets and self.browser_targets[tid] != wid:
             wid = None

@@ -1781,7 +1781,10 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   form): the rows the marks match, the rows inside them and those they sit in up to the page's document, the whole of
   the check's own frame inside the page, never the form's other fields, the box beside the check or the submit button;
   a press-and-hold check the page draws (its button and box beside the matched headings: their container, not the
-  page); a tree in macOS's role names (`AXCheckBox`, `AXWebArea`) read row by row; a role with a digit and a row with
+  page); a matched row that is itself the check's frame (a numbered frame named for reCAPTCHA, hCaptcha or Cloudflare,
+  or an unnumbered one whose document is matched too) as the widget with its rows and the rows it sits in, never the
+  form around it (its entry and submit button stay usable); a tree in macOS's role names (`AXCheckBox`, `AXWebArea`)
+  read row by row; a role with a digit and a row with
   a value and no name read as rows; a line it can't read making only its own rows and those under it unknown
   ("unclear"), as are a row number on two lines, a number no line has and one past the highest; none told apart for
   more than `MAX_UNKNOWN_ROWS` unknown rows, more than `MAX_WIDGET_ROWS` rows or more than `MAX_WIDGET_MATCHES`
@@ -2396,7 +2399,7 @@ registry live in a temporary folder):
 
 ## The hub and the coordinate guard: `tests/test_hub.py`, `tests/test_options.py G`
 
-`python3 tests/test_hub.py` needs no VM (486 checks, about 4 min). A stand-in
+`python3 tests/test_hub.py` needs no VM (496 checks, about 4 min). A stand-in
 driver speaks MCP over stdio, keeps element tokens, driver sessions and
 recordings for as long as it runs, and logs every message it gets; the test
 moves its windows around in a file. Hubs run in a thread of the test (so their
@@ -2459,6 +2462,14 @@ insides can be checked) or as their own process, in a temporary RUN_DIR. It chec
   scroll, navigating, a dialog and keys with no ref allowed); `parallel_mouse_drag` and a desktop click with no point
   on a cleared window, and the drags of a marked one; and the note kinds (the cleared note's own, a failed read's
   "bot check failed");
+- a human check, the re-check's cases: a hand-back that couldn't clear the window stays on record through a narrow
+  (query or since) read, whose note says to read the window whole first, and only a whole read settles it (then a
+  hand-back clears it); while a window is marked, pixel input on the desktop (a click with or without a point, a drag,
+  typing at x,y, a batch step) is refused; a snapshot `get_browser_state` call never teaches where a target is (the
+  marked window's evicted target stays unplaceable; another window's target isn't made unplaceable by a stale
+  window_id); a mark that ends after 30 minutes or with its window takes what its check showed and a missed hand-back
+  with it; and a token whose read the hub no longer holds, or whose read named no window, is refused whatever window_id
+  the call names, directly and in a step;
 - the rules note, for apps that drop a server's instructions (`mcp_hub.rules_note`, mcp-lazy's `add_rules`): its words
   are the core of IDENTITY_NO_SHELL and HABITS_NO_SHELL (each rule's phrase there too), about 1,500 characters, a hub
   note's opening, no host or agent named, still a VM's words for a guest it doesn't know. A no-shell mcp-lazy's first
@@ -2711,7 +2722,7 @@ The hub's guards are modules in `lib/hubguards/` (one per guard; `targets.py` is
 share), run by `lib/mcp_hub.py` at fixed points in the order `lib/hubguards/registry.py` lists (CLAUDE.md, the hub's
 bullet; architecture.md, "The hub").
 
-`python3 tests/test_hubguards.py` needs no VM and no driver (152 checks, a few seconds). It checks:
+`python3 tests/test_hubguards.py` needs no VM and no driver (157 checks, a few seconds). It checks:
 - the order: every point's steps, by name, in the order the hub ran its guards before they were modules (ORDER: a change
   here is a change of the guards' behaviour); every hub step a method of the hub's, every other a guard module's
   function; class `Hub` made of exactly the registry's parts, no two of them defining one method, none overridden by
@@ -2724,7 +2735,9 @@ bullet; architecture.md, "The hub").
   refuses), the hub's snapshot ids (another runtime's refused), bounded mode, the coordinate guard, the bot check (and
   a check the person handled: its widget's refusals with their reason and a hint that names no command; a desktop click
   with no point counted as pixel input; each of `parallel_mouse_drag`'s drags placed by its window, one with none
-  unplaced), the
+  unplaced; while a window is marked, pixel input on the desktop refused, keys and pointer moves not), a page tool's
+  target learned only from an exact bind (a snapshot, a call naming a target or tab, a bind that isn't exact or an
+  answer naming another window teach nothing; a target bound to two windows can't be placed), the
   Chrome guard (unknown targets' codes, its event after its refusal), foreground-only input and the input reset's
   renewal, pacing, traces (a trace that fails skips its record, never the call), hidden text (a check that fails says
   so in front), card masking and the secret masks (a message they can't finish is dropped or becomes an error), the

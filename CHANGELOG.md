@@ -59,10 +59,12 @@ All notable changes to metacomputer are recorded here. The format follows
   `query`, no `since`) showed the check: a later read that shows the same check, with the same title and site and only
   the texts that whole read's marks matched (at most 8, kept in memory), gets a note saying you handled it at that time
   and to hand the computer back for the check and the submit, instead of a mark. A narrow read never replaces what a
-  whole one showed; a window no whole read showed the check in stays marked after the hand-back, and its note says so.
+  whole one showed; a window no whole read showed the check in stays marked after the hand-back, and until a whole read
+  shows the check each note says so and to read the window whole before handing it over again.
   Only what could reach the check stays refused there: its widget's rows by element token, from the whole read that
   handed the token out (the rows under the check's own frame inside the page, or under its container when the page
-  draws it, and the rows above it up to the page), a token from a read the hub didn't see whole or a row it couldn't
+  draws it, and the rows above it up to the page; a frame row named for the check is the widget with its rows, never
+  the form around it), a token from a read the hub didn't see whole or a row it couldn't
   place, pixel input aimed at the window (a click with no point and `parallel_mouse_drag`'s drags too), a page tool's
   input there, `run_script`, and what the hub can't place. Scrolling, keys to the focused element, a page's scroll,
   navigating it and answering its dialog aren't refused (a stated limit). The rows are read in the role names the
@@ -81,11 +83,16 @@ All notable changes to metacomputer are recorded here. The format follows
   `lib/hubguards/human_checks.py`, `lib/hubguards/targets.py`, `lib/mcp_hub.py`; SECURITY.md "Human checks on
   screen"). An element token from that window's read is refused whatever `window_id` the call names, directly or in a
   `run_steps` step; each of `parallel_mouse_drag`'s drags is read for its window; a page tool (`browser_click`,
-  `browser_type`, `browser_navigate` and the others) is matched to the window `get_browser_state` bound its target to,
-  and one whose target the hub didn't see bound is refused while any window is marked; `run_script`, whose calls the
-  hub doesn't read, is refused while any window is marked. The mark also stays through the hub's own reconnect after an
-  input reset, where it was dropped with that connection's ids before. Tests: `tests/test_hub.py` ("a human check the
-  person handled: routes").
+  `browser_type`, `browser_navigate` and the others) is matched to the window an exact bind of `get_browser_state`
+  bound its target to (a snapshot call never moves a target to another window), and one whose target the hub didn't
+  see bound is refused while any window is marked; `run_script`, whose calls the hub doesn't read, is refused while any
+  window is marked, and so are pixel input aimed at the desktop (a click with or without a point, a drag, typing at
+  x,y, a batch step), which lands on whatever window is there, and an element token whose read the hub can't place
+  (out of its memory, or a read that named no window). A mark that ends (30 minutes on, its window gone) takes what its
+  reads showed of the check with it. The mark also stays through the hub's own reconnect after an input reset, where
+  it was dropped with that connection's ids before. Tests: `tests/test_hub.py` ("a human check the person handled:
+  routes", "a human check: a missed hand-back, the desktop, page targets, a mark's end, tokens it can't place"),
+  `tests/test_hubguards.py`.
 - **Empty rows a long form has off-screen aren't reported as hidden text** (`lib/hidden_text.py`; SECURITY.md "Hidden
   page text"). The driver gives a row with no name or value of its own (an empty section or list item) its own
   off-screen note as its label, so on a long form each such row was reported as hidden text quoting that note. That

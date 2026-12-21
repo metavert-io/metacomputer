@@ -1130,9 +1130,13 @@ element token, pid, or an app or title that could resolve to it) are refused wit
 or any read does after a handoff opened. An element token counts for its own read's window
 whatever `window_id` says, each drag of `parallel_mouse_drag` for its window, and a page
 tool (`browser_click`, `browser_type`, `browser_navigate` and the rest) for the window
-`get_browser_state` bound its target to. While any window is marked, `run_script` and a page
-tool whose target the hub didn't see bound are refused too: the hub can't place them. Reads
-still work. A read the check can't look
+`get_browser_state` bound its target to. While any window is marked, `run_script`, a page
+tool whose target the hub didn't see bound and an element token whose read it can't place (one
+out of its memory, or a read that named no window) are refused too: the hub can't place them.
+So is pixel input aimed at the desktop (a click with or without a point, a drag, typing or keys
+at x and y, directly or in a batch): it lands on whatever window is there. Reads still work. A
+mark lasts at most 30 minutes and ends when its window goes; what its reads showed of the check
+goes with it. A read the check can't look
 at in full lifts no mark: a part of it that isn't in a read's shape (content that isn't
 a list, say), more than 400,000 characters of text or 256 content parts (it doesn't look
 past those), no text at all, or the check failing. Such a read gets the hub's note that
@@ -1152,8 +1156,8 @@ window marked at that moment and read at most 30 minutes before the handoff open
 cleared by you, if a whole read of it showed the check in full. Only a whole read (no `query`,
 no `since`) records what the check is: a narrow read (a `query` or `since`) never replaces what
 a whole one showed, and a window no whole read showed the check in stays marked after the
-hand-back, its note saying so and to hand it over again (it says to read the window whole
-first, too, when a narrow read marked it). The hub learns how a handoff ended only from its record, which only
+hand-back, its note saying so: until a whole read shows the check, each note says to read the
+window whole first, then to hand it over again (a narrow read never settles it). The hub learns how a handoff ended only from its record, which only
 `lib/handoff.py` writes and which ends as done only from those routes of yours (never from an
 agent's session or a process without your terminal), never from a call's arguments or a page's
 text: a cancel, the time limit or the agent's own cancel clears nothing. For a cleared window it
@@ -1172,10 +1176,12 @@ page tools (by ref or at a point: the hub can't tell which of a page's refs is t
 whatever it can't place (an element token from a read it didn't see whole showing the check, or
 on a row that read couldn't place; an element named by role, name, index or page ref; a step,
 name or page target it can't resolve). The widget's rows are each row a mark matched and every
-row inside it; every row it sits in, up to and including the page's own document; and every row
-of the widget's own frame when it sits in a frame or document inside the page, or else (a check
-drawn in the page itself, such as a press-and-hold button) every row of its nearest container
-below the page's document. The page's own fields outside those stay usable. The hub reads a row
+row inside it; every row it sits in, up to and including the page's own document; and, unless
+the matched row is itself a frame or document (the widget's own frame, named for the check: then
+nothing around it is added, so the form it sits in stays usable), every row of the widget's own
+frame when it sits in a frame or document inside the page, or else (a check drawn in the page
+itself, such as a press-and-hold button) every row of its nearest container below the page's
+document. The page's own fields outside those stay usable. The hub reads a row
 in the driver's role names on either system (`check box`, `heading 2`, `AXCheckBox`), with a
 name, a value or neither; a line it can't read as a row makes only that line and the rows under
 it unplaceable, and so does a row number on two lines, one no line has, or one past the highest.
@@ -1196,8 +1202,10 @@ only what the accessibility tree and the title say in that read (a check drawn o
 pixels isn't seen, nor one past where the driver cut a read short or outside its `query`;
 the hub's own look stops after a read's first 400,000 characters of text and 256 content
 parts, and a read longer than that lifts no mark). A page tool's target is matched to its
-window only from `get_browser_state`'s own answer when it bound it, and the hub doesn't look for
-a check in a page tool's snapshot.
+window only from `get_browser_state`'s own answer to an exact bind (a call that names a
+`window_id` and no `target_id` or `tab_id`, an answer that isn't a snapshot, binds exactly and
+names no other window): a snapshot never moves a target to another window, and a target bound
+to two windows can't be placed. The hub doesn't look for a check in a page tool's snapshot.
 On a window you cleared, keys sent to the focused element aren't policed: Tab, then Space,
 could reach the check's box. The hub refuses only what it can place on the widget.
 

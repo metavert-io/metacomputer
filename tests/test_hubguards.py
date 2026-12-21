@@ -272,6 +272,31 @@ def targets_checks():
         {"pid": 33, "app_name": "Thunar", "window_id": 5}]}}, None)
     targets.learn(h, r)
     check("its step (RESULT) learns from a window list", h.app_of.get(33) == "Thunar")
+    # A page tool's target is learned only from get_browser_state's bind mode (the bot check places page tools by it).
+    h.browser_targets = collections.OrderedDict()
+
+    def bound(args, sc, err=False):
+        h.learn_target(args, {"isError": err, "structuredContent": sc})
+    good = {"target_id": "t-1", "binding_quality": "exact"}
+    bound({"pid": 10, "window_id": 1}, dict(good, mode="snapshot"))
+    bound({"pid": 10, "window_id": 1, "target_id": "t-1", "tab_id": "tab-1"}, good)
+    bound({"pid": 10, "window_id": 1, "tab_id": "tab-1"}, good)
+    bound({"pid": 10, "window_id": 1}, dict(good, binding_quality="heuristic"))
+    bound({"pid": 10, "window_id": 1}, {"target_id": "t-1"})
+    bound({"pid": 10, "window_id": 1}, dict(good, window_id=2))
+    bound({"pid": 10, "window_id": 1}, dict(good, window_id=True))
+    bound({"pid": 10, "window_id": True}, good)
+    bound({"pid": 10, "window_id": 1}, good, err=True)
+    check("learn_target: a snapshot (by its mode, or a call naming a target or tab), a bind that isn't exact, an answer "
+          "naming another window, a window id that isn't one and an error teach nothing", not h.browser_targets,
+          dict(h.browser_targets))
+    bound({"pid": 10, "window_id": 1}, dict(good, window_id=1))
+    bound({"pid": 20, "window_id": 2}, dict(good, target_id="t-2"))
+    check("…an exact bind teaches its target's window", dict(h.browser_targets) == {"t-1": 1, "t-2": 2}
+          and h.page_window({"target_id": "t-1"}) == 1, dict(h.browser_targets))
+    bound({"pid": 20, "window_id": 2}, good)
+    check("…and a target bound to two windows can't be placed", h.page_window({"target_id": "t-1"}) is None
+          and "t-1" in h.browser_targets, dict(h.browser_targets))
 
 
 def controller_checks():
@@ -442,6 +467,26 @@ def human_checks_checks():
           and human_checks.desktop_pixels("click", {}, {"scope": "desktop"})
           and not human_checks.desktop_pixels("move_cursor", {"scope": "desktop", "x": 1, "y": 1})
           and not human_checks.desktop_pixels("click", {"window_id": 7}))
+    # The marked window's gate and the cleared one's read pixel input on the desktop alike (desktop_pixels).
+    hub = Stand(bot_mode="on", bot_marks=collections.OrderedDict({7: ("recaptcha", 50, 1e18)}), bot_cleared={},
+                bot_missed={}, bot_seen={}, snapshots={}, bot_handed_back=lambda now: None,
+                named_windows=lambda: None, named_complete=lambda: False, step_windows=lambda a: [
+                    (0, t, s, [targets.window_keys(s)]) for t, s in targets.steps_of(a)],
+                page_window=lambda a: None)
+    for meth in ("bot_target", "call_specs", "call_parts", "token_unplaced", "spec_windows"):
+        setattr(hub, meth, getattr(human_checks.HumanChecks, meth).__get__(hub))
+    desk = [("click", {"scope": "desktop", "x": 300, "y": 400}), ("click", {"scope": "desktop"}),
+            ("drag", {"scope": "desktop", "from_x": 10, "from_y": 10, "to_x": 300, "to_y": 400}),
+            ("type_text", {"scope": "desktop", "x": 300, "y": 400, "text": "x"}),
+            ("run_steps", {"steps": [{"click": {"scope": "desktop", "x": 300, "y": 400}}]}),
+            ("run_steps", {"scope": "desktop", "steps": [{"click": {"x": 300, "y": 400}}]})]
+    check("bot_target: while a window is marked, pixel input on the desktop (a click with or without a point, a drag, "
+          "typing at x,y, a batch step or a batch on the desktop) could land on it: refused", all(
+              hub.bot_target(n, a) == (7, "recaptcha") for n, a in desk), [hub.bot_target(n, a) for n, a in desk])
+    check("…a key with no point, a pointer move and a call aimed at another window aren't",
+          hub.bot_target("press_key", {"scope": "desktop", "key": "Tab"}) is None
+          and hub.bot_target("move_cursor", {"scope": "desktop", "x": 1, "y": 1}) is None
+          and hub.bot_target("click", {"window_id": 8, "x": 1, "y": 1}) is None)
     check("drag_specs: each drag of parallel_mouse_drag by its window; one without a window id can't be placed",
           human_checks.drag_specs({"drags": [{"window_id": 7}, {"window_id": True}, "x"]})
           == [{"window_id": 7}, human_checks.UNPLACED, human_checks.UNPLACED]

@@ -182,7 +182,9 @@ def widget_rows(tree):
     - the row and every row inside it;
     - every row it sits in, up to and including the page's own document (the outermost document row; with none, up to
       the nearest frame), so a token on a container whose middle could be the widget is never taken for a field;
-    - when it sits in a frame or document inside the page (the widget's own frame), every row of that frame;
+    - when the row is itself a frame or document (the widget's own frame, matched by its name), nothing more: its rows
+      are the widget's, and the page's form around it isn't;
+    - else, when it sits in a frame or document inside the page (the widget's own frame), every row of that frame;
     - otherwise every row of its nearest container below the page's document (its parent, unless that is the page's
       document or the window): a check drawn in the page itself, beside the parts the marks don't match.
     The page's own fields outside those stay outside the widget. unknown: the rows the tree can't place, whose tokens
@@ -243,7 +245,9 @@ def widget_rows(tree):
             stop = docs[-1] if docs else frames[0] if frames else len(chain) - 1
             for j in chain[:stop + 1]:
                 widget.update(rows[j][1])
-            if frames and docs and frames[0] < docs[-1]:
+            if FRAME_ROLES.fullmatch(rows[i][2] or ""):
+                pass                                 # the row is the widget's own frame or document: all of it, above
+            elif frames and docs and frames[0] < docs[-1]:
                 inner = chain[frames[0]]             # the widget's own frame, inside the page: all of it
                 if end[inner] - inner > MAX_WIDGET_ROWS:
                     return None
@@ -280,14 +284,16 @@ NO_SHELL_STEP = ("there's no handoff from here (no shell on the Mac): tell the u
 def note(kind, window_id, refusing, host="shell", unseen=False, missed_at=None):
     """The note on a read that shows a human check. unseen: the hub hasn't seen all of it in a whole read of the window
     (a query or since read), which a hand-back needs to clear it. missed_at: a hand-back at that time didn't clear it,
-    for that reason."""
+    for that reason; with unseen, the hub still hasn't."""
     what = LABEL.get(kind, "a human check")
     where = f"window {window_id}" if isinstance(window_id, int) else "this window"
     tail = (f" Until a fresh read of {where} no longer shows it, the hub refuses acting calls aimed there"
             " (BOT_CHECK=on); reads still work." if refusing else "")
     if refusing and missed_at is not None:
         tail += (f" The person's hand-back at {clock(missed_at)} didn't clear it: the hub hadn't seen all of the check "
-                 f"in a whole read of {where} (no query, no since) before then. It has now: hand it over again.")
+                 f"in a whole read of {where} (no query, no since) before then. "
+                 + (f"It still hasn't: read {where} whole, then hand it over again." if unseen
+                    else "It has now: hand it over again."))
     elif refusing and unseen:
         tail += (" A hand-back clears a check like this only once the hub has seen all of it in a whole read of the "
                  "window (no query, no since): read it whole before you hand it over.")

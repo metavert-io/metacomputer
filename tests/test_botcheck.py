@@ -218,6 +218,33 @@ check("widget_rows: a role with a digit and a row with a value and no name are r
 check("…a row number no line has, or one past the highest, is unknown too; the widget is the widget",
       verdicts.get(9) == "unclear" and verdicts.get(11) == "unclear" and verdicts.get(8) == "widget"
       and verdicts.get(6) == "widget", verdicts)
+# A matched row that is itself the check's frame (its name is the check's): that frame is the widget, never the form
+# around it.
+for name in ("Widget containing a Cloudflare security challenge",
+             "Widget containing checkbox for hCaptcha security challenge", "reCAPTCHA"):
+    framed = ('- [1] document web "Sign up" [actions=[]]\n'
+              '  - [2] form "" [actions=[]]\n'
+              '    - [3] entry "Email" [actions=[click]]\n'
+              f'    - [4] internal frame "{name}" [actions=[]]\n'
+              '      - [5] document web "" [actions=[]]\n'
+              '        - [6] check box "" [actions=[click]]\n'
+              '    - [7] push button "Submit" [actions=[press]]\n')
+    got = botcheck.widget_rows(framed)
+    check(f"widget_rows: a matched row that is the check's own frame ({name[:30]}...) is the widget with its rows and "
+          "the rows it sits in; the form's entry and submit button beside it aren't",
+          got is not None and got.widget == frozenset({1, 2, 4, 5, 6}) and botcheck.row_verdict(got, 3) is None
+          and botcheck.row_verdict(got, 7) is None, got)
+FRAMED = ('- [1] document web "Sign up" [actions=[]]\n'
+          '  - [2] form "" [actions=[]]\n'
+          '    - [3] entry "Email" [actions=[click]]\n'
+          '    - internal frame = "reCAPTCHA"\n'
+          '      - [5] document web "reCAPTCHA" [actions=[]]\n'
+          '        - [6] check box "" [actions=[click]]\n'
+          '    - [7] push button "Submit" [actions=[press]]\n')
+got = botcheck.widget_rows(FRAMED)
+check("…and so is a frame row without a number, with its document matched too: the entry and submit button stay usable",
+      got is not None and got.widget == frozenset({1, 2, 5, 6}) and botcheck.row_verdict(got, 3) is None
+      and botcheck.row_verdict(got, 7) is None, got)
 dup = botcheck.widget_rows(MIXED + '    - [2] push button "Again" [actions=[press]]\n')
 check("…a row number on two lines is unknown", dup is not None and botcheck.row_verdict(dup, 2) == "unclear", dup)
 gap = "".join(f'- [{i}] text "x" [actions=[]]\n' for i in (0, botcheck.MAX_UNKNOWN_ROWS + 2))
