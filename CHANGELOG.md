@@ -209,7 +209,8 @@ All notable changes to metacomputer are recorded here. The format follows
   next list sent after that read, and a bind read on such a window keeps its target; a browser known only by a window
   that a complete list no longer names is the pid its reply named (gone once no window has it), or without one can't
   be told; a list that names no window changes no target or window record, and a reconnect clears them under the
-  lock the reader takes, a reply an old connection's reader finishes afterwards changing none; `browser_prepare` and
+  lock the reader takes, a reply an old connection's reader finishes afterwards changing none (its tab call holds a
+  browser the hub can't tell, and its desktop read doesn't count); `browser_prepare` and
   a tab call naming a pid, window, app or element token aren't a tab's call alone. On a real Ubuntu computer the desktop window (no accessibility tree) and the panels' autohide strip
   (only the window's metadata) never read whole, so every window's shield from a key read outside one window never
   ended there: a guest's manifest now names the apps of its own desktop (`desktop_apps`; Ubuntu: the desktop and the

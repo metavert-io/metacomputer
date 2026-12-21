@@ -5401,13 +5401,14 @@ def capture_claims():
          and "self.capture.any_shield() or (tab_call and self.capture.held()))):" in hub),
         ("SECURITY.md", r"A key a browser tab's call showed \(any call with a `tab_id` or `target_id`, a batch's steps too\), or any reply\s+"
          r"of a page tool \(`get_browser_state` and `page`.*?a list that names no\s+window changes no target; at most (\d+) targets kept, "
-         r"cleared on a driver reconnect, and a reply an older connection's\s+reader finishes after that changes none; at most (\d+)\s+"
+         r"cleared on a driver reconnect, and a reply an older connection's\s+reader finishes after that changes none \(a tab call's reply "
+         r"among them holds a browser it can't tell\); at most (\d+)\s+"
          r"browsers, a pid of 0 or past that counting as one it can't place\), and for a browser the hub can't place only on a\s+"
          r"restart of the hub or the owner's `metacomputer secrets release --all`; a key only a tab's call alone \(not a batch, not `browser_prepare`, naming no pid, window, app or\s+"
          r"element token\) or a clean read of one window by a page tool showed ends with that list, any other also needs the reads\s+below",
          lambda m: "MAX_TARGETS = %d " % int(m[1]) in hub and secretmask.MAX_BROWSERS == int(m[2])
-         and "tab_pids = ({self.target_browser(t) for t in tab_targets(tool, args)} if tab_snapshot(tool, args)\n"
-             "                        else None)" in hub
+         and "tab_pids = (({self.target_browser(t) for t in tab_targets(tool, args)} if self.same_gen(gen) else {None})\n"
+             "                        if tab_snapshot(tool, args) else None)" in hub
          and "bind_pids = {self.browser_of(wid, call_pid, reply_pid)}" in hub
          and "if tool in secretmask.URL_SITE_TOOLS and not tab_call_alone(tool, args):" in hub
          and "elif call_pid is not None and call_pid > 0 and reply_pid in (None, call_pid):\n                bind_pids = {call_pid}" in hub
@@ -5438,7 +5439,7 @@ def capture_claims():
          and "self.capture.windows_listed(set(listed), seq, complete=whole_list(listed)," in hub
          and 'return gen is not None and gen == getattr(self, "up_gen", None)' in hub
          and "with self.desk_lock:            # (the targets: a bind read's, a list's)\n            live = self.same_gen(gen)" in hub
-         and "with self.desk_lock:\n            tab_pids = ({self.target_browser(t)" in hub
+         and "with self.desk_lock:            # (the targets, read for a tab call's reply)\n            tab_pids = ((" in hub
          and "if not self.same_gen(gen):\n                return None" in hub
          and '"seq": self.capture.next_seq(), "gen": self.up_gen}' in hub
          and "with self.desk_lock:            # (an old connection's reader may still be in mask_secrets: same_gen)\n"
@@ -5446,8 +5447,13 @@ def capture_claims():
              "            self.target_win.clear()\n            self.listed_apps.clear()" in raw("lib/mcp_hub.py")
          and "if not complete or not ints:" in sm
          and "def fix21_checks():" in raw("tests/test_secret_capture.py")),
-        ("SECURITY.md", r"a list that names no window, or a reply on a driver connection a reconnect replaced, changes nothing\),",
-         lambda m: "whole=whole_list(listed), gen=gen)" in hub and "if not self.same_gen(gen):\n                return None" in hub),
+        ("SECURITY.md", r"a list that names no window, or a reply on a driver connection a reconnect replaced, changes nothing,\s+and such a "
+         r"reply's read of it doesn't count\),",
+         lambda m: "whole=whole_list(listed), gen=gen)" in hub and "if not self.same_gen(gen):\n                return None" in hub
+         and "desk = self.desktop_blank(tool, args, res, wid, own, gen) if clean else None" in hub
+         and "            if not self.same_gen(gen):\n                return None             # (a reply on an older driver "
+             "connection: the records are the new runtime's)\n            ent = self.listed_apps.get(wid)" in hub
+         and "def fix22_checks():" in raw("tests/test_secret_capture.py")),
         ("SECURITY.md", r"another tab or a bind read listing more than one tab \(a key in\s+another tab's title or url isn't the active tab's\) binds none",
          lambda m: "bind_site = site if clean and single_tab(res, tool) else None" in hub
          and "(isinstance(tabs, list) and len(tabs) == 1)" in hub),
@@ -5488,7 +5494,7 @@ def capture_claims():
          and 'if sc.get("truncated") is not False or sc.get("since") or sc.get("since_status"):' in hub
          and 'if total != 0 or sc.get("elements_complete") is not True or els not in (None, []):' in hub
          and 'apps = _guest_manifests.manifest(_guests.of_env(env)).get("desktop_apps") or ()' in hub
-         and "desk = self.desktop_blank(tool, args, res, wid, own) if clean else None" in hub
+         and "desk = self.desktop_blank(tool, args, res, wid, own, gen) if clean else None" in hub
          and 'desk_ok = desk_read is not None and not n and desk_read[0] > every["seq"]' in sm
          and 'elif (whole or desk_ok) and not every["full"]:' in sm
          and 'every["desk"][window] = desk_read[1]' in sm
