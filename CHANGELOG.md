@@ -219,8 +219,10 @@ All notable changes to metacomputer are recorded here. The format follows
   a current call or send requests and notifications; a bounded session's end ends its connection's process; and a
   reconnect starts the next runtime under the lock a message holds while it's looked at. A connection the hub is done
   with (a bounded session's end, a reconnect, a renewal) has its input closed and gets up to 15 s to finish and sign
-  its action log by itself before any signal; the relay doesn't start finishing again on a signal that arrives while
-  it finishes, and its signer runs in a session of its own; the withheld notes' queue has a lock of its own;
+  its action log by itself before any signal (its input closed under the connection's own write lock); the relay's
+  TERM and HUP handler only notes the signal and wakes its main loop, which finishes once any signature under way is
+  done, and its signer runs in a session of its own; the withheld notes' queue has a lock of its own, and a note whose
+  send failed goes on with the connection that's current now;
   `browser_prepare` and
   a tab call naming a pid, window, app or element token aren't a tab's call alone. On a real Ubuntu computer the desktop window (no accessibility tree) and the panels' autohide strip
   (only the window's metadata) never read whole, so every window's shield from a key read outside one window never

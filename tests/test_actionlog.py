@@ -233,6 +233,43 @@ def main():
               and last.get("final") is True and verify(new[-1], base, key + ".pub")["ok"],
               (signing, exited, last.get("type"), last.get("final")))
 
+        # 11. a TERM while the relay's main thread signs every EVERY_N records (holding the log's lock): the handler
+        # only notes it; the relay finishes the signature, ends the connection and finishes, signed final
+        before = set(actionlog.files(base))
+        p = subprocess.Popen([sys.executable, os.path.join(LAB, "lib", "mcp_relay.py"), sys.executable, fake],
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env, start_new_session=True)
+        p.stdin.write((json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                   "params": {"name": "click", "arguments": {"x": 5}}}) + "\n").encode())
+        p.stdin.flush()
+        p.stdout.readline()                              # (started: its handlers in place, its log open)
+        if os.path.exists(mark):
+            os.remove(mark)
+        for i in range(actionlog.EVERY_N + 5):           # (records the main thread writes itself: the hub's refusals)
+            p.stdin.write((json.dumps({"jsonrpc": "2.0", "method": "notifications/metacomputer/refused",
+                                       "params": {"tool": "click", "args": {}, "reason": "test %d" % i}}) + "\n").encode())
+        p.stdin.flush()
+        end = time.time() + 15
+        while time.time() < end and not os.path.exists(mark):
+            time.sleep(0.05)
+        signing = os.path.exists(mark)
+        time.sleep(0.3)                                  # (the main thread waiting on its signer, holding the lock)
+        os.killpg(p.pid, signal.SIGTERM)
+        try:
+            p.wait(timeout=20)
+            exited = True
+        except subprocess.TimeoutExpired:
+            exited = False
+            os.killpg(p.pid, signal.SIGKILL)
+            p.wait()
+        new = [f for f in actionlog.files(base) if f not in before]
+        recs = [json.loads(x) for x in lines(new[-1])] if new else []
+        last = recs[-1] if recs else {}
+        check("a TERM while the relay's main thread signs (every %d records) doesn't deadlock it: the signature "
+              "completes, and the relay ends its connection and exits with its log signed final" % actionlog.EVERY_N,
+              signing and exited and sum(1 for r in recs if r.get("type") == "checkpoint") >= 2
+              and last.get("type") == "checkpoint" and last.get("final") is True
+              and verify(new[-1], base, key + ".pub")["ok"], (signing, exited, last.get("type"), last.get("final")))
+
         # Same second, a PID that grew from 4 to 5 digits: the newer file sorts last.
         order = os.path.join(td, "order", "2026-01-02")
         os.makedirs(order)

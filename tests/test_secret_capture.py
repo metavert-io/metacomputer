@@ -5125,6 +5125,111 @@ def fix25_checks():
         r.stop()
 
 
+def fix26_checks():
+    print("# review fixes, round 26 (a connection's input closes under its write lock; a withheld note isn't stranded)")
+    r = Running()
+    h = mcomp_sdk.Hub(env=dict(r.env), kind="sdk", timeout=60).connect()
+    try:
+        read(h, "list_windows", {})                      # (the hub connected to the driver: its first call)
+        real_proc = r.hub.up
+        # recheck 25 G1: the hub ends a connection while a write to it is under way
+        d = tempfile.mkdtemp(dir=TD)
+        got = os.path.join(d, "got")
+        slow_reader = ("import os, sys, time\ntime.sleep(1.5)\ndata = sys.stdin.buffer.read()\n"
+                       "open(sys.argv[1] + '.tmp', 'w').write(str(len(data)))\n"
+                       "os.replace(sys.argv[1] + '.tmp', sys.argv[1])\n")      # (whole, or not there yet)
+        p = subprocess.Popen([PY, "-c", slow_reader, got], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                             start_new_session=True)
+        p.mcomp_pgid, p.mcomp_lock, p.mcomp_wlock = p.pid, threading.Lock(), threading.Lock()
+        os.set_blocking(p.stdin.fileno(), False)
+        big = {"jsonrpc": "2.0", "method": "notifications/x", "params": {"pad": "y" * 400000}}
+        size = len(json.dumps(big, separators=(",", ":"))) + 1
+        res = {}
+        try:
+            r.hub.up = p
+            w = threading.Thread(target=lambda: res.update(sent=r.hub.send_up(big)))
+            w.start()
+            time.sleep(0.3)                              # (the write under way: the pipe full, the reader asleep)
+            r.hub._end_connection(p)                     # (as a bounded session's end, a reconnect or a renewal)
+            time.sleep(0.5)
+            open_meanwhile = not p.stdin.closed
+            w.join(20)
+            later = r.hub.send_up({"jsonrpc": "2.0", "method": "notifications/y"})
+            end = time.time() + 20
+            while time.time() < end and not os.path.exists(got):
+                time.sleep(0.05)
+            received = int(open(got).read()) if os.path.exists(got) else None
+        finally:
+            r.hub.up = real_proc
+        # (and once the hub is done with a connection, a write refuses even before its input is closed)
+        q = subprocess.Popen([PY, "-c", slow_reader, got + "2"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                             start_new_session=True)
+        q.mcomp_pgid, q.mcomp_lock, q.mcomp_wlock = q.pid, threading.Lock(), threading.Lock()
+        os.set_blocking(q.stdin.fileno(), False)
+        saved_close = r.hub._close_input
+        try:
+            r.hub.up = q
+            r.hub._close_input = lambda proc: None       # (its input not closed yet)
+            r.hub._end_connection(q)
+            early = r.hub.send_up({"jsonrpc": "2.0", "method": "notifications/z"})
+        finally:
+            r.hub._close_input = saved_close
+            r.hub.up = real_proc
+            saved_close(q)
+        end = time.time() + 20
+        while time.time() < end and not os.path.exists(got + "2"):
+            time.sleep(0.05)
+        race = {"its input stays open while the write is under way": open_meanwhile,
+                "the write went whole": res.get("sent") is True and received == size,
+                "a write after the end refuses": later is False and p.stdin.closed,
+                "a write once the hub is done with it refuses, before its input closes":
+                    early is False and os.path.exists(got + "2") and open(got + "2").read() == "0"}
+        check("recheck 25 G1: the hub closes a connection's input only under its own write lock: a write under way "
+              "goes whole first, and one that comes later refuses (never a closed or reused fd)", all(race.values()),
+              (race, received, size))
+        # recheck 25 G3: a note out of the queue while its send fails, as a reconnect flushes the (empty) queue
+        sent, calls = [], [0]
+        saved = (r.hub.action_log, r.hub.send_up, r.hub.connected)
+        r.hub.action_log, r.hub.connected = True, (lambda: True)
+
+        def failing_once(*m):
+            calls[0] += 1
+            if calls[0] == 1:                            # (this connection goes; the next one connects and flushes)
+                r.hub.up = object()
+                r.hub.flush_withheld_notes()
+                return False
+            sent.extend(m)
+            return True
+        try:
+            r.hub.send_up = failing_once
+            r.hub.withheld_note("c996.1", "get_window_state")
+            stranded = (len(r.hub.withheld_notes), [m_["params"]["id"] for m_ in sent])
+            # ...and a connection after connection that fails: the flush stops after WITHHELD_FLUSH_TRIES
+            calls[0] = 0
+
+            def failing(*m):
+                calls[0] += 1
+                if calls[0] <= 10:
+                    r.hub.up = object()                  # (another connection each time)
+                return False
+            r.hub.send_up = failing
+            r.hub.withheld_note("c996.2", "get_window_state")
+            bounded = (calls[0], len(r.hub.withheld_notes))
+        finally:
+            r.hub.action_log, r.hub.send_up, r.hub.connected = saved
+            r.hub.withheld_notes.clear()
+            r.hub.up = real_proc
+        check("recheck 25 G3: a note whose send failed while a reconnect flushed meanwhile is sent on the connection "
+              "that's current now, not stranded; a flush stops after %d tries" % mcp_hub.WITHHELD_FLUSH_TRIES,
+              stranded == (0, ["c996.1"]) and bounded == (mcp_hub.WITHHELD_FLUSH_TRIES, 1), (stranded, bounded))
+    finally:
+        try:
+            h.close()
+        except Exception:      # noqa: BLE001
+            pass
+        r.stop()
+
+
 # --- review fixes, round 8: every window's shield (its own group) ----------------------------------------------------
 def fix8_shield_state_checks():
     print("# review fixes, round 8 (every window's shield, the state): every candidate counted, forms both ways, the "
@@ -6921,6 +7026,8 @@ def main():
         safe("review fixes, round 24 (a message's own connection; a reconnect as one step)", fix24_checks)
         safe("review fixes, round 25 (the withheld notes' queue; a connection the hub is done with finishes first)",
              fix25_checks)
+        safe("review fixes, round 26 (a connection's input under its write lock; a withheld note isn't stranded)",
+             fix26_checks)
         safe("review fixes, round 16 (every window's shield: a tab's picture)", fix16_shield_checks)
         scan_checks()
     finally:

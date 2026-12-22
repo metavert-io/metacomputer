@@ -5463,16 +5463,27 @@ def capture_claims():
          and "replaced while this call ran, so its answer was " in raw("lib/hubguards/__init__.py")
          and "def fix23_checks():" in raw("tests/test_secret_capture.py")),
         ("SECURITY.md", r"When the hub is done with a connection \(a reconnect, a\s+renewal after an input reset, a bounded session's end\) it "
-         r"closes the\s+relay's input and gives it up to (\d+) s to finish and sign by itself before\s+any signal; the signer runs in a "
-         r"session of its own, and a signal that\s+arrives while the relay finishes lets it finish rather than starting over\.",
+         r"closes the\s+relay's input and gives it up to (\d+) s to finish and sign by itself before\s+any signal \(its input closed under "
+         r"the connection's own write lock, so no\s+write of the hub's lands on a closed or reused descriptor\); the signer runs\s+in a "
+         r"session of its own, and a TERM or HUP only makes the relay end its\s+connection and finish once any signature under way is done "
+         r"\(its handler\s+takes no lock and writes nothing to the log\)\.",
          lambda m: mcp_hub.RELAY_FINISH_S == float(m[1])
-         and "_wait_exit_unreaped(proc, RELAY_FINISH_S)\n            self._end_transport(proc, True)" in hub_fn("_end_connection")
-         and "proc.stdin.close()" in hub_fn("_end_connection")
+         and "self._close_input(proc)\n            _wait_exit_unreaped(proc, RELAY_FINISH_S)\n            self._end_transport(proc, True)"
+             in hub_fn("_end_connection")
+         and "proc.mcomp_input_closed = True" in hub_fn("_end_connection")
+         and "with self._write_lock(proc):\n                if getattr(proc, \"mcomp_input_closed\", False):" in hub_fn("send_up")
+         and "with self._write_lock(proc):\n            proc.mcomp_input_closed = True" in hub_fn("_close_input")
+         and "proc.mcomp_wlock = threading.Lock()" in hub_fn("connect")
+         and "if tries >= WITHHELD_FLUSH_TRIES or self.up is proc:" in hub_fn("flush_withheld_notes")
          and "self._end_connection(proc)" in hub_fn("bounded_ended")
          and "self._end_connection(old)" in hub_fn("connect") and "self._end_connection(proc)" in hub_fn("renew_after_reset")
          and "timeout=SIGN_TIMEOUT_S, start_new_session=True)" in raw("lib/actionlog.py")
-         and 'if state["finishing"]:\n            return\n        finish()' in raw("lib/mcp_relay.py")
-         and 'state["finishing"] = True' in raw("lib/mcp_relay.py")
+         and 'def on_signal(signum, _frame):\n        stop["signal"] = signum\n        try:\n            os.write(wake_w, b"x")'
+             in raw("lib/mcp_relay.py")
+         and "finish" not in raw("lib/mcp_relay.py").split("def on_signal(signum, _frame):")[1].split("signal.signal(")[0]
+         and 'if line is None:            # (woken: a TERM or HUP)' in raw("lib/mcp_relay.py")
+         and "def fix26_checks():" in raw("tests/test_secret_capture.py")
+         and "doesn't deadlock it: the signature" in raw("tests/test_actionlog.py")
          and "with self.withheld_lock:" in hub_fn("withheld_note") and "with self.withheld_lock:" in hub_fn("flush_withheld_notes")
          and "def fix25_checks():" in raw("tests/test_secret_capture.py")
          and "doesn't re-enter its finishing or cut" in raw("tests/test_actionlog.py")),

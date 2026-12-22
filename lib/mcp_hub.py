@@ -139,6 +139,7 @@ OFF_MSG = (
     "call this tool again. (This is the virtual computer, " + _guest_manifests.vm_words(_GUEST) + ", not the user's Mac.)"
 )
 WITHHELD_NOTES_MAX = 64     # action-log notes of withheld answers waiting for the next connection (oldest out first)
+WITHHELD_FLUSH_TRIES = 3    # a flush whose send failed goes on with the connection that's current now this many times
 DROPPED_MSG = (
     "The connection to the virtual computer closed during this call (the VM was stopped or restarted). "
     "Check `~/.local/bin/metacomputer status`; after a restart, element tokens from earlier reads are stale."
@@ -1451,13 +1452,12 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
         and it exits; only after RELAY_FINISH_S does whatever is left get SIGTERM, then after TRANSPORT_GRACE_S
         SIGKILL (_end_transport, which runs once: the connection's reader may be ending it too). Nothing here waits:
         a RESULT step on that connection's reader may call it. What it already sent is still read, and judged by its
-        connection (on_upstream)."""
-        try:
-            proc.stdin.close()
-        except (OSError, ValueError, AttributeError):
-            pass
+        connection (on_upstream). Its input is closed on that thread too, under its write lock (_close_input): a write
+        to it under way ends first, and none that comes later goes to a closed or reused fd."""
+        proc.mcomp_input_closed = True               # (writes from now on refuse; one under way is waited for below)
 
         def run():
+            self._close_input(proc)
             _wait_exit_unreaped(proc, RELAY_FINISH_S)
             self._end_transport(proc, True)
         threading.Thread(target=run, daemon=True, name="hub-connection-end").start()
@@ -1590,7 +1590,11 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
             return False
         data = memoryview(b"".join(json.dumps(m, separators=(",", ":")).encode() + b"\n" for m in msgs))
         try:
-            with self.w_lock:
+            # The connection's own write lock, held from taking its input's fd until the write ends: its input is
+            # closed only under it (_close_input), so a write never goes to a closed fd, or to one reused since.
+            with self._write_lock(proc):
+                if getattr(proc, "mcomp_input_closed", False):
+                    return False                     # (its input is closed: the hub is done with it)
                 fd = proc.stdin.fileno()
                 end = time.monotonic() + WRITE_TIMEOUT_S
                 while data:
@@ -1611,6 +1615,23 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
             return False
         except (BrokenPipeError, OSError, ValueError):
             return False
+
+    def _write_lock(self, proc):
+        """A connection's own write lock (made with it in connect), or the hub's for a connection made otherwise. Per
+        connection, so a write stalled on one (up to WRITE_TIMEOUT_S) holds up neither the next connection's writes nor
+        the end of its own (_end_connection closes its input on its own thread)."""
+        return getattr(proc, "mcomp_wlock", None) or self.w_lock
+
+    def _close_input(self, proc):
+        """Close a connection's input under its write lock, marked closed first: a write under way ends first (or
+        fails at its deadline), and one that comes later refuses (send_up). Waits for that lock: call it where a stalled
+        write can be waited for (the connection-ending thread, a failed handshake's, shutdown)."""
+        with self._write_lock(proc):
+            proc.mcomp_input_closed = True
+            try:
+                proc.stdin.close()
+            except (OSError, ValueError, AttributeError):
+                pass
 
     def _reset_runtime(self):
         self.app_of.clear()
@@ -1645,6 +1666,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
             except OSError as e:
                 return f"Could not start the connection to the virtual computer ({type(e).__name__})."
             proc.mcomp_lock, proc.mcomp_eof, proc.mcomp_ended = threading.Lock(), False, False
+            proc.mcomp_wlock = threading.Lock()      # (its writes and the close of its input: _close_input)
             try:
                 os.set_blocking(proc.stdin.fileno(), False)    # send_up writes with a deadline
             except (OSError, ValueError, AttributeError):
@@ -1654,10 +1676,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
             params = DEFAULT_INIT
             r = self.ask_up("initialize", params, timeout=60, force=True)
             if not r or "result" not in r:
-                try:
-                    proc.stdin.close()
-                except OSError:
-                    pass
+                self._close_input(proc)
                 self._end_transport(proc, False)     # (its reader may be doing the same: it's done once)
                 if self.up is proc:
                     self.up = None
@@ -2189,21 +2208,29 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
     def flush_withheld_notes(self):
         """The waiting withheld notes to the relay, once the connection is ready (connect calls this then). An old
         reader's thread and connect()'s may flush at once: each note is taken under withheld_lock, and sent outside
-        it; one that can't be sent goes back to the front, unless the queue filled meanwhile (then it's dropped)."""
+        it; one that can't be sent goes back to the front, unless the queue filled meanwhile (then it's dropped). When
+        a send fails because its connection went and another is ready now (a reconnect that flushed meanwhile, while
+        this note was out of the queue), the flush goes on with that one, at most WITHHELD_FLUSH_TRIES times; otherwise
+        the note waits for the next connect()'s flush."""
+        tries = 0
         while self.connected():
             with self.withheld_lock:
                 if not self.withheld_notes:
                     return
                 note = self.withheld_notes.popleft()
-            if not self.send_up(note):
-                with self.withheld_lock:
-                    kept = len(self.withheld_notes) < WITHHELD_NOTES_MAX
-                    if kept:
-                        self.withheld_notes.appendleft(note)
-                if not kept:
-                    self.note("an action-log note of a withheld answer was dropped: too many waiting for a "
-                              "connection", kind="driver answer stale")
-                return
+            proc = self.up
+            if self.send_up(note):
+                continue
+            with self.withheld_lock:
+                kept = len(self.withheld_notes) < WITHHELD_NOTES_MAX
+                if kept:
+                    self.withheld_notes.appendleft(note)
+            if not kept:
+                self.note("an action-log note of a withheld answer was dropped: too many waiting for a "
+                          "connection", kind="driver answer stale")
+            tries += 1
+            if tries >= WITHHELD_FLUSH_TRIES or self.up is proc:
+                return                               # (the same connection failed: the next connect() flushes)
 
     # --- client requests ----------------------------------------------------------------
     def reply(self, client, msg, result):
@@ -2698,10 +2725,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
         self.capture.close()                         # every handle's value dropped, every shield's record closed
         proc, self.up, self.ready = self.up, None, False
         if proc:
-            try:
-                proc.stdin.close()                   # the relay signs its log and SSH ends...
-            except Exception:
-                pass
+            self._close_input(proc)                  # the relay signs its log and SSH ends...
             self._end_transport(proc, False)         # ...within TRANSPORT_GRACE_S, else the group is killed
         for old in list(self.gen_procs.values()):    # earlier connections still finishing (a bounded session's end)
             if old is not proc:

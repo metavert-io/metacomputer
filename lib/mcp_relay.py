@@ -58,6 +58,49 @@ STALLED = ("The virtual computer didn't take this call within {} s, so the actio
            "reads are stale.")
 
 
+class LineReader:
+    """Lines from a file descriptor (the client's side), at most limit bytes each (a longer one is returned cut, as
+    readline(limit) does), b"" at its end; None once wake_fd is readable (the relay's signal handler wrote to it), so
+    a TERM or HUP while the relay waits for its client is seen by the main loop itself."""
+
+    def __init__(self, fd, wake_fd, limit):
+        self.fd, self.wake_fd, self.limit = fd, wake_fd, limit
+        self.buf, self.scanned, self.eof = bytearray(), 0, False
+
+    def _take(self, n):
+        line = bytes(self.buf[:n])
+        del self.buf[:n]
+        self.scanned = 0
+        return line
+
+    def readline(self):
+        while True:
+            i = self.buf.find(b"\n", self.scanned, self.limit)
+            if i >= 0:
+                return self._take(i + 1)
+            self.scanned = min(len(self.buf), self.limit)
+            if len(self.buf) >= self.limit:
+                return self._take(self.limit)
+            if self.eof:
+                return self._take(len(self.buf))
+            try:
+                ready = select.select([self.fd, self.wake_fd], [], [])[0]
+            except InterruptedError:
+                continue
+            if self.wake_fd in ready:
+                return None
+            try:
+                chunk = os.read(self.fd, 1 << 16)
+            except InterruptedError:
+                continue
+            except OSError:
+                chunk = b""
+            if not chunk:
+                self.eof = True
+            else:
+                self.buf += chunk
+
+
 def session_info():
     pid = os.getpid()
     table = owners.ps_table()
@@ -138,10 +181,7 @@ def main(cmd):
             "content": [{"type": "text", "text": text}], "isError": True,
             "structuredContent": mcp_hub.HANDOFF_REFUSED}}) + "\n").encode())
 
-    state = {"finishing": False}
-
     def finish(*_):
-        state["finishing"] = True       # (read by on_signal, which takes no lock)
         with plock:
             for key, tool in list(pending.items()):
                 log.result(json.loads(key), tool, {"error": {"message": DROPPED}}, own=True)
@@ -150,18 +190,20 @@ def main(cmd):
         if events is not None:
             events.flush_async(3.0)
 
+    # A TERM or HUP: the handler only notes it and wakes the main loop (a byte on a pipe of its own), then returns.
+    # It takes no lock and doesn't touch the log: Python runs it in the main thread between two steps of whatever
+    # that thread was doing, which may hold the log's lock while it signs (every EVERY_N records, or finishing). The
+    # main loop, back in its own step, ends the connection and finishes, after any signing under way.
+    stop = {"signal": None}
+    wake_r, wake_w = os.pipe()
+    os.set_blocking(wake_w, False)
+
     def on_signal(signum, _frame):
-        # A TERM or HUP while finish() runs (the hub closed this relay's input, then, its wait over, ended what was
-        # left): finish() holds its locks and may be signing, so the handler doesn't re-enter it or take a lock; the
-        # running finish() completes and the relay exits as it would have.
-        if state["finishing"]:
-            return
-        finish()
+        stop["signal"] = signum
         try:
-            proc.terminate()
+            os.write(wake_w, b"x")
         except OSError:
             pass
-        os._exit(128 + signum)
 
     signal.signal(signal.SIGTERM, on_signal)
     signal.signal(signal.SIGHUP, on_signal)
@@ -233,9 +275,13 @@ def main(cmd):
 
     t = threading.Thread(target=downstream, daemon=True)
     t.start()
-    inp = sys.stdin.buffer
+    inp = LineReader(sys.stdin.buffer.fileno(), wake_r, MAX_MSG + 1)
     while True:                     # client -> VM
-        line = inp.readline(MAX_MSG + 1)
+        if stop["signal"] is not None:
+            break
+        line = inp.readline()
+        if line is None:            # (woken: a TERM or HUP)
+            break
         if not line:
             break
         if len(line) > MAX_MSG and not line.endswith(b"\n"):
@@ -314,10 +360,27 @@ def main(cmd):
         proc.stdin.close()          # nothing was ever buffered in it: every write went through to_vm()
     except (OSError, ValueError):
         pass
-    rc = proc.wait()
+    ending = None
+    while True:                     # (the VM's end; a TERM or HUP meanwhile ends it, and the relay finishes)
+        if stop["signal"] is not None and ending is None:
+            ending = time.monotonic()
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+        elif ending is not None and time.monotonic() - ending > 3:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+        try:
+            rc = proc.wait(timeout=0.2)
+            break
+        except subprocess.TimeoutExpired:
+            continue
     t.join(timeout=5)
     finish()
-    return rc
+    return 128 + stop["signal"] if stop["signal"] is not None else rc
 
 
 if __name__ == "__main__":

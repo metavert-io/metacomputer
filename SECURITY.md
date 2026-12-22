@@ -93,8 +93,11 @@ How it resists tampering:
   verification. When the hub is done with a connection (a reconnect, a
   renewal after an input reset, a bounded session's end) it closes the
   relay's input and gives it up to 15 s to finish and sign by itself before
-  any signal; the signer runs in a session of its own, and a signal that
-  arrives while the relay finishes lets it finish rather than starting over.
+  any signal (its input closed under the connection's own write lock, so no
+  write of the hub's lands on a closed or reused descriptor); the signer runs
+  in a session of its own, and a TERM or HUP only makes the relay end its
+  connection and finish once any signature under way is done (its handler
+  takes no lock and writes nothing to the log).
 
 Typed text, values and scripts are recorded as their length only.
 `ACTION_LOG_TEXT=keep` records them in full; only do that when you can keep
