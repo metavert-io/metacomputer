@@ -8,8 +8,11 @@ the ops SSH connection's stdin, so nothing is quoted on either side:
      timeout, max_output, desktop, args, script_bytes, and optionally env (up to
      16 more variables for the script, names from an allowlist: MCOMP_CLAUDE_*,
      CLAUDE_*, ANTHROPIC_*; how `metacomputer claude` hands over a token without
-     putting it in the script, its arguments or a command line);
-  3. the script itself (script_bytes bytes).
+     putting it in the script, its arguments or a command line), and for a confined
+     --read-only run confine: true and confine_bytes;
+  3. for a confined run, the guest's confinement program (confine_bytes bytes: its manifest's
+     parts.read_only_confine, sent with every run, so a computer built before it gets it too);
+  4. the script itself (script_bytes bytes).
 
 The Mac then keeps stdin open until the answer arrives. The script runs with
 bash, from a fixed path in a private folder, in its own process group. Its
@@ -21,7 +24,9 @@ stream its size, SHA-256 and the kept bytes (base64).
 
 - Timeout: the script's process group gets SIGTERM, then SIGKILL 3 s later if
   any of it is left, while its output is still read. The answer waits until the
-  whole group is gone, not just bash.
+  whole group is gone, not just bash. A confined run's confinement program, which
+  leads the run's session and ends its processes itself, gets them by its pid,
+  SIGKILL after CONFINED_KILL_AFTER (longer than its own end).
 - Stdin closes early (the Mac's command was interrupted or lost the
   connection): the same, reported as "cancelled", and this exits only after it.
 - After the script's own process ends, its output is read for DRAIN_S more.
@@ -32,6 +37,16 @@ stream its size, SHA-256 and the kept bytes (base64).
 - desktop: load the XFCE session's environment (DISPLAY, XAUTHORITY, the
   session bus, XDG variables) and its accessibility settings, so programs the
   script starts open on the desktop and Cua Driver can read them.
+- confine: the script runs only through the confinement program, never by itself:
+  `python3 -I PROGRAM --status-fd N -- bash ...`, from the same private folder. It
+  writes its lines on that descriptor (a pipe read here once it has ended): "ok ABI
+  NETWORK" right before the script starts, confined, or "fail STEP DETAIL" when it
+  couldn't confine it (nothing ran); then, once it has ended the run's processes,
+  "end clean", "end kept" (its scratch folder not all removed in time), or "end
+  left N" / "end unknown" when it couldn't. The answer then carries "confined"
+  ({landlock, network, end: clean, kept, left or unknown (no end line)}), or is
+  the error confine_failed with that step; a run that ended with
+  neither ok nor fail is confine_failed too (step no_report).
 
 The Mac treats everything this prints as untrusted (vm_shell.py validates
 it). Python 3 standard library only.
@@ -55,9 +70,17 @@ MACOS_SESSION_READY = "/opt/metacomputer/bin/session-ready"     # a macOS guest'
 DESKTOP_KEYS = ("DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "WAYLAND_DISPLAY")
 CHUNK = 1 << 16
 KILL_AFTER = 3.0   # SIGTERM grace for the script's process group
+CONFINED_KILL_AFTER = 22.0  # ...for a confined run's: longer than its confinement program's whole end (its END_S,
+                            # then REMOVE_S, plus its start), and inside the Mac's 30 s wait past the timeout
 KILL_WAIT = 2.0    # after SIGKILL, how long to wait for the group to be gone
 DRAIN_S = 0.5      # output still read after the script's own process ends
 MAX_HEADER = 1 << 20   # the request header's line, read with this cap before it's parsed
+MAX_CONFINE = 1 << 20  # the confinement program's bytes
+CONFINE_NAME = "confine.py"     # its fixed name in the run's private folder, beside "script"
+STATUS_MAX = 4096      # what's read of its status lines
+CONFINE_STEP = re.compile(r"[a-z][a-z_]{0,31}")
+CONFINE_NETWORK = ("web", "none")
+CONFINE_END = ("clean", "left", "kept", "unknown")
 # Header "env": the only names a script may be given that way. An allowlist, so nothing that changes how a program
 # runs (PATH, BASH_ENV, LD_*, PYTHON*, ...) can arrive through it. vm_shell.py checks the same before sending.
 ENV_NAME = re.compile(r"(?:MCOMP_CLAUDE|CLAUDE|ANTHROPIC)_[A-Z0-9_]{1,56}")
@@ -157,6 +180,13 @@ def signal_group(pgid, sig):
         pass
 
 
+def signal_pid(pid, sig):
+    try:
+        os.kill(pid, sig)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
 def sweep(base):
     """Remove this user's run folders over a day old (left by a runner that was killed)."""
     try:
@@ -173,6 +203,41 @@ def sweep(base):
             pass
 
 
+def confine_status(data):
+    """The confinement program's status lines: (ok, fail, end). ok: {"landlock": ABI, "network": "web"|"none"} from
+    "ok ABI NETWORK"; fail: (step, detail) from "fail STEP DETAIL"; end: "clean" from "end clean", "kept" from "end
+    kept", "left" from "end left N", else "unknown" (no end line: its end didn't finish, or "end unknown"). Anything
+    else is no line at all."""
+    ok = fail = end = None
+    for line in data.decode("ascii", "replace").split("\n")[:8]:
+        words = line.split(" ", 2)
+        if words[0] == "fail" and len(words) >= 2 and CONFINE_STEP.fullmatch(words[1]) and fail is None:
+            fail = (words[1], words[2][:300] if len(words) > 2 else "")
+        elif (words[0] == "ok" and len(words) == 3 and words[1].isdigit() and len(words[1]) <= 3
+              and 1 <= int(words[1]) and words[2] in CONFINE_NETWORK and ok is None):
+            ok = {"landlock": int(words[1]), "network": words[2]}
+        elif words[0] == "end" and end is None:
+            end = ("clean" if words[1:] == ["clean"] else "kept" if words[1:] == ["kept"]
+                   else "left" if len(words) == 3 and words[1] == "left"
+                   and words[2].isdigit() and len(words[2]) <= 7 and int(words[2]) > 0 else "unknown")
+    return ok, fail, end or "unknown"
+
+
+def read_status(fd):
+    """Whatever is waiting on the status pipe (its writers are gone or never wrote), bounded."""
+    out = b""
+    try:
+        os.set_blocking(fd, False)
+        while len(out) < STATUS_MAX:
+            chunk = os.read(fd, STATUS_MAX - len(out))
+            if not chunk:
+                break
+            out += chunk
+    except OSError:
+        pass
+    return out
+
+
 def emit(obj):
     try:
         sys.stdout.write(json.dumps({"metacomputer_sh": 1, **obj}) + "\n")
@@ -181,17 +246,21 @@ def emit(obj):
         pass
 
 
-def collect(proc, timeout, cap, cancel):
+def collect(proc, timeout, cap, cancel, kill_after=KILL_AFTER, by_pid=False):
     """The script's whole lifecycle, in one loop that never blocks on its output:
     - stdout and stderr are read as they come, into bounded captures;
     - the deadline and cancel (set when the Mac's side is gone) are checked whether
       or not the script still has its output open;
     - to stop the script, its process group gets SIGTERM, then SIGKILL once
-      KILL_AFTER has passed, and its output is still read meanwhile, so a TERM
-      handler that prints a lot isn't blocked;
+      kill_after (KILL_AFTER, a confined run's CONFINED_KILL_AFTER) has passed,
+      and its output is still read meanwhile, so a TERM
+      handler that prints a lot isn't blocked; by_pid (a confined run): the
+      confinement program alone, by its pid (it leads the run's session, and
+      ends the run's processes itself);
     - it returns once the script's own process has ended and its output is read
       (or DRAIN_S has passed), and, when it was being stopped, once its whole group
-      is gone (or KILL_WAIT after SIGKILL): its own process ending isn't enough.
+      (by_pid: the program) is gone (or KILL_WAIT after SIGKILL): its own process
+      ending isn't enough.
     Returns (captures, "timeout" | "cancelled" | None, held_open)."""
     caps = {"stdout": Capture(cap), "stderr": Capture(cap)}
     sel = selectors.DefaultSelector()
@@ -200,6 +269,7 @@ def collect(proc, timeout, cap, cancel):
         sel.register(f.fileno(), selectors.EVENT_READ, name)
     deadline = time.monotonic() + timeout
     exited_at = term_at = kill_at = why = None
+    send = signal_pid if by_pid else signal_group
     try:
         while True:
             now = time.monotonic()
@@ -207,13 +277,14 @@ def collect(proc, timeout, cap, cancel):
                 exited_at = now
             if why is None and exited_at is None and (cancel.is_set() or now >= deadline):
                 why = "cancelled" if cancel.is_set() else "timeout"
-                signal_group(proc.pid, signal.SIGTERM)
+                send(proc.pid, signal.SIGTERM)
                 term_at = now
-            group_gone = term_at is not None and not group_alive(proc.pid, proc)
+            group_gone = term_at is not None and (proc.poll() is not None if by_pid
+                                                  else not group_alive(proc.pid, proc))
             if exited_at is None and proc.returncode is not None:
                 exited_at = now
-            if term_at is not None and kill_at is None and not group_gone and now >= term_at + KILL_AFTER:
-                signal_group(proc.pid, signal.SIGKILL)
+            if term_at is not None and kill_at is None and not group_gone and now >= term_at + kill_after:
+                send(proc.pid, signal.SIGKILL)
                 kill_at = now
             killed_long_ago = kill_at is not None and now >= kill_at + KILL_WAIT
             if exited_at is not None:
@@ -264,6 +335,17 @@ def main():
         hdr = json.loads(line)
         if not isinstance(hdr, dict):
             raise ValueError("the request header isn't an object")
+        confine = hdr.get("confine", False)
+        if type(confine) is not bool:
+            raise ValueError("confine isn't true or false")
+        helper = b""
+        if confine:
+            m = hdr.get("confine_bytes")
+            if type(m) is not int or not 0 < m <= MAX_CONFINE:
+                raise ValueError(f"confine_bytes isn't a size up to {MAX_CONFINE}")
+            helper = inp.read(m)
+            if len(helper) != m:
+                raise ValueError(f"expected {m} bytes of the confinement program, got {len(helper)}")
         n = int(hdr["script_bytes"])
         script = inp.read(n)
         if len(script) != n:
@@ -286,14 +368,27 @@ def main():
     sweep(base)
     d = tempfile.mkdtemp(prefix="mcsh.", dir=base)
     try:
-        path = os.path.join(d, "script")   # fixed: nothing else lives in this folder
+        path = os.path.join(d, "script")   # fixed: nothing else lives in this folder (but the confinement program)
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "wb") as f:
             f.write(script)
+        argv = ["bash", "--noprofile", "--norc", path, *[str(a) for a in hdr.get("args") or []]]
+        status_r = status_w = None
+        if confine:
+            prog = os.path.join(d, CONFINE_NAME)
+            fd = os.open(prog, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "wb") as f:
+                f.write(helper)
+            status_r, status_w = os.pipe()
+            argv = [sys.executable or "python3", "-I", prog, "--status-fd", str(status_w), "--", *argv]
         t0 = time.monotonic()
-        proc = subprocess.Popen(["bash", "--noprofile", "--norc", path, *[str(a) for a in hdr.get("args") or []]],
-                                cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, start_new_session=True)
+        try:
+            proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, start_new_session=True,
+                                    pass_fds=(status_w,) if confine else ())
+        finally:
+            if status_w is not None:
+                os.close(status_w)
         cancel, done = threading.Event(), threading.Event()
 
         def watch():   # stdin closes before the answer only if the Mac's side is gone
@@ -309,14 +404,24 @@ def main():
                 cancel.set()   # collect() stops the script and waits until its group is gone
 
         threading.Thread(target=watch, daemon=True).start()
-        caps, why, held = collect(proc, timeout, cap, cancel)
+        caps, why, held = collect(proc, timeout, cap, cancel, CONFINED_KILL_AFTER if confine else KILL_AFTER,
+                                  by_pid=confine)
         done.set()
         rc = proc.poll()
         status = why or "exited"
         code = None if rc is None else 128 - rc if rc < 0 else rc
+        extra = {}
+        if confine:
+            ok, failed, end = confine_status(read_status(status_r))
+            os.close(status_r)
+            if failed or (ok is None and status == "exited"):
+                step, detail = failed or ("no_report", f"it ended (exit code {code}) without saying it had confined it")
+                emit({"status": "error", "code": "confine_failed", "step": step, "message": detail})
+                return 2
+            extra = {"confined": ok and {**ok, "end": end}}
         emit({"status": status, "exit_code": code if status == "exited" else None,
               "duration_s": round(time.monotonic() - t0, 3), "desktop": desktop, "held_open": held,
-              "stdout": caps["stdout"].summary(), "stderr": caps["stderr"].summary()})
+              "stdout": caps["stdout"].summary(), "stderr": caps["stderr"].summary(), **extra})
         return 0
     except Exception as e:  # report it rather than leave the Mac without an answer
         emit({"status": "error", "code": "internal", "message": f"{type(e).__name__}: {e}"[:300]})

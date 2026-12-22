@@ -715,7 +715,7 @@ or Keychain is read or touched.
   live view, and no input reset tried in the guest; for `macos approve` from an agent its own steps (run it in Terminal
   on the Mac's screen; it ends the handoff itself), never `handoff done`, and `--for approval` where the guest has none
   is refused; the default guest keeps its words and its reset. What the guest needs is worked out before anything is
-  recorded.
+  recorded. `input-reset --json` on a macOS computer (none needed) still prints one JSON object.
 - A handoff's commands name the computer (lib/handoff.py `cli_words`) when a command that names none wouldn't reach it:
   a macOS VM's and a non-default Ubuntu VM's (`view --open`, `handoff done` and `cancel`, the input-reset note, the
   needs_you action), `MCOMP_CONFIG=FILE` for a settings file elsewhere; the default computer's stay bare, and with
@@ -894,7 +894,7 @@ scanned there too.
 
 ## What waits during a handoff, whoever runs it: `tests/test_acting.py`
 
-`python3 tests/test_acting.py` (about 465 checks, two minutes) needs no VM. `tests/acting.py` sorts every program
+`python3 tests/test_acting.py` (688 checks, two minutes) needs no VM. `tests/acting.py` sorts every program
 tests/entrypoints.py finds, each of its subcommands (its callers' lines and one for each subcommand or form its parser
 declares) and every command of bin/metacomputer's dispatch by what it does to a computer: it changes one itself (and
 must wait; the folder watcher and the recorder's stream among them), it changes what several computers use (a volume,
@@ -1546,13 +1546,15 @@ so your own sinks get nothing. It changes nothing in the VM (a test page in
 
 ## Optional hardening: `tests/test_actionlog.py`, `tests/test_options.py`
 
-`python3 tests/test_actionlog.py` needs no VM (20 checks). It writes logs to a
+`python3 tests/test_actionlog.py` needs no VM (23 checks). It writes logs to a
 temporary folder, then tampers with them: an edited record, an edited record
 with its hash recomputed, a deleted record, a cut-off end, a log signed
 with another key, and records added to a closed log, with and without a
 replayed copy of its final checkpoint (or an earlier one).
 It also runs the relay against a fake driver and checks that
-messages pass through unchanged.
+messages pass through unchanged, and that the hub's own records (the replay
+guard's `uncertain_outcome` and `replay_refused`) are logged with their known
+fields only: no text, no arguments, nothing of another kind.
 
 `MCOMP_CONFIG=test-vm.env python3 tests/test_options.py [A] [B] [C] [D] [F] [G]` runs against
 a running **test** VM. It switches the VM's SSH and driver settings through the
@@ -1586,7 +1588,7 @@ The GUI suite also runs under the `desktop` profile: put
 
 ## The shell channel: `tests/test_vm_shell.py`, `tests/test_options.py F`
 
-`python3 tests/test_vm_shell.py` needs no VM (98 checks). `bash -c` stands in
+`python3 tests/test_vm_shell.py` needs no VM (128 checks, about a minute and a half). `bash -c` stands in
 for SSH, so the Mac's half (`lib/vm_shell.py`) and the VM's half
 (`lib/vm_shell_guest.py`) both run locally; a fake, hostile VM stands in for
 the rest. It checks:
@@ -1614,6 +1616,19 @@ the rest. It checks:
 - control characters reach a terminal only escaped (checked on a
   pseudo-terminal), `--raw` passes them, a pipe gets exact bytes, and the
   VM's diagnostics are escaped in messages;
+- the `--read-only` confinement's Mac side: the confined answer's schema (`confined` with its `end`, 13 malformed
+  reports and 7 malformed refusals rejected), the Mac's words for every step the program can name, the VM half's strict
+  reading of its status lines (26 cases: `ok`, `fail` and the first `end` line), a confined run's grace longer than the
+  confinement's whole end and inside the Mac's wait, and the program sent being the computer's guest's own part, byte
+  for byte (none for a guest without one); end to end, the real program on the Mac fails closed (125, `kind` `confine`,
+  nothing ran), a confined run's request carries the program after the header (its size and SHA-256 checked), runs that
+  aren't `--read-only` send none, a run without a network gets a note, an end that left processes, kept its scratch
+  folder or wasn't reported gets one in the Mac's words (the script's exit code kept), a Landlock older than ABI 3 is
+  refused in the Mac's words, `confine_failed` maps to a refusal and is logged, malformed answers exit 255, and a part
+  that can't be read refuses; the VM half with stand-in programs (`ok`, `none`, `fail`, silent, garbage, an end that
+  left processes, a kept scratch folder, no end line, a slow end): the program run as `python3 -I` with the script
+  beside it, nothing left behind, every failure a refusal, a timeout still confined and the program alone signalled (by
+  its pid, not its group), an end slower than `KILL_AFTER` still reported, and six bad requests refused;
 - another session's claim refuses a run, `--read-only` and `--override` still
   run, and a run claims the computer; the check and claim wait for the owners
   lock; concurrent claim writes don't collide; a claim that can't be written
@@ -1810,8 +1825,37 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   paths, what a VM's guest is built from, a provider's VM's first-boot data, refused for a guest without any); and no
   shared code (bin/, scripts/, lib/ but lib/guestkit, install.sh, get.sh, sinks/, bench/ but its tasks, results and
   guest side, the agents' folders, tools/) names a guest, the lint's pattern tried on known lines first and every
-  allowance still needed and saying why. The guest's own behaviour is the existing suites' (guests/ubuntu/README.md
-  lists them), on the moved files.
+  allowance still needed and saying why. The live view's restart program (parts.live_view_reset): declared by the
+  default guest and not by macOS, a hostile path refused, bash's lookup of it; session-init starts x11vnc with
+  `-allinput`, and the program starts it with exactly session-init's flags on either listen address; its backlog read
+  from `ss` (the live view's port only, with or without the State column; none, junk, `ss` failing) and its command line
+  refused before anything is read. The guest's own behaviour is the existing suites' (guests/ubuntu/README.md lists
+  them), on the moved files. The `--read-only` confinement (`parts.read_only_confine`; 45 checks): its seccomp program
+  decoded and run in a BPF interpreter for aarch64 and x86_64 at each Landlock ABI from 3 to 7 (227 cases: another
+  architecture and x32 killed, every refused call EPERM, sockets by family, type (its flags masked) and protocol (no
+  MPTCP, SCTP, UDP-Lite, raw or seqpacket), `listen`, signals only 0 or to its own group, a thread's by ABI (0 or SIGURG
+  below 6, any from 6), never a stop or continue (SIGCONT to SIGTTOU) by `kill`, `tkill`, `tgkill`, the queued calls,
+  `pidfd_send_signal`, `clone`'s end signal, `PR_SET_PDEATHSIG` or `F_SETSIG`, `clone3` and `timer_create` ENOSYS,
+  `setpgid` only to a new group, the `fcntl` and `ioctl` commands it refuses, `MSG_FASTOPEN`, the plain calls allowed;
+  loads inside `seccomp_data`, forward jumps only, a return last), no program or Landlock plan below ABI 3, its system
+  call tables per architecture, its Landlock structures and rights at each ABI, every step before exec in order and each
+  of 23 failures ending at its own step without running the command, and the program's parent in real processes on the
+  Mac with a stand-in kernel (the exit code relayed, the run's processes in a session its parent leads, each group the
+  run's own, what the script left in its group ended, a stop signal ending the run at once; by session: a chain that
+  forks as fast as it can (`f(){ f & wait; }; f`, each in its own group) stopped while it grows, and a 300-generation
+  `setpgid` chain left by a script that ended, every process ended and `end clean`, each stopped before any is killed;
+  with a stand-in session, a stopped process continued by another (the re-check's SIGCONT loop) found running and
+  stopped again, and a fork that lands between two looks stopped before it's killed (two full looks in a row decide),
+  and one still running when the killing starts stopped before it's killed; 50 orphans reaped while the script runs,
+  none a zombie; a process it can't end reported as `end left N` with the scratch folder kept; a folder of 5000 files
+  removed until its deadline, inside the folder too, and a run whose removal ran out of time reported as `end kept`; the
+  scratch folder removed without following a link, a folder it can't read swapped for a link never changed through it;
+  each refusal exit 97 with its status line), a link where a folder was listed refused when it opens one, its real
+  descriptor closer keeping only the status descriptor, a process of the session read from a stand-in `/proc` (every
+  thread's state; one still running with a stop or kill pending counted as running); the program itself on the Mac fails
+  closed. Its live check on a running computer is `metacomputer sh --read-only --timeout 120 --file
+  tests/live/read_only_confine_check.sh` (77 checks): one line per check, `ALL PASSED` or the number that failed; it
+  leaves two processes for the run's end to stop, which `pgrep -af mcomp-outlive` must not find afterwards.
 - `python3 tests/test_guest_profiles.py`: `lib/guest_profiles.py`, which makes and deletes browser profile
   folders inside the VM (`metacomputer browser profiles --new|--delete`), run against a temporary home and a
   stand-in `/proc`. A profiles folder that is a link (to the home folder), a link further up the way, and a profile
@@ -1862,7 +1906,7 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
 - `python3 tests/test_build_refusals.py` (12 checks): each refused `build` (the VM
   exists without `--replace`, a bad `EXTRA_PACKAGES` or `VIRTUAL_AUDIO`) leaves every
   key and `known_hosts` byte for byte unchanged and deletes nothing.
-- `python3 tests/test_handoff.py` (347 checks, about two minutes): `metacomputer handoff` and
+- `python3 tests/test_handoff.py` (433 checks, about four minutes): `metacomputer handoff` and
   `view --open`, with stand-ins (no VM). The handoff: open, done from elsewhere (the
   waiting command returns 0 with the user's note escaped), cancel (4), the time limit
   (124, recorded once even with nobody waiting), a stopped waiter (5) and `wait`, Enter,
@@ -1893,7 +1937,41 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   saying so, a failed reset still opening it with what to run, waiting for acting calls in flight and, when one is
   still running or that can't be known, removing nothing and saying the reset is pending, and `view --open`'s rules
   (the lock held exclusively; never with an agent call in flight or `MCP_HUB=off`; no other active controller or open
-  handoff unless at the user's own terminal; before Screen Sharing opens), `secrets approve` of a waiting one-time code request stopped too
+  handoff unless at the user's own terminal; before Screen Sharing opens), the live view's server
+  (lib/live_view_reset.py, a stand-in guest that reads the program it's sent): its one line parsed strictly (a backlog
+  or unknown, how the server ran, what was done; garbage, another word, a second line, too long a number and escapes
+  refused), the program sent to `python3 -I -` with the limit and `--upgrade` or `--check`, its answer read with
+  limits (SSH failing, not its line, too long, too slow: after a restart was asked for, "may have restarted"), the
+  deadline from SSH's connect time for the place, the person's line for each outcome (fallen behind: how many KB were
+  waiting and to reconnect; failed with none running; couldn't restart for the setting alone), opening a handoff
+  running it once after the input reset and the announcement, with the handoff open and the dispatch lock held shared
+  (not exclusively), one line saying it checks and its own line before the instructions, and the time limit counted
+  from when it ended (nothing said when there's nothing to do; a note for SSH failing or an answer with escapes, the
+  handoff open anyway; not tried with `--transport 0`, where a guest with only the live view's part gets its note; no
+  "checking" line without a transport; nothing sent once that handoff has ended or another is open; its wait for the
+  guest HANDOFF_S at most), its first record covering the checks (CHECKS_S more, capped at 2 h, valid at the longest
+  limit), so a 30 s limit with a slower check stays open through it (an acting call refused, a `status` not ending it)
+  and then gives the whole 30 s, start_clock never past 2 h from the first record nor for one that has run out, and a
+  stop (mid-check, during the input reset, or just after the record is written) showing the handoff before exit 5
+  (announced then too when it hadn't been: needs_you and handoff_opened recorded; the input reset's line as it would
+  have been where that's known: none for a guest without one, the SSH problem without SSH; a stop while the
+  announcement waits for a sink that never answers recording each event once, not again when it's shown, nor waiting
+  then for the announcement of an `events.json` changed by hand; a second stop as a held-back one is let go standing
+  for both, nothing stale raised later), `view --open` running it before Screen Sharing opens (each outcome said
+  before it opens, none of the VM's text in the output; from an agent under the dispatch lock held to the answer, only
+  a read while another controller is active, nothing during a handoff or when one opens while it looks; at the user's
+  own terminal always; for a guest without an input reset too, and only that part), `input-reset` (an agent's only
+  reads it and says on stderr what the person can run, the count alone on stdout; the user's own restarts with
+  `--upgrade`, during their handoff too; `--check` only reads; `--json` one object, at exit 4 too; `--json --check` a
+  usage error; exit 1 when it couldn't be checked; nothing at all past exit 3 or 4 (a guest with devices whose
+  dispatch lock isn't let go or whose agent call runs: the live view's part never asked for, `--json` one object
+  saying not now and why); the live view's part looking at the handoff again under the dispatch lock held shared (a
+  lock not let go: not now, nothing sent; during a handoff an agent's refused, a `--check` reading, the user's own
+  restarting); for a guest whose manifest has only the live view's part: that part alone, a note instead of a count,
+  the handoff rule the same and under the dispatch lock (a handoff being opened seen; exit 3 when the lock isn't let
+  go), and bin/metacomputer stopping up front only for a guest with neither part), and an interrupted wait ending its
+  SSH command's process group (the live view's and the input reset's),
+  `secrets approve` of a waiting one-time code request stopped too
   (`--json` before or after the id, `--scope`, a list that can't be read, an id it doesn't show) while an approval
   the list shows as another kind goes on, `give`, `fill --request` and a code `approve` passing this VM to the vault
   (and `approve` naming another VM refused), a fill naming another VM refused, a handoff that can't open
@@ -1946,10 +2024,14 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   `put` at the user's own terminal go ahead and say why; `HANDOFF_HELD=1` in the environment and an `MCOMP_HUB_PID`
   that isn't this VM's hub skip nothing; with a stand-in hub holding the hub's record and the dispatch lock
   exclusively, its own child gets through at once when no handoff is open (and is refused when one is), while a
-  grandchild with the same `MCOMP_HUB_PID` waits for the lock and is refused; `sh --read-only` from an agent session
-  (no terminal, or a terminal of its own) is refused (125, nothing run), also when the handoff opens after its first
-  look (the dispatch gate), the user's own at a pseudo-terminal runs (also with the script on stdin and their terminal
-  on stderr, while an agent session's that way is refused), and with no handoff open it runs as before.
+  grandchild with the same `MCOMP_HUB_PID` waits for the lock and is refused; on a guest that confines `--read-only`
+  (a stand-in VM that answers as a confined run), an agent session's `sh --read-only` goes ahead during a handoff,
+  sent with its confinement, without waiting for the dispatch lock a handoff holds, and is refused (125, with the
+  handoff's words) when its confinement fails in the guest; on a guest that doesn't, `sh --read-only` from an agent
+  session (no terminal, or a terminal of its own) is refused (125, nothing run), also when the handoff opens after
+  its first look (the dispatch gate), the user's own at a pseudo-terminal runs (also with the script on stdin and
+  their terminal on stderr, while an agent session's that way is refused), and with no handoff open it runs as
+  before.
   `guest_command_checks` (a stand-in VM runner and ssh that notes every run): `record start` with a frame rate that
   carries a command, 0, 999 or a name with a quote refused before anything reaches the VM (with `RECORD_TO=guest`
   too); a forged `_record-pipe` (no such command now) refused with nothing sent, while `record start` streams with
@@ -2153,7 +2235,7 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   builds a small program named `codex` to stand for one. The vault suites use the TEST
   build's `MCOMP_VAULT_TEST_IGNORE_AGENT=1` for that, and test_secrets checks the refusal
   with it unset.
-- `python3 tests/test_bench_workdir.py` (12 checks): the benchmark's work folder is a
+- `python3 tests/test_bench_workdir.py` (70 checks): the benchmark's work folder is a
   fresh private one, and a `claude` planted in the old shared path, the shim folder or a
   relative PATH entry is never run; after a Codex session, the trust table Codex saved for the
   run's folder is undone (the file put back exactly, its mode kept) only when it's the only change. `--agent gemini`,
@@ -2166,7 +2248,9 @@ VM's, as they did with fixed numbers (1, 59994, ...). For the same reason `test_
   a .env in Hermes's installation or the managed /etc/hermes (.env, config.yaml) is there or `hermes --version` names
   no install directory (the file named), and their events read as
   Claude's (names, Bash for their shells, errors, tokens with no cost). The session's `metacomputer` and `mcomp`
-  launchers run this checkout's command with your HOME, and the skill names them.
+  launchers run this checkout's command with your HOME, and the skill names them. `--key-guard`: `off` by default,
+  passed to the session's bridge as `MCOMP_KEY_GUARD` (`off` for a switches record without it), and shown in the
+  report's header (a run from before the switch as `off (not recorded)`) and its public summary.
 - `python3 tests/test_bench_checks.py` (96 checks, a few seconds): the benchmark's check
   readers on made-up ODF and OOXML files (what shows in bold, sheets by name, a chart
   frame's size from LibreOffice's inches, a chart object that doesn't parse, `.xlsx`
@@ -2399,7 +2483,7 @@ registry live in a temporary folder):
 
 ## The hub and the coordinate guard: `tests/test_hub.py`, `tests/test_options.py G`
 
-`python3 tests/test_hub.py` needs no VM (509 checks, about 4 min). A stand-in
+`python3 tests/test_hub.py` needs no VM (548 checks, about 4 min). A stand-in
 driver speaks MCP over stdio, keeps element tokens, driver sessions and
 recordings for as long as it runs, and logs every message it gets; the test
 moves its windows around in a file. Hubs run in a thread of the test (so their
@@ -2619,6 +2703,13 @@ insides can be checked) or as their own process, in a temporary RUN_DIR. It chec
   (Without the hub's pacing call these checks fail.)
 - bounded mode: `launch_app` by path; when the session ends its clients stay
   ended and a later client gets a new driver connection;
+- uncertain outcomes (`REPLAY_GUARD`): a marker an earlier hub left in its state
+  folder refuses a covered call on its window from the start
+  (`uncertain_outcome_replay`, nothing sent) and is removed; after a read the call
+  goes, a driver `effect: unverifiable` puts the hub's note first, the same call
+  again is refused, and a read with a query lets it go again; with the action
+  log on, the marker's record, made before any driver connection, reaches the
+  log once one is ready;
 - the action log through the hub (the real relay in front of the stand-in): one
   file, each call naming its client, refusals logged with the client and without
   the value, none of the hub's notes reaching the driver, a final signature that
@@ -2704,7 +2795,23 @@ insides can be checked) or as their own process, in a temporary RUN_DIR. It chec
   clicks (a shift-click, a Bold button), typing (newlines too), Return and Ctrl+A
   between pixel steps, pixels before such a step and role/name targets after it
   pass; with more windows open than a layout keeps, pixels are refused
-  (`too_many_windows`) and role/name targets pass.
+  (`too_many_windows`) and role/name targets pass;
+- the key guard (`KEY_GUARD`): the setting (on, note, off; note by default and for an unknown value; in the hub's
+  status); a tree read asks for one window list right before it goes; with `on`, keys and typing with no element or
+  point to a window whose title changed since the session's read are refused (`window_changed_since_read`, effect,
+  hint, the read as `next_call` in that session, no title in its words, no key reaching the driver), with `type_text`,
+  `press_key` and `hotkey` alike, and allowed again after a fresh read; a change only in the document's modified marker
+  passes, and so does a change after this session's own Return in that window, but not after a click, another
+  session's keys or only its own plain typing since; the window closed or minimized since the read, or a window of the same app in front of it,
+  refused, and passed after a read that shows the dialog; another app's window coming or going passes; typing aimed at
+  an element and a window the session never read aren't checked; keys with x,y are the coordinate guard's (one
+  `list_windows`); in a batch a key step whose window changed is refused before any step runs, and one after a click
+  isn't; a `run_steps` observation and `verify_state` are reads of their window; desktop keys against
+  `get_desktop_state`'s top window, both ways; `note` sends the keys with the note on the answer; `off` asks for no
+  window list at all;
+- the replay guard and the key guard (`on`) on one call, each with its own reason to refuse it (the same uncertain
+  typing again, to a window whose title changed since its read): the replay guard's refusal is the one given, the
+  key guard refuses other keys there, and after the read both let the call go.
 
 `MCOMP_CONFIG=test-vm.env python3 tests/test_options.py G` (19 checks) runs
 against a running test VM. It opens Mousepad, the calculator and a throwaway
@@ -2735,12 +2842,14 @@ The hub's guards are modules in `lib/hubguards/` (one per guard; `targets.py` is
 share), run by `lib/mcp_hub.py` at fixed points in the order `lib/hubguards/registry.py` lists (CLAUDE.md, the hub's
 bullet; architecture.md, "The hub").
 
-`python3 tests/test_hubguards.py` needs no VM and no driver (169 checks, a few seconds). It checks:
+`python3 tests/test_hubguards.py` needs no VM and no driver (389 checks, a few seconds). It checks:
 - the order: every point's steps, by name, in the order the hub ran its guards before they were modules (ORDER: a change
   here is a change of the guards' behaviour); every hub step a method of the hub's, every other a guard module's
   function; class `Hub` made of exactly the registry's parts, no two of them defining one method, none overridden by
   the hub; every module in the folder plugged in; and the order as it shows: a point stops at its first refusal, the
-  coordinate guard refuses before the bot check and the bot check before the Chrome guard, a call's notes go bounded
+  replay guard refuses before the coordinate guard, the coordinate guard before the key guard, the key guard before
+  the bot check and the bot check before the Chrome guard (each found by the order checks), one call both the replay
+  guard and the key guard (`on`) would refuse gets the replay guard's refusal, a call's notes go bounded
   mode's first, then the Chrome guard's, foreground-only's, pacing's and the screen shield's, card masking runs before
   the secret masks on every message, and an answer reads the secret, recording, shield and card notes in that order;
 - each guard's module on a small stand-in hub: targets (the step model, the window list's rules, what the hub learns,
@@ -2767,6 +2876,37 @@ bullet; architecture.md, "The hub").
   renewal, pacing, traces (a trace that fails skips its record, never the call), hidden text (a check that fails says
   so in front), card masking and the secret masks (a message they can't finish is dropped or becomes an error), the
   capture requests' names;
+- the key guard's module: titles kept as digests (no text; none for no title; a huge title cut before it's read), the
+  markers `unmarked` drops (`*`, `●`, "(modified)", "[modified]", " - modified", a leading count; in any case, matched
+  on the title itself so a title whose lowered copy is longer isn't cut wrong; a count of ASCII digits only) and what
+  still counts (a page's new title, a renamed document, a number that isn't a leading count); which key calls are
+  focus-based (x,y and element-addressed ones aren't; desktop scope, and desktop scope with a pid or window is that
+  window's); which batch steps can open a window or change a title (`may_change`: a button's or link's click, a menu
+  item's by the generic role names and the toolkit's in any spelling, Return, a typed newline, Space, Escape, F5,
+  Ctrl+R/T/Tab, Ctrl+S as `press_key`'s modifiers too, Alt+Left, a double click, a drag, another tool) and which can't
+  (a plain click by token, at x,y or on a field, typing, Tab, Shift+Tab, Ctrl+A/L/V, arrows, scroll, `set_value`);
+  the coordinate guard's `geometry_step` counting `press_key`'s modifiers list with its key; each rule both ways (gone,
+  minimized, off screen, a title change and a marker-only one, the own-keys exception, a same-app window in front and
+  one already there, another app's; rule (c) with no own-keys exception); the refusal's shape and words (no title; its
+  `next_call` with the window's own pid from the live list, the read's list or `window_pid`, never the call's, and none
+  when no pid is known); the read's record (the coordinate guard's list reused for a screenshot, its own asked
+  otherwise, none for a display-only picture; `verify_state`'s and a batch observation's list and count taken as they
+  return, after calls pipelined behind the batch; none for an answer that is an error, whatever the read); `on`,
+  `note` and `off`; another session's read; desktop scope with a window checked as that window, and a batch's
+  inherited window with a desktop-scope step too; the own-keys count over sessions, other windows, clicks and a memory
+  too short, a call counted only as it's sent (not when refused after the guards, taken back when its send failed),
+  plain typing never excusing a title change while a Return or a batch's save does; a batch's key steps up to its
+  first changing step (a plain click still checked, a button's click and Return ending the check, Tab not; `note` in a
+  batch); which window a call sends only keys to, and whether one of its keys can change a title; desktop keys against
+  `get_desktop_state`'s top window, both ways; the desktop record after the session's own desktop press with no
+  window named (a click, typing or keys at x,y, a drag, a button press, a batch's desktop click), launch or window
+  switch, and the re-check's typing at a desktop point then Return (and not after another session's, a failed click,
+  keys to a window, or a click with desktop coordinates aimed at a window, as a call or in a batch), with a
+  change after it still caught; no stacking order (`z_index` null): rule (d) unchecked, noted with `note`; a list cut
+  at its cap, live, recorded or the desktop's: `too_many_windows` with `on`, a note with `note`; the records' lists
+  within their total with a list still being asked for counted as full, and the capture callbacks trimming them; the
+  hub dropping a read's own list wherever it drops its layout; the live list dated when it was asked for; and
+  `list_windows` failing: the keys pass unchecked, logged;
 - the dispatch on the real Hub: a step that raises at CALL, ACTING, EVERY or SEND takes the call with it (nothing is
   sent); the dispatch lock that can't be had refuses; a handoff open at the send refuses with `user_has_computer`; a
   note a step adds at SEND or SEND_READ reaches the answer (what the hub keeps of a call is made after those points);
@@ -2794,14 +2934,73 @@ bullet; architecture.md, "The hub").
   callback of the hub's own request, reaches neither the client (fixed words and the exception's type) nor any log;
   nor does one from the dispatch lock or a step at SEND (an `OSError`: the call is refused in the hub's words), an
   event, the tools refresh, or a thread of the hub's that ends with it (serve's hooks log its type);
+- the replay guard (`replay.py`, `REPLAY_GUARD`), on the real Hub with the driver's side replaced: which calls are
+  covered (typing, clicks of every kind, Return and other keys, menus, `set_value`, the page tools) and which exempt
+  (navigation keys alone or with Shift or Ctrl, scroll; not Alt+Tab); what makes two calls the same (Return and
+  Enter, `press_key` and `hotkey`, 100 and 100.0, session labels and delivery options aside) and what doesn't; the
+  hash (32 hex digits, the same within a hub, different in another); each source of an uncertain outcome (the
+  driver's `effect` unverifiable, suspected_noop or partial but not confirmed or refused; its words only without an
+  effect; a dropped connection, a failed write, an answer too complex, a withheld answer, a cancel, the deadline, a
+  client gone), each refusing the same call with its code, hint, window and `next_call`, and another text or window
+  going; a running call (cancelled) refused whatever was read meanwhile and again after its late answer; each read
+  ending it (`get_window_state` with and without a query, `verify_state`, `zoom`, `get_browser_state`, and
+  `get_desktop_state` for every window), not a read of another window, a failed read or one sent before the
+  uncertain answer; the page tools' tabs bound to a window; batches (a step's words, the repeat in a later batch with
+  its `failed_step`, a single call repeating a step and the other way round, a failed batch's lines, a check the
+  batch held and its `observe` of the step's window settling it, another window's observe not, the driver's own
+  window for a step); `note` and `off`; the restart markers (written while a covered call runs, 0600 and holding no
+  text, removed on its answer, kept when the hub stops, read by the next hub for any covered call there, from every
+  client, older than 30 minutes ignored, removed with `off`, a folder that can't be read failing closed, a marker
+  that can't be written refusing the call or, with `note`, noting it, none in a client's own core); the action log's
+  records (every source named, no text) and its refusals through the refusal path; and settle failing (the call
+  counts as uncertain, its note says it wasn't checked, no exception text). Also: a paced batch (pointer moves added,
+  typing in runs) mapped back to the caller's steps, a step uncertain when any of its runs is or when only some ran;
+  a check on another window not settling a step, one on its own window settling it; a mark per place (a read of
+  window 7 leaves 8 marked; a marker's window and a place the hub can't name each ended by its own read; of two
+  markers of one window, the later counts); JSON-RPC errors (the driver's own, an answer the card check couldn't
+  finish, a cancelled call that ends in one, marked from its end); records made with no driver connection going once
+  one is ready, and tried again; a cancelled call never answered refused for at most 30 minutes from when it was
+  sent; a call past the deadline decided by the driver's answer, and one still running 30 minutes after it was sent
+  with its client waiting refused whatever was read until its answer; a cancelled batch's `observe` and a cancelled
+  read's late answer not counting as reads; the browser tabs a `get_browser_state` answer lists, and its `next_call`
+  for a tab; a batch's `observe` with no covered step, and a `zoom` after its last action, counting as reads
+  (settling a step of its own batch on that window), and a read written between its actions not (the driver skips
+  it: `get_desktop_state` then a scroll, `get_window_state` between an uncertain hotkey and a key); a step's own
+  `wait_for` and an earlier step's not settling it; the driver's words only in its fixed forms outside quotes (a
+  button named "Email not verified"), a later line or entry never clearing an earlier uncertain one, a step with no
+  line, a failed batch's answer that can't be read step by step, and a batch refused before running anything;
+  quotes read line by line (`15" Laptop`, `C:\`, `Buy "now` hiding none of the driver's words, in a failed batch and
+  in one that ran; a confirmed step whose line keeps a quote it can't pair uncertain, `C:\` not; a name that runs
+  past a line break; the VM's text after `observation:` read for the words only); a batch's read begun only at
+  the driver's own line (`observation: x` not a read), and a batch's text taken only as one whole sequence: a correct
+  one sent again; a line twice, out of order, a step 0, a step past the batch's, the last step's line missing, the
+  read before it, a step line in the read (`1. click ok: done` with no step lines, `ERROR` lines in a failed batch's
+  recovery read, a page's step-like line in a real-looking read) and a failed batch with no failing step's line all
+  unclear, every covered step refused; lines forged in an earlier step's name (the failing step's line and a read,
+  a line past the last step's, a step 0, a step 2 of 1) leaving the step refused; a three-line name holding a
+  read's line uncertain in a call's own answer, a structured message and an earlier step's lines, and in the last
+  step's name read like the read (its words counted, with quotes left in where they don't pair); a line naming
+  another tool uncertain;
+  where a failing step failed
+  (`expect` after a click on "Pay", `action`, or no phase: uncertain; `wait_for` and `find`: not) and a structured
+  step reported as not ok; a batch
+  that ran with no structured steps (nothing uncertain without the driver's words; by its lines, one per step, where
+  it has them; by its words for every step where it hasn't); the instructions' words for `on`, `note` and `off`,
+  from the hub and from the bridge; markers that are truncated, too large, not JSON, of another version, without a
+  time or dated in the future failing closed, a temporary one removed and marking nothing, a failed write leaving no
+  file; and the stop keeping every marker before a client goes, and an answer that comes while the hub stops leaving
+  its call's marker;
 - a lint: no `except ... as e` in `lib/mcp_hub.py` or `lib/hubguards/` uses `e` other than as `type(e)`,
   `isinstance(e, ...)`, `e.rec` (a handoff's record), `raise e` or `x = e`; `EXC_TEXT_ALLOW` names the two exceptions
   whose text is the hub's own words (`batch_steps.Refused`, `HubError`) and why; it finds one planted in each form.
 
 `python3 tests/test_hub_parity.py` needs no VM (22 checks over 218 steps, about a minute). It replays a corpus recorded
 against v0.8.0's hub, before its guards were modules (`tests/fixtures/hub_parity/corpus.json`; since then, two steps'
-hub.log line, a claim that can't be recorded, carries the exception's type only, as the hub now logs it), through the
-hub and a stand-in driver, in 8 scenarios (standard; bounded mode; a computer without background input; the
+hub.log line, a claim that can't be recorded, carries the exception's type only, as the hub now logs it, and the
+instructions' habits line says the hub refuses a replay after an uncertain outcome), through the hub and a stand-in
+driver (with the key guard at its default, `note`, and the replay guard at its own, `on`: the corpus was recorded again
+when the key guard came, so the window lists it asks for at reads and before keys are in the driver's messages), in
+8 scenarios (standard; bounded mode; a computer without background input; the
 coordinate guard, hidden text and pacing off; the bot check off; the action log on; a guest's owner approvals; a client
 with other settings), and compares every step byte for byte: the answer (or the error) whole, every message the driver got (the
 call as the guards left it, the hub's own reads, the action log's notes), the events, hub.log's lines, and for a few
@@ -2939,6 +3138,17 @@ update the row with the doc's new wording. What it pins:
   shape), exception text by its type only (no `{e}`, `{e!r}`, `str(e)` in the hub's code but the two whose text is the
   hub's own words, and serve's hooks for an uncaught one), and the code digest's folders, settings files and the
   files it lists on this checkout, the same in both copies;
+- the replay guard (SECURITY.md, "Uncertain outcomes"): its setting, code, hint and `next_call`; what makes an outcome
+  uncertain (the driver's effects, its words only in their fixed forms outside quotes, quotes read line by line, a
+  batch's text taken only as one whole sequence of step lines and read, a batch's answer accounted for step by
+  step, a failing step's phase, a structured step not ok, JSON-RPC errors, a
+  cancelled call's 30-minute cap and its late answer read by nobody, the deadline left to the driver's answer with no
+  cap while the client waits); human pacing's steps mapped back to the caller's; a mark per place; what counts as a
+  read and the read-only tools that don't, a batch's own reads (only those the driver runs), and its checks only on
+  the step's own window; the
+  markers (their places, written under a temporary name and renamed, unreadable ones failing closed, kept from the
+  start of a stop); the instructions' words for each setting; the records' sources and their wait for a driver
+  connection; and where in the pipeline it runs;
 - the hub's limits (frame, write deadline, JSON depth and size, unusable messages,
   client message and backlog, tools refresh, windows per layout, stderr tail, the
   activity window and the kill grace, the socket's modes), the coordinate guard's codes and

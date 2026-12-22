@@ -1502,12 +1502,15 @@ export_options() {
   # (MCOMP_HANDBACK_PANEL=off in the environment wins: the tests' switch, which only ever turns it off).
   [ "${MCOMP_HANDBACK_PANEL:-}" = off ] || export MCOMP_HANDBACK_PANEL="${HANDBACK_PANEL:-on}"
   export MCOMP_PLACE="${PLACE:-local}"   # where this VM is, in the panel's words (lib/placement.py on_place)
-  # The hub (lib/mcp_hub.py), its coordinate guard, its hidden-text marks and its human pacing (lib/pacing.py).
-  # MCOMP_MCP_HUB / MCOMP_COORD_GUARD / MCOMP_HIDDEN_TEXT / MCOMP_BROWSER_PACING already in the environment win
-  # over the config (the benchmark's switches).
+  # The hub (lib/mcp_hub.py), its coordinate and key guards, its hidden-text marks, its human checks, its replay
+  # guard and its human pacing (lib/pacing.py). MCOMP_MCP_HUB / MCOMP_COORD_GUARD / MCOMP_KEY_GUARD /
+  # MCOMP_HIDDEN_TEXT / MCOMP_BOT_CHECK / MCOMP_REPLAY_GUARD / MCOMP_BROWSER_PACING already in the environment win over
+  # the config (the benchmark's switches).
   export MCOMP_MCP_HUB="${MCOMP_MCP_HUB:-${MCP_HUB:-on}}" MCOMP_COORD_GUARD="${MCOMP_COORD_GUARD:-${COORD_GUARD:-on}}" \
+         MCOMP_KEY_GUARD="${MCOMP_KEY_GUARD:-${KEY_GUARD:-note}}" \
          MCOMP_HIDDEN_TEXT="${MCOMP_HIDDEN_TEXT:-${HIDDEN_TEXT:-on}}" MCOMP_HUB_IDLE="${HUB_IDLE:-10m}" \
          MCOMP_BOT_CHECK="${MCOMP_BOT_CHECK:-${BOT_CHECK:-on}}" MCOMP_UPDATE_CHECK="${UPDATE_CHECK:-on}" \
+         MCOMP_REPLAY_GUARD="${MCOMP_REPLAY_GUARD:-${REPLAY_GUARD:-on}}" \
          MCOMP_BROWSER_PACING="${MCOMP_BROWSER_PACING:-${BROWSER_PACING:-human}}"
   # Approved lessons (metacomputer learn, lib/learn_store.py): the environment wins here too (the benchmark's
   # lessons switch, an isolated store for tests).

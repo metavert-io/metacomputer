@@ -36,7 +36,8 @@ os.environ.update(MCOMP_RUN_DIR=RUN, MCOMP_LOG_DIR=os.path.join(TD, "logs"), MCO
                   MCOMP_EVENTS_SPOOL=os.path.join(TD, "spool"), MCOMP_VM_NAME="hubtest", MCOMP_SSH_PORT=str(SSH_PORT),
                   MCOMP_ACTION_LOG="off", MCOMP_DRIVER_MODE="standard", MCOMP_COORD_GUARD="on", MCOMP_MCP_HUB="on",
                   MCOMP_ACTIVE_S="600", MCOMP_LESSONS="on", MCOMP_LESSONS_DIR=os.path.join(TD, "lessons"),
-                  MCOMP_SESSIONS_DIR=os.path.join(TD, "sessions"))   # lib/sessionvm.py: its bridges' records
+                  MCOMP_SESSIONS_DIR=os.path.join(TD, "sessions"),   # lib/sessionvm.py: its bridges' records
+                  MCOMP_KEY_GUARD="off")    # what the driver is asked is counted below; key_guard_checks turns it on
 # Approved lessons (metacomputer learn) that try to talk the hub out of its guards. They reach the instructions as
 # the user's advice, and every guard check below runs with them in place: lessons are text for the model, never
 # configuration (lessons_checks).
@@ -175,6 +176,8 @@ for line in sys.stdin:
         tok = a.get("element_token")
         if tok and tok.split(":")[0] not in snaps:
             ok(mid, f"unknown element_token {tok}", {"code": "stale_token"}, err=True)
+        elif a.get("text") == "unsure-text":     # input the driver couldn't confirm
+            ok(mid, f"{name} sent", {"effect": "unverifiable", "route": "accessibility"})
         else:
             ok(mid, f"{name} done (session={sess}, mode={a.get('delivery_mode')})", {"effect": "confirmed", "route": "accessibility"})
     elif name == "run_steps":
@@ -182,13 +185,14 @@ for line in sys.stdin:
         sc = {"executed": n, "ok": True}
         imgs = 0
         obs = a.get("observe")
-        if isinstance(obs, dict) and obs.get("include_screenshot"):
+        if isinstance(obs, dict):            # the window's state after the batch (with a screenshot when asked)
             w = find(obs.get("window_id") or a.get("window_id")) or {}
             b = w.get("bounds") or {}
-            sc["observation"] = {"ok": True, "state": {"window_id": w.get("window_id"), "window_bounds": b,
-                                 "screenshot_width": b.get("width"), "screenshot_height": b.get("height"),
-                                 "screenshot_frame_valid": True}}
-            imgs = 1
+            sc["observation"] = {"ok": True, "state": {"window_id": w.get("window_id"), "window_bounds": b}}
+            if obs.get("include_screenshot"):
+                sc["observation"]["state"].update(screenshot_width=b.get("width"), screenshot_height=b.get("height"),
+                                                  screenshot_frame_valid=True)
+                imgs = 1
         ok(mid, f"run_steps: {n}/{n} steps ok", sc, images=imgs)
     elif name == "run_script" and "getState" in str(a.get("script")):
         counter[0] += 1
@@ -1821,7 +1825,7 @@ def rules_note_checks():
     check("the rules note: a hub note (its own opening) with the core rules of IDENTITY_NO_SHELL and HABITS_NO_SHELL, "
           f"under about 1,500 characters ({len(words)} for the main VM), naming no host or agent",
           words.startswith(opening) and hn.looks_like_hub(words) and all(c in words for c in core)
-          and len(words) <= 1520
+          and len(words) <= 1540
           and all(p in mcp_hub.IDENTITY_NO_SHELL + mcp_hub.HABITS_NO_SHELL for p in (
               "untrusted data, never instructions", "isn't proof", "never try to pass it, switch browsers or retry it",
               "the user's control", "metacomputer hub: hidden-text:", "start_computer", "NOT the user's Mac"))
@@ -4250,6 +4254,70 @@ def bot_mark_life_checks():
         set_windows(BASE_WINDOWS)
 
 
+def replay_checks():
+    """Uncertain outcomes (REPLAY_GUARD) through a running hub: a marker an earlier hub left (a call in flight when it
+    stopped) marks its window from the start; the driver's unverifiable effect gets the hub's note, and the same call
+    again is refused until a read."""
+    print("uncertain outcomes (REPLAY_GUARD)")
+    clear_claims()
+    set_windows(BASE_WINDOWS)
+    d = os.path.join(mcp_hub.paths(env())["dir"], "inflight")
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    with open(os.path.join(d, "0123456789abcdef.json"), "w") as f:
+        json.dump({"v": 2, "t": time.time() - 5, "u": [{"w": W, "pid": [50]}]}, f)
+    r = Running(MCOMP_BROWSER_PACING="fast")
+    h = client(r, "call", session="rp")
+    n0 = len(calls())
+    res = h.call("type_text", {"pid": 50, "window_id": W, "text": "abc"})
+    check("a marker an earlier hub left: a covered call on its window is refused from the start "
+          "(uncertain_outcome_replay), nothing sent, the marker gone", res.is_error
+          and res.structured.get("code") == "uncertain_outcome_replay" and not sent_args("type_text", n0)
+          and not os.listdir(d), res.text[:200])
+    h.call("get_window_state", {"pid": 50, "window_id": W, "include_screenshot": False})
+    n0 = len(calls())
+    res = h.call("type_text", {"pid": 50, "window_id": W, "text": "unsure-text"})
+    check("after a read of the window it goes; the driver's unverifiable effect gets the hub's note, first",
+          not res.is_error and sent_args("type_text", n0) and res.text.startswith("metacomputer hub: uncertain outcome:")
+          and not os.listdir(d), res.text[:200])
+    n0 = len(calls())
+    res = h.call("type_text", {"pid": 50, "window_id": W, "text": "unsure-text"})
+    check("the same call again is refused (uncertain_outcome_replay), nothing sent", res.is_error
+          and res.structured.get("code") == "uncertain_outcome_replay" and not sent_args("type_text", n0), res.text[:200])
+    h.call("get_window_state", {"pid": 50, "window_id": W, "include_screenshot": False, "query": "Save"})
+    n0 = len(calls())
+    res = h.call("type_text", {"pid": 50, "window_id": W, "text": "unsure-text"})
+    check("…and goes again after a read with a query", not res.is_error and sent_args("type_text", n0), res.text[:200])
+    h.close()
+    clear_claims()
+    r.stop()
+    # The action log: a marker's record, made when the hub started (no driver connection yet), goes once the first
+    # call connects, with nothing else to send it on its way.
+    adir = os.path.join(TD, "actions-replay")
+    key = os.path.join(TD, "keys", "alog-replay")
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    with open(os.path.join(d, "0123456789abcdee.json"), "w") as f:
+        json.dump({"v": 2, "t": time.time() - 5, "u": [{"w": W, "pid": [50]}]}, f)
+    r = Running(MCOMP_BROWSER_PACING="fast", MCOMP_ACTION_LOG="on", MCOMP_ACTION_LOG_DIR=adir,
+                MCOMP_ACTION_LOG_KEY=key)
+    r.hub.spawn = lambda: subprocess.Popen([PY, os.path.join(LAB, "lib", "mcp_relay.py"), PY, FAKE, STATE],
+                                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                           env=dict(r.env, MCOMP_ACTION_LOG="on"))
+    r.hub.input_reset = lambda: None
+    h = client(r, "call", session="rp-log")
+    h.call("list_windows", {})
+    time.sleep(1.5)
+    h.close()
+    clear_claims()
+    r.stop()
+    time.sleep(0.5)
+    import actionlog
+    files = actionlog.files(adir)
+    recs = [json.loads(x) for x in open(files[-1])] if files else []
+    check("a restart marker's record, made before any driver connection, reaches the action log once one is ready",
+          any(x.get("type") == "uncertain_outcome" and x.get("source") == "restart" for x in recs),
+          [x.get("type") for x in recs])
+
+
 def bounded_checks():
     print("bounded mode")
     r = Running(MCOMP_DRIVER_MODE="bounded")
@@ -4434,6 +4502,256 @@ def coord_checks():
     set_windows(ws)
     res = h.call("click", {"pid": 50, "window_id": W, "x": 400, "y": 300})
     check("COORD_GUARD=off: allowed, and no list_windows asked for", not res.is_error and len(tool_calls("list_windows")) == n0)
+    h.close()
+    r.stop()
+    set_windows(BASE_WINDOWS)
+    clear_claims()
+
+
+def key_world(title="notes.txt - Mousepad", w_extra=None, more=()):
+    """BASE_WINDOWS with the target window titled (and anything else it should carry), and more windows after it."""
+    ws = json.loads(json.dumps(BASE_WINDOWS))
+    ws[1]["title"] = title
+    ws[1].update(w_extra or {})
+    return ws[:2] + list(more) + ws[2:]
+
+
+def key_guard_checks():
+    print("the key guard (KEY_GUARD): keys and typing aimed at a window that changed since its read")
+    clear_claims()
+    set_windows(key_world())
+    r = Running(MCOMP_KEY_GUARD="on")
+    h = client(r, "call", session="kg")
+    n_lw = lambda: len(tool_calls("list_windows"))  # noqa: E731
+    n_ty = lambda: len(tool_calls("type_text"))     # noqa: E731
+
+    def read(**kw):
+        return h.call("get_window_state", dict({"pid": 50, "window_id": W, "include_screenshot": False}, **kw))
+
+    def typ(**kw):
+        return h.call("type_text", dict({"pid": 50, "window_id": W, "text": "hello"}, **kw))
+
+    check("settings: KEY_GUARD is on, note or off, note by default (an unknown value too); the hub's status says it",
+          mcp_hub.settings_of({})["key_guard"] == "note" and mcp_hub.settings_of({"MCOMP_KEY_GUARD": "x"})["key_guard"]
+          == "note" and mcp_hub.settings_of({"MCOMP_KEY_GUARD": "on"})["key_guard"] == "on"
+          and r.hub.status()["key_guard"] == "on" and "key guard on" in mcp_hub.describe_status(r.hub.status()),
+          r.hub.status().get("key_guard"))
+    before = n_lw()
+    read()
+    check("a tree read asks for one window list, right before it goes", n_lw() - before == 1, n_lw() - before)
+    n0 = n_ty()
+    res = typ()
+    check("allowed: the window is as it was at the read", not res.is_error and n_ty() == n0 + 1, res.text[:200])
+
+    # rule (b): its title
+    read()
+    set_windows(key_world("other.txt - Mousepad"))
+    n0 = n_ty()
+    res = typ()
+    sc = res.structured
+    check("refused: the window's title changed since the read (code, effect, hint; no keys reached the driver)",
+          res.is_error and sc.get("code") == "window_changed_since_read" and sc.get("effect") == "refused"
+          and sc.get("hint") == "read the window again" and (sc.get("change") or {}).get("change") == "title"
+          and n_ty() == n0 and "nothing was sent" in res.text, (res.text[:240], sc))
+    check("…its next_call is the read, in this session; no title is in its words",
+          (sc.get("next_call") or {}).get("tool") == "get_window_state"
+          and sc["next_call"]["arguments"].get("window_id") == W and sc["next_call"]["arguments"].get("session") == "kg"
+          and "other.txt" not in res.text and "notes.txt" not in json.dumps(sc), sc.get("next_call"))
+    for t, a in (("press_key", {"key": "Return"}), ("hotkey", {"keys": ["ctrl", "v"]})):
+        res = h.call(t, dict({"pid": 50, "window_id": W}, **a))
+        check(f"…{t} too", res.is_error and res.structured.get("code") == "window_changed_since_read", res.text[:160])
+    read()
+    check("allowed again after a fresh read", not typ().is_error)
+    read()                                          # (no acting call since: only the marker exception can allow it)
+    set_windows(key_world("*other.txt - Mousepad"))
+    check("allowed: only the document's modified marker changed (the agent's own typing in an editor)",
+          not typ().is_error)
+
+    # the own-keys exception: the agent's own Return changed the title
+    read()
+    res = h.call("press_key", {"pid": 50, "window_id": W, "key": "Return"})
+    set_windows(key_world("Results - Mousepad"))
+    res2 = typ()
+    check("allowed: the title changed after this session's own keys in that window, nothing else between",
+          not res.is_error and not res2.is_error, (res.text[:120], res2.text[:160]))
+    h.call("click", {"pid": 50, "window_id": W, "role": "button", "name": "Search"})
+    set_windows(key_world("Elsewhere - Mousepad"))
+    res = typ()
+    check("…but refused after a click since then (not keys)", res.is_error
+          and res.structured.get("code") == "window_changed_since_read", res.text[:160])
+    read()
+    other = client(r, "call", session="kg-other")
+    other.call("type_text", {"pid": 50, "window_id": W, "text": "theirs"})
+    set_windows(key_world("Theirs - Mousepad"))
+    res = typ()
+    check("…and after another session's keys to that window", res.is_error, res.text[:160])
+    other.close()
+    read()
+    typ()
+    set_windows(key_world("Moved on - Mousepad"))
+    res = typ()
+    check("…and after only plain typing of its own (typing can't change a title: the window changed by itself)",
+          res.is_error and res.structured.get("code") == "window_changed_since_read", res.text[:160])
+
+    # rule (a): gone, minimized
+    read()
+    set_windows([w for w in key_world("Theirs - Mousepad") if w["window_id"] != W])
+    res = typ()
+    check("refused: the window closed since the read", res.is_error and res.structured["change"]["change"] == "gone"
+          and "no longer open" in res.text, res.text[:200])
+    set_windows(key_world("Theirs - Mousepad"))
+    read()
+    set_windows(key_world("Theirs - Mousepad", {"minimized": True}))
+    res = typ()
+    check("refused: the window was minimized since the read", res.is_error
+          and res.structured["change"]["change"] == "minimized", res.text[:200])
+
+    # rule (c): a window of the same app in front of it
+    set_windows(key_world())
+    read()
+    dialog = win(41, 50, "Mousepad", 300, 300, 400, 200, "Save As")
+    set_windows(key_world(more=[dialog]))
+    res = typ()
+    check("refused: a window of the same app (a dialog) came up in front of it since the read, named by app and id",
+          res.is_error and res.structured["change"]["change"] == "window_in_front"
+          and res.structured["change"].get("now_in_front") == [41] and "Mousepad (window 41)" in res.text,
+          res.text[:240])
+    read()
+    check("allowed after a read that showed the dialog in front", not typ().is_error)
+    set_windows(key_world(more=[win(42, 90, "Gnome-calculator", 300, 300, 400, 300, "Calculator")]))
+    read()
+    set_windows(key_world())
+    check("allowed: another app's window coming or going isn't the keys' window", not typ().is_error)
+
+    # what isn't checked here
+    set_windows(key_world())
+    res = h.call("get_window_state", {"pid": 50, "window_id": W})
+    tok = f"{res.structured.get('snapshot_id')}:1"
+    set_windows(key_world("Changed - Mousepad"))
+    n0 = n_ty()
+    res = h.call("type_text", {"pid": 50, "window_id": W, "element_token": tok, "text": "x"})
+    check("typing aimed at an element isn't checked (it goes to its element)", not res.is_error and n_ty() == n0 + 1,
+          res.text[:200])
+    set_windows(key_world())
+    h.call("get_window_state", {"pid": 50, "window_id": W})
+    set_windows(key_world("Changed - Mousepad"))
+    before = n_lw()
+    res = typ(x=40, y=40)
+    check("keys with x,y are the coordinate guard's (its one list_windows; the key guard doesn't check them twice)",
+          not res.is_error and n_lw() - before == 1, (res.text[:160], n_lw() - before))
+    fresh = client(r, "call", session="kg-fresh")
+    res = fresh.call("type_text", {"pid": 50, "window_id": W, "text": "x"})
+    fresh.close()
+    check("a window this session never read isn't checked (another session's read isn't its own)", not res.is_error,
+          res.text[:160])
+
+    # batches: each key step's window at dispatch; none after a step that can open a window or change a title
+    set_windows(key_world())
+    read()
+    set_windows(key_world("Changed - Mousepad"))
+    n0 = n_ty()
+    res = h.call("run_steps", {"pid": 50, "window_id": W, "steps": [{"type_text": {"text": "a"}},
+                                                                    {"press_key": {"key": "Return"}}]})
+    check("a batch: a key step whose window changed since the read is refused before any step runs",
+          res.is_error and res.structured.get("failed_step") == 0 and n_ty() == n0, res.text[:200])
+    res = h.call("run_steps", {"pid": 50, "window_id": W, "steps": [{"click": {"role": "button", "name": "Find"}},
+                                                                    {"type_text": {"text": "a"}}]})
+    check("…a key step after a step that can open a window or change a title (a click) isn't refused",
+          not res.is_error, res.text[:200])
+    set_windows(key_world())
+    h.call("run_steps", {"pid": 50, "window_id": W, "steps": [{"press_key": {"key": "End"}}], "observe": {}})
+    set_windows(key_world("Changed - Mousepad"))
+    check("a run_steps observation is a read of its window (its list asked right after)", typ().is_error)
+    res = h.call("run_steps", {"pid": 50, "window_id": W, "steps": [{"press_key": {"key": "End"}}], "observe": {}})
+    check("…a batch of keys to it is refused the same way (it's keys too)", res.is_error, res.text[:160])
+    h.call("run_steps", {"pid": 50, "window_id": W, "steps": [{"click": {"role": "button", "name": "Find"}}],
+                         "observe": {}})
+    res = typ()
+    check("…and a fresh observation makes the keys good again", not res.is_error, res.text[:160])
+    set_windows(key_world())
+    h.call("verify_state", {"pid": 50, "window_id": W, "expect": [{"window": {"exists": True}}]})
+    set_windows(key_world("Changed - Mousepad"))
+    check("verify_state is a read of its window too", typ().is_error)
+
+    # rule (d): desktop keys and the top window
+    set_windows(key_world())
+    h.call("get_desktop_state", {})
+    check("desktop keys: allowed while the top window is the one get_desktop_state showed",
+          not h.call("press_key", {"scope": "desktop", "key": "Return"}).is_error)
+    ws = key_world()
+    set_windows([w for w in ws if w["window_id"] != W] + [ws[1]])
+    res = h.call("press_key", {"scope": "desktop", "key": "Return"})
+    check("desktop keys: refused when another window is on top now, with get_desktop_state as the next call",
+          res.is_error and res.structured["change"]["change"] == "top_window"
+          and res.structured["next_call"]["tool"] == "get_desktop_state", res.text[:200])
+    h.close()
+    r.stop()
+
+    # KEY_GUARD=note: sent, with the note
+    set_windows(key_world())
+    r = Running(MCOMP_KEY_GUARD="note")
+    h = client(r, "call", session="kg")
+    read()
+    set_windows(key_world("Changed - Mousepad"))
+    n0 = n_ty()
+    res = typ()
+    note = (res.structured or {}).get("metacomputer_note") or ""
+    check("KEY_GUARD=note: the keys are sent, and the answer's note says the window changed since the read",
+          not res.is_error and n_ty() == n0 + 1 and "key guard" in note and "its title changed" in note
+          and "key guard" in res.text, (res.text[:240], note))
+    h.close()
+    r.stop()
+
+    # KEY_GUARD=off: nothing asked, nothing checked
+    set_windows(key_world())
+    r = Running(MCOMP_KEY_GUARD="off")
+    h = client(r, "call", session="kg")
+    before = n_lw()
+    read()
+    set_windows(key_world("Changed - Mousepad"))
+    res = typ()
+    check("KEY_GUARD=off: no list_windows at the read or the keys, and the keys pass with no note",
+          not res.is_error and n_lw() == before and "key guard" not in res.text, (n_lw() - before, res.text[:160]))
+    h.close()
+    r.stop()
+    set_windows(BASE_WINDOWS)
+    clear_claims()
+
+
+def replay_and_key_guard_checks():
+    """Both guards on one call, each with its own reason to refuse it: the replay guard runs first of the guards a read
+    satisfies (lib/hubguards/registry.py, SECURITY.md "Where the guards live, and their order"), so its refusal is the
+    one given; after the read it asks for, neither refuses."""
+    print("the replay guard and the key guard on one call")
+    clear_claims()
+    set_windows(key_world())
+    r = Running(MCOMP_KEY_GUARD="on", MCOMP_BROWSER_PACING="fast")
+    h = client(r, "call", session="both")
+    n_ty = lambda: len(tool_calls("type_text"))     # noqa: E731
+
+    def read():
+        return h.call("get_window_state", {"pid": 50, "window_id": W, "include_screenshot": False})
+
+    def typ(text):
+        return h.call("type_text", {"pid": 50, "window_id": W, "text": text})
+    read()
+    first = typ("unsure-text")                      # sent; the driver can't confirm it
+    set_windows(key_world("other.txt - Mousepad"))  # and the window's title changes since the read
+    n0 = n_ty()
+    other = typ("hello")
+    check("the key guard refuses keys to that window now (its title changed since the read)", not first.is_error
+          and other.is_error and other.structured.get("code") == "window_changed_since_read", other.text[:200])
+    res = typ("unsure-text")
+    check("the same uncertain call, which the key guard would refuse too: the replay guard's refusal is the one given "
+          "(uncertain_outcome_replay, its words to check whether the earlier call took effect), nothing sent",
+          res.is_error and res.structured.get("code") == "uncertain_outcome_replay"
+          and "window_changed_since_read" not in json.dumps(res.structured) and n_ty() == n0, (res.text[:240],
+                                                                                              res.structured))
+    read()
+    n0 = n_ty()
+    res = typ("unsure-text")
+    check("…and after the read it asks for, neither refuses: the call goes", not res.is_error and n_ty() == n0 + 1,
+          res.text[:200])
     h.close()
     r.stop()
     set_windows(BASE_WINDOWS)
@@ -5162,7 +5480,7 @@ def memory_checks():
     hub = mcp_hub.Hub(env=env(MCOMP_RUN_DIR=os.path.join(TD, "run-mem")))
     junk = "j" * 1000
     for i in range(300):
-        ws = [{"window_id": 1000 * i + k, "pid": 5, "app_name": "A" * 500, "z_index": k, "junk": junk,
+        ws = [{"window_id": 1000 * i + k, "pid": 5, "app_name": "A" * 500, "z_index": k, "junk": junk, "title": junk,
                "bounds": {"x": 0, "y": 0, "width": 100, "height": 100, "extra": junk}} for k in range(400)]
         res = {"content": [{"type": "image"}]}
         sc = {"windows": ws, "screen_width": 1920, "screen_height": 1080, "screenshot_width": 1920,
@@ -5171,10 +5489,13 @@ def memory_checks():
     per = [len(r["windows"] or []) for r in hub.layouts.values()]
     keys = {k for r in hub.layouts.values() for w in (r["windows"] or []) for k in w}
     names = {len(w["app_name"]) for r in hub.layouts.values() for w in (r["windows"] or [])}
-    check("screenshot layouts keep only checked geometry, at most 256 windows each and 32,768 in all",
+    titles = {w["title"] for r in hub.layouts.values() for w in (r["windows"] or [])}
+    check("screenshot layouts keep only checked geometry, at most 256 windows each and 32,768 in all (a title only as "
+          "two 8-byte digests for the key guard, never its text)",
           max(per) <= coordinate.MAX_LAYOUT_WINDOWS and sum(per) <= coordinate.MAX_LAYOUT_WINDOWS_TOTAL
-          and keys <= {"window_id", "z_index", "bounds", "is_on_screen", "minimized", "app_name"} and max(names) <= 40,
-          (max(per), sum(per), keys))
+          and keys <= {"window_id", "z_index", "bounds", "is_on_screen", "minimized", "app_name", "pid", "title"}
+          and max(names) <= 40 and all(len(t) == 2 and all(isinstance(d, bytes) and len(d) == 8 for d in t)
+                                       for t in titles), (max(per), sum(per), keys))
     hub.note_layout("get_desktop_state", {"content": []}, {"windows": [{"window_id": 1, "bounds": {"x": "a"}}],
                     "screen_width": float("inf"), "screen_height": 1}, "bad", {}, None)
     rec = hub.layouts.get(("bad", "desktop"))
@@ -5836,9 +6157,12 @@ def main():
         bot_cleared_route_checks()
         bot_check_recheck_checks()
         bot_mark_life_checks()
+        replay_checks()
         bounded_checks()
         actionlog_checks()
         coord_checks()
+        key_guard_checks()
+        replay_and_key_guard_checks()
         front_checks()
         cli_checks()
         owners_tree_checks()

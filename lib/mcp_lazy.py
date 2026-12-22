@@ -201,9 +201,10 @@ class Front:
                 guest = mcp_hub._guests.of_env(self.env)
             except ValueError:
                 guest = None
-            return mcp_hub.rules_note(comp["vm"] if comp else None, guest, sessionvm.naming(comp) if comp else CLI)
+            return mcp_hub.rules_note(comp["vm"] if comp else None, guest, sessionvm.naming(comp) if comp else CLI,
+                                      mcp_hub.replay_mode(self.env))
         except Exception:
-            return mcp_hub.rules_note()
+            return mcp_hub.rules_note(replay=mcp_hub.replay_mode(self.env))
 
     def expect_result(self, mid):
         """A tools/call request of a no-shell client: its answer may be the result that carries the rules note. After
@@ -359,7 +360,8 @@ class Front:
             if not self.cache.get("initialize") and self.connect() is None:
                 self.forward(msg)
                 return
-            self.reply(msg, mcp_hub.initialize_result(self.cache, want, host=self.host))
+            self.reply(msg, mcp_hub.initialize_result(self.cache, want, host=self.host,
+                                                      replay=mcp_hub.replay_mode(self.env)))
         elif method == "notifications/initialized":
             pass
         elif method == "ping":

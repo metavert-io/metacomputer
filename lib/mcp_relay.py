@@ -11,7 +11,9 @@ recorded and never passed on to the driver:
 - `notifications/metacomputer/client` names the client (a Claude Code session,
   `metacomputer call`, a script) of the tools/call that follows it, since one hub
   connection carries every client's calls;
-- `notifications/metacomputer/refused` is a call the hub refused.
+- `notifications/metacomputer/refused` is a call the hub refused;
+- `notifications/metacomputer/record` is a record of the hub's own (the replay guard's `uncertain_outcome` and
+  `replay_refused`), kept with its known fields only (actionlog.hub_record): no text.
 
 It is the last hop on the Mac, and signing a record can take a while, so it looks for a handoff once more right
 before it forwards each acting call (under the dispatch lock, owners.acting(), held across the write): while the
@@ -41,6 +43,7 @@ REFUSED = "notifications/metacomputer/refused"
 CLOSING = "notifications/metacomputer/closing"     # to the client: why the relay is closing the connection
 MAX_MSG = 64 << 20          # one message either way (the VM is untrusted: a line must end within this)
 CLIENT = "notifications/metacomputer/client"
+RECORD = "notifications/metacomputer/record"       # from the hub: a record of its own (actionlog.hub_record), no text
 OURS = "notifications/metacomputer/"
 DROPPED = "the connection to the VM closed before this call finished"
 TOO_COMPLEX = "the VM's answer was over the hub's value or depth limit; the hub answered the call with an error"
@@ -236,6 +239,11 @@ def main(cmd):
                 p = msg.get("params") or {}
                 log.refused(str(p.get("tool", "")), p.get("args") or {}, str(p.get("reason", "")),
                             client=p.get("client") if isinstance(p.get("client"), dict) else None)
+                continue
+            if method == RECORD:
+                rec = actionlog.hub_record(msg.get("params"))
+                if rec is not None:
+                    log.event(rec[0], **rec[1])
                 continue
             if method == CLIENT:
                 p = msg.get("params") or {}

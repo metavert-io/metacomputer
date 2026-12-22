@@ -189,7 +189,7 @@ def records(td, name):
 # Everything an isolated session's environment may hold: what a program needs, metacomputer's own test-VM settings,
 # the variable named with --pass-env, and the agent's own home and state folder inside the throwaway HOME.
 SESSION_MAY_HAVE = set(bench.SESSION_ENV_KEEP) | set(bench.SESSION_MCOMP_KEEP) | {
-    "HOME", "BENCH_TEST_MODEL_KEY", "MCOMP_COORD_GUARD", "MCOMP_MCP_HUB", "MCOMP_LESSONS", "HERMES_HOME",
+    "HOME", "BENCH_TEST_MODEL_KEY", "MCOMP_COORD_GUARD", "MCOMP_KEY_GUARD", "MCOMP_MCP_HUB", "MCOMP_LESSONS", "HERMES_HOME",
     "OPENCLAW_STATE_DIR", "OPENCLAW_CONFIG_PATH", "OPENCLAW_NO_AUTO_UPDATE"} if hasattr(bench, "SESSION_ENV_KEEP") else set()
 
 
@@ -896,6 +896,35 @@ def test_cli_counting():
           f"the parse is partial, nothing the regex counted is lost ({len(shells)} commands)", not bad, bad)
 
 
+def test_key_guard_switch(td):
+    """--key-guard / BENCH_KEY_GUARD: passed to the bridge as MCOMP_KEY_GUARD, recorded in the run and its report."""
+    import report  # noqa: E402  (bench/report.py)
+    sw = {"skill": os.path.join(LAB, "skills", "metacomputer"), "coord_guard": "off", "shell": "allow",
+          "model": "dummy-model", "budget": "1", "effort": "", "lessons": "off"}
+    check("--key-guard: off by default (runs before the key guard had none), on|note|off",
+          bench.DEFAULTS.get("key_guard") == "off", bench.DEFAULTS.get("key_guard"))
+    got = {}
+    for kg in ("note", None):
+        work, cfg, _ = bench.prepare_workdir("kg", dict(sw, key_guard=kg) if kg else sw)
+        got[kg] = json.load(open(cfg))["mcpServers"]["metacomputer"].get("env", {}).get("MCOMP_KEY_GUARD")
+        shutil.rmtree(work, ignore_errors=True)
+    check("...passed to the session's bridge as MCOMP_KEY_GUARD (off when a switches record has none)",
+          got == {"note": "note", None: "off"}, got)
+    on = report.header({"switches": dict(sw, key_guard="on", key_guard_in_bridge=True)})
+    old = report.header({"switches": dict(sw)})
+    check("...and the report says it: the run's key guard, or off (not recorded) for a run from before the switch",
+          "key guard on;" in on and "key guard off (not recorded" in old, (on, old))
+    rdir = os.path.join(td, "kg-run")
+    os.makedirs(rdir)
+    json.dump({"run_id": "kg", "switches": dict(sw, key_guard="note")}, open(os.path.join(rdir, "run.json"), "w"))
+    try:
+        pub = report.public_summary(rdir)
+    except Exception as e:                       # noqa: BLE001  (a run folder with no tasks: the check says so)
+        pub = {"error": type(e).__name__}
+    check("...and the run's public summary records it with the other switches",
+          (pub.get("switches") or {}).get("key_guard") == "note", pub.get("switches") or pub)
+
+
 def main():
     test_codex_trust_undo()
     test_own_commands_env()
@@ -907,6 +936,7 @@ def main():
     shared = os.path.join("/tmp", "mcomp-bench", run_id)
     try:
         os.environ.setdefault("MCOMP_CONFIG", os.path.join(td, "test.env"))
+        test_key_guard_switch(td)
         other_agents(td)
         return run(td, run_id, shared)
     finally:

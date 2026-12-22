@@ -8,7 +8,8 @@ fails when it changes.
     CALL       every tools/call, before it's sent: the owner's sitting, the call as the driver reads it, a bounded
                session that ended, a status connection, the connection, the hub's snapshot ids, one controller, the
                driver session
-    ACTING     acting calls only (a tool not in READ_ONLY), after CALL: the guards that read where the input goes
+    ACTING     acting calls only (a tool not in READ_ONLY), after CALL: the guards that read where the input goes, and
+               the replay of an uncertain outcome
     EVERY      every call, after ACTING: what a screenshot or a read needs before it goes
     SEND       acting calls, right before the send: under the dispatch lock (owners.acting: a handoff that opened
                meanwhile refuses the call) and the hub's send gate, in the same critical section as the send
@@ -37,8 +38,10 @@ registry.PARTS), the steps it plugs in, its constants and its words. Adding one:
 it plugs into.
 
 Works under any python3 (macOS's 3.9 included)."""
+import hashlib
 import os
 import re
+import time
 
 import owners
 
@@ -49,6 +52,41 @@ CLI = owners.cli()                                            # how the hub's wo
 def clean(s, n=60):
     """Text from the VM (window titles, app names) for a message: no control characters, short."""
     return re.sub(r"[\x00-\x1f\x7f-\x9f​-‏‪-‮⁦-⁩]", "", str(s or ""))[:n]
+
+
+TITLE_KEEP = 4096                   # a window title's first characters are what its digests cover
+TITLE_MARKS = "*●• \t"              # a document's modified marker at either end of a title (and the space beside it)
+TITLE_MARK_WORDS = re.compile(r"\(modified\)|\[modified\]", re.I)   # anywhere in a title, any case
+TITLE_MARK_TAIL = re.compile(r" - modified\Z", re.I)
+
+
+def unmarked(title):
+    """A window title without its markers: a document's modified marker (a leading or trailing *, ● or •, "(modified)"
+    or "[modified]" anywhere, a trailing " - modified") and a page's leading count of new items ("(3) ", "(99+) ");
+    runs of white space as one space. Plain string steps, no backtracking: the title is the VM's."""
+    s = title[:TITLE_KEEP].lstrip()
+    if s.startswith("("):
+        end = s.find(")", 1, 12)
+        n = s[1:end].rstrip("+") if end > 1 else ""
+        if n and all("0" <= c <= "9" for c in n):   # ASCII digits only
+            s = s[end + 1:]
+    # Matched on the title itself (case-insensitively), never on a lowered copy: lowering can change a string's length
+    # ("İ" is two characters lowered), and indices taken from the copy would cut the title in the wrong place.
+    s = TITLE_MARK_WORDS.sub(" ", s).strip(TITLE_MARKS)
+    m = TITLE_MARK_TAIL.search(s)
+    if m:
+        s = s[:m.start()].strip(TITLE_MARKS)
+    return " ".join(s.split())
+
+
+def title_digests(title):
+    """A window title as the guards keep it (the key guard compares them): a digest of it and one of it unmarked,
+    never the text. (None, None) when there's no title."""
+    if not isinstance(title, str):
+        return (None, None)
+    t = title[:TITLE_KEEP]
+    return (hashlib.blake2b(t.encode("utf-8", "replace"), digest_size=8).digest(),
+            hashlib.blake2b(unmarked(t).encode("utf-8", "replace"), digest_size=8).digest())
 
 
 class Refusal:
@@ -100,6 +138,7 @@ class Call:
 
     def __init__(self, client, msg, retried=False):
         self.client, self.msg, self.retried = client, msg, retried
+        self.t0 = time.time()        # when it arrived (a window list read before it is older than the call)
         self.params = self.name = self.args = None
         self.retry_msg = None        # the call as the client sent it, for one retry (the hub's permissions retry)
         self.acting = False          # a tool not in READ_ONLY (set once the call is normalised)
@@ -109,6 +148,9 @@ class Call:
         self.notes = []
         self.pre = None              # called with the request's id right before it's sent (a screenshot's layout)
         self.hidden_text = None      # what the hidden-text check takes out of the answer again
+        self.replay = None           # its covered acts (replay.gate): marked when its outcome is uncertain
+        self.replay_marker = None    # its restart marker (replay.inflight), removed when it ends
+        self.step_origin = None      # human pacing's: for each batch step sent, the caller's step it came from
 
     def note(self, text):
         if text:
@@ -145,6 +187,7 @@ class Result:
         # matches), and the check's widget rows in a whole tree (botcheck.widget_rows).
         self.bot_scan = None
         self.bot_rows = None
+        self.layout = None           # the window layout the coordinate guard kept from this answer (keep_layout)
         # The checks (their steps' names) whose decision is on the answer and in the hub's state: one that raises after
         # that (its log line, its event) is logged, and its failure step doesn't run (run_each).
         self.decided = set()

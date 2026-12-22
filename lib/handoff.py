@@ -28,6 +28,15 @@ that can't be known) it leaves them, since removing them could cut that action o
 pending; the command that waits for the handoff (this one, or `handoff wait`) then makes it as soon as nothing of the
 agent's runs in the driver any more, while the handoff is open (input_reset.at_open_handoff), since until then Chrome
 ignores the live view's keyboard. When it fails, the handoff opens anyway and its message says how to do it by hand.
+Then, once the announcement is out and the exclusive dispatch lock let go (it doesn't touch the driver), it restarts
+the live view's server when it has fallen behind on its viewers' input (lib/live_view_reset.py, for a guest that
+declares it): one line says it's checking first, one more what it did. Only then come the dialog, the panel and the
+instructions, so the person has nothing to click while it runs, and the time limit counts from there (start_clock):
+until then the record has CHECKS_S more (first_deadline, within HANDOFF_MAX_S), so a short limit can't run out during
+the checks, and a handoff that ended or ran out is never given its time again. A stop before the person was shown it
+shows it then (show_unshown), announced then if it hadn't been: a handoff never stays open with nothing shown or
+told. Failing to run the live view's check is a note, never a reason not to open; without SSH, a guest with no input
+reset of its own says so in that note.
 bin/metacomputer passes the SSH command for it first: --transport N WORD... (for `handoff wait` too).
 
 With INTERACTIVE_PROMPTS=on (off by default: dialogs that wait for the user), opening one for an agent also shows a
@@ -43,10 +52,11 @@ macOS window (run_panel). Nothing in the VM can reach it, and no metacomputer co
 
 At a terminal, Enter where `handoff` waits is "done", and c then Enter (or Ctrl-C) is "cancel".
 
-Exit status of the commands that wait: 0 done, 4 cancelled, 124 time limit (the computer is the agent's again),
-5 stopped waiting while it stays open (a signal), 3 refused (one is open already, or another controller is
-active), 2 usage, 1 couldn't record it. The record (.run/owners/handoff.state, owners.py) is written only here,
-under the owners lock; each change of state is made once, by whoever makes it, and that process sends its event.
+Exit status of the commands that wait: 0 done, 4 cancelled, 124 time limit (the computer is the agent's again), 5
+stopped waiting while it stays open (a signal; shown first if it hadn't been), 3 refused (one is open already, or
+another controller is active), 2 usage, 1 couldn't record it. The record (.run/owners/handoff.state, owners.py) is
+written only here, under the owners lock; each change of state is made once, by whoever makes it, and that process
+sends its event.
 """
 import argparse
 import contextlib
@@ -67,6 +77,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import defaultvm  # noqa: E402
 import flockwait  # noqa: E402
 import input_reset  # noqa: E402
+import live_view_reset  # noqa: E402
 import owners  # noqa: E402
 import termsafe  # noqa: E402
 from agentkit import manifests as _manifests, registry as _registry  # noqa: E402  (the agents' words)
@@ -75,6 +86,13 @@ from guestkit import manifests as _guest_manifests, registry as _guests  # noqa:
 DEFAULT_TIMEOUT_S = 900
 MIN_TIMEOUT_S = 30
 OPEN_WAIT_S = 40          # opening waits this long for actions on their way (the hub's input reset takes up to 30 s)
+# The checks opening a handoff makes before the person is shown it, at their slowest: the input reset (an acting call's
+# end, then the guest's xinput), the live view's (its lock, then the guest's answer), and a margin for the announcement.
+# The record written first has this much more time (capped at HANDOFF_MAX_S), so it can't run out meanwhile; once they
+# have ended, start_clock gives it its own time limit.
+CHECKS_MARGIN_S = 15.0
+CHECKS_S = (input_reset.INFLIGHT_WAIT_S + input_reset.RESET_TIMEOUT_S + owners.DISPATCH_WAIT_S
+            + live_view_reset.HANDOFF_S + CHECKS_MARGIN_S)
 RESET_RETRY_S = 2.0       # a pending input reset is tried this often while the handoff waits
 POLL_S = 0.25
 TEXT_MAX = 500
@@ -217,17 +235,40 @@ class Stop(BaseException):
     can't swallow it."""
 
 
+HELD = {"depth": 0, "signal": None}     # stops_held: how deep, and a stop that came meanwhile
+
+
+@contextlib.contextmanager
+def stops_held():
+    """A step that mustn't be cut in two (an event recorded, and noted as recorded; no network, the events lock 10 s
+    at most): a stop that comes meanwhile raises Stop once it has ended."""
+    HELD["depth"] += 1
+    try:
+        yield
+    finally:
+        HELD["depth"] -= 1
+        if not HELD["depth"] and HELD["signal"] is not None:
+            signum, HELD["signal"] = HELD["signal"], None
+            raise Stop(signum)
+
+
 @contextlib.contextmanager
 def stoppable(interactive):
     """SIGTERM and SIGHUP (and SIGINT without a terminal: Ctrl-C at one is "cancel") raise Stop, for as long as
-    the handoff is being opened or waited for, so the command always says where it stopped."""
+    the handoff is being opened or waited for, so the command always says where it stopped (inside stops_held, once
+    that step has ended)."""
     def stop(signum, frame):
+        if HELD["depth"]:
+            HELD["signal"] = signum
+            return
+        HELD["signal"] = None           # this one stands for a stop held back too: it isn't raised again later
         raise Stop(signum)
     sigs = [signal.SIGTERM, signal.SIGHUP] + ([] if interactive else [signal.SIGINT])
     old = {s: signal.signal(s, stop) for s in sigs}
     try:
         yield
     finally:
+        HELD["signal"] = None
         for s, h in old.items():
             try:
                 signal.signal(s, h)
@@ -312,6 +353,37 @@ def mark_reset(hid, state):
             return True
     except (OSError, TimeoutError):
         return False
+
+
+def first_deadline(now, timeout):
+    """The deadline of a handoff's record when it's first written: its time limit and CHECKS_S more, for the checks
+    made before the person is shown it (start_clock then counts the time limit from when they ended). Capped at
+    HANDOFF_MAX_S, so no handoff lasts longer than that from its first record."""
+    return now + min(timeout + CHECKS_S, owners.HANDOFF_MAX_S)
+
+
+def start_clock(hid, timeout):
+    """The open handoff hid's time limit counted from now: once the checks have ended (or a stop cut them short), before
+    the person is shown anything, its opened and deadline move to now and now + timeout (no later than HANDOFF_MAX_S
+    after it was first written), under the owners lock. Returns the record as it is now (as it was when it couldn't be
+    written), or None when the handoff isn't open any more: ended, or past its deadline (never opened again)."""
+    try:
+        with owners.lock():
+            rec = owners.handoff_record()
+            now = time.time()
+            if not rec or rec.get("unreadable") or rec.get("id") != hid or rec["status"] != "open" \
+                    or now >= rec["deadline"]:
+                return None
+            new = {**rec, "opened": now, "deadline": min(now + timeout, rec["opened"] + owners.HANDOFF_MAX_S)}
+            try:
+                write_record(new)
+            except OSError:
+                return rec
+            return new
+    except (OSError, TimeoutError):
+        rec = owners.handoff_record()
+        return rec if rec and rec.get("id") == hid and rec.get("status") == "open" \
+            and time.time() < rec["deadline"] else None
 
 
 def mark_panel(hid, state):
@@ -424,6 +496,13 @@ def report(rec, as_json, hid=None):
     return CODES[s]
 
 
+def lv_also():
+    """What `metacomputer input-reset` at the user's terminal also does, for a guest whose live view's server it can
+    restart (lib/live_view_reset.py), for the advice lines: " It also ..." or ""."""
+    return (" At your own terminal it also restarts the live view's server if that has fallen behind on your clicks "
+            "and keys." if live_view_reset.guest_program() else "")
+
+
 def reset_line(reset, who):
     """What opening the handoff did about the driver's leftover virtual input devices (lib/input_reset.py), in one
     line for the user, or None when there's nothing to say."""
@@ -433,15 +512,16 @@ def reset_line(reset, who):
                 f"off. {who}'s actions are paused now, and they're removed as soon as that one has ended, while this "
                 "command waits (until then Chrome may ignore your keyboard in the live view). If the live view still "
                 "ignores your mouse or keyboard after that, run `metacomputer input-reset` in your own terminal (it runs "
-                "while the handoff is open).")
+                "while the handoff is open)." + lv_also())
     if status == "pending":
         return (f"{who}'s leftover virtual input devices weren't removed: {detail}, and removing them could cut it off. "
                 f"{who}'s actions are paused now; once that one has ended, if the live view ignores your mouse or "
-                "keyboard, run `metacomputer input-reset` in your own terminal (it runs while the handoff is open).")
+                "keyboard, run `metacomputer input-reset` in your own terminal (it runs while the handoff is open)."
+                + lv_also())
     if status == "failed":
         return (f"Note: metacomputer couldn't remove {who}'s leftover virtual input devices ({detail}). If the live "
                 "view ignores your mouse or keyboard, end the handoff (`metacomputer handoff cancel`) and run "
-                "`metacomputer input-reset` (in your own terminal it also runs while the handoff is open).")
+                "`metacomputer input-reset` (in your own terminal it also runs while the handoff is open)." + lv_also())
     if status == "skipped":
         return None
     said = (f"Removed {who}'s leftover virtual input devices ({detail} pair(s)), so the live view's mouse and keyboard "
@@ -449,7 +529,7 @@ def reset_line(reset, who):
     if still:
         return ((said + " ") if said else "") + (
             f"One of {who}'s actions was still running then: if the live view ignores your mouse or keyboard, run "
-            "`metacomputer input-reset` in your own terminal.")
+            "`metacomputer input-reset` in your own terminal." + lv_also())
     return said
 
 
@@ -498,7 +578,7 @@ def pending_reset(hid, rec, state):
     elif status in ("failed", "unknown"):
         out(f"  Note: metacomputer couldn't remove {who}'s leftover virtual input devices after its last action ended "
             f"({detail}). If the live view ignores your mouse or keyboard, run `metacomputer input-reset` in your own "
-            "terminal (it runs while the handoff is open).")
+            "terminal (it runs while the handoff is open)." + lv_also())
 
 
 def wait_for(hid, interactive, as_json):
@@ -558,31 +638,48 @@ def wait_for(hid, interactive, as_json):
 
 
 # --- commands -------------------------------------------------------------------------------------
-def announce(rec, interactive, purpose=None):
+def announce(rec, interactive, purpose=None, deliver_now=True, done=None):
     """The needs_you notice (as `metacomputer notify` sends it: the agent's words, cleaned, the same limits and
-    5-minute repeat rule) and lifecycle.handoff_opened. Best effort. Returns a line on who was told, or None."""
+    5-minute repeat rule) and lifecycle.handoff_opened. Each is recorded first, and noted in done (by name: the event,
+    or None when it wasn't recorded) in the same step (stops_held), before anything waits for the sinks; those done
+    names already are skipped. So a stop while the sinks are waited for never has one recorded twice (show_unshown
+    passes the same done). Then one delivery to the sinks; deliver_now False (a stop that can't wait for them): none,
+    the next delivery sends them (the watcher's, within 30 s). Best effort. Returns a line on who was told, or None."""
+    done = {} if done is None else done
     try:
         import events
-        line = None
-        if not interactive:                      # someone at this terminal handed it to themselves: no ping
-            ev = events.emit("needs_you", rec["why"], rec["say"], "warn", action_words(purpose),
-                             {"why": rec["why"], "declared_by": "claude", "handoff_id": rec["id"],
-                              "timeout_s": rec["timeout_s"]},
-                             project=rec.get("cwd"), debounce=events.content_key(rec["why"], rec["say"], action_words(purpose)),
-                             debounce_s=events.NOTIFY_DUP_S, origin="claude")
-            if ev is None:
-                line = (f"Not sent again: the same message went out within {events.NOTIFY_DUP_S // 60} minutes. "
-                        "Say it in your reply.")
-            else:
-                rep = events.delivery_report(events.load_config(), ev)
-                line = ("notified: " + "; ".join(f"{n} {s}" for n, s in rep)) if rep else \
-                    "No event sink takes needs_you events, so nobody was pinged: say it in your reply."
-        events.emit("lifecycle", "handoff_opened",
-                    f"{agent_word(rec)} handed the virtual computer to you ({rec['why']}); its desktop actions are paused until "
-                    f"you run `metacomputer handoff done` (or `cancel`), {owners.fmt_s(rec['timeout_s'])} at most",
+        # A configuration changed outside `events sink` is announced first, outside the hold (its delivery may wait for
+        # a sink; none when deliver_now is False), so the emits below find nothing more to send then.
+        events.config_guard(deliver=deliver_now)
+        if not interactive and "needs_you" not in done:     # someone at this terminal handed it to themselves: no ping
+            with stops_held():
+                done["needs_you"] = events.emit(
+                    "needs_you", rec["why"], rec["say"], "warn", action_words(purpose),
+                    {"why": rec["why"], "declared_by": "claude", "handoff_id": rec["id"],
+                     "timeout_s": rec["timeout_s"]},
+                    project=rec.get("cwd"), debounce=events.content_key(rec["why"], rec["say"], action_words(purpose)),
+                    debounce_s=events.NOTIFY_DUP_S, origin="claude", deliver_now=False)
+        if "handoff_opened" not in done:
+            with stops_held():
+                done["handoff_opened"] = events.emit(
+                    "lifecycle", "handoff_opened",
+                    f"{agent_word(rec)} handed the virtual computer to you ({rec['why']}); its desktop actions are "
+                    f"paused until you run `metacomputer handoff done` (or `cancel`), "
+                    f"{owners.fmt_s(rec['timeout_s'])} at most",
                     data={"handoff_id": rec["id"], "why": rec["why"], "timeout_s": rec["timeout_s"]},
-                    project=rec.get("cwd"), origin="cli")
-        return line
+                    project=rec.get("cwd"), origin="cli", deliver_now=False)
+        if deliver_now:
+            events.flush_all(events.config_safe())
+            events.flush_admin()
+        if interactive:
+            return None
+        ev = done["needs_you"]
+        if ev is None:
+            return (f"Not sent again: the same message went out within {events.NOTIFY_DUP_S // 60} minutes. "
+                    "Say it in your reply.")
+        rep = events.delivery_report(events.load_config(), ev)
+        return ("notified: " + "; ".join(f"{n} {s}" for n, s in rep)) if rep else \
+            "No event sink takes needs_you events, so nobody was pinged: say it in your reply."
     except Exception:
         return None
 
@@ -921,6 +1018,7 @@ def cmd_open(a):
         except Stop:
             h = owners.open_handoff()
             if opened.get("id") and h and h.get("id") == opened["id"]:
+                show_unshown(opened)             # never left open with nothing shown
                 return stopped(opened["id"], a.json)
             err("stopped before anything was handed over")
             return EXIT_ERROR
@@ -1005,7 +1103,9 @@ def open_and_wait(a, say, timeout, interactive, opened, steps=None):
                 f"{owners.short(owners.OWNERS_DIR)}.)")
             return EXIT_REFUSED
         drop_marks(marks)
-        reset = ("skipped", None, False)
+        # The input reset's outcome when it's known before it runs (none to make, no SSH); else it's run below.
+        reset = (("skipped", None, False) if skip_reset else ("failed", TRANSPORT_PROBLEM[0], False)
+                 if TRANSPORT_PROBLEM else None)
         older = False
         with owners.lock():
             cur = owners.open_handoff()
@@ -1030,19 +1130,25 @@ def open_and_wait(a, say, timeout, interactive, opened, steps=None):
             older = hub_on_other_code()
             why = a.why if not older or a.why in owners.HANDOFF_WHY_EVERY_VERSION else "other"
             rec = {"v": 1, "id": "h-" + secrets.token_hex(6), "status": "open", "why": why, "say": say,
-                   "opened": now, "deadline": now + timeout, "timeout_s": int(timeout), "opener_pid": os.getpid(),
+                   "opened": now, "deadline": first_deadline(now, timeout), "timeout_s": int(timeout),
+                   "opener_pid": os.getpid(),
                    "claude_pid": agent_pid, "agent": owners.agent_of(agent_pid, table) if agent_pid and not older else None,
                    "claude_start": owners._session_start(agent_pid) if agent_pid else None,
                    "cwd": os.getcwd(), "sid": owners.my_sid(), "interactive": interactive,
                    "ended": None, "ended_from": None, "note": None}
             opened["id"] = rec["id"]             # before the write: a signal during it still finds the record
+            # Until the person is shown it, a stop (cmd_open) shows it then (show_unshown), announced then if it
+            # hadn't been: a handoff never stays open with nothing shown or told. Set before the write too, so a stop
+            # just after it finds it. The input reset's outcome, unless it's known already, isn't yet.
+            opened["unshown"] = {"timeout": timeout, "interactive": interactive, "steps": steps, "older": older,
+                                 "purpose": a.purpose, "announced": False, "done": {}, "told": None,
+                                 "reset": reset or ("failed", "stopped before it ended", False)}
             write_record(rec)
         # The driver's leftover virtual input devices go before the user takes the mouse (lib/input_reset.py): still
         # under the dispatch lock held exclusively, so no agent call is sent meanwhile, and after the record, so every
         # one after it finds the handoff. The handoff is open whatever this does.
         # (None at all for a guest whose input leaves nothing behind.)
-        reset = (("skipped", None, False) if skip_reset else ("failed", TRANSPORT_PROBLEM[0], False)
-                 if TRANSPORT_PROBLEM else input_reset.at_handoff(TRANSPORT))
+        reset = reset or input_reset.at_handoff(TRANSPORT)
     except (OSError, TimeoutError) as e:
         err(f"couldn't record the handoff ({e}); nothing was handed over")
         return EXIT_ERROR
@@ -1051,7 +1157,67 @@ def open_and_wait(a, say, timeout, interactive, opened, steps=None):
     if reset[0] == "pending" and reset[1] == input_reset.PENDING_RUNNING:
         # The command that waits for it (this one, or `handoff wait`) makes the reset once that call has ended.
         mark_reset(rec["id"], "pending")
-    told = announce(rec, interactive, a.purpose)
+    opened["unshown"]["reset"] = reset
+    told = announce(rec, interactive, a.purpose, done=opened["unshown"]["done"])
+    opened["unshown"].update(announced=True, told=told)
+    # The live view's server, restarted when it has fallen behind on its viewers' input (lib/live_view_reset.py): once
+    # the announcement is out, with the exclusive dispatch lock let go (it doesn't touch the driver; it holds the lock
+    # shared, as view --open's, and sends nothing once this handoff has ended), and before the dialog, the panel and the
+    # instructions, so nothing the person can click there (Open live view, Call it off) meets a restart still on its
+    # way. Then the time limit counts from when the checks have ended (start_clock).
+    check_live_view(rec["id"], skip_reset)
+    rec = start_clock(rec["id"], timeout)
+    if rec is None:                     # it ended meanwhile (cancelled, done, its time): say how
+        opened.pop("unshown", None)
+        return wait_for(opened["id"], interactive, a.json)
+    opened.pop("unshown", None)
+    show(rec, interactive, reset, steps, older, told)
+    return wait_for(rec["id"], interactive, a.json)
+
+
+def check_live_view(hid, skip_reset):
+    """Opening handoff hid: the live view's check (lib/live_view_reset.py at_handoff), for a guest that declares it,
+    before the person is shown anything: one line saying it's checking (and for how long at most), one more with what it
+    did. When SSH couldn't be set up, its note instead, for a guest with no input reset of its own (otherwise the input
+    reset's line says it already); without a transport (handoff.py run by itself) nothing."""
+    if not live_view_reset.guest_program():
+        return
+    if TRANSPORT_PROBLEM:
+        if skip_reset:
+            out("  " + live_view_reset.failed_line(TRANSPORT_PROBLEM[0]))
+        return
+    if not TRANSPORT:
+        return
+    out(f"metacomputer: checking the live view's server first (up to "
+        f"{owners.fmt_s(live_view_reset.handoff_wait(TRANSPORT))}).")
+    line = live_view_reset.at_handoff(TRANSPORT, hid)[1]
+    if line:                            # lib/live_view_reset.py's line: its own words, numbers and fixed words only
+        out("  " + line)
+
+
+def show_unshown(opened):
+    """A stop (cmd_open) before the handoff opened["id"] was shown: its time limit starts now, it's announced now if it
+    hadn't been (needs_you and lifecycle.handoff_opened, each one not recorded yet, recorded and queued: the sinks
+    aren't waited for) and it's shown now (the dialog, the panel, the instructions; none of them waits), so it never
+    stays open with nothing shown or told. Nothing when it was shown already or has ended. A second stop meanwhile cuts
+    this short."""
+    u = opened.pop("unshown", None)
+    if not u or not opened.get("id"):
+        return
+    try:
+        rec = start_clock(opened["id"], u["timeout"])
+        if rec is None:
+            return
+        told = u["told"] if u["announced"] else announce(rec, u["interactive"], u["purpose"], deliver_now=False,
+                                                         done=u["done"])
+        show(rec, u["interactive"], u["reset"], u["steps"], u["older"], told)
+    except Stop:
+        pass
+
+
+def show(rec, interactive, reset, steps, older, told):
+    """What the person is shown once the checks have ended: the dialog, the panel, the instructions and the lines after
+    them. None of it waits."""
     off = dialog_off_reason(interactive)
     shown = off is None and start_dialog(rec["id"])
     panel = panel_off_reason() is None and start_panel(rec["id"])
@@ -1071,7 +1237,6 @@ def open_and_wait(a, say, timeout, interactive, opened, steps=None):
         out("  For you, the agent: tell the user the same in your reply, then wait for this command to end. Exit 0: they're "
             "done, read the screen again and carry on; 4: cancelled, stop and ask; 124: time limit, ask (don't "
             "try the check yourself).")
-    return wait_for(rec["id"], interactive, a.json)
 
 
 def cmd_end(a, to):
