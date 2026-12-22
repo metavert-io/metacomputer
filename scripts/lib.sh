@@ -343,6 +343,13 @@ mc_load_settings() {
   # shellcheck source=../config/defaults.env
   . "$LAB_ROOT/config/defaults.env"
   MC_DEFAULT_VM="$VM_NAME"
+  # config/vms/ there but impossible to enter: refused before anything is looked for in it, whichever file would be
+  # chosen (a probe there finds nothing, and would fall back to another VM's settings). lib/labconfig.py
+  # strict_choice refuses it the same way, in the same words.
+  if [ -d "$MC_VMS_DIR" ] && ! (cd "$MC_VMS_DIR" 2>/dev/null); then
+    MC_REFUSAL="config/vms/ is there but can't be read (it can't be entered), so which settings are meant can't be told; nothing was done"
+    return 1
+  fi
   if [ -n "$name" ]; then
     mc_valid_vm_name "$name" || { MC_REFUSAL="'$name' isn't a VM name (letters, digits, '.', '-' and '_')"; return 1; }
     [ -f "$MC_MAIN_CONFIG" ] && main_vm="$(mc_file_vm_name "$MC_MAIN_CONFIG")"
@@ -381,7 +388,7 @@ mc_load_settings() {
     # config/vms/ as it physically is; one that can't be entered refuses in words of its own (never an empty prefix,
     # which would make every file look like one in a folder under it).
     v="$(cd "$MC_VMS_DIR" 2>/dev/null && pwd -P)" || v=""
-    [ -n "$v" ] || { MC_REFUSAL="config/vms/ is there but can't be read (it can't be entered), so whether $(mc_tilde "$file") is a VM's own settings file can't be told; nothing was done"; return 1; }
+    [ -n "$v" ] || { MC_REFUSAL="config/vms/ is there but can't be read (it can't be entered), so which settings are meant can't be told; nothing was done"; return 1; }
     case "$(mc_realpath "$file")" in
       "$v"/*/*) MC_REFUSAL="$(mc_tilde "$file") is in a folder under config/vms/, which holds VMs' own settings files only; move it out"; return 1 ;;
       "$v"/*.env) kind=vm; name="$(basename "$file" .env)" ;;

@@ -525,7 +525,7 @@ def _selected_file(env, main, vms):
 def _mc_realpath(path):
     """scripts/lib.sh's mc_realpath, step for step: `dirname` and `basename` (trailing slashes ignored, as the tools
     ignore them), then bash's `cd` into the folder (logical: `..` takes off the component before it, against the
-    current folder) and `pwd -P` (every link resolved), and the name put back as given (a link there isn't followed;
+    current folder, once the path so far is a folder) and `pwd -P` (every link resolved), and the name put back as given (a link there isn't followed;
     a last component of .. stays ..). None when the folder can't be entered (mc_realpath then gives nothing)."""
     p = path.rstrip("/") or "/"
     if p == "/":
@@ -535,7 +535,19 @@ def _mc_realpath(path):
         d = d.rstrip("/") or "/"
     else:
         d, b = ".", p
-    logical = os.path.normpath(os.path.join(os.getcwd(), d))
+    # bash's logical cd, part by part: a `..` takes off the part before it only when the path so far is a folder (a
+    # missing part, a file or a dangling link there makes cd fail, as its own check of each part does).
+    parts = []
+    for c in (d if d.startswith("/") else os.path.join(os.getcwd(), d)).split("/"):
+        if c in ("", "."):
+            continue
+        if c == "..":
+            if not os.path.isdir("/" + "/".join(parts)):
+                return None
+            parts = parts[:-1]
+            continue
+        parts.append(c)
+    logical = "/" + "/".join(parts)
     if not os.path.isdir(logical) or not os.access(logical, os.X_OK):
         return None
     return os.path.realpath(logical) + "/" + b          # printf '%s/%s' "$d" "$b", as it is ("//x" for "/x" too)
@@ -545,6 +557,10 @@ def _under_vms_folder(path):
     """Whether path is in a folder under config/vms/ (scripts/lib.sh refuses such a file: "$vms"/*/*)."""
     p, v = _mc_realpath(path), os.path.realpath(VMS_DIR)
     return bool(p) and os.path.dirname(p).startswith(v + os.sep)
+
+
+# scripts/lib.sh mc_load_settings's words for a config/vms/ that can't be entered (the same on both sides).
+VMS_LOCKED = "config/vms/ is there but can't be read (it can't be entered), so which settings are meant can't be told; nothing was done"
 
 
 def _vms_stem(path):
@@ -579,6 +595,10 @@ def strict_choice(env=None, home=None):
     env = os.environ if env is None else env
     home = home or env.get("HOME") or os.path.expanduser("~")
     base = _parse_strict(os.path.join(LAB, "config", "defaults.env"), missing_ok=True)
+    # config/vms/ there but impossible to enter: refused before anything is looked for in it (a probe there finds
+    # nothing, and would fall back to another VM's settings), as scripts/lib.sh refuses it, in the same words.
+    if os.path.isdir(VMS_DIR) and not os.access(VMS_DIR, os.X_OK):
+        raise Unclear(VMS_LOCKED)
 
     def main_name():
         vals = dict(base)
@@ -620,8 +640,7 @@ def strict_choice(env=None, home=None):
     if path is not None and not os.access(path, os.R_OK):
         raise Unclear(f"can't read the settings file {_label(path)} (scripts/lib.sh refuses it)")
     if path is not None and os.path.isdir(VMS_DIR) and not os.access(VMS_DIR, os.X_OK):
-        raise Unclear(f"config/vms/ is there but can't be read (it can't be entered), so whether {_label(path)} is a "
-                      "VM's own settings file can't be told (scripts/lib.sh refuses it)")
+        raise Unclear(VMS_LOCKED)
     if path is not None and os.path.isdir(VMS_DIR) and _under_vms_folder(path):
         raise Unclear(f"{_label(path)} is in a folder under config/vms/, which holds VMs' own settings files only")
     vm = _vms_stem(path) if path is not None else None

@@ -37,7 +37,8 @@ All notable changes to metacomputer are recorded here. The format follows
   has `..` or can't be read). Every delete a move makes goes through one check that finds both folders again from
   the runner's settings just before it. A settings file in a folder under `config/vms/` is refused (it's neither a
   VM's own nor a file of its own), and so is `MCOMP_CONFIG` beside `MCOMP_VM` when that names the main VM with no
-  `config/local.env`; with `config/vms/` there but impossible to enter, any settings file is refused, saying so. The
+  `config/local.env`; with `config/vms/` there but impossible to enter, the settings are refused, saying so, whichever
+  file would be chosen. The
   parsing of the runner's `config get` is one function now (`mc_lume_locations`), used by the identity rule, `vm_dir`
   and the new check. Tests: `tests/test_vm_storage.py`.
 - **The key guard: keys and typing aimed at a window that changed since the session read it** (`KEY_GUARD`, default

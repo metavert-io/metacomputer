@@ -1669,6 +1669,8 @@ def settings_choice_cases(td, co):
     cfgs = {"": None, "MCOMP_CONFIG elsewhere": clean, "MCOMP_CONFIG elsewhere, missing": os.path.join(td, "nope.env"),
             "MCOMP_CONFIG a link to config/vms/work.env": alias, "MCOMP_CONFIG /nonexistent/none": "/nonexistent/none",
             "MCOMP_CONFIG config/vms/archive/work.env": sub,
+            "MCOMP_CONFIG config/vms/gone/../work.env (a missing folder before ..)": os.path.join(vms, "gone", "..", "work.env"),
+            "MCOMP_CONFIG config/vms/work.env/../work.env (a file before ..)": os.path.join(vms, "work.env", "..", "work.env"),
             "MCOMP_CONFIG config/vms/work.env": work, "MCOMP_CONFIG config/vms/metacomputer.env": meta,
             "MCOMP_CONFIG config/vms/-bad.env": os.path.join(vms, "-bad.env"),
             "MCOMP_CONFIG config/vms/.env": os.path.join(vms, ".env"),
@@ -1678,7 +1680,8 @@ def settings_choice_cases(td, co):
     for vm in ("", "metacomputer", "work"):
         for cl, cfg in cfgs.items():
             for dv in (("", None), ("default-vm work", "work\n")) if not vm and not cl else (("", None),):
-                wset = works if (vm == "work" or cfg in (work, alias) or dv[1]) else {"no work.env": None}
+                wset = works if (vm == "work" or cfg in (work, alias) or (cfg and "/../" in cfg) or dv[1]) \
+                    else {"no work.env": None}
                 mset = metas if (vm == "metacomputer" or cfg == meta) else {"no metacomputer.env": None}
                 for ll, lt in locals_.items():
                     for wl, wt in wset.items():
@@ -1758,8 +1761,8 @@ def settings_choice_checks(td):
                 py, got_py = "REFUSED", str(e)
             if unreadable:
                 os.chmod(unreadable, 0o755 if os.path.isdir(unreadable) else 0o600)
-            if unreadable == os.path.join(b.co, "config", "vms") and (bash == "REFUSED" or py == "REFUSED"):
-                locked.append((label, got, got_py if py == "REFUSED" else ""))
+            if unreadable == os.path.join(b.co, "config", "vms"):
+                locked.append((label, got, got_py if py == "REFUSED" else py))
             if bash != py:
                 differ.append(f"{label}: lib.sh {got[:160]!r}, strict_choice {py!r}")
         print(f"  {len(cases)} cases, {len(differ)} disagreeing")
@@ -1769,19 +1772,25 @@ def settings_choice_checks(td):
               not differ and len(cases) > 200, f"{len(differ)} disagree")
         # config/vms/ that can't be entered: both refuse in words of their own (never every file taken for one in a
         # folder under it, as an empty prefix would make it).
-        said = "config/vms/ is there but can't be read"
-        bad = [x for x in locked if "in a folder under config/vms/" in x[1] + x[2]]
-        both = [x for x in locked if said in x[1] and said in x[2]]
-        check(f"config/vms/ that can't be entered: never every file taken for one in a folder under it, and where a file "
-              f"was chosen both refuse saying config/vms/ can't be read ({len(both)} of {len(locked)} refusals)",
-              locked and not bad and len(both) >= 3, [(l, g[:120], p[:120]) for l, g, p in bad[:3]] or len(both))
+        # config/vms/ that can't be entered is looked at before anything is looked for in it, whichever file would be
+        # chosen: every such case refused on both sides, in the same words (never the defaults, another VM's settings,
+        # nor every file taken for one in a folder under it).
+        said = "config/vms/ is there but can't be read (it can't be entered), so which settings are meant can't be told"
+        bad = [x for x in locked if said not in x[1] or said not in x[2]]
+        check(f"config/vms/ that can't be entered: refused on both sides, in the same words, in every one of "
+              f"{len(locked)} cases", len(locked) >= 50 and not bad, [(l, g[:100], p[:100]) for l, g, p in bad[:3]])
         # mc_realpath (scripts/lib.sh) and its mirror (lib/labconfig.py _mc_realpath): the same answer for odd paths.
         rp = os.path.join(td, "rp")
         os.makedirs(os.path.join(rp, "real", "sub"), exist_ok=True)
         if not os.path.islink(os.path.join(rp, "link")):
             os.symlink("real", os.path.join(rp, "link"))
+        if not os.path.exists(os.path.join(rp, "real", "file")):
+            write(os.path.join(rp, "real", "file"), "")
+        if not os.path.islink(os.path.join(rp, "dangling")):
+            os.symlink("nowhere", os.path.join(rp, "dangling"))
         odd = ("real/x.env", "link/x.env", "link/sub/../x.env", "real/sub/", "link/", "real/sub/..", "x.env",
-               "./x.env", "nope/x.env", "link/sub//x.env", "real//")
+               "./x.env", "nope/x.env", "link/sub//x.env", "real//", "nope/../x.env", "real/file/../x.env",
+               "dangling/../x.env", "link/../x.env", "real/sub/../../x.env")
         sh = ('MC_LIB_DEFS_ONLY=1 . "$1/scripts/lib.sh" >/dev/null 2>&1; shift; '
               'for p in "$@"; do mc_realpath "$p" || printf FAIL; printf "\\n"; done')
         r = subprocess.run(["/bin/bash", "-c", sh, "rp", b.co, *odd], cwd=rp, env=b.env(), capture_output=True, text=True)
@@ -1791,7 +1800,8 @@ def settings_choice_checks(td):
             mine = [lc._mc_realpath(p) or "FAIL" for p in odd]
         finally:
             os.chdir(here)
-        check("mc_realpath and lib/labconfig.py's mirror of it agree (links, .., a trailing slash, a missing folder)",
+        check("mc_realpath and lib/labconfig.py's mirror of it agree (links, .., a trailing slash, a missing folder; a .. "
+              "after a missing folder, a file or a dangling link)",
               r.stdout.splitlines() == mine, list(zip(odd, r.stdout.splitlines(), mine)))
         # computers() (what the handoff gates read) refuses as scripts/lib.sh does: a file in a folder under
         # config/vms/, and a link to config/vms/work.env as MCOMP_CONFIG beside MCOMP_VM=work.
