@@ -886,7 +886,7 @@ def offline_hub(td, cardmask, M):
         def send(self, m):
             sent.append(json.dumps(m))
     hub.observe = lambda pend, m, key: seen.append(json.dumps(m))
-    hub.pending["k1"] = {"id": 41, "client": Client(), "tool": "get_window_state", "args": {}}
+    hub.pending["k1"] = {"id": 41, "client": Client(), "tool": "get_window_state", "args": {}, "gen": hub.up_gen}
     hub.on_upstream({"jsonrpc": "2.0", "id": "k1", "result": {"content": [{"type": "text", "text": "value=4242 4242 4242 4242"}],
                                                                "structuredContent": {"name": "4242424242424242"}}})
     hub.progress[json.dumps("t1")] = (Client(), "t1")
@@ -897,7 +897,7 @@ def offline_hub(td, cardmask, M):
     orig = cardmask.mask_message
     cardmask.mask_message = lambda m, a=(): (_ for _ in ()).throw(cardmask.Unfinished("test"))
     sent.clear()
-    hub.pending["k2"] = {"id": 42, "client": Client(), "tool": "get_window_state", "args": {}}
+    hub.pending["k2"] = {"id": 42, "client": Client(), "tool": "get_window_state", "args": {}, "gen": hub.up_gen}
     hub.on_upstream({"jsonrpc": "2.0", "id": "k2", "result": {"content": [{"type": "text", "text": "4242424242424242"}]}})
     cardmask.mask_message = orig
     check("F7: an answer the check can't finish isn't passed on: the client gets an error saying so", len(sent) == 1 and NUMBER not in sent[0]
