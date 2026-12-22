@@ -4180,6 +4180,65 @@ def bot_mark_life_checks():
               (marked, res.text[:160]))
         page["tree"], page["title"] = form, "Join the Garden Club"
         set_windows([others[0], page, others[1]])
+
+        # Two captcha handoffs: a mark the first hand-back kept counts its age from there at the second.
+        def done(opened_ago, ended_ago):
+            seq[0] += 1
+            hid = f"h-{0xabe000000000 + seq[0]:012x}"
+            now = time.time()
+            handoff.write_record({"v": 1, "id": hid, "status": "done", "why": "captcha", "say": "Tick the box",
+                                  "opened": now - opened_ago, "deadline": now - opened_ago + 3600, "timeout_s": 3600,
+                                  "ended": now - ended_ago, "ended_from": "mac_panel", "cwd": "/handoff/project",
+                                  "claude_pid": None})
+        fresh(r)
+        read(h, query="robot")
+        aged(r, 1)                                          # marked a minute before the first handoff opened
+        done(10, 5)
+        read(h, wid=1)                                      # the first hand-back: no whole read, so the mark is kept
+        kept = W in r.hub.bot_marks and W in r.hub.bot_life
+        kind, pid, _t = r.hub.bot_marks[W]
+        r.hub.bot_marks[W] = (kind, pid, time.time() - 60 * 60)
+        r.hub.bot_life[W] = time.time() - 31 * 60          # ...31 minutes ago
+        done(20 * 60, 1)                                    # the second opened 11 minutes into that restarted life
+        n0 = len(calls())
+        res = h.call("press_key", {"pid": 50, "window_id": W, "key": "Tab"})
+        check("two captcha handoffs: a mark the first hand-back kept is measured from there at the second, which keeps "
+              "it again (no whole read): an acting call after it is refused", kept and refused(res)
+              and W in r.hub.bot_marks and time.time() - r.hub.bot_life.get(W, 0) < 60
+              and not sent_args("press_key", n0), (kept, res.text[:160]))
+
+        # The ordinary flow (the agent waits on `handoff`; no call meets it): the hand-back counts as a handoff since
+        # the mark, so a narrow read without the check lifts it; a mark made after that handoff isn't lifted so.
+        fresh(r)
+        page["tree"] = ('- [0] document "Just a moment..." [actions=[]]\n'
+                        '  - [1] check box "Verify you are human" [actions=[click]]')
+        page["title"] = "Just a moment..."
+        set_windows([others[0], page, others[1]])
+        read(h, query="human")
+        seen_before = r.hub.handoff_seen
+        hid = opened(0)                                     # it opens after the read that marked the window
+        handoff.end(hid, "done", "mac_panel")
+        page["tree"] = '- [0] document "Example shop" [actions=[]]\n  - [1] link "Home" [actions=[jump]]'
+        page["title"] = "Example shop"
+        set_windows([others[0], page, others[1]])
+        read(h, since="latest")
+        check("a Cloudflare page the person got past, with no call during the handoff: the hand-back counts as a "
+              "handoff since the mark, so a narrow read without the check lifts it", W not in r.hub.bot_marks
+              and r.hub.handoff_seen > seen_before, (list(r.hub.bot_marks), r.hub.handoff_seen, seen_before))
+        page["tree"] = ('- [0] document "Just a moment..." [actions=[]]\n'
+                        '  - [1] check box "Verify you are human" [actions=[click]]')
+        page["title"] = "Just a moment..."
+        set_windows([others[0], page, others[1]])
+        read(h, query="human")
+        page["tree"] = '- [0] document "Example shop" [actions=[]]\n  - [1] link "Home" [actions=[jump]]'
+        page["title"] = "Example shop"
+        set_windows([others[0], page, others[1]])
+        read(h, since="latest")
+        res = h.call("press_key", {"pid": 50, "window_id": W, "key": "Tab"})
+        check("…and a mark made after that handoff isn't lifted by a narrow read: only a whole read, or a later "
+              "handoff, lifts it", W in r.hub.bot_marks and refused(res), res.text[:160])
+        page["tree"], page["title"] = form, "Join the Garden Club"
+        set_windows([others[0], page, others[1]])
         h.close()
         r.stop()
     finally:

@@ -2399,7 +2399,7 @@ registry live in a temporary folder):
 
 ## The hub and the coordinate guard: `tests/test_hub.py`, `tests/test_options.py G`
 
-`python3 tests/test_hub.py` needs no VM (506 checks, about 4 min). A stand-in
+`python3 tests/test_hub.py` needs no VM (509 checks, about 4 min). A stand-in
 driver speaks MCP over stdio, keeps element tokens, driver sessions and
 recordings for as long as it runs, and logs every message it gets; the test
 moves its windows around in a file. Hubs run in a thread of the test (so their
@@ -2478,7 +2478,11 @@ insides can be checked) or as their own process, in a temporary RUN_DIR. It chec
   hand-back (the next read keeps it and says why; an acting call first is refused); a cancelled captcha handoff, an
   open one for a sign-in and one that opened more than 30 minutes after the mark hold nothing; a handoff record that
   can't be read holds every mark until it's gone; and on a Cloudflare page the person got past, the mark the hand-back
-  kept (no whole read) still lifts on a narrow read without the check, and acting calls go through;
+  kept (no whole read) still lifts on a narrow read without the check, and acting calls go through; two captcha
+  handoffs, where a mark the first hand-back kept is measured from there at the second (which keeps it again: an
+  acting call after it is refused); and the ordinary flow, no call during the handoff: the hand-back counts as a
+  handoff since the mark, so a narrow read without the check lifts it, while a mark made after that handoff isn't
+  lifted so;
 - the rules note, for apps that drop a server's instructions (`mcp_hub.rules_note`, mcp-lazy's `add_rules`): its words
   are the core of IDENTITY_NO_SHELL and HABITS_NO_SHELL (each rule's phrase there too), about 1,500 characters, a hub
   note's opening, no host or agent named, still a VM's words for a guest it doesn't know. A no-shell mcp-lazy's first
@@ -2731,7 +2735,7 @@ The hub's guards are modules in `lib/hubguards/` (one per guard; `targets.py` is
 share), run by `lib/mcp_hub.py` at fixed points in the order `lib/hubguards/registry.py` lists (CLAUDE.md, the hub's
 bullet; architecture.md, "The hub").
 
-`python3 tests/test_hubguards.py` needs no VM and no driver (162 checks, a few seconds). It checks:
+`python3 tests/test_hubguards.py` needs no VM and no driver (166 checks, a few seconds). It checks:
 - the order: every point's steps, by name, in the order the hub ran its guards before they were modules (ORDER: a change
   here is a change of the guards' behaviour); every hub step a method of the hub's, every other a guard module's
   function; class `Hub` made of exactly the registry's parts, no two of them defining one method, none overridden by
@@ -2748,8 +2752,12 @@ bullet; architecture.md, "The hub").
   (mark_ended: 30 minutes, held by an open captcha handoff that opened within 30 minutes of it, and by a handoff
   record that can't be read or asked; open_captcha: an open captcha handoff's opening, HOLD_ALL for a record that can't
   be read or asked, never one for another reason or one that ended); expire_marks while another thread drops a mark
-  during its read of the handoff record (the drop waits for bot_lock, nothing raises); the failure step's note never says a mark past its life stays, and says a mark an
-  open captcha handoff holds does), a page tool's
+  during its read of the handoff record (the drop waits for bot_lock, nothing raises); the failure step's note never
+  says a mark past its life stays, and says a mark an open captcha handoff holds does; the gate decides on one
+  snapshot (a window moving from cleared to marked between its decisions is refused, with or without another window
+  marked); bot_snapshot's prune after the window list ends only a mark or clearance that was there before the list
+  was asked for, unchanged and older than it, never one made while the list was in flight or after a cached list),
+  a page tool's
   target learned only from an exact bind (a snapshot, a call naming a target or tab, a bind that isn't exact or an
   answer naming another window teach nothing; a target bound to two windows can't be placed), the
   Chrome guard (unknown targets' codes, its event after its refusal), foreground-only input and the input reset's

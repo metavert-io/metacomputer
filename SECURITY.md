@@ -1127,7 +1127,8 @@ handoff --why captcha`, `needs_you.captcha` goes out (once per window in 10 minu
 with the kind only, never page text), and acting calls aimed at that window (by window,
 element token, pid, or an app or title that could resolve to it) are refused with
 `bot_check` until a whole read of it (no `query`, no `since`) no longer shows the check,
-or any read does after a handoff opened. An element token counts for its own read's window
+or any read does after a handoff opened (one a call met while it was open, or a
+`--why captcha` handoff you handed back). An element token counts for its own read's window
 whatever `window_id` says, each drag of `parallel_mouse_drag` for its window, and a page
 tool (`browser_click`, `browser_type`, `browser_navigate` and the rest) for the window
 `get_browser_state` bound its target to. While any window is marked, `run_script`, a page
@@ -1157,8 +1158,9 @@ A check built into a form (a sign-up or contact form's "I'm not a robot" box) st
 page whether it's ticked or not, so a whole read never stops showing it. When you end a
 `metacomputer handoff --why captcha` by handing the computer back (**Hand back** in the panel,
 `metacomputer handoff done` at your own terminal, or Enter where `handoff` waits there), each
-window marked at that moment and read at most 30 minutes before the handoff opened counts as
-cleared by you, if a whole read of it showed the check in full. Only a whole read (no `query`,
+window marked at that moment, whose mark started at most 30 minutes before the handoff opened
+(at its last read, or at an earlier hand-back that kept it), counts as cleared by you, if a
+whole read of it showed the check in full. Only a whole read (no `query`,
 no `since`) records what the check is: a narrow read (a `query` or `since`) never replaces what
 a whole one showed, and a window no whole read showed the check in stays marked after the
 hand-back, its note saying so: until a whole read shows the check, each note says to read the

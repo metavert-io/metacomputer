@@ -216,7 +216,8 @@ class HumanChecks:
     def bot_handed_back(self, now=None):
         """The person ended a `handoff --why captcha` with Hand back or `handoff done` (owners.handed_back: the record
         only their routes end as done; never the agent's words, a call's arguments or a page's text): each window marked
-        at that moment, read at most BOT_MARK_MAX_S before the handoff opened, is cleared by them (bot_cleared) when a
+        at that moment, its life started at most BOT_MARK_MAX_S before the handoff opened (mark_start: a mark an earlier
+        hand-back kept counts from that one), is cleared by them (bot_cleared) when a
         whole read showed its check (bot_seen), with the check's kind, the window's title and site, and what the marks
         matched; one with no whole read of its check stays marked (bot_missed: its next mark's note says why), its 30
         minutes restarted at the hand-back (bot_life; its own time, which the lift after a handoff reads, stays), so
@@ -233,13 +234,18 @@ class HumanChecks:
                 return
             self.bot_handback = rec["id"]
             at = rec["ended"]
+            # A handoff happened since every mark older than its opening: a read without the check lifts those
+            # (mark_bot_check), whether or not a call met the handoff while it was open. A mark made after it opened
+            # has a later time and isn't.
+            self.handoff_seen = max(self.handoff_seen, rec["opened"])
             for wid, (kind, pid, t) in list(self.bot_marks.items()):
-                if t > at or rec["opened"] - t > BOT_MARK_MAX_S or now - at > BOT_MARK_MAX_S:
+                start = self.mark_start(wid)          # a hand-back that kept it restarted its life there
+                if t > at or rec["opened"] - start > BOT_MARK_MAX_S or now - at > BOT_MARK_MAX_S:
                     continue
                 seen = self.bot_seen.get(wid)
                 if not seen or seen["kind"] != kind or seen["matches"] is None:
                     self._remember(self.bot_missed, wid, at, MAX_SEEN)
-                    self.bot_life[wid] = max(t, at)   # it stays marked: its 30 minutes from the hand-back
+                    self.bot_life[wid] = max(start, at)   # it stays marked: its 30 minutes from the hand-back
                     self.note(f"bot check: the person handed the computer back, but no whole read showed the check in "
                               f"window {wid}: it stays marked", kind="bot check")
                     continue
@@ -248,7 +254,7 @@ class HumanChecks:
                     self.drop_clearance(next(iter(self.bot_cleared)))
                 self._remember(self.bot_cleared, wid, {"kind": kind, "pid": pid, "at": at, "title": seen["title"],
                                                        "site": seen["site"], "matches": seen["matches"],
-                                                       "mode": self.bot_mode}, MAX_SEEN)
+                                                       "mode": self.bot_mode, "since": now}, MAX_SEEN)
                 self.note(f"bot check: the person handled the check in window {wid} (they handed the computer back)",
                           kind="bot check")
 
@@ -283,30 +289,50 @@ class HumanChecks:
         snap = self.snapshots.get(m.group(1)) if m else None
         return snap is None or not _int(snap[1])
 
-    def bot_target(self, name, args):
-        """(window id, kind) of a marked window (mark_bot_check) an acting call could reach, else None: a window_id, an
-        element token's window (whatever window_id says), a pid with a marked window, or an app or title that could
-        resolve to one (every match, off-screen ones too); a part it can't place (call_specs, an element token whose
-        read it can't place), pixel input aimed at the desktop (desktop_pixels) and run_script reach every marked
-        window."""
+    def bot_snapshot(self, name):
+        """What an acting call's bot check is decided on, as one snapshot taken under bot_lock: (marks, cleared, rows)
+        (copies of bot_marks, bot_cleared and bot_rows), or None when there's nothing to decide on. Under the lock
+        first: a hand-back applied, marks past their life ended, clearances that no longer hold ended. Then the window
+        list (named_windows) is asked for without the lock: a request to the driver, whose answer comes on the reader
+        that marks reads under it. Under the lock again, a window the list doesn't show is gone, but only for a mark or
+        clearance that was there before the request, is unchanged since and was recorded before the list was read
+        (named_at); anything newer stays. The snapshot is taken in that same hold, so a window moving from cleared to
+        marked meanwhile is in one of the two (bot_target, bot_cleared_target decide on it alone)."""
         if name not in ACTING:
             return None
         now = time.time()
         with self.bot_lock:
             self.bot_handed_back(now)
             self.expire_marks(now)                    # 30 minutes on, it's no longer the check that was seen
-            if not self.bot_marks:
+            for w, c in list(self.bot_cleared.items()):
+                if not self.clearance_holds(w, c, now):
+                    self.drop_clearance(w)
+            if not self.bot_marks and not self.bot_cleared:
                 return None
-        # A request to the driver: never under bot_lock (its answer comes on the reader that marks reads under it).
+            before = (dict(self.bot_marks), dict(self.bot_cleared))
         live = self.named_windows()
-        complete = live is not None and self.named_complete()
+        listed = self.named_at() if live is not None and self.named_complete() else None
         with self.bot_lock:
-            if complete:
+            if listed is not None:
                 ids = {w["window_id"] for w in live}
-                for w in [w for w in list(self.bot_marks) if w not in ids]:
-                    self.drop_mark(w)                     # the window has gone (closed, or a new runtime)
-            marks = collections.OrderedDict(self.bot_marks)   # what this call is decided on
-        if not marks:
+                for w, m in before[0].items():
+                    if w not in ids and self.bot_marks.get(w) == m and m[2] < listed:
+                        self.drop_mark(w)                     # the window has gone (closed, or a new runtime)
+                for w, c in before[1].items():
+                    if w not in ids and self.bot_cleared.get(w) is c and c.get("since", now) < listed:
+                        self.drop_clearance(w)                # the window has gone (closed, or a new runtime)
+            if not self.bot_marks and not self.bot_cleared:
+                return None
+            return (collections.OrderedDict(self.bot_marks), collections.OrderedDict(self.bot_cleared),
+                    dict(self.bot_rows))
+
+    def bot_target(self, name, args, marks):
+        """(window id, kind) of a marked window (marks: bot_marks as bot_snapshot took it) an acting call could reach,
+        else None: a window_id, an element token's window (whatever window_id says), a pid with a marked window, or an
+        app or title that could resolve to one (every match, off-screen ones too); a part it can't place (call_specs, an
+        element token whose read it can't place), pixel input aimed at the desktop (desktop_pixels) and run_script reach
+        every marked window."""
+        if name not in ACTING or not marks:
             return None
         first = next(iter(marks.items()))
         if name == "run_script":
@@ -348,30 +374,13 @@ class HumanChecks:
             out.append(snap[1])
         return list(dict.fromkeys(out))
 
-    def bot_cleared_target(self, name, args):
+    def bot_cleared_target(self, name, args, cleared, rows):
         """(window id, kind, why, when the person handled it) when an acting call could reach the widget of a check the
-        person handled (bot_cleared), else None. Each part of the call (each run_steps step, by step_windows) is placed
-        by bot_target's rules (cleared_reach), and what it does there decides (cleared_why); pixel input aimed at the
-        desktop could land anywhere, so it counts for every cleared window, and so does run_script. A clearance that no
-        longer holds (clearance_holds), or whose window has gone, ends here."""
-        if name not in ACTING:
-            return None
-        now = time.time()
-        with self.bot_lock:
-            for w in [w for w, c in list(self.bot_cleared.items()) if not self.clearance_holds(w, c, now)]:
-                self.drop_clearance(w)
-            if not self.bot_cleared:
-                return None
-        live = self.named_windows()                   # a request to the driver: never under bot_lock (bot_target)
-        complete = live is not None and self.named_complete()
-        with self.bot_lock:
-            if complete:
-                ids = {w["window_id"] for w in live}
-                for w in [w for w in list(self.bot_cleared) if w not in ids]:
-                    self.drop_clearance(w)            # the window has gone (closed, or a new runtime)
-            cleared = collections.OrderedDict(self.bot_cleared)   # what this call is decided on
-            rows = dict(self.bot_rows)
-        if not cleared:
+        person handled (cleared, rows: bot_cleared and bot_rows as bot_snapshot took them), else None. Each part of the
+        call (each run_steps step, by step_windows) is placed by bot_target's rules (cleared_reach), and what it does
+        there decides (cleared_why); pixel input aimed at the desktop could land anywhere, so it counts for every
+        cleared window, and so does run_script."""
+        if name not in ACTING or not cleared:
             return None
         w, c = next(iter(cleared.items()))
         if name == "run_script":
@@ -523,14 +532,18 @@ def desktop_pixels(tool, a, batch=None):
 # --- its steps (lib/hubguards/registry.py) --------------------------------------------------------------------------
 def gate(hub, call):
     """ACTING: an acting call that could reach a window marked for a human check is refused, and so is one that could
-    reach the widget of a check the person handled (bot_cleared_target)."""
+    reach the widget of a check the person handled (bot_cleared_target); both decided on one snapshot (bot_snapshot)."""
     name, args = call.name, call.args
-    hit = hub.bot_target(name, args) if hub.bot_mode == "on" and hub.bot_marks else None
+    snap = hub.bot_snapshot(name) if hub.bot_mode == "on" else None
+    if snap is None:
+        return None
+    marks, cleared, rows = snap                  # one snapshot: a window is marked or cleared in it, never neither
+    hit = hub.bot_target(name, args, marks) if marks else None
     if hit:
         return Refusal(botcheck.refusal(hit[1], hit[0], hub.host_of(call.client)),
                        {"code": "bot_check", "effect": "refused", "window_id": hit[0], "kind": hit[1],
                         "hint": BOT_CHECK_HINT})
-    near = hub.bot_cleared_target(name, args) if hub.bot_mode == "on" and hub.bot_cleared else None
+    near = hub.bot_cleared_target(name, args, cleared, rows) if cleared else None
     if near:
         wid, kind, why, at = near
         return Refusal(botcheck.cleared_refusal(kind, wid, at, why, hub.host_of(call.client)),

@@ -7,6 +7,7 @@ driver's own rules) and app_verdict, which the Chrome guard (strict: any window 
 human pacing (only when every window it could be) both ask. The coordinate guard and the bot check read step_windows
 too, so the guards agree on which window a step reaches."""
 import re
+import time
 
 import batch_steps
 import pacing
@@ -78,8 +79,9 @@ def _num(v):
 
 class Targets:
     """Its part of the hub (lib/mcp_hub.py's Hub is made of the guards' parts: registry.PARTS); self is the hub. Its
-    state there: app_of, window_pid, snapshots (what it learned, capped; cleared for a new driver runtime), call_seq and
-    _named (the window list one call read)."""
+    state there: app_of, window_pid, snapshots (what it learned, capped; cleared for a new driver runtime), call_seq,
+    _named (the window list one call read) and _named_at (when it was asked for)."""
+    _named_at = 0.0
     @staticmethod
     def _remember(table, key, value, cap):
         table[key] = value
@@ -138,6 +140,7 @@ class Targets:
         cached = self._named
         if cached is not None and cached[0] == self.call_seq:
             return cached[1]
+        asked = time.time()
         r = self.ask_up("tools/call", {"name": "list_windows", "arguments": {}}, timeout=10) if self.connected() else None
         ws = (((r or {}).get("result") or {}).get("structuredContent") or {}).get("windows")
         out, complete = None, False
@@ -156,7 +159,13 @@ class Targets:
                             "on_screen": w.get("is_on_screen") is not False, "z": z if _num(z) else None,
                             "order": order})
         self._named = (self.call_seq, out, complete)
+        self._named_at = asked
         return out
+    def named_at(self):
+        """When the window list named_windows read this call was asked for (what it shows is no older than that), or
+        None when it hasn't read one this call."""
+        cached = self._named
+        return self._named_at if cached is not None and cached[0] == self.call_seq else None
     def named_complete(self):
         """Whether the window list named_windows read this call is whole: every window listed, none skipped, no name or
         title cut short. When it isn't, a name may match a window the hub didn't see (or saw only part of)."""

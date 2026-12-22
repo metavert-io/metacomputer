@@ -3306,12 +3306,18 @@ CLAIMS = [
     ("config/defaults.env", r"BOT_CHECK=(\w+) # on: a window read that shows a human check",
      lambda m: m[1] == "on" and D["BOT_CHECK"] == "on" and 'out["bot_check"] = bc if bc in ("on", "note", "off") else "on"' in hub_src()),
     ("SECURITY.md", r"acting calls aimed at that window \(by window,\s+element token, pid, or an app or title that could resolve to it\) are refused with\s+`bot_check`",
-     lambda m: "hit = hub.bot_target(name, args) if hub.bot_mode == \"on\" and hub.bot_marks else None" in hub_src()
+     lambda m: "snap = hub.bot_snapshot(name) if hub.bot_mode == \"on\" else None" in hub_src()
+     and "hit = hub.bot_target(name, args, marks) if marks else None" in hub_src()
      and "self.resolve_named(spec, every=True)" in hub_src() and '"code": "bot_check"' in hub_src()),
-    ("SECURITY.md", r"until a whole read of it \(no `query`, no `since`\) no longer shows the check,\s+or any read does after a handoff opened",
+    ("SECURITY.md", r"until a whole read of it \(no `query`, no `since`\) no longer shows the check, or any read does "
+                    r"after a handoff opened \(one a call met while it was open, or a `--why captcha` handoff you "
+                    r"handed back\)",
      lambda m: 'return (args.get("query") in (None, "") and args.get("since") in (None, "")' in hc_fn("whole_read")
      and "whole = whole_read(args, res)" in hub_fn("mark_bot_check")
-     and "self.handoff_seen > self.bot_marks[wid][2]" in hub_src()),
+     and "self.handoff_seen > self.bot_marks[wid][2]" in hub_src()
+     and 'self.handoff_seen = max(self.handoff_seen, rec["opened"])' in hub_fn("bot_handed_back")
+     and hub_fn("bot_handed_back").index('owners.handed_back(rec, why="captcha", now=now)')
+     < hub_fn("bot_handed_back").index('self.handoff_seen = max(self.handoff_seen, rec["opened"])')),
     ("SECURITY.md", r"An element token counts for its own read's window\s+whatever `window_id` says, each drag of "
                     r"`parallel_mouse_drag` for its window, and a page\s+tool \(`browser_click`, `browser_type`, "
                     r"`browser_navigate` and the rest\) for the window\s+`get_browser_state` bound its target to\. While "
@@ -3351,13 +3357,16 @@ CLAIMS = [
                     r"and a read longer than that lifts no mark",
      lambda m: bot_limits(m) and unchecked_reads()),
     # A check the person handled (lib/hubguards/human_checks.py bot_handed_back, cleared_why; owners.handed_back)
-    ("SECURITY.md", r"each\s+window marked at that moment and read at most (\d+) minutes before the handoff opened counts "
-                    r"as\s+cleared by you, if a whole read of it showed the check in full",
+    ("SECURITY.md", r"each window marked at that moment, whose mark started at most (\d+) minutes before the handoff "
+                    r"opened \(at its last read, or at an earlier hand-back that kept it\), counts as cleared by you, "
+                    r"if a whole read of it showed the check in full",
      lambda m: 'owners.handed_back(rec, why="captcha", now=now)' in hub_fn("bot_handed_back")
      and 'seen["matches"] is None' in hub_fn("bot_handed_back") and "t > at" in hub_fn("bot_handed_back")
      and int(m[1]) * 60 == human_checks_mod().BOT_MARK_MAX_S
-     and 'rec["opened"] - t > BOT_MARK_MAX_S' in hub_fn("bot_handed_back")
-     and "self.bot_handed_back(now)" in hub_fn("mark_bot_check") and "self.bot_handed_back(now)" in hub_fn("bot_target")),
+     and 'rec["opened"] - start > BOT_MARK_MAX_S' in hub_fn("bot_handed_back")
+     and "start = self.mark_start(wid)" in hub_fn("bot_handed_back")
+     and "self.bot_handed_back(now)" in hub_fn("mark_bot_check")
+     and "self.bot_handed_back(now)" in hub_fn("bot_snapshot")),
     ("SECURITY.md", r"a narrow read \(a `query` or `since`\) never replaces what\s+a whole one showed, and a window no "
                     r"whole read showed the check in stays marked after the\s+hand-back, its note saying so: until a "
                     r"whole read shows the check, each note says to read the window whole first, then to hand it over "
@@ -4956,11 +4965,11 @@ def marks_end_whole():
     return (all(f"self.{t}.pop(wid, None)" in body for t in ("bot_marks", "bot_seen", "bot_missed"))
             and all(f"self.{t}.pop(wid, None)" in hub_fn("drop_clearance") for t in ("bot_cleared", "bot_seen", "bot_missed"))
             and hc.count("self.bot_marks.pop(") == 1 and hc.count("self.bot_cleared.pop(") == 1
-            and "self.drop_mark(w)" in hub_fn("expire_marks") and "self.expire_marks(now)" in hub_fn("bot_target")
+            and "self.drop_mark(w)" in hub_fn("expire_marks") and "self.expire_marks(now)" in hub_fn("bot_snapshot")
             and 0 <= hub_fn("mark_bot_check").find("self.bot_handed_back(now)")
             < hub_fn("mark_bot_check").find("self.expire_marks(now)")
             < hub_fn("mark_bot_check").find("self._remember(self.bot_marks")
-            and "self.drop_mark(w)                     # the window has gone" in hub_fn("bot_target"))
+            and "self.drop_mark(w)                     # the window has gone" in hub_fn("bot_snapshot"))
 
 
 def mark_life_with_handoff():
@@ -4976,7 +4985,7 @@ def mark_life_with_handoff():
             and 'if rec and rec.get("why") == "captcha":' in hc_fn("open_captcha")
             and "rec = owners.open_handoff(now)" in hc_fn("open_captcha")
             and "if w in self.bot_marks and mark_ended(self.mark_start(w), now, opened):" in hub_fn("expire_marks")
-            and "self.bot_life[wid] = max(t, at)" in hub_fn("bot_handed_back")
+            and "self.bot_life[wid] = max(start, at)" in hub_fn("bot_handed_back")
             and "self.bot_marks[wid] =" not in hub_fn("bot_handed_back")
             and "return max(t, self.bot_life.get(wid, t))" in hub_fn("mark_start")
             and "self.handoff_seen > self.bot_marks[wid][2]" in hub_fn("mark_bot_check")

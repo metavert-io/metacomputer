@@ -55,7 +55,8 @@ All notable changes to metacomputer are recorded here. The format follows
   again and its form stayed locked, even after `metacomputer handoff --why captcha` and your Hand back. Now, when you end
   such a handoff with Hand back, `handoff done` at your terminal or Enter where it waits (the handoff's record, which
   only those routes of yours end as done; a cancel, the time limit or the agent's own cancel clear nothing), each window
-  marked then, at most 30 minutes before the handoff opened, counts as cleared by you, if a whole read of it (no
+  marked then, whose mark started at most 30 minutes before the handoff opened (at its last read, or at an earlier
+  hand-back that kept it), counts as cleared by you, if a whole read of it (no
   `query`, no `since`) showed the check: a later read that shows the same check, with the same title and site and only
   the texts that whole read's marks matched (at most 8, kept in memory), gets a note saying you handled it at that time
   and to hand the computer back for the check and the submit, instead of a mark. A narrow read never replaces what a
@@ -92,7 +93,9 @@ All notable changes to metacomputer are recorded here. The format follows
   reads showed of the check with it; while a `--why captcha` handoff that opened within 30 minutes of a mark is open,
   the mark's age counts only until the handoff opened, a mark the hand-back couldn't clear counts its 30 minutes from
   the hand-back (a read without the check after the handoff still lifts it), and a handoff record that can't be read
-  holds every mark. The mark also stays through the hub's own reconnect after an input reset, where
+  holds every mark. A `--why captcha` handoff you hand back counts as a handoff since every mark older than its
+  opening, so a read without the check then lifts those even when no call met the handoff while it was open. The mark
+  also stays through the hub's own reconnect after an input reset, where
   it was dropped with that connection's ids before. Tests: `tests/test_hub.py` ("a human check the person handled:
   routes", "a human check: a missed hand-back, the desktop, page targets, a mark's end, tokens it can't place", "a
   human check's mark: its 30 minutes and the handoff"),
