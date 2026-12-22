@@ -5,7 +5,6 @@ session has ended, every client attached to it must reconnect (a call from one o
 decides what's inside the manifest; the hub never widens it."""
 import json
 import re
-import threading
 import time
 
 import driver_profiles
@@ -49,23 +48,18 @@ class Bounded:
     def bounded_ended(self):
         """The driver's bounded session is over. Everyone attached now needs to reconnect (the user's step);
         a client that connects later starts a new driver connection, as each connection used to. The connection ends
-        too, as a reconnect ends the one it replaces: its stdin closes, then its process tree is ended in the
-        background (_end_transport: SIGTERM first, so the action log's relay signs its log; then SIGKILL), since a
-        driver that kept running could go on speaking once a new connection is the current one. What it already sent
-        is still read (and judged by its connection: on_upstream); a call of its own still waiting fails as at any
-        connection's end. Called from a RESULT step on that connection's reader: nothing here waits."""
+        too, as a reconnect ends the one it replaces (_end_connection: its input closes, its relay finishes and signs
+        by itself, and only then what's left is ended), since a driver that kept running could go on speaking once a
+        new connection is the current one. What it already sent is still read (and judged by its connection:
+        on_upstream); a call of its own still waiting fails as at any connection's end. Called from a RESULT step on
+        that connection's reader: nothing here waits."""
         for c in self.active_clients():
             c.expired = True
         proc = self.up
         if proc is not None:
             self.up, self.ready = None, False    # not connected from now on: the next client's call reconnects
             self.note("the bounded session ended; its connection closes")
-            try:
-                proc.stdin.close()
-            except OSError:
-                pass
-            threading.Thread(target=self._end_transport, args=(proc, True), daemon=True,
-                             name="hub-bounded-end").start()
+            self._end_connection(proc)
 
 
 # --- its steps (lib/hubguards/registry.py) --------------------------------------------------------------------------

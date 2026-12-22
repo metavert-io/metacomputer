@@ -4740,7 +4740,7 @@ def hub_renews_after_reset():
     return ("with owners.acting(), self.send_gate:\n                # Ownership again" in hub
             and "if self.stale_after_reset():" in bs and bs.index("self.renew_after_reset()") > bs.index("may_use_devices(")
             and "if self.up_gen != gen0 and uses_ids:" in bs
-            and "with self.settle_lock:" in rn and rn.index("with self.settle_lock:") < rn.index("self._kill_leader(proc)")
+            and "with self.settle_lock:" in rn and rn.index("with self.settle_lock:") < rn.index("self._end_connection(proc)")
             and "return RESET_BUSY" in rn and "if self.recordings or self.driver_browsers:" in rn
             and "metacomputer/renew" not in hub and "with self.settle_lock:" in hub_fn("_on_upstream_current"))
 
@@ -5430,6 +5430,20 @@ def capture_claims():
              "                                            tab_only=False)" in sm
          and "replaced while this call ran, so its answer was " in raw("lib/hubguards/__init__.py")
          and "def fix23_checks():" in raw("tests/test_secret_capture.py")),
+        ("SECURITY.md", r"When the hub is done with a connection \(a reconnect, a\s+renewal after an input reset, a bounded session's end\) it "
+         r"closes the\s+relay's input and gives it up to (\d+) s to finish and sign by itself before\s+any signal; the signer runs in a "
+         r"session of its own, and a signal that\s+arrives while the relay finishes lets it finish rather than starting over\.",
+         lambda m: mcp_hub.RELAY_FINISH_S == float(m[1])
+         and "_wait_exit_unreaped(proc, RELAY_FINISH_S)\n            self._end_transport(proc, True)" in hub_fn("_end_connection")
+         and "proc.stdin.close()" in hub_fn("_end_connection")
+         and "self._end_connection(proc)" in hub_fn("bounded_ended")
+         and "self._end_connection(old)" in hub_fn("connect") and "self._end_connection(proc)" in hub_fn("renew_after_reset")
+         and "timeout=SIGN_TIMEOUT_S, start_new_session=True)" in raw("lib/actionlog.py")
+         and 'if state["finishing"]:\n            return\n        finish()' in raw("lib/mcp_relay.py")
+         and 'state["finishing"] = True' in raw("lib/mcp_relay.py")
+         and "with self.withheld_lock:" in hub_fn("withheld_note") and "with self.withheld_lock:" in hub_fn("flush_withheld_notes")
+         and "def fix25_checks():" in raw("tests/test_secret_capture.py")
+         and "doesn't re-enter its finishing or cut" in raw("tests/test_actionlog.py")),
         ("SECURITY.md", r"Every message is judged by the connection it was read\s+from: one from a connection a reconnect, or a bounded session's "
          r"end, has replaced is never the current connection's,\s+whatever id it carries.*?a bounded session's end ends its\s+connection's "
          r"process too\. A reconnect starts the next connection's runtime as one step with a message being looked\s+at: one lock is held "
@@ -5441,7 +5455,7 @@ def capture_claims():
          and "self.settle_lock = threading.RLock()" in hub
          and "with self.settle_lock:\n            self.up_gen += 1\n" in hub_fn("_begin_runtime")
          and "gen = self._begin_runtime(proc)" in hub_fn("connect")
-         and 'threading.Thread(target=self._end_transport, args=(proc, True), daemon=True,' in hub_fn("bounded_ended")
+         and "self._end_connection(proc)" in hub_fn("bounded_ended")
          and "self.stale_scan(msg)" in hub_fn("from_replaced")
          and 'pend["client"].send({"jsonrpc": "2.0", "id": pend["id"], "error": {' in hub_fn("stale_reply")
          and "def fix24_checks():" in raw("tests/test_secret_capture.py")),
@@ -5450,7 +5464,7 @@ def capture_claims():
          r"ready, at most (\d+) waiting\)",
          lambda m: mcp_hub.WITHHELD_NOTES_MAX == int(m[1])
          and "self.flush_withheld_notes()              # (answers withheld meanwhile: the relay is ready now)" in hub
-         and "while self.withheld_notes and self.connected():" in hub
+         and "while self.connected():\n            with self.withheld_lock:" in hub
          and "if method == WITHHELD_NOTE:" in raw("lib/mcp_relay.py")
          and 'log.event("withheld", id=p["id"], tool=str(p.get("tool", ""))[:100],' in raw("lib/mcp_relay.py")
          and '"method": "notifications/metacomputer/withheld", "params": {' in hub

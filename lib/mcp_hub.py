@@ -109,6 +109,11 @@ BROWSER_KEEP_S = 60.0
 BROWSER_KEEP_TICK_S = 5.0
 TRANSPORT_GRACE_S = 3.0             # ending a driver connection: SIGTERM to its process group (the relay signs its log),
                                     # this long to exit, then SIGKILL to whatever of the group is left
+# A connection the hub is done with (a bounded session's end, a reconnect, a renewal: _end_connection): its input closes
+# and its own process gets this long to finish and exit by itself before any signal: the action log's relay waits for
+# its SSH to end, writes its last records and signs (the signature measured at 5-8 ms on this Mac, and bounded by
+# actionlog's SIGN_TIMEOUT_S, 10 s; then up to 3 s for its events). A signal while it signs could cut its log short.
+RELAY_FINISH_S = 15.0
 # What the driver can make the hub keep or do, whatever its messages' size (the VM is untrusted):
 MAX_TOOL_PAGES = 50                 # a tools/list refresh: pages, tools, bytes and time (the driver sends one page)
 MAX_TOOLS = 2000
@@ -863,6 +868,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
         # (on_upstream, _begin_runtime). Reentrant: a callback of the hub's own request runs inside on_upstream.
         self.settle_lock = threading.RLock()
         self.withheld_notes = collections.deque()    # action-log notes of withheld answers, waiting for a connection
+        self.withheld_lock = threading.Lock()        # (withheld_notes: an old reader's thread and connect()'s)
         self.refusals = {}          # tool -> times the driver refused it (bounded mode)
         self.layouts = collections.OrderedDict()     # (session, "w", wid) | (session, "desktop") -> layout at the last screenshot
         self.layout_pending = {}    # upstream id of a screenshot read -> its layout record
@@ -1438,6 +1444,24 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
             finally:
                 proc.mcomp_ended = True
 
+    def _end_connection(self, proc):
+        """A driver connection the hub is done with (a bounded session's end, a reconnect, a renewal after an input
+        reset) ends in the background, in this order: its input closes, so its own process (the action log's relay,
+        when the log is on) finishes by itself: its SSH ends, its last records are written and its log is signed,
+        and it exits; only after RELAY_FINISH_S does whatever is left get SIGTERM, then after TRANSPORT_GRACE_S
+        SIGKILL (_end_transport, which runs once: the connection's reader may be ending it too). Nothing here waits:
+        a RESULT step on that connection's reader may call it. What it already sent is still read, and judged by its
+        connection (on_upstream)."""
+        try:
+            proc.stdin.close()
+        except (OSError, ValueError, AttributeError):
+            pass
+
+        def run():
+            _wait_exit_unreaped(proc, RELAY_FINISH_S)
+            self._end_transport(proc, True)
+        threading.Thread(target=run, daemon=True, name="hub-connection-end").start()
+
     @staticmethod
     def _signal_group(proc, sig):
         """sig to a connection's process group (or its process), only while its leader is unreaped."""
@@ -1615,7 +1639,7 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
                 return None
             old = self.up
             if old is not None:
-                self._kill_leader(old)               # its reader ends the rest of it
+                self._end_connection(old)            # (ended in the background; its reader ends the rest of it)
             try:
                 proc = self.spawn()
             except OSError as e:
@@ -2149,22 +2173,37 @@ class Hub(*pipeline.PARTS):     # (the guards' parts: lib/hubguards/registry.py 
         handshake), once it is: at most WITHHELD_NOTES_MAX wait, the oldest dropped first (said in hub.log)."""
         if not self.action_log:
             return
-        if len(self.withheld_notes) >= WITHHELD_NOTES_MAX:
-            self.withheld_notes.popleft()
+        note = {"jsonrpc": "2.0", "method": "notifications/metacomputer/withheld", "params": {
+            "id": key, "tool": tool if isinstance(tool, str) else "",
+            "reason": "its driver connection was replaced while the call ran"}}
+        with self.withheld_lock:                     # (only around the queue: never across a send)
+            dropped = len(self.withheld_notes) >= WITHHELD_NOTES_MAX
+            if dropped:
+                self.withheld_notes.popleft()
+            self.withheld_notes.append(note)
+        if dropped:
             self.note("an action-log note of a withheld answer was dropped: too many waiting for a connection",
                       kind="driver answer stale")
-        self.withheld_notes.append({"jsonrpc": "2.0", "method": "notifications/metacomputer/withheld", "params": {
-            "id": key, "tool": tool if isinstance(tool, str) else "",
-            "reason": "its driver connection was replaced while the call ran"}})
         self.flush_withheld_notes()
 
     def flush_withheld_notes(self):
-        """The waiting withheld notes to the relay, once the connection is ready (connect calls this then)."""
-        while self.withheld_notes and self.connected():
-            note = self.withheld_notes.popleft()
+        """The waiting withheld notes to the relay, once the connection is ready (connect calls this then). An old
+        reader's thread and connect()'s may flush at once: each note is taken under withheld_lock, and sent outside
+        it; one that can't be sent goes back to the front, unless the queue filled meanwhile (then it's dropped)."""
+        while self.connected():
+            with self.withheld_lock:
+                if not self.withheld_notes:
+                    return
+                note = self.withheld_notes.popleft()
             if not self.send_up(note):
-                self.withheld_notes.appendleft(note)
-                break
+                with self.withheld_lock:
+                    kept = len(self.withheld_notes) < WITHHELD_NOTES_MAX
+                    if kept:
+                        self.withheld_notes.appendleft(note)
+                if not kept:
+                    self.note("an action-log note of a withheld answer was dropped: too many waiting for a "
+                              "connection", kind="driver answer stale")
+                return
 
     # --- client requests ----------------------------------------------------------------
     def reply(self, client, msg, result):

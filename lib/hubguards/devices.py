@@ -141,7 +141,7 @@ class Devices:
         with self.connect_lock:
             if self.up is proc and proc is not None:
                 self.up, self.ready = None, False
-                self._kill_leader(proc)          # its reader ends the rest of it (_upstream_closed)
+                self._end_connection(proc)       # (in the background: its relay finishes first; _upstream_closed)
         self.note("the driver's virtual input devices were removed after this connection used them; reconnecting "
                   "so its next pointer or keyboard input makes new ones")
         err = self.connect()

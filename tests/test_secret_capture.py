@@ -4760,6 +4760,8 @@ def fix24_checks():
     wrap = "import subprocess, sys, time\np = subprocess.Popen(sys.argv[1:])\np.wait()\ntime.sleep(600)\n"
     r = Running(MCOMP_HUB_DRIVER_CMD=json.dumps([PY, "-c", wrap, PY, FAKE, STATE]))
     h = mcomp_sdk.Hub(env=dict(r.env), kind="sdk", timeout=60).connect()
+    saved_wait = mcp_hub.RELAY_FINISH_S
+    mcp_hub.RELAY_FINISH_S = 1.0                         # (it gets this long to finish by itself first)
     try:
         read(h, "list_windows", {})
         proc = r.hub.up
@@ -4770,6 +4772,153 @@ def fix24_checks():
         ended = proc.poll() is not None
         check("recheck 23 G1: when the bounded session ends, its driver connection's process ends too (a driver that "
               "ignores its closed input can't go on speaking)", ended and r.hub.up is None, (ended, r.hub.up))
+    finally:
+        mcp_hub.RELAY_FINISH_S = saved_wait
+        try:
+            h.close()
+        except Exception:      # noqa: BLE001
+            pass
+        r.stop()
+
+
+STANDIN_CONNECTION = r'''
+import os, signal, sys, time
+d = sys.argv[1]
+
+
+def mark(n):
+    open(os.path.join(d, n), "w").close()
+
+
+def term(*_):
+    mark("term")
+    os._exit(143)
+signal.signal(signal.SIGTERM, term)
+while sys.stdin.buffer.readline():
+    pass
+mark("eof")
+time.sleep(1.5)                 # (finishing by itself: its last records, its signature)
+mark("finished")
+'''
+
+
+def fix25_checks():
+    print("# review fixes, round 25 (the withheld notes' queue; a connection the hub is done with finishes first)")
+    r = Running()
+    h = mcomp_sdk.Hub(env=dict(r.env), kind="sdk", timeout=60).connect()
+    try:
+        read(h, "list_windows", {})                      # (the hub connected to the driver: its first call)
+        # recheck 24 G1: an old reader's notes and connect()'s flush at once, with a wider window between the look
+        # at the queue and the take
+        sent, errors = [], []
+        saved = (r.hub.action_log, r.hub.send_up, r.hub.connected)
+        r.hub.action_log = True
+        r.hub.send_up = lambda *m: sent.extend(m) or True
+        r.hub.connected = lambda: time.sleep(0.001) or True
+
+        def guarded(fn):
+            def run():
+                try:
+                    fn()
+                except Exception as e:      # noqa: BLE001
+                    errors.append(type(e).__name__)
+            return run
+
+        def add(tag):
+            def go():
+                for i in range(150):
+                    r.hub.withheld_note("c997.%s%d" % (tag, i), "get_window_state")
+            return go
+
+        def flush_many():
+            for _ in range(300):
+                r.hub.flush_withheld_notes()
+        try:
+            ts = [threading.Thread(target=guarded(f)) for f in (add("a"), add("b"), flush_many, flush_many)]
+            for t_ in ts:
+                t_.start()
+            for t_ in ts:
+                t_.join(60)
+            r.hub.flush_withheld_notes()
+            ids = [m["params"]["id"] for m in sent if m.get("method") == "notifications/metacomputer/withheld"]
+        finally:
+            r.hub.action_log, r.hub.send_up, r.hub.connected = saved
+            r.hub.withheld_notes.clear()
+        check("recheck 24 G1: notes added and flushed from several threads at once: no error, and each note is sent "
+              "once, none lost", not errors and len(ids) == 300 and len(set(ids)) == 300,
+              (errors[:5], len(ids), len(set(ids))))
+        # recheck 24 G2: a connection the hub is done with gets to finish by itself before any signal
+        saved_wait = mcp_hub.RELAY_FINISH_S
+
+        def standin():
+            d = tempfile.mkdtemp(dir=TD)
+            p = subprocess.Popen([PY, "-c", STANDIN_CONNECTION, d], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                 start_new_session=True)
+            p.mcomp_pgid = p.pid
+            time.sleep(0.3)                              # (its handler in place)
+            return p, d
+
+        def ended(p, d):
+            end = time.time() + 20
+            while time.time() < end and not (p.poll() is not None or getattr(p, "mcomp_ended", False)):
+                time.sleep(0.05)
+            time.sleep(0.2)
+            return {n: os.path.exists(os.path.join(d, n)) for n in ("eof", "finished", "term")}
+        want = {"eof": True, "finished": True, "term": False}
+        real_proc = r.hub.up
+        try:
+            p, d = standin()
+            r.hub.up, r.hub.ready = p, True
+            r.hub.bounded_ended()
+            bounded = ended(p, d)
+        finally:
+            r.hub.up, r.hub.ready = real_proc, True
+        check("recheck 24 G2: when a bounded session ends, its connection's input closes and it finishes by itself "
+              "(its relay signs) before any signal", bounded == want, bounded)
+        out = {}
+        try:
+            p, d = standin()
+            r.hub.up, r.hub.ready = p, False             # (a connection that isn't ready: connect() replaces it)
+            err = r.hub.connect()
+            out["a reconnect"] = (err is None, ended(p, d))
+            p, d = standin()
+            r.hub.up, r.hub.ready = p, True
+            err = r.hub.renew_after_reset()
+            out["a renewal after an input reset"] = (err is None, ended(p, d))
+        finally:
+            mcp_hub.RELAY_FINISH_S = saved_wait
+        check("recheck 24 G2: a reconnect, and a renewal after an input reset, let the connection they replace finish "
+              "by itself before any signal", all(v == (True, want) for v in out.values()), out)
+    finally:
+        try:
+            h.close()
+        except Exception:      # noqa: BLE001
+            pass
+        r.stop()
+    # ...and through the real action-log relay, signing slowly: the bounded session's end leaves its log signed
+    wrapdir = tempfile.mkdtemp(dir=TD)
+    mark = os.path.join(wrapdir, "signing")
+    open(os.path.join(wrapdir, "ssh-keygen"), "w").write(
+        '#!/bin/sh\ntouch "%s"\nsleep 2\nexec "%s" "$@"\n' % (mark, shutil.which("ssh-keygen")))
+    os.chmod(os.path.join(wrapdir, "ssh-keygen"), 0o755)
+    keydir = tempfile.mkdtemp(dir=TD)
+    logs = os.path.join(keydir, "actions")
+    r = Running(MCOMP_HUB_DRIVER_CMD=json.dumps([PY, os.path.join(LAB, "lib", "mcp_relay.py"), PY, FAKE, STATE]),
+                MCOMP_ACTION_LOG="on", MCOMP_ACTION_LOG_DIR=logs, MCOMP_ACTION_LOG_KEY=os.path.join(keydir, "key"),
+                PATH=wrapdir + os.pathsep + os.environ.get("PATH", ""))
+    h = mcomp_sdk.Hub(env=dict(r.env), kind="sdk", timeout=60).connect()
+    try:
+        read(h, "list_windows", {})
+        proc = r.hub.up
+        r.hub.bounded_ended()
+        end = time.time() + 30
+        while time.time() < end and proc.poll() is None and not getattr(proc, "mcomp_ended", False):
+            time.sleep(0.1)
+        files = actionlog.files(logs)
+        last = json.loads(open(files[-1]).read().splitlines()[-1]) if files else {}
+        check("recheck 24 G2: through the action log's relay, signing slowly, a bounded session's end leaves its log "
+              "signed (final)", os.path.exists(mark) and last.get("type") == "checkpoint" and last.get("final") is True,
+              (os.path.exists(mark), last.get("type"), last.get("final")))
     finally:
         try:
             h.close()
@@ -6571,6 +6720,8 @@ def main():
         safe("review fixes, round 22 (a reply on an older driver connection after a reconnect)", fix22_checks)
         safe("review fixes, round 23 (an answer from a replaced driver connection, withheld whole)", fix23_checks)
         safe("review fixes, round 24 (a message's own connection; a reconnect as one step)", fix24_checks)
+        safe("review fixes, round 25 (the withheld notes' queue; a connection the hub is done with finishes first)",
+             fix25_checks)
         safe("review fixes, round 16 (every window's shield: a tab's picture)", fix16_shield_checks)
         scan_checks()
     finally:

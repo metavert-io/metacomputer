@@ -174,7 +174,11 @@ All notable changes to metacomputer are recorded here. The format follows
   fails, and the action log records it as withheld (no text; a note made during a reconnect's handshake waits for the
   new connection). Every message is judged by the connection it was read from, so a replaced connection can't answer
   a current call or send requests and notifications; a bounded session's end ends its connection's process; and a
-  reconnect starts the next runtime under the lock a message holds while it's looked at; `browser_prepare` and
+  reconnect starts the next runtime under the lock a message holds while it's looked at. A connection the hub is done
+  with (a bounded session's end, a reconnect, a renewal) has its input closed and gets up to 15 s to finish and sign
+  its action log by itself before any signal; the relay doesn't start finishing again on a signal that arrives while
+  it finishes, and its signer runs in a session of its own; the withheld notes' queue has a lock of its own;
+  `browser_prepare` and
   a tab call naming a pid, window, app or element token aren't a tab's call alone. On a real Ubuntu computer the desktop window (no accessibility tree) and the panels' autohide strip
   (only the window's metadata) never read whole, so every window's shield from a key read outside one window never
   ended there: a guest's manifest now names the apps of its own desktop (`desktop_apps`; Ubuntu: the desktop and the

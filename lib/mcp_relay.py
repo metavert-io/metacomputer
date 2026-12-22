@@ -138,7 +138,10 @@ def main(cmd):
             "content": [{"type": "text", "text": text}], "isError": True,
             "structuredContent": mcp_hub.HANDOFF_REFUSED}}) + "\n").encode())
 
+    state = {"finishing": False}
+
     def finish(*_):
+        state["finishing"] = True       # (read by on_signal, which takes no lock)
         with plock:
             for key, tool in list(pending.items()):
                 log.result(json.loads(key), tool, {"error": {"message": DROPPED}}, own=True)
@@ -148,6 +151,11 @@ def main(cmd):
             events.flush_async(3.0)
 
     def on_signal(signum, _frame):
+        # A TERM or HUP while finish() runs (the hub closed this relay's input, then, its wait over, ended what was
+        # left): finish() holds its locks and may be signing, so the handler doesn't re-enter it or take a lock; the
+        # running finish() completes and the relay exits as it would have.
+        if state["finishing"]:
+            return
         finish()
         try:
             proc.terminate()

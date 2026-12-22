@@ -350,8 +350,10 @@ class ActionLog:
         covers = self.seq - 1
         msg = checkpoint_message(self.name, covers, self.head, final)
         try:   # run() kills and reaps a signer that times out
+            # (a session of its own: a signal to the relay's process group, ending the connection, doesn't cut its
+            # signature short; run() still kills it past SIGN_TIMEOUT_S)
             r = subprocess.run(["ssh-keygen", "-q", "-Y", "sign", "-f", self.key, "-n", NAMESPACE],
-                               input=msg, capture_output=True, timeout=SIGN_TIMEOUT_S)
+                               input=msg, capture_output=True, timeout=SIGN_TIMEOUT_S, start_new_session=True)
             err = None if r.returncode == 0 else (
                 (r.stderr or b"").decode(errors="replace").strip()[:200] or "ssh-keygen failed")
         except subprocess.TimeoutExpired:
